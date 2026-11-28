@@ -38,10 +38,62 @@ test("少量の材料は選別せず、そのままGMへ渡す", async () => {
       requiredIds: new Set(),
       requests: [{ text: "花を渡す" }],
       decide,
+      minimumPriority: 3,
     }),
   ).toEqual([materials]);
   expect(decide).not.toHaveBeenCalled();
 });
+
+test.each([0, 3])(
+  "Priorityの下限が%d点のときに主判定へ渡す資料",
+  async (minimumPriority) => {
+    const skills = [
+      { id: "below", text: "紙を一定の幅に裁つ" },
+      { id: "boundary", text: "紙を型に合わせて折る" },
+      { id: "explicit", text: "紙を綴じて冊子にする" },
+    ];
+    const experience = {
+      node: { id: "practice", kind: "event", text: "水にぬれた紙を乾かした" },
+      experiencedBy: "actor",
+    };
+    const scores: Record<string, [number, number]> = {
+      below: [0.86, 0.54],
+      boundary: [0.89, 0.54],
+      practice: [0.55, 0.55],
+    };
+    const [packet] = await selectJudgmentMaterials({
+      materials: [material("actor", skills)],
+      experiences: [[experience]],
+      requiredIds: new Set(["actor", "explicit"]),
+      requests: [{ text: "紙の容器を作る", subjects: ["actor"] }],
+      directLimit: 0,
+      threshold: 0.55,
+      minimumPriority,
+      decide: async (state) => {
+        const { candidates } = state as {
+          candidates: {
+            key: string;
+            evidence: { id?: string; node?: { id: string } };
+          }[];
+        };
+        return Object.fromEntries(
+          candidates.flatMap(({ key, evidence }) => {
+            const [applicable, effect] =
+              scores[evidence.id ?? evidence.node!.id]!;
+            return [
+              [`r0${key}a`, applicable],
+              [`r0${key}e`, effect],
+            ];
+          }),
+        );
+      },
+    });
+    expect(packet).toEqual([
+      material("actor", minimumPriority ? skills.slice(1) : skills),
+      experience,
+    ]);
+  },
+);
 
 test("本人と現在地の状態が資料枠を超えても、申請に関わる状態だけを主判定へ渡す", async () => {
   const practiced = {

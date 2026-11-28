@@ -548,6 +548,7 @@ async function fit(
   scored: Scored[],
   subjects: readonly string[] | undefined,
   threshold: number,
+  minimumPriority: number,
   finalize: (materials: unknown[]) => Promise<unknown[] | undefined>,
   groups: ReadonlyMap<Candidate, HoldingGroup>,
   rated: Rated[],
@@ -577,8 +578,17 @@ async function fit(
       return { ...rated, score, priority: priority(rated, threshold, score) };
     })
     .sort(compareRated);
-  for (const { candidate, score, matches, linked, essential } of ordered) {
+  for (const {
+    candidate,
+    score,
+    matches,
+    linked,
+    essential,
+    priority,
+  } of ordered) {
     if (selected.has(candidate)) continue;
+    const important = minimumPriority > 0 && !!score && strength(score) >= 0.55;
+    if (!essential && !important && priority < minimumPriority) continue;
     const possible =
       !!score &&
       score.effect >= threshold &&
@@ -609,6 +619,7 @@ async function fit(
     // A rejected experience cannot become evidence through shared words alone.
     if (
       !essential &&
+      !important &&
       !applicable &&
       !possible &&
       !holdingNote &&
@@ -734,6 +745,7 @@ export async function selectJudgmentMaterials({
   requests,
   decide,
   threshold = 0.85,
+  minimumPriority = 0,
   budget = 24 * 1024,
   directLimit = 24 * 1024,
   experiences = [],
@@ -754,6 +766,7 @@ export async function selectJudgmentMaterials({
     batch: number,
   ) => Promise<Record<string, number> | undefined>;
   threshold?: number;
+  minimumPriority?: number;
   budget?: number;
   directLimit?: number;
   experiences?: readonly unknown[][];
@@ -934,6 +947,7 @@ export async function selectJudgmentMaterials({
         scores[i]!,
         subjects,
         threshold,
+        minimumPriority,
         (packet) => finalize(packet, i, true),
         groups,
         extra.get(i)!,
