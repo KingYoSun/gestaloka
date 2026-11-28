@@ -41,6 +41,11 @@ export const StockExchangeOffer = ExchangeTerms.extend({
   sellerId: id,
   itemLabel: text,
 });
+export const ConversationOffer = ExchangeTerms.pick({
+  count: true,
+  paymentLabel: true,
+  paymentCount: true,
+}).extend({ buyerId: id, itemLabel: text });
 const CreatedExchangeOffer = StockExchangeOffer.omit({ itemId: true }).extend({
   createsItem: z.literal(true),
 });
@@ -776,6 +781,10 @@ export const PlayCommand = z.discriminatedUnion("command", [
     .object({ ...request, command: z.literal("withdraw"), applicationId: id })
     .strict(),
   ExchangeTerms.extend({ ...request, command: z.literal("offer") }),
+  ConversationOffer.extend({
+    ...request,
+    command: z.literal("offer-exchange"),
+  }),
   z
     .object({
       ...request,

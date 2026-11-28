@@ -113,6 +113,23 @@
 
 客はその場所で `search --kind surroundings` の `exchangeOffers` を読み、`exchange --offer <交換ID> --payment <手持ちの銅貨のID>` で買う。売り手は `applications` で掲示中の条件を確かめ、`withdraw --application <交換ID>` で掲示を終えられる。
 
+## 外部bot担当NPCが会話で合意した品を申し出る
+
+外部bot担当NPCは、同じ場所で同席する買い手と合意したら、自分の通常手番で次のJSONを `play --file` に渡す。 `buyerId` は買い手の人物ID、 `paymentLabel` は買い手が持つ代価の品の呼称。
+
+```json
+{
+  "command": "offer-exchange",
+  "buyerId": "買い手の人物ID",
+  "itemLabel": "小さな釘袋",
+  "count": 1,
+  "paymentLabel": "干し肉",
+  "paymentCount": 1
+}
+```
+
+売り手が手番を渡した後、買い手は周囲の検索に出る申し出を `exchange --offer <交換ID> --payment <手持ちの代価の品ID>` で受領する。系列のない代価は申し出の `paymentItemId` で指定した現物を使い、受領時に売り手へ渡る。代価を一つに特定できないときは、手番の履歴と買い手の本人検索の `recentSpeech` に案内が出る。
+
 ## 設置した保管先で無償で渡す
 
 道具箱に焼き菓子を置き、通りがかりの人に2個、仲間宛てに1個残すには、公開・宛先指定の両方を許す設置型の保管先を使う。どちらの枠を掲示できるか、移設できるかは製作テンプレートの `installation` で決まる。製作して設置する手順は[テンプレート・設計図・クエスト](blueprints.md)を参照する。

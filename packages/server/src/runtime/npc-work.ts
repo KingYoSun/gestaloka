@@ -1,4 +1,8 @@
-import { applicationSp, ExchangeTerms, PlaySearch } from "@gestaloka/contracts";
+import {
+  applicationSp,
+  ConversationOffer,
+  PlaySearch,
+} from "@gestaloka/contracts";
 import { z } from "zod";
 import { canonical } from "../llm/prompt.js";
 import type { Dependency } from "../world/store.js";
@@ -8,12 +12,6 @@ const query = z.union(
   PlaySearch.options.filter((q) => q.shape.kind.value !== "seek"),
 );
 const message = z.string().trim().min(1);
-export const ConversationOffer = ExchangeTerms.pick({
-  count: true,
-  paymentLabel: true,
-  paymentCount: true,
-}).extend({ buyerId: z.uuid(), itemLabel: message });
-export type ConversationOffer = z.infer<typeof ConversationOffer>;
 const goalChoice = {
   goal: message.nullable(),
   goalTurns: z.int().positive().optional(),
@@ -44,7 +42,7 @@ type Decision = {
   completesGoal?: boolean | undefined;
   inspect?: NpcTask;
   reuseRead?: NpcRead;
-  offer?: ConversationOffer;
+  offer?: z.infer<typeof ConversationOffer>;
   recipient?: string;
   reportReadId?: string;
 };
@@ -154,7 +152,7 @@ export function npcOperations(
     if (buyers.length)
       add(
         "offer_exchange",
-        "買い手とその場で合意した品と代価を申し出る。買い手が受領すると品を用意して交換が成立する。在庫の現物には保管先を指定する通常のofferを使う。",
+        "買い手とその場で合意した品と代価を申し出る。paymentLabelには買い手の手持ちの品の呼称を指定する。買い手が受領すると品を用意して交換が成立する。在庫の現物には保管先を指定する通常のofferを使う。",
         ConversationOffer.extend({ ...goalChoice, buyerId: z.enum(buyers) }),
         ({ goal, goalTurns, ...offer }) => ({
           goal,

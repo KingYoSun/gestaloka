@@ -4340,6 +4340,17 @@ export interface paths {
                         /** @enum {string} */
                         command: "offer";
                     } | {
+                        count: number;
+                        paymentLabel: string;
+                        paymentCount: number;
+                        /** Format: uuid */
+                        buyerId: string;
+                        itemLabel: string;
+                        /** Format: uuid */
+                        requestId: string;
+                        /** @enum {string} */
+                        command: "offer-exchange";
+                    } | {
                         /** Format: uuid */
                         requestId: string;
                         /** @enum {string} */
@@ -5458,6 +5469,17 @@ export interface paths {
                         requestId: string;
                         /** @enum {string} */
                         command: "offer";
+                    } | {
+                        count: number;
+                        paymentLabel: string;
+                        paymentCount: number;
+                        /** Format: uuid */
+                        buyerId: string;
+                        itemLabel: string;
+                        /** Format: uuid */
+                        requestId: string;
+                        /** @enum {string} */
+                        command: "offer-exchange";
                     } | {
                         /** Format: uuid */
                         requestId: string;

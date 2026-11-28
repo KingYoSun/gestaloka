@@ -23384,7 +23384,15 @@ test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉�
   ).toBe(false);
 });
 
-test.each([true, false])("対面交換（系列あり: %s）", async (series) => {
+const tradeCases = [
+  { controller: "server", series: true },
+  { controller: "server", series: false },
+  { controller: "bot", series: true },
+  { controller: "bot", series: false },
+] as const;
+
+test.each(tradeCases)("対面交換 $controller $series", async (variant) => {
+  const { controller, series } = variant;
   const f = await fixture(3);
   const [buyer, npc, visitor] = f.actors as [string, string, string];
   const price = randomUUID();
@@ -23443,7 +23451,8 @@ test.each([true, false])("対面交換（系列あり: %s）", async (series) =>
       operation: "npcs.put",
       worldId: f.world,
       actorId: npc,
-      controller: "server",
+      controller,
+      ...(controller === "bot" && { userId: f.people[1]!.id }),
       reason: "架空の売り手を担当",
     },
     { players: access.players },
@@ -23454,36 +23463,63 @@ test.each([true, false])("対面交換（系列あり: %s）", async (series) =>
     for (let i = 0; i < 3; i++) {
       const holder = (await f.status(0)).actorId;
       if (holder === target) return;
-      if (holder === npc) await access.botPlay.tickNpcs(f.world);
-      else await f.send(holder === buyer ? 0 : 2, { command: "end-turn" });
+      if (holder === npc && controller === "server")
+        await access.botPlay.tickNpcs(f.world);
+      else await f.send(f.actors.indexOf(holder!), { command: "end-turn" });
     }
     expect((await f.status(0)).actorId).toBe(target);
   };
-  f.calls.mockImplementationOnce(async (id, _role, messages) => {
-    const context = JSON.parse(String(messages[1]!.content));
-    expect(context.availableOperations).toContainEqual(
-      expect.objectContaining({ name: "offer_exchange" }),
-    );
-    return answer(id, {
-      operation: "offer_exchange",
-      args: {
-        goal: null,
-        buyerId: buyer,
-        itemLabel: "染め布",
-        count: 1,
-        paymentLabel,
-        paymentCount: 2,
-      },
+  const propose = async (label: string) => {
+    const terms = {
+      buyerId: buyer,
+      itemLabel: "染め布",
+      count: 1,
+      paymentLabel: label,
+      paymentCount: 2,
+    };
+    if (controller === "bot")
+      return f.send(1, { command: "offer-exchange", ...terms });
+    f.calls.mockImplementationOnce(async (id, _role, messages) => {
+      const context = JSON.parse(String(messages[1]!.content));
+      expect(context.availableOperations).toContainEqual(
+        expect.objectContaining({ name: "offer_exchange" }),
+      );
+      return answer(id, {
+        operation: "offer_exchange",
+        args: { goal: null, ...terms },
+      });
     });
-  });
-  await access.botPlay.tickNpcs(f.world);
+    await access.botPlay.tickNpcs(f.world);
+  };
+  const search = { command: "search", query: { kind: "surroundings" } };
+  f.calls.mockImplementation(async (id) => pass(id));
+  if (!series) {
+    const failure = await propose("手元にない品");
+    const reason =
+      "手元にない品での交換条件を確定できませんでした。代価に使う品を確認してください。";
+    if (controller === "bot")
+      expect(failure).toMatchObject({ action: { message: reason } });
+    await advance(buyer);
+    expect((await f.send(0, search)).exchangeOffers ?? []).toEqual([]);
+    expect(
+      await f.send(0, { command: "search", query: { kind: "self" } }),
+    ).toMatchObject({
+      recentSpeech: expect.arrayContaining([
+        expect.objectContaining({ text: reason }),
+      ]),
+    });
+    const history = await access.botPlay.history(f.world, buyer);
+    expect(
+      history.entries.flatMap(({ payload }) => payload.entries ?? []),
+    ).toContainEqual(expect.objectContaining({ actorId: npc, input: reason }));
+    await advance(npc);
+  }
+  await propose(paymentLabel);
   const holdings = async () => (await readBelongings(ctx(), buyer)).items;
   expect(await holdings()).toContainEqual(
     expect.objectContaining({ id: price, count: 5 }),
   );
   expect((await readBelongings(ctx(), npc)).items).toEqual([]);
-  const search = { command: "search", query: { kind: "surroundings" } };
-  f.calls.mockImplementation(async (id) => pass(id));
   await advance(buyer);
   const listed = await f.send(0, search);
   const [offer] = listed.exchangeOffers as { id: string }[];
@@ -23530,6 +23566,7 @@ test.each([true, false])("対面交換（系列あり: %s）", async (series) =>
   expect((await readBelongings(ctx(), npc)).items).toEqual(
     series ? [] : [expect.objectContaining({ label: paymentLabel, count: 2 })],
   );
+  if (controller === "bot") return;
   await f.send(0, { command: "leave" });
   await f.send(0, { command: "contact", targetId: npc });
   f.calls.mockImplementation(async (id, role, messages) => {
