@@ -60,6 +60,62 @@ export async function stageWeb(deployment, api) {
   ]);
 }
 
+export async function retireApi(compose, api) {
+  const handoff = (...args) => compose("--profile", "api-handoff", ...args);
+  if (
+    !(await handoff("ps", "--status", "running", "-q", api)).toString().trim()
+  )
+    return true;
+
+  const result = (
+    await handoff(
+      "exec",
+      "-T",
+      api,
+      "node",
+      "-e",
+      `
+        const { setTimeout: delay } = require("node:timers/promises");
+        (async () => {
+          const deadline = performance.now() + 240_000;
+          let pending;
+          do {
+            const response = await fetch("http://127.0.0.1:3000/internal/deployment/drain", {
+              method: "POST",
+              signal: AbortSignal.timeout(5_000),
+            });
+            if (response.status === 404) return console.log("legacy");
+            if (!response.ok) throw new Error("API_DRAIN_PROBE_FAILED");
+            ({ pending } = await response.json());
+            if (!Number.isSafeInteger(pending) || pending < 0)
+              throw new Error("API_DRAIN_PROBE_FAILED");
+            if (pending === 0) return console.log("ready");
+            await delay(1_000);
+          } while (performance.now() < deadline);
+          console.log(pending);
+        })().catch(() => { process.exitCode = 1; });
+      `,
+    ).catch(() => Buffer.alloc(0))
+  )
+    .toString()
+    .trim();
+
+  if (result !== "ready" && result !== "legacy") {
+    console.error(
+      /^\d+$/.test(result)
+        ? `旧 API（${api}）に処理中の申請が ${result} 件あるため、停止を保留しました`
+        : `旧 API（${api}）の残件を確認できないため、停止を保留しました`,
+    );
+    return false;
+  }
+  if (result === "legacy")
+    console.warn(
+      `旧 API（${api}）は残件確認に未対応のため、従来の手順で停止します`,
+    );
+  await handoff("stop", api);
+  return true;
+}
+
 export async function setApiRoute(deployment, compose, controller, route) {
   const previous = (
     await compose("exec", "-T", "caddy", "cat", "/etc/caddy/Caddyfile")

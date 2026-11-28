@@ -409,6 +409,184 @@ async function fixture(playerCount = 3, combatMode: "pve" | "pvp" = "pvp") {
   };
 }
 
+test.each([false, true])(
+  "API交換では接続切断後も作成ダイスを精算し申請結果を保存する（途中切断=%s）",
+  async (disconnect) => {
+    const complete = runtime.agent.model.complete.bind(runtime.agent.model);
+    const f = await fixture(1);
+    const started = Promise.withResolvers<void>();
+    const modelReply = Promise.withResolvers<void>();
+    const disconnected = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    const requestId = randomUUID();
+    const db = isolated.databases.postgres;
+    let diceCalls = 0;
+    const ledger = async () =>
+      (
+        await db.query(
+          "SELECT state, charged_nano FROM llm_call WHERE response_id=$1 AND request->>'role'='world-creation-dice'",
+          [requestId],
+        )
+      ).rows;
+    const model = new LlmClient(
+      db,
+      modelEnvironment(randomUUID()),
+      approvedTransport(async () => {
+        diceCalls++;
+        started.resolve();
+        await modelReply.promise;
+        return Response.json({
+          id: randomUUID(),
+          model: "gemini-3.8-flash",
+          choices: [
+            {
+              finish_reason: "stop",
+              message: { content: JSON.stringify(sure) },
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        });
+      }),
+    );
+    await model.ledger.setup();
+    f.calls.mockImplementation((...args) =>
+      args[1] === "world-creation-dice"
+        ? model.complete(...args)
+        : complete(...args),
+    );
+    const app = await createApp(
+      access,
+      auth.identity,
+      undefined,
+      auth.operations,
+    );
+    const replacement = await createApp(
+      access,
+      auth.identity,
+      undefined,
+      auth.operations,
+    );
+    const url = `/api/worlds/${f.world}/session`;
+    const headers = {
+      cookie: f.people[0]!.cookie,
+      "x-gestaloka-request": "1",
+      "content-type": "application/json",
+      connection: "close",
+    };
+    const payload = {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "generate",
+        plans: [
+          {
+            text: "木の札を作る",
+            operation: {
+              type: "create",
+              holder: f.actors[0]!,
+              label: "木の札",
+              basis: "板を切り出す",
+            },
+          },
+        ],
+      },
+    };
+    app.server.on("request", (request, reply) => {
+      if (request.url === url)
+        reply.once("close", () => disconnected.resolve());
+    });
+    let closing: Promise<void> | undefined;
+    let responded: Promise<Response | undefined> | undefined;
+    try {
+      const address = await app.listen({ host: "127.0.0.1", port: 0 });
+      responded = fetch(address + url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      }).catch((error) => {
+        if (!controller.signal.aborted) throw error;
+      });
+      await Promise.race([
+        started.promise,
+        responded.then((response) => {
+          throw new Error(
+            `ダイスの前に申請が終了しました（${response?.status}）`,
+          );
+        }),
+      ]);
+      expect(await ledger()).toEqual([
+        { state: "pending", charged_nano: null },
+      ]);
+      if (disconnect) {
+        controller.abort();
+        await disconnected.promise;
+      }
+      const probe = {
+        method: "POST" as const,
+        url: "/internal/deployment/drain",
+      };
+      expect(
+        (await app.inject({ ...probe, remoteAddress: "192.0.2.1" })).statusCode,
+      ).toBe(403);
+      expect((await app.inject(probe)).json()).toEqual({ pending: 1 });
+      closing = app.close();
+      expect(
+        await Promise.race([closing.then(() => true), delay(100, false)]),
+      ).toBe(false);
+      modelReply.resolve();
+      const first = await responded;
+      const initialResult = await first?.json();
+      if (!disconnect) expect(first?.status).toBe(200);
+      await closing;
+      const saved = (
+        await db.query("SELECT result FROM bot_request WHERE id=$1", [
+          requestId,
+        ])
+      ).rows[0]?.result;
+      expect(saved).toMatchObject({ state: "accepted" });
+      const settled = await ledger();
+      expect(settled).toEqual([
+        { state: "complete", charged_nano: expect.any(String) },
+      ]);
+      const replay = await replacement.inject({
+        method: "POST",
+        url,
+        headers,
+        payload,
+      });
+      expect(replay.statusCode).toBe(200);
+      expect(replay.json()).toMatchObject({
+        state: saved.state,
+        commitId: saved.commitId,
+        outcome: saved.outcome,
+      });
+      if (!disconnect) expect(replay.json()).toEqual(initialResult);
+      expect(await ledger()).toEqual(settled);
+      expect(diceCalls).toBe(1);
+      expect((await replacement.inject(probe)).json()).toEqual({ pending: 0 });
+      const afterDrain = await replacement.inject({
+        method: "POST",
+        url,
+        headers,
+        payload,
+      });
+      expect(afterDrain.statusCode).toBe(503);
+      expect(afterDrain.json()).toMatchObject({ code: "API_DRAINING" });
+    } finally {
+      modelReply.resolve();
+      controller.abort();
+      await Promise.allSettled([
+        responded,
+        closing ?? app.close(),
+        replacement.close(),
+      ]);
+    }
+  },
+);
+
 function mark(
   change: Change,
   source: string,

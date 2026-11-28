@@ -640,6 +640,21 @@ export async function worldRoutes(
       );
     },
   );
+  const applications = new Set<Promise<unknown>>();
+  let draining = false;
+  app.addHook("onClose", async () => {
+    await Promise.allSettled(applications);
+  });
+  app.post(
+    "/internal/deployment/drain",
+    { schema: { hide: true } },
+    async (request, reply) => {
+      if (request.raw.socket.remoteAddress !== "127.0.0.1")
+        return reply.code(403).send();
+      if (!applications.size) draining = true;
+      return { pending: applications.size };
+    },
+  );
   app.post(
     "/api/worlds/:id/session",
     {
@@ -652,15 +667,26 @@ export async function worldRoutes(
         response: { 200: PlayResponse, ...errors, 409: PlayError },
       },
     },
-    async (request) =>
-      service().botCommand(
-        await subject(request),
-        request.params.id,
-        request.body,
-        request.query.actorId,
-        deviceIds.get(request),
-        request.query.expectedSp,
-      ),
+    async (request) => {
+      if (draining)
+        throw new AccessError(503, "API_DRAINING", "APIを切り替えています");
+      const application = subject(request).then((user) =>
+        service().botCommand(
+          user,
+          request.params.id,
+          request.body,
+          request.query.actorId,
+          deviceIds.get(request),
+          request.query.expectedSp,
+        ),
+      );
+      applications.add(application);
+      try {
+        return await application;
+      } finally {
+        applications.delete(application);
+      }
+    },
   );
   app.get(
     "/api/worlds/:id/session/requests/:requestId",
