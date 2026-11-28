@@ -11052,6 +11052,63 @@ test("作成の規則で許可・拒否できる場合はGMを呼ばず、本人
   expect((await f.status(0)).members).toHaveLength(1);
 });
 
+test("作成・技能習得の申請本文を各案1,500字に制限し、超過時は上限を返す", async () => {
+  const f = await fixture(1);
+  const holder = f.actors[0]!;
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const create = { type: "create", label: "木の箱", holder, basis: "板を組む" };
+  const learn = {
+    type: "learn",
+    person: holder,
+    text: "布を織る",
+    basis: "練習した",
+  };
+  const atLimit = "作".repeat(1499) + "🧵";
+  const apply = (plans: { text: string; operation: object }[]) =>
+    app.inject({
+      method: "POST",
+      url: `/api/worlds/${f.world}/session`,
+      headers: {
+        cookie: f.people[0]!.cookie,
+        "x-gestaloka-request": "1",
+      },
+      payload: {
+        command: "apply",
+        requestId: randomUUID(),
+        dependencies: [],
+        expectedSp: plans.length,
+        action: { type: "generate", plans },
+      },
+    });
+  try {
+    const oversized = atLimit + "文";
+    for (const plans of [
+      [{ text: oversized, operation: create }],
+      [
+        { text: atLimit, operation: create },
+        { text: oversized, operation: learn },
+      ],
+    ]) {
+      const response = await apply(plans);
+      expect(response.statusCode).toBe(409);
+      expect(response.json()).toMatchObject({
+        code: "CREATION_TEXT_TOO_LONG",
+        message: expect.stringContaining("1,500字以内"),
+      });
+    }
+    expect(f.calls).not.toHaveBeenCalled();
+    const accepted = await apply([{ text: atLimit, operation: create }]);
+    expect(accepted.statusCode).toBe(200);
+  } finally {
+    await app.close();
+  }
+});
+
 test("同じ手番で失敗した申請の出し直しは、判断モデルが同じ試みと認めたときだけ前回の結果を返す", async () => {
   const f = await fixture(),
     db = isolated.databases.postgres,

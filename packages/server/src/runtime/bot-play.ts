@@ -834,6 +834,7 @@ const arrivingItems = (ops: BelongingOp[]) =>
   );
 const turnReturnMs = 600000;
 const turnIdleMs = 600000;
+const creationTextLimit = 1_500;
 const adjudicationLease = "interval '30 seconds'";
 function reject(code: string, message: string): never {
   throw new AccessError(409, code, message);
@@ -15072,6 +15073,17 @@ export class BotPlay {
       const result = await this.#resumeCreation(world, actor, input.requestId);
       if (result) return result;
     }
+    if (
+      plans.some(
+        ({ text, operation }) =>
+          (operation.type === "create" || operation.type === "learn") &&
+          [...text].length > creationTextLimit,
+      )
+    )
+      reject(
+        "CREATION_TEXT_TOO_LONG",
+        `作成・技能習得の申請本文は1案あたり${creationTextLimit.toLocaleString("ja-JP")}字以内で入力してください。`,
+      );
     // companionの移動は、本人の申請による所在の変更として確定する（ADR-076）。
     if (
       input.command === "companion-move" ||
