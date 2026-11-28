@@ -1,7 +1,6 @@
 import { instantPlaceEdge } from "../world/conditions.js";
 import { classifyNpcHistory, type NpcMemory } from "./npc-history.js";
 import {
-  ConversationOffer,
   npcOperations,
   visibleMaterialChanges,
   type NpcRead,
@@ -34,6 +33,7 @@ import {
   type DrawTable,
   type DrawTableAction,
   ExchangeTerms,
+  ConversationOffer,
   type ExchangeOffer,
   NpcAction,
   InstantReduction,
@@ -270,7 +270,7 @@ function readExchangeOffer(
 type InstantChoice = {
   action?: z.infer<typeof NpcAction>;
   plan?: Plan;
-  offer?: ConversationOffer;
+  offer?: z.infer<typeof ConversationOffer>;
 };
 const ConstructionDecision = BlueprintDecision.extend({
   storageLimitSlots: z.number().int().positive().safe().optional(),
@@ -518,6 +518,7 @@ function actionMessage(
     }
     case "offer":
       return "この場所に交換条件を公開しました";
+    case "offer-exchange":
     case "exchange":
     case "draw":
       return String(result.message);
@@ -626,7 +627,7 @@ type IdleSessionStatus = {
 type NpcChoice = {
   inspect?: NpcTask;
   reuseRead?: NpcRead;
-  offer?: ConversationOffer;
+  offer?: z.infer<typeof ConversationOffer>;
   recipient?: string;
   reportReadId?: string;
   completedGoal?: string;
@@ -6724,7 +6725,8 @@ export class BotPlay {
       count,
       paymentLabel,
       paymentCount,
-    }: ConversationOffer,
+    }: z.infer<typeof ConversationOffer>,
+    requireVisiblePayment = false,
   ) {
     const sellerId = session.data.turn;
     const seller = session.data.members.find((m) => m.actorId === sellerId)!;
@@ -6739,11 +6741,12 @@ export class BotPlay {
         places.includes(place),
       )
     )
-      return {};
+      return { message: "同じ場所に同席している買い手を指定してください。" };
     const ids = await context.materialIds(buyerId, paymentLabel);
     const payment = ids.length === 1 ? await context.node(ids[0]!) : undefined;
     const price =
-      payment?.kind === "existence"
+      payment?.kind === "existence" &&
+      (!requireVisiblePayment || visibleTo(payment, sellerId, true))
         ? payment.seriesId
           ? { paymentSeriesId: payment.seriesId }
           : !seller.instant
@@ -6753,8 +6756,9 @@ export class BotPlay {
     const message = price
       ? `${itemLabel}×${count}を${paymentLabel}×${paymentCount}でお譲りします。`
       : `${paymentLabel}での交換条件を確定できませんでした。代価に使う品を確認してください。`;
+    let offer: z.infer<typeof ExchangeOffer> | undefined;
     if (price) {
-      const offered = [
+      offer = [
         ...(seller.instant
           ? await instantTrades(context, [
               { ...seller.instant, actorId: sellerId },
@@ -6763,7 +6767,7 @@ export class BotPlay {
         ...(offers.offers ?? [])
           .filter((entry) => entry.buyerId === buyerId)
           .map(({ offer }) => offer),
-      ].some(
+      ].find(
         (offer) =>
           offer.itemLabel === itemLabel &&
           offer.count === count &&
@@ -6775,36 +6779,31 @@ export class BotPlay {
               offer.paymentSeriesId === price.paymentSeriesId) &&
           offer.paymentCount === paymentCount,
       );
-      if (!offered) {
-        const id = derivedId(request + ":exchange-offer");
-        (offers.offers ??= []).push({
-          buyerId,
-          offer: {
-            id,
-            createsItem: true,
-            sellerId,
-            storageId: sellerId,
-            itemLabel,
-            count,
-            paymentLabel,
-            paymentCount,
-            ...price,
-            text: message,
-          },
-        });
+      if (!offer) {
+        offer = {
+          id: derivedId(request + ":exchange-offer"),
+          createsItem: true,
+          sellerId,
+          storageId: sellerId,
+          itemLabel,
+          count,
+          paymentLabel,
+          paymentCount,
+          ...price,
+          text: message,
+        };
+        (offers.offers ??= []).push({ buyerId, offer });
       }
     }
     await context.validate();
-    const offer = offers.offers?.find(
-      ({ offer }) => offer.id === derivedId(request + ":exchange-offer"),
-    )?.offer;
     session.data.entries.push({
       actorId: sellerId,
       ...(seller.instant ? {} : { requestId: request }),
       input: message,
-      result: {},
+      // 担当NPCからの案内も、本人検索の直近の発言に含める。
+      result: seller.instant ? {} : { instantNpcs: [] },
     });
-    return offer ? { state: "offered", offer } : { message };
+    return offer ? { state: "offered", offer, message } : { message };
   }
 
   // 同じ場所に同席する売り手の対面交換。
@@ -16042,6 +16041,8 @@ export class BotPlay {
         let before = turnState(session);
         const d = session.data,
           { receiving } = d;
+        const conversationOffer =
+          input.command === "offer-exchange" ? input : choice?.offer;
         let confirmedChanges: Change | undefined;
         let together: string[] | undefined;
         if (
@@ -16330,13 +16331,19 @@ export class BotPlay {
                 [world, actor, choice.reuseRead],
               );
               result = {};
-            } else if (choice?.offer) {
+            } else if (conversationOffer) {
+              if (!choice && assignment?.controller !== "bot")
+                reject(
+                  "NPC_CONTROLLER_REQUIRED",
+                  "外部bot担当のNPCの手番で申し出てください",
+                );
               result = await this.#offerConversationTrade(
                 db,
                 session,
                 w.id,
                 input.requestId,
-                choice.offer,
+                conversationOffer,
+                !choice,
               );
             } else if (input.command === "search") {
               if (input.query.kind === "seek")

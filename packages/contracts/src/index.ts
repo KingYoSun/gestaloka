@@ -28,6 +28,7 @@ export {
   ExchangeOffer,
   StockExchangeOffer,
   ExchangeTerms,
+  ConversationOffer,
   BlueprintDraft,
   BlueprintPublication,
   BlueprintProposal,
