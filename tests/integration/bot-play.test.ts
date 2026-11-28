@@ -7693,10 +7693,13 @@ test("使用した物品を別の言い方で指定しても同じIDから古い
       expect(contents).toContain(decoy);
       expect(contents).toContain(performed);
       return Object.fromEntries(
-        candidates.flatMap(({ key }) => [
-          [`r0${key}a`, 0],
-          [`r0${key}e`, 0],
-        ]),
+        candidates.flatMap(({ key, evidence }) => {
+          const score = JSON.stringify(evidence).includes(performed) ? 0.55 : 0;
+          return [
+            [`r0${key}a`, score],
+            [`r0${key}e`, score],
+          ];
+        }),
       );
     });
 
@@ -9725,7 +9728,7 @@ test.each(["generate", "oppose"] as const)(
             holder: { id: f.place, label: "広場" },
             registeredUsers: [actor],
           });
-          const score = row.kind === "basis" ? 0.5 : 0.55;
+          const score = row.kind === "basis" && type === "oppose" ? 0.5 : 0.55;
           if (row.kind === "basis") expect(row.evidence).toBe(excerpt);
           for (const suffix of ["a", "e"]) {
             const key = `r0${row.key}${suffix}`;
