@@ -18,6 +18,23 @@ import {
   keyNames,
 } from "../../infra/production/config.mjs";
 import { BackupEngine } from "../../infra/production/engine.mjs";
+import { retireApi } from "../../infra/production/rollout.mjs";
+
+test("旧APIの残件を確認し、処理中の申請がある間は停止しない", async (t) => {
+  const warn = t.mock.method(console, "error", () => {});
+  const calls = [];
+  let pending = "2";
+  const compose = async (...args) => {
+    calls.push(args[2]);
+    return Buffer.from(args[2] === "ps" ? "running" : pending);
+  };
+  assert.equal(await retireApi(compose, "api"), false);
+  assert.deepEqual(calls, ["ps", "exec"]);
+  assert.match(warn.mock.calls[0].arguments[0], /2 件/);
+  pending = "ready";
+  assert.equal(await retireApi(compose, "api"), true);
+  assert.deepEqual(calls, ["ps", "exec", "ps", "exec", "stop"]);
+});
 
 test("取得を止めた旧保存先でも最後の世代を削除し、pruneの成功後に接続情報を消す", async () => {
   const root = await mkdtemp(join(tmpdir(), "withdraw-expiry-"));

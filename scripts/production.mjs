@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import {
   activeApi,
+  retireApi,
   setApiRoute,
   stageWeb,
 } from "../infra/production/rollout.mjs";
@@ -148,6 +149,11 @@ if (action === "init") {
           throw new Error(
             "初回の切り替えには --initialize が必要です。Kratosを再起動します。",
           );
+        const next = active?.api === "api" ? "api-next" : "api";
+        if (active && !(await retireApi(compose, next))) {
+          process.exitCode = 75;
+          break;
+        }
         const worker = (
           await compose("ps", "--status", "running", "-q", "worker")
         )
@@ -169,7 +175,6 @@ if (action === "init") {
             return;
           }
           await update("controller");
-          const next = active.api === "api" ? "api-next" : "api";
           await stageWeb(deployment, next);
           try {
             await update(next);
@@ -197,7 +202,7 @@ if (action === "init") {
           await setApiRoute(deployment, compose, await controller(), {
             api: next,
           });
-          await compose("--profile", "api-handoff", "stop", active.api);
+          await retireApi(compose, active.api);
         });
         console.log("起動しました。");
       } catch (error) {
