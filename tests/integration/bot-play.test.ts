@@ -23465,7 +23465,13 @@ test.each(tradeCases)("対面交換 $controller $series", async (variant) => {
       if (holder === target) return;
       if (holder === npc && controller === "server")
         await access.botPlay.tickNpcs(f.world);
-      else await f.send(f.actors.indexOf(holder!), { command: "end-turn" });
+      else
+        await f.send(
+          f.actors.findIndex((id) => id === holder),
+          {
+            command: "end-turn",
+          },
+        );
     }
     expect((await f.status(0)).actorId).toBe(target);
   };
