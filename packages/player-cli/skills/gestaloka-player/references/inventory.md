@@ -115,7 +115,7 @@
 
 ## 外部bot担当NPCが会話で合意した品を申し出る
 
-外部bot担当NPCは、同じ場所で同席する買い手と合意したら、自分の通常手番で次のJSONを `play --file` に渡す。 `buyerId` は買い手の人物ID、 `paymentLabel` は買い手が持つ代価の品の呼称。
+外部bot担当NPCは、同じ場所で同席する買い手と合意したら、自分の通常手番で次のJSONを `play --file` に渡す。`buyerId` は買い手の人物ID、`paymentLabel` は売り手から見える買い手の手持ち品の呼称。
 
 ```json
 {

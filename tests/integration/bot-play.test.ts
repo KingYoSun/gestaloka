@@ -23500,9 +23500,10 @@ test.each(tradeCases)("対面交換 $controller $series", async (variant) => {
   const search = { command: "search", query: { kind: "surroundings" } };
   f.calls.mockImplementation(async (id) => pass(id));
   if (!series) {
-    const failure = await propose("手元にない品");
-    const reason =
-      "手元にない品での交換条件を確定できませんでした。代価に使う品を確認してください。";
+    if (controller === "bot") await f.view(0, other, []);
+    const label = controller === "bot" ? "別の品" : "手元にない品";
+    const failure = await propose(label);
+    const reason = `${label}での交換条件を確定できませんでした。代価に使う品を確認してください。`;
     if (controller === "bot")
       expect(failure).toMatchObject({ action: { message: reason } });
     await advance(buyer);

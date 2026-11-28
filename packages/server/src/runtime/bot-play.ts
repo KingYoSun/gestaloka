@@ -6726,6 +6726,7 @@ export class BotPlay {
       paymentLabel,
       paymentCount,
     }: z.infer<typeof ConversationOffer>,
+    requireVisiblePayment = false,
   ) {
     const sellerId = session.data.turn;
     const seller = session.data.members.find((m) => m.actorId === sellerId)!;
@@ -6744,7 +6745,8 @@ export class BotPlay {
     const ids = await context.materialIds(buyerId, paymentLabel);
     const payment = ids.length === 1 ? await context.node(ids[0]!) : undefined;
     const price =
-      payment?.kind === "existence"
+      payment?.kind === "existence" &&
+      (!requireVisiblePayment || visibleTo(payment, sellerId, true))
         ? payment.seriesId
           ? { paymentSeriesId: payment.seriesId }
           : !seller.instant
@@ -16341,6 +16343,7 @@ export class BotPlay {
                 w.id,
                 input.requestId,
                 conversationOffer,
+                !choice,
               );
             } else if (input.command === "search") {
               if (input.query.kind === "seek")
