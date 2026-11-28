@@ -18246,7 +18246,7 @@ test.each([
     const actor = f.actors[0]!;
     const requestId = randomUUID();
     const itemId = derivedId(requestId + ":0:node");
-    const materials = [];
+    const materials: { id: string; count: number }[] = [];
     if (summons) {
       const { changes } = await f.apply([
         { type: "create", label: "川石", holder: actor, basis: "拾った石" },
