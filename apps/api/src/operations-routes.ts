@@ -393,6 +393,31 @@ export async function operationsRoutes(
       );
     },
   );
+  app.put(
+    "/api/worlds/:id/npcs/:actorId/icon",
+    {
+      bodyLimit: 7 * 1024 * 1024,
+      schema: {
+        params: z.object({ id: z.uuid(), actorId: z.uuid() }),
+        body: PlayerIconInput,
+        response: { 200: PlayerIcon, ...errors },
+      },
+    },
+    async (request) => {
+      if (!players)
+        throw new AccessError(
+          503,
+          "MODEL_NOT_CONFIGURED",
+          "参加処理を設定してください",
+        );
+      return players.setNpcIcon(
+        await actor(request),
+        request.params.id,
+        request.params.actorId,
+        request.body.image,
+      );
+    },
+  );
   app.get(
     "/api/account/legacy",
     {

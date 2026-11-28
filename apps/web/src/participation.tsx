@@ -298,7 +298,7 @@ export function Participation({ id }: { id: string }) {
               {p.id !== pending?.requestId && (
                 <details className="player-settings">
                   <summary>人物設定</summary>
-                  <IconEditor world={id} player={p.id} icon={p.icon} />
+                  <IconEditor world={id} character={p.id} icon={p.icon} />
                 </details>
               )}
             </article>
@@ -310,7 +310,7 @@ export function Participation({ id }: { id: string }) {
         <section className="form-panel">
           <h2>参加要求</h2>
           {person && (
-            <IconEditor world={id} player={person.id} icon={person.icon} />
+            <IconEditor world={id} character={person.id} icon={person.icon} />
           )}
           {person?.state === "ready" && person.actorId ? (
             <>

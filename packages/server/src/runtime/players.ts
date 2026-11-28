@@ -51,7 +51,10 @@ export class WorldPlayers {
       state text NOT NULL DEFAULT 'joining',actor_id uuid,at bigint NOT NULL,claim uuid,error text);
       CREATE TABLE IF NOT EXISTS world_player_icon (
       player_id uuid PRIMARY KEY, construction_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
-      image text NOT NULL);`);
+      image text NOT NULL);
+      CREATE TABLE IF NOT EXISTS world_npc_icon (
+      construction_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
+      actor_id uuid NOT NULL, image text NOT NULL, PRIMARY KEY(construction_id,actor_id));`);
     await this.pool.query(
       `ALTER TABLE world_join ALTER COLUMN preset_id DROP NOT NULL, ALTER COLUMN preset_version DROP NOT NULL,
         ADD COLUMN IF NOT EXISTS hidden_from_selection boolean NOT NULL DEFAULT false,
@@ -379,6 +382,61 @@ export class WorldPlayers {
       );
     return { image: normalized };
   }
+  async setNpcIcon(
+    userId: string,
+    worldId: string,
+    actorId: string,
+    image: string | null,
+  ) {
+    await requireMember(this.pool, userId, true);
+    const normalized = image === null ? null : await playerIcon(image);
+    return this.#transaction(async (db) => {
+      await requireMember(db, userId, true);
+      const npc = await db.query(
+        "SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$2 AND controller='server' FOR SHARE",
+        [worldId, actorId],
+      );
+      if (!npc.rowCount)
+        throw new AccessError(
+          409,
+          "NPC_NOT_SERVER_CONTROLLED",
+          "サーバーが操作するNPCを指定してください。",
+        );
+      if (normalized === null)
+        await db.query(
+          "DELETE FROM world_npc_icon WHERE construction_id=$1 AND actor_id=$2",
+          [worldId, actorId],
+        );
+      else
+        await db.query(
+          `INSERT INTO world_npc_icon(construction_id,actor_id,image) VALUES($1,$2,$3)
+           ON CONFLICT(construction_id,actor_id) DO UPDATE SET image=excluded.image`,
+          [worldId, actorId, normalized],
+        );
+      return { image: normalized };
+    });
+  }
+  async characterIcons(worldId: string, actorIds: string[]) {
+    if (!actorIds.length) return new Map<string, string | null>();
+    const { rows } = await this.pool.query<{
+      actor_id: string;
+      image: string | null;
+    }>(
+      `SELECT target.actor_id,coalesce(npc.image,player.image) AS image
+       FROM unnest($2::uuid[]) AS target(actor_id)
+       LEFT JOIN bot_npc n ON n.world_id=$1 AND n.actor_id=target.actor_id AND n.controller='server'
+       LEFT JOIN world_npc_icon npc ON npc.construction_id=n.world_id AND npc.actor_id=n.actor_id
+       LEFT JOIN LATERAL (
+         SELECT a.actor_id,i.image FROM world_access a
+         LEFT JOIN world_player_icon i ON i.player_id=a.id
+         WHERE a.construction_id=$1 AND a.role='player' AND a.actor_id=target.actor_id
+         ORDER BY i.image IS NULL,a.id LIMIT 1
+       ) player ON true
+       WHERE npc.actor_id IS NOT NULL OR player.actor_id IS NOT NULL`,
+      [worldId, [...new Set(actorIds)]],
+    );
+    return new Map(rows.map(({ actor_id, image }) => [actor_id, image]));
+  }
   // Candidates must come from the caller's own displayed receipts, never from a world-wide name search.
   async characters(
     worldId: string,
@@ -449,23 +507,16 @@ export class WorldPlayers {
         return named;
       }),
     );
-    const rows = (
-      await this.pool.query<{ actor_id: string; image: string | null }>(
-        `SELECT DISTINCT a.actor_id,i.image FROM world_access a LEFT JOIN world_player_icon i ON i.player_id=a.id
-       WHERE a.construction_id=$1 AND a.role='player' AND a.actor_id=ANY($2::uuid[])`,
-        [worldId, [...new Set(candidates.flat().map((c) => c.actorId))]],
-      )
-    ).rows;
+    const icons = await this.characterIcons(
+      worldId,
+      candidates.flatMap((list) => list.map((c) => c.actorId)),
+    );
     await context.validate();
     return candidates.map((list) =>
       list.flatMap((c) => {
-        const row = rows.find((r) => r.actor_id === c.actorId);
-        return row
-          ? [
-              { ...c, icon: row.image } satisfies z.infer<
-                typeof PlayerCharacter
-              >,
-            ]
+        const icon = icons.get(c.actorId);
+        return icon !== undefined
+          ? [{ ...c, icon } satisfies z.infer<typeof PlayerCharacter>]
           : [];
       }),
     );
