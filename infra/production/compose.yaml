@@ -7,6 +7,8 @@ x-app: &app
     context: ../..
     dockerfile: infra/production/Dockerfile
     target: server
+    labels:
+      org.opencontainers.image.revision: ${GESTALOKA_SOURCE_REVISION:-}
   environment: &app-env
     NODE_ENV: production
     DATABASE_URL: postgres://gestaloka:${POSTGRES_PASSWORD}@postgres:5432/gestaloka

@@ -1,7 +1,9 @@
 import { readFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
 import { resolve, join } from "node:path";
 import {
   activeApi,
+  apiVersion,
   retireApi,
   setApiRoute,
   stageWeb,
@@ -101,10 +103,16 @@ if (action === "init") {
       await seed(!(await activeApi(compose)));
       console.log("設定を反映しました。");
       break;
-    case "build":
+    case "build": {
+      const revision = spawnSync("git", ["rev-parse", "HEAD"], {
+        encoding: "utf8",
+      });
+      if (revision.status === 0)
+        env.GESTALOKA_SOURCE_REVISION = revision.stdout.trim();
       await compose("build");
       console.log("公開用イメージを作成しました。");
       break;
+    }
     case "backup-controller":
       await compose("build", "controller");
       await seed(!(await activeApi(compose)));
@@ -202,6 +210,13 @@ if (action === "init") {
           await setApiRoute(deployment, compose, await controller(), {
             api: next,
           });
+          const [previous, current] = await Promise.all([
+            apiVersion(compose, active.api),
+            apiVersion(compose, next),
+          ]);
+          console.log(
+            `${new Date().toISOString()} API切り替え old=${active.api} ${previous} new=${next} ${current}`,
+          );
           await retireApi(compose, active.api);
         });
         console.log("起動しました。");

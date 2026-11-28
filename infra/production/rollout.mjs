@@ -60,6 +60,24 @@ export async function stageWeb(deployment, api) {
   ]);
 }
 
+export async function apiVersion(compose, api) {
+  try {
+    const id = (await compose("--profile", "api-handoff", "ps", "-q", api))
+      .toString()
+      .trim();
+    const version = await command([
+      "inspect",
+      "--format",
+      '{{.Image}} {{with index .Config.Labels "org.opencontainers.image.revision"}}{{.}}{{end}}',
+      id,
+    ]);
+    const [image, revision] = version.toString().trim().split(" ");
+    return `image=${image} revision=${revision || "unknown"}`;
+  } catch {
+    return "image=unknown revision=unknown";
+  }
+}
+
 export async function retireApi(compose, api) {
   const handoff = (...args) => compose("--profile", "api-handoff", ...args);
   if (
@@ -100,18 +118,24 @@ export async function retireApi(compose, api) {
     .toString()
     .trim();
 
+  const decision = (status) =>
+    `${new Date().toISOString()} API停止判定 slot=${api} status=${status}`;
   if (result !== "ready" && result !== "legacy") {
+    const pending = /^\d+$/.test(result);
     console.error(
-      /^\d+$/.test(result)
-        ? `旧 API（${api}）に処理中の申請が ${result} 件あるため、停止を保留しました`
-        : `旧 API（${api}）の残件を確認できないため、停止を保留しました`,
+      `${decision("deferred")} ${
+        pending
+          ? `pending=${result} 処理中の申請が ${result} 件あるため、停止を保留しました`
+          : "残件を確認できないため、停止を保留しました"
+      }`,
     );
     return false;
   }
   if (result === "legacy")
     console.warn(
-      `旧 API（${api}）は残件確認に未対応のため、従来の手順で停止します`,
+      `${decision(result)} 旧 API は残件確認に未対応のため、従来の手順で停止します`,
     );
+  else console.log(decision(result));
   await handoff("stop", api);
   return true;
 }
