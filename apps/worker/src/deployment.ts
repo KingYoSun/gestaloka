@@ -28,8 +28,7 @@ export async function withDrainedWorker<T>(
       hold.once("close", failed);
       output.once("line", (line) => (line === "ready" ? resolve() : failed()));
       timer = setTimeout(
-        () =>
-          reject(new WorkerDrainError("NPC手番の保存待ちが上限に達しました")),
+        () => reject(new WorkerDrainError("処理の保存待ちが上限に達しました")),
         timeoutMs,
       );
     });

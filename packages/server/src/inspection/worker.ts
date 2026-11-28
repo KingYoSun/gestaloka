@@ -6,21 +6,25 @@ import { runEvaluation } from "./evaluate.js";
 import { sceneId } from "../runtime/scene-data.js";
 
 export class InspectionWorker {
+  readonly queueName = "narrative-inspection";
+
   constructor(
     readonly pool: pg.Pool,
     readonly queue: PgBoss,
     readonly master: string,
     readonly transport: typeof fetch = fetch,
   ) {}
-  async work() {
+  async setup() {
     await InspectionStore.setup(this.pool);
-    await this.queue.createQueue("narrative-inspection", {
+    await this.queue.createQueue(this.queueName, {
       retryLimit: 0,
       expireInSeconds: 900,
       heartbeatSeconds: 30,
     });
-    await this.queue.schedule("narrative-inspection", "* * * * *", {});
-    await this.queue.work("narrative-inspection", async () => {
+    await this.queue.schedule(this.queueName, "* * * * *", {});
+  }
+  async work() {
+    return this.queue.work(this.queueName, async () => {
       await this.tick();
     });
   }

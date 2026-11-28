@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import sharp from "sharp";
 import { readFile, writeFile } from "node:fs/promises";
 import { join as pathJoin } from "node:path";
@@ -7,9 +9,15 @@ import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { WorldAccess } from "@gestaloka/server/access";
 import { createApp } from "../../apps/api/src/app.js";
 import { fixtureRuntime } from "../support/provider.js";
+import { fixtureBody } from "../support/model.js";
 import { fixtureAuth } from "../support/auth.js";
 import { isolatedDatabases } from "../support/isolated-db.js";
 import type { WorldProposal } from "@gestaloka/server/agent";
+import { startPlayLoop } from "../../apps/worker/src/play-loop.js";
+import {
+  withDrainedWorker,
+  workerSocket,
+} from "../../apps/worker/src/deployment.js";
 
 const isolated = isolatedDatabases(),
   scope = `icons-${randomUUID()}`;
@@ -17,6 +25,7 @@ let runtime: Awaited<ReturnType<typeof fixtureRuntime>>["runtime"],
   access: WorldAccess,
   auth: Awaited<ReturnType<typeof fixtureAuth>>,
   app: Awaited<ReturnType<typeof createApp>>,
+  admin: Awaited<ReturnType<typeof auth.person>>,
   one: Awaited<ReturnType<typeof auth.person>>,
   two: typeof one,
   world: string,
@@ -81,7 +90,7 @@ beforeAll(async () => {
   auth = await fixtureAuth(isolated.databases.postgres);
   await access.setup();
   app = await createApp(access, auth.identity, undefined, auth.operations);
-  const admin = await auth.person();
+  admin = await auth.person();
   one = await auth.person();
   two = await auth.person();
   world = (
@@ -173,6 +182,156 @@ async function join(person: typeof one, color?: string): Promise<Player> {
   expect(player.icon).toBe(icon);
   return { entry, actor: player.actorId!, name: player.name!, icon };
 }
+
+test.each([false, true])(
+  "配備時は人物の保存を待ち、期限超過なら旧ワーカーで処理を続ける（期限超過=%s）",
+  async (timeout) => {
+    const { queue, postgres } = isolated.databases;
+    const players = access.players;
+    const invitation = await auth.worldInvite(admin.id, world, 2);
+    const first = await auth.person();
+    const second = await auth.person();
+    for (const person of [first, second])
+      await auth.operations.execute(person.id, randomUUID(), {
+        operation: "account.register",
+        invitation,
+      });
+    const submit = (person: typeof first, id: string) =>
+      auth.operations.execute(
+        person.id,
+        id,
+        {
+          operation: "worlds.join",
+          worldId: world,
+          presetId: preset,
+          presetVersion: 1,
+        },
+        { players },
+      );
+    const entry = randomUUID();
+    const nextEntry = randomUUID();
+    const player = () => players.list(first.id, world, undefined, entry);
+    const model = runtime.agent.model;
+    const transport = model.transport;
+    let release!: () => void;
+    let reviewing = false;
+    const responseGate = new Promise<void>((resolve) => (release = resolve));
+    const review = vi
+      .spyOn(model, "transport")
+      .mockImplementation(async (...args) => {
+        const input = fixtureBody(args[1]).messages?.find(
+          (message: { role: string }) => message.role === "user",
+        );
+        if (!reviewing && input && JSON.parse(input.content).commitReview) {
+          reviewing = true;
+          await responseGate;
+        }
+        return transport(...args);
+      });
+    const workers = [
+      {
+        start: () => players.work(),
+        stop: vi.fn(() => queue.offWork(players.queueName, { wait: true })),
+      },
+    ];
+    const path = workerSocket(process.pid);
+    const idle = async () => {};
+    const stop = await startPlayLoop(
+      { tickNpcs: idle, expire: idle, deliverArrivals: idle },
+      path,
+      undefined,
+      workers,
+    );
+    let replaced = false;
+    let deployment: Promise<void> | undefined;
+    const queued = async () =>
+      (await queue.findJobs(players.queueName, { data: { id: nextEntry } }))[0]
+        ?.state;
+    const reviews = async () =>
+      (
+        await postgres.query(
+          "SELECT state FROM llm_call WHERE response_id=$1 AND request->>'role'='world-commit'",
+          [entry],
+        )
+      ).rows;
+    try {
+      await workers[0]!.start();
+      await submit(first, entry);
+      await vi.waitFor(() => expect(reviewing).toBe(true), { timeout: 5000 });
+      const { commit_id: commitId } = (
+        await postgres.query(
+          "SELECT o.commit_id FROM world_join j JOIN world_operation o ON o.id=j.operation_id WHERE j.id=$1",
+          [entry],
+        )
+      ).rows[0];
+      const verifyActor = async () => {
+        const { actorId, state } = (await player()).items[0]!;
+        expect(state).toBe("ready");
+        expect(actorId).toEqual(expect.any(String));
+        expect(await reviews()).toEqual([{ state: "complete" }]);
+        const receipt = await runtime.agent.store.receipt(graph, commitId);
+        expect(
+          receipt?.changes.nodes.filter((node) => node.id === actorId),
+        ).toHaveLength(1);
+        expect(
+          (await players.list(first.id, world)).items.map(
+            (item) => item.actorId,
+          ),
+        ).toEqual([actorId]);
+      };
+      const hold = spawn(process.execPath, [
+        "apps/worker/dist/deployment.js",
+        "hold",
+        path,
+      ]);
+      const attempt = withDrainedWorker(
+        hold,
+        async () => {
+          await verifyActor();
+          expect(await queued()).toBe("created");
+          await stop();
+          replaced = true;
+        },
+        timeout ? 3000 : 10000,
+      );
+      deployment = timeout
+        ? expect(attempt).rejects.toThrow("処理の保存待ちが上限")
+        : attempt;
+      await vi.waitFor(() => expect(workers[0]!.stop).toHaveBeenCalledOnce());
+      await submit(second, nextEntry);
+      await delay(1100);
+      expect(await queued()).toBe("created");
+      expect(await reviews()).toEqual([{ state: "pending" }]);
+      expect((await player()).items[0]).toMatchObject({
+        state: "joining",
+        actorId: null,
+      });
+      expect(replaced).toBe(false);
+      if (timeout) await deployment;
+      release();
+      await deployment;
+      expect(replaced).toBe(!timeout);
+      if (timeout) await vi.waitFor(verifyActor, { timeout: 5000 });
+      else await players.work();
+      await vi.waitFor(
+        async () => {
+          expect(await queued()).toBe("completed");
+          expect(
+            (await players.list(second.id, world, undefined, nextEntry))
+              .items[0]?.actorId,
+          ).toEqual(expect.any(String));
+        },
+        { timeout: 5000 },
+      );
+    } finally {
+      release();
+      await deployment?.catch(() => {});
+      await stop();
+      await queue.offWork(players.queueName, { wait: true });
+      review.mockRestore();
+    }
+  },
+);
 
 test("2ユーザーの画像を参加要求に結び付け、同じ持ち主の人物を分離する", async () => {
   a = await join(one, "red");
