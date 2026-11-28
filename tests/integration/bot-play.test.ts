@@ -16749,6 +16749,109 @@ test("認可済み端末は人物生成前に一度報告でき、参加後も�
   }
 });
 
+test.each([
+  {
+    name: "その場で初めて得る獲物",
+    text: "広場に面した林で野ウサギを一羽狩り、その場でさばいて肉を持ち帰る",
+    kind: "acquire",
+  },
+  {
+    name: "手持ちの獲物",
+    text: "手持ちの野ウサギを一羽さばいて肉にする",
+    kind: "held",
+  },
+  {
+    name: "未所持の材料",
+    text: "あらかじめ用意しておいた野ウサギを一羽使って肉にする",
+    kind: "missing",
+  },
+])(
+  "取得と消費材料を区別して物品を生成する（$name）",
+  async ({ text, kind }) => {
+    const f = await fixture(1);
+    const person = f.actors[0]!;
+    const stock =
+      kind === "held"
+        ? await f.apply([
+            {
+              type: "create",
+              holder: person,
+              label: "野ウサギ",
+              count: 2,
+              basis: "前日に狩った",
+            },
+          ])
+        : undefined;
+    const id = stock?.changes.nodes[0]?.id;
+    const materials = id ? [{ id, count: 1 }] : undefined;
+    const requiredMaterials =
+      materials ??
+      (kind === "missing" ? [{ label: "野ウサギ", count: 1 }] : []);
+    f.calls.mockImplementationOnce(async (callId, role, messages) => {
+      expect(role).toBe("world-creation-dice");
+      expect(String(messages[0]!.content)).toContain(
+        "今回の行為で初めて得るもの",
+      );
+      expect(JSON.parse(String(messages[1]!.content))).toMatchObject({
+        text,
+        itemGeneration: true,
+        ...(id && {
+          declaredMaterials: [expect.objectContaining({ id, count: 1 })],
+        }),
+      });
+      return answer(callId, { ...sure, requiredMaterials });
+    });
+    const result = await f.send(0, {
+      command: "apply",
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "generate",
+        plans: [
+          {
+            text,
+            materials,
+            operation: {
+              type: "create",
+              holder: person,
+              label: "野ウサギの肉",
+              basis: text,
+            },
+          },
+        ],
+      },
+    });
+    const { items } = await readBelongings(f.store.context(f.graph), person);
+    if (kind === "missing") {
+      expect(result).toMatchObject({
+        spentSp: 0,
+        outcome: {
+          reason: "MATERIAL_ID_REQUIRED",
+          missingMaterialLabels: ["野ウサギ"],
+        },
+        action: {
+          message: expect.stringMatching(
+            /振っていません。材料「野ウサギ」の候補が見つかりません。.*行動の前に用意しておく物品.*そのIDをmaterialsに指定/,
+          ),
+        },
+      });
+      expect(result.outcome).not.toHaveProperty("roll");
+      expect(items).toHaveLength(0);
+    } else {
+      expect(result).toMatchObject({
+        spentSp: 1,
+        outcome: { roll: expect.any(Number) },
+      });
+      if (id) {
+        expect(items).toContainEqual(expect.objectContaining({ id, count: 1 }));
+        expect(items).toContainEqual(
+          expect.objectContaining({ label: "野ウサギの肉" }),
+        );
+      }
+    }
+  },
+);
+
 describe("現場材料", () => {
   const win = {
       thresholdBasis: "材料と作業手順がそろっている。",

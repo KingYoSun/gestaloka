@@ -1528,7 +1528,10 @@ const WorkDice = (pool: WorldDice) =>
   });
 const PolicyRefusal = z.strictObject({ reject: z.string().trim().min(1) });
 const workMaterialPrompt =
-  "本文とchangesから、成功時に加工・組み込み・支払い・使い切りで減る現物とその個数をrequiredMaterialsに指定する。生産物を得ても残る元の存在、繰り返し使う道具、技能、設計図、作業場所は含めない。declaredMaterialsは申請者の材料指定で、本文から使用後も残ると読める現物は除く。本文に用途の記述がない明示材料には指定のIDと個数を使う。対象のIDが申請で指定されていれば{id,count}、呼称だけなら{label,count}で返す。同名の現物から勝手に一つ選ばない。どの材料を指すかも不明ならrequiredMaterials:null、既存品を使わない申請なら[]。成果物が新しく作られることだけを理由に、加工元の現物を省かない。";
+  "本文とchangesから、行為を始める前に必要で、成功時に加工・組み込み・支払い・使い切りで減る既存の現物とその個数をrequiredMaterialsに指定する。" +
+  "その場で狩る、釣る、採る、見つけるなど、今回の行為で初めて得るものは、呼称が具体的でも、続けて加工する場合でもrequiredMaterialsに含めない。その場で得られるかは世界の基準で判定する。" +
+  "すでに得た物を加工するなど、行為の前に必要な現物は、成果物が新しく作られる場合や入力に現物の候補がない場合も指定する。生産物を得ても残る元の存在、繰り返し使う道具、技能、設計図、作業場所は含めない。" +
+  "declaredMaterialsは申請者の材料指定で、本文から使用後も残ると読める現物は除く。本文に用途の記述がない明示材料には指定のIDと個数を使う。対象のIDが申請で指定されていれば{id,count}、呼称だけなら{label,count}で返す。同名の現物から勝手に一つ選ばない。どの材料を指すかも不明ならrequiredMaterials:null、行為の前に必要な消費材料がなければ[]。";
 function instantReductionText({
   kind,
   count,
