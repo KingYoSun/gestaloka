@@ -10405,6 +10405,7 @@ export class BotPlay {
       materials,
       requiredIds: new Set(requiredIds),
       requests,
+      ...(creation ? { minimumPriority: 3 } : {}),
       previewComplete: completeJudgmentPreview(materials),
       hydrate: judgmentLoader(context),
       ...(frame.onFiltered ? { onFiltered: frame.onFiltered } : {}),
