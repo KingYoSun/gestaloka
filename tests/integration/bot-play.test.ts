@@ -414,9 +414,14 @@ test.each([false, true])(
   async (disconnect) => {
     const complete = runtime.agent.model.complete.bind(runtime.agent.model);
     const f = await fixture(1);
-    const started = Promise.withResolvers<void>();
-    const modelReply = Promise.withResolvers<void>();
-    const disconnected = Promise.withResolvers<void>();
+    let start!: () => void,
+      release!: () => void,
+      disconnectObserved!: () => void;
+    const started = new Promise<void>((resolve) => (start = resolve));
+    const modelReply = new Promise<void>((resolve) => (release = resolve));
+    const disconnected = new Promise<void>(
+      (resolve) => (disconnectObserved = resolve),
+    );
     const controller = new AbortController();
     const requestId = randomUUID();
     const db = isolated.databases.postgres;
@@ -433,8 +438,8 @@ test.each([false, true])(
       modelEnvironment(randomUUID()),
       approvedTransport(async () => {
         diceCalls++;
-        started.resolve();
-        await modelReply.promise;
+        start();
+        await modelReply;
         return Response.json({
           id: randomUUID(),
           model: "gemini-3.8-flash",
@@ -494,27 +499,26 @@ test.each([false, true])(
       },
     };
     app.server.on("request", (request, reply) => {
-      if (request.url === url)
-        reply.once("close", () => disconnected.resolve());
+      if (request.url === url) reply.once("close", disconnectObserved);
     });
     let closing: Promise<void> | undefined;
     let responded: Promise<Response | undefined> | undefined;
     try {
       const address = await app.listen({ host: "127.0.0.1", port: 0 });
-      responded = fetch(address + url, {
+      const response = fetch(address + url, {
         method: "POST",
         headers,
         body: JSON.stringify(payload),
         signal: controller.signal,
       }).catch((error) => {
         if (!controller.signal.aborted) throw error;
+        return undefined;
       });
+      responded = response;
       await Promise.race([
-        started.promise,
-        responded.then((response) => {
-          throw new Error(
-            `ダイスの前に申請が終了しました（${response?.status}）`,
-          );
+        started,
+        response.then((reply) => {
+          throw new Error(`ダイスの前に申請が終了しました（${reply?.status}）`);
         }),
       ]);
       expect(await ledger()).toEqual([
@@ -522,7 +526,7 @@ test.each([false, true])(
       ]);
       if (disconnect) {
         controller.abort();
-        await disconnected.promise;
+        await disconnected;
       }
       const probe = {
         method: "POST" as const,
@@ -536,8 +540,8 @@ test.each([false, true])(
       expect(
         await Promise.race([closing.then(() => true), delay(100, false)]),
       ).toBe(false);
-      modelReply.resolve();
-      const first = await responded;
+      release();
+      const first = await response;
       const initialResult = await first?.json();
       if (!disconnect) expect(first?.status).toBe(200);
       await closing;
@@ -576,7 +580,7 @@ test.each([false, true])(
       expect(afterDrain.statusCode).toBe(503);
       expect(afterDrain.json()).toMatchObject({ code: "API_DRAINING" });
     } finally {
-      modelReply.resolve();
+      release();
       controller.abort();
       await Promise.allSettled([
         responded,
