@@ -18225,8 +18225,81 @@ test("同じアカウントの2人が同時に各自のSPを消費し、再送�
     });
 });
 
+test.each([
+  {
+    text: "広場の脇の川でイワナを一尾釣って持ち帰る",
+    label: "イワナ",
+  },
+  {
+    text: "広場の脇の川でイワナを一尾釣り、その場でさばいて切り身にする",
+    label: "イワナの切り身",
+  },
+  {
+    text: "手持ちの川石に印を刻み、イワナを使い魔として呼べる石を作る",
+    label: "イワナの召喚石",
+    summons: "イワナ",
+  },
+])(
+  "取得の用途に応じて魚を物品として確定する（$text）",
+  async ({ text, label, summons }) => {
+    const f = await fixture(1);
+    const actor = f.actors[0]!;
+    const requestId = randomUUID();
+    const itemId = derivedId(requestId + ":0:node");
+    const materials = [];
+    if (summons) {
+      const { changes } = await f.apply([
+        { type: "create", label: "川石", holder: actor, basis: "拾った石" },
+        {
+          type: "learn",
+          person: actor,
+          text: "川石に印を刻み、イワナを一尾呼び出せる",
+          basis: "川辺で召喚を練習した",
+        },
+      ]);
+      materials.push({
+        id: changes.nodes.find((node) => node.text === "川石")!.id,
+        count: 1,
+      });
+    }
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      expect(role).toBe("world-creation-dice");
+      expect(messages[0]!.content).toContain("釣りや狩りで持ち帰るだけの獲物");
+      return answer(id, {
+        ...sure,
+        requiredMaterials: materials,
+        ...(summons && { summons: [{ id: itemId, name: summons }] }),
+      });
+    });
+    const result = await f.send(0, {
+      command: "apply",
+      expectedSp: 1,
+      requestId,
+      dependencies: [],
+      action: {
+        type: "generate",
+        plans: [
+          {
+            text,
+            materials,
+            operation: { type: "create", label, holder: actor, basis: text },
+          },
+        ],
+      },
+    });
+    expect(result.outcome).toMatchObject({
+      success: true,
+      roll: expect.any(Number),
+    });
+    const { items } = await readBelongings(f.store.context(f.graph), actor);
+    const item = items.find(({ id }) => id === itemId);
+    expect(item?.label).toBe(label);
+    expect(item?.summons).toBe(summons);
+  },
+);
+
 test.each([0, 1])(
-  "生物の生成は召喚石になり、1個につき別のサーバーNPCが同席する（待ち時間%d分）",
+  "生きた個体を呼ぶ石は1個につき別のサーバーNPCを召喚する（待ち時間%d分）",
   async (waitMinutes) => {
     const f = await fixture(1);
     const actor = f.actors[0]!;
@@ -18249,7 +18322,7 @@ test.each([0, 1])(
         ...(waitMinutes ? { waitMinutes } : {}),
         plans: [
           {
-            text: "旅の薬師を生物として得る",
+            text: "旅の薬師を呼び出せる石を作る",
             operation: {
               type: "create",
               label: name,
