@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import sharp from "sharp";
 import { WorldAccess } from "@gestaloka/server/access";
 import { fixtureRuntime } from "../support/provider.js";
 import { fixtureAuth } from "../support/auth.js";
@@ -185,6 +186,64 @@ test("管理者が画面でNPC昇格を許可し、報告の3つの上限を変�
     path: "artifacts/screenshots/npc-promotion-approved.png",
     fullPage: true,
   });
+  const npc = (
+    await access.botPlay.tools.promotions(isolated.databases.postgres, world)
+  ).items[0].npcId;
+  const image = await sharp({
+    create: { width: 32, height: 32, channels: 3, background: "teal" },
+  })
+    .png()
+    .toBuffer();
+  const iconUrl = `/api/worlds/${world}/npcs/${npc}/icon`;
+  expect(
+    (
+      await app.inject({
+        method: "PUT",
+        url: iconUrl,
+        headers: { cookie: `test_ory=${other}`, "x-gestaloka-request": "1" },
+        payload: { image: image.toString("base64") },
+      })
+    ).statusCode,
+  ).toBe(403);
+  await page.getByLabel("操作を選択").selectOption("npcs.read");
+  await page.getByLabel("世界ID", { exact: true }).fill(world);
+  await page.getByRole("button", { name: "取得する", exact: true }).click();
+  await page.getByRole("button", { name: "アイコンを設定する" }).click();
+  await page.getByLabel("人物のアイコン（任意）").setInputFiles({
+    name: "npc.png",
+    mimeType: "image/png",
+    buffer: image,
+  });
+  const uploading = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(iconUrl) && response.request().method() === "PUT",
+  );
+  await page.getByRole("button", { name: "画像を保存する" }).click();
+  const uploaded = await uploading;
+  expect(uploaded.status()).toBe(200);
+  const { image: icon } = await uploaded.json();
+  expect(icon).toMatch(/^data:image\/webp;base64,/);
+  await expect(page.getByText("アイコンを保存しました。")).toBeVisible();
+  expect((await access.botStatus(admin, world, actor)).characters).toEqual(
+    expect.arrayContaining([expect.objectContaining({ actorId: npc, icon })]),
+  );
+  expect(
+    (
+      await auth.operations.execute(
+        admin,
+        randomUUID(),
+        {
+          operation: "npcs.read",
+          worldId: world,
+        },
+        { players: access.players },
+      )
+    ).items,
+  ).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ actorId: npc, controller: "server" }),
+    ]),
+  );
   await page.getByLabel("操作を選択").selectOption("promotionPolicy.put");
   await page.getByLabel("世界ID", { exact: true }).fill(world);
   await page

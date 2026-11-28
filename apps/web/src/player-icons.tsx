@@ -159,15 +159,17 @@ export function IconPicker({
 
 export function IconEditor({
   world,
-  player,
+  character,
+  npc = false,
   icon,
 }: {
   world: string;
-  player: string;
+  character: string;
+  npc?: boolean;
   icon?: string | null | undefined;
 }) {
   const client = useQueryClient();
-  const key = iconDraftKey(world, player);
+  const key = iconDraftKey(world, npc ? `npc:${character}` : character);
   const [image, setImage] = useState<string | null>();
   const [reading, setReading] = useState(false);
   const [busy, setBusy] = useState(false),
@@ -180,10 +182,17 @@ export function IconEditor({
       setSaved(false);
       try {
         await iconDraft(key, value);
-        await api.PUT("/api/worlds/{id}/players/{playerId}/icon", {
-          params: { path: { id: world, playerId: player } },
-          body: { image: value },
-        });
+        const body = { image: value };
+        if (npc)
+          await api.PUT("/api/worlds/{id}/npcs/{actorId}/icon", {
+            params: { path: { id: world, actorId: character } },
+            body,
+          });
+        else
+          await api.PUT("/api/worlds/{id}/players/{playerId}/icon", {
+            params: { path: { id: world, playerId: character } },
+            body,
+          });
         await iconDraft(key, null);
         setImage(undefined);
         setSaved(true);
@@ -196,7 +205,7 @@ export function IconEditor({
         setBusy(false);
       }
     },
-    [key, world, player, client],
+    [key, world, character, npc, client],
   );
   useEffect(() => {
     let active = true;
@@ -235,7 +244,7 @@ export function IconEditor({
               ? "画像の登録を再試行する"
               : "画像を保存する"}
         </Button>
-        {(icon || image) && (
+        {(npc || icon || image) && (
           <Button
             variant="outline"
             disabled={busy || reading}
@@ -253,7 +262,8 @@ export function IconEditor({
         <>
           <Problem error={error} />
           <p>
-            参加と以前のアイコンは保持されています。画像を選び直すか、再試行できます。
+            {!npc && "参加と以前のアイコンは保持されています。"}
+            画像を選び直すか、再試行できます。
           </p>
         </>
       )}

@@ -292,22 +292,18 @@ export class WorldAccess {
     }[];
     // Old request journals can contain images. Project names even when replaying one.
     const icons = device
-      ? []
-      : (
-          await this.pool.query<{ actor_id: string; image: string | null }>(
-            `SELECT DISTINCT ON (a.actor_id) a.actor_id,i.image FROM world_access a JOIN world_player_icon i ON i.player_id=a.id WHERE a.construction_id=$1 AND a.actor_id=ANY($2::uuid[]) ORDER BY a.actor_id,a.id`,
-            [world, people.map((p) => p.actorId)],
-          )
-        ).rows;
+      ? null
+      : await this.players.characterIcons(
+          world,
+          people.map((p) => p.actorId),
+        );
     return {
       ...result,
       characters: people.map(({ actorId, name, count }) => ({
         actorId,
         name,
         ...(count !== undefined ? { count } : {}),
-        ...(device
-          ? {}
-          : { icon: icons.find((r) => r.actor_id === actorId)?.image ?? null }),
+        ...(icons ? { icon: icons.get(actorId) ?? null } : {}),
       })),
     };
   }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { InspectionResults } from "./inspection.js";
 import { Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -14,6 +14,7 @@ import { Notice, Problem } from "./presentation.js";
 import { Button } from "./components/ui/button.js";
 import { Textarea } from "./components/ui/textarea.js";
 import { AiParticipationInvitation } from "./ai-participation.js";
+import { IconEditor } from "./player-icons.js";
 import {
   Fields,
   formShape,
@@ -87,9 +88,11 @@ function Expanded({ value }: { value: unknown }) {
 function Data({
   value,
   onUse,
+  rowAction,
 }: {
   value: unknown;
   onUse?: (v: Values) => void;
+  rowAction?: ((v: Values) => ReactNode) | undefined;
 }) {
   if (Array.isArray(value))
     return (
@@ -103,6 +106,7 @@ function Data({
                   この記録を入力に使う
                 </Button>
               )}
+              {rowAction?.(object(v))}
             </article>
           ))
         ) : (
@@ -215,11 +219,14 @@ function Results({
   data,
   operation,
   onUse,
+  npcWorldId,
 }: {
   data: Values;
   operation: Name;
   onUse?: ((v: Values) => void) | undefined;
+  npcWorldId?: string | undefined;
 }) {
+  const [iconTarget, setIconTarget] = useState<string>();
   return (
     <section aria-label="取得結果" className="admin-results">
       <div className="action-footer">
@@ -257,7 +264,37 @@ function Results({
                   ),
                 )}
               />
-              <Data value={data.items} {...(onUse ? { onUse } : {})} />
+              <Data
+                value={data.items}
+                {...(onUse ? { onUse } : {})}
+                rowAction={
+                  npcWorldId
+                    ? (v) => {
+                        const actorId = v.actorId;
+                        if (
+                          v.controller !== "server" ||
+                          typeof actorId !== "string"
+                        )
+                          return null;
+                        return iconTarget === actorId ? (
+                          <IconEditor
+                            key={`${npcWorldId}:${actorId}`}
+                            world={npcWorldId}
+                            character={actorId}
+                            npc
+                          />
+                        ) : (
+                          <Button
+                            variant="outline"
+                            onClick={() => setIconTarget(actorId)}
+                          >
+                            アイコンを設定する
+                          </Button>
+                        );
+                      }
+                    : undefined
+                }
+              />
             </>
           ) : (
             <>
@@ -642,6 +679,9 @@ function OperationForm({
         <Results
           data={data}
           operation={name}
+          npcWorldId={
+            active?.operation === "npcs.read" ? active.worldId : undefined
+          }
           {...(editAfterRead[name] || name === "inspection.history"
             ? {
                 onUse: (v: Values) =>
