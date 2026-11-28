@@ -21,7 +21,9 @@ import { BackupEngine } from "../../infra/production/engine.mjs";
 import { retireApi } from "../../infra/production/rollout.mjs";
 
 test("旧APIの残件を確認し、処理中の申請がある間は停止しない", async (t) => {
-  const warn = t.mock.method(console, "error", () => {});
+  const error = t.mock.method(console, "error", () => {});
+  const info = t.mock.method(console, "log", () => {});
+  const warn = t.mock.method(console, "warn", () => {});
   const calls = [];
   let pending = "2";
   const compose = async (...args) => {
@@ -30,10 +32,34 @@ test("旧APIの残件を確認し、処理中の申請がある間は停止し�
   };
   assert.equal(await retireApi(compose, "api"), false);
   assert.deepEqual(calls, ["ps", "exec"]);
-  assert.match(warn.mock.calls[0].arguments[0], /2 件/);
+  assert.match(
+    error.mock.calls[0].arguments[0],
+    /slot=api status=deferred pending=2/,
+  );
+  pending = "";
+  assert.equal(await retireApi(compose, "api"), false);
+  assert.match(
+    error.mock.calls[1].arguments[0],
+    /slot=api status=deferred 残件/,
+  );
   pending = "ready";
   assert.equal(await retireApi(compose, "api"), true);
-  assert.deepEqual(calls, ["ps", "exec", "ps", "exec", "stop"]);
+  assert.match(info.mock.calls[0].arguments[0], /slot=api status=ready$/);
+  pending = "legacy";
+  assert.equal(await retireApi(compose, "api-next"), true);
+  assert.match(warn.mock.calls[0].arguments[0], /slot=api-next status=legacy/);
+  assert.deepEqual(calls, [
+    "ps",
+    "exec",
+    "ps",
+    "exec",
+    "ps",
+    "exec",
+    "stop",
+    "ps",
+    "exec",
+    "stop",
+  ]);
 });
 
 test("取得を止めた旧保存先でも最後の世代を削除し、pruneの成功後に接続情報を消す", async () => {

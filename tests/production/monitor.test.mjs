@@ -162,6 +162,16 @@ test("未登録の参加要求は同じジョブの停止履歴で判定し、�
         resumes.push(args.id);
         result = {};
         break;
+      case "worldBudgets_read":
+        result = {};
+        break;
+      case "responseLimits_read":
+        result = { calls: 10 };
+        break;
+      case "reports_list":
+      case "npcs_promotions":
+        result = { items: [] };
+        break;
       default:
         throw new Error(`予期しない監視操作: ${name}`);
     }
@@ -196,4 +206,70 @@ test("未登録の参加要求は同じジョブの停止履歴で判定し、�
   );
   assert.equal(baseline.previousStops[resumed.id].source, "worlds.resumeJoin");
   assert.equal(baseline.previousStops[observed.id].source, "job-observation");
+
+  await t.test("費用通知に未精算の予約時刻範囲と経過時間を載せる", async () => {
+    const detected = new Date();
+    t.mock.timers.enable({ apis: ["Date"], now: detected });
+    const minutesAgo = (minutes) =>
+      new Date(detected.getTime() - minutes * 60000).toISOString();
+    await json("state/hourly.json", { since: minutesAgo(60) });
+    execFileSync(
+      "docker",
+      [
+        "exec",
+        "-i",
+        container,
+        "psql",
+        "-U",
+        "monitor",
+        "-d",
+        "monitor",
+        "-v",
+        "ON_ERROR_STOP=1",
+      ],
+      {
+        input: `
+        CREATE TABLE llm_call (
+          created_at timestamptz, state text, delivery text,
+          request jsonb, response jsonb, charged_nano bigint, response_id uuid
+        );
+        INSERT INTO llm_call(created_at,state,delivery,request) VALUES
+          ('${minutesAgo(120)}','pending','reserved','{"role":"world-creation-dice"}'),
+          ('${minutesAgo(113)}','pending','reserved','{"role":"world-creation-dice"}'),
+          ('${minutesAgo(60)}','pending','reserved','{"role":"world-creation-dice"}'),
+          ('${minutesAgo(59)}','pending','reserved','{"role":"world-creation-dice"}'),
+          ('${minutesAgo(90)}','complete','reserved','{"role":"world-creation-dice"}'),
+          ('${minutesAgo(91)}','pending','reserved','{"role":"world-creation-repeat"}');
+      `,
+      },
+    );
+    process.argv = [process.execPath, script, "hourly"];
+    await import(`${pathToFileURL(script).href}?scan=hourly`);
+    const notice = notifications.find((n) => n.kind === "costs");
+    assert.equal(notice.at, detected.toISOString());
+    const [finding] = notice.details.findings;
+    assert.equal(finding.condition, "D:精算されない呼び出し");
+    assert.deepEqual(finding.reservationWindow, {
+      after: minutesAgo(120),
+      through: minutesAgo(60),
+    });
+    assert.deepEqual(
+      finding.groups.map((group) => ({
+        ...group,
+        oldestReservedAt: new Date(group.oldestReservedAt).toISOString(),
+        newestReservedAt: new Date(group.newestReservedAt).toISOString(),
+      })),
+      [
+        {
+          task: "world-creation-dice",
+          delivery: "reserved",
+          calls: 2,
+          oldestReservedAt: minutesAgo(113),
+          newestReservedAt: minutesAgo(60),
+          minAgeMinutes: 60,
+          maxAgeMinutes: 113,
+        },
+      ],
+    );
+  });
 });

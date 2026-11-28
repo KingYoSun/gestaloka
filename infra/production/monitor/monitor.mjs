@@ -562,12 +562,31 @@ async function hourly() {
       AND (charged_nano > 1e9 OR (response->'usage'->>'prompt_tokens')::bigint > 200000)`);
   if (big.length)
     findings.push({ condition: "C:高額・巨大な単発呼び出し", calls: big });
-  const pending = sql(`
-    SELECT request->>'role' AS task, delivery, count(*) AS calls FROM llm_call
-    WHERE state <> 'complete' AND created_at > timestamptz '${since}' - interval '1 hour' AND created_at <= now()-interval '1 hour'
-      AND request->>'role' IS DISTINCT FROM 'world-creation-repeat' GROUP BY 1,2`);
+  const pendingWindow = {
+    after: new Date(Date.parse(since) - 3600000).toISOString(),
+    through: new Date(now.getTime() - 3600000).toISOString(),
+  };
+  const pending = sql(
+    `SELECT request->>'role' AS task, delivery, count(*) AS calls,
+      min(created_at) AS "oldestReservedAt", max(created_at) AS "newestReservedAt",
+      floor(extract(epoch FROM (:'detected'::timestamptz - max(created_at))) / 60) AS "minAgeMinutes",
+      floor(extract(epoch FROM (:'detected'::timestamptz - min(created_at))) / 60) AS "maxAgeMinutes"
+    FROM llm_call
+    WHERE state <> 'complete' AND created_at > :'after'::timestamptz AND created_at <= :'through'::timestamptz
+      AND request->>'role' IS DISTINCT FROM 'world-creation-repeat' GROUP BY 1,2`,
+    "-v",
+    `after=${pendingWindow.after}`,
+    "-v",
+    `through=${pendingWindow.through}`,
+    "-v",
+    `detected=${now.toISOString()}`,
+  );
   if (pending.length)
-    findings.push({ condition: "D:精算されない呼び出し", groups: pending });
+    findings.push({
+      condition: "D:精算されない呼び出し",
+      reservationWindow: pendingWindow,
+      groups: pending,
+    });
   const { calls: limit } = await tool("responseLimits_read");
   const capped = sql(`
     SELECT count(*) AS calls, min(request->>'role') AS task FROM llm_call
