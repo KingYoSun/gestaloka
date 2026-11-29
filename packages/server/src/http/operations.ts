@@ -7,6 +7,7 @@ import {
 } from "../runtime/bot-play.js";
 import type { PromotionProfile } from "../runtime/player-tools.js";
 import { RuntimeMonitor } from "../runtime/monitor.js";
+import { NpcOrchestrator } from "../runtime/npc-orchestrator.js";
 import { Backups } from "../runtime/backups.js";
 import { McpAuthorization, type McpPrincipal } from "./mcp.js";
 import { McpOrigin, type McpPermission } from "./mcp-origin.js";
@@ -694,10 +695,7 @@ export class Operations {
       typeof input.query.worldId === "string"
     )
       worldId = input.query.worldId;
-    if (
-      ["jobs.read", "jobs.resume"].includes(input.operation) &&
-      "kind" in input
-    ) {
+    if (input.operation === "jobs.read" || input.operation === "jobs.resume") {
       if (input.kind === "construction") worldId = input.id;
       else
         worldId = (
@@ -1039,6 +1037,52 @@ export class Operations {
             )
           ).rows,
         };
+      case "npcs.tasks.list":
+        return this.#access(context).botPlay.npcWork.list(db, input);
+      case "npcs.memory.read":
+        return this.#access(context).botPlay.npcWork.memory(
+          db,
+          {
+            world_id: input.worldId,
+            actor_id: input.actorId,
+          },
+          input.query,
+        );
+      case "npcs.guidelines.read":
+        return this.#access(context).botPlay.npcWork.guidelines(db, {
+          world_id: input.worldId,
+          actor_id: input.actorId,
+        });
+      case "npcs.tasks.put":
+      case "npcs.memory.put":
+      case "npcs.guidelines.put": {
+        await RuntimeControl.check(db, {}, true);
+        await db.query(
+          "SELECT pg_advisory_xact_lock(hashtextextended($1,225))",
+          [input.worldId],
+        );
+        const work = this.#access(context).botPlay.npcWork;
+        const scope = { world_id: input.worldId, actor_id: input.actorId };
+        if (input.operation === "npcs.tasks.put")
+          return work.taskCommand(
+            db,
+            input.worldId,
+            input.actorId,
+            actor!,
+            requestId,
+            input.command,
+          );
+        if (input.operation === "npcs.memory.put")
+          return work.seedMemory(db, scope, actor!, requestId, input.entry);
+        return work.setGuidelines(
+          db,
+          scope,
+          actor!,
+          requestId,
+          input.guidelines,
+          input.expectedVersion,
+        );
+      }
       case "npcs.put": {
         const play = this.#access(context).botPlay,
           world = await play.world(input.worldId, db);
@@ -1077,13 +1121,15 @@ export class Operations {
           );
         await requireMember(db, user);
         await db.query(
-          "INSERT INTO bot_npc(world_id,actor_id,controller,user_id,assignment_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT(world_id,actor_id) DO UPDATE SET controller=$3,user_id=$4,assignment_id=$5",
+          "INSERT INTO bot_npc(world_id,actor_id,controller,user_id,assignment_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT(world_id,actor_id) DO UPDATE SET controller=$3,user_id=$4,assignment_id=$5,work_claim=NULL,work_until=NULL",
           [input.worldId, input.actorId, input.controller, user, requestId],
         );
         await db.query(
           "INSERT INTO world_controlled_actor(world_id,actor_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
           [world.id, input.actorId],
         );
+        if (input.controller === "server")
+          await NpcOrchestrator.wake(db, input.worldId, [input.actorId]);
         if (input.controller === "bot") {
           const subject = derivedId(
             `npc:${input.worldId}:${input.actorId}:${user}`,

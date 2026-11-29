@@ -9,6 +9,7 @@ import type {
 } from "@gestaloka/contracts";
 import { AccessError } from "../http/access.js";
 import { RuntimeControl } from "./control.js";
+import { NpcOrchestrator } from "./npc-orchestrator.js";
 import { changeScope } from "../world/change-scope.js";
 import {
   assertDirectChanges,
@@ -230,6 +231,22 @@ export class PlayApplications {
       recipients,
       `受領依頼「${share.text}」（申請ID ${id}）があります。未決の申請を確認してください`,
     );
+    await NpcOrchestrator.wake(db, world, recipients);
+  }
+
+  async nextReceipt(db: Db, world: string, actor: string) {
+    const { rows } = await db.query<{
+      id: string;
+      senderId: string;
+      text: string;
+    }>(
+      `SELECT id,sender AS "senderId",share->>'text' AS text
+       FROM play_application WHERE world_id=$1 AND recipients @> ARRAY[$2]::uuid[]
+         AND NOT approved @> ARRAY[$2]::uuid[] AND share IS NOT NULL AND result IS NULL AND deadline>$3
+       ORDER BY deadline,id LIMIT 1`,
+      [world, actor, this.now()],
+    );
+    return rows[0];
   }
 
   async list(db: Db, world: string, context: WorldContext, actor: string) {
@@ -276,6 +293,14 @@ export class PlayApplications {
         [row.sender, ...row.recipients],
         `「${row.share.text}」（申請ID ${row.id}）。${result.message}`,
       );
+    await NpcOrchestrator.event(
+      db,
+      row.world_id,
+      "receipt",
+      row.id,
+      { outcome: result.state, items: result.items },
+      [row.sender, ...row.recipients],
+    );
     return outcome;
   }
 

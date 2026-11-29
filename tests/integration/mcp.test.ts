@@ -135,6 +135,117 @@ const create = async () => {
   return id;
 };
 
+test("運営MCPのNPC指示と管理修正は許可された世界で一度だけ確定する", async () => {
+  const worldId = await create();
+  const otherWorld = await create();
+  const actorId = (await runtime.get(worldId)).actor_id!;
+  const otherActor = (await runtime.get(otherWorld)).actor_id!;
+  await auth.operations.execute(
+    admin,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId,
+      actorId,
+      controller: "server",
+      reason: "試験",
+    },
+    { players: access.players },
+  );
+  const { token } = await delegation(
+    ["npcs.tasks.put", "npcs.tasks.list", "npcs.memory.read", "worlds.edit"],
+    [worldId],
+  );
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const client = new Client({ name: "npc-operator", version: "1" });
+  try {
+    await app.listen({ host: "127.0.0.1", port: 18980 });
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(auth.operations.mcp.resource), {
+        requestInit: { headers: { authorization: `Bearer ${token}` } },
+      }),
+    );
+    const call = (name: string, args: Record<string, unknown>) =>
+      client.callTool({ name, arguments: args });
+    const unpack = (result: Awaited<ReturnType<typeof call>>) => {
+      expect(result.isError).not.toBe(true);
+      return JSON.parse(
+        result.content.find((part) => part.type === "text")!.text,
+      );
+    };
+    const instance = {
+      requestId: randomUUID(),
+      worldId,
+      actorId,
+      reason: "案内の指示",
+      command: {
+        action: "instruct",
+        purpose: "到着した旅人を案内する",
+        completion: "道を伝える",
+      },
+    };
+    expect(unpack(await call("npcs_tasks_put", instance))).toMatchObject({
+      taskId: instance.requestId,
+      version: 1,
+    });
+    expect(unpack(await call("npcs_tasks_put", instance))).toMatchObject({
+      taskId: instance.requestId,
+      version: 1,
+    });
+    expect(
+      unpack(
+        await call("npcs_tasks_list", {
+          requestId: randomUUID(),
+          worldId,
+          actorId,
+        }),
+      ).items,
+    ).toEqual([expect.objectContaining({ id: instance.requestId })]);
+    const denied = await call("npcs_tasks_put", {
+      ...instance,
+      requestId: randomUUID(),
+      worldId: otherWorld,
+      actorId: otherActor,
+    });
+    expect(denied.isError).toBe(true);
+    expect(JSON.stringify(denied.content)).toContain("MCP_TARGET_DENIED");
+    const edit = {
+      requestId: randomUUID(),
+      worldId,
+      at: 0,
+      dependencies: [],
+      reason: "地下の案内所を設ける",
+      changes: {
+        nodes: [{ id: randomUUID(), kind: "existence", text: "地下の案内所" }],
+        edges: [],
+        revisions: [],
+        endEdges: [],
+      },
+    };
+    const edited = unpack(await call("worlds_edit", edit));
+    expect(edited.commitId).toBe(edit.requestId);
+    expect(unpack(await call("worlds_edit", edit))).toEqual(edited);
+    expect(
+      unpack(
+        await call("npcs_memory_read", {
+          requestId: randomUUID(),
+          worldId,
+          actorId,
+          query: { referenceId: edit.changes.nodes[0]!.id },
+        }),
+      ),
+    ).toEqual({ items: [], next: null });
+  } finally {
+    await client.close();
+    await app.close();
+  }
+});
+
 test("MCPの専用ツールが同じ設計図の下書きを再送で再利用し、IDで公開する", async () => {
   const worldId = await create();
   const authorId = (await runtime.get(worldId)).actor_id!;
