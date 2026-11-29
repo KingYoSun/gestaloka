@@ -153,6 +153,12 @@ import {
 import { PlayTeams, type TeamCommand } from "./play-teams.js";
 import { PlayCompanions, type CompanionCommand } from "./play-companions.js";
 import {
+  parsePlaceItemDecision,
+  placeItemPrompt,
+  planPlaceItem,
+  type PlaceItemInput,
+} from "./place-items.js";
+import {
   assertDirectChanges,
   assertPlayScope,
   commitPlayChange,
@@ -298,6 +304,7 @@ type Input = z.infer<typeof PlayCommand> & {
   observe?: ObservationApplication;
   recordObservationId?: string;
   checkStateDescription?: true;
+  placeItem?: PlaceItemInput;
 };
 type VehicleControl = Extract<Input, { command: "vehicle-request-control" }>;
 type VehicleApplication = {
@@ -1286,6 +1293,7 @@ function addState(
     minutes,
     commandRestrictions,
   }: z.infer<z.ZodObject<typeof StateText>>,
+  placeDescriptionOrigin?: string,
 ) {
   const state = derivedId(key);
   const stateId = derivedId(`${state}:content`);
@@ -1298,6 +1306,7 @@ function addState(
     source: person,
     target: state,
     period: { from: at, ...(minutes ? { until: at + minutes * 60000 } : {}) },
+    ...(placeDescriptionOrigin ? { placeDescriptionOrigin } : {}),
     ...(commandRestrictions === undefined ? {} : { commandRestrictions }),
   });
   return stateId;
@@ -11158,11 +11167,50 @@ export class BotPlay {
         outcome.outcome.setting?.fatal
           ? { fatal: outcome.outcome.setting.fatal }
           : {}),
-        items: await this.#itemOutcomes(
-          this.store.context(w.id),
-          input,
-          prior.changes,
-        ),
+        items: input.placeItem
+          ? [outcome.placeItem]
+          : await this.#itemOutcomes(
+              this.store.context(w.id),
+              input,
+              prior.changes,
+            ),
+      };
+    }
+    if (input.placeItem) {
+      const { changes, item } = await planPlaceItem(
+        context,
+        db,
+        actor,
+        w.at,
+        input.placeItem,
+        async (material) =>
+          parsePlaceItemDecision(
+            (
+              await this.#ask(
+                input.requestId,
+                "world-place-item",
+                [
+                  { role: "system", content: placeItemPrompt },
+                  { role: "user", content: JSON.stringify(material) },
+                ],
+                "resolution",
+                parsePlaceItemDecision,
+              )
+            ).content,
+          ),
+      );
+      const outcome = { success: true, placeItem: item };
+      await db.query("UPDATE bot_request SET outcome=$2 WHERE id=$1", [
+        input.requestId,
+        outcome,
+      ]);
+      return {
+        context,
+        changes,
+        at: w.at,
+        recipients: [],
+        items: [item],
+        outcome,
       };
     }
     if (input.observe) {
@@ -13509,9 +13557,14 @@ export class BotPlay {
       )
         continue;
       changes.endEdges.push(relationId);
-      addState(changes, `${key}:place:${relationId}`, edge.source, at, {
-        text,
-      });
+      addState(
+        changes,
+        `${key}:place:${relationId}`,
+        edge.source,
+        at,
+        { text },
+        edge.placeDescriptionOrigin ?? edge.id,
+      );
     }
   }
   // 死亡は復帰として扱う。死亡した人物の、判定で付いた状態と期限のある状態を終え、死亡を確定した
@@ -14651,6 +14704,15 @@ export class BotPlay {
         operations: [{ type: "remove", id: action.itemId }],
       };
     if (action.type === "generate") {
+      if ("placeItem" in action)
+        return {
+          ...common,
+          command: "update",
+          text: "場所の描写から現物を確認する",
+          placeItem: action.placeItem,
+          // 同時に確定した物も参照できるよう、説明と所在の依存版は計画で読む。
+          dependencies: [],
+        };
       const grants = action.plans.flatMap(({ operation }) =>
         operation.type === "grant" ? [operation] : [],
       );
@@ -15147,7 +15209,9 @@ export class BotPlay {
         : submitted;
     // 本人の技能だけを扱う生成案は受付時に判別できる。混在案は受領の有無を計画で確かめる。
     const plans =
-      submitted.command === "apply" && submitted.action.type === "generate"
+      submitted.command === "apply" &&
+      submitted.action.type === "generate" &&
+      "plans" in submitted.action
         ? submitted.action.plans
         : [];
     const skillRequest = skillDevelopment(
@@ -15220,18 +15284,32 @@ export class BotPlay {
       ).rows[0]?.assignment_id !== expectedAssignment
     )
       reject("NPC_CONTROLLER_CHANGED", "NPCの操作担当が変わりました");
-    const execute = (owner?: string) =>
-      this.#executeCommand(
-        world,
-        actor,
-        input,
-        user,
-        expectedAssignment,
-        connectionId,
-        owner,
-        expectedSp,
-        choice,
-      );
+    const execute = async (owner?: string) => {
+      const run = () =>
+        this.#executeCommand(
+          world,
+          actor,
+          input,
+          user,
+          expectedAssignment,
+          connectionId,
+          owner,
+          expectedSp,
+          choice,
+        );
+      try {
+        return await run();
+      } catch (error) {
+        if (
+          !input.placeItem ||
+          !(error instanceof AccessError) ||
+          error.code !== "WORLD_CHANGED"
+        )
+          throw error;
+        // 確定した申請があれば、次の計画はその物品IDを参照する。
+        return run();
+      }
+    };
     let active = await this.#activeAdjudication(this.pool, world, actor);
     const drawCommand = input.command === "draw" || isDrawConfiguration(input);
     const adjudicated =
@@ -16933,6 +17011,8 @@ export class BotPlay {
                       ? `自分のcompanionとして同行してほしいと申請する。「${input.text}」`
                       : (input.text ?? "")
                     : "";
+              if (input.placeItem)
+                entryText = `「${plan.items![0]!.label}」を現在地で確認した。`;
               if (
                 plan.boardings?.length &&
                 !(await this.store.receipt(w.id, input.requestId))
@@ -17208,6 +17288,9 @@ export class BotPlay {
                   commitId: receipt.commitId,
                   ...(locateMessage
                     ? { action: { message: locateMessage } }
+                    : {}),
+                  ...(input.placeItem
+                    ? { action: { message: entryText } }
                     : {}),
                   ...confirmedObservation(receipt.changes, input.requestId),
                   ...plan.vehicleResult,

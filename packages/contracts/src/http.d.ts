@@ -3663,6 +3663,23 @@ export interface paths {
                             waitMinutes?: number;
                         } | {
                             /** @enum {string} */
+                            type: "generate";
+                            placeItem: {
+                                /**
+                                 * Format: uuid
+                                 * @description 現在地の説明を指す状態の関係ID
+                                 */
+                                relationId: string;
+                                /** @description 描写のどの物を何に使いたいか */
+                                text: string;
+                                /**
+                                 * Format: uuid
+                                 * @description 対応する現物がすでに分かる場合の物品ID
+                                 */
+                                itemId?: string;
+                            };
+                        } | {
+                            /** @enum {string} */
                             type: "rename";
                             /** Format: uuid */
                             targetId: string;
@@ -4791,6 +4808,23 @@ export interface paths {
                                 };
                             }[];
                             waitMinutes?: number;
+                        } | {
+                            /** @enum {string} */
+                            type: "generate";
+                            placeItem: {
+                                /**
+                                 * Format: uuid
+                                 * @description 現在地の説明を指す状態の関係ID
+                                 */
+                                relationId: string;
+                                /** @description 描写のどの物を何に使いたいか */
+                                text: string;
+                                /**
+                                 * Format: uuid
+                                 * @description 対応する現物がすでに分かる場合の物品ID
+                                 */
+                                itemId?: string;
+                            };
                         } | {
                             /** @enum {string} */
                             type: "rename";
@@ -5972,6 +6006,12 @@ export interface paths {
                                                 };
                                                 count: number;
                                             };
+                                            placeItemReferences?: {
+                                                quote: string;
+                                                /** Format: uuid */
+                                                itemId: string;
+                                                label: string;
+                                            }[];
                                             /** @description 本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ */
                                             viewers?: "all" | string[];
                                         } | {
@@ -6157,6 +6197,12 @@ export interface paths {
                                                 };
                                                 count: number;
                                             };
+                                            placeItemReferences?: {
+                                                quote: string;
+                                                /** Format: uuid */
+                                                itemId: string;
+                                                label: string;
+                                            }[];
                                             /** @description 本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ */
                                             viewers?: "all" | string[];
                                         } | {
@@ -6266,6 +6312,8 @@ export interface paths {
                                                 /** @enum {boolean} */
                                                 affectsMovement?: true;
                                             };
+                                            /** Format: uuid */
+                                            placeDescriptionOrigin?: string;
                                             commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
                                         }[];
                                         endEdges: string[];
@@ -9646,6 +9694,12 @@ export interface paths {
                                         };
                                         count: number;
                                     };
+                                    placeItemReferences?: {
+                                        quote: string;
+                                        /** Format: uuid */
+                                        itemId: string;
+                                        label: string;
+                                    }[];
                                     /** @description 本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ */
                                     viewers?: "all" | string[];
                                 } | {
@@ -9831,6 +9885,12 @@ export interface paths {
                                         };
                                         count: number;
                                     };
+                                    placeItemReferences?: {
+                                        quote: string;
+                                        /** Format: uuid */
+                                        itemId: string;
+                                        label: string;
+                                    }[];
                                     /** @description 本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ */
                                     viewers?: "all" | string[];
                                 } | {
@@ -9940,6 +10000,8 @@ export interface paths {
                                         /** @enum {boolean} */
                                         affectsMovement?: true;
                                     };
+                                    /** Format: uuid */
+                                    placeDescriptionOrigin?: string;
                                     commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
                                 }[];
                                 endEdges: string[];
