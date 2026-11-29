@@ -105,6 +105,9 @@ import {
   readBelongings,
   readJudgmentScope,
   readItemDescription,
+  readItemText,
+  turnTextLimit,
+  withItemTexts,
   type DescriptionCursor,
   readInventoryContents,
   visibleTo,
@@ -162,6 +165,12 @@ import {
 } from "./storage-transfers.js";
 import { PlayTeams, type TeamCommand } from "./play-teams.js";
 import { PlayCompanions, type CompanionCommand } from "./play-companions.js";
+import {
+  parsePlaceItemDecision,
+  placeItemPrompt,
+  planPlaceItem,
+  type PlaceItemInput,
+} from "./place-items.js";
 import {
   assertDirectChanges,
   assertPlayScope,
@@ -308,6 +317,7 @@ type Input = z.infer<typeof PlayCommand> & {
   observe?: ObservationApplication;
   recordObservationId?: string;
   checkStateDescription?: true;
+  placeItem?: PlaceItemInput;
 };
 type VehicleControl = Extract<Input, { command: "vehicle-request-control" }>;
 type VehicleApplication = {
@@ -1220,6 +1230,7 @@ const observationPrompt =
   "指定されたobserverIdの人物がtargetIdの対象を、申請文textの方法で調べる。JSON {successThrough:整数,thresholdBasis:根拠の一文,observation:文字列} を返す。" +
   "observationは、ダイスが成功して観察を終えた場面で、観察者が何を知覚したかをそのままプレイヤーへ伝える本文。観察者が実際に見分けた特徴や手がかりを、既に起きたこととして1200文字以内で書く。" +
   "既存の記録に結果がなくても、世界の記録と両立し、その場と方法で知覚できる具体的な特徴は今回の観察結果として定める。条件ごとの一般論、調べ方の説明、申請文の言い換えで結果を代用しない。" +
+  "観察対象に関わる資料でexperiencedByがobserverIdと一致するものは、本人がすでに知る経緯。今回の手がかりの解釈に関わるときは、その経緯と今初めて見分けた特徴を書き分ける。" +
   "方法に限界があるときも、その場で何が見えたか、何が観察を妨げたかを具体的に示す。知覚した特徴、本人が伝えたこと、そこから推測する原因を区別し、観察で届かない原因や他者の内心は断定しない。";
 
 function recordActionExperience(
@@ -1299,6 +1310,7 @@ function addState(
     minutes,
     commandRestrictions,
   }: z.infer<z.ZodObject<typeof StateText>>,
+  placeDescriptionOrigin?: string,
 ) {
   const state = derivedId(key);
   const stateId = derivedId(`${state}:content`);
@@ -1311,6 +1323,7 @@ function addState(
     source: person,
     target: state,
     period: { from: at, ...(minutes ? { until: at + minutes * 60000 } : {}) },
+    ...(placeDescriptionOrigin ? { placeDescriptionOrigin } : {}),
     ...(commandRestrictions === undefined ? {} : { commandRestrictions }),
   });
   return stateId;
@@ -1415,6 +1428,8 @@ type JudgmentScope = {
   places: string[];
   queries: string[];
   references?: string[];
+  // 観察の対象と観察者。対象が持つ品の成立時の文を資料に含める。
+  observed?: { target: string; viewer: string };
   ranks: Map<string, number>;
   scoped: boolean;
 };
@@ -2714,12 +2729,29 @@ export class BotPlay {
             );
             return;
           }
+          const context = this.store.context(world.id);
           const self = await this.search(npc.world_id, npc.actor_id, {
               kind: "self",
             }),
             nearby = await this.search(npc.world_id, npc.actor_id, {
               kind: "surroundings",
             });
+          const { belongings } = self.material as {
+            belongings: {
+              items: {
+                id: string;
+                since: number;
+                text?: { truncated?: true };
+              }[];
+            };
+          };
+          belongings.items = await withItemTexts(
+            context,
+            npc.actor_id,
+            belongings.items,
+            this.now().getTime(),
+          );
+          const memos = await this.#npcMemos(context, npc.actor_id);
           const member = current.data.members.find(
             (m) => m.actorId === npc.actor_id,
           )!;
@@ -2945,6 +2977,9 @@ export class BotPlay {
               ),
               requests: orderRequests,
             },
+            belongings.items.flatMap((item) =>
+              item.text?.truncated ? [item.id] : [],
+            ),
           );
           const readChoice = (raw: string) => {
             const { work: updates, ...value } = z
@@ -2954,6 +2989,7 @@ export class BotPlay {
               .parse(parseOutput(raw));
             // Previously saved completions contain only the command.
             const plan = operations.read(value);
+            if (plan?.readItem) return { plan, updates };
             const action = commands.parse({
               ...(plan?.action ?? (value as object)),
               requestId,
@@ -2992,7 +3028,7 @@ export class BotPlay {
             {
               role: "system",
               content:
-                'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。目的が続いても、了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにofferIdとstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。pendingOffersにある同じ申し出は繰り返しません。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。goalには自分の現在の目的またはnullを入れます。通常の手番で新しい目的を選んだら、この手番を含め、何回の本人手番を使うかを正の整数goalTurnsで決めます。同じ目的を続けている間は、言い換えた場合もgoalTurnsを省きます。expiredGoalには期限を使い切って終了した目的が入ります。これまでに分かったことを踏まえ、次に達成したい結果が変わる場合は、新しいgoalとgoalTurnsを決めます。同じ結果を目指す目的の延長はできません。言い換えや手段だけの変更も延長にあたります。新しい目的がなければgoalをnullにして、状況に合う操作を選びます。以前からの目的に残り手番数がまだなければ、通常の手番で続けるときにgoalTurnsを決めます。受領への返答では目的を更新しません。選ぶ操作が成功すれば現在の目的を達成する場合は、その目的をgoalに入れたままcompletesGoalをtrueにします。報告で目的を達成するには、目的で求めた内容が報告に含まれ、相手に届く必要があります。求めた情報が見つからず、その経緯を伝えるだけの場合や、報告が別の目的の途中の一手の場合はcompletesGoalをfalseにします。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。出力は {"operation":"操作名","args":引数} のJSONだけ。',
+                'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。目的が続いても、了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにofferIdとstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。pendingOffersにある同じ申し出は繰り返しません。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。goalには自分の現在の目的またはnullを入れます。通常の手番で新しい目的を選んだら、この手番を含め、何回の本人手番を使うかを正の整数goalTurnsで決めます。同じ目的を続けている間は、言い換えた場合もgoalTurnsを省きます。expiredGoalには期限を使い切って終了した目的が入ります。これまでに分かったことを踏まえ、次に達成したい結果が変わる場合は、新しいgoalとgoalTurnsを決めます。同じ結果を目指す目的の延長はできません。言い換えや手段だけの変更も延長にあたります。新しい目的がなければgoalをnullにして、状況に合う操作を選びます。以前からの目的に残り手番数がまだなければ、通常の手番で続けるときにgoalTurnsを決めます。受領への返答では目的を更新しません。選ぶ操作が成功すれば現在の目的を達成する場合は、その目的をgoalに入れたままcompletesGoalをtrueにします。報告で目的を達成するには、目的で求めた内容が報告に含まれ、相手に届く必要があります。求めた情報が見つからず、その経緯を伝えるだけの場合や、報告が別の目的の途中の一手の場合はcompletesGoalをfalseにします。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。出力は {"operation":"操作名","args":引数} のJSONだけ。',
             },
             {
               role: "user",
@@ -3080,6 +3116,7 @@ export class BotPlay {
                   : (remaining ?? undefined),
                 pendingOffers,
                 settledExchanges,
+                memos: memos.length ? memos : undefined,
                 guidelines: claim.guidelines,
                 tasks: workContext,
                 ...(orderRequests.length && {
@@ -3166,12 +3203,7 @@ export class BotPlay {
                   },
                 );
           const look = recall.safeParse(parseOutput(completion.content));
-          const {
-            plan,
-            action: command,
-            updates,
-            orderAction,
-          } = readChoice(
+          let chosen = readChoice(
             look.success
               ? (
                   await this.#ask(
@@ -3200,6 +3232,45 @@ export class BotPlay {
                 ).content
               : completion.content,
           );
+          // 品の続きを読む選択は世界に出さず、読んだ本文を添えて選び直させる。
+          for (let reads = 0; chosen.plan?.readItem; reads++) {
+            const read = chosen.plan.readItem;
+            chosen = readChoice(
+              (
+                await this.#ask(
+                  derivedId(`${requestId}:item-text${reads || ""}`),
+                  "world-server-npc",
+                  [
+                    ...messages,
+                    {
+                      role: "user",
+                      content: JSON.stringify({
+                        itemText: {
+                          ...read,
+                          text:
+                            (await readItemText(
+                              context,
+                              npc.actor_id,
+                              read.itemId,
+                              this.now().getTime(),
+                              undefined,
+                              read.offset,
+                              read.page,
+                            )) ?? null,
+                        },
+                        instruction:
+                          "品の続きを読んだ。さらに続きを読むか、ゲーム操作を選ぶ。",
+                      }),
+                    },
+                  ],
+                  "default",
+                  readChoice,
+                )
+              ).content,
+            );
+          }
+          const { plan, updates, orderAction } = chosen;
+          const command = chosen.action!;
           if (plan?.orderLookup && command.command === "say") {
             const { customerId, itemLabel } = plan.orderLookup;
             const [found] = await this.npcWork.customerOrders(
@@ -3296,6 +3367,31 @@ export class BotPlay {
       world.id,
       npc.user_id,
     );
+  }
+  // 本人が参加しているメモ。新しい順に、1手番の字数の上限まで渡す。
+  async #npcMemos(context: WorldContext, actor: string) {
+    const memos = [];
+    let room = turnTextLimit;
+    for (const edge of (await context.relations(actor, "has", "out", latest))
+      .filter((edge) => !edge.role)
+      .sort((x, y) => y.period.from - x.period.from)) {
+      if (room <= 0) break;
+      const node = await context.node(edge.target);
+      if (node?.kind !== "script" || node.type !== "memo") continue;
+      memos.push({
+        id: node.id,
+        text: node.text.slice(0, room),
+        ...(node.text.length > room ? { truncated: true } : {}),
+        since: edge.period.from,
+        participants: await Promise.all(
+          (await context.relations(node.id, "has", "in", latest))
+            .filter((e) => !e.role)
+            .map(async (e) => (await context.node(e.source))?.text ?? "人物"),
+        ),
+      });
+      room -= node.text.length;
+    }
+    return memos;
   }
   async #differentNpcGoal(
     requestId: string,
@@ -4218,7 +4314,15 @@ export class BotPlay {
       this.#states(context, actor),
     ]);
     return {
-      belongings,
+      belongings: {
+        ...belongings,
+        items: await withItemTexts(
+          context,
+          actor,
+          belongings.items,
+          this.now().getTime(),
+        ),
+      },
       states: states.map(({ node }) => node?.text).filter(Boolean),
     };
   }
@@ -8840,16 +8944,55 @@ export class BotPlay {
         )
       ).rows[0];
     let previous = await find(key);
+    let after: Set<string> | undefined;
+    const matchesFacts = (failure: Pick<FailedCreation, "facts" | "text">) => {
+      // 判定資料の並びやJSONのキー順は、試みの条件を変えない。
+      const before = new Set(failure.facts.map(canonical));
+      const current = attempt.history?.recentAttempts;
+      const saved = failure.facts.find(
+        (fact): fact is CreationHistory =>
+          !!fact && typeof fact === "object" && "recentAttempts" in fact,
+      );
+      if (!!saved !== !!current) return false;
+      if (saved && current) {
+        before.delete(canonical(saved));
+        if (canonical(saved.recentAttempts) !== canonical(current)) {
+          const visible = current[actor] ?? [];
+          const last = visible[0];
+          // 旧記録には抽選の識別子がないため、そのときの申請文と照合する。
+          const sameRoll = saved.failureId
+            ? saved.failureId === latestAttemptId
+            : last?.action.normalize("NFKC").trim() ===
+              attemptAction(failure.text);
+          if (!sameRoll || !last || last.success) return false;
+          // この失敗を先頭に加えた場合の履歴と比較し、件数上限で押し出される末尾も考慮する。
+          const expected = {
+            ...saved.recentAttempts,
+            [actor]: [last, ...(saved.recentAttempts[actor] ?? [])].slice(
+              0,
+              visible.length,
+            ),
+          };
+          if (canonical(expected) !== canonical(current)) return false;
+        }
+      }
+      after ??= new Set(facts.map(canonical));
+      return (
+        before.size === after.size &&
+        [...after].every((fact) => before.has(fact))
+      );
+    };
     if (!previous && model.decision) {
-      const { rows } = await this.pool.query<{
-        text: string;
-        text_key: string;
-      }>(
-        `SELECT text,text_key FROM bot_creation_failure
+      const { rows } = await this.pool.query<
+        Pick<FailedCreation, "facts" | "text"> & { text_key: string }
+      >(
+        `SELECT text,text_key,facts FROM bot_creation_failure
          WHERE world_id=$1 AND actor_id=$2 AND scope=$3
          ORDER BY recorded_at DESC LIMIT ${historyLimit}`,
         values,
       );
+      // 候補が残るときは全件を元の順で照合し、モデルが最初に選んだ失敗を再確認する。
+      if (!rows.some(matchesFacts)) return;
       const index = await this.#sameAttempt(
         requestId,
         "world-creation-repeat",
@@ -8858,43 +9001,7 @@ export class BotPlay {
       );
       if (index !== undefined) previous = await find(rows[index]!.text_key);
     }
-    if (!previous) return;
-    // 判定資料の並びやJSONのキー順は、試みの条件を変えない。
-    const before = new Set(previous.facts.map(canonical));
-    const after = new Set(facts.map(canonical));
-    const current = attempt.history?.recentAttempts;
-    const saved = previous.facts.find(
-      (fact): fact is CreationHistory =>
-        !!fact && typeof fact === "object" && "recentAttempts" in fact,
-    );
-    if (!!saved !== !!current) return;
-    if (saved && current) {
-      before.delete(canonical(saved));
-      if (canonical(saved.recentAttempts) !== canonical(current)) {
-        const visible = current[actor] ?? [];
-        const last = visible[0];
-        // 旧記録には抽選の識別子がないため、そのときの申請文と照合する。
-        const sameRoll = saved.failureId
-          ? saved.failureId === latestAttemptId
-          : last?.action.normalize("NFKC").trim() ===
-            attemptAction(previous.text);
-        if (!sameRoll || !last || last.success) return;
-        // この失敗を先頭に加えた場合の履歴と比較し、件数上限で押し出される末尾も考慮する。
-        const expected = {
-          ...saved.recentAttempts,
-          [actor]: [last, ...(saved.recentAttempts[actor] ?? [])].slice(
-            0,
-            visible.length,
-          ),
-        };
-        if (canonical(expected) !== canonical(current)) return;
-      }
-    }
-    if (
-      before.size !== after.size ||
-      [...after].some((fact) => !before.has(fact))
-    )
-      return;
+    if (!previous || !matchesFacts(previous)) return;
     const factors = previous.factors?.[factorField];
     return {
       setting: previous.setting,
@@ -9505,6 +9612,14 @@ export class BotPlay {
                   op.type === "learn" ? (op.consumeSkillIds ?? []) : [],
                 ),
               ]),
+              ...(observe
+                ? {
+                    observed: {
+                      target: observe.targetId,
+                      viewer: observe.observerId ?? actor,
+                    },
+                  }
+                : {}),
               ranks: new Map<string, number>(),
               scoped: false,
               places: (
@@ -9577,7 +9692,10 @@ export class BotPlay {
             [actor, ...judgment.places],
             fresh.map((p, i) => ({
               text: p.text,
-              effect: p.changes,
+              effect:
+                observe && (observe.observerId ?? actor) === actor
+                  ? { observerId: actor, targetId: observe.targetId }
+                  : p.changes,
               ...(material[i]!.learning?.some((op) => op.person === actor) ||
               factClaim[i] !== undefined
                 ? { practiceWorld: world }
@@ -10739,6 +10857,25 @@ export class BotPlay {
           readScoped,
         )
       : undefined;
+    // 品に書かれた内容は、成立時の持つ関係の文にある。観察の対象が持つ品は、IDで指さなくても
+    // その文が届くよう資料の対象に加える。登録された保管先の中身は外から見えないので加えない。
+    const shown = judgment?.observed
+      ? (judgmentBelongings!.get(judgment.observed.target)?.items ?? [])
+      : [];
+    if (
+      shown.length &&
+      !(
+        await context.relations(judgment!.observed!.target, "has", "in", latest)
+      ).some((edge) => edge.role === "use")
+    )
+      for (const [id, node] of await context.nodes(
+        shown.map((item) => item.id),
+        true,
+      ))
+        if (visibleTo(node, judgment!.observed!.viewer, true)) {
+          wanted.add(id);
+          nodes!.set(id, node);
+        }
     const judgmentAt = this.now().getTime();
     const stateEdges = judgment
       ? await readScoped(wanted, "status", judgmentAt)
@@ -11036,10 +11173,12 @@ export class BotPlay {
       const unique = new Map(
         rows.map((row) => [row.state?.ref ?? row.id, row]),
       );
-      for (const id of semantic[index]!) {
-        if (unique.has(id)) continue;
-        unique.set(id, { id, sharedReferences: [] });
-        ranks.set(id, 1);
+      for (const hit of semantic[index]!) {
+        const row = typeof hit === "string" ? { id: hit } : hit;
+        const key = typeof hit === "string" ? hit : hit.state.ref;
+        if (unique.has(key)) continue;
+        unique.set(key, { ...row, sharedReferences: [] });
+        ranks.set(row.id, 1);
       }
       return [...unique.values()];
     });
@@ -11625,11 +11764,50 @@ export class BotPlay {
         outcome.outcome.setting?.fatal
           ? { fatal: outcome.outcome.setting.fatal }
           : {}),
-        items: await this.#itemOutcomes(
-          this.store.context(w.id),
-          input,
-          prior.changes,
-        ),
+        items: input.placeItem
+          ? [outcome.placeItem]
+          : await this.#itemOutcomes(
+              this.store.context(w.id),
+              input,
+              prior.changes,
+            ),
+      };
+    }
+    if (input.placeItem) {
+      const { changes, item } = await planPlaceItem(
+        context,
+        db,
+        actor,
+        w.at,
+        input.placeItem,
+        async (material) =>
+          parsePlaceItemDecision(
+            (
+              await this.#ask(
+                input.requestId,
+                "world-place-item",
+                [
+                  { role: "system", content: placeItemPrompt },
+                  { role: "user", content: JSON.stringify(material) },
+                ],
+                "resolution",
+                parsePlaceItemDecision,
+              )
+            ).content,
+          ),
+      );
+      const outcome = { success: true, placeItem: item };
+      await db.query("UPDATE bot_request SET outcome=$2 WHERE id=$1", [
+        input.requestId,
+        outcome,
+      ]);
+      return {
+        context,
+        changes,
+        at: w.at,
+        recipients: [],
+        items: [item],
+        outcome,
       };
     }
     if (input.observe) {
@@ -13976,9 +14154,14 @@ export class BotPlay {
       )
         continue;
       changes.endEdges.push(relationId);
-      addState(changes, `${key}:place:${relationId}`, edge.source, at, {
-        text,
-      });
+      addState(
+        changes,
+        `${key}:place:${relationId}`,
+        edge.source,
+        at,
+        { text },
+        edge.placeDescriptionOrigin ?? edge.id,
+      );
     }
   }
   // 死亡は復帰として扱う。死亡した人物の、判定で付いた状態と期限のある状態を終え、死亡を確定した
@@ -15118,6 +15301,15 @@ export class BotPlay {
         operations: [{ type: "remove", id: action.itemId }],
       };
     if (action.type === "generate") {
+      if ("placeItem" in action)
+        return {
+          ...common,
+          command: "update",
+          text: "場所の描写から現物を確認する",
+          placeItem: action.placeItem,
+          // 同時に確定した物も参照できるよう、説明と所在の依存版は計画で読む。
+          dependencies: [],
+        };
       const grants = action.plans.flatMap(({ operation }) =>
         operation.type === "grant" ? [operation] : [],
       );
@@ -15614,7 +15806,9 @@ export class BotPlay {
         : submitted;
     // 本人の技能だけを扱う生成案は受付時に判別できる。混在案は受領の有無を計画で確かめる。
     const plans =
-      submitted.command === "apply" && submitted.action.type === "generate"
+      submitted.command === "apply" &&
+      submitted.action.type === "generate" &&
+      "plans" in submitted.action
         ? submitted.action.plans
         : [];
     const skillRequest = skillDevelopment(
@@ -15687,18 +15881,32 @@ export class BotPlay {
       ).rows[0]?.assignment_id !== expectedAssignment
     )
       reject("NPC_CONTROLLER_CHANGED", "NPCの操作担当が変わりました");
-    const execute = (owner?: string) =>
-      this.#executeCommand(
-        world,
-        actor,
-        input,
-        user,
-        expectedAssignment,
-        connectionId,
-        owner,
-        expectedSp,
-        choice,
-      );
+    const execute = async (owner?: string) => {
+      const run = () =>
+        this.#executeCommand(
+          world,
+          actor,
+          input,
+          user,
+          expectedAssignment,
+          connectionId,
+          owner,
+          expectedSp,
+          choice,
+        );
+      try {
+        return await run();
+      } catch (error) {
+        if (
+          !input.placeItem ||
+          !(error instanceof AccessError) ||
+          error.code !== "WORLD_CHANGED"
+        )
+          throw error;
+        // 確定した申請があれば、次の計画はその物品IDを参照する。
+        return run();
+      }
+    };
     let active = await this.#activeAdjudication(this.pool, world, actor);
     const drawCommand = input.command === "draw" || isDrawConfiguration(input);
     const adjudicated =
@@ -17433,6 +17641,8 @@ export class BotPlay {
                       ? `自分のcompanionとして同行してほしいと申請する。「${input.text}」`
                       : (input.text ?? "")
                     : "";
+              if (input.placeItem)
+                entryText = `「${plan.items![0]!.label}」を現在地で確認した。`;
               if (
                 plan.boardings?.length &&
                 !(await this.store.receipt(w.id, input.requestId))
@@ -17708,6 +17918,9 @@ export class BotPlay {
                   commitId: receipt.commitId,
                   ...(locateMessage
                     ? { action: { message: locateMessage } }
+                    : {}),
+                  ...(input.placeItem
+                    ? { action: { message: entryText } }
                     : {}),
                   ...confirmedObservation(receipt.changes, input.requestId),
                   ...plan.vehicleResult,

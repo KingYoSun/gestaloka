@@ -578,9 +578,17 @@ async function fit(
   let includedHoldingNote = false;
   // Give one verified practice room after required facts even when acquisition
   // notes used both decision calls. It still has to fit the packet budget.
+  const practiceStrength = (candidate: Candidate) => {
+    const score = answers.get(candidate);
+    return score ? strength(score) : 0;
+  };
   const practice = rated
     .filter(({ candidate }) => record(candidate.evidence).confirmedAction)
-    .sort((a, b) => b.matches - a.matches)[0]?.candidate;
+    .sort(
+      (a, b) =>
+        practiceStrength(b.candidate) - practiceStrength(a.candidate) ||
+        b.matches - a.matches,
+    )[0]?.candidate;
   const ordered = rated
     .map((row) => {
       const score = answers.get(row.candidate);
@@ -718,6 +726,14 @@ function shortlist(
       const shared = array(record(row.evidence).sharedReferences);
       const targetState =
         row.kind === "state" && !!row.owner && row.owner === effect.targetId;
+      const observerExperience =
+        !!effect.observerId &&
+        record(row.evidence).experiencedBy === effect.observerId &&
+        shared.some(
+          (ref) =>
+            record(ref).match === "sameId" &&
+            record(ref).id === effect.targetId,
+        );
       const direct =
         targetState ||
         (row.kind !== "root" && pinned.has(row)) ||
@@ -742,11 +758,12 @@ function shortlist(
               : matches || similarity > 0
                 ? 0.5
                 : 0,
-        facts: targetState
-          ? 1.5
-          : candidate.kind === "basis" || candidate.requestIndex !== undefined
-            ? 0.5
-            : 0,
+        facts:
+          targetState || observerExperience
+            ? 1.5
+            : candidate.kind === "basis" || candidate.requestIndex !== undefined
+              ? 0.5
+              : 0,
         linked: direct || series,
         essential: pinned.has(candidate),
       };

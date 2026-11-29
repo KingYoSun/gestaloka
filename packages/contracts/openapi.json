@@ -9038,6 +9038,49 @@
                               "type": {
                                 "type": "string",
                                 "enum": [
+                                  "generate"
+                                ]
+                              },
+                              "placeItem": {
+                                "type": "object",
+                                "properties": {
+                                  "relationId": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                    "description": "現在地の説明を指す状態の関係ID"
+                                  },
+                                  "text": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "描写のどの物を何に使いたいか"
+                                  },
+                                  "itemId": {
+                                    "description": "対応する現物がすでに分かる場合の物品ID",
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  }
+                                },
+                                "required": [
+                                  "relationId",
+                                  "text"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "placeItem"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "enum": [
                                   "rename"
                                 ]
                               },
@@ -12988,6 +13031,49 @@
                             "required": [
                               "type",
                               "plans"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "enum": [
+                                  "generate"
+                                ]
+                              },
+                              "placeItem": {
+                                "type": "object",
+                                "properties": {
+                                  "relationId": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                    "description": "現在地の説明を指す状態の関係ID"
+                                  },
+                                  "text": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "描写のどの物を何に使いたいか"
+                                  },
+                                  "itemId": {
+                                    "description": "対応する現物がすでに分かる場合の物品ID",
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  }
+                                },
+                                "required": [
+                                  "relationId",
+                                  "text"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "placeItem"
                             ],
                             "additionalProperties": false
                           },
@@ -17234,6 +17320,32 @@
                                               }
                                             ]
                                           },
+                                          "placeItemReferences": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "quote": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "itemId": {
+                                                  "type": "string",
+                                                  "format": "uuid",
+                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                },
+                                                "label": {
+                                                  "type": "string"
+                                                }
+                                              },
+                                              "required": [
+                                                "quote",
+                                                "itemId",
+                                                "label"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          },
                                           "viewers": {
                                             "description": "本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ",
                                             "anyOf": [
@@ -18058,6 +18170,32 @@
                                               }
                                             ]
                                           },
+                                          "placeItemReferences": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "quote": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "itemId": {
+                                                  "type": "string",
+                                                  "format": "uuid",
+                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                },
+                                                "label": {
+                                                  "type": "string"
+                                                }
+                                              },
+                                              "required": [
+                                                "quote",
+                                                "itemId",
+                                                "label"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          },
                                           "viewers": {
                                             "description": "本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ",
                                             "anyOf": [
@@ -18467,6 +18605,11 @@
                                           "actorId"
                                         ],
                                         "additionalProperties": false
+                                      },
+                                      "placeDescriptionOrigin": {
+                                        "type": "string",
+                                        "format": "uuid",
+                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                       },
                                       "commandRestrictions": {
                                         "type": "array",
@@ -26520,6 +26663,32 @@
                                             }
                                           ]
                                         },
+                                        "placeItemReferences": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "object",
+                                            "properties": {
+                                              "quote": {
+                                                "type": "string",
+                                                "minLength": 1
+                                              },
+                                              "itemId": {
+                                                "type": "string",
+                                                "format": "uuid",
+                                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                              },
+                                              "label": {
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "quote",
+                                              "itemId",
+                                              "label"
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        },
                                         "viewers": {
                                           "description": "本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ",
                                           "anyOf": [
@@ -27344,6 +27513,32 @@
                                             }
                                           ]
                                         },
+                                        "placeItemReferences": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "object",
+                                            "properties": {
+                                              "quote": {
+                                                "type": "string",
+                                                "minLength": 1
+                                              },
+                                              "itemId": {
+                                                "type": "string",
+                                                "format": "uuid",
+                                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                              },
+                                              "label": {
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "quote",
+                                              "itemId",
+                                              "label"
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        },
                                         "viewers": {
                                           "description": "本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ",
                                           "anyOf": [
@@ -27751,6 +27946,11 @@
                                         "actorId"
                                       ],
                                       "additionalProperties": false
+                                    },
+                                    "placeDescriptionOrigin": {
+                                      "type": "string",
+                                      "format": "uuid",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                     },
                                     "commandRestrictions": {
                                       "type": "array",

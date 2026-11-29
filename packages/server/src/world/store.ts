@@ -17,6 +17,7 @@ import {
   scopedSemanticConfig,
   semanticJudgmentEdgeScores,
   semanticExperiences,
+  type StateExperienceHit,
   type JudgmentEdgeKind,
 } from "./judgment-semantic.js";
 import { visibleTo } from "./belongings.js";
@@ -195,6 +196,10 @@ export type JudgmentExcerptJob = {
 };
 const excerptPatterns = {
   experience: { match: "()-[v:happen]->()", identity: "v:happen(worldId,id)" },
+  "state-experience": {
+    match: "()-[v:status]->()",
+    identity: "v:status(worldId,id)",
+  },
   "evidence-status": {
     match: "()-[v:status]->()",
     identity: "v:status(worldId,id)",
@@ -356,6 +361,8 @@ function stateExperienceFields(
     return {};
   const text = `${subject.text}で次の状態が${prefix === "stateStart" ? "成立" : "終了"}した。${state.text}`;
   return {
+    semanticDue: 0,
+    semanticClaim: null,
     [prefix + "Request"]: requestId,
     [prefix + "Owner"]: experienceToken(world + ":" + actor),
     [prefix + "At"]: experienceTime(at),
@@ -1466,6 +1473,31 @@ export class WorldContext {
       return records.map((row) => row.get("id") as string);
     });
   }
+  async locatedItemIds(place: string, label: string, at: number, since = at) {
+    return this.#read(relationKey(place, "status", "in"), async (tx) => {
+      const { records } = await tx.run(
+        `MATCH (n:WorldNode) USING TEXT INDEX n:WorldNode(data)
+         WHERE n.worldId=$world AND n.kind='existence' AND n.data CONTAINS $text
+         MATCH (p:WorldNode {worldId:$world,id:$place})
+         WHERE EXISTS {
+           MATCH (n)-[c:status {role:'content'}]->()-[a:status {role:'about'}]->(p)
+           WHERE c.data CONTAINS '"text":"location"' AND a.data CONTAINS '"text":"direct-place"'
+             AND c.validFrom<=$at AND a.validFrom<=$at
+             AND (c.validTo IS NULL OR (c.validTo>$since AND c.validTo>a.validFrom))
+             AND (a.validTo IS NULL OR (a.validTo>$since AND a.validTo>c.validFrom))
+         }
+         RETURN n.id AS id LIMIT 2`,
+        {
+          world: this.worldId,
+          place,
+          text: '"text":' + JSON.stringify(label),
+          at,
+          since,
+        },
+      );
+      return records.map((row) => row.get("id") as string);
+    });
+  }
   async storageAccess(id: string, actor: string) {
     return this.#read(relationKey(id, "has", "in"), async (tx) => {
       const { records } = await tx.run(
@@ -1824,39 +1856,45 @@ export class WorldContext {
             sharedReferences,
             ...(row.get("state")
               ? {
-                  state: row.get("state") as {
-                    ref: string;
-                    text: string;
-                    requestId: string;
-                    subjectId: string;
-                  },
+                  state: row.get("state") as StateExperienceHit["state"],
                 }
               : {}),
           };
         });
       },
     );
+    return matches.filter(await this.#experienceVisibility(actor, matches));
+  }
+
+  // Both retrieval paths check current visibility of the historical state and its subject.
+  async #experienceVisibility(
+    actor: string,
+    hits: (string | { id: string; state?: StateExperienceHit["state"] })[],
+  ) {
     const subjects = await this.nodes(
-      matches.flatMap((m) => (m.state ? [m.id, m.state.subjectId] : [])),
+      hits.flatMap((hit) =>
+        typeof hit !== "string" && hit.state
+          ? [hit.id, hit.state.subjectId]
+          : [],
+      ),
       true,
     );
-    return matches.filter(
-      (m) =>
-        !m.state ||
-        m.state.subjectId === actor ||
-        (visibleTo(subjects.get(m.id), actor, true) &&
-          visibleTo(subjects.get(m.state.subjectId), actor, true)),
-    );
+    return (hit: (typeof hits)[number]) =>
+      typeof hit === "string" ||
+      !hit.state ||
+      hit.state.subjectId === actor ||
+      (visibleTo(subjects.get(hit.id), actor, true) &&
+        visibleTo(subjects.get(hit.state.subjectId), actor, true));
   }
 
   async supplementalExperiences(actor: string, at: number, texts: string[][]) {
     const config = semanticConfig();
     if (!config) return texts.map((): string[] => []);
-    await this.#read(
-      relationKey(actor, "happen", "out"),
+    await this.#readMany(
+      [relationKey(actor, "happen", "out"), stateExperienceKey(actor)],
       async () => undefined,
     );
-    return semanticExperiences(
+    const matches = await semanticExperiences(
       this.driver,
       config,
       this.worldId,
@@ -1864,6 +1902,8 @@ export class WorldContext {
       at,
       texts,
     );
+    const readable = await this.#experienceVisibility(actor, matches.flat());
+    return matches.map((rows) => rows.filter(readable));
   }
 
   async historyPage(
@@ -2417,7 +2457,7 @@ export class WorldStore {
   // 旧記録は順序つきID索引から一定件数ずつ進め、同じ更新で位置と登録結果を保存する。
   async #backfillJudgmentExcerpts(
     tx: ManagedTransaction,
-    kind: ExcerptKind | "experience" | EvidenceCursor,
+    kind: ExcerptKind | "experience" | "state-experience" | EvidenceCursor,
     scope?: string,
     revision?: string,
   ) {
@@ -2438,12 +2478,18 @@ export class WorldStore {
     const worldId: string = cursor.get("worldId");
     const id: string = cursor.get("id");
     const evidence = evidenceKinds.find((edge) => kind === `evidence-${edge}`);
+    const experienceEdge =
+      kind === "experience"
+        ? "happen"
+        : kind === "state-experience"
+          ? "status"
+          : undefined;
     const eligible = evidence
       ? `${judgmentEdgeFilter(evidence, "v")} AND (v.validTo IS NULL OR v.validTo>$now)
          AND coalesce(v.judgmentSemanticRevision,'')<>$revision
          AND (v.judgmentSemanticDue IS NULL OR v.judgmentSemanticThrough IS NULL)`
-      : kind === "experience"
-        ? "v.experienceOwner IS NOT NULL AND coalesce(v.semanticRevision,'')<>$revision AND v.semanticDue IS NULL"
+      : experienceEdge
+        ? `${experienceEdge === "happen" ? "v.experienceOwner IS NOT NULL" : "(v.stateStartOwner IS NOT NULL OR v.stateEndOwner IS NOT NULL)"} AND coalesce(v.semanticRevision,'')<>$revision AND v.semanticDue IS NULL`
         : "v.judgmentLong IS NULL AND " +
           (kind === "node"
             ? "v.kind IN ['script','existence'] AND NOT EXISTS { MATCH ()-[:has {role:'summary'}]->(v) }"
@@ -2493,9 +2539,9 @@ export class WorldStore {
          REMOVE v.judgmentSemanticClaim`,
         { entries, revision },
       );
-    else if (entries.length && kind === "experience")
+    else if (entries.length && experienceEdge)
       await tx.run(
-        `UNWIND $entries AS entry MATCH ()-[v:happen {worldId:entry.worldId,id:entry.id}]->()
+        `UNWIND $entries AS entry MATCH ()-[v:${experienceEdge} {worldId:entry.worldId,id:entry.id}]->()
         WHERE v.semanticDue IS NULL AND coalesce(v.semanticRevision,'')<>$revision SET v.semanticDue=0`,
         { entries, revision },
       );
@@ -2527,18 +2573,20 @@ export class WorldStore {
     if (!config) return;
     const session = this.driver.session();
     try {
-      await session.executeWrite((tx) =>
-        this.#backfillJudgmentExcerpts(
-          tx,
-          "experience",
-          worldId,
-          config.revision,
-        ),
-      );
+      await session.executeWrite(async (tx) => {
+        for (const kind of ["experience", "state-experience"] as const)
+          await this.#backfillJudgmentExcerpts(
+            tx,
+            kind,
+            worldId,
+            config.revision,
+          );
+      });
     } finally {
       await session.close();
     }
-    await indexSemanticExperience(this.driver, config, worldId);
+    for (const kind of ["happen", "status"] as const)
+      await indexSemanticExperience(this.driver, config, worldId, kind);
   }
 
   async indexScopedJudgmentEdges(worldId?: string) {

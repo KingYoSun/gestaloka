@@ -57,6 +57,7 @@ type Decision = {
   orderAction?: OrderAction;
   orderRead?: { id: string; version: number };
   orderLookup?: { customerId: string; itemLabel: string };
+  readItem?: { itemId: string; offset: number; page: number };
 };
 const item = z.object({
   id: z.uuid(),
@@ -195,6 +196,7 @@ export function npcOperations(
     self: unknown;
     requests: OrderRequest[];
   },
+  truncatedItems: string[] = [],
 ) {
   const operations = new Map<
     string,
@@ -616,6 +618,24 @@ export function npcOperations(
     );
     if (completed) offerInspection();
   }
+  if (truncatedItems.length)
+    add(
+      "read_item_text",
+      "手持ちの品のtextにtruncatedがあるとき、続きを読む。offsetとpageにはそのtextの値を指定する。読んだ内容はitemTextに入り、世界は変わらず、手番も使わない。",
+      z.object({
+        ...goalChoice,
+        itemId: z.enum(truncatedItems),
+        offset: z.int().min(0),
+        page: z.int().min(0).max(20),
+      }),
+      ({ goal, goalTurns, ...readItem }) => ({
+        goal,
+        goalTurns,
+        readItem,
+        action: {},
+        endOnSuccess: false,
+      }),
+    );
   add(
     "world_command",
     "commandSchemaの任意の操作を選ぶ。actionがそのコマンドで、requestIdはサーバーが設定する。",

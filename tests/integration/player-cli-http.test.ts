@@ -557,3 +557,75 @@ test("検索のHTML応答ではHTTPの情報を表示し、JSONエラーではAP
     await app.close();
   }
 });
+
+test("品の説明は、持ち主・文面のない品・持っていない品を出力で区別できる", async () => {
+  const app = Fastify();
+  const cli = await playerCli(app);
+  try {
+    const profile = join(cli.directory, "profile.json");
+    const worldId = randomUUID(),
+      deviceId = randomUUID(),
+      itemId = randomUUID();
+    await writeFile(
+      profile,
+      JSON.stringify({ server: cli.base, worldId, deviceId, secret: "local" }),
+    );
+    app.get("/api/player-device", async () => ({
+      id: deviceId,
+      worldId,
+      actorId: randomUUID(),
+      state: "ready",
+      presetId: null,
+      presetVersion: null,
+      joinId: null,
+    }));
+    const stored = { id: itemId, kind: "existence", text: "決まり書き" };
+    // CLIは出力のIDを短縮形にする。
+    const node = { ...stored, id: expect.stringMatching(/^@/u) };
+    app.post("/api/worlds/:id/session", async () => ({
+      material: { node: stored },
+      dependencies: [],
+    }));
+    const empty = { origin: null, states: [], inherited: [], next: null };
+    let answer: { status: number; body: object };
+    app.get("/api/worlds/:id/inventory/description", async (_request, reply) =>
+      reply.code(answer.status).send(answer.body),
+    );
+    const search = async (status: number, body: object, ...view: string[]) => {
+      answer = { status, body };
+      return (
+        await cli.run(
+          profile,
+          "search",
+          "--kind",
+          "subject",
+          "--target",
+          itemId,
+          ...view,
+        )
+      ).result.material;
+    };
+    const held = { ...empty, origin: "決まり五つ。" };
+    expect(await search(200, held)).toEqual({ node, description: held });
+    expect(await search(200, empty)).toEqual({ node, description: empty });
+    const refused = {
+      code: "ITEM_NOT_HELD",
+      message: "手持ちの品を指定してください",
+    };
+    for (const view of [[], ["--view", "compact"]]) {
+      const material = await search(404, refused, ...view);
+      expect(material).toEqual({
+        node,
+        descriptionUnavailable: {
+          code: "ITEM_NOT_HELD",
+          message: expect.stringMatching(/持っていない.*渡してもらう.*memo/u),
+        },
+      });
+    }
+    expect(
+      await search(403, { code: "PLAYER_DEVICE_SCOPE", message: "範囲外" }),
+    ).toEqual({ node });
+  } finally {
+    await cli.close();
+  }
+});
