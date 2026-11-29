@@ -11363,10 +11363,23 @@ test("同じ手番で失敗した申請の出し直しは、判断モデルが�
   expect(await attempt("別の作成")).not.toHaveProperty("repeated");
   expect(decisions).toHaveBeenCalledTimes(2);
   expect(f.calls).toHaveBeenCalledTimes(judged + 1);
+  // 最初の候補が同じ試みでも資料が違えば、後の候補へ繰り下げずに新しく振る。
+  await db.query("UPDATE bot_creation_failure SET facts='[]' WHERE text=$1", [
+    "別の作成",
+  ]);
+  probability = 1;
+  expect(await attempt("条件を変えた作成")).toEqual({
+    success: false,
+    setting: dice,
+    roll: 9,
+  });
+  expect(
+    JSON.parse(String(decisions.mock.lastCall![1]!.body)).state.failed,
+  ).toEqual(["別の作成", "通らない作成"]);
   status = 500;
   expect(await attempt("さらに別の作成")).not.toHaveProperty("repeated");
-  expect(decisions).toHaveBeenCalledTimes(3);
-  expect(f.calls).toHaveBeenCalledTimes(judged + 2);
+  expect(decisions).toHaveBeenCalledTimes(4);
+  expect(f.calls).toHaveBeenCalledTimes(judged + 3);
 });
 
 test.each(["材料", "状況"])(
@@ -11465,9 +11478,7 @@ test.each(["材料", "状況"])(
     expect(prepared.turn).toBe(reused.turn);
     expect(prepared).toMatchObject({ spentSp: 1, outcome: { success: true } });
     expect(prepared.outcome).not.toHaveProperty("repeated");
-    expect(decisions.mock.calls.map(([, role]) => role)).toEqual(
-      condition === "状況" ? ["world-creation-repeat"] : [],
-    );
+    expect(decisions).not.toHaveBeenCalled();
     expect(
       f.calls.mock.calls.filter(([, role]) => role === "world-creation-dice"),
     ).toHaveLength(judged + 1);

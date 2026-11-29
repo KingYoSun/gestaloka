@@ -8373,16 +8373,55 @@ export class BotPlay {
         )
       ).rows[0];
     let previous = await find(key);
+    let after: Set<string> | undefined;
+    const matchesFacts = (failure: Pick<FailedCreation, "facts" | "text">) => {
+      // 判定資料の並びやJSONのキー順は、試みの条件を変えない。
+      const before = new Set(failure.facts.map(canonical));
+      const current = attempt.history?.recentAttempts;
+      const saved = failure.facts.find(
+        (fact): fact is CreationHistory =>
+          !!fact && typeof fact === "object" && "recentAttempts" in fact,
+      );
+      if (!!saved !== !!current) return false;
+      if (saved && current) {
+        before.delete(canonical(saved));
+        if (canonical(saved.recentAttempts) !== canonical(current)) {
+          const visible = current[actor] ?? [];
+          const last = visible[0];
+          // 旧記録には抽選の識別子がないため、そのときの申請文と照合する。
+          const sameRoll = saved.failureId
+            ? saved.failureId === latestAttemptId
+            : last?.action.normalize("NFKC").trim() ===
+              attemptAction(failure.text);
+          if (!sameRoll || !last || last.success) return false;
+          // この失敗を先頭に加えた場合の履歴と比較し、件数上限で押し出される末尾も考慮する。
+          const expected = {
+            ...saved.recentAttempts,
+            [actor]: [last, ...(saved.recentAttempts[actor] ?? [])].slice(
+              0,
+              visible.length,
+            ),
+          };
+          if (canonical(expected) !== canonical(current)) return false;
+        }
+      }
+      after ??= new Set(facts.map(canonical));
+      return (
+        before.size === after.size &&
+        [...after].every((fact) => before.has(fact))
+      );
+    };
     if (!previous && model.decision) {
-      const { rows } = await this.pool.query<{
-        text: string;
-        text_key: string;
-      }>(
-        `SELECT text,text_key FROM bot_creation_failure
+      const { rows } = await this.pool.query<
+        Pick<FailedCreation, "facts" | "text"> & { text_key: string }
+      >(
+        `SELECT text,text_key,facts FROM bot_creation_failure
          WHERE world_id=$1 AND actor_id=$2 AND scope=$3
          ORDER BY recorded_at DESC LIMIT ${historyLimit}`,
         values,
       );
+      // 候補が残るときは全件を元の順で照合し、モデルが最初に選んだ失敗を再確認する。
+      if (!rows.some(matchesFacts)) return;
       const index = await this.#sameAttempt(
         requestId,
         "world-creation-repeat",
@@ -8391,43 +8430,7 @@ export class BotPlay {
       );
       if (index !== undefined) previous = await find(rows[index]!.text_key);
     }
-    if (!previous) return;
-    // 判定資料の並びやJSONのキー順は、試みの条件を変えない。
-    const before = new Set(previous.facts.map(canonical));
-    const after = new Set(facts.map(canonical));
-    const current = attempt.history?.recentAttempts;
-    const saved = previous.facts.find(
-      (fact): fact is CreationHistory =>
-        !!fact && typeof fact === "object" && "recentAttempts" in fact,
-    );
-    if (!!saved !== !!current) return;
-    if (saved && current) {
-      before.delete(canonical(saved));
-      if (canonical(saved.recentAttempts) !== canonical(current)) {
-        const visible = current[actor] ?? [];
-        const last = visible[0];
-        // 旧記録には抽選の識別子がないため、そのときの申請文と照合する。
-        const sameRoll = saved.failureId
-          ? saved.failureId === latestAttemptId
-          : last?.action.normalize("NFKC").trim() ===
-            attemptAction(previous.text);
-        if (!sameRoll || !last || last.success) return;
-        // この失敗を先頭に加えた場合の履歴と比較し、件数上限で押し出される末尾も考慮する。
-        const expected = {
-          ...saved.recentAttempts,
-          [actor]: [last, ...(saved.recentAttempts[actor] ?? [])].slice(
-            0,
-            visible.length,
-          ),
-        };
-        if (canonical(expected) !== canonical(current)) return;
-      }
-    }
-    if (
-      before.size !== after.size ||
-      [...after].some((fact) => !before.has(fact))
-    )
-      return;
+    if (!previous || !matchesFacts(previous)) return;
     const factors = previous.factors?.[factorField];
     return {
       setting: previous.setting,
