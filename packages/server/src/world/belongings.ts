@@ -135,6 +135,83 @@ export async function readItemDescription(
   return { origin: origin ?? null, states, inherited, next };
 }
 
+// サーバーが動かす人物の手番に渡す、手持ちの品の本文の字数の上限。1品は書類1枚を
+// 読み切れる長さ、1手番の合計は手番の入力(約20万字)を1割も増やさない長さにする。
+export const itemTextLimit = 4000;
+export const turnTextLimit = 12000;
+
+// 持ち主が読める本文を、offset字目からlimit字まで返す。pageは状態の続きのページ。
+// 残りがあれば、続きを読む位置をtruncatedとともに返す。
+export async function readItemText(
+  context: WorldContext,
+  actor: string,
+  item: string,
+  now: number,
+  limit = itemTextLimit,
+  offset = 0,
+  page = 0,
+) {
+  let description = await readItemDescription(context, actor, item, now);
+  for (let i = 0; description && i < page; i++)
+    description =
+      description.next &&
+      (await readItemDescription(context, actor, item, now, description.next));
+  if (!description) return;
+  let skip = offset,
+    room = limit,
+    length = 0;
+  const take = (text: string) => {
+    length += text.length;
+    const part = text.slice(skip, skip + room);
+    skip = Math.max(0, skip - text.length);
+    room -= part.length;
+    return part;
+  };
+  const origin = take(page ? "" : (description.origin ?? ""));
+  const states = description.states.map(take).filter(Boolean);
+  const inherited = description.inherited.map(take).filter(Boolean);
+  if (!length && !description.next) return;
+  const end = offset + limit - room;
+  return {
+    ...(origin ? { origin } : {}),
+    states,
+    inherited,
+    ...(end < length
+      ? { truncated: true as const, length, offset: end, page }
+      : description.next
+        ? { truncated: true as const, length, offset: 0, page: page + 1 }
+        : {}),
+  };
+}
+
+// 手持ちの品に本文を添える。新しく手にした品から、1手番の上限まで入れる。
+export async function withItemTexts<T extends { id: string; since: number }>(
+  context: WorldContext,
+  actor: string,
+  items: T[],
+  now: number,
+) {
+  let room = turnTextLimit;
+  const texts = new Map<string, object>();
+  for (const { id } of [...items].sort((x, y) => y.since - x.since)) {
+    const text = await readItemText(
+      context,
+      actor,
+      id,
+      now,
+      Math.min(itemTextLimit, room),
+    );
+    if (!text) continue;
+    room -= [text.origin ?? "", ...text.states, ...text.inherited].join(
+      "",
+    ).length;
+    texts.set(id, text);
+  }
+  return items.map((item) =>
+    texts.has(item.id) ? { ...item, text: texts.get(item.id) } : item,
+  );
+}
+
 // 操作を差分へ変える。進行中のシーンは世界内の時点が互いにずれるため、終了・改訂する
 // 記録より前の時点を指定された場合は、その記録の時点まで確定時点を進める。
 export async function planBelongings(
