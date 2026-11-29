@@ -149,7 +149,7 @@ const commands = {
   ],
   start: ["", "本人の通常手番を単独で開始。"],
   search: [
-    "--kind <surroundings|self|history|subject|memos|seek> [--target <ID>] [--after <説明の続き>] [--vehicle-after <ID>] [--passenger-after <ID>] [--find-items]",
+    "--kind <surroundings|self|history|subject|memos|seek> [--target <ID>] [--after <説明の続き>] [--vehicle-after <ID>] [--passenger-after <ID>] [--find-items] [--view compact]",
     "本人の手番で素材を検索。新しく物品を探すときは --find-items を付ける。見つけた数とその場の合計は本人の検索結果と同席者のログに出る。seekは今いる場所を捜索し、発見した相手の名前とIDを返す。subjectには対象IDを指定し、historyには必要に応じて相手を指定。手持ちの品をsubjectで調べると、material.descriptionに説明が出る。元の品から引き継いだ説明はinheritedに入る。description.nextがあれば、同じsubjectと対象IDに--afterで渡すと、手番を使わず続きだけ読める。selfのbelongingsに本人の持ち物・保管先の中身・技能が、乗車中はrideに乗り物と現在地が出る。surroundingsのsubjects[].heldには同じ場所の相手が手にしている物が出る。routesには現在地からの経路が出る。乗車中は乗り物の現在地から調べる。vehiclesとpassengersに続きがあれば、それぞれのnextを--vehicle-afterまたは--passenger-afterに渡す。",
     "search --kind subject --target @12ab34cd",
   ],
@@ -198,7 +198,10 @@ const commands = {
     "本人の通常手番を終え、同席者に操作結果を共有。別の場所へ移っていれば、その場所の同席者とともに別のセッションに分かれる。",
   ],
   leave: ["", "今の同席者と別れ、自分のセッションでプレイを続ける。"],
-  finish: ["", "本人のプレイを終え、確定した履歴を取得。"],
+  finish: [
+    "[--view compact]",
+    "本人のプレイを終える。compactでは履歴本文を省く。全文は result --scene <ID> で読める。",
+  ],
   play: [
     "--file <JSONファイル> [--quote] [--stealth] [--depart-alone-on-timeout]",
     "世界を変更する申請は command: apply の action に型と対象を指定します。direct の locate は人物や品の所在を記録します。品を置く・渡すときは move の from に現在の所持者、to に置き先や受け取る相手のIDを指定します。apply の --quote はファイルをもとに最大SPを計算して返します。返った額を expectedSp に指定してください。正式改名と対人対抗は1 SP、独立した生成案は新規抽選を行った案ごとに1 SPです。操作の形式と例は [世界への申請](commands.md) を参照してください。",
