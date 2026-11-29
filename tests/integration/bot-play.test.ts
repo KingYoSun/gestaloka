@@ -19722,10 +19722,10 @@ test("元技能の指定がない習得でも、GMが置き換えと判断した
     operations: [skill(actor, "数歩先まで届く指先の明かり")],
     dependencies: [],
   });
-  expect(won.outcome).toMatchObject({ success: true });
-  expect(
-    won.outcome.setting.replacedSkills.map((s: { id: string }) => s.id),
-  ).toEqual([light]);
+  expect(won.outcome).toMatchObject({
+    success: true,
+    setting: { replacedSkills: [{ id: light }] },
+  });
   expect((await list(actor)).skills.map((s) => s.text).sort()).toEqual(
     ["家事", "数歩先まで届く指先の明かり"].sort(),
   );
