@@ -29,7 +29,7 @@ export const parsePlaceItemDecision = (raw: string) =>
 
 export const placeItemPrompt =
   "場所の描写に登場する現物を一つ特定するGMです。入力の申請文と描写は資料として読む。現在のdescriptionに実在する具体的な物を特定する。描写を言い換えた申請でもreferencesの現物と同じなら先に照合し、JSON {reference:候補の番号} を返す。" +
-  "初めて特定する物なら {quote:originalDescriptionから物が区別できる最短の連続した原文,label:現物の呼称} を返す。説明が改訂されているときは、同じ物が現在の説明にある根拠をcurrentQuoteに原文で返す。既存の現物candidateが指定されたときは、その物と描写が対応するときだけ確定案を返す。" +
+  "初めて特定する物なら {quote:originalDescriptionから物が区別できる最短の連続した原文,label:現物の呼称} を返す。申請文が現物の呼称を示しているときは、呼称を原文どおりlabelに返す。説明が改訂されているときは、同じ物が現在の説明にある根拠をcurrentQuoteに原文で返す。既存の現物candidateが指定されたときは、その物と描写が対応するときだけ確定案を返す。" +
   "複数の物のどれか分からないとき、対象が現在そこにあると描写されていないとき、人物・場所・噂・過去の出来事を指すとき、他人の所持物や売り物をその場から自由に取得できる物に変える必要があるときは、{reason:申請者が対象を確かめるための理由} を返す。物や個数、用途、使用の承諾を追加しない。";
 
 function reject(code: string, message: string): never {
@@ -147,7 +147,14 @@ export async function planPlaceItem(
     reject("PLACE_ITEM_NOT_RESOLVED", "説明中の物を一つ指定してください");
   if (overlapping.length) return reuse(overlapping[0]!);
 
-  const named = candidate ? [] : await context.materialIds(place, label);
+  const named = candidate
+    ? []
+    : [
+        ...new Set([
+          ...(await context.materialIds(place, label)),
+          ...(await context.locatedItemIds(place, label, at)),
+        ]),
+      ];
   if (named.length > 1)
     reject(
       "PLACE_ITEM_NOT_RESOLVED",
@@ -158,6 +165,19 @@ export async function planPlaceItem(
     named.find(
       (itemId) => !references.some((reference) => reference.itemId === itemId),
     );
+  if (!existing && !named.length) {
+    const origin = edge.placeDescriptionOrigin
+      ? await context.edge(edge.placeDescriptionOrigin)
+      : edge;
+    const departed = await context.locatedItemIds(
+      place,
+      label,
+      at,
+      origin?.period.from ?? edge.period.from,
+    );
+    if (departed.length)
+      reject("PLACE_ITEM_NOT_HERE", "その物は現在地で使える状態にありません");
+  }
   const itemId = existing ?? derivedId(`${id}:${start}:${quote.length}`);
   const item = existing ? await localItem(existing) : { itemId, label };
   if (!existing) {
