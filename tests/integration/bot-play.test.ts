@@ -13794,7 +13794,12 @@ test("一団の出現時に設定を一度だけ確定し、その手持ちを�
           },
         ],
         edges: [
-          { kind: "has", source: buyer, target: coin },
+          {
+            kind: "has",
+            source: buyer,
+            target: coin,
+            text: "祭りの屋台で受け取った木札。裏に店の印がある。",
+          },
           { kind: "status", role: "content", source: f.place, target: rule },
           {
             kind: "status",
@@ -13905,7 +13910,14 @@ test("一団の出現時に設定を一度だけ確定し、その手持ちを�
     expect(npc.belongings.skills).toMatchObject([
       { text: "干した果物を見分ける" },
     ]);
-    expect(npc.belongings.items).toMatchObject([{ label: "木札", count: 2 }]);
+    // 取り分けて受け取った品には、分割元の成立時の文が本文として付く。
+    expect(npc.belongings.items).toMatchObject([
+      {
+        label: "木札",
+        count: 2,
+        text: { origin: "祭りの屋台で受け取った木札。裏に店の印がある。" },
+      },
+    ]);
     return answer(id, { command: "end-turn" });
   });
   await access.botPlay.tickNpcs();
@@ -27126,4 +27138,120 @@ test("会話・物品の取得・不成立を状態の経験にせず、本人�
   expect(found.map((r) => r.id)).toEqual([
     derivedId(res.commitId + ":experience"),
   ]);
+});
+
+test("サーバー担当NPCの手番に手持ちの品の本文を渡し、持っていない品の本文は渡さない", async () => {
+  const f = await serverNpcScene();
+  const rules = "決まり五つ。一、出発と帰還は帳面に残す。";
+  const kept = "支配人だけが読む覚え書き。金庫の番号は四七。";
+  await conditionalChange(f, [
+    { type: "create", holder: f.peer, label: "決まり書き", basis: rules },
+    { type: "create", holder: f.peer, label: "覚え書き", basis: kept },
+  ]);
+  const item = (
+    await readBelongings(f.store.context(f.graph), f.peer)
+  ).items.find(({ label }) => label === "決まり書き")!.id;
+  await conditionalChange(f, [
+    {
+      type: "move",
+      item,
+      from: f.peer,
+      to: f.npc,
+      basis: "受付の控えとして渡す",
+    },
+  ]);
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-server-npc");
+    const input = String(messages[1]!.content);
+    expect(JSON.parse(input).self.material.belongings.items).toMatchObject([
+      {
+        id: item,
+        basis: "受付の控えとして渡す",
+        text: { origin: rules, states: [], inherited: [] },
+      },
+    ]);
+    expect(input).not.toContain(kept);
+    expect(
+      JSON.parse(input).availableOperations.map(
+        ({ name }: { name: string }) => name,
+      ),
+    ).not.toContain("read_item_text");
+    return answer(id, { operation: "pass_turn", args: { goal: null } });
+  });
+  await access.botPlay.tickNpcs(f.world);
+  expect(f.calls).toHaveBeenCalledOnce();
+});
+
+test("上限を超える本文は先頭だけを渡し、続きを読む操作は世界を変えずに残りを返す", async () => {
+  const f = await serverNpcScene();
+  const long = (mark: string) => mark.repeat(9000);
+  // 新しく手にした品から順に入れる。
+  for (const [label, mark] of [
+    ["四枚目", "d"],
+    ["三枚目", "c"],
+    ["二枚目", "b"],
+    ["一枚目", "a"],
+  ])
+    await conditionalChange(f, [
+      { type: "create", holder: f.npc, label, basis: long(mark!) },
+    ]);
+  const requests = async () =>
+    (
+      await isolated.databases.postgres.query(
+        "SELECT 1 FROM bot_request WHERE world_id=$1 AND actor_id=$2",
+        [f.world, f.npc],
+      )
+    ).rowCount;
+  const before = await requests();
+  let first = "";
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const input = JSON.parse(String(messages[1]!.content));
+    const items = input.self.material.belongings.items as {
+      id: string;
+      label: string;
+      text: Record<string, unknown>;
+    }[];
+    const text = (label: string) =>
+      items.find((item) => item.label === label)!.text;
+    for (const [label, mark] of [
+      ["一枚目", "a"],
+      ["二枚目", "b"],
+      ["三枚目", "c"],
+    ])
+      expect(text(label!)).toEqual({
+        origin: mark!.repeat(4000),
+        states: [],
+        inherited: [],
+        truncated: true,
+        length: 9000,
+        offset: 4000,
+        page: 0,
+      });
+    // 1手番の合計を使い切った後の品は、本文なしで残りがあることだけを示す。
+    expect(text("四枚目")).toEqual({
+      states: [],
+      inherited: [],
+      truncated: true,
+      length: 9000,
+      offset: 0,
+      page: 0,
+    });
+    first = items.find((item) => item.label === "一枚目")!.id;
+    return answer(id, {
+      operation: "read_item_text",
+      args: { goal: null, itemId: first, offset: 8000, page: 0 },
+    });
+  });
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    expect(JSON.parse(String(messages[1]!.content)).itemText).toEqual({
+      itemId: first,
+      offset: 8000,
+      page: 0,
+      text: { origin: "a".repeat(1000), states: [], inherited: [] },
+    });
+    expect(await requests()).toBe(before);
+    return answer(id, { operation: "pass_turn", args: { goal: null } });
+  });
+  await access.botPlay.tickNpcs(f.world);
+  expect(f.calls).toHaveBeenCalledTimes(2);
 });

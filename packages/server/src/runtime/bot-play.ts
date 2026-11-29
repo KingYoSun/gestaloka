@@ -95,6 +95,8 @@ import {
   readBelongings,
   readJudgmentScope,
   readItemDescription,
+  readItemText,
+  withItemTexts,
   type DescriptionCursor,
   readInventoryContents,
   visibleTo,
@@ -2466,12 +2468,28 @@ export class BotPlay {
             };
             let choice: NpcChoice | undefined;
             try {
+              const context = this.store.context(world.id);
               const self = await this.search(npc.world_id, npc.actor_id, {
                   kind: "self",
                 }),
                 nearby = await this.search(npc.world_id, npc.actor_id, {
                   kind: "surroundings",
                 });
+              const { belongings } = self.material as {
+                belongings: {
+                  items: {
+                    id: string;
+                    since: number;
+                    text?: { truncated?: true };
+                  }[];
+                };
+              };
+              belongings.items = await withItemTexts(
+                context,
+                npc.actor_id,
+                belongings.items,
+                this.now().getTime(),
+              );
               const member = current.data.members.find(
                 (m) => m.actorId === npc.actor_id,
               )!;
@@ -2662,123 +2680,150 @@ export class BotPlay {
                 reportRecords,
                 afterReport.length > 0,
                 buyers,
+                belongings.items.flatMap((item) =>
+                  item.text?.truncated ? [item.id] : [],
+                ),
               );
               const readChoice = (raw: string) => {
                 const value = parseOutput(raw);
                 // Previously saved completions contain only the command.
                 const plan = operations.read(value);
+                if (plan?.readItem) return { plan, action: undefined };
                 const action = commands.parse({
                   ...(plan?.action ?? (value as object)),
                   requestId,
                 });
                 return { plan, action };
               };
-              const completion = await this.#ask(
-                derivedId(`${requestId}:choice`),
-                "world-server-npc",
-                [
-                  {
-                    role: "system",
-                    content:
-                      'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。目的が続いても、了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにofferIdとstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。pendingOffersにある同じ申し出は繰り返しません。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。goalには自分の現在の目的またはnullを入れます。通常の手番で新しい目的を選んだら、この手番を含め、何回の本人手番を使うかを正の整数goalTurnsで決めます。同じ目的を続けている間は、言い換えた場合もgoalTurnsを省きます。expiredGoalには期限を使い切って終了した目的が入ります。これまでに分かったことを踏まえ、次に達成したい結果が変わる場合は、新しいgoalとgoalTurnsを決めます。同じ結果を目指す目的の延長はできません。言い換えや手段だけの変更も延長にあたります。新しい目的がなければgoalをnullにして、状況に合う操作を選びます。以前からの目的に残り手番数がまだなければ、通常の手番で続けるときにgoalTurnsを決めます。受領への返答では目的を更新しません。選ぶ操作が成功すれば現在の目的を達成する場合は、その目的をgoalに入れたままcompletesGoalをtrueにします。報告で目的を達成するには、目的で求めた内容が報告に含まれ、相手に届く必要があります。求めた情報が見つからず、その経緯を伝えるだけの場合や、報告が別の目的の途中の一手の場合はcompletesGoalをfalseにします。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。出力は {"operation":"操作名","args":引数} のJSONだけ。',
-                  },
-                  {
-                    role: "user",
-                    content: JSON.stringify({
-                      ...(pending
-                        ? {
-                            situation:
-                              (pending.reused
-                                ? "readResultは以前に読んだ資料です。同じ資料の読み直しを省きました。追加の問いには、資料が裏付ける範囲と、まだ確かめられないことを伝えてください。"
-                                : "自分で選んだ確認を終えた。") +
-                              "reportRecordsがあれば、findingには答えの根拠にする記録の番号を入れる。findingとjudgmentには根拠と見立てを分けて記入し、textに相手へ実際に伝える言葉や身振りを書く。引用が役に立つなら本人の言葉に組み込める。ほかの場合は、findingに今回の検索結果が直接示すことと、確認できた範囲を書く。見立てを加える場合は、judgmentのproposalに自分なら取る一手を書く。使えるか、足りるかなどが未確認の条件に依存するときは、conditionに何が未確認かを書く。その条件を満たすときの提案や、条件を先に確かめる提案を伝えられる。",
-                            task: {
-                              question: pending.question,
-                              recipient: pending.recipient,
-                              query: pending.query,
-                            },
-                            readResult,
-                            reportRecords: reportRecords.length
-                              ? reportRecords.map((text, index) => ({
-                                  number: index + 1,
-                                  text,
-                                }))
-                              : undefined,
-                            self,
-                            people: status.characters,
-                            status,
-                            sinceLastTurn:
-                              sinceLastTurn &&
-                              omit(sinceLastTurn, ["recordIds"]),
-                          }
-                        : {
-                            actorId: npc.actor_id,
-                            self,
-                            nearby,
-                            history: recentEntries(
-                              {
-                                ...history,
-                                entries: rows.map((row) => {
-                                  // The delta carries these witnessed actions in full.
-                                  if (
-                                    !sinceLastTurn ||
-                                    !sinceLastTurn.recordIds.has(row.id)
-                                  )
-                                    return row;
-                                  return {
-                                    ...row,
-                                    payload: omit(row.payload, [
-                                      "entries",
-                                      "comment",
-                                    ]),
-                                  };
-                                }),
-                              },
-                              true,
-                            ),
-                            origin: origin && recentEntries(origin, true),
-                            status,
-                            sinceLastTurn:
-                              sinceLastTurn &&
-                              omit(sinceLastTurn, ["recordIds"]),
-                            currentTurn: {
-                              actions: current.data.npcActions ?? [],
-                              comment: current.data.comment,
-                            },
-                            completedWork: completed && {
-                              question: completed.question,
-                              recipient: completed.recipient,
-                              query: completed.query,
-                              alreadyDelivered: completed.answer,
-                              ...comparison,
-                              afterReport,
-                              recheckRequest,
+              // 品の続きを読む選択は世界に出さず、読んだ本文を添えて選び直させる。
+              let itemText: object | undefined;
+              let chosen: ReturnType<typeof readChoice>;
+              for (let reads = 0; ; reads++) {
+                const completion = await this.#ask(
+                  derivedId(`${requestId}:choice${reads || ""}`),
+                  "world-server-npc",
+                  [
+                    {
+                      role: "system",
+                      content:
+                        'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。目的が続いても、了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにofferIdとstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。pendingOffersにある同じ申し出は繰り返しません。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。goalには自分の現在の目的またはnullを入れます。通常の手番で新しい目的を選んだら、この手番を含め、何回の本人手番を使うかを正の整数goalTurnsで決めます。同じ目的を続けている間は、言い換えた場合もgoalTurnsを省きます。expiredGoalには期限を使い切って終了した目的が入ります。これまでに分かったことを踏まえ、次に達成したい結果が変わる場合は、新しいgoalとgoalTurnsを決めます。同じ結果を目指す目的の延長はできません。言い換えや手段だけの変更も延長にあたります。新しい目的がなければgoalをnullにして、状況に合う操作を選びます。以前からの目的に残り手番数がまだなければ、通常の手番で続けるときにgoalTurnsを決めます。受領への返答では目的を更新しません。選ぶ操作が成功すれば現在の目的を達成する場合は、その目的をgoalに入れたままcompletesGoalをtrueにします。報告で目的を達成するには、目的で求めた内容が報告に含まれ、相手に届く必要があります。求めた情報が見つからず、その経緯を伝えるだけの場合や、報告が別の目的の途中の一手の場合はcompletesGoalをfalseにします。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。出力は {"operation":"操作名","args":引数} のJSONだけ。',
+                    },
+                    {
+                      role: "user",
+                      content: JSON.stringify({
+                        ...(pending
+                          ? {
                               situation:
-                                priorResult === "visible-result-changed"
-                                  ? "changesに、元の問いへの答えや相手の判断を変え得る具体的な根拠があれば、recheck_for_recipient で確かめられる。同じ場所の別の物が増えただけなら、探していた物まで変わったとは考えず、今の話題や目的に応じる。"
-                                  : recheckRequest
-                                    ? "相手が改めて調べてほしいと頼んだ。引き受けるなら recheck_for_recipient で現在の結果を調べ、断るならその旨を伝える。"
-                                    : "前回読んだ範囲の結果は相手に届いた。追加で尋ねられたことには、別の資料を調べるか、今分かる範囲を伝えられる。",
-                            },
-                          }),
-                      goal: expired ? null : (work?.goal ?? null),
-                      expiredGoal: status.receiving
-                        ? undefined
-                        : (expiredGoal ?? undefined),
-                      goalTurnsRemaining: status.receiving
-                        ? undefined
-                        : (remaining ?? undefined),
-                      pendingOffers,
-                      settledExchanges,
-                      availableOperations: operations.availableOperations,
-                      commandSchema: z.toJSONSchema(commands),
-                    }),
-                  },
-                ],
-                "default",
-                readChoice,
-              );
-              const { plan, action: command } = readChoice(completion.content);
+                                (pending.reused
+                                  ? "readResultは以前に読んだ資料です。同じ資料の読み直しを省きました。追加の問いには、資料が裏付ける範囲と、まだ確かめられないことを伝えてください。"
+                                  : "自分で選んだ確認を終えた。") +
+                                "reportRecordsがあれば、findingには答えの根拠にする記録の番号を入れる。findingとjudgmentには根拠と見立てを分けて記入し、textに相手へ実際に伝える言葉や身振りを書く。引用が役に立つなら本人の言葉に組み込める。ほかの場合は、findingに今回の検索結果が直接示すことと、確認できた範囲を書く。見立てを加える場合は、judgmentのproposalに自分なら取る一手を書く。使えるか、足りるかなどが未確認の条件に依存するときは、conditionに何が未確認かを書く。その条件を満たすときの提案や、条件を先に確かめる提案を伝えられる。",
+                              task: {
+                                question: pending.question,
+                                recipient: pending.recipient,
+                                query: pending.query,
+                              },
+                              readResult,
+                              reportRecords: reportRecords.length
+                                ? reportRecords.map((text, index) => ({
+                                    number: index + 1,
+                                    text,
+                                  }))
+                                : undefined,
+                              self,
+                              people: status.characters,
+                              status,
+                              sinceLastTurn:
+                                sinceLastTurn &&
+                                omit(sinceLastTurn, ["recordIds"]),
+                            }
+                          : {
+                              actorId: npc.actor_id,
+                              self,
+                              nearby,
+                              history: recentEntries(
+                                {
+                                  ...history,
+                                  entries: rows.map((row) => {
+                                    // The delta carries these witnessed actions in full.
+                                    if (
+                                      !sinceLastTurn ||
+                                      !sinceLastTurn.recordIds.has(row.id)
+                                    )
+                                      return row;
+                                    return {
+                                      ...row,
+                                      payload: omit(row.payload, [
+                                        "entries",
+                                        "comment",
+                                      ]),
+                                    };
+                                  }),
+                                },
+                                true,
+                              ),
+                              origin: origin && recentEntries(origin, true),
+                              status,
+                              sinceLastTurn:
+                                sinceLastTurn &&
+                                omit(sinceLastTurn, ["recordIds"]),
+                              currentTurn: {
+                                actions: current.data.npcActions ?? [],
+                                comment: current.data.comment,
+                              },
+                              completedWork: completed && {
+                                question: completed.question,
+                                recipient: completed.recipient,
+                                query: completed.query,
+                                alreadyDelivered: completed.answer,
+                                ...comparison,
+                                afterReport,
+                                recheckRequest,
+                                situation:
+                                  priorResult === "visible-result-changed"
+                                    ? "changesに、元の問いへの答えや相手の判断を変え得る具体的な根拠があれば、recheck_for_recipient で確かめられる。同じ場所の別の物が増えただけなら、探していた物まで変わったとは考えず、今の話題や目的に応じる。"
+                                    : recheckRequest
+                                      ? "相手が改めて調べてほしいと頼んだ。引き受けるなら recheck_for_recipient で現在の結果を調べ、断るならその旨を伝える。"
+                                      : "前回読んだ範囲の結果は相手に届いた。追加で尋ねられたことには、別の資料を調べるか、今分かる範囲を伝えられる。",
+                              },
+                            }),
+                        goal: expired ? null : (work?.goal ?? null),
+                        expiredGoal: status.receiving
+                          ? undefined
+                          : (expiredGoal ?? undefined),
+                        goalTurnsRemaining: status.receiving
+                          ? undefined
+                          : (remaining ?? undefined),
+                        pendingOffers,
+                        settledExchanges,
+                        itemText,
+                        availableOperations: operations.availableOperations,
+                        commandSchema: z.toJSONSchema(commands),
+                      }),
+                    },
+                  ],
+                  "default",
+                  readChoice,
+                );
+                chosen = readChoice(completion.content);
+                const read = chosen.plan?.readItem;
+                if (!read) break;
+                itemText = {
+                  ...read,
+                  text:
+                    (await readItemText(
+                      context,
+                      npc.actor_id,
+                      read.itemId,
+                      this.now().getTime(),
+                      undefined,
+                      read.offset,
+                      read.page,
+                    )) ?? null,
+                };
+              }
+              const plan = chosen.plan,
+                command = chosen.action!;
               const memory: NpcMemory = { comparisons: classified.comparisons };
               if (!status.receiving) {
                 const previousGoal =
@@ -3799,7 +3844,15 @@ export class BotPlay {
       this.#states(context, actor),
     ]);
     return {
-      belongings,
+      belongings: {
+        ...belongings,
+        items: await withItemTexts(
+          context,
+          actor,
+          belongings.items,
+          this.now().getTime(),
+        ),
+      },
       states: states.map(({ node }) => node?.text).filter(Boolean),
     };
   }
