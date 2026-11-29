@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -26409,6 +26409,149 @@ test.each([
     }
   },
 );
+
+test("受領した実演が申請番号なしで習得・発展・本人の記録の送信本文に届く", async () => {
+  const f = await fixture(2);
+  const [actor, peer] = f.actors as [string, string];
+  await f.send(1, { command: "contact", targetId: actor });
+  await giveTurn(f, 0);
+  await f.apply([
+    {
+      type: "grant",
+      person: peer,
+      storage: f.place,
+      basis: "水門の管理を担当する",
+    },
+  ]);
+  const action = "広場の水門の綱を結び直す";
+  const state = "水門が安定して用水路に水が通った";
+  const practice = {
+    command: "apply",
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId: f.place,
+      text: action,
+      description: state,
+    },
+  };
+  f.calls.mockImplementation(async (id) => answer(id, sure));
+  const declined = await f.send(0, {
+    ...practice,
+    action: {
+      ...practice.action,
+      text: "別の綱を試す",
+      description: "別の水路を開いた",
+    },
+  });
+  expect(declined.state).toBe("receiving");
+  await f.send(1, {
+    command: "receive",
+    applicationId: declined.applicationId,
+    accept: false,
+  });
+  await giveTurn(f, 0);
+  const learn = (skill: string, ids?: string[]) => ({
+    command: "update",
+    text: skill,
+    dependencies: [],
+    operations: [
+      {
+        type: "learn",
+        person: actor,
+        text: skill,
+        basis: "現場での実演",
+        ...(ids ? { consumeSkillIds: ids } : {}),
+      },
+    ],
+  });
+  const failedText = "堰を設計する";
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { ...sure, successThrough: 3 }),
+  );
+  expect((await f.send(0, learn(failedText))).outcome).toMatchObject({
+    success: false,
+  });
+  const submitted = await f.send(0, practice);
+  expect(submitted.state).toBe("receiving");
+  await f.send(1, {
+    command: "receive",
+    applicationId: submitted.applicationId,
+    accept: true,
+  });
+  await giveTurn(f, 0);
+  f.calls.mockRestore();
+  const packets: Record<string, unknown>[] = [];
+  fixtureResponse = (reply, user) => {
+    if (user.learning || user.allowApply) {
+      packets.push(user);
+    }
+    return reply;
+  };
+  // Isolate the recent-attempt path when no state material was retrieved.
+  const search = vi
+    .spyOn(WorldContext.prototype, "relevantExperiences")
+    .mockResolvedValueOnce([]);
+  await f.send(0, learn("綱の太さを見分ける"));
+  search.mockRestore();
+  const fallback = packets.pop()!;
+  expect(fallback.recentAttempts).toMatchObject({
+    [actor]: expect.arrayContaining([
+      { action, success: true, roll: 9 },
+      { action: failedText, success: false },
+    ]),
+  });
+  expect(JSON.stringify(fallback.recentAttempts)).not.toContain("別の綱を試す");
+  await f.send(0, learn("流水を導く技術"));
+  const original = (
+    await readBelongings(f.store.context(f.graph), actor)
+  ).skills.find((s) => s.text === "流水を導く技術")!;
+  await f.send(0, { command: "leave" });
+  await f.send(0, { command: "finish" });
+  await f.move(0, f.far);
+  await f.send(0, { command: "start" });
+  await f.send(0, { command: "finish" });
+  await f.send(0, { command: "start" });
+  await f.send(0, learn("流量を調整する技術", [original!.id]));
+  await f.send(0, {
+    command: "apply",
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId: actor,
+      text: "稽古の成果を記録する",
+      description: "水を導く仕事を経験した",
+    },
+  });
+  expect(packets).toHaveLength(3);
+  expect(packets[0]!.recentAttempts).toMatchObject({
+    [actor]: expect.arrayContaining([{ action: failedText, success: false }]),
+  });
+  for (const packet of packets) {
+    expect(packet.nodes).toContainEqual(
+      expect.objectContaining({
+        experiencedBy: actor,
+        node: expect.objectContaining({ text: expect.stringContaining(state) }),
+        confirmedAction: { action, roll: 9, success: true },
+      }),
+    );
+    expect(JSON.stringify(packet)).not.toContain("別の水路を開いた");
+    expect(JSON.stringify(packet.recentAttempts ?? {})).not.toContain(action);
+  }
+  expect(packets[1]!.recentAttempts).toEqual({ [actor]: [] });
+  const short = createHash("sha256")
+    .update(submitted.applicationId as string)
+    .digest("hex")
+    .slice(0, 8);
+  await f.send(0, learn("申請@" + short + "の実演から学ぶ"));
+  expect(packets.at(-1)!.nodes).toContainEqual(
+    expect.objectContaining({
+      confirmedAction: { action, roll: 9, success: true },
+    }),
+  );
+});
 
 test("状態を終了した人物にだけ終了経験が残り、成立時の本文と帰属も保つ", async () => {
   const f = await fixture(2);

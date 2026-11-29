@@ -1818,6 +1818,8 @@ export class BotPlay {
       ALTER TABLE bot_request ALTER COLUMN received_at SET DEFAULT now();
       CREATE INDEX IF NOT EXISTS bot_request_ended_creation ON bot_request(received_at,id) WHERE creation_pending ? 'turnEnded';
       CREATE INDEX IF NOT EXISTS bot_request_received ON bot_request(world_id,received_at);
+      CREATE INDEX IF NOT EXISTS bot_request_practice_number ON bot_request(world_id,actor_id,(left(encode(sha256(decode(id::text,'escape')),'hex'),8)))
+        WHERE outcome->>'success'='true' AND result#>>'{receiving,applicationId}'=id::text;
       CREATE TABLE IF NOT EXISTS npc_last_exchange (
         world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
         seller_id uuid NOT NULL,buyer_id uuid NOT NULL,terms text NOT NULL,
@@ -8880,13 +8882,33 @@ export class BotPlay {
         await Promise.all(
           learners.map(async (person) => {
             const entries = await this.#recentWitnessedEntries(world, person);
+            const receipts = await this.#receivedActions(
+              world,
+              person,
+              entries.flatMap((e) =>
+                e.actorId === person &&
+                e.applicationId &&
+                (e.result as { commitId?: string } | null)?.commitId ===
+                  e.applicationId
+                  ? [e.applicationId]
+                  : [],
+              ),
+            );
+            const seen = new Set<string>();
             const attempts = entries.flatMap((e) => {
               if (e.actorId !== person) return [];
-              const { outcome, commitId } =
+              const { outcome: recorded, commitId } =
                 (e.result as {
                   outcome?: ProposalOutcome;
                   commitId?: string;
                 } | null) ?? {};
+              if (commitId && seen.has(commitId)) return [];
+              if (commitId) seen.add(commitId);
+              const received =
+                commitId && e.applicationId === commitId
+                  ? receipts.get(commitId)
+                  : undefined;
+              const outcome = recorded ?? received?.outcome;
               let proposalIndex = 0;
               return individualOutcomes(
                 outcome?.proposals ?? [{ ...outcome, text: e.input }],
@@ -8909,6 +8931,7 @@ export class BotPlay {
                   {
                     action: attemptAction(p.text),
                     success: p.success,
+                    ...(received ? { roll: p.roll } : {}),
                     commitId,
                     proposalIndex: index,
                     origin: `${e.requestId ?? commitId}:${index ?? 0}`,
@@ -8946,9 +8969,10 @@ export class BotPlay {
         Object.fromEntries(
           people.map((person) => [
             person,
-            attemptsFor(person, confirmed).map(({ action, success }) => ({
+            attemptsFor(person, confirmed).map(({ action, success, roll }) => ({
               action,
               success,
+              ...(roll === undefined ? {} : { roll }),
             })),
           ]),
         );
@@ -9087,6 +9111,10 @@ export class BotPlay {
             fresh.map((p, i) => ({
               text: p.text,
               effect: p.changes,
+              ...(material[i]!.learning?.some((op) => op.person === actor) ||
+              factClaim[i] !== undefined
+                ? { practiceWorld: world }
+                : {}),
               subjects: [actor, ...learnersOf([material[i]!])],
               requiredIds: new Set([
                 ...judgmentReferences(p.changes),
@@ -9452,6 +9480,9 @@ export class BotPlay {
                         ? "申請した変更を審査する。ダイスを振る場合は{successThrough:整数,thresholdBasis:根拠の一文}を返す。世界の基準と確定した材料から判断する。"
                         : "新しいノード・エッジを作成する申請の成否を決めるダイス設定だけを返す。物品の個数を増やす申請も同じく判定する。JSON: {successThrough:整数,thresholdBasis:根拠の一文}。世界の基準に従い、申請者、申請、関係する確定済みの材料を参照する。物語・行動結果・追加の変更を生成しない。") +
                       diceStatePrompt +
+                      (selectedNodes.some((row) => "confirmedAction" in row)
+                        ? "confirmedActionはexperiencedBy本人が受領まで終えた判定。actionはその時の申請文、rollは出目、同じ資料のnode.textは実際に確定した結果を示す。"
+                        : "") +
                       (checkStateDescription ? observationRecordPrompt : "") +
                       (previousState !== undefined
                         ? "previousStateは終了する状態の本文。ダイス設定は {successThrough:整数,thresholdBasis:根拠の一文,replacementState:空でない文字列} を含むJSONで返す。replacementStateはtextの行為が成功した場合に、指定の状態に代わって現在の状態として読める全文。changes.nodesの本文が成功後の状態を過不足なく表すなら、その本文をそのまま文字列で返す。交換で古くなった内容は除き、手当てで解消しない欠損などは残す。同じ事実は一度だけ書く。"
@@ -9938,6 +9969,27 @@ export class BotPlay {
     );
     if (rows[0]) context.dependOn(rows[0].status_dependencies);
   }
+  async #receivedActions(
+    world: string | undefined,
+    actor: string,
+    ids: string[],
+  ) {
+    type Received = {
+      id: string;
+      outcome: ProposalOutcome;
+      action: string | null;
+    };
+    const result = new Map<string, Received>();
+    if (!ids.length || !world) return result;
+    const { rows } = await this.pool.query<Received>(
+      `SELECT id,outcome,CASE WHEN result#>>'{receiving,applicationId}'=id::text
+        THEN left(result#>>'{receiving,text}',400) END AS action FROM bot_request
+       WHERE world_id=$1 AND actor_id=$2 AND id=ANY($3::uuid[]) AND outcome IS NOT NULL`,
+      [world, actor, [...new Set(ids)]],
+    );
+    for (const row of rows) result.set(row.id, row);
+    return result;
+  }
   async #recentWitnessedEntries(world: string, actor: string, from = 0) {
     const { rows } = await this.pool.query<{ entries: Entry[] }>(
       `WITH scenes AS (
@@ -10372,6 +10424,7 @@ export class BotPlay {
       effect?: unknown;
       subjects: readonly string[];
       requiredIds?: ReadonlySet<string>;
+      practiceWorld?: string;
     }[],
     frame: {
       actor: string;
@@ -10444,30 +10497,64 @@ export class BotPlay {
     };
     const through = this.now().getTime();
     const matches = await Promise.all(
-      requests.map(({ text, effect, subjects, requiredIds: references }) => {
-        const change = effect as
-          (Partial<Change> & { state?: string; targetId?: string }) | undefined;
-        return context.relevantExperiences(
-          frame.actor,
-          through,
-          [
+      requests.map(
+        async ({
+          text,
+          effect,
+          subjects,
+          requiredIds: references,
+          practiceWorld,
+        }) => {
+          const change = effect as
+            | (Partial<Change> & { state?: string; targetId?: string })
+            | undefined;
+          const search = [
             text,
             change?.state,
-            ...[...(change?.nodes ?? []), ...(change?.revisions ?? [])].map(
-              (node) => node.text,
-            ),
-          ].join("\n"),
-          [
-            ...subjects,
-            ...(references ?? []),
-            ...(change?.targetId ? [change.targetId] : []),
-            ...(change?.edges ?? []).flatMap(({ source, target }) => [
-              source,
-              target,
-            ]),
-          ],
-        );
-      }),
+            ...[
+              ...(change?.nodes ?? []),
+              ...(change?.revisions ?? []),
+              ...(practiceWorld ? (change?.edges ?? []) : []),
+            ].map((row) => row.text),
+          ].join("\n");
+          const numbers = practiceWorld
+            ? [...search.matchAll(/@([a-f0-9]{8})\b/gi)].map((m) =>
+                m[1]!.toLowerCase(),
+              )
+            : [];
+          const named = numbers.length
+            ? (
+                await this.pool.query<{ id: string }>(
+                  `SELECT id FROM bot_request WHERE world_id=$1 AND actor_id=$2 AND outcome->>'success'='true'
+           AND result#>>'{receiving,applicationId}'=id::text AND left(encode(sha256(decode(id::text,'escape')),'hex'),8)=ANY($3::text[])`,
+                  [practiceWorld, frame.actor, numbers],
+                )
+              ).rows.map((r) => r.id)
+            : [];
+          return context.relevantExperiences(
+            frame.actor,
+            through,
+            search,
+            [
+              ...subjects,
+              ...(references ?? []),
+              ...(change?.targetId ? [change.targetId] : []),
+              ...(change?.edges ?? []).flatMap(({ source, target }) => [
+                source,
+                target,
+              ]),
+            ],
+            practiceWorld
+              ? [
+                  ...named,
+                  ...(search.match(
+                    /[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/gi,
+                  ) ?? []),
+                ]
+              : undefined,
+          );
+        },
+      ),
     );
     const semantic = await context.supplementalExperiences(
       frame.actor,
@@ -10496,8 +10583,24 @@ export class BotPlay {
         ),
       ),
     );
-    const experiences = evidence.map((rows) =>
+    // The graph proves whose action was committed and what changed. The saved
+    // request supplies the rolled action, including receipts from older scenes.
+    const practiceIds = evidence.flatMap((rows, i) =>
+      requests[i]!.practiceWorld
+        ? rows.flatMap((r) => (r.state ? [r.state.requestId] : []))
+        : [],
+    );
+    const receipts = await this.#receivedActions(
+      requests.find((r) => r.practiceWorld)?.practiceWorld,
+      frame.actor,
+      practiceIds,
+    );
+    const experiences = evidence.map((rows, i) =>
       rows.flatMap(({ id, state, sharedReferences }) => {
+        const receipt =
+          state && requests[i]!.practiceWorld
+            ? receipts.get(state.requestId)
+            : undefined;
         const node = state
           ? { id, kind: "script" as const, text: state.text }
           : events.get(id);
@@ -10510,6 +10613,18 @@ export class BotPlay {
                   ? {
                       stateExperience: state.ref,
                       experienceRequest: state.requestId,
+                      ...(receipt?.action &&
+                      receipt.outcome.success &&
+                      receipt.outcome.roll !== undefined &&
+                      !receipt.outcome.repeated
+                        ? {
+                            confirmedAction: {
+                              action: receipt.action,
+                              roll: receipt.outcome.roll,
+                              success: true,
+                            },
+                          }
+                        : {}),
                     }
                   : {}),
                 ...(sharedReferences.length ? { sharedReferences } : {}),

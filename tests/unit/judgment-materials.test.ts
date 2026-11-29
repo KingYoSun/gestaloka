@@ -44,6 +44,33 @@ test("少量の材料は選別せず、そのままGMへ渡す", async () => {
   expect(decide).not.toHaveBeenCalled();
 });
 
+test("技能の経緯が資料枠を占めても、関連する受領済みの実演を確定結果と一緒に渡す", async () => {
+  const skills = Array.from({ length: 30 }, (_, i) => ({
+    id: "skill" + i,
+    text: "装置の調節",
+    basis: "器具を並べて整えた。".repeat(60),
+  }));
+  const experience = (action: string) => ({
+    node: { id: action, kind: "script", text: "広場で状態が成立した" },
+    experiencedBy: "actor",
+    confirmedAction: { action, roll: 9, success: true },
+  });
+  const practice = experience("水門の流量を調節した");
+  const [packet] = await selectJudgmentMaterials({
+    materials: [material("actor", skills)],
+    experiences: [[experience("紙に文字を書いた"), practice]],
+    requiredIds: new Set(["actor"]),
+    requests: [{ text: "水門の流量を調節する技術", subjects: ["actor"] }],
+    minimumPriority: 3,
+    budget: 1200,
+    directLimit: 0,
+    decide: async (_state, questions) =>
+      Object.fromEntries(Object.keys(questions).map((k) => [k, 0])),
+  });
+  expect(packet).toContainEqual(practice);
+  expect(bytes(packet)).toBeLessThanOrEqual(1200);
+});
+
 test.each([0, 3])(
   "Priorityの下限が%d点のときに主判定へ渡す資料",
   async (minimumPriority) => {

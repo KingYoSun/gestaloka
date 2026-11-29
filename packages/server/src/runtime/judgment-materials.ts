@@ -73,7 +73,12 @@ function materialRows(materials: unknown[], experiences: readonly unknown[][]) {
       basisField?: BasisField,
     ): Candidate => {
       const data = record(evidence);
-      const ids = [data.id, data.relationId, record(data.node).id]
+      const ids = [
+        data.id,
+        data.relationId,
+        record(data.node).id,
+        data.confirmedAction && data.experienceRequest,
+      ]
         .map(string)
         .filter(Boolean);
       const name =
@@ -571,13 +576,24 @@ async function fit(
   const answers = new Map(scored.map((answer) => [answer.candidate, answer]));
   const uncertain = new Set<string>();
   let includedHoldingNote = false;
+  // Give one verified practice room after required facts even when acquisition
+  // notes used both decision calls. It still has to fit the packet budget.
+  const practice = rated
+    .filter(({ candidate }) => record(candidate.evidence).confirmedAction)
+    .sort((a, b) => b.matches - a.matches)[0]?.candidate;
   const ordered = rated
     .map((row) => {
       const score = answers.get(row.candidate);
       const rated = { ...row, essential: essential.has(row.candidate) };
       return { ...rated, score, priority: priority(rated, threshold, score) };
     })
-    .sort(compareRated);
+    .sort(
+      (a, b) =>
+        (practice
+          ? Number(b.essential) - Number(a.essential) ||
+            Number(b.candidate === practice) - Number(a.candidate === practice)
+          : 0) || compareRated(a, b),
+    );
   for (const {
     candidate,
     score,
@@ -587,7 +603,9 @@ async function fit(
     priority,
   } of ordered) {
     if (selected.has(candidate)) continue;
-    const important = minimumPriority > 0 && !!score && strength(score) >= 0.55;
+    const important =
+      candidate === practice ||
+      (minimumPriority > 0 && !!score && strength(score) >= 0.55);
     if (!essential && !important && priority < minimumPriority) continue;
     const possible =
       !!score &&

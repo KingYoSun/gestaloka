@@ -1733,13 +1733,20 @@ export class WorldContext {
     through: number,
     text: string,
     referenceIds: readonly string[] = [],
+    practiceRequests?: readonly string[],
   ) {
     const terms = experienceTerms(text).slice(0, 64);
     const stateTerms = experienceTerms(text, true).slice(0, 64);
     const ids = [...new Set(referenceIds)].filter((id) => id !== actor);
     const nodes = await this.nodes(ids, true);
     const refs = experienceReferences(ids, nodes);
-    if (!terms.length && !stateTerms.length && !refs.length) return [];
+    if (
+      !terms.length &&
+      !stateTerms.length &&
+      !refs.length &&
+      !practiceRequests
+    )
+      return [];
     const owner = experienceToken(`${this.worldId}:${actor}`);
     const searches = ["experience", "stateStart", "stateEnd"].flatMap(
       (prefix) => {
@@ -1770,14 +1777,32 @@ export class WorldContext {
     const matches = await this.#readMany(
       [relationKey(actor, "happen", "out"), stateExperienceKey(actor)],
       async (tx) => {
-        const result = await tx.run(
+        const lookups = [
           `UNWIND $searches AS search
-         CALL db.index.fulltext.queryRelationships(search.index, search.query, {limit: 8})
-         YIELD relationship
-         RETURN DISTINCT endNode(relationship).id AS id, relationship[search.prefix+'Refs'] AS refs,
-           CASE WHEN search.prefix <> 'experience' THEN {ref:'experience:'+search.prefix+':'+relationship.id,
-             text:relationship[search.prefix+'Text'],requestId:relationship[search.prefix+'Request'],subjectId:startNode(relationship).id} END AS state`,
-          { searches },
+          CALL db.index.fulltext.queryRelationships(search.index, search.query, {limit: 8})
+          YIELD relationship RETURN relationship, search.prefix AS prefix`,
+        ];
+        if (practiceRequests) {
+          for (const p of ["stateStart", "stateEnd"]) {
+            lookups.push(`MATCH ()-[r:status]->() USING INDEX r:status(${p}Owner,${p}At) WHERE r.${p}Owner=$owner AND r.${p}At<=$at
+              WITH r ORDER BY r.${p}At DESC LIMIT 8 RETURN r AS relationship,'${p}' AS prefix`);
+            if (practiceRequests.length)
+              lookups.push(`UNWIND $requests AS id
+              CALL (id) { MATCH ()-[r:status]->() USING INDEX r:status(${p}Owner,${p}Request) WHERE r.${p}Owner=$owner AND r.${p}Request=id
+                AND r.${p}At<=$at RETURN r LIMIT 8 } RETURN r AS relationship,'${p}' AS prefix`);
+          }
+        }
+        const result = await tx.run(
+          `CALL () { ${lookups.join(" UNION ALL ")} }
+           RETURN DISTINCT endNode(relationship).id AS id, relationship[prefix+'Refs'] AS refs,
+           CASE WHEN prefix <> 'experience' THEN {ref:'experience:'+prefix+':'+relationship.id,
+             text:relationship[prefix+'Text'],requestId:relationship[prefix+'Request'],subjectId:startNode(relationship).id} END AS state`,
+          {
+            searches,
+            owner,
+            at: experienceTime(through),
+            requests: practiceRequests ?? [],
+          },
         );
         return result.records.map((row) => {
           const indexed = new Set(
@@ -2117,6 +2142,13 @@ export class WorldStore {
     await this.driver.executeQuery(
       "CREATE FULLTEXT INDEX WorldEdge_status_experience IF NOT EXISTS FOR ()-[r:status]-() ON EACH [r.stateStartOwner,r.stateStartAt,r.stateStartRefs,r.stateStartTerms,r.stateEndOwner,r.stateEndAt,r.stateEndRefs,r.stateEndTerms]",
     );
+    for (const prefix of ["stateStart", "stateEnd"]) {
+      for (const field of ["At", "Request"]) {
+        await this.driver.executeQuery(
+          `CREATE INDEX IF NOT EXISTS FOR ()-[r:status]-() ON (r.${prefix}Owner,r.${prefix}${field})`,
+        );
+      }
+    }
     if (semanticConfig()) {
       await setupSemantic(this.driver);
       this.#maintainJudgmentEvidence = true;
