@@ -1466,6 +1466,31 @@ export class WorldContext {
       return records.map((row) => row.get("id") as string);
     });
   }
+  async locatedItemIds(place: string, label: string, at: number, since = at) {
+    return this.#read(relationKey(place, "status", "in"), async (tx) => {
+      const { records } = await tx.run(
+        `MATCH (n:WorldNode) USING TEXT INDEX n:WorldNode(data)
+         WHERE n.worldId=$world AND n.kind='existence' AND n.data CONTAINS $text
+         MATCH (p:WorldNode {worldId:$world,id:$place})
+         WHERE EXISTS {
+           MATCH (n)-[c:status {role:'content'}]->()-[a:status {role:'about'}]->(p)
+           WHERE c.data CONTAINS '"text":"location"' AND a.data CONTAINS '"text":"direct-place"'
+             AND c.validFrom<=$at AND a.validFrom<=$at
+             AND (c.validTo IS NULL OR (c.validTo>$since AND c.validTo>a.validFrom))
+             AND (a.validTo IS NULL OR (a.validTo>$since AND a.validTo>c.validFrom))
+         }
+         RETURN n.id AS id LIMIT 2`,
+        {
+          world: this.worldId,
+          place,
+          text: '"text":' + JSON.stringify(label),
+          at,
+          since,
+        },
+      );
+      return records.map((row) => row.get("id") as string);
+    });
+  }
   async storageAccess(id: string, actor: string) {
     return this.#read(relationKey(id, "has", "in"), async (tx) => {
       const { records } = await tx.run(

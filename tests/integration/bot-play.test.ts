@@ -25893,6 +25893,84 @@ test("描写にある物は別の呼び方で同時に申請しても一つだ�
   expect(await f.send(0, requests[0]!)).toEqual(one);
 });
 
+test.each([false, true])(
+  "直接の所在を持つ現物を名前で参照し、移動後は元の場所に作り直さない（初回申請より先に移動=%s）",
+  async (movedBeforeReference) => {
+    const f = await fixture(1);
+    const cart = randomUUID();
+    const seed: Change = {
+      nodes: [{ id: cart, kind: "existence", text: "木の手押し車" }],
+      edges: [],
+      revisions: [],
+      endEdges: [],
+    };
+    mark(seed, f.place, "広場の壁際に木の手押し車が置かれている。");
+    await f.store.commit(
+      await f.store.claim(f.graph, randomUUID()),
+      f.store.context(f.graph),
+      { commitId: randomUUID(), at: 0, changes: seed },
+    );
+    const locate = (placeId: string) => [
+      {
+        type: "locate",
+        subjectId: cart,
+        text: placeId === f.place ? "広場" : "離れた場所",
+        aboutIds: [placeId],
+      },
+    ];
+    await f.apply(locate(f.place));
+    expect(await f.store.context(f.graph).holding(cart)).toBeUndefined();
+    const refer = () => ({
+      command: "apply",
+      expectedSp: 0,
+      dependencies: [],
+      requestId: randomUUID(),
+      action: {
+        type: "generate",
+        placeItem: {
+          relationId: seed.edges[0]!.id,
+          text: "木の手押し車を使う",
+        },
+      },
+    });
+    f.calls.mockImplementation(async (id, role) => {
+      expect(role).toBe("world-place-item");
+      return answer(id, { quote: "木の手押し車", label: "木の手押し車" });
+    });
+    if (!movedBeforeReference) {
+      const request = refer();
+      expect(await f.send(0, request)).toMatchObject({
+        state: "accepted",
+        items: [{ itemId: cart, label: "木の手押し車" }],
+      });
+      const receipt = await f.store.receipt(f.graph, request.requestId);
+      expect(
+        receipt?.changes.nodes.filter(({ kind }) => kind === "existence"),
+      ).toEqual([]);
+      expect(
+        receipt?.changes.edges.filter(({ kind }) => kind === "has"),
+      ).toEqual([]);
+    }
+    await changeBelongings(
+      f.store,
+      await f.store.claim(f.graph, randomUUID()),
+      {
+        commitId: randomUUID(),
+        at: Date.now(),
+        ops: locate(f.far),
+      },
+    );
+    const request = refer();
+    await expect(f.send(0, request)).rejects.toMatchObject({
+      code: "PLACE_ITEM_NOT_HERE",
+    });
+    expect(await f.store.receipt(f.graph, request.requestId)).toBeUndefined();
+    const context = f.store.context(f.graph);
+    expect(await directPlaces(context, cart)).toEqual([f.far]);
+    expect(await context.materialIds(f.place, "木の手押し車")).toEqual([]);
+  },
+);
+
 test("場所の描写を照合し、既存の現物と説明を更新した後の参照に同じIDを使う", async () => {
   const f = await fixture();
   const existing = await f.apply([
