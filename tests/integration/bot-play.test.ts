@@ -160,6 +160,79 @@ test("観察で提示した結果を共有グラフから読み、後の申請�
   expect(f.calls).toHaveBeenCalledTimes(1);
 });
 
+test("本人が観察する対象の確定経験を資料選別からGMへ渡す", async () => {
+  const f = await fixture(1);
+  const actor = f.actors[0]!;
+  const marks = ["左端に真鍮の鋲が打たれた", "右端に藍色の糸が張られた"];
+  const decoy = "横から見ると風見の布が垂れている";
+  const markPlace = async (
+    targetId: string,
+    text: string,
+    description: string,
+  ) => {
+    f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+    const result = await f.send(0, {
+      command: "apply",
+      expectedSp: 1,
+      dependencies: [],
+      action: { type: "state", targetId, text, description },
+    });
+    expect(result.outcome).toMatchObject({ success: true });
+  };
+  await markPlace(f.place, "左端に鋲を打つ", marks[0]!);
+  await markPlace(f.place, "右端に糸を張る", marks[1]!);
+  await f.move(0, f.far);
+  await markPlace(f.far, "風見に布を掛ける", decoy);
+  await f.move(0, f.place);
+  const model = runtime.agent.model;
+  vi.spyOn(model, "decision", "get").mockReturnValue(
+    decisionSettings({ LLM_DECISION_MODEL: "fixture/decision" }),
+  );
+  const selected = vi
+    .spyOn(model, "decide")
+    .mockImplementation(async (_id, _role, _state, questions) =>
+      Object.fromEntries(Object.keys(questions).map((key) => [key, 0.25])),
+    );
+  const finding =
+    "以前、自分で左端に鋲を打ち、右端に糸を張った。横から見ると、糸の下に細い影が伸びている。";
+  let wire: Record<string, unknown> | undefined;
+  fixtureResponse = (reply, user) => {
+    if (user.observerId !== actor) return reply;
+    wire = user;
+    return { ...sure, observation: finding };
+  };
+  const observed = await f.send(0, {
+    command: "apply",
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "observe",
+      targetId: f.place,
+      text: "横から表面を調べて、今の様子を確かめる",
+    },
+  });
+  const batches = selected.mock.calls
+    .filter(([, role]) => role === "world-judgment-materials")
+    .map(([, , state]) => JSON.stringify(state));
+  expect(batches.join("")).toContain(decoy);
+  for (const mark of marks) {
+    expect(batches.join("")).toContain(mark);
+    expect(wire?.nodes).toContainEqual(
+      expect.objectContaining({
+        experiencedBy: actor,
+        node: expect.objectContaining({ text: expect.stringContaining(mark) }),
+        sharedReferences: expect.arrayContaining([
+          expect.objectContaining({ id: f.place, match: "sameId" }),
+        ]),
+      }),
+    );
+  }
+  expect(JSON.stringify(wire)).not.toContain(decoy);
+  expect(observed.observation).toMatchObject({
+    text: expect.stringContaining(finding),
+  });
+});
+
 test("他者が観察する申請は観察者が受領してから同じ本文を確定する", async () => {
   const f = await fixture();
   const [senderId, targetId, observerId] = f.actors;

@@ -1207,6 +1207,7 @@ const observationPrompt =
   "指定されたobserverIdの人物がtargetIdの対象を、申請文textの方法で調べる。JSON {successThrough:整数,thresholdBasis:根拠の一文,observation:文字列} を返す。" +
   "observationは、ダイスが成功して観察を終えた場面で、観察者が何を知覚したかをそのままプレイヤーへ伝える本文。観察者が実際に見分けた特徴や手がかりを、既に起きたこととして1200文字以内で書く。" +
   "既存の記録に結果がなくても、世界の記録と両立し、その場と方法で知覚できる具体的な特徴は今回の観察結果として定める。条件ごとの一般論、調べ方の説明、申請文の言い換えで結果を代用しない。" +
+  "観察対象に関わる資料でexperiencedByがobserverIdと一致するものは、本人がすでに知る経緯。今回の手がかりの解釈に関わるときは、その経緯と今初めて見分けた特徴を書き分ける。" +
   "方法に限界があるときも、その場で何が見えたか、何が観察を妨げたかを具体的に示す。知覚した特徴、本人が伝えたこと、そこから推測する原因を区別し、観察で届かない原因や他者の内心は断定しない。";
 
 function recordActionExperience(
@@ -9110,7 +9111,10 @@ export class BotPlay {
             [actor, ...judgment.places],
             fresh.map((p, i) => ({
               text: p.text,
-              effect: p.changes,
+              effect:
+                observe && (observe.observerId ?? actor) === actor
+                  ? { observerId: actor, targetId: observe.targetId }
+                  : p.changes,
               ...(material[i]!.learning?.some((op) => op.person === actor) ||
               factClaim[i] !== undefined
                 ? { practiceWorld: world }

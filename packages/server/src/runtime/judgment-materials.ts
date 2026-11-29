@@ -718,6 +718,14 @@ function shortlist(
       const shared = array(record(row.evidence).sharedReferences);
       const targetState =
         row.kind === "state" && !!row.owner && row.owner === effect.targetId;
+      const observerExperience =
+        !!effect.observerId &&
+        record(row.evidence).experiencedBy === effect.observerId &&
+        shared.some(
+          (ref) =>
+            record(ref).match === "sameId" &&
+            record(ref).id === effect.targetId,
+        );
       const direct =
         targetState ||
         (row.kind !== "root" && pinned.has(row)) ||
@@ -742,11 +750,12 @@ function shortlist(
               : matches || similarity > 0
                 ? 0.5
                 : 0,
-        facts: targetState
-          ? 1.5
-          : candidate.kind === "basis" || candidate.requestIndex !== undefined
-            ? 0.5
-            : 0,
+        facts:
+          targetState || observerExperience
+            ? 1.5
+            : candidate.kind === "basis" || candidate.requestIndex !== undefined
+              ? 0.5
+              : 0,
         linked: direct || series,
         essential: pinned.has(candidate),
       };
