@@ -129,6 +129,7 @@ export function bindOrderStep(
   const make =
     !row.order_record.production?.itemId &&
     action.type === "generate" &&
+    "plans" in action &&
     action.plans.find(
       ({ operation: o }) =>
         o.type === "create" &&
