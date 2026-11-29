@@ -549,88 +549,165 @@ export class LlmClient {
           stored,
         );
         if (saved) return JSON.parse(saved.content) as Record<string, number>;
-        return this.ledger.track(id, async () => {
+        const result = await this.ledger.track(id, async () => {
           const started = performance.now(),
             elapsed = () => Math.round(performance.now() - started);
-          quota.sent();
-          const response = await this.transport(
-            "https://openrouter.ai/api/alpha/decisions",
-            {
-              method: "POST",
-              headers: {
-                ...(await this.headers("openrouter", quota.key)),
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify(request),
-              signal: AbortSignal.timeout(10000),
-            },
-          );
-          if (!response.ok) {
-            const error = `判断APIがHTTP ${response.status}を返しました`;
-            let diagnostic:
-              | { body: string | null; providerCode?: string | number }
-              | undefined;
-            if (response.status === 400) {
-              const body = await response.text().catch(() => null);
-              diagnostic = { body };
-              try {
-                const code: unknown = JSON.parse(body ?? "")?.error?.code;
-                if (typeof code === "number" || typeof code === "string")
-                  diagnostic.providerCode = code;
-              } catch {
-                // Keep the body even when it is not JSON.
-              }
-            }
-            await this.ledger.settle(
-              id,
-              0,
+          let stage: "transport" | "body" | "format" | "settlement" =
+            "transport";
+          let httpStatus: number | undefined;
+          let providerResponseId: string | undefined;
+          try {
+            const send =
+              this.transport === fetch ? generationFetch : this.transport;
+            quota.sent();
+            const response = await send(
+              "https://openrouter.ai/api/alpha/decisions",
               {
-                error,
-                httpStatus: response.status,
-                ...(diagnostic ? { diagnostic } : {}),
+                method: "POST",
+                headers: {
+                  ...(await this.headers("openrouter", quota.key)),
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify(request),
+                signal: AbortSignal.timeout(10000),
               },
-              elapsed(),
-            );
-            throw new Error(error);
-          }
-          const body = z
-            .object({
-              id: z.string(),
-              model: z.string(),
-              answers: z.record(
-                z.string(),
-                z.object({ noul: z.number().min(0).max(1) }),
-              ),
-              usage: z.object({
-                input_tokens: count,
-                output_tokens: count,
-                cost: z.number().nonnegative(),
-              }),
-            })
-            .parse(await response.json());
-          const answers = Object.fromEntries(
-            Object.entries(body.answers).map(([key, a]) => [key, a.noul]),
-          );
-          await this.ledger.settle(
-            id,
-            Math.ceil(body.usage.cost * NANO_USD),
-            {
+            ).catch((error: unknown) => {
+              if (error instanceof UnsentGeneration) return error;
+              throw error;
+            });
+            if (response instanceof UnsentGeneration) {
+              stage = "settlement";
+              await this.ledger.settle(
+                id,
+                0,
+                {
+                  error: response.message,
+                  rejection: { type: "unsent", code: response.code },
+                },
+                elapsed(),
+              );
+              quota.used(0);
+              return { error: response };
+            }
+            httpStatus = response.status;
+            if (!response.ok) {
+              const error = `判断APIがHTTP ${response.status}を返しました`;
+              let diagnostic:
+                | { body: string | null; providerCode?: string | number }
+                | undefined;
+              if (response.status === 400) {
+                const body = await response.text().catch(() => null);
+                diagnostic = { body };
+                try {
+                  const code: unknown = JSON.parse(body ?? "")?.error?.code;
+                  if (typeof code === "number" || typeof code === "string")
+                    diagnostic.providerCode = code;
+                } catch {
+                  // Keep the body even when it is not JSON.
+                }
+              }
+              stage = "settlement";
+              await this.ledger.settle(
+                id,
+                0,
+                {
+                  error,
+                  httpStatus: response.status,
+                  ...(diagnostic ? { diagnostic } : {}),
+                },
+                elapsed(),
+              );
+              return { error: new Error(error) };
+            }
+            stage = "body";
+            const raw: unknown = await response.json();
+            stage = "format";
+            const identity = z.object({ id: z.string() }).safeParse(raw);
+            providerResponseId = identity.data?.id;
+            const body = z
+              .object({
+                id: z.string(),
+                model: z.string(),
+                usage: z.object({
+                  input_tokens: count,
+                  output_tokens: count,
+                  cost: z.number().nonnegative(),
+                }),
+              })
+              .parse(raw);
+            const charged = count.parse(Math.ceil(body.usage.cost * NANO_USD));
+            const parsed = z
+              .object({
+                answers: z.record(
+                  z.string(),
+                  z.object({ noul: z.number().min(0).max(1) }),
+                ),
+              })
+              .safeParse(raw);
+            const metadata = {
               id: body.id,
               model: body.model,
-              content: JSON.stringify(answers),
-              finishReason: "stop",
               usage: {
                 prompt_tokens: body.usage.input_tokens,
                 completion_tokens: body.usage.output_tokens,
                 prompt_cache_hit_tokens: 0,
                 prompt_cache_miss_tokens: body.usage.input_tokens,
               },
-            },
-            elapsed(),
-          );
-          quota.used(body.usage.input_tokens);
-          return answers;
+            };
+            quota.used(body.usage.input_tokens);
+            const answers = parsed.success
+              ? Object.fromEntries(
+                  Object.entries(parsed.data.answers).map(([key, a]) => [
+                    key,
+                    a.noul,
+                  ]),
+                )
+              : undefined;
+            const error = "判断APIの回答形式を確認できません";
+            stage = "settlement";
+            await this.ledger.settle(
+              id,
+              charged,
+              answers
+                ? {
+                    ...metadata,
+                    content: JSON.stringify(answers),
+                    finishReason: "stop",
+                  }
+                : {
+                    ...metadata,
+                    error,
+                    httpStatus,
+                    diagnostic: {
+                      stage: "format",
+                      errorName: "ZodError",
+                      providerResponseId,
+                    },
+                  },
+              elapsed(),
+            );
+            return answers ? { answers } : { error: new Error(error) };
+          } catch (error) {
+            const cause = error instanceof Error ? error.cause : undefined;
+            const withCode = z.object({ code: z.string() });
+            const code =
+              withCode.safeParse(cause).data?.code ??
+              withCode.safeParse(error).data?.code;
+            throw new UncertainResponse(
+              {
+                stage,
+                errorName: error instanceof Error ? error.name : "unknown",
+                code,
+                elapsedMs: elapsed(),
+                httpStatus,
+                providerResponseId,
+              },
+              "判断APIの応答または費用を確認できません",
+            );
+          }
         });
+        if (result.error) throw result.error;
+        return result.answers;
       },
     );
   }
