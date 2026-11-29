@@ -80,7 +80,7 @@ gestaloka team invite --target <人物ID> | join --team <チームID> | status |
 
 ## companion
 
-同席中のユニークNPCに同行を頼む。本人の通常手番にrequestで新たな判断を求めると1 SPを使う。成立後は追従・待機・移動・帰る場所を選べる。[NPCの出現・昇格・同行](npcs.md)
+同席中のユニークNPCに同行を頼む。本人の通常手番にrequestで新たな判断を求めると1 SPを使う。成立後は追従・待機・移動・帰る場所を選べる。同行しているNPC本人は、追従中は相手の移動に自動で付いていくので先に移らない。[NPCの出現・昇格・同行](npcs.md)
 
 ```text
 gestaloka companion request --target <NPCのID> --text <頼み方> | follow|wait|return|dismiss --target <NPCのID> | move|home --target <NPCのID> --place <場所ID> | status

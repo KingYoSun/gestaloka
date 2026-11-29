@@ -14039,11 +14039,21 @@ export class BotPlay {
             op.subjectId === companion.actor_id && destinationOf(op) === to,
         )
       )
-        reject(
-          "COMPANION_FOLLOWING",
-          "追従中は同行相手と一緒に移動してください",
-        );
+        await this.#rejectFollowing(context, actor, companion.actor_id);
     }
+  }
+
+  // 追従中の単独行動を断る。相手の現在地を示し、待つか同行を終えるかを本人が選べるようにする。
+  async #rejectFollowing(context: WorldContext, actor: string, owner: string) {
+    const [here] = await directPlaces(context, actor);
+    const [place] = await directPlaces(context, owner);
+    const where = place
+      ? `は今「${(await context.node(place))?.text ?? "場所"}」（${place}）にいます${place === here ? "。あなたも同じ場所にいます" : ""}`
+      : "に追従中です";
+    reject(
+      "COMPANION_FOLLOWING",
+      `同行相手の${(await context.node(owner))?.text ?? "人物"}${where}。相手が移動すれば自動で一緒に移ります。単独で動くには、先に companion dismiss --target ${actor} で同行を終えてください`,
+    );
   }
 
   async #commitMoves(
@@ -17089,13 +17099,12 @@ export class BotPlay {
                 result,
               });
               if (other.id !== session.id) {
-                if (
-                  (await this.companions.of(db, world, actor))?.mode ===
-                  "follow"
-                )
-                  reject(
-                    "COMPANION_FOLLOWING",
-                    "追従中は同行相手と一緒に合流してください",
+                const companion = await this.companions.of(db, world, actor);
+                if (companion?.mode === "follow")
+                  await this.#rejectFollowing(
+                    context,
+                    actor,
+                    companion.actor_id,
                   );
                 await context.validate();
                 d.used++;
