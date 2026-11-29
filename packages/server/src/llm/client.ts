@@ -297,7 +297,9 @@ const ResponsesResponse = z.object({
   }),
 });
 const configurationScope = new AsyncLocalStorage<SettingsSnapshot | null>();
+export const npcActorScope = new AsyncLocalStorage<string>();
 export class LlmClient {
+  readonly #localNpcActors: Set<string>;
   readonly #baseEnvironment: NodeJS.ProcessEnv;
   #configuration: ModelSettings | undefined;
   readonly ledger: BudgetLedger;
@@ -309,6 +311,9 @@ export class LlmClient {
     managed = false,
   ) {
     this.#baseEnvironment = { ...environment };
+    this.#localNpcActors = new Set(
+      (environment.LLM_NPC_ACTORS ?? "").split(",").filter(Boolean),
+    );
     if (!managed) settings(this.#baseEnvironment);
     const budget = budgetSettings(environment);
     this.limits = new ModelLimits(
@@ -969,7 +974,36 @@ export class LlmClient {
         throw new Error("同じ呼出しIDに異なる要求を使用できません");
       return (await this.ledger.reserve(id, cachedInput!.hash, 0, previous))!;
     }
-    const selected = this.settingsFor(target, diceAssembly?.model),
+    const actor = npcActorScope.getStore();
+    const localNpc =
+      role === "world-server-npc" && !!actor && this.#localNpcActors.has(actor);
+    const env = this.#baseEnvironment;
+    const npcModel = localNpc
+      ? z.string().min(1).parse(env.LLM_NPC_MODEL)
+      : undefined;
+    const selected = npcModel
+        ? {
+            model: npcModel,
+            version: npcModel,
+            provider: "openai" as const,
+            api: "chat-completions" as const,
+            baseUrl: z.url().parse(env.LLM_NPC_BASE_URL).replace(/\/+$/, ""),
+            context: 65536,
+            maxOutput: 1536,
+            inputMiss: 0,
+            inputHit: 0,
+            output: 0,
+            effort: "none",
+            initialEffort: "none",
+            pricingDate: "2026-11-30",
+            longContext: undefined,
+            cacheStorage: undefined,
+            cacheWrite5m: undefined,
+            cacheWrite1h: undefined,
+            cacheWrite30m: undefined,
+            cacheWrite12h: undefined,
+          }
+        : this.settingsFor(target, diceAssembly?.model),
       model = selected.model,
       provider = selected.provider,
       api = selected.api,
@@ -1008,7 +1042,7 @@ export class LlmClient {
         : undefined;
     const prompt =
       dice ??
-      (provider !== "deepseek"
+      (!localNpc && provider !== "deepseek"
         ? // The full world schema exceeds Anthropic's grammar limit; retain Zod validation.
           preparePrompt(
             wire,
@@ -1038,7 +1072,8 @@ export class LlmClient {
         ? strictOutput(prompt.format.schema)
         : undefined;
     const streamChat =
-      provider === "openrouter" && api === "chat-completions" && !!strict;
+      localNpc ||
+      (provider === "openrouter" && api === "chat-completions" && !!strict);
     const cache = new PromptCache(this.ledger, this.transport);
     const candidate =
       provider === "gemini" && prompt && selected.cacheStorage !== undefined
@@ -1057,8 +1092,18 @@ export class LlmClient {
           this.configurationVersion,
         )
       : undefined;
-    const request =
-      api === "messages"
+    const request = localNpc
+      ? {
+          model,
+          messages: wire,
+          stream: true,
+          stream_options: { include_usage: true },
+          response_format: { type: "json_object" },
+          max_tokens: maxOutput,
+          temperature: 0,
+          chat_template_kwargs: { enable_thinking: false },
+        }
+      : api === "messages"
         ? {
             model,
             system:
@@ -1156,7 +1201,7 @@ export class LlmClient {
     };
     const stored = {
       ...(diceAssembly && { diceAssembly }),
-      ...(prompt ? { sourceMessages: messages } : {}),
+      ...(prompt || localNpc ? { sourceMessages: messages } : {}),
       role,
       requestedVersion: selected.version,
       pricingDate: selected.pricingDate,
@@ -1173,7 +1218,9 @@ export class LlmClient {
     return this.limits.run(
       {
         name: `${provider}:${model}`,
-        key: () => this.apiKey(provider),
+        key: localNpc
+          ? z.string().min(1).parse(env.LLM_NPC_API_KEY)
+          : () => this.apiKey(provider),
         request: cacheName ? { ...request, ...rendered } : request,
         maxOutput,
         cached: false,

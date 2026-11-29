@@ -30,6 +30,7 @@ import {
   unrolledReasons,
 } from "./play-dice-messages.js";
 import { ModelCallInProgress, ResponseFormatError } from "../llm/budget.js";
+import { npcActorScope } from "../llm/client.js";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type pg from "pg";
@@ -2459,7 +2460,9 @@ export class BotPlay {
       if (!claim) continue;
       let retry = false;
       try {
-        await this.#runNpc(claim, paused);
+        await npcActorScope.run(`${claim.world_id}/${claim.actor_id}`, () =>
+          this.#runNpc(claim, paused),
+        );
       } catch (error) {
         retry = true;
         if (error instanceof RuntimeStopped && error.code === "MAINTENANCE")
