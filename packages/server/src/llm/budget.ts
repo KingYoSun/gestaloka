@@ -60,6 +60,9 @@ type SavedResponse =
   | SavedCompletion
   | {
       error: string;
+      id?: string;
+      model?: string;
+      usage?: SavedCompletion["usage"];
       rejection?: unknown;
       diagnostic?: unknown;
       httpStatus?: number;

@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { z } from "zod";
 import {
@@ -15,6 +17,7 @@ import {
 import { createCountedClient } from "../support/token-counting.js";
 import { expandPrompt } from "../support/expand-prompt.js";
 import { canonical } from "../../packages/server/src/llm/prompt.js";
+import { selectJudgmentMaterials } from "../../packages/server/src/runtime/judgment-materials.js";
 
 const databases = connectDatabases();
 const budgets: string[] = [];
@@ -49,6 +52,156 @@ const response = () =>
       },
     }),
   );
+
+test("判断APIの未送信・送信後切断・回答形式違反を台帳に記録し、次の選別へ進める", async () => {
+  const reply = {
+    id: "decision-fixture",
+    model: "fixture/decision",
+    usage: { input_tokens: 20, output_tokens: 2, cost: 0.0001 },
+  };
+  let mode = "disconnect";
+  const server = createServer(async (req, res) => {
+    if (mode === "disconnect") return req.socket.destroy();
+    let body = "";
+    for await (const chunk of req.setEncoding("utf8")) body += chunk;
+    const { questions } = JSON.parse(body);
+    res.end(
+      JSON.stringify({
+        ...reply,
+        answers: Object.fromEntries(
+          Object.keys(questions).map((key) => [
+            key,
+            { noul: mode === "invalid" ? "invalid" : 0.9 },
+          ]),
+        ),
+      }),
+    );
+  });
+  const listen = (port: number) =>
+    new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const close = () =>
+    new Promise<void>((resolve) => server.close(() => resolve()));
+  await listen(0);
+  const { port } = server.address() as AddressInfo;
+  await close();
+
+  const native = fetch;
+  const send = vi.fn<typeof fetch>((_url, init) =>
+    native(`http://127.0.0.1:${port}/decisions`, init),
+  );
+  vi.stubGlobal("fetch", send);
+  try {
+    const client = new LlmClient(databases.postgres, {
+      ...environment(),
+      OPENROUTER_API_KEY: "unused",
+      LLM_DECISION_MODEL: reply.model,
+    });
+    await client.ledger.setup();
+    const decide = (id: string) =>
+      client.decide(
+        id,
+        "world-judgment-materials",
+        {},
+        {
+          relevant: {
+            instructions: "この資料が申請に関係するか。",
+            criteria: { true: "関係する", false: "無関係" },
+          },
+        },
+      );
+    const row = async (id: string) =>
+      (
+        await databases.postgres.query(
+          "SELECT state,delivery,charged_nano,response,elapsed_ms FROM llm_call WHERE id=$1",
+          [id],
+        )
+      ).rows[0];
+
+    const unsent = randomUUID();
+    await expect(decide(unsent)).rejects.toThrow("ECONNREFUSED");
+    expect(await row(unsent)).toMatchObject({
+      state: "complete",
+      charged_nano: "0",
+      elapsed_ms: expect.any(Number),
+      response: { rejection: { type: "unsent", code: "ECONNREFUSED" } },
+    });
+
+    await listen(port);
+
+    mode = "invalid";
+    const invalid = randomUUID();
+    await expect(decide(invalid)).rejects.toThrow("回答形式");
+    expect(await row(invalid)).toMatchObject({
+      state: "complete",
+      charged_nano: "100000",
+      elapsed_ms: expect.any(Number),
+      response: {
+        id: reply.id,
+        httpStatus: 200,
+        usage: { prompt_tokens: 20, completion_tokens: 2 },
+        diagnostic: {
+          stage: "format",
+          errorName: "ZodError",
+          providerResponseId: reply.id,
+        },
+      },
+    });
+    await expect(decide(invalid)).rejects.toThrow("回答形式");
+    expect(send).toHaveBeenCalledTimes(2);
+
+    const disconnected = randomUUID();
+    const next = randomUUID();
+    const skill = { id: "fold", text: "紙を折って形を作る" };
+    const packets = await selectJudgmentMaterials({
+      materials: [
+        {
+          node: { id: "actor", kind: "existence", text: "細工師" },
+          belongings: { skills: [skill], items: [], storages: [] },
+        },
+      ],
+      requiredIds: new Set(["actor"]),
+      requests: ["紙札を作る", "紙袋を作る"].map((text) => ({
+        text,
+        subjects: ["actor"],
+        effect: "折り方の記録。".repeat(350),
+      })),
+      directLimit: 0,
+      wholeFiltered: true,
+      decide: (state, questions, batch) => {
+        mode = batch === 0 ? "disconnect" : "success";
+        return client.decide(
+          batch === 0 ? disconnected : next,
+          "world-judgment-materials",
+          state,
+          questions,
+        );
+      },
+    });
+    expect(await row(disconnected)).toMatchObject({
+      state: "pending",
+      delivery: "unknown",
+      charged_nano: null,
+      response: {
+        diagnostic: {
+          stage: "transport",
+          errorName: "TypeError",
+          code: "UND_ERR_SOCKET",
+          elapsedMs: expect.any(Number),
+        },
+      },
+    });
+
+    expect(await row(next)).toMatchObject({
+      state: "complete",
+      charged_nano: "100000",
+    });
+    expect(packets[1]).toMatchObject([{ belongings: { skills: [skill] } }]);
+    expect(send).toHaveBeenCalledTimes(4);
+  } finally {
+    vi.unstubAllGlobals();
+    if (server.listening) await close();
+  }
+});
 
 test("ダイス専用の分解・判断・最終生成を台帳に残し、形式修復と設定切替後の再送でも結合結果を保つ", async () => {
   const target = randomUUID(),
