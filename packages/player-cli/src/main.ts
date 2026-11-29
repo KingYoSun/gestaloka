@@ -63,6 +63,8 @@ const Request = z.object({
   authenticated: z.boolean(),
   method: z.enum(["POST", "PUT"]).default("POST"),
   submittedAt: z.number().optional(),
+  compact: z.boolean().optional(),
+  searchOwner: z.string().optional(),
 });
 const SceneMembers = z.array(
   z.object({ actorId: z.uuid(), sceneId: z.uuid() }),
@@ -193,6 +195,17 @@ const deviceStatus = async (profile: Profile, welcome = false) =>
       welcome ? "/api/player-device?welcome=1" : "/api/player-device",
     ),
   );
+async function searchOwner(profile: Profile) {
+  const device = await deviceStatus(profile);
+  if (
+    device.state !== "ready" ||
+    !device.actorId ||
+    device.id !== profile.deviceId ||
+    device.worldId !== profile.worldId
+  )
+    throw new Error("検索の担当人物を確認できません");
+  return JSON.stringify([statusScope(profile), device.actorId]);
+}
 async function status(
   profile: Profile,
   after?: string,
@@ -466,6 +479,16 @@ async function send(
     }
   }
   await save(join(journal, `${saved.id}.json`), { ...saved, result });
+  if (saved.compact && saved.body.command === "finish" && result.result) {
+    const summary = { ...result.result };
+    delete summary.entries;
+    delete summary.legacy;
+    result = { ...result, result: summary };
+  }
+  if (saved.searchOwner && Array.isArray(result.dependencies)) {
+    result = { ...result, dependencyRequestId: saved.id };
+    delete result.dependencies;
+  }
   if (
     saved.body.command === "search" &&
     (saved.body.query as { kind?: string } | undefined)?.kind === "subject" &&
@@ -572,6 +595,12 @@ async function submit(
     authenticated,
     method,
     ...(body.command === "say" ? { submittedAt: Date.now() } : {}),
+    ...(values.view === "compact" && body.command === "finish"
+      ? { compact: true }
+      : {}),
+    ...(values.view === "compact" && body.command === "search"
+      ? { searchOwner: await searchOwner(profile) }
+      : {}),
   };
   await save(join(journal, `${id}.json`), saved);
   await save(profilePath, { ...profile, lastRequestId: id });
@@ -1248,6 +1277,27 @@ async function run() {
     if (action.type === "seize" && values.stealth) action.stealth = true;
     fileInput.action = action;
     if (values.quote) return { expectedSp: applicationSp(action) };
+    if (fileInput.dependencyRequestId !== undefined) {
+      const source = z.uuid().parse(fileInput.dependencyRequestId);
+      if (
+        fileInput.dependencies !== undefined &&
+        !z.array(z.never()).safeParse(fileInput.dependencies).success
+      )
+        throw new Error("dependencyRequestId と明示的な依存先は併用できません");
+      const receipt = JSON.parse(
+        await readFile(join(journal, `${source}.json`), "utf8"),
+      );
+      if (
+        receipt.id !== source ||
+        receipt.body?.command !== "search" ||
+        !receipt.searchOwner ||
+        receipt.searchOwner !== (await searchOwner(profile)) ||
+        !Array.isArray(receipt.result?.dependencies)
+      )
+        throw new Error("本人の検索結果から依存先を取得できません");
+      fileInput.dependencies = receipt.result.dependencies;
+      delete fileInput.dependencyRequestId;
+    }
   }
   const body = PlayerPlayCommand.parse(
     command === "play"

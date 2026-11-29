@@ -5,6 +5,92 @@ import { join } from "node:path";
 import { expect, test } from "vitest";
 import { playerCli } from "../support/player-cli.js";
 
+test("簡潔な終了・検索応答でも確定履歴と本人の依存版を失わない", async () => {
+  const app = Fastify();
+  const cli = await playerCli(app);
+  try {
+    const profile = join(cli.directory, "profile.json");
+    const actionFile = join(cli.directory, "action.json");
+    const worldId = randomUUID(),
+      deviceId = randomUUID(),
+      sceneId = randomUUID();
+    let actorId = randomUUID();
+    const dependencies = [{ key: "node:" + actorId, version: 7 }];
+    await writeFile(
+      profile,
+      JSON.stringify({ server: cli.base, worldId, deviceId, secret: "local" }),
+    );
+    app.get("/api/player-device", async () => ({
+      id: deviceId,
+      worldId,
+      actorId,
+      state: "ready",
+      presetId: null,
+      presetVersion: null,
+      joinId: null,
+    }));
+    const archive = {
+      entries: [{ id: 1, payload: "出来事" }],
+      legacy: ["記録"],
+    };
+    let applied = 0;
+    app.post<{ Body: { command: string; dependencies?: unknown } }>(
+      "/api/worlds/:id/session",
+      async ({ body }) => {
+        if (body.command === "finish")
+          return {
+            sceneId,
+            result: archive,
+            action: { message: "終了" },
+            unreadNotices: 1,
+          };
+        if (body.command === "search")
+          return { material: { label: "観察" }, dependencies };
+        expect(body.dependencies).toEqual(dependencies);
+        expect(body).not.toHaveProperty("dependencyRequestId");
+        applied++;
+        return { state: "accepted" };
+      },
+    );
+    const run = (...args: string[]) => cli.run(profile, ...args);
+    expect((await run("finish")).result.result).toEqual(archive);
+    const finish = await run("finish", "--view", "compact");
+    expect(finish).toMatchObject({
+      state: "finished",
+      result: { result: {}, action: { message: "終了" }, unreadNotices: 1 },
+    });
+    expect(finish.result.result).toEqual({});
+    expect(
+      (await run("search", "--kind", "self")).result.dependencies,
+    ).toHaveLength(1);
+    const search = await run("search", "--kind", "self", "--view", "compact");
+    expect(search.result).toEqual({
+      material: { label: "観察" },
+      dependencyRequestId: search.requestId,
+    });
+    await writeFile(
+      actionFile,
+      JSON.stringify({
+        command: "apply",
+        expectedSp: 0,
+        action: { type: "summon", itemId: randomUUID() },
+        dependencyRequestId: search.requestId,
+      }),
+    );
+    expect((await run("play", "--file", actionFile)).result.state).toBe(
+      "accepted",
+    );
+    actorId = randomUUID();
+    expect(await run("play", "--file", actionFile)).toMatchObject({
+      state: "error",
+    });
+    expect(applied).toBe(1);
+  } finally {
+    await cli.close();
+    await app.close();
+  }
+});
+
 test("通常statusで受け取った本人の履歴を、接続先を照会せずに読み直す", async () => {
   const app = Fastify();
   const cli = await playerCli(app);

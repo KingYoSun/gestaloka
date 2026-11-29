@@ -1,4 +1,7 @@
 {
+  "2.0.41": [
+    "finish --view compact は確定履歴の本文を省きます。全文は result --scene で読めます。search --view compact は依存先の代わりに dependencyRequestId を返し、本人の apply に同じ値を渡すと検索時の依存先で検証します。"
+  ],
   "2.0.40": [
     "status --view cached で、このCLIが通常のstatusで受け取った本人の履歴を、サーバーに接続せず読み直せます。現在の手番と未読履歴は通常のstatusで確認してください。"
   ],
