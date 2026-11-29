@@ -7,6 +7,7 @@ import { WorldBudget } from "./world-budget.js";
 export const NANO_USD = 1_000_000_000;
 export class BudgetUnavailable extends Error {}
 export class ModelCallInProgress extends BudgetUnavailable {}
+export class LocalNpcUnavailable extends Error {}
 export class UncertainResponse extends Error {
   constructor(
     readonly diagnostic: unknown,
@@ -185,10 +186,14 @@ export class BudgetLedger {
             "送信済み要求の結果が未確定です。自動では再送しません",
           );
         }
-        if ("error" in prior.rows[0].response)
-          throw new Error(prior.rows[0].response.error);
+        const saved = prior.rows[0].response;
+        if ("error" in saved) {
+          if (saved.rejection === "local-npc-unavailable")
+            throw new LocalNpcUnavailable(saved.error);
+          throw new Error(saved.error);
+        }
         await client.query("COMMIT");
-        return prior.rows[0].response;
+        return saved;
       }
       if (
         !budget.rows[0] ||

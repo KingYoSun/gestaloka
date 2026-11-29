@@ -11,6 +11,7 @@ import {
 import {
   BudgetUnavailable,
   LlmClient,
+  npcActorScope,
   ResponseFormatError,
   llmApiKey,
 } from "@gestaloka/server/llm";
@@ -898,6 +899,89 @@ test.each([
   },
 );
 beforeAll(() => databases.verify());
+
+test.each(["http", "disconnect", "stream"])(
+  "ローカルNPCの%s障害を精算し、同じ判断には一度だけMuse Emberを使う",
+  async (failure) => {
+    const config = {
+      ...environment(),
+      LLM_NPC_ACTORS: "world/actor",
+      LLM_NPC_MODEL: "local-test",
+      LLM_NPC_BASE_URL: "http://spark.test/v1",
+      LLM_NPC_API_KEY: "local-only",
+      LLM_NPC_FALLBACK_MODEL: "meta/muse-ember",
+      OPENROUTER_API_KEY: "cloud-only",
+    };
+    let offline = true;
+    const transport = vi.fn<typeof fetch>(async (url, init) => {
+      const request = JSON.parse(String(init!.body));
+      const key = new Headers(init!.headers).get("authorization");
+      if (request.model === config.LLM_NPC_MODEL) {
+        expect(String(url)).toBe(config.LLM_NPC_BASE_URL + "/chat/completions");
+        expect(key).toBe("Bearer local-only");
+        if (offline) {
+          if (failure === "http") return new Response(null, { status: 503 });
+          if (failure === "stream")
+            return new Response(
+              new ReadableStream({
+                start(controller) {
+                  controller.error(new Error("connection reset"));
+                },
+              }),
+              { headers: { "content-type": "text/event-stream" } },
+            );
+          throw new TypeError("connection refused");
+        }
+      } else if (request.model === config.LLM_NPC_FALLBACK_MODEL) {
+        expect(String(url)).toBe(
+          "https://openrouter.ai/api/v1/chat/completions",
+        );
+        expect(key).toBe("Bearer cloud-only");
+      } else {
+        expect(request.model).toBe("deepseek-flash");
+        expect(key).toBe("Bearer unused");
+      }
+      return Response.json({
+        id: randomUUID(),
+        model: request.model,
+        choices: [
+          { finish_reason: "stop", message: { content: '{"ok":true}' } },
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
+      });
+    });
+    const client = new LlmClient(databases.postgres, config, transport);
+    await client.ledger.setup();
+    const ask = (actor: string, id: string, role = "world-server-npc") =>
+      npcActorScope.run(actor, () =>
+        client.complete(id, role, [{ role: "user", content: "JSONで答える" }]),
+      );
+    const id = randomUUID();
+    expect((await ask("world/actor", id)).model).toBe(
+      config.LLM_NPC_FALLBACK_MODEL,
+    );
+    const calls = await databases.postgres.query(
+      "SELECT request->'request'->>'model' AS model, charged_nano FROM llm_call WHERE budget_id=$1 ORDER BY charged_nano",
+      [config.LLM_BUDGET_ID],
+    );
+    expect(calls.rows.map((r) => [r.model, Number(r.charged_nano)])).toEqual([
+      ["local-test", 0],
+      ["meta/muse-ember", 2500],
+    ]);
+    offline = false;
+    expect((await ask("world/actor", id)).model).toBe(
+      config.LLM_NPC_FALLBACK_MODEL,
+    );
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect((await ask("world/actor", randomUUID())).model).toBe("local-test");
+    expect((await ask("world/other", randomUUID())).model).toBe(
+      "deepseek-flash",
+    );
+    expect((await ask("world/actor", randomUUID(), "world-test")).model).toBe(
+      "deepseek-flash",
+    );
+  },
+);
 
 test.each([
   "complete",
