@@ -80,7 +80,10 @@ services:
     <<: *app
     environment:
       <<: *app-env
-      PLAYER_CLI_RELEASE_REGISTRY: /runtime/player-cli-releases
+      PLAYER_CLI_RELEASE_REGISTRY: /player-cli-releases
+    volumes:
+      - runtime-data:/runtime
+      - player-cli-releases:/player-cli-releases
     depends_on:
       postgres: { condition: service_healthy }
       neo4j: { condition: service_healthy }
@@ -267,6 +270,7 @@ volumes:
   identity-data:
   graph-data:
   runtime-data:
+  player-cli-releases:
   configuration:
   controller-state:
   caddy-data:
