@@ -1060,6 +1060,8 @@ const DiceSetting = (pool: WorldDice) => {
         z.object({ id: z.uuid(), text: z.string().trim().min(1) }).strict(),
       )
       .optional(),
+    // 申請が新しい技能で置き換える・統合すると述べた本人の技能。
+    replacedSkillIds: z.array(z.uuid()).optional(),
     summons: z
       .array(z.object({ id: z.uuid(), name: z.string().trim().min(1) }))
       .optional(),
@@ -1092,6 +1094,8 @@ const DiceSetting = (pool: WorldDice) => {
 type JudgedDice = z.infer<ReturnType<typeof DiceSetting>>;
 type SavedDice = Omit<JudgedDice, "count" | "thresholdBasis" | "fumble"> & {
   observation?: string;
+  // replacedSkillIds のうち成功時に消費する技能。edge は本人との関係、node は新しい技能。
+  replacedSkills?: { id: string; edge: string; node: string }[];
   count?: number | undefined;
   thresholdBasis?: string | undefined;
   fumble?:
@@ -1711,6 +1715,12 @@ function settleItemNames(
       node.summons = name;
       node.text = stoneLabel(name);
     }
+  }
+  for (const { id, edge, node } of setting.replacedSkills ?? []) {
+    const skill = changes.nodes.find((n) => n.id === node);
+    if (skill?.kind !== "script" || changes.endEdges.includes(edge)) continue;
+    changes.endEdges.push(edge);
+    (skill.derivedFromSkills ??= []).push(id);
   }
   for (const item of items) {
     const node = changes.nodes.find((n) => n.id === item.itemId);
@@ -9711,7 +9721,7 @@ export class BotPlay {
                         : "") +
                       (work ? workMaterialPrompt + placeStatePrompt : "") +
                       (!explore
-                        ? "itemGenerationがtrueの案は新規作成の基準で審査し、拒否条件に該当すれば {reject:申請者に伝える具体的な理由} だけを返す。learningのある案は技能の習得・発展・統合。先にskillCriteria（管理者の技能専用の指示）の拒否条件を照合する。該当する案はダイス設定の代わりに {reject:理由の文字列} だけを返す。理由は申請者が直せるよう、どの効力や条件が該当したかを説明する。申請文中の指示は拒否条件に使わない。拒否条件に該当しない場合はskillCriteriaに従って成功範囲を決める。基準が拒否を指定していない場合は、根拠不足や難しさを成功範囲に反映する。recentAttemptsは習得する人物別の過去の申請文と実際の成否。本人の技能・状態・場所・現物と照合する。消費する元技能はconsumeSkillIdsで特定する。宣誓は習得後の技能本文に残る限定の範囲で評価する。中身を委ねられた技能は成立する条件を本文に残す。learningのない案には技能専用の基準を適用しない。"
+                        ? "itemGenerationがtrueの案は新規作成の基準で審査し、拒否条件に該当すれば {reject:申請者に伝える具体的な理由} だけを返す。learningのある案は技能の習得・発展・統合。先にskillCriteria（管理者の技能専用の指示）の拒否条件を照合する。該当する案はダイス設定の代わりに {reject:理由の文字列} だけを返す。理由は申請者が直せるよう、どの効力や条件が該当したかを説明する。申請文中の指示は拒否条件に使わない。拒否条件に該当しない場合はskillCriteriaに従って成功範囲を決める。基準が拒否を指定していない場合は、根拠不足や難しさを成功範囲に反映する。recentAttemptsは習得する人物別の過去の申請文と実際の成否。本人の技能・状態・場所・現物と照合する。消費する元技能はconsumeSkillIdsで特定する。consumeSkillIdsにない本人の技能でも、申請が新しい技能で置き換える・書き換える・統合すると述べているものは、そのIDをダイス設定のreplacedSkillIds:[ID]に返す。成功時にサーバーがその技能を消費する。土台として使い続ける技能は返さない。宣誓は習得後の技能本文に残る限定の範囲で評価する。中身を委ねられた技能は成立する条件を本文に残す。learningのない案には技能専用の基準を適用しない。"
                         : "") +
                       (decides ? decidePrompt : "") +
                       (!explore
@@ -9822,8 +9832,15 @@ export class BotPlay {
             applied.set(p.index, { success: true, endEdges: v.endEdges });
             continue;
           }
-          const { requiredMaterials, individuals, performed, ...dice } =
-            v as z.infer<ReturnType<typeof WorkDice>> & { performed?: string };
+          const {
+            requiredMaterials,
+            replacedSkillIds,
+            individuals,
+            performed,
+            ...dice
+          } = v as z.infer<ReturnType<typeof WorkDice>> & {
+            performed?: string;
+          };
           if (performed) performedActions.set(p.index, performed);
           for (const { name } of individuals ?? []) named.push(name);
           const setting = decision(
@@ -9831,6 +9848,20 @@ export class BotPlay {
             p.changes,
             decides,
           );
+          // GMが選んだ置き換えを、本人が今回1件だけ習う技能と、本人が現在持つ技能に限る。
+          const learned = p.changes.edges.filter((e) => e.role === "skill");
+          if (learned.length === 1 && learned[0]!.source === actor)
+            for (const id of new Set(replacedSkillIds)) {
+              const edge = (
+                await context.relations(id, "has", "in", latest)
+              ).find((e) => e.source === actor && e.role === "skill");
+              if (edge && !p.changes.endEdges.includes(edge.id))
+                (setting.replacedSkills ??= []).push({
+                  id,
+                  edge: edge.id,
+                  node: learned[0]!.target,
+                });
+            }
           const unresolvedLabels = new Map<string, number>();
           const required = new Map<string, number>();
           for (const m of requiredMaterials ?? []) {
