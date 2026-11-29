@@ -1415,6 +1415,8 @@ type JudgmentScope = {
   places: string[];
   queries: string[];
   references?: string[];
+  // 観察の対象と観察者。対象が持つ品の成立時の文を資料に含める。
+  observed?: { target: string; viewer: string };
   ranks: Map<string, number>;
   scoped: boolean;
 };
@@ -9240,6 +9242,14 @@ export class BotPlay {
                   op.type === "learn" ? (op.consumeSkillIds ?? []) : [],
                 ),
               ]),
+              ...(observe
+                ? {
+                    observed: {
+                      target: observe.targetId,
+                      viewer: observe.observerId ?? actor,
+                    },
+                  }
+                : {}),
               ranks: new Map<string, number>(),
               scoped: false,
               places: (
@@ -10477,6 +10487,25 @@ export class BotPlay {
           readScoped,
         )
       : undefined;
+    // 品に書かれた内容は、成立時の持つ関係の文にある。観察の対象が持つ品は、IDで指さなくても
+    // その文が届くよう資料の対象に加える。登録された保管先の中身は外から見えないので加えない。
+    const shown = judgment?.observed
+      ? (judgmentBelongings!.get(judgment.observed.target)?.items ?? [])
+      : [];
+    if (
+      shown.length &&
+      !(
+        await context.relations(judgment!.observed!.target, "has", "in", latest)
+      ).some((edge) => edge.role === "use")
+    )
+      for (const [id, node] of await context.nodes(
+        shown.map((item) => item.id),
+        true,
+      ))
+        if (visibleTo(node, judgment!.observed!.viewer, true)) {
+          wanted.add(id);
+          nodes!.set(id, node);
+        }
     const judgmentAt = this.now().getTime();
     const stateEdges = judgment
       ? await readScoped(wanted, "status", judgmentAt)

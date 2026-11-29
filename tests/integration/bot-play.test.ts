@@ -160,6 +160,70 @@ test("観察で提示した結果を共有グラフから読み、後の申請�
   expect(f.calls).toHaveBeenCalledTimes(1);
 });
 
+test("観察する対象が持つ品の成立時の文をGMへ渡し、登録された保管先の中身は渡さない", async () => {
+  const f = await fixture();
+  const [, maker] = f.actors as [string, string];
+  const rules = "決まり五つ。一、出発と帰還は帳面に残す。";
+  await conditionalChange(f, [
+    { type: "create", holder: maker, label: "決まり書き", basis: rules },
+  ]);
+  const item = (await readBelongings(f.store.context(f.graph), maker)).items[0]!
+    .id;
+  await conditionalChange(f, [
+    { type: "move", item, from: maker, to: f.place, basis: "入口に置く" },
+  ]);
+  const inputs: string[] = [];
+  f.calls.mockImplementation(async (id, role, messages) => {
+    expect(role).toBe("world-creation-dice");
+    inputs.push(messages.map(({ content }) => String(content)).join(" "));
+    return answer(id, {
+      ...sure,
+      observation: "入口の書面を読んだ。",
+      learningFactors: [],
+    });
+  });
+  const observe = () =>
+    f.send(0, {
+      command: "apply",
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "observe",
+        targetId: f.place,
+        text: "入口に置かれた書面を手に取って読む",
+      },
+    });
+  await observe();
+  expect(inputs[0]).toContain(rules);
+  // 同じ場所が誰かの登録した保管先になると、中身は外から読めない。
+  const commitId = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    {
+      commitId,
+      at: Date.now(),
+      changes: {
+        nodes: [],
+        revisions: [],
+        endEdges: [],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "has",
+            role: "use",
+            source: maker,
+            target: f.place,
+            period: { from: Date.now() },
+          },
+        ],
+      },
+    },
+  );
+  await observe();
+  expect(inputs[1]).not.toContain(rules);
+});
+
 test("本人が観察する対象の確定経験を資料選別からGMへ渡す", async () => {
   const f = await fixture(1);
   const actor = f.actors[0]!;
