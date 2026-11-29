@@ -72,7 +72,9 @@ test("ログインなしで公開中のCLIと一致する最新版情報・配�
     expect(await individual("help", "receive")).toContain(
       "--accept | --reject",
     );
-    expect(await individual("help", "status")).toContain("--view <wait|joins>");
+    expect(await individual("help", "status")).toContain(
+      "--view <wait|joins|cached>",
+    );
     const setup = await app.inject(release.setupUrl);
     expect(setup.statusCode).toBe(200);
     expect(setup.headers["content-type"]).toContain("text/markdown");
