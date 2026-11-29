@@ -145,7 +145,28 @@ test("起床の権限は別のNPCへ渡らず、期限を過ぎると使えな�
   );
 });
 
-test("NPC専用のMCP接続から起床なしで本人のセッションを開始できる", async (t) => {
+test("手番のleaseで交換を申し出られ、通知用のleaseや許可外のplay入力は拒否される", async () => {
+  const bridge = createNpcBridge({
+    roles: { alpha: {} },
+    verify: async () => {},
+    run: async (_role, args, input) => ({ args, input }),
+  });
+  const npc = "alpha";
+  const turn = bridge.issue(npc, true, false, "a".repeat(64));
+  const notice = bridge.issue(npc, false, true);
+  const args = ["play"];
+  const call = (lease, command) =>
+    bridge.call({ npc, lease, callId: command, args, input: { command } });
+
+  for (const command of ["offer", "offer-exchange"]) {
+    assert.deepEqual(await call(turn, command), { args, input: { command } });
+    await assert.rejects(call(notice, command), { message: "COMMAND_DENIED" });
+  }
+  for (const command of ["exchange", "say"])
+    await assert.rejects(call(turn, command), { message: "INPUT_DENIED" });
+});
+
+test("NPC専用のMCP接続から起床なしで本人のセッションを開始し、交換を申し出られる", async (t) => {
   const tokens = {
     alpha: randomBytes(32).toString("base64url"),
     beta: randomBytes(32).toString("base64url"),
@@ -163,8 +184,9 @@ test("NPC専用のMCP接続から起床なしで本人のセッションを開�
   const bridge = createNpcBridge({
     roles,
     verify: async (role) => assert.equal(role, roles.alpha),
-    async run(role, [command]) {
+    async run(role, [command], input) {
       if (command === "start") starts++;
+      if (command === "play") return input;
       return { actor: role.name, state: starts ? "active" : "standby" };
     },
   });
@@ -205,10 +227,10 @@ test("NPC専用のMCP接続から起床なしで本人のセッションを開�
     wake.result.tools.map((tool) => tool.name),
     ["npc_cli"],
   );
-  async function call(callId, args) {
+  async function call(callId, args, input) {
     const r = await request(path, tokens.alpha, "tools/call", {
       name: "npc_cli_direct",
-      arguments: { callId, args },
+      arguments: { callId, args, input },
     });
     assert.equal(r.status, 200);
     return JSON.parse((await r.json()).result.content[0].text);
@@ -223,6 +245,14 @@ test("NPC専用のMCP接続から起床なしで本人のセッションを開�
     [opened, opened],
   );
   assert.deepEqual(await call("status-after", ["status"]), opened);
+  for (const command of ["offer", "offer-exchange"]) {
+    const input = { command };
+    assert.deepEqual(await call(command, ["play"], input), input);
+  }
+  for (const command of ["exchange", "say"])
+    assert.deepEqual(await call(command, ["play"], { command }), {
+      error: "INPUT_DENIED",
+    });
   assert.deepEqual(await call("start", ["finish"]), {
     error: "DUPLICATE_REQUEST_ID",
   });

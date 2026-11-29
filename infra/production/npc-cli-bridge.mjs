@@ -156,7 +156,10 @@ export function validateInvocation(args, input, turn, receive = false) {
     throw new Error("COMMAND_DENIED");
   if (input !== undefined && !fileCommands.has(command))
     throw new Error("INPUT_DENIED");
-  if (command === "play" && input?.command !== "apply")
+  if (
+    command === "play" &&
+    !["apply", "offer", "offer-exchange"].includes(input?.command)
+  )
     throw new Error("INPUT_DENIED");
   if (command === "recover" && !/^[a-f0-9-]{36}$/i.test(values.request ?? ""))
     throw new Error("REQUEST_ID_REQUIRED");
