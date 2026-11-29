@@ -43,17 +43,21 @@ try {
   await construction.setup();
   const scenes = new WorldScenes(construction);
   await scenes.setup();
-  await construction.work();
   const play = new BotPlay(construction);
   await play.setup();
   const players = new WorldPlayers(construction);
   await players.setup();
-  await players.work();
-  await new InspectionWorker(
+  const inspection = new InspectionWorker(
     databases.postgres,
     databases.queue,
     process.env.OPERATIONS_TOKEN_SECRET!,
-  ).work();
+  );
+  await inspection.setup();
+  const workers = [construction, players, inspection].map((worker) => ({
+    start: () => worker.work(),
+    stop: () => databases.queue.offWork(worker.queueName, { wait: true }),
+  }));
+  await Promise.all(workers.map(({ start }) => start()));
   await RuntimeMonitor.setup(databases.postgres);
   monitor = new RuntimeMonitor(
     databases.postgres,
@@ -62,7 +66,12 @@ try {
   );
   monitor.start();
   const excerpts = new JudgmentExcerptWorker(construction.agent.store, model);
-  stopPlay = await startPlayLoop(play, undefined, () => excerpts.tick());
+  stopPlay = await startPlayLoop(
+    play,
+    undefined,
+    () => excerpts.tick(),
+    workers,
+  );
   console.log("World construction worker ready");
 } catch (error) {
   await databases.queue.stop();

@@ -4,12 +4,20 @@ import { unlink } from "node:fs/promises";
 import type { BotPlay } from "@gestaloka/server/play";
 import { workerSocket } from "./deployment.js";
 
+type QueueWorker = {
+  stop: () => Promise<void>;
+  start: () => Promise<unknown>;
+  draining?: Promise<void> | undefined;
+  starting?: Promise<unknown>;
+};
+
 // The deployer holds its connection until Compose finishes. Disconnecting before
 // readiness cancels the drain without cancelling the outstanding model request.
 export async function startPlayLoop(
   play: Pick<BotPlay, "deliverArrivals" | "expire" | "tickNpcs">,
   path = workerSocket(process.pid),
   background?: () => Promise<void>,
+  workers: QueueWorker[] = [],
 ) {
   const holds = new Set<Socket>();
   let stopping = false;
@@ -20,9 +28,30 @@ export async function startPlayLoop(
   const server = createServer((socket) => {
     holds.add(socket);
     socket.on("error", () => socket.destroy());
-    socket.on("close", () => holds.delete(socket));
+    socket.on("close", () => {
+      holds.delete(socket);
+      if (paused()) return;
+      // Re-register each queue after its old handlers finish to preserve local concurrency.
+      for (const worker of workers) {
+        const draining = worker.draining;
+        void draining
+          ?.then(() => {
+            if (paused() || worker.draining !== draining) return;
+            worker.draining = undefined;
+            worker.starting = worker.start();
+            return worker.starting;
+          })
+          .catch(console.error);
+      }
+    });
     socket.resume();
-    void Promise.all([active, arrivals, backgroundWork]).then(
+    const draining = workers.map(
+      (worker) =>
+        (worker.draining ??= Promise.resolve(worker.starting).then(
+          worker.stop,
+        )),
+    );
+    void Promise.all([active, arrivals, backgroundWork, ...draining]).then(
       () => {
         if (!socket.destroyed) socket.write("ready\n");
       },
