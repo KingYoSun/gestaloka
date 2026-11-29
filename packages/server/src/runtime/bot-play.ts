@@ -1,3 +1,10 @@
+import {
+  workMaterialPrompt,
+  decidePrompt,
+  individualsPrompt,
+  explorePrompt,
+  observationRecordPrompt,
+} from "../llm/dice-instructions.js";
 import { instantPlaceEdge } from "../world/conditions.js";
 import { classifyNpcHistory, type NpcMemory } from "./npc-history.js";
 import {
@@ -1528,11 +1535,6 @@ const WorkDice = (pool: WorldDice) =>
       .optional(),
   });
 const PolicyRefusal = z.strictObject({ reject: z.string().trim().min(1) });
-const workMaterialPrompt =
-  "本文とchangesから、行為を始める前に必要で、成功時に加工・組み込み・支払い・使い切りで減る既存の現物とその個数をrequiredMaterialsに指定する。" +
-  "その場で狩る、釣る、採る、見つけるなど、今回の行為で初めて得るものは、呼称が具体的でも、続けて加工する場合でもrequiredMaterialsに含めない。その場で得られるかは世界の基準で判定する。" +
-  "すでに得た物を加工するなど、行為の前に必要な現物は、成果物が新しく作られる場合や入力に現物の候補がない場合も指定する。生産物を得ても残る元の存在、繰り返し使う道具、技能、設計図、作業場所は含めない。" +
-  "declaredMaterialsは申請者の材料指定で、本文から使用後も残ると読める現物は除く。本文に用途の記述がない明示材料には指定のIDと個数を使う。対象のIDが申請で指定されていれば{id,count}、呼称だけなら{label,count}で返す。同名の現物から勝手に一つ選ばない。どの材料を指すかも不明ならrequiredMaterials:null、行為の前に必要な消費材料がなければ[]。";
 function instantReductionText({
   kind,
   count,
@@ -1636,14 +1638,6 @@ function validateStateEnds(
 }
 const consumePrompt =
   "consumableは申請者が手に持つ物品である。この行動が成功したときに使い切る・減る物品を選び、consumes:[{id,count}]に返す。countは減る個数で、個数のない物品やまるごと失う物品では省く。行動がその物品を減らさないなら選ばず、該当がなければ空配列。";
-const decidePrompt =
-  "changes.nodesのうち申請者が新しく得る技能・物品で、その中身を申請者が決めず、相手・場所・偶然などに委ねているものがあれば、成功したときに確定する本文をdecided:[{id,text}]に返す。技能はできることとその適用範囲、物品は呼称とし、対象と世界の基準に合わせて、使い道や次の行動を考えられる具体性を持たせる。申請者が中身を書いているものは選ばず、該当がなければ空配列。";
-const individualsPrompt =
-  "申請文（text、requestText）、作る物の呼称や本文（changes.nodes[].text）、申請の根拠（changes.edges[].text）を合わせて読む。" +
-  "declaredMaterialsのavailableが正なら、そのIDの現物はすでにある。申請でその現物を消費・加工して申請者が能力を得るだけなら、現物の名前や取得経緯に出てくる個人には今回の作用はない。" +
-  "今回の成立によって特定の個人（人物・生き物）本人が登場する・呼び寄せられる、拘束される、傷つく、死ぬ、力を奪われる、またはその身柄・遺体・体の一部が新たに誰かの手に入るなら、individuals:[{name,effect}]に返す。effectには申請文・成果・根拠から読み取れる今回本人に起きる変化を、nameにはその本人の呼び名を敬称なしで書く。同名の材料が指定されていても、本人にも作用するなら含める。" +
-  "たとえば、申請文に「義手を見つける」とだけあっても、根拠で特定の人物の腕や本人から外した義肢そのものを取得するとしていれば、その人物を含める。同名や外見が似ているだけの、本人の身体に由来しない別の装備なら含めない。" +
-  "固有の名前は申請の表記のまま返す。役職・肩書き・身元でただ一人に決まる相手も含め、所属や説明を除き「村長」「家の主」のように返す。申請者本人、種類だけで呼ばれて誰とも決まらない相手（例: 通りがかりの狩人、一羽の小鳥）、一緒に行動するだけの相手、名前が出るだけで本人には何も起きない個人は含めない。該当がなければ空配列。";
 const waitPrompt =
   "waitMinutesは申請者がこの作成にかける実時間（分）で、成功すると物品はその時間の後に成立する。その場にない物の取り寄せや手間のかかる製作のように、時間をかけるほど成立しやすい申請では、かける時間に応じて成功範囲を広げる。";
 // GMが選んだ消費を、申請者が手に持つ物品と、その個数までに限る。
@@ -1729,9 +1723,6 @@ function knownNeighbors(
     ...(links.length ? { connects: links } : {}),
   };
 }
-const explorePrompt =
-  "同じ応答にexplored:{route:文字列,description:文字列,partOf:真偽,placeSeries:文字列またはnull}を加える。routeは接続元と新しい場所を結ぶ道の記述で、どこからどう進むと着くかを一、二文で書く。「〜を探す」「〜へ向かう」のような申請の行動ではなく、後から誰でも通れる道そのものを書く。descriptionは新しい場所の様子を、後からその場所だけを調べた人が読める文で書く。partOfは、新しい場所が接続元の説明にすでにある物や区画（接続元の中の祠・部屋・岸辺など）ならtrue、接続元とは別の場所ならfalse。trueのとき、descriptionには接続元のどこにあるかを含める。neighborsは接続元から行き来でつながる既知の場所。新しい場所がそのどれかと同じ場所ならexplored.sameAsにそのIDを返し、同じものがなければnullにする。新しい場所からneighborsのどこかへ直接行き来できるなら、explored.connects:[{id,route}]にその場所のIDと、二つの場所を結ぶ道の記述を返す。該当がなければ空配列。" +
-  "explored.placeSeriesには、新しい場所を含む具体的な地理的範囲の固有名を返す。一般的な地形や集落の種類ではなく、世界の前提、接続元・近隣の確定記録と申請から、その範囲の内側かを判断する。placeSeriesByPlaceは接続元と近隣の場所IDに対応する既存の系統名。同じ範囲ならその名を使う。新たに判明した範囲なら、ほかの範囲と区別できる固有名で系統を作る。道でつながるだけなら同じ系統にしない。別の範囲にはそれを識別できる別名を使い、所属が判断できなければnull。";
 
 /** Bots select their own material; only completed public actions enter the chat. */
 export class BotPlay {
@@ -9461,9 +9452,7 @@ export class BotPlay {
                         ? "申請した変更を審査する。ダイスを振る場合は{successThrough:整数,thresholdBasis:根拠の一文}を返す。世界の基準と確定した材料から判断する。"
                         : "新しいノード・エッジを作成する申請の成否を決めるダイス設定だけを返す。物品の個数を増やす申請も同じく判定する。JSON: {successThrough:整数,thresholdBasis:根拠の一文}。世界の基準に従い、申請者、申請、関係する確定済みの材料を参照する。物語・行動結果・追加の変更を生成しない。") +
                       diceStatePrompt +
-                      (checkStateDescription
-                        ? "新規状態が既に得た観察結果を記録する申請で、changes.nodes本文が記録するという目的や指示に留まり、確認した結果が書かれていない場合は {reject:不足している内容とrecord-observationを案内する文} だけを返す。観察をこれから実施して結果を得る申請が、本文に具体的な観察結果を持たない場合は observe を案内して同じ形式で返す。"
-                        : "") +
+                      (checkStateDescription ? observationRecordPrompt : "") +
                       (previousState !== undefined
                         ? "previousStateは終了する状態の本文。ダイス設定は {successThrough:整数,thresholdBasis:根拠の一文,replacementState:空でない文字列} を含むJSONで返す。replacementStateはtextの行為が成功した場合に、指定の状態に代わって現在の状態として読める全文。changes.nodesの本文が成功後の状態を過不足なく表すなら、その本文をそのまま文字列で返す。交換で古くなった内容は除き、手当てで解消しない欠損などは残す。同じ事実は一度だけ書く。"
                         : reviews.length
@@ -10396,7 +10385,13 @@ export class BotPlay {
     },
   ) {
     const model = this.construction.agent.model;
-    const { provider, api, model: modelId } = model.settingsFor("resolution");
+    const {
+      provider,
+      api,
+      model: modelId,
+    } = model.settingsFor(
+      model.environment.LLM_DICE_MODEL ? "dice" : "resolution",
+    );
     const creation = frame.premise !== undefined;
     const cacheSkills =
       creation &&

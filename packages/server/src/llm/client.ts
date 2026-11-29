@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Authority } from "../runtime/control.js";
-import { ExecutionBudget } from "../execution-budget.js";
+import { ExecutionBudget, ExecutionLimit } from "../execution-budget.js";
 import { ModelSettings, type SettingsSnapshot } from "./settings.js";
 import type pg from "pg";
 import { z } from "zod";
@@ -24,6 +24,14 @@ import {
   strictOutput,
 } from "./prompt.js";
 import { derivedId } from "../world/model.js";
+import {
+  assembleDiceResult,
+  isDiceRole,
+  prepareDiceAdjudication,
+  preserveDiceStates,
+  splitInstructions,
+  type DiceAssembly,
+} from "./dice-adjudication.js";
 import {
   PromptCache,
   geminiCachePlan,
@@ -83,6 +91,7 @@ type StoredRequest = {
   thinking?: { type: string };
 };
 type StoredInput = {
+  diceAssembly?: DiceAssembly;
   sourceMessages?: ChatMessage[];
   configurationVersion?: number;
   role: string;
@@ -378,15 +387,13 @@ export class LlmClient {
       configurationScope.getStore()?.billingVersion,
     );
     if (!snapshot) throw new Error("モデルの運用設定を有効にしてください");
-    return settings(
+    return this.#targetSettings(
       {
         ...this.#baseEnvironment,
-        ...(snapshot
-          ? ModelSettings.environment(
-              snapshot.configuration,
-              snapshot.billingVersion,
-            )
-          : {}),
+        ...ModelSettings.environment(
+          snapshot.configuration,
+          snapshot.billingVersion,
+        ),
       },
       target,
     );
@@ -430,10 +437,27 @@ export class LlmClient {
         : (...args: A) => configurationScope.run(current, () => work(...args)),
     );
   }
-  settingsFor(target: LlmTarget = "default") {
+  settingsFor(target: LlmTarget = "default", diceModel?: string) {
     if (this.#configuration && configurationScope.getStore() === null)
       throw new Error("モデルの運用設定を有効にしてください");
-    return settings(this.environment, target);
+    return this.#targetSettings(this.environment, target, diceModel);
+  }
+  #targetSettings(
+    env: NodeJS.ProcessEnv,
+    target: LlmTarget,
+    diceModel = env.LLM_DICE_MODEL,
+  ) {
+    if (target !== "dice") return settings(env, target);
+    return settings(
+      {
+        ...env,
+        LLM_DICE_MODEL: diceModel,
+        LLM_DICE_PROVIDER: "openrouter",
+        LLM_DICE_API: "chat-completions",
+        ...(this.#configuration && { OPENROUTER_API_KEY: "stored-credential" }),
+      },
+      "dice",
+    );
   }
   get requestedVersion() {
     return this.settings.version;
@@ -500,7 +524,7 @@ export class LlmClient {
       ),
     };
     if (
-      role === "world-judgment-materials" &&
+      (role === "world-judgment-materials" || role === "world-dice-fields") &&
       Buffer.byteLength(JSON.stringify(request)) > 30 * 1024
     )
       return undefined;
@@ -631,6 +655,83 @@ export class LlmClient {
           validate,
         ),
       );
+    let diceAssembly: DiceAssembly | undefined;
+    if (isDiceRole(role)) {
+      const previous = (await this.ledger.input(id)) as StoredInput | undefined;
+      const hash = createHash("sha256")
+        .update(canonical(messages))
+        .digest("hex");
+      if (previous?.diceAssembly) {
+        if (previous.role !== role || previous.diceAssembly.inputHash !== hash)
+          throw new Error("同じ呼出しIDに異なる要求を使用できません");
+        diceAssembly = previous.diceAssembly;
+        messages = messages.map((m, i) => ({
+          ...m,
+          content: previous.sourceMessages![i]!.content,
+        }));
+      } else if (!previous && this.environment.LLM_DICE_MODEL) {
+        const stageId = (stage: string, data: unknown) =>
+          derivedId(
+            id +
+              ":" +
+              stage +
+              ":" +
+              createHash("sha256").update(canonical(data)).digest("hex"),
+          );
+        const optional = async <T>(work: () => Promise<T>) => {
+          try {
+            return await ExecutionBudget.withCallReserve(1, work);
+          } catch (error) {
+            if (
+              error instanceof ExecutionLimit ||
+              (error instanceof Error &&
+                error.message.startsWith("判断APIがHTTP "))
+            )
+              return undefined;
+            throw error;
+          }
+        };
+        const prepared = await prepareDiceAdjudication(
+          role,
+          messages,
+          this.settingsFor("dice").model,
+          hash,
+          async (data) => {
+            const prompt: ChatMessage[] = [
+              { role: "system", content: splitInstructions },
+              { role: "user", content: JSON.stringify(data) },
+            ];
+            const split = await optional(() =>
+              this.#complete(
+                stageId("split", prompt),
+                "world-dice-state-candidates",
+                prompt,
+                "dice",
+                "dice",
+              ),
+            );
+            return split?.finishReason === "stop" && !split.formatError
+              ? split.content
+              : undefined;
+          },
+          (state, questions) =>
+            optional(() =>
+              this.decide(
+                stageId("fields", [state, questions]),
+                "world-dice-fields",
+                state,
+                questions,
+              ),
+            ),
+        );
+        diceAssembly = prepared.assembly;
+        messages = prepared.messages;
+      }
+    }
+    const stateRepair =
+      diceAssembly && role === "world-opposition-dice"
+        ? preserveDiceStates(messages, diceAssembly)
+        : undefined;
     let upper = false,
       previous: ResponseFormatError | undefined;
     const formatHistory: string[] = [];
@@ -655,6 +756,9 @@ export class LlmClient {
                 role: "user",
                 content: JSON.stringify({
                   validationErrors: previous.message,
+                  ...(stateRepair?.expected.length && {
+                    preserveStates: stateRepair.expected,
+                  }),
                   instruction: repair
                     ? "直前の未表示の応答を、元の入力と出力形式に沿って再解釈してください。意味の評価や改善は行わず、指定のJSONだけを返してください。"
                     : "直前の未表示の応答は形式が不正です。元の入力と出力形式に沿ってJSONを返してください。",
@@ -676,8 +780,9 @@ export class LlmClient {
               call,
               role,
               input,
-              upper ? "resolution" : target,
-              upper ? "resolution" : effortTarget,
+              diceAssembly ? "dice" : upper ? "resolution" : target,
+              diceAssembly ? "dice" : upper ? "resolution" : effortTarget,
+              diceAssembly,
             );
         if (response.formatError)
           throw new ResponseFormatError(
@@ -703,9 +808,19 @@ export class LlmClient {
             );
           }
         }
-        if (validate && response.finishReason === "stop") {
+        let content = response.content;
+        if ((validate || diceAssembly) && response.finishReason === "stop") {
           try {
-            validate(response.content);
+            if (diceAssembly) {
+              const assembled = assembleDiceResult(
+                parseOutput(content),
+                role,
+                diceAssembly,
+              );
+              stateRepair?.check(assembled);
+              content = JSON.stringify(assembled);
+            }
+            validate?.(content);
           } catch (error) {
             if (
               !(error instanceof z.ZodError) &&
@@ -721,6 +836,7 @@ export class LlmClient {
         }
         return {
           ...response,
+          content,
           ...(attempt > formatAttempts || upper
             ? {
                 formatAttempts: attempt - formatAttempts,
@@ -733,7 +849,10 @@ export class LlmClient {
         if (!(error instanceof ResponseFormatError) || repair) throw error;
         const body =
           error.body ?? (typeof error.raw === "string" ? error.raw : undefined);
-        if (body?.trim()) formatHistory.push(body);
+        if (body?.trim()) {
+          formatHistory.push(body);
+          stateRepair?.remember(body);
+        }
         previous = error;
       }
     }
@@ -745,6 +864,7 @@ export class LlmClient {
     messages: ChatMessage[],
     target: LlmTarget = "default",
     effortTarget: LlmTarget = target,
+    diceAssembly?: DiceAssembly,
   ): Promise<SavedCompletion> {
     z.uuid().parse(id);
     const cachedInput = await this.ledger.savedInput(id);
@@ -772,17 +892,24 @@ export class LlmClient {
         throw new Error("同じ呼出しIDに異なる要求を使用できません");
       return (await this.ledger.reserve(id, cachedInput!.hash, 0, previous))!;
     }
-    const selected = this.settingsFor(target),
+    const selected = this.settingsFor(target, diceAssembly?.model),
       model = selected.model,
       provider = selected.provider,
       api = selected.api,
-      maxOutput = selected.maxOutput;
+      maxOutput =
+        role === "world-dice-state-candidates"
+          ? Math.min(4096, selected.maxOutput)
+          : selected.maxOutput;
     const effort =
-      role === "initial-generation"
-        ? selected.initialEffort
-        : effortTarget !== target
-          ? this.settingsFor(effortTarget).effort
-          : selected.effort;
+      target === "dice"
+        ? role === "world-dice-state-candidates"
+          ? "minimal"
+          : "max"
+        : role === "initial-generation"
+          ? selected.initialEffort
+          : effortTarget !== target
+            ? this.settingsFor(effortTarget).effort
+            : selected.effort;
     const wire = messages.map((message) =>
       message.role === "assistant" &&
       message.content.trimStart().startsWith("{")
@@ -830,7 +957,7 @@ export class LlmClient {
       ? renderCachedPrompt(prompt, provider, api, model)
       : undefined;
     const strict =
-      provider === "openrouter" && prompt?.format
+      target !== "dice" && provider === "openrouter" && prompt?.format
         ? strictOutput(prompt.format.schema)
         : undefined;
     const streamChat =
@@ -895,6 +1022,7 @@ export class LlmClient {
                   }
                 : {}),
               response_format:
+                target !== "dice" &&
                 (provider === "gemini" || provider === "openrouter") &&
                 prompt?.format
                   ? {
@@ -950,6 +1078,7 @@ export class LlmClient {
           }),
     };
     const stored = {
+      ...(diceAssembly && { diceAssembly }),
       ...(prompt ? { sourceMessages: messages } : {}),
       role,
       requestedVersion: selected.version,

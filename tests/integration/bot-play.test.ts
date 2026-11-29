@@ -8321,6 +8321,147 @@ const samePlaceCondition: ConditionExpression = {
   eq: ["$actor.directPlaceId", "$target.directPlaceId"],
 };
 
+test("ダイス専用GMの候補を結合し、作用中の移動を止め、相手が離れた後は同じ移動を許す", async () => {
+  const f = await conditionalFixture(),
+    [actor, target] = f.actors as [string, string];
+  const stateText = "対象は帯でつなぎ止められ、座っている";
+  const calls: string[] = [];
+  const client = new LlmClient(
+    isolated.databases.postgres,
+    {
+      ...modelEnvironment(randomUUID()),
+      OPENROUTER_API_KEY: "fixture",
+      LLM_DECISION_MODEL: "fixture/decision",
+      LLM_DICE_MODEL: "meta/muse-ember",
+    },
+    async (url, init) => {
+      const wire = fixtureBody(init);
+      if (String(url).endsWith("/decisions")) {
+        calls.push("jev");
+        expect(wire.state.stateCandidates).toHaveLength(2);
+        const answers = Object.fromEntries(
+          Object.keys(wire.questions).map((k) => [
+            k,
+            { noul: k === "s1_move" || k === "s1_bound" ? 0.94 : 0.08 },
+          ]),
+        );
+        return Response.json({
+          id: randomUUID(),
+          model: wire.model,
+          answers,
+          usage: { input_tokens: 30, output_tokens: 4, cost: 0.0001 },
+        });
+      }
+      expect(wire.response_format).toEqual({ type: "json_object" });
+      calls.push(wire.reasoning.effort);
+      const split = wire.reasoning.effort === "minimal";
+      if (split)
+        expect(JSON.parse(wire.messages[1].content).proposedState).toBe(
+          stateText,
+        );
+      else expect(wire.messages[0].content).toContain("自分の move 一回");
+      const content = split
+        ? {
+            stateCandidates: [
+              {
+                sourceSpan: "帯でつなぎ止められ",
+                stateText: "対象は帯でつなぎ止められている",
+              },
+              { sourceSpan: "座っている", stateText: "対象は座っている" },
+            ],
+          }
+        : {
+            ...sure,
+            performed: "相手を帯で留めた。",
+            learningFactors: [],
+            fumbleFactors: [],
+            endEdges: [],
+            useStateCandidate: "s1",
+            states: [
+              {
+                id: target,
+                text: "帯でつなぎ止められている。",
+                while: samePlaceCondition,
+              },
+            ],
+          };
+      return Response.json({
+        id: randomUUID(),
+        model: wire.model,
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { content: JSON.stringify(content) },
+          },
+        ],
+        usage: { prompt_tokens: 30, completion_tokens: 20, total_tokens: 50 },
+      });
+    },
+  );
+  await client.ledger.setup();
+  await giveTurn(f, 0);
+  f.calls.mockImplementationOnce((...args) => client.complete(...args));
+  const requestId = randomUUID(),
+    request = {
+      command: "oppose",
+      requestId,
+      dependencies: [],
+      text: "相手を帯で留める",
+      effect: { targetId: target, state: stateText },
+    };
+  const result = await f.send(0, request);
+  expect(result.outcome).toMatchObject({
+    success: true,
+    setting: {
+      states: [
+        {
+          id: target,
+          commandRestrictions: ["move"],
+          while: { all: [{ id: "$effect" }, samePlaceCondition] },
+        },
+      ],
+    },
+  });
+  expect(await f.send(0, request)).toEqual(result);
+  expect(calls).toEqual(["minimal", "jev", "max"]);
+  const context = () => f.store.context(f.graph);
+  const binding = await context().commandRestriction(
+    target,
+    "move",
+    Date.now(),
+  );
+  expect(binding?.id).toBeDefined();
+  const move = () =>
+    f.send(1, {
+      command: "apply",
+      expectedSp: 0,
+      dependencies: [],
+      action: {
+        type: "direct",
+        text: "隣の場所に進む",
+        operations: [
+          {
+            type: "locate",
+            subjectId: target,
+            aboutIds: [f.far],
+            text: "離れた場所",
+          },
+        ],
+      },
+    });
+  await giveTurn(f, 1);
+  await expect(move()).rejects.toMatchObject({ code: "MOVEMENT_BLOCKED" });
+  await conditionalChange(f, [
+    { type: "locate", subjectId: actor, text: "離れた場所", aboutIds: [f.far] },
+  ]);
+  expect((await context().edge(binding!.id))?.period.until).toBeDefined();
+  expect(
+    await context().commandRestriction(target, "move", Date.now()),
+  ).toBeUndefined();
+  await move();
+  expect(await directPlaces(context(), target)).toEqual([f.far]);
+});
+
 test.each([
   { title: "熊が離れると拘束と連鎖先が終了する", together: false },
   { title: "同じ確定で一緒に移動すると拘束が続く", together: true },

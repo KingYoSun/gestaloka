@@ -2,7 +2,7 @@ import { z } from "zod";
 import { ModelProvider } from "@gestaloka/contracts";
 
 export const MODEL_VERSION = "DeepSeek-V4.1-Flash-1017";
-export type LlmTarget = "default" | "resolution";
+export type LlmTarget = "default" | "resolution" | "dice";
 export const Provider = ModelProvider;
 export type Provider = z.infer<typeof Provider>;
 export type Api = "chat-completions" | "responses" | "messages";
@@ -124,14 +124,20 @@ export function providerFor(model: string, explicit?: string): Provider {
 }
 const optional = (env: NodeJS.ProcessEnv, name: string) =>
   env[name] || undefined;
+const targetOption = (
+  env: NodeJS.ProcessEnv,
+  target: LlmTarget,
+  name: string,
+) =>
+  target === "default"
+    ? undefined
+    : optional(env, `LLM_${target.toUpperCase()}_${name}`);
 const selectedModel = (env: NodeJS.ProcessEnv, target: LlmTarget) =>
   z
     .string()
     .min(1)
     .parse(
-      (target === "resolution"
-        ? optional(env, "LLM_RESOLUTION_MODEL")
-        : undefined) ??
+      targetOption(env, target, "MODEL") ??
         optional(env, "LLM_MODEL") ??
         optional(env, "DEEPSEEK_MODEL") ??
         "deepseek-flash",
@@ -143,9 +149,7 @@ export function llmApiKey(
   const model = selectedModel(env, target);
   const provider = providerFor(
     model,
-    (target === "resolution"
-      ? optional(env, "LLM_RESOLUTION_PROVIDER")
-      : undefined) ??
+    targetOption(env, target, "PROVIDER") ??
       (model === selectedModel(env, "default")
         ? optional(env, "LLM_PROVIDER")
         : undefined),
@@ -163,9 +167,8 @@ export function settings(
     baseModel = selectedModel(env, "default");
   const same = model === baseModel;
   const get = (name: string) =>
-    (target === "resolution"
-      ? optional(env, `LLM_RESOLUTION_${name}`)
-      : undefined) ?? (same ? optional(env, `LLM_${name}`) : undefined);
+    targetOption(env, target, name) ??
+    (same ? optional(env, `LLM_${name}`) : undefined);
   const provider = providerFor(model, get("PROVIDER")),
     prefix = provider.toUpperCase();
   const known =
@@ -174,7 +177,7 @@ export function settings(
     const value = get(`${name}_USD_PER_MILLION`);
     if (value === undefined && fallback === undefined)
       throw new Error(
-        `${model}の料金が未設定です: ${target === "resolution" ? "LLM_RESOLUTION" : "LLM"}_${name}_USD_PER_MILLION`,
+        `${model}の料金が未設定です: ${target === "default" ? "LLM" : "LLM_" + target.toUpperCase()}_${name}_USD_PER_MILLION`,
       );
     return value === undefined
       ? fallback!
@@ -233,17 +236,13 @@ export function settings(
       )
       .replace(/\/+$/, ""),
     effort: effort.parse(
-      (target === "resolution"
-        ? optional(env, "LLM_RESOLUTION_REASONING_EFFORT")
-        : undefined) ??
+      targetOption(env, target, "REASONING_EFFORT") ??
         optional(env, `${prefix}_REASONING_EFFORT`) ??
         optional(env, "LLM_REASONING_EFFORT") ??
         defaults,
     ),
     initialEffort: effort.parse(
-      (target === "resolution"
-        ? optional(env, "LLM_RESOLUTION_INITIAL_REASONING_EFFORT")
-        : undefined) ??
+      targetOption(env, target, "INITIAL_REASONING_EFFORT") ??
         optional(env, `${prefix}_INITIAL_REASONING_EFFORT`) ??
         optional(env, "LLM_INITIAL_REASONING_EFFORT") ??
         defaults,
