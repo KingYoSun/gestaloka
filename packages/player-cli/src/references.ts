@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { chmodSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 // 出力する時刻は、Nodeが決めた現地時刻（TZ環境変数が優先）にオフセットを付けて示す。
@@ -26,12 +27,20 @@ export const utcTime = (v: string) =>
     ? new Date(v).toISOString()
     : v;
 
-// Store only IDs (no material, dialogue or credentials). The DB lives alongside
-// this View's request journal, so commands and the background listener agree.
+const cachedPageSize = 20;
+type StatusSnapshot = {
+  scope: string;
+  actor: string;
+  scene: string | null;
+  entries: { id: number | string; payload: unknown }[];
+};
+
+// Keep each profile's references and received history alongside its journal.
 export class PlayerReferences {
   private readonly db: DatabaseSync;
   constructor(path: string) {
     this.db = new DatabaseSync(path);
+    if (path !== ":memory:") chmodSync(path, 0o600);
     this.db.exec(
       "PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS refs(short TEXT PRIMARY KEY, full TEXT NOT NULL UNIQUE); CREATE TABLE IF NOT EXISTS progress(name TEXT PRIMARY KEY, cursor INTEGER NOT NULL)",
     );
@@ -42,7 +51,20 @@ export class PlayerReferences {
         submitted_at INTEGER NOT NULL,
         request TEXT NOT NULL,
         PRIMARY KEY (device, scene, submitted_at, request)
-      ) WITHOUT ROWID
+      ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS status_scope (
+        scope TEXT PRIMARY KEY,
+        actor TEXT NOT NULL,
+        scene TEXT
+      );
+      CREATE TABLE IF NOT EXISTS status_entries (
+        scope TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        scene TEXT NOT NULL,
+        id INTEGER NOT NULL,
+        entry TEXT NOT NULL,
+        PRIMARY KEY (scope, actor, scene, id)
+      ) WITHOUT ROWID;
     `);
   }
   recordSpeech(
@@ -79,6 +101,67 @@ export class PlayerReferences {
         "INSERT INTO progress VALUES(?,CAST(? AS INTEGER)) ON CONFLICT(name) DO UPDATE SET cursor=max(cursor,excluded.cursor)",
       )
       .run(name, cursor);
+  }
+  advanceStatus(cursor: string, snapshot: StatusSnapshot) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const { scope, actor, scene, entries } = snapshot;
+      this.db
+        .prepare(
+          "INSERT INTO status_scope VALUES(?,?,?) ON CONFLICT(scope) DO UPDATE SET actor=excluded.actor,scene=excluded.scene",
+        )
+        .run(scope, actor, scene);
+      if (scene) {
+        const save = this.db.prepare(
+          "INSERT OR IGNORE INTO status_entries VALUES(?,?,?,CAST(? AS INTEGER),?)",
+        );
+        for (const entry of entries)
+          save.run(scope, actor, scene, entry.id, JSON.stringify(entry));
+      }
+      this.advance(cursor);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  cachedStatus(scope: string, scene?: string, after?: string, before?: string) {
+    const owner = this.db
+      .prepare("SELECT actor,scene FROM status_scope WHERE scope=?")
+      .get(scope);
+    const sceneId =
+      scene ?? (typeof owner?.scene === "string" ? owner.scene : null);
+    const forward = after !== undefined;
+    const cursor = after ?? before;
+    const rows =
+      typeof owner?.actor === "string" && sceneId
+        ? this.db
+            .prepare(
+              `SELECT CAST(id AS TEXT) AS id,entry FROM status_entries
+               WHERE scope=? AND actor=? AND scene=?
+                 ${cursor === undefined ? "" : `AND id ${forward ? ">" : "<"} CAST(? AS INTEGER)`}
+               ORDER BY status_entries.id ${forward ? "ASC" : "DESC"} LIMIT ?`,
+            )
+            .all(
+              scope,
+              owner.actor,
+              sceneId,
+              ...(cursor === undefined ? [] : [cursor]),
+              cachedPageSize + 1,
+            )
+        : [];
+    const page = rows.slice(0, cachedPageSize);
+    const boundary = page.at(-1)?.id;
+    return {
+      state: "cached",
+      sceneId,
+      entries: (forward ? page : page.reverse()).map((row) =>
+        JSON.parse(String(row.entry)),
+      ),
+      ...(rows.length > cachedPageSize
+        ? { [forward ? "next" : "previous"]: boundary }
+        : {}),
+    };
   }
   private short(full: string) {
     const prior = this.db

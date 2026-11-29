@@ -5,6 +5,116 @@ import { join } from "node:path";
 import { expect, test } from "vitest";
 import { playerCli } from "../support/player-cli.js";
 
+test("通常statusで受け取った本人の履歴を、接続先を照会せずに読み直す", async () => {
+  const app = Fastify();
+  const cli = await playerCli(app);
+  try {
+    const profile = join(cli.directory, "profile.json");
+    const worldId = randomUUID();
+    const deviceId = randomUUID();
+    const actorId = randomUUID();
+    const firstScene = randomUUID();
+    const secondScene = randomUUID();
+    const connection = { server: cli.base, worldId, deviceId, secret: "local" };
+    const device = {
+      id: deviceId,
+      worldId,
+      actorId,
+      joinId: null,
+      presetId: null,
+      presetVersion: null,
+      state: "ready",
+    };
+    await writeFile(profile, JSON.stringify(connection));
+    const entries = Array.from({ length: 22 }, (_, index) => ({
+      id: String(index + 1),
+      payload: { text: `観察 ${index + 1}` },
+    }));
+    const nextEntry = { id: "23", payload: { text: "次の場面" } };
+    let sceneId = firstScene;
+    let deviceReads = 0;
+    const reads: string[] = [];
+    app.get("/api/player-device", async () => {
+      ++deviceReads;
+      return device;
+    });
+    app.get<{ Querystring: { after: string } }>(
+      "/api/worlds/:id/session",
+      async ({ query: { after } }) => {
+        reads.push(after);
+        const received = (
+          sceneId === firstScene ? entries : [nextEntry]
+        ).filter(({ id }) => Number(id) > Number(after));
+        return {
+          viewerId: device.actorId,
+          sceneId,
+          entries: received,
+          nextCursor: received.at(-1)?.id ?? after,
+        };
+      },
+    );
+    const run = (...args: string[]) => cli.run(profile, ...args, "--full-ids");
+    expect(await run("status")).toEqual({
+      state: "ready",
+      device,
+      viewerId: actorId,
+      sceneId: firstScene,
+      entries,
+      nextCursor: "22",
+    });
+    const cached = (...args: string[]) =>
+      run("status", "--view", "cached", ...args);
+    expect(await cached()).toEqual({
+      state: "cached",
+      sceneId: firstScene,
+      entries: entries.slice(2),
+      previous: "3",
+    });
+    expect(await cached("--before", "3")).toEqual({
+      state: "cached",
+      sceneId: firstScene,
+      entries: entries.slice(0, 2),
+    });
+    expect(await cached("--after", "0")).toEqual({
+      state: "cached",
+      sceneId: firstScene,
+      entries: entries.slice(0, 20),
+      next: "20",
+    });
+    expect(reads).toEqual(["0"]);
+    expect(deviceReads).toBe(1);
+
+    expect((await run("status")).entries).toEqual([]);
+    expect((await cached("--after", "20")).entries).toEqual(entries.slice(20));
+    sceneId = secondScene;
+    expect((await run("status")).entries).toEqual([nextEntry]);
+    expect(await cached()).toEqual({
+      state: "cached",
+      sceneId: secondScene,
+      entries: [nextEntry],
+    });
+    expect(
+      (await cached("--scene", firstScene, "--after", "20")).entries,
+    ).toEqual(entries.slice(20));
+    for (const scope of [
+      { deviceId: randomUUID() },
+      { worldId: randomUUID() },
+    ]) {
+      await writeFile(profile, JSON.stringify({ ...connection, ...scope }));
+      expect((await cached("--scene", firstScene)).entries).toEqual([]);
+    }
+    await writeFile(profile, JSON.stringify(connection));
+    device.actorId = randomUUID();
+    expect((await run("status")).entries).toEqual([]);
+    expect((await cached("--scene", firstScene)).entries).toEqual([]);
+    expect(reads).toEqual(["0", "22", "22", "23"]);
+    expect(deviceReads).toBe(4);
+  } finally {
+    await cli.close();
+    await app.close();
+  }
+});
+
 test("セッションのCLI応答では世界の判定基準を省き、各判定の理由を返す", async () => {
   const app = Fastify();
   const cli = await playerCli(app);

@@ -76,7 +76,8 @@ const parse = () =>
 let values: ReturnType<typeof parse>["values"] = {};
 let profilePath: string, journal: string;
 let requestId: string | undefined;
-let references: PlayerReferences | undefined, pendingCursor: string | undefined;
+let references: PlayerReferences | undefined;
+let pendingStatus: Parameters<PlayerReferences["advanceStatus"]> | undefined;
 const welcomePending = "1",
   welcomePrinted = "2";
 let welcomeShown = false;
@@ -102,6 +103,18 @@ function ownerConsent(profile: Profile) {
     message: `アカウントの持ち主に ${consentUrl} を渡してください。持ち主がブラウザーで最新版に同意するとプレイを再開できます。接続と通知の読み取りは引き続き利用できます。`,
   };
 }
+const statusScope = ({ server, worldId, deviceId }: Profile) =>
+  JSON.stringify([new URL(server).origin, worldId, deviceId]);
+const statusCursor = z
+  .string()
+  .regex(/^\d{1,19}$/)
+  .refine((value) => BigInt(value) <= 9_223_372_036_854_775_807n);
+const statusEntries = z.array(
+  z.looseObject({
+    id: z.union([statusCursor, z.int().nonnegative()]),
+    payload: z.unknown(),
+  }),
+);
 async function http(
   profile: Profile,
   path: string,
@@ -869,7 +882,20 @@ async function run() {
     );
   if (command === "result") return status(profile);
   if (command === "status") {
-    const view = z.enum(["wait", "joins"]).optional().parse(values.view);
+    const view = z
+      .enum(["wait", "joins", "cached"])
+      .optional()
+      .parse(values.view);
+    if (view === "cached") {
+      if (values.after !== undefined && values.before !== undefined)
+        throw new Error("--afterと--beforeはどちらか一方を指定してください");
+      return references.cachedStatus(
+        statusScope(profile),
+        z.uuid().optional().parse(values.scene),
+        statusCursor.optional().parse(values.after),
+        statusCursor.optional().parse(values.before),
+      );
+    }
     if (view && values.scene)
       throw new Error("--viewは現在のセッションを表示します");
     const result = await status(
@@ -879,14 +905,33 @@ async function run() {
         : (values.after ?? (values.scene ? "0" : references.cursor())),
       view,
     );
+    const device = result.device;
     if (
       !view &&
       !values.scene &&
       values.after === undefined &&
-      typeof result.nextCursor === "string"
-    )
-      pendingCursor = result.nextCursor;
-    const device = result.device;
+      typeof result.nextCursor === "string" &&
+      device?.actorId &&
+      device.id === profile.deviceId &&
+      device.worldId === profile.worldId &&
+      (result.viewerId === undefined || result.viewerId === device.actorId)
+    ) {
+      const scene = z.uuid().safeParse(result.sceneId).data;
+      const entries = statusEntries.safeParse(result.entries).data;
+      if (
+        entries &&
+        (scene || (result.sceneId === undefined && !entries.length))
+      )
+        pendingStatus = [
+          result.nextCursor,
+          {
+            scope: statusScope(profile),
+            actor: device.actorId,
+            scene: scene ?? null,
+            entries,
+          },
+        ];
+    }
     if (
       !view &&
       !values.scene &&
@@ -1334,7 +1379,7 @@ try {
   await new Promise<void>((resolve, reject) =>
     process.stdout.write(output, (e) => (e ? reject(e) : resolve())),
   );
-  if (pendingCursor !== undefined) references?.advance(pendingCursor);
+  if (pendingStatus) references?.advanceStatus(...pendingStatus);
   if (welcomeShown) references?.advance(welcomePrinted, "welcome");
 } catch (error) {
   const causes = z

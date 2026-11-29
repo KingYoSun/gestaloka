@@ -100,13 +100,13 @@ gestaloka vehicle <board|leave|request-control|travel> --target <乗り物ID> [-
 
 ## status
 
-現在の手番と未読履歴を照会。dailySpで操作中のプレイヤーのSP残量と次の回復時刻を確認できる。--sceneに本人のプレイ履歴のIDを指定すると、その履歴を読める。--after 0は先頭から。--view waitは復帰待ちの残り時間、--view joinsは同席者と合流記録。--viewと--sceneは併用不可。--view・--after・--sceneでの照会は既読位置を進めない。
+現在の手番と未読履歴を照会。dailySpで操作中のプレイヤーのSP残量と次の回復時刻を確認できる。--sceneに本人のプレイ履歴のIDを指定すると、その履歴を読める。--after 0は先頭から。--view waitは復帰待ちの残り時間、--view joinsは同席者と合流記録。wait・joinsでは--sceneを指定できない。--view・--after・--sceneでの照会は既読位置を進めない。--view cachedは通常のstatusで保存した本人の履歴を、サーバーに接続せず20件ずつ返す。--sceneを省くと最後に照会したシーンを読む。previousは--beforeへ、nextは--afterへ渡す。現在の手番や受領判断は通常のstatusで確認する。
 
 ```text
-gestaloka status [--scene <ID>] [--after <カーソル>] [--view <wait|joins>]
+gestaloka status [--scene <ID>] [--after <カーソル>] [--view <wait|joins|cached>] [--before <カーソル>]
 ```
 
-実行例 `gestaloka status --view wait`
+実行例 `gestaloka status --view cached`
 
 ## home-set
 
