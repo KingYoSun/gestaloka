@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import { createServer as createSocket } from "node:net";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { execFile } from "node:child_process";
+import { once } from "node:events";
 import {
   chmod,
   lstat,
@@ -13,6 +14,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
 import { pathToFileURL } from "node:url";
 
@@ -178,7 +180,9 @@ export function createNpcBridge({
   const turnWakes = new Map();
   const directLeases = new Map();
   const busy = new Set();
-  function issue(name, turn, receive = false, wakeKey) {
+  let draining = false;
+  let wakeLeaseUntil = 0;
+  function mint(name, turn, receive, wakeKey) {
     if (!Object.hasOwn(roles, name)) throw new Error("UNKNOWN_NPC");
     let wake;
     if (wakeKey !== undefined) {
@@ -201,6 +205,13 @@ export function createNpcBridge({
       responses: new Map(),
     });
     setTimeout(() => leases.delete(token), ttl).unref();
+    return token;
+  }
+  function issue(name, turn, receive = false, wakeKey) {
+    if (draining) throw new Error("NPC_BRIDGE_DRAINING");
+    const token = mint(name, turn, receive, wakeKey);
+    if (token !== "USED")
+      wakeLeaseUntil = Math.max(wakeLeaseUntil, leases.get(token).expires);
     return token;
   }
   async function call(input) {
@@ -253,12 +264,20 @@ export function createNpcBridge({
   function callDirect(npc, { callId, args, input } = {}) {
     let lease = directLeases.get(npc);
     if ((leases.get(lease)?.expires ?? 0) <= clock()) {
-      lease = issue(npc, true);
+      lease = mint(npc, true, false);
       directLeases.set(npc, lease);
     }
     return call({ npc, lease, callId, args, input });
   }
-  return { issue, call, callDirect };
+  return {
+    issue,
+    call,
+    callDirect,
+    drain() {
+      draining = true;
+      return Math.max(0, wakeLeaseUntil - clock());
+    },
+  };
 }
 
 function json(res, status, body) {
@@ -386,8 +405,18 @@ async function serve(path) {
         throw new Error("PROFILE_MISMATCH");
     },
   });
+  const { stop } = await listenNpcBridge(bridge, config);
+  // Run the container with --stop-timeout=-1 so Docker waits for this drain.
+  let shutdown;
+  process.on("SIGTERM", () => {
+    shutdown ??= stop();
+  });
+}
+
+export async function listenNpcBridge(bridge, config) {
   const server = createNpcMcpServer(bridge, config.roles);
-  server.listen(config.port, config.address);
+  await once(server.listen(config.port, config.address), "listening");
+  const sockets = [];
   for (const address of config.sockets) {
     const previous = await lstat(address).catch((error) => {
       if (error.code !== "ENOENT") throw error;
@@ -414,10 +443,20 @@ async function serve(path) {
         }
       });
     });
-    socket.listen(address, () => {
-      void chmod(address, 0o600);
-    });
+    await once(socket.listen(address), "listening");
+    await chmod(address, 0o600);
+    sockets.push(socket);
   }
+  const close = (listener) => new Promise((resolve) => listener.close(resolve));
+  return {
+    server,
+    async stop() {
+      const remaining = bridge.drain();
+      const stopMint = Promise.all(sockets.map(close));
+      if (remaining) await delay(remaining);
+      await Promise.all([stopMint, close(server)]);
+    },
+  };
 }
 
 export function createNpcMcpServer(bridge, roles) {

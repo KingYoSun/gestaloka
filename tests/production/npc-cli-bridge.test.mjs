@@ -1,13 +1,137 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { forwardWakes } from "../../infra/production/wake-sender.mjs";
+import { npcWakeLease } from "../../infra/production/npc-cli-lease.mjs";
 import {
   createNpcBridge,
   createNpcMcpServer,
+  listenNpcBridge,
   validateInvocation,
 } from "../../infra/production/npc-cli-bridge.mjs";
+
+test(
+  "再起動時に発行済みの起床と実行中の応答を保ち、新しい起床を再起動後に届ける",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "npc-restart-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    await mkdir(join(dir, "profiles"));
+    await mkdir(join(dir, "bridge"));
+    await writeFile(join(dir, "bridge", "alpha"), "enabled");
+    const directory = pathToFileURL(dir + "/");
+    const config = {
+      address: "127.0.0.1",
+      port: 0,
+      roles: { alpha: {} },
+      sockets: [join(dir, "profiles", ".npc-cli.sock")],
+    };
+    const running = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    const ttl = 1000;
+    const create = () =>
+      createNpcBridge({
+        roles: config.roles,
+        ttl,
+        verify: async () => {},
+        async run(_role, [command]) {
+          if (command === "end-turn") {
+            running.resolve();
+            await finish.promise;
+          }
+          return { command };
+        },
+      });
+    const start = async (bridge) => {
+      const service = await listenNpcBridge(bridge, config);
+      let stopping;
+      const stop = () => (stopping ??= service.stop());
+      t.after(async () => {
+        finish.resolve();
+        await stop();
+      });
+      return { ...service, stop };
+    };
+    const call = async (service, grant, command) => {
+      const response = await fetch(
+        `http://127.0.0.1:${service.server.address().port}/mcp`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: {
+              name: "npc_cli",
+              arguments: {
+                npc: grant.npc,
+                lease: grant.lease,
+                callId: command,
+                args: [command],
+              },
+            },
+          }),
+        },
+      );
+      return JSON.parse((await response.json()).result.content[0].text);
+    };
+    const original = create();
+    const before = await start(original);
+    const old = await npcWakeLease(
+      directory,
+      "alpha",
+      true,
+      false,
+      "a".repeat(64),
+    );
+    const queued = { state: "turn", actionable: true, wakeKey: "b".repeat(64) };
+    const saved = [];
+    const delivered = [];
+    const sendQueued = () =>
+      forwardWakes({
+        retrySignal: () => AbortSignal.abort(),
+        async listen() {
+          return delivered.length ? { state: "inactive" } : queued;
+        },
+        mint: (wakeKey) =>
+          npcWakeLease(directory, "alpha", true, false, wakeKey),
+        post: (_state, body) => delivered.push(body),
+        save: (kind, key) => saved.push([kind, key]),
+      });
+
+    const stopped = before.stop();
+    assert.throws(() => original.issue("alpha", true), /NPC_BRIDGE_DRAINING/);
+    await assert.rejects(sendQueued(), { code: "ENOENT" });
+    assert.deepEqual(delivered, []);
+    assert.deepEqual(saved, []);
+    assert.deepEqual(await call(before, old, "status"), { command: "status" });
+    const endTurn = call(before, old, "end-turn");
+    await running.promise;
+    await delay(ttl);
+    assert.equal(before.server.listening, false);
+    assert.equal(
+      await Promise.race([stopped.then(() => true), delay(0, false)]),
+      false,
+    );
+    finish.resolve();
+    assert.deepEqual(await endTurn, { command: "end-turn" });
+    await stopped;
+
+    const after = await start(create());
+    await sendQueued();
+    assert.deepEqual(saved, [["key", queued.wakeKey]]);
+    assert.equal(delivered.length, 1);
+    assert.deepEqual(await call(after, delivered[0], "status"), {
+      command: "status",
+    });
+  },
+);
 
 test("待機通知と重なって手番の起床を逃しても、現在の手番を再配信して一度だけ進める", async () => {
   const commands = [];
