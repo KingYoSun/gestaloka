@@ -71,6 +71,41 @@ test("技能の経緯が資料枠を占めても、関連する受領済みの�
   expect(bytes(packet)).toBeLessThanOrEqual(1200);
 });
 
+test("受領済み実演の優先枠は語の一致数より適用・影響の小さい方を優先する", async () => {
+  const experience = (id: string, action: string) => ({
+    node: { id, text: action },
+    experiencedBy: "actor",
+    confirmedAction: { action, success: true, roll: 9 },
+  });
+  const opened = experience("opened", "銅板の亀裂を開く");
+  const closed = experience("closed", "穴の両縁を寄せ合わせた");
+  const [packet] = await selectJudgmentMaterials({
+    materials: [material("actor", [])],
+    experiences: [[opened, closed]],
+    requiredIds: new Set(["actor"]),
+    requests: [{ text: "銅板の亀裂を閉じる", subjects: ["actor"] }],
+    minimumPriority: 3,
+    directLimit: 0,
+    decide: async (state) => {
+      const { candidates } = state as {
+        candidates: { key: string; evidence: { node: { id: string } } }[];
+      };
+      return Object.fromEntries(
+        candidates.flatMap(({ key, evidence }) => {
+          const [a, e] =
+            evidence.node.id === "closed" ? [0.33, 0.35] : [0.42, 0.18];
+          return [
+            [`r0${key}a`, a],
+            [`r0${key}e`, e],
+          ];
+        }),
+      );
+    },
+  });
+  expect(packet).toContainEqual(closed);
+  expect(packet).not.toContainEqual(opened);
+});
+
 test.each([0, 3])(
   "Priorityの下限が%d点のときに主判定へ渡す資料",
   async (minimumPriority) => {

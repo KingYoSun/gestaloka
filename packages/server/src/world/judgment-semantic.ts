@@ -67,9 +67,10 @@ async function embed(config: Config, inputs: string[]) {
 const partition = (owner: string, revision: string) => owner + ":" + revision;
 
 export async function setupSemantic(driver: Driver) {
-  await driver.executeQuery(
-    "CREATE INDEX IF NOT EXISTS FOR ()-[r:happen]-() ON (r.semanticDue)",
-  );
+  for (const kind of ["happen", "status"])
+    await driver.executeQuery(
+      `CREATE INDEX IF NOT EXISTS FOR ()-[r:${kind}]-() ON (r.semanticDue)`,
+    );
   for (const kind of ["has", "status"]) {
     for (const fields of [
       "r.judgmentSemanticDue",
@@ -140,40 +141,58 @@ export async function indexSemanticExperience(
   driver: Driver,
   config: Config,
   worldId?: string,
+  kind: "happen" | "status" = "happen",
 ) {
   const claim = randomUUID(),
     now = Date.now();
+  const sources =
+    kind === "happen"
+      ? "[{owner:r.experienceOwner,event:n.id,at:r.validFrom,known:n.knownFrom}]"
+      : `[prefix IN ['stateStart','stateEnd'] WHERE r[prefix+'Owner'] IS NOT NULL |
+        {prefix:prefix,owner:r[prefix+'Owner'],event:'experience:'+prefix+':'+r.id,
+         at:toInteger(r[prefix+'At']),known:r[prefix+'Request'],text:r[prefix+'Text']}]`;
   const job = (
     await driver.executeQuery(
-      `MATCH ()-[r:happen]->(n) USING INDEX r:happen(semanticDue)
+      `MATCH ()-[r:${kind}]->(n) USING INDEX r:${kind}(semanticDue)
        WHERE r.semanticDue<=$now AND ($scope IS NULL OR r.worldId=$scope)
        WITH r,n ORDER BY r.semanticDue LIMIT 1
        SET r.semanticLock=true REMOVE r.semanticLock
        WITH r,n WHERE r.semanticDue<=$now SET r.semanticDue=$lease,r.semanticClaim=$claim
-       RETURN r.worldId AS world,r.id AS edge,r.experienceOwner AS owner,n.data AS data`,
+       RETURN r.worldId AS world,r.id AS edge,${kind === "happen" ? "n.data" : "null"} AS data,${sources} AS sources`,
       { now, lease: now + 60000, claim, scope: worldId ?? null },
     )
   ).records[0];
   if (!job) return;
-  const data = job.get("data") as string;
-  const rows = await passageRows(
-    config,
-    JSON.parse(data).text,
-    job.get("edge"),
-  );
+  const data = job.get("data") as string | null;
+  const eventText: string | null = data && JSON.parse(data).text;
+  const rows = [];
+  for (const source of job.get("sources")) {
+    const passages = await passageRows(
+      config,
+      eventText ?? source.text,
+      job.get("edge"),
+    );
+    for (const passage of passages)
+      rows.push({
+        ...passage,
+        event: source.event,
+        at: source.at,
+        known: source.known,
+        prefix: source.prefix ?? null,
+        owner: partition(source.owner, config.revision),
+      });
+  }
   await driver.executeQuery(
-    `MATCH ()-[r:happen {worldId:$world,id:$edge}]->(n)
+    `MATCH ()-[r:${kind} {worldId:$world,id:$edge}]->(n)
      SET r.semanticLock=true REMOVE r.semanticLock
-     WITH r,n WHERE r.semanticClaim=$claim AND n.data=$data
+     WITH r,n WHERE r.semanticClaim=$claim AND ($data IS NULL OR n.data=$data)
      CALL (r) { MATCH (old:WorldExperiencePassage {worldId:r.worldId,edge:r.id}) DELETE old }
      SET r.semanticRevision=$revision REMOVE r.semanticDue,r.semanticClaim
      WITH r,n UNWIND $rows AS row
-     CREATE (p:WorldExperiencePassage {worldId:r.worldId,edge:r.id,event:n.id,owner:$owner,at:r.validFrom,known:n.knownFrom})
-     SET p+=row`,
+     CREATE (p:WorldExperiencePassage {worldId:r.worldId,edge:r.id}) SET p+=row`,
     {
       world: job.get("world"),
       edge: job.get("edge"),
-      owner: partition(job.get("owner"), config.revision),
       claim,
       data,
       rows,
@@ -385,6 +404,10 @@ export async function semanticJudgmentEdgeScores(
     ]),
   );
 }
+export type StateExperienceHit = {
+  id: string;
+  state: { ref: string; subjectId: string; requestId: string; text: string };
+};
 export async function semanticExperiences(
   driver: Driver,
   config: Config,
@@ -424,14 +447,24 @@ export async function semanticExperiences(
     `UNWIND $qs AS q CALL (q) {
        CALL (q) { ${experienceProbes} }
        WITH DISTINCT p,q WHERE p.at<=$at
-       WITH p.event AS id,p.edge AS edge,p.known AS known,max(vector.similarity.cosine(p.vector,q.vec)) AS score
+       WITH p.event AS id,p.edge AS edge,p.known AS known,p.prefix AS prefix,max(vector.similarity.cosine(p.vector,q.vec)) AS score
        ORDER BY score DESC,id LIMIT 20
-       MATCH ()-[r:happen {worldId:$world,id:edge}]->(n:WorldNode {worldId:$world,id:id})
-       WHERE r.experienceOwner=$authority AND n.knownFrom=known AND r.semanticRevision=$revision AND r.semanticDue IS NULL
-       RETURN id,score
+       CALL (id,edge,known,prefix) {
+         WITH id,edge,known,prefix WHERE prefix IS NULL
+         MATCH ()-[r:happen {worldId:$world,id:edge}]->(n:WorldNode {worldId:$world,id:id})
+         WHERE r.experienceOwner=$authority AND n.knownFrom=known AND r.semanticRevision=$revision AND r.semanticDue IS NULL
+         RETURN id AS hit
+         UNION ALL
+         WITH id,edge,known,prefix WHERE prefix IS NOT NULL
+         MATCH (s)-[r:status {worldId:$world,id:edge}]->(n)
+         WHERE id='experience:'+prefix+':'+r.id AND r[prefix+'Owner']=$authority
+           AND r[prefix+'Request']=known AND toInteger(r[prefix+'At'])<=$at
+         RETURN {id:n.id,state:{ref:id,subjectId:s.id,text:r[prefix+'Text'],requestId:known}} AS hit
+       }
+       RETURN id,hit,score
      }
-     WITH q.idx AS idx,id,max(score) AS score ORDER BY idx,score DESC,id
-     RETURN idx,collect(id)[..20] AS ids`,
+     WITH q.idx AS idx,id,hit,max(score) AS score ORDER BY idx,score DESC,id
+     RETURN idx,collect(hit)[..20] AS ids`,
     {
       owner: scope,
       authority: owner,
@@ -441,7 +474,7 @@ export async function semanticExperiences(
       revision: config.revision,
     },
   );
-  const result = texts.map((): string[] => []);
+  const result = texts.map((): (string | StateExperienceHit)[] => []);
   for (const r of records) result[Number(r.get("idx"))] = r.get("ids");
   return result;
 }

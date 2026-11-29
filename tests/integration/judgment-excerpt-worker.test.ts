@@ -269,6 +269,113 @@ test("本人の旧経験を背景で索引化し、別人や未来の経験を�
   }
 });
 
+test("旧版の状態経験を後から索引化し、同じ関係の成立と終了を各本人・時点・公開範囲で照合する", async () => {
+  vi.stubEnv("JUDGMENT_EMBEDDING_URL", "http://127.0.0.1:1234/embed");
+  vi.stubEnv("JUDGMENT_EMBEDDING_REVISION", "state-fixture");
+  vi.stubGlobal("fetch", async (_url: unknown, opt: RequestInit) =>
+    Response.json(
+      JSON.parse(String(opt.body)).inputs.map(() =>
+        Array.from({ length: 384 }, (_, i) => Number(i === 0)),
+      ),
+    ),
+  );
+  const graph = randomUUID(),
+    start = randomUUID(),
+    end = randomUUID(),
+    actor = randomUUID(),
+    peer = randomUUID(),
+    place = randomUUID(),
+    script = randomUUID(),
+    edge = randomUUID();
+  const state = {
+    id: script,
+    kind: "script" as const,
+    text: "窓辺に灯がともっている",
+  };
+  const find = (who: string, at: number) =>
+    store.context(graph).supplementalExperiences(who, at, [["暗がりを照らす"]]);
+  const hit = (prefix: string, requestId: string) => ({
+    id: script,
+    state: {
+      ref: `experience:${prefix}:${edge}`,
+      subjectId: place,
+      requestId,
+      text: expect.stringContaining(state.text),
+    },
+  });
+  try {
+    await store.setup();
+    await store.commit(await store.claim(graph, start), store.context(graph), {
+      commitId: start,
+      at: 1,
+      changes: {
+        nodes: [
+          { id: actor, kind: "existence", text: "灯守" },
+          { id: peer, kind: "existence", text: "見張り" },
+          { id: place, kind: "existence", text: "小屋" },
+          state,
+        ],
+        edges: [
+          {
+            id: edge,
+            kind: "status",
+            role: "content",
+            source: place,
+            target: script,
+            period: { from: 1 },
+            stateOrigin: { actorId: actor, requestId: start },
+          },
+        ],
+        endEdges: [],
+        revisions: [],
+      },
+    });
+    // Legacy states have lexical fields but no embedding queue or passages.
+    await isolated.databases.graph.executeQuery(
+      "MATCH ()-[r:status {worldId:$graph,id:$edge}]->() REMOVE r.semanticDue",
+      { graph, edge },
+    );
+    expect(await find(actor, 1)).toEqual([[]]);
+    await store.indexJudgmentExperience(graph);
+    expect(await find(actor, 1)).toEqual([[hit("stateStart", start)]]);
+    await store.commit(await store.claim(graph, end), store.context(graph), {
+      commitId: end,
+      at: 2,
+      stateEnd: { actorId: peer, ids: [edge] },
+      changes: { nodes: [], edges: [], revisions: [], endEdges: [edge] },
+    });
+    await store.indexJudgmentExperience(graph);
+    expect(await find(actor, 2)).toEqual([[hit("stateStart", start)]]);
+    expect(await find(peer, 1)).toEqual([[]]);
+    expect(await find(peer, 2)).toEqual([[hit("stateEnd", end)]]);
+    vi.stubEnv("JUDGMENT_EMBEDDING_REVISION", "state-fixture-v2");
+    expect(await find(peer, 2)).toEqual([[]]);
+    await store.indexJudgmentExperience(graph);
+    expect(await find(actor, 2)).toEqual([[hit("stateStart", start)]]);
+    expect(await find(peer, 2)).toEqual([[hit("stateEnd", end)]]);
+    const hidden = randomUUID();
+    await store.commit(await store.claim(graph, hidden), store.context(graph), {
+      commitId: hidden,
+      at: 3,
+      changes: {
+        nodes: [],
+        edges: [],
+        endEdges: [],
+        revisions: [{ ...state, viewers: [] }],
+      },
+    });
+    expect(await find(actor, 3)).toEqual([[]]);
+    expect(await find(peer, 3)).toEqual([[]]);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    await isolated.databases.graph.executeQuery(
+      "MATCH (n {worldId:$graph}) DETACH DELETE n",
+      { graph },
+    );
+  }
+});
+
 test("判定資料を起点の現行関係に絞り、旧い状態と索引待ちを区別する", async () => {
   vi.stubEnv("JUDGMENT_EMBEDDING_URL", "http://127.0.0.1:1234/embed");
   vi.stubEnv("JUDGMENT_EMBEDDING_REVISION", "scoped-fixture");

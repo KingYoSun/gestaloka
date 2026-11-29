@@ -26893,7 +26893,29 @@ test("受領した実演が申請番号なしで習得・発展・本人の記�
   await f.send(0, { command: "start" });
   await f.send(0, { command: "finish" });
   await f.send(0, { command: "start" });
+  // Even when the lexical and recent-state lookup misses, the worker's vector hit
+  // must retain the original receipt all the way to the provider.
+  vi.stubEnv("JUDGMENT_EMBEDDING_URL", "http://127.0.0.1:1234/embed");
+  vi.stubEnv("JUDGMENT_EMBEDDING_REVISION", "confirmed-practice");
+  const encoder = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (_url, options) =>
+      Response.json(
+        JSON.parse(String(options?.body)).inputs.map(() =>
+          Array.from({ length: 384 }, (_, i) => Number(i === 0)),
+        ),
+      ),
+    );
+  await f.store.setup();
+  await f.store.indexJudgmentExperience(f.graph);
+  const miss = vi
+    .spyOn(WorldContext.prototype, "relevantExperiences")
+    .mockResolvedValueOnce([]);
   await f.send(0, learn("流量を調整する技術", [original!.id]));
+  expect(miss).toHaveBeenCalledOnce();
+  miss.mockRestore();
+  encoder.mockRestore();
+  vi.unstubAllEnvs();
   await f.send(0, {
     command: "apply",
     expectedSp: 1,
