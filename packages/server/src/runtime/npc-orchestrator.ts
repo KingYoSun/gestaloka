@@ -149,9 +149,10 @@ export class NpcOrchestrator {
   }
 
   static async wake(db: Db, world: string, actors: string[], at?: string) {
+    // An immediate wake must be visible within the same millisecond to the worker.
     if (actors.length)
       await db.query(
-        `UPDATE bot_npc SET work_due=least(work_due,coalesce($3::timestamptz,statement_timestamp()))
+        `UPDATE bot_npc SET work_due=least(work_due,coalesce($3::timestamptz,date_trunc('milliseconds',statement_timestamp())))
          WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND controller='server'`,
         [world, actors, at ?? null],
       );
@@ -190,7 +191,7 @@ export class NpcOrchestrator {
         claim.world_id,
         claim.actor_id,
         claim.work_claim,
-        retry ? new Date(+this.now() + 5_000) : null,
+        retry ? this.now() : null,
       ],
     );
   }

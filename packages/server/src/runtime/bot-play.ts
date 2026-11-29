@@ -3095,7 +3095,9 @@ export class BotPlay {
           await this.#submitNpc(npc, command, choice);
         } catch (error) {
           // 上限到達や選択の拒否後は、追加の生成をせず受領を断るか手番を渡す。
-          if (!(error instanceof ExecutionLimit)) {
+          if (error instanceof ExecutionLimit) {
+            await this.npcWork.discard(claim, requestId, "EXECUTION_LIMIT");
+          } else {
             if (!choice || !(error instanceof AccessError)) throw error;
             await this.npcWork.discard(claim, requestId, error.code);
             if (
