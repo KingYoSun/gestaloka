@@ -15653,7 +15653,8 @@ test("初回接続と状態照会のタイムアウトを復旧し、終了時�
       connected.userCode,
       `actor:${f.actors[0]}`,
     );
-    cli.timeoutNextResponse("/api/player-device");
+    // 再送1回で諦めず、応答が返るまで同じ要求で待ち直す。
+    cli.timeoutNextResponse("/api/player-device", 2);
     expect(await cli.run(profile, "status")).toMatchObject({
       state: "ready",
       device: { combatMode: "pve" },
