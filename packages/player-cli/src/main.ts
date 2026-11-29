@@ -499,8 +499,14 @@ async function send(
       result.material.node.id,
     ).catch((error: unknown) => {
       const code = (error as { code?: string }).code;
-      if (code !== "ITEM_NOT_HELD" && code !== "PLAYER_DEVICE_SCOPE")
-        throw error;
+      // 文面のない品と区別できるよう、持っていないので読めないことを結果に残す。
+      if (code === "ITEM_NOT_HELD")
+        result.material.descriptionUnavailable = {
+          code,
+          message:
+            "この品はあなたが持っていないので、文面は読めません。読むには、持ち主から渡してもらう（move）か、memo で共有してもらってください。",
+        };
+      else if (code !== "PLAYER_DEVICE_SCOPE") throw error;
     });
     if (description) result.material.description = description;
   }
