@@ -25673,6 +25673,224 @@ test("技能習得では指定した現物の消費と同名のNPC本人への�
   expect(f.calls).toHaveBeenCalledTimes(3);
 });
 
+test("描写にある物は別の呼び方で同時に申請しても一つだけ成立し、持ち出した後も増えない", async () => {
+  const f = await fixture(2);
+  const description =
+    "炉の脇に金床がある。その作業台には打ち傷が残る。壁には大槌が掛かっている。";
+  const seed: Change = { nodes: [], edges: [], revisions: [], endEdges: [] };
+  mark(seed, f.place, description);
+  const relationId = seed.edges[0]!.id;
+  linkRoute(
+    seed,
+    randomUUID(),
+    0,
+    [
+      { id: f.place, text: "広場" },
+      { id: f.far, text: "離れた場所" },
+    ],
+    "広場から細い道が続く。",
+  );
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    { commitId: randomUUID(), at: 0, changes: seed },
+  );
+  const { dependencies } = await f.send(0, {
+    command: "search",
+    query: { kind: "subject", targetId: f.place },
+  });
+  const refer = (text: string, source = relationId) => ({
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 0,
+    dependencies,
+    action: { type: "generate", placeItem: { relationId: source, text } },
+  });
+  expect(playQuote(PlayerPlayCommand.parse(refer("金床を使う")))).toEqual({
+    expectedSp: 0,
+    chargeWhen: "never",
+  });
+
+  let startBoth!: () => void;
+  const bothJudging = new Promise<void>((resolve) => (startBoth = resolve));
+  let fresh = 0;
+  f.calls.mockImplementation(async (id, role, messages) => {
+    expect(role).toBe("world-place-item");
+    const material = JSON.parse(messages[1]!.content);
+    expect(material.originalDescription).toBe(description);
+    if (!material.references.length) {
+      // 二つの申請が同じ未確定の状態を読み終えてから、別の箇所を根拠に返す。
+      if (++fresh === 2) startBoth();
+      await bothJudging;
+      return answer(
+        id,
+        material.text.includes("金床")
+          ? { quote: "金床", label: "金床" }
+          : { quote: "その作業台", label: "打ち傷のある作業台" },
+      );
+    }
+    return answer(
+      id,
+      material.text.includes("大槌")
+        ? { quote: "大槌", label: "大槌" }
+        : { reference: 0 },
+    );
+  });
+  const requests = [
+    refer("炉の脇の金床を使う"),
+    refer("打ち傷のある台を借りる"),
+  ];
+  const [one, two] = await Promise.all(
+    requests.map((request, i) => f.send(i, request)),
+  );
+  expect(fresh).toBe(2);
+  expect(one).toMatchObject({
+    state: "accepted",
+    spentSp: 0,
+    items: [{ itemId: expect.any(String) }],
+  });
+  expect(two).toMatchObject({
+    state: "accepted",
+    spentSp: 0,
+    items: one!.items,
+  });
+  const [anvil] = one!.items as { itemId: string }[];
+  const receipts = await f.store.receipts(
+    f.graph,
+    requests.map((request) => request.requestId),
+  );
+  expect(receipts).toHaveLength(2);
+  expect(
+    receipts
+      .flatMap((receipt) => receipt.changes.nodes)
+      .filter((node) => node.kind === "existence")
+      .map((node) => node.id),
+  ).toEqual([anvil!.itemId]);
+
+  const hammer = await f.send(0, refer("壁の大槌を使う"));
+  expect(hammer.items).toEqual([{ itemId: expect.any(String), label: "大槌" }]);
+  expect(hammer.items).not.toEqual(one!.items);
+  const [tool] = hammer.items as { itemId: string }[];
+  expect(tool!.itemId).not.toBe(anvil!.itemId);
+  expect(await f.store.context(f.graph).holding(tool!.itemId)).toMatchObject({
+    source: f.place,
+  });
+
+  const actor = f.actors[1]!;
+  await expect(
+    f.send(1, {
+      command: "apply",
+      expectedSp: 0,
+      dependencies: [],
+      action: {
+        type: "direct",
+        text: "金床を持ち出す",
+        operations: [
+          {
+            type: "move",
+            item: anvil!.itemId,
+            from: f.place,
+            to: actor,
+            basis: "金床を運ぶ",
+          },
+        ],
+      },
+    }),
+  ).resolves.toMatchObject({ state: "accepted" });
+  await f.move(1, f.far, Date.now());
+  const gone = refer("炉のそばの作業台を使う");
+  await expect(f.send(0, gone)).rejects.toMatchObject({
+    code: "PLACE_ITEM_NOT_HERE",
+  });
+  expect(await f.store.receipt(f.graph, gone.requestId)).toBeUndefined();
+  expect(await f.store.context(f.graph).holding(anvil!.itemId)).toMatchObject({
+    source: actor,
+  });
+  expect(await f.send(0, requests[0]!)).toEqual(one);
+});
+
+test("場所の描写を照合し、既存の現物と説明を更新した後の参照に同じIDを使う", async () => {
+  const f = await fixture();
+  const existing = await f.apply([
+    {
+      type: "create",
+      label: "手桶",
+      holder: f.place,
+      basis: "水を汲むための桶",
+    },
+    { type: "create", label: "欠けた皿", holder: f.place, basis: "壁際の皿" },
+  ]);
+  const [bucket, plate] = existing.changes.nodes;
+  const first = "井戸端に手桶がある。壁際には欠けた皿がある。";
+  const seed: Change = { nodes: [], edges: [], revisions: [], endEdges: [] };
+  mark(seed, f.place, first);
+  const source = seed.edges[0]!;
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    { commitId: randomUUID(), at: 0, changes: seed },
+  );
+  const refer = (relationId: string) => ({
+    command: "apply",
+    expectedSp: 0,
+    dependencies: [],
+    requestId: randomUUID(),
+    action: {
+      type: "generate",
+      placeItem: { relationId, text: "水汲みの桶を使う" },
+    },
+  });
+  await expect(f.send(2, refer(source.id))).rejects.toMatchObject({
+    code: "PLACE_DESCRIPTION_REQUIRED",
+  });
+  expect(f.calls).not.toHaveBeenCalled();
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { quote: "手桶", label: "手桶" }),
+  );
+  const result = await f.send(0, refer(source.id));
+  expect(result.items).toEqual([{ itemId: bucket!.id, label: "手桶" }]);
+  const second = "井戸端には水を汲む桶がある。";
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...sure,
+      placeStates: [{ relationId: source.id, text: second }],
+    }),
+  );
+  await expect(
+    f.send(0, {
+      command: "apply",
+      expectedSp: 0,
+      dependencies: [],
+      action: {
+        type: "remove-place-item",
+        text: "欠けた皿を砕く",
+        placeId: f.place,
+        itemId: plate!.id,
+      },
+    }),
+  ).resolves.toMatchObject({ outcome: { success: true } });
+  await expect(f.send(0, refer(source.id))).rejects.toMatchObject({
+    code: "PLACE_DESCRIPTION_REQUIRED",
+  });
+  const context = f.store.context(f.graph);
+  const replacement = (
+    await context.relations(f.place, "status", "out", Number.MAX_SAFE_INTEGER)
+  ).find((edge) => edge.text === "judged");
+  expect(await context.node(replacement!.target)).toMatchObject({
+    text: second,
+  });
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-place-item");
+    expect(JSON.parse(messages[1]!.content)).toMatchObject({
+      description: second,
+      originalDescription: first,
+      references: [{ quote: "手桶", reference: 0 }],
+    });
+    return answer(id, { reference: 0 });
+  });
+  expect((await f.send(0, refer(replacement!.id))).items).toEqual(result.items);
+});
+
 test("場所の物が判定で外れると、GMが選んだ場所の説明を終えて物の無い説明に置き換える", async () => {
   const f = await fixture(1),
     actor = f.actors[0]!;

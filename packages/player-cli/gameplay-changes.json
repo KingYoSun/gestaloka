@@ -1,4 +1,7 @@
 {
+  "2.0.42": [
+    "現在地の描写にある物は、apply の generate に placeItem を指定して確認できます。別の言い方で指定しても、同じ物なら同じ物品IDが返ります。"
+  ],
   "2.0.41": [
     "finish --view compact は確定履歴の本文を省きます。全文は result --scene で読めます。search --view compact は依存先の代わりに dependencyRequestId を返し、本人の apply に同じ値を渡すと検索時の依存先で検証します。"
   ],

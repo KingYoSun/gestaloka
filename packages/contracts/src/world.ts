@@ -243,6 +243,15 @@ export const WorldNode = z.discriminatedUnion("kind", [
       instantProfile: InstantProfile.optional(),
       drawTable: DrawTable.optional(),
       spawn: SpawnRule.optional(),
+      placeItemReferences: z
+        .array(
+          z.strictObject({
+            quote: z.string().min(1),
+            itemId: z.uuid(),
+            label: z.string(),
+          }),
+        )
+        .optional(),
       viewers,
     })
     .strict()
@@ -307,6 +316,7 @@ export const WorldEdge = z
         affectsMovement: z.literal(true).optional(),
       })
       .optional(),
+    placeDescriptionOrigin: z.uuid().optional(),
     commandRestrictions: CommandRestrictions.optional(),
   })
   .strict()
@@ -333,6 +343,12 @@ export const WorldEdge = z
       edge.stateOrigin === undefined ||
       (edge.kind === "status" && edge.role === "content"),
     "状態の由来はstatus/contentだけに指定してください",
+  )
+  .refine(
+    (edge) =>
+      edge.placeDescriptionOrigin === undefined ||
+      (edge.kind === "status" && edge.role === "content"),
+    "場所の説明の由来はstatus/contentだけに指定してください",
   )
   .refine(
     (edge) =>

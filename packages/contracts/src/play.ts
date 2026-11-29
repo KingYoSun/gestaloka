@@ -176,6 +176,11 @@ const Generation = z.strictObject({
   materials,
   operation: z.union(generationOperations),
 });
+const PlaceItemReference = z.strictObject({
+  relationId: id.describe("現在地の説明を指す状態の関係ID"),
+  text: text.describe("描写のどの物を何に使いたいか"),
+  itemId: id.optional().describe("対応する現物がすでに分かる場合の物品ID"),
+});
 export const WorldApplication = z.xor([
   z
     .strictObject({ type: z.literal("summon"), itemId: id })
@@ -201,6 +206,10 @@ export const WorldApplication = z.xor([
           value.plans[0]!.operation.type === "create"),
       "時間指定には物品の製作案を1件指定してください",
     ),
+  z.strictObject({
+    type: z.literal("generate"),
+    placeItem: PlaceItemReference,
+  }),
   z.strictObject({ type: z.literal("rename"), targetId: id, name: text }),
   z.strictObject({
     type: z.literal("clarify"),
@@ -304,7 +313,8 @@ export function applicationSp(action: WorldApplication): number {
     action.type === "revise-memo"
   )
     return 0;
-  if (action.type === "generate") return action.plans.length;
+  if (action.type === "generate")
+    return "placeItem" in action ? 0 : action.plans.length;
   return 1;
 }
 export const PlaySearch = z.discriminatedUnion("kind", [
@@ -840,6 +850,7 @@ export function playQuote(
             : input.action.type === "rename" ||
                 input.action.type === "increase-count" ||
                 (input.action.type === "generate" &&
+                  "plans" in input.action &&
                   input.action.plans.some(
                     (p) =>
                       p.operation.type === "learn" ||
