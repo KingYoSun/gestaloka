@@ -15,6 +15,9 @@ import {
 } from "./npc-orchestrator.js";
 import {
   npcOperations,
+  orderStatus,
+  orderReport,
+  bindOrderStep,
   visibleMaterialChanges,
   type NpcRead,
   type NpcReport,
@@ -2681,6 +2684,36 @@ export class BotPlay {
         };
         let choice: NpcChoice | undefined;
         try {
+          if (
+            solo &&
+            !status.receiving &&
+            selected?.order_record?.production?.itemId &&
+            selected.counterpart_id
+          ) {
+            await this.#submitNpc(
+              npc,
+              { command: "finish", requestId },
+              {
+                ...guard,
+                memory: {},
+                endOnSuccess: false,
+                orchestration: {
+                  ...orchestration,
+                  updates: {
+                    task: {
+                      action: "progress",
+                      taskId: selected.id,
+                      expectedVersion: selected.version,
+                      state: "waiting",
+                      wait: { kind: "contact", id: selected.counterpart_id },
+                      note: "注文主への引き渡しを待つ",
+                    },
+                  },
+                },
+              },
+            );
+            return;
+          }
           const self = await this.search(npc.world_id, npc.actor_id, {
               kind: "self",
             }),
@@ -2856,6 +2889,40 @@ export class BotPlay {
                 )
               ).rows
             : [];
+          const recentOrders = await this.npcWork.customerOrders(claim, buyers);
+          const orders =
+            selected?.order_record &&
+            !recentOrders.some((t) => t.id === selected.id)
+              ? [selected, ...recentOrders]
+              : recentOrders;
+          const observed: { recordId: string; entries?: Entry[] }[] =
+            sinceLastTurn?.observed ??
+            (!member.lastServerTurn
+              ? history.entries
+                  .slice(-historyLimit)
+                  .map((r) => ({ ...r.payload, recordId: r.id }))
+              : []);
+          const orderRequests = observed.flatMap((r) =>
+            (r.entries ?? []).flatMap((e, i) =>
+              buyers.includes(e.actorId) && entryVisible(e, actor_id)
+                ? [
+                    {
+                      ref: `${r.recordId}.${i + 1}`,
+                      customerId: e.actorId,
+                      text: e.input,
+                    },
+                  ]
+                : [],
+            ),
+          );
+          const orderFacts = orders.map((row) => ({
+            id: row.id,
+            customerId: row.counterpart_id,
+            terms: row.terms,
+            product: row.proof,
+            confirmed: orderStatus(row),
+            records: row.order_record,
+          }));
           const operations = npcOperations(
             peers,
             !!status.receiving,
@@ -2869,6 +2936,15 @@ export class BotPlay {
             reportRecords,
             afterReport.length > 0,
             buyers,
+            {
+              actor: actor_id,
+              self: self.material,
+              selected,
+              recent: orders.filter(
+                (t) => t.counterpart_id && buyers.includes(t.counterpart_id),
+              ),
+              requests: orderRequests,
+            },
           );
           const readChoice = (raw: string) => {
             const { work: updates, ...value } = z
@@ -2882,7 +2958,14 @@ export class BotPlay {
               ...(plan?.action ?? (value as object)),
               requestId,
             });
-            return { plan, action, updates };
+            const execution = bindOrderStep(selected, action, self.material);
+            const task = execution?.task ?? plan?.task;
+            return {
+              plan,
+              action,
+              updates: task ? { ...updates, task } : updates,
+              orderAction: execution?.orderAction ?? plan?.orderAction,
+            };
           };
           const recall = z.strictObject({ recall: NpcMemoryQuery });
           const workContext = await this.npcWork.context(claim, selected);
@@ -2999,30 +3082,95 @@ export class BotPlay {
                 settledExchanges,
                 guidelines: claim.guidelines,
                 tasks: workContext,
+                ...(orderRequests.length && {
+                  customerStatements: orderRequests,
+                }),
+                ...(orders.length && { orders: orderFacts }),
                 privateMemory: memoryContext,
                 workSchema: z.toJSONSchema(NpcUpdates),
                 workRules:
-                  "行動指針の順を考慮し、記憶は本人の認識として読む。ゲーム操作と同時にタスクの受諾・進行・運営への相談、または記憶の記帳をする場合は、出力の最上位 work に更新案を添える。作業を待つなら条件を指定し、納品や仕入れの完了は成立した記録で判断する。記憶の observed/heard には本人に届いた履歴の recordId を指定する。別の記憶が必要な場合だけ {recall: {book, label, referenceId, id, after の必要な項目}} で本人の記憶を照会できる。",
+                  "行動指針の順を考慮し、記憶は本人の認識として読む。製作注文を引き受ける返答はaccept_orderで行い、注文主への経過報告と現物の引き渡しにはordersの確定記録を使う。注文の専用操作はサーバーが記帳する。他の用件の受諾・進行、運営への相談、記憶の記帳は最上位workに添える。作業を待つなら条件を指定する。記憶のobserved/heardには本人に届いた履歴のrecordIdを指定する。別の記憶が必要な場合だけ{recall:{book,label,referenceId,id,after の必要な項目}}で本人の記憶を照会できる。",
                 availableOperations: operations.availableOperations,
                 commandSchema: z.toJSONSchema(commands),
               }),
             },
           ] as const;
-          const completion = await this.#ask(
-            derivedId(`${requestId}:choice`),
-            "world-server-npc",
-            [...messages],
-            "default",
-            (raw) => {
-              const look = recall.safeParse(parseOutput(raw));
-              return look.success ? look.data : readChoice(raw);
-            },
+          const customerTurn =
+            !status.receiving &&
+            !pending &&
+            recentOrders.length &&
+            orderRequests.some((r) =>
+              recentOrders.some((t) => t.counterpart_id === r.customerId),
+            );
+          const replyOperations = operations.availableOperations.filter(
+            (op) => op.name === "report_order" || op.name === "handoff_order",
           );
+          const orderReply = customerTurn
+            ? await this.#ask(
+                derivedId(`${requestId}:order-reply`),
+                "world-server-npc",
+                [
+                  {
+                    role: "system",
+                    content:
+                      'あなたはこの注文を受けた人物。相手の今回の用件に応じて一手を選ぶ。製作・受領を照会されたらreport_orderで確定記録を返す。相手が現物を求め、その引き渡しが選べるときはhandoff_orderで差し出せる。新しい依頼・別の話題や条件交渉など、ほかの行動を望むときはordinary_turn。出力は {"operation":"操作名","args":{...}}。',
+                  },
+                  {
+                    role: "user",
+                    content: JSON.stringify({
+                      actorId: actor_id,
+                      people: status.characters,
+                      guidelines: claim.guidelines,
+                      privateMemory: memoryContext,
+                      customerStatements: orderRequests,
+                      orders: orderFacts,
+                      availableOperations: [
+                        ...replyOperations,
+                        {
+                          name: "ordinary_turn",
+                          description: "通常の手番で行動を選ぶ",
+                        },
+                      ],
+                    }),
+                  },
+                ],
+                "default",
+                (raw) => {
+                  const value = z
+                    .object({ operation: z.string() })
+                    .parse(parseOutput(raw));
+                  if (value.operation === "ordinary_turn") return value;
+                  if (
+                    !replyOperations.some((op) => op.name === value.operation)
+                  )
+                    throw new Error("注文への応答か通常の手番を選んでください");
+                  return readChoice(raw);
+                },
+              )
+            : undefined;
+          const completion =
+            orderReply &&
+            z
+              .object({ operation: z.string() })
+              .parse(parseOutput(orderReply.content)).operation !==
+              "ordinary_turn"
+              ? orderReply
+              : await this.#ask(
+                  derivedId(`${requestId}:choice`),
+                  "world-server-npc",
+                  [...messages],
+                  "default",
+                  (raw) => {
+                    const look = recall.safeParse(parseOutput(raw));
+                    return look.success ? look.data : readChoice(raw);
+                  },
+                );
           const look = recall.safeParse(parseOutput(completion.content));
           const {
             plan,
             action: command,
             updates,
+            orderAction,
           } = readChoice(
             look.success
               ? (
@@ -3052,6 +3200,18 @@ export class BotPlay {
                 ).content
               : completion.content,
           );
+          if (plan?.orderLookup && command.command === "say") {
+            const { customerId, itemLabel } = plan.orderLookup;
+            const [found] = await this.npcWork.customerOrders(
+              claim,
+              [customerId],
+              itemLabel,
+            );
+            if (found) {
+              command.text = orderReport(found);
+              plan.orderRead = { id: found.id, version: found.version };
+            }
+          }
           const memory: NpcMemory = { comparisons: classified.comparisons };
           if (!status.receiving) {
             const previousGoal = remaining === null ? expiredGoal : work?.goal;
@@ -3090,7 +3250,12 @@ export class BotPlay {
             ...guard,
             endOnSuccess: !status.receiving && !!plan?.endOnSuccess,
             memory,
-            orchestration: { ...orchestration, ...(updates && { updates }) },
+            orchestration: {
+              ...orchestration,
+              ...(updates && { updates }),
+              ...(orderAction && { orderAction }),
+              ...(plan?.orderRead && { task: plan.orderRead }),
+            },
           };
           await this.#submitNpc(npc, command, choice);
         } catch (error) {

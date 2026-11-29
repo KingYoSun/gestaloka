@@ -23,6 +23,23 @@ type Wait =
   z.infer<typeof NpcTaskWait> | { kind: "consultation" | "task"; id: string };
 type State = z.infer<typeof NpcTaskState>;
 type Kind = z.infer<typeof NpcTaskKind>;
+type OrderResult = {
+  requestId: string;
+  outcome: string;
+  method?: string;
+  itemId?: string;
+  count?: number;
+};
+export type OrderRequest = { ref: string; customerId: string; text: string };
+type OrderRecord = {
+  acceptedAt: string;
+  request: OrderRequest;
+  production?: OrderResult;
+  receipt?: OrderResult;
+};
+export type OrderAction =
+  | { kind: "accept"; request: OrderRequest }
+  | { kind: "production" | "receipt" };
 export type NpcTaskRow = {
   id: string;
   world_id: string;
@@ -39,6 +56,7 @@ export type NpcTaskRow = {
   parent_id: string | null;
   wait: Wait | null;
   evidence: object | null;
+  order_record: OrderRecord | null;
 };
 export type NpcScope = { world_id: string; actor_id: string };
 export type NpcClaim = NpcScope & {
@@ -57,6 +75,7 @@ export type NpcWork = {
   solo: boolean;
   revision?: number;
   updates?: z.infer<typeof NpcUpdates>;
+  orderAction?: OrderAction;
 };
 type TaskFilter = {
   worldId: string;
@@ -92,6 +111,56 @@ const taskView = (row: NpcTaskRow) => ({
   evidence: row.evidence,
 });
 
+function orderResult(
+  row: NpcTaskRow,
+  stage: "production" | "receipt",
+  requestId: string,
+  outcome: string,
+  items: unknown,
+): OrderResult {
+  const proof = row.proof;
+  const item =
+    proof?.kind === "item" && outcome === "accepted"
+      ? z
+          .array(ItemOutcome)
+          .safeParse(items)
+          .data?.find(
+            (i) =>
+              i.label === proof.label &&
+              (i.count ?? 1) >= (proof.count ?? 1) &&
+              i.holding?.toId ===
+                (stage === "production" ? row.actor_id : proof.toId) &&
+              (stage === "production"
+                ? i.holding.fromId === null
+                : i.holding.fromId === row.actor_id &&
+                  i.itemId === row.order_record?.production?.itemId),
+          )
+      : undefined;
+  return {
+    requestId,
+    outcome,
+    ...(item && { itemId: item.itemId, count: item.count ?? 1 }),
+  };
+}
+
+function acceptedOrderId(work: NpcWork) {
+  const change = work.updates?.task;
+  if (
+    work.orderAction?.kind === "accept" &&
+    change?.action === "create" &&
+    change.proof?.kind === "item"
+  )
+    return derivedId(
+      JSON.stringify([
+        "npc-order",
+        work.claim.world_id,
+        work.claim.actor_id,
+        work.orderAction.request.ref,
+        change.proof.label,
+      ]),
+    );
+}
+
 export class NpcOrchestrator {
   constructor(
     readonly pool: pg.Pool,
@@ -116,6 +185,11 @@ export class NpcOrchestrator {
         notice_at timestamptz
       );
       CREATE INDEX IF NOT EXISTS npc_task_owner ON npc_task(world_id,actor_id,id);
+      ALTER TABLE npc_task ADD COLUMN IF NOT EXISTS order_record jsonb;
+      CREATE INDEX IF NOT EXISTS npc_order_customer ON npc_task(world_id,actor_id,counterpart_id,(order_record->>'acceptedAt') DESC,id)
+        WHERE order_record IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS npc_order_product ON npc_task(world_id,actor_id,counterpart_id,(proof->>'label'),(order_record->>'acceptedAt') DESC,id)
+        WHERE order_record IS NOT NULL;
       CREATE INDEX IF NOT EXISTS npc_task_inbox ON npc_task(world_id,kind,state,id);
       CREATE INDEX IF NOT EXISTS npc_task_ready ON npc_task(world_id,actor_id,id) WHERE state='ready';
       CREATE INDEX IF NOT EXISTS npc_task_open ON npc_task(world_id,actor_id,id) WHERE state IN ('ready','waiting');
@@ -245,6 +319,25 @@ export class NpcOrchestrator {
     };
   }
 
+  async customerOrders(scope: NpcScope, customers: string[], label?: string) {
+    if (!customers.length) return [];
+    return (
+      await this.pool.query<NpcTaskRow>(
+        `SELECT t.* FROM unnest($3::uuid[]) AS c(id) CROSS JOIN LATERAL (
+         SELECT * FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND counterpart_id=c.id AND order_record IS NOT NULL
+         ${label === undefined ? "" : "AND proof->>'label'=$4"}
+         ORDER BY order_record->>'acceptedAt' DESC,id LIMIT 1
+       ) t`,
+        [
+          scope.world_id,
+          scope.actor_id,
+          customers,
+          ...(label === undefined ? [] : [label]),
+        ],
+      )
+    ).rows;
+  }
+
   static async event(
     db: Db,
     world: string,
@@ -253,13 +346,37 @@ export class NpcOrchestrator {
     evidence: object,
     actors?: string[],
   ) {
-    const { rows } = await db.query<{ actor_id: string }>(
+    const { rows } = await db.query<NpcTaskRow>(
       `UPDATE npc_task SET state='ready',version=version+1,wait=NULL,next_at=NULL,evidence=$4
        WHERE world_id=$1 AND state='waiting' AND wait->>'kind'=$2 AND wait->>'id'=$3
          AND ($5::uuid[] IS NULL OR actor_id=ANY($5))
-       RETURNING actor_id`,
+       RETURNING *`,
       [world, kind, id, { kind, id, ...evidence }, actors ?? null],
     );
+    if (kind === "arrival" || kind === "receipt") {
+      const stage = kind === "arrival" ? "production" : "receipt";
+      const result = evidence as { outcome: string; items?: unknown };
+      for (const row of rows) {
+        if (row.order_record?.[stage]?.requestId !== id) continue;
+        const fact = orderResult(row, stage, id, result.outcome, result.items);
+        if (stage === "production" && row.order_record.production?.method)
+          fact.method = row.order_record.production.method;
+        const closed = stage === "receipt" && !!fact.itemId;
+        await db.query(
+          "UPDATE npc_task SET order_record=order_record || $2::jsonb, state=CASE WHEN $3 THEN 'completed' ELSE state END WHERE id=$1",
+          [row.id, { [stage]: fact }, closed],
+        );
+        if (closed && row.parent_id)
+          await this.event(
+            db,
+            world,
+            "task",
+            row.id,
+            { taskState: "completed", requestId: id },
+            [row.actor_id],
+          );
+      }
+    }
     await this.wake(db, world, [...new Set(rows.map((r) => r.actor_id))]);
   }
 
@@ -349,12 +466,13 @@ export class NpcOrchestrator {
       parentId?: string | undefined;
       wait?: Wait | undefined;
     },
+    order?: OrderRecord,
   ) {
     const state =
       contents.wait || contents.kind === "consultation" ? "waiting" : "ready";
     await db.query(
-      `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,terms,completion,counterpart_id,parent_id,wait,next_at,proof,notice_at)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,CASE WHEN $4='consultation' THEN now() END)`,
+      `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,terms,completion,counterpart_id,parent_id,wait,next_at,proof,notice_at,order_record)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,CASE WHEN $4='consultation' THEN now() END,$14)`,
       [
         id,
         scope.world_id,
@@ -369,6 +487,7 @@ export class NpcOrchestrator {
         contents.wait ?? null,
         contents.wait?.kind === "time" ? contents.wait.at : null,
         contents.proof ?? null,
+        order ?? null,
       ],
     );
     if (state === "ready" || contents.wait?.kind === "time")
@@ -714,6 +833,12 @@ export class NpcOrchestrator {
 
   async validate(db: Db, work: NpcWork) {
     await this.lock(db, work);
+    const orderId = acceptedOrderId(work);
+    if (
+      orderId &&
+      (await db.query("SELECT 1 FROM npc_task WHERE id=$1", [orderId])).rowCount
+    )
+      conflict("この依頼の品は受注済みです");
     const change = work.updates?.task;
     if (change) {
       const id = change.action === "create" ? change.parentId : change.taskId;
@@ -796,9 +921,26 @@ export class NpcOrchestrator {
     };
     let affected = task?.id;
     let progressed = false;
-    if (change?.action === "create" && (command !== "say" || succeeded)) {
-      affected = derivedId(requestId + ":task");
-      await this.#create(db, scope, affected, change);
+    const request =
+      work.orderAction?.kind === "accept"
+        ? work.orderAction.request
+        : undefined;
+    const audience = result.resultAudience as
+      { displayedTo: { actorId: string }[] } | undefined;
+    if (
+      change?.action === "create" &&
+      (command !== "say" || succeeded) &&
+      (!request ||
+        audience?.displayedTo.some((p) => p.actorId === request.customerId))
+    ) {
+      affected = acceptedOrderId(work) ?? derivedId(requestId + ":task");
+      await this.#create(
+        db,
+        scope,
+        affected,
+        change,
+        request && { acceptedAt: this.now().toISOString(), request },
+      );
       if (change.parentId) {
         const parent = await this.#task(db, scope, change.parentId);
         if (parent.state === "ready") {
@@ -833,6 +975,27 @@ export class NpcOrchestrator {
       }
     } else if (change?.action === "progress") {
       const selected = await this.#task(db, scope, change.taskId);
+      const stage = work.orderAction?.kind;
+      if (
+        selected.order_record &&
+        (stage === "production" || stage === "receipt")
+      ) {
+        const outcome =
+          pending || arrival ? "pending" : succeeded ? "accepted" : "failed";
+        const fact = orderResult(
+          selected,
+          stage,
+          requestId,
+          outcome,
+          result.items,
+        );
+        if (stage === "production") fact.method = change.note;
+        selected.order_record[stage] = fact;
+        await db.query(
+          "UPDATE npc_task SET order_record=order_record || $2::jsonb WHERE id=$1",
+          [selected.id, { [stage]: fact }],
+        );
+      }
       affected = selected.id;
       const wait: Wait | undefined = pending
         ? { kind: "receipt", id: requestId }
@@ -923,6 +1086,7 @@ export class NpcOrchestrator {
   }
 
   #proven(task: NpcTaskRow, command: string, result: Result) {
+    if (task.order_record) return !!task.order_record.receipt?.itemId;
     const prior = task.evidence as {
       kind?: string;
       outcome?: string;
