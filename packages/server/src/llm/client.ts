@@ -7,6 +7,7 @@ import type pg from "pg";
 import { z } from "zod";
 import {
   BudgetLedger,
+  LocalNpcUnavailable,
   NANO_USD,
   UncertainResponse,
   ResponseFormatError,
@@ -819,6 +820,13 @@ export class LlmClient {
     const formatHistory: string[] = [];
     const structured =
       /^(scene-|world-|initial-|narrative-inspection$|intent$)/.test(role);
+    const actor = npcActorScope.getStore();
+    const localNpc =
+      role === "world-server-npc" && !!actor && this.#localNpcActors.has(actor);
+    const fallbackModel = localNpc
+      ? this.#baseEnvironment.LLM_NPC_FALLBACK_MODEL
+      : undefined;
+    let usingFallback = false;
     for (let attempt = formatAttempts; attempt < 4; attempt++) {
       const repair = attempt === 3;
       if (repair || previous?.missingBody) upper = true;
@@ -856,16 +864,35 @@ export class LlmClient {
             ? await this.ledger.savedInput(call)
             : undefined;
         // A repair written by an older worker retains its exact saved request.
-        const response = frozen
-          ? (await this.ledger.reserve(call, frozen.hash, 0, frozen.request))!
-          : await this.#complete(
-              call,
-              role,
-              input,
-              diceAssembly ? "dice" : upper ? "resolution" : target,
-              diceAssembly ? "dice" : upper ? "resolution" : effortTarget,
-              diceAssembly,
-            );
+        const generate = (fallback?: string) =>
+          this.#complete(
+            fallback ? derivedId(`${call}:npc-fallback`) : call,
+            role,
+            input,
+            diceAssembly ? "dice" : upper ? "resolution" : target,
+            diceAssembly ? "dice" : upper ? "resolution" : effortTarget,
+            diceAssembly,
+            localNpc && !fallback,
+            fallback,
+          );
+        let response: SavedCompletion;
+        try {
+          response = usingFallback
+            ? await generate(fallbackModel)
+            : frozen
+              ? (await this.ledger.reserve(
+                  call,
+                  frozen.hash,
+                  0,
+                  frozen.request,
+                ))!
+              : await generate();
+        } catch (error) {
+          if (!fallbackModel || !(error instanceof LocalNpcUnavailable))
+            throw error;
+          usingFallback = true;
+          response = await generate(fallbackModel);
+        }
         if (response.formatError)
           throw new ResponseFormatError(
             response.rawResponse ?? response.content,
@@ -947,6 +974,8 @@ export class LlmClient {
     target: LlmTarget = "default",
     effortTarget: LlmTarget = target,
     diceAssembly?: DiceAssembly,
+    localNpc = false,
+    fallbackModel?: string,
   ): Promise<SavedCompletion> {
     z.uuid().parse(id);
     const cachedInput = await this.ledger.savedInput(id);
@@ -974,10 +1003,8 @@ export class LlmClient {
         throw new Error("同じ呼出しIDに異なる要求を使用できません");
       return (await this.ledger.reserve(id, cachedInput!.hash, 0, previous))!;
     }
-    const actor = npcActorScope.getStore();
-    const localNpc =
-      role === "world-server-npc" && !!actor && this.#localNpcActors.has(actor);
     const env = this.#baseEnvironment;
+    const canFailOver = localNpc && !!env.LLM_NPC_FALLBACK_MODEL;
     const npcModel = localNpc
       ? z.string().min(1).parse(env.LLM_NPC_MODEL)
       : undefined;
@@ -1003,7 +1030,14 @@ export class LlmClient {
             cacheWrite30m: undefined,
             cacheWrite12h: undefined,
           }
-        : this.settingsFor(target, diceAssembly?.model),
+        : fallbackModel
+          ? settings({
+              LLM_MODEL: fallbackModel,
+              LLM_PROVIDER: "openrouter",
+              OPENROUTER_API_KEY: await this.apiKey("openrouter"),
+              LLM_MAX_OUTPUT_TOKENS: "1536",
+            })
+          : this.settingsFor(target, diceAssembly?.model),
       model = selected.model,
       provider = selected.provider,
       api = selected.api,
@@ -1345,8 +1379,21 @@ export class LlmClient {
               },
               body: JSON.stringify(request),
               signal: deadline.signal,
+            }).catch((error: unknown) => {
+              if (canFailOver)
+                throw new LocalNpcUnavailable(
+                  "ローカルNPCモデルへの接続に失敗しました",
+                  { cause: error },
+                );
+              throw error;
             });
             if (!response.ok) {
+              if (canFailOver) {
+                await response.body?.cancel().catch(() => {});
+                throw new LocalNpcUnavailable(
+                  `ローカルNPCモデルがHTTP ${response.status}を返しました`,
+                );
+              }
               const rejection = await this.ledger.reject(
                 id,
                 provider,
@@ -1407,6 +1454,11 @@ export class LlmClient {
                     })
             ).catch((error: unknown) => {
               if (error instanceof ResponseFormatError) throw error;
+              if (canFailOver)
+                throw new LocalNpcUnavailable(
+                  "ローカルNPCモデルの応答を受信できませんでした",
+                  { cause: error },
+                );
               if (error instanceof Error && error.message.includes("予約枠"))
                 throw error;
               throw new UncertainResponse(
@@ -1573,6 +1625,16 @@ export class LlmClient {
             );
             return completion;
           } catch (error) {
+            if (error instanceof LocalNpcUnavailable) {
+              await this.ledger.settle(
+                id,
+                0,
+                { error: error.message, rejection: "local-npc-unavailable" },
+                Math.round(performance.now() - started),
+              );
+              quota.used(0);
+              throw error;
+            }
             if (error instanceof UnsentGeneration) {
               await this.ledger.settle(
                 id,
