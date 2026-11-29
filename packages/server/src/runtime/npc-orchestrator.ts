@@ -1,0 +1,1192 @@
+import type pg from "pg";
+import { randomUUID } from "node:crypto";
+import {
+  ItemOutcome,
+  NpcMemoryQuery,
+  NpcMemoryChoice,
+  NpcTaskChoice,
+  type NpcGuidelines,
+  type NpcMemoryChange,
+  type NpcTaskCommand,
+  type NpcTaskKind,
+  type NpcTaskProof,
+  type NpcTaskState,
+  type NpcTaskWait,
+} from "@gestaloka/contracts";
+import { z } from "zod";
+import { AccessError } from "../http/access.js";
+import { derivedId } from "../world/model.js";
+
+type Db = Pick<pg.Pool, "query">;
+type MemoryChange = z.infer<typeof NpcMemoryChoice>;
+type Wait =
+  z.infer<typeof NpcTaskWait> | { kind: "consultation" | "task"; id: string };
+type State = z.infer<typeof NpcTaskState>;
+type Kind = z.infer<typeof NpcTaskKind>;
+type OrderResult = {
+  requestId: string;
+  outcome: string;
+  method?: string;
+  itemId?: string;
+  count?: number;
+};
+export type OrderRequest = { ref: string; customerId: string; text: string };
+type OrderRecord = {
+  acceptedAt: string;
+  request: OrderRequest;
+  production?: OrderResult;
+  receipt?: OrderResult;
+};
+export type OrderAction =
+  | { kind: "accept"; request: OrderRequest }
+  | { kind: "production" | "receipt" };
+export type NpcTaskRow = {
+  id: string;
+  world_id: string;
+  actor_id: string;
+  kind: Kind;
+  state: State;
+  version: number;
+  purpose: string;
+  terms: string | null;
+  completion: string;
+  proof: z.infer<typeof NpcTaskProof> | null;
+  directive: string | null;
+  counterpart_id: string | null;
+  parent_id: string | null;
+  wait: Wait | null;
+  evidence: object | null;
+  order_record: OrderRecord | null;
+};
+export type NpcScope = { world_id: string; actor_id: string };
+export type NpcClaim = NpcScope & {
+  assignment_id: string;
+  work_claim: string;
+  guidelines: z.infer<typeof NpcGuidelines>;
+  guidelines_version: number;
+};
+export const NpcUpdates = z.strictObject({
+  task: NpcTaskChoice.optional(),
+  remember: NpcMemoryChoice.optional(),
+});
+export type NpcWork = {
+  claim: Omit<NpcClaim, "guidelines">;
+  task?: { id: string; version: number };
+  solo: boolean;
+  revision?: number;
+  updates?: z.infer<typeof NpcUpdates>;
+  orderAction?: OrderAction;
+};
+type TaskFilter = {
+  worldId: string;
+  actorId?: string | undefined;
+  taskId?: string | undefined;
+  kind?: Kind | undefined;
+  state?: State | undefined;
+  after?: string | undefined;
+  stepsBefore?: { at: string; id: string } | undefined;
+};
+type Result = Record<string, unknown>;
+const conflict = (message: string): never => {
+  throw new AccessError(409, "NPC_WORK_CHANGED", message);
+};
+const asScope = (world_id: string, actor_id: string): NpcScope => ({
+  world_id,
+  actor_id,
+});
+const taskView = (row: NpcTaskRow) => ({
+  id: row.id,
+  actorId: row.actor_id,
+  kind: row.kind,
+  state: row.state,
+  version: row.version,
+  purpose: row.purpose,
+  terms: row.terms,
+  completion: row.completion,
+  proof: row.proof,
+  directive: row.directive,
+  counterpartId: row.counterpart_id,
+  parentId: row.parent_id,
+  wait: row.wait,
+  evidence: row.evidence,
+});
+
+function orderResult(
+  row: NpcTaskRow,
+  stage: "production" | "receipt",
+  requestId: string,
+  outcome: string,
+  items: unknown,
+): OrderResult {
+  const proof = row.proof;
+  const item =
+    proof?.kind === "item" && outcome === "accepted"
+      ? z
+          .array(ItemOutcome)
+          .safeParse(items)
+          .data?.find(
+            (i) =>
+              i.label === proof.label &&
+              (i.count ?? 1) >= (proof.count ?? 1) &&
+              i.holding?.toId ===
+                (stage === "production" ? row.actor_id : proof.toId) &&
+              (stage === "production"
+                ? i.holding.fromId === null
+                : i.holding.fromId === row.actor_id &&
+                  i.itemId === row.order_record?.production?.itemId),
+          )
+      : undefined;
+  return {
+    requestId,
+    outcome,
+    ...(item && { itemId: item.itemId, count: item.count ?? 1 }),
+  };
+}
+
+function acceptedOrderId(work: NpcWork) {
+  const change = work.updates?.task;
+  if (
+    work.orderAction?.kind === "accept" &&
+    change?.action === "create" &&
+    change.proof?.kind === "item"
+  )
+    return derivedId(
+      JSON.stringify([
+        "npc-order",
+        work.claim.world_id,
+        work.claim.actor_id,
+        work.orderAction.request.ref,
+        change.proof.label,
+      ]),
+    );
+}
+
+export class NpcOrchestrator {
+  constructor(
+    readonly pool: pg.Pool,
+    readonly now: () => Date,
+  ) {}
+
+  async setup() {
+    await this.pool.query(`
+      ALTER TABLE bot_npc ADD COLUMN IF NOT EXISTS work_due timestamptz DEFAULT '-infinity';
+      ALTER TABLE bot_npc ADD COLUMN IF NOT EXISTS work_claim uuid, ADD COLUMN IF NOT EXISTS work_until timestamptz;
+      ALTER TABLE bot_npc ADD COLUMN IF NOT EXISTS guidelines jsonb NOT NULL DEFAULT '[]',
+        ADD COLUMN IF NOT EXISTS guidelines_version integer NOT NULL DEFAULT 0;
+      CREATE INDEX IF NOT EXISTS bot_npc_work_due ON bot_npc ((coalesce(work_until,work_due)),world_id,actor_id)
+        WHERE controller='server' AND coalesce(work_until,work_due) IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS npc_task (
+        id uuid PRIMARY KEY, world_id uuid NOT NULL, actor_id uuid NOT NULL,
+        FOREIGN KEY(world_id,actor_id) REFERENCES bot_npc(world_id,actor_id) ON DELETE CASCADE,
+        kind text NOT NULL, state text NOT NULL, version integer NOT NULL DEFAULT 1,
+        purpose text NOT NULL, terms text, completion text NOT NULL,
+        counterpart_id uuid, parent_id uuid REFERENCES npc_task(id) ON DELETE SET NULL,
+        proof jsonb, directive text, wait jsonb, next_at timestamptz, evidence jsonb,
+        notice_at timestamptz
+      );
+      CREATE INDEX IF NOT EXISTS npc_task_owner ON npc_task(world_id,actor_id,id);
+      ALTER TABLE npc_task ADD COLUMN IF NOT EXISTS order_record jsonb;
+      CREATE INDEX IF NOT EXISTS npc_order_customer ON npc_task(world_id,actor_id,counterpart_id,(order_record->>'acceptedAt') DESC,id)
+        WHERE order_record IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS npc_order_product ON npc_task(world_id,actor_id,counterpart_id,(proof->>'label'),(order_record->>'acceptedAt') DESC,id)
+        WHERE order_record IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS npc_task_inbox ON npc_task(world_id,kind,state,id);
+      CREATE INDEX IF NOT EXISTS npc_task_ready ON npc_task(world_id,actor_id,id) WHERE state='ready';
+      CREATE INDEX IF NOT EXISTS npc_task_open ON npc_task(world_id,actor_id,id) WHERE state IN ('ready','waiting');
+      CREATE INDEX IF NOT EXISTS npc_task_time ON npc_task(world_id,actor_id,next_at) WHERE next_at IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS npc_task_wait ON npc_task(world_id,(wait->>'kind'),(wait->>'id'),actor_id) WHERE state='waiting';
+      CREATE INDEX IF NOT EXISTS npc_task_operator_notice ON npc_task(notice_at,id)
+        WHERE kind='consultation' AND state='waiting' AND notice_at IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS npc_task_step (
+        id uuid PRIMARY KEY, world_id uuid NOT NULL, actor_id uuid NOT NULL,
+        FOREIGN KEY(world_id,actor_id) REFERENCES bot_npc(world_id,actor_id) ON DELETE CASCADE,
+        task_id uuid REFERENCES npc_task(id) ON DELETE SET NULL, input jsonb,
+        choice jsonb, outcome jsonb, at timestamptz NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS npc_task_pending_step ON npc_task_step(world_id,actor_id) WHERE outcome IS NULL;
+      CREATE INDEX IF NOT EXISTS npc_task_steps ON npc_task_step(task_id,at DESC,id DESC);
+      CREATE TABLE IF NOT EXISTS npc_memory (
+        world_id uuid NOT NULL, actor_id uuid NOT NULL,
+        FOREIGN KEY(world_id,actor_id) REFERENCES bot_npc(world_id,actor_id) ON DELETE CASCADE,
+        id uuid NOT NULL, version integer NOT NULL, current boolean NOT NULL DEFAULT true,
+        book text NOT NULL, label text NOT NULL, text text NOT NULL, fields jsonb,
+        refs uuid[] NOT NULL, links uuid[] NOT NULL, source jsonb NOT NULL, at timestamptz NOT NULL,
+        PRIMARY KEY(world_id,actor_id,id,version)
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS npc_memory_current ON npc_memory(world_id,actor_id,id) WHERE current;
+      CREATE INDEX IF NOT EXISTS npc_memory_book ON npc_memory(world_id,actor_id,book,id) WHERE current;
+      CREATE INDEX IF NOT EXISTS npc_memory_refs ON npc_memory USING gin(refs) WHERE current;
+      CREATE INDEX IF NOT EXISTS npc_memory_links ON npc_memory USING gin(links) WHERE current;`);
+    await this.pool.query(
+      "CREATE INDEX IF NOT EXISTS bot_record_actor_chat ON bot_record(actor_id,chat_id)",
+    );
+  }
+
+  static async wake(db: Db, world: string, actors: string[], at?: string) {
+    // An immediate wake must be visible within the same millisecond to the worker.
+    if (actors.length)
+      await db.query(
+        `UPDATE bot_npc SET work_due=least(work_due,coalesce($3::timestamptz,date_trunc('milliseconds',statement_timestamp())))
+         WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND controller='server'`,
+        [world, actors, at ?? null],
+      );
+  }
+
+  async due(world?: string) {
+    return (
+      await this.pool.query<NpcScope>(
+        `SELECT world_id,actor_id FROM bot_npc WHERE controller='server'
+         AND coalesce(work_until,work_due)<=$1 AND ($2::uuid IS NULL OR world_id=$2)
+         ORDER BY coalesce(work_until,work_due),world_id,actor_id LIMIT 32`,
+        [this.now(), world ?? null],
+      )
+    ).rows;
+  }
+
+  async claim({ world_id, actor_id }: NpcScope) {
+    const at = this.now();
+    return (
+      await this.pool.query<NpcClaim>(
+        `UPDATE bot_npc SET work_due=NULL,work_claim=$3,work_until=$4
+         WHERE world_id=$1 AND actor_id=$2 AND controller='server' AND coalesce(work_until,work_due)<=$5
+         RETURNING world_id,actor_id,work_claim,assignment_id,guidelines,guidelines_version`,
+        [world_id, actor_id, randomUUID(), new Date(+at + 300_000), at],
+      )
+    ).rows[0];
+  }
+
+  async release(claim: NpcClaim, retry: boolean) {
+    await this.pool.query(
+      `UPDATE bot_npc n SET work_claim=NULL,work_until=NULL,work_due=least(
+        work_due,$4::timestamptz,
+        (SELECT min(next_at) FROM npc_task t WHERE t.world_id=n.world_id AND t.actor_id=n.actor_id AND next_at IS NOT NULL)
+      ) WHERE world_id=$1 AND actor_id=$2 AND work_claim=$3`,
+      [
+        claim.world_id,
+        claim.actor_id,
+        claim.work_claim,
+        retry ? this.now() : null,
+      ],
+    );
+  }
+
+  async lock(db: Db, work: NpcWork) {
+    const {
+      world_id,
+      actor_id,
+      work_claim,
+      assignment_id,
+      guidelines_version,
+    } = work.claim;
+    const row = await db.query(
+      `SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$2 AND work_claim=$3
+         AND assignment_id=$4 AND guidelines_version=$5 AND controller='server' FOR UPDATE`,
+      [world_id, actor_id, work_claim, assignment_id, guidelines_version],
+    );
+    if (!row.rowCount)
+      conflict("NPCの担当・行動指針または実行担当が変わりました");
+    if (work.task)
+      await this.#task(db, work.claim, work.task.id, work.task.version);
+  }
+
+  async ready(scope: NpcScope) {
+    const { world_id, actor_id } = scope;
+    await this.pool.query(
+      `WITH due AS (
+         SELECT id FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND next_at<=$3 ORDER BY next_at,id LIMIT 32
+       ) UPDATE npc_task t SET state='ready',wait=NULL,next_at=NULL,version=version+1,
+         evidence=jsonb_build_object('kind','time','at',t.next_at)
+         FROM due WHERE t.id=due.id AND t.next_at<=$3`,
+      [world_id, actor_id, this.now()],
+    );
+    return (
+      await this.pool.query<NpcTaskRow>(
+        `SELECT * FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND state='ready' ORDER BY id LIMIT 1`,
+        [world_id, actor_id],
+      )
+    ).rows[0];
+  }
+
+  async context(scope: NpcScope, selected?: NpcTaskRow) {
+    const { rows } = await this.pool.query<NpcTaskRow>(
+      `SELECT * FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND state IN ('ready','waiting')
+       AND id IS DISTINCT FROM $3 ORDER BY id LIMIT 8`,
+      [scope.world_id, scope.actor_id, selected?.id ?? null],
+    );
+    return {
+      selected: selected && taskView(selected),
+      items: rows.map(taskView),
+    };
+  }
+
+  async customerOrders(scope: NpcScope, customers: string[], label?: string) {
+    if (!customers.length) return [];
+    return (
+      await this.pool.query<NpcTaskRow>(
+        `SELECT t.* FROM unnest($3::uuid[]) AS c(id) CROSS JOIN LATERAL (
+         SELECT * FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND counterpart_id=c.id AND order_record IS NOT NULL
+         ${label === undefined ? "" : "AND proof->>'label'=$4"}
+         ORDER BY order_record->>'acceptedAt' DESC,id LIMIT 1
+       ) t`,
+        [
+          scope.world_id,
+          scope.actor_id,
+          customers,
+          ...(label === undefined ? [] : [label]),
+        ],
+      )
+    ).rows;
+  }
+
+  static async event(
+    db: Db,
+    world: string,
+    kind: "receipt" | "arrival" | "contact" | "consultation" | "task",
+    id: string,
+    evidence: object,
+    actors?: string[],
+  ) {
+    const { rows } = await db.query<NpcTaskRow>(
+      `UPDATE npc_task SET state='ready',version=version+1,wait=NULL,next_at=NULL,evidence=$4
+       WHERE world_id=$1 AND state='waiting' AND wait->>'kind'=$2 AND wait->>'id'=$3
+         AND ($5::uuid[] IS NULL OR actor_id=ANY($5))
+       RETURNING *`,
+      [world, kind, id, { kind, id, ...evidence }, actors ?? null],
+    );
+    if (kind === "arrival" || kind === "receipt") {
+      const stage = kind === "arrival" ? "production" : "receipt";
+      const result = evidence as { outcome: string; items?: unknown };
+      for (const row of rows) {
+        if (row.order_record?.[stage]?.requestId !== id) continue;
+        const fact = orderResult(row, stage, id, result.outcome, result.items);
+        if (stage === "production" && row.order_record.production?.method)
+          fact.method = row.order_record.production.method;
+        const closed = stage === "receipt" && !!fact.itemId;
+        await db.query(
+          "UPDATE npc_task SET order_record=order_record || $2::jsonb, state=CASE WHEN $3 THEN 'completed' ELSE state END WHERE id=$1",
+          [row.id, { [stage]: fact }, closed],
+        );
+        if (closed && row.parent_id)
+          await this.event(
+            db,
+            world,
+            "task",
+            row.id,
+            { taskState: "completed", requestId: id },
+            [row.actor_id],
+          );
+      }
+    }
+    await this.wake(db, world, [...new Set(rows.map((r) => r.actor_id))]);
+  }
+
+  async met(db: Db, world: string, sessionId: string, actors: string[]) {
+    const { rows } = await db.query<{ actor_id: string }>(
+      `UPDATE npc_task SET state='ready',version=version+1,wait=NULL,
+         evidence=jsonb_build_object('kind','contact','id',wait->>'id','sessionId',$3::text)
+       WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND state='waiting' AND wait->>'kind'='contact'
+         AND wait->>'id'=ANY(($2::uuid[])::text[]) RETURNING actor_id`,
+      [world, actors, sessionId],
+    );
+    await NpcOrchestrator.wake(db, world, [
+      ...new Set(rows.map((r) => r.actor_id)),
+    ]);
+  }
+
+  async list(db: Db, q: TaskFilter) {
+    const { rows } = await db.query<NpcTaskRow>(
+      `SELECT * FROM npc_task WHERE world_id=$1 AND ($2::uuid IS NULL OR actor_id=$2)
+       AND ($3::uuid IS NULL OR id=$3) AND ($4::text IS NULL OR kind=$4)
+       AND ($5::text IS NULL OR state=$5) AND ($6::uuid IS NULL OR id>$6) ORDER BY id LIMIT 51`,
+      [
+        q.worldId,
+        q.actorId ?? null,
+        q.taskId ?? null,
+        q.kind ?? null,
+        q.state ?? null,
+        q.after ?? null,
+      ],
+    );
+    const steps =
+      q.taskId && rows.length
+        ? (
+            await db.query(
+              `SELECT id,at,outcome FROM npc_task_step WHERE task_id=$1
+                AND ($2::timestamptz IS NULL OR (at,id)<($2,$3::uuid))
+                ORDER BY at DESC,id DESC LIMIT 51`,
+              [q.taskId, q.stepsBefore?.at ?? null, q.stepsBefore?.id ?? null],
+            )
+          ).rows
+        : undefined;
+    return {
+      items: rows.slice(0, 50).map(taskView),
+      next: rows[50] ? rows[49]!.id : null,
+      ...(steps && {
+        steps: steps.slice(0, 50),
+        stepsNext: steps[50] ? { at: steps[49].at, id: steps[49].id } : null,
+      }),
+    };
+  }
+
+  async #task(db: Db, scope: NpcScope, id: string, version?: number) {
+    const row = (
+      await db.query<NpcTaskRow>(
+        "SELECT * FROM npc_task WHERE id=$1 AND world_id=$2 AND actor_id=$3 FOR UPDATE",
+        [id, scope.world_id, scope.actor_id],
+      )
+    ).rows[0];
+    if (!row || (version !== undefined && row.version !== version))
+      return conflict("対象のタスクまたは版を確認し直してください");
+    return row;
+  }
+
+  async #registered(db: Db, scope: NpcScope) {
+    if (
+      !(
+        await db.query(
+          "SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
+          [scope.world_id, scope.actor_id],
+        )
+      ).rowCount
+    )
+      conflict("登録済みのNPCを指定してください");
+  }
+
+  async #create(
+    db: Db,
+    scope: NpcScope,
+    id: string,
+    contents: {
+      kind: Kind;
+      purpose: string;
+      completion: string;
+      proof?: z.infer<typeof NpcTaskProof> | undefined;
+      terms?: string | undefined;
+      counterpartId?: string | undefined;
+      parentId?: string | undefined;
+      wait?: Wait | undefined;
+    },
+    order?: OrderRecord,
+  ) {
+    const state =
+      contents.wait || contents.kind === "consultation" ? "waiting" : "ready";
+    await db.query(
+      `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,terms,completion,counterpart_id,parent_id,wait,next_at,proof,notice_at,order_record)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,CASE WHEN $4='consultation' THEN now() END,$14)`,
+      [
+        id,
+        scope.world_id,
+        scope.actor_id,
+        contents.kind,
+        state,
+        contents.purpose,
+        contents.terms ?? null,
+        contents.completion,
+        contents.counterpartId ?? null,
+        contents.parentId ?? null,
+        contents.wait ?? null,
+        contents.wait?.kind === "time" ? contents.wait.at : null,
+        contents.proof ?? null,
+        order ?? null,
+      ],
+    );
+    if (state === "ready" || contents.wait?.kind === "time")
+      await NpcOrchestrator.wake(
+        db,
+        scope.world_id,
+        [scope.actor_id],
+        contents.wait?.kind === "time" ? contents.wait.at : undefined,
+      );
+  }
+
+  async #progress(
+    db: Db,
+    row: NpcTaskRow,
+    state: State,
+    wait: Wait | undefined,
+    evidence: object,
+  ) {
+    await db.query(
+      "UPDATE npc_task SET state=$2,wait=$3,next_at=$4,evidence=$5,version=version+1 WHERE id=$1",
+      [
+        row.id,
+        state,
+        wait ?? null,
+        wait?.kind === "time" ? wait.at : null,
+        evidence,
+      ],
+    );
+    if (state === "ready" || wait?.kind === "time")
+      await NpcOrchestrator.wake(
+        db,
+        row.world_id,
+        [row.actor_id],
+        wait?.kind === "time" ? wait.at : undefined,
+      );
+  }
+
+  async taskCommand(
+    db: Db,
+    world: string,
+    actor: string,
+    administrator: string,
+    request: string,
+    command: z.infer<typeof NpcTaskCommand>,
+  ) {
+    const scope = asScope(world, actor);
+    await this.#registered(db, scope);
+    let taskId = request;
+    if (command.action === "instruct") {
+      if (command.parentId) await this.#task(db, scope, command.parentId);
+      await this.#create(db, scope, taskId, {
+        ...command,
+        kind: "instruction",
+      });
+    } else {
+      const task = await this.#task(
+        db,
+        scope,
+        command.taskId,
+        command.expectedVersion,
+      );
+      taskId = task.id;
+      if (task.state === "completed" || task.state === "cancelled")
+        conflict("終了済みのタスクです");
+      const edit = command.managementRequestId;
+      if (
+        edit &&
+        !(
+          await db.query(
+            `SELECT 1 FROM operation_request WHERE id=$1 AND operation='worlds.edit' AND result->>'worldId'=$2 AND result->>'commitId'=$1::text`,
+            [edit, world],
+          )
+        ).rowCount
+      )
+        conflict("この世界で確定した管理修正の要求IDを指定してください");
+      if (command.action === "answer") {
+        if (task.kind !== "consultation")
+          conflict("未回答の相談を指定してください");
+        const evidence = {
+          answer: command.answer,
+          requestId: request,
+          managementRequestId: edit,
+        };
+        await this.#progress(db, task, "completed", undefined, evidence);
+        await db.query(
+          `UPDATE npc_task SET directive=$2 WHERE id=$1 AND world_id=$3 AND actor_id=$4
+           AND state='waiting' AND wait->>'kind'='consultation' AND wait->>'id'=$5`,
+          [task.parent_id, command.answer, world, actor, taskId],
+        );
+        await NpcOrchestrator.event(
+          db,
+          world,
+          "consultation",
+          taskId,
+          evidence,
+          [actor],
+        );
+      } else {
+        if (
+          task.kind === "consultation" ||
+          (command.state === "waiting") !== !!command.wait
+        )
+          conflict(
+            "相談への回答、または状態に対応する待ち条件を指定してください",
+          );
+        await this.#progress(db, task, command.state, command.wait, {
+          note: command.note,
+          requestId: request,
+          managementRequestId: edit,
+        });
+        await db.query("UPDATE npc_task SET directive=$2 WHERE id=$1", [
+          task.id,
+          command.note,
+        ]);
+      }
+    }
+    await this.#log(db, scope, request, taskId, { administrator, ...command });
+    const task = await this.#task(db, scope, taskId);
+    return { taskId, state: task.state, version: task.version };
+  }
+
+  async #log(
+    db: Db,
+    scope: NpcScope,
+    id: string,
+    taskId: string | undefined,
+    outcome: object,
+  ) {
+    await db.query(
+      "INSERT INTO npc_task_step(id,world_id,actor_id,task_id,outcome,at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
+      [id, scope.world_id, scope.actor_id, taskId ?? null, outcome, this.now()],
+    );
+  }
+
+  async memory(
+    db: Db,
+    scope: NpcScope,
+    query: z.infer<typeof NpcMemoryQuery>,
+    references: string[] = [],
+    size = 50,
+  ) {
+    if (query.version !== undefined && !query.id)
+      conflict("記憶の版を指定するには記憶のIDが必要です");
+    const { rows } = await db.query(
+      `SELECT id,version,book,label,text,fields,refs AS "references",links,source,at FROM npc_memory
+       WHERE world_id=$1 AND actor_id=$2 AND (CASE WHEN $10::integer IS NULL THEN current ELSE version=$10 END)
+         AND ($3::uuid IS NULL OR id=$3)
+         AND ($4::text IS NULL OR book=$4) AND ($5::text IS NULL OR label=$5)
+         AND ($6::uuid IS NULL OR refs @> ARRAY[$6]::uuid[] OR links @> ARRAY[$6]::uuid[])
+         AND ($7::uuid IS NULL OR id>$7)
+         AND (cardinality($8::uuid[])=0 OR refs && $8 OR links && $8)
+       ORDER BY id LIMIT $9`,
+      [
+        scope.world_id,
+        scope.actor_id,
+        query.id ?? null,
+        query.book ?? null,
+        query.label ?? null,
+        query.referenceId ?? null,
+        query.after ?? null,
+        references,
+        size + 1,
+        query.version ?? null,
+      ],
+    );
+    return {
+      items: rows.slice(0, size),
+      next: rows[size] ? rows[size - 1].id : null,
+    };
+  }
+
+  async #memoryChange(
+    db: Db,
+    scope: NpcScope,
+    entry: z.infer<typeof NpcMemoryChange>,
+  ) {
+    if (!entry.id) {
+      if (entry.expectedVersion !== undefined)
+        conflict("改訂する記憶のIDを指定してください");
+      return;
+    }
+    const found = await db.query(
+      "SELECT 1 FROM npc_memory WHERE world_id=$1 AND actor_id=$2 AND id=$3 AND current AND version=$4 FOR UPDATE",
+      [scope.world_id, scope.actor_id, entry.id, entry.expectedVersion ?? null],
+    );
+    if (!found.rowCount) conflict("本人の記憶と現在の版を指定してください");
+  }
+
+  async #remember(
+    db: Db,
+    scope: NpcScope,
+    id: string,
+    entry: z.infer<typeof NpcMemoryChange>,
+    source: object,
+  ) {
+    if (entry.id)
+      await db.query(
+        "UPDATE npc_memory SET current=false WHERE world_id=$1 AND actor_id=$2 AND id=$3 AND current",
+        [scope.world_id, scope.actor_id, entry.id],
+      );
+    const version = (entry.expectedVersion ?? 0) + 1;
+    await db.query(
+      `INSERT INTO npc_memory(world_id,actor_id,id,version,book,label,text,fields,refs,links,source,at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      [
+        scope.world_id,
+        scope.actor_id,
+        entry.id ?? id,
+        version,
+        entry.book,
+        entry.label,
+        entry.text,
+        entry.fields ?? null,
+        entry.references ?? [],
+        entry.links ?? [],
+        source,
+        this.now(),
+      ],
+    );
+    return { id: entry.id ?? id, version };
+  }
+
+  async seedMemory(
+    db: Db,
+    scope: NpcScope,
+    admin: string,
+    request: string,
+    entry: z.infer<typeof NpcMemoryChange>,
+  ) {
+    await this.#registered(db, scope);
+    await this.#memoryChange(db, scope, entry);
+    return this.#remember(db, scope, request, entry, {
+      kind: "initial",
+      administrator: admin,
+      requestId: request,
+    });
+  }
+
+  async guidelines(db: Db, scope: NpcScope) {
+    const { rows } = await db.query(
+      "SELECT guidelines,guidelines_version AS version FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
+      [scope.world_id, scope.actor_id],
+    );
+    return rows[0] ?? conflict("登録済みのNPCを指定してください");
+  }
+
+  async setGuidelines(
+    db: Db,
+    scope: NpcScope,
+    admin: string,
+    request: string,
+    guidelines: z.infer<typeof NpcGuidelines>,
+    version: number,
+  ) {
+    if (
+      !(
+        await db.query(
+          `UPDATE bot_npc SET guidelines=$3,guidelines_version=guidelines_version+1
+         WHERE world_id=$1 AND actor_id=$2 AND guidelines_version=$4`,
+          [scope.world_id, scope.actor_id, JSON.stringify(guidelines), version],
+        )
+      ).rowCount
+    )
+      conflict("行動指針の現在の版を確認し直してください");
+    await this.#log(db, scope, request, undefined, {
+      administrator: admin,
+      guidelines,
+      version: version + 1,
+    });
+    await NpcOrchestrator.wake(db, scope.world_id, [scope.actor_id]);
+    return { version: version + 1 };
+  }
+
+  async pending<T>(scope: NpcScope) {
+    return (
+      await this.pool.query<{ id: string; input: unknown; choice: T }>(
+        "SELECT id,input,choice FROM npc_task_step WHERE world_id=$1 AND actor_id=$2 AND outcome IS NULL",
+        [scope.world_id, scope.actor_id],
+      )
+    ).rows[0];
+  }
+
+  async prepare(work: NpcWork, id: string, input: object, choice: object) {
+    const inserted = await this.pool.query(
+      `INSERT INTO npc_task_step(id,world_id,actor_id,task_id,input,choice,at)
+       SELECT $1,n.world_id,n.actor_id,$4,$5,$6,$7 FROM bot_npc n
+       WHERE n.world_id=$2 AND n.actor_id=$3 AND n.work_claim=$8
+       ON CONFLICT DO NOTHING`,
+      [
+        id,
+        work.claim.world_id,
+        work.claim.actor_id,
+        work.task?.id ?? null,
+        input,
+        choice,
+        this.now(),
+        work.claim.work_claim,
+      ],
+    );
+    if (!inserted.rowCount) conflict("このNPCの別の操作が保存されています");
+  }
+
+  async recover(
+    work: NpcWork,
+    requestId: string,
+    command: string,
+    result: Result,
+  ) {
+    const pending = await this.pending(work.claim);
+    if (pending?.id !== requestId) return;
+    const db = await this.pool.connect();
+    try {
+      await db.query("BEGIN");
+      await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,225))", [
+        work.claim.world_id,
+      ]);
+      await this.validate(db, work);
+      if (
+        (
+          await db.query(
+            `SELECT 1 FROM npc_task_step s JOIN bot_request r ON r.id=s.id
+         WHERE s.id=$1 AND s.outcome IS NULL AND r.result IS NOT NULL FOR UPDATE OF s`,
+            [requestId],
+          )
+        ).rowCount
+      )
+        await this.complete(
+          db,
+          work,
+          requestId,
+          command,
+          result,
+          result.state === "accepted",
+        );
+      await db.query("COMMIT");
+    } catch (error) {
+      await db.query("ROLLBACK");
+      throw error;
+    } finally {
+      db.release();
+    }
+  }
+
+  async validate(db: Db, work: NpcWork) {
+    await this.lock(db, work);
+    const orderId = acceptedOrderId(work);
+    if (
+      orderId &&
+      (await db.query("SELECT 1 FROM npc_task WHERE id=$1", [orderId])).rowCount
+    )
+      conflict("この依頼の品は受注済みです");
+    const change = work.updates?.task;
+    if (change) {
+      const id = change.action === "create" ? change.parentId : change.taskId;
+      if (id) {
+        const row = await this.#task(
+          db,
+          work.claim,
+          id,
+          change.action === "create" ? undefined : change.expectedVersion,
+        );
+        if (
+          row.state === "completed" ||
+          row.state === "cancelled" ||
+          row.kind === "consultation"
+        )
+          conflict("進行中の仕事を指定してください");
+      }
+      if (
+        change.action === "progress" &&
+        (change.state === "waiting") !== !!change.wait
+      )
+        conflict("待機する場合は待ち条件を指定してください");
+      if (
+        change.action === "consult" &&
+        !!change.taskId !== (change.expectedVersion !== undefined)
+      )
+        conflict("相談する仕事の版を指定してください");
+    }
+    const memory = work.updates?.remember;
+    if (memory) {
+      await this.#memoryChange(db, work.claim, memory);
+      await this.#checkMemorySource(db, work.claim, memory);
+    }
+  }
+
+  async #checkMemorySource(db: Db, scope: NpcScope, memory: MemoryChange) {
+    if (
+      (memory.source === "heard" || memory.source === "observed") &&
+      !memory.recordId
+    )
+      conflict("本人が聞いた・見た記録のIDを指定してください");
+    if (
+      memory.recordId &&
+      !(
+        await db.query(
+          `SELECT 1 FROM bot_record r JOIN bot_scene s ON s.id=r.scene_id AND s.actor_id=r.actor_id
+         WHERE s.world_id=$1 AND r.actor_id=$2 AND r.chat_id=$3 LIMIT 1`,
+          [scope.world_id, scope.actor_id, memory.recordId],
+        )
+      ).rowCount
+    )
+      conflict("本人に届いた記録を指定してください");
+  }
+
+  async complete(
+    db: Db,
+    work: NpcWork,
+    requestId: string,
+    command: string,
+    result: Result,
+    succeeded: boolean,
+  ) {
+    const { claim: scope, updates, task } = work;
+    const change = updates?.task;
+    const receiptId =
+      result.applicationId ??
+      (result.application as { applicationId?: string } | undefined)
+        ?.applicationId ??
+      (result.receiving as { applicationId?: string } | undefined)
+        ?.applicationId;
+    const arrival = (result.arrival as { dueAt?: string } | undefined)?.dueAt;
+    const pending =
+      receiptId === requestId &&
+      ["pending", "receiving", "waiting"].includes(String(result.state));
+    const evidence = {
+      requestId,
+      command,
+      state: result.state,
+      commitId: result.commitId,
+    };
+    let affected = task?.id;
+    let progressed = false;
+    const request =
+      work.orderAction?.kind === "accept"
+        ? work.orderAction.request
+        : undefined;
+    const audience = result.resultAudience as
+      { displayedTo: { actorId: string }[] } | undefined;
+    if (
+      change?.action === "create" &&
+      (command !== "say" || succeeded) &&
+      (!request ||
+        audience?.displayedTo.some((p) => p.actorId === request.customerId))
+    ) {
+      affected = acceptedOrderId(work) ?? derivedId(requestId + ":task");
+      await this.#create(
+        db,
+        scope,
+        affected,
+        change,
+        request && { acceptedAt: this.now().toISOString(), request },
+      );
+      if (change.parentId) {
+        const parent = await this.#task(db, scope, change.parentId);
+        if (parent.state === "ready") {
+          await this.#progress(
+            db,
+            parent,
+            "waiting",
+            { kind: "task", id: affected },
+            evidence,
+          );
+          progressed = task?.id === parent.id;
+        }
+      }
+    } else if (change?.action === "consult") {
+      affected = derivedId(requestId + ":consultation");
+      await this.#create(db, scope, affected, {
+        kind: "consultation",
+        purpose: change.question,
+        completion: "運営からの回答を受け取る",
+        parentId: change.taskId,
+      });
+      if (change.taskId) {
+        const selected = await this.#task(db, scope, change.taskId);
+        await this.#progress(
+          db,
+          selected,
+          "waiting",
+          { kind: "consultation", id: affected },
+          { question: change.question },
+        );
+        progressed = task?.id === selected.id;
+      }
+    } else if (change?.action === "progress") {
+      const selected = await this.#task(db, scope, change.taskId);
+      const stage = work.orderAction?.kind;
+      if (
+        selected.order_record &&
+        (stage === "production" || stage === "receipt")
+      ) {
+        const outcome =
+          pending || arrival ? "pending" : succeeded ? "accepted" : "failed";
+        const fact = orderResult(
+          selected,
+          stage,
+          requestId,
+          outcome,
+          result.items,
+        );
+        if (stage === "production") fact.method = change.note;
+        selected.order_record[stage] = fact;
+        await db.query(
+          "UPDATE npc_task SET order_record=order_record || $2::jsonb WHERE id=$1",
+          [selected.id, { [stage]: fact }],
+        );
+      }
+      affected = selected.id;
+      const wait: Wait | undefined = pending
+        ? { kind: "receipt", id: requestId }
+        : arrival
+          ? { kind: "arrival", id: requestId }
+          : change.wait;
+      const unverified =
+        change.state === "completed" &&
+        (!succeeded || !this.#proven(selected, command, result));
+      const idle =
+        work.solo &&
+        change.state === "ready" &&
+        (!succeeded || command === "finish" || command === "end-turn");
+      const condition =
+        wait ??
+        (unverified || idle
+          ? {
+              kind: "manual" as const,
+              reason: unverified
+                ? "完了の根拠を確認してください"
+                : "次に動ける条件を確認してください",
+            }
+          : undefined);
+      await this.#progress(
+        db,
+        selected,
+        condition ? "waiting" : change.state,
+        condition,
+        { ...evidence, note: change.note },
+      );
+      if (
+        !condition &&
+        (change.state === "completed" || change.state === "cancelled")
+      )
+        await NpcOrchestrator.event(
+          db,
+          scope.world_id,
+          "task",
+          selected.id,
+          { taskState: change.state, ...evidence },
+          [scope.actor_id],
+        );
+      progressed = task?.id === selected.id;
+    }
+    if (
+      task &&
+      work.solo &&
+      !progressed &&
+      command !== "start" &&
+      command !== "finish"
+    ) {
+      const selected = await this.#task(db, scope, task.id);
+      const wait: Wait = pending
+        ? { kind: "receipt", id: requestId }
+        : arrival
+          ? { kind: "arrival", id: requestId }
+          : { kind: "manual", reason: "次に動ける条件を確認してください" };
+      await this.#progress(db, selected, "waiting", wait, evidence);
+    }
+    const memory = updates?.remember;
+    if (memory && (memory.source !== "action" || succeeded))
+      await this.#remember(
+        db,
+        scope,
+        derivedId(requestId + ":memory"),
+        memory,
+        {
+          kind: memory.source,
+          recordId: memory.recordId,
+          ...(memory.source === "action"
+            ? { requestId, commitId: result.commitId }
+            : {}),
+        },
+      );
+    await db.query(
+      "UPDATE npc_task_step SET task_id=$2,outcome=$3,input=NULL,choice=NULL WHERE id=$1 AND outcome IS NULL",
+      [
+        requestId,
+        affected ?? null,
+        {
+          ...evidence,
+          succeeded,
+          ...(change?.action === "progress" && { note: change.note }),
+        },
+      ],
+    );
+    await NpcOrchestrator.wake(db, scope.world_id, [scope.actor_id]);
+  }
+
+  #proven(task: NpcTaskRow, command: string, result: Result) {
+    if (task.order_record) return !!task.order_record.receipt?.itemId;
+    const prior = task.evidence as {
+      kind?: string;
+      outcome?: string;
+      items?: unknown;
+    } | null;
+    const settled =
+      (prior?.kind === "arrival" || prior?.kind === "receipt") &&
+      prior.outcome === "accepted";
+    const proof = task.proof;
+    if (proof?.kind === "item" || task.kind === "procurement") {
+      const items =
+        z.array(ItemOutcome).safeParse(settled ? prior.items : result.items)
+          .data ?? [];
+      const to = proof?.kind === "item" ? proof.toId : task.actor_id;
+      const label = proof?.kind === "item" ? proof.label : undefined;
+      return (
+        items
+          .filter(
+            (item) =>
+              item.holding?.toId === to && (!label || item.label === label),
+          )
+          .reduce((count, item) => count + (item.count ?? 1), 0) >=
+        (proof?.kind === "item" ? (proof.count ?? 1) : 1)
+      );
+    }
+    if (proof?.kind === "report" || command === "say") {
+      const to = proof?.kind === "report" ? proof.toId : task.counterpart_id;
+      const audience = result.resultAudience as
+        { displayedTo: { actorId: string }[] } | undefined;
+      return (
+        command === "say" &&
+        !!to &&
+        !!audience?.displayedTo.some((person) => person.actorId === to)
+      );
+    }
+    return settled || typeof result.commitId === "string";
+  }
+
+  async discard(claim: NpcClaim, id: string, code: string) {
+    await this.pool.query(
+      `UPDATE npc_task_step s SET outcome=$2,input=NULL,choice=NULL
+       WHERE id=$1 AND outcome IS NULL AND EXISTS(SELECT 1 FROM bot_npc n
+         WHERE n.world_id=s.world_id AND n.actor_id=s.actor_id AND n.work_claim=$3)`,
+      [id, { code, succeeded: false }, claim.work_claim],
+    );
+  }
+
+  async notifyOperator(
+    url: URL,
+    token: string,
+    transport: typeof fetch = fetch,
+  ) {
+    const { rows } = await this.pool.query<{ id: string; world_id: string }>(
+      `WITH due AS (
+         SELECT id FROM npc_task WHERE kind='consultation' AND state='waiting' AND notice_at<=now()
+         ORDER BY notice_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+       ) UPDATE npc_task t SET notice_at=now()+interval '60 seconds' FROM due
+         WHERE t.id=due.id RETURNING t.id,t.world_id`,
+    );
+    const task = rows[0];
+    if (!task) return;
+    const response = await transport(url, {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(10000),
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        event: "gestaloka.npc.consultation",
+        eventId: task.id,
+        worldId: task.world_id,
+      }),
+    }).catch(() => undefined);
+    await response?.body?.cancel();
+    if (response?.ok)
+      await this.pool.query("UPDATE npc_task SET notice_at=NULL WHERE id=$1", [
+        task.id,
+      ]);
+  }
+
+  async block(work: NpcWork, reason: string) {
+    if (work.task && work.solo) {
+      await this.pool.query(
+        `UPDATE npc_task t SET state='waiting',wait=$4,version=version+1
+         WHERE t.id=$1 AND t.version=$2 AND t.state='ready' AND
+           EXISTS(SELECT 1 FROM bot_npc n WHERE n.world_id=t.world_id AND n.actor_id=t.actor_id
+             AND n.work_claim=$3 AND n.assignment_id=$5)`,
+        [
+          work.task.id,
+          work.task.version,
+          work.claim.work_claim,
+          { kind: "manual", reason },
+          work.claim.assignment_id,
+        ],
+      );
+      await NpcOrchestrator.wake(this.pool, work.claim.world_id, [
+        work.claim.actor_id,
+      ]);
+    }
+  }
+}

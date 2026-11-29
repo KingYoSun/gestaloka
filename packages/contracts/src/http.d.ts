@@ -10412,6 +10412,188 @@ export interface paths {
                             worldId: string;
                         } | {
                             /** @enum {string} */
+                            operation: "npcs.tasks.list";
+                            /** Format: uuid */
+                            worldId: string;
+                            /** Format: uuid */
+                            actorId?: string;
+                            /** Format: uuid */
+                            taskId?: string;
+                            /** @enum {string} */
+                            kind?: "work" | "procurement" | "consultation" | "instruction";
+                            /** @enum {string} */
+                            state?: "ready" | "waiting" | "completed" | "cancelled";
+                            /** Format: uuid */
+                            after?: string;
+                            stepsBefore?: {
+                                /** Format: date-time */
+                                at: string;
+                                /** Format: uuid */
+                                id: string;
+                            };
+                        } | {
+                            /** @enum {string} */
+                            operation: "npcs.tasks.put";
+                            /** Format: uuid */
+                            worldId: string;
+                            /** Format: uuid */
+                            actorId: string;
+                            command: {
+                                /** @enum {string} */
+                                action: "instruct";
+                                purpose: string;
+                                terms?: string;
+                                completion: string;
+                                proof?: {
+                                    /** @enum {string} */
+                                    kind: "item";
+                                    /** Format: uuid */
+                                    toId: string;
+                                    label: string;
+                                    count?: number;
+                                } | {
+                                    /** @enum {string} */
+                                    kind: "report";
+                                    /** Format: uuid */
+                                    toId: string;
+                                };
+                                /** Format: uuid */
+                                counterpartId?: string;
+                                /** Format: uuid */
+                                parentId?: string;
+                                wait?: {
+                                    /** @enum {string} */
+                                    kind: "time";
+                                    /** Format: date-time */
+                                    at: string;
+                                } | {
+                                    /** @enum {string} */
+                                    kind: "contact";
+                                    /** Format: uuid */
+                                    id: string;
+                                } | {
+                                    /** @enum {string} */
+                                    kind: "receipt";
+                                    /** Format: uuid */
+                                    id: string;
+                                } | {
+                                    /** @enum {string} */
+                                    kind: "arrival";
+                                    /** Format: uuid */
+                                    id: string;
+                                } | {
+                                    /** @enum {string} */
+                                    kind: "manual";
+                                    reason: string;
+                                };
+                            } | {
+                                /** @enum {string} */
+                                action: "progress";
+                                /** Format: uuid */
+                                taskId: string;
+                                expectedVersion: number;
+                                note: string;
+                                /** @enum {string} */
+                                state: "ready" | "waiting" | "completed" | "cancelled";
+                                wait?: {
+                                    /** @enum {string} */
+                                    kind: "time";
+                                    /** Format: date-time */
+                                    at: string;
+                                } | {
+                                    /** @enum {string} */
+                                    kind: "contact";
+                                    /** Format: uuid */
+                                    id: string;
+                                } | {
+                                    /** @enum {string} */
+                                    kind: "receipt";
+                                    /** Format: uuid */
+                                    id: string;
+                                } | {
+                                    /** @enum {string} */
+                                    kind: "arrival";
+                                    /** Format: uuid */
+                                    id: string;
+                                } | {
+                                    /** @enum {string} */
+                                    kind: "manual";
+                                    reason: string;
+                                };
+                                /** Format: uuid */
+                                managementRequestId?: string;
+                            } | {
+                                /** @enum {string} */
+                                action: "answer";
+                                /** Format: uuid */
+                                taskId: string;
+                                expectedVersion: number;
+                                answer: string;
+                                /** Format: uuid */
+                                managementRequestId?: string;
+                            };
+                            reason: string;
+                        } | {
+                            /** @enum {string} */
+                            operation: "npcs.memory.read";
+                            /** Format: uuid */
+                            worldId: string;
+                            /** Format: uuid */
+                            actorId: string;
+                            query: {
+                                /** Format: uuid */
+                                id?: string;
+                                version?: number;
+                                book?: string;
+                                label?: string;
+                                /** Format: uuid */
+                                referenceId?: string;
+                                /** Format: uuid */
+                                after?: string;
+                            };
+                        } | {
+                            /** @enum {string} */
+                            operation: "npcs.memory.put";
+                            /** Format: uuid */
+                            worldId: string;
+                            /** Format: uuid */
+                            actorId: string;
+                            entry: {
+                                book: string;
+                                label: string;
+                                text: string;
+                                fields?: {
+                                    [key: string]: string;
+                                };
+                                references?: string[];
+                                links?: string[];
+                                /** Format: uuid */
+                                id?: string;
+                                expectedVersion?: number;
+                            };
+                            reason: string;
+                        } | {
+                            /** @enum {string} */
+                            operation: "npcs.guidelines.read";
+                            /** Format: uuid */
+                            worldId: string;
+                            /** Format: uuid */
+                            actorId: string;
+                        } | {
+                            /** @enum {string} */
+                            operation: "npcs.guidelines.put";
+                            /** Format: uuid */
+                            worldId: string;
+                            /** Format: uuid */
+                            actorId: string;
+                            guidelines: {
+                                when: string;
+                                consider: string;
+                            }[];
+                            expectedVersion: number;
+                            reason: string;
+                        } | {
+                            /** @enum {string} */
                             operation: "promotionPolicy.read";
                             /** Format: uuid */
                             worldId: string;

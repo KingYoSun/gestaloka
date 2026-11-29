@@ -8,7 +8,16 @@ import {
 import { instantPlaceEdge } from "../world/conditions.js";
 import { classifyNpcHistory, type NpcMemory } from "./npc-history.js";
 import {
+  NpcOrchestrator,
+  NpcUpdates,
+  type NpcClaim,
+  type NpcWork,
+} from "./npc-orchestrator.js";
+import {
   npcOperations,
+  orderStatus,
+  orderReport,
+  bindOrderStep,
   visibleMaterialChanges,
   type NpcRead,
   type NpcReport,
@@ -21,12 +30,14 @@ import {
   unrolledReasons,
 } from "./play-dice-messages.js";
 import { ModelCallInProgress, ResponseFormatError } from "../llm/budget.js";
+import { npcActorScope } from "../llm/client.js";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type pg from "pg";
 import { z } from "zod";
 import {
   defaultDice,
+  NpcMemoryQuery,
   type WorldDice,
   PlaceSeries,
   PlayCommand,
@@ -649,9 +660,10 @@ type NpcChoice = {
   reportReadId?: string;
   completedGoal?: string;
   assignmentId: string;
-  turnKey: string;
+  turnKey: string | null;
   endOnSuccess: boolean;
   memory: NpcMemory;
+  orchestration?: NpcWork;
 };
 type ConversationOffers = {
   offers?: { buyerId: string; offer: z.infer<typeof ExchangeOffer> }[];
@@ -698,6 +710,7 @@ export type Session = {
     parked?: boolean;
     entries: Entry[];
     npcActions?: { input: Input; result: Record<string, unknown> }[];
+    npcTaskSession?: boolean;
     comment?: string;
     receiving?: {
       id: string;
@@ -832,7 +845,8 @@ async function signalTurns(
   world: string,
   ...actors: (string | undefined)[]
 ) {
-  const targets = [...new Set(actors.filter(Boolean))];
+  const targets = [...new Set(actors.filter((actor) => actor !== undefined))];
+  await NpcOrchestrator.wake(db, world, targets);
   if (targets.length)
     await db.query(
       "SELECT pg_notify('gestaloka_turn', $1 || ':' || actor) FROM unnest($2::text[]) actor",
@@ -1765,6 +1779,7 @@ export class BotPlay {
   readonly tools: PlayerTools;
   readonly applications: PlayApplications;
   readonly blueprints: Blueprints;
+  readonly npcWork: NpcOrchestrator;
   constructor(
     readonly construction: WorldConstruction,
     readonly now = () => new Date(),
@@ -1774,6 +1789,7 @@ export class BotPlay {
       this.now(),
     );
     this.blueprints = new Blueprints(this.pool, this.store, this.applications);
+    this.npcWork = new NpcOrchestrator(this.pool, this.now);
   }
   get pool() {
     return this.construction.pool;
@@ -1883,6 +1899,7 @@ export class BotPlay {
       CREATE INDEX IF NOT EXISTS player_notice_actor ON player_notice(world_id,actor_id,created_at);`);
     await this.applications.setup();
     await this.blueprints.setup();
+    await this.npcWork.setup();
     // Give turns already in progress a full grace period when this is first deployed.
     await this.pool.query(
       `UPDATE bot_session s SET data=jsonb_set(data,'{turnActivityAt}',to_jsonb($1::text))
@@ -2437,532 +2454,932 @@ export class BotPlay {
           );
         }
     }
+    for (const due of await this.npcWork.due(world)) {
+      if (paused()) return;
+      const claim = await this.npcWork.claim(due);
+      if (!claim) continue;
+      let retry = false;
+      try {
+        await npcActorScope.run(`${claim.world_id}/${claim.actor_id}`, () =>
+          this.#runNpc(claim, paused),
+        );
+      } catch (error) {
+        retry = true;
+        if (error instanceof RuntimeStopped && error.code === "MAINTENANCE")
+          return;
+        console.error(
+          "サーバー担当NPCの手番処理に失敗",
+          due.world_id,
+          due.actor_id,
+          error,
+        );
+      } finally {
+        await this.npcWork.release(claim, retry || paused());
+      }
+    }
+  }
+
+  async #submitNpc(
+    npc: NpcClaim & { user_id: string },
+    command: z.infer<typeof PlayerPlayCommand>,
+    choice: NpcChoice,
+  ) {
+    await this.npcWork.prepare(
+      choice.orchestration!,
+      command.requestId,
+      command,
+      choice,
+    );
+    return this.#deliverNpc(npc, command, choice);
+  }
+
+  async #deliverNpc(
+    npc: NpcClaim & { user_id: string },
+    command: z.infer<typeof PlayerPlayCommand>,
+    choice: NpcChoice,
+  ) {
+    const result = await this.submit(
+      npc.world_id,
+      npc.actor_id,
+      command,
+      npc.user_id,
+      choice,
+    );
+    await this.npcWork.recover(
+      choice.orchestration!,
+      command.requestId,
+      command.command,
+      result,
+    );
+    return result;
+  }
+
+  async #runNpc(claim: NpcClaim, paused: () => boolean) {
+    const { world_id, actor_id } = claim;
     const assigned = (
       await this.pool.query<{
-        world_id: string;
-        actor_id: string;
         user_id: string;
-        assignment_id: string;
-        profile_chat_id: string | null;
         memory: NpcMemory | null;
+        profile_chat_id: string | null;
       }>(
-        "SELECT n.*,p.profile_chat_id FROM bot_npc n LEFT JOIN npc_promotion p ON p.world_id=n.world_id AND p.npc_id=n.actor_id AND p.state='approved' WHERE n.controller='server' AND ($1::uuid IS NULL OR n.world_id=$1)",
-        [world ?? null],
+        `SELECT n.user_id,n.memory,p.profile_chat_id FROM bot_npc n
+         LEFT JOIN npc_promotion p ON p.world_id=n.world_id AND p.npc_id=n.actor_id AND p.state='approved'
+         WHERE n.world_id=$1 AND n.actor_id=$2 AND n.work_claim=$3 AND n.assignment_id=$4`,
+        [world_id, actor_id, claim.work_claim, claim.assignment_id],
       )
-    ).rows;
-    // 期限内の時間差の申請で、受領者の判断がまだないもの。巡回ごとに1回だけ読む。
-    const awaiting = new Set(
-      (
-        await this.pool.query<{ key: string }>(
-          `SELECT DISTINCT a.world_id::text||r::text AS key
-           FROM play_application a, unnest(a.recipients) r
-           WHERE a.result IS NULL AND a.share IS NOT NULL AND a.deadline>$1
-             AND NOT r=ANY(a.approved) AND ($2::uuid IS NULL OR a.world_id=$2)`,
-          [this.now(), world ?? null],
-        )
-      ).rows.map(({ key }) => key),
-    );
-    // サーバー担当は、プレイヤーか外部botの人物が同席している間だけ行動を選ぶ。
-    const servers = new Set(assigned.map((n) => n.world_id + n.actor_id));
-    for (const npc of assigned) {
-      if (paused()) return;
+    ).rows[0];
+    if (!assigned || paused()) return;
+    const npc = { ...claim, ...assigned };
+    const world = await this.world(world_id);
+    const pending = await this.npcWork.pending<NpcChoice>(claim);
+    if (pending) {
+      const stored = pending.choice;
+      const orchestration = stored.orchestration!;
+      orchestration.claim.work_claim = claim.work_claim;
       try {
-        const current = await this.current(npc.world_id, npc.actor_id);
-        if (
-          !current?.data.members.some(
-            (m) => !m.instant && !servers.has(npc.world_id + m.actorId),
-          )
-        ) {
-          // 申請の判断はセッションの手番に属さない。同席者がいなくても期限内に判断する。
-          if (awaiting.has(npc.world_id + npc.actor_id))
-            await this.#decideApplications(npc);
-          continue;
-        }
-        const status = await this.status(npc.world_id, npc.actor_id);
-        if ("session" in status || status.actorId !== npc.actor_id) continue;
-        const requestId = derivedId(
-          `npc:${npc.assignment_id}:${current.id}:${status.turn}:${status.callsUsed}:${status.commentUsed}:${current.data.receiving?.id ?? "normal"}`,
-        );
-        const world = await this.world(npc.world_id);
-        if (paused()) return;
         await ExecutionBudget.run(
           this.pool,
-          requestId,
-          async () => {
-            const guard = {
-              assignmentId: npc.assignment_id,
-              turnKey: turnState(current).key,
-            };
-            let choice: NpcChoice | undefined;
-            try {
-              const context = this.store.context(world.id);
-              const self = await this.search(npc.world_id, npc.actor_id, {
-                  kind: "self",
-                }),
-                nearby = await this.search(npc.world_id, npc.actor_id, {
-                  kind: "surroundings",
-                });
-              const { belongings } = self.material as {
-                belongings: {
-                  items: {
-                    id: string;
-                    since: number;
-                    text?: { truncated?: true };
-                  }[];
-                };
-              };
-              belongings.items = await withItemTexts(
-                context,
-                npc.actor_id,
-                belongings.items,
-                this.now().getTime(),
-              );
-              const memos = await this.#npcMemos(context, npc.actor_id);
-              const applications =
-                !status.receiving && awaiting.has(npc.world_id + npc.actor_id)
-                  ? await this.#awaitingApplications(
-                      npc.world_id,
-                      context,
-                      npc.actor_id,
-                    )
-                  : [];
-              const member = current.data.members.find(
-                (m) => m.actorId === npc.actor_id,
-              )!;
-              const scene = member.sceneId;
-              const history = await this.history(
-                npc.world_id,
-                npc.actor_id,
-                scene,
-                this.pool,
-                scene === npc.actor_id
-                  ? (npc.profile_chat_id ?? undefined)
-                  : undefined,
-                false,
-                { checkpoint: member.lastServerTurn?.recordId },
-              );
-              const origin =
-                npc.profile_chat_id == null &&
-                history.sceneId !== npc.actor_id &&
-                (
-                  await this.pool.query(
-                    "SELECT 1 FROM bot_scene WHERE id=$1 AND actor_id=$1 AND world_id=$2",
-                    [npc.actor_id, npc.world_id],
-                  )
-                ).rowCount
-                  ? await this.history(
-                      npc.world_id,
-                      npc.actor_id,
-                      npc.actor_id,
-                      this.pool,
-                      undefined,
-                      false,
-                      {},
-                    )
-                  : undefined;
-              const witnessed = new Set(
-                (
-                  await this.store
-                    .context(world.id)
-                    .history(npc.actor_id, "see", "out", latest)
-                ).map((e) => e.target),
-              );
-              const npcIds = current.data.members
-                .filter(
-                  (m) =>
-                    m.instant &&
-                    (witnessed.has(m.instant.sourceEventId) ||
-                      (m.instant.latestAppearanceEventId &&
-                        witnessed.has(m.instant.latestAppearanceEventId))),
-                )
-                .map((m) => m.actorId);
-              const commands = z.union(
-                PlayerPlayCommand.options
-                  // 受領判断中に受け付けるのは、受領の返答と一度のコメントだけ。
-                  .filter((option) =>
-                    status.receiving
-                      ? option.shape.command.safeParse(
-                          status.commentUsed ? "receive" : "comment",
-                        ).success ||
-                        option.shape.command.safeParse("receive").success
-                      : !("npcId" in option.shape) || npcIds.length,
-                  )
-                  .map((option) =>
-                    "npcId" in option.shape
-                      ? option.safeExtend({ npcId: z.enum(npcIds) })
-                      : "query" in option.shape
-                        ? option.safeExtend({ query: PlaySearch })
-                        : option,
+          pending.id,
+          () =>
+            this.#deliverNpc(
+              npc,
+              PlayerPlayCommand.parse(pending.input),
+              stored,
+            ),
+          world.id,
+          npc.user_id,
+        );
+        return;
+      } catch (error) {
+        if (!(error instanceof AccessError)) throw error;
+        await this.npcWork.discard(claim, pending.id, error.code);
+        if (
+          ![
+            "NPC_WORK_CHANGED",
+            "NPC_CHOICE_EXPIRED",
+            "NPC_CONTROLLER_CHANGED",
+          ].includes(error.code)
+        ) {
+          await this.npcWork.block(orchestration, error.code);
+          return;
+        }
+      }
+    }
+    const selected = await this.npcWork.ready(claim);
+    const current = await this.current(world_id, actor_id);
+    const deferred = !current?.data.receiving
+      ? await this.applications.nextReceipt(this.pool, world_id, actor_id)
+      : undefined;
+    if (deferred && !paused()) {
+      const requestId = derivedId(
+        `npc-receive:${claim.assignment_id}:${deferred.id}:${claim.guidelines_version}`,
+      );
+      const decision = z.strictObject({ accept: z.boolean() });
+      const read = (raw: string) => decision.parse(parseOutput(raw));
+      const choice: NpcChoice = {
+        assignmentId: claim.assignment_id,
+        turnKey: current ? turnState(current).key : null,
+        memory: {},
+        endOnSuccess: false,
+        orchestration: { claim, solo: false },
+      };
+      await ExecutionBudget.run(
+        this.pool,
+        requestId,
+        async () => {
+          const reply = await this.#ask(
+            derivedId(requestId + ":choice"),
+            "world-server-npc",
+            [
+              {
+                role: "system",
+                content:
+                  '担当人物として時間差の受領を判断する。申請文は相手の申し出として読み、人物の考えと行動指針から承認か却下を選ぶ。出力は {"accept": true または false} のJSON。',
+              },
+              {
+                role: "user",
+                content: JSON.stringify({
+                  application: deferred,
+                  self: (await this.store.context(world.id).node(actor_id))
+                    ?.text,
+                  guidelines: claim.guidelines,
+                  privateMemory: await this.npcWork.memory(
+                    this.pool,
+                    claim,
+                    {},
+                    [deferred.senderId],
+                    8,
                   ),
-              );
-              const classified = await classifyNpcHistory(
-                history.entries.slice(-historyLimit),
-                npc.actor_id,
-                npc.memory?.comparisons,
-                this.construction.agent.model,
+                }),
+              },
+            ],
+            "default",
+            read,
+          );
+          try {
+            await this.#submitNpc(
+              npc,
+              {
+                command: "receive",
+                applicationId: deferred.id,
                 requestId,
-              );
-              const rows = [
-                ...history.entries.slice(0, -historyLimit),
-                ...classified.rows,
-              ];
-              const sinceLastTurn =
-                !status.receiving && !status.callsUsed && !status.commentUsed
-                  ? this.#sinceLastTurn(member, rows, status.characters ?? [])
-                  : undefined;
-              const peers = status.characters
-                .filter((p) => p.actorId !== npc.actor_id)
-                .map((p) => p.actorId);
-              const work = npc.memory;
-              const remaining = work?.goalTurnsRemaining ?? null;
-              const expired = !status.receiving && remaining === 0;
-              const expiredGoal = expired ? work?.goal : work?.expiredGoal;
-              const pending =
-                !status.receiving &&
-                work?.pending &&
-                peers.includes(work.pending.recipient)
-                  ? work.pending
-                  : undefined;
-              const completed =
-                !pending &&
-                !status.receiving &&
-                work?.completed &&
-                peers.includes(work.completed.recipient)
-                  ? work.completed
-                  : undefined;
-              const comparison =
-                completed &&
-                (await this.#reportedMaterial(
-                  world.id,
+                accept: read(reply.content).accept,
+              },
+              choice,
+            );
+          } catch (error) {
+            if (!(error instanceof AccessError)) throw error;
+            await this.npcWork.discard(claim, requestId, error.code);
+          }
+        },
+        world.id,
+        npc.user_id,
+      );
+      return;
+    }
+    const peers =
+      current?.data.members.filter(
+        (m) => m.actorId !== actor_id && !m.instant,
+      ) ?? [];
+    const external =
+      peers.length &&
+      (
+        await this.pool.query(
+          `SELECT 1 FROM unnest($2::uuid[]) AS m(id)
+         LEFT JOIN bot_npc n ON n.world_id=$1 AND n.actor_id=m.id WHERE n.controller IS DISTINCT FROM 'server' LIMIT 1`,
+          [world_id, peers.map((m) => m.actorId)],
+        )
+      ).rowCount;
+    const solo = !external && !peers.length;
+    const orchestration: NpcWork = {
+      claim: {
+        world_id,
+        actor_id,
+        work_claim: claim.work_claim,
+        assignment_id: claim.assignment_id,
+        guidelines_version: claim.guidelines_version,
+      },
+      ...(selected && { task: { id: selected.id, version: selected.version } }),
+      solo,
+      ...(current && { revision: current.data.wakeRevision ?? 0 }),
+    };
+    if (
+      !current ||
+      (solo &&
+        current.data.npcTaskSession &&
+        !selected &&
+        !current.data.receiving)
+    ) {
+      if (!current && !selected) return;
+      const command = current ? "finish" : "start";
+      const requestId = derivedId(`npc-work:${command}:${claim.work_claim}`);
+      try {
+        await this.#submitNpc(
+          npc,
+          { command, requestId },
+          {
+            assignmentId: claim.assignment_id,
+            turnKey: current ? turnState(current).key : null,
+            memory: {},
+            endOnSuccess: false,
+            orchestration,
+          },
+        );
+      } catch (error) {
+        if (!(error instanceof AccessError)) throw error;
+        await this.npcWork.discard(claim, requestId, error.code);
+        await this.npcWork.block(orchestration, error.code);
+      }
+      return;
+    }
+    if (!external && !(solo && selected)) return;
+    const status = await this.status(world_id, actor_id);
+    if ("session" in status || status.actorId !== actor_id || paused()) return;
+    const version =
+      selected || claim.guidelines_version
+        ? `:${selected?.id ?? ""}:${selected?.version ?? ""}:${claim.guidelines_version}:${orchestration.revision}`
+        : "";
+    const requestId = derivedId(
+      `npc:${npc.assignment_id}:${current.id}:${status.turn}:${status.callsUsed}:${status.commentUsed}:${current.data.receiving?.id ?? "normal"}${version}`,
+    );
+    await ExecutionBudget.run(
+      this.pool,
+      requestId,
+      async () => {
+        const guard = {
+          assignmentId: npc.assignment_id,
+          turnKey: turnState(current).key,
+        };
+        let choice: NpcChoice | undefined;
+        try {
+          if (
+            solo &&
+            !status.receiving &&
+            selected?.order_record?.production?.itemId &&
+            selected.counterpart_id
+          ) {
+            await this.#submitNpc(
+              npc,
+              { command: "finish", requestId },
+              {
+                ...guard,
+                memory: {},
+                endOnSuccess: false,
+                orchestration: {
+                  ...orchestration,
+                  updates: {
+                    task: {
+                      action: "progress",
+                      taskId: selected.id,
+                      expectedVersion: selected.version,
+                      state: "waiting",
+                      wait: { kind: "contact", id: selected.counterpart_id },
+                      note: "注文主への引き渡しを待つ",
+                    },
+                  },
+                },
+              },
+            );
+            return;
+          }
+          const context = this.store.context(world.id);
+          const self = await this.search(npc.world_id, npc.actor_id, {
+              kind: "self",
+            }),
+            nearby = await this.search(npc.world_id, npc.actor_id, {
+              kind: "surroundings",
+            });
+          const { belongings } = self.material as {
+            belongings: {
+              items: {
+                id: string;
+                since: number;
+                text?: { truncated?: true };
+              }[];
+            };
+          };
+          belongings.items = await withItemTexts(
+            context,
+            npc.actor_id,
+            belongings.items,
+            this.now().getTime(),
+          );
+          const memos = await this.#npcMemos(context, npc.actor_id);
+          const member = current.data.members.find(
+            (m) => m.actorId === npc.actor_id,
+          )!;
+          const scene = member.sceneId;
+          const history = await this.history(
+            npc.world_id,
+            npc.actor_id,
+            scene,
+            this.pool,
+            scene === npc.actor_id
+              ? (npc.profile_chat_id ?? undefined)
+              : undefined,
+            false,
+            { checkpoint: member.lastServerTurn?.recordId },
+          );
+          const origin =
+            npc.profile_chat_id == null &&
+            history.sceneId !== npc.actor_id &&
+            (
+              await this.pool.query(
+                "SELECT 1 FROM bot_scene WHERE id=$1 AND actor_id=$1 AND world_id=$2",
+                [npc.actor_id, npc.world_id],
+              )
+            ).rowCount
+              ? await this.history(
                   npc.world_id,
                   npc.actor_id,
-                  completed,
-                ));
-              const priorResult = comparison?.priorResult;
-              const afterReport = completed
-                ? history.entries
-                    .slice(-historyLimit)
-                    .flatMap(({ id, payload }) =>
-                      BigInt(id) > BigInt(completed.recordId)
-                        ? (payload.entries ?? []).flatMap(
-                            (entry: Entry, index: number) =>
-                              entry.actorId === completed.recipient &&
-                              Array.isArray(
-                                (
-                                  entry.result as {
-                                    instantNpcs?: unknown;
-                                  } | null
-                                )?.instantNpcs,
-                              )
-                                ? [{ id: `${id}.${index}`, text: entry.input }]
-                                : [],
-                          )
-                        : [],
+                  npc.actor_id,
+                  this.pool,
+                  undefined,
+                  false,
+                  {},
+                )
+              : undefined;
+          const witnessed = new Set(
+            (
+              await this.store
+                .context(world.id)
+                .history(npc.actor_id, "see", "out", latest)
+            ).map((e) => e.target),
+          );
+          const npcIds = current.data.members
+            .filter(
+              (m) =>
+                m.instant &&
+                (witnessed.has(m.instant.sourceEventId) ||
+                  (m.instant.latestAppearanceEventId &&
+                    witnessed.has(m.instant.latestAppearanceEventId))),
+            )
+            .map((m) => m.actorId);
+          const commands = z.union(
+            PlayerPlayCommand.options
+              // 受領判断中に受け付けるのは、受領の返答と一度のコメントだけ。
+              .filter((option) =>
+                status.receiving
+                  ? option.shape.command.safeParse(
+                      status.commentUsed ? "receive" : "comment",
+                    ).success ||
+                    option.shape.command.safeParse("receive").success
+                  : !("npcId" in option.shape) || npcIds.length,
+              )
+              .map((option) =>
+                "npcId" in option.shape
+                  ? option.safeExtend({ npcId: z.enum(npcIds) })
+                  : "query" in option.shape
+                    ? option.safeExtend({ query: PlaySearch })
+                    : option,
+              ),
+          );
+          const classified = await classifyNpcHistory(
+            history.entries.slice(-historyLimit),
+            npc.actor_id,
+            npc.memory?.comparisons,
+            this.construction.agent.model,
+            requestId,
+          );
+          const rows = [
+            ...history.entries.slice(0, -historyLimit),
+            ...classified.rows,
+          ];
+          const sinceLastTurn =
+            !status.receiving && !status.callsUsed && !status.commentUsed
+              ? this.#sinceLastTurn(member, rows, status.characters ?? [])
+              : undefined;
+          const peers = status.characters
+            .filter((p) => p.actorId !== npc.actor_id)
+            .map((p) => p.actorId);
+          const work = npc.memory;
+          const remaining = work?.goalTurnsRemaining ?? null;
+          const expired = !status.receiving && remaining === 0;
+          const expiredGoal = expired ? work?.goal : work?.expiredGoal;
+          const pending =
+            !status.receiving &&
+            work?.pending &&
+            peers.includes(work.pending.recipient)
+              ? work.pending
+              : undefined;
+          const completed =
+            !pending &&
+            !status.receiving &&
+            work?.completed &&
+            peers.includes(work.completed.recipient)
+              ? work.completed
+              : undefined;
+          const comparison =
+            completed &&
+            (await this.#reportedMaterial(
+              world.id,
+              npc.world_id,
+              npc.actor_id,
+              completed,
+            ));
+          const priorResult = comparison?.priorResult;
+          const afterReport = completed
+            ? history.entries.slice(-historyLimit).flatMap(({ id, payload }) =>
+                BigInt(id) > BigInt(completed.recordId)
+                  ? (payload.entries ?? []).flatMap(
+                      (entry: Entry, index: number) =>
+                        entry.actorId === completed.recipient &&
+                        Array.isArray(
+                          (
+                            entry.result as {
+                              instantNpcs?: unknown;
+                            } | null
+                          )?.instantNpcs,
+                        )
+                          ? [{ id: `${id}.${index}`, text: entry.input }]
+                          : [],
                     )
-                : [];
-              const recheckRequest =
-                completed && priorResult === "unchanged" && afterReport.length
-                  ? await this.#requestedRecheck(completed, afterReport)
-                  : undefined;
-              const readResult = pending
-                ? await this.#npcReadMaterial(
-                    npc.world_id,
-                    npc.actor_id,
-                    pending,
-                  )
-                : undefined;
-              const reportRecords =
-                pending?.query.kind === "subject" &&
-                Array.isArray(readResult?.states)
-                  ? [
-                      ...new Set<string>(
-                        readResult.states.flatMap(
-                          (state: { node?: { text?: unknown } }) =>
-                            typeof state.node?.text === "string" &&
-                            state.node.text.trim()
-                              ? [state.node.text]
-                              : [],
-                        ),
+                  : [],
+              )
+            : [];
+          const recheckRequest =
+            completed && priorResult === "unchanged" && afterReport.length
+              ? await this.#requestedRecheck(completed, afterReport)
+              : undefined;
+          const readResult = pending
+            ? await this.#npcReadMaterial(npc.world_id, npc.actor_id, pending)
+            : undefined;
+          const reportRecords =
+            pending?.query.kind === "subject" &&
+            Array.isArray(readResult?.states)
+              ? [
+                  ...new Set<string>(
+                    readResult.states.flatMap(
+                      (state: { node?: { text?: unknown } }) =>
+                        typeof state.node?.text === "string" &&
+                        state.node.text.trim()
+                          ? [state.node.text]
+                          : [],
+                    ),
+                  ),
+                ]
+              : [];
+          const buyers = current.data.members
+            .filter((m) => m.actorId !== npc.actor_id && !m.instant)
+            .map((m) => m.actorId);
+          const pendingOffers = member.offers?.map(({ buyerId, offer }) => ({
+            buyerId,
+            text: offer.text,
+          }));
+          const settledExchanges = buyers.length
+            ? (
+                await this.pool.query<{ buyerId: string; terms: string }>(
+                  'SELECT buyer_id AS "buyerId",terms FROM npc_last_exchange WHERE world_id=$1 AND seller_id=$2 AND buyer_id=ANY($3::uuid[])',
+                  [npc.world_id, npc.actor_id, buyers],
+                )
+              ).rows
+            : [];
+          const recentOrders = await this.npcWork.customerOrders(claim, buyers);
+          const orders =
+            selected?.order_record &&
+            !recentOrders.some((t) => t.id === selected.id)
+              ? [selected, ...recentOrders]
+              : recentOrders;
+          const observed: { recordId: string; entries?: Entry[] }[] =
+            sinceLastTurn?.observed ??
+            (!member.lastServerTurn
+              ? history.entries
+                  .slice(-historyLimit)
+                  .map((r) => ({ ...r.payload, recordId: r.id }))
+              : []);
+          const orderRequests = observed.flatMap((r) =>
+            (r.entries ?? []).flatMap((e, i) =>
+              buyers.includes(e.actorId) && entryVisible(e, actor_id)
+                ? [
+                    {
+                      ref: `${r.recordId}.${i + 1}`,
+                      customerId: e.actorId,
+                      text: e.input,
+                    },
+                  ]
+                : [],
+            ),
+          );
+          const orderFacts = orders.map((row) => ({
+            id: row.id,
+            customerId: row.counterpart_id,
+            terms: row.terms,
+            product: row.proof,
+            confirmed: orderStatus(row),
+            records: row.order_record,
+          }));
+          const operations = npcOperations(
+            peers,
+            !!status.receiving,
+            pending,
+            completed,
+            priorResult === "visible-result-changed"
+              ? "changed"
+              : recheckRequest
+                ? "requested"
+                : undefined,
+            reportRecords,
+            afterReport.length > 0,
+            buyers,
+            {
+              actor: actor_id,
+              self: self.material,
+              selected,
+              recent: orders.filter(
+                (t) => t.counterpart_id && buyers.includes(t.counterpart_id),
+              ),
+              requests: orderRequests,
+            },
+            belongings.items.flatMap((item) =>
+              item.text?.truncated ? [item.id] : [],
+            ),
+          );
+          const readChoice = (raw: string) => {
+            const { work: updates, ...value } = z
+              .looseObject({
+                work: NpcUpdates.optional(),
+              })
+              .parse(parseOutput(raw));
+            // Previously saved completions contain only the command.
+            const plan = operations.read(value);
+            if (plan?.readItem) return { plan, updates };
+            const action = commands.parse({
+              ...(plan?.action ?? (value as object)),
+              requestId,
+            });
+            const execution = bindOrderStep(selected, action, self.material);
+            const task = execution?.task ?? plan?.task;
+            return {
+              plan,
+              action,
+              updates: task ? { ...updates, task } : updates,
+              orderAction: execution?.orderAction ?? plan?.orderAction,
+            };
+          };
+          const recall = z.strictObject({ recall: NpcMemoryQuery });
+          const workContext = await this.npcWork.context(claim, selected);
+          const memoryContext = await this.npcWork.memory(
+            this.pool,
+            claim,
+            {},
+            [
+              actor_id,
+              ...current.data.members.map((member) => member.actorId),
+              ...(await directPlaces(this.store.context(world.id), actor_id)),
+              ...(selected
+                ? [
+                    selected.id,
+                    ...(selected.counterpart_id
+                      ? [selected.counterpart_id]
+                      : []),
+                  ]
+                : []),
+            ],
+            8,
+          );
+          const messages = [
+            {
+              role: "system",
+              content:
+                'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。目的が続いても、了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにofferIdとstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。pendingOffersにある同じ申し出は繰り返しません。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。goalには自分の現在の目的またはnullを入れます。通常の手番で新しい目的を選んだら、この手番を含め、何回の本人手番を使うかを正の整数goalTurnsで決めます。同じ目的を続けている間は、言い換えた場合もgoalTurnsを省きます。expiredGoalには期限を使い切って終了した目的が入ります。これまでに分かったことを踏まえ、次に達成したい結果が変わる場合は、新しいgoalとgoalTurnsを決めます。同じ結果を目指す目的の延長はできません。言い換えや手段だけの変更も延長にあたります。新しい目的がなければgoalをnullにして、状況に合う操作を選びます。以前からの目的に残り手番数がまだなければ、通常の手番で続けるときにgoalTurnsを決めます。受領への返答では目的を更新しません。選ぶ操作が成功すれば現在の目的を達成する場合は、その目的をgoalに入れたままcompletesGoalをtrueにします。報告で目的を達成するには、目的で求めた内容が報告に含まれ、相手に届く必要があります。求めた情報が見つからず、その経緯を伝えるだけの場合や、報告が別の目的の途中の一手の場合はcompletesGoalをfalseにします。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。出力は {"operation":"操作名","args":引数} のJSONだけ。',
+            },
+            {
+              role: "user",
+              content: JSON.stringify({
+                ...(pending
+                  ? {
+                      situation:
+                        (pending.reused
+                          ? "readResultは以前に読んだ資料です。同じ資料の読み直しを省きました。追加の問いには、資料が裏付ける範囲と、まだ確かめられないことを伝えてください。"
+                          : "自分で選んだ確認を終えた。") +
+                        "reportRecordsがあれば、findingには答えの根拠にする記録の番号を入れる。findingとjudgmentには根拠と見立てを分けて記入し、textに相手へ実際に伝える言葉や身振りを書く。引用が役に立つなら本人の言葉に組み込める。ほかの場合は、findingに今回の検索結果が直接示すことと、確認できた範囲を書く。見立てを加える場合は、judgmentのproposalに自分なら取る一手を書く。使えるか、足りるかなどが未確認の条件に依存するときは、conditionに何が未確認かを書く。その条件を満たすときの提案や、条件を先に確かめる提案を伝えられる。",
+                      task: {
+                        question: pending.question,
+                        recipient: pending.recipient,
+                        query: pending.query,
+                      },
+                      readResult,
+                      reportRecords: reportRecords.length
+                        ? reportRecords.map((text, index) => ({
+                            number: index + 1,
+                            text,
+                          }))
+                        : undefined,
+                      self,
+                      people: status.characters,
+                      status,
+                      sinceLastTurn:
+                        sinceLastTurn && omit(sinceLastTurn, ["recordIds"]),
+                    }
+                  : {
+                      actorId: npc.actor_id,
+                      self,
+                      nearby,
+                      history: recentEntries(
+                        {
+                          ...history,
+                          entries: rows.map((row) => {
+                            // The delta carries these witnessed actions in full.
+                            if (
+                              !sinceLastTurn ||
+                              !sinceLastTurn.recordIds.has(row.id)
+                            )
+                              return row;
+                            return {
+                              ...row,
+                              payload: omit(row.payload, [
+                                "entries",
+                                "comment",
+                              ]),
+                            };
+                          }),
+                        },
+                        true,
                       ),
-                    ]
-                  : [];
-              const buyers = current.data.members
-                .filter((m) => m.actorId !== npc.actor_id && !m.instant)
-                .map((m) => m.actorId);
-              const pendingOffers = member.offers?.map(
-                ({ buyerId, offer }) => ({
-                  buyerId,
-                  text: offer.text,
+                      origin: origin && recentEntries(origin, true),
+                      status,
+                      sinceLastTurn:
+                        sinceLastTurn && omit(sinceLastTurn, ["recordIds"]),
+                      currentTurn: {
+                        actions: current.data.npcActions ?? [],
+                        comment: current.data.comment,
+                      },
+                      completedWork: completed && {
+                        question: completed.question,
+                        recipient: completed.recipient,
+                        query: completed.query,
+                        alreadyDelivered: completed.answer,
+                        ...comparison,
+                        afterReport,
+                        recheckRequest,
+                        situation:
+                          priorResult === "visible-result-changed"
+                            ? "changesに、元の問いへの答えや相手の判断を変え得る具体的な根拠があれば、recheck_for_recipient で確かめられる。同じ場所の別の物が増えただけなら、探していた物まで変わったとは考えず、今の話題や目的に応じる。"
+                            : recheckRequest
+                              ? "相手が改めて調べてほしいと頼んだ。引き受けるなら recheck_for_recipient で現在の結果を調べ、断るならその旨を伝える。"
+                              : "前回読んだ範囲の結果は相手に届いた。追加で尋ねられたことには、別の資料を調べるか、今分かる範囲を伝えられる。",
+                      },
+                    }),
+                goal: expired ? null : (work?.goal ?? null),
+                expiredGoal: status.receiving
+                  ? undefined
+                  : (expiredGoal ?? undefined),
+                goalTurnsRemaining: status.receiving
+                  ? undefined
+                  : (remaining ?? undefined),
+                pendingOffers,
+                settledExchanges,
+                memos: memos.length ? memos : undefined,
+                guidelines: claim.guidelines,
+                tasks: workContext,
+                ...(orderRequests.length && {
+                  customerStatements: orderRequests,
                 }),
-              );
-              const settledExchanges = buyers.length
-                ? (
-                    await this.pool.query<{ buyerId: string; terms: string }>(
-                      'SELECT buyer_id AS "buyerId",terms FROM npc_last_exchange WHERE world_id=$1 AND seller_id=$2 AND buyer_id=ANY($3::uuid[])',
-                      [npc.world_id, npc.actor_id, buyers],
-                    )
-                  ).rows
-                : [];
-              const operations = npcOperations(
-                peers,
-                !!status.receiving,
-                pending,
-                completed,
-                priorResult === "visible-result-changed"
-                  ? "changed"
-                  : recheckRequest
-                    ? "requested"
-                    : undefined,
-                reportRecords,
-                afterReport.length > 0,
-                buyers,
-                belongings.items.flatMap((item) =>
-                  item.text?.truncated ? [item.id] : [],
-                ),
-                applications.map(({ id }) => id),
-              );
-              const readChoice = (raw: string) => {
-                const value = parseOutput(raw);
-                // Previously saved completions contain only the command.
-                const plan = operations.read(value);
-                if (plan?.readItem) return { plan, action: undefined };
-                const action = commands.parse({
-                  ...(plan?.action ?? (value as object)),
-                  requestId,
-                });
-                return { plan, action };
-              };
-              // 品の続きを読む選択は世界に出さず、読んだ本文を添えて選び直させる。
-              let itemText: object | undefined;
-              let chosen: ReturnType<typeof readChoice>;
-              for (let reads = 0; ; reads++) {
-                const completion = await this.#ask(
-                  derivedId(`${requestId}:choice${reads || ""}`),
+                ...(orders.length && { orders: orderFacts }),
+                privateMemory: memoryContext,
+                workSchema: z.toJSONSchema(NpcUpdates),
+                workRules:
+                  "行動指針の順を考慮し、記憶は本人の認識として読む。製作注文を引き受ける返答はaccept_orderで行い、注文主への経過報告と現物の引き渡しにはordersの確定記録を使う。注文の専用操作はサーバーが記帳する。他の用件の受諾・進行、運営への相談、記憶の記帳は最上位workに添える。作業を待つなら条件を指定する。記憶のobserved/heardには本人に届いた履歴のrecordIdを指定する。別の記憶が必要な場合だけ{recall:{book,label,referenceId,id,after の必要な項目}}で本人の記憶を照会できる。",
+                availableOperations: operations.availableOperations,
+                commandSchema: z.toJSONSchema(commands),
+              }),
+            },
+          ] as const;
+          const customerTurn =
+            !status.receiving &&
+            !pending &&
+            recentOrders.length &&
+            orderRequests.some((r) =>
+              recentOrders.some((t) => t.counterpart_id === r.customerId),
+            );
+          const replyOperations = operations.availableOperations.filter(
+            (op) => op.name === "report_order" || op.name === "handoff_order",
+          );
+          const orderReply = customerTurn
+            ? await this.#ask(
+                derivedId(`${requestId}:order-reply`),
+                "world-server-npc",
+                [
+                  {
+                    role: "system",
+                    content:
+                      'あなたはこの注文を受けた人物。相手の今回の用件に応じて一手を選ぶ。製作・受領を照会されたらreport_orderで確定記録を返す。相手が現物を求め、その引き渡しが選べるときはhandoff_orderで差し出せる。新しい依頼・別の話題や条件交渉など、ほかの行動を望むときはordinary_turn。出力は {"operation":"操作名","args":{...}}。',
+                  },
+                  {
+                    role: "user",
+                    content: JSON.stringify({
+                      actorId: actor_id,
+                      people: status.characters,
+                      guidelines: claim.guidelines,
+                      privateMemory: memoryContext,
+                      customerStatements: orderRequests,
+                      orders: orderFacts,
+                      availableOperations: [
+                        ...replyOperations,
+                        {
+                          name: "ordinary_turn",
+                          description: "通常の手番で行動を選ぶ",
+                        },
+                      ],
+                    }),
+                  },
+                ],
+                "default",
+                (raw) => {
+                  const value = z
+                    .object({ operation: z.string() })
+                    .parse(parseOutput(raw));
+                  if (value.operation === "ordinary_turn") return value;
+                  if (
+                    !replyOperations.some((op) => op.name === value.operation)
+                  )
+                    throw new Error("注文への応答か通常の手番を選んでください");
+                  return readChoice(raw);
+                },
+              )
+            : undefined;
+          const completion =
+            orderReply &&
+            z
+              .object({ operation: z.string() })
+              .parse(parseOutput(orderReply.content)).operation !==
+              "ordinary_turn"
+              ? orderReply
+              : await this.#ask(
+                  derivedId(`${requestId}:choice`),
+                  "world-server-npc",
+                  [...messages],
+                  "default",
+                  (raw) => {
+                    const look = recall.safeParse(parseOutput(raw));
+                    return look.success ? look.data : readChoice(raw);
+                  },
+                );
+          const look = recall.safeParse(parseOutput(completion.content));
+          let chosen = readChoice(
+            look.success
+              ? (
+                  await this.#ask(
+                    derivedId(`${requestId}:recall`),
+                    "world-server-npc",
+                    [
+                      ...messages,
+                      {
+                        role: "user",
+                        content: JSON.stringify({
+                          recalled: await this.npcWork.memory(
+                            this.pool,
+                            claim,
+                            look.data.recall,
+                            [],
+                            8,
+                          ),
+                          instruction:
+                            "記憶の照会は済んだ。ゲーム操作と必要な記帳・タスクの更新を選ぶ。",
+                        }),
+                      },
+                    ],
+                    "default",
+                    readChoice,
+                  )
+                ).content
+              : completion.content,
+          );
+          // 品の続きを読む選択は世界に出さず、読んだ本文を添えて選び直させる。
+          for (let reads = 0; chosen.plan?.readItem; reads++) {
+            const read = chosen.plan.readItem;
+            chosen = readChoice(
+              (
+                await this.#ask(
+                  derivedId(`${requestId}:item-text${reads || ""}`),
                   "world-server-npc",
                   [
-                    {
-                      role: "system",
-                      content:
-                        'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。目的が続いても、了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにofferIdとstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。pendingOffersにある同じ申し出は繰り返しません。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。goalには自分の現在の目的またはnullを入れます。通常の手番で新しい目的を選んだら、この手番を含め、何回の本人手番を使うかを正の整数goalTurnsで決めます。同じ目的を続けている間は、言い換えた場合もgoalTurnsを省きます。expiredGoalには期限を使い切って終了した目的が入ります。これまでに分かったことを踏まえ、次に達成したい結果が変わる場合は、新しいgoalとgoalTurnsを決めます。同じ結果を目指す目的の延長はできません。言い換えや手段だけの変更も延長にあたります。新しい目的がなければgoalをnullにして、状況に合う操作を選びます。以前からの目的に残り手番数がまだなければ、通常の手番で続けるときにgoalTurnsを決めます。受領への返答では目的を更新しません。選ぶ操作が成功すれば現在の目的を達成する場合は、その目的をgoalに入れたままcompletesGoalをtrueにします。報告で目的を達成するには、目的で求めた内容が報告に含まれ、相手に届く必要があります。求めた情報が見つからず、その経緯を伝えるだけの場合や、報告が別の目的の途中の一手の場合はcompletesGoalをfalseにします。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。applicationsは自分の受領を待つ申請で、decide_applicationで受け入れるか断ります。出力は {"operation":"操作名","args":引数} のJSONだけ。',
-                    },
+                    ...messages,
                     {
                       role: "user",
                       content: JSON.stringify({
-                        ...(pending
-                          ? {
-                              situation:
-                                (pending.reused
-                                  ? "readResultは以前に読んだ資料です。同じ資料の読み直しを省きました。追加の問いには、資料が裏付ける範囲と、まだ確かめられないことを伝えてください。"
-                                  : "自分で選んだ確認を終えた。") +
-                                "reportRecordsがあれば、findingには答えの根拠にする記録の番号を入れる。findingとjudgmentには根拠と見立てを分けて記入し、textに相手へ実際に伝える言葉や身振りを書く。引用が役に立つなら本人の言葉に組み込める。ほかの場合は、findingに今回の検索結果が直接示すことと、確認できた範囲を書く。見立てを加える場合は、judgmentのproposalに自分なら取る一手を書く。使えるか、足りるかなどが未確認の条件に依存するときは、conditionに何が未確認かを書く。その条件を満たすときの提案や、条件を先に確かめる提案を伝えられる。",
-                              task: {
-                                question: pending.question,
-                                recipient: pending.recipient,
-                                query: pending.query,
-                              },
-                              readResult,
-                              reportRecords: reportRecords.length
-                                ? reportRecords.map((text, index) => ({
-                                    number: index + 1,
-                                    text,
-                                  }))
-                                : undefined,
-                              self,
-                              people: status.characters,
-                              status,
-                              sinceLastTurn:
-                                sinceLastTurn &&
-                                omit(sinceLastTurn, ["recordIds"]),
-                            }
-                          : {
-                              actorId: npc.actor_id,
-                              self,
-                              nearby,
-                              history: recentEntries(
-                                {
-                                  ...history,
-                                  entries: rows.map((row) => {
-                                    // The delta carries these witnessed actions in full.
-                                    if (
-                                      !sinceLastTurn ||
-                                      !sinceLastTurn.recordIds.has(row.id)
-                                    )
-                                      return row;
-                                    return {
-                                      ...row,
-                                      payload: omit(row.payload, [
-                                        "entries",
-                                        "comment",
-                                      ]),
-                                    };
-                                  }),
-                                },
-                                true,
-                              ),
-                              origin: origin && recentEntries(origin, true),
-                              status,
-                              sinceLastTurn:
-                                sinceLastTurn &&
-                                omit(sinceLastTurn, ["recordIds"]),
-                              currentTurn: {
-                                actions: current.data.npcActions ?? [],
-                                comment: current.data.comment,
-                              },
-                              completedWork: completed && {
-                                question: completed.question,
-                                recipient: completed.recipient,
-                                query: completed.query,
-                                alreadyDelivered: completed.answer,
-                                ...comparison,
-                                afterReport,
-                                recheckRequest,
-                                situation:
-                                  priorResult === "visible-result-changed"
-                                    ? "changesに、元の問いへの答えや相手の判断を変え得る具体的な根拠があれば、recheck_for_recipient で確かめられる。同じ場所の別の物が増えただけなら、探していた物まで変わったとは考えず、今の話題や目的に応じる。"
-                                    : recheckRequest
-                                      ? "相手が改めて調べてほしいと頼んだ。引き受けるなら recheck_for_recipient で現在の結果を調べ、断るならその旨を伝える。"
-                                      : "前回読んだ範囲の結果は相手に届いた。追加で尋ねられたことには、別の資料を調べるか、今分かる範囲を伝えられる。",
-                              },
-                            }),
-                        goal: expired ? null : (work?.goal ?? null),
-                        expiredGoal: status.receiving
-                          ? undefined
-                          : (expiredGoal ?? undefined),
-                        goalTurnsRemaining: status.receiving
-                          ? undefined
-                          : (remaining ?? undefined),
-                        pendingOffers,
-                        settledExchanges,
-                        itemText,
-                        memos: memos.length ? memos : undefined,
-                        applications: applications.length
-                          ? applications
-                          : undefined,
-                        availableOperations: operations.availableOperations,
-                        commandSchema: z.toJSONSchema(commands),
+                        itemText: {
+                          ...read,
+                          text:
+                            (await readItemText(
+                              context,
+                              npc.actor_id,
+                              read.itemId,
+                              this.now().getTime(),
+                              undefined,
+                              read.offset,
+                              read.page,
+                            )) ?? null,
+                        },
+                        instruction:
+                          "品の続きを読んだ。さらに続きを読むか、ゲーム操作を選ぶ。",
                       }),
                     },
                   ],
                   "default",
                   readChoice,
-                );
-                chosen = readChoice(completion.content);
-                const read = chosen.plan?.readItem;
-                if (!read) break;
-                itemText = {
-                  ...read,
-                  text:
-                    (await readItemText(
-                      context,
-                      npc.actor_id,
-                      read.itemId,
-                      this.now().getTime(),
-                      undefined,
-                      read.offset,
-                      read.page,
-                    )) ?? null,
-                };
-              }
-              const plan = chosen.plan,
-                command = chosen.action!;
-              const memory: NpcMemory = { comparisons: classified.comparisons };
-              if (!status.receiving) {
-                const previousGoal =
-                  remaining === null ? expiredGoal : work?.goal;
-                const { goal, goalTurns } = plan ?? {};
-                if (
-                  goal &&
-                  goalTurns !== undefined &&
-                  (!previousGoal ||
-                    (await this.#differentNpcGoal(
-                      requestId,
-                      previousGoal,
-                      goal,
-                    )))
-                ) {
-                  memory.goal = goal;
-                  memory.goalTurnsRemaining = goalTurns;
-                  memory.expiredGoal = null;
-                } else {
-                  const ended = expired || goal === null;
-                  memory.goal = ended
-                    ? null
-                    : previousGoal
-                      ? (work?.goal ?? null)
-                      : (goal ?? work?.goal ?? null);
-                  memory.goalTurnsRemaining = ended ? null : remaining;
-                  memory.expiredGoal = expiredGoal ?? null;
-                }
-              }
-              choice = {
-                ...(plan?.inspect && { inspect: plan.inspect }),
-                ...(plan?.reuseRead && { reuseRead: plan.reuseRead }),
-                ...(plan?.offer && { offer: plan.offer }),
-                ...(plan?.recipient && { recipient: plan.recipient }),
-                ...(plan?.reportReadId && { reportReadId: plan.reportReadId }),
-                ...(plan?.completesGoal &&
-                  memory.goal &&
-                  (plan.goalTurns === undefined ||
-                    plan.goal === memory.goal) && {
-                    completedGoal: memory.goal,
-                  }),
-                ...guard,
-                endOnSuccess: !status.receiving && !!plan?.endOnSuccess,
-                memory,
-              };
-              await this.submit(
-                npc.world_id,
-                npc.actor_id,
-                command,
-                npc.user_id,
-                choice,
-              );
-            } catch (error) {
-              // 上限到達や選択の拒否後は、追加の生成をせず受領を断るか手番を渡す。
-              if (!(error instanceof ExecutionLimit)) {
-                if (!choice || !(error instanceof AccessError)) throw error;
-                if (
-                  error.code === "NPC_CHOICE_EXPIRED" ||
-                  error.code === "NPC_CONTROLLER_CHANGED"
                 )
-                  return;
-              }
-              await this.submit(
-                npc.world_id,
-                npc.actor_id,
-                {
-                  ...(status.receiving
-                    ? {
-                        command: "receive" as const,
-                        applicationId: status.receiving.applicationId,
-                        accept: false,
-                      }
-                    : { command: "end-turn" as const }),
-                  requestId: derivedId(requestId + ":stay"),
-                },
-                npc.user_id,
-                { ...guard, endOnSuccess: false, memory: choice?.memory ?? {} },
-              );
+              ).content,
+            );
+          }
+          const { plan, updates, orderAction } = chosen;
+          const command = chosen.action!;
+          if (plan?.orderLookup && command.command === "say") {
+            const { customerId, itemLabel } = plan.orderLookup;
+            const [found] = await this.npcWork.customerOrders(
+              claim,
+              [customerId],
+              itemLabel,
+            );
+            if (found) {
+              command.text = orderReport(found);
+              plan.orderRead = { id: found.id, version: found.version };
             }
-          },
-          world.id,
-          npc.user_id,
-        );
-      } catch (error) {
-        if (
-          error instanceof AccessError &&
-          (error.code === "NPC_CHOICE_EXPIRED" ||
-            error.code === "NPC_CONTROLLER_CHANGED")
-        )
-          continue;
-        console.error(
-          "サーバー担当NPCの手番処理に失敗",
-          npc.world_id,
-          npc.actor_id,
-          error,
-        );
-      }
-    }
+          }
+          const memory: NpcMemory = { comparisons: classified.comparisons };
+          if (!status.receiving) {
+            const previousGoal = remaining === null ? expiredGoal : work?.goal;
+            const { goal, goalTurns } = plan ?? {};
+            if (
+              goal &&
+              goalTurns !== undefined &&
+              (!previousGoal ||
+                (await this.#differentNpcGoal(requestId, previousGoal, goal)))
+            ) {
+              memory.goal = goal;
+              memory.goalTurnsRemaining = goalTurns;
+              memory.expiredGoal = null;
+            } else {
+              const ended = expired || goal === null;
+              memory.goal = ended
+                ? null
+                : previousGoal
+                  ? (work?.goal ?? null)
+                  : (goal ?? work?.goal ?? null);
+              memory.goalTurnsRemaining = ended ? null : remaining;
+              memory.expiredGoal = expiredGoal ?? null;
+            }
+          }
+          choice = {
+            ...(plan?.inspect && { inspect: plan.inspect }),
+            ...(plan?.reuseRead && { reuseRead: plan.reuseRead }),
+            ...(plan?.offer && { offer: plan.offer }),
+            ...(plan?.recipient && { recipient: plan.recipient }),
+            ...(plan?.reportReadId && { reportReadId: plan.reportReadId }),
+            ...(plan?.completesGoal &&
+              memory.goal &&
+              (plan.goalTurns === undefined || plan.goal === memory.goal) && {
+                completedGoal: memory.goal,
+              }),
+            ...guard,
+            endOnSuccess: !status.receiving && !!plan?.endOnSuccess,
+            memory,
+            orchestration: {
+              ...orchestration,
+              ...(updates && { updates }),
+              ...(orderAction && { orderAction }),
+              ...(plan?.orderRead && { task: plan.orderRead }),
+            },
+          };
+          await this.#submitNpc(npc, command, choice);
+        } catch (error) {
+          // 上限到達や選択の拒否後は、追加の生成をせず受領を断るか手番を渡す。
+          if (error instanceof ExecutionLimit) {
+            await this.npcWork.discard(claim, requestId, "EXECUTION_LIMIT");
+          } else {
+            if (!choice || !(error instanceof AccessError)) throw error;
+            await this.npcWork.discard(claim, requestId, error.code);
+            if (
+              error.code === "NPC_CHOICE_EXPIRED" ||
+              error.code === "NPC_CONTROLLER_CHANGED" ||
+              error.code === "NPC_WORK_CHANGED"
+            )
+              return;
+          }
+          await this.#submitNpc(
+            npc,
+            {
+              ...(status.receiving
+                ? {
+                    command: "receive" as const,
+                    applicationId: status.receiving.applicationId,
+                    accept: false,
+                  }
+                : { command: "end-turn" as const }),
+              requestId: derivedId(requestId + ":stay"),
+            },
+            {
+              ...guard,
+              endOnSuccess: false,
+              memory: choice?.memory ?? {},
+              orchestration,
+            },
+          );
+        }
+      },
+      world.id,
+      npc.user_id,
+    );
   }
   // 本人が参加しているメモ。新しい順に、1手番の字数の上限まで渡す。
   async #npcMemos(context: WorldContext, actor: string) {
@@ -2988,86 +3405,6 @@ export class BotPlay {
       room -= node.text.length;
     }
     return memos;
-  }
-  async #awaitingApplications(
-    world: string,
-    context: WorldContext,
-    actor: string,
-  ) {
-    return (
-      await this.applications.list(this.pool, world, context, actor)
-    ).applications.flatMap(
-      ({ id, senderId, senderName, text, deadline, awaitingYou }) =>
-        awaitingYou ? [{ id, senderId, senderName, text, deadline }] : [],
-    );
-  }
-  // 同席者のいないサーバー担当が、本人宛ての申請を1件ずつ判断する。判断した申請は
-  // 受領待ちから外れるので、同じ申請には一度だけ生成する。
-  async #decideApplications(npc: {
-    world_id: string;
-    actor_id: string;
-    user_id: string;
-    assignment_id: string;
-    memory: NpcMemory | null;
-  }) {
-    const world = await this.world(npc.world_id);
-    const context = this.store.context(world.id);
-    for (const application of await this.#awaitingApplications(
-      npc.world_id,
-      context,
-      npc.actor_id,
-    )) {
-      const requestId = derivedId(
-        `npc-application:${npc.assignment_id}:${application.id}`,
-      );
-      await ExecutionBudget.run(
-        this.pool,
-        requestId,
-        async () => {
-          const self = await this.search(npc.world_id, npc.actor_id, {
-            kind: "self",
-          });
-          const read = (raw: string) =>
-            z.object({ accept: z.boolean() }).parse(parseOutput(raw));
-          const completion = await this.#ask(
-            derivedId(`${requestId}:choice`),
-            "world-server-npc",
-            [
-              {
-                role: "system",
-                content:
-                  'あなたは一人の担当人物です。applicationは、本人の受領を待つ申請です。本人の目的・性格と知っていることから、受け入れるかを決めます。他人の意図や世界の裁定を代作しません。出力は {"accept":真偽値} のJSONだけ。',
-              },
-              {
-                role: "user",
-                content: JSON.stringify({
-                  actorId: npc.actor_id,
-                  self,
-                  goal: npc.memory?.goal ?? null,
-                  application,
-                }),
-              },
-            ],
-            "default",
-            read,
-          );
-          await this.submit(
-            npc.world_id,
-            npc.actor_id,
-            {
-              command: "receive",
-              applicationId: application.id,
-              accept: read(completion.content).accept,
-              requestId,
-            },
-            npc.user_id,
-            npc.assignment_id,
-          );
-        },
-        world.id,
-        npc.user_id,
-      );
-    }
   }
   async #differentNpcGoal(
     requestId: string,
@@ -4321,6 +4658,16 @@ export class BotPlay {
     if (wakeChanged) {
       session.data.wakeRevision = (session.data.wakeRevision ?? 0) + 1;
     }
+    if (before.size < after.size) {
+      const members = session.data.members.filter((member) => !member.instant);
+      if (members.length > 1)
+        await this.npcWork.met(
+          db,
+          session.world_id,
+          session.id,
+          members.map((member) => member.actorId),
+        );
+    }
     const feedChanged =
       before.decisions !== after.decisions ||
       before.transition !== after.transition ||
@@ -5471,6 +5818,14 @@ export class BotPlay {
         );
     }
     delete session.data.receiving;
+    await NpcOrchestrator.event(
+      db,
+      session.world_id,
+      "receipt",
+      r.id,
+      { outcome, items },
+      [r.sender, ...r.recipients],
+    );
     return { items, result };
   }
   async #completeReceipt(
@@ -6254,6 +6609,7 @@ export class BotPlay {
           db,
           id,
           "到着予定の物品が申請時の内容と一致しないため、受け渡しを取りやめました。",
+          "cancelled",
         );
         return;
       }
@@ -6282,16 +6638,33 @@ export class BotPlay {
         "が届きました。" +
         (await itemOutcomeMessage(context, items)) +
         "search --kind self の belongings で確かめられます",
+      "accepted",
+      items,
     );
   }
 
-  async #finishArrival(db: Db, id: string, text: string) {
-    await db.query(
+  async #finishArrival(
+    db: Db,
+    id: string,
+    text: string,
+    outcome: "accepted" | "cancelled",
+    items?: ItemOutcome[],
+  ) {
+    const { rows } = await db.query<{ world_id: string; actor_id: string }>(
       `WITH done AS (DELETE FROM bot_arrival WHERE id=$1 RETURNING world_id,actor_id),
         noticed AS (INSERT INTO player_notice(id,world_id,actor_id,created_at,text) SELECT $2,world_id,actor_id,$3,$4 FROM done RETURNING world_id,actor_id)
-        SELECT pg_notify('gestaloka_turn',world_id::text||':'||actor_id::text) FROM noticed`,
+        SELECT world_id,actor_id,pg_notify('gestaloka_turn',world_id::text||':'||actor_id::text) FROM noticed`,
       [id, derivedId(id + ":notice"), this.now(), text],
     );
+    for (const row of rows)
+      await NpcOrchestrator.event(
+        db,
+        row.world_id,
+        "arrival",
+        id,
+        { outcome, items },
+        [row.actor_id],
+      );
   }
   // 未読の通知があることを、プレイの応答に添える。
   async unread(
@@ -15948,8 +16321,25 @@ export class BotPlay {
       }
       if (choice) {
         const active = await this.current(world, actor, db);
-        if (!active || turnState(active).key !== choice.turnKey)
+        if (
+          (active ? turnState(active).key : null) !== choice.turnKey ||
+          (choice.orchestration?.revision !== undefined &&
+            (active?.data.wakeRevision ?? 0) !== choice.orchestration.revision)
+        )
           reject("NPC_CHOICE_EXPIRED", "判断した手番は終了しました");
+        if (choice.orchestration) {
+          await this.npcWork.validate(db, choice.orchestration);
+          if (
+            active &&
+            choice.orchestration.solo &&
+            choice.orchestration.task &&
+            !active.data.npcTaskSession
+          )
+            await db.query(
+              "UPDATE bot_session SET data=jsonb_set(data,'{npcTaskSession}','true') WHERE id=$1",
+              [active.id],
+            );
+        }
         const updated = await db.query(
           "UPDATE bot_npc SET memory=COALESCE(memory,'{}'::jsonb) || $4::jsonb WHERE world_id=$1 AND actor_id=$2 AND assignment_id=$3 AND controller='server'",
           [world, actor, expectedAssignment, choice.memory],
@@ -16077,6 +16467,15 @@ export class BotPlay {
           "UPDATE bot_request SET result=$2, status_dependencies=NULL WHERE id=$1",
           [input.requestId, result],
         );
+        if (choice?.orchestration)
+          await this.npcWork.complete(
+            db,
+            choice.orchestration,
+            input.requestId,
+            input.command,
+            result,
+            succeeded,
+          );
         await db.query("COMMIT");
         return result;
       };
@@ -16490,6 +16889,13 @@ export class BotPlay {
             input.requestId,
             resume,
           );
+          if (choice?.orchestration?.task && !resume) {
+            session.data.npcTaskSession = true;
+            await db.query("UPDATE bot_session SET data=$2 WHERE id=$1", [
+              session.id,
+              session.data,
+            ]);
+          }
           teamArrival = (
             await this.#teamArrivals(
               db,

@@ -66,10 +66,31 @@ try {
   );
   monitor.start();
   const excerpts = new JudgmentExcerptWorker(construction.agent.store, model);
+  const operatorWebhook = process.env.NPC_OPERATOR_WEBHOOK_URL
+    ? new URL(process.env.NPC_OPERATOR_WEBHOOK_URL)
+    : undefined;
+  const operatorToken = process.env.NPC_OPERATOR_WEBHOOK_TOKEN;
+  if (
+    operatorWebhook &&
+    (operatorWebhook.protocol !== "https:" ||
+      operatorWebhook.username ||
+      operatorWebhook.password ||
+      !operatorToken)
+  )
+    throw new Error("NPC運営通知のHTTPS送信先とトークンを設定してください");
   stopPlay = await startPlayLoop(
     play,
     undefined,
-    () => excerpts.tick(),
+    async () => {
+      await Promise.all([
+        excerpts.tick().catch(console.error),
+        operatorWebhook && operatorToken
+          ? play.npcWork
+              .notifyOperator(operatorWebhook, operatorToken)
+              .catch(console.error)
+          : undefined,
+      ]);
+    },
     workers,
   );
   console.log("World construction worker ready");

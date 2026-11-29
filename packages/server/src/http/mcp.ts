@@ -117,6 +117,9 @@ export class McpAuthorization {
       );
     const targeted = [
       ...operationNames.filter((s) => s.startsWith("inspection.")),
+      ...operationNames.filter((s) =>
+        /^npcs\.(tasks|memory|guidelines)\./.test(s),
+      ),
       "worlds.list",
       "worlds.read",
       "worlds.records",

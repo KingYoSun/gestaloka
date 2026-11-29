@@ -2,7 +2,16 @@ import { z } from "zod";
 import { Change, PlaceSeries, RelationKind, StartingItem } from "./world.js";
 import { BlueprintDraft, BlueprintPublication } from "./play.js";
 import { StoryDates, StoryListQuery, StoryReadQuery } from "./stories.js";
+import {
+  NpcGuidelines,
+  NpcMemoryChange,
+  NpcMemoryQuery,
+  NpcTaskCommand,
+  NpcTaskKind,
+  NpcTaskState,
+} from "./npc-work.js";
 export * from "./stories.js";
+export * from "./npc-work.js";
 
 export const WorldDice = z
   .strictObject({
@@ -1492,6 +1501,51 @@ export const Operation = z.discriminatedUnion("operation", [
     })
     .strict(),
   z.object({ operation: z.literal("npcs.read"), worldId: z.uuid() }).strict(),
+  z.strictObject({
+    operation: z.literal("npcs.tasks.list"),
+    worldId: z.uuid(),
+    actorId: z.uuid().optional(),
+    taskId: z.uuid().optional(),
+    kind: NpcTaskKind.optional(),
+    state: NpcTaskState.optional(),
+    after: z.uuid().optional(),
+    stepsBefore: z
+      .strictObject({ at: z.iso.datetime(), id: z.uuid() })
+      .optional(),
+  }),
+  z.strictObject({
+    operation: z.literal("npcs.tasks.put"),
+    worldId: z.uuid(),
+    actorId: z.uuid(),
+    command: NpcTaskCommand,
+    reason: operationReason,
+  }),
+  z.strictObject({
+    operation: z.literal("npcs.memory.read"),
+    worldId: z.uuid(),
+    actorId: z.uuid(),
+    query: NpcMemoryQuery,
+  }),
+  z.strictObject({
+    operation: z.literal("npcs.memory.put"),
+    worldId: z.uuid(),
+    actorId: z.uuid(),
+    entry: NpcMemoryChange,
+    reason: operationReason,
+  }),
+  z.strictObject({
+    operation: z.literal("npcs.guidelines.read"),
+    worldId: z.uuid(),
+    actorId: z.uuid(),
+  }),
+  z.strictObject({
+    operation: z.literal("npcs.guidelines.put"),
+    worldId: z.uuid(),
+    actorId: z.uuid(),
+    guidelines: NpcGuidelines,
+    expectedVersion: z.number().int().nonnegative().safe(),
+    reason: operationReason,
+  }),
   z
     .object({ operation: z.literal("promotionPolicy.read"), worldId: z.uuid() })
     .strict(),

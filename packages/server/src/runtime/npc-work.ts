@@ -2,10 +2,18 @@ import {
   applicationSp,
   ConversationOffer,
   PlaySearch,
+  type NpcTaskChoice,
+  type PlayerPlayCommand,
+  type WorldApplication,
 } from "@gestaloka/contracts";
 import { z } from "zod";
 import { canonical } from "../llm/prompt.js";
 import type { Dependency } from "../world/store.js";
+import type {
+  NpcTaskRow,
+  OrderAction,
+  OrderRequest,
+} from "./npc-orchestrator.js";
 
 // seek is an adjudicated action. It has no material to read back to a recipient.
 const query = z.union(
@@ -45,8 +53,118 @@ type Decision = {
   offer?: z.infer<typeof ConversationOffer>;
   recipient?: string;
   reportReadId?: string;
+  task?: z.infer<typeof NpcTaskChoice>;
+  orderAction?: OrderAction;
+  orderRead?: { id: string; version: number };
+  orderLookup?: { customerId: string; itemLabel: string };
   readItem?: { itemId: string; offset: number; page: number };
 };
+const item = z.object({
+  id: z.uuid(),
+  label: message,
+  count: z.int().positive().optional(),
+});
+const supplies = z.object({
+  belongings: z.object({
+    items: z.array(item),
+    storages: z.array(z.object({ id: z.uuid(), items: z.array(item) })),
+  }),
+});
+export function orderStatus(row: NpcTaskRow) {
+  const book = row.order_record!;
+  const label = row.proof?.kind === "item" ? row.proof.label : row.purpose;
+  if (book.receipt?.itemId)
+    return `「${label}」は製作を終え、注文主が受け取りました。`;
+  if (row.state === "cancelled")
+    return `「${label}」の注文は取り消されています。`;
+  if (book.receipt?.outcome === "pending")
+    return `「${label}」は製作済みで、注文主の受領を待っています。`;
+  if (book.receipt)
+    return `「${label}」は製作済みですが、前回の引き渡しは成立しませんでした。`;
+  if (book.production?.itemId)
+    return `「${label}」は製作済みです。注文主の受領はまだ確認されていません。`;
+  if (book.production?.outcome === "pending")
+    return `「${label}」は製作を申し込み、到着を待っています。`;
+  if (book.production)
+    return `「${label}」を製作しようとしましたが、完成した品は確認できていません。`;
+  return `「${label}」は受注済みです。製作が成立した記録はまだありません。`;
+}
+
+export function orderReport(row: NpcTaskRow) {
+  const production = row.order_record?.production;
+  const status = orderStatus(row);
+  return production?.itemId && production.method
+    ? `${status}\n製作記録には「${production.method}」とあります。`
+    : status;
+}
+
+function orderProgress(
+  row: NpcTaskRow,
+  note: string,
+  state: "ready" | "completed" = "ready",
+): z.infer<typeof NpcTaskChoice> {
+  return {
+    action: "progress",
+    taskId: row.id,
+    expectedVersion: row.version,
+    note,
+    state,
+  };
+}
+
+// A raw world_command goes through the same bookkeeping as the order operations.
+export function bindOrderStep(
+  row: NpcTaskRow | undefined,
+  input: z.infer<typeof PlayerPlayCommand>,
+  self: unknown,
+): Pick<Decision, "orderAction" | "task"> | undefined {
+  const proof = row?.proof;
+  if (
+    !row?.order_record ||
+    row.state !== "ready" ||
+    proof?.kind !== "item" ||
+    input.command !== "apply"
+  )
+    return;
+  const action = input.action;
+  const make =
+    !row.order_record.production?.itemId &&
+    action.type === "generate" &&
+    "plans" in action &&
+    action.plans.find(
+      ({ operation: o }) =>
+        o.type === "create" &&
+        o.holder === row.actor_id &&
+        o.label === proof.label &&
+        (o.count ?? 1) >= (proof.count ?? 1),
+    );
+  const handoff =
+    action.type === "direct" &&
+    action.operations.find(
+      (o) =>
+        o.type === "move" &&
+        o.from === row.actor_id &&
+        o.to === proof.toId &&
+        o.item === row.order_record?.production?.itemId,
+    );
+  if (!make && !handoff) return;
+  // An omitted move count means the whole stack. Bind that count to the
+  // submitted move so the receipt proves how many left the NPC's hands.
+  if (handoff && handoff.type === "move" && handoff.count === undefined) {
+    const held = supplies
+      .safeParse(self)
+      .data?.belongings.items.find((i) => i.id === handoff.item);
+    if (held?.count !== undefined) handoff.count = held.count;
+  }
+  return {
+    orderAction: { kind: make ? "production" : "receipt" },
+    task: orderProgress(
+      row,
+      make ? make.text : "注文の現物を引き渡す",
+      make ? "ready" : "completed",
+    ),
+  };
+}
 const pass = (choice: Pick<Decision, "goal" | "goalTurns">): Decision => ({
   goal: choice.goal,
   goalTurns: choice.goalTurns,
@@ -71,8 +189,14 @@ export function npcOperations(
   records: string[] = [],
   followup = false,
   buyers: string[] = [],
+  orders?: {
+    actor: string;
+    selected?: NpcTaskRow | undefined;
+    recent: NpcTaskRow[];
+    self: unknown;
+    requests: OrderRequest[];
+  },
   truncatedItems: string[] = [],
-  applications: string[] = [],
 ) {
   const operations = new Map<
     string,
@@ -96,6 +220,204 @@ export function npcOperations(
     });
   }
   if (!receiving) {
+    if (orders?.requests.length) {
+      add(
+        "accept_order",
+        "相手が注文した品を製作して後で本人に渡すと引き受ける。受諾の返答と注文の記帳を同時に確定する。条件を尋ねる、断る場合はcommunicate。",
+        z.object({
+          requestRef: z
+            .enum(orders.requests.map((r) => r.ref))
+            .describe("依頼を受けた相手の発言の参照番号"),
+          itemLabel: message.describe(
+            "注文で呼ばれた納品物の名前。仕上げ等の条件はtermsに書く。",
+          ),
+          count: z.int().positive().optional(),
+          terms: message.describe(
+            "相手と合意した材料、費用、仕上げ、受け渡しなどの条件",
+          ),
+          text: message.describe("相手に伝える本人の受諾の言葉"),
+          mode: mode.optional(),
+        }),
+        ({ requestRef, itemLabel, count, terms, text, mode }) => {
+          const request = orders.requests.find((r) => r.ref === requestRef)!;
+          return {
+            goal: null,
+            action: { command: "say", text, mode: mode ?? "voice" },
+            endOnSuccess: true,
+            orderAction: { kind: "accept", request },
+            task: {
+              action: "create",
+              kind: "work",
+              purpose: `${itemLabel}を製作する`,
+              terms,
+              completion: "注文主が現物を受領する",
+              counterpartId: request.customerId,
+              proof: {
+                kind: "item",
+                toId: request.customerId,
+                label: itemLabel,
+                ...(count && { count }),
+              },
+            },
+          };
+        },
+      );
+    }
+    const selected = orders?.selected;
+    const proof = selected?.proof;
+    if (
+      orders &&
+      selected?.order_record &&
+      proof?.kind === "item" &&
+      selected.state === "ready"
+    ) {
+      const inventory = supplies.safeParse(orders.self).data?.belongings;
+      const apply = (action: WorldApplication) => ({
+        command: "apply",
+        action,
+        expectedSp: applicationSp(action),
+        dependencies: [],
+      });
+      const made = selected.order_record.production?.itemId;
+      if (!made && inventory) {
+        const stock = inventory.storages.flatMap((store) =>
+          store.items.map((i) => ({ ...i, holder: store.id })),
+        );
+        add(
+          "craft_order",
+          "合意した材料と本人の技術でどう作るか決め、実際に作業を進める。材料は手持ち・自分の保管先から選ぶ。保管先の材料は必要な個数を先に取り出す。",
+          z.object({
+            method: message,
+            materials: z.array(
+              z.object({ id: z.uuid(), count: z.int().positive().optional() }),
+            ),
+            waitMinutes: z
+              .int()
+              .positive()
+              .optional()
+              .describe("時間をかけて作る場合の分数"),
+          }),
+          ({ method, materials, waitMinutes }) => {
+            const missing = materials.filter(
+              (m) =>
+                !inventory.items.some(
+                  (i) => i.id === m.id && (i.count ?? 1) >= (m.count ?? 1),
+                ),
+            );
+            const take = missing.map((m) => {
+              const source = stock.find(
+                (i) => i.id === m.id && (i.count ?? 1) >= (m.count ?? 1),
+              );
+              if (!source)
+                throw new Error("使える材料と数量を指定してください");
+              return {
+                type: "move" as const,
+                item: m.id,
+                from: source.holder,
+                to: orders.actor,
+                ...((source.count ?? 1) !== (m.count ?? 1) && {
+                  count: m.count ?? 1,
+                }),
+                basis: `${proof.label}の材料として取り出す`,
+              };
+            });
+            if (take.length)
+              return {
+                goal: null,
+                endOnSuccess: false,
+                task: orderProgress(selected, method),
+                action: apply({
+                  type: "direct",
+                  text: `${proof.label}の製作に使う材料を取り出す`,
+                  operations: take,
+                }),
+              };
+            return {
+              goal: null,
+              endOnSuccess: false,
+              action: apply({
+                type: "generate",
+                ...(waitMinutes && { waitMinutes }),
+                plans: [
+                  {
+                    text: method,
+                    materials,
+                    operation: {
+                      type: "create",
+                      holder: orders.actor,
+                      label: proof.label,
+                      basis: method,
+                      ...(proof.count && { count: proof.count }),
+                    },
+                  },
+                ],
+              }),
+            };
+          },
+        );
+      }
+      const finished = inventory?.items.find(
+        (i) => i.id === made && (i.count ?? 1) >= (proof.count ?? 1),
+      );
+      if (finished && buyers.includes(proof.toId))
+        add(
+          "handoff_order",
+          "製作が確定した注文の現物を本人に差し出し、受領判断を求める。",
+          z.object({
+            text: message.describe(
+              "相手へ品を差し出す本人の言葉・身振り。受領は相手が決める。",
+            ),
+          }),
+          ({ text }) => ({
+            goal: null,
+            endOnSuccess: true,
+            action: apply({
+              type: "direct",
+              text: `${text}\n${orderStatus(selected)}`,
+              operations: [
+                {
+                  type: "move",
+                  item: finished.id,
+                  from: orders.actor,
+                  to: proof.toId,
+                  ...(finished.count !== undefined && {
+                    count: proof.count ?? 1,
+                  }),
+                  basis: selected.terms ?? selected.purpose,
+                },
+              ],
+            }),
+          }),
+        );
+    }
+    if (orders?.recent.length) {
+      add(
+        "report_order",
+        "注文主に製作・受領の確定記録を返す。一覧にない品を尋ねられたら注文主と品名で過去の記録を引く。",
+        z.union([
+          z.object({ orderId: z.enum(orders.recent.map((t) => t.id)) }),
+          z.object({ customerId: z.enum(buyers), itemLabel: message }),
+        ]),
+        (key) => {
+          const row =
+            "orderId" in key
+              ? orders.recent.find((t) => t.id === key.orderId)
+              : undefined;
+          return {
+            goal: null,
+            endOnSuccess: true,
+            ...(row && { orderRead: { id: row.id, version: row.version } }),
+            ...("itemLabel" in key && { orderLookup: key }),
+            action: {
+              command: "say",
+              text: row
+                ? orderReport(row)
+                : "その品名の製作・受領記録を確認できませんでした。",
+            },
+          };
+        },
+      );
+    }
     if (completed && !pending && recheck)
       add(
         "recheck_for_recipient",
@@ -238,7 +560,7 @@ export function npcOperations(
     } else
       add(
         "communicate",
-        "手元の情報で返事をする、尋ねる、断る、または身振りで伝える。予告だけでは調べたことにならない。",
+        "手元の情報で返事をする、尋ねる、断る、または身振りで伝える。品物の製作を引き受ける返答はaccept_orderで記帳する。予告だけでは調べたことにならない。",
         z.object({
           ...goalChoice,
           text: message,
@@ -296,22 +618,6 @@ export function npcOperations(
     );
     if (completed) offerInspection();
   }
-  if (applications.length)
-    add(
-      "decide_application",
-      "applicationsにある自分宛ての申請を受け入れるか断る。",
-      z.object({
-        ...goalChoice,
-        applicationId: z.enum(applications),
-        accept: z.boolean(),
-      }),
-      ({ goal, goalTurns, ...decision }) => ({
-        goal,
-        goalTurns,
-        action: { command: "receive", ...decision },
-        endOnSuccess: false,
-      }),
-    );
   if (truncatedItems.length)
     add(
       "read_item_text",
