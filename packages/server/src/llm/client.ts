@@ -939,7 +939,9 @@ export class LlmClient {
             throw new ResponseFormatError(
               response.content,
               false,
-              error.message,
+              role === "world-server-npc" && error instanceof z.ZodError
+                ? z.prettifyError(error)
+                : error.message,
             );
           }
         }
@@ -1368,6 +1370,8 @@ export class LlmClient {
           const deadline = responseDeadline(api === "messages");
           let received: unknown;
           let interrupted = false;
+          let contextRejection:
+            { httpStatus: number; message: string } | undefined;
           try {
             const send =
               this.transport === fetch ? generationFetch : this.transport;
@@ -1388,10 +1392,39 @@ export class LlmClient {
               throw error;
             });
             if (!response.ok) {
-              if (canFailOver) {
+              if (localNpc && response.status === 400) {
+                const rejected = z
+                  .object({
+                    error: z.object({
+                      message: z.string(),
+                      param: z.literal("input_tokens"),
+                      type: z.literal("BadRequestError"),
+                    }),
+                  })
+                  .safeParse(
+                    await response
+                      .clone()
+                      .json()
+                      .catch(() => null),
+                  );
+                if (
+                  rejected.success &&
+                  /^This model's maximum context length is \d+ tokens\./.test(
+                    rejected.data.error.message,
+                  )
+                ) {
+                  contextRejection = {
+                    httpStatus: response.status,
+                    message: rejected.data.error.message,
+                  };
+                }
+              }
+              if (canFailOver || contextRejection) {
                 await response.body?.cancel().catch(() => {});
                 throw new LocalNpcUnavailable(
-                  `ローカルNPCモデルがHTTP ${response.status}を返しました`,
+                  contextRejection
+                    ? "ローカルNPCモデルの入力がコンテキスト上限を超えました"
+                    : `ローカルNPCモデルがHTTP ${response.status}を返しました`,
                 );
               }
               const rejection = await this.ledger.reject(
@@ -1629,7 +1662,14 @@ export class LlmClient {
               await this.ledger.settle(
                 id,
                 0,
-                { error: error.message, rejection: "local-npc-unavailable" },
+                {
+                  error: error.message,
+                  rejection: "local-npc-unavailable",
+                  ...(contextRejection && {
+                    httpStatus: contextRejection.httpStatus,
+                    diagnostic: contextRejection,
+                  }),
+                },
                 Math.round(performance.now() - started),
               );
               quota.used(0);
