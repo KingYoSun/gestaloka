@@ -23396,6 +23396,23 @@ test.each(["普通の乗り物", "乗り物のNPC", "乗客が残るNPC"])(
   },
 );
 
+test("追従中のNPCが単独で移動・接触すると、相手の現在地を添えて断る", async () => {
+  const { f, owner, npc, friend, at } = await companionFixture();
+  const context = f.store.context(f.graph);
+  const message = `同行相手の${(await context.node(owner))!.text}は今「${(await context.node(f.place))!.text}」（${f.place}）にいます。あなたも同じ場所にいます。相手が移動すれば自動で一緒に移ります。単独で動くには、先に companion dismiss --target ${npc} で同行を終えてください`;
+  await f.move(2, f.place);
+  await giveTurn(f, 1);
+  for (const alone of [
+    locate(npc, f.far),
+    { command: "contact", targetId: friend },
+  ])
+    await expect(f.send(1, alone)).rejects.toMatchObject({
+      code: "COMPANION_FOLLOWING",
+      message,
+    });
+  expect(await at(npc)).toEqual([f.place]);
+});
+
 test("待機をNPC自身が読み、現地で話せるが自分からは出発しない", async () => {
   const { f, owner, npc, at, mode } = await companionFixture();
   await f.move(2, f.place);
