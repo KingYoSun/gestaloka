@@ -160,6 +160,70 @@ test("観察で提示した結果を共有グラフから読み、後の申請�
   expect(f.calls).toHaveBeenCalledTimes(1);
 });
 
+test("観察する対象が持つ品の成立時の文をGMへ渡し、登録された保管先の中身は渡さない", async () => {
+  const f = await fixture();
+  const [, maker] = f.actors as [string, string];
+  const rules = "決まり五つ。一、出発と帰還は帳面に残す。";
+  await conditionalChange(f, [
+    { type: "create", holder: maker, label: "決まり書き", basis: rules },
+  ]);
+  const item = (await readBelongings(f.store.context(f.graph), maker)).items[0]!
+    .id;
+  await conditionalChange(f, [
+    { type: "move", item, from: maker, to: f.place, basis: "入口に置く" },
+  ]);
+  const inputs: string[] = [];
+  f.calls.mockImplementation(async (id, role, messages) => {
+    expect(role).toBe("world-creation-dice");
+    inputs.push(messages.map(({ content }) => String(content)).join(" "));
+    return answer(id, {
+      ...sure,
+      observation: "入口の書面を読んだ。",
+      learningFactors: [],
+    });
+  });
+  const observe = () =>
+    f.send(0, {
+      command: "apply",
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "observe",
+        targetId: f.place,
+        text: "入口に置かれた書面を手に取って読む",
+      },
+    });
+  await observe();
+  expect(inputs[0]).toContain(rules);
+  // 同じ場所が誰かの登録した保管先になると、中身は外から読めない。
+  const commitId = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    {
+      commitId,
+      at: Date.now(),
+      changes: {
+        nodes: [],
+        revisions: [],
+        endEdges: [],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "has",
+            role: "use",
+            source: maker,
+            target: f.place,
+            period: { from: Date.now() },
+          },
+        ],
+      },
+    },
+  );
+  await observe();
+  expect(inputs[1]).not.toContain(rules);
+});
+
 test("本人が観察する対象の確定経験を資料選別からGMへ渡す", async () => {
   const f = await fixture(1);
   const actor = f.actors[0]!;
@@ -27189,5 +27253,133 @@ test("上限を超える本文は先頭だけを渡し、続きを読む操作�
     return answer(id, { operation: "pass_turn", args: { goal: null } });
   });
   await access.botPlay.tickNpcs(f.world);
+  expect(f.calls).toHaveBeenCalledTimes(2);
+});
+
+const deferredMemo = (text: string, to: string, ms = 60_000) => ({
+  command: "memo",
+  requestId: randomUUID(),
+  text,
+  participants: [to],
+  deferredUntil: new Date(Date.now() + ms).toISOString(),
+  dependencies: [],
+});
+
+test("サーバー担当NPCの手番に参加中のメモと本人宛ての申請を渡し、申請を受け入れられる", async () => {
+  const f = await fixture(2);
+  const [peer, npc] = f.actors as [string, string];
+  const joined = "受付の引き継ぎ。帳面は机の右の引き出し。";
+  const others = "支配人だけの覚え。裏口の鍵は鉢の下。";
+  const memo = (text: string, holders: string[]) => {
+    const id = randomUUID();
+    return {
+      nodes: [{ id, kind: "script" as const, type: "memo" as const, text }],
+      edges: holders.map((source) => ({
+        id: randomUUID(),
+        kind: "has" as const,
+        source,
+        target: id,
+        period: { from: 0 },
+      })),
+    };
+  };
+  const memos = [memo(joined, [peer, npc]), memo(others, [peer])];
+  const commitId = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    {
+      commitId,
+      at: 0,
+      changes: {
+        nodes: memos.flatMap(({ nodes }) => nodes),
+        edges: memos.flatMap(({ edges }) => edges),
+        revisions: [],
+        endEdges: [],
+      },
+    },
+  );
+  const request = deferredMemo("決まり書きの本文を共有します。", npc);
+  const sent = await f.send(0, request);
+  await f.send(0, { command: "contact", targetId: npc });
+  await giveTurn(f, 1);
+  await auth.operations.execute(
+    (await auth.person()).id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: npc,
+      controller: "server",
+      reason: "隔離試験の担当を切り替える",
+    },
+    { players: access.players },
+  );
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-server-npc");
+    const text = String(messages[1]!.content);
+    const input = JSON.parse(text);
+    expect(input.memos).toMatchObject([
+      {
+        text: joined,
+        participants: expect.arrayContaining(["人物0", "人物1"]),
+      },
+    ]);
+    expect(text).not.toContain(others);
+    expect(input.applications).toMatchObject([
+      { id: request.requestId, senderId: peer, text: request.text },
+    ]);
+    return answer(id, {
+      operation: "decide_application",
+      args: { goal: null, applicationId: request.requestId, accept: true },
+    });
+  });
+  await access.botPlay.tickNpcs(f.world);
+  expect(f.calls).toHaveBeenCalledOnce();
+  expect(
+    await f.store.context(f.graph).node(sent.memoId as string),
+  ).toMatchObject({ type: "memo", text: request.text });
+});
+
+test("同席者のいないサーバー担当NPCは、期限内の本人宛ての申請を一度だけ判断する", async () => {
+  const f = await fixture(2);
+  const npc = f.actors[1]!;
+  const request = deferredMemo("留守の間の言伝です。", npc);
+  const sent = await f.send(0, request);
+  const declined = await f.send(0, deferredMemo("断られる言伝です。", npc));
+  const lapsed = await f.send(
+    0,
+    deferredMemo("期限を過ぎる言伝です。", npc, 5_000),
+  );
+  await f.send(0, { command: "finish" });
+  await auth.operations.execute(
+    (await auth.person()).id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: npc,
+      controller: "server",
+      reason: "隔離試験の担当を切り替える",
+    },
+    { players: access.players },
+  );
+  f.calls.mockImplementation(async (id, role, messages) => {
+    expect(role).toBe("world-server-npc");
+    const { application } = JSON.parse(String(messages[1]!.content));
+    return answer(id, { accept: application.id === request.requestId });
+  });
+  // 期限を過ぎた申請は判断しない。残りの2件をそれぞれ一度だけ判断する。
+  const later = new BotPlay(runtime, () => new Date(Date.now() + 10_000));
+  await later.tickNpcs(f.world);
+  expect(f.calls).toHaveBeenCalledTimes(2);
+  const context = () => f.store.context(f.graph);
+  expect(await context().node(sent.memoId as string)).toMatchObject({
+    type: "memo",
+    text: request.text,
+  });
+  for (const pending of [declined, lapsed])
+    expect(await context().node(pending.memoId as string)).toBeUndefined();
+  await later.tickNpcs(f.world);
   expect(f.calls).toHaveBeenCalledTimes(2);
 });

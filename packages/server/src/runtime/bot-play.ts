@@ -96,6 +96,7 @@ import {
   readJudgmentScope,
   readItemDescription,
   readItemText,
+  turnTextLimit,
   withItemTexts,
   type DescriptionCursor,
   readInventoryContents,
@@ -1414,6 +1415,8 @@ type JudgmentScope = {
   places: string[];
   queries: string[];
   references?: string[];
+  // 観察の対象と観察者。対象が持つ品の成立時の文を資料に含める。
+  observed?: { target: string; viewer: string };
   ranks: Map<string, number>;
   scoped: boolean;
 };
@@ -2437,6 +2440,18 @@ export class BotPlay {
         [world ?? null],
       )
     ).rows;
+    // 期限内の時間差の申請で、受領者の判断がまだないもの。巡回ごとに1回だけ読む。
+    const awaiting = new Set(
+      (
+        await this.pool.query<{ key: string }>(
+          `SELECT DISTINCT a.world_id::text||r::text AS key
+           FROM play_application a, unnest(a.recipients) r
+           WHERE a.result IS NULL AND a.share IS NOT NULL AND a.deadline>$1
+             AND NOT r=ANY(a.approved) AND ($2::uuid IS NULL OR a.world_id=$2)`,
+          [this.now(), world ?? null],
+        )
+      ).rows.map(({ key }) => key),
+    );
     // サーバー担当は、プレイヤーか外部botの人物が同席している間だけ行動を選ぶ。
     const servers = new Set(assigned.map((n) => n.world_id + n.actor_id));
     for (const npc of assigned) {
@@ -2447,8 +2462,12 @@ export class BotPlay {
           !current?.data.members.some(
             (m) => !m.instant && !servers.has(npc.world_id + m.actorId),
           )
-        )
+        ) {
+          // 申請の判断はセッションの手番に属さない。同席者がいなくても期限内に判断する。
+          if (awaiting.has(npc.world_id + npc.actor_id))
+            await this.#decideApplications(npc);
           continue;
+        }
         const status = await this.status(npc.world_id, npc.actor_id);
         if ("session" in status || status.actorId !== npc.actor_id) continue;
         const requestId = derivedId(
@@ -2488,6 +2507,15 @@ export class BotPlay {
                 belongings.items,
                 this.now().getTime(),
               );
+              const memos = await this.#npcMemos(context, npc.actor_id);
+              const applications =
+                !status.receiving && awaiting.has(npc.world_id + npc.actor_id)
+                  ? await this.#awaitingApplications(
+                      npc.world_id,
+                      context,
+                      npc.actor_id,
+                    )
+                  : [];
               const member = current.data.members.find(
                 (m) => m.actorId === npc.actor_id,
               )!;
@@ -2681,6 +2709,7 @@ export class BotPlay {
                 belongings.items.flatMap((item) =>
                   item.text?.truncated ? [item.id] : [],
                 ),
+                applications.map(({ id }) => id),
               );
               const readChoice = (raw: string) => {
                 const value = parseOutput(raw);
@@ -2704,7 +2733,7 @@ export class BotPlay {
                     {
                       role: "system",
                       content:
-                        'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。目的が続いても、了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにofferIdとstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。pendingOffersにある同じ申し出は繰り返しません。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。goalには自分の現在の目的またはnullを入れます。通常の手番で新しい目的を選んだら、この手番を含め、何回の本人手番を使うかを正の整数goalTurnsで決めます。同じ目的を続けている間は、言い換えた場合もgoalTurnsを省きます。expiredGoalには期限を使い切って終了した目的が入ります。これまでに分かったことを踏まえ、次に達成したい結果が変わる場合は、新しいgoalとgoalTurnsを決めます。同じ結果を目指す目的の延長はできません。言い換えや手段だけの変更も延長にあたります。新しい目的がなければgoalをnullにして、状況に合う操作を選びます。以前からの目的に残り手番数がまだなければ、通常の手番で続けるときにgoalTurnsを決めます。受領への返答では目的を更新しません。選ぶ操作が成功すれば現在の目的を達成する場合は、その目的をgoalに入れたままcompletesGoalをtrueにします。報告で目的を達成するには、目的で求めた内容が報告に含まれ、相手に届く必要があります。求めた情報が見つからず、その経緯を伝えるだけの場合や、報告が別の目的の途中の一手の場合はcompletesGoalをfalseにします。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。出力は {"operation":"操作名","args":引数} のJSONだけ。',
+                        'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。目的が続いても、了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにofferIdとstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。pendingOffersにある同じ申し出は繰り返しません。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。goalには自分の現在の目的またはnullを入れます。通常の手番で新しい目的を選んだら、この手番を含め、何回の本人手番を使うかを正の整数goalTurnsで決めます。同じ目的を続けている間は、言い換えた場合もgoalTurnsを省きます。expiredGoalには期限を使い切って終了した目的が入ります。これまでに分かったことを踏まえ、次に達成したい結果が変わる場合は、新しいgoalとgoalTurnsを決めます。同じ結果を目指す目的の延長はできません。言い換えや手段だけの変更も延長にあたります。新しい目的がなければgoalをnullにして、状況に合う操作を選びます。以前からの目的に残り手番数がまだなければ、通常の手番で続けるときにgoalTurnsを決めます。受領への返答では目的を更新しません。選ぶ操作が成功すれば現在の目的を達成する場合は、その目的をgoalに入れたままcompletesGoalをtrueにします。報告で目的を達成するには、目的で求めた内容が報告に含まれ、相手に届く必要があります。求めた情報が見つからず、その経緯を伝えるだけの場合や、報告が別の目的の途中の一手の場合はcompletesGoalをfalseにします。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。applicationsは自分の受領を待つ申請で、decide_applicationで受け入れるか断ります。出力は {"operation":"操作名","args":引数} のJSONだけ。',
                     },
                     {
                       role: "user",
@@ -2795,6 +2824,10 @@ export class BotPlay {
                         pendingOffers,
                         settledExchanges,
                         itemText,
+                        memos: memos.length ? memos : undefined,
+                        applications: applications.length
+                          ? applications
+                          : undefined,
                         availableOperations: operations.availableOperations,
                         commandSchema: z.toJSONSchema(commands),
                       }),
@@ -2919,6 +2952,111 @@ export class BotPlay {
           error,
         );
       }
+    }
+  }
+  // 本人が参加しているメモ。新しい順に、1手番の字数の上限まで渡す。
+  async #npcMemos(context: WorldContext, actor: string) {
+    const memos = [];
+    let room = turnTextLimit;
+    for (const edge of (await context.relations(actor, "has", "out", latest))
+      .filter((edge) => !edge.role)
+      .sort((x, y) => y.period.from - x.period.from)) {
+      if (room <= 0) break;
+      const node = await context.node(edge.target);
+      if (node?.kind !== "script" || node.type !== "memo") continue;
+      memos.push({
+        id: node.id,
+        text: node.text.slice(0, room),
+        ...(node.text.length > room ? { truncated: true } : {}),
+        since: edge.period.from,
+        participants: await Promise.all(
+          (await context.relations(node.id, "has", "in", latest))
+            .filter((e) => !e.role)
+            .map(async (e) => (await context.node(e.source))?.text ?? "人物"),
+        ),
+      });
+      room -= node.text.length;
+    }
+    return memos;
+  }
+  async #awaitingApplications(
+    world: string,
+    context: WorldContext,
+    actor: string,
+  ) {
+    return (
+      await this.applications.list(this.pool, world, context, actor)
+    ).applications.flatMap(
+      ({ id, senderId, senderName, text, deadline, awaitingYou }) =>
+        awaitingYou ? [{ id, senderId, senderName, text, deadline }] : [],
+    );
+  }
+  // 同席者のいないサーバー担当が、本人宛ての申請を1件ずつ判断する。判断した申請は
+  // 受領待ちから外れるので、同じ申請には一度だけ生成する。
+  async #decideApplications(npc: {
+    world_id: string;
+    actor_id: string;
+    user_id: string;
+    assignment_id: string;
+    memory: NpcMemory | null;
+  }) {
+    const world = await this.world(npc.world_id);
+    const context = this.store.context(world.id);
+    for (const application of await this.#awaitingApplications(
+      npc.world_id,
+      context,
+      npc.actor_id,
+    )) {
+      const requestId = derivedId(
+        `npc-application:${npc.assignment_id}:${application.id}`,
+      );
+      await ExecutionBudget.run(
+        this.pool,
+        requestId,
+        async () => {
+          const self = await this.search(npc.world_id, npc.actor_id, {
+            kind: "self",
+          });
+          const read = (raw: string) =>
+            z.object({ accept: z.boolean() }).parse(parseOutput(raw));
+          const completion = await this.#ask(
+            derivedId(`${requestId}:choice`),
+            "world-server-npc",
+            [
+              {
+                role: "system",
+                content:
+                  'あなたは一人の担当人物です。applicationは、本人の受領を待つ申請です。本人の目的・性格と知っていることから、受け入れるかを決めます。他人の意図や世界の裁定を代作しません。出力は {"accept":真偽値} のJSONだけ。',
+              },
+              {
+                role: "user",
+                content: JSON.stringify({
+                  actorId: npc.actor_id,
+                  self,
+                  goal: npc.memory?.goal ?? null,
+                  application,
+                }),
+              },
+            ],
+            "default",
+            read,
+          );
+          await this.submit(
+            npc.world_id,
+            npc.actor_id,
+            {
+              command: "receive",
+              applicationId: application.id,
+              accept: read(completion.content).accept,
+              requestId,
+            },
+            npc.user_id,
+            npc.assignment_id,
+          );
+        },
+        world.id,
+        npc.user_id,
+      );
     }
   }
   async #differentNpcGoal(
@@ -9104,6 +9242,14 @@ export class BotPlay {
                   op.type === "learn" ? (op.consumeSkillIds ?? []) : [],
                 ),
               ]),
+              ...(observe
+                ? {
+                    observed: {
+                      target: observe.targetId,
+                      viewer: observe.observerId ?? actor,
+                    },
+                  }
+                : {}),
               ranks: new Map<string, number>(),
               scoped: false,
               places: (
@@ -10341,6 +10487,25 @@ export class BotPlay {
           readScoped,
         )
       : undefined;
+    // 品に書かれた内容は、成立時の持つ関係の文にある。観察の対象が持つ品は、IDで指さなくても
+    // その文が届くよう資料の対象に加える。登録された保管先の中身は外から見えないので加えない。
+    const shown = judgment?.observed
+      ? (judgmentBelongings!.get(judgment.observed.target)?.items ?? [])
+      : [];
+    if (
+      shown.length &&
+      !(
+        await context.relations(judgment!.observed!.target, "has", "in", latest)
+      ).some((edge) => edge.role === "use")
+    )
+      for (const [id, node] of await context.nodes(
+        shown.map((item) => item.id),
+        true,
+      ))
+        if (visibleTo(node, judgment!.observed!.viewer, true)) {
+          wanted.add(id);
+          nodes!.set(id, node);
+        }
     const judgmentAt = this.now().getTime();
     const stateEdges = judgment
       ? await readScoped(wanted, "status", judgmentAt)

@@ -72,6 +72,7 @@ export function npcOperations(
   followup = false,
   buyers: string[] = [],
   truncatedItems: string[] = [],
+  applications: string[] = [],
 ) {
   const operations = new Map<
     string,
@@ -295,6 +296,22 @@ export function npcOperations(
     );
     if (completed) offerInspection();
   }
+  if (applications.length)
+    add(
+      "decide_application",
+      "applicationsにある自分宛ての申請を受け入れるか断る。",
+      z.object({
+        ...goalChoice,
+        applicationId: z.enum(applications),
+        accept: z.boolean(),
+      }),
+      ({ goal, goalTurns, ...decision }) => ({
+        goal,
+        goalTurns,
+        action: { command: "receive", ...decision },
+        endOnSuccess: false,
+      }),
+    );
   if (truncatedItems.length)
     add(
       "read_item_text",
