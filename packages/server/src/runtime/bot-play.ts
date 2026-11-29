@@ -10585,10 +10585,12 @@ export class BotPlay {
       const unique = new Map(
         rows.map((row) => [row.state?.ref ?? row.id, row]),
       );
-      for (const id of semantic[index]!) {
-        if (unique.has(id)) continue;
-        unique.set(id, { id, sharedReferences: [] });
-        ranks.set(id, 1);
+      for (const hit of semantic[index]!) {
+        const row = typeof hit === "string" ? { id: hit } : hit;
+        const key = typeof hit === "string" ? hit : hit.state.ref;
+        if (unique.has(key)) continue;
+        unique.set(key, { ...row, sharedReferences: [] });
+        ranks.set(row.id, 1);
       }
       return [...unique.values()];
     });

@@ -578,9 +578,17 @@ async function fit(
   let includedHoldingNote = false;
   // Give one verified practice room after required facts even when acquisition
   // notes used both decision calls. It still has to fit the packet budget.
+  const practiceStrength = (candidate: Candidate) => {
+    const score = answers.get(candidate);
+    return score ? strength(score) : 0;
+  };
   const practice = rated
     .filter(({ candidate }) => record(candidate.evidence).confirmedAction)
-    .sort((a, b) => b.matches - a.matches)[0]?.candidate;
+    .sort(
+      (a, b) =>
+        practiceStrength(b.candidate) - practiceStrength(a.candidate) ||
+        b.matches - a.matches,
+    )[0]?.candidate;
   const ordered = rated
     .map((row) => {
       const score = answers.get(row.candidate);
