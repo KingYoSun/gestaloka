@@ -1,4 +1,7 @@
 {
+  "2.0.43": [
+    "持っていない品を search --kind subject で調べると、material.descriptionUnavailable に読めない理由が出ます。品の文面を読めるのは今の持ち主だけです。他の人に読ませるには、品を渡すか memo で共有してください。"
+  ],
   "2.0.42": [
     "現在地の描写にある物は、apply の generate に placeItem を指定して確認できます。別の言い方で指定しても、同じ物なら同じ物品IDが返ります。"
   ],
