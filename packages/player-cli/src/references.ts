@@ -40,7 +40,7 @@ export class PlayerReferences {
   private readonly db: DatabaseSync;
   constructor(path: string) {
     this.db = new DatabaseSync(path);
-    chmodSync(path, 0o600);
+    if (path !== ":memory:") chmodSync(path, 0o600);
     this.db.exec(
       "PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS refs(short TEXT PRIMARY KEY, full TEXT NOT NULL UNIQUE); CREATE TABLE IF NOT EXISTS progress(name TEXT PRIMARY KEY, cursor INTEGER NOT NULL)",
     );
