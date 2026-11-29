@@ -8,6 +8,7 @@ import {
 } from "@gestaloka/server";
 import {
   BudgetUnavailable,
+  LlmClient,
   ResponseFormatError,
   llmApiKey,
 } from "@gestaloka/server/llm";
@@ -48,6 +49,144 @@ const response = () =>
       },
     }),
   );
+
+test("ダイス専用の分解・判断・最終生成を台帳に残し、形式修復と設定切替後の再送でも結合結果を保つ", async () => {
+  const target = randomUUID(),
+    id = randomUUID(),
+    env = {
+      ...environment(),
+      OPENROUTER_API_KEY: "unused",
+      LLM_DECISION_MODEL: "fixture/decision",
+      LLM_DICE_MODEL: "meta/muse-ember",
+    };
+  const location = { eq: ["$actor.directPlaceId", "$target.directPlaceId"] };
+  const raw = {
+    states: [{ id: target, text: "帯でつなぎ止められている", while: location }],
+    useStateCandidate: "s1",
+  };
+  const replies = [{ ...raw, unexpected: true }, { states: [] }, raw];
+  const stages: string[] = [];
+  const transport = vi.fn<typeof fetch>(async (url, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (String(url).endsWith("/decisions")) {
+      stages.push("jev");
+      expect(body.state.stateCandidates).toHaveLength(2);
+      const answers = Object.fromEntries(
+        Object.keys(body.questions).map((k) => [
+          k,
+          { noul: ["s1_move", "s1_bound"].includes(k) ? 0.95 : 0.1 },
+        ]),
+      );
+      return Response.json({
+        id: randomUUID(),
+        model: body.model,
+        answers,
+        usage: { input_tokens: 20, output_tokens: 2, cost: 0.0001 },
+      });
+    }
+    expect(body.response_format).toEqual({ type: "json_object" });
+    const effort = body.reasoning?.effort;
+    stages.push(effort ?? "legacy");
+    const split = effort === "minimal";
+    if (split) expect(body.max_tokens).toBe(4096);
+    if (effort) expect(body.model).toBe("meta/muse-ember");
+    const value = split
+      ? {
+          stateCandidates: [
+            {
+              sourceSpan: "帯でつなぎ止められ",
+              stateText: "帯でつなぎ止められている",
+            },
+            { sourceSpan: "膝をついている", stateText: "膝をついている" },
+          ],
+        }
+      : effort === "max"
+        ? replies.shift()
+        : { states: [] };
+    return Response.json({
+      id: randomUUID(),
+      model: body.model,
+      choices: [
+        { message: { content: JSON.stringify(value) }, finish_reason: "stop" },
+      ],
+      usage: { prompt_tokens: 30, completion_tokens: 20, total_tokens: 50 },
+    });
+  });
+  const model = new LlmClient(databases.postgres, env, transport),
+    legacy = new LlmClient(
+      databases.postgres,
+      { ...env, LLM_DICE_MODEL: "" },
+      transport,
+    );
+  await model.ledger.setup();
+  const messages = [
+    {
+      role: "system" as const,
+      content: '状態の条件は {id:"$effect"} と $actor.directPlaceId を使える。',
+    },
+    {
+      role: "user" as const,
+      content: JSON.stringify({
+        action: "帯を留める",
+        changes: {
+          targetId: target,
+          state: "帯でつなぎ止められ、膝をついている",
+        },
+        affected: [target],
+        materials: [],
+      }),
+    },
+  ];
+  const validate = (body: string) =>
+    z.strictObject({ states: z.array(z.unknown()) }).parse(JSON.parse(body));
+  const result = await model.complete(
+    id,
+    "world-opposition-dice",
+    messages,
+    "resolution",
+    "resolution",
+    0,
+    validate,
+  );
+  expect(stages).toEqual(["minimal", "jev", "max", "max", "max"]);
+  expect(result.formatAttempts).toBe(2);
+  expect(JSON.parse(result.content)).toEqual({
+    states: [
+      {
+        id: target,
+        text: "帯でつなぎ止められている",
+        while: { all: [{ id: "$effect" }, location] },
+        commandRestrictions: ["move"],
+      },
+    ],
+  });
+  const again = await legacy.complete(
+    id,
+    "world-opposition-dice",
+    messages,
+    "resolution",
+    "resolution",
+    0,
+    validate,
+  );
+  expect(again.content).toBe(result.content);
+  expect(transport).toHaveBeenCalledTimes(5);
+  await expect(
+    legacy.complete(id, "world-opposition-dice", [
+      messages[0]!,
+      { role: "user", content: "{}" },
+    ]),
+  ).rejects.toThrow("異なる要求");
+  const oldId = randomUUID();
+  const old = await legacy.complete(oldId, "world-opposition-dice", messages);
+  expect(
+    (await model.complete(oldId, "world-opposition-dice", messages)).content,
+  ).toBe(old.content);
+  expect(stages).toEqual(["minimal", "jev", "max", "max", "max", "legacy"]);
+  for (const role of ["world-update", "world-commit"])
+    await model.complete(randomUUID(), role, messages, "resolution");
+  expect(stages.slice(6)).toEqual(["legacy", "legacy"]);
+});
 
 test("OpenRouter Decisionsの400応答を呼び出しごとに台帳へ保存する", async () => {
   const cases = [
