@@ -19692,6 +19692,48 @@ test("技能枠が満杯でも元技能を本人が選んだときだけ作成�
   });
 });
 
+test("元技能の指定がない習得でも、GMが置き換えと判断した本人の技能を成功時に消費する", async () => {
+  const f = await fixture(2);
+  const actor = f.actors[0]!,
+    other = f.actors[1]!;
+  const skill = (person: string, text: string) => ({
+    type: "learn",
+    person,
+    text,
+    basis: "これまでの明かりを同じ枠で書き換える",
+  });
+  await f.apply([
+    skill(actor, "指先の明かり"),
+    skill(actor, "家事"),
+    skill(other, "測量"),
+  ]);
+  const list = (person: string) =>
+    readBelongings(f.store.context(f.graph), person);
+  const own = (await list(actor)).skills;
+  const light = own.find((s) => s.text === "指先の明かり")!.id,
+    chores = own.find((s) => s.text === "家事")!.id;
+  const foreign = (await list(other)).skills[0]!.id;
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { ...sure, replacedSkillIds: [light, foreign, randomUUID()] }),
+  );
+  const won = await f.send(0, {
+    requestId: randomUUID(),
+    command: "update",
+    text: "明かりを数歩先まで届くものに書き換える",
+    operations: [skill(actor, "数歩先まで届く指先の明かり")],
+    dependencies: [],
+  });
+  expect(won.outcome).toMatchObject({
+    success: true,
+    setting: { replacedSkills: [{ id: light }] },
+  });
+  expect((await list(actor)).skills.map((s) => s.text).sort()).toEqual(
+    ["家事", "数歩先まで届く指先の明かり"].sort(),
+  );
+  expect((await list(actor)).skills.map((s) => s.id)).toContain(chores);
+  expect((await list(other)).skills.map((s) => s.id)).toEqual([foreign]);
+});
+
 test("説明式の抽選は手番が進んでも確定済みの結果を再送で取り直せる", async () => {
   const f = await fixture(1);
   const actor = f.actors[0]!;
@@ -23396,6 +23438,23 @@ test.each(["普通の乗り物", "乗り物のNPC", "乗客が残るNPC"])(
     expect(await at(npc)).toEqual([f.place]);
   },
 );
+
+test("追従中のNPCが単独で移動・接触すると、相手の現在地を添えて断る", async () => {
+  const { f, owner, npc, friend, at } = await companionFixture();
+  const context = f.store.context(f.graph);
+  const message = `同行相手の${(await context.node(owner))!.text}は今「${(await context.node(f.place))!.text}」（${f.place}）にいます。あなたも同じ場所にいます。相手が移動すれば自動で一緒に移ります。単独で動くには、先に companion dismiss --target ${npc} で同行を終えてください`;
+  await f.move(2, f.place);
+  await giveTurn(f, 1);
+  for (const alone of [
+    locate(npc, f.far),
+    { command: "contact", targetId: friend },
+  ])
+    await expect(f.send(1, alone)).rejects.toMatchObject({
+      code: "COMPANION_FOLLOWING",
+      message,
+    });
+  expect(await at(npc)).toEqual([f.place]);
+});
 
 test("待機をNPC自身が読み、現地で話せるが自分からは出発しない", async () => {
   const { f, owner, npc, at, mode } = await companionFixture();
