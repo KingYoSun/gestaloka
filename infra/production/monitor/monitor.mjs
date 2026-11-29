@@ -76,7 +76,8 @@ async function deliver(body) {
   await r.body?.cancel();
   if (!r.ok) throw new Error(`webhook HTTP ${r.status}`);
 }
-const outbox = read(`state/outbox-${mode}.json`, []);
+const outboxFile = `state/outbox-${mode}.json`;
+const outbox = read(outboxFile, []);
 async function notify(kind, summary, details) {
   const body = {
     event: "gestaloka.monitor",
@@ -100,7 +101,7 @@ async function flush() {
       kept.push(body);
     }
   }
-  write(`state/outbox-${mode}.json`, kept.slice(-50));
+  write(outboxFile, kept.slice(-50));
 }
 
 // ---- 管理MCP ----
@@ -286,6 +287,22 @@ async function critical() {
 }
 
 // ---- play: 止まった手番と参加生成 ----
+function pendingJoinCall(id) {
+  return sql(
+    `
+    SELECT c.id AS "callId", c.created_at AS "reservedAt", c.reserved_nano::text AS "reservedNanoUsd",
+      op.created_at AS "receivedAt", op.id AS "operationId", op.commit_id AS "commitId"
+    FROM world_join j JOIN world_operation op ON op.id=j.operation_id
+    JOIN llm_call c ON c.response_id=j.id
+    WHERE j.id=:'join_id'::uuid AND j.state<>'ready' AND op.state<>'complete'
+      AND c.state='pending' AND coalesce(c.response#>>'{diagnostic,type}','')<>'format'
+      AND (c.operation_id=op.id OR c.request->>'operationId'=op.id::text)
+    ORDER BY c.created_at,c.id LIMIT 1`,
+    "-v",
+    `join_id=${id}`,
+  )[0];
+}
+
 function historicalJoinStop(id, startedAt) {
   // 新しく受け付けた要求には開始前の履歴がない。
   const old = sql(
@@ -450,8 +467,29 @@ async function play() {
         )
           continue;
         const key = `${kind}:${job.id}`;
-        if (state.jobs[key]?.notified) continue;
         if (kind === "join") {
+          const call = pendingJoinCall(job.id);
+          if (call) {
+            if (state.jobs[key]?.uncertainCallId !== call.callId) {
+              if (!outbox.some((body) => body.details?.callId === call.callId))
+                await notify(
+                  "job",
+                  "参加生成が応答未確定のLLM呼び出しで止まっています。個別復旧の手順で確認してください。",
+                  {
+                    kind,
+                    worldId: world,
+                    jobId: job.id,
+                    errorCode: "LLM_RESULT_UNCERTAIN",
+                    ...call,
+                    ageMinutes: Math.floor(
+                      (now - new Date(call.reservedAt)) / 60000,
+                    ),
+                  },
+                );
+              state.jobs[key] = { tries: 0, uncertainCallId: call.callId };
+            }
+            continue;
+          }
           if (Object.hasOwn(baseline.previousStops, job.id)) continue;
           // 受付時刻では停止を証明できない。停止・中断した実行の終了時刻で判定する。
           const evidence =
@@ -465,6 +503,7 @@ async function play() {
             continue;
           }
         }
+        if (state.jobs[key]?.notified) continue;
         const record = (state.jobs[key] ??= { tries: 0 });
         if (record.tries >= 2) {
           // startedAt は直近の実行時刻。参加の受付時刻は通知時に同じ要求から読む。
@@ -689,6 +728,9 @@ try {
   }
   process.exitCode = 1;
 } finally {
-  if (!dry) write(stateFile, state);
+  if (!dry) {
+    if (outbox.length) write(outboxFile, outbox);
+    write(stateFile, state);
+  }
   await flush();
 }
