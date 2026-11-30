@@ -1,0 +1,193 @@
+# NPC動作システムのフロー
+
+サーバーが動かすNPCの一手が、起こされてから世界に確定するまでを、全体・起床・実行・判断・確定の5つの図で追う。
+
+## 1. 何が共通なのか
+
+**サーバーが動かすNPCは、担当NPCと出現個体の2種類である。** 担当NPCは `bot_npc` に登録され、担当（`controller`）が `server` の人物で、タスク・記憶帳・行動指針・実行記録を持つ。出現個体はセッションの同席者として現れた個体で、登録もタスクも記憶帳も持たない。担当が `bot` の人物は外部Botが操作し、このフローを通らない。
+
+```mermaid
+flowchart LR
+    loop["ワーカーの1秒ごとの巡回"] --> tick["tickNpcs"]
+    tick --> instantTurn["出現個体の手番"]
+    tick --> due["実行予定が来た担当NPC"]
+    due --> run["担当NPCの一回の実行"]
+    instantTurn --> model["world-server-npc の判断"]
+    run --> model
+    model --> local{"専用モデルの設定があるか"}
+    local -->|ある| npcModel["ローカルの専用モデル"]
+    local -->|ない| lower["下位モデル"]
+    npcModel -->|接続失敗・HTTPエラー・受信断・入力長超過| fallback["切り替え先のモデル"]
+    run --> submit["BotPlay.submit で確定"]
+    instantTurn --> finish["出現個体の手番の確定"]
+```
+
+| 対象             | 担当NPC                                                                    | 出現個体                           |
+| ---------------- | -------------------------------------------------------------------------- | ---------------------------------- |
+| 動くきっかけ     | 実行予定（`bot_npc.work_due`）が来たとき                                   | セッションの手番が自分に回ったとき |
+| 動ける場面       | 外部の同席者がいる手番、時間差の受領、実行可能なタスクがあるときの単独作業 | 出現した場所の同席者が一巡するごと |
+| 手番をまたぐ記録 | タスク、記憶帳、行動指針、実行記録、確認依頼                               | セッションの同席者情報と履歴       |
+| 確定の経路       | 通常のプレイ操作と同じ `BotPlay.submit`                                    | 専用の `#finishInstantTurn`        |
+| 判断の呼び出し名 | `world-server-npc`                                                         | `world-server-npc`                 |
+
+この2種類で共通しているのは、**ワーカーの同じ巡回から起動し、同じ呼び出し名でモデルに一手を選ばせ、同じ規則でモデルを振り分けること**である。入力の組み立て、選べる操作、確定の手順は別になっている。[巡回](../apps/worker/src/play-loop.ts#L67)・[tickNpcs](../packages/server/src/runtime/bot-play.ts#L2458)・[モデルの振り分け](../packages/server/src/llm/client.ts#L819)
+
+モデルの振り分けは呼び出し名だけで決まる。`LLM_NPC_MODEL` があれば `world-server-npc` の呼び出しはすべて専用モデルへ送り、人物ごとの指定はない。切り替え先（`LLM_NPC_FALLBACK_MODEL`）へ送るのは、専用モデルへの接続失敗、HTTPエラー、受信断、入力長超過のときだけで、同じ判断には一度だけ使う。専用モデルの失敗は0で精算して保存するので、同じ要求の再送でも切り替え先の結果を返す。NPCの再依頼判定（`world-npc-recheck-request`）と発言の比較（`world-npc-history`）は別の呼び出し名で、専用モデルを使わない。[切り替え](../packages/server/src/llm/client.ts#L886)・[専用モデルの設定](../packages/server/src/llm/client.ts#L1005)・[失敗の判定](../packages/server/src/llm/client.ts#L1383)
+
+## 2. 担当NPCが起こされるまで
+
+```mermaid
+flowchart TD
+    turn["手番の交代・同席者の出入り"] --> wake["実行予定を今にする"]
+    application["本人宛ての受領依頼"] --> wake
+    assigned["担当の切り替え・行動指針の改訂"] --> wake
+    operator["運営のタスク登録・回答"] --> wake
+    receipt["受領の結果・品の到着"] --> ready["待機中のタスクを実行可能にする"]
+    met["待つ相手との同席"] --> ready
+    ready --> wake
+    time["タスクの指定時刻"] --> release["実行権を返すときに次の予定へ入れる"]
+    wake --> due["巡回が期限の来た人物を最大32人読む"]
+    release --> due
+    due --> claim["5分の実行権を取る"]
+```
+
+起こす処理は出来事を保存するトランザクションで `bot_npc.work_due` を早めるだけである。同じ人物に通知が重なっても、次の一回の実行にまとまる。実行権（`work_claim`・`work_until`）を取った実行が5分以内に返さなければ、次の巡回が同じ人物を取り直す。[起床](../packages/server/src/runtime/npc-orchestrator.ts#L234)・[期限の来た人物](../packages/server/src/runtime/npc-orchestrator.ts#L244)・[実行権](../packages/server/src/runtime/npc-orchestrator.ts#L255)
+
+| きっかけ                   | 起こす対象と、同時に変わるタスク                                                                                                                                                                                                                                             |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 手番の交代・同席者の出入り | 手番の合図を送る相手のうち、担当NPCを起こす。[合図](../packages/server/src/runtime/bot-play.ts#L844)                                                                                                                                                                         |
+| 本人宛ての受領依頼         | 依頼の宛先を起こす。[受領依頼](../packages/server/src/runtime/play-applications.ts#L234)                                                                                                                                                                                     |
+| 受領の結果                 | その依頼の受領を待つタスクを実行可能にして、持ち主を起こす。注文の受領なら注文の記録に結果を書き、現物が渡っていれば完了にする。[手番内の受領](../packages/server/src/runtime/bot-play.ts#L5874)・[時間差の受領](../packages/server/src/runtime/play-applications.ts#L296)   |
+| 品の到着                   | 到着を待つタスクを実行可能にして、注文の記録に製作の結果を書く。[到着](../packages/server/src/runtime/bot-play.ts#L6714)                                                                                                                                                     |
+| 待つ相手との同席           | 同席が変わったセッションで、接触を待つタスクのうち相手が同席しているものを実行可能にする。セッションの `wakeRevision` も進む。[同席の反映](../packages/server/src/runtime/bot-play.ts#L4662)・[再開](../packages/server/src/runtime/npc-orchestrator.ts#L392)                |
+| 運営のタスク登録・回答     | 登録・進行したタスクの持ち主を起こす。相談に回答すると、その相談を待つ元のタスクが実行可能になる。[運営の操作](../packages/server/src/runtime/npc-orchestrator.ts#L540)                                                                                                      |
+| 担当の切り替え・指針の改訂 | 担当を `server` にした人物と、行動指針を改訂した人物を起こす。[担当](../packages/server/src/http/operations.ts#L1176)・[指針](../packages/server/src/runtime/npc-orchestrator.ts#L776)                                                                                       |
+| タスクの確定・手動待ち     | タスクの変更を確定した人物と、単独作業を手動待ちにした人物を起こす。[確定後](../packages/server/src/runtime/npc-orchestrator.ts#L1165)・[手動待ち](../packages/server/src/runtime/npc-orchestrator.ts#L1252)                                                                 |
+| タスクの指定時刻           | 実行権を返すとき、本人のタスクの最も早い指定時刻を次の実行予定に入れる。実行の冒頭で、時刻の来たタスクを実行可能にする。[実行権の返却](../packages/server/src/runtime/npc-orchestrator.ts#L267)・[時刻の来たタスク](../packages/server/src/runtime/npc-orchestrator.ts#L301) |
+| 実行の失敗・停止           | 実行が例外で終わったとき、または配備の受付停止中に終わったときは、実行予定を今に戻して次の巡回でやり直す。[巡回側の扱い](../packages/server/src/runtime/bot-play.ts#L2484)                                                                                                   |
+
+## 3. 担当NPCの一回の実行
+
+```mermaid
+flowchart TD
+    start["実行権を取った人物"] --> saved{"保存済みで未確定の操作があるか"}
+    saved -->|ある| resend["同じ操作を再送して終了"]
+    saved -->|ない| receipt{"時間差の受領依頼があるか"}
+    receipt -->|ある| accept["承認か却下を判断して確定"]
+    accept -->|確定した| stop["終了"]
+    accept -->|拒否された| session
+    receipt -->|ない| session{"セッションに参加しているか"}
+    session -->|いない・実行可能なタスクなし| stop
+    session -->|いない・実行可能なタスクあり| open["start で単独のセッションを開く"]
+    session -->|いる| alone{"外部の同席者がいるか"}
+    alone -->|いない・単独作業のセッションで用件が尽きた| close["finish で閉じる"]
+    alone -->|いない・実行可能なタスクあり| errand["単独で用件を進める手番"]
+    alone -->|いない・ほかの担当NPCだけ| stop
+    alone -->|いる| myturn{"本人の手番か"}
+    errand --> myturn
+    myturn -->|いいえ| stop
+    myturn -->|はい| decide["判断して確定"]
+```
+
+1. **保存済みの操作を先に片付ける。** 要求IDと操作は送信前に実行記録（`npc_task_step`）へ保存する。未確定の記録が残っていれば、判断をやり直さずに同じ操作を再送する。担当・行動指針・手番が変わって受け付けられなければ記録を破棄して通常の実行に進み、それ以外の拒否なら単独作業を手動待ちにして終える。[再送](../packages/server/src/runtime/bot-play.ts#L2559)・[保存](../packages/server/src/runtime/npc-orchestrator.ts#L831)
+2. **時間差の受領は手番によらず判断する。** 受領判断中でなければ、本人宛ての期限内の依頼を1件読み、申請文、本人の説明、行動指針、送り主に関わる記憶から承認か却下を選ぶ。確定が拒否された場合は、同じ実行で本人の手番の処理に進む。[受領](../packages/server/src/runtime/bot-play.ts#L2595)
+3. **単独かどうかを決める。** 出現個体を除く同席者がいなければ単独とする。同席者が全員サーバー担当NPCのときは、単独でも外部の同席者ありでもないので、何もせず終える。[同席者の判定](../packages/server/src/runtime/bot-play.ts#L2668)
+4. **単独作業のセッションを開閉する。** セッションに参加しておらず実行可能なタスクがあれば `start` で開く。単独作業のセッションで実行可能なタスクが尽き、受領判断中でもなければ `finish` で閉じる。どちらも判断を求めない。[開閉](../packages/server/src/runtime/bot-play.ts#L2694)
+5. **本人の手番でだけ判断する。** 外部の同席者がいる手番か、単独で実行可能なタスクがある手番で、手番が本人に回っているときに判断へ進む。要求IDは本人の最新の実行記録から作るので、どの操作が確定しても次の判断は別の要求になる。[手番の確認](../packages/server/src/runtime/bot-play.ts#L2723)
+6. **判断を求めずに確定する場合がある。** 読んだ実行記録が1手番の操作回数の上限に達し、すべて今の手番のものなら手番を渡す。単独作業で注文の品が製作済みなら、注文主との接触を待つ進捗を添えて `finish` する。[上限と引き渡し待ち](../packages/server/src/runtime/bot-play.ts#L2748)
+
+## 4. 判断の入力と選べる操作
+
+```mermaid
+flowchart TD
+    kind{"手番の種類"} -->|外部の同席者がいる| normal["通常の手番"]
+    kind -->|単独で実行可能なタスクあり| errand["単独で用件を進める手番"]
+    kind -->|受領判断中| receiving["受領の返答と一度のコメント"]
+    normal --> order{"相手が直近の注文主で発言があるか"}
+    order -->|ある| reply["注文への返答を先に選ばせる"]
+    reply -->|返答用の操作を選んだ| chosen["選んだ操作"]
+    reply -->|ほかの行動| choice["一手の選択"]
+    order -->|ない| choice
+    errand --> choice
+    receiving --> choice
+    choice -->|記憶の照会を返した| recall["照会結果を添えて選び直す"]
+    choice -->|品の続きを読む| item["読んだ本文を添えて選び直す"]
+    recall --> chosen
+    item --> chosen
+    choice --> chosen
+```
+
+| 入力の項目                             | 取り方                                                                                                                         | 条件によって変わるところ                                                                                                                                                                                                |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 本人と周囲（`self`・`nearby`）         | 通常の本人検索と周囲の検索の結果。手持ちの品には読める本文を付ける。                                                           | 本文が長い品は切り詰め、`read_item_text` で続きを読める。[検索](../packages/server/src/runtime/bot-play.ts#L2783)                                                                                                       |
+| 履歴（`history`・`sinceLastTurn`）     | 本人に届いたシーンの履歴と、前回の公開行動より後に届いた発言・結果・参加者の増減。                                             | 同じ話者の同じ内容の発言は、発言の比較で `repeatOf` に置き換える。比較結果は `bot_npc.memory` に保存して再利用する。[比較](../packages/server/src/runtime/npc-history.ts#L20)                                           |
+| 実行記録（`recentWork`）               | 本人が確定した最近の操作と結果を、手番をまたいで1手番の操作回数の上限と同じ件数だけ渡す。                                      | 結果は場面の長さによらない大きさに絞る。今の手番で済ませた操作に `thisTurn` を付ける。[実行記録](../packages/server/src/runtime/bot-play.ts#L3172)・[読み取り](../packages/server/src/runtime/npc-orchestrator.ts#L813) |
+| タスク（`tasks`）                      | 実行可能なタスクの先頭1件を `selected` に、ほかの実行可能・待機中のタスクを8件まで `items` に入れる。                          | 単独で用件を進める手番では `selected` がこの手番で進める用件になる。[タスクの文脈](../packages/server/src/runtime/npc-orchestrator.ts#L319)                                                                             |
+| 行動指針（`guidelines`）               | 実行権を取ったときに読んだ指針と版。                                                                                           | 確定までに版が変わると、その判断は確定できない。                                                                                                                                                                        |
+| 記憶帳（`privateMemory`）              | 本人、同席者、いる場所、選ばれたタスクとその相手に結び付く項目を8件まで。                                                      | NPCが `{recall:…}` を返すと、照会した項目を添えて選び直させる。[記憶の読み取り](../packages/server/src/runtime/npc-orchestrator.ts#L664)                                                                                |
+| 注文（`orders`・`customerStatements`） | 同席する相手ごとの直近の注文と、今回届いた相手の発言の参照番号。                                                               | 以前の品は相手と品名で索引から引く。[注文の読み取り](../packages/server/src/runtime/npc-orchestrator.ts#L331)                                                                                                           |
+| 確認依頼（`task`・`completedWork`）    | 相手のために引き受けた確認（`bot_npc.memory` の `pending`）と、報告済みの確認（`completed`）。相手が同席しているときだけ渡す。 | 確認を終えた直後は、読んだ資料を添えて報告を選ばせる。報告後に見える範囲が変わったか、相手が再依頼したときに再確認を選べる。[確認依頼](../packages/server/src/runtime/bot-play.ts#L2896)                                |
+| 売買・メモ                             | 未決の申し出、成立済みの交換、本人が参加しているメモ。                                                                         | メモは新しい順に1手番の字数の上限まで。[メモ](../packages/server/src/runtime/bot-play.ts#L3436)                                                                                                                         |
+
+会話の目的（目的の文、残り手番数、期限切れの目的）は入力に入れず、応答からも読まない。手番をまたいで続く用件はタスクで、場面ごとの優先は行動指針で表す。
+
+| 操作                              | 選べる条件                                                     | 確定する内容                                                           |
+| --------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `communicate`                     | 報告中の確認がなく、単独で用件を進める手番でもない             | 発言または身振り。相手を指定して手番を回せる。                         |
+| `pass_turn`                       | 受領判断中でない                                               | 手番を渡す。                                                           |
+| `inspect_and_reply`               | 同席者がいて、報告中の確認がない                               | 検索を実行し、結果を確認依頼として保存する。                           |
+| `report_and_pass`                 | 報告中の確認がある                                             | 確認結果を相手に伝えて手番を渡す。相手の履歴に載ると確認依頼を閉じる。 |
+| `recheck_for_recipient`           | 報告済みの確認があり、見える範囲が変わったか、相手が再依頼した | 同じ相手のために最新の結果を調べる。                                   |
+| `accept_order`                    | 今回届いた相手の発言がある                                     | 受諾の返答と注文のタスクを同じ確定で保存する。                         |
+| `craft_order`                     | 選ばれたタスクが実行可能な注文で、未製作                       | 保管先から材料を取り出すか、製作を申請する。                           |
+| `handoff_order`                   | 製作済みの現物を持ち、注文主が同席                             | 現物を差し出し、受領判断を求める。                                     |
+| `report_order`                    | 同席する相手の注文がある                                       | 注文の確定記録から返答を組み立てる。                                   |
+| `offer_exchange`・`oppose_person` | 同席者がいる                                                   | 会話で合意した交換の申し出、または対抗行動の申請。                     |
+| `read_item_text`                  | 切り詰めた本文を持つ品がある                                   | 世界は変えず、続きを読んで選び直す。                                   |
+| `world_command`                   | 常に選べる                                                     | プレイ操作を直接指定する。受領判断中は受領の返答と一度のコメントだけ。 |
+
+操作の一覧とモデルへ示す引数の形、応答の読み取りは同じ表から作る。どの操作もプレイ操作の形に直し、通常の検証を通す。[操作の表](../packages/server/src/runtime/npc-work.ts#L169)・[応答の読み取り](../packages/server/src/runtime/bot-play.ts#L3035)
+
+**単独で用件を進める手番は判断を絞る。** `communicate` は選べない。確定できるのは、選ばれたタスクの進捗（続行、待機、完了、取消、運営への相談、子タスクの作成）を `work.task` に添えた操作だけである。進捗のない応答、選ばれていないタスクを進める応答、条件のない待機、手番を渡すだけの続行は、読み取りの誤りとして選び直させる。[進捗の検査](../packages/server/src/runtime/bot-play.ts#L3060)
+
+**失敗したときは追加の判断をせずに手番を渡す。** 呼び出し回数の上限に達したとき、確定を断られたときは、受領判断中なら却下、それ以外は `end-turn` を確定する。担当・指針・手番の変化による拒否と判断の失敗は、同じ手番で3回続くまで次の巡回で選び直す。3回目で手番を渡す。単独作業で選ばれたタスクの進捗が確定しなかったときは、そのタスクが手動待ちに移る。[失敗時の扱い](../packages/server/src/runtime/bot-play.ts#L3380)
+
+## 5. 確定と記帳
+
+```mermaid
+flowchart TD
+    chosen["選んだ操作と記帳"] --> step["実行記録に要求IDと操作を保存"]
+    step --> submit["BotPlay.submit"]
+    submit --> check{"手番・同席の版・担当・実行権・指針の版・タスクの版が判断時と同じか"}
+    check -->|違う| reject["拒否して実行記録を破棄"]
+    check -->|同じ| rules["通常のプレイ操作として検証・確定"]
+    rules --> book["同じトランザクションでタスク・記憶帳・注文の記録を更新"]
+    book --> outcome["実行記録に結果を書く"]
+    outcome --> events["待機条件に応じて次の出来事を待つ"]
+```
+
+- 推論中はDBトランザクションを持たない。確定時に、判断した手番、同席が変わった回数（`wakeRevision`）、担当の割り当て、実行権、行動指針の版、選んだタスクの版を照合する。合わなければ `NPC_CHOICE_EXPIRED`・`NPC_CONTROLLER_CHANGED`・`NPC_WORK_CHANGED` で拒否する。[手番と版の照合](../packages/server/src/runtime/bot-play.ts#L16398)・[担当・指針・タスクの照合](../packages/server/src/runtime/npc-orchestrator.ts#L898)
+- 所持、移動、SP、承認の制約は、プレイヤーの操作と同じ検証で確かめる。NPC専用の確定経路はない。
+- タスクの変更は操作の確定と同じトランザクションで保存する。待機には条件（受領、到着、接触、相談、子タスク、時刻、手動）が付き、該当する出来事が図2の経路でタスクを実行可能に戻す。待つ相手が操作の後に同席していれば、待たずに実行可能のまま続ける。完了の記帳は、品物を渡す用件なら現物が受取人へ移った記録で裏付ける。裏付けがなければ完了にせず、手動待ちにする。単独作業で続行を記帳した操作が失敗したか、手番を渡しただけのときも手動待ちにする。[記帳](../packages/server/src/runtime/npc-orchestrator.ts#L960)・[完了の裏付け](../packages/server/src/runtime/npc-orchestrator.ts#L1168)
+- 記憶帳への記帳（`work.remember`）は、観測・伝聞なら本人に届いた記録のIDを要求する。記憶帳の記述は本人の認識として扱い、共有グラフの出来事や関係は通常の確定で保存する。[情報源の確認](../packages/server/src/runtime/npc-orchestrator.ts#L941)
+- 運営への相談は相談のタスクを作り、元のタスクを相談待ちにする。ワーカーに通知先が設定されていれば、未回答の相談IDと世界IDを通知する。[相談の通知](../packages/server/src/runtime/npc-orchestrator.ts#L1217)
+
+## 6. 出現個体の手番
+
+出現個体は、通常の同席者の順が先頭へ戻るごとに、同席者の人数までを前回の続きから順に動く。巡回は、手番が出現個体に回っていて、受領判断中でも待機中でもないセッションを読み、個体ごとに一手を選ばせる。[手番の順](../packages/server/src/runtime/bot-play.ts#L4995)・[巡回](../packages/server/src/runtime/bot-play.ts#L2460)
+
+入力は個体の名前・説明・数、持ち物と状態、受領できる交換、未決の申し出、その場にある対象ごとに選んだ状態、同席するほかの個体、本人に届いた履歴である。選べるのは行動文と外界への作用、立ち去り、会話で合意した交換の申し出、手番を終えることである。作用の成否はサーバーが判定する。判断や確定ができなかったときは、エラーを記録して手番を終える。[入力と選択](../packages/server/src/runtime/bot-play.ts#L4346)・[確定](../packages/server/src/runtime/bot-play.ts#L4437)・[失敗時](../packages/server/src/runtime/bot-play.ts#L4284)
+
+## 7. 動作が変わったときの照合先
+
+NPCの一手が期待と違うときは、起床、実行の分岐、判断の入力、応答、確定の順に照合すると、どこで差が生じたかを区別できる。
+
+| 観測点             | 読む記録                                                                                                                                |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| 起床               | `bot_npc` の `work_due`・`work_claim`・`work_until`、`npc_task` の `state`・`wait`・`next_at`・`evidence`                               |
+| 判断の入力と応答   | `llm_call` のうち `request->>'role'` が `world-server-npc` の行。専用モデルの失敗は `response->>'rejection'` が `local-npc-unavailable` |
+| 選んだ操作と結果   | `npc_task_step` の `input`・`choice`・`result`・`outcome`・`turn`                                                                       |
+| 手番をまたぐ記録   | `npc_task`、`npc_memory`、`bot_npc` の `guidelines`・`guidelines_version`・`memory`                                                     |
+| 同席者に届いた内容 | `bot_chat` と `bot_session`                                                                                                             |
+
+設計の判断と受入条件は [ADR-098](adr/ADR-098-npc-task-orchestration.md) にある。実行経路は[結合試験](../tests/integration/bot-play.test.ts)、モデルの振り分けは[モデル呼び出しの試験](../tests/integration/llm.test.ts)で確かめる。
