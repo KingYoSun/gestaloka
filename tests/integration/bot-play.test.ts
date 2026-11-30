@@ -15787,6 +15787,74 @@ test("通常手番のCLIは本人が受理された直近10発言を再起動後
   }
 }, 60000);
 
+test("同じ場所の別セッションを、プレイ操作の応答と周囲の検索に上限つきで示す", async () => {
+  const f = await fixture(8);
+  const [viewer, host, traveler, hidden] = f.actors;
+  const say = (i: number) =>
+    f.send(i, { command: "say", text: "あたりを見回す。" });
+  const here = (result: { sessionsHere?: unknown }) =>
+    result.sessionsHere as {
+      sessions: { sessionId: string; members: unknown[]; more: boolean }[];
+      more: boolean;
+    };
+  const sessionOf = async (i: number) => (await f.status(i)).sessionId;
+  // 広場には本人のほかに6人がいて、全員が別々のセッションで遊んでいる。
+  const crowded = await say(0);
+  expect(crowded.sessionsHere).toMatchObject({
+    more: true,
+    message: expect.stringContaining("contact --target"),
+  });
+  expect(here(crowded).sessions).toHaveLength(5);
+  const [location] = await locationRecords(f.store.context(f.graph), hidden!);
+  await isolated.databases.postgres.query(
+    "INSERT INTO bot_stealth(world_id,actor_id,id,place_id,discovered) VALUES($1,$2,$3,$4,$5)",
+    [f.world, hidden, location!.id, f.place, []],
+  );
+  const unseen = await say(0);
+  expect(here(unseen).more).toBe(false);
+  expect(JSON.stringify(unseen.sessionsHere)).not.toContain(hidden);
+  await isolated.databases.postgres.query(
+    "DELETE FROM bot_stealth WHERE world_id=$1 AND actor_id=$2",
+    [f.world, hidden],
+  );
+  for (const i of [3, 4, 5, 6, 7])
+    await f.send(i, { command: "contact", targetId: host });
+  const gathered = await say(0);
+  expect(gathered.sessionsHere).toMatchObject({
+    sessions: [{ sessionId: await sessionOf(1), more: true }],
+    more: false,
+  });
+  expect(here(gathered).sessions[0]!.members).toHaveLength(5);
+  // 後から来た人には移動の応答で、先にいた人には次の操作の応答で伝わる。
+  const arrived = await f.send(2, locate(traveler!, f.place));
+  expect(here(arrived).sessions).toHaveLength(2);
+  expect(here(arrived).sessions).toEqual(
+    expect.arrayContaining([
+      {
+        sessionId: await sessionOf(0),
+        members: [{ actorId: viewer, name: "人物0" }],
+        more: false,
+      },
+    ]),
+  );
+  const noticed = await f.send(0, {
+    command: "search",
+    query: { kind: "surroundings" },
+  });
+  expect(JSON.stringify(noticed.sessionsHere)).toContain(traveler);
+  expect(noticed.material).toMatchObject({
+    subjects: expect.arrayContaining([
+      expect.objectContaining({
+        id: traveler,
+        otherSessionId: await sessionOf(2),
+      }),
+    ]),
+  });
+  const joined = await f.send(0, { command: "contact", targetId: traveler });
+  expect(JSON.stringify(joined.sessionsHere)).not.toContain(traveler);
+  expect(here(joined).sessions).toHaveLength(1);
+});
+
 test("表示先は接触前後の実際の履歴と対応し、CLIは新着0件と履歴0件を区別する", async () => {
   const f = await fixture();
   const [speaker, listener, elsewhere] = f.actors;

@@ -50,6 +50,7 @@ const Material = z.object({
         id: z.string(),
         text: z.string(),
         contactAvailable: z.boolean(),
+        otherSessionId: z.string().optional(),
       }),
     )
     .optional(),
@@ -341,7 +342,10 @@ function PersonalMaterial({
           className="flex items-center justify-between gap-3 py-2"
           key={x.id}
         >
-          <span>{x.text}</span>
+          <span>
+            {x.text}
+            {x.otherSessionId && "（別のセッション）"}
+          </span>
           {x.contactAvailable && (
             <Button disabled={disabled} onClick={() => contact(x.id)}>
               会話に合流する
@@ -520,6 +524,14 @@ export function BotSession({
       pendingFor: z.array(z.object({ actorId: z.string(), name: z.string() })),
     })
     .safeParse(mutation.data?.resultAudience).data;
+  const sessionsHere = z
+    .object({
+      sessions: z.array(
+        z.object({ members: z.array(z.object({ name: z.string() })) }),
+      ),
+      message: z.string(),
+    })
+    .safeParse(mutation.data?.sessionsHere).data;
   const feedback = (
     <>
       {mutation.error && <Problem error={mutation.error} />}
@@ -544,6 +556,15 @@ export function BotSession({
               {audience.pendingFor.map(({ name }) => name).join("、")}）
             </>
           )}
+        </Notice>
+      )}
+      {sessionsHere && (
+        <Notice>
+          {sessionsHere.message}（
+          {sessionsHere.sessions
+            .map(({ members }) => members.map(({ name }) => name).join("、"))
+            .join(" / ")}
+          ）
         </Notice>
       )}
       {DiceMessages.safeParse(mutation.data?.dice).data?.map((message, i) => (

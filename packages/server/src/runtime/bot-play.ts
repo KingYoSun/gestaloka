@@ -425,6 +425,7 @@ const isTeamCommand = (input: Input): input is TeamCommand =>
   input.command.startsWith("team-");
 const isCompanionCommand = (input: Input): input is CompanionCommand =>
   input.command.startsWith("companion-");
+const sessionsHereLimit = 5;
 type TeamArrival = {
   state: "joined" | "waiting";
   sessionId: string;
@@ -2095,6 +2096,15 @@ export class BotPlay {
           actors,
           new Date(this.now().getTime() - contactLeaseMs).toISOString(),
         ],
+      )
+    ).rows;
+  }
+  // 指定した人物のうち、本人とは別の開いているセッションにいる人物。
+  async #otherSessions(db: Db, world: string, actors: string[], own: string) {
+    return (
+      await db.query<{ actor_id: string; session_id: string }>(
+        "SELECT actor_id,session_id FROM bot_scene WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND NOT closed AND session_id<>$3 ORDER BY session_id,actor_id",
+        [world, actors, own],
       )
     ).rows;
   }
@@ -7805,6 +7815,14 @@ export class BotPlay {
           neighbors.delete(id);
       const contacts = await this.#available(world, [...neighbors], db);
       const here = await this.#places(context, actor, db);
+      const session = await (turn ??= this.current(world, actor, db));
+      const apart = new Map(
+        session
+          ? (
+              await this.#otherSessions(db, world, [...neighbors], session.id)
+            ).map((r) => [r.actor_id, r.session_id])
+          : [],
+      );
       const aboard = await ride(context, actor);
       const driving = !aboard && (await isVehicle(context, actor));
       const outside = aboard
@@ -7878,6 +7896,7 @@ export class BotPlay {
                 here.includes(place),
               ),
             npc: contacts.find((r) => r.actor_id === id)?.npc ?? false,
+            ...(apart.has(id) ? { otherSessionId: apart.get(id) } : {}),
             held: await Promise.all(
               (await heldItems(context, id, at, actor)).map(async (item) => ({
                 ...item,
@@ -16531,6 +16550,37 @@ export class BotPlay {
             ),
           ),
         };
+        // 同じ場所にいるだけの相手を同席者と取り違えないよう、別のセッションを毎回示す。
+        if (current) {
+          const groups = new Map<string, string[]>();
+          for (const row of await this.#otherSessions(
+            db,
+            world,
+            [...(await this.#nearby(context, actor, world, db))],
+            current.id,
+          ))
+            groups.set(row.session_id, [
+              ...(groups.get(row.session_id) ?? []),
+              row.actor_id,
+            ]);
+          if (groups.size)
+            result.sessionsHere = {
+              sessions: await Promise.all(
+                [...groups]
+                  .slice(0, sessionsHereLimit)
+                  .map(async ([sessionId, ids]) => ({
+                    sessionId,
+                    members: await Promise.all(
+                      ids.slice(0, sessionsHereLimit).map((id) => named(id)),
+                    ),
+                    more: ids.length > sessionsHereLimit,
+                  })),
+              ),
+              more: groups.size > sessionsHereLimit,
+              message:
+                "この場所には、あなたとは別のセッションにいる人物がいます。あなたの発言と行動はその人物に届きません。話すには contact --target <人物ID> で合流します",
+            };
+        }
         if (
           input.command === "say" &&
           displayed.size === 1 &&
