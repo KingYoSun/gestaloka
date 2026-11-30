@@ -34,6 +34,7 @@ x-app: &app
     SCENE_EXTRA_ROUNDS:
     # 判断モデル（ADR-061）。空欄なら判断APIを呼ばない。
     LLM_DECISION_MODEL: ${LLM_DECISION_MODEL:-}
+    # 担当NPCの判断モデル。LLM_NPC_BASE_URL があればそのサーバー、空欄ならモデル名から決まるAPIへ送る。
     LLM_NPC_MODEL: ${LLM_NPC_MODEL:-}
     LLM_NPC_FALLBACK_MODEL: ${LLM_NPC_FALLBACK_MODEL:-}
     # 担当NPCの順番待ちがこの秒数を超えたら、切り替え先のモデルへ送る。空欄なら待つ。
