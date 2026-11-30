@@ -24651,7 +24651,12 @@ test("製作注文の受諾と記帳を結び、再訪には現物の製作・�
     ]),
   );
   await customer("別に留め具も注文したい。");
-  choose("ordinary_turn");
+  // 返答用に示していない操作を選んでも、通常の手番の選択へ進む。
+  f.calls.mockImplementationOnce(async (id, ...rest) => {
+    const reply = await answer(id, { operation: "accept_order", args: {} });
+    rest[5]!(reply.content);
+    return reply;
+  });
   choose("accept_order", {
     itemLabel: "留め具",
     terms: "一つ製作する",
