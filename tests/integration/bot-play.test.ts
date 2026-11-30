@@ -15726,6 +15726,133 @@ test("出現個体の手番中は本人だけが動き、外界への作用と�
     remaining.some((edge) => edge.target === derivedId(request + ":state")),
   ).toBe(false);
 });
+test("出現個体への作用で残った状態を同席中に調べられ、次の判定と個体の手番に渡り、昇格しても残る", async () => {
+  const f = await fixture(),
+    admin = await auth.person(),
+    source = randomUUID(),
+    bear = derivedId(source + ":manual:0"),
+    peer = derivedId(source + ":manual:1"),
+    wound = "前脚に傷があり、体重をかけるとよろける。",
+    ctx = () => f.store.context(f.graph);
+  await f.send(1, { command: "contact", targetId: f.actors[0] });
+  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "クマが二頭現れる",
+    instantNpcs: ["クマ", "別のクマ"],
+  });
+  expect(await ctx().node(bear)).toBeUndefined();
+  const strike = (text: string) => ({
+    command: "oppose",
+    requestId: randomUUID(),
+    text,
+    dependencies: [],
+    effect: { targetId: bear, state: "前脚に傷が残る" },
+  });
+
+  // 人物の対抗行動では、個体も作用を受ける相手としてGMへ渡り、GMが返した状態だけが残る。
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-opposition-dice");
+    expect(JSON.parse(String(messages[1]!.content)).affected).toEqual([bear]);
+    expect(String(messages[0]!.content)).not.toContain(
+      "さらにobservableを返す",
+    );
+    return answer(id, { ...sure, states: [{ id: bear, text: wound }] });
+  });
+  const hit = await f.send(0, strike("クマの前脚を打つ"));
+  expect(hit.outcome).toMatchObject({
+    success: true,
+    setting: { states: [{ id: bear, text: wound }] },
+  });
+  expect(hit.effectState).toBe(wound);
+  expect(await ctx().node(bear)).toMatchObject({
+    kind: "existence",
+    text: "クマ",
+  });
+  expect(await ctx().marked(bear, "status", "judged")).toHaveLength(1);
+  const looked = await f.send(0, {
+    command: "search",
+    query: { kind: "subject", targetId: bear },
+  });
+  expect(JSON.stringify(looked.material)).toContain(wound);
+
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    expect(JSON.stringify(messages)).toContain(wound);
+    return answer(id, sure);
+  });
+  await f.send(0, strike("よろけたクマの頭を打つ"));
+
+  // 個体の手番には自分に残った状態が渡り、別の個体への作用は観察できる結果を残す。
+  await f.send(0, { command: "end-turn" });
+  const next = await f.send(1, { command: "end-turn" });
+  expect(next.actorId).toBe(bear);
+  await isolated.databases.postgres.query(
+    "INSERT INTO bot_dice(id,setting,roll) VALUES($1,$2,1)",
+    [
+      derivedId(`instant:${next.sessionId}:${bear}:${next.turn}`),
+      { sides: 2, successThrough: 1 },
+    ],
+  );
+  f.calls
+    .mockImplementationOnce(async (id, _role, messages) => {
+      const { npc } = JSON.parse(String(messages[1]!.content));
+      expect(npc.states).toContain(wound);
+      return answer(id, {
+        text: "別のクマを押しのける",
+        effect: { targetId: peer, state: "雪に転がり、背中が濡れている" },
+      });
+    })
+    .mockImplementationOnce(async (id, _role, messages) => {
+      expect(JSON.parse(String(messages[1]!.content))).not.toHaveProperty(
+        "affected",
+      );
+      return answer(id, { ...sure, observable: "背中が濡れている" });
+    });
+  await access.botPlay.tickNpcs();
+  expect((await f.status(0)).actorId).toBe(peer);
+  const pushed = await ctx().marked(peer, "status", "judged");
+  expect(pushed).toHaveLength(1);
+  expect((await ctx().node(pushed[0]!.target))?.text).toBe("背中が濡れている");
+
+  // 状態が残って存在ノードを持つ個体も昇格でき、状態は引き継がれる。
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { command: "end-turn" }),
+  );
+  await access.botPlay.tickNpcs();
+  expect((await f.status(0)).actorId).toBe(f.actors[0]);
+  const pending = await f.send(0, {
+    command: "promote-npc",
+    sourceRequestId: source,
+    npcIndex: 0,
+    description: "雪山のクマ",
+  });
+  f.calls.mockImplementationOnce(async (id, role) => {
+    expect(role).toBe("world-npc-profile");
+    return answer(id, {
+      description: "雪山を歩くクマ",
+      memory: "前脚を打たれたことを覚えている。",
+    });
+  });
+  await auth.operations.execute(
+    admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.decidePromotion",
+      worldId: f.world,
+      promotionId: String(pending.promotionId),
+      approve: true,
+      reason: "継続を許可",
+    },
+    { players: access.players },
+  );
+  expect(
+    await ctx().relations(bear, "status", "out", Number.MAX_SAFE_INTEGER),
+  ).toContainEqual(
+    expect.objectContaining({ target: derivedId(`${bear}:description`) }),
+  );
+  expect(await ctx().marked(bear, "status", "judged")).toHaveLength(1);
+});
 test("初回接続と状態照会のタイムアウトを復旧し、終了時に履歴を返す", async () => {
   const f = await fixture(3, "pve"),
     app = await createApp(access, auth.identity, undefined, auth.operations),

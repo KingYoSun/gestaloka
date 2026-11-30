@@ -494,16 +494,23 @@ export class PlayerTools {
           worldNow(w, this.now().getTime()),
           (await context.latestTime(npc)) ?? 0,
         );
+        // 状態が残った出現個体や設定のある一団は、すでに存在ノードを持つ。
+        const existing = await context.node(npc);
         const changes: Change = {
           nodes: [
-            { id: npc, kind: "existence", text: row.label },
+            ...(existing
+              ? []
+              : [{ id: npc, kind: "existence" as const, text: row.label }]),
             {
               id: derivedId(`${npc}:description`),
               kind: "script",
               text: profile.description,
             },
           ],
-          revisions: [],
+          revisions:
+            existing && existing.text !== row.label
+              ? [{ kind: "existence", id: npc, text: row.label }]
+              : [],
           endEdges: [],
           edges: [
             {
