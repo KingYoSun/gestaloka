@@ -205,6 +205,9 @@ export class NpcOrchestrator {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS npc_task_pending_step ON npc_task_step(world_id,actor_id) WHERE outcome IS NULL;
       CREATE INDEX IF NOT EXISTS npc_task_steps ON npc_task_step(task_id,at DESC,id DESC);
+      ALTER TABLE npc_task_step ADD COLUMN IF NOT EXISTS result jsonb, ADD COLUMN IF NOT EXISTS turn text;
+      CREATE INDEX IF NOT EXISTS npc_task_step_recent ON npc_task_step(world_id,actor_id,at DESC,id DESC)
+        WHERE input IS NOT NULL AND outcome IS NOT NULL;
       CREATE TABLE IF NOT EXISTS npc_memory (
         world_id uuid NOT NULL, actor_id uuid NOT NULL,
         FOREIGN KEY(world_id,actor_id) REFERENCES bot_npc(world_id,actor_id) ON DELETE CASCADE,
@@ -770,10 +773,34 @@ export class NpcOrchestrator {
     ).rows[0];
   }
 
-  async prepare(work: NpcWork, id: string, input: object, choice: object) {
+  // 本人が確定した操作の記録。新しい順に、手番をまたいで読む。
+  async recent(scope: NpcScope, size: number) {
+    return (
+      await this.pool.query<{
+        id: string;
+        input: Record<string, unknown>;
+        result: Result | null;
+        outcome: { code?: string };
+        turn: string | null;
+        at: Date;
+      }>(
+        `SELECT id,input,result,outcome,turn,at FROM npc_task_step
+         WHERE world_id=$1 AND actor_id=$2 AND input IS NOT NULL AND outcome IS NOT NULL
+         ORDER BY at DESC,id DESC LIMIT $3`,
+        [scope.world_id, scope.actor_id, size],
+      )
+    ).rows;
+  }
+
+  async prepare(
+    work: NpcWork,
+    id: string,
+    input: object,
+    choice: { turnKey: string | null },
+  ) {
     const inserted = await this.pool.query(
-      `INSERT INTO npc_task_step(id,world_id,actor_id,task_id,input,choice,at)
-       SELECT $1,n.world_id,n.actor_id,$4,$5,$6,$7 FROM bot_npc n
+      `INSERT INTO npc_task_step(id,world_id,actor_id,task_id,input,choice,at,turn)
+       SELECT $1,n.world_id,n.actor_id,$4,$5,$6,$7,$9 FROM bot_npc n
        WHERE n.world_id=$2 AND n.actor_id=$3 AND n.work_claim=$8
        ON CONFLICT DO NOTHING`,
       [
@@ -785,6 +812,7 @@ export class NpcOrchestrator {
         choice,
         this.now(),
         work.claim.work_claim,
+        choice.turnKey,
       ],
     );
     if (!inserted.rowCount) conflict("このNPCの別の操作が保存されています");
@@ -1071,7 +1099,7 @@ export class NpcOrchestrator {
         },
       );
     await db.query(
-      "UPDATE npc_task_step SET task_id=$2,outcome=$3,input=NULL,choice=NULL WHERE id=$1 AND outcome IS NULL",
+      "UPDATE npc_task_step SET task_id=$2,outcome=$3,result=$4,choice=NULL WHERE id=$1 AND outcome IS NULL",
       [
         requestId,
         affected ?? null,
@@ -1080,6 +1108,7 @@ export class NpcOrchestrator {
           succeeded,
           ...(change?.action === "progress" && { note: change.note }),
         },
+        result,
       ],
     );
     await NpcOrchestrator.wake(db, scope.world_id, [scope.actor_id]);
@@ -1127,7 +1156,7 @@ export class NpcOrchestrator {
 
   async discard(claim: NpcClaim, id: string, code: string) {
     await this.pool.query(
-      `UPDATE npc_task_step s SET outcome=$2,input=NULL,choice=NULL
+      `UPDATE npc_task_step s SET outcome=$2,choice=NULL
        WHERE id=$1 AND outcome IS NULL AND EXISTS(SELECT 1 FROM bot_npc n
          WHERE n.world_id=s.world_id AND n.actor_id=s.actor_id AND n.work_claim=$3)`,
       [id, { code, succeeded: false }, claim.work_claim],
