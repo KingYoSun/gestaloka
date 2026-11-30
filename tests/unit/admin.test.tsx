@@ -32,7 +32,7 @@ const server = setupServer(
     json({ member: { id: A, role: "admin", banned: false } }),
   ),
 );
-beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
+beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 beforeEach(() => {
   localStorage.clear();
   resetSession();

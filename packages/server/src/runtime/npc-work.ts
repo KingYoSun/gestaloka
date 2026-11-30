@@ -327,9 +327,7 @@ export function npcOperations(
                 item: m.id,
                 from: source.holder,
                 to: orders.actor,
-                ...((source.count ?? 1) !== (m.count ?? 1) && {
-                  count: m.count ?? 1,
-                }),
+                ...(source.count !== undefined && { count: m.count ?? 1 }),
                 basis: `${proof.label}の材料として取り出す`,
               };
             });
@@ -685,29 +683,31 @@ export function locatedIssues(
   issues: readonly z.core.$ZodIssue[],
   prefix: PropertyKey[] = [],
 ): z.core.$ZodIssue[] {
-  const kind = (option: readonly z.core.$ZodIssue[]) =>
-    option.find((i) => i.code === "invalid_value" && i.path.length === 1);
   return issues.flatMap((issue): z.core.$ZodIssue[] => {
     const path = [...prefix, ...issue.path];
     if (issue.code !== "invalid_union" || !issue.errors.length)
       return [{ ...issue, path }];
-    const kinds = issue.errors.map(kind);
-    const matched = issue.errors.filter((_, i) => !kinds[i]);
-    if (!matched.length)
-      return [
-        {
-          code: "custom",
-          path: [...path, ...kinds[0]!.path],
-          message:
-            "次のどれかを指定してください: " +
-            kinds
-              .flatMap((k) => (k!.code === "invalid_value" ? k!.values : []))
-              .join(", "),
-        },
-      ];
-    return locatedIssues(
-      matched.reduce((x, y) => (y.length < x.length ? y : x)),
-      path,
-    );
+    const kinds = (i: z.core.$ZodIssue): unknown[] =>
+      i.path.length !== path.length + 1
+        ? []
+        : i.code === "invalid_value"
+          ? i.values
+          : i.code === "custom"
+            ? (i.params?.kinds ?? [])
+            : [];
+    const options = issue.errors.map((option) => locatedIssues(option, path));
+    const matched = options.filter((o) => !o.some((i) => kinds(i).length));
+    if (matched.length)
+      return matched.reduce((x, y) => (y.length < x.length ? y : x));
+    const mismatches = options.flat().filter((i) => kinds(i).length);
+    const values = [...new Set(mismatches.flatMap(kinds))];
+    return [
+      {
+        code: "custom",
+        path: mismatches[0]!.path,
+        message: "次のどれかを指定してください: " + values.join(", "),
+        params: { kinds: values },
+      },
+    ];
   });
 }

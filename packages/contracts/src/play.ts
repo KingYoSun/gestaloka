@@ -86,7 +86,7 @@ export const LocationOp = z
 const part = count
   .optional()
   .describe(
-    "対象にする個数。省くと全部。一部なら、その個数を別の物品として分ける",
+    "対象にする個数。2個以上ある物品では必須で、全部なら今の個数を書く。一部なら、その個数を別の物品として分ける",
   );
 export const BelongingOp = z.discriminatedUnion("type", [
   LocationOp,

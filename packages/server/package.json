@@ -22,14 +22,14 @@
   },
   "dependencies": {
     "@gestaloka/contracts": "workspace:*",
-    "@langchain/core": "1.2.18",
-    "@langchain/langgraph": "1.5.1",
-    "@langchain/langgraph-checkpoint": "1.2.0",
-    "@langchain/langgraph-checkpoint-postgres": "1.1.0",
-    "neo4j-driver": "6.2.0",
+    "@langchain/core": "1.5.1",
+    "@langchain/langgraph": "1.7.5",
+    "@langchain/langgraph-checkpoint": "1.2.3",
+    "@langchain/langgraph-checkpoint-postgres": "1.1.4",
+    "neo4j-driver": "6.3.2",
     "pg": "8.23.1",
-    "pg-boss": "12.38.0",
-    "sharp": "0.35.5",
+    "pg-boss": "12.40.0",
+    "sharp": "0.35.6",
     "zod": "4.6.7"
   }
 }
