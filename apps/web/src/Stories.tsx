@@ -260,7 +260,11 @@ export function Stories({
               <article className="world-row" key={story.id}>
                 <div>
                   <h2>
-                    <Link to="/stories/$id" params={{ id: story.id }}>
+                    <Link
+                      to="/stories/$id"
+                      params={{ id: story.id }}
+                      search={{ episode: story.latestEpisode }}
+                    >
                       {story.title}
                     </Link>
                   </h2>

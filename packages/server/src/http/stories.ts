@@ -178,8 +178,12 @@ export class Stories {
       filters.push(
         `(${order.join(",")})${descending ? "<" : ">"}(SELECT ${order.join(",")} FROM player_story WHERE id=$${values.push(query.before)} AND ${visible(user)})`,
       );
-    const { rows } = await this.pool.query<StoryRow & { updated_at: Date }>(
-      `SELECT ${columns},updated_at FROM player_story WHERE ${filters.join(" AND ")}
+    const { rows } = await this.pool.query<
+      StoryRow & { updated_at: Date; latestEpisode: number }
+    >(
+      `SELECT ${columns},updated_at,(SELECT max(number) FROM player_story_episode
+       WHERE story_id=player_story.id AND deleted_at IS NULL) AS "latestEpisode"
+       FROM player_story WHERE ${filters.join(" AND ")}
        ORDER BY ${order.map((field) => `${field} ${descending ? "DESC" : "ASC"}`).join(",")} LIMIT ${pageSize + 1}`,
       values,
     );
