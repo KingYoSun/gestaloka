@@ -20,15 +20,7 @@ const query = z.union(
   PlaySearch.options.filter((q) => q.shape.kind.value !== "seek"),
 );
 const message = z.string().trim().min(1);
-const goalChoice = {
-  goal: message.nullable(),
-  goalTurns: z.int().positive().optional(),
-};
 const mode = z.enum(["voice", "nonverbal"]);
-const completesGoal = z
-  .boolean()
-  .describe("この操作が成功すれば現在の目的を達成する場合はtrue。")
-  .optional();
 const task = z.object({ question: message, recipient: z.uuid(), query });
 export type NpcTask = z.infer<typeof task>;
 export type NpcRead = NpcTask & {
@@ -43,12 +35,9 @@ export type NpcReport = NpcRead & {
   recordId: string;
 };
 type Decision = {
-  goal: z.infer<typeof goalChoice.goal>;
-  goalTurns?: number | undefined;
   action: object;
   endOnSuccess: boolean;
   passTo?: string | undefined;
-  completesGoal?: boolean | undefined;
   inspect?: NpcTask;
   reuseRead?: NpcRead;
   offer?: z.infer<typeof ConversationOffer>;
@@ -166,16 +155,12 @@ export function bindOrderStep(
     ),
   };
 }
-const pass = (choice: Pick<Decision, "goal" | "goalTurns">): Decision => ({
-  goal: choice.goal,
-  goalTurns: choice.goalTurns,
+const pass = (): Decision => ({
   action: { command: "end-turn" },
   endOnSuccess: true,
 });
 const worldCommand = z.object({
-  ...goalChoice,
   endOnSuccess: z.boolean(),
-  completesGoal,
   action: z.record(z.string(), z.unknown()),
 });
 
@@ -243,7 +228,6 @@ export function npcOperations(
         ({ requestRef, itemLabel, count, terms, text, mode }) => {
           const request = orders.requests.find((r) => r.ref === requestRef)!;
           return {
-            goal: null,
             action: { command: "say", text, mode: mode ?? "voice" },
             endOnSuccess: true,
             orderAction: { kind: "accept", request },
@@ -325,7 +309,6 @@ export function npcOperations(
             });
             if (take.length)
               return {
-                goal: null,
                 endOnSuccess: false,
                 task: orderProgress(selected, method),
                 action: apply({
@@ -335,7 +318,6 @@ export function npcOperations(
                 }),
               };
             return {
-              goal: null,
               endOnSuccess: false,
               action: apply({
                 type: "generate",
@@ -371,7 +353,6 @@ export function npcOperations(
             ),
           }),
           ({ text }) => ({
-            goal: null,
             endOnSuccess: true,
             action: apply({
               type: "direct",
@@ -406,7 +387,6 @@ export function npcOperations(
               ? orders.recent.find((t) => t.id === key.orderId)
               : undefined;
           return {
-            goal: null,
             endOnSuccess: true,
             ...(row && { orderRead: { id: row.id, version: row.version } }),
             ...("itemLabel" in key && { orderLookup: key }),
@@ -426,10 +406,8 @@ export function npcOperations(
         recheck === "changed"
           ? "前回の報告からの変化が、元の問いへの答えや相手の今の判断に関わるときに、内容を調べる。"
           : "届いた再依頼を引き受け、同じ相手のために最新の結果を調べる。",
-        z.object({ ...goalChoice, question: message.optional() }),
+        z.object({ question: message.optional() }),
         (v) => ({
-          goal: v.goal,
-          goalTurns: v.goalTurns,
           inspect: task.parse({
             ...completed,
             question: v.question ?? completed.question,
@@ -445,7 +423,7 @@ export function npcOperations(
         completed
           ? "新しい相手か、追加の問いのために調べる。別の根拠が必要なら検索対象を変える。同じ資料を選んだ場合は、前に読めた範囲で新しい問いに答える。"
           : "引き受けた確認を実行する。知りたいこと、調べる対象と、結果を伝える相手のIDを選ぶ。",
-        task.extend({ ...goalChoice, recipient: z.enum(peers) }),
+        task.extend({ recipient: z.enum(peers) }),
         (v) => {
           const prior =
             completed?.recipient === v.recipient &&
@@ -453,11 +431,9 @@ export function npcOperations(
             !recheck
               ? completed
               : undefined;
-          if (prior && !followup) return pass(v);
+          if (prior && !followup) return pass();
           const inspect = task.parse(v);
           return {
-            goal: v.goal,
-            goalTurns: v.goalTurns,
             action: { command: "search", query: v.query },
             ...(prior
               ? {
@@ -480,10 +456,8 @@ export function npcOperations(
       add(
         "offer_exchange",
         "買い手とその場で合意した品と代価を申し出る。paymentLabelには買い手の手持ちの品の呼称を指定する。買い手が受領すると品を用意して交換が成立する。在庫の現物には保管先を指定する通常のofferを使う。",
-        ConversationOffer.extend({ ...goalChoice, buyerId: z.enum(buyers) }),
-        ({ goal, goalTurns, ...offer }) => ({
-          goal,
-          goalTurns,
+        ConversationOffer.extend({ buyerId: z.enum(buyers) }),
+        (offer) => ({
           offer,
           action: { command: "say", text: offer.itemLabel, mode: "nonverbal" },
           endOnSuccess: true,
@@ -494,10 +468,6 @@ export function npcOperations(
         "相手に実際に伝える本人の言葉または身振り。根拠で分かったこと、確認の限界、必要なら自分の提案を、場面と人物の口調に合わせて伝える。",
       );
       const report = z.object({
-        ...goalChoice,
-        completesGoal: completesGoal.describe(
-          "現在の目的で求めた結果がこの報告の内容に含まれ、届けば目的を達成する場合はtrue。目的で求めた情報が見つからず、その旨を報告するだけならfalse。",
-        ),
         finding: records.length
           ? z
               .array(z.number().int().min(1).max(records.length))
@@ -540,9 +510,6 @@ export function npcOperations(
                 .join("\n")
             : undefined;
           return {
-            goal: v.goal,
-            goalTurns: v.goalTurns,
-            completesGoal: v.completesGoal,
             recipient: pending.recipient,
             reportReadId: pending.readId,
             action: {
@@ -564,11 +531,9 @@ export function npcOperations(
         "communicate",
         "手元の情報で返事をする、尋ねる、断る、または身振りで伝える。品物の製作を引き受ける返答はaccept_orderで記帳する。予告だけでは調べたことにならない。",
         z.object({
-          ...goalChoice,
           text: message,
           mode,
           endOnSuccess: z.boolean(),
-          completesGoal,
           ...(peers.length > 0 && {
             passTurnTo: z
               .enum(peers)
@@ -579,9 +544,6 @@ export function npcOperations(
           }),
         }),
         (v) => ({
-          goal: v.goal,
-          goalTurns: v.goalTurns,
-          completesGoal: v.completesGoal,
           action: { command: "say", text: v.text, mode: v.mode },
           endOnSuccess: v.endOnSuccess,
           passTo: (v as { passTurnTo?: string }).passTurnTo,
@@ -592,8 +554,6 @@ export function npcOperations(
         "oppose_person",
         "同席者が抵抗し得る行為を試み、結果を判定にかける。成立した場合に相手に起こる状態を指定する。",
         z.object({
-          ...goalChoice,
-          completesGoal,
           endOnSuccess: z.boolean(),
           targetId: z.enum(peers),
           text: message.describe(
@@ -624,7 +584,7 @@ export function npcOperations(
     add(
       "pass_turn",
       "応じることや自分から行うことがなければ、無言で手番を渡す。",
-      z.object(goalChoice),
+      z.object({}),
       pass,
     );
     if (completed) offerInspection();
@@ -634,14 +594,11 @@ export function npcOperations(
       "read_item_text",
       "手持ちの品のtextにtruncatedがあるとき、続きを読む。offsetとpageにはそのtextの値を指定する。読んだ内容はitemTextに入り、世界は変わらず、手番も使わない。",
       z.object({
-        ...goalChoice,
         itemId: z.enum(truncatedItems),
         offset: z.int().min(0),
         page: z.int().min(0).max(20),
       }),
-      ({ goal, goalTurns, ...readItem }) => ({
-        goal,
-        goalTurns,
+      (readItem) => ({
         readItem,
         action: {},
         endOnSuccess: false,
