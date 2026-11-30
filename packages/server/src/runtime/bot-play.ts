@@ -5316,6 +5316,51 @@ export class BotPlay {
     return { ended, joins };
   }
 
+  // 物の乗り物に乗った人物は、先に乗っていた人物の会話へ加わる。
+  async #joinCabin(
+    db: Db,
+    world: string,
+    context: WorldContext,
+    actor: string,
+  ) {
+    const [cabin] = await directPlaces(context, actor);
+    if (
+      !cabin ||
+      !(await isVehicle(context, cabin)) ||
+      (await this.#carrier(context, cabin, db))
+    )
+      return undefined;
+    const source = await this.current(world, actor, db);
+    if (!source) return undefined;
+    for (const rider of await context.locationSubjects(cabin, latest, {
+      limit: vehiclePageSize,
+    })) {
+      const target = await this.current(world, rider, db);
+      if (!target || target.id === source.id) continue;
+      if (
+        !(await this.#canSee(db, world, context, actor, rider)) ||
+        !(await this.#canSee(db, world, context, rider, actor))
+      )
+        continue;
+      const before = turnState(target);
+      if (target.data.parked) before.turn = "";
+      const number = source.data.number;
+      const transfer = await this.#transfer(
+        db,
+        source,
+        target,
+        await this.#party(db, source, actor),
+        "contact",
+      );
+      await this.#save(db, target, before);
+      return {
+        joins: transfer.joins,
+        ended: transfer.ended ? { number } : undefined,
+      };
+    }
+    return undefined;
+  }
+
   // 過去の保存状態、再開、乗降、遠隔での帰還にも同じ所在・同席の判定を使う。
   async #syncCompanions(
     db: Db,
@@ -18273,6 +18318,14 @@ export class BotPlay {
         );
         const number = ended.get(session.id);
         if (number !== undefined) endedTurn ??= { number, reason: "explicit" };
+        if (movedActors.includes(actor)) {
+          const cabin = await this.#joinCabin(db, world, context, actor);
+          if (cabin) {
+            result.joined = cabin.joins.get(actor);
+            if (cabin.ended)
+              endedTurn ??= { number: cabin.ended.number, reason: "contact" };
+          }
+        }
         if (receiving && !d.receiving)
           movedActors.push(receiving.sender, ...receiving.recipients);
         if (seeking?.results.some((attempt) => attempt.found))
