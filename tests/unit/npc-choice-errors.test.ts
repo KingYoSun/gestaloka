@@ -5,7 +5,29 @@ import {
   NpcAction,
   PlayerPlayCommand,
 } from "../../packages/contracts/src/index.js";
-import { locatedIssues } from "../../packages/server/src/runtime/npc-work.js";
+import {
+  locatedIssues,
+  visibleMaterialChanges,
+} from "../../packages/server/src/runtime/npc-work.js";
+
+test("一覧の資料を比べると、変わらない項目の件数によらず変わった項目だけを示す", () => {
+  const record = (text: string) => ({ id: randomUUID(), kind: "see", text });
+  const market = record("市場は閉じている"),
+    reopened = { ...market, text: "市場は再開した" },
+    bell = record("灯台の鐘が鳴った");
+  const compare = (count: number) => {
+    const kept = Array.from({ length: count }, (_, i) => record(`記録${i}`));
+    return visibleMaterialChanges([...kept, market], [...kept, reopened, bell]);
+  };
+  expect(compare(3)).toEqual([
+    { field: "material", before: [market], after: [reopened, bell] },
+  ]);
+  expect(compare(300)).toEqual(compare(3));
+  // 本人が場面で見た確定による項目は、新しい根拠として示さない。
+  expect(
+    visibleMaterialChanges([market], [market, bell], new Set([bell.id])),
+  ).toEqual([]);
+});
 
 test("入れ子の操作が不正な応答には、応答の中の場所と項目を示す", () => {
   const holder = randomUUID();

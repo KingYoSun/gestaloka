@@ -651,24 +651,36 @@ export function npcOperations(
   };
 }
 
-// Compare only material that was visible to the NPC at each read.
+// Compare only material that was visible to the NPC at each read. Lists, including
+// material that is itself a list, carry only their removed and added items. Items
+// whose id is in `witnessed` came from commits the NPC already saw in its scene.
 export function visibleMaterialChanges(
-  before: Record<string, unknown>,
   material: unknown,
+  latest: unknown,
+  witnessed: ReadonlySet<unknown> = new Set(),
 ): { field: string; before: unknown; after: unknown }[] {
-  const after = material as Record<string, unknown>;
-  if (!after || typeof after !== "object" || Array.isArray(after))
-    return [{ field: "material", before, after: material }];
-  const fields = new Set([...Object.keys(before), ...Object.keys(after)]);
-  return [...fields].flatMap((field) => {
+  const fields = (value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : { material: value };
+  const before = fields(material),
+    after = fields(latest);
+  const unseen = (item: unknown) =>
+    !witnessed.has((item as { id?: unknown } | null)?.id);
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+  return [...keys].flatMap((field) => {
     const old = before[field];
     const current = after[field];
     if (canonical(old) === canonical(current)) return [];
     if (Array.isArray(old) && Array.isArray(current)) {
       const oldKeys = new Set(old.map(canonical));
       const currentKeys = new Set(current.map(canonical));
-      const removed = old.filter((item) => !currentKeys.has(canonical(item)));
-      const added = current.filter((item) => !oldKeys.has(canonical(item)));
+      const removed = old.filter(
+        (item) => !currentKeys.has(canonical(item)) && unseen(item),
+      );
+      const added = current.filter(
+        (item) => !oldKeys.has(canonical(item)) && unseen(item),
+      );
       return removed.length || added.length
         ? [{ field, before: removed, after: added }]
         : [];
