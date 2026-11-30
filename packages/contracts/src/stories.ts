@@ -49,7 +49,18 @@ const post = z.object({
   episodeTitle: title.optional(),
 });
 export const StoryPost = z.union([
-  post.extend({ title, author: title }).strict(),
+  post
+    .extend({
+      title,
+      author: title,
+      public: z
+        .boolean()
+        .optional()
+        .describe(
+          "trueにすると、ログインしていない人を含む誰でも読める。省略すると世界の参加者だけが読める",
+        ),
+    })
+    .strict(),
   post.extend({ storyId: z.uuid() }).strict(),
 ]);
 export const StoryEdit = z
@@ -63,6 +74,7 @@ export const StoryEdit = z
     author: title.optional(),
     body: body.optional(),
     image: image.nullable().optional(),
+    public: z.boolean().optional(),
   })
   .strict()
   .refine(
@@ -74,7 +86,8 @@ export const StoryEdit = z
     "各話のタイトル、本文、画像を変更するには話数を指定してください",
   )
   .refine(
-    ({ title, author, body, image, episodeTitle }) =>
+    ({ title, author, body, image, episodeTitle, public: open }) =>
+      open !== undefined ||
       title !== undefined ||
       author !== undefined ||
       body !== undefined ||
@@ -100,6 +113,7 @@ const Story = z.object({
   player: z.string().optional(),
   publishedAt: z.iso.datetime().optional(),
   mine: z.boolean(),
+  public: z.boolean().optional(),
   bookmarked: z.boolean().optional(),
 });
 export const StoryBookmark = z.object({ bookmarked: z.boolean() }).strict();

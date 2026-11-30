@@ -25,7 +25,8 @@ export async function setupStories(pool: pg.Pool) {
     published_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
   );
-  ALTER TABLE player_story ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+  ALTER TABLE player_story ADD COLUMN IF NOT EXISTS deleted_at timestamptz,
+    ADD COLUMN IF NOT EXISTS public boolean NOT NULL DEFAULT false;
   CREATE INDEX IF NOT EXISTS player_story_owner ON player_story(author_id,id);
   CREATE INDEX IF NOT EXISTS player_story_active_latest ON player_story(published_at,id) WHERE deleted_at IS NULL;
   CREATE INDEX IF NOT EXISTS player_story_active_world ON player_story(world_id,published_at,id) WHERE deleted_at IS NULL;
@@ -70,6 +71,7 @@ export async function setupStories(pool: pg.Pool) {
     END IF;
   END $$;
   CREATE INDEX IF NOT EXISTS player_story_active_updated ON player_story(updated_at,id) WHERE deleted_at IS NULL;
+  CREATE INDEX IF NOT EXISTS player_story_public_updated ON player_story(updated_at,id) WHERE deleted_at IS NULL AND public;
   CREATE INDEX IF NOT EXISTS player_story_active_world_updated ON player_story(world_id,updated_at,id) WHERE deleted_at IS NULL;
   CREATE INDEX IF NOT EXISTS player_story_active_author_updated ON player_story(md5(author),updated_at,id) WHERE deleted_at IS NULL;
   CREATE INDEX IF NOT EXISTS player_story_active_world_author_updated ON player_story(world_id,md5(author),updated_at,id) WHERE deleted_at IS NULL;
@@ -85,12 +87,15 @@ const playerKey = "md5('stories:' || author_id::text)";
 const playerWorlds = (user: string) => `SELECT a.construction_id
   FROM world_access a JOIN world_subject s ON s.id=a.subject_id
   WHERE s.user_id=${user} AND s.active AND a.role='player' AND a.actor_id IS NOT NULL`;
-const inPlayerWorld = `world_id IN (${playerWorlds("$1")})`;
-const readableStory = `deleted_at IS NULL AND ${inPlayerWorld}`;
+/** 一般公開の作品は誰でも読める。ログインしていない閲覧者（null）には一般公開の作品だけを索引から読む。 */
+const visible = (user: string | null) =>
+  user ? `(public OR world_id IN (${playerWorlds("$1")}))` : "public";
+const readableStory = (user: string | null) =>
+  `deleted_at IS NULL AND ${visible(user)}`;
 const bookmarked = `EXISTS (SELECT 1 FROM player_story_bookmark
   WHERE user_id=$1 AND story_id=player_story.id)`;
 const columns = `id,world_id AS "worldId",world_title AS "worldTitle",title,author,
-  ${playerKey} AS player,published_at,author_id=$1 AS mine,${bookmarked} AS bookmarked`;
+  ${playerKey} AS player,published_at,coalesce(author_id=$1,false) AS mine,public,${bookmarked} AS bookmarked`;
 type StoryRow = Omit<z.infer<typeof StoryRead>["story"], "publishedAt"> & {
   published_at: Date;
 };
@@ -114,7 +119,7 @@ const storyOrder = {
   title: ["lower(left(title,128))", "lower(title)", "id"],
 };
 function dateWhere(
-  values: (string | number)[],
+  values: (string | number | null)[],
   { since, until }: { since?: string | undefined; until?: string | undefined },
 ) {
   const predicates: string[] = [];
@@ -152,11 +157,11 @@ export class Stories {
   }
 
   async list(
-    user: string,
+    user: string | null,
     query: z.infer<typeof StoryListQuery>,
   ): Promise<z.infer<typeof StoryList>> {
     const values = [user];
-    const filters = [readableStory, ...dateWhere(values, query)];
+    const filters = [readableStory(user), ...dateWhere(values, query)];
     if (query.bookmarked) filters.push(bookmarked);
     if (query.worldId) filters.push(`world_id=$${values.push(query.worldId)}`);
     if (query.player)
@@ -171,7 +176,7 @@ export class Stories {
     const descending = sort === "updated" || sort === "newest";
     if (query.before)
       filters.push(
-        `(${order.join(",")})${descending ? "<" : ">"}(SELECT ${order.join(",")} FROM player_story WHERE id=$${values.push(query.before)} AND ${inPlayerWorld})`,
+        `(${order.join(",")})${descending ? "<" : ">"}(SELECT ${order.join(",")} FROM player_story WHERE id=$${values.push(query.before)} AND ${visible(user)})`,
       );
     const { rows } = await this.pool.query<StoryRow & { updated_at: Date }>(
       `SELECT ${columns},updated_at FROM player_story WHERE ${filters.join(" AND ")}
@@ -186,14 +191,14 @@ export class Stories {
   }
 
   async read(
-    user: string,
+    user: string | null,
     id: string,
     query: z.infer<typeof StoryReadQuery>,
   ): Promise<z.infer<typeof StoryRead>> {
     const {
       rows: [story],
     } = await this.pool.query<StoryRow>(
-      `SELECT ${columns} FROM player_story WHERE id=$2 AND ${readableStory}`,
+      `SELECT ${columns} FROM player_story WHERE id=$2 AND ${readableStory(user)}`,
       [user, id],
     );
     if (!story) throw missing();
@@ -282,13 +287,13 @@ export class Stories {
       .join("");
     const { rows } = await this.pool.query<Record<string, number>>(
       `SELECT (SELECT count(*)::int FROM player_story
-         WHERE world_id=$2 AND ${readableStory}${period}) AS stories,
+         WHERE world_id=$2 AND ${readableStory(user)}${period}) AS stories,
        count(*)::int AS episodes,
        count(*) FILTER (WHERE number=1)::int AS "firstEpisodes",
        count(*) FILTER (WHERE number>1)::int AS "continuedEpisodes",
        count(DISTINCT author_id)::int AS players
        FROM player_story_episode JOIN (SELECT id AS story_id,author_id FROM player_story
-         WHERE world_id=$2 AND ${readableStory}) story USING(story_id)
+         WHERE world_id=$2 AND ${readableStory(user)}) story USING(story_id)
        WHERE deleted_at IS NULL${period}`,
       values,
     );
@@ -300,7 +305,7 @@ export class Stories {
       const {
         rows: [result],
       } = await this.pool.query<{ available: boolean }>(
-        `WITH available AS (SELECT id FROM player_story WHERE id=$2 AND ${readableStory}),
+        `WITH available AS (SELECT id FROM player_story WHERE id=$2 AND ${readableStory(user)}),
          saved AS (
            INSERT INTO player_story_bookmark(user_id,story_id) SELECT $1,id FROM available
            ON CONFLICT DO NOTHING
@@ -349,6 +354,7 @@ export class Stories {
             input.body,
             image,
             ...(input.episodeTitle === undefined ? [] : [input.episodeTitle]),
+            ...(creation && input.public ? [true] : []),
           ]
         : input.operation === "delete"
           ? ["delete", input.episode]
@@ -362,16 +368,17 @@ export class Stories {
               image,
               input.episodeTitle !== undefined,
               input.episodeTitle,
+              ...(input.public === undefined ? [] : [input.public]),
             ],
     );
     try {
       await db.query("BEGIN");
       if (creation) {
         await db.query(
-          `INSERT INTO player_story(id,world_id,world_title,author_id,author,title)
-           SELECT $1,c.id,c.public_title,$3,$4,$5 FROM world_construction c
+          `INSERT INTO player_story(id,world_id,world_title,author_id,author,title,public)
+           SELECT $1,c.id,c.public_title,$3,$4,$5,$6 FROM world_construction c
            WHERE c.id=$2 AND c.id IN (${playerWorlds("$3")}) ON CONFLICT(id) DO NOTHING`,
-          [storyId, world, user, input.author, input.title],
+          [storyId, world, user, input.author, input.title, !!input.public],
         );
       }
       const {
@@ -468,11 +475,12 @@ export class Stories {
       if (!journal.rowCount) return "conflict";
       if (posting || input.operation === "edit")
         await db.query(
-          "UPDATE player_story SET updated_at=clock_timestamp(),title=coalesce($2,title),author=coalesce($3,author) WHERE id=$1",
+          "UPDATE player_story SET updated_at=clock_timestamp(),title=coalesce($2,title),author=coalesce($3,author),public=coalesce($4,public) WHERE id=$1",
           [
             storyId,
             posting ? null : (input.title ?? null),
             posting ? null : (input.author ?? null),
+            posting ? null : (input.public ?? null),
           ],
         );
       await db.query("COMMIT");

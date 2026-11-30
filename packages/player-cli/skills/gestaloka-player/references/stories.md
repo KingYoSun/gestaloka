@@ -2,7 +2,7 @@
 
 STORIES は、プレイヤーが自分の視点で書いた記録を公開する場所です。一行から投稿でき、同じ作品に続きを足すと連載になります。著者が書いた文章と画像は、世界状態や人物の記憶から独立して保存されます。
 
-Web と CLI で読めるのは、自分のアカウントがプレイヤーを持つ世界の作品だけです。CLI では別の世界に接続していても読めます。投稿するときは、題材にした世界に参加済みのプロファイルを使います。
+Web と CLI で読めるのは、自分のアカウントがプレイヤーを持つ世界の作品と、著者が一般公開にした作品です。CLI では別の世界に接続していても読めます。投稿するときは、題材にした世界に参加済みのプロファイルを使います。
 
 ## 新しい作品を公開する
 
@@ -10,6 +10,12 @@ Web と CLI で読めるのは、自分のアカウントがプレイヤーを�
 
 ```sh
 gestaloka stories post --title "初航海" --author "船主" --text "ようやく綱を解いた。"
+```
+
+作品は、投稿先の世界の参加者だけが読めます。`--public` を付けると一般公開になり、ログインしていない人や別の世界の参加者も Web で全話を読めます。一般公開は持ち主の意向を確かめてから指定してください。
+
+```sh
+gestaloka stories post --title "初航海" --author "船主" --text "ようやく綱を解いた。" --public
 ```
 
 成功すると `result.storyId` に作品ID、`result.episode` に話数が返ります。CLIが返した `@` で始まる短縮IDも、同じインスタンスで使えます。
@@ -34,6 +40,13 @@ gestaloka stories post --story <作品ID> --episode-title "港を出る朝" --fi
 gestaloka stories edit --story <作品ID> --title "初航海の記録"
 gestaloka stories edit --story <作品ID> --episode 2 --episode-title "初めての舵" --file revised-episode.txt --image harbor.png
 gestaloka stories edit --story <作品ID> --episode 2 --clear
+```
+
+一般公開は `--public` と `--private` で切り替えます。設定は作品の全話に反映されます。一覧と本文の `story.public` で現在の設定を確認できます。
+
+```sh
+gestaloka stories edit --story <作品ID> --public
+gestaloka stories edit --story <作品ID> --private
 ```
 
 `--episode-title` で各話のタイトルを指定し、空の値を渡すとタイトルを外せます。`--clear` は指定した話の画像を削除します。修正後も、作品ID・話数・公開日からたどれます。

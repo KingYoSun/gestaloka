@@ -7,7 +7,7 @@ import {
   StoryListQuery,
 } from "@gestaloka/contracts";
 import type { z } from "zod";
-import { $api, api } from "./api.js";
+import { $api, api, getSession } from "./api.js";
 import { Button } from "./components/ui/button.js";
 import { Input } from "./components/ui/input.js";
 import { Textarea } from "./components/ui/textarea.js";
@@ -20,9 +20,11 @@ const field = (form: FormData, name: string) =>
 
 function StoryWorldField({
   initial,
+  title,
   required = false,
 }: {
   initial?: string | undefined;
+  title?: string | undefined;
   required?: boolean;
 }) {
   const [value, setValue] = useState(initial ?? "");
@@ -31,6 +33,7 @@ function StoryWorldField({
     "/api/stories/worlds",
     {},
     {
+      enabled: !!getSession().id,
       initialPageParam: null,
       pageParamName: "before",
       getNextPageParam: (page) => page.next ?? undefined,
@@ -60,7 +63,7 @@ function StoryWorldField({
           <option value="">{required ? "世界を選択" : "すべての世界"}</option>
           {missingInitial && (!required || initialWorld.data?.items.length) ? (
             <option value={initial}>
-              {initialWorld.data?.items[0]?.title || initial}
+              {initialWorld.data?.items[0]?.title || title || initial}
             </option>
           ) : null}
           {options.map((world) => (
@@ -113,6 +116,7 @@ function Byline({
     worldTitle: string;
     author: string;
     player?: string;
+    public?: boolean;
   };
 }) {
   return (
@@ -130,6 +134,7 @@ function Byline({
       >
         {story.author}
       </Link>
+      {story.public && " · 一般公開"}
     </p>
   );
 }
@@ -141,6 +146,7 @@ export function Stories({
   const { worldId, author, player, title, since, until, sort, bookmarked } =
     filters;
   const navigate = useNavigate();
+  const guest = !getSession().id;
   const query = $api.useQuery("get", "/api/stories", {
     params: {
       query: {
@@ -160,16 +166,20 @@ export function Stories({
     <main className="page home stories">
       <header className="page-title">
         <h1>STORIES</h1>
-        <Link to="/stories/write/{-$id}" params={{ id: worldId }}>
-          {worldId ? "この世界の物語を書く" : "物語を書く"}
-        </Link>
-        <Link
-          to="/stories"
-          search={{ bookmarked: "1" }}
-          aria-current={bookmarked ? "page" : undefined}
-        >
-          ブックマーク
-        </Link>
+        {!guest && (
+          <>
+            <Link to="/stories/write/{-$id}" params={{ id: worldId }}>
+              {worldId ? "この世界の物語を書く" : "物語を書く"}
+            </Link>
+            <Link
+              to="/stories"
+              search={{ bookmarked: "1" }}
+              aria-current={bookmarked ? "page" : undefined}
+            >
+              ブックマーク
+            </Link>
+          </>
+        )}
         {(worldId ||
           player ||
           author ||
@@ -206,7 +216,10 @@ export function Stories({
             </Link>
           </p>
         )}
-        <StoryWorldField initial={worldId} />
+        <StoryWorldField
+          initial={worldId}
+          title={query.data?.items[0]?.worldTitle}
+        />
         <label>
           著者名
           <Input name="author" defaultValue={author} />
@@ -378,16 +391,18 @@ export function ReadStory({
           <header className="page-title">
             <h1>{data.story.title}</h1>
             <Byline story={data.story} />
-            <Button
-              variant="outline"
-              disabled={bookmark.isPending}
-              aria-pressed={!!data.story.bookmarked}
-              onClick={() => bookmark.mutate(!data.story.bookmarked)}
-            >
-              {data.story.bookmarked
-                ? "ブックマークを解除"
-                : "ブックマークに追加"}
-            </Button>
+            {getSession().id && (
+              <Button
+                variant="outline"
+                disabled={bookmark.isPending}
+                aria-pressed={!!data.story.bookmarked}
+                onClick={() => bookmark.mutate(!data.story.bookmarked)}
+              >
+                {data.story.bookmarked
+                  ? "ブックマークを解除"
+                  : "ブックマークに追加"}
+              </Button>
+            )}
             {bookmark.error && <Problem error={bookmark.error} />}
           </header>
           <article>
@@ -417,6 +432,7 @@ export function ReadStory({
                   episode: data.episode.number,
                   title: data.story.title,
                   author: data.story.author,
+                  open: !!data.story.public,
                   episodeTitle: data.episode.title,
                   body: data.episode.body,
                   hasImage: Boolean(data.episode.image),
@@ -592,6 +608,7 @@ function StoryForm({
     episode: number;
     title: string;
     author: string;
+    open: boolean;
     episodeTitle: string | undefined;
     body: string;
     hasImage: boolean;
@@ -603,6 +620,7 @@ function StoryForm({
   const [body, setBody] = useState(edit?.body ?? "");
   const [title, setTitle] = useState(edit?.title ?? "");
   const [author, setAuthor] = useState(edit?.author ?? "");
+  const [open, setOpen] = useState(edit?.open ?? false);
   const [episodeTitle, setEpisodeTitle] = useState(edit?.episodeTitle ?? "");
   const [original] = useState(edit);
   const [removeImage, setRemoveImage] = useState(false);
@@ -626,6 +644,7 @@ function StoryForm({
               episode: original.episode,
               ...(title !== original.title && { title }),
               ...(author !== original.author && { author }),
+              ...(open !== original.open && { public: open }),
               ...(body !== original.body && { body }),
               ...((episodeTitle.trim() || undefined) !==
                 original.episodeTitle && {
@@ -635,7 +654,7 @@ function StoryForm({
             }
           : storyId
             ? { storyId, body }
-            : { title, author, body };
+            : { title, author, body, ...(open && { public: true }) };
       const payload = {
         ...input,
         ...(!original &&
@@ -689,7 +708,7 @@ function StoryForm({
       <p>
         {edit
           ? "作品名と著者名の変更は全話に反映されます。"
-          : "この世界に参加しているプレイヤーが読めます。"}
+          : "この世界に参加しているプレイヤーが読めます。一般公開にした作品は、ログインしていない人も読めます。"}
       </p>
       <fieldset disabled={post.isPending}>
         {!storyId && <StoryWorldField initial={worldId} required />}
@@ -710,6 +729,14 @@ function StoryForm({
                 value={author}
                 onChange={(e) => setAuthor(e.target.value)}
               />
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={open}
+                onChange={(event) => setOpen(event.target.checked)}
+              />
+              一般公開する（ログインしていない人も全話を読めます）
             </label>
           </>
         )}

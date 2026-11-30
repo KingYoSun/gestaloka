@@ -326,6 +326,7 @@ export interface paths {
                                 /** Format: date-time */
                                 publishedAt?: string;
                                 mine: boolean;
+                                public?: boolean;
                                 bookmarked?: boolean;
                                 /** Format: date-time */
                                 updatedAt?: string;
@@ -617,6 +618,7 @@ export interface paths {
                                 /** Format: date-time */
                                 publishedAt?: string;
                                 mine: boolean;
+                                public?: boolean;
                                 bookmarked?: boolean;
                             };
                             episodes: {
@@ -908,6 +910,8 @@ export interface paths {
                         episodeTitle?: string;
                         title: string;
                         author: string;
+                        /** @description trueにすると、ログインしていない人を含む誰でも読める。省略すると世界の参加者だけが読める */
+                        public?: boolean;
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -931,6 +935,7 @@ export interface paths {
                         body?: string;
                         /** Format: byte */
                         image?: string | null;
+                        public?: boolean;
                     } | {
                         /** @enum {string} */
                         operation: "delete";

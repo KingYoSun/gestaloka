@@ -949,6 +949,9 @@
                           "mine": {
                             "type": "boolean"
                           },
+                          "public": {
+                            "type": "boolean"
+                          },
                           "bookmarked": {
                             "type": "boolean"
                           },
@@ -1569,6 +1572,9 @@
                         "mine": {
                           "type": "boolean"
                         },
+                        "public": {
+                          "type": "boolean"
+                        },
                         "bookmarked": {
                           "type": "boolean"
                         }
@@ -2172,6 +2178,10 @@
                           "author": {
                             "type": "string",
                             "minLength": 1
+                          },
+                          "public": {
+                            "description": "trueにすると、ログインしていない人を含む誰でも読める。省略すると世界の参加者だけが読める",
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -2265,6 +2275,9 @@
                         "maxLength": 6990508,
                         "format": "byte",
                         "pattern": "^$|^(?:[0-9a-zA-Z+/]{4})*(?:(?:[0-9a-zA-Z+/]{2}==)|(?:[0-9a-zA-Z+/]{3}=))?$"
+                      },
+                      "public": {
+                        "type": "boolean"
                       }
                     },
                     "required": [

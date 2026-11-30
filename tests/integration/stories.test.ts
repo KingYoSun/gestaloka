@@ -277,3 +277,88 @@ test("投稿状況は期間内に公開された公開中の話から数え、�
     await isolated.close();
   }
 });
+
+test("一般公開にした作品だけを、ログインしていない閲覧者と世界の外のアカウントが読める", async () => {
+  const isolated = isolatedDatabases();
+  await isolated.setup();
+  try {
+    const db = isolated.databases.postgres;
+    const stories = new Stories(db);
+    const id = () => randomUUID() as string;
+    const [world, author, outsider, open, closed] = [
+      id(),
+      id(),
+      id(),
+      id(),
+      id(),
+    ];
+    await setupStories(db);
+    await db.query(`CREATE TABLE world_construction(id uuid,public_title text);
+      CREATE TABLE world_access(construction_id uuid,subject_id uuid,role text,actor_id uuid);
+      CREATE TABLE world_subject(id uuid,user_id uuid,active boolean);`);
+    await db.query("INSERT INTO world_construction VALUES($1,'村')", [world]);
+    for (const user of [author, outsider])
+      await db.query("INSERT INTO world_subject VALUES($1,$1,true)", [user]);
+    await db.query("INSERT INTO world_access VALUES($1,$2,'player',$3)", [
+      world,
+      author,
+      id(),
+    ]);
+    const first = {
+      requestId: open,
+      title: "初航海",
+      author: "船主",
+      body: "帆を揚げた。",
+      public: true,
+    };
+    const receipt = { storyId: open, episode: 1 };
+    expect(await stories.post(author, world, first)).toEqual(receipt);
+    expect(await stories.post(author, world, first)).toEqual(receipt);
+    expect(await stories.post(author, world, { ...first, public: false })).toBe(
+      "conflict",
+    );
+    await stories.post(author, world, {
+      requestId: closed,
+      title: "帰港",
+      author: "船主",
+      body: "岸に着いた。",
+    });
+    const listed = async (user: string | null) =>
+      (await stories.list(user, {})).items.map((story) => story.id);
+    for (const reader of [null, outsider]) {
+      expect(await listed(reader)).toEqual([open]);
+      expect(await stories.read(reader, open, {})).toMatchObject({
+        story: { public: true, mine: false },
+        episode: { body: first.body },
+      });
+      await expect(stories.read(reader, closed, {})).rejects.toMatchObject({
+        code: "STORY_NOT_FOUND",
+      });
+    }
+    expect(await listed(author)).toEqual([closed, open]);
+    expect(await stories.bookmark(outsider, open, true)).toEqual({
+      bookmarked: true,
+    });
+    expect(await stories.bookmark(outsider, closed, true)).toBeUndefined();
+
+    const edit = (storyId: string, shared: boolean) =>
+      stories.post(author, world, {
+        operation: "edit",
+        requestId: id(),
+        storyId,
+        public: shared,
+      });
+    await edit(open, false);
+    await edit(closed, true);
+    for (const reader of [null, outsider])
+      expect(await listed(reader)).toEqual([closed]);
+    expect((await stories.list(outsider, { bookmarked: "1" })).items).toEqual(
+      [],
+    );
+    expect(await stories.read(author, open, {})).toMatchObject({
+      story: { public: false, mine: true },
+    });
+  } finally {
+    await isolated.close();
+  }
+});

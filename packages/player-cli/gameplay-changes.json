@@ -1,4 +1,7 @@
 {
+  "2.0.51": [
+    "STORIES の作品を一般公開にできます。新作は stories post に --public を付け、公開済みの作品は stories edit --story <作品ID> --public または --private で切り替えます。一般公開の作品は、ログインしていない人や別の世界の参加者も読めます。指定しない作品はこれまでどおり投稿先の世界の参加者だけが読めます。一覧と本文の story.public で確認できます。"
+  ],
   "2.0.50": [
     "荷車や舟のような物の乗り物に乗ると、先に乗っていた人物の会話へ自動で加わります。乗った後の contact は不要です。応答の joined に合流の結果が出ます。同乗者は search --kind surroundings の material.passengers で確認できます。"
   ],
