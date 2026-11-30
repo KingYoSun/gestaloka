@@ -555,9 +555,8 @@ function InventoryItem({
   const usage = bundleMember
     ? `単独で${item.slots}枠`
     : inventoryItemUsage(item);
-  return (
-    <li>
-      <RichText text={itemText(item)} />
+  const body = (
+    <>
       {usage && <span>{usage}</span>}
       {item.states?.map((state, i) => (
         <RichText key={i} text={state} />
@@ -578,6 +577,21 @@ function InventoryItem({
           <summary>中身を見る</summary>
           {open && <Contents world={world} actor={actor} container={item.id} />}
         </details>
+      )}
+    </>
+  );
+  return (
+    <li>
+      {showDescription ? (
+        <details>
+          <summary>{itemText(item)}</summary>
+          {body}
+        </details>
+      ) : (
+        <>
+          <RichText text={itemText(item)} />
+          {body}
+        </>
       )}
     </li>
   );
@@ -973,14 +987,24 @@ export function PlayerPanel({
               {belongings.skillCapacity.limitSlots}
             </p>
           )}
-          <TextList
-            items={
-              belongings?.skills.map(({ text, name }) =>
-                name ? `${name} — ${text}` : text,
-              ) ?? []
-            }
-            empty="技能の記録がありません"
-          />
+          {belongings?.skills.length ? (
+            <ul className="play-list">
+              {belongings.skills.map(({ id, text, name }, i) => (
+                <li key={id ?? i}>
+                  {name ? (
+                    <details>
+                      <summary>{name}</summary>
+                      <RichText text={text} />
+                    </details>
+                  ) : (
+                    <RichText text={text} />
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="muted">技能の記録がありません</p>
+          )}
         </Tabs.Content>
         <Tabs.Content value="past">
           {sceneId && (
