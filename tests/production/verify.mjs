@@ -559,20 +559,24 @@ try {
   );
   const id = randomUUID(),
     request = { operation: "backups.create", reason: "隔離復元試験" };
-  const deploy = spawn("flock", [
-    source.env.DEPLOYMENT_LOCK_FILE,
-    "sh",
-    "-c",
-    "printf locked; cat >/dev/null",
-  ]);
-  const exited = once(deploy, "exit");
-  try {
+  const holdDeployLock = async (script) => {
+    const holder = spawn("flock", [
+      source.env.DEPLOYMENT_LOCK_FILE,
+      "sh",
+      "-c",
+      `printf locked; ${script}`,
+    ]);
+    const exited = once(holder, "exit");
     await Promise.race([
-      once(deploy.stdout, "data"),
+      once(holder.stdout, "data"),
       exited.then(() => {
         throw new Error("配備ロックを取得できませんでした");
       }),
     ]);
+    return { holder, exited };
+  };
+  const { holder: deploy, exited } = await holdDeployLock("cat >/dev/null");
+  try {
     await ops(source.config.name, request, id);
     await delay(3000);
     assert.equal(
@@ -591,9 +595,12 @@ try {
   });
   assert.equal(snapshots.items.length, 1);
   const snapshot = snapshots.items[0].id;
+  // 保管期限の整理などが配備ロックを短時間持っていても、退会を受け付ける。
+  const maintenance = await holdDeployLock("sleep 2");
   const { receipt } = JSON.parse(
     await withdrawal(source, "confirm", participant),
   );
+  await maintenance.exited;
   for (let attempt = 0; ; attempt++) {
     try {
       await withdrawal(source, "structured", participant);
