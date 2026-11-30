@@ -291,6 +291,11 @@ const InstantTurnChoice = z.union([
     sellerId: z.uuid(),
   }),
 ]);
+const readInstantTurnChoice = (raw: string) => {
+  const parsed = InstantTurnChoice.safeParse(parseOutput(raw));
+  if (!parsed.success) throw new z.ZodError(locatedIssues(parsed.error.issues));
+  return parsed.data;
+};
 const InstantReceiptChoice = z.strictObject({ accept: z.boolean() });
 // 個体のモデルが選べなかった・確定できなかった失敗。手番や受領を進めて続ける。
 const instantChoiceFailed = (error: unknown) =>
@@ -4698,9 +4703,9 @@ export class BotPlay {
         },
       ],
       "default",
-      (raw) => InstantTurnChoice.parse(parseOutput(raw)),
+      readInstantTurnChoice,
     );
-    const choice = InstantTurnChoice.parse(parseOutput(response.content));
+    const choice = readInstantTurnChoice(response.content);
     if ("command" in choice && choice.command === "offer")
       return { offer: choice };
     // 買い取りは、個体の手持ちの品を相手の品と交換する申し出として扱う。
