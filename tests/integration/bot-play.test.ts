@@ -15813,6 +15813,41 @@ test("出現個体の手番中は本人だけが動き、外界への作用と�
     return answer(id, { command: "end-turn" });
   });
   await access.botPlay.tickNpcs();
+  // だれも公開行動をしないまま一巡したら、NPCには判断を求めず、同じ本人も起こし直さない。
+  const wake = async (i: number) =>
+    (
+      await access.botPlay.waiting(
+        f.world,
+        f.actors[i]!,
+        f.people[i]!.id,
+        "human:" + f.people[i]!.id,
+      )
+    ).wakeKey;
+  const asked = f.calls.mock.calls.length;
+  const woke = await wake(0);
+  expect(woke).toBeTruthy();
+  await f.send(0, { command: "end-turn" });
+  const peerWoke = await wake(1);
+  expect(peerWoke).toBeTruthy();
+  await f.send(1, { command: "end-turn" });
+  await access.botPlay.tickNpcs();
+  expect(f.calls.mock.calls.length).toBe(asked);
+  expect((await f.status(0)).actorId).toBe(f.actors[0]);
+  expect(await wake(0)).toBe(woke);
+  // 公開行動があれば、次の本人を新しく起こす。
+  await f.send(0, { command: "say", text: "水車は止まったままだ" });
+  await f.send(0, { command: "end-turn" });
+  expect(await wake(1)).not.toBe(peerWoke);
+  await f.send(1, { command: "end-turn" });
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const prompt = JSON.parse(String(messages[1]!.content));
+    expect(prompt.sinceLastTurn.observed).toMatchObject([
+      { entries: [{ input: "水車は止まったままだ" }] },
+    ]);
+    return answer(id, { command: "end-turn" });
+  });
+  await access.botPlay.tickNpcs();
+  expect(f.calls.mock.calls.length).toBe(asked + 1);
   await f.send(0, { command: "finish" });
   // A name changed after departure is outside the NPC's observed roster.
   const rename = randomUUID();
@@ -24051,6 +24086,7 @@ test("サーバーNPCは保存済みの目的を判断へ渡さず、操作の�
   expect((await f.status(1)).actorId).toBe(npc);
   await access.botPlay.tickNpcs(f.world);
   expect((await f.status(0)).actorId).toBe(f.actors[0]);
+  await f.send(0, { command: "comment", text: "様子を見ている" });
   await f.send(0, { command: "end-turn" });
   await access.botPlay.tickNpcs(f.world);
   expect(inputs).toHaveLength(3);
@@ -24201,6 +24237,7 @@ test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉�
   expect((await access.botPlay.history(f.world, peer)).entries).toEqual(
     history.entries,
   );
+  await f.send(0, { command: "comment", text: "様子を見ている" });
   await f.send(0, { command: "end-turn" });
   const same = await choose("inspect_and_reply", {
     recipient: peer,
@@ -24467,6 +24504,7 @@ test.each(tradeCases)("対面交換 $controller $series", async (variant) => {
     expect(
       history.entries.flatMap(({ payload }) => payload.entries ?? []),
     ).toContainEqual(expect.objectContaining({ actorId: npc, input: reason }));
+    await f.send(0, { command: "say", text: "別の品で払えますか" });
     await advance(npc);
   }
   await propose(paymentLabel);
@@ -24807,6 +24845,7 @@ test("サーバー担当NPCは手番の回数を使わない操作の後も、�
   }
   expect(work).toMatchObject([[], [listed], [listed, proposed]]);
   expect(work[2]).toHaveLength(2);
+  await f.send(0, { command: "comment", text: "様子を見ている" });
   await f.send(0, { command: "end-turn" });
   choose({ command: "end-turn" });
   await access.botPlay.tickNpcs(f.world);
@@ -24824,6 +24863,7 @@ test("サーバー担当NPCは手番の回数を使わない操作の後も、�
      WHERE world_id=$1 AND actor_id=$2 AND input->>'command'='blueprint-propose'`,
     [f.world, f.npc],
   );
+  await f.send(0, { command: "comment", text: "様子を見ている" });
   await f.send(0, { command: "end-turn" });
   choose({ command: "finish" });
   await access.botPlay.tickNpcs(f.world);
@@ -26289,6 +26329,7 @@ test("相手の非公開状態の変更だけではNPCに内容を渡さず、�
   );
   const own = await f.send(0, { command: "search", query: { kind: "self" } });
   expect(JSON.stringify(own.material)).toContain(privateAfter);
+  await f.send(0, { command: "comment", text: "様子を見ている" });
   await f.send(0, { command: "end-turn" });
   f.calls.mockClear();
   f.calls.mockImplementationOnce(async (id, role, messages) => {
