@@ -1,7 +1,7 @@
 name: gestaloka-ember-evaluation
 services:
   postgres:
-    image: postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
+    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
     environment:
       POSTGRES_DB: gestaloka
       POSTGRES_USER: gestaloka
@@ -13,7 +13,7 @@ services:
       interval: 2s
       retries: 30
   neo4j:
-    image: neo4j:5.26-community@sha256:0a6e7aedf54a531f76286032d4365ead65b11cca05e4a15cdf23b8e53d6db02b
+    image: neo4j:5.26-community@sha256:c5fd91e41d44858ea678813fd53f8e60602e771a7656c502385247ffbcb0aec0
     environment:
       NEO4J_AUTH: none
       NEO4J_server_memory_heap_initial__size: 256m

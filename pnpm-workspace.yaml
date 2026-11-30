@@ -1,7 +1,10 @@
 packages:
   - apps/*
   - packages/*
-onlyBuiltDependencies:
-  - esbuild
-ignoredBuiltDependencies:
-  - msw
+allowBuilds:
+  esbuild: true
+saveExact: true
+strictPeerDependencies: true
+peerDependencyRules:
+  allowedVersions:
+    openapi-typescript>typescript: "6"

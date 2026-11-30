@@ -24,9 +24,9 @@ const require = createRequire(
 );
 const { Pool } = require("pg");
 const RESTIC =
-  "restic/restic:0.19.1@sha256:136600b6ff6843d61d355f7f71f460a166429f35de6fd11b568fece3c9a4d510";
+  "restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a";
 const TAR =
-  "node:24.22.1-bookworm-slim@sha256:1681862882da07ee5476fee047bcf34138833f1df42633bb25bcb0f438d5bf3d";
+  "node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530";
 const resumableServices = ["worker", "caddy"];
 const digest = (s) => createHash("sha256").update(s).digest("hex");
 async function fileDigest(file) {
