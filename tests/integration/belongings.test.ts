@@ -935,7 +935,9 @@ test("個数つきの物品は一部を渡すと分かれ、渡した先の同�
   await give(3, 2);
   expect((await read(a)).items[0]).toMatchObject({ id: arrows, count: 5 });
   expect((await read(b)).items).toMatchObject([{ id: given.id, count: 5 }]);
-  await give(4);
+  // 個数を省くと、一部のつもりでも束ごと移るので断る。全部なら今の個数を書く。
+  await expect(give(4)).rejects.toThrow("全部なら5です");
+  await give(4, 5);
   expect((await read(a)).items).toMatchObject([{ id: bag }]);
   expect((await read(b)).items).toMatchObject([{ id: given.id, count: 10 }]);
   expect(

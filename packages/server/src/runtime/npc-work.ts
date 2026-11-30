@@ -327,9 +327,7 @@ export function npcOperations(
                 item: m.id,
                 from: source.holder,
                 to: orders.actor,
-                ...((source.count ?? 1) !== (m.count ?? 1) && {
-                  count: m.count ?? 1,
-                }),
+                ...(source.count !== undefined && { count: m.count ?? 1 }),
                 basis: `${proof.label}の材料として取り出す`,
               };
             });
