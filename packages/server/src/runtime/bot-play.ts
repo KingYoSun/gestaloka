@@ -290,6 +290,15 @@ const InstantTurnChoice = z.union([
     sellerId: z.uuid(),
   }),
 ]);
+const InstantReceiptChoice = z.strictObject({ accept: z.boolean() });
+// 個体のモデルが選べなかった・確定できなかった失敗。手番や受領を進めて続ける。
+const instantChoiceFailed = (error: unknown) =>
+  error instanceof UnresolvedCondition ||
+  error instanceof ExecutionLimit ||
+  error instanceof ResponseFormatError ||
+  error instanceof z.ZodError ||
+  error instanceof SyntaxError ||
+  error instanceof AccessError;
 // 更新前の申し出は生成予定の品を申し出IDで表していた。
 function readExchangeOffer(
   offer: z.infer<typeof ExchangeOffer>,
@@ -1832,6 +1841,7 @@ export class BotPlay {
     await this.pool.query(`CREATE TABLE IF NOT EXISTS bot_session (
       id uuid PRIMARY KEY,world_id uuid NOT NULL REFERENCES world_construction(id),data jsonb NOT NULL);
       CREATE INDEX IF NOT EXISTS bot_session_instant_turn ON bot_session(world_id) WHERE data ? 'nextRegular';
+      CREATE INDEX IF NOT EXISTS bot_session_receiving ON bot_session(world_id) WHERE data ? 'receiving';
       CREATE TABLE IF NOT EXISTS bot_scene (
       id uuid NOT NULL,actor_id uuid NOT NULL,world_id uuid NOT NULL REFERENCES world_construction(id),
       session_id uuid NOT NULL REFERENCES bot_session(id),closed boolean NOT NULL DEFAULT false,result jsonb,
@@ -2487,6 +2497,27 @@ export class BotPlay {
             return;
           console.error(
             "出現個体の手番処理に失敗",
+            session.world_id,
+            session.id,
+            error,
+          );
+        }
+    }
+    const receiving = await this.pool.query<Session>(
+      "SELECT * FROM bot_session WHERE data ? 'receiving' AND ($1::uuid IS NULL OR world_id=$1)",
+      [world ?? null],
+    );
+    for (const session of receiving.rows) {
+      if (paused()) return;
+      const owner = turnOwner(session.data);
+      if (session.data.members.some((m) => m.actorId === owner && m.instant))
+        try {
+          await this.#instantReceipt(session, owner!);
+        } catch (error) {
+          if (error instanceof RuntimeStopped && error.code === "MAINTENANCE")
+            return;
+          console.error(
+            "出現個体の受領判断に失敗",
             session.world_id,
             session.id,
             error,
@@ -4393,15 +4424,7 @@ export class BotPlay {
           );
           await this.#finishInstantTurn(session, request, w.id, choice);
         } catch (error) {
-          if (!(
-            error instanceof UnresolvedCondition ||
-            error instanceof ExecutionLimit ||
-            error instanceof ResponseFormatError ||
-            error instanceof z.ZodError ||
-            error instanceof SyntaxError ||
-            error instanceof AccessError
-          ))
-            throw error;
+          if (!instantChoiceFailed(error)) throw error;
           console.error(
             "出現個体の行動を確定できません",
             session.world_id,
@@ -4409,6 +4432,149 @@ export class BotPlay {
             error,
           );
           await this.#finishInstantTurn(session, request, w.id, error);
+        }
+      },
+      w.id,
+    );
+  }
+
+  // 同席者からの品の受け渡しを、受領者になった個体が承認するか却下するかを決める。
+  // 判断できなければ却下し、申請者を受領の期限まで待たせない。
+  async #instantReceipt(session: Session, actor: string) {
+    const r = session.data.receiving!,
+      npc = session.data.members.find((m) => m.actorId === actor)!.instant!;
+    const request = derivedId(`instant-receipt:${r.id}:${actor}`);
+    const w = await this.world(session.world_id);
+    await ExecutionBudget.run(
+      this.pool,
+      request,
+      async () => {
+        await ExecutionBudget.check();
+        let accept = false;
+        try {
+          const context = this.store.context(w.id);
+          const response = await this.#ask(
+            request,
+            "world-server-npc",
+            [
+              {
+                role: "system",
+                content:
+                  ((npc.count ?? 1) > 1
+                    ? "あなたはその場に現れた一団です。"
+                    : "あなたはその場に現れた一個体です。") +
+                  '同席者があなたに品の受け渡しを申請しました。application.textは申請文、application.itemsは動く品で、holdingのfromIdが渡す側、toIdが受け取る側です。自身の性質、持ち物、見聞きした履歴から、承認するなら{"accept":true}、却下するなら{"accept":false}を返してください。承認すると申請どおりに品が移ります。schemaに沿うJSONだけを返してください。',
+              },
+              {
+                role: "user",
+                content: JSON.stringify({
+                  npc: {
+                    ...npc,
+                    id: actor,
+                    offers: undefined,
+                    ...(await this.#instantMaterials(context, actor)),
+                  },
+                  application: {
+                    senderId: r.sender,
+                    text: r.text,
+                    items: r.items,
+                  },
+                  history: recentEntries(
+                    await this.history(session.world_id, actor),
+                  ),
+                  schema: z.toJSONSchema(InstantReceiptChoice),
+                }),
+              },
+            ],
+            "default",
+            (raw) => InstantReceiptChoice.parse(parseOutput(raw)),
+          );
+          ({ accept } = InstantReceiptChoice.parse(
+            parseOutput(response.content),
+          ));
+        } catch (error) {
+          if (!instantChoiceFailed(error)) throw error;
+          console.error(
+            "出現個体の受領判断を確定できません",
+            session.world_id,
+            session.id,
+            error,
+          );
+        }
+        const db = await this.pool.connect();
+        try {
+          await db.query("BEGIN");
+          await db.query(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1,225))",
+            [session.world_id],
+          );
+          const current = await this.current(session.world_id, actor, db);
+          const receiving = current?.data.receiving;
+          if (
+            current?.id === session.id &&
+            receiving?.id === r.id &&
+            turnOwner(current.data) === actor
+          ) {
+            await ExecutionBudget.check(db, true);
+            const before = turnState(current);
+            const reject = (failure: AccessError) =>
+              this.#settle(db, current, "rejected", {
+                code: failure.code,
+                message: failure.message,
+              });
+            let settled: Awaited<ReturnType<typeof reject>> | undefined;
+            if (!accept)
+              settled = await this.#settle(db, current, "rejected", {}, actor);
+            else
+              try {
+                if (!(await this.store.receipt(w.id, r.id)))
+                  await this.store
+                    .context(w.id, receiving.dependencies)
+                    .validate();
+                receiving.decided.push(actor);
+                if (
+                  receiving.recipients.every((id) =>
+                    receiving.decided.includes(id),
+                  )
+                )
+                  ({ settled } = await this.#completeReceipt(
+                    db,
+                    current,
+                    actor,
+                  ));
+              } catch (error) {
+                const failure = playError(error);
+                if (!(failure instanceof AccessError)) throw error;
+                settled = await reject(failure);
+              }
+            await this.#record(db, current, {
+              entries: [
+                {
+                  actorId: actor,
+                  input: accept ? "受領を承認する" : "受領を拒否する",
+                  result: {
+                    applicationId: r.id,
+                    ...(settled?.items?.length ? { items: settled.items } : {}),
+                    state: current.data.receiving
+                      ? "receiving"
+                      : (settled?.result.outcome ?? "rejected"),
+                  },
+                },
+              ],
+            });
+            if (
+              !current.data.receiving &&
+              (await this.#turnCallsExhausted(db, current))
+            )
+              await this.#next(db, current);
+            await this.#save(db, current, before);
+          }
+          await db.query("COMMIT");
+        } catch (error) {
+          await db.query("ROLLBACK");
+          throw error;
+        } finally {
+          db.release();
         }
       },
       w.id,
@@ -7937,6 +8103,13 @@ export class BotPlay {
       const contacts = await this.#available(world, [...neighbors], db);
       const here = await this.#places(context, actor, db);
       const session = await (turn ??= this.current(world, actor, db));
+      // 持ち物を持つ同席中の個体も、手にしている品を読めるように対象へ加える。
+      for (const m of session?.data.members ?? [])
+        if (
+          m.instant?.places.some((place) => here.includes(place)) &&
+          (await instantProfile(context, m.actorId))
+        )
+          neighbors.add(m.actorId);
       const apart = new Map(
         session
           ? (
@@ -12487,6 +12660,17 @@ export class BotPlay {
           ).rows.map((r) => r.actor_id),
     );
     for (const r of registered) controlled.add(r.actor_id);
+    // 品の受け渡しだけの申請では、同席する持ち物つきの出現個体も受領を判断する。
+    if (
+      !deadline &&
+      input.command === "update" &&
+      input.operations?.length &&
+      input.operations.every(isHandoffOperation)
+    )
+      for (const m of (await this.current(world, actor, db))?.data.members ??
+        [])
+        if (m.instant && (await instantProfile(context, m.actorId)))
+          controlled.add(m.actorId);
     const isControlled = async (id: string) => {
       if (!resolveActorsOnDemand || controlled.has(id))
         return controlled.has(id);

@@ -1,4 +1,7 @@
 {
+  "2.3.0": [
+    "持ち物のある個体に、人に売るときと同じ申請で品を売れます。品を個体へ渡す move と、代価を個体から受け取る move を一つの apply に書くと受領判断待ちになり、個体が承認すると品と代価が同時に移ります。代価の move を省けば品を贈れます。操作が move だけの申請に限られ、deferredUntil は使えません。個体からの買い取りの申し出を exchange で受領する方法も、これまでどおり使えます。"
+  ],
   "2.2.1": [
     "出現個体（status の characters で instant が true の相手）への対抗行動が成功すると、GMが決めた傷などの状態が個体に残ります。申請者は応答の outcome.setting.states と effectState で読めます。同席している間は search --kind subject --target <個体ID> の material.states で確かめられます。残った状態は次の判定と個体自身の行動に使われます。死亡と個体数の変化はこれまでどおり fatal と instantReduction で確定します。"
   ],
