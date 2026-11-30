@@ -13,8 +13,9 @@ flowchart LR
     tick --> due["実行予定が来た担当NPC"]
     due --> lanes["セッションごとに分け、同時に2体まで"]
     lanes --> run["担当NPCの一回の実行"]
-    instantTurn --> model["world-server-npc の判断"]
-    run --> model
+    instantTurn --> instantModel["world-instant-npc の行動選択"]
+    instantModel --> lower
+    run --> model["world-server-npc の判断"]
     model --> local{"専用モデルの設定があるか"}
     local -->|ある| where{"接続先があるか"}
     where -->|ある| npcModel["ローカルの専用モデル"]
@@ -32,13 +33,13 @@ flowchart LR
 | 動ける場面       | 外部の同席者がいる手番、時間差の受領、実行可能なタスクがあるときの単独作業 | 出現した場所の同席者が一巡するごと。同席者からの品の受け渡しは、手番を待たずに受領を判断する |
 | 手番をまたぐ記録 | タスク、記憶帳、行動指針、実行記録、確認依頼                               | セッションの同席者情報と履歴                                                                 |
 | 確定の経路       | 通常のプレイ操作と同じ `BotPlay.submit`                                    | 専用の `#finishInstantTurn`                                                                  |
-| 判断の呼び出し名 | `world-server-npc`                                                         | `world-server-npc`                                                                           |
+| 判断の呼び出し名 | `world-server-npc`                                                         | 行動選択は `world-instant-npc`、受領判断は `world-server-npc`                                |
 
-この2種類で共通しているのは、**ワーカーの同じ巡回から起動し、同じ呼び出し名でモデルに一手を選ばせ、同じ規則でモデルを振り分けること**である。入力の組み立て、選べる操作、確定の手順は別になっている。[巡回](../apps/worker/src/play-loop.ts#L67)・[tickNpcs](../packages/server/src/runtime/bot-play.ts#L2486)・[モデルの振り分け](../packages/server/src/llm/client.ts#L826)
+この2種類で共通しているのは、**ワーカーの同じ巡回から起動し、モデルに一手を選ばせること**である。入力の組み立て、選べる操作、確定の手順、行動選択の呼び出し名は別になっている。[巡回](../apps/worker/src/play-loop.ts#L67)・[tickNpcs](../packages/server/src/runtime/bot-play.ts#L2486)・[モデルの振り分け](../packages/server/src/llm/client.ts#L826)
 
 巡回は、実行予定が来た担当NPCを進行中のセッションごとに分ける。同じセッションの担当NPCは順に実行し、セッションの異なる担当NPCは同時に2体まで実行する。セッションにいない担当NPCは1体ずつ別の組として扱う。出現個体の手番は、これまでどおり担当NPCの前に1体ずつ処理する。判断の背景は [ADR-101](adr/ADR-101-parallel-npc-decisions.md) にある。[組分けと同時実行](../packages/server/src/runtime/bot-play.ts#L2534)
 
-モデルの振り分けは呼び出し名だけで決まる。`LLM_NPC_MODEL` があれば `world-server-npc` の呼び出しはすべて専用モデルへ送り、人物ごとの指定はない。専用モデルは、接続先（`LLM_NPC_BASE_URL`）があればそのサーバーへ、なければ切り替え先と同じくモデル名から決まるプロバイダーのAPIへ送る。APIの専用モデルも、接続失敗・HTTPエラー・受信断のときは切り替え先へ送る。切り替え先（`LLM_NPC_FALLBACK_MODEL`）へ送るのは、専用モデルへの接続失敗、HTTPエラー、受信断、入力長超過のときだけで、同じ判断には一度だけ使う。切り替え先のプロバイダーはモデル名から決まり（料金を登録したモデルはその登録、それ以外は `claude-`・`gpt-` などの接頭辞）、そのプロバイダーのAPIキーで直接送る。推論も出力上限に含まれるので、切り替え先の出力上限は4,096トークンとする。[切り替え先の設定](../packages/server/src/llm/client.ts#L1042)専用モデルの失敗は0で精算して保存するので、同じ要求の再送でも切り替え先の結果を返す。担当NPCの判断は、順番待ちでも切り替える。同時に処理する担当NPCの数には上限があるので、実行予定から実行までの秒数が `LLM_NPC_MAX_WAIT_SECONDS` を超えた人物の判断は、専用モデルを待たずに切り替え先へ送る。未設定なら待つ。一度も動いていない人物と出現個体の手番は、待ちに数えない。[順番待ちの計測](../packages/server/src/runtime/bot-play.ts#L2562)・[順番待ちでの切り替え](../packages/server/src/llm/client.ts#L829)NPCの再依頼判定（`world-npc-recheck-request`）と発言の比較（`world-npc-history`）は別の呼び出し名で、専用モデルを使わない。[切り替え](../packages/server/src/llm/client.ts#L893)・[専用モデルの設定](../packages/server/src/llm/client.ts#L1016)・[失敗の判定](../packages/server/src/llm/client.ts#L1396)
+モデルの振り分けは呼び出し名だけで決まる。`LLM_NPC_MODEL` があれば `world-server-npc` の呼び出し（担当NPCの判断と出現個体の受領判断）はすべて専用モデルへ送り、人物ごとの指定はない。出現個体の行動選択（`world-instant-npc`）は専用モデルへ送らず、下位モデルで選ぶ。思考なしの専用モデルは履歴にある自分の行動を写し、同席者の新しい発言に応じなかったためである（[ADR-104](adr/ADR-104-instant-npc-action-model.md)）。専用モデルは、接続先（`LLM_NPC_BASE_URL`）があればそのサーバーへ、なければ切り替え先と同じくモデル名から決まるプロバイダーのAPIへ送る。APIの専用モデルも、接続失敗・HTTPエラー・受信断のときは切り替え先へ送る。切り替え先（`LLM_NPC_FALLBACK_MODEL`）へ送るのは、専用モデルへの接続失敗、HTTPエラー、受信断、入力長超過のときだけで、同じ判断には一度だけ使う。切り替え先のプロバイダーはモデル名から決まり（料金を登録したモデルはその登録、それ以外は `claude-`・`gpt-` などの接頭辞）、そのプロバイダーのAPIキーで直接送る。推論も出力上限に含まれるので、切り替え先の出力上限は4,096トークンとする。[切り替え先の設定](../packages/server/src/llm/client.ts#L1042)専用モデルの失敗は0で精算して保存するので、同じ要求の再送でも切り替え先の結果を返す。担当NPCの判断は、順番待ちでも切り替える。同時に処理する担当NPCの数には上限があるので、実行予定から実行までの秒数が `LLM_NPC_MAX_WAIT_SECONDS` を超えた人物の判断は、専用モデルを待たずに切り替え先へ送る。未設定なら待つ。一度も動いていない人物と出現個体の手番は、待ちに数えない。[順番待ちの計測](../packages/server/src/runtime/bot-play.ts#L2562)・[順番待ちでの切り替え](../packages/server/src/llm/client.ts#L829)NPCの再依頼判定（`world-npc-recheck-request`）と発言の比較（`world-npc-history`）も別の呼び出し名で、専用モデルを使わない。[切り替え](../packages/server/src/llm/client.ts#L893)・[専用モデルの設定](../packages/server/src/llm/client.ts#L1016)・[失敗の判定](../packages/server/src/llm/client.ts#L1396)
 
 ## 2. 担当NPCが起こされるまで
 
@@ -216,12 +217,12 @@ flowchart TD
 
 NPCの一手が期待と違うときは、起床、実行の分岐、判断の入力、応答、確定の順に照合すると、どこで差が生じたかを区別できる。
 
-| 観測点             | 読む記録                                                                                                                                |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
-| 起床               | `bot_npc` の `work_due`・`work_claim`・`work_until`、`npc_task` の `state`・`wait`・`next_at`・`evidence`                               |
-| 判断の入力と応答   | `llm_call` のうち `request->>'role'` が `world-server-npc` の行。専用モデルの失敗は `response->>'rejection'` が `local-npc-unavailable` |
-| 選んだ操作と結果   | `npc_task_step` の `input`・`choice`・`result`・`outcome`・`turn`                                                                       |
-| 手番をまたぐ記録   | `npc_task`、`npc_memory`、`bot_npc` の `guidelines`・`guidelines_version`・`memory`                                                     |
-| 同席者に届いた内容 | `bot_chat` と `bot_session`                                                                                                             |
+| 観測点             | 読む記録                                                                                                                                                                               |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 起床               | `bot_npc` の `work_due`・`work_claim`・`work_until`、`npc_task` の `state`・`wait`・`next_at`・`evidence`                                                                              |
+| 判断の入力と応答   | `llm_call` のうち `request->>'role'` が `world-server-npc` の行。出現個体の行動選択は `world-instant-npc` の行。専用モデルの失敗は `response->>'rejection'` が `local-npc-unavailable` |
+| 選んだ操作と結果   | `npc_task_step` の `input`・`choice`・`result`・`outcome`・`turn`                                                                                                                      |
+| 手番をまたぐ記録   | `npc_task`、`npc_memory`、`bot_npc` の `guidelines`・`guidelines_version`・`memory`                                                                                                    |
+| 同席者に届いた内容 | `bot_chat` と `bot_session`                                                                                                                                                            |
 
 設計の判断と受入条件は [ADR-098](adr/ADR-098-npc-task-orchestration.md) にある。実行経路は[結合試験](../tests/integration/bot-play.test.ts)、モデルの振り分けは[モデル呼び出しの試験](../tests/integration/llm.test.ts)で確かめる。

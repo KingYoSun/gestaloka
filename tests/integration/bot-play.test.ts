@@ -5568,7 +5568,7 @@ test("インスタントNPCは公開行動なしで手番を終え、その後�
   const request = derivedId(`instant:${next.sessionId}:${npc}:${next.turn}`);
   f.calls.mockImplementationOnce(
     async (id, role, _messages, _target, _effort, _attempt, validate) => {
-      expect(role).toBe("world-server-npc");
+      expect(role).toBe("world-instant-npc");
       const choice = { command: "end-turn" };
       expect(() => validate!(JSON.stringify(choice))).not.toThrow();
       return answer(id, choice);
@@ -13763,8 +13763,8 @@ test("検索の外れは確定し、同じ場所と発生ルールの個体は�
   await access.botPlay.tickNpcs();
   expect((await f.status(1)).actorId).toBe(f.actors[0]);
   expect(f.calls.mock.calls.map((c) => c[1])).toEqual([
-    "world-server-npc",
-    "world-server-npc",
+    "world-instant-npc",
+    "world-instant-npc",
   ]);
 });
 test("同名の別ルールと別の場所はそれぞれの一団を持ち、増加を見た同席者はその一団を指定できる", async () => {
@@ -14110,7 +14110,7 @@ test("出現個体は同席者の品を買い取り、同席者からの対面�
   // 持ち合わせを超える買い取りは申し出にならず、何も変えない。
   await f.send(0, { command: "end-turn" });
   f.calls.mockImplementationOnce(async (id, role, messages) => {
-    expect(role).toBe("world-server-npc");
+    expect(role).toBe("world-instant-npc");
     expect(messages[0]!.content).toContain('command:"buy"');
     const { npc } = JSON.parse(String(messages[1]!.content));
     expect(npc.belongings.items).toMatchObject([{ label: "木札", count: 5 }]);
@@ -14557,7 +14557,7 @@ test("出現個体の発生用ノードへ結んだ取引は同席中だけ受�
   await expect(f.send(0, exchange(coin))).rejects.toMatchObject({
     code: "EXCHANGE_NOT_AVAILABLE",
   });
-  expect(f.calls.mock.calls.map((c) => c[1])).toEqual(["world-server-npc"]);
+  expect(f.calls.mock.calls.map((c) => c[1])).toEqual(["world-instant-npc"]);
 });
 test("別の場所へ移って手番を終えた人物は別のセッションになり、出現個体はその場所のセッションに残る", async () => {
   const f = await fixture(),
@@ -15582,7 +15582,7 @@ test.each([false, true])(
     );
     await model.ledger.setup();
     f.calls.mockImplementation((...args) =>
-      args[1] === "world-server-npc"
+      args[1] === "world-instant-npc"
         ? Promise.resolve(
             answer(args[0], {
               text: "帽子に触れる",

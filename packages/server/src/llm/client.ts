@@ -818,7 +818,8 @@ export class LlmClient {
     const formatHistory: string[] = [];
     const structured =
       /^(scene-|world-|initial-|narrative-inspection$|intent$)/.test(role);
-    // 担当NPCと出現個体の手番は、専用モデルがあればそれを先に使う。
+    // 担当NPCの判断と出現個体の受領判断は、専用モデルがあればそれを先に使う。
+    // 出現個体の行動選択（world-instant-npc）は下位モデルのままにする。
     // 専用モデルは、接続先があればローカルのサーバー、なければモデル名から決まるAPIへ送る。
     const env = this.#baseEnvironment;
     const npcModel =
@@ -941,7 +942,7 @@ export class LlmClient {
             throw new ResponseFormatError(
               response.content,
               false,
-              role === "world-server-npc" && error instanceof z.ZodError
+              role.endsWith("-npc") && error instanceof z.ZodError
                 ? z.prettifyError(error)
                 : error.message,
             );

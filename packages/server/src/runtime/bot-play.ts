@@ -4664,8 +4664,8 @@ export class BotPlay {
           count: m.instant.count,
         });
     const response = await this.#ask(
-      derivedId(request + ":choice"),
-      "world-server-npc",
+      derivedId(request + ":action"),
+      "world-instant-npc",
       [
         {
           role: "system",
