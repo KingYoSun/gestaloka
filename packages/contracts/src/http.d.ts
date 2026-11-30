@@ -10321,8 +10321,20 @@ export interface paths {
                             operation: "reports.list";
                             /** Format: uuid */
                             worldId: string;
+                            /** @description Issue番号または運営者の決定を記録した報告が対応済み */
+                            handled?: boolean;
                             /** Format: uuid */
                             before?: string;
+                        } | {
+                            /** @enum {string} */
+                            operation: "reports.put";
+                            /** Format: uuid */
+                            worldId: string;
+                            /** Format: uuid */
+                            reportId: string;
+                            issueNumber?: number;
+                            decision?: string;
+                            reason: string;
                         } | {
                             /** @enum {string} */
                             operation: "stories.list";
@@ -10459,6 +10471,11 @@ export interface paths {
                             kind?: "work" | "procurement" | "consultation" | "instruction";
                             /** @enum {string} */
                             state?: "ready" | "waiting" | "completed" | "cancelled";
+                            /**
+                             * @description 人間の運営者の決定を待つ相談だけを返す
+                             * @enum {boolean}
+                             */
+                            humanDecisionPending?: true;
                             /** Format: uuid */
                             after?: string;
                             stepsBefore?: {
@@ -10560,11 +10577,24 @@ export interface paths {
                                 managementRequestId?: string;
                             } | {
                                 /** @enum {string} */
+                                action: "escalate";
+                                /** Format: uuid */
+                                taskId: string;
+                                expectedVersion: number;
+                                /** @description 人間の運営者に判断してほしい事項 */
+                                question: string;
+                            } | {
+                                /** @enum {string} */
                                 action: "answer";
                                 /** Format: uuid */
                                 taskId: string;
                                 expectedVersion: number;
                                 answer: string;
+                                /**
+                                 * Format: uuid
+                                 * @description 人間の判断待ちの相談では、決定を確認してその記録IDを指定する
+                                 */
+                                decisionId?: string;
                                 /** Format: uuid */
                                 managementRequestId?: string;
                             };

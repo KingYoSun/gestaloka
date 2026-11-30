@@ -66,10 +66,19 @@ export const NpcTaskCommand = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("instruct"), ...taskContents }),
   progress.extend({ managementRequestId: id.optional() }),
   z.strictObject({
+    action: z.literal("escalate"),
+    taskId: id,
+    expectedVersion: version,
+    question: text.describe("人間の運営者に判断してほしい事項"),
+  }),
+  z.strictObject({
     action: z.literal("answer"),
     taskId: id,
     expectedVersion: version,
     answer: text,
+    decisionId: id
+      .optional()
+      .describe("人間の判断待ちの相談では、決定を確認してその記録IDを指定する"),
     managementRequestId: id.optional(),
   }),
 ]);

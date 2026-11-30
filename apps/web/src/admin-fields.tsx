@@ -13,6 +13,12 @@ export type Values = Record<string, unknown>;
 export const object = (v: unknown): Values =>
   v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Values) : {};
 export const labels: Record<string, string> = {
+  reportId: "報告ID",
+  handled: "対応済み",
+  humanDecisionPending: "人間の判断待ちのみ",
+  issueNumber: "GitHub Issue番号",
+  decision: "運営者の決定",
+  decisionId: "運営者の意思決定記録ID",
   selection: "対象の選択",
   actorId: "操作対象ID",
   actorIds: "宛先の人物ID（省くと全員）",
