@@ -46,6 +46,7 @@ import {
 } from "./dice-prompt.js";
 import {
   settings,
+  providerFor,
   budgetSettings,
   decisionSettings,
   type Provider,
@@ -1033,11 +1034,13 @@ export class LlmClient {
             cacheWrite12h: undefined,
           }
         : fallbackModel
-          ? settings({
+          ? // 切り替え先は、モデル名から決まるプロバイダーへ直接送る。
+            // 推論も出力上限に含まれるので、本文が途中で切れない上限にする。
+            settings({
               LLM_MODEL: fallbackModel,
-              LLM_PROVIDER: "openrouter",
-              OPENROUTER_API_KEY: await this.apiKey("openrouter"),
-              LLM_MAX_OUTPUT_TOKENS: "1536",
+              [`${providerFor(fallbackModel).toUpperCase()}_API_KEY`]:
+                await this.apiKey(providerFor(fallbackModel)),
+              LLM_MAX_OUTPUT_TOKENS: "4096",
             })
           : this.settingsFor(target, diceAssembly?.model),
       model = selected.model,
