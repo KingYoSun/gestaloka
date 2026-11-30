@@ -197,6 +197,13 @@ test("アカウントの公開設定と共有URLで観戦し、非公開に戻�
     await send({ command: "say", text: "見張りが橋へ向かう" });
     await send({ command: "end-turn" });
     await expect(log).toContainText("見張りが橋へ向かう", { timeout: 10000 });
+    await observer.setViewportSize({ width: 390, height: 844 });
+    await expect(
+      observer.getByRole("link", { name: "利用規約" }),
+    ).toBeInViewport();
+    expect(
+      await log.evaluate((e) => innerHeight - e.getBoundingClientRect().bottom),
+    ).toBeLessThanOrEqual(48);
 
     await page.getByRole("link", { name: "アカウント設定" }).click();
     await visibility.click();
