@@ -298,6 +298,8 @@ const ResponsesResponse = z.object({
   }),
 });
 const configurationScope = new AsyncLocalStorage<SettingsSnapshot | null>();
+// 担当NPCが実行予定から順番を待った秒数。
+export const npcWait = new AsyncLocalStorage<number>();
 export class LlmClient {
   readonly #baseEnvironment: NodeJS.ProcessEnv;
   #configuration: ModelSettings | undefined;
@@ -821,7 +823,10 @@ export class LlmClient {
     const fallbackModel = localNpc
       ? this.#baseEnvironment.LLM_NPC_FALLBACK_MODEL
       : undefined;
-    let usingFallback = false;
+    // 順番待ちが上限を超えた判断は、専用モデルを待たずに切り替え先へ送る。
+    const maxWait = Number(this.#baseEnvironment.LLM_NPC_MAX_WAIT_SECONDS);
+    let usingFallback =
+      !!fallbackModel && maxWait > 0 && (npcWait.getStore() ?? 0) > maxWait;
     for (let attempt = formatAttempts; attempt < 4; attempt++) {
       const repair = attempt === 3;
       if (repair || previous?.missingBody) upper = true;
