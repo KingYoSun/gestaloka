@@ -1083,12 +1083,26 @@ export class NpcOrchestrator {
                 : "次に動ける条件を確認してください",
             }
           : undefined);
+      // 待つ相手がこの操作の後に同席していれば、会えたものとして続ける。
+      const met =
+        condition?.kind === "contact" &&
+        (result.members as { actorId: string }[] | undefined)?.some(
+          (member) => member.actorId === condition.id,
+        );
       await this.#progress(
         db,
         selected,
-        condition ? "waiting" : change.state,
-        condition,
-        { ...evidence, note: change.note },
+        met ? "ready" : condition ? "waiting" : change.state,
+        met ? undefined : condition,
+        {
+          ...evidence,
+          note: change.note,
+          ...(met && {
+            kind: "contact",
+            id: condition.id,
+            sessionId: result.sessionId,
+          }),
+        },
       );
       if (
         !condition &&
