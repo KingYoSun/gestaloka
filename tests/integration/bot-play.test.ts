@@ -984,9 +984,11 @@ test("乗降と運行は専用操作とlocateで同じ所在になり、通行�
     outerPlaceId: f.place,
   });
   await f.send(1, locate(passenger, vehicleId));
+  await giveTurn(f, 1);
   await expect(f.send(1, locate(vehicleId, f.far))).rejects.toMatchObject({
     code: "VEHICLE_CONTROL_REQUIRED",
   });
+  await giveTurn(f, 0);
   const bag = (
     await f.apply([
       { type: "create", label: "隊の荷物", holder: driver, basis: "積み荷" },
@@ -1015,6 +1017,7 @@ test("乗降と運行は専用操作とlocateで同じ所在になり、通行�
     destinationId: f.far,
   });
   expect(await at(passenger)).toEqual([vehicleId]);
+  await giveTurn(f, 1);
   await expect(search(1, "self")).resolves.toMatchObject({
     material: {
       ride: { vehicleId, directPlaceId: vehicleId, outerPlaceId: f.far },
@@ -1055,8 +1058,13 @@ test("同乗者は手番記録で乗り場と到着先を読んでから降り�
   const vehicleId = await vehicleFixture(f);
   await f.send(0, { command: "vehicle-request-control", vehicleId });
   await f.send(0, { command: "vehicle-board", vehicleId });
-  await f.send(1, { command: "vehicle-board", vehicleId });
-  await f.send(1, { command: "contact", targetId: f.actors[0] });
+  // 先に乗っていた人物の会話へ、乗っただけで加わる。
+  await expect(
+    f.send(1, { command: "vehicle-board", vehicleId }),
+  ).resolves.toMatchObject({ joined: { actorId: f.actors[1] } });
+  expect((await access.botPlay.current(f.world, f.actors[1]!))?.id).toBe(
+    (await access.botPlay.current(f.world, f.actors[0]!))?.id,
+  );
   await giveTurn(f, 1);
   const travel = { command: "vehicle-travel", vehicleId, destinationId: f.far };
   await expect(f.send(1, travel)).rejects.toMatchObject({
@@ -1694,12 +1702,15 @@ test.each(["専用コマンド", "locate"])(
     expect(
       (await race(board, () => travel(f.far))).map((r) => r.status),
     ).toEqual(["fulfilled", "fulfilled"]);
+    await giveTurn(f, 1);
     await expect(
       f.send(1, { command: "search", query: { kind: "self" } }),
     ).resolves.toMatchObject({
       material: { ride: { vehicleId, outerPlaceId: f.far } },
     });
+    await giveTurn(f, 0);
     await travel(f.place);
+    await giveTurn(f, 1);
     await f.send(1, { command: "vehicle-leave", vehicleId });
     const [departure, boarding] = await race((id) => travel(f.far, id), board);
     expect(departure).toMatchObject({ status: "fulfilled" });
