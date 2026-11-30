@@ -232,12 +232,12 @@ export class NpcOrchestrator {
   }
 
   static async wake(db: Db, world: string, actors: string[], at?: string) {
-    // An immediate wake must be visible within the same millisecond to the worker.
+    // The worker compares due times with the application clock, which may lag the database clock.
     if (actors.length)
       await db.query(
-        `UPDATE bot_npc SET work_due=least(work_due,coalesce($3::timestamptz,date_trunc('milliseconds',statement_timestamp())))
+        `UPDATE bot_npc SET work_due=least(work_due,$3::timestamptz)
          WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND controller='server'`,
-        [world, actors, at ?? null],
+        [world, actors, at ?? new Date()],
       );
   }
 
