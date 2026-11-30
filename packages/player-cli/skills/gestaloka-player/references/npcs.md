@@ -27,7 +27,9 @@ gestaloka say --text '広場の水盤に小鳥が一羽降りてきた。' --npc
 
 品物を扱う個体が同席している間は、`search --kind surroundings` の `exchangeOffers` にその個体の交換条件が並ぶ。`sellerId` は個体のID。店の公開交換と同じく `exchange --offer <交換ID> --payment <代価にする手持ちの品のID>` で受領する。品物は手元に新しく加わり、代価はなくなる。個体が去ると、その交換条件もなくなる。
 
-個体に品を売るときは、会話で品と代価を決める。個体は受領を判断しないので、`move` の申請では渡せない。持ち物のある個体は、合意すると自分の手番で買い取りを申し出る。申し出は同じ `exchangeOffers` に出て、`itemLabel` と `count` が個体の払う品、`paymentLabel` と `paymentCount` が売る品、`paymentItemId` が売る品のIDになる。`exchange --offer <交換ID> --payment <売る品のID>` で受領すると、売る品が個体へ移り、個体の払う品が手元に届く。個体が払えるのは手持ちの品までで、持ち物のない個体は買い取りを申し出ない。
+持ち物のある個体には、人に売るときと同じ申請で品を売れる。品を個体へ渡す `move` と、代価を個体から受け取る `move` を一つの `apply` に書く。個体の品のIDは `search --kind surroundings` の `subjects[].held` で確かめる。申請すると受領判断待ちになり、個体が承認すると品と代価が同時に移る。却下されたとき、個体が判断を返せなかったときは、どちらも動かない。代価の `move` を省けば品を贈る申請になる。操作が `move` だけの申請に限られ、`deferredUntil` は使えない。書き方は[持ち物・保管・取引](inventory.md)の対面売買と同じ。
+
+個体の側から買い取りを申し出ることもある。持ち物のある個体は、会話で品と代価が決まると自分の手番で申し出る。申し出は同じ `exchangeOffers` に出て、`itemLabel` と `count` が個体の払う品、`paymentLabel` と `paymentCount` が売る品、`paymentItemId` が売る品のIDになる。`exchange --offer <交換ID> --payment <売る品のID>` で受領すると、売る品が個体へ移り、個体の払う品が手元に届く。個体が払えるのは手持ちの品までで、持ち物のない個体は買い取りを申し出ず、受け渡しの申請も `AUTHORITY_REQUIRED` か `TARGET_NOT_FOUND` で断られる。
 
 一団で現れた個体は共通のIDを持ち、残数は `characters[].count` に出る。分離や死亡が成立したときは `instantReduction` に変化した数と残数が出る。分かれて残った個体は `appearances` に新しいIDで出る。GMが死亡と判定した個体のIDは `outcome.setting.fatal` で確認でき、判定に成功するとその個体は同席者一覧から外れる。その場に品が残ったら `appearances[].id` と `count` を確認し、[持ち物・保管・取引](inventory.md)の手順で拾う。
 
