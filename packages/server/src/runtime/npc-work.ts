@@ -652,3 +652,36 @@ export function visibleMaterialChanges(
     return [{ field, before: old, after: current }];
   });
 }
+
+// 選択肢のどれにも合わない入力は、種別の合う選択肢の指摘に置き換え、モデルが書いた応答の中の場所を示す。
+// どの種別にも合わなければ、選べる種別を並べる。
+export function locatedIssues(
+  issues: readonly z.core.$ZodIssue[],
+  prefix: PropertyKey[] = [],
+): z.core.$ZodIssue[] {
+  const kind = (option: readonly z.core.$ZodIssue[]) =>
+    option.find((i) => i.code === "invalid_value" && i.path.length === 1);
+  return issues.flatMap((issue): z.core.$ZodIssue[] => {
+    const path = [...prefix, ...issue.path];
+    if (issue.code !== "invalid_union" || !issue.errors.length)
+      return [{ ...issue, path }];
+    const kinds = issue.errors.map(kind);
+    const matched = issue.errors.filter((_, i) => !kinds[i]);
+    if (!matched.length)
+      return [
+        {
+          code: "custom",
+          path: [...path, ...kinds[0]!.path],
+          message:
+            "次のどれかを指定してください: " +
+            kinds
+              .flatMap((k) => (k!.code === "invalid_value" ? k!.values : []))
+              .join(", "),
+        },
+      ];
+    return locatedIssues(
+      matched.reduce((x, y) => (y.length < x.length ? y : x)),
+      path,
+    );
+  });
+}
