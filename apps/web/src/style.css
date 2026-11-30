@@ -687,6 +687,13 @@ select {
   .play-log {
     touch-action: pan-y;
   }
+  /* 観戦画面には下部の操作ボタンがないため、その余白を空けずにログを広げる。 */
+  .watch-page .play-layout {
+    padding-bottom: 0;
+  }
+  #root:has(> .watch-page) > footer {
+    margin-block: 8px;
+  }
 }
 .page-title {
   margin-bottom: 32px;
