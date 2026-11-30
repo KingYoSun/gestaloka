@@ -25,7 +25,8 @@ const server = createServer(async (request, response) => {
     let output;
     switch (request.url) {
       case "/withdraw": {
-        const lock = await deploymentLock("/deploy.lock");
+        // Wait out periodic maintenance; the API gives up after 10 seconds.
+        const lock = await deploymentLock("/deploy.lock", 8);
         if (!lock) throw new Error("DEPLOYMENT_BUSY");
         try {
           output = await engine.withdrawals.accept(input);
