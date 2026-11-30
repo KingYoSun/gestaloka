@@ -6401,6 +6401,87 @@ test("報告は当日の通常手番で枠を得て、文字数・再送・並�
     ),
   ).rejects.toMatchObject({ status: 404 });
   const admin = await auth.person();
+  const record = {
+    operation: "reports.put",
+    worldId: f.world,
+    reportId: replay.id,
+    reason: "案内文の改善について判断",
+  } as const;
+  const reports = async (handled: boolean) =>
+    (
+      await auth.operations.execute(
+        admin.id,
+        randomUUID(),
+        { operation: "reports.list", worldId: f.world, handled },
+        { players: access.players },
+      )
+    ).items;
+  expect(await reports(false)).toContainEqual(
+    expect.objectContaining({
+      id: replay.id,
+      handled: false,
+      issueNumber: null,
+      decision: null,
+    }),
+  );
+  await auth.operations.execute(
+    admin.id,
+    randomUUID(),
+    { ...record, issueNumber: 42 },
+    { players: access.players },
+  );
+  expect(await reports(true)).toContainEqual(
+    expect.objectContaining({
+      id: replay.id,
+      handled: true,
+      issueNumber: 42,
+      decision: null,
+    }),
+  );
+  expect(await reports(false)).not.toContainEqual(
+    expect.objectContaining({ id: replay.id }),
+  );
+  const decisionId = randomUUID();
+  const decide = () =>
+    auth.operations.execute(
+      admin.id,
+      decisionId,
+      { ...record, decision: "案内を追記する" },
+      { players: access.players },
+    );
+  expect(await decide()).toEqual(await decide());
+  const second = await access.report(
+    f.people[1]!.id,
+    f.world,
+    { requestId: randomUUID(), text: "別の提案" },
+    f.actors[1],
+  );
+  await auth.operations.execute(
+    admin.id,
+    randomUUID(),
+    { ...record, reportId: second.id, decision: "現行の方針を維持する" },
+    { players: access.players },
+  );
+  expect(await reports(true)).toContainEqual(
+    expect.objectContaining({
+      id: second.id,
+      handled: true,
+      issueNumber: null,
+      decision: expect.objectContaining({ answer: "現行の方針を維持する" }),
+    }),
+  );
+  expect(await reports(true)).toContainEqual(
+    expect.objectContaining({
+      id: replay.id,
+      handled: true,
+      issueNumber: 42,
+      decision: expect.objectContaining({
+        id: decisionId,
+        answer: "案内を追記する",
+        decidedBy: admin.id,
+      }),
+    }),
+  );
   expect(
     JSON.stringify(
       await auth.operations.execute(
@@ -25460,6 +25541,42 @@ test("タスク、運営相談、専用記憶と指針を別の人物や世界�
       .relations(item, "has", "in", Number.MAX_SAFE_INTEGER),
   ).toHaveLength(1);
   const answerId = randomUUID();
+  const decisionId = randomUUID();
+  const escalate = {
+    operation: "npcs.tasks.put",
+    ...target,
+    reason,
+    command: {
+      action: "escalate",
+      taskId: consultation.id,
+      expectedVersion: consultation.version,
+      question: "渡しの案内方針を決めてください",
+    },
+  } as const;
+  const waiting = await op(escalate, decisionId);
+  expect(await op(escalate, decisionId)).toEqual(waiting);
+  const humanPending = async () =>
+    (
+      await op({
+        operation: "npcs.tasks.list",
+        ...target,
+        humanDecisionPending: true,
+      })
+    ).items;
+  expect(await humanPending()).toContainEqual(
+    expect.objectContaining({
+      id: consultation.id,
+      state: "waiting",
+      decision: expect.objectContaining({
+        id: decisionId,
+        requestedBy: f.admin.id,
+        answer: null,
+      }),
+    }),
+  );
+  expect((await taskList()).find((t) => t.id === taskId)?.state).toBe(
+    "waiting",
+  );
   const response = {
     operation: "npcs.tasks.put",
     ...target,
@@ -25467,12 +25584,32 @@ test("タスク、運営相談、専用記憶と指針を別の人物や世界�
     command: {
       action: "answer",
       taskId: consultation.id,
-      expectedVersion: consultation.version,
+      expectedVersion: Number(waiting.version),
+      decisionId,
       answer: "水位を確かめてから渡しを案内する",
       managementRequestId: editId,
     },
   } as const;
+  await expect(
+    op({
+      ...response,
+      command: { ...response.command, decisionId: randomUUID() },
+    }),
+  ).rejects.toMatchObject({ code: "NPC_WORK_CHANGED" });
   expect(await op(response, answerId)).toEqual(await op(response, answerId));
+  expect(await humanPending()).not.toContainEqual(
+    expect.objectContaining({ id: consultation.id }),
+  );
+  expect(
+    (await taskList()).find((t) => t.id === consultation.id),
+  ).toMatchObject({
+    state: "completed",
+    decision: {
+      id: decisionId,
+      answer: response.command.answer,
+      decidedBy: f.admin.id,
+    },
+  });
   expect((await taskList()).find((t) => t.id === taskId)).toMatchObject({
     state: "ready",
     directive: "水位を確かめてから渡しを案内する",

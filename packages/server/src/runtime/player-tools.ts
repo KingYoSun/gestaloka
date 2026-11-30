@@ -16,6 +16,7 @@ import { WorldConflict } from "../world/store.js";
 import type { Session } from "./bot-play.js";
 import type { Appearance } from "@gestaloka/contracts";
 import { commitPlayChange, directChangeScope } from "./play-change-scope.js";
+import { operatorDecision } from "./operator-decision.js";
 
 export type PromotionProfile = {
   description: string;
@@ -49,7 +50,16 @@ export class PlayerTools {
       id uuid PRIMARY KEY,world_id uuid NOT NULL,user_id uuid NOT NULL,actor_id uuid,text text NOT NULL,
       created_at timestamptz NOT NULL);
       ALTER TABLE player_report ALTER COLUMN actor_id DROP NOT NULL;
+      CREATE TABLE IF NOT EXISTS operator_decision (
+        id uuid PRIMARY KEY, requested_by uuid NOT NULL, requested_at timestamptz NOT NULL DEFAULT now(),
+        question text NOT NULL, answer text, decided_by uuid, decided_at timestamptz,
+        CHECK ((answer IS NULL) = (decided_by IS NULL) AND (answer IS NULL) = (decided_at IS NULL)));
+      ALTER TABLE player_report
+        ADD COLUMN IF NOT EXISTS decision_id uuid REFERENCES operator_decision(id),
+        ADD COLUMN IF NOT EXISTS issue_number integer CHECK(issue_number > 0);
       CREATE INDEX IF NOT EXISTS player_report_world_time ON player_report(world_id,created_at,id);
+      CREATE INDEX IF NOT EXISTS player_report_handled_time ON player_report(world_id,
+        (issue_number IS NOT NULL OR decision_id IS NOT NULL),created_at,id);
       CREATE TABLE IF NOT EXISTS npc_promotion (
       id uuid PRIMARY KEY,world_id uuid NOT NULL,user_id uuid NOT NULL,actor_id uuid NOT NULL,
       source_request_id uuid NOT NULL,npc_index integer NOT NULL,label text NOT NULL,description text NOT NULL,source_text text NOT NULL,
@@ -236,13 +246,15 @@ export class PlayerTools {
       ...(await this.reportStatus(db, user, world, false, now)),
     };
   }
-  async reports(db: Db, world: string, before?: string) {
+  async reports(db: Db, world: string, before?: string, handled?: boolean) {
     const rows = (
       await db.query(
-        `SELECT id,world_id AS "worldId",user_id AS "userId",actor_id AS "actorId",text,created_at AS "createdAt"
-      FROM player_report WHERE world_id=$1 AND ($2::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM player_report WHERE world_id=$1 AND id=$2))
+        `SELECT id,world_id AS "worldId",user_id AS "userId",actor_id AS "actorId",text,created_at AS "createdAt",
+        issue_number AS "issueNumber",${operatorDecision} AS decision,(issue_number IS NOT NULL OR decision_id IS NOT NULL) AS handled
+      FROM player_report t WHERE world_id=$1 AND ($2::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM player_report WHERE world_id=$1 AND id=$2))
+        AND ($3::boolean IS NULL OR (issue_number IS NOT NULL OR decision_id IS NOT NULL)=$3)
       ORDER BY created_at DESC,id DESC LIMIT 51`,
-        [world, before ?? null],
+        [world, before ?? null, handled ?? null],
       )
     ).rows;
     return {

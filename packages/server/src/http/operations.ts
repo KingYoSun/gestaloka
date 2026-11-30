@@ -948,7 +948,52 @@ export class Operations {
           db,
           input.worldId,
           input.before,
+          input.handled,
         );
+      case "reports.put": {
+        if (!input.decision && input.issueNumber === undefined)
+          throw new AccessError(
+            400,
+            "REPORT_UPDATE_EMPTY",
+            "Issue番号か運営者の決定を指定してください",
+          );
+        const report = (
+          await db.query(
+            "SELECT decision_id FROM player_report WHERE world_id=$1 AND id=$2 FOR UPDATE",
+            [input.worldId, input.reportId],
+          )
+        ).rows[0];
+        if (!report)
+          throw new AccessError(
+            404,
+            "REPORT_NOT_FOUND",
+            "報告が見つかりません",
+          );
+        if (input.decision) {
+          if (report.decision_id)
+            throw new AccessError(
+              409,
+              "REPORT_ALREADY_DECIDED",
+              "この報告には決定が記録されています",
+            );
+          await db.query(
+            "INSERT INTO operator_decision(id,requested_by,question,answer,decided_by,decided_at) VALUES($1,$2,$3,$4,$2,now())",
+            [requestId, actor, input.reason, input.decision],
+          );
+        }
+        return (
+          await db.query(
+            `UPDATE player_report SET issue_number=coalesce($3,issue_number),decision_id=coalesce($4,decision_id)
+           WHERE world_id=$1 AND id=$2 RETURNING id,issue_number AS "issueNumber",decision_id AS "decisionId",true AS handled`,
+            [
+              input.worldId,
+              input.reportId,
+              input.issueNumber,
+              input.decision ? requestId : null,
+            ],
+          )
+        ).rows[0];
+      }
       case "activity.read":
         return this.#access(context).botPlay.tools.activity(
           db,
