@@ -24794,10 +24794,24 @@ test("単独作業中のNPCは、進行を添えた照会の後も同じタス�
     });
   });
   await access.botPlay.tickNpcs(f.world);
-  let next: { tasks: unknown; recentWork: unknown[] } | undefined;
+  let next:
+    | { tasks: { selected: { version: number } }; recentWork: unknown[] }
+    | undefined;
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
     next = JSON.parse(String(messages[1]!.content));
-    return answer(id, { command: "end-turn" });
+    return answer(id, {
+      command: "end-turn",
+      work: {
+        task: {
+          action: "progress",
+          taskId: task,
+          expectedVersion: next!.tasks.selected.version,
+          note: "建てる物を決められない",
+          state: "waiting",
+          wait: { kind: "manual", reason: "材料の当てが要る" },
+        },
+      },
+    });
   });
   await access.botPlay.tickNpcs(f.world);
   expect(next?.tasks).toMatchObject({ selected: { id: task, state: "ready" } });
@@ -24805,6 +24819,146 @@ test("単独作業中のNPCは、進行を添えた照会の後も同じタス�
     thisTurn: true,
     input: { command: "blueprint-templates" },
     result: { templates: expect.any(Array) },
+  });
+});
+
+test("単独で用件を進めるNPCは、選ばれた用件の進捗を添えた操作だけを確定する", async () => {
+  const f = await serverNpcScene();
+  const db = isolated.databases.postgres;
+  await f.send(0, { command: "finish" });
+  await finishServerNpc(f);
+  const ids = [randomUUID(), randomUUID()];
+  for (const [index, id] of ids.entries())
+    await auth.operations.execute(
+      f.admin.id,
+      id,
+      {
+        operation: "npcs.tasks.put",
+        worldId: f.world,
+        actorId: f.npc,
+        reason: "隔離試験",
+        command: {
+          action: "instruct",
+          purpose: ["道の様子を知らせる", "棚の品を数える"][index]!,
+          completion: "結果が記録される",
+        },
+      },
+      { players: access.players },
+    );
+  await db.query(
+    `UPDATE bot_npc SET memory=coalesce(memory,'{}'::jsonb) || '{"goal":"会話で決めた目的","goalTurnsRemaining":9}'::jsonb
+     WHERE world_id=$1 AND actor_id=$2`,
+    [f.world, f.npc],
+  );
+  const rows = async () =>
+    (
+      await db.query<{
+        id: string;
+        state: string;
+        version: number;
+        wait: object | null;
+        evidence: object | null;
+      }>("SELECT * FROM npc_task WHERE id=ANY($1::uuid[])", [ids])
+    ).rows;
+  type Input = {
+    goal?: unknown;
+    goalTurnsRemaining?: unknown;
+    tasks: { selected: { id: string; version: number } };
+    availableOperations: { name: string }[];
+    commandSchema: unknown;
+  };
+  const inputs: Input[] = [];
+  const choose = (reply: (input: Input) => object) =>
+    f.calls.mockImplementationOnce(async (id, _role, messages) => {
+      const input: Input = JSON.parse(String(messages[1]!.content));
+      inputs.push(input);
+      return answer(id, reply(input));
+    });
+  const pass = { operation: "pass_turn", args: { goal: null } };
+  await access.botPlay.tickNpcs(f.world);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  // 進捗のない選択と、選ばれていない用件を進める選択は確定しない。
+  choose(() => pass);
+  await access.botPlay.tickNpcs(f.world);
+  const first = inputs[0]!.tasks.selected;
+  const other = ids.find((id) => id !== first.id)!;
+  choose(() => ({
+    ...pass,
+    work: {
+      task: {
+        action: "progress",
+        taskId: other,
+        expectedVersion: 1,
+        note: "別の用件を済ませた",
+        state: "completed",
+      },
+    },
+  }));
+  await access.botPlay.tickNpcs(f.world);
+  expect(await rows()).toMatchObject(
+    ids.map(() => ({ state: "ready", version: 1, evidence: null })),
+  );
+  expect(inputs[0]).not.toHaveProperty("goal");
+  expect(inputs[0]).not.toHaveProperty("goalTurnsRemaining");
+  expect(inputs[0]!.availableOperations.map((o) => o.name)).toEqual([
+    "pass_turn",
+    "world_command",
+  ]);
+  expect(JSON.stringify(inputs[0]!.commandSchema)).not.toContain(
+    '"command":{"type":"string","const":"say"}',
+  );
+  choose(({ tasks }) => ({
+    ...pass,
+    work: {
+      task: {
+        action: "progress",
+        taskId: tasks.selected.id,
+        expectedVersion: tasks.selected.version,
+        note: "道を見たが、知らせる相手がいない",
+        state: "waiting",
+        wait: { kind: "contact", id: f.peer },
+      },
+    },
+  }));
+  await access.botPlay.tickNpcs(f.world);
+  const waiting = (await rows()).find((row) => row.id === first.id)!;
+  expect(waiting).toMatchObject({
+    state: "waiting",
+    wait: { kind: "contact", id: f.peer },
+    evidence: { command: "end-turn", note: "道を見たが、知らせる相手がいない" },
+  });
+  expect((await rows()).find((row) => row.id === other)).toMatchObject({
+    state: "ready",
+    version: 1,
+  });
+  expect(
+    (
+      await db.query(
+        "SELECT memory->>'goal' AS goal FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
+        [f.world, f.npc],
+      )
+    ).rows[0],
+  ).toEqual({ goal: "会話で決めた目的" });
+  // 次の判断は残った用件を選び、待つ相手と会えば先の用件が再開する。
+  choose(({ tasks }) => ({
+    ...pass,
+    work: {
+      task: {
+        action: "progress",
+        taskId: tasks.selected.id,
+        expectedVersion: tasks.selected.version,
+        note: "棚を数えた",
+        state: "completed",
+      },
+    },
+  }));
+  await access.botPlay.tickNpcs(f.world);
+  expect(inputs.at(-1)!.tasks.selected.id).toBe(other);
+  await f.send(0, { command: "start" });
+  await f.send(0, { command: "contact", targetId: f.npc });
+  expect((await rows()).find((row) => row.id === first.id)).toMatchObject({
+    state: "ready",
+    evidence: { kind: "contact", id: f.peer },
   });
 });
 
@@ -25647,9 +25801,16 @@ test("指定時刻まで待つNPC作業は、推論中に指針が変わった�
     expect(material.tasks.selected).toMatchObject({ id: task, state: "ready" });
     await set(1, "相手が自分で辿れる目印を優先する");
     return answer(id, {
-      command: "say",
-      text: "道順を確かめたと伝えたい。",
+      command: "search",
+      query: { kind: "surroundings" },
       work: {
+        task: {
+          action: "progress",
+          taskId: task,
+          expectedVersion: 2,
+          note: "近くの道を見る",
+          state: "ready",
+        },
         remember: {
           book: "調べた道",
           label: "古い判断",
