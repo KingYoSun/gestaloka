@@ -298,9 +298,7 @@ const ResponsesResponse = z.object({
   }),
 });
 const configurationScope = new AsyncLocalStorage<SettingsSnapshot | null>();
-export const npcActorScope = new AsyncLocalStorage<string>();
 export class LlmClient {
-  readonly #localNpcActors: Set<string>;
   readonly #baseEnvironment: NodeJS.ProcessEnv;
   #configuration: ModelSettings | undefined;
   readonly ledger: BudgetLedger;
@@ -312,9 +310,6 @@ export class LlmClient {
     managed = false,
   ) {
     this.#baseEnvironment = { ...environment };
-    this.#localNpcActors = new Set(
-      (environment.LLM_NPC_ACTORS ?? "").split(",").filter(Boolean),
-    );
     if (!managed) settings(this.#baseEnvironment);
     const budget = budgetSettings(environment);
     this.limits = new ModelLimits(
@@ -820,9 +815,9 @@ export class LlmClient {
     const formatHistory: string[] = [];
     const structured =
       /^(scene-|world-|initial-|narrative-inspection$|intent$)/.test(role);
-    const actor = npcActorScope.getStore();
+    // 担当NPCと出現個体の手番は、専用モデルがあればそれを先に使う。
     const localNpc =
-      role === "world-server-npc" && !!actor && this.#localNpcActors.has(actor);
+      role === "world-server-npc" && !!this.#baseEnvironment.LLM_NPC_MODEL;
     const fallbackModel = localNpc
       ? this.#baseEnvironment.LLM_NPC_FALLBACK_MODEL
       : undefined;

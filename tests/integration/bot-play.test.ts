@@ -24494,7 +24494,6 @@ test("サーバー担当NPCの形式修正は選んだコマンドの不備だ�
     isolated.databases.postgres,
     {
       ...modelEnvironment(randomUUID()),
-      LLM_NPC_ACTORS: `${f.world}/${npc}`,
       LLM_NPC_BASE_URL: "http://spark.test/v1",
       LLM_NPC_MODEL: "local-test",
       LLM_NPC_API_KEY: "local-only",
