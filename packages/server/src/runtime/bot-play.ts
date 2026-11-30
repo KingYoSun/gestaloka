@@ -2407,6 +2407,7 @@ export class BotPlay {
     world: string,
     actor: string,
     report: NpcReport,
+    witnessedCommits: string[],
   ) {
     try {
       await this.store.context(graph, report.dependencies).validate();
@@ -2429,7 +2430,17 @@ export class BotPlay {
       )
         return { priorResult: "unchanged" as const };
       const before = await this.#npcReadMaterial(world, actor, report);
-      const changes = before && visibleMaterialChanges(before, material);
+      // What the NPC already saw happen in its scene is in its history, not new evidence.
+      const witnessed = new Set(
+        (await this.store.receipts(graph, witnessedCommits)).flatMap(
+          ({ changes: c }) => [
+            ...[...c.nodes, ...c.revisions, ...c.edges].map(({ id }) => id),
+            ...c.endEdges,
+          ],
+        ),
+      );
+      const changes =
+        before && visibleMaterialChanges(before, material, witnessed);
       return changes?.length === 0
         ? { priorResult: "unchanged" as const }
         : { priorResult: "visible-result-changed" as const, changes };
@@ -3010,6 +3021,13 @@ export class BotPlay {
               npc.world_id,
               npc.actor_id,
               completed,
+              history.entries.flatMap(({ payload }) =>
+                (payload.entries ?? []).flatMap((entry: Entry) => {
+                  const commit = (entry.result as { commitId?: unknown } | null)
+                    ?.commitId;
+                  return typeof commit === "string" ? [commit] : [];
+                }),
+              ),
             ));
           const priorResult = comparison?.priorResult;
           // 前回の手番から何も届かず、進める用件もなければ、判断を求めずに手番を渡す。
