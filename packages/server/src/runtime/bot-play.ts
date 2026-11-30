@@ -16,6 +16,7 @@ import {
 } from "./npc-orchestrator.js";
 import {
   npcOperations,
+  promptSchema,
   orderStatus,
   orderReport,
   bindOrderStep,
@@ -2890,6 +2891,9 @@ export class BotPlay {
                     witnessed.has(m.instant.latestAppearanceEventId))),
             )
             .map((m) => m.actorId);
+          const buyers = current.data.members
+            .filter((m) => m.actorId !== npc.actor_id && !m.instant)
+            .map((m) => m.actorId);
           const commands = z.union(
             PlayerPlayCommand.options
               // 受領判断中に受け付けるのは、受領の返答と一度のコメントだけ。
@@ -2901,7 +2905,18 @@ export class BotPlay {
                     option.shape.command.safeParse("receive").success
                   : (!("npcId" in option.shape) || npcIds.length) &&
                     // 届く相手のいない発言は用件を進めない。
-                    !(errand && option.shape.command.safeParse("say").success),
+                    !(
+                      errand && option.shape.command.safeParse("say").success
+                    ) &&
+                    // この手番では必ず断られる操作は示さない。
+                    !(
+                      status.commentUsed &&
+                      option.shape.command.safeParse("comment").success
+                    ) &&
+                    !(
+                      !buyers.length &&
+                      option.shape.command.safeParse("offer-exchange").success
+                    ),
               )
               .map((option) =>
                 "npcId" in option.shape
@@ -2993,9 +3008,6 @@ export class BotPlay {
                   ),
                 ]
               : [];
-          const buyers = current.data.members
-            .filter((m) => m.actorId !== npc.actor_id && !m.instant)
-            .map((m) => m.actorId);
           const pendingOffers = member.offers?.map(({ buyerId, offer }) => ({
             buyerId,
             text: offer.text,
@@ -3162,10 +3174,10 @@ export class BotPlay {
               role: "user",
               content: JSON.stringify({
                 // 手番ごとに変わらない項目を先頭に置き、モデル側が入力の先頭を使い回せるようにする。
-                workSchema: z.toJSONSchema(NpcUpdates),
+                workSchema: promptSchema(NpcUpdates),
                 workRules:
                   "行動指針の順を考慮し、記憶は本人の認識として読む。製作注文を引き受ける返答はaccept_orderで行い、注文主への経過報告と現物の引き渡しにはordersの確定記録を使う。注文の専用操作はサーバーが記帳する。他の用件の受諾・進行、運営への相談、記憶の記帳は最上位workに添える。作業を待つなら条件を指定する。記憶のobserved/heardには本人に届いた履歴のrecordIdを指定する。別の記憶が必要な場合だけ{recall:{book,label,referenceId,id,after の必要な項目}}で本人の記憶を照会できる。",
-                commandSchema: z.toJSONSchema(commands),
+                commandSchema: promptSchema(commands, "requestId"),
                 ...(pending
                   ? {
                       situation:
@@ -4460,7 +4472,7 @@ export class BotPlay {
             })),
             nearby,
             history: recentEntries(await this.history(session.world_id, actor)),
-            schema: z.toJSONSchema(InstantTurnChoice),
+            schema: promptSchema(InstantTurnChoice),
           }),
         },
       ],

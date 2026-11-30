@@ -24101,6 +24101,42 @@ test("サーバーNPCが特定の同席者に向けた発言で手番を終え�
   expect((await f.status(0)).actorId).toBe(asker);
 });
 
+test("サーバーNPCへ示すコマンドは、この手番で断られる操作とサーバーが設定する項目を除く", async () => {
+  const f = await serverNpcScene();
+  const schemas: string[] = [];
+  const plans = [
+    {
+      operation: "world_command",
+      args: {
+        endOnSuccess: false,
+        action: { command: "comment", text: "荷札を見る" },
+      },
+    },
+    { operation: "pass_turn", args: {} },
+  ];
+  f.calls.mockImplementation(async (id, _role, messages) => {
+    const input = JSON.parse(String(messages[1]!.content));
+    schemas.push(JSON.stringify(input.commandSchema));
+    // 書式を表す正規表現だけを外し、項目固有の正規表現は残す。
+    expect(JSON.stringify(input.workSchema)).not.toContain("0-9a-fA-F");
+    return answer(id, plans[schemas.length - 1]);
+  });
+  await access.botPlay.tickNpcs(f.world);
+  await access.botPlay.tickNpcs(f.world);
+  expect(schemas).toHaveLength(2);
+  // 同席者がいる手番では、コメントと会話での交換の申し出を選べる。
+  expect(schemas[0]).toContain('"const":"comment"');
+  expect(schemas[0]).toContain('"const":"offer-exchange"');
+  // コメントは1手番に一度だけ。
+  expect(schemas[1]).not.toContain('"const":"comment"');
+  for (const schema of schemas) {
+    expect(schema).toContain('"format":"uuid"');
+    expect(schema).not.toContain("requestId");
+    expect(schema).not.toContain('"pattern"');
+  }
+  expect((await f.status(0)).actorId).toBe(f.actors[0]);
+});
+
 test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉じ、前の答えと新しい確認を区別する", async () => {
   const f = await fixture(2),
     [peer, npc] = f.actors as [string, string];
@@ -25031,6 +25067,10 @@ test("単独で用件を進めるNPCは、選ばれた用件の進捗を添え�
   );
   expect(inputs[0]).not.toHaveProperty("goal");
   expect(inputs[0]).not.toHaveProperty("goalTurnsRemaining");
+  // 買い手のいない場では、会話での交換の申し出を示さない。
+  expect(JSON.stringify(inputs[0]!.commandSchema)).not.toContain(
+    "offer-exchange",
+  );
   expect(inputs[0]!.availableOperations.map((o) => o.name)).toEqual([
     "pass_turn",
     "world_command",
