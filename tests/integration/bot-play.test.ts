@@ -25025,6 +25025,33 @@ test("サーバー担当NPCは確定が実行担当の不一致で3回続けて�
   }
 });
 
+test("セッションの異なるサーバー担当NPCは同時に2体まで判断し、手番ごとに変わらない項目を入力の先頭に置く", async () => {
+  const scenes = [
+    await serverNpcScene(),
+    await serverNpcScene(),
+    await serverNpcScene(),
+  ];
+  let running = 0,
+    peak = 0;
+  const leading: string[][] = [];
+  scenes[0]!.calls.mockImplementation(async (id, role, messages) => {
+    if (role !== "world-server-npc") return answer(id, { comparisons: [] });
+    leading.push(
+      Object.keys(JSON.parse(String(messages[1]!.content))).slice(0, 3),
+    );
+    peak = Math.max(peak, ++running);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    running--;
+    return answer(id, { operation: "pass_turn", args: {} });
+  });
+  await access.botPlay.tickNpcs();
+  expect(peak).toBe(2);
+  for (const f of scenes) expect((await f.status(0)).actorId).toBe(f.peer);
+  expect(leading).toHaveLength(3);
+  for (const keys of leading)
+    expect(keys).toEqual(["workSchema", "workRules", "commandSchema"]);
+});
+
 test("サーバー担当NPCは手番の回数を使わない操作の後も、実行記録を読んで続けて操作できる", async () => {
   const f = await serverNpcScene();
   const template = await auth.operations.execute(

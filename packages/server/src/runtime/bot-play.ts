@@ -11,6 +11,7 @@ import {
   NpcOrchestrator,
   NpcUpdates,
   type NpcClaim,
+  type NpcScope,
   type NpcWork,
 } from "./npc-orchestrator.js";
 import {
@@ -19,6 +20,7 @@ import {
   orderStatus,
   orderReport,
   bindOrderStep,
+  locatedIssues,
   visibleMaterialChanges,
   type NpcRead,
   type NpcReport,
@@ -2522,27 +2524,57 @@ export class BotPlay {
           );
         }
     }
-    for (const due of await this.npcWork.due(world)) {
-      if (paused()) return;
-      const claim = await this.npcWork.claim(due);
-      if (!claim) continue;
-      let retry = false;
-      try {
-        await this.#runNpc(claim, paused);
-      } catch (error) {
-        retry = true;
-        if (error instanceof RuntimeStopped && error.code === "MAINTENANCE")
-          return;
-        console.error(
-          "サーバー担当NPCの手番処理に失敗",
-          due.world_id,
-          due.actor_id,
-          error,
-        );
-      } finally {
-        await this.npcWork.release(claim, retry || paused());
-      }
+    // 同じセッションのNPCは順に、セッションの異なるNPCは同時に2体まで処理する。
+    const dues = await this.npcWork.due(world);
+    const scenes = dues.length
+      ? (
+          await this.pool.query<NpcScope & { session_id: string }>(
+            `SELECT world_id,actor_id,session_id FROM bot_scene WHERE NOT closed
+             AND (world_id,actor_id) IN (SELECT * FROM unnest($1::uuid[],$2::uuid[]))`,
+            [dues.map((due) => due.world_id), dues.map((due) => due.actor_id)],
+          )
+        ).rows
+      : [];
+    const sessions = new Map<string, NpcScope[]>();
+    for (const due of dues) {
+      const key =
+        scenes.find(
+          (s) => s.world_id === due.world_id && s.actor_id === due.actor_id,
+        )?.session_id ?? due.actor_id;
+      sessions.set(key, [...(sessions.get(key) ?? []), due]);
     }
+    const waiting = [...sessions.values()];
+    let stopped = false;
+    const lane = async () => {
+      for (let queue; (queue = waiting.shift());)
+        for (const due of queue) {
+          if (stopped || paused()) return;
+          const claim = await this.npcWork.claim(due);
+          if (!claim) continue;
+          let retry = false;
+          try {
+            await this.#runNpc(claim, paused);
+          } catch (error) {
+            retry = true;
+            if (
+              error instanceof RuntimeStopped &&
+              error.code === "MAINTENANCE"
+            ) {
+              stopped = true;
+              return;
+            }
+            console.error(
+              "サーバー担当NPCの手番処理に失敗",
+              due.world_id,
+              due.actor_id,
+              error,
+            );
+          } finally {
+            await this.npcWork.release(claim, retry || paused());
+          }
+        }
+    };
+    await Promise.all([lane(), lane()]);
   }
 
   async #submitNpc(
@@ -3125,7 +3157,17 @@ export class BotPlay {
                   message: "この手番で選べるコマンド名を指定してください",
                 },
               ]);
-            const action = schema.parse({ ...input, requestId });
+            const parsed = schema.safeParse({ ...input, requestId });
+            if (!parsed.success)
+              throw new z.ZodError(
+                locatedIssues(
+                  parsed.error.issues,
+                  "operation" in value && value.operation === "world_command"
+                    ? ["args", "action"]
+                    : [],
+                ),
+              );
+            const action = parsed.data;
             const execution = bindOrderStep(selected, action, self.material);
             const task = execution?.task ?? plan?.task ?? updates?.task;
             if (errand) {
@@ -3185,6 +3227,11 @@ export class BotPlay {
             {
               role: "user",
               content: JSON.stringify({
+                // 手番ごとに変わらない項目を先頭に置き、モデル側が入力の先頭を使い回せるようにする。
+                workSchema: promptSchema(NpcUpdates),
+                workRules:
+                  "行動指針の順を考慮し、記憶は本人の認識として読む。製作注文を引き受ける返答はaccept_orderで行い、注文主への経過報告と現物の引き渡しにはordersの確定記録を使う。注文の専用操作はサーバーが記帳する。他の用件の受諾・進行、運営への相談、記憶の記帳は最上位workに添える。作業を待つなら条件を指定する。記憶のobserved/heardには本人に届いた履歴のrecordIdを指定する。別の記憶が必要な場合だけ{recall:{book,label,referenceId,id,after の必要な項目}}で本人の記憶を照会できる。",
+                commandSchema: promptSchema(commands, "requestId"),
                 ...(pending
                   ? {
                       situation:
@@ -3276,11 +3323,7 @@ export class BotPlay {
                 }),
                 ...(orders.length && { orders: orderFacts }),
                 privateMemory: memoryContext,
-                workSchema: promptSchema(NpcUpdates),
-                workRules:
-                  "行動指針の順を考慮し、記憶は本人の認識として読む。製作注文を引き受ける返答はaccept_orderで行い、注文主への経過報告と現物の引き渡しにはordersの確定記録を使う。注文の専用操作はサーバーが記帳する。他の用件の受諾・進行、運営への相談、記憶の記帳は最上位workに添える。作業を待つなら条件を指定する。記憶のobserved/heardには本人に届いた履歴のrecordIdを指定する。別の記憶が必要な場合だけ{recall:{book,label,referenceId,id,after の必要な項目}}で本人の記憶を照会できる。",
                 availableOperations: operations.availableOperations,
-                commandSchema: promptSchema(commands, "requestId"),
               }),
             },
           ] as const;
