@@ -15,6 +15,32 @@ import type {
   OrderRequest,
 } from "./npc-orchestrator.js";
 
+// モデルへ示す形。書式の正規表現とサーバーが設定する項目は、応答の検証だけが使う。
+export function promptSchema(type: z.ZodType, serverSet?: string): unknown {
+  const trim = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(trim)
+      : value && typeof value === "object"
+        ? Object.fromEntries(
+            Object.entries(value).flatMap(([key, item]) =>
+              key === "$schema" ||
+              key === serverSet ||
+              (key === "pattern" && "format" in value)
+                ? []
+                : [
+                    [
+                      key,
+                      key === "required" && Array.isArray(item)
+                        ? item.filter((name) => name !== serverSet)
+                        : trim(item),
+                    ],
+                  ],
+            ),
+          )
+        : value;
+  return trim(z.toJSONSchema(type));
+}
+
 // seek is an adjudicated action. It has no material to read back to a recipient.
 const query = z.union(
   PlaySearch.options.filter((q) => q.shape.kind.value !== "seek"),
@@ -614,7 +640,7 @@ export function npcOperations(
     availableOperations: Array.from(operations, ([name, op]) => ({
       name,
       description: op.description,
-      parameters: z.toJSONSchema(op.parameters),
+      parameters: promptSchema(op.parameters),
     })),
     read(value: unknown): Decision | undefined {
       if (!value || typeof value !== "object" || "command" in value)
