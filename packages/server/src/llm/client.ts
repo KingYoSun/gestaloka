@@ -1035,11 +1035,12 @@ export class LlmClient {
           }
         : fallbackModel
           ? // 切り替え先は、モデル名から決まるプロバイダーへ直接送る。
+            // 推論も出力上限に含まれるので、本文が途中で切れない上限にする。
             settings({
               LLM_MODEL: fallbackModel,
               [`${providerFor(fallbackModel).toUpperCase()}_API_KEY`]:
                 await this.apiKey(providerFor(fallbackModel)),
-              LLM_MAX_OUTPUT_TOKENS: "1536",
+              LLM_MAX_OUTPUT_TOKENS: "4096",
             })
           : this.settingsFor(target, diceAssembly?.model),
       model = selected.model,

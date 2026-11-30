@@ -1054,7 +1054,8 @@ test("担当NPCの切り替え先は、モデル名から決まるプロバイ�
     expect(new Headers(init!.headers).get("x-api-key")).toBe("claude-only");
     if (String(url).endsWith("/count_tokens"))
       return Response.json({ input_tokens: 10 });
-    const model = JSON.parse(String(init!.body)).model;
+    const { model, max_tokens } = JSON.parse(String(init!.body));
+    expect(max_tokens).toBe(4096);
     return new Response(
       [
         {
