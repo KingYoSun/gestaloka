@@ -251,8 +251,8 @@ export class NpcOrchestrator {
 
   async due(world?: string) {
     return (
-      await this.pool.query<NpcScope>(
-        `SELECT world_id,actor_id FROM bot_npc WHERE controller='server'
+      await this.pool.query<NpcScope & { due: Date | number }>(
+        `SELECT world_id,actor_id,coalesce(work_until,work_due) AS due FROM bot_npc WHERE controller='server'
          AND coalesce(work_until,work_due)<=$1 AND ($2::uuid IS NULL OR world_id=$2)
          ORDER BY coalesce(work_until,work_due),world_id,actor_id LIMIT 32`,
         [this.now(), world ?? null],

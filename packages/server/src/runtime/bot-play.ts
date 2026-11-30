@@ -33,6 +33,7 @@ import {
   unrolledReasons,
 } from "./play-dice-messages.js";
 import { ModelCallInProgress, ResponseFormatError } from "../llm/budget.js";
+import { npcWait } from "../llm/client.js";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type pg from "pg";
@@ -725,8 +726,8 @@ export type Session = {
     lastReceipt?: { sender: string; result: z.infer<typeof ReceiptResult> };
     awayUntil?: string;
     parked?: boolean;
-    // 公開行動のない手番が続いている間の、最初の手番の番号と起床の版。
-    quietFrom?: { number: number; revision: number };
+    // 最後の公開行動の後に、公開行動なしで手番を終えた同席者。
+    quiet?: string[];
     entries: Entry[];
     // サーバー担当NPCがこの通常手番で操作した印。
     npcActions?: unknown[];
@@ -2079,6 +2080,8 @@ export class BotPlay {
     if (
       current !== actor ||
       d.parked ||
+      // 無言で手番を終えた本人は、新しい出来事があるまで起こさない。手番は本人が持ち、いつでも行動できる。
+      (!r && d.quiet?.includes(actor)) ||
       (r && Date.parse(r.deadline) <= now.getTime())
     )
       return {
@@ -2086,17 +2089,15 @@ export class BotPlay {
         state: "standby",
         ...turn,
       };
-    // 公開行動のない手番が続く間は鍵を据え置き、同じ本人を手番が戻るたびに起こさない。
-    const quiet = r ? undefined : d.quietFrom;
     const state = r ? "receiving" : "turn",
       key = createHash("sha256")
         .update(
           JSON.stringify([
             session.id,
-            quiet?.number ?? d.number,
+            d.number,
             actor,
             r?.id ?? "normal",
-            r?.parallel ? 0 : (quiet?.revision ?? d.wakeRevision ?? 0),
+            r?.parallel ? 0 : (d.wakeRevision ?? 0),
             presence.generation,
           ]),
         )
@@ -2535,7 +2536,7 @@ export class BotPlay {
           )
         ).rows
       : [];
-    const sessions = new Map<string, NpcScope[]>();
+    const sessions = new Map<string, typeof dues>();
     for (const due of dues) {
       const key =
         scenes.find(
@@ -2552,8 +2553,12 @@ export class BotPlay {
           const claim = await this.npcWork.claim(due);
           if (!claim) continue;
           let retry = false;
+          // 一度も動いていない人物の実行予定は無限の過去なので、待ちに数えない。
+          const waited = (+this.now() - +due.due) / 1000;
           try {
-            await this.#runNpc(claim, paused);
+            await npcWait.run(Number.isFinite(waited) ? waited : 0, () =>
+              this.#runNpc(claim, paused),
+            );
           } catch (error) {
             retry = true;
             if (
@@ -4945,7 +4950,7 @@ export class BotPlay {
       before.size !== after.size ||
       (turnChanged && before.number === after.number)
     )
-      delete session.data.quietFrom;
+      delete session.data.quiet;
     if (turnChanged) session.data.turnStartedAt = this.now().toISOString();
     if (
       turnChanged ||
@@ -5265,8 +5270,9 @@ export class BotPlay {
       transition,
     });
     d.entries = [];
-    if (publicActivity) delete d.quietFrom;
-    else d.quietFrom ??= { number: d.number, revision: d.wakeRevision ?? 0 };
+    if (publicActivity) delete d.quiet;
+    // 離席・無操作で飛ばされた本人は、戻ったときに起こす。
+    else if (!skipped) d.quiet = [...new Set([...(d.quiet ?? []), d.turn])];
     if ((!reason || reason === "idle") && !departingActors.length)
       await this.#separate(db, session, d.turn);
     const regular = d.members.filter(

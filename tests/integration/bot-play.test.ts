@@ -15893,7 +15893,7 @@ test("出現個体の手番中は本人だけが動き、外界への作用と�
     return answer(id, { command: "end-turn" });
   });
   await access.botPlay.tickNpcs();
-  // だれも公開行動をしないまま一巡したら、NPCには判断を求めず、同じ本人も起こし直さない。
+  // だれも公開行動をしないまま一巡したら、NPCには判断を求めず、無言で手番を終えた本人も起こさない。
   const wake = async (i: number) =>
     (
       await access.botPlay.waiting(
@@ -15913,7 +15913,8 @@ test("出現個体の手番中は本人だけが動き、外界への作用と�
   await access.botPlay.tickNpcs();
   expect(f.calls.mock.calls.length).toBe(asked);
   expect((await f.status(0)).actorId).toBe(f.actors[0]);
-  expect(await wake(0)).toBe(woke);
+  expect(await wake(0)).toBeNull();
+  expect((await f.status(0)).callsUsed).toBe(0);
   // 公開行動があれば、次の本人を新しく起こす。
   await f.send(0, { command: "say", text: "水車は止まったままだ" });
   await f.send(0, { command: "end-turn" });
@@ -24822,6 +24823,54 @@ test.each(tradeCases)("対面交換 $controller $series", async (variant) => {
     f.calls.mock.calls.some(([, role]) => role === "world-server-npc"),
   ).toBe(true);
 });
+
+test.each([
+  ["90 seconds", "meta/muse-ember"],
+  ["5 seconds", "local-test"],
+])(
+  "担当NPCの判断は、順番待ちが上限を超えたときだけ切り替え先のモデルへ送る (%s)",
+  async (waited, expected) => {
+    const f = await serverNpcScene();
+    const models: string[] = [];
+    const model = new LlmClient(
+      isolated.databases.postgres,
+      {
+        ...modelEnvironment(randomUUID()),
+        LLM_NPC_BASE_URL: "http://spark.test/v1",
+        LLM_NPC_MODEL: "local-test",
+        LLM_NPC_API_KEY: "local-only",
+        LLM_NPC_FALLBACK_MODEL: "meta/muse-ember",
+        LLM_NPC_MAX_WAIT_SECONDS: "30",
+        OPENROUTER_API_KEY: "cloud-only",
+      },
+      async (_url, init) => {
+        const request = JSON.parse(String(init!.body));
+        models.push(request.model);
+        return Response.json({
+          id: randomUUID(),
+          model: request.model,
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                content: JSON.stringify({ operation: "pass_turn", args: {} }),
+              },
+            },
+          ],
+          usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
+        });
+      },
+    );
+    await model.ledger.setup();
+    f.calls.mockImplementation((...args) => model.complete(...args));
+    await isolated.databases.postgres.query(
+      "UPDATE bot_npc SET work_due=now()-$3::interval WHERE world_id=$1 AND actor_id=$2",
+      [f.world, f.npc, waited],
+    );
+    await access.botPlay.tickNpcs(f.world);
+    expect(models).toEqual([expected]);
+  },
+);
 
 test("サーバー担当NPCの形式修正は選んだコマンドの不備だけを伝える", async () => {
   const f = await fixture();
