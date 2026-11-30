@@ -275,6 +275,8 @@ export const PlayerCharacter = z.object({
   name: z.string(),
   icon: z.string().nullable(),
   count: z.number().int().positive().safe().optional(),
+  // その場に現れた出現個体。手番を回す相手には指定できない。
+  instant: z.literal(true).optional(),
 });
 export const PLAYER_ICON_MAX_BYTES = 5 * 1024 * 1024;
 export const PlayerIconInput = z

@@ -1955,6 +1955,8 @@ export interface paths {
                                     name: string;
                                     icon: string | null;
                                     count?: number;
+                                    /** @enum {boolean} */
+                                    instant?: true;
                                 }[];
                                 from: number;
                                 until?: number;
@@ -2689,6 +2691,8 @@ export interface paths {
                                     name: string;
                                     icon: string | null;
                                     count?: number;
+                                    /** @enum {boolean} */
+                                    instant?: true;
                                 }[];
                                 result: string | null;
                                 resultCharacters?: {
@@ -2697,6 +2701,8 @@ export interface paths {
                                     name: string;
                                     icon: string | null;
                                     count?: number;
+                                    /** @enum {boolean} */
+                                    instant?: true;
                                 }[];
                                 error: string | null;
                                 messages: {
@@ -2709,6 +2715,8 @@ export interface paths {
                                         name: string;
                                         icon: string | null;
                                         count?: number;
+                                        /** @enum {boolean} */
+                                        instant?: true;
                                     }[];
                                 }[];
                                 actions: {
@@ -2723,6 +2731,8 @@ export interface paths {
                                         name: string;
                                         icon: string | null;
                                         count?: number;
+                                        /** @enum {boolean} */
+                                        instant?: true;
                                     }[];
                                 }[];
                                 recordIds: string[];
@@ -2940,6 +2950,8 @@ export interface paths {
                                     name: string;
                                     icon: string | null;
                                     count?: number;
+                                    /** @enum {boolean} */
+                                    instant?: true;
                                 }[];
                                 result: string | null;
                                 resultCharacters?: {
@@ -2948,6 +2960,8 @@ export interface paths {
                                     name: string;
                                     icon: string | null;
                                     count?: number;
+                                    /** @enum {boolean} */
+                                    instant?: true;
                                 }[];
                                 error: string | null;
                                 messages: {
@@ -2960,6 +2974,8 @@ export interface paths {
                                         name: string;
                                         icon: string | null;
                                         count?: number;
+                                        /** @enum {boolean} */
+                                        instant?: true;
                                     }[];
                                 }[];
                                 actions: {
@@ -2974,6 +2990,8 @@ export interface paths {
                                         name: string;
                                         icon: string | null;
                                         count?: number;
+                                        /** @enum {boolean} */
+                                        instant?: true;
                                     }[];
                                 }[];
                                 recordIds: string[];
@@ -3157,6 +3175,8 @@ export interface paths {
                                     name: string;
                                     icon: string | null;
                                     count?: number;
+                                    /** @enum {boolean} */
+                                    instant?: true;
                                 }[];
                             }[];
                             next: string | null;
@@ -4380,7 +4400,14 @@ export interface paths {
                         /** Format: uuid */
                         requestId: string;
                         /** @enum {string} */
-                        command: "end-turn" | "leave" | "finish";
+                        command: "end-turn";
+                        /** Format: uuid */
+                        to?: string;
+                    } | {
+                        /** Format: uuid */
+                        requestId: string;
+                        /** @enum {string} */
+                        command: "leave" | "finish";
                     };
                 };
             };
@@ -5527,7 +5554,14 @@ export interface paths {
                         /** Format: uuid */
                         requestId: string;
                         /** @enum {string} */
-                        command: "end-turn" | "leave" | "finish";
+                        command: "end-turn";
+                        /** Format: uuid */
+                        to?: string;
+                    } | {
+                        /** Format: uuid */
+                        requestId: string;
+                        /** @enum {string} */
+                        command: "leave" | "finish";
                     };
                 };
             };
@@ -5863,6 +5897,8 @@ export interface paths {
                                         /** @enum {string} */
                                         cause?: "contact";
                                         publicActivity?: boolean;
+                                        /** Format: uuid */
+                                        passedTo?: string;
                                         message: string;
                                     };
                                 }[];

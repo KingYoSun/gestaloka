@@ -289,6 +289,7 @@ export class WorldAccess {
       actorId: string;
       name: string;
       count?: number;
+      instant?: true;
     }[];
     // Old request journals can contain images. Project names even when replaying one.
     const icons = device
@@ -299,10 +300,11 @@ export class WorldAccess {
         );
     return {
       ...result,
-      characters: people.map(({ actorId, name, count }) => ({
+      characters: people.map(({ actorId, name, count, instant }) => ({
         actorId,
         name,
         ...(count !== undefined ? { count } : {}),
+        ...(instant && { instant }),
         ...(icons ? { icon: icons.get(actorId) ?? null } : {}),
       })),
     };

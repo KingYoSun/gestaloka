@@ -1406,6 +1406,7 @@ async function run() {
           ...(command === "withdraw"
             ? { applicationId: values.application }
             : {}),
+          ...(command === "end-turn" && values.to ? { to: values.to } : {}),
           ...(command === "exchange"
             ? { offerId: values.offer, paymentItemId: values.payment }
             : {}),
