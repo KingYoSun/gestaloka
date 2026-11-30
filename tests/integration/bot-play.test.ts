@@ -25784,9 +25784,16 @@ test("指定時刻まで待つNPC作業は、推論中に指針が変わった�
     expect(material.tasks.selected).toMatchObject({ id: task, state: "ready" });
     await set(1, "相手が自分で辿れる目印を優先する");
     return answer(id, {
-      command: "say",
-      text: "道順を確かめたと伝えたい。",
+      command: "search",
+      query: { kind: "surroundings" },
       work: {
+        task: {
+          action: "progress",
+          taskId: task,
+          expectedVersion: 2,
+          note: "近くの道を見る",
+          state: "ready",
+        },
         remember: {
           book: "調べた道",
           label: "古い判断",
