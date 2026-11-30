@@ -4630,6 +4630,15 @@ test("個別検索を同報せず、成功した8回だけで手番を進め、�
   await expect(
     f.send(0, { command: "comment", text: "他人の手番" }),
   ).rejects.toMatchObject({ code: "TURN_REQUIRED" });
+  // 本人検索は、他人の手番でもセッションの外でも読める。手番の回数は使わない。
+  await f.send(2, { command: "finish" });
+  for (const reader of [0, 2])
+    expect(
+      (await f.send(reader, { command: "search", query: { kind: "self" } }))
+        .material,
+    ).toMatchObject({ belongings: expect.anything() });
+  await f.send(2, { command: "start" });
+  expect((await f.status(1)).callsUsed).toBe(0);
   const request = {
     requestId: randomUUID(),
     command: "search",
