@@ -61,7 +61,7 @@ flowchart TD
 | 手番の交代・同席者の出入り | 手番の合図を送る相手のうち、担当NPCを起こす。[合図](../packages/server/src/runtime/bot-play.ts#L852)                                                                                                                                                                         |
 | 本人宛ての受領依頼         | 依頼の宛先を起こす。[受領依頼](../packages/server/src/runtime/play-applications.ts#L234)                                                                                                                                                                                     |
 | 受領の結果                 | その依頼の受領を待つタスクを実行可能にして、持ち主を起こす。注文の受領なら注文の記録に結果を書き、現物が渡っていれば完了にする。[手番内の受領](../packages/server/src/runtime/bot-play.ts#L5949)・[時間差の受領](../packages/server/src/runtime/play-applications.ts#L296)   |
-| 品の到着                   | 到着を待つタスクを実行可能にして、注文の記録に製作の結果を書く。[到着](../packages/server/src/runtime/bot-play.ts#L6789)                                                                                                                                                     |
+| 品の到着                   | 到着を待つタスクを実行可能にして、注文の記録に製作の結果を書く。[到着](../packages/server/src/runtime/bot-play.ts#L6759)                                                                                                                                                     |
 | 待つ相手との同席           | 同席が変わったセッションで、接触を待つタスクのうち相手が同席しているものを実行可能にする。セッションの `wakeRevision` も進む。[同席の反映](../packages/server/src/runtime/bot-play.ts#L4737)・[再開](../packages/server/src/runtime/npc-orchestrator.ts#L392)                |
 | 運営のタスク登録・回答     | 登録・進行したタスクの持ち主を起こす。相談に回答すると、その相談を待つ元のタスクが実行可能になる。[運営の操作](../packages/server/src/runtime/npc-orchestrator.ts#L540)                                                                                                      |
 | 担当の切り替え・指針の改訂 | 担当を `server` にした人物と、行動指針を改訂した人物を起こす。[担当](../packages/server/src/http/operations.ts#L1176)・[指針](../packages/server/src/runtime/npc-orchestrator.ts#L776)                                                                                       |
@@ -185,9 +185,9 @@ flowchart TD
 
 出現個体は、通常の同席者の順が先頭へ戻るごとに、同席者の人数までを前回の続きから順に動く。巡回は、手番が出現個体に回っていて、受領判断中でも待機中でもないセッションを読み、個体ごとに一手を選ばせる。[手番の順](../packages/server/src/runtime/bot-play.ts#L5070)・[巡回](../packages/server/src/runtime/bot-play.ts#L2468)
 
-入力は個体の名前・説明・数、持ち物と状態、受領できる交換、未決の申し出、その場にある対象ごとに選んだ状態、同席するほかの個体、本人に届いた履歴である。選べるのは行動文と外界への作用、立ち去り、会話で合意した交換の申し出、同席者の品の買い取り、手番を終えることである。作用の成否はサーバーが判定する。
+入力は個体の名前・説明・数、持ち物と状態（作用を受けて残った状態は、出現時の設定がない個体にも入る）、受領できる交換、未決の申し出、その場にある対象ごとに選んだ状態、同席するほかの個体、本人に届いた履歴である。選べるのは行動文と外界への作用、立ち去り、会話で合意した交換の申し出、同席者の品の買い取り、手番を終えることである。作用の成否はサーバーが判定する。
 
-買い取りは、個体の手持ちの品を払い、同席者の手持ちの品を受け取る交換の申し出として保存する。払う品が個体の手持ちの一つに決まり、個数が足りるときだけ申し出になる。売り手が `exchange` で受領すると、品と払う品が入れ替わる。[買い取りの申し出](../packages/server/src/runtime/bot-play.ts#L7427)・[受領](../packages/server/src/runtime/play-applications.ts#L562)判断や確定ができなかったときは、エラーを記録して手番を終える。[入力と選択](../packages/server/src/runtime/bot-play.ts#L4406)・[確定](../packages/server/src/runtime/bot-play.ts#L4509)・[失敗時](../packages/server/src/runtime/bot-play.ts#L4344)
+買い取りは、個体の手持ちの品を払い、同席者の手持ちの品を受け取る交換の申し出として保存する。払う品が個体の手持ちの一つに決まり、個数が足りるときだけ申し出になる。売り手が `exchange` で受領すると、品と払う品が入れ替わる。[買い取りの申し出](../packages/server/src/runtime/bot-play.ts#L7372)・[受領](../packages/server/src/runtime/play-applications.ts#L562)判断や確定ができなかったときは、エラーを記録して手番を終える。[入力と選択](../packages/server/src/runtime/bot-play.ts#L4423)・[確定](../packages/server/src/runtime/bot-play.ts#L4526)・[失敗時](../packages/server/src/runtime/bot-play.ts#L4353)
 
 ## 7. 動作が変わったときの照合先
 
