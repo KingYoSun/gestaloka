@@ -7604,6 +7604,19 @@ export class BotPlay {
     }
     return found;
   }
+  async #arriving(db: Db, world: string, actor: string) {
+    const arriving = (
+      await db.query<{ text: string; operations: BelongingOp[]; due: Date }>(
+        "SELECT text,operations,due FROM bot_arrival WHERE world_id=$1 AND actor_id=$2 ORDER BY due,id",
+        [world, actor],
+      )
+    ).rows.map((row) => ({
+      text: row.text,
+      items: arrivingItems(row.operations),
+      dueAt: row.due.toISOString(),
+    }));
+    return arriving.length ? { arriving } : {};
+  }
   async search(
     world: string,
     actor: string,
@@ -16831,6 +16844,16 @@ export class BotPlay {
           session.data.number !== prepared.data.number)
       )
         reject("TURN_REQUIRED", "申請した手番は終了しました");
+      // 本人検索は、通常手番の外では読み取りだけを返す。手番の回数を使わず、出現も起こさない。
+      if (
+        input.command === "search" &&
+        input.query.kind === "self" &&
+        (session?.data.turn !== actor || session.data.receiving)
+      )
+        return await finish({
+          ...(await this.#search(world, actor, input.query, [], db)).visible,
+          ...(await this.#arriving(db, world, actor)),
+        });
       if (
         input.command === "receive" &&
         session?.data.receiving?.id !== input.applicationId
@@ -17355,22 +17378,11 @@ export class BotPlay {
                   })
                   .slice(-3)
                   .flat();
-                result = { recentSpeech, ...result };
-                const arriving = (
-                  await db.query<{
-                    text: string;
-                    operations: BelongingOp[];
-                    due: Date;
-                  }>(
-                    "SELECT text,operations,due FROM bot_arrival WHERE world_id=$1 AND actor_id=$2 ORDER BY due,id",
-                    [world, actor],
-                  )
-                ).rows.map((row) => ({
-                  text: row.text,
-                  items: arrivingItems(row.operations),
-                  dueAt: row.due.toISOString(),
-                }));
-                if (arriving.length) result = { ...result, arriving };
+                result = {
+                  recentSpeech,
+                  ...result,
+                  ...(await this.#arriving(db, world, actor)),
+                };
               }
               if (input.query.kind === "surroundings") {
                 const context = this.store.context(w.id),
