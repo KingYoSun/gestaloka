@@ -24738,6 +24738,33 @@ test("サーバー担当NPCは手番の回数を使わない操作の後も、�
     { ...proposed, thisTurn: false },
     { thisTurn: false, input: { command: "end-turn" } },
   ]);
+  // 今の手番の状態と重なる項目は渡さず、大きすぎる結果と終了した場面の記録も渡さない。
+  expect((work[3] as { result: object }[])[2]!.result).not.toHaveProperty(
+    "members",
+  );
+  await isolated.databases.postgres.query(
+    `UPDATE npc_task_step SET result=jsonb_build_object('note',repeat('あ',20000))
+     WHERE world_id=$1 AND actor_id=$2 AND input->>'command'='blueprint-propose'`,
+    [f.world, f.npc],
+  );
+  await f.send(0, { command: "end-turn" });
+  choose({ command: "finish" });
+  await access.botPlay.tickNpcs(f.world);
+  expect(work[4]).toMatchObject([
+    {},
+    { input: { command: "blueprint-propose" }, result: { truncated: true } },
+    {},
+    {},
+  ]);
+  const {
+    rows: [finished],
+  } = await isolated.databases.postgres.query(
+    `SELECT result FROM npc_task_step
+     WHERE world_id=$1 AND actor_id=$2 AND input->>'command'='finish'`,
+    [f.world, f.npc],
+  );
+  expect(finished.result).toMatchObject({ session: null });
+  expect(finished.result).not.toHaveProperty("result");
 });
 
 test("サーバー担当NPCが同じ照会を選び続けても、1手番の操作数の上限で手番を渡す", async () => {

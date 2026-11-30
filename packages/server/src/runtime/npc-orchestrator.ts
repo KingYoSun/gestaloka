@@ -1108,7 +1108,8 @@ export class NpcOrchestrator {
           succeeded,
           ...(change?.action === "progress" && { note: change.note }),
         },
-        result,
+        // 終了した場面の全記録は、実行記録に残さない。
+        { ...result, result: undefined },
       ],
     );
     await NpcOrchestrator.wake(db, scope.world_id, [scope.actor_id]);
