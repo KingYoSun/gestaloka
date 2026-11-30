@@ -714,6 +714,8 @@ export type Session = {
     lastReceipt?: { sender: string; result: z.infer<typeof ReceiptResult> };
     awayUntil?: string;
     parked?: boolean;
+    // 公開行動のない手番が続いている間の、最初の手番の番号と起床の版。
+    quietFrom?: { number: number; revision: number };
     entries: Entry[];
     // サーバー担当NPCがこの通常手番で操作した印。
     npcActions?: unknown[];
@@ -2072,15 +2074,17 @@ export class BotPlay {
         state: "standby",
         ...turn,
       };
+    // 公開行動のない手番が続く間は鍵を据え置き、同じ本人を手番が戻るたびに起こさない。
+    const quiet = r ? undefined : d.quietFrom;
     const state = r ? "receiving" : "turn",
       key = createHash("sha256")
         .update(
           JSON.stringify([
             session.id,
-            d.number,
+            quiet?.number ?? d.number,
             actor,
             r?.id ?? "normal",
-            r?.parallel ? 0 : (d.wakeRevision ?? 0),
+            r?.parallel ? 0 : (quiet?.revision ?? d.wakeRevision ?? 0),
             presence.generation,
           ]),
         )
@@ -2935,6 +2939,25 @@ export class BotPlay {
               completed,
             ));
           const priorResult = comparison?.priorResult;
+          // 前回の手番から何も届かず、進める用件もなければ、判断を求めずに手番を渡す。
+          if (
+            member.lastServerTurn &&
+            sinceLastTurn &&
+            !sinceLastTurn.observed.length &&
+            !sinceLastTurn.membership?.joined.length &&
+            !sinceLastTurn.membership?.left.length &&
+            !selected &&
+            !pending &&
+            priorResult !== "visible-result-changed" &&
+            recent[0]?.turn !== guard.turnKey
+          ) {
+            await this.#submitNpc(
+              npc,
+              { command: "end-turn", requestId },
+              { ...guard, memory: {}, endOnSuccess: false, orchestration },
+            );
+            return;
+          }
           const afterReport = completed
             ? history.entries.slice(-historyLimit).flatMap(({ id, payload }) =>
                 BigInt(id) > BigInt(completed.recordId)
@@ -4698,6 +4721,12 @@ export class BotPlay {
     }
     const after = turnState(session);
     const turnChanged = before.key !== after.key;
+    // 受領・同席者の増減・停止からの再開は、無言の手番が続いていても新しい起床にする。
+    if (
+      before.size !== after.size ||
+      (turnChanged && before.number === after.number)
+    )
+      delete session.data.quietFrom;
     if (turnChanged) session.data.turnStartedAt = this.now().toISOString();
     if (
       turnChanged ||
@@ -5017,6 +5046,8 @@ export class BotPlay {
       transition,
     });
     d.entries = [];
+    if (publicActivity) delete d.quietFrom;
+    else d.quietFrom ??= { number: d.number, revision: d.wakeRevision ?? 0 };
     if ((!reason || reason === "idle") && !departingActors.length)
       await this.#separate(db, session, d.turn);
     const regular = d.members.filter(
