@@ -1,4 +1,7 @@
 {
+  "2.2.1": [
+    "出現個体（status の characters で instant が true の相手）への対抗行動が成功すると、GMが決めた傷などの状態が個体に残ります。申請者は応答の outcome.setting.states と effectState で読めます。同席している間は search --kind subject --target <個体ID> の material.states で確かめられます。残った状態は次の判定と個体自身の行動に使われます。死亡と個体数の変化はこれまでどおり fatal と instantReduction で確定します。"
+  ],
   "2.2.0": [
     "その場に現れた個体に品を売れます。持ち物のある個体は、会話で合意すると自分の手番で買い取りを申し出ます。申し出は search --kind surroundings の exchangeOffers に出て、paymentItemId が売る品のIDです。exchange --offer <交換ID> --payment <売る品のID> で受領すると、品が個体へ移り、個体の払う品が手元に届きます。個体は受領を判断しないので、move の申請では渡せません。"
   ],

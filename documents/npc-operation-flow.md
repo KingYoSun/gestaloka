@@ -178,9 +178,9 @@ flowchart TD
 
 出現個体は、通常の同席者の順が先頭へ戻るごとに、同席者の人数までを前回の続きから順に動く。巡回は、手番が出現個体に回っていて、受領判断中でも待機中でもないセッションを読み、個体ごとに一手を選ばせる。[手番の順](../packages/server/src/runtime/bot-play.ts#L5032)・[巡回](../packages/server/src/runtime/bot-play.ts#L2467)
 
-入力は個体の名前・説明・数、持ち物と状態、受領できる交換、未決の申し出、その場にある対象ごとに選んだ状態、同席するほかの個体、本人に届いた履歴である。選べるのは行動文と外界への作用、立ち去り、会話で合意した交換の申し出、同席者の品の買い取り、手番を終えることである。作用の成否はサーバーが判定する。
+入力は個体の名前・説明・数、持ち物と状態（作用を受けて残った状態は、出現時の設定がない個体にも入る）、受領できる交換、未決の申し出、その場にある対象ごとに選んだ状態、同席するほかの個体、本人に届いた履歴である。選べるのは行動文と外界への作用、立ち去り、会話で合意した交換の申し出、同席者の品の買い取り、手番を終えることである。作用の成否はサーバーが判定する。
 
-買い取りは、個体の手持ちの品を払い、同席者の手持ちの品を受け取る交換の申し出として保存する。払う品が個体の手持ちの一つに決まり、個数が足りるときだけ申し出になる。売り手が `exchange` で受領すると、品と払う品が入れ替わる。[買い取りの申し出](../packages/server/src/runtime/bot-play.ts#L7389)・[受領](../packages/server/src/runtime/play-applications.ts#L562)判断や確定ができなかったときは、エラーを記録して手番を終える。[入力と選択](../packages/server/src/runtime/bot-play.ts#L4368)・[確定](../packages/server/src/runtime/bot-play.ts#L4471)・[失敗時](../packages/server/src/runtime/bot-play.ts#L4306)
+買い取りは、個体の手持ちの品を払い、同席者の手持ちの品を受け取る交換の申し出として保存する。払う品が個体の手持ちの一つに決まり、個数が足りるときだけ申し出になる。売り手が `exchange` で受領すると、品と払う品が入れ替わる。[買い取りの申し出](../packages/server/src/runtime/bot-play.ts#L7389)・[受領](../packages/server/src/runtime/play-applications.ts#L562)判断や確定ができなかったときは、エラーを記録して手番を終える。[入力と選択](../packages/server/src/runtime/bot-play.ts#L4385)・[確定](../packages/server/src/runtime/bot-play.ts#L4488)・[失敗時](../packages/server/src/runtime/bot-play.ts#L4315)
 
 ## 7. 動作が変わったときの照合先
 
