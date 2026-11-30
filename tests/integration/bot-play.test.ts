@@ -24578,6 +24578,54 @@ test.each(tradeCases)("対面交換 $controller $series", async (variant) => {
   ).toBe(true);
 });
 
+test.each([
+  ["90 seconds", "meta/muse-ember"],
+  ["5 seconds", "local-test"],
+])(
+  "担当NPCの判断は、順番待ちが上限を超えたときだけ切り替え先のモデルへ送る (%s)",
+  async (waited, expected) => {
+    const f = await serverNpcScene();
+    const models: string[] = [];
+    const model = new LlmClient(
+      isolated.databases.postgres,
+      {
+        ...modelEnvironment(randomUUID()),
+        LLM_NPC_BASE_URL: "http://spark.test/v1",
+        LLM_NPC_MODEL: "local-test",
+        LLM_NPC_API_KEY: "local-only",
+        LLM_NPC_FALLBACK_MODEL: "meta/muse-ember",
+        LLM_NPC_MAX_WAIT_SECONDS: "30",
+        OPENROUTER_API_KEY: "cloud-only",
+      },
+      async (_url, init) => {
+        const request = JSON.parse(String(init!.body));
+        models.push(request.model);
+        return Response.json({
+          id: randomUUID(),
+          model: request.model,
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                content: JSON.stringify({ operation: "pass_turn", args: {} }),
+              },
+            },
+          ],
+          usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
+        });
+      },
+    );
+    await model.ledger.setup();
+    f.calls.mockImplementation((...args) => model.complete(...args));
+    await isolated.databases.postgres.query(
+      "UPDATE bot_npc SET work_due=now()-$3::interval WHERE world_id=$1 AND actor_id=$2",
+      [f.world, f.npc, waited],
+    );
+    await access.botPlay.tickNpcs(f.world);
+    expect(models).toEqual([expected]);
+  },
+);
+
 test("サーバー担当NPCの形式修正は選んだコマンドの不備だけを伝える", async () => {
   const f = await fixture();
   const npc = f.actors[1]!;

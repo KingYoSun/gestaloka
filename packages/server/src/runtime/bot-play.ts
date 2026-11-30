@@ -31,6 +31,7 @@ import {
   unrolledReasons,
 } from "./play-dice-messages.js";
 import { ModelCallInProgress, ResponseFormatError } from "../llm/budget.js";
+import { npcWait } from "../llm/client.js";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type pg from "pg";
@@ -2492,8 +2493,12 @@ export class BotPlay {
       const claim = await this.npcWork.claim(due);
       if (!claim) continue;
       let retry = false;
+      // 一度も動いていない人物の実行予定は無限の過去なので、待ちに数えない。
+      const waited = (+this.now() - +due.due) / 1000;
       try {
-        await this.#runNpc(claim, paused);
+        await npcWait.run(Number.isFinite(waited) ? waited : 0, () =>
+          this.#runNpc(claim, paused),
+        );
       } catch (error) {
         retry = true;
         if (error instanceof RuntimeStopped && error.code === "MAINTENANCE")
