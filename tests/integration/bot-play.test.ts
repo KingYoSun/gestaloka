@@ -14026,7 +14026,7 @@ test("一団の出現時に設定を一度だけ確定し、その手持ちを�
   expect(f.calls).toHaveBeenCalledOnce();
 });
 
-test("出現個体は手持ちの品で同席者の品を買い取り、売り手の受領で品と代価が入れ替わる", async () => {
+test("出現個体は同席者の品を買い取り、同席者からの対面売買の申請も受領を判断する", async () => {
   const f = await fixture();
   const seller = f.actors[0]!;
   const seriesId = randomUUID();
@@ -14162,6 +14162,86 @@ test("出現個体は手持ちの品で同席者の品を買い取り、売り�
     ]),
   );
   expect((await f.send(0, search)).exchangeOffers ?? []).toEqual([]);
+
+  // 売り手からの対面売買の申請は、個体が受領を判断する。
+  const [wood] = (await items(group)).filter((item) => item.label === "木札");
+  // 個体が払う品のIDは、周囲の検索で読める。
+  expect(JSON.stringify(await f.send(0, search))).toContain(wood!.id);
+  const sell = (requestId: string) => ({
+    command: "apply",
+    requestId,
+    expectedSp: 0,
+    dependencies: [],
+    action: {
+      type: "direct",
+      text: "スープ煮を木札2枚で売る",
+      operations: [
+        {
+          type: "move",
+          item: soup,
+          from: seller,
+          to: group,
+          basis: "スープ煮を売る",
+        },
+        {
+          type: "move",
+          item: wood!.id,
+          from: group,
+          to: seller,
+          count: 2,
+          basis: "代価を受け取る",
+        },
+      ],
+    },
+  });
+  const declined = randomUUID();
+  expect(await f.send(0, sell(declined))).toMatchObject({ state: "receiving" });
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-server-npc");
+    const { npc, application } = JSON.parse(String(messages[1]!.content));
+    expect(npc.id).toBe(group);
+    expect(application).toMatchObject({
+      senderId: seller,
+      text: "スープ煮を木札2枚で売る",
+    });
+    expect(application.items).toContainEqual(
+      expect.objectContaining({
+        itemId: soup,
+        holding: { fromId: seller, toId: group },
+      }),
+    );
+    return answer(id, { accept: false });
+  });
+  await access.botPlay.tickNpcs();
+  expect((await f.status(0)).receiving).toBeNull();
+  expect(await items(seller)).toEqual(sold);
+  expect(await items(group)).toEqual(bought);
+
+  // 個体が判断を返せなければ却下し、申請者を期限まで待たせない。
+  expect(await f.send(0, sell(randomUUID()))).toMatchObject({
+    state: "receiving",
+  });
+  f.calls.mockImplementation(async (id) => answer(id, {}));
+  await access.botPlay.tickNpcs();
+  f.calls.mockReset();
+  expect((await f.status(0)).receiving).toBeNull();
+  expect(await items(seller)).toEqual(sold);
+
+  const accepted = randomUUID();
+  expect(await f.send(0, sell(accepted))).toMatchObject({ state: "receiving" });
+  f.calls.mockImplementationOnce(async (id) => answer(id, { accept: true }));
+  await access.botPlay.tickNpcs();
+  await access.botPlay.tickNpcs();
+  expect((await f.status(0)).receiving).toBeNull();
+  expect(await items(seller)).toEqual([
+    expect.objectContaining({ label: "木札", count: 4, seriesId }),
+  ]);
+  expect(await items(group)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ label: "木札", count: 1 }),
+      expect.objectContaining({ label: "スープ煮", count: 2 }),
+    ]),
+  );
 });
 
 test("発言で現れた売り手との交換は買い手が一回だけ受領でき、品物と代価を同時に確定する", async () => {
