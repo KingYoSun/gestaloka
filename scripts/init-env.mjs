@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 
-const postgresPassword = randomBytes(24).toString("base64url");
-const graphPassword = randomBytes(24).toString("base64url");
+const postgresPassword = randomBytes(24).toString("hex");
+const graphPassword = randomBytes(24).toString("hex");
 const content = [
   `DATABASE_URL=postgresql://gestaloka:${postgresPassword}@127.0.0.1:25432/gestaloka`,
   `POSTGRES_PASSWORD=${postgresPassword}`,
