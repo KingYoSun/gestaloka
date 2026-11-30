@@ -929,6 +929,14 @@ function playError(error: unknown) {
     );
   return error;
 }
+// 判定へ渡す変更案から、処理した時刻で決まる関係の開始時刻を外す。同じ要求の再送を同じGM呼び出しにする。
+const undated = (changes: Change) => ({
+  ...changes,
+  edges: changes.edges.map((edge) => ({
+    ...edge,
+    period: { ...edge.period, from: undefined },
+  })),
+});
 const empty = (): Change => ({
   nodes: [],
   revisions: [],
@@ -9500,7 +9508,7 @@ export class BotPlay {
             return {
               text,
               requestText,
-              changes,
+              changes: undated(changes),
               previousState,
               ...(fresh[i]!.statusReview ? { allowApply: allowApply[i] } : {}),
               ...(learning?.length ? { learning } : {}),
@@ -9776,7 +9784,7 @@ export class BotPlay {
               effect:
                 observe && (observe.observerId ?? actor) === actor
                   ? { observerId: actor, targetId: observe.targetId }
-                  : p.changes,
+                  : undated(p.changes),
               ...(material[i]!.learning?.some((op) => op.person === actor) ||
               factClaim[i] !== undefined
                 ? { practiceWorld: world }
