@@ -9128,11 +9128,12 @@ export class BotPlay {
     return decision;
   }
   // 失敗した申請の文のうち、今回の文と同じ試みの出し直しだと判断モデルが答えたものの位置。
+  // judgment は前回の判定で成否を左右した条件で、手段や作用箇所を変えてそれが変わるなら別の試みとする。
   // 未設定・呼び出しの失敗・低い確率では、出し直しとみなさない（ADR-061）。
   async #sameAttempt(
     requestId: string,
     role: string,
-    failed: string[],
+    failed: { text: string; judgment?: string[] }[],
     current: string,
   ) {
     const model = this.construction.agent.model;
@@ -9147,10 +9148,11 @@ export class BotPlay {
             failed.map((_, i) => [
               `f${i}`,
               {
-                instructions: `current は、failed[${i}] と同じ試みを出し直したものか。同じ対象に同じ結果を得ようとしていれば、言い回し・言語・細部・規模・根拠の説明が違っても同じ試みとする。`,
+                instructions: `current は、failed[${i}].text と同じ試みを出し直したものか。同じ対象に同じ結果を得ようとしていれば、言い回し・言語・細部・規模・根拠の説明が違っても同じ試みとする。failed[${i}].judgment があれば、それは前回の判定で成否や失敗時の危険を左右した条件である。current が手段・道具・作用する部位や場所を変えて、その条件を変えているなら別の試みとする。根拠や経験を説明し直す・書き足すこと、その条件に関わらない道具や細部を足すことでは、条件は変わらない。`,
                 criteria: {
-                  true: "同じ対象に同じ結果を得ようとする出し直し",
-                  false: "対象か、得ようとする結果が異なる別の試み",
+                  true: "同じ対象に同じ結果を、前回の判定の条件を変えずに得ようとする出し直し",
+                  false:
+                    "対象か得ようとする結果が異なる、または手段・作用箇所を変えて前回の判定の条件を変えた別の試み",
                 },
               },
             ]),
@@ -9267,7 +9269,7 @@ export class BotPlay {
         (await this.#sameAttempt(
           input.requestId,
           "world-companion-repeat",
-          rejected.map((r) => r.text),
+          rejected.map(({ text }) => ({ text })),
           input.text,
         )) ?? -1
       ];
@@ -9430,9 +9432,11 @@ export class BotPlay {
     };
     if (!previous && model.decision) {
       const { rows } = await this.pool.query<
-        Pick<FailedCreation, "facts" | "text"> & { text_key: string }
+        Pick<FailedCreation, "facts" | "text" | "setting"> & {
+          text_key: string;
+        }
       >(
-        `SELECT text,text_key,facts FROM bot_creation_failure
+        `SELECT text,text_key,facts,setting FROM bot_creation_failure
          WHERE world_id=$1 AND actor_id=$2 AND scope=$3
          ORDER BY recorded_at DESC LIMIT ${historyLimit}`,
         values,
@@ -9442,7 +9446,16 @@ export class BotPlay {
       const index = await this.#sameAttempt(
         requestId,
         "world-creation-repeat",
-        rows.map((row) => row.text),
+        rows.map(
+          ({ text, setting: { thresholdBasis, fumble, observation } }) => ({
+            text,
+            judgment: [
+              thresholdBasis,
+              fumble?.thresholdBasis,
+              observation,
+            ].filter((basis): basis is string => !!basis),
+          }),
+        ),
         text,
       );
       if (index !== undefined) previous = await find(rows[index]!.text_key);
