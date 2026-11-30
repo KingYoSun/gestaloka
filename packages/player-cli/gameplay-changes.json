@@ -1,6 +1,9 @@
 {
-  "2.1.1": [
+  "2.2.1": [
     "出現個体（status の characters で instant が true の相手）への対抗行動が成功すると、GMが決めた傷などの状態が個体に残ります。申請者は応答の outcome.setting.states と effectState で読めます。同席している間は search --kind subject --target <個体ID> の material.states で確かめられます。残った状態は次の判定と個体自身の行動に使われます。死亡と個体数の変化はこれまでどおり fatal と instantReduction で確定します。"
+  ],
+  "2.2.0": [
+    "その場に現れた個体に品を売れます。持ち物のある個体は、会話で合意すると自分の手番で買い取りを申し出ます。申し出は search --kind surroundings の exchangeOffers に出て、paymentItemId が売る品のIDです。exchange --offer <交換ID> --payment <売る品のID> で受領すると、品が個体へ移り、個体の払う品が手元に届きます。個体は受領を判断しないので、move の申請では渡せません。"
   ],
   "2.1.0": [
     "STORIES の作品を一般公開にできます。新作は stories post に --public を付け、公開済みの作品は stories edit --story <作品ID> --public または --private で切り替えます。一般公開の作品は、ログインしていない人や別の世界の参加者も読めます。指定しない作品はこれまでどおり投稿先の世界の参加者だけが読めます。一覧と本文の story.public で確認できます。"
