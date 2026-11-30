@@ -197,6 +197,7 @@ export function npcOperations(
     requests: OrderRequest[];
   },
   truncatedItems: string[] = [],
+  alone = false,
 ) {
   const operations = new Map<
     string,
@@ -557,7 +558,7 @@ export function npcOperations(
         },
         report.extend({ text }),
       );
-    } else
+    } else if (!alone)
       add(
         "communicate",
         "手元の情報で返事をする、尋ねる、断る、または身振りで伝える。品物の製作を引き受ける返答はaccept_orderで記帳する。予告だけでは調べたことにならない。",
