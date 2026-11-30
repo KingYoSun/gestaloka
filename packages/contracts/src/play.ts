@@ -333,7 +333,11 @@ export const PlaySearch = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("self") }).strict(),
   z.object({ kind: z.literal("memos") }).strict(),
   z
-    .object({ kind: z.literal("history"), targetId: z.uuid().optional() })
+    .object({
+      kind: z.literal("history"),
+      targetId: z.uuid().optional(),
+      before: id.optional(),
+    })
     .strict(),
   z.object({ kind: z.literal("subject"), targetId: z.uuid() }).strict(),
 ]);
