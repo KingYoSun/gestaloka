@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "vitest";
 import { z } from "zod";
-import { PlayerPlayCommand } from "../../packages/contracts/src/index.js";
+import {
+  NpcAction,
+  PlayerPlayCommand,
+} from "../../packages/contracts/src/index.js";
 import { locatedIssues } from "../../packages/server/src/runtime/npc-work.js";
 
 test("入れ子の操作が不正な応答には、応答の中の場所と項目を示す", () => {
@@ -32,4 +35,21 @@ test("入れ子の操作が不正な応答には、応答の中の場所と項�
     /次のどれかを指定してください: .*move.*\n\s+→ at args\.action\.action\.operations\[0\]\.type/,
   );
   expect(located).toContain("at args.action.action.operations[1].basis");
+});
+
+test("種別を持たない選択肢を含む応答には、どの項目が余分かを示す", () => {
+  const choice = z.union([
+    NpcAction,
+    z.strictObject({ command: z.literal("end-turn") }),
+  ]);
+  const located = (value: unknown) =>
+    z.prettifyError(
+      new z.ZodError(locatedIssues(choice.safeParse(value).error!.issues)),
+    );
+  expect(
+    z.prettifyError(
+      choice.safeParse({ text: "休む", command: "end-turn" }).error!,
+    ),
+  ).toBe("✖ Invalid input");
+  expect(located({ text: "休む", command: "end-turn" })).toContain('"command"');
 });
