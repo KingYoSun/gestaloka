@@ -495,6 +495,17 @@ test("実APIの手番・個別検索・チャット・本人の終了を狭い�
     await expect(drawer).toBeHidden();
     await expect(page.locator(".play-drawer-trigger:visible")).toHaveCount(2);
     expect(await pageFits()).toBe(true);
+    const edges = await page.evaluate(() => {
+      const box = (selector: string) =>
+        document.querySelector(selector)!.getBoundingClientRect();
+      return {
+        belowLog: innerHeight - box(".play-log").bottom,
+        links: box("#root > footer").bottom,
+        actions: box(".play-actions").top,
+      };
+    });
+    expect(edges.belowLog).toBeLessThanOrEqual(96);
+    expect(edges.links).toBeLessThanOrEqual(edges.actions);
     expect(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,
