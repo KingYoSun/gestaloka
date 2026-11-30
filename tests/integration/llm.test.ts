@@ -1039,6 +1039,73 @@ test("担当NPCの順番待ちが上限を超えた判断は、専用モデル�
   expect((await ask(waiting, 3600)).model).toBe("local-test");
 });
 
+test("担当NPCの切り替え先は、モデル名から決まるプロバイダーへ直接送って精算する", async () => {
+  const config = {
+    ...environment(),
+    LLM_NPC_MODEL: "local-test",
+    LLM_NPC_BASE_URL: "http://spark.test/v1",
+    LLM_NPC_FALLBACK_MODEL: "claude-haiku-5-5",
+    LLM_NPC_MAX_WAIT_SECONDS: "30",
+    ANTHROPIC_API_KEY: "claude-only",
+  };
+  const frame = (event: unknown) => `data: ${JSON.stringify(event)}\r\n\r\n`;
+  const transport = vi.fn<typeof fetch>(async (url, init) => {
+    expect(String(url)).toMatch(/^https:\/\/api\.anthropic\.com\/v1\/messages/);
+    expect(new Headers(init!.headers).get("x-api-key")).toBe("claude-only");
+    if (String(url).endsWith("/count_tokens"))
+      return Response.json({ input_tokens: 10 });
+    const model = JSON.parse(String(init!.body)).model;
+    return new Response(
+      [
+        {
+          type: "message_start",
+          message: {
+            id: "msg",
+            model,
+            content: [],
+            stop_reason: null,
+            usage: { input_tokens: 10, output_tokens: 1 },
+          },
+        },
+        {
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "text", text: "" },
+        },
+        {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: '{"ok":true}' },
+        },
+        { type: "content_block_stop", index: 0 },
+        {
+          type: "message_delta",
+          delta: { stop_reason: "end_turn" },
+          usage: { output_tokens: 3 },
+        },
+        { type: "message_stop" },
+      ]
+        .map(frame)
+        .join(""),
+      { headers: { "content-type": "text/event-stream" } },
+    );
+  });
+  const client = new LlmClient(databases.postgres, config, transport);
+  await client.ledger.setup();
+  const reply = await npcWait.run(31, () =>
+    client.complete(randomUUID(), "world-server-npc", [
+      { role: "user", content: "JSONで答える" },
+    ]),
+  );
+  expect(reply.model).toBe("claude-haiku-5-5");
+  const { rows } = await databases.postgres.query(
+    "SELECT charged_nano FROM llm_call WHERE budget_id=$1",
+    [config.LLM_BUDGET_ID],
+  );
+  // Haiku 5.5の単価: 入力10トークン×100 + 出力3トークン×500
+  expect(rows.map((r) => Number(r.charged_nano))).toEqual([2500]);
+});
+
 test("切り替え先がなくても専用モデルの入力長超過を0で精算し、受信断は未確定で残す", async () => {
   const config = {
     ...environment(),
