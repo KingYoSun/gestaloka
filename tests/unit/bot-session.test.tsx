@@ -172,7 +172,7 @@ const server = setupServer(
     return json(result);
   }),
 );
-beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
+beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 beforeEach(() => {
   localStorage.clear();
   resetSession();

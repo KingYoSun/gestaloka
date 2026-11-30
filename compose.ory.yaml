@@ -1,6 +1,6 @@
 services:
   identity-postgres:
-    image: postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
+    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
     environment:
       POSTGRES_USER: ory
       POSTGRES_PASSWORD: ${ORY_DATABASE_PASSWORD:?Run pnpm auth:init}
