@@ -8824,7 +8824,7 @@
                                           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                         },
                                         "count": {
-                                          "description": "対象にする個数。省くと全部。一部なら、その個数を別の物品として分ける",
+                                          "description": "対象にする個数。2個以上ある物品では必須で、全部なら今の個数を書く。一部なら、その個数を別の物品として分ける",
                                           "type": "integer",
                                           "minimum": 0,
                                           "exclusiveMinimum": true,
@@ -9693,7 +9693,7 @@
                                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                   },
                                   "count": {
-                                    "description": "対象にする個数。省くと全部。一部なら、その個数を別の物品として分ける",
+                                    "description": "対象にする個数。2個以上ある物品では必須で、全部なら今の個数を書く。一部なら、その個数を別の物品として分ける",
                                     "type": "integer",
                                     "minimum": 0,
                                     "exclusiveMinimum": true,
@@ -12851,7 +12851,7 @@
                                           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                         },
                                         "count": {
-                                          "description": "対象にする個数。省くと全部。一部なら、その個数を別の物品として分ける",
+                                          "description": "対象にする個数。2個以上ある物品では必須で、全部なら今の個数を書く。一部なら、その個数を別の物品として分ける",
                                           "type": "integer",
                                           "minimum": 0,
                                           "exclusiveMinimum": true,
@@ -13720,7 +13720,7 @@
                                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                   },
                                   "count": {
-                                    "description": "対象にする個数。省くと全部。一部なら、その個数を別の物品として分ける",
+                                    "description": "対象にする個数。2個以上ある物品では必須で、全部なら今の個数を書く。一部なら、その個数を別の物品として分ける",
                                     "type": "integer",
                                     "minimum": 0,
                                     "exclusiveMinimum": true,

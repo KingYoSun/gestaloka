@@ -125,8 +125,6 @@ export async function readHandoff(
         throw new BelongingRejected("受け渡しの対象の呼称か系列が変わりました");
       if (item.holderId !== original.holderId)
         throw new BelongingRejected("受け渡しの対象の保持先が変わりました");
-      if (item.wholeCount !== original.wholeCount)
-        throw new BelongingRejected("全部を渡す物品の個数が変わりました");
     }
   }
   return { operations, items };

@@ -398,6 +398,16 @@ export async function planBelongings(
             null) !== op.from
         )
           throw new BelongingRejected("物品の現在の所在が指定と異なります");
+        // 個数の省略を全部と読むと、一部のつもりの申請が束ごと移る（#746）。
+        const stack = await current(op.item);
+        if (
+          op.count === undefined &&
+          stack?.kind === "existence" &&
+          (stack.count ?? 0) > 1
+        )
+          throw new BelongingRejected(
+            `個数のある物品はcountを指定してください。全部なら${stack.count}です`,
+          );
         parts.push({
           key: `${index}:${op.item}`,
           item: op.item,

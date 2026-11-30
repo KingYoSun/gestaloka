@@ -3618,7 +3618,7 @@ export interface paths {
                                 from: string | null;
                                 /** Format: uuid */
                                 to: string;
-                                /** @description 対象にする個数。省くと全部。一部なら、その個数を別の物品として分ける */
+                                /** @description 対象にする個数。2個以上ある物品では必須で、全部なら今の個数を書く。一部なら、その個数を別の物品として分ける */
                                 count?: number;
                                 /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
                                 basis: string;
@@ -3838,7 +3838,7 @@ export interface paths {
                                 from: string;
                                 /** Format: uuid */
                                 to: string;
-                                /** @description 対象にする個数。省くと全部。一部なら、その個数を別の物品として分ける */
+                                /** @description 対象にする個数。2個以上ある物品では必須で、全部なら今の個数を書く。一部なら、その個数を別の物品として分ける */
                                 count?: number;
                                 /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
                                 basis: string;
@@ -4772,7 +4772,7 @@ export interface paths {
                                 from: string | null;
                                 /** Format: uuid */
                                 to: string;
-                                /** @description 対象にする個数。省くと全部。一部なら、その個数を別の物品として分ける */
+                                /** @description 対象にする個数。2個以上ある物品では必須で、全部なら今の個数を書く。一部なら、その個数を別の物品として分ける */
                                 count?: number;
                                 /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
                                 basis: string;
@@ -4992,7 +4992,7 @@ export interface paths {
                                 from: string;
                                 /** Format: uuid */
                                 to: string;
-                                /** @description 対象にする個数。省くと全部。一部なら、その個数を別の物品として分ける */
+                                /** @description 対象にする個数。2個以上ある物品では必須で、全部なら今の個数を書く。一部なら、その個数を別の物品として分ける */
                                 count?: number;
                                 /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
                                 basis: string;
