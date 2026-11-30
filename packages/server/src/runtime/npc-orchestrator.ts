@@ -796,7 +796,7 @@ export class NpcOrchestrator {
     work: NpcWork,
     id: string,
     input: object,
-    choice: { turnKey: string | null },
+    choice: { turnKey?: string | null },
   ) {
     const inserted = await this.pool.query(
       `INSERT INTO npc_task_step(id,world_id,actor_id,task_id,input,choice,at,turn)
@@ -812,7 +812,7 @@ export class NpcOrchestrator {
         choice,
         this.now(),
         work.claim.work_claim,
-        choice.turnKey,
+        choice.turnKey ?? null,
       ],
     );
     if (!inserted.rowCount) conflict("このNPCの別の操作が保存されています");

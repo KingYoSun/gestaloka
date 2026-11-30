@@ -28,7 +28,7 @@ import {
   SpectatingView,
   WaitingEvent,
 } from "@gestaloka/contracts";
-import { WorldAccess } from "@gestaloka/server/access";
+import { AccessError, WorldAccess } from "@gestaloka/server/access";
 import { LlmClient } from "@gestaloka/server/llm";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
 import { prepareDicePrompt } from "../../packages/server/src/llm/dice-prompt.js";
@@ -24650,6 +24650,23 @@ test("サーバー担当NPCは同じ手番で選択の失敗が3回続くと手�
   }
 });
 
+test("サーバー担当NPCは確定が実行担当の不一致で3回続けて戻ると手番を渡す", async () => {
+  const f = await serverNpcScene();
+  f.calls.mockImplementation(async (id) =>
+    answer(id, { operation: "pass_turn", args: { goal: null } }),
+  );
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const changed = new AccessError(409, "NPC_WORK_CHANGED", "隔離試験の不一致");
+  vi.spyOn(access.botPlay.npcWork, "prepare")
+    .mockRejectedValueOnce(changed)
+    .mockRejectedValueOnce(changed)
+    .mockRejectedValueOnce(changed);
+  for (const holder of [f.npc, f.npc, f.peer]) {
+    await access.botPlay.tickNpcs(f.world);
+    expect((await f.status(0)).actorId).toBe(holder);
+  }
+});
+
 test("サーバー担当NPCは手番の回数を使わない操作の後も、実行記録を読んで続けて操作できる", async () => {
   const f = await serverNpcScene();
   const template = await auth.operations.execute(
@@ -25736,6 +25753,43 @@ test("セッションを離れたサーバーNPCも時間差の受領を判断�
   });
   await access.botPlay.tickNpcs(f.world);
   expect(await access.botPlay.current(f.world, f.npc)).toBeUndefined();
+  expect(await readBelongings(f.store.context(f.graph), f.npc)).toMatchObject({
+    items: [expect.objectContaining({ id: item })],
+  });
+});
+
+test("サーバーNPCは時間差の受領を判断するあいだに手番が移っても受領を確定する", async () => {
+  const f = await serverNpcScene();
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { operation: "pass_turn", args: { goal: null } }),
+  );
+  await access.botPlay.tickNpcs(f.world);
+  expect((await f.status(0)).actorId).toBe(f.peer);
+  const { changes } = await f.apply([
+    { type: "create", holder: f.peer, label: "預かり札", basis: "手渡し用" },
+  ]);
+  const item = changes.nodes.find((node) => node.text === "預かり札")!.id;
+  await expect(
+    f.send(0, {
+      command: "apply",
+      expectedSp: 0,
+      dependencies: [],
+      requestId: randomUUID(),
+      action: {
+        type: "direct",
+        text: "預かり札を渡す",
+        deferredUntil: new Date(Date.now() + 60_000).toISOString(),
+        operations: [
+          { type: "move", item, from: f.peer, to: f.npc, basis: "相手へ渡す" },
+        ],
+      },
+    }),
+  ).resolves.toMatchObject({ state: "pending" });
+  f.calls.mockImplementationOnce(async (id) => {
+    await f.send(0, { command: "end-turn" });
+    return answer(id, { accept: true });
+  });
+  await access.botPlay.tickNpcs(f.world);
   expect(await readBelongings(f.store.context(f.graph), f.npc)).toMatchObject({
     items: [expect.objectContaining({ id: item })],
   });
