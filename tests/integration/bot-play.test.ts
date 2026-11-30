@@ -24606,6 +24606,101 @@ test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉�
   ).toBe(false);
 });
 
+test("サーバーNPCは相手の履歴の再確認に、場面で見た発言を含めず増えた記録だけを示す", async () => {
+  const f = await fixture(2),
+    [peer, npc] = f.actors as [string, string];
+  await f.send(0, { command: "contact", targetId: npc });
+  await giveTurn(f, 0);
+  await f.send(0, {
+    command: "say",
+    text: "灯台の鐘を誰が鳴らしたか知りませんか。",
+  });
+  await giveTurn(f, 1);
+  await auth.operations.execute(
+    (await auth.person()).id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: npc,
+      controller: "server",
+      reason: "灯台守の聞き取り",
+    },
+    { players: access.players },
+  );
+  const choose = async (operation: string, args: object) => {
+    let context:
+      | { completedWork?: { priorResult: string; changes?: unknown } }
+      | undefined;
+    f.calls.mockImplementation(async (id, role, messages) => {
+      if (role === "world-npc-recheck-request")
+        return answer(id, { intent: "other" });
+      context = JSON.parse(String(messages[1]!.content));
+      return answer(id, { operation, args });
+    });
+    await access.botPlay.tickNpcs(f.world);
+    return context!;
+  };
+  await choose("inspect_and_reply", {
+    recipient: peer,
+    question: "鐘を鳴らした人",
+    query: { kind: "history", targetId: peer },
+  });
+  await choose("report_and_pass", {
+    finding: "聞いた話に、鐘を鳴らした人の名前はない。",
+    judgment: null,
+    mode: "voice",
+    text: "私が聞いた中には、鳴らした人の名前はありませんでした。",
+  });
+  await f.send(0, { command: "say", text: "そうですか、ありがとう。" });
+  await f.send(0, { command: "end-turn" });
+  const replied = await choose("pass_turn", {});
+  expect(replied.completedWork?.priorResult).toBe("unchanged");
+  const event = randomUUID();
+  const rumor = "鐘は夜番の子が鳴らしたらしい。";
+  await f.store.commit(
+    await f.store.claim(f.graph, event),
+    f.store.context(f.graph),
+    {
+      at: 1,
+      commitId: event,
+      changes: {
+        nodes: [{ id: event, kind: "event", text: rumor, period: { from: 1 } }],
+        revisions: [],
+        endEdges: [],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "see",
+            source: npc,
+            target: event,
+            text: rumor,
+            period: { from: 1 },
+            observation: {
+              aspect: "伝聞",
+              through: 1,
+              sourceIds: [peer, event],
+              pathIds: [],
+            },
+          },
+        ],
+      },
+    },
+  );
+  await f.send(0, { command: "end-turn" });
+  const heard = await choose("pass_turn", {});
+  expect(heard.completedWork).toMatchObject({
+    priorResult: "visible-result-changed",
+    changes: [
+      {
+        field: "material",
+        before: [],
+        after: [{ target: event, text: rumor }],
+      },
+    ],
+  });
+});
+
 const tradeCases = [
   { controller: "server", series: true },
   { controller: "server", series: false },
