@@ -14026,6 +14026,144 @@ test("一団の出現時に設定を一度だけ確定し、その手持ちを�
   expect(f.calls).toHaveBeenCalledOnce();
 });
 
+test("出現個体は手持ちの品で同席者の品を買い取り、売り手の受領で品と代価が入れ替わる", async () => {
+  const f = await fixture();
+  const seller = f.actors[0]!;
+  const seriesId = randomUUID();
+  const soup = randomUUID();
+  const rule = randomUUID();
+  const candidate = randomUUID();
+  const setup = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, setup),
+    f.store.context(f.graph),
+    {
+      commitId: setup,
+      at: 0,
+      management: {
+        editorId: (await auth.person()).id,
+        reason: "客の出現設定",
+        requestHash: "e".repeat(64),
+      },
+      changes: {
+        nodes: [
+          { id: soup, kind: "existence", text: "スープ煮", count: 2 },
+          {
+            id: rule,
+            kind: "script",
+            text: "通りがかりの客",
+            spawn: {
+              kind: "instant-npc",
+              species: "通りがかりの客",
+              description: "屋台をのぞく",
+              probability: 1,
+              count: 1,
+            },
+          },
+          {
+            id: candidate,
+            kind: "script",
+            text: "木札を持つ客",
+            instantProfile: {
+              items: [{ label: "木札", count: 5, seriesId }],
+              skills: [{ name: "食べ歩き", text: "屋台の味を比べる" }],
+              states: ["温かいものを食べたい。"],
+            },
+          },
+        ],
+        revisions: [],
+        edges: [
+          { kind: "has", source: seller, target: soup },
+          { kind: "status", role: "content", source: f.place, target: rule },
+          {
+            kind: "status",
+            role: "about",
+            source: rule,
+            target: f.place,
+            text: "spawn-hit",
+          },
+          {
+            kind: "status",
+            role: "about",
+            source: rule,
+            target: candidate,
+            text: "spawn-profile",
+          },
+        ].map((edge) => ({ ...edge, id: randomUUID(), period: { from: 0 } })),
+        endEdges: [],
+      },
+    },
+  );
+  const search = { command: "search", query: { kind: "surroundings" } };
+  const appeared = await f.send(0, search);
+  const group = (appeared.appearances as { id: string }[])[0]!.id;
+  const items = async (holder: string) =>
+    (await readBelongings(f.store.context(f.graph), holder)).items;
+  const buy = (paymentCount: number) => ({
+    command: "buy",
+    sellerId: seller,
+    itemLabel: "スープ煮",
+    count: 1,
+    paymentLabel: "木札",
+    paymentCount,
+  });
+
+  // 持ち合わせを超える買い取りは申し出にならず、何も変えない。
+  await f.send(0, { command: "end-turn" });
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-server-npc");
+    expect(messages[0]!.content).toContain('command:"buy"');
+    const { npc } = JSON.parse(String(messages[1]!.content));
+    expect(npc.belongings.items).toMatchObject([{ label: "木札", count: 5 }]);
+    return answer(id, buy(6));
+  });
+  await access.botPlay.tickNpcs();
+  expect((await f.send(0, search)).exchangeOffers ?? []).toEqual([]);
+  expect(await items(group)).toMatchObject([{ label: "木札", count: 5 }]);
+
+  await f.send(0, { command: "end-turn" });
+  f.calls.mockImplementationOnce(async (id) => answer(id, buy(2)));
+  await access.botPlay.tickNpcs();
+  const [offer] = (await f.send(0, search)).exchangeOffers as [
+    { id: string; itemId: string },
+  ];
+  expect(offer).toMatchObject({
+    sellerId: group,
+    itemLabel: "木札",
+    count: 2,
+    paymentItemId: soup,
+    paymentLabel: "スープ煮",
+    paymentCount: 1,
+  });
+  expect(offer).not.toHaveProperty("createsItem");
+  const order = {
+    command: "exchange",
+    requestId: randomUUID(),
+    offerId: offer.id,
+    paymentItemId: soup,
+  };
+  const exchanged = await f.send(0, order);
+  expect(exchanged.state).toBe("accepted");
+  expect(await f.send(0, order)).toEqual(exchanged);
+  const sold = await items(seller);
+  expect(sold).toHaveLength(2);
+  expect(sold).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: soup, count: 1 }),
+      expect.objectContaining({ label: "木札", count: 2, seriesId }),
+    ]),
+  );
+  const bought = await items(group);
+  expect(bought).toHaveLength(2);
+  expect(bought).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ label: "木札", count: 3 }),
+      expect.objectContaining({ label: "スープ煮", count: 1 }),
+    ]),
+  );
+  expect((await f.send(0, search)).exchangeOffers ?? []).toEqual([]);
+});
+
 test("発言で現れた売り手との交換は買い手が一回だけ受領でき、品物と代価を同時に確定する", async () => {
   const f = await fixture(2);
   const [buyer] = f.actors;

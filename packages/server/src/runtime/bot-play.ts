@@ -283,6 +283,10 @@ const InstantTurnChoice = z.union([
   NpcAction,
   z.strictObject({ command: z.literal("end-turn") }),
   ConversationOffer.extend({ command: z.literal("offer") }),
+  ConversationOffer.omit({ buyerId: true }).extend({
+    command: z.literal("buy"),
+    sellerId: z.uuid(),
+  }),
 ]);
 // 更新前の申し出は生成予定の品を申し出IDで表していた。
 function readExchangeOffer(
@@ -298,6 +302,7 @@ type InstantChoice = {
   action?: z.infer<typeof NpcAction>;
   plan?: Plan;
   offer?: z.infer<typeof ConversationOffer>;
+  buying?: boolean;
 };
 const ConstructionDecision = BlueprintDecision.extend({
   storageLimitSlots: z.number().int().positive().safe().optional(),
@@ -4399,7 +4404,7 @@ export class BotPlay {
             ((npc.count ?? 1) > 1
               ? "あなたはその場に現れた一団です。npc.countは現在の個体数です。一団として一手を選んでください。"
               : "あなたはその場に現れた一個体です。") +
-            '自身の性質、見聞きした履歴、周囲から今回の一手を選んでください。tradesは受領できる交換です。該当する交換があれば案内してください。pendingOffersにある相手への申し出は繰り返さず、確定済みの交換は履歴を参照してください。会話で初めて出た品と代価で買い手と合意したら、command:"offer"にbuyerId、itemLabel、count、paymentLabel、paymentCountを指定します。代価は合意した品の呼称を使います。交換は買い手が受領すると成立します。支払い、品物の受領、残額はtextやeffectで確定せず、成立した交換の結果を参照してください。textに行動を、外界の状態を変えようとするならeffectに対象IDと成功時の状態を、立ち去るならdeparts:trueを指定します。成否はサーバーが決めます。すでに示した状態が続き、周囲に伝わる行動や変化がなければ、そこに留まったまま {"command":"end-turn"} で手番を終えられます。schemaに沿うJSONだけを返してください。',
+            '自身の性質、見聞きした履歴、周囲から今回の一手を選んでください。tradesは受領できる交換です。該当する交換があれば案内してください。pendingOffersにある相手への申し出は繰り返さず、確定済みの交換は履歴を参照してください。会話で初めて出た品と代価で買い手と合意したら、command:"offer"にbuyerId、itemLabel、count、paymentLabel、paymentCountを指定します。代価は合意した品の呼称を使います。交換は買い手が受領すると成立します。同席者が持つ品を自分の手持ちの品で買うと合意したら、command:"buy"にsellerId、買う品のitemLabelとcount、払う品のpaymentLabelとpaymentCountを指定します。払えるのはnpc.belongingsにある品だけです。買い取りは売り手が受領すると成立します。支払い、品物の受領、残額はtextやeffectで確定せず、成立した交換の結果を参照してください。textに行動を、外界の状態を変えようとするならeffectに対象IDと成功時の状態を、立ち去るならdeparts:trueを指定します。成否はサーバーが決めます。すでに示した状態が続き、周囲に伝わる行動や変化がなければ、そこに留まったまま {"command":"end-turn"} で手番を終えられます。schemaに沿うJSONだけを返してください。',
         },
         {
           role: "user",
@@ -4434,6 +4439,18 @@ export class BotPlay {
     const choice = InstantTurnChoice.parse(parseOutput(response.content));
     if ("command" in choice && choice.command === "offer")
       return { offer: choice };
+    // 買い取りは、個体の手持ちの品を相手の品と交換する申し出として扱う。
+    if ("command" in choice && choice.command === "buy")
+      return {
+        offer: {
+          buyerId: choice.sellerId,
+          itemLabel: choice.paymentLabel,
+          count: choice.paymentCount,
+          paymentLabel: choice.itemLabel,
+          paymentCount: choice.count,
+        },
+        buying: true,
+      };
     if (!("text" in choice)) return {};
     const plan = await this.#instantAction(
       session,
@@ -4476,7 +4493,8 @@ export class BotPlay {
           (await this.store.receipt(graph, request))
         )
           throw choice;
-        const { action, plan, offer } = choice instanceof Error ? {} : choice;
+        const { action, plan, offer, buying } =
+          choice instanceof Error ? ({} as InstantChoice) : choice;
         const before = turnState(current);
         if (offer)
           await this.#offerConversationTrade(
@@ -4485,6 +4503,8 @@ export class BotPlay {
             graph,
             request,
             offer,
+            false,
+            buying,
           );
         if (action && plan) {
           await this.#checkCombatPolicy(
@@ -7374,6 +7394,7 @@ export class BotPlay {
       paymentCount,
     }: z.infer<typeof ConversationOffer>,
     requireVisiblePayment = false,
+    buying = false,
   ) {
     const sellerId = session.data.turn;
     const seller = session.data.members.find((m) => m.actorId === sellerId)!;
@@ -7391,18 +7412,35 @@ export class BotPlay {
       return { message: "同じ場所に同席している買い手を指定してください。" };
     const ids = await context.materialIds(buyerId, paymentLabel);
     const payment = ids.length === 1 ? await context.node(ids[0]!) : undefined;
+    // 買い取りで個体が払う品は、個体の手持ちの現物に限る。
+    const stockIds = buying
+      ? await context.materialIds(sellerId, itemLabel)
+      : [];
+    const stock =
+      stockIds.length === 1 ? await context.node(stockIds[0]!) : undefined;
+    const held =
+      stock?.kind === "existence" && (stock.count ?? 1) >= count
+        ? stock
+        : undefined;
     const price =
       payment?.kind === "existence" &&
+      (!buying || held) &&
       (!requireVisiblePayment || visibleTo(payment, sellerId, true))
         ? payment.seriesId
           ? { paymentSeriesId: payment.seriesId }
-          : !seller.instant
+          : !seller.instant || buying
             ? { paymentItemId: payment.id }
             : undefined
         : undefined;
-    const message = price
-      ? `${itemLabel}×${count}を${paymentLabel}×${paymentCount}でお譲りします。`
-      : `${paymentLabel}での交換条件を確定できませんでした。代価に使う品を確認してください。`;
+    const message = buying
+      ? price
+        ? `${paymentLabel}×${paymentCount}を${itemLabel}×${count}で買い取ります。`
+        : held
+          ? `${paymentLabel}を買い取る条件を確定できませんでした。買い取る品の呼称を確認してください。`
+          : `${itemLabel}×${count}の持ち合わせがなく、買い取りを申し出られませんでした。`
+      : price
+        ? `${itemLabel}×${count}を${paymentLabel}×${paymentCount}でお譲りします。`
+        : `${paymentLabel}での交換条件を確定できませんでした。代価に使う品を確認してください。`;
     let offer: z.infer<typeof ExchangeOffer> | undefined;
     if (price) {
       offer = [
@@ -7429,7 +7467,7 @@ export class BotPlay {
       if (!offer) {
         offer = {
           id: derivedId(request + ":exchange-offer"),
-          createsItem: true,
+          ...(held ? { itemId: held.id } : { createsItem: true as const }),
           sellerId,
           storageId: sellerId,
           itemLabel,
