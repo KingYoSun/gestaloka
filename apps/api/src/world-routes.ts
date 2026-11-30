@@ -193,6 +193,17 @@ export async function worldRoutes(
       );
     return id;
   };
+  /** 一般公開の作品はログインなしで読める。ログインしていない閲覧者は null とする。 */
+  const reader = (request: FastifyRequest) =>
+    subject(request).catch((error: unknown) => {
+      if (
+        error instanceof IdentityError &&
+        error.status === 401 &&
+        !request.headers.authorization
+      )
+        return null;
+      throw error;
+    });
   app.addHook("onSend", async (request, reply, payload) => {
     const identity = identities.get(request);
     if (identity) reply.header("X-Gestaloka-Subject", identity);
@@ -286,7 +297,7 @@ export async function worldRoutes(
       },
     },
     async (request) =>
-      service().stories.list(await subject(request), request.query),
+      service().stories.list(await reader(request), request.query),
   );
   app.get(
     "/api/stories/worlds",
@@ -316,7 +327,7 @@ export async function worldRoutes(
     },
     async (request) =>
       service().stories.read(
-        await subject(request),
+        await reader(request),
         request.params.id,
         request.query,
       ),

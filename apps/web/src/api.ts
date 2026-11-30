@@ -58,7 +58,10 @@ export const api = createFetchClient<paths>({
     const spectateRequest = /^\/api\/worlds\/[^/]+\/spectate$/.test(path);
     const epoch = session.epoch,
       protectedPath = !["/api/health", "/api/player-cli/latest"].includes(path);
-    if (session.error && protectedPath) throw new ScopeChanged();
+    // 一般公開の作品は、ログインしていなくても一覧と本文を読める。
+    const guestRead =
+      request.method === "GET" && /^\/api\/stories(?:\/[^/]+)?$/.test(path);
+    if (session.error && protectedPath && !guestRead) throw new ScopeChanged();
     const response = await fetch(request);
     if (epoch !== session.epoch) throw new ScopeChanged();
     const identity = response.headers.get("X-Gestaloka-Subject");

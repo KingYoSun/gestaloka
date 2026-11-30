@@ -13,6 +13,7 @@ import {
   Link,
   Outlet,
   RouterProvider,
+  useLocation,
   useParams,
   useSearch,
   type RouterHistory,
@@ -115,30 +116,53 @@ function LegalLinks() {
 }
 function Shell() {
   const surface = useSurface();
-  usePlayLogAudio(surface === "user");
-  const account = $api.useQuery("get", "/api/account");
+  const guest = !getSession().id;
+  usePlayLogAudio(surface === "user" && !guest);
+  const account = $api.useQuery("get", "/api/account", {}, { enabled: !guest });
+  const here = useLocation().href;
   return (
     <>
       <header className="site-header">
-        <Link to="/" className="brand" aria-label="gestaloka 世界一覧">
-          <Brand />
-        </Link>
+        {guest ? (
+          <a className="brand" href="/">
+            <Brand />
+          </a>
+        ) : (
+          <Link to="/" className="brand" aria-label="gestaloka 世界一覧">
+            <Brand />
+          </Link>
+        )}
         <nav>
-          <Link to="/">世界一覧</Link>
-          {surface === "user" && <Link to="/stories">STORIES</Link>}
-          {surface === "user" && <a href="/auth/player">AIへのプレイ許可</a>}
-          <Link to="/account">アカウント設定</Link>
-          {surface === "admin" && (
-            <Link to="/operations/$section" params={{ section: "users" }}>
-              運用管理
-            </Link>
+          {guest ? (
+            <>
+              <Link to="/stories">STORIES</Link>
+              <a
+                href={`/auth/register?return_to=${encodeURIComponent(location.origin + here)}`}
+              >
+                ログイン・利用登録
+              </a>
+            </>
+          ) : (
+            <>
+              <Link to="/">世界一覧</Link>
+              {surface === "user" && <Link to="/stories">STORIES</Link>}
+              {surface === "user" && (
+                <a href="/auth/player">AIへのプレイ許可</a>
+              )}
+              <Link to="/account">アカウント設定</Link>
+              {surface === "admin" && (
+                <Link to="/operations/$section" params={{ section: "users" }}>
+                  運用管理
+                </Link>
+              )}
+              {surface === "admin" ? (
+                <a href={userApp}>ユーザー画面</a>
+              ) : account.data?.member?.role === "admin" ? (
+                <a href={adminApp}>管理画面</a>
+              ) : null}
+              <a href="/auth/logout">ログアウト</a>
+            </>
           )}
-          {surface === "admin" ? (
-            <a href={userApp}>ユーザー画面</a>
-          ) : account.data?.member?.role === "admin" ? (
-            <a href={adminApp}>管理画面</a>
-          ) : null}
-          <a href="/auth/logout">ログアウト</a>
           <ThemeButton />
         </nav>
       </header>
@@ -419,7 +443,14 @@ export function App({
   useEffect(() => {
     if (!state.id && !state.error) void openSession().catch(() => undefined);
   }, [state.id, state.error, state.epoch]);
-  if (!state.id)
+  // ログインを確認できないときも、STORIESの一覧と作品は一般公開の範囲で読める。
+  const guest =
+    surface === "user" &&
+    !!state.error &&
+    /^\/stories(?:\/(?!write\/?$)[^/]+)?\/?$/.test(
+      navigation.state.location.pathname,
+    );
+  if (!state.id && !guest)
     return (
       <>
         <header className="site-header">
@@ -457,7 +488,14 @@ export function App({
     );
   return (
     <SurfaceContext.Provider value={surface}>
-      <Authorized key={`${state.id}:${state.epoch}`} navigation={navigation} />
+      {state.id ? (
+        <Authorized
+          key={`${state.id}:${state.epoch}`}
+          navigation={navigation}
+        />
+      ) : (
+        <ResourceScope key={state.epoch} navigation={navigation} />
+      )}
     </SurfaceContext.Provider>
   );
 }

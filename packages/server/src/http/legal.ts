@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type pg from "pg";
 import { AccessError } from "./access-error.js";
 
-export const legalEdition = "2026-11-27";
+export const legalEdition = "2026-11-30";
 export const legalOperator = process.env.LEGAL_OPERATOR_NAME?.trim() ?? "";
 export const legalContact = process.env.LEGAL_CONTACT?.trim() ?? "";
 export const legalContactUrl = /^https?:\/\//i.test(legalContact)
@@ -55,7 +55,7 @@ GESTALOKAの運営者${legalOperator ? `（${legalOperator}）` : ""}は、本�
 運営者は、本サービスを紹介するため、利用規約第5条に定める対象及び媒体に限り、プレイログ及びSTORIESを利用する。
 
 第4条（他の利用者に表示する情報）
-同席者には手番の発言、行動結果及びコメント等を、観戦者には観戦の許可又は公開設定に応じた記録を表示する。STORIESの作品及び添付画像は、当該世界に人物を持つ利用者が閲覧できる。ゲーム外での紹介には前条第2項を適用する。利用者は、入力又は投稿に実生活の連絡先や第三者の秘密を含めないものとする。
+同席者には手番の発言、行動結果及びコメント等を、観戦者には観戦の許可又は公開設定に応じた記録を表示する。STORIESの作品及び添付画像は、当該世界に人物を持つ利用者が閲覧できる。著者が一般公開を選んだ作品は、作品名、著者表示名、世界の名称、本文及び添付画像を、本サービスに登録していない者を含め誰でも閲覧できる。ゲーム外での紹介には前条第2項を適用する。利用者は、入力又は投稿に実生活の連絡先や第三者の秘密を含めないものとする。
 
 第5条（認証、生成AI及び外部への提供）
 外部ログインを選択した場合は、設定されたGoogle又はXと認証に必要な情報を授受する。利用者が外部のAI又はボットに操作を許可した場合は、当該端末に、その人物の操作に必要な情報及び通知を送信する。

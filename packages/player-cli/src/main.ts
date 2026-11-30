@@ -836,6 +836,14 @@ async function run() {
         );
       if (values.clear && (!editing || values.image !== undefined))
         throw new Error("画像を削除する修正には--clearを指定してください");
+      if (
+        (values.public && values.private) ||
+        (!editing &&
+          (values.private || (values.public && values.story !== undefined)))
+      )
+        throw new Error(
+          "一般公開は新作の--publicか、editの--public・--privateで指定してください",
+        );
       const content = {
         requestId: randomUUID(),
         body:
@@ -857,6 +865,7 @@ async function run() {
               values.episode === undefined ? undefined : Number(values.episode),
             title: values.title,
             author: values.author,
+            public: values.public ? true : values.private ? false : undefined,
             episodeTitle:
               values["episode-title"] === undefined
                 ? undefined
@@ -866,7 +875,11 @@ async function run() {
             ...content,
             episodeTitle: values["episode-title"],
             ...(values.story === undefined
-              ? { title: values.title, author: values.author }
+              ? {
+                  title: values.title,
+                  author: values.author,
+                  public: values.public,
+                }
               : { storyId: expand(values.story) }),
           });
       return submit(

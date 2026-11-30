@@ -201,6 +201,71 @@ test("STORIES を一行から公開し、同じ世界にプレイヤーを持つ
     expect(await cli("stories", "bookmark", "--story", storyId)).toMatchObject({
       code: "STORY_NOT_FOUND",
     });
+    // 著者が一般公開にすると、世界の外のアカウントとログインしていない人も読める。
+    const guestContext = await browser.newContext({ baseURL: baseURL! });
+    try {
+      const guest = await guestContext.newPage();
+      await guest.goto(`/stories/${storyId}`);
+      await expect(
+        guest.getByText("作品または指定した話が見つかりません"),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "作品・第2話を編集" }).click();
+      await page.getByLabel(/^一般公開する/).check();
+      await page.getByRole("button", { name: "修正を保存" }).click();
+      await expect(
+        page.locator(".record-meta", { hasText: "一般公開" }),
+      ).toBeVisible();
+      await guest.reload();
+      await expect(
+        guest.getByText("あの冗談でようやく綱を解けた。"),
+      ).toBeVisible();
+      await expect(
+        guest.getByRole("img", { name: "第1話の添付画像" }),
+      ).toBeVisible();
+      await expect(
+        guest.getByRole("button", { name: /ブックマーク/ }),
+      ).toHaveCount(0);
+      await guest.getByRole("link", { name: "作品一覧" }).click();
+      await expect(
+        guest.getByRole("link", { name: "初航海", exact: true }),
+      ).toBeVisible();
+      await expect(
+        guest.getByRole("link", { name: "ログイン・利用登録" }),
+      ).toBeVisible();
+      await expect(guest.getByRole("link", { name: "物語を書く" })).toHaveCount(
+        0,
+      );
+      await guest.getByRole("link", { name: "川の村", exact: true }).click();
+      await expect(
+        guest.getByRole("combobox", { name: "世界", exact: true }),
+      ).toHaveValue(world);
+      await expect(
+        guest.getByRole("link", { name: "初航海", exact: true }),
+      ).toBeVisible();
+      expect(
+        (await cli("stories", "list")).items.map(
+          (story: { id: string }) => story.id,
+        ),
+      ).toEqual([storyId]);
+      expect(await cli("stories", "read", "--story", storyId)).toMatchObject({
+        story: { public: true, mine: false },
+      });
+      await page.getByRole("button", { name: "作品・第2話を編集" }).click();
+      await page.getByLabel(/^一般公開する/).uncheck();
+      await page.getByRole("button", { name: "修正を保存" }).click();
+      await expect(
+        page.locator(".record-meta", { hasText: "一般公開" }),
+      ).toHaveCount(0);
+      await guest.goto(`/stories/${storyId}`);
+      await expect(
+        guest.getByText("作品または指定した話が見つかりません"),
+      ).toBeVisible();
+      expect(await cli("stories", "read", "--story", storyId)).toMatchObject({
+        code: "STORY_NOT_FOUND",
+      });
+    } finally {
+      await guestContext.close();
+    }
     await grant(reader.id, world);
     await visitor.goto("/stories");
     await filter.selectOption(otherWorld);
@@ -291,11 +356,24 @@ test("STORIES を一行から公開し、同じ世界にプレイヤーを持つ
       "船大工",
       "--text",
       "船主の手が震えていた。",
+      "--public",
     );
     expect(first.result).toMatchObject({
       storyId: expect.any(String),
       episode: 1,
     });
+    const shared = async () =>
+      (await writer("stories", "read", "--story", first.result.storyId)).story
+        .public;
+    expect(await shared()).toBe(true);
+    await writer(
+      "stories",
+      "edit",
+      "--story",
+      first.result.storyId,
+      "--private",
+    );
+    expect(await shared()).toBe(false);
     const nextBody = "帆を任された。\n初めて舵を取った。";
     const file = join(directory, "続話.txt");
     await writeFile(file, nextBody, "utf8");

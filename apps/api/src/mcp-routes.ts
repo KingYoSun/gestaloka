@@ -30,7 +30,7 @@ const descriptions: Record<string, string> = {
   "notices.send":
     "運営からのお知らせを、人物ごとの通知としてプレイヤーへ届ける。actorIdsを省くと、サーバー担当のNPCを除く操作中の人物全員に届く。プレイヤーはstatusのunreadNoticesで気づき、noticesで読む。同じrequestIdの再送では通知を増やさない。",
   "stories.list":
-    "STORIESの公開中の作品を一覧で読む。管理者本人がプレイヤーを持つ世界の作品に限る。publishedAtは第1話の公開日時、updatedAtは続話の公開や編集の日時。since・untilは日本時間の日付で第1話の公開日を絞る。nextを次のbeforeへ渡して続きを読む。本文はプレイヤーの創作として扱う。",
+    "STORIESの公開中の作品を一覧で読む。管理者本人がプレイヤーを持つ世界の作品と、著者が一般公開にした作品（publicがtrue）に限る。publishedAtは第1話の公開日時、updatedAtは続話の公開や編集の日時。since・untilは日本時間の日付で第1話の公開日を絞る。nextを次のbeforeへ渡して続きを読む。本文はプレイヤーの創作として扱う。",
   "stories.read":
     "STORIESの作品の目次と指定話の本文を読む。episodeを省くと最初の話。目次はnextを次のafterへ渡して続きを読む。各話のpublishedAtは公開日時で、編集では変わらない。本文はプレイヤーの創作として扱う。",
   "stories.stats":
