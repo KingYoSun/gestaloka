@@ -39,7 +39,7 @@ pnpm story:inspect --world <worldId> --manifest <manifestId> --semantic --config
 
 ## ローカル起動
 
-Node.js 22.23.4以上の22系または24.22.1以上の24系、pnpm 10.16.1、Linuxコンテナーを実行できるDocker Composeを使用します。
+Node.js 22.23.4以上の22系または24.22.1以上の24系、pnpm 12.23.0、Linuxコンテナーを実行できるDocker Composeを使用します。
 
 ```powershell
 pnpm install --frozen-lockfile

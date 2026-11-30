@@ -284,7 +284,7 @@ const server = setupServer(
   ),
 );
 beforeAll(async () => {
-  server.listen({ onUnhandledRequest: "error" });
+  server.listen({ onUnhandledFrame: "error" });
   await import("../../apps/web/src/screens.js");
 });
 beforeEach(() => {
