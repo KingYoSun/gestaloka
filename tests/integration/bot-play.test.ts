@@ -24546,6 +24546,16 @@ async function serverNpcScene(receiving = false) {
   return { ...f, peer, npc, application, exhaust };
 }
 
+test("サーバー担当NPCは同じ手番で選択の失敗が3回続くと手番を渡す", async () => {
+  const f = await serverNpcScene();
+  f.calls.mockRejectedValue(new Error("選択を読み取れません"));
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  for (const holder of [f.npc, f.npc, f.peer]) {
+    await access.botPlay.tickNpcs(f.world);
+    expect((await f.status(0)).actorId).toBe(holder);
+  }
+});
+
 test("製作注文の受諾と記帳を結び、再訪には現物の製作・受領から答える", async () => {
   const f = await serverNpcScene(),
     play = access.botPlay,
