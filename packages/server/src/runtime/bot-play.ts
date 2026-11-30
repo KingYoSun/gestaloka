@@ -661,8 +661,9 @@ type NpcChoice = {
   reportReadId?: string;
   completedGoal?: string;
   assignmentId: string;
-  turnKey: string | null;
+  turnKey?: string | null;
   endOnSuccess: boolean;
+  passTo?: string;
   memory: NpcMemory;
   orchestration?: NpcWork;
 };
@@ -2585,18 +2586,18 @@ export class BotPlay {
       : undefined;
     if (deferred && !paused()) {
       const requestId = derivedId(
-        `npc-receive:${claim.assignment_id}:${deferred.id}:${claim.guidelines_version}`,
+        `npc-receive:${claim.assignment_id}:${deferred.id}:${claim.guidelines_version}:${claim.work_claim}`,
       );
       const decision = z.strictObject({ accept: z.boolean() });
       const read = (raw: string) => decision.parse(parseOutput(raw));
+      // 時間差の受領は手番によらないので、手番の鍵を照合しない。
       const choice: NpcChoice = {
         assignmentId: claim.assignment_id,
-        turnKey: current ? turnState(current).key : null,
         memory: {},
         endOnSuccess: false,
         orchestration: { claim, solo: false },
       };
-      await ExecutionBudget.run(
+      const received = await ExecutionBudget.run(
         this.pool,
         requestId,
         async () => {
@@ -2640,15 +2641,18 @@ export class BotPlay {
               },
               choice,
             );
+            return true;
           } catch (error) {
             if (!(error instanceof AccessError)) throw error;
             await this.npcWork.discard(claim, requestId, error.code);
+            return false;
           }
         },
         world.id,
         npc.user_id,
       );
-      return;
+      // 受領が拒否されても、本人の手番は続けて処理する。
+      if (received) return;
     }
     const peers =
       current?.data.members.filter(
@@ -2714,6 +2718,8 @@ export class BotPlay {
         : "";
     // どの操作が確定しても次の要求IDが変わるよう、本人の最新の実行記録から作る。
     const recent = await this.npcWork.recent(claim, status.callsLimit);
+    // 同席者のいない場で進める用件。この手番の判断は用件の次の一手と進捗に絞る。
+    const errand = solo && !status.receiving ? selected : undefined;
     const requestId = derivedId(
       `npc:${npc.assignment_id}:${current.id}:${status.turn}:${recent[0]?.id ?? ""}:${current.data.receiving?.id ?? "normal"}${version}`,
     );
@@ -2845,7 +2851,9 @@ export class BotPlay {
                       status.commentUsed ? "receive" : "comment",
                     ).success ||
                     option.shape.command.safeParse("receive").success
-                  : !("npcId" in option.shape) || npcIds.length,
+                  : (!("npcId" in option.shape) || npcIds.length) &&
+                    // 届く相手のいない発言は用件を進めない。
+                    !(errand && option.shape.command.safeParse("say").success),
               )
               .map((option) =>
                 "npcId" in option.shape
@@ -3014,6 +3022,7 @@ export class BotPlay {
             belongings.items.flatMap((item) =>
               item.text?.truncated ? [item.id] : [],
             ),
+            !!errand,
           );
           const readChoice = (raw: string) => {
             const { work: updates, ...value } = z
@@ -3039,7 +3048,26 @@ export class BotPlay {
               ]);
             const action = schema.parse({ ...input, requestId });
             const execution = bindOrderStep(selected, action, self.material);
-            const task = execution?.task ?? plan?.task;
+            const task = execution?.task ?? plan?.task ?? updates?.task;
+            if (errand) {
+              const waits =
+                task?.action === "progress" && task.state === "waiting";
+              if (
+                (task?.action === "create" ? task.parentId : task?.taskId) !==
+                  errand.id ||
+                (task?.action === "progress" &&
+                  (waits !== !!task.wait ||
+                    (task.state === "ready" && action.command === "end-turn")))
+              )
+                throw new z.ZodError([
+                  {
+                    code: "custom",
+                    path: ["work", "task"],
+                    message:
+                      "tasks.selectedの用件がこの操作でどうなるかをwork.taskに添えてください。待つなら条件を指定し、手番を渡すなら待機・完了・相談のどれかにします",
+                  },
+                ]);
+            }
             return {
               plan,
               action,
@@ -3071,8 +3099,9 @@ export class BotPlay {
           const messages = [
             {
               role: "system",
-              content:
-                'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。目的が続いても、了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにofferIdとstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。pendingOffersにある同じ申し出は繰り返しません。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。goalには自分の現在の目的またはnullを入れます。通常の手番で新しい目的を選んだら、この手番を含め、何回の本人手番を使うかを正の整数goalTurnsで決めます。同じ目的を続けている間は、言い換えた場合もgoalTurnsを省きます。expiredGoalには期限を使い切って終了した目的が入ります。これまでに分かったことを踏まえ、次に達成したい結果が変わる場合は、新しいgoalとgoalTurnsを決めます。同じ結果を目指す目的の延長はできません。言い換えや手段だけの変更も延長にあたります。新しい目的がなければgoalをnullにして、状況に合う操作を選びます。以前からの目的に残り手番数がまだなければ、通常の手番で続けるときにgoalTurnsを決めます。受領への返答では目的を更新しません。選ぶ操作が成功すれば現在の目的を達成する場合は、その目的をgoalに入れたままcompletesGoalをtrueにします。報告で目的を達成するには、目的で求めた内容が報告に含まれ、相手に届く必要があります。求めた情報が見つからず、その経緯を伝えるだけの場合や、報告が別の目的の途中の一手の場合はcompletesGoalをfalseにします。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。出力は {"operation":"操作名","args":引数} のJSONだけ。',
+              content: errand
+                ? 'あなたは一人の担当人物で、いまは同席者のいない場で、引き受けた用件を進めています。tasks.selectedがこの手番で進める用件です。purposeが用件、termsが条件、completionが完了の基準で、directiveとevidenceにはこれまでの指示と経過が入ります。本人の性格と知っていることから、この用件を実際に進める操作をavailableOperationsから一つ選びます。調べる、作る、移動する、メモを送る、相手に接触するなどの操作はworld_commandで行います。その場に相手はいないので発言は選べず、予告や心づもりは用件を進めません。他人の意図や世界の裁定を代作しません。選んだ操作でこの用件がどうなるかを、必ずwork.taskに{action:"progress"}で記帳します。taskIdとexpectedVersionにはtasks.selectedのidとversionを入れ、noteには今回実際に行ったことと分かったことを書きます。続きを自分で進められるならstateはready。相手・品・時刻・判断を待つならstateはwaitingにして、waitに会う相手のID（contact）、時刻（time）、またはほかの条件と足りないもの（manualのreason）を指定します。完了の基準を満たしたらcompleted。自分で決められないことは{action:"consult"}で運営に相談します。いま進められる操作がなければpass_turnを選び、待機・完了・相談のどれかを記帳します。tasks.itemsはほかの未完了の用件で、この手番では進めません。argsのgoalはnullにします。操作の成功後、結果を見て自分で続けるならendOnSuccessはfalse、手番を終えるならtrue。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。出力は {"operation":"操作名","args":引数,"work":{"task":記帳}} のJSONだけ。'
+                : 'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。目的が続いても、了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにofferIdとstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。pendingOffersにある同じ申し出は繰り返しません。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。goalには自分の現在の目的またはnullを入れます。通常の手番で新しい目的を選んだら、この手番を含め、何回の本人手番を使うかを正の整数goalTurnsで決めます。同じ目的を続けている間は、言い換えた場合もgoalTurnsを省きます。expiredGoalには期限を使い切って終了した目的が入ります。これまでに分かったことを踏まえ、次に達成したい結果が変わる場合は、新しいgoalとgoalTurnsを決めます。同じ結果を目指す目的の延長はできません。言い換えや手段だけの変更も延長にあたります。新しい目的がなければgoalをnullにして、状況に合う操作を選びます。以前からの目的に残り手番数がまだなければ、通常の手番で続けるときにgoalTurnsを決めます。受領への返答では目的を更新しません。選ぶ操作が成功すれば現在の目的を達成する場合は、その目的をgoalに入れたままcompletesGoalをtrueにします。報告で目的を達成するには、目的で求めた内容が報告に含まれ、相手に届く必要があります。求めた情報が見つからず、その経緯を伝えるだけの場合や、報告が別の目的の途中の一手の場合はcompletesGoalをfalseにします。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。出力は {"operation":"操作名","args":引数} のJSONだけ。',
             },
             {
               role: "user",
@@ -3156,13 +3185,16 @@ export class BotPlay {
                               : "前回読んだ範囲の結果は相手に届いた。追加で尋ねられたことには、別の資料を調べるか、今分かる範囲を伝えられる。",
                       },
                     }),
-                goal: expired ? null : (work?.goal ?? null),
-                expiredGoal: status.receiving
-                  ? undefined
-                  : (expiredGoal ?? undefined),
-                goalTurnsRemaining: status.receiving
-                  ? undefined
-                  : (remaining ?? undefined),
+                // 用件を進める手番の目的は選択した用件で、会話の目的は持ち込まない。
+                ...(!errand && {
+                  goal: expired ? null : (work?.goal ?? null),
+                  expiredGoal: status.receiving
+                    ? undefined
+                    : (expiredGoal ?? undefined),
+                  goalTurnsRemaining: status.receiving
+                    ? undefined
+                    : (remaining ?? undefined),
+                }),
                 pendingOffers,
                 settledExchanges,
                 memos: memos.length ? memos : undefined,
@@ -3326,7 +3358,7 @@ export class BotPlay {
             }
           }
           const memory: NpcMemory = { comparisons: classified.comparisons };
-          if (!status.receiving) {
+          if (!status.receiving && !errand) {
             const previousGoal = remaining === null ? expiredGoal : work?.goal;
             const { goal, goalTurns } = plan ?? {};
             if (
@@ -3362,6 +3394,7 @@ export class BotPlay {
               }),
             ...guard,
             endOnSuccess: !status.receiving && !!plan?.endOnSuccess,
+            ...(plan?.passTo && { passTo: plan.passTo }),
             memory,
             orchestration: {
               ...orchestration,
@@ -3375,29 +3408,32 @@ export class BotPlay {
           // 上限到達や選択の拒否後は、追加の生成をせず受領を断るか手番を渡す。
           if (error instanceof ExecutionLimit) {
             await this.npcWork.discard(claim, requestId, "EXECUTION_LIMIT");
-          } else if (choice && error instanceof AccessError) {
-            await this.npcWork.discard(claim, requestId, error.code);
-            if (
-              error.code === "NPC_CHOICE_EXPIRED" ||
-              error.code === "NPC_CONTROLLER_CHANGED" ||
-              error.code === "NPC_WORK_CHANGED"
-            )
-              return;
           } else {
-            // 同じ手番で失敗が3回続いたら、選び直しを打ち切る。
-            const key = `${world_id}/${actor_id}`;
-            const turn = `${current.id}:${status.turn}:${status.receiving?.applicationId}`;
-            const failed = this.#npcFailures.get(key);
-            const count = failed?.turn === turn ? failed.count + 1 : 1;
-            this.#npcFailures.set(key, { turn, count });
-            if (error instanceof RuntimeStopped || count < 3) throw error;
-            console.error(
-              "サーバー担当NPCの手番を打ち切り",
-              world_id,
-              actor_id,
-              error,
-            );
-            await this.npcWork.discard(claim, requestId, "NPC_TURN_FAILED");
+            const rejected =
+              choice && error instanceof AccessError ? error.code : undefined;
+            if (rejected)
+              await this.npcWork.discard(claim, requestId, rejected);
+            if (
+              !rejected ||
+              rejected === "NPC_CHOICE_EXPIRED" ||
+              rejected === "NPC_CONTROLLER_CHANGED" ||
+              rejected === "NPC_WORK_CHANGED"
+            ) {
+              // 同じ手番で失敗が3回続いたら、選び直しを打ち切る。
+              const key = `${world_id}/${actor_id}`;
+              const turn = `${current.id}:${status.turn}:${status.receiving?.applicationId}`;
+              const failed = this.#npcFailures.get(key);
+              const count = failed?.turn === turn ? failed.count + 1 : 1;
+              this.#npcFailures.set(key, { turn, count });
+              if (error instanceof RuntimeStopped || count < 3) throw error;
+              console.error(
+                "サーバー担当NPCの手番を打ち切り",
+                world_id,
+                actor_id,
+                error,
+              );
+              await this.npcWork.discard(claim, requestId, "NPC_TURN_FAILED");
+            }
           }
           await this.#submitNpc(
             npc,
@@ -4947,9 +4983,15 @@ export class BotPlay {
     session: Session,
     reason?: "absence" | "idle" | "contact" | "team" | "companion",
     departingActors: string[] = [],
+    // 手番を終える人物が、次に手番を回す相手として指定した通常の同席者。
+    to?: string,
   ) {
     const skipped = reason === "absence" || reason === "idle";
     const d = session.data;
+    const passedTo =
+      to !== d.turn && d.members.some((m) => m.actorId === to && !m.instant)
+        ? to
+        : undefined;
     // PostgreSQLで手番が確定してから、Neo4jで取消を確定できる。
     await db.query(
       `UPDATE bot_request SET creation_pending=jsonb_set(creation_pending,'{turnEnded}','true')
@@ -4990,6 +5032,7 @@ export class BotPlay {
       ...turn,
       publicActivity,
       ...(reason === "contact" ? { cause: reason } : {}),
+      ...(passedTo && { passedTo }),
       message:
         reason === "absence"
           ? `${turn.name}が離席中のため手番をスキップします`
@@ -4999,7 +5042,11 @@ export class BotPlay {
               ? `${turn.name}が合流したため、合流前の手番${turn.turn}を終了しました`
               : reason === "team"
                 ? `${turn.name}がチームに合流したため、合流前の手番${turn.turn}を終了しました`
-                : `${turn.name}が手番を終了しました${publicActivity ? "" : "（公開行動なし）"}`,
+                : `${turn.name}が手番を終了${
+                    passedTo
+                      ? `し、${(await this.#transition(db, session, passedTo, "turn-ended")).name}に手番を回`
+                      : ""
+                  }しました${publicActivity ? "" : "（公開行動なし）"}`,
     };
     await this.#record(db, session, {
       turn: d.number,
@@ -5023,15 +5070,21 @@ export class BotPlay {
         : [];
     if (!regular.length) delete d.nextRegular;
     else {
+      const position = (id?: string) =>
+        regular.findIndex((m) => m.actorId === id);
+      const at = position(d.turn);
       const next =
         d.nextRegular ??
         regular[
-          (regular.findIndex((m) => m.actorId === d.turn) + 1) % regular.length
+          position(passedTo) < 0
+            ? (at + 1) % regular.length
+            : position(passedTo)
         ]!.actorId;
-      // 出現個体は通常の同席者が一巡するごとに、同席者の人数までを前回の続きから順に動く。
+      // 出現個体は通常の同席者の順が先頭へ戻るごとに、同席者の人数までを前回の続きから順に動く。
+      // 手番を回す相手の指定で順が飛んだときは、手前の同席者へ戻った時点を一巡とする。
       const left = d.nextRegular
         ? (d.instantsLeft ?? 0)
-        : next === regular[0]!.actorId
+        : position(next) <= Math.max(at, 0)
           ? Math.min(instant.length, regular.length)
           : 0;
       if (instant.length && left) {
@@ -6209,6 +6262,7 @@ export class BotPlay {
         actorId,
         name: instant?.name ?? (await context.node(actorId))?.text ?? "人物",
         ...(instant?.count !== undefined ? { count: instant.count } : {}),
+        ...(instant && { instant: true as const }),
       })),
     );
     await context.validate();
@@ -16432,7 +16486,8 @@ export class BotPlay {
       if (choice) {
         const active = await this.current(world, actor, db);
         if (
-          (active ? turnState(active).key : null) !== choice.turnKey ||
+          (choice.turnKey !== undefined &&
+            (active ? turnState(active).key : null) !== choice.turnKey) ||
           (choice.orchestration?.revision !== undefined &&
             (active?.data.wakeRevision ?? 0) !== choice.orchestration.revision)
         )
@@ -16512,7 +16567,7 @@ export class BotPlay {
             turnState(active).key === choice.turnKey
           ) {
             const before = turnState(active);
-            await this.#next(db, active);
+            await this.#next(db, active, undefined, [], choice.passTo);
             await this.#save(db, active, before);
             const status = await this.status(world, actor, db);
             result = {
@@ -17286,8 +17341,17 @@ export class BotPlay {
               reject("COMMENT_USED", "この手番のコメントは投稿済みです");
             d.comment = input.text;
           } else if (input.command === "end-turn") {
+            if (
+              input.to &&
+              (input.to === actor ||
+                !d.members.some((m) => m.actorId === input.to && !m.instant))
+            )
+              reject(
+                "TURN_TARGET_INVALID",
+                "手番を回す相手は、同じセッションの本人以外の同席者から選んでください。出現個体は指定できません",
+              );
             endedTurn = { number: d.number, reason: "explicit" };
-            await this.#next(db, session);
+            await this.#next(db, session, undefined, [], input.to);
           } else {
             if (seeking) {
               await seeking.context.validate();

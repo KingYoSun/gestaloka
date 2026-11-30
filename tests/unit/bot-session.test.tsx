@@ -34,7 +34,12 @@ type Entry = {
 };
 let entries: Entry[] = [],
   comment: string | undefined,
-  posted: { requestId: string; command: string; actorId: string | null }[] = [],
+  posted: {
+    requestId: string;
+    command: string;
+    actorId: string | null;
+    to?: string;
+  }[] = [],
   drop = false,
   publicDiceBasis = false,
   spectating = false;
@@ -88,11 +93,13 @@ const server = setupServer(
       text?: string;
       accept?: boolean;
       targetId?: string;
+      to?: string;
       query?: { kind: string };
     };
     posted.push({
       requestId: body.requestId,
       command: body.command,
+      ...(body.to && { to: body.to }),
       actorId: new URL(request.url).searchParams.get("actorId"),
     });
     if (receipts.has(body.requestId)) return json(receipts.get(body.requestId));
@@ -481,6 +488,30 @@ test("出現した一団を一人分の同席枠に現在数つきで表示す�
     name: "鳥 ×4のプロフィール",
   });
   expect(within(group).getByText("×4")).toBeTruthy();
+});
+
+test("同席者が二人以上いるとき、次の手番の相手を選んで手番を終える", async () => {
+  const other = "00000000-0000-4000-8000-0000000000a1",
+    bird = "00000000-0000-4000-8000-0000000000a2";
+  view.characters = [
+    { actorId: actor, name: "観測者", icon: null },
+    { actorId: peer, name: "相手", icon: null },
+    { actorId: other, name: "旅人", icon: null },
+    { actorId: bird, name: "鳥", icon: null, instant: true },
+  ];
+  show();
+  await open("操作");
+  const select = await screen.findByLabelText("次の手番");
+  expect(
+    within(select)
+      .getAllByRole("option")
+      .map((o) => o.textContent),
+  ).toEqual(["順番どおり", "相手", "旅人"]);
+  fireEvent.change(select, { target: { value: other } });
+  fireEvent.click(screen.getByRole("button", { name: "手番を終える" }));
+  await waitFor(() =>
+    expect(posted.at(-1)).toMatchObject({ command: "end-turn", to: other }),
+  );
 });
 
 test("検索結果とセッションのチャットに同じ出現描写を表示する", async () => {

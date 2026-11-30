@@ -197,6 +197,13 @@ test("アカウントの公開設定と共有URLで観戦し、非公開に戻�
     await send({ command: "say", text: "見張りが橋へ向かう" });
     await send({ command: "end-turn" });
     await expect(log).toContainText("見張りが橋へ向かう", { timeout: 10000 });
+    await observer.setViewportSize({ width: 390, height: 844 });
+    await expect(
+      observer.getByRole("link", { name: "利用規約" }),
+    ).toBeInViewport();
+    expect(
+      await log.evaluate((e) => innerHeight - e.getBoundingClientRect().bottom),
+    ).toBeLessThanOrEqual(48);
 
     await page.getByRole("link", { name: "アカウント設定" }).click();
     await visibility.click();
@@ -731,6 +738,7 @@ test("手動プレイでドロワーと同じ候補から物品を手渡して�
     item = randomUUID(),
     marking = randomUUID(),
     secret = randomUUID(),
+    skill = randomUUID(),
     notes = Array.from({ length: 50 }, (_, i) => ({
       id: randomUUID(),
       kind: "script" as const,
@@ -750,6 +758,12 @@ test("手動プレイでドロワーと同じ候補から物品を手渡して�
           nodes: [
             { id: item, kind: "existence", text: "手渡す星図" },
             { id: marking, kind: "script", text: "北極星に銀の印がある" },
+            {
+              id: skill,
+              kind: "script",
+              name: "星読み",
+              text: "星の位置から夜道の方角を読む",
+            },
             ...notes,
             {
               id: secret,
@@ -767,6 +781,14 @@ test("手動プレイでドロワーと同じ候補から物品を手渡して�
               source: sender,
               target: item,
               text: "師匠と冬の空を観測して描いた",
+              period: { from: 0 },
+            },
+            {
+              id: randomUUID(),
+              kind: "has",
+              role: "skill",
+              source: sender,
+              target: skill,
               period: { from: 0 },
             },
             ...[marking, secret, ...notes.map((note) => note.id)].map(
@@ -812,6 +834,12 @@ test("手動プレイでドロワーと同じ候補から物品を手渡して�
     };
     await page.goto(`/worlds/${f.world}/play?actorId=${sender}`);
     await openPlayer();
+    await playerDrawer.getByRole("tab", { name: "技能" }).click();
+    const skillText = playerDrawer.getByText("星の位置から夜道の方角を読む");
+    await expect(skillText).toBeHidden();
+    await playerDrawer.getByText("星読み", { exact: true }).click();
+    await expect(skillText).toBeVisible();
+    await playerDrawer.getByRole("tab", { name: "所持品" }).click();
     await expect(
       playerDrawer.getByText("手渡す星図", { exact: true }),
     ).toBeVisible();
@@ -841,9 +869,7 @@ test("手動プレイでドロワーと同じ候補から物品を手渡して�
     await expect(page.getByText(/の手番を待っています/)).toBeVisible();
     await page.keyboard.press("Escape");
     await openPlayer();
-    await expect(
-      playerDrawer.getByText("手渡す星図", { exact: true }),
-    ).toBeVisible();
+    await playerDrawer.getByText("手渡す星図", { exact: true }).click();
     await playerDrawer
       .getByRole("listitem")
       .filter({ hasText: "手渡す星図" })
