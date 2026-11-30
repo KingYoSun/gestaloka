@@ -1774,6 +1774,8 @@ export class BotPlay {
       skip: number,
     ) => void
   >();
+  // サーバー担当NPCごとの、同じ手番で続いた選択の失敗数。
+  #npcFailures = new Map<string, { turn: string; count: number }>();
   private readonly teams = new PlayTeams();
   private readonly companions = new PlayCompanions();
   readonly tools: PlayerTools;
@@ -3349,8 +3351,7 @@ export class BotPlay {
           // 上限到達や選択の拒否後は、追加の生成をせず受領を断るか手番を渡す。
           if (error instanceof ExecutionLimit) {
             await this.npcWork.discard(claim, requestId, "EXECUTION_LIMIT");
-          } else {
-            if (!choice || !(error instanceof AccessError)) throw error;
+          } else if (choice && error instanceof AccessError) {
             await this.npcWork.discard(claim, requestId, error.code);
             if (
               error.code === "NPC_CHOICE_EXPIRED" ||
@@ -3358,6 +3359,21 @@ export class BotPlay {
               error.code === "NPC_WORK_CHANGED"
             )
               return;
+          } else {
+            // 同じ手番で失敗が3回続いたら、選び直しを打ち切る。
+            const key = `${world_id}/${actor_id}`;
+            const turn = `${current.id}:${status.turn}:${status.receiving?.applicationId}`;
+            const failed = this.#npcFailures.get(key);
+            const count = failed?.turn === turn ? failed.count + 1 : 1;
+            this.#npcFailures.set(key, { turn, count });
+            if (error instanceof RuntimeStopped || count < 3) throw error;
+            console.error(
+              "サーバー担当NPCの手番を打ち切り",
+              world_id,
+              actor_id,
+              error,
+            );
+            await this.npcWork.discard(claim, requestId, "NPC_TURN_FAILED");
           }
           await this.#submitNpc(
             npc,
