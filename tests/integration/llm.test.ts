@@ -1073,6 +1073,10 @@ test("担当NPCの順番待ちが上限を超えた判断は、専用モデル�
   expect((await ask(client, 30)).model).toBe("local-test");
   expect((await ask(client)).model).toBe("local-test");
   expect((await ask(client, 31, "world-test")).model).toBe("deepseek-flash");
+  // 出現個体の行動選択は、専用モデルがあっても下位モデルへ送る。
+  expect((await ask(client, undefined, "world-instant-npc")).model).toBe(
+    "deepseek-flash",
+  );
   // 上限を設定しなければ、どれだけ待っても専用モデルを使う。
   const waiting = new LlmClient(
     databases.postgres,
