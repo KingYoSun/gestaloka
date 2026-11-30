@@ -2174,7 +2174,7 @@ test("craftの定義から保管先を設置し、管理者不在の無償受領
     ).toBe(false);
 
     await f.move(2, f.place);
-    await move(0, goods!, manager, storage);
+    await move(0, goods!, manager, storage, 3);
     const {
       allocationIds: [pub, priv],
     } = await play(
@@ -2347,7 +2347,7 @@ test("craftの定義から保管先を設置し、管理者不在の無償受領
       },
     ]);
     const dry = supply.changes.nodes.find((n) => n.kind === "existence")!.id;
-    await move(0, dry, manager, other);
+    await move(0, dry, manager, other, 3);
     const posted = await play(
       0,
       command("storage-post", other, {
@@ -4038,6 +4038,7 @@ test("元の残数に戻った物品と、メモが増えた受領者を最新�
       item: split.changes.nodes.find((n) => n.kind === "existence")!.id,
       from: f.other,
       to: f.sender,
+      count: 100,
       basis: "元の束へ戻す",
     },
   ]);
@@ -4076,26 +4077,16 @@ test.each([
     operation: { type: "update", count: 150 },
   },
   {
-    condition: "全部渡す個数の変更",
-    count: undefined,
-    ending: "全部を渡す物品の個数が変わりました",
-    operation: { type: "update", count: 750 },
-  },
-  {
     condition: "保持先の変更",
     count: 200,
     ending: "保持先が変わりました",
-    operation: { type: "move" },
+    operation: { type: "move", count: 1000 },
   },
 ])(
   "申請条件が変わった時間差の受け渡しは確定しない（$condition）",
   async ({ count, ending, operation }) => {
     const f = await deferredHandoffFixture();
     const { applicationId } = await f.request(count);
-    if (count === undefined)
-      expect(await f.send(2, { command: "applications" })).toMatchObject({
-        applications: [{ preview: [expect.stringContaining("× 1000")] }],
-      });
     const fields =
       operation.type === "update"
         ? { id: f.source }
@@ -12617,16 +12608,16 @@ test("バンドルの枠、共同利用、取り出しを物品の同一性と�
     { code: "INVENTORY_CAPACITY_EXCEEDED" },
   );
   expect(await capacity()).toBe(used);
-  const take = (item: string) =>
+  const take = (item: string, count?: number) =>
     f.send(0, {
       command: "update",
       text: "保管した品を手に取る",
       dependencies: [],
       operations: [
-        { type: "move", item, from: f.far, to: actor, basis: "検証" },
+        { type: "move", item, from: f.far, to: actor, count, basis: "検証" },
       ],
     });
-  await take(wood);
+  await take(wood, 31);
   expect(
     (await readBelongings(context(), actor)).items.map(({ id }) => id),
   ).toEqual(expect.arrayContaining([wood, carried]));
@@ -13409,6 +13400,7 @@ test("検索で発生した複数の物品は個数つきの1つの物品とし�
         from: null,
         to: f.actors[2],
         item: items[0]!.id,
+        count: 3,
         basis: "拾う",
       },
     ],
@@ -22061,7 +22053,7 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
   // 一部だけ拾うと残りはその場に残り、後から残りを拾うと手持ちの同じ物品に足される。
   expect((await pick(1)).items).toMatchObject([{ itemId: stone.id, count: 1 }]);
   expect(await carried()).toEqual([1]);
-  expect((await pick()).items).toMatchObject([{ itemId: stone.id }]);
+  expect((await pick(5)).items).toMatchObject([{ itemId: stone.id }]);
   expect(await carried()).toEqual([6]);
   expect(
     (await readBelongings(f.store.context(f.graph), f.actors[2]!)).items[0],
