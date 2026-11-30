@@ -710,7 +710,8 @@ export type Session = {
     awayUntil?: string;
     parked?: boolean;
     entries: Entry[];
-    npcActions?: { input: Input; result: Record<string, unknown> }[];
+    // サーバー担当NPCがこの通常手番で操作した印。
+    npcActions?: unknown[];
     npcTaskSession?: boolean;
     comment?: string;
     receiving?: {
@@ -2711,8 +2712,10 @@ export class BotPlay {
       selected || claim.guidelines_version
         ? `:${selected?.id ?? ""}:${selected?.version ?? ""}:${claim.guidelines_version}:${orchestration.revision}`
         : "";
+    // どの操作が確定しても次の要求IDが変わるよう、本人の最新の実行記録から作る。
+    const recent = await this.npcWork.recent(claim, status.callsLimit);
     const requestId = derivedId(
-      `npc:${npc.assignment_id}:${current.id}:${status.turn}:${status.callsUsed}:${status.commentUsed}:${current.data.receiving?.id ?? "normal"}${version}`,
+      `npc:${npc.assignment_id}:${current.id}:${status.turn}:${recent[0]?.id ?? ""}:${current.data.receiving?.id ?? "normal"}${version}`,
     );
     await ExecutionBudget.run(
       this.pool,
@@ -2724,6 +2727,12 @@ export class BotPlay {
         };
         let choice: NpcChoice | undefined;
         try {
+          // 手番の回数を使わない操作も含め、1手番の操作数を上限で止める。
+          if (
+            recent.length >= status.callsLimit &&
+            recent.every((step) => step.turn === guard.turnKey)
+          )
+            throw new ExecutionLimit("この手番の操作数が上限に達しました");
           if (
             solo &&
             !status.receiving &&
@@ -3063,7 +3072,7 @@ export class BotPlay {
             {
               role: "system",
               content:
-                'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。目的が続いても、了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにofferIdとstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。pendingOffersにある同じ申し出は繰り返しません。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。goalには自分の現在の目的またはnullを入れます。通常の手番で新しい目的を選んだら、この手番を含め、何回の本人手番を使うかを正の整数goalTurnsで決めます。同じ目的を続けている間は、言い換えた場合もgoalTurnsを省きます。expiredGoalには期限を使い切って終了した目的が入ります。これまでに分かったことを踏まえ、次に達成したい結果が変わる場合は、新しいgoalとgoalTurnsを決めます。同じ結果を目指す目的の延長はできません。言い換えや手段だけの変更も延長にあたります。新しい目的がなければgoalをnullにして、状況に合う操作を選びます。以前からの目的に残り手番数がまだなければ、通常の手番で続けるときにgoalTurnsを決めます。受領への返答では目的を更新しません。選ぶ操作が成功すれば現在の目的を達成する場合は、その目的をgoalに入れたままcompletesGoalをtrueにします。報告で目的を達成するには、目的で求めた内容が報告に含まれ、相手に届く必要があります。求めた情報が見つからず、その経緯を伝えるだけの場合や、報告が別の目的の途中の一手の場合はcompletesGoalをfalseにします。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。出力は {"operation":"操作名","args":引数} のJSONだけ。',
+                'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。目的が続いても、了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにofferIdとstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。pendingOffersにある同じ申し出は繰り返しません。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。goalには自分の現在の目的またはnullを入れます。通常の手番で新しい目的を選んだら、この手番を含め、何回の本人手番を使うかを正の整数goalTurnsで決めます。同じ目的を続けている間は、言い換えた場合もgoalTurnsを省きます。expiredGoalには期限を使い切って終了した目的が入ります。これまでに分かったことを踏まえ、次に達成したい結果が変わる場合は、新しいgoalとgoalTurnsを決めます。同じ結果を目指す目的の延長はできません。言い換えや手段だけの変更も延長にあたります。新しい目的がなければgoalをnullにして、状況に合う操作を選びます。以前からの目的に残り手番数がまだなければ、通常の手番で続けるときにgoalTurnsを決めます。受領への返答では目的を更新しません。選ぶ操作が成功すれば現在の目的を達成する場合は、その目的をgoalに入れたままcompletesGoalをtrueにします。報告で目的を達成するには、目的で求めた内容が報告に含まれ、相手に届く必要があります。求めた情報が見つからず、その経緯を伝えるだけの場合や、報告が別の目的の途中の一手の場合はcompletesGoalをfalseにします。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。出力は {"operation":"操作名","args":引数} のJSONだけ。',
             },
             {
               role: "user",
@@ -3122,10 +3131,15 @@ export class BotPlay {
                       status,
                       sinceLastTurn:
                         sinceLastTurn && omit(sinceLastTurn, ["recordIds"]),
-                      currentTurn: {
-                        actions: current.data.npcActions ?? [],
-                        comment: current.data.comment,
-                      },
+                      currentTurn: { comment: current.data.comment },
+                      recentWork: recent
+                        .map(({ input, result, outcome, turn, at }) => ({
+                          at,
+                          thisTurn: turn === guard.turnKey,
+                          input: omit(input, ["requestId"]),
+                          ...(result ? { result } : { rejected: outcome.code }),
+                        }))
+                        .reverse(),
                       completedWork: completed && {
                         question: completed.question,
                         recipient: completed.recipient,
@@ -5815,10 +5829,10 @@ export class BotPlay {
     };
     if (items?.length)
       entry.itemWitnesses = session.data.members.map((m) => m.actorId);
-    const submitted = session.data.npcActions?.find(
-      (action) => action.input.requestId === r.id,
+    await db.query(
+      "UPDATE npc_task_step SET result=$2 WHERE id=$1 AND result IS NOT NULL",
+      [r.id, entry.result],
     );
-    if (submitted) submitted.result = entry.result as Record<string, unknown>;
     const memo = [...r.changes.nodes, ...r.changes.revisions].some(
       (node) => node.kind === "script" && node.type === "memo",
     );
@@ -18288,11 +18302,6 @@ export class BotPlay {
               !(plan?.stealth && endedTurn) &&
               (input.command !== "contact" || session.data.turn === actor)
             ) {
-              if (
-                assignment?.controller === "server" &&
-                session.data.turn === actor
-              )
-                (session.data.npcActions ??= []).push({ input, result });
               session.data.used++;
               if (plan?.stealth)
                 session.data.stealthUsed = (session.data.stealthUsed ?? 0) + 1;

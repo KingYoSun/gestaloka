@@ -15548,7 +15548,7 @@ test("出現個体の手番中は本人だけが動き、外界への作用と�
     expect(content).toContain("羽根が折れて回らない");
     expect(content).not.toContain("登場前の会話");
     const prompt = JSON.parse(String(messages[1]!.content));
-    expect(prompt.currentTurn.actions).toEqual([]);
+    expect(prompt.recentWork).toEqual([]);
     expect(
       prompt.history.entries.flatMap(
         (r: { payload: { entries?: unknown[] } }) => r.payload.entries ?? [],
@@ -15564,8 +15564,9 @@ test("出現個体の手番中は本人だけが動き、外界への作用と�
     expect(prompt.status.callsLimit).toBe(8);
     expect(prompt.history.omittedEntries).toBe(0);
     expect(prompt.sinceLastTurn).toBeUndefined();
-    expect(prompt.currentTurn.actions).toMatchObject([
+    expect(prompt.recentWork).toMatchObject([
       {
+        thisTurn: true,
         input: { command: "say", text: "水音を聞いている" },
         result: { state: "accepted" },
       },
@@ -24623,8 +24624,12 @@ async function serverNpcScene(receiving = false) {
         [f.world, npc],
       )
     ).rows[0]!;
+    const [last] = await access.botPlay.npcWork.recent(
+      { world_id: f.world, actor_id: npc },
+      1,
+    );
     const id = derivedId(
-      `npc:${assignment_id}:${current.id}:${status.turn}:${status.callsUsed}:${status.commentUsed}:${current.data.receiving?.id ?? "normal"}`,
+      `npc:${assignment_id}:${current.id}:${status.turn}:${last?.id ?? ""}:${current.data.receiving?.id ?? "normal"}`,
     );
     await db.query(
       "INSERT INTO execution_budget(id,llm_used,llm_limit) SELECT $1,calls-$2::integer,calls FROM response_call_policy",
@@ -24643,6 +24648,147 @@ test("サーバー担当NPCは同じ手番で選択の失敗が3回続くと手�
     await access.botPlay.tickNpcs(f.world);
     expect((await f.status(0)).actorId).toBe(holder);
   }
+});
+
+test("サーバー担当NPCは手番の回数を使わない操作の後も、実行記録を読んで続けて操作できる", async () => {
+  const f = await serverNpcScene();
+  const template = await auth.operations.execute(
+    (await auth.person()).id,
+    randomUUID(),
+    {
+      operation: "blueprints.publish",
+      worldId: f.world,
+      reason: "隔離試験",
+      template: {
+        mode: "build",
+        name: "水辺の小屋",
+        version: 1,
+        authorId: f.peer,
+      },
+    },
+    { players: access.players },
+  );
+  const work: unknown[] = [];
+  const choose = (...commands: object[]) => {
+    for (const command of commands)
+      f.calls.mockImplementationOnce(async (id, _role, messages) => {
+        work.push(JSON.parse(String(messages[1]!.content)).recentWork);
+        return answer(id, command);
+      });
+  };
+  const listed = {
+    thisTurn: true,
+    input: { command: "blueprint-templates" },
+    result: {
+      templates: expect.arrayContaining([
+        expect.objectContaining({ id: template.id }),
+      ]),
+    },
+  };
+  const proposed = {
+    thisTurn: true,
+    input: { command: "blueprint-propose" },
+    result: { quest: { phase: "draft" } },
+  };
+  choose(
+    { command: "blueprint-templates" },
+    {
+      command: "blueprint-propose",
+      plan: {
+        templateId: template.id,
+        placeId: f.place,
+        keeperId: f.npc,
+        description: "水辺に小屋を建てる",
+        building: {
+          label: "水辺の小屋",
+          materials: [{ label: "板", count: 1, usage: "consume" }],
+        },
+      },
+    },
+    { command: "end-turn" },
+  );
+  for (const holder of [f.npc, f.npc, f.peer]) {
+    await access.botPlay.tickNpcs(f.world);
+    expect((await f.status(0)).actorId).toBe(holder);
+  }
+  expect(work).toMatchObject([[], [listed], [listed, proposed]]);
+  expect(work[2]).toHaveLength(2);
+  await f.send(0, { command: "end-turn" });
+  choose({ command: "end-turn" });
+  await access.botPlay.tickNpcs(f.world);
+  expect(work[3]).toMatchObject([
+    { ...listed, thisTurn: false },
+    { ...proposed, thisTurn: false },
+    { thisTurn: false, input: { command: "end-turn" } },
+  ]);
+});
+
+test("サーバー担当NPCが同じ照会を選び続けても、1手番の操作数の上限で手番を渡す", async () => {
+  const f = await serverNpcScene();
+  const callsLimit = (await f.status(0)).callsLimit!;
+  f.calls.mockImplementation(async (id) =>
+    answer(id, { command: "blueprint-templates" }),
+  );
+  for (let count = 0; count <= callsLimit; count++) {
+    expect((await f.status(0)).actorId).toBe(f.npc);
+    await access.botPlay.tickNpcs(f.world);
+  }
+  expect((await f.status(0)).actorId).toBe(f.peer);
+  expect(
+    f.calls.mock.calls.filter(([, role]) => role === "world-server-npc"),
+  ).toHaveLength(callsLimit);
+});
+
+test("単独作業中のNPCは、進行を添えた照会の後も同じタスクを続ける", async () => {
+  const f = await serverNpcScene();
+  await f.send(0, { command: "finish" });
+  await finishServerNpc(f);
+  const task = randomUUID();
+  await auth.operations.execute(
+    f.admin.id,
+    task,
+    {
+      operation: "npcs.tasks.put",
+      worldId: f.world,
+      actorId: f.npc,
+      reason: "隔離試験",
+      command: {
+        action: "instruct",
+        purpose: "建てられる物を調べる",
+        completion: "建てる物を決める",
+      },
+    },
+    { players: access.players },
+  );
+  await access.botPlay.tickNpcs(f.world);
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const { tasks } = JSON.parse(String(messages[1]!.content));
+    return answer(id, {
+      command: "blueprint-templates",
+      work: {
+        task: {
+          action: "progress",
+          taskId: task,
+          expectedVersion: tasks.selected.version,
+          note: "一覧を読んだ",
+          state: "ready",
+        },
+      },
+    });
+  });
+  await access.botPlay.tickNpcs(f.world);
+  let next: { tasks: unknown; recentWork: unknown[] } | undefined;
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    next = JSON.parse(String(messages[1]!.content));
+    return answer(id, { command: "end-turn" });
+  });
+  await access.botPlay.tickNpcs(f.world);
+  expect(next?.tasks).toMatchObject({ selected: { id: task, state: "ready" } });
+  expect(next?.recentWork.at(-1)).toMatchObject({
+    thisTurn: true,
+    input: { command: "blueprint-templates" },
+    result: { templates: expect.any(Array) },
+  });
 });
 
 test("製作注文の受諾と記帳を結び、再訪には現物の製作・受領から答える", async () => {
