@@ -725,8 +725,8 @@ export type Session = {
     lastReceipt?: { sender: string; result: z.infer<typeof ReceiptResult> };
     awayUntil?: string;
     parked?: boolean;
-    // 公開行動のない手番が続いている間の、最初の手番の番号と起床の版。
-    quietFrom?: { number: number; revision: number };
+    // 最後の公開行動の後に、公開行動なしで手番を終えた同席者。
+    quiet?: string[];
     entries: Entry[];
     // サーバー担当NPCがこの通常手番で操作した印。
     npcActions?: unknown[];
@@ -2079,6 +2079,8 @@ export class BotPlay {
     if (
       current !== actor ||
       d.parked ||
+      // 無言で手番を終えた本人は、新しい出来事があるまで起こさない。手番は本人が持ち、いつでも行動できる。
+      (!r && d.quiet?.includes(actor)) ||
       (r && Date.parse(r.deadline) <= now.getTime())
     )
       return {
@@ -2086,17 +2088,15 @@ export class BotPlay {
         state: "standby",
         ...turn,
       };
-    // 公開行動のない手番が続く間は鍵を据え置き、同じ本人を手番が戻るたびに起こさない。
-    const quiet = r ? undefined : d.quietFrom;
     const state = r ? "receiving" : "turn",
       key = createHash("sha256")
         .update(
           JSON.stringify([
             session.id,
-            quiet?.number ?? d.number,
+            d.number,
             actor,
             r?.id ?? "normal",
-            r?.parallel ? 0 : (quiet?.revision ?? d.wakeRevision ?? 0),
+            r?.parallel ? 0 : (d.wakeRevision ?? 0),
             presence.generation,
           ]),
         )
@@ -4935,7 +4935,7 @@ export class BotPlay {
       before.size !== after.size ||
       (turnChanged && before.number === after.number)
     )
-      delete session.data.quietFrom;
+      delete session.data.quiet;
     if (turnChanged) session.data.turnStartedAt = this.now().toISOString();
     if (
       turnChanged ||
@@ -5255,8 +5255,9 @@ export class BotPlay {
       transition,
     });
     d.entries = [];
-    if (publicActivity) delete d.quietFrom;
-    else d.quietFrom ??= { number: d.number, revision: d.wakeRevision ?? 0 };
+    if (publicActivity) delete d.quiet;
+    // 離席・無操作で飛ばされた本人は、戻ったときに起こす。
+    else if (!skipped) d.quiet = [...new Set([...(d.quiet ?? []), d.turn])];
     if ((!reason || reason === "idle") && !departingActors.length)
       await this.#separate(db, session, d.turn);
     const regular = d.members.filter(
