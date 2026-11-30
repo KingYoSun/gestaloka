@@ -46,6 +46,11 @@ test("作品一覧は続話の公開や既刊の話・作品の編集で並び�
         ({ id }) => id,
       );
     expect(await order()).toEqual([older, newer]);
+    expect(
+      (await stories.list(user, { worldId: world })).items.map(
+        ({ latestEpisode }) => latestEpisode,
+      ),
+    ).toEqual([2, 1]);
     expect(await order({ before: older })).toEqual([newer]);
     expect(await order({ sort: "newest" })).toEqual([newer, older]);
 

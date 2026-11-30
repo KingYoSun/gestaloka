@@ -283,8 +283,10 @@ test("STORIES を一行から公開し、同じ世界にプレイヤーを持つ
     await visitor.getByRole("button", { name: "一覧に適用" }).click();
     await expect(visitor).not.toHaveURL(/worldId=/);
     await visitor.getByRole("link", { name: "初航海", exact: true }).click();
-    await visitor.getByRole("link", { name: "次の話", exact: true }).click();
     await expect(visitor.getByRole("heading", { name: "第2話" })).toBeVisible();
+    await expect(
+      visitor.getByRole("link", { name: "次の話", exact: true }),
+    ).toHaveCount(0);
     const list = await cli(
       "stories",
       "list",

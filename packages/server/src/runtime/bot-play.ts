@@ -11,6 +11,7 @@ import {
   NpcOrchestrator,
   NpcUpdates,
   type NpcClaim,
+  type NpcScope,
   type NpcWork,
 } from "./npc-orchestrator.js";
 import {
@@ -19,6 +20,7 @@ import {
   orderStatus,
   orderReport,
   bindOrderStep,
+  locatedIssues,
   visibleMaterialChanges,
   type NpcRead,
   type NpcReport,
@@ -31,6 +33,7 @@ import {
   unrolledReasons,
 } from "./play-dice-messages.js";
 import { ModelCallInProgress, ResponseFormatError } from "../llm/budget.js";
+import { npcWait } from "../llm/client.js";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type pg from "pg";
@@ -723,8 +726,8 @@ export type Session = {
     lastReceipt?: { sender: string; result: z.infer<typeof ReceiptResult> };
     awayUntil?: string;
     parked?: boolean;
-    // 公開行動のない手番が続いている間の、最初の手番の番号と起床の版。
-    quietFrom?: { number: number; revision: number };
+    // 最後の公開行動の後に、公開行動なしで手番を終えた同席者。
+    quiet?: string[];
     entries: Entry[];
     // サーバー担当NPCがこの通常手番で操作した印。
     npcActions?: unknown[];
@@ -2077,6 +2080,8 @@ export class BotPlay {
     if (
       current !== actor ||
       d.parked ||
+      // 無言で手番を終えた本人は、新しい出来事があるまで起こさない。手番は本人が持ち、いつでも行動できる。
+      (!r && d.quiet?.includes(actor)) ||
       (r && Date.parse(r.deadline) <= now.getTime())
     )
       return {
@@ -2084,17 +2089,15 @@ export class BotPlay {
         state: "standby",
         ...turn,
       };
-    // 公開行動のない手番が続く間は鍵を据え置き、同じ本人を手番が戻るたびに起こさない。
-    const quiet = r ? undefined : d.quietFrom;
     const state = r ? "receiving" : "turn",
       key = createHash("sha256")
         .update(
           JSON.stringify([
             session.id,
-            quiet?.number ?? d.number,
+            d.number,
             actor,
             r?.id ?? "normal",
-            r?.parallel ? 0 : (quiet?.revision ?? d.wakeRevision ?? 0),
+            r?.parallel ? 0 : (d.wakeRevision ?? 0),
             presence.generation,
           ]),
         )
@@ -2522,27 +2525,61 @@ export class BotPlay {
           );
         }
     }
-    for (const due of await this.npcWork.due(world)) {
-      if (paused()) return;
-      const claim = await this.npcWork.claim(due);
-      if (!claim) continue;
-      let retry = false;
-      try {
-        await this.#runNpc(claim, paused);
-      } catch (error) {
-        retry = true;
-        if (error instanceof RuntimeStopped && error.code === "MAINTENANCE")
-          return;
-        console.error(
-          "サーバー担当NPCの手番処理に失敗",
-          due.world_id,
-          due.actor_id,
-          error,
-        );
-      } finally {
-        await this.npcWork.release(claim, retry || paused());
-      }
+    // 同じセッションのNPCは順に、セッションの異なるNPCは同時に2体まで処理する。
+    const dues = await this.npcWork.due(world);
+    const scenes = dues.length
+      ? (
+          await this.pool.query<NpcScope & { session_id: string }>(
+            `SELECT world_id,actor_id,session_id FROM bot_scene WHERE NOT closed
+             AND (world_id,actor_id) IN (SELECT * FROM unnest($1::uuid[],$2::uuid[]))`,
+            [dues.map((due) => due.world_id), dues.map((due) => due.actor_id)],
+          )
+        ).rows
+      : [];
+    const sessions = new Map<string, typeof dues>();
+    for (const due of dues) {
+      const key =
+        scenes.find(
+          (s) => s.world_id === due.world_id && s.actor_id === due.actor_id,
+        )?.session_id ?? due.actor_id;
+      sessions.set(key, [...(sessions.get(key) ?? []), due]);
     }
+    const waiting = [...sessions.values()];
+    let stopped = false;
+    const lane = async () => {
+      for (let queue; (queue = waiting.shift());)
+        for (const due of queue) {
+          if (stopped || paused()) return;
+          const claim = await this.npcWork.claim(due);
+          if (!claim) continue;
+          let retry = false;
+          // 一度も動いていない人物の実行予定は無限の過去なので、待ちに数えない。
+          const waited = (+this.now() - +due.due) / 1000;
+          try {
+            await npcWait.run(Number.isFinite(waited) ? waited : 0, () =>
+              this.#runNpc(claim, paused),
+            );
+          } catch (error) {
+            retry = true;
+            if (
+              error instanceof RuntimeStopped &&
+              error.code === "MAINTENANCE"
+            ) {
+              stopped = true;
+              return;
+            }
+            console.error(
+              "サーバー担当NPCの手番処理に失敗",
+              due.world_id,
+              due.actor_id,
+              error,
+            );
+          } finally {
+            await this.npcWork.release(claim, retry || paused());
+          }
+        }
+    };
+    await Promise.all([lane(), lane()]);
   }
 
   async #submitNpc(
@@ -3125,7 +3162,17 @@ export class BotPlay {
                   message: "この手番で選べるコマンド名を指定してください",
                 },
               ]);
-            const action = schema.parse({ ...input, requestId });
+            const parsed = schema.safeParse({ ...input, requestId });
+            if (!parsed.success)
+              throw new z.ZodError(
+                locatedIssues(
+                  parsed.error.issues,
+                  "operation" in value && value.operation === "world_command"
+                    ? ["args", "action"]
+                    : [],
+                ),
+              );
+            const action = parsed.data;
             const execution = bindOrderStep(selected, action, self.material);
             const task = execution?.task ?? plan?.task ?? updates?.task;
             if (errand) {
@@ -3185,6 +3232,11 @@ export class BotPlay {
             {
               role: "user",
               content: JSON.stringify({
+                // 手番ごとに変わらない項目を先頭に置き、モデル側が入力の先頭を使い回せるようにする。
+                workSchema: promptSchema(NpcUpdates),
+                workRules:
+                  "行動指針の順を考慮し、記憶は本人の認識として読む。製作注文を引き受ける返答はaccept_orderで行い、注文主への経過報告と現物の引き渡しにはordersの確定記録を使う。注文の専用操作はサーバーが記帳する。他の用件の受諾・進行、運営への相談、記憶の記帳は最上位workに添える。作業を待つなら条件を指定する。記憶のobserved/heardには本人に届いた履歴のrecordIdを指定する。別の記憶が必要な場合だけ{recall:{book,label,referenceId,id,after の必要な項目}}で本人の記憶を照会できる。",
+                commandSchema: promptSchema(commands, "requestId"),
                 ...(pending
                   ? {
                       situation:
@@ -3276,11 +3328,7 @@ export class BotPlay {
                 }),
                 ...(orders.length && { orders: orderFacts }),
                 privateMemory: memoryContext,
-                workSchema: promptSchema(NpcUpdates),
-                workRules:
-                  "行動指針の順を考慮し、記憶は本人の認識として読む。製作注文を引き受ける返答はaccept_orderで行い、注文主への経過報告と現物の引き渡しにはordersの確定記録を使う。注文の専用操作はサーバーが記帳する。他の用件の受諾・進行、運営への相談、記憶の記帳は最上位workに添える。作業を待つなら条件を指定する。記憶のobserved/heardには本人に届いた履歴のrecordIdを指定する。別の記憶が必要な場合だけ{recall:{book,label,referenceId,id,after の必要な項目}}で本人の記憶を照会できる。",
                 availableOperations: operations.availableOperations,
-                commandSchema: promptSchema(commands, "requestId"),
               }),
             },
           ] as const;
@@ -4892,7 +4940,7 @@ export class BotPlay {
       before.size !== after.size ||
       (turnChanged && before.number === after.number)
     )
-      delete session.data.quietFrom;
+      delete session.data.quiet;
     if (turnChanged) session.data.turnStartedAt = this.now().toISOString();
     if (
       turnChanged ||
@@ -5212,8 +5260,9 @@ export class BotPlay {
       transition,
     });
     d.entries = [];
-    if (publicActivity) delete d.quietFrom;
-    else d.quietFrom ??= { number: d.number, revision: d.wakeRevision ?? 0 };
+    if (publicActivity) delete d.quiet;
+    // 離席・無操作で飛ばされた本人は、戻ったときに起こす。
+    else if (!skipped) d.quiet = [...new Set([...(d.quiet ?? []), d.turn])];
     if ((!reason || reason === "idle") && !departingActors.length)
       await this.#separate(db, session, d.turn);
     const regular = d.members.filter(

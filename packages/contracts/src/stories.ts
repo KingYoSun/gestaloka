@@ -123,7 +123,12 @@ const Episode = z.object({
   title: z.string().optional(),
 });
 export const StoryList = z.object({
-  items: z.array(Story.extend({ updatedAt: z.iso.datetime().optional() })),
+  items: z.array(
+    Story.extend({
+      updatedAt: z.iso.datetime().optional(),
+      latestEpisode: episodeNumber.optional(),
+    }),
+  ),
   next: z.uuid().nullable(),
 });
 export const StoryRead = z.object({

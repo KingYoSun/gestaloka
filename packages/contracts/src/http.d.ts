@@ -330,6 +330,7 @@ export interface paths {
                                 bookmarked?: boolean;
                                 /** Format: date-time */
                                 updatedAt?: string;
+                                latestEpisode?: number;
                             }[];
                             /** Format: uuid */
                             next: string | null;

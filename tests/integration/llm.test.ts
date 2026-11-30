@@ -11,6 +11,7 @@ import {
 import {
   BudgetUnavailable,
   LlmClient,
+  npcWait,
   ResponseFormatError,
   llmApiKey,
 } from "@gestaloka/server/llm";
@@ -991,6 +992,52 @@ test.each(["http", "disconnect", "stream", "context"])(
     );
   },
 );
+
+test("担当NPCの順番待ちが上限を超えた判断は、専用モデルを待たずに切り替え先へ送る", async () => {
+  const config = {
+    ...environment(),
+    LLM_NPC_MODEL: "local-test",
+    LLM_NPC_BASE_URL: "http://spark.test/v1",
+    LLM_NPC_API_KEY: "local-only",
+    LLM_NPC_FALLBACK_MODEL: "meta/muse-ember",
+    LLM_NPC_MAX_WAIT_SECONDS: "30",
+    OPENROUTER_API_KEY: "cloud-only",
+  };
+  const transport = vi.fn<typeof fetch>(async (_url, init) => {
+    const request = JSON.parse(String(init!.body));
+    return Response.json({
+      id: randomUUID(),
+      model: request.model,
+      choices: [{ finish_reason: "stop", message: { content: '{"ok":true}' } }],
+      usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
+    });
+  });
+  const ask = (
+    client: LlmClient,
+    waited?: number,
+    role = "world-server-npc",
+  ) => {
+    const call = () =>
+      client.complete(randomUUID(), role, [
+        { role: "user", content: "JSONで答える" },
+      ]);
+    return waited === undefined ? call() : npcWait.run(waited, call);
+  };
+  const client = new LlmClient(databases.postgres, config, transport);
+  await client.ledger.setup();
+  expect((await ask(client, 31)).model).toBe("meta/muse-ember");
+  expect(transport).toHaveBeenCalledTimes(1);
+  expect((await ask(client, 30)).model).toBe("local-test");
+  expect((await ask(client)).model).toBe("local-test");
+  expect((await ask(client, 31, "world-test")).model).toBe("deepseek-flash");
+  // 上限を設定しなければ、どれだけ待っても専用モデルを使う。
+  const waiting = new LlmClient(
+    databases.postgres,
+    { ...config, LLM_NPC_MAX_WAIT_SECONDS: "" },
+    transport,
+  );
+  expect((await ask(waiting, 3600)).model).toBe("local-test");
+});
 
 test("切り替え先がなくても専用モデルの入力長超過を0で精算し、受信断は未確定で残す", async () => {
   const config = {
