@@ -804,8 +804,14 @@ export const PlayCommand = z.discriminatedUnion("command", [
     })
     .strict(),
   z
-    .object({ ...request, command: z.enum(["end-turn", "leave", "finish"]) })
+    .object({
+      ...request,
+      command: z.literal("end-turn"),
+      // 次に手番を回す同席者。省略すると手番順の次の同席者に回る。
+      to: id.optional(),
+    })
     .strict(),
+  z.object({ ...request, command: z.enum(["leave", "finish"]) }).strict(),
 ]);
 export const ApplyCommand = z.strictObject({
   ...request,
@@ -981,6 +987,7 @@ const TurnTransition = z.object({
   reason: z.enum(["leave", "finish"]).optional(),
   cause: z.literal("contact").optional(),
   publicActivity: z.boolean().optional(),
+  passedTo: z.uuid().optional(),
   message: z.string(),
 });
 const TransitionRecord = z.object({

@@ -4745,6 +4745,12 @@
                                   "minimum": 0,
                                   "exclusiveMinimum": true,
                                   "maximum": 9007199254740991
+                                },
+                                "instant": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
                                 }
                               },
                               "required": [
@@ -6301,6 +6307,12 @@
                                 "minimum": 0,
                                 "exclusiveMinimum": true,
                                 "maximum": 9007199254740991
+                              },
+                              "instant": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
                               }
                             },
                             "required": [
@@ -6337,6 +6349,12 @@
                                 "minimum": 0,
                                 "exclusiveMinimum": true,
                                 "maximum": 9007199254740991
+                              },
+                              "instant": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
                               }
                             },
                             "required": [
@@ -6386,6 +6404,12 @@
                                       "minimum": 0,
                                       "exclusiveMinimum": true,
                                       "maximum": 9007199254740991
+                                    },
+                                    "instant": {
+                                      "type": "boolean",
+                                      "enum": [
+                                        true
+                                      ]
                                     }
                                   },
                                   "required": [
@@ -6447,6 +6471,12 @@
                                       "minimum": 0,
                                       "exclusiveMinimum": true,
                                       "maximum": 9007199254740991
+                                    },
+                                    "instant": {
+                                      "type": "boolean",
+                                      "enum": [
+                                        true
+                                      ]
                                     }
                                   },
                                   "required": [
@@ -7135,6 +7165,12 @@
                                 "minimum": 0,
                                 "exclusiveMinimum": true,
                                 "maximum": 9007199254740991
+                              },
+                              "instant": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
                               }
                             },
                             "required": [
@@ -7171,6 +7207,12 @@
                                 "minimum": 0,
                                 "exclusiveMinimum": true,
                                 "maximum": 9007199254740991
+                              },
+                              "instant": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
                               }
                             },
                             "required": [
@@ -7220,6 +7262,12 @@
                                       "minimum": 0,
                                       "exclusiveMinimum": true,
                                       "maximum": 9007199254740991
+                                    },
+                                    "instant": {
+                                      "type": "boolean",
+                                      "enum": [
+                                        true
+                                      ]
                                     }
                                   },
                                   "required": [
@@ -7281,6 +7329,12 @@
                                       "minimum": 0,
                                       "exclusiveMinimum": true,
                                       "maximum": 9007199254740991
+                                    },
+                                    "instant": {
+                                      "type": "boolean",
+                                      "enum": [
+                                        true
+                                      ]
                                     }
                                   },
                                   "required": [
@@ -7795,6 +7849,12 @@
                                   "minimum": 0,
                                   "exclusiveMinimum": true,
                                   "maximum": 9007199254740991
+                                },
+                                "instant": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
                                 }
                               },
                               "required": [
@@ -11886,7 +11946,32 @@
                       "command": {
                         "type": "string",
                         "enum": [
-                          "end-turn",
+                          "end-turn"
+                        ]
+                      },
+                      "to": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      }
+                    },
+                    "required": [
+                      "requestId",
+                      "command"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "requestId": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "command": {
+                        "type": "string",
+                        "enum": [
                           "leave",
                           "finish"
                         ]
@@ -15888,7 +15973,32 @@
                       "command": {
                         "type": "string",
                         "enum": [
-                          "end-turn",
+                          "end-turn"
+                        ]
+                      },
+                      "to": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      }
+                    },
+                    "required": [
+                      "requestId",
+                      "command"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "requestId": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "command": {
+                        "type": "string",
+                        "enum": [
                           "leave",
                           "finish"
                         ]
@@ -16667,6 +16777,11 @@
                                   },
                                   "publicActivity": {
                                     "type": "boolean"
+                                  },
+                                  "passedTo": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                   },
                                   "message": {
                                     "type": "string"

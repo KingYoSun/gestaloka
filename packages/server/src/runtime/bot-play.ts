@@ -663,6 +663,7 @@ type NpcChoice = {
   assignmentId: string;
   turnKey: string | null;
   endOnSuccess: boolean;
+  passTo?: string;
   memory: NpcMemory;
   orchestration?: NpcWork;
 };
@@ -3362,6 +3363,7 @@ export class BotPlay {
               }),
             ...guard,
             endOnSuccess: !status.receiving && !!plan?.endOnSuccess,
+            ...(plan?.passTo && { passTo: plan.passTo }),
             memory,
             orchestration: {
               ...orchestration,
@@ -4947,9 +4949,15 @@ export class BotPlay {
     session: Session,
     reason?: "absence" | "idle" | "contact" | "team" | "companion",
     departingActors: string[] = [],
+    // 手番を終える人物が、次に手番を回す相手として指定した通常の同席者。
+    to?: string,
   ) {
     const skipped = reason === "absence" || reason === "idle";
     const d = session.data;
+    const passedTo =
+      to !== d.turn && d.members.some((m) => m.actorId === to && !m.instant)
+        ? to
+        : undefined;
     // PostgreSQLで手番が確定してから、Neo4jで取消を確定できる。
     await db.query(
       `UPDATE bot_request SET creation_pending=jsonb_set(creation_pending,'{turnEnded}','true')
@@ -4990,6 +4998,7 @@ export class BotPlay {
       ...turn,
       publicActivity,
       ...(reason === "contact" ? { cause: reason } : {}),
+      ...(passedTo && { passedTo }),
       message:
         reason === "absence"
           ? `${turn.name}が離席中のため手番をスキップします`
@@ -4999,7 +5008,11 @@ export class BotPlay {
               ? `${turn.name}が合流したため、合流前の手番${turn.turn}を終了しました`
               : reason === "team"
                 ? `${turn.name}がチームに合流したため、合流前の手番${turn.turn}を終了しました`
-                : `${turn.name}が手番を終了しました${publicActivity ? "" : "（公開行動なし）"}`,
+                : `${turn.name}が手番を終了${
+                    passedTo
+                      ? `し、${(await this.#transition(db, session, passedTo, "turn-ended")).name}に手番を回`
+                      : ""
+                  }しました${publicActivity ? "" : "（公開行動なし）"}`,
     };
     await this.#record(db, session, {
       turn: d.number,
@@ -5023,15 +5036,21 @@ export class BotPlay {
         : [];
     if (!regular.length) delete d.nextRegular;
     else {
+      const position = (id?: string) =>
+        regular.findIndex((m) => m.actorId === id);
+      const at = position(d.turn);
       const next =
         d.nextRegular ??
         regular[
-          (regular.findIndex((m) => m.actorId === d.turn) + 1) % regular.length
+          position(passedTo) < 0
+            ? (at + 1) % regular.length
+            : position(passedTo)
         ]!.actorId;
-      // 出現個体は通常の同席者が一巡するごとに、同席者の人数までを前回の続きから順に動く。
+      // 出現個体は通常の同席者の順が先頭へ戻るごとに、同席者の人数までを前回の続きから順に動く。
+      // 手番を回す相手の指定で順が飛んだときは、手前の同席者へ戻った時点を一巡とする。
       const left = d.nextRegular
         ? (d.instantsLeft ?? 0)
-        : next === regular[0]!.actorId
+        : position(next) <= Math.max(at, 0)
           ? Math.min(instant.length, regular.length)
           : 0;
       if (instant.length && left) {
@@ -6209,6 +6228,7 @@ export class BotPlay {
         actorId,
         name: instant?.name ?? (await context.node(actorId))?.text ?? "人物",
         ...(instant?.count !== undefined ? { count: instant.count } : {}),
+        ...(instant && { instant: true as const }),
       })),
     );
     await context.validate();
@@ -16512,7 +16532,7 @@ export class BotPlay {
             turnState(active).key === choice.turnKey
           ) {
             const before = turnState(active);
-            await this.#next(db, active);
+            await this.#next(db, active, undefined, [], choice.passTo);
             await this.#save(db, active, before);
             const status = await this.status(world, actor, db);
             result = {
@@ -17286,8 +17306,17 @@ export class BotPlay {
               reject("COMMENT_USED", "この手番のコメントは投稿済みです");
             d.comment = input.text;
           } else if (input.command === "end-turn") {
+            if (
+              input.to &&
+              (input.to === actor ||
+                !d.members.some((m) => m.actorId === input.to && !m.instant))
+            )
+              reject(
+                "TURN_TARGET_INVALID",
+                "手番を回す相手は、同じセッションの本人以外の同席者から選んでください。出現個体は指定できません",
+              );
             endedTurn = { number: d.number, reason: "explicit" };
-            await this.#next(db, session);
+            await this.#next(db, session, undefined, [], input.to);
           } else {
             if (seeking) {
               await seeking.context.validate();

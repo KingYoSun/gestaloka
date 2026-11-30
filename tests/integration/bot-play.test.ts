@@ -15428,7 +15428,9 @@ test("出現個体の手番中は本人だけが動き、外界への作用と�
     instantNpcs: ["クマ", "別のクマ"],
   });
   expect(appeared.characters).toEqual(
-    expect.arrayContaining([{ actorId: bear, name: "クマ", icon: null }]),
+    expect.arrayContaining([
+      { actorId: bear, name: "クマ", icon: null, instant: true },
+    ]),
   );
   const unreachable = {
     command: "npc-action",
@@ -16897,6 +16899,49 @@ test.each([
     }
   },
 );
+
+test("手番を終えるときに指定した同席者へ手番が回り、順はその相手の次から続く", async () => {
+  const f = await fixture(),
+    source = randomUUID();
+  await f.move(2, f.place);
+  await f.send(1, { command: "contact", targetId: f.actors[0] });
+  await f.send(2, { command: "contact", targetId: f.actors[0] });
+  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "鳥が降りてきた",
+    instantNpcs: ["鳥"],
+  });
+  const bird = derivedId(`${source}:manual:0`);
+  expect(await f.status(0)).toMatchObject({
+    characters: [{}, {}, {}, { actorId: bird, instant: true }],
+  });
+  const cursor = (await access.botPlay.turnFeed(f.world, f.actors[0]!, "0"))
+    .cursor;
+  for (const to of [f.actors[0]!, bird, randomUUID()])
+    await expect(f.send(0, { command: "end-turn", to })).rejects.toMatchObject({
+      code: "TURN_TARGET_INVALID",
+    });
+  expect(await f.status(0)).toMatchObject({ turn: 1, actorId: f.actors[0] });
+  // 人物1の手番はこの周では回らず、出現個体は順が手前の同席者へ戻るときに動く。
+  expect(
+    (await f.send(0, { command: "end-turn", to: f.actors[2] })).actorId,
+  ).toBe(f.actors[2]);
+  expect((await f.send(2, { command: "end-turn" })).actorId).toBe(bird);
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { text: "羽を繕う" }),
+  );
+  await access.botPlay.tickNpcs();
+  expect((await f.status(0)).actorId).toBe(f.actors[0]);
+  expect((await f.send(0, { command: "end-turn" })).actorId).toBe(f.actors[1]);
+  const updates = await access.botPlay.turnFeed(f.world, f.actors[0]!, cursor);
+  expect(updates.updates[0]!.transition).toMatchObject({
+    type: "turn-ended",
+    passedTo: f.actors[2],
+    message: "人物0が手番を終了し、人物2に手番を回しました",
+  });
+});
 
 test("同席者に手番終了と退出を残し、離席の時点によって即時スキップと600秒待機を分ける", async () => {
   const f = await fixture();
@@ -23958,6 +24003,41 @@ test.each([
     });
   },
 );
+
+test("サーバーNPCが特定の同席者に向けた発言で手番を終えると、その相手に手番が回る", async () => {
+  const f = await fixture();
+  const [asker, npc] = f.actors as [string, string, string];
+  await f.move(2, f.place);
+  await f.send(1, { command: "contact", targetId: asker });
+  await f.send(2, { command: "contact", targetId: asker });
+  await giveTurn(f, 1);
+  await auth.operations.execute(
+    (await auth.person()).id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: npc,
+      controller: "server",
+      reason: "隔離試験の担当を切り替える",
+    },
+    { players: access.players },
+  );
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      operation: "communicate",
+      args: {
+        goal: null,
+        text: "人物0さん、さっきの話の続きを聞かせてください。",
+        mode: "voice",
+        endOnSuccess: true,
+        passTurnTo: asker,
+      },
+    }),
+  );
+  await access.botPlay.tickNpcs(f.world);
+  expect((await f.status(0)).actorId).toBe(asker);
+});
 
 test("サーバーNPCの目的を終えるのは達成を見込んだ操作が成功したとき", async () => {
   const f = await serverNpcScene();

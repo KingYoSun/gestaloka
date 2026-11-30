@@ -366,6 +366,7 @@ export function BotSession({
   sceneId?: string;
 }) {
   const [text, setText] = useState(""),
+    [passTo, setPassTo] = useState(""),
     [searchResult, setSearchResult] = useState<unknown>();
   const history = useRef<HistoryHandle>(null);
   const editorRequest = useRef<string>(null);
@@ -494,6 +495,11 @@ export function BotSession({
   const player = view.characters.find(
     ({ actorId }) => actorId === view.viewerId,
   ) ?? { ...view.screen.own, icon: null };
+  // 手番を回せるのは本人と出現個体を除く同席者。相手が一人なら順番どおりと同じになる。
+  const passTargets = view.characters.filter(
+      (c) => !c.instant && c.actorId !== view.viewerId,
+    ),
+    nextActor = passTargets.some((c) => c.actorId === passTo) ? passTo : "";
   // 手動で操作する人物の待機を解除し、新しい接触の対象から外す。CLIのdisconnectと同じ。
   const release = view.aiControlled === false && (
     <Button
@@ -912,15 +918,42 @@ export function BotSession({
                                 ターンコメントを付ける
                               </Button>
                               {!view.receiving && (
-                                <Button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() =>
-                                    void send({ command: "end-turn" })
-                                  }
-                                >
-                                  手番を終える
-                                </Button>
+                                <>
+                                  {passTargets.length > 1 && (
+                                    <label>
+                                      次の手番{" "}
+                                      <select
+                                        value={nextActor}
+                                        onChange={(e) =>
+                                          setPassTo(e.target.value)
+                                        }
+                                      >
+                                        <option value="">順番どおり</option>
+                                        {passTargets.map((c) => (
+                                          <option
+                                            key={c.actorId}
+                                            value={c.actorId}
+                                          >
+                                            {c.name}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </label>
+                                  )}
+                                  <Button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => {
+                                      setPassTo("");
+                                      void send({
+                                        command: "end-turn",
+                                        ...(nextActor && { to: nextActor }),
+                                      });
+                                    }}
+                                  >
+                                    手番を終える
+                                  </Button>
+                                </>
                               )}
                             </div>
                           </form>

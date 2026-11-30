@@ -47,6 +47,7 @@ type Decision = {
   goalTurns?: number | undefined;
   action: object;
   endOnSuccess: boolean;
+  passTo?: string | undefined;
   completesGoal?: boolean | undefined;
   inspect?: NpcTask;
   reuseRead?: NpcRead;
@@ -567,6 +568,14 @@ export function npcOperations(
           mode,
           endOnSuccess: z.boolean(),
           completesGoal,
+          ...(peers.length > 0 && {
+            passTurnTo: z
+              .enum(peers)
+              .describe(
+                "特定の同席者一人に向けた質問または回答で手番を終え、次にその相手の手番にしたいときの相手のID。endOnSuccessがtrueのときに働き、間の同席者の手番は飛ぶ。省略すれば手番順のまま進む。",
+              )
+              .optional(),
+          }),
         }),
         (v) => ({
           goal: v.goal,
@@ -574,6 +583,7 @@ export function npcOperations(
           completesGoal: v.completesGoal,
           action: { command: "say", text: v.text, mode: v.mode },
           endOnSuccess: v.endOnSuccess,
+          passTo: (v as { passTurnTo?: string }).passTurnTo,
         }),
       );
     if (peers.length)

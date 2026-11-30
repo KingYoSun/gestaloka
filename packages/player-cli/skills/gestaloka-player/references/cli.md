@@ -292,11 +292,13 @@ gestaloka exchange --offer <交換ID> --payment <物品ID>
 
 ## end-turn
 
-本人の通常手番を終え、同席者に操作結果を共有。別の場所へ移っていれば、その場所の同席者とともに別のセッションに分かれる。
+本人の通常手番を終え、同席者に操作結果を共有。別の場所へ移っていれば、その場所の同席者とともに別のセッションに分かれる。--toで同席者を指定すると、次の手番がその人物になり、手番順はその人物の次から続く。間にいた同席者の手番はその周では回らない。指定できるのは同じセッションの本人以外の同席者で、statusのcharactersでinstantがtrueの出現個体は指定できない。
 
 ```text
-gestaloka end-turn
+gestaloka end-turn [--to <人物ID>]
 ```
+
+実行例 `gestaloka end-turn --to @12ab34cd`
 
 ## leave
 
