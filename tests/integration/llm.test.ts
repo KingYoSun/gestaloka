@@ -993,6 +993,49 @@ test.each(["http", "disconnect", "stream", "context"])(
   },
 );
 
+test("APIの専用モデルがHTTPエラーを返した判断は、0で精算して切り替え先へ送る", async () => {
+  const config = {
+    ...environment(),
+    LLM_NPC_MODEL: "claude-haiku-5-5",
+    LLM_NPC_BASE_URL: "",
+    LLM_NPC_FALLBACK_MODEL: "meta/muse-ember",
+    ANTHROPIC_API_KEY: "claude-only",
+    OPENROUTER_API_KEY: "cloud-only",
+  };
+  const transport = vi.fn<typeof fetch>(async (url, init) => {
+    if (String(url).startsWith("https://api.anthropic.com/")) {
+      expect(new Headers(init!.headers).get("x-api-key")).toBe("claude-only");
+      return String(url).endsWith("/count_tokens")
+        ? Response.json({ input_tokens: 10 })
+        : new Response(null, { status: 529 });
+    }
+    expect(String(url)).toBe("https://openrouter.ai/api/v1/chat/completions");
+    const { model } = JSON.parse(String(init!.body));
+    return Response.json({
+      id: randomUUID(),
+      model,
+      choices: [{ finish_reason: "stop", message: { content: '{"ok":true}' } }],
+      usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
+    });
+  });
+  const client = new LlmClient(databases.postgres, config, transport);
+  await client.ledger.setup();
+  const reply = await client.complete(randomUUID(), "world-server-npc", [
+    { role: "user", content: "JSONで答える" },
+  ]);
+  expect(reply.model).toBe("meta/muse-ember");
+  const calls = await databases.postgres.query(
+    "SELECT request->'request'->>'model' AS model, charged_nano, response->>'rejection' AS rejection FROM llm_call WHERE budget_id=$1 ORDER BY charged_nano",
+    [config.LLM_BUDGET_ID],
+  );
+  expect(
+    calls.rows.map((r) => [r.model, Number(r.charged_nano), r.rejection]),
+  ).toEqual([
+    ["claude-haiku-5-5", 0, "local-npc-unavailable"],
+    ["meta/muse-ember", 2500, null],
+  ]);
+});
+
 test("担当NPCの順番待ちが上限を超えた判断は、専用モデルを待たずに切り替え先へ送る", async () => {
   const config = {
     ...environment(),

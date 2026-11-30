@@ -19,7 +19,7 @@ flowchart LR
     local -->|ある| where{"接続先があるか"}
     where -->|ある| npcModel["ローカルの専用モデル"]
     where -->|ない| apiModel["モデル名から決まるAPIの専用モデル"]
-    apiModel -->|順番待ちの超過| fallback
+    apiModel -->|接続失敗・HTTPエラー・受信断・順番待ちの超過| fallback
     local -->|ない| lower["下位モデル"]
     npcModel -->|接続失敗・HTTPエラー・受信断・入力長超過| fallback["切り替え先のモデル"]
     run --> submit["BotPlay.submit で確定"]
@@ -38,7 +38,7 @@ flowchart LR
 
 巡回は、実行予定が来た担当NPCを進行中のセッションごとに分ける。同じセッションの担当NPCは順に実行し、セッションの異なる担当NPCは同時に2体まで実行する。セッションにいない担当NPCは1体ずつ別の組として扱う。出現個体の手番は、これまでどおり担当NPCの前に1体ずつ処理する。判断の背景は [ADR-101](adr/ADR-101-parallel-npc-decisions.md) にある。[組分けと同時実行](../packages/server/src/runtime/bot-play.ts#L2534)
 
-モデルの振り分けは呼び出し名だけで決まる。`LLM_NPC_MODEL` があれば `world-server-npc` の呼び出しはすべて専用モデルへ送り、人物ごとの指定はない。専用モデルは、接続先（`LLM_NPC_BASE_URL`）があればそのサーバーへ、なければ切り替え先と同じくモデル名から決まるプロバイダーのAPIへ送る。APIの専用モデルが切り替え先へ移るのは順番待ちの超過だけで、APIの失敗では切り替えない。切り替え先（`LLM_NPC_FALLBACK_MODEL`）へ送るのは、専用モデルへの接続失敗、HTTPエラー、受信断、入力長超過のときだけで、同じ判断には一度だけ使う。切り替え先のプロバイダーはモデル名から決まり（料金を登録したモデルはその登録、それ以外は `claude-`・`gpt-` などの接頭辞）、そのプロバイダーのAPIキーで直接送る。推論も出力上限に含まれるので、切り替え先の出力上限は4,096トークンとする。[切り替え先の設定](../packages/server/src/llm/client.ts#L1038)専用モデルの失敗は0で精算して保存するので、同じ要求の再送でも切り替え先の結果を返す。担当NPCの判断は、順番待ちでも切り替える。同時に処理する担当NPCの数には上限があるので、実行予定から実行までの秒数が `LLM_NPC_MAX_WAIT_SECONDS` を超えた人物の判断は、専用モデルを待たずに切り替え先へ送る。未設定なら待つ。一度も動いていない人物と出現個体の手番は、待ちに数えない。[順番待ちの計測](../packages/server/src/runtime/bot-play.ts#L2562)・[順番待ちでの切り替え](../packages/server/src/llm/client.ts#L829)NPCの再依頼判定（`world-npc-recheck-request`）と発言の比較（`world-npc-history`）は別の呼び出し名で、専用モデルを使わない。[切り替え](../packages/server/src/llm/client.ts#L893)・[専用モデルの設定](../packages/server/src/llm/client.ts#L1012)・[失敗の判定](../packages/server/src/llm/client.ts#L1392)
+モデルの振り分けは呼び出し名だけで決まる。`LLM_NPC_MODEL` があれば `world-server-npc` の呼び出しはすべて専用モデルへ送り、人物ごとの指定はない。専用モデルは、接続先（`LLM_NPC_BASE_URL`）があればそのサーバーへ、なければ切り替え先と同じくモデル名から決まるプロバイダーのAPIへ送る。APIの専用モデルも、接続失敗・HTTPエラー・受信断のときは切り替え先へ送る。切り替え先（`LLM_NPC_FALLBACK_MODEL`）へ送るのは、専用モデルへの接続失敗、HTTPエラー、受信断、入力長超過のときだけで、同じ判断には一度だけ使う。切り替え先のプロバイダーはモデル名から決まり（料金を登録したモデルはその登録、それ以外は `claude-`・`gpt-` などの接頭辞）、そのプロバイダーのAPIキーで直接送る。推論も出力上限に含まれるので、切り替え先の出力上限は4,096トークンとする。[切り替え先の設定](../packages/server/src/llm/client.ts#L1042)専用モデルの失敗は0で精算して保存するので、同じ要求の再送でも切り替え先の結果を返す。担当NPCの判断は、順番待ちでも切り替える。同時に処理する担当NPCの数には上限があるので、実行予定から実行までの秒数が `LLM_NPC_MAX_WAIT_SECONDS` を超えた人物の判断は、専用モデルを待たずに切り替え先へ送る。未設定なら待つ。一度も動いていない人物と出現個体の手番は、待ちに数えない。[順番待ちの計測](../packages/server/src/runtime/bot-play.ts#L2562)・[順番待ちでの切り替え](../packages/server/src/llm/client.ts#L829)NPCの再依頼判定（`world-npc-recheck-request`）と発言の比較（`world-npc-history`）は別の呼び出し名で、専用モデルを使わない。[切り替え](../packages/server/src/llm/client.ts#L893)・[専用モデルの設定](../packages/server/src/llm/client.ts#L1016)・[失敗の判定](../packages/server/src/llm/client.ts#L1396)
 
 ## 2. 担当NPCが起こされるまで
 
