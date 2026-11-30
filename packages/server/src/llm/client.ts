@@ -819,13 +819,14 @@ export class LlmClient {
     const structured =
       /^(scene-|world-|initial-|narrative-inspection$|intent$)/.test(role);
     // 担当NPCと出現個体の手番は、専用モデルがあればそれを先に使う。
-    const localNpc =
-      role === "world-server-npc" && !!this.#baseEnvironment.LLM_NPC_MODEL;
-    const fallbackModel = localNpc
-      ? this.#baseEnvironment.LLM_NPC_FALLBACK_MODEL
-      : undefined;
+    // 専用モデルは、接続先があればローカルのサーバー、なければモデル名から決まるAPIへ送る。
+    const env = this.#baseEnvironment;
+    const npcModel =
+      (role === "world-server-npc" && env.LLM_NPC_MODEL) || undefined;
+    const localNpc = !!npcModel && !!env.LLM_NPC_BASE_URL;
+    const fallbackModel = npcModel ? env.LLM_NPC_FALLBACK_MODEL : undefined;
     // 順番待ちが上限を超えた判断は、専用モデルを待たずに切り替え先へ送る。
-    const maxWait = Number(this.#baseEnvironment.LLM_NPC_MAX_WAIT_SECONDS);
+    const maxWait = Number(env.LLM_NPC_MAX_WAIT_SECONDS);
     let usingFallback =
       !!fallbackModel && maxWait > 0 && (npcWait.getStore() ?? 0) > maxWait;
     for (let attempt = formatAttempts; attempt < 4; attempt++) {
@@ -874,7 +875,7 @@ export class LlmClient {
             diceAssembly ? "dice" : upper ? "resolution" : effortTarget,
             diceAssembly,
             localNpc && !fallback,
-            fallback,
+            fallback ?? (localNpc ? undefined : npcModel),
           );
         let response: SavedCompletion;
         try {
@@ -1007,7 +1008,11 @@ export class LlmClient {
       return (await this.ledger.reserve(id, cachedInput!.hash, 0, previous))!;
     }
     const env = this.#baseEnvironment;
-    const canFailOver = localNpc && !!env.LLM_NPC_FALLBACK_MODEL;
+    // 専用モデルの失敗は、ローカルでもAPIでも切り替え先へ回す。
+    const canFailOver =
+      role === "world-server-npc" &&
+      !!env.LLM_NPC_FALLBACK_MODEL &&
+      (localNpc || fallbackModel === env.LLM_NPC_MODEL);
     const npcModel = localNpc
       ? z.string().min(1).parse(env.LLM_NPC_MODEL)
       : undefined;
@@ -1389,7 +1394,7 @@ export class LlmClient {
             }).catch((error: unknown) => {
               if (canFailOver)
                 throw new LocalNpcUnavailable(
-                  "ローカルNPCモデルへの接続に失敗しました",
+                  "NPCの判断モデルへの接続に失敗しました",
                   { cause: error },
                 );
               throw error;
@@ -1426,8 +1431,8 @@ export class LlmClient {
                 await response.body?.cancel().catch(() => {});
                 throw new LocalNpcUnavailable(
                   contextRejection
-                    ? "ローカルNPCモデルの入力がコンテキスト上限を超えました"
-                    : `ローカルNPCモデルがHTTP ${response.status}を返しました`,
+                    ? "NPCの判断モデルの入力がコンテキスト上限を超えました"
+                    : `NPCの判断モデルがHTTP ${response.status}を返しました`,
                 );
               }
               const rejection = await this.ledger.reject(
@@ -1492,7 +1497,7 @@ export class LlmClient {
               if (error instanceof ResponseFormatError) throw error;
               if (canFailOver)
                 throw new LocalNpcUnavailable(
-                  "ローカルNPCモデルの応答を受信できませんでした",
+                  "NPCの判断モデルの応答を受信できませんでした",
                   { cause: error },
                 );
               if (error instanceof Error && error.message.includes("予約枠"))
