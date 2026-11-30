@@ -11,7 +11,6 @@ import {
 import {
   BudgetUnavailable,
   LlmClient,
-  npcActorScope,
   ResponseFormatError,
   llmApiKey,
 } from "@gestaloka/server/llm";
@@ -919,7 +918,6 @@ test.each(["http", "disconnect", "stream", "context"])(
   async (failure) => {
     const config = {
       ...environment(),
-      LLM_NPC_ACTORS: "world/actor",
       LLM_NPC_MODEL: "local-test",
       LLM_NPC_BASE_URL: "http://spark.test/v1",
       LLM_NPC_API_KEY: "local-only",
@@ -967,14 +965,10 @@ test.each(["http", "disconnect", "stream", "context"])(
     });
     const client = new LlmClient(databases.postgres, config, transport);
     await client.ledger.setup();
-    const ask = (actor: string, id: string, role = "world-server-npc") =>
-      npcActorScope.run(actor, () =>
-        client.complete(id, role, [{ role: "user", content: "JSONで答える" }]),
-      );
+    const ask = (id: string, role = "world-server-npc") =>
+      client.complete(id, role, [{ role: "user", content: "JSONで答える" }]);
     const id = randomUUID();
-    expect((await ask("world/actor", id)).model).toBe(
-      config.LLM_NPC_FALLBACK_MODEL,
-    );
+    expect((await ask(id)).model).toBe(config.LLM_NPC_FALLBACK_MODEL);
     const calls = await databases.postgres.query(
       "SELECT request->'request'->>'model' AS model, charged_nano, response FROM llm_call WHERE budget_id=$1 ORDER BY charged_nano",
       [config.LLM_BUDGET_ID],
@@ -989,15 +983,10 @@ test.each(["http", "disconnect", "stream", "context"])(
         diagnostic: { httpStatus: 400, message: localContextError },
       });
     offline = false;
-    expect((await ask("world/actor", id)).model).toBe(
-      config.LLM_NPC_FALLBACK_MODEL,
-    );
+    expect((await ask(id)).model).toBe(config.LLM_NPC_FALLBACK_MODEL);
     expect(transport).toHaveBeenCalledTimes(2);
-    expect((await ask("world/actor", randomUUID())).model).toBe("local-test");
-    expect((await ask("world/other", randomUUID())).model).toBe(
-      "deepseek-flash",
-    );
-    expect((await ask("world/actor", randomUUID(), "world-test")).model).toBe(
+    expect((await ask(randomUUID())).model).toBe("local-test");
+    expect((await ask(randomUUID(), "world-test")).model).toBe(
       "deepseek-flash",
     );
   },
@@ -1006,7 +995,6 @@ test.each(["http", "disconnect", "stream", "context"])(
 test("切り替え先がなくても専用モデルの入力長超過を0で精算し、受信断は未確定で残す", async () => {
   const config = {
     ...environment(),
-    LLM_NPC_ACTORS: "world/actor",
     LLM_NPC_MODEL: "local-test",
     LLM_NPC_BASE_URL: "http://spark.test/v1",
     LLM_NPC_API_KEY: "local-only",
@@ -1019,11 +1007,9 @@ test("切り替え先がなくても専用モデルの入力長超過を0で精�
   const client = new LlmClient(databases.postgres, config, transport);
   await client.ledger.setup();
   const ask = (id: string) =>
-    npcActorScope.run("world/actor", () =>
-      client.complete(id, "world-server-npc", [
-        { role: "user", content: "JSONで答える" },
-      ]),
-    );
+    client.complete(id, "world-server-npc", [
+      { role: "user", content: "JSONで答える" },
+    ]);
   const rejected = randomUUID();
   await expect(ask(rejected)).rejects.toThrow("コンテキスト上限");
   await expect(ask(rejected)).rejects.toThrow("コンテキスト上限");
