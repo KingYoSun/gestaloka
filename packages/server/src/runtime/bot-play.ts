@@ -661,7 +661,7 @@ type NpcChoice = {
   reportReadId?: string;
   completedGoal?: string;
   assignmentId: string;
-  turnKey: string | null;
+  turnKey?: string | null;
   endOnSuccess: boolean;
   memory: NpcMemory;
   orchestration?: NpcWork;
@@ -2585,18 +2585,18 @@ export class BotPlay {
       : undefined;
     if (deferred && !paused()) {
       const requestId = derivedId(
-        `npc-receive:${claim.assignment_id}:${deferred.id}:${claim.guidelines_version}`,
+        `npc-receive:${claim.assignment_id}:${deferred.id}:${claim.guidelines_version}:${claim.work_claim}`,
       );
       const decision = z.strictObject({ accept: z.boolean() });
       const read = (raw: string) => decision.parse(parseOutput(raw));
+      // 時間差の受領は手番によらないので、手番の鍵を照合しない。
       const choice: NpcChoice = {
         assignmentId: claim.assignment_id,
-        turnKey: current ? turnState(current).key : null,
         memory: {},
         endOnSuccess: false,
         orchestration: { claim, solo: false },
       };
-      await ExecutionBudget.run(
+      const received = await ExecutionBudget.run(
         this.pool,
         requestId,
         async () => {
@@ -2640,15 +2640,18 @@ export class BotPlay {
               },
               choice,
             );
+            return true;
           } catch (error) {
             if (!(error instanceof AccessError)) throw error;
             await this.npcWork.discard(claim, requestId, error.code);
+            return false;
           }
         },
         world.id,
         npc.user_id,
       );
-      return;
+      // 受領が拒否されても、本人の手番は続けて処理する。
+      if (received) return;
     }
     const peers =
       current?.data.members.filter(
@@ -3375,29 +3378,32 @@ export class BotPlay {
           // 上限到達や選択の拒否後は、追加の生成をせず受領を断るか手番を渡す。
           if (error instanceof ExecutionLimit) {
             await this.npcWork.discard(claim, requestId, "EXECUTION_LIMIT");
-          } else if (choice && error instanceof AccessError) {
-            await this.npcWork.discard(claim, requestId, error.code);
-            if (
-              error.code === "NPC_CHOICE_EXPIRED" ||
-              error.code === "NPC_CONTROLLER_CHANGED" ||
-              error.code === "NPC_WORK_CHANGED"
-            )
-              return;
           } else {
-            // 同じ手番で失敗が3回続いたら、選び直しを打ち切る。
-            const key = `${world_id}/${actor_id}`;
-            const turn = `${current.id}:${status.turn}:${status.receiving?.applicationId}`;
-            const failed = this.#npcFailures.get(key);
-            const count = failed?.turn === turn ? failed.count + 1 : 1;
-            this.#npcFailures.set(key, { turn, count });
-            if (error instanceof RuntimeStopped || count < 3) throw error;
-            console.error(
-              "サーバー担当NPCの手番を打ち切り",
-              world_id,
-              actor_id,
-              error,
-            );
-            await this.npcWork.discard(claim, requestId, "NPC_TURN_FAILED");
+            const rejected =
+              choice && error instanceof AccessError ? error.code : undefined;
+            if (rejected)
+              await this.npcWork.discard(claim, requestId, rejected);
+            if (
+              !rejected ||
+              rejected === "NPC_CHOICE_EXPIRED" ||
+              rejected === "NPC_CONTROLLER_CHANGED" ||
+              rejected === "NPC_WORK_CHANGED"
+            ) {
+              // 同じ手番で失敗が3回続いたら、選び直しを打ち切る。
+              const key = `${world_id}/${actor_id}`;
+              const turn = `${current.id}:${status.turn}:${status.receiving?.applicationId}`;
+              const failed = this.#npcFailures.get(key);
+              const count = failed?.turn === turn ? failed.count + 1 : 1;
+              this.#npcFailures.set(key, { turn, count });
+              if (error instanceof RuntimeStopped || count < 3) throw error;
+              console.error(
+                "サーバー担当NPCの手番を打ち切り",
+                world_id,
+                actor_id,
+                error,
+              );
+              await this.npcWork.discard(claim, requestId, "NPC_TURN_FAILED");
+            }
           }
           await this.#submitNpc(
             npc,
@@ -16432,7 +16438,8 @@ export class BotPlay {
       if (choice) {
         const active = await this.current(world, actor, db);
         if (
-          (active ? turnState(active).key : null) !== choice.turnKey ||
+          (choice.turnKey !== undefined &&
+            (active ? turnState(active).key : null) !== choice.turnKey) ||
           (choice.orchestration?.revision !== undefined &&
             (active?.data.wakeRevision ?? 0) !== choice.orchestration.revision)
         )
