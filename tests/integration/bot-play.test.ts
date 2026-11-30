@@ -28023,6 +28023,12 @@ test("探索は接続元からつながる既知の場所を判定に渡し、�
     const input = JSON.parse(String(messages[1]!.content));
     expect(input.neighbors).toContainEqual({ id: yard, label: "広場の裏庭" });
     expect(messages[0]!.content).toContain("sameAs");
+    // 処理した時刻は入力に含めない。応答を待てずに切れた要求の再送も同じ呼び出しになる。
+    expect(
+      input.changes.edges.filter(
+        (edge: { period: object }) => "from" in edge.period,
+      ),
+    ).toEqual([]);
     return answer(id, {
       sides: 6,
       thresholdBasis: "接続元から同じ庭を見渡せる。",
