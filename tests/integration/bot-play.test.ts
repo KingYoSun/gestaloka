@@ -8096,7 +8096,7 @@ test("使用した物品を別の言い方で指定しても同じIDから古い
   );
   const decide = vi
     .spyOn(model, "decide")
-    .mockImplementation(async (_id, role, state) => {
+    .mockImplementation(async (_id, role, state, questions) => {
       if (role !== "world-judgment-materials") return {};
       const { candidates } = state as {
         candidates: { key: string; evidence: unknown }[];
@@ -8104,15 +8104,13 @@ test("使用した物品を別の言い方で指定しても同じIDから古い
       const contents = JSON.stringify(candidates);
       expect(contents).toContain(decoy);
       expect(contents).toContain(performed);
-      return Object.fromEntries(
-        candidates.flatMap(({ key, evidence }) => {
-          const score = JSON.stringify(evidence).includes(performed) ? 0.55 : 0;
-          return [
-            [`r0${key}a`, score],
-            [`r0${key}e`, score],
-          ];
-        }),
+      const scores = Object.fromEntries(
+        Object.keys(questions).map((key) => [key, 0]),
       );
+      for (const { key, evidence } of candidates)
+        if (JSON.stringify(evidence).includes(performed))
+          scores[`r0${key}a`] = scores[`r0${key}e`] = 0.55;
+      return scores;
     });
 
   const rephrased = "声を整えるため服薬する";
@@ -10264,29 +10262,29 @@ test.each(["generate", "oppose"] as const)(
           candidates: {
             key: string;
             kind: string;
-            evidence: { id?: string } | string;
-            material?: { id: string };
+            evidence: { id?: string; basis?: unknown };
+            basisKeys?: { basis?: string };
             holdingPaths?: unknown;
           }[];
         };
         const scores = new Map<string, number>();
         for (const row of candidates) {
-          const itemId =
-            typeof row.evidence === "string"
-              ? row.material?.id
-              : row.evidence?.id;
-          if (itemId !== item.id) continue;
-          kinds.push(row.kind);
+          if (row.evidence.id !== item.id) continue;
           expect(row.holdingPaths).toEqual({
             holder: { id: f.place, label: "広場" },
             registeredUsers: [actor],
           });
-          const score = row.kind === "basis" && type === "oppose" ? 0.5 : 0.55;
-          if (row.kind === "basis") expect(row.evidence).toBe(excerpt);
-          for (const suffix of ["a", "e"]) {
-            const key = `r0${row.key}${suffix}`;
-            expect(questions).toHaveProperty(key);
-            scores.set(key, score);
+          expect(row.evidence.basis).toBe(excerpt);
+          for (const [kind, key] of [
+            [row.kind, row.key],
+            ["basis", row.basisKeys?.basis],
+          ]) {
+            kinds.push(kind!);
+            const score = kind === "basis" && type === "oppose" ? 0.5 : 0.55;
+            for (const suffix of ["a", "e"]) {
+              expect(questions).toHaveProperty(`r0${key}${suffix}`);
+              scores.set(`r0${key}${suffix}`, score);
+            }
           }
         }
         return Object.fromEntries(
