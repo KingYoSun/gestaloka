@@ -141,6 +141,7 @@ export class McpAuthorization {
       "creationPolicy.put",
       "npcs.decidePromotion",
       "reports.list",
+      "reports.put",
       "activity.read",
       "stories.list",
       "stories.read",

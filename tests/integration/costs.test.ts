@@ -84,6 +84,7 @@ test.each([
   { provider: "anthropic", structured: false },
   { provider: "anthropic", structured: true },
   { provider: "gemini", structured: false },
+  { provider: "openrouter", structured: false },
 ])(
   "$provider / 構造化入力=$structured: 非課金のHTTP 400は全体・世界の予約を解除し、拒否を保存して再送しない",
   async ({ provider, structured }) => {
@@ -95,26 +96,34 @@ test.each([
         LLM_PROVIDER: provider,
         LLM_MODEL: `test-${provider}`,
         GEMINI_API_KEY: "private-key",
+        OPENROUTER_API_KEY: "private-key",
       },
       rejection =
-        provider === "anthropic"
+        provider === "openrouter"
           ? {
-              type: "error",
               error: {
-                type: "invalid_request_error",
-                message: "Schema is too large",
+                message: "The total text input size exceeds 8 MB",
+                code: 400,
               },
-              request_id: "rejected-request",
             }
-          : [
-              {
+          : provider === "anthropic"
+            ? {
+                type: "error",
                 error: {
-                  code: 400,
-                  message: "Please pass a valid API key",
-                  status: "INVALID_ARGUMENT",
+                  type: "invalid_request_error",
+                  message: "Schema is too large",
                 },
-              },
-            ],
+                request_id: "rejected-request",
+              }
+            : [
+                {
+                  error: {
+                    code: 400,
+                    message: "Please pass a valid API key",
+                    status: "INVALID_ARGUMENT",
+                  },
+                },
+              ],
       input = [
         {
           role: "user" as const,

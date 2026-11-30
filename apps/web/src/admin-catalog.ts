@@ -61,6 +61,7 @@ export const operations = {
     "報告・感想",
     {
       "reports.list": "プレイヤーからの報告・感想",
+      "reports.put": "報告にIssue番号・運営者の決定を記録",
       "activity.read": "通常手番で活動したアカウントと生成GMの利用",
       "notices.send": "プレイヤーへお知らせを送る",
       "reportPolicy.read": "報告・感想の送信枠",

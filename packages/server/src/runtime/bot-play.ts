@@ -30,7 +30,6 @@ import {
   unrolledReasons,
 } from "./play-dice-messages.js";
 import { ModelCallInProgress, ResponseFormatError } from "../llm/budget.js";
-import { npcActorScope } from "../llm/client.js";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type pg from "pg";
@@ -951,6 +950,13 @@ const omit = (value: Record<string, unknown>, keys: string[]) =>
   Object.fromEntries(
     Object.entries(value).filter(([key]) => !keys.includes(key)),
   );
+// 実行記録の結果から、今の手番の状態と重なる項目を外す。1件は1手番の字数の上限まで。
+const recentResult = (result: Record<string, unknown>, status: object) => {
+  const shown = omit(result, Object.keys(status));
+  return JSON.stringify(shown).length > turnTextLimit
+    ? { truncated: true }
+    : shown;
+};
 const compactRecord = (record: unknown) => {
   const { payload, ...row } = record as { payload?: Record<string, unknown> };
   if (!payload) return record;
@@ -2474,9 +2480,7 @@ export class BotPlay {
       if (!claim) continue;
       let retry = false;
       try {
-        await npcActorScope.run(`${claim.world_id}/${claim.actor_id}`, () =>
-          this.#runNpc(claim, paused),
-        );
+        await this.#runNpc(claim, paused);
       } catch (error) {
         retry = true;
         if (error instanceof RuntimeStopped && error.code === "MAINTENANCE")
@@ -3166,7 +3170,9 @@ export class BotPlay {
                           at,
                           thisTurn: turn === guard.turnKey,
                           input: omit(input, ["requestId"]),
-                          ...(result ? { result } : { rejected: outcome.code }),
+                          ...(result
+                            ? { result: recentResult(result, status) }
+                            : { rejected: outcome.code }),
                         }))
                         .reverse(),
                       completedWork: completed && {

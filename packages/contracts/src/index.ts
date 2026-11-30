@@ -1425,9 +1425,21 @@ export const Operation = z.discriminatedUnion("operation", [
     .object({
       operation: z.literal("reports.list"),
       worldId: z.uuid(),
+      handled: z
+        .boolean()
+        .optional()
+        .describe("Issue番号または運営者の決定を記録した報告が対応済み"),
       before: z.uuid().optional(),
     })
     .strict(),
+  z.strictObject({
+    operation: z.literal("reports.put"),
+    worldId: z.uuid(),
+    reportId: z.uuid(),
+    issueNumber: z.int().positive().max(2147483647).optional(),
+    decision: z.string().trim().min(1).optional(),
+    reason: operationReason,
+  }),
   z
     .object({ operation: z.literal("stories.list"), ...StoryListQuery.shape })
     .strict(),
@@ -1510,6 +1522,10 @@ export const Operation = z.discriminatedUnion("operation", [
     taskId: z.uuid().optional(),
     kind: NpcTaskKind.optional(),
     state: NpcTaskState.optional(),
+    humanDecisionPending: z
+      .literal(true)
+      .optional()
+      .describe("人間の運営者の決定を待つ相談だけを返す"),
     after: z.uuid().optional(),
     stepsBefore: z
       .strictObject({ at: z.iso.datetime(), id: z.uuid() })

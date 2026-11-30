@@ -144,7 +144,7 @@ export function Watch({ id, actorId }: { id: string; actorId: string }) {
     query.error || !query.data ? "観戦" : `「${query.data.name}」の観戦`;
   if (!query.error && query.data?.scene)
     return (
-      <main className="page play-page watch-page">
+      <main className="page play-page">
         <section className="play-layout" aria-label="セッション">
           <SpectatorLog
             key={query.data.scene.id}

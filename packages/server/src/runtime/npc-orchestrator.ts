@@ -16,6 +16,7 @@ import {
 import { z } from "zod";
 import { AccessError } from "../http/access.js";
 import { derivedId } from "../world/model.js";
+import { operatorDecision } from "./operator-decision.js";
 
 type Db = Pick<pg.Pool, "query">;
 type MemoryChange = z.infer<typeof NpcMemoryChoice>;
@@ -57,6 +58,7 @@ export type NpcTaskRow = {
   wait: Wait | null;
   evidence: object | null;
   order_record: OrderRecord | null;
+  decision_id: string | null;
 };
 export type NpcScope = { world_id: string; actor_id: string };
 export type NpcClaim = NpcScope & {
@@ -83,6 +85,7 @@ type TaskFilter = {
   taskId?: string | undefined;
   kind?: Kind | undefined;
   state?: State | undefined;
+  humanDecisionPending?: true | undefined;
   after?: string | undefined;
   stepsBefore?: { at: string; id: string } | undefined;
 };
@@ -186,6 +189,9 @@ export class NpcOrchestrator {
       );
       CREATE INDEX IF NOT EXISTS npc_task_owner ON npc_task(world_id,actor_id,id);
       ALTER TABLE npc_task ADD COLUMN IF NOT EXISTS order_record jsonb;
+      ALTER TABLE npc_task ADD COLUMN IF NOT EXISTS decision_id uuid REFERENCES operator_decision(id);
+      CREATE INDEX IF NOT EXISTS npc_task_human_pending ON npc_task(world_id,id)
+        WHERE state='waiting' AND decision_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS npc_order_customer ON npc_task(world_id,actor_id,counterpart_id,(order_record->>'acceptedAt') DESC,id)
         WHERE order_record IS NOT NULL;
       CREATE INDEX IF NOT EXISTS npc_order_product ON npc_task(world_id,actor_id,counterpart_id,(proof->>'label'),(order_record->>'acceptedAt') DESC,id)
@@ -397,10 +403,11 @@ export class NpcOrchestrator {
   }
 
   async list(db: Db, q: TaskFilter) {
-    const { rows } = await db.query<NpcTaskRow>(
-      `SELECT * FROM npc_task WHERE world_id=$1 AND ($2::uuid IS NULL OR actor_id=$2)
+    const { rows } = await db.query<NpcTaskRow & { decision: unknown }>(
+      `SELECT t.*, ${operatorDecision} AS decision FROM npc_task t WHERE world_id=$1 AND ($2::uuid IS NULL OR actor_id=$2)
        AND ($3::uuid IS NULL OR id=$3) AND ($4::text IS NULL OR kind=$4)
-       AND ($5::text IS NULL OR state=$5) AND ($6::uuid IS NULL OR id>$6) ORDER BY id LIMIT 51`,
+       AND ($5::text IS NULL OR state=$5) AND ($6::uuid IS NULL OR id>$6)
+       ${q.humanDecisionPending ? "AND state='waiting' AND decision_id IS NOT NULL" : ""} ORDER BY id LIMIT 51`,
       [
         q.worldId,
         q.actorId ?? null,
@@ -422,7 +429,9 @@ export class NpcOrchestrator {
           ).rows
         : undefined;
     return {
-      items: rows.slice(0, 50).map(taskView),
+      items: rows
+        .slice(0, 50)
+        .map((row) => ({ ...taskView(row), decision: row.decision })),
       next: rows[50] ? rows[49]!.id : null,
       ...(steps && {
         steps: steps.slice(0, 50),
@@ -555,7 +564,10 @@ export class NpcOrchestrator {
       taskId = task.id;
       if (task.state === "completed" || task.state === "cancelled")
         conflict("終了済みのタスクです");
-      const edit = command.managementRequestId;
+      const edit =
+        "managementRequestId" in command
+          ? command.managementRequestId
+          : undefined;
       if (
         edit &&
         !(
@@ -566,9 +578,33 @@ export class NpcOrchestrator {
         ).rowCount
       )
         conflict("この世界で確定した管理修正の要求IDを指定してください");
-      if (command.action === "answer") {
+      if (command.action === "escalate") {
+        if (
+          task.kind !== "consultation" ||
+          task.state !== "waiting" ||
+          task.decision_id
+        )
+          conflict("人間にまだ回していない未回答の相談を指定してください");
+        await db.query(
+          "INSERT INTO operator_decision(id,requested_by,question) VALUES($1,$2,$3)",
+          [request, administrator, command.question],
+        );
+        await db.query(
+          "UPDATE npc_task SET decision_id=$2,version=version+1,notice_at=NULL WHERE id=$1",
+          [task.id, request],
+        );
+      } else if (command.action === "answer") {
         if (task.kind !== "consultation")
           conflict("未回答の相談を指定してください");
+        if ((command.decisionId ?? null) !== task.decision_id)
+          conflict(
+            "人間の判断待ちの相談は、決定を確認して対応する記録IDを指定してください",
+          );
+        if (task.decision_id)
+          await db.query(
+            "UPDATE operator_decision SET answer=$2,decided_by=$3,decided_at=now() WHERE id=$1",
+            [task.decision_id, command.answer, administrator],
+          );
         const evidence = {
           answer: command.answer,
           requestId: request,
@@ -1108,7 +1144,8 @@ export class NpcOrchestrator {
           succeeded,
           ...(change?.action === "progress" && { note: change.note }),
         },
-        result,
+        // 終了した場面の全記録は、実行記録に残さない。
+        { ...result, result: undefined },
       ],
     );
     await NpcOrchestrator.wake(db, scope.world_id, [scope.actor_id]);
