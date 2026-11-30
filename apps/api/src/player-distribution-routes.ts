@@ -1,5 +1,6 @@
-import { readFile } from "node:fs/promises";
-import { basename } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { link, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { micromark } from "micromark";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
@@ -87,10 +88,51 @@ export async function playerCliRelease() {
   }
 }
 
+export async function registerPlayerCliRelease(
+  directory: string,
+  release: z.infer<typeof PlayerCliRelease>,
+  bytes: Buffer,
+) {
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  if (hash !== release.sha256 || bytes.length !== release.sizeBytes)
+    throw new Error(`CLI ${release.version} の配布物と公開情報が一致しません`);
+  await mkdir(directory, { recursive: true });
+  const receipt = join(
+    directory,
+    encodeURIComponent(release.version) + ".sha256",
+  );
+  const staged = join(directory, randomUUID() + ".tmp");
+  await writeFile(staged, hash, { flag: "wx" });
+  try {
+    // Both API slots may start together. A complete receipt becomes visible once.
+    await link(staged, receipt);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    if ((await readFile(receipt, "utf8")) !== hash)
+      throw new Error(
+        `CLI ${release.version} は別の配布物で登録済みです。版番号を上げてください`,
+        { cause: error },
+      );
+  } finally {
+    await unlink(staged);
+  }
+}
+
+async function publishedPackage(directory: string) {
+  const release = await playerCliRelease();
+  const bytes = await readFile(new URL(basename(release.downloadUrl), root));
+  await registerPlayerCliRelease(directory, release, bytes);
+  return { release, bytes };
+}
+
 export async function playerDistributionRoutes(
   instance: FastifyInstance,
   backups?: BackupReader,
 ) {
+  const published = process.env.PLAYER_CLI_RELEASE_REGISTRY
+    ? await publishedPackage(process.env.PLAYER_CLI_RELEASE_REGISTRY)
+    : undefined;
+  const latest = () => published?.release ?? playerCliRelease();
   const app = instance.withTypeProvider<ZodTypeProvider>();
   app.get(
     "/api/player-cli/",
@@ -132,7 +174,7 @@ export async function playerDistributionRoutes(
       },
     },
     async (request, reply) => {
-      const current = await playerCliRelease();
+      const current = await latest();
       if (request.params.version !== current.version)
         return reply
           .header("Cache-Control", "no-store")
@@ -150,7 +192,7 @@ export async function playerDistributionRoutes(
     },
     async (_request, reply) => {
       reply.header("Cache-Control", "no-store");
-      return playerCliRelease();
+      return latest();
     },
   );
   app.get<{ Params: { filename: string } }>(
@@ -159,7 +201,7 @@ export async function playerDistributionRoutes(
       schema: { hide: true },
     },
     async (request, reply) => {
-      const current = await playerCliRelease();
+      const current = await latest();
       const filename = basename(current.downloadUrl);
       if (request.params.filename !== filename)
         throw new AccessError(
@@ -170,7 +212,7 @@ export async function playerDistributionRoutes(
       return reply
         .type("application/gzip")
         .header("Content-Disposition", `attachment; filename="${filename}"`)
-        .send(await readFile(new URL(filename, root)));
+        .send(published?.bytes ?? (await readFile(new URL(filename, root))));
     },
   );
 }

@@ -3003,10 +3003,20 @@ export class BotPlay {
             // Previously saved completions contain only the command.
             const plan = operations.read(value);
             if (plan?.readItem) return { plan, updates };
-            const action = commands.parse({
-              ...(plan?.action ?? (value as object)),
-              requestId,
-            });
+            const input = plan?.action ?? value;
+            const command = "command" in input ? input.command : undefined;
+            const schema = commands.options.find(
+              (option) => option.shape.command.safeParse(command).success,
+            );
+            if (!schema)
+              throw new z.ZodError([
+                {
+                  code: "custom",
+                  path: ["args", "action", "command"],
+                  message: "この手番で選べるコマンド名を指定してください",
+                },
+              ]);
+            const action = schema.parse({ ...input, requestId });
             const execution = bindOrderStep(selected, action, self.material);
             const task = execution?.task ?? plan?.task;
             return {
@@ -3155,6 +3165,13 @@ export class BotPlay {
           const replyOperations = operations.availableOperations.filter(
             (op) => op.name === "report_order" || op.name === "handoff_order",
           );
+          // 返答用の操作以外を選んだ応答は、通常の手番の選択へ進める。
+          const repliesToOrder = (raw: string) => {
+            const { operation } = z
+              .object({ operation: z.string() })
+              .parse(parseOutput(raw));
+            return replyOperations.some((op) => op.name === operation);
+          };
           const orderReply = customerTurn
             ? await this.#ask(
                 derivedId(`${requestId}:order-reply`),
@@ -3185,25 +3202,11 @@ export class BotPlay {
                   },
                 ],
                 "default",
-                (raw) => {
-                  const value = z
-                    .object({ operation: z.string() })
-                    .parse(parseOutput(raw));
-                  if (value.operation === "ordinary_turn") return value;
-                  if (
-                    !replyOperations.some((op) => op.name === value.operation)
-                  )
-                    throw new Error("注文への応答か通常の手番を選んでください");
-                  return readChoice(raw);
-                },
+                (raw) => repliesToOrder(raw) && readChoice(raw),
               )
             : undefined;
           const completion =
-            orderReply &&
-            z
-              .object({ operation: z.string() })
-              .parse(parseOutput(orderReply.content)).operation !==
-              "ordinary_turn"
+            orderReply && repliesToOrder(orderReply.content)
               ? orderReply
               : await this.#ask(
                   derivedId(`${requestId}:choice`),

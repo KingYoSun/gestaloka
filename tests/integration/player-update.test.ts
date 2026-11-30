@@ -7,8 +7,45 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { expect, test } from "vitest";
 import { registerPlayerCliVersion } from "../../apps/api/src/player-cli-version.js";
+import { registerPlayerCliRelease } from "../../apps/api/src/player-distribution-routes.js";
 
 const exec = promisify(execFile);
+test("同じ版の異なる配布物は同時公開でも片方だけを登録し、後の版を公開しても記録を維持する", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "gestaloka-releases-"));
+  const register = (version: string, content: string, digestOf = content) =>
+    registerPlayerCliRelease(
+      directory,
+      {
+        version,
+        node: "^24.22.1",
+        downloadUrl: "/cli.tgz",
+        setupUrl: "/setup",
+        sha256: createHash("sha256").update(digestOf).digest("hex"),
+        sizeBytes: Buffer.byteLength(content),
+      },
+      Buffer.from(content),
+    );
+  try {
+    await expect(register("2.0.45", "A", "B")).rejects.toThrow(
+      "公開情報が一致しません",
+    );
+    const results = await Promise.allSettled(
+      ["A", "B"].map((content) => register("2.0.45", content)),
+    );
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const [winner, other] =
+      results[0]!.status === "fulfilled"
+        ? (["A", "B"] as const)
+        : (["B", "A"] as const);
+    await register("2.0.46", other);
+    await register("2.0.45", winner);
+    await expect(register("2.0.45", other)).rejects.toThrow(
+      "版番号を上げてください",
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 test("次のメジャーの公開で旧端末を止め、同じ起動先から更新してプレイを再開する", async () => {
   const app = Fastify(),
     tmp = await mkdtemp(join(tmpdir(), "gestaloka-major-")),
