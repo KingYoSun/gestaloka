@@ -24373,6 +24373,84 @@ test.each(tradeCases)("対面交換 $controller $series", async (variant) => {
   ).toBe(true);
 });
 
+test("サーバー担当NPCの形式修正は選んだコマンドの不備だけを伝える", async () => {
+  const f = await fixture();
+  const npc = f.actors[1]!;
+  await f.send(0, { command: "contact", targetId: npc });
+  await giveTurn(f, 1);
+  await auth.operations.execute(
+    (await auth.person()).id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: npc,
+      controller: "server",
+      reason: "隔離試験の担当を切り替える",
+    },
+    { players: access.players },
+  );
+  const choices = [
+    { type: "say", text: "入口で待つ" },
+    { command: "say", text: 42 },
+    { command: "say", text: "入口で待つ" },
+  ].map((action) => ({
+    operation: "world_command",
+    args: { goal: null, endOnSuccess: false, action },
+  }));
+  const requests: { messages: { content: string }[]; max_tokens: number }[] =
+    [];
+  const model = new LlmClient(
+    isolated.databases.postgres,
+    {
+      ...modelEnvironment(randomUUID()),
+      LLM_NPC_ACTORS: `${f.world}/${npc}`,
+      LLM_NPC_BASE_URL: "http://spark.test/v1",
+      LLM_NPC_MODEL: "local-test",
+      LLM_NPC_API_KEY: "local-only",
+    },
+    async (_url, init) => {
+      const request = JSON.parse(String(init!.body));
+      const choice = choices[requests.length];
+      requests.push(request);
+      return Response.json({
+        id: randomUUID(),
+        model: request.model,
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { content: JSON.stringify(choice) },
+          },
+        ],
+        usage: {
+          prompt_tokens: 55810,
+          completion_tokens: 40,
+          total_tokens: 55850,
+        },
+      });
+    },
+  );
+  await model.ledger.setup();
+  f.calls.mockImplementation((...args) => model.complete(...args));
+  await access.botPlay.tickNpcs(f.world);
+
+  expect(requests).toHaveLength(3);
+  const original = requests[0]!.messages;
+  const repairs = requests.slice(1).map(({ messages, max_tokens }) => {
+    expect(messages.slice(0, original.length)).toEqual(original);
+    const added = messages.slice(original.length);
+    // Count every added byte against the remaining input budget of a
+    // 55,810-token fixture, including both chat messages and their framing.
+    expect(
+      55810 + Buffer.byteLength(JSON.stringify(added)) + max_tokens,
+    ).toBeLessThan(65536);
+    return JSON.parse(added[1]!.content).validationErrors;
+  });
+  expect(repairs[0]).toContain("args.action.command");
+  expect(repairs[1]).toContain("text");
+  for (const repair of repairs) expect(repair).not.toContain("invalid_union");
+});
+
 test("サーバー担当NPCは断られた選択を問い直さず、受領判断中は返答と一度のコメントだけを選べる", async () => {
   const f = await fixture();
   const npc = f.actors[1]!;

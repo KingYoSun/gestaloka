@@ -900,7 +900,21 @@ test.each([
 );
 beforeAll(() => databases.verify());
 
-test.each(["http", "disconnect", "stream"])(
+const localContextError =
+  "This model's maximum context length is 65536 tokens. However, you requested 1536 output tokens and your prompt contains at least 64500 input tokens.";
+const localContextResponse = () =>
+  Response.json(
+    {
+      error: {
+        message: localContextError,
+        param: "input_tokens",
+        type: "BadRequestError",
+      },
+    },
+    { status: 400 },
+  );
+
+test.each(["http", "disconnect", "stream", "context"])(
   "ローカルNPCの%s障害を精算し、同じ判断には一度だけMuse Emberを使う",
   async (failure) => {
     const config = {
@@ -920,6 +934,7 @@ test.each(["http", "disconnect", "stream"])(
         expect(String(url)).toBe(config.LLM_NPC_BASE_URL + "/chat/completions");
         expect(key).toBe("Bearer local-only");
         if (offline) {
+          if (failure === "context") return localContextResponse();
           if (failure === "http") return new Response(null, { status: 503 });
           if (failure === "stream")
             return new Response(
@@ -961,13 +976,18 @@ test.each(["http", "disconnect", "stream"])(
       config.LLM_NPC_FALLBACK_MODEL,
     );
     const calls = await databases.postgres.query(
-      "SELECT request->'request'->>'model' AS model, charged_nano FROM llm_call WHERE budget_id=$1 ORDER BY charged_nano",
+      "SELECT request->'request'->>'model' AS model, charged_nano, response FROM llm_call WHERE budget_id=$1 ORDER BY charged_nano",
       [config.LLM_BUDGET_ID],
     );
     expect(calls.rows.map((r) => [r.model, Number(r.charged_nano)])).toEqual([
       ["local-test", 0],
       ["meta/muse-ember", 2500],
     ]);
+    if (failure === "context")
+      expect(calls.rows[0]?.response).toMatchObject({
+        rejection: "local-npc-unavailable",
+        diagnostic: { httpStatus: 400, message: localContextError },
+      });
     offline = false;
     expect((await ask("world/actor", id)).model).toBe(
       config.LLM_NPC_FALLBACK_MODEL,
@@ -982,6 +1002,53 @@ test.each(["http", "disconnect", "stream"])(
     );
   },
 );
+
+test("切り替え先がなくても専用モデルの入力長超過を0で精算し、受信断は未確定で残す", async () => {
+  const config = {
+    ...environment(),
+    LLM_NPC_ACTORS: "world/actor",
+    LLM_NPC_MODEL: "local-test",
+    LLM_NPC_BASE_URL: "http://spark.test/v1",
+    LLM_NPC_API_KEY: "local-only",
+    LLM_NPC_FALLBACK_MODEL: "",
+  };
+  const transport = vi
+    .fn<typeof fetch>()
+    .mockImplementationOnce(async () => localContextResponse())
+    .mockRejectedValueOnce(new TypeError("connection reset"));
+  const client = new LlmClient(databases.postgres, config, transport);
+  await client.ledger.setup();
+  const ask = (id: string) =>
+    npcActorScope.run("world/actor", () =>
+      client.complete(id, "world-server-npc", [
+        { role: "user", content: "JSONで答える" },
+      ]),
+    );
+  const rejected = randomUUID();
+  await expect(ask(rejected)).rejects.toThrow("コンテキスト上限");
+  await expect(ask(rejected)).rejects.toThrow("コンテキスト上限");
+  const interrupted = randomUUID();
+  await expect(ask(interrupted)).rejects.toThrow("connection reset");
+  expect(transport).toHaveBeenCalledTimes(2);
+  const { rows } = await databases.postgres.query(
+    "SELECT id, state, delivery, charged_nano, response FROM llm_call WHERE budget_id=$1",
+    [config.LLM_BUDGET_ID],
+  );
+  expect(rows.find((row) => row.id === rejected)).toMatchObject({
+    state: "complete",
+    charged_nano: "0",
+    response: {
+      httpStatus: 400,
+      rejection: "local-npc-unavailable",
+      diagnostic: { httpStatus: 400, message: localContextError },
+    },
+  });
+  expect(rows.find((row) => row.id === interrupted)).toMatchObject({
+    state: "pending",
+    delivery: "unknown",
+    charged_nano: null,
+  });
+});
 
 test.each([
   "complete",

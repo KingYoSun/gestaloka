@@ -3003,10 +3003,20 @@ export class BotPlay {
             // Previously saved completions contain only the command.
             const plan = operations.read(value);
             if (plan?.readItem) return { plan, updates };
-            const action = commands.parse({
-              ...(plan?.action ?? (value as object)),
-              requestId,
-            });
+            const input = plan?.action ?? value;
+            const command = "command" in input ? input.command : undefined;
+            const schema = commands.options.find(
+              (option) => option.shape.command.safeParse(command).success,
+            );
+            if (!schema)
+              throw new z.ZodError([
+                {
+                  code: "custom",
+                  path: ["args", "action", "command"],
+                  message: "この手番で選べるコマンド名を指定してください",
+                },
+              ]);
+            const action = schema.parse({ ...input, requestId });
             const execution = bindOrderStep(selected, action, self.material);
             const task = execution?.task ?? plan?.task;
             return {
