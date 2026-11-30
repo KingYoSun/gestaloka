@@ -11573,10 +11573,17 @@ test("同じ手番で失敗した申請の出し直しは、判断モデルが�
   expect(
     await f.store.context(f.graph).node(changes.nodes[0]!.id),
   ).toBeUndefined();
-  expect(JSON.parse(String(decisions.mock.calls[0]![1]!.body)).state).toEqual({
-    failed: ["通らない作成"],
+  // 前回の判定理由を、成否を左右した条件として判断モデルへ渡す。
+  const { state, questions } = JSON.parse(
+    String(decisions.mock.calls[0]![1]!.body),
+  );
+  expect(state).toEqual({
+    failed: [
+      { text: "通らない作成", judgment: ["細工に必要な支えが足りない。"] },
+    ],
     current: "言い回しを変えた通らない作成",
   });
+  expect(questions.f0.instructions).toContain("手段・道具・作用する部位");
   // 費用は判断APIが報告した額で台帳に載る。
   expect(
     (
@@ -11604,7 +11611,9 @@ test("同じ手番で失敗した申請の出し直しは、判断モデルが�
     roll: 9,
   });
   expect(
-    JSON.parse(String(decisions.mock.lastCall![1]!.body)).state.failed,
+    JSON.parse(String(decisions.mock.lastCall![1]!.body)).state.failed.map(
+      ({ text }: { text: string }) => text,
+    ),
   ).toEqual(["別の作成", "通らない作成"]);
   status = 500;
   expect(await attempt("さらに別の作成")).not.toHaveProperty("repeated");
