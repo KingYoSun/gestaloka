@@ -3497,19 +3497,20 @@ export class BotPlay {
           await this.#submitNpc(npc, command, choice);
         } catch (error) {
           // 上限到達や選択の拒否後は、追加の生成をせず受領を断るか手番を渡す。
+          const rejected =
+            choice && error instanceof AccessError ? error.code : undefined;
+          // 担当・指針・手番の変化による拒否と判断の失敗は、選び直しの対象にする。
+          const retried =
+            !rejected ||
+            rejected === "NPC_CHOICE_EXPIRED" ||
+            rejected === "NPC_CONTROLLER_CHANGED" ||
+            rejected === "NPC_WORK_CHANGED";
           if (error instanceof ExecutionLimit) {
             await this.npcWork.discard(claim, requestId, "EXECUTION_LIMIT");
           } else {
-            const rejected =
-              choice && error instanceof AccessError ? error.code : undefined;
             if (rejected)
               await this.npcWork.discard(claim, requestId, rejected);
-            if (
-              !rejected ||
-              rejected === "NPC_CHOICE_EXPIRED" ||
-              rejected === "NPC_CONTROLLER_CHANGED" ||
-              rejected === "NPC_WORK_CHANGED"
-            ) {
+            if (retried) {
               // 同じ手番で失敗が3回続いたら、選び直しを打ち切る。
               const key = `${world_id}/${actor_id}`;
               const turn = `${current.id}:${status.turn}:${status.receiving?.applicationId}`;
@@ -3526,6 +3527,11 @@ export class BotPlay {
               await this.npcWork.discard(claim, requestId, "NPC_TURN_FAILED");
             }
           }
+          // ゲームの規則で断られた操作に添えた相手・時刻の待機は、手番を渡しても残す。
+          const kept =
+            retried || status.receiving
+              ? undefined
+              : choice?.orchestration?.updates?.task;
           await this.#submitNpc(
             npc,
             {
@@ -3542,7 +3548,11 @@ export class BotPlay {
               ...guard,
               endOnSuccess: false,
               memory: choice?.memory ?? {},
-              orchestration,
+              orchestration:
+                kept?.action === "progress" &&
+                (kept.wait?.kind === "contact" || kept.wait?.kind === "time")
+                  ? { ...orchestration, updates: { task: kept } }
+                  : orchestration,
             },
           );
         }

@@ -90,6 +90,14 @@ type TaskFilter = {
   stepsBefore?: { at: string; id: string } | undefined;
 };
 type Result = Record<string, unknown>;
+// 単独作業で進捗が確定しなかった用件は、相手がいればその相手に会うまで待つ。
+const stalled = (
+  task: Pick<NpcTaskRow, "counterpart_id">,
+  reason = "次に動ける条件を確認してください",
+): Wait =>
+  task.counterpart_id
+    ? { kind: "contact", id: task.counterpart_id }
+    : { kind: "manual", reason };
 const conflict = (message: string): never => {
   throw new AccessError(409, "NPC_WORK_CHANGED", message);
 };
@@ -1075,14 +1083,11 @@ export class NpcOrchestrator {
         (!succeeded || command === "finish" || command === "end-turn");
       const condition =
         wait ??
-        (unverified || idle
-          ? {
-              kind: "manual" as const,
-              reason: unverified
-                ? "完了の根拠を確認してください"
-                : "次に動ける条件を確認してください",
-            }
-          : undefined);
+        (unverified
+          ? { kind: "manual" as const, reason: "完了の根拠を確認してください" }
+          : idle
+            ? stalled(selected)
+            : undefined);
       // 待つ相手がこの操作の後に同席していれば、会えたものとして続ける。
       const met =
         condition?.kind === "contact" &&
@@ -1130,7 +1135,7 @@ export class NpcOrchestrator {
         ? { kind: "receipt", id: requestId }
         : arrival
           ? { kind: "arrival", id: requestId }
-          : { kind: "manual", reason: "次に動ける条件を確認してください" };
+          : stalled(selected);
       await this.#progress(db, selected, "waiting", wait, evidence);
     }
     const memory = updates?.remember;
@@ -1250,7 +1255,16 @@ export class NpcOrchestrator {
   }
 
   async block(work: NpcWork, reason: string) {
-    if (work.task && work.solo) {
+    const task =
+      work.solo &&
+      work.task &&
+      (
+        await this.pool.query<Pick<NpcTaskRow, "counterpart_id">>(
+          "SELECT counterpart_id FROM npc_task WHERE id=$1",
+          [work.task.id],
+        )
+      ).rows[0];
+    if (work.task && task) {
       await this.pool.query(
         `UPDATE npc_task t SET state='waiting',wait=$4,version=version+1
          WHERE t.id=$1 AND t.version=$2 AND t.state='ready' AND
@@ -1260,7 +1274,7 @@ export class NpcOrchestrator {
           work.task.id,
           work.task.version,
           work.claim.work_claim,
-          { kind: "manual", reason },
+          stalled(task, reason),
           work.claim.assignment_id,
         ],
       );

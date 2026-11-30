@@ -25489,6 +25489,130 @@ test("単独で用件を進めるNPCが相手に接触して会えたら、そ�
   });
 });
 
+test("単独で用件を進めるNPCの接触が断られても、添えた相手の待機を残して手番を渡す", async () => {
+  const f = await serverNpcScene();
+  const db = isolated.databases.postgres;
+  await f.send(0, { command: "finish" });
+  await finishServerNpc(f);
+  const task = randomUUID();
+  await auth.operations.execute(
+    f.admin.id,
+    task,
+    {
+      operation: "npcs.tasks.put",
+      worldId: f.world,
+      actorId: f.npc,
+      reason: "隔離試験",
+      command: {
+        action: "instruct",
+        purpose: "預かり金を確かめる",
+        completion: "相手と金額を確かめる",
+      },
+    },
+    { players: access.players },
+  );
+  await access.botPlay.tickNpcs(f.world);
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const { tasks } = JSON.parse(String(messages[1]!.content));
+    return answer(id, {
+      operation: "world_command",
+      args: {
+        endOnSuccess: true,
+        // 本人の所在地にいない相手への接触は、ゲームの規則で断られる。
+        action: { command: "contact", targetId: randomUUID() },
+      },
+      work: {
+        task: {
+          action: "progress",
+          taskId: task,
+          expectedVersion: tasks.selected.version,
+          note: "相手に会いに行く",
+          state: "waiting",
+          wait: { kind: "contact", id: f.peer },
+        },
+      },
+    });
+  });
+  await access.botPlay.tickNpcs(f.world);
+  expect(
+    (
+      await db.query(
+        "SELECT outcome FROM npc_task_step WHERE world_id=$1 AND actor_id=$2 AND outcome ? 'code'",
+        [f.world, f.npc],
+      )
+    ).rows,
+  ).toEqual([{ outcome: { code: "CONTACT_MISMATCH", succeeded: false } }]);
+  expect(
+    (await db.query("SELECT * FROM npc_task WHERE id=$1", [task])).rows[0],
+  ).toMatchObject({
+    state: "waiting",
+    wait: { kind: "contact", id: f.peer },
+    evidence: { command: "end-turn", note: "相手に会いに行く" },
+  });
+  await f.send(0, { command: "start" });
+  await f.send(0, { command: "contact", targetId: f.npc });
+  expect(
+    (await db.query("SELECT * FROM npc_task WHERE id=$1", [task])).rows[0],
+  ).toMatchObject({
+    state: "ready",
+    evidence: { kind: "contact", id: f.peer },
+  });
+});
+
+test("単独作業で進捗が確定しないまま手番を渡した用件は、相手がいればその相手を待つ", async () => {
+  const f = await serverNpcScene();
+  const db = isolated.databases.postgres;
+  await f.send(0, { command: "finish" });
+  await finishServerNpc(f);
+  const ids = [randomUUID(), randomUUID()];
+  for (const [index, id] of ids.entries())
+    await auth.operations.execute(
+      f.admin.id,
+      id,
+      {
+        operation: "npcs.tasks.put",
+        worldId: f.world,
+        actorId: f.npc,
+        reason: "隔離試験",
+        command: {
+          action: "instruct",
+          purpose: ["預かり金を確かめる", "棚の品を数える"][index]!,
+          completion: "結果が記録される",
+          ...(index === 0 && { counterpartId: f.peer }),
+        },
+      },
+      { players: access.players },
+    );
+  await access.botPlay.tickNpcs(f.world);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  // 進捗のない選択が同じ手番で3回続くと、手番を打ち切る。
+  f.calls.mockImplementation(async (id) =>
+    answer(id, { operation: "pass_turn", args: {} }),
+  );
+  for (let tick = 0; tick < 6; tick++) await access.botPlay.tickNpcs(f.world);
+  expect(
+    (
+      await db.query(
+        "SELECT id,state,wait FROM npc_task WHERE id=ANY($1::uuid[]) ORDER BY id",
+        [ids],
+      )
+    ).rows,
+  ).toEqual(
+    [
+      {
+        id: ids[0],
+        state: "waiting",
+        wait: { kind: "contact", id: f.peer },
+      },
+      {
+        id: ids[1],
+        state: "waiting",
+        wait: { kind: "manual", reason: "次に動ける条件を確認してください" },
+      },
+    ].sort((a, b) => a.id!.localeCompare(b.id!)),
+  );
+});
+
 test("製作注文の受諾と記帳を結び、再訪には現物の製作・受領から答える", async () => {
   const f = await serverNpcScene(),
     play = access.botPlay,
