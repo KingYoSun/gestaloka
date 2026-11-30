@@ -15,6 +15,7 @@ import {
 } from "./npc-orchestrator.js";
 import {
   npcOperations,
+  promptSchema,
   orderStatus,
   orderReport,
   bindOrderStep,
@@ -2862,6 +2863,9 @@ export class BotPlay {
                     witnessed.has(m.instant.latestAppearanceEventId))),
             )
             .map((m) => m.actorId);
+          const buyers = current.data.members
+            .filter((m) => m.actorId !== npc.actor_id && !m.instant)
+            .map((m) => m.actorId);
           const commands = z.union(
             PlayerPlayCommand.options
               // 受領判断中に受け付けるのは、受領の返答と一度のコメントだけ。
@@ -2873,7 +2877,18 @@ export class BotPlay {
                     option.shape.command.safeParse("receive").success
                   : (!("npcId" in option.shape) || npcIds.length) &&
                     // 届く相手のいない発言は用件を進めない。
-                    !(errand && option.shape.command.safeParse("say").success),
+                    !(
+                      errand && option.shape.command.safeParse("say").success
+                    ) &&
+                    // この手番では必ず断られる操作は示さない。
+                    !(
+                      status.commentUsed &&
+                      option.shape.command.safeParse("comment").success
+                    ) &&
+                    !(
+                      !buyers.length &&
+                      option.shape.command.safeParse("offer-exchange").success
+                    ),
               )
               .map((option) =>
                 "npcId" in option.shape
@@ -2984,9 +2999,6 @@ export class BotPlay {
                   ),
                 ]
               : [];
-          const buyers = current.data.members
-            .filter((m) => m.actorId !== npc.actor_id && !m.instant)
-            .map((m) => m.actorId);
           const pendingOffers = member.offers?.map(({ buyerId, offer }) => ({
             buyerId,
             text: offer.text,
@@ -3233,11 +3245,11 @@ export class BotPlay {
                 }),
                 ...(orders.length && { orders: orderFacts }),
                 privateMemory: memoryContext,
-                workSchema: z.toJSONSchema(NpcUpdates),
+                workSchema: promptSchema(NpcUpdates),
                 workRules:
                   "行動指針の順を考慮し、記憶は本人の認識として読む。製作注文を引き受ける返答はaccept_orderで行い、注文主への経過報告と現物の引き渡しにはordersの確定記録を使う。注文の専用操作はサーバーが記帳する。他の用件の受諾・進行、運営への相談、記憶の記帳は最上位workに添える。作業を待つなら条件を指定する。記憶のobserved/heardには本人に届いた履歴のrecordIdを指定する。別の記憶が必要な場合だけ{recall:{book,label,referenceId,id,after の必要な項目}}で本人の記憶を照会できる。",
                 availableOperations: operations.availableOperations,
-                commandSchema: z.toJSONSchema(commands),
+                commandSchema: promptSchema(commands, "requestId"),
               }),
             },
           ] as const;
@@ -3843,7 +3855,9 @@ export class BotPlay {
             "相手は非戦闘地域にいるため、対抗行動はできません",
           );
         const protectedActor = policy.protectedActors.has(actorId);
-        const subjects = person && !protectedTarget ? [effect.targetId] : [];
+        // 同席している出現個体にも、人物と同じく状態を残す。
+        const subjects =
+          (person || victim) && !protectedTarget ? [effect.targetId] : [];
         const participants = [actorId, effect.targetId];
         const judgment = preview
           ? {
@@ -3953,7 +3967,7 @@ export class BotPlay {
           effect,
           selected,
           judgment ? judgmentConsumables(selected, consumable) : consumable,
-          victim || (person && !npc) || protectedTarget
+          (subjects.length && !npc) || protectedTarget
             ? undefined
             : effect.state,
           ...(victim
@@ -3976,7 +3990,7 @@ export class BotPlay {
                 changes,
               )
             : undefined,
-          person && !npc ? subjects : [],
+          npc ? [] : subjects,
           stateRelations(
             selected.filter((fact) => "node" in fact),
             subjects,
@@ -4019,7 +4033,7 @@ export class BotPlay {
         if (!npc) addFumble(changes, request, actorId, at, outcome);
         if (outcome.success) {
           performed = saved.performed;
-          if (person && !npc) {
+          if (subjects.length && !npc) {
             const state = saved.setting.states?.find(
               (state) => state.id === effect.targetId,
             );
@@ -4223,6 +4237,13 @@ export class BotPlay {
     }
     if (effect && effectState) {
       const state = derivedId(request + ":state");
+      // 設定を持たない出現個体には、状態を残すときに存在ノードを作る。
+      if (victim && !(await context.node(effect.targetId)))
+        changes.nodes.push({
+          id: effect.targetId,
+          kind: "existence",
+          text: victim.name,
+        });
       changes.nodes.push({ id: state, kind: "script", text: effectState });
       link(
         {
@@ -4352,11 +4373,19 @@ export class BotPlay {
   }
 
   async #instantMaterials(context: WorldContext, actor: string) {
-    if (!(await instantProfile(context, actor))) return {};
-    const [belongings, states] = await Promise.all([
-      readBelongings(context, actor, latest, undefined, false),
-      this.#states(context, actor),
-    ]);
+    // 状態は対抗行動でも残るので、出現時の設定がない個体からも読む。
+    const states = (await this.#states(context, actor))
+      .map(({ node }) => node?.text)
+      .filter(Boolean);
+    if (!(await instantProfile(context, actor)))
+      return states.length ? { states } : {};
+    const belongings = await readBelongings(
+      context,
+      actor,
+      latest,
+      undefined,
+      false,
+    );
     return {
       belongings: {
         ...belongings,
@@ -4367,7 +4396,7 @@ export class BotPlay {
           this.now().getTime(),
         ),
       },
-      states: states.map(({ node }) => node?.text).filter(Boolean),
+      states,
     };
   }
 
@@ -4440,7 +4469,7 @@ export class BotPlay {
             })),
             nearby,
             history: recentEntries(await this.history(session.world_id, actor)),
-            schema: z.toJSONSchema(InstantTurnChoice),
+            schema: promptSchema(InstantTurnChoice),
           }),
         },
       ],
@@ -7997,6 +8026,10 @@ export class BotPlay {
           )
         ).some((states) =>
           states.some((s) => s.about.some((a) => a.target === target)),
+        ) ||
+        // 同席している出現個体は、その場にいる間だけ残った状態を調べられる。
+        !!(await (turn ??= this.current(world, actor, db)))?.data.members.some(
+          (m) => m.instant && m.actorId === target,
         ) ||
         (await this.#listed(world, context, actor, target, db));
       const draw = canSee ? await drawDetails(target) : {};
