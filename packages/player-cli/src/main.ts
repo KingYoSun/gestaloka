@@ -180,13 +180,18 @@ async function http(
     }
     return data;
   };
-  try {
-    return await attempt();
-  } catch (error) {
-    if (!(error instanceof DOMException) || error.name !== "TimeoutError")
-      throw error;
-    return attempt();
-  }
+  // 判定はサーバーで続くので、同じ要求のまま3分まで応答を待ち直す。
+  for (const until = Date.now() + 180000; ;)
+    try {
+      return await attempt();
+    } catch (error) {
+      if (
+        !(error instanceof DOMException) ||
+        error.name !== "TimeoutError" ||
+        Date.now() >= until
+      )
+        throw error;
+    }
 }
 const deviceStatus = async (profile: Profile, welcome = false) =>
   PlayerDeviceStatus.parse(
