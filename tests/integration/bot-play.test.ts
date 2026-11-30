@@ -4641,6 +4641,15 @@ test("個別検索を同報せず、成功した8回だけで手番を進め、�
   await expect(
     f.send(0, { command: "comment", text: "他人の手番" }),
   ).rejects.toMatchObject({ code: "TURN_REQUIRED" });
+  // 本人検索は、他人の手番でもセッションの外でも読める。手番の回数は使わない。
+  await f.send(2, { command: "finish" });
+  for (const reader of [0, 2])
+    expect(
+      (await f.send(reader, { command: "search", query: { kind: "self" } }))
+        .material,
+    ).toMatchObject({ belongings: expect.anything() });
+  await f.send(2, { command: "start" });
+  expect((await f.status(1)).callsUsed).toBe(0);
   const request = {
     requestId: randomUUID(),
     command: "search",
@@ -24557,6 +24566,16 @@ async function serverNpcScene(receiving = false) {
   };
   return { ...f, peer, npc, application, exhaust };
 }
+
+test("サーバー担当NPCは同じ手番で選択の失敗が3回続くと手番を渡す", async () => {
+  const f = await serverNpcScene();
+  f.calls.mockRejectedValue(new Error("選択を読み取れません"));
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  for (const holder of [f.npc, f.npc, f.peer]) {
+    await access.botPlay.tickNpcs(f.world);
+    expect((await f.status(0)).actorId).toBe(holder);
+  }
+});
 
 test("製作注文の受諾と記帳を結び、再訪には現物の製作・受領から答える", async () => {
   const f = await serverNpcScene(),

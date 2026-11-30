@@ -1774,6 +1774,8 @@ export class BotPlay {
       skip: number,
     ) => void
   >();
+  // サーバー担当NPCごとの、同じ手番で続いた選択の失敗数。
+  #npcFailures = new Map<string, { turn: string; count: number }>();
   private readonly teams = new PlayTeams();
   private readonly companions = new PlayCompanions();
   readonly tools: PlayerTools;
@@ -3349,8 +3351,7 @@ export class BotPlay {
           // 上限到達や選択の拒否後は、追加の生成をせず受領を断るか手番を渡す。
           if (error instanceof ExecutionLimit) {
             await this.npcWork.discard(claim, requestId, "EXECUTION_LIMIT");
-          } else {
-            if (!choice || !(error instanceof AccessError)) throw error;
+          } else if (choice && error instanceof AccessError) {
             await this.npcWork.discard(claim, requestId, error.code);
             if (
               error.code === "NPC_CHOICE_EXPIRED" ||
@@ -3358,6 +3359,21 @@ export class BotPlay {
               error.code === "NPC_WORK_CHANGED"
             )
               return;
+          } else {
+            // 同じ手番で失敗が3回続いたら、選び直しを打ち切る。
+            const key = `${world_id}/${actor_id}`;
+            const turn = `${current.id}:${status.turn}:${status.receiving?.applicationId}`;
+            const failed = this.#npcFailures.get(key);
+            const count = failed?.turn === turn ? failed.count + 1 : 1;
+            this.#npcFailures.set(key, { turn, count });
+            if (error instanceof RuntimeStopped || count < 3) throw error;
+            console.error(
+              "サーバー担当NPCの手番を打ち切り",
+              world_id,
+              actor_id,
+              error,
+            );
+            await this.npcWork.discard(claim, requestId, "NPC_TURN_FAILED");
           }
           await this.#submitNpc(
             npc,
@@ -7651,6 +7667,19 @@ export class BotPlay {
       await add(place);
     }
     return found;
+  }
+  async #arriving(db: Db, world: string, actor: string) {
+    const arriving = (
+      await db.query<{ text: string; operations: BelongingOp[]; due: Date }>(
+        "SELECT text,operations,due FROM bot_arrival WHERE world_id=$1 AND actor_id=$2 ORDER BY due,id",
+        [world, actor],
+      )
+    ).rows.map((row) => ({
+      text: row.text,
+      items: arrivingItems(row.operations),
+      dueAt: row.due.toISOString(),
+    }));
+    return arriving.length ? { arriving } : {};
   }
   async search(
     world: string,
@@ -16879,6 +16908,16 @@ export class BotPlay {
           session.data.number !== prepared.data.number)
       )
         reject("TURN_REQUIRED", "申請した手番は終了しました");
+      // 本人検索は、通常手番の外では読み取りだけを返す。手番の回数を使わず、出現も起こさない。
+      if (
+        input.command === "search" &&
+        input.query.kind === "self" &&
+        (session?.data.turn !== actor || session.data.receiving)
+      )
+        return await finish({
+          ...(await this.#search(world, actor, input.query, [], db)).visible,
+          ...(await this.#arriving(db, world, actor)),
+        });
       if (
         input.command === "receive" &&
         session?.data.receiving?.id !== input.applicationId
@@ -17403,22 +17442,11 @@ export class BotPlay {
                   })
                   .slice(-3)
                   .flat();
-                result = { recentSpeech, ...result };
-                const arriving = (
-                  await db.query<{
-                    text: string;
-                    operations: BelongingOp[];
-                    due: Date;
-                  }>(
-                    "SELECT text,operations,due FROM bot_arrival WHERE world_id=$1 AND actor_id=$2 ORDER BY due,id",
-                    [world, actor],
-                  )
-                ).rows.map((row) => ({
-                  text: row.text,
-                  items: arrivingItems(row.operations),
-                  dueAt: row.due.toISOString(),
-                }));
-                if (arriving.length) result = { ...result, arriving };
+                result = {
+                  recentSpeech,
+                  ...result,
+                  ...(await this.#arriving(db, world, actor)),
+                };
               }
               if (input.query.kind === "surroundings") {
                 const context = this.store.context(w.id),
