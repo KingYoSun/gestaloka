@@ -6,7 +6,7 @@ RUN pnpm install --frozen-lockfile
 ARG VITE_USER_APP_URL
 ARG VITE_ADMIN_APP_URL
 RUN pnpm build
-RUN mkdir -p /runtime && chown node:node /runtime
+RUN mkdir -p /runtime /player-cli-releases && chown node:node /runtime /player-cli-releases
 
 FROM build AS server
 ENV NODE_ENV=production
