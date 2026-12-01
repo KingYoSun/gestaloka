@@ -24743,7 +24743,7 @@ test("サーバーNPCは相手の履歴の再確認に、場面で見た発言�
     priorResult: "visible-result-changed",
     changes: [
       {
-        field: "material",
+        field: "items",
         before: [],
         after: [{ target: event, text: rumor }],
       },

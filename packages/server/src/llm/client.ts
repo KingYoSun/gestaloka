@@ -452,13 +452,16 @@ export class LlmClient {
     diceModel = env.LLM_DICE_MODEL,
   ) {
     if (target !== "dice") return settings(env, target);
+    // 判定用のモデルも、モデル名から決まるプロバイダーへ送る。
+    const provider = providerFor(z.string().min(1).parse(diceModel));
     return settings(
       {
         ...env,
         LLM_DICE_MODEL: diceModel,
-        LLM_DICE_PROVIDER: "openrouter",
-        LLM_DICE_API: "chat-completions",
-        ...(this.#configuration && { OPENROUTER_API_KEY: "stored-credential" }),
+        LLM_DICE_REASONING_EFFORT: env.LLM_DICE_REASONING_EFFORT || "max",
+        ...(this.#configuration && {
+          [`${provider.toUpperCase()}_API_KEY`]: "stored-credential",
+        }),
       },
       "dice",
     );
@@ -1059,8 +1062,10 @@ export class LlmClient {
     const effort =
       target === "dice"
         ? role === "world-dice-state-candidates"
-          ? "minimal"
-          : "max"
+          ? provider === "openrouter"
+            ? "minimal"
+            : "none"
+          : selected.effort
         : role === "initial-generation"
           ? selected.initialEffort
           : effortTarget !== target
