@@ -151,6 +151,8 @@ import {
   groundItems,
   groundPlacement,
   appearanceAnnouncement,
+  corpse,
+  corpseHours,
   deathDrops,
   deathDropRules,
   recordAppearances,
@@ -4075,6 +4077,7 @@ export class BotPlay {
           : undefined;
     let fatal: string[] = [],
       appearances: Appearance[] = [];
+    let remains: Appearance | undefined;
     let stealth: StealthAction | undefined = concealed
       ? { observations: [] }
       : undefined;
@@ -4449,21 +4452,29 @@ export class BotPlay {
         }
         const deaths =
           reduction?.kind === "death" ? reduction.count : fatal.length;
-        if (victim && deaths)
-          appearances = deathDrops(
+        if (victim && deaths) {
+          remains = corpse(
             request,
-            drops,
+            victim.name,
+            victim.description,
             deaths,
-            saved.setting.summons,
+            at,
           );
+          appearances = [
+            ...deathDrops(request, drops, deaths, saved.setting.summons),
+            remains,
+          ];
+        }
       }
     }
     const effectSummary = summarize(changes, effectState);
     const reductionText =
       instantReduction && instantReductionText(instantReduction);
+    const died = reductionText ?? (fatal.length ? "対象が死亡しました。" : "");
     const appliedEffect =
-      reductionText ??
-      (fatal.length ? "対象が死亡しました。" : effectSummary) ??
+      (remains
+        ? `${died.replace(/。$/, "")}。その場に「${remains.species}」が${remains.count}個残りました。${corpseHours}時間後に消えます。拾った物は消えません。`
+        : died || effectSummary) ??
       (endedState ? "対象の既存の状態が終了しました。" : undefined) ??
       (protectedTarget
         ? "非戦闘地域のため、対象の状態は変わりませんでした。"
@@ -6707,9 +6718,11 @@ export class BotPlay {
               unanswered: missed,
               message: locateMessage
                 ? `受領期限に達しました。${locateMessage}`
-                : r.recipients.some((id) => moved.has(id))
-                  ? "受領期限に達したため、申請者と承認した同行者の移動を確定しました"
-                  : "受領期限に達したため、申請者が単独で出発しました",
+                : !r.recipients.some((id) => moved.has(id))
+                  ? "受領期限に達したため、申請者が単独で出発しました"
+                  : moved.has(r.sender)
+                    ? "受領期限に達したため、申請者と承認した同行者の移動を確定しました"
+                    : "受領期限に達したため、承認した同行者の移動を確定しました（申請者は移動していません）",
             }
           : {}),
       }),

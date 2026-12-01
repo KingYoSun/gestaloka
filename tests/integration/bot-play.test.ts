@@ -35,7 +35,11 @@ import { prepareDicePrompt } from "../../packages/server/src/llm/dice-prompt.js"
 import { buildJudgmentExcerpts } from "../../packages/server/src/llm/judgment-excerpts.js";
 import { unrolledReasons } from "../../packages/server/src/runtime/play-dice-messages.js";
 import { readPlayUsage } from "../../packages/server/src/runtime/play-usage.js";
-import { changeBelongings, readBelongings } from "@gestaloka/server/belongings";
+import {
+  changeBelongings,
+  readBelongings,
+  readJudgmentScope,
+} from "@gestaloka/server/belongings";
 import { derivedId, WorldContext } from "@gestaloka/server/world";
 import type { Change, WorldNode } from "@gestaloka/contracts";
 import {
@@ -15360,13 +15364,34 @@ test("同行者の所在をまとめて申請すると承認した人だけが�
   expect(c.actorId).toBe(f.actors[2]);
 });
 test.each([
-  { approvals: [2, 3], alone: false, legacy: false, moved: [0, 2, 3] },
-  { approvals: [], alone: false, legacy: false, moved: [] },
-  { approvals: [], alone: true, legacy: false, moved: [0] },
-  { approvals: [1], alone: false, legacy: true, moved: [] },
+  {
+    approvals: [2, 3],
+    alone: false,
+    legacy: false,
+    moved: [0, 2, 3],
+    message: "受領期限に達したため、申請者と承認した同行者の移動を確定しました",
+  },
+  {
+    approvals: [2, 3],
+    alone: false,
+    legacy: false,
+    moved: [2, 3],
+    stay: true,
+    message:
+      "受領期限に達したため、承認した同行者の移動を確定しました（申請者は移動していません）",
+  },
+  { approvals: [], alone: false, legacy: false, moved: [] as number[] },
+  {
+    approvals: [],
+    alone: true,
+    legacy: false,
+    moved: [0],
+    message: "受領期限に達したため、申請者が単独で出発しました",
+  },
+  { approvals: [1], alone: false, legacy: true, moved: [] as number[] },
 ])(
   "同席の出発申請をCLIで試遊する（$moved・旧形式 $legacy）",
-  async ({ approvals, alone, legacy, moved }) => {
+  async ({ approvals, alone, legacy, moved, stay, message }) => {
     const f = await fixture(5);
     await f.move(2, f.place);
     for (const i of [1, 2, 3, 4])
@@ -15402,7 +15427,7 @@ test.each([
           action: {
             type: "direct",
             text: "一緒に離れた場所へ出発する",
-            operations: f.actors.slice(0, 4).map((subjectId) => ({
+            operations: f.actors.slice(stay ? 1 : 0, 4).map((subjectId) => ({
               type: "locate",
               subjectId,
               text: "離れた場所",
@@ -15499,9 +15524,9 @@ test.each([
       const states = await Promise.all(f.actors.map((_, i) => f.status(i)));
       for (const state of states) expect(state.receiving).toBeNull();
       for (const i of moved)
-        expect(states[i]!.sessionId).toBe(states[0]!.sessionId);
+        expect(states[i]!.sessionId).toBe(states[moved[0]!]!.sessionId);
       if (moved.length)
-        expect(states[1]!.sessionId).not.toBe(states[0]!.sessionId);
+        expect(states[1]!.sessionId).not.toBe(states[moved[0]!]!.sessionId);
       for (const i of [0, 1, 2, 3]) {
         const results = states[i]!.entries.flatMap(({ payload }) =>
           payload.receiptResult?.applicationId === applicationId
@@ -15511,6 +15536,7 @@ test.each([
         expect(results).toHaveLength(1);
         expect(results[0]).toMatchObject({
           outcome: moved.length ? "accepted" : "expired",
+          ...(message ? { message } : {}),
         });
       }
     } finally {
@@ -22477,13 +22503,26 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
     kind: "death",
     count: 2,
   });
-  const drops = killed.appearances as { id: string; species: string }[];
+  const drops = killed.appearances as {
+    id: string;
+    species: string;
+    until?: number;
+  }[];
   expect(drops).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ species: "羽根", count: 6 }),
       expect.objectContaining({ species: "コオロギの召喚石", count: 6 }),
     ]),
   );
+  // 死亡した数だけの死体が、期限つきの発見物として残る。
+  const body = drops.find((d) => d.species === "鳥の死体")!;
+  expect(body).toMatchObject({ count: 2, description: "地面をつつく" });
+  expect(drops.filter((d) => d.until)).toEqual([body]);
+  expect(
+    (await f.store.receipt(f.graph, hit.requestId))?.changes.edges.find(
+      (e) => e.target === body.id,
+    )?.period,
+  ).toMatchObject({ until: body.until });
   const stone = drops.find((d) => d.species === "コオロギの召喚石")!;
   expect(await f.store.context(f.graph).node(stone.id)).toMatchObject({
     text: "コオロギの召喚石",
@@ -22569,7 +22608,7 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
     query: { kind: "surroundings" },
   });
   expect(JSON.stringify(seen.material)).toContain(stone.id);
-  const pick = (count?: number) =>
+  const pick = (count?: number, item = stone.id) =>
     f.send(2, {
       command: "update",
       text: "拾う",
@@ -22579,7 +22618,7 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
           type: "move",
           from: null,
           to: f.actors[2],
-          item: stone.id,
+          item,
           ...(count ? { count } : {}),
           basis: "拾う",
         },
@@ -22597,6 +22636,57 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
   expect(
     (await readBelongings(f.store.context(f.graph), f.actors[2]!)).items[0],
   ).toMatchObject({ summons: "コオロギ" });
+  // 死体は期限の前だけその場の発見物として読める。拾った死体は期限を過ぎても手持ちに残る。
+  const around = async () =>
+    JSON.stringify(
+      (await f.send(2, { command: "search", query: { kind: "surroundings" } }))
+        .material,
+    );
+  const nearby = () =>
+    readJudgmentScope(f.store.context(f.graph), [], [f.place], []).then(
+      (scope) => scope.get(f.place)!.items.map((item) => item.id),
+    );
+  const clock = vi.spyOn(Date, "now").mockReturnValue(body.until! - 1);
+  expect(await around()).toContain(body.id);
+  expect(await nearby()).toContain(body.id);
+  expect((await pick(1, body.id)).items).toMatchObject([{ count: 1 }]);
+  clock.mockReturnValue(body.until!);
+  expect(await around()).not.toContain(body.id);
+  expect(await nearby()).not.toContain(body.id);
+  await expect(pick(1, body.id)).rejects.toMatchObject({
+    code: "AUTHORITY_REQUIRED",
+  });
+  expect((await carried()).sort()).toEqual([1, 6]);
+  clock.mockRestore();
+});
+test("発言で登場した個体が死亡すると、期限つきの死体がその場の発見物として残る", async () => {
+  const f = await fixture(),
+    source = randomUUID(),
+    bear = derivedId(source + ":manual:0");
+  await f.send(1, { command: "contact", targetId: f.actors[0] });
+  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "クマが足を止めた",
+    instantNpcs: ["クマ"],
+  });
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { ...sure, fatal: [bear] }),
+  );
+  const killed = await f.send(0, {
+    command: "oppose",
+    requestId: randomUUID(),
+    text: "クマに対抗する",
+    dependencies: [],
+    effect: { targetId: bear, state: "クマが攻撃を受けた" },
+  });
+  expect(killed.appearances).toMatchObject([
+    { species: "クマの死体", count: 1, until: expect.any(Number) },
+  ]);
+  expect((await f.status(1)).characters).not.toContainEqual(
+    expect.objectContaining({ actorId: bear }),
+  );
 });
 test("人物への対抗行動で死亡と判定されると、対象はセッションから外れて設定された場所か最初の所在地へ移り、判定で付いた状態・期限のある状態・死亡で付いた状態が現在の状態から外れる", async () => {
   const f = await fixture(),
