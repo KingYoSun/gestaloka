@@ -14553,6 +14553,78 @@ test("発言で登場した個体は、GMが説明から決めた持ち物を持
   );
 });
 
+test("出現個体どうしも売買でき、相手の指定を誤った案内は記録に残る", async () => {
+  const f = await fixture(1);
+  const source = randomUUID();
+  const [buyer, stall] = [0, 1].map((i) => derivedId(`${source}:manual:${i}`));
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...sure,
+      belongings: [
+        { id: buyer, label: "木札", count: 30 },
+        { id: stall, label: "焼き菓子", count: 6 },
+      ],
+    }),
+  );
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "市の屋台の前に人が集まる。",
+    instantNpcs: ["財布を持った旅人", "焼き菓子の屋台の店主"],
+  });
+  const items = async (holder: string) =>
+    (await readBelongings(f.store.context(f.graph), holder)).items;
+  const buy = (sellerId: string) => ({
+    command: "buy",
+    sellerId,
+    itemLabel: "焼き菓子",
+    count: 1,
+    paymentLabel: "木札",
+    paymentCount: 4,
+  });
+  // 旅人は1回目に相手を誤り、2回目に屋台の店主から買う。店主は申し出が届いたら受ける。
+  const choices = [buy(randomUUID()), buy(stall)];
+  let accepted = false;
+  f.calls.mockImplementation(async (id, role, messages) => {
+    expect(role).toBe("world-instant-npc");
+    const input = JSON.parse(String(messages[1]!.content));
+    if (input.npc.name === "財布を持った旅人")
+      return answer(id, choices.shift() ?? { command: "end-turn" });
+    const offer = (
+      input.exchangeOffers as { id: string; sellerId: string }[]
+    ).find((o) => o.sellerId === buyer);
+    if (!offer) return answer(id, { command: "end-turn" });
+    expect(offer).toMatchObject({
+      itemLabel: "木札",
+      paymentLabel: "焼き菓子",
+    });
+    accepted = true;
+    return answer(id, { command: "exchange", offerId: offer.id });
+  });
+  for (let i = 0; i < 8 && !accepted; i++)
+    if ((await f.status(0)).actorId === f.actors[0])
+      await f.send(0, { command: "end-turn" });
+    else await access.botPlay.tickNpcs();
+  expect(accepted).toBe(true);
+  expect(
+    JSON.stringify(
+      (await access.botPlay.history(f.world, f.actors[0]!)).entries,
+    ),
+  ).toContain("同じ場所に同席している売り手を指定してください。");
+  expect(await items(buyer)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ label: "木札", count: 26 }),
+      expect.objectContaining({ label: "焼き菓子", count: 1 }),
+    ]),
+  );
+  expect(await items(stall)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ label: "焼き菓子", count: 5 }),
+      expect.objectContaining({ label: "木札", count: 4 }),
+    ]),
+  );
+});
+
 test("発言で現れた売り手との交換は買い手が一回だけ受領でき、品物と代価を同時に確定する", async () => {
   const f = await fixture(2);
   const [buyer] = f.actors;
