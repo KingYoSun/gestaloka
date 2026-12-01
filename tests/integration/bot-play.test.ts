@@ -5753,8 +5753,11 @@ test("インスタントNPCは公開行動なしで手番を終え、その後�
   expect(next.actorId).toBe(npc);
   const request = derivedId(`instant:${next.sessionId}:${npc}:${next.turn}`);
   f.calls.mockImplementationOnce(
-    async (id, role, _messages, _target, _effort, _attempt, validate) => {
+    async (id, role, messages, _target, _effort, _attempt, validate) => {
       expect(role).toBe("world-instant-npc");
+      // 発言で登場した個体には、空の持ち物を渡す。
+      const { npc } = JSON.parse(String(messages[1]!.content));
+      expect(npc.belongings.items).toEqual([]);
       const choice = { command: "end-turn" };
       expect(() => validate!(JSON.stringify(choice))).not.toThrow();
       return answer(id, choice);
@@ -14425,6 +14428,119 @@ test("出現個体は同席者の品を買い取り、同席者からの対面�
     expect.arrayContaining([
       expect.objectContaining({ label: "木札", count: 1 }),
       expect.objectContaining({ label: "スープ煮", count: 2 }),
+    ]),
+  );
+});
+
+test("発言で登場した個体は、GMが説明から決めた持ち物を持って現れ、その品で買い取れる", async () => {
+  const f = await fixture(1);
+  const seller = f.actors[0]!;
+  const seriesId = randomUUID();
+  const soup = randomUUID();
+  const coins = randomUUID();
+  const setup = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, setup),
+    f.store.context(f.graph),
+    {
+      commitId: setup,
+      at: 0,
+      management: {
+        editorId: (await auth.person()).id,
+        reason: "売り手の品と通貨",
+        requestHash: "e".repeat(64),
+      },
+      changes: {
+        nodes: [
+          { id: soup, kind: "existence", text: "スープ煮", count: 2 },
+          {
+            id: coins,
+            kind: "existence",
+            text: "木札",
+            count: 3,
+            seriesId,
+            unitsPerSlot: "unlimited",
+          },
+        ],
+        edges: [soup, coins].map((target) => ({
+          kind: "has" as const,
+          source: seller,
+          target,
+          id: randomUUID(),
+          period: { from: 0 },
+        })),
+        endEdges: [],
+      },
+    },
+  );
+  const source = randomUUID();
+  const npc = derivedId(source + ":manual:0");
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-creation-dice");
+    expect(messages[0]!.content).toContain(
+      "キャラクターの設定に合わせた量を持たせる",
+    );
+    expect(JSON.parse(String(messages[1]!.content)).currencyLabels).toEqual([
+      "木札",
+    ]);
+    return answer(id, {
+      ...sure,
+      belongings: [
+        { id: npc, label: "木札", count: 30 },
+        { id: npc, label: "革袋", count: 1 },
+      ],
+    });
+  });
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "腹を空かせた旅人が屋台をのぞき込む。",
+    instantNpcs: ["報酬を革袋に入れて持ち歩く旅人"],
+  });
+  const items = async (holder: string) =>
+    (await readBelongings(f.store.context(f.graph), holder)).items;
+  const held = [
+    expect.objectContaining({ label: "木札", count: 30, seriesId }),
+    expect.objectContaining({ label: "革袋", count: 1 }),
+  ];
+  expect(await items(npc)).toHaveLength(2);
+  expect(await items(npc)).toEqual(expect.arrayContaining(held));
+
+  await f.send(0, { command: "end-turn" });
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-instant-npc");
+    const input = JSON.parse(String(messages[1]!.content));
+    expect(input.npc.belongings.items).toEqual(expect.arrayContaining(held));
+    return answer(id, {
+      command: "buy",
+      sellerId: seller,
+      itemLabel: "スープ煮",
+      count: 1,
+      paymentLabel: "木札",
+      paymentCount: 5,
+    });
+  });
+  await access.botPlay.tickNpcs();
+  const search = { command: "search", query: { kind: "surroundings" } };
+  const [offer] = (await f.send(0, search)).exchangeOffers as [{ id: string }];
+  expect(offer).toMatchObject({ sellerId: npc, itemLabel: "木札", count: 5 });
+  const exchanged = await f.send(0, {
+    command: "exchange",
+    requestId: randomUUID(),
+    offerId: offer.id,
+    paymentItemId: soup,
+  });
+  expect(exchanged.state).toBe("accepted");
+  expect(await items(seller)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: soup, count: 1 }),
+      expect.objectContaining({ id: coins, count: 8 }),
+    ]),
+  );
+  expect(await items(npc)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ label: "木札", count: 25 }),
+      expect.objectContaining({ label: "スープ煮", count: 1 }),
     ]),
   );
 });

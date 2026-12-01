@@ -60,6 +60,7 @@ import {
   InstantReduction,
   type InstantReductionResult,
   type Appearance,
+  type InstantProfile,
   type ItemOutcome,
   PlaySearch,
   PlayerNotices,
@@ -149,6 +150,7 @@ import {
   deathDrops,
   deathDropRules,
   recordAppearances,
+  recordProfile,
   instantProfile,
   instantTrades,
   searchAppearances,
@@ -1080,6 +1082,16 @@ const DiceSetting = (pool: WorldDice) => {
           id: z.uuid(),
           ...StateText,
           while: ConditionExpression.optional(),
+        }),
+      )
+      .optional(),
+    // 発言で現れる個体が、成功したときに持って現れる品。
+    belongings: z
+      .array(
+        z.strictObject({
+          id: z.uuid(),
+          label: z.string().trim().min(1).max(400),
+          count: z.number().int().positive().safe(),
         }),
       )
       .optional(),
@@ -4628,12 +4640,10 @@ export class BotPlay {
   }
 
   async #instantMaterials(context: WorldContext, actor: string) {
-    // 状態は対抗行動でも残るので、出現時の設定がない個体からも読む。
+    // 出現時の設定がない個体にも、空の持ち物を渡す。説明に書かれた品を手持ちと読ませない。
     const states = (await this.#states(context, actor))
       .map(({ node }) => node?.text)
       .filter(Boolean);
-    if (!(await instantProfile(context, actor)))
-      return states.length ? { states } : {};
     const belongings = await readBelongings(
       context,
       actor,
@@ -4699,7 +4709,7 @@ export class BotPlay {
             ((npc.count ?? 1) > 1
               ? "あなたはその場に現れた一団です。npc.countは現在の個体数です。一団として一手を選んでください。"
               : "あなたはその場に現れた一個体です。") +
-            '自身の性質、見聞きした履歴、周囲から今回の一手を選んでください。tradesは受領できる交換です。該当する交換があれば案内してください。pendingOffersにある相手への申し出は繰り返さず、確定済みの交換は履歴を参照してください。会話で初めて出た品と代価で買い手と合意したら、command:"offer"にbuyerId、itemLabel、count、paymentLabel、paymentCountを指定します。代価は合意した品の呼称を使います。交換は買い手が受領すると成立します。同席者が持つ品を自分の手持ちの品で買うと合意したら、command:"buy"にsellerId、買う品のitemLabelとcount、払う品のpaymentLabelとpaymentCountを指定します。払えるのはnpc.belongingsにある品だけです。買い取りは売り手が受領すると成立します。支払い、品物の受領、残額はtextやeffectで確定せず、成立した交換の結果を参照してください。textに行動を、外界の状態を変えようとするならeffectに対象IDと成功時の状態を、立ち去るならdeparts:trueを指定します。成否はサーバーが決めます。すでに示した状態が続き、周囲に伝わる行動や変化がなければ、そこに留まったまま {"command":"end-turn"} で手番を終えられます。schemaに沿うJSONだけを返してください。',
+            '自身の性質、見聞きした履歴、周囲から今回の一手を選んでください。tradesは受領できる交換です。該当する交換があれば案内してください。pendingOffersにある相手への申し出は繰り返さず、確定済みの交換は履歴を参照してください。会話で初めて出た品と代価で買い手と合意したら、command:"offer"にbuyerId、itemLabel、count、paymentLabel、paymentCountを指定します。代価は合意した品の呼称を使います。交換は買い手が受領すると成立します。同席者が持つ品を自分の手持ちの品で買うと合意したら、command:"buy"にsellerId、買う品のitemLabelとcount、払う品のpaymentLabelとpaymentCountを指定します。払えるのはnpc.belongingsにある品だけです。説明に書かれた品でも、npc.belongingsにない品は持っていません。買い取りは売り手が受領すると成立します。支払い、品物の受領、残額はtextやeffectで確定せず、成立した交換の結果を参照してください。textに行動を、外界の状態を変えようとするならeffectに対象IDと成功時の状態を、立ち去るならdeparts:trueを指定します。成否はサーバーが決めます。すでに示した状態が続き、周囲に伝わる行動や変化がなければ、そこに留まったまま {"command":"end-turn"} で手番を終えられます。schemaに沿うJSONだけを返してください。',
         },
         {
           role: "user",
@@ -9674,7 +9684,10 @@ export class BotPlay {
       observe,
       checkStateDescription,
       recoverable = false,
+      currencyLabels,
     }: {
+      // 発言で個体を登場させる申請で、申請者が持つ系列品（通貨など）の呼称。
+      currencyLabels?: string[] | undefined;
       exploreFrom?: string | undefined;
       waitMinutes?: number | undefined;
       splitMode?: "update" | "create-batch" | undefined;
@@ -10602,6 +10615,9 @@ export class BotPlay {
                       (selectedMaterial.some((p) => p.seriesPayouts)
                         ? "seriesPayoutsは、管理者が系列を定めた物品（通貨など）の個数をfromからtoへ増やす払い出し。世界の中に払い手と、受け取る根拠があるか、増やす個数が根拠に見合うかを、申請文・材料・確定済みの資料から判定する。"
                         : "") +
+                      (currencyLabels
+                        ? "changes.nodesは発言でその場に現れる個体。個体の説明と世界の前提から、その個体が持ち歩いている品を belongings:[{id:個体のID,label:品の呼称,count:個数}] に返す。説明に書かれた品は含める。通貨は、額の指定がなくてもキャラクターの設定に合わせた量を持たせる。通貨の呼称はcurrencyLabelsにあればそれを使う。1体につき6種まで。何も持たない個体の分は返さない。"
+                        : "") +
                       (selectedMaterial.some((p) => p.requestText)
                         ? "requestTextは元の申請の経緯。各案の技能や製作はその案のchangesだけを判定し、別の案で使う材料をこの案に割り当てない。"
                         : "") +
@@ -10672,6 +10688,7 @@ export class BotPlay {
                           ? { consumable: directConsumable }
                           : {}),
                         ...(waitMinutes ? { waitMinutes } : {}),
+                        ...(currencyLabels ? { currencyLabels } : {}),
                         ...geography,
                       },
               ),
@@ -15058,6 +15075,7 @@ export class BotPlay {
     >,
     scope: DirectChangeScope,
     newFixedPlaces?: string[],
+    instantProfileSnapshot = false,
   ) {
     const prior = await this.store.receipt(world, requestId);
     return (
@@ -15080,6 +15098,7 @@ export class BotPlay {
             ? { experienceReferences: plan.experienceReferences }
             : {}),
           ...(newFixedPlaces?.length ? { newFixedPlaces } : {}),
+          ...(instantProfileSnapshot ? { instantProfileSnapshot } : {}),
         },
         scope,
         true,
@@ -16645,6 +16664,9 @@ export class BotPlay {
       await this.#requireVoice(speechContext, actor);
     let promotion: Awaited<ReturnType<BotPlay["preparePromotion"]>> | undefined;
     let appearing: { success: boolean } | undefined;
+    let belongings: SavedDice["belongings"];
+    // 申請者が持つ系列品。現れる個体の同じ呼称の品へ、同じ系列を付ける。
+    const currencies: Omit<InstantProfile["items"][number], "count">[] = [];
     let blueprintDecision: BlueprintJudgement | undefined;
     let companionDecision: CompanionJudgement | undefined;
     let seeking: { context: WorldContext; results: SeekResult[] } | undefined;
@@ -16688,17 +16710,32 @@ export class BotPlay {
             id: derivedId(input.requestId + ":manual:" + i),
             text,
           }));
-          appearing = (
+          const context = speechContext ?? this.store.context(w.id);
+          for (const { id } of (
+            await readBelongings(context, actor, latest, undefined, false)
+          ).items) {
+            const node = await context.node(id);
+            if (node?.kind === "existence" && node.seriesId)
+              currencies.push({
+                label: node.text,
+                seriesId: node.seriesId,
+                unitsPerSlot: node.unitsPerSlot,
+              });
+          }
+          const roll = (
             await this.#creation(
               world,
               actor,
               user,
               input.requestId,
-              speechContext ?? this.store.context(w.id),
+              context,
               [{ text: input.text, changes }],
               [],
+              { currencyLabels: currencies.map(({ label }) => label) },
             )
           )[0];
+          appearing = roll;
+          if (roll && "setting" in roll) belongings = roll.setting?.belongings;
         }
         if (input.command === "search" && input.query.kind === "seek")
           seeking = await this.#prepareSeek(
@@ -18095,6 +18132,24 @@ export class BotPlay {
                 period: { from: w.at },
                 ...(animals.length ? { appearances: animals } : {}),
               });
+              // GMが決めた持ち物を、出現規則の個体と同じ形で確定する。
+              for (const animal of animals) {
+                const items = (belongings ?? [])
+                  .filter(({ id }) => id === animal.id)
+                  .slice(0, 6)
+                  .map(({ label, count }) => ({
+                    ...currencies.find((c) => c.label === label),
+                    label,
+                    count,
+                  }));
+                if (items.length)
+                  recordProfile(
+                    changes,
+                    animal,
+                    { items, skills: [], states: [] },
+                    w.at,
+                  );
+              }
               changes.edges.push({
                 id: derivedId(`${event}:speaker`),
                 kind: "happen",
@@ -18144,6 +18199,8 @@ export class BotPlay {
                 input.requestId,
                 { context: location, at: w.at, changes },
                 directChangeScope(changes),
+                undefined,
+                true,
               );
               result = {
                 state: "accepted",

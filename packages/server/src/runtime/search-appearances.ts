@@ -32,7 +32,7 @@ export async function instantProfile(
   return node?.kind === "script" ? node.instantProfile : undefined;
 }
 
-function recordProfile(
+export function recordProfile(
   changes: Change,
   group: Appearance,
   profile: InstantProfile,
