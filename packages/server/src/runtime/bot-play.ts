@@ -9792,7 +9792,7 @@ export class BotPlay {
       operations?.some((op) => op.type === "learn" && op.person === actor)
         ? "learningFactors"
         : "diceFactors";
-    // 本人が使えない材料は、見えない呼称を返さずIDだけにする。
+    // 本人に見せない材料は、呼称を返さずIDだけにする。
     type MaterialShortage = {
       id: string;
       label?: string;
@@ -9858,6 +9858,15 @@ export class BotPlay {
       };
       stock.set(id, item);
       return item;
+    };
+    // 使えない材料の呼称も原則は見せる。読める相手を限った物と、
+    // 本人が使えない保管先の中身だけを伏せる。
+    const shownLabel = async (id: string) => {
+      const node = await context.node(id);
+      if (!node || !visibleTo(node, actor, true)) return;
+      const held = await context.holding(id);
+      const access = held && (await context.storageAccess(held.source, actor));
+      return access?.registered && !access.allowed ? undefined : node.text;
     };
     const publicRolls = (rolls: Result[]) =>
       rolls.map((roll) => {
@@ -10877,10 +10886,11 @@ export class BotPlay {
             if (touched.has(id)) continue;
             const item = await readMaterial(id);
             const available = item ? (item.count ?? 1) : 0;
+            const label = item?.label ?? (await shownLabel(id));
             if (!item || count > available)
               short.push({
                 id,
-                ...(item && { label: item.label }),
+                ...(label !== undefined && { label }),
                 required: count,
                 available,
               });
