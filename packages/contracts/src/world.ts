@@ -104,6 +104,9 @@ export const Appearance = SpawnSubject.extend({
     .describe(
       "出現させた発生用ノード。個体が死亡したときのドロップの抽選に使う",
     ),
+  until: Time.optional().describe(
+    "この時刻を過ぎると、その場の発見物から消える。拾った物は消えない",
+  ),
 }).strict();
 export type Appearance = z.infer<typeof Appearance>;
 

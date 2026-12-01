@@ -187,7 +187,7 @@ export async function recordAppearances(
           a.summons,
         ),
       );
-    if (!stack || !a.count) continue;
+    if (!stack || !a.count || a.until) continue;
     a.id = stack.id;
     const node = added.get(stack.id) ?? stack;
     added.set(stack.id, { ...node, count: node.count! + a.count });
@@ -230,6 +230,7 @@ export async function recordAppearances(
     description,
     count,
     summons,
+    until,
   } of appearances) {
     if (kind === "instant-npc" || added.has(id)) continue;
     const text = summons ? species : species + "：" + description;
@@ -240,16 +241,35 @@ export async function recordAppearances(
           ? { kind, id, text, count, ...(summons ? { summons } : {}) }
           : { kind, id, text },
     );
-    link({
-      kind: "status",
-      role: "about",
-      text: "ground-item",
-      source: ground,
-      target: id,
-    });
+    link(
+      {
+        kind: "status",
+        role: "about",
+        text: "ground-item",
+        source: ground,
+        target: id,
+      },
+      until,
+    );
   }
   return link;
 }
+// 死亡した個体は、数だけの死体をその場の発見物として残す。死体は期限を過ぎると発見物から消える。
+export const corpseHours = 6;
+export const corpse = (
+  request: string,
+  name: string,
+  description: string,
+  count: number,
+  at: number,
+): Appearance => ({
+  id: derivedId(request + ":corpse"),
+  kind: "existence",
+  species: name + "の死体",
+  description,
+  count,
+  until: at + corpseHours * 3600000,
+});
 // 個体の発生用ノードへspawn-deathで結ばれた発生用ノードを抽選し、個体のいた場所に残す。
 export async function deathDropRules(
   ctx: WorldContext,
@@ -556,11 +576,18 @@ export async function searchAppearances(
   );
   return appearanceResult(appearances, text);
 }
+// 期限のある発見物は、期限の前だけその場にある物として読む。
 export async function groundItems(ctx: WorldContext, place: string) {
   const ids = new Set<string>();
   for (const edge of await ctx.relations(place, "status", "out", latest)) {
     if (edge.role !== "content" || edge.text !== "ground") continue;
-    for (const e of await ctx.relations(edge.target, "status", "out", latest))
+    for (const e of await ctx.relations(
+      edge.target,
+      "status",
+      "out",
+      Date.now(),
+      latest,
+    ))
       if (about(e, "ground-item")) ids.add(e.target);
   }
   return ids;
@@ -576,7 +603,7 @@ async function lying(ctx: WorldContext, places: string[], text: string) {
   return count;
 }
 export async function groundPlacement(ctx: WorldContext, id: string) {
-  return (await ctx.relations(id, "status", "in", latest)).filter((e) =>
-    about(e, "ground-item"),
+  return (await ctx.relations(id, "status", "in", Date.now(), latest)).filter(
+    (e) => about(e, "ground-item"),
   );
 }
