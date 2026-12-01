@@ -222,6 +222,7 @@ export function npcOperations(
   },
   truncatedItems: string[] = [],
   alone = false,
+  home?: { actorId: string; placeId: string; name: string },
 ) {
   const operations = new Map<
     string,
@@ -682,6 +683,35 @@ export function npcOperations(
               expectedSp: applicationSp(action),
               dependencies: [],
             },
+          };
+        },
+      );
+    if (home)
+      add(
+        "return_home",
+        `同席者がいなくなった。自分のホーム（status.home、${home.name}）へ戻る。ここに残るならpass_turn。`,
+        z.object({}),
+        () => {
+          const action: WorldApplication = {
+            type: "direct",
+            text: `${home.name}へ戻る`,
+            operations: [
+              {
+                type: "locate",
+                subjectId: home.actorId,
+                text: home.name,
+                aboutIds: [home.placeId],
+              },
+            ],
+          };
+          return {
+            action: {
+              command: "apply",
+              action,
+              expectedSp: applicationSp(action),
+              dependencies: [],
+            },
+            endOnSuccess: true,
           };
         },
       );

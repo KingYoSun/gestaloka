@@ -2844,7 +2844,23 @@ export class BotPlay {
       }
       return;
     }
-    if (!external && !(solo && selected)) return;
+    // 一人になった人物がホームを離れていれば、帰るかを判断させる（#803）。
+    // 同行中の人物は同行の持ち主の指示に従うので除く。残ると決めて無言で手番を
+    // 渡したあとは、同席者の増減で quiet が外れるまで求め直さない。
+    const context = this.store.context(world.id);
+    const home =
+      solo &&
+      !selected &&
+      !current.data.receiving &&
+      !current.data.quiet?.includes(actor_id) &&
+      !(await this.companions.of(this.pool, world_id, actor_id))
+        ? await respawnHomePlace(context, actor_id)
+        : undefined;
+    const homeward =
+      home && !(await directPlaces(context, actor_id)).includes(home.id)
+        ? home
+        : undefined;
+    if (!external && !(solo && selected) && !homeward) return;
     const status = await this.status(world_id, actor_id);
     if ("session" in status || status.actorId !== actor_id || paused()) return;
     const version =
@@ -2904,7 +2920,6 @@ export class BotPlay {
             );
             return;
           }
-          const context = this.store.context(world.id);
           const self = await this.search(npc.world_id, npc.actor_id, {
               kind: "self",
             }),
@@ -3193,6 +3208,11 @@ export class BotPlay {
               item.text?.truncated ? [item.id] : [],
             ),
             !!errand,
+            homeward && {
+              actorId: actor_id,
+              placeId: homeward.id,
+              name: homeward.text,
+            },
           );
           const readChoice = (raw: string) => {
             const { work: updates, ...value } = z
@@ -17177,11 +17197,6 @@ export class BotPlay {
         return result;
       };
       if (input.command === "home-set") {
-        if (!granted || assignment)
-          reject(
-            "PLAYER_REQUIRED",
-            "ホームを設定できるのはプレイヤーの人物だけです",
-          );
         const { at } = await this.world(world, db);
         const home = await setRespawnHome(
           this.store,

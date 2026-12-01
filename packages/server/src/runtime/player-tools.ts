@@ -16,6 +16,7 @@ import { WorldConflict } from "../world/store.js";
 import type { Session } from "./bot-play.js";
 import type { Appearance } from "@gestaloka/contracts";
 import { commitPlayChange, directChangeScope } from "./play-change-scope.js";
+import { homeChange } from "./death-policy.js";
 import { operatorDecision } from "./operator-decision.js";
 import { defineSchema } from "../schema.js";
 
@@ -582,15 +583,22 @@ export class PlayerTools {
           at,
           operations,
         );
-        changes.nodes.push(...belongings.changes.nodes);
-        changes.edges.push(...belongings.changes.edges);
+        // 承認時の所在をホームにする。一人になったときの帰り先になる（#803）。
+        const home = homeChange(
+          commitId,
+          npc,
+          { id: place, text: placeName },
+          at,
+        );
+        changes.nodes.push(...belongings.changes.nodes, ...home.nodes);
+        changes.edges.push(...belongings.changes.edges, ...home.edges);
         const scope = directChangeScope(changes);
         try {
           await commitPlayChange(
             store,
             await store.claim(w.world_id!, commitId),
             context,
-            { commitId, at, changes },
+            { commitId, at, respawnHomeActor: npc, changes },
             scope,
           );
         } catch (error) {
