@@ -1536,6 +1536,23 @@ function judgmentConsumables(materials: unknown[], consumables: Consumable[]) {
 }
 const individualOutcomes = (proposals: ProposalOutcome[]) =>
   proposals.flatMap((p) => p.proposals ?? [p]);
+// 操作が成立したか。受領待ち・却下・不成立・判定の失敗は成立に数えない。
+// 確定時と、保存済みの結果を回収するときで同じ判定を使う。
+function operationSucceeded(result: Record<string, unknown>) {
+  const outcome = result.outcome as
+    (Partial<ProposalOutcome> & { accepted?: boolean }) | undefined;
+  return (
+    !["pending", "receiving", "rejected", "failed", "waiting"].includes(
+      String(result.state),
+    ) &&
+    result.accepted !== false &&
+    outcome?.accepted !== false &&
+    outcome?.success !== false &&
+    !individualOutcomes(outcome?.proposals ?? []).some(
+      (p) => p.success === false,
+    )
+  );
+}
 
 type CreationProposal = Extract<
   Input,
@@ -2659,6 +2676,7 @@ export class BotPlay {
       command.requestId,
       command.command,
       result,
+      operationSucceeded(result),
     );
     return result;
   }
@@ -3608,6 +3626,7 @@ export class BotPlay {
             }
           }
           // ゲームの規則で断られた操作に添えた相手・時刻の待機は、手番を渡しても残す。
+          // 添えた記帳文は成功を見込んで書かれているので、断られた事実に置き換える。
           const kept =
             retried || status.receiving
               ? undefined
@@ -3631,7 +3650,15 @@ export class BotPlay {
               orchestration:
                 kept?.action === "progress" &&
                 (kept.wait?.kind === "contact" || kept.wait?.kind === "time")
-                  ? { ...orchestration, updates: { task: kept } }
+                  ? {
+                      ...orchestration,
+                      updates: {
+                        task: {
+                          ...kept,
+                          note: `操作は${rejected}で断られ、成立していません：${(error as Error).message}`,
+                        },
+                      },
+                    }
                   : orchestration,
             },
           );
@@ -7902,7 +7929,9 @@ export class BotPlay {
       // 担当NPCからの案内も、本人検索の直近の発言に含める。
       result: seller.instant ? {} : { instantNpcs: [] },
     });
-    return offer ? { state: "offered", offer, message } : { message };
+    return offer
+      ? { state: "offered", offer, message }
+      : { state: "failed", message };
   }
 
   // 同じ場所に同席する売り手の対面交換。
@@ -17068,18 +17097,7 @@ export class BotPlay {
           displayed.set(member.actorId, member.instant?.name);
       });
       const finish = async (result: Record<string, unknown>) => {
-        const outcome = result.outcome as
-          (Partial<ProposalOutcome> & { accepted?: boolean }) | undefined;
-        const succeeded =
-          !["pending", "receiving", "rejected", "failed", "waiting"].includes(
-            String(result.state),
-          ) &&
-          result.accepted !== false &&
-          outcome?.accepted !== false &&
-          outcome?.success !== false &&
-          !individualOutcomes(outcome?.proposals ?? []).some(
-            (p) => p.success === false,
-          );
+        const succeeded = operationSucceeded(result);
         if (succeeded && choice?.endOnSuccess) {
           const active = await this.current(world, actor, db);
           if (
