@@ -25157,6 +25157,40 @@ test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉�
       .flatMap((row) => row.payload.entries ?? [])
       .some((e) => e.input === `記録には「${notice}」とあります。`),
   ).toBe(false);
+  // 相手が離れている間に確認した対象が変わり、相手が戻った。読んだ結果を今の結果として報告しない。
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    {
+      at: 1,
+      commitId: randomUUID(),
+      changes: {
+        nodes: [],
+        edges: [],
+        endEdges: [],
+        revisions: [{ kind: "existence", id: f.place, text: "川辺の荷受け所" }],
+      },
+    },
+  );
+  await f.move(0, f.place);
+  await f.send(0, { command: "contact", targetId: npc });
+  await giveTurn(f, 1);
+  const returned = await choose("recheck_for_recipient", {});
+  expect(returned.availableOperations.map(({ name }) => name)).not.toContain(
+    "report_and_pass",
+  );
+  expect(returned.readResult).toBeUndefined();
+  expect(returned.completedWork.priorResult).toBe("visible-result-changed");
+  expect(JSON.stringify(returned.completedWork.changes)).toContain(
+    "川辺の荷受け所",
+  );
+  expect((await memory()).pending.readId).not.toBe(before.pending.readId);
+  const fresh = await choose("report_and_pass", {
+    mode: "voice",
+    finding: [1],
+    judgment: null,
+  });
+  expect(JSON.stringify(fresh.readResult)).toContain("川辺の荷受け所");
 });
 
 test("サーバーNPCは相手の履歴の再確認に、場面で見た発言を含めず増えた記録だけを示す", async () => {
