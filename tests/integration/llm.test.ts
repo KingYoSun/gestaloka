@@ -1657,31 +1657,53 @@ test("応答喪失後は予約を維持し、同じ呼出しを自動再送し�
   expect(transport).toHaveBeenCalledTimes(1);
 });
 
-test.each(["object", "array"])(
-  "Geminiの429拒否（%s）を保存し、新しい要求で再開できる",
-  async (shape) => {
+const geminiQuota = {
+  error: { code: 429, status: "RESOURCE_EXHAUSTED", message: "quota exceeded" },
+};
+test.each([
+  {
+    name: "Geminiの429拒否",
+    model: "gemini-3.8-flash",
+    status: 429,
+    raw: geminiQuota,
+  },
+  {
+    name: "Geminiの429拒否（配列）",
+    model: "gemini-3.8-flash",
+    status: 429,
+    raw: [geminiQuota],
+  },
+  {
+    name: "OpenAIの過負荷による503",
+    model: "gpt-6-luna",
+    status: 503,
+    raw: {
+      error: {
+        code: "server_is_overloaded",
+        message: "Our servers are currently overloaded.",
+        param: null,
+        type: "service_unavailable_error",
+      },
+    },
+  },
+])(
+  "$name: 拒否を保存し、新しい要求で再開できる",
+  async ({ model, status, raw }) => {
     const config = {
       ...environment(),
-      LLM_MODEL: "gemini-3.8-flash",
+      LLM_MODEL: model,
       GEMINI_API_KEY: "unused",
+      OPENAI_API_KEY: "unused",
     };
-    const rejection = {
-      error: {
-        code: 429,
-        status: "RESOURCE_EXHAUSTED",
-        message: "quota exceeded",
-      },
-    };
-    const raw = shape === "array" ? [rejection] : rejection;
     const transport = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(
-        Response.json(raw, { status: 429, headers: { "retry-after": "60" } }),
+        Response.json(raw, { status, headers: { "retry-after": "60" } }),
       )
       .mockImplementation(async () =>
         Response.json({
           id: randomUUID(),
-          model: "gemini-3.8-flash",
+          model,
           choices: [
             {
               finish_reason: "stop",
@@ -1695,7 +1717,7 @@ test.each(["object", "array"])(
     await client.ledger.setup();
     const id = randomUUID();
     await expect(client.complete(id, "scene-result", [])).rejects.toThrow(
-      "HTTP 429で拒否",
+      `HTTP ${status}で拒否`,
     );
     expect(await client.ledger.state(id)).toBe("rejected");
     expect(await client.ledger.summary()).toMatchObject({
@@ -1709,10 +1731,10 @@ test.each(["object", "array"])(
           [id],
         )
       ).rows[0].response,
-    ).toMatchObject({ rejection: raw, httpStatus: 429, retryAfter: "60" });
+    ).toMatchObject({ rejection: raw, httpStatus: status, retryAfter: "60" });
     const resumed = createCountedClient(databases.postgres, config, transport);
     await expect(resumed.complete(id, "scene-result", [])).rejects.toThrow(
-      "HTTP 429で拒否",
+      `HTTP ${status}で拒否`,
     );
     expect(transport).toHaveBeenCalledTimes(1);
     expect(

@@ -447,7 +447,14 @@ export async function planBelongings(
         break;
       }
       case "consume":
-        if (await take(op.id, op.count)) end(await incoming(op.id));
+        // 使い切った物は、持つ関係と、発見物として場所に残す関係を終える。
+        if (await take(op.id, op.count))
+          end([
+            ...(await incoming(op.id)),
+            ...(
+              await context.relations(op.id, "status", "in", Date.now(), LATEST)
+            ).filter((e) => e.role === "about" && e.text === "ground-item"),
+          ]);
     }
   }
   const moving = new Set(parts.map((part) => part.item));
