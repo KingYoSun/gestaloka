@@ -8,6 +8,14 @@ const DiceOutcome = z.object({
     sides: z.number().int(),
     successThrough: z.number().int(),
     fumble: z.object({ through: z.number().int() }).optional(),
+    consumes: z
+      .array(
+        z.object({
+          label: z.string().optional(),
+          count: z.number().optional(),
+        }),
+      )
+      .optional(),
   }),
   text: z.string().optional(),
   opponentId: z.string().optional(),
@@ -49,6 +57,20 @@ export function playDiceMessages(outcome: unknown): string[] {
       );
     return messages;
   });
+}
+
+// 成功した判定で減った品。誰かへの支払いと読めないよう、使い切ったことだけを示す。
+export function consumedMessage(outcome: unknown) {
+  return playedDice(outcome)
+    .filter(
+      ({ roll, setting, success }) => success ?? roll <= setting.successThrough,
+    )
+    .flatMap(({ setting }) => setting.consumes ?? [])
+    .map(
+      ({ label, count }) =>
+        `「${label ?? "材料"}${count ? `×${count}` : ""}」を使い切りました。`,
+    )
+    .join("");
 }
 
 const OTHERS_MATERIAL =

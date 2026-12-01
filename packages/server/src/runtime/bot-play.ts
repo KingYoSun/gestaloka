@@ -29,6 +29,7 @@ import {
 import { diceFields, dicePrompt, rollDice } from "./dice.js";
 import {
   playedDice,
+  consumedMessage,
   playDiceMessages,
   unrolledReasons,
 } from "./play-dice-messages.js";
@@ -19015,6 +19016,7 @@ export class BotPlay {
               owner,
               refusalMessages.length > 0,
             ),
+          consumedMessage(outcome),
           ...refusalMessages,
           ...skillResults,
           result.observation &&
