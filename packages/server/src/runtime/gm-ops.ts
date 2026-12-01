@@ -1,0 +1,230 @@
+import { z } from "zod";
+import { CommandRestrictions, ConditionExpression } from "@gestaloka/contracts";
+
+// GMが返す成功時の影響は、データモデルの4種類の操作だけで表す（ADR-114）。
+// 状態が自然に続く実時間（分）。省いた状態は、終了を申請するまで続く。
+export const StateText = {
+  text: z.string().trim().min(1),
+  minutes: z.number().int().positive().max(5256000).optional(),
+  commandRestrictions: CommandRestrictions.optional(),
+};
+export const GmOp = z.discriminatedUnion("op", [
+  z.strictObject({ op: z.literal("end"), id: z.uuid() }),
+  z.strictObject({
+    op: z.literal("describe"),
+    target: z.uuid(),
+    ...StateText,
+    while: ConditionExpression.optional(),
+    mark: z.enum(["location", "route", "place-series", "part-of"]).optional(),
+    about: z.array(z.uuid()).optional(),
+  }),
+  z.strictObject({
+    op: z.literal("create"),
+    holder: z.uuid(),
+    label: z.string().trim().min(1).max(400),
+    count: z.number().int().positive().safe(),
+  }),
+  z.strictObject({
+    op: z.literal("revise"),
+    id: z.uuid(),
+    text: z.string().trim().min(1).optional(),
+    count: z.number().int().nonnegative().safe().optional(),
+    limitSlots: z.number().int().positive().safe().optional(),
+    summons: z.string().trim().min(1).optional(),
+  }),
+]);
+export type GmOp = z.infer<typeof GmOp>;
+// 保存する操作。現物を減らす操作には、呼称と減る個数をサーバーが添える。
+export type SavedOp = GmOp & { label?: string; used?: number };
+type Describe = Extract<SavedOp, { op: "describe" }>;
+
+export const opsPrompt =
+  '成功したときに確定する変更は、ダイス設定のopsに操作の配列で返す。使える操作は4種類だけ: {op:"end",id}は関係を終える、{op:"describe",target,text}は存在に記述を付ける、{op:"create",holder,label,count}は存在を作る、{op:"revise",id,...}はノードを改訂する。IDは入力にあるものをそのまま使う。以下で求められた操作だけを返し、該当がなければ空配列。';
+
+export type Item = { id: string; label: string; count?: number | undefined };
+// その判定でGMが触れてよい対象。判定の資料として渡したIDから作る。
+export type OpScope = {
+  // 終えてよい状態の関係。
+  states?: readonly string[];
+  // 使い切る・減らしてよい現物と、資料に示した個数。
+  items?: readonly Item[];
+  // 終えてよい本人の技能。
+  skills?: readonly string[];
+  // 状態を付けてよい存在。
+  subjects?: readonly string[];
+  // 記述を原文の抜き出しに限る対象。
+  excerpt?: { target: string; source: string };
+  // 所在を変えてよい存在と、行き先の候補（IDと呼称）。
+  locate?: { subjects: readonly string[]; places: ReadonlyMap<string, string> };
+  // 探索で作る場所、接続元、道でつなげる既知の場所。
+  explore?: { place: string; from: string; neighbors: readonly string[] };
+  // 物を持たせてよい存在。
+  holders?: readonly string[];
+  // 本文を改訂してよいノード。
+  texts?: readonly string[];
+  // 召喚石にしてよい物品。
+  summonable?: readonly string[];
+  // 枠数を決める保管先。
+  storages?: readonly string[];
+};
+
+// 現物を使い切る操作と、個数を減らす操作。
+export function consumeOp(item: Item, used?: number): SavedOp {
+  return item.count === undefined || used === undefined || used >= item.count
+    ? { op: "end", id: item.id, label: item.label }
+    : {
+        op: "revise",
+        id: item.id,
+        count: item.count - used,
+        used,
+        label: item.label,
+      };
+}
+// 操作のうち現物を減らすものを、物品と減る個数の一覧にする。
+export function consumed(ops: readonly SavedOp[] | undefined) {
+  return (ops ?? []).flatMap((op) =>
+    op.label === undefined || (op.op !== "end" && op.op !== "revise")
+      ? []
+      : [
+          {
+            id: op.id,
+            label: op.label,
+            ...(op.used === undefined ? {} : { count: op.used }),
+          },
+        ],
+  );
+}
+export const stateOps = (ops: readonly SavedOp[] | undefined) =>
+  (ops ?? []).filter(
+    (op): op is Describe => op.op === "describe" && op.mark === undefined,
+  );
+
+// GMの操作を、その判定で触れてよい対象に限る。対象でない操作は捨てる。
+export function scopeOps(
+  ops: readonly GmOp[] | undefined,
+  scope: OpScope,
+): SavedOp[] {
+  const result: SavedOp[] = [];
+  const items = new Map(scope.items?.map((item) => [item.id, item])),
+    touched = new Set<string>();
+  const once = (key: string) => !touched.has(key) && !!touched.add(key);
+  for (const op of ops ?? []) {
+    if (op.op === "end") {
+      const item = items.get(op.id);
+      if (item && once("item:" + op.id)) result.push(consumeOp(item));
+      else if (
+        !item &&
+        (scope.states?.includes(op.id) || scope.skills?.includes(op.id)) &&
+        once("end:" + op.id)
+      )
+        result.push(op);
+    } else if (op.op === "create") {
+      if (scope.holders?.includes(op.holder)) result.push(op);
+    } else if (op.op === "revise") {
+      const item = items.get(op.id);
+      if (item) {
+        if (
+          op.count !== undefined &&
+          item.count !== undefined &&
+          op.count < item.count &&
+          once("item:" + op.id)
+        )
+          result.push(consumeOp(item, item.count - op.count));
+        continue;
+      }
+      const revised = {
+        ...(op.text !== undefined && scope.texts?.includes(op.id)
+          ? { text: op.text }
+          : {}),
+        ...(op.summons !== undefined && scope.summonable?.includes(op.id)
+          ? { summons: op.summons }
+          : {}),
+        ...(op.limitSlots !== undefined && scope.storages?.includes(op.id)
+          ? { limitSlots: op.limitSlots }
+          : {}),
+      };
+      if (Object.keys(revised).length && once("revise:" + op.id))
+        result.push({ op: "revise", id: op.id, ...revised });
+    } else if (op.mark === "location") {
+      const { subjects, places } = scope.locate ?? {};
+      if (!places || !subjects?.includes(op.target)) continue;
+      const about =
+        op.about ??
+        [...places].filter(([, label]) => label === op.text).map(([id]) => id);
+      if (about.length > 1)
+        throw new Error("同名の場所のうち移動先のIDをaboutに指定してください");
+      if (about.some((id) => !places.has(id)))
+        throw new Error("移動先はdestinationsのIDをaboutに指定してください");
+      if (once("location:" + op.target))
+        result.push({
+          op: "describe",
+          target: op.target,
+          mark: "location",
+          text: about[0] ? places.get(about[0])! : op.text,
+          ...(about.length ? { about } : {}),
+        });
+    } else if (op.mark) {
+      const explore = scope.explore;
+      if (!explore || op.target !== explore.place) continue;
+      if (op.mark === "place-series") {
+        if (once("series"))
+          result.push({
+            op: "describe",
+            target: op.target,
+            mark: op.mark,
+            text: op.text,
+          });
+      } else if (op.mark === "part-of") {
+        if (once("description"))
+          result.push({
+            op: "describe",
+            target: op.target,
+            mark: op.mark,
+            text: op.text,
+            about: [explore.from],
+          });
+      } else {
+        const [to] = op.about ?? [];
+        if (
+          to &&
+          op.about!.length === 1 &&
+          explore.neighbors.includes(to) &&
+          once("route:" + to)
+        )
+          result.push({
+            op: "describe",
+            target: op.target,
+            mark: op.mark,
+            text: op.text,
+            about: [to],
+          });
+      }
+    } else if (scope.explore?.place === op.target) {
+      if (once("description"))
+        result.push({ op: "describe", target: op.target, text: op.text });
+    } else if (
+      scope.subjects?.includes(op.target) &&
+      once("state:" + op.target)
+    ) {
+      const source =
+        scope.excerpt?.target === op.target ? scope.excerpt.source : undefined;
+      if (source !== undefined) {
+        const offset = source.lastIndexOf(op.text);
+        const rest = source.slice(offset + op.text.length).trimStart();
+        if (
+          offset < 0 ||
+          (rest &&
+            !/\p{Terminal_Punctuation}$/u.test(op.text) &&
+            !/^\p{Terminal_Punctuation}/u.test(rest))
+        )
+          throw new Error(
+            "変化後の状態を述べる箇所を、文末または句読点まで原文のまま抜き出してください",
+          );
+      }
+      const state = { ...op };
+      delete state.about;
+      result.push(state);
+    }
+  }
+  return result;
+}

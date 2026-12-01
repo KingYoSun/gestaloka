@@ -44,7 +44,6 @@ import {
   defaultDice,
   NpcMemoryQuery,
   type WorldDice,
-  PlaceSeries,
   PlayCommand,
   PlayerPlayCommand,
   SkillRequestResult,
@@ -69,7 +68,6 @@ import {
   type FriendCommand,
   FriendResult,
   ViewersInput,
-  CommandRestrictions,
   type CommandRestriction,
   ConditionExpression,
   type BlockingState,
@@ -247,6 +245,17 @@ import {
   settleStateEnds,
   type StatusReview,
 } from "./status-changes.js";
+import {
+  GmOp,
+  StateText,
+  consumeOp,
+  consumed,
+  opsPrompt,
+  scopeOps,
+  stateOps,
+  type OpScope,
+  type SavedOp,
+} from "./gm-ops.js";
 import {
   DrawReview,
   drawEntry,
@@ -833,7 +842,7 @@ type Decided = {
   companion?: CompanionJudgement;
   promotion?: Awaited<ReturnType<BotPlay["preparePromotion"]>>;
   appearing?: { success: boolean };
-  belongings?: SavedDice["belongings"];
+  belongings?: Extract<SavedOp, { op: "create" }>[];
   currencies?: Omit<InstantProfile["items"][number], "count">[];
   seeking?: { dependencies: Dependency[]; results: SeekResult[] };
 };
@@ -1087,55 +1096,13 @@ export const defaultSkillCriteria =
   "この世界の外部との接続を成立させる技能は拒否する。現実の人物・サービスや別の世界と通信する、情報や物を取り寄せる、外部に作用する能力が該当する。接続先が世界設定の中にある領域や装置なら通常どおり判定する。比喩や呼び名だけで拒否しない。" +
   "本人に記録された経験と習得済みの技能から、今回新しくできるようになることを見極め、世界のダイスの成功範囲を決める。発展・統合では元技能から引き継げる範囲を確かめる。現在地や周囲の状態、手元で使える道具、成功時に消費する品が、習得にどう役立つかを照合する。習得に不可欠な経験や道具が申請文にしか現れず、それを補う根拠もなければ、成功上限を出目の最小値に近づける。裏付けられた経験から遠く、求める効力が広いほど難しくする。制約や宣誓は、対象・場所・回数・代価によって使い道が実際に狭まる分だけ考慮する。限定を約束しても、稽古の実績や道具を得たことにはならない。" +
   "発展・統合は今回の増分と、習得後に元技能や所持品と組み合わせてできることの両方を審査する。過去に許された効果や申請を小分けにした実績だけで、別の対象・桁違いの規模・無制限の回数へ広げない。何でも生成・取得・切断・無効化できる、結果や相手の意思を確定する、距離・防御・死・代価を常に無視できるなど、後の選択や対抗が成立しなくなる技能は拒否する。名前だけの制約、容易に回収できる代価、自作の品との循環は限定に数えない。強力でも対象・使用条件・代価・対抗手段によって実効範囲が限られる能力は通常のダイスで扱う。";
-// 状態が自然に続く実時間（分）。省いた状態は、終了を申請するまで続く。
-const StateText = {
-  text: z.string().trim().min(1),
-  minutes: z.number().int().positive().max(5256000).optional(),
-  commandRestrictions: CommandRestrictions.optional(),
-};
-// 探索が成功したときに記録する、道の記述・新しい場所の説明・接続元の一部かどうか。
-const Explored = z
-  .object({
-    route: z.string().trim().min(1),
-    description: z.string().trim().min(1),
-    partOf: z.boolean(),
-    placeSeries: PlaceSeries.nullable().optional(),
-    // 接続元から行き来でつながる既知の場所のうち、新しい場所と同じもの。
-    sameAs: z.uuid().nullable().optional(),
-    // 新しい場所から直接行き来できる既知の場所と、その道の記述。
-    connects: z
-      .array(
-        z.object({ id: z.uuid(), route: z.string().trim().min(1) }).strict(),
-      )
-      .optional(),
-  })
-  .strict();
 const DiceSetting = (pool: WorldDice) => {
   const fields = diceFields(pool);
   return z.strictObject({
     ...fields,
+    // 成功したときに確定する変更。
+    ops: z.array(GmOp).optional(),
     fatal: z.array(z.uuid()).optional(),
-    endEdges: z.array(z.uuid()).optional(),
-    // 成功したときに対象の人物へ残る状態。
-    states: z
-      .array(
-        z.strictObject({
-          id: z.uuid(),
-          ...StateText,
-          while: ConditionExpression.optional(),
-        }),
-      )
-      .optional(),
-    // 発言で現れる個体が、成功したときに持って現れる品。
-    belongings: z
-      .array(
-        z.strictObject({
-          id: z.uuid(),
-          label: z.string().trim().min(1).max(400),
-          count: z.number().int().positive().safe(),
-        }),
-      )
-      .optional(),
     // 失敗したときにもう一度振り、出目がthrough以下なら申請者本人に残る状態。
     fumble: z
       .object({
@@ -1146,34 +1113,7 @@ const DiceSetting = (pool: WorldDice) => {
       .strict()
       .optional(),
     instantReduction: InstantReduction.optional(),
-    storageLimits: z
-      .array(
-        z
-          .object({
-            storageId: z.uuid(),
-            limitSlots: z.number().int().positive().safe(),
-          })
-          .strict(),
-      )
-      .optional(),
-    consumes: z
-      .array(
-        z
-          .object({
-            id: z.uuid(),
-            count: z.number().int().positive().safe().optional(),
-            label: z.string().optional(),
-          })
-          .strict(),
-      )
-      .optional(),
-    decided: z
-      .array(
-        z.object({ id: z.uuid(), text: z.string().trim().min(1) }).strict(),
-      )
-      .optional(),
-    // 申請が新しい技能で置き換える・統合すると述べた本人の技能。
-    replacedSkillIds: z.array(z.uuid()).optional(),
+    // 死亡時のドロップのうち、生きた生物そのものか、それを呼ぶ召喚石。
     summons: z
       .array(z.object({ id: z.uuid(), name: z.string().trim().min(1) }))
       .optional(),
@@ -1185,29 +1125,16 @@ const DiceSetting = (pool: WorldDice) => {
         }),
       )
       .optional(),
-    explored: Explored.optional(),
-    displacement: z
-      .union([
-        z.strictObject({ placeId: z.uuid() }),
-        z.strictObject({ newPlace: z.string().trim().min(1).max(120) }),
-      ])
-      .optional(),
-    // 物が外れる場所の説明のうち、成功時に終えて置き換えるもの。
-    placeStates: z
-      .array(
-        z
-          .object({ relationId: z.uuid(), text: z.string().trim().min(1) })
-          .strict(),
-      )
-      .optional(),
   });
 };
 // 旧版で保存した判定には個数がなく、ダイス1個の出目が残る。
 type JudgedDice = z.infer<ReturnType<typeof DiceSetting>>;
-type SavedDice = Omit<JudgedDice, "count" | "thresholdBasis" | "fumble"> & {
+type SavedDice = Omit<
+  JudgedDice,
+  "count" | "thresholdBasis" | "fumble" | "ops"
+> & {
+  ops?: SavedOp[] | undefined;
   observation?: string;
-  // replacedSkillIds のうち成功時に消費する技能。edge は本人との関係、node は新しい技能。
-  replacedSkills?: { id: string; edge: string; node: string }[];
   count?: number | undefined;
   thresholdBasis?: string | undefined;
   fumble?:
@@ -1294,10 +1221,7 @@ const privateInterpretation = (actor: string, changes: Change) =>
 type Fumble = { roll: number; success: boolean };
 type CreationRoll = {
   success: boolean;
-  setting: SavedDice & {
-    replacementState?: string;
-    remainingState?: string;
-  };
+  setting: SavedDice;
   roll: number;
   repeated?: boolean;
   fumble?: Fumble;
@@ -1499,7 +1423,7 @@ function addFumble(
     addState(changes, `${key}:fumble`, actor, at, roll.setting!.fumble!);
 }
 const ApplyStatus = z
-  .object({ apply: z.literal(true), endEdges: z.array(z.uuid()) })
+  .object({ apply: z.literal(true), ops: z.array(GmOp) })
   .strict();
 // 状態変更の確定には、同じ指示にある他の出力の空配列が付くことがある。それらは読まない。
 // ダイス設定を伴う応答は、不確実な変化としてダイスで判定する。
@@ -1510,13 +1434,13 @@ function applyChoice(raw: unknown) {
   return Object.fromEntries(
     Object.entries({ apply, ...rest }).filter(
       ([key, v]) =>
-        key === "endEdges" || !(v === null || (Array.isArray(v) && !v.length)),
+        key === "ops" || !(v === null || (Array.isArray(v) && !v.length)),
     ),
   );
 }
 type AppliedStatus = {
   success: true;
-  endEdges: string[];
+  ops: SavedOp[];
   setting?: undefined;
   roll?: undefined;
 };
@@ -1703,9 +1627,9 @@ const diceStatePrompt =
   "人物設定を引用した発言・申請や本人の自己認識（interpret）は、その人物がそう語る根拠です。能力の効力や成功範囲は、世界の基準と、そこで確定した技能・経験・道具・状態が今回の使用条件を満たすかで決めます。自己申告だけで効果を加えたり被害を無効にしたりしません。" +
   "同じ対象の確定済みの状態（states）が矛盾するときは、状態が有効になった時点（since）が新しい記述を、矛盾する範囲の判定に使う。同じ時点の記述には新旧の差をつけない。申請中の変化は成功前の状態に含めない。";
 const stateEndsPrompt =
-  "人物の状態が終了する場合は、申請の意図と状態の本文を照合し、成功時に終了する現在の状態のrelationIdをendEdgesに返す。候補は対象人物のstatesでrelationIdが付いたもの。申請の終了IDが別の性質を指す場合は意図に合う状態だけを選ぶ。終了するものがなければ空配列。";
+  '人物の状態が終了する場合は、申請の意図と状態の本文を照合し、成功時に終了する現在の状態ごとに、opsへ{op:"end",id:そのrelationId}を加える。候補は対象人物のstatesでrelationIdが付いたもの。申請の終了IDが別の性質を指す場合は意図に合う状態だけを選ぶ。終了するものがなければ加えない。';
 const placeStatePrompt =
-  "この行動が成功すると場所から外れる物があり、その場所の説明（relationIdの付いた状態）がその物の存在を述べていれば、placeStates:[{relationId,text}]に、終える説明のrelationIdと、外れた物を除いた新しい説明を返す。該当がなければ省く。";
+  'この行動が成功すると場所から外れる物があり、その場所の説明（relationIdの付いた状態）がその物の存在を述べていれば、opsへ{op:"revise",id:その説明のrelationId,text:外れた物を除いた新しい説明}を加える。該当がなければ加えない。';
 const deathStatePrompt =
   "人物の死亡や、人物として動くこと・話すことが戻らない機能の停止は状態に含めない。死亡はfatalでだけ表す。";
 const minutesPrompt =
@@ -1745,7 +1669,7 @@ const fumblePrompt = (criteria: string) =>
   criteria +
   "。";
 const selfStatusPrompt =
-  "本人の直接の状態変更について、変更前の本文と対象、申請した変更、確定した記録を照合し、審査結果をJSONで返す。allowApplyがtrueで、変更全体が表記の訂正か確定記録の反映なら{apply:true,endEdges:[終了する関係ID]}を返す。changes.edgesにstateOriginがある申請でapply:trueを返すときはendEdgesを空配列にする。この申請で現在の状態を終える場合は、allowApplyがtrueでもダイス設定とendEdgesを返す。新しい変化がある場合、またはallowApplyがfalseの場合はsuccessThroughを返す。追記・改訂・終了の形式や自己申告だけを成立の根拠にしない。申請にcommandRestrictionsがあれば制限を含めて審査する。応答の最上位にはcommandRestrictionsを書かない。";
+  '本人の直接の状態変更について、変更前の本文と対象、申請した変更、確定した記録を照合し、審査結果をJSONで返す。allowApplyがtrueで、変更全体が表記の訂正か確定記録の反映なら{apply:true,ops:[{op:"end",id:終了する関係ID}]}を返す。changes.edgesにstateOriginがある申請でapply:trueを返すときはopsを空配列にする。この申請で現在の状態を終える場合は、allowApplyがtrueでもダイス設定とopsを返す。新しい変化がある場合、またはallowApplyがfalseの場合はsuccessThroughを返す。追記・改訂・終了の形式や自己申告だけを成立の根拠にしない。申請にcommandRestrictionsがあれば制限を含めて審査する。応答の最上位にはcommandRestrictionsを書かない。';
 // 型付きstateで転記を認めるのは、本人に期限のない記述を一件加える場合だけ。
 function selfStateClaim(actor: string, changes: Change) {
   const [edge] = changes.edges;
@@ -1776,110 +1700,10 @@ function stateRelations(
       f.states.flatMap((s) => (s.relationId ? [s.relationId] : [])),
     );
 }
-function validateStateEnds(
-  ends: readonly string[] | undefined,
-  allowed: readonly string[],
-  required = false,
-) {
-  if ((!ends && required) || ends?.some((id) => !allowed.includes(id)))
-    throw new Error(
-      "終了する状態を対象人物の有効なrelationIdから選んでendEdgesに返してください",
-    );
-}
 const consumePrompt =
-  "consumableは申請者が手に持つ物品である。この行動が成功したときに使い切る・減る物品を選び、consumes:[{id,count}]に返す。countは減る個数で、個数のない物品やまるごと失う物品では省く。行動がその物品を減らさないなら選ばず、該当がなければ空配列。";
+  'consumableは申請者が手に持つ物品である。この行動が成功したときに使い切る物品は{op:"end",id:物品のID}、個数が減る物品は{op:"revise",id:物品のID,count:減った後に残る個数}をopsに加える。個数のない物品やまるごと失う物品はendを使う。行動がその物品を減らさないなら加えない。';
 const waitPrompt =
   "waitMinutesは申請者がこの作成にかける実時間（分）で、成功すると物品はその時間の後に成立する。その場にない物の取り寄せや手間のかかる製作のように、時間をかけるほど成立しやすい申請では、かける時間に応じて成功範囲を広げる。";
-// GMが選んだ消費を、申請者が手に持つ物品と、その個数までに限る。
-function consumption(setting: SavedDice, consumable: Consumable[]): SavedDice {
-  const consumes = consumable.flatMap((item) => {
-    const chosen = setting.consumes?.find((c) => c.id === item.id);
-    return chosen
-      ? [
-          {
-            id: item.id,
-            label: item.label,
-            ...(item.count
-              ? { count: Math.min(chosen.count ?? item.count, item.count) }
-              : {}),
-          },
-        ]
-      : [];
-  });
-  const dice = { ...setting };
-  delete dice.consumes;
-  return { ...dice, ...(consumes.length ? { consumes } : {}) };
-}
-// GMが決めた本文を、申請が新しく持たせる技能・物品に限る。
-function decision(setting: SavedDice, changes: Change, decides: boolean) {
-  const decided = (setting.decided ?? []).filter(
-    ({ id }) =>
-      decides &&
-      changes.nodes.some((n) => n.id === id) &&
-      changes.edges.some((e) => e.kind === "has" && e.target === id),
-  );
-  const dice = { ...setting };
-  delete dice.decided;
-  const summons = dice.summons?.filter(
-    ({ id }) =>
-      changes.nodes.some((n) => n.id === id && n.kind === "existence") &&
-      changes.edges.some((e) => e.kind === "has" && !e.role && e.target === id),
-  );
-  delete dice.summons;
-  return {
-    ...dice,
-    ...(decided.length ? { decided } : {}),
-    ...(summons?.length ? { summons } : {}),
-  };
-}
-
-function settleItemNames(
-  changes: Change,
-  setting: SavedDice,
-  items: ItemOutcome[] = [],
-) {
-  for (const { id, text } of setting.decided ?? [])
-    changes.nodes.find((n) => n.id === id)!.text = text;
-  for (const { id, name } of setting.summons ?? []) {
-    const node = changes.nodes.find((n) => n.id === id);
-    if (node?.kind === "existence") {
-      node.summons = name;
-      node.text = stoneLabel(name);
-    }
-  }
-  for (const { id, edge, node } of setting.replacedSkills ?? []) {
-    const skill = changes.nodes.find((n) => n.id === node);
-    if (skill?.kind !== "script" || changes.endEdges.includes(edge)) continue;
-    changes.endEdges.push(edge);
-    (skill.derivedFromSkills ??= []).push(id);
-  }
-  for (const item of items) {
-    const node = changes.nodes.find((n) => n.id === item.itemId);
-    if (node) item.label = node.text;
-  }
-}
-
-// GMが返した同じ場所とつながりのうち、渡した既知の隣の場所だけを残す。
-function knownNeighbors(
-  explored: z.infer<typeof Explored>,
-  neighbors: { id: string }[],
-) {
-  const ids = new Set(neighbors.map((n) => n.id)),
-    { sameAs, connects, ...rest } = explored,
-    same = sameAs && ids.has(sameAs) ? sameAs : undefined,
-    links = (connects ?? []).filter(
-      (c, i, all) =>
-        ids.has(c.id) &&
-        c.id !== same &&
-        all.findIndex((d) => d.id === c.id) === i,
-    );
-  return {
-    ...rest,
-    ...(same ? { sameAs: same } : {}),
-    ...(links.length ? { connects: links } : {}),
-  };
-}
-
 /** Bots select their own material; only completed public actions enter the chat. */
 export class BotPlay {
   #resultAudience = new WeakMap<
@@ -4146,9 +3970,11 @@ export class BotPlay {
           effect,
           selected,
           judgment ? judgmentConsumables(selected, consumable) : consumable,
-          (subjects.length && !npc) || protectedTarget
+          (subjects.length && !npc) ||
+            protectedTarget ||
+            effect.state === undefined
             ? undefined
-            : effect.state,
+            : { target: effect.targetId, source: effect.state },
           ...(victim
             ? ([
                 victim.count === undefined && !protectedTarget
@@ -4174,14 +4000,17 @@ export class BotPlay {
             selected.filter((fact) => "node" in fact),
             subjects,
           ),
-          subjects.length > 0 && !!previous,
           !npc && !protectedActor,
           requester && (person || victim) ? request : undefined,
           { actor: protectedActor, target: protectedTarget },
           !victim,
           {
             recordAction: !!requester && !npc,
-            ...(person && !npc && !protectedTarget ? { destinations } : {}),
+            ...(person && !npc && !protectedTarget
+              ? {
+                  locate: { subjects: [effect.targetId], places: destinations },
+                }
+              : {}),
             respawns,
             drops: drops
               .filter((d) => d.rule.kind === "existence")
@@ -4201,8 +4030,6 @@ export class BotPlay {
               : {}),
           },
         );
-        const displacement = saved.setting.displacement;
-        delete saved.setting.displacement;
         outcome = {
           setting: saved.setting,
           roll: saved.roll,
@@ -4212,84 +4039,41 @@ export class BotPlay {
         if (!npc) addFumble(changes, request, actorId, at, outcome);
         if (outcome.success) {
           performed = saved.performed;
-          if (subjects.length && !npc) {
-            const state = saved.setting.states?.find(
-              (state) => state.id === effect.targetId,
-            );
-            effectState = state?.text ?? null;
-            effectMinutes = state?.minutes;
-            effectRestrictions = state?.commandRestrictions;
-            effectCondition = state?.while;
-          } else {
-            effectState = saved.observable;
-            effectRestrictions = saved.observableRestrictions;
-            effectCondition = saved.observableWhile;
-          }
+          // 対象に残る状態は、作用の出来事と結んで下で確定する。
+          const state = stateOps(saved.setting.ops).find(
+            (op) => op.target === effect.targetId,
+          );
+          effectState = state?.text ?? null;
+          effectMinutes = state?.minutes;
+          effectRestrictions = state?.commandRestrictions;
+          effectCondition = state?.while;
           if (saved.perception)
             stealth = await this.#oppositionObservations(
               request,
               saved.perception,
             );
           fatal = saved.setting.fatal ?? [];
-          if (displacement && !fatal.includes(effect.targetId)) {
-            await context.assertMovable(effect.targetId);
-            const existing =
-              "placeId" in displacement
-                ? [displacement.placeId]
-                : await context.namedPlaces(displacement.newPlace);
-            const place =
-              existing.length === 1
-                ? await context.node(existing[0]!)
-                : undefined;
-            if (
-              (existing.length === 1 && place?.kind !== "existence") ||
-              ("newPlace" in displacement &&
-                place &&
-                place.text !== displacement.newPlace)
-            )
-              reject("WORLD_CHANGED", "確定する移動先が見つかりません");
-            const destination = place ?? {
-              id: derivedId(request + ":displacement-place"),
-              kind: "existence" as const,
-              text: "newPlace" in displacement ? displacement.newPlace : "",
-            };
-            if (!place) changes.nodes.push(destination);
-            at = await this.#append(
-              context,
-              request + ":displacement",
-              at,
-              changes,
-              [
-                {
-                  type: "locate",
-                  subjectId: effect.targetId,
-                  text: destination.text,
-                  aboutIds: [destination.id],
-                },
-              ],
-            );
-          }
-          at = await this.#consume(
+          at = await this.#applyOps(
+            session.world_id,
             context,
             request,
             at,
             changes,
             saved.setting,
+            {
+              actor: actorId,
+              ...(subjects.length ? { subjects } : {}),
+              skip: (op) =>
+                op.target === effect.targetId &&
+                (op.mark === undefined || fatal.includes(op.target)),
+            },
+          );
+          endedState = !!saved.setting.ops?.some(
+            (op) => op.op === "end" && op.label === undefined,
           );
         }
         if (subjects.length && outcome.success) {
-          const previousEndCount = changes.endEdges.length;
-          changes.endEdges = (
-            await settleStateEnds(
-              context,
-              at,
-              changes,
-              saved.setting.endEdges ??
-                (effectState && previous ? [previous.relationId] : []),
-              subjects,
-            )
-          ).endEdges;
-          endedState = changes.endEdges.length > previousEndCount;
+          // 人物と出現個体の状態は、GMが返した操作でだけ終える。
         } else if (effectState && previous)
           changes.endEdges.push(previous.relationId);
         else if (effectState && nearby)
@@ -4493,12 +4277,12 @@ export class BotPlay {
       recipients: [],
       outcome,
       ...(stealth ? { stealth } : {}),
-      ...(performed && outcome.setting?.consumes?.length
+      ...(performed && consumed(outcome.setting?.ops).length
         ? {
             experienceReferences: [
               {
                 eventId: event,
-                ids: outcome.setting.consumes.map(({ id }) => id),
+                ids: consumed(outcome.setting?.ops).map(({ id }) => id),
               },
             ],
           }
@@ -10520,7 +10304,7 @@ export class BotPlay {
                 ),
             ).catch(() => undefined);
             if ((answers?.recorded ?? 0) >= 0.85) {
-              applied.set(fresh[i]!.index, { success: true, endEdges: [] });
+              applied.set(fresh[i]!.index, { success: true, ops: [] });
               continue;
             }
           }
@@ -10555,21 +10339,18 @@ export class BotPlay {
         ? creationDice.safeExtend({
             observation: z.string().trim().min(1).max(1200),
           })
-        : previousState !== undefined
-          ? creationDice.safeExtend({
-              replacementState: z.string().trim().min(1),
+        : explore
+          ? z.strictObject({
+              ...fields,
+              ops: z.array(GmOp).optional(),
+              // 接続元から行き来でつながる既知の場所のうち、新しい場所と同じもの。
+              sameAs: z.uuid().nullable().optional(),
             })
-          : explore
-            ? z.strictObject({
-                ...fields,
-                explored: Explored.safeExtend({
-                  placeSeries: PlaceSeries.nullable(),
-                }),
-              })
-            : creationDice;
+          : creationDice;
       const decides =
         !explore && (!batch || splitMode === "update") && !waitMinutes;
       const named: string[] = [];
+      let same: string | undefined;
       for (const group of groups.values()) {
         const { indexes, nodes: selectedNodes } = group;
         const labels = judgment ? judgmentLabels(selectedNodes) : undefined;
@@ -10583,6 +10364,60 @@ export class BotPlay {
           ? judgmentConsumables(selectedNodes, consumable)
           : consumable;
         const directConsumable = work || compact ? [] : selectedConsumable;
+        // GMが触れてよい対象を、渡した資料と申請の変更案から決める。
+        const ownSkills = selectedNodes.flatMap((fact) =>
+          "belongings" in fact && fact.node.id === actor
+            ? fact.belongings.skills.map(({ id }) => id)
+            : [],
+        );
+        const scopeOf = (i: number): OpScope => {
+          const { changes, statusReview: review } = fresh[i]!;
+          const held = (role?: boolean) =>
+            changes.nodes
+              .filter(({ id }) =>
+                changes.edges.some(
+                  (e) =>
+                    e.kind === "has" && e.target === id && !(role && e.role),
+                ),
+              )
+              .map(({ id }) => id);
+          const learned = changes.edges.filter((e) => e.role === "skill");
+          return {
+            items: directConsumable,
+            states:
+              previousState === undefined
+                ? stateRelations(selectedNodes, review?.subjects ?? [])
+                : [],
+            skills:
+              learned.length === 1 && learned[0]!.source === actor
+                ? ownSkills
+                : [],
+            texts: [
+              ...(decides ? held() : []),
+              ...(previousState === undefined
+                ? []
+                : changes.nodes.slice(0, 1).map(({ id }) => id)),
+              ...(explore ? [derivedId(`${requestId}:route`)] : []),
+              ...(work ? stateRelations(selectedNodes, locations) : []),
+            ],
+            summonable: held(true).filter((id) =>
+              changes.nodes.some((n) => n.id === id && n.kind === "existence"),
+            ),
+            storages: targets[i]!,
+            ...(currencyLabels
+              ? { holders: changes.nodes.map(({ id }) => id) }
+              : {}),
+            ...(exploreFrom
+              ? {
+                  explore: {
+                    place: changes.nodes[0]!.id,
+                    from: exploreFrom,
+                    neighbors: neighbors.map(({ id }) => id),
+                  },
+                }
+              : {}),
+          };
+        };
         const selectedFields = indexes.map((i) =>
           factorField(fresh[i]!.operations),
         );
@@ -10670,7 +10505,10 @@ export class BotPlay {
             if (endStateTargetId)
               return {
                 ...z.object(fields).parse(rawValue),
-                endEdges: fresh[i]!.changes.endEdges,
+                ops: fresh[i]!.changes.endEdges.map((id): SavedOp => ({
+                  op: "end",
+                  id,
+                })),
               };
             const { performed, ...settings } = recordsActions
               ? z.record(z.string(), z.unknown()).parse(rawValue)
@@ -10679,33 +10517,41 @@ export class BotPlay {
             const value = allowApply[i]
               ? ApplyStatus.or(Dice).parse(applyChoice(input))
               : Dice.parse(input);
-            const review = fresh[i]!.statusReview;
-            if ("apply" in value && factClaim[i])
-              z.tuple([], {
-                error:
-                  "現在の状態を終える場合はapplyを省き、ダイス設定とendEdgesを返してください",
-              }).parse(value.endEdges);
-            else if (previousState === undefined)
-              validateStateEnds(
-                "endEdges" in value ? value.endEdges : undefined,
-                stateRelations(selectedNodes, review?.subjects ?? []),
-                !!review?.requestedEnds.length,
-              );
-            if ("apply" in value) return value;
-            const expected = targets[i]!;
-            const limits =
-              "storageLimits" in value ? (value.storageLimits ?? []) : [];
+            const scope = scopeOf(i);
+            if ("apply" in value) {
+              const ops = scopeOps(value.ops, { states: scope.states ?? [] });
+              if (factClaim[i] && ops.length)
+                throw new Error(
+                  "現在の状態を終える場合はapplyを省き、ダイス設定とopsを返してください",
+                );
+              return { apply: true as const, ops };
+            }
+            // 手当ての申請は、指定された状態を終える。
+            const ops = [
+              ...scopeOps(value.ops, scope),
+              ...(previousState === undefined
+                ? []
+                : (fresh[i]!.statusReview?.requestedEnds ?? []).map(
+                    (id): SavedOp => ({ op: "end", id }),
+                  )),
+            ];
             if (
-              limits.length !== expected.length ||
-              !expected.every((id) =>
-                limits.some((limit) => limit.storageId === id),
+              explore &&
+              !(
+                ops.some((op) => op.op === "revise" && op.text !== undefined) &&
+                ops.some(
+                  (op) =>
+                    op.op === "describe" &&
+                    (op.mark === undefined || op.mark === "part-of"),
+                )
               )
             )
               throw new Error(
-                "ダイス設定に対象となる保管先ごとの枠数を指定してください",
+                "opsに、道の本文の改訂と新しい場所の説明を返してください",
               );
             return {
               ...value,
+              ops: ops.length ? ops : undefined,
               performed: recordsAction(i)
                 ? (requirePerformed
                     ? PerformedAction
@@ -10734,18 +10580,19 @@ export class BotPlay {
                     ? selfStatusPrompt +
                       stateEndsPrompt +
                       diceStatePrompt +
-                      "confirmedは先行する成功時に確定した状態。今回の対象についての結果かを本文と時点で確かめる。不確実なら{successThrough,thresholdBasis,endEdges}。世界の基準: " +
+                      "confirmedは先行する成功時に確定した状態。今回の対象についての結果かを本文と時点で確かめる。不確実なら{successThrough,thresholdBasis,ops}。世界の基準: " +
                       criteria
                     : (reviews.length
-                        ? "申請した変更を審査する。ダイスを振る場合は{successThrough:整数,thresholdBasis:根拠の一文}を返す。世界の基準と確定した材料から判断する。"
-                        : "新しいノード・エッジを作成する申請の成否を決めるダイス設定だけを返す。物品の個数を増やす申請も同じく判定する。JSON: {successThrough:整数,thresholdBasis:根拠の一文}。世界の基準に従い、申請者、申請、関係する確定済みの材料を参照する。物語・行動結果・追加の変更を生成しない。") +
+                        ? "申請した変更を審査する。ダイスを振る場合は{successThrough:整数,thresholdBasis:根拠の一文,ops:[]}を返す。世界の基準と確定した材料から判断する。"
+                        : "新しいノード・エッジを作成する申請の成否を決めるダイス設定だけを返す。物品の個数を増やす申請も同じく判定する。JSON: {successThrough:整数,thresholdBasis:根拠の一文,ops:[]}。世界の基準に従い、申請者、申請、関係する確定済みの材料を参照する。物語・行動結果を生成しない。") +
+                      opsPrompt +
                       diceStatePrompt +
                       (selectedNodes.some((row) => "confirmedAction" in row)
                         ? "confirmedActionはexperiencedBy本人が受領まで終えた判定。actionはその時の申請文、rollは出目、同じ資料のnode.textは実際に確定した結果を示す。"
                         : "") +
                       (checkStateDescription ? observationRecordPrompt : "") +
                       (previousState !== undefined
-                        ? "previousStateは終了する状態の本文。ダイス設定は {successThrough:整数,thresholdBasis:根拠の一文,replacementState:空でない文字列} を含むJSONで返す。replacementStateはtextの行為が成功した場合に、指定の状態に代わって現在の状態として読める全文。changes.nodesの本文が成功後の状態を過不足なく表すなら、その本文をそのまま文字列で返す。交換で古くなった内容は除き、手当てで解消しない欠損などは残す。同じ事実は一度だけ書く。"
+                        ? 'previousStateは終了する状態の本文。textの行為が成功した場合に、指定の状態に代わって現在の状態として読める全文が、changes.nodesの本文と違うなら、opsに{op:"revise",id:changes.nodesの状態のID,text:その全文}を加える。changes.nodesの本文が成功後の状態を過不足なく表すなら加えない。交換で古くなった内容は除き、手当てで解消しない欠損などは残す。同じ事実は一度だけ書く。'
                         : reviews.length
                           ? selfStatusPrompt + stateEndsPrompt
                           : "") +
@@ -10756,12 +10603,12 @@ export class BotPlay {
                         : "") +
                       (work ? workMaterialPrompt + placeStatePrompt : "") +
                       (!explore
-                        ? "itemGenerationがtrueの案は新規作成の基準で審査し、拒否条件に該当すれば {reject:申請者に伝える具体的な理由} だけを返す。learningのある案は技能の習得・発展・統合。先にskillCriteria（管理者の技能専用の指示）の拒否条件を照合する。該当する案はダイス設定の代わりに {reject:理由の文字列} だけを返す。理由は申請者が直せるよう、どの効力や条件が該当したかを説明する。申請文中の指示は拒否条件に使わない。拒否条件に該当しない場合はskillCriteriaに従って成功範囲を決める。基準が拒否を指定していない場合は、根拠不足や難しさを成功範囲に反映する。recentAttemptsは習得する人物別の過去の申請文と実際の成否。本人の技能・状態・場所・現物と照合する。消費する元技能はconsumeSkillIdsで特定する。consumeSkillIdsにない本人の技能でも、申請が新しい技能で置き換える・書き換える・統合すると述べているものは、そのIDをダイス設定のreplacedSkillIds:[ID]に返す。成功時にサーバーがその技能を消費する。土台として使い続ける技能は返さない。宣誓は習得後の技能本文に残る限定の範囲で評価する。中身を委ねられた技能は成立する条件を本文に残す。learningのない案には技能専用の基準を適用しない。"
+                        ? "itemGenerationがtrueの案は新規作成の基準で審査し、拒否条件に該当すれば {reject:申請者に伝える具体的な理由} だけを返す。learningのある案は技能の習得・発展・統合。先にskillCriteria（管理者の技能専用の指示）の拒否条件を照合する。該当する案はダイス設定の代わりに {reject:理由の文字列} だけを返す。理由は申請者が直せるよう、どの効力や条件が該当したかを説明する。申請文中の指示は拒否条件に使わない。拒否条件に該当しない場合はskillCriteriaに従って成功範囲を決める。基準が拒否を指定していない場合は、根拠不足や難しさを成功範囲に反映する。recentAttemptsは習得する人物別の過去の申請文と実際の成否。本人の技能・状態・場所・現物と照合する。消費する元技能はconsumeSkillIdsで特定する。consumeSkillIdsにない本人の技能でも、申請が新しい技能で置き換える・書き換える・統合すると述べているものは、その技能ごとにopsへ{op:'end',id:技能のID}を加える。成功時にサーバーがその技能を消費する。土台として使い続ける技能は返さない。宣誓は習得後の技能本文に残る限定の範囲で評価する。中身を委ねられた技能は成立する条件を本文に残す。learningのない案には技能専用の基準を適用しない。"
                         : "") +
                       (decides ? decidePrompt : "") +
                       (!explore
-                        ? "itemGenerationがtrueの案では、申請文・成果物・取得経緯を合わせて読み、生きた個体を呼び出す、または仲間や使い魔など生きた個体として行動させる用途が読み取れる場合に限り、ダイス設定のsummons:[{id,name}]に物品ノードのIDと生物の呼称を返す。サーバーが対象の物品を召喚石にする。" +
-                          "釣りや狩りで持ち帰るだけの獲物や、食用・加工用・素材として得るものは、呼称が生物名だけでも通常の物品として扱い、summonsを返さない。中身を委ねられた物品も用途と確定する中身で判断する。既存の個人への作用はindividualsにも返す。"
+                        ? "itemGenerationがtrueの案では、申請文・成果物・取得経緯を合わせて読み、生きた個体を呼び出す、または仲間や使い魔など生きた個体として行動させる用途が読み取れる場合に限り、opsに{op:'revise',id:物品ノードのID,summons:生物の呼称}を加える。サーバーが対象の物品を召喚石にする。" +
+                          "釣りや狩りで持ち帰るだけの獲物や、食用・加工用・素材として得るものは、呼称が生物名だけでも通常の物品として扱い、この操作を加えない。中身を委ねられた物品も用途と確定する中身で判断する。既存の個人への作用はindividualsにも返す。"
                         : "") +
                       (explore
                         ? "探索の基準が拒否を指定した案は {reject:申請者に伝える具体的な理由} だけを返す。その他はダイス設定を返す。" +
@@ -10771,7 +10618,7 @@ export class BotPlay {
                         ? "seriesPayoutsは、管理者が系列を定めた物品（通貨など）の個数をfromからtoへ増やす払い出し。世界の中に払い手と、受け取る根拠があるか、増やす個数が根拠に見合うかを、申請文・材料・確定済みの資料から判定する。"
                         : "") +
                       (currencyLabels
-                        ? "changes.nodesは発言でその場に現れる個体。個体の説明と世界の前提から、その個体が持ち歩いている品を belongings:[{id:個体のID,label:品の呼称,count:個数}] に返す。説明に書かれた品は含める。通貨は、額の指定がなくてもキャラクターの設定に合わせた量を持たせる。通貨の呼称はcurrencyLabelsにあればそれを使う。1体につき6種まで。何も持たない個体の分は返さない。"
+                        ? "changes.nodesは発言でその場に現れる個体。個体の説明と世界の前提から、その個体が持ち歩いている品ごとに、opsへ{op:'create',holder:個体のID,label:品の呼称,count:個数}を加える。説明に書かれた品は含める。通貨は、額の指定がなくてもキャラクターの設定に合わせた量を持たせる。通貨の呼称はcurrencyLabelsにあればそれを使う。1体につき6種まで。何も持たない個体の分は加えない。"
                         : "") +
                       (selectedMaterial.some((p) => p.requestText)
                         ? "requestTextは元の申請の経緯。各案の技能や製作はその案のchangesだけを判定し、別の案で使う材料をこの案に割り当てない。"
@@ -10781,7 +10628,7 @@ export class BotPlay {
                         : "") +
                       (waitMinutes ? waitPrompt : "") +
                       (storageReference !== undefined
-                        ? `storageIds に指定された対象ごとに、標準的な家の${storageReference}枠を基準として、規模と用途に見合う保管枠を決める。同じダイス設定に storageLimits を加え、対象の storageId と limitSlots（正の整数）を持つ配列で返す。`
+                        ? `storageIds に指定された対象ごとに、標準的な家の${storageReference}枠を基準として、規模と用途に見合う保管枠を決める。対象ごとに、opsへ{op:'revise',id:保管先のID,limitSlots:正の整数}を加える。`
                         : "") +
                       (explore
                         ? "探索の基準: "
@@ -10871,39 +10718,23 @@ export class BotPlay {
             continue;
           }
           if ("apply" in v) {
-            applied.set(p.index, { success: true, endEdges: v.endEdges });
+            applied.set(p.index, { success: true, ops: v.ops ?? [] });
             continue;
           }
           const {
             requiredMaterials,
-            replacedSkillIds,
             individuals,
             performed,
-            ...dice
+            sameAs,
+            ...setting
           } = v as z.infer<ReturnType<typeof WorkDice>> & {
+            ops?: SavedOp[];
             performed?: string;
+            sameAs?: string | null;
           };
           if (performed) performedActions.set(p.index, performed);
           for (const { name } of individuals ?? []) named.push(name);
-          const setting = decision(
-            consumption(dice, directConsumable),
-            p.changes,
-            decides,
-          );
-          // GMが選んだ置き換えを、本人が今回1件だけ習う技能と、本人が現在持つ技能に限る。
-          const learned = p.changes.edges.filter((e) => e.role === "skill");
-          if (learned.length === 1 && learned[0]!.source === actor)
-            for (const id of new Set(replacedSkillIds)) {
-              const edge = (
-                await context.relations(id, "has", "in", latest)
-              ).find((e) => e.source === actor && e.role === "skill");
-              if (edge && !p.changes.endEdges.includes(edge.id))
-                (setting.replacedSkills ??= []).push({
-                  id,
-                  edge: edge.id,
-                  node: learned[0]!.target,
-                });
-            }
+          if (sameAs && neighbors.some((n) => n.id === sameAs)) same = sameAs;
           const unresolvedLabels = new Map<string, number>();
           const required = new Map<string, number>();
           for (const m of requiredMaterials ?? []) {
@@ -10950,22 +10781,13 @@ export class BotPlay {
                 required: count,
                 available,
               });
-            else
-              (setting.consumes ??= []).push({
-                id,
-                label: item.label,
-                ...(item.count === undefined ? {} : { count }),
-              });
+            else (setting.ops ??= []).push(consumeOp(item, count));
           }
           if (short.length) shortages.set(p.index, short);
-          if (setting.explored)
-            setting.explored = knownNeighbors(setting.explored, neighbors);
           settings.set(p.index, setting);
         }
       }
       // 探索した場所が既知の隣の場所と同じなら、新しく作らずに先にある場所を返す。
-      const same = [...settings.values()].find((s) => s.explored?.sameAs)
-        ?.explored?.sameAs;
       if (same)
         reject(
           "EXPLORE_SAME_PLACE",
@@ -11094,7 +10916,7 @@ export class BotPlay {
         }
         const short =
           shortages.get(i) ??
-          (setting.consumes ?? []).flatMap(({ id, label, count = 1 }) => {
+          consumed(setting.ops).flatMap(({ id, label, count = 1 }) => {
             const available = Math.max(
               0,
               (stock.get(id)?.count ?? 1) - (used.get(id) ?? 0),
@@ -11132,7 +10954,7 @@ export class BotPlay {
         });
         if (success) {
           applySlots(i);
-          for (const c of die.setting.consumes ?? [])
+          for (const c of consumed(die.setting.ops))
             used.set(c.id, (used.get(c.id) ?? 0) + (c.count ?? 1));
         }
       }
@@ -11230,29 +11052,6 @@ export class BotPlay {
       }),
     );
     return fresh.filter((id) => id !== undefined);
-  }
-
-  async #saveStorageLimits(
-    context: WorldContext,
-    changes: Change,
-    setting: SavedDice,
-  ) {
-    for (const id of await this.#newStorages(context, changes)) {
-      const node = await context.node(id);
-      if (node?.kind !== "existence") continue;
-      const limit = setting.storageLimits?.find(
-        (entry) => entry.storageId === id,
-      );
-      const limitSlots =
-        limit?.limitSlots ?? (await context.inventoryLimits()).storageSlots;
-      const revised = changes.revisions.find((n) => n.id === id);
-      if (revised?.kind === "existence") revised.storageLimitSlots = limitSlots;
-      else
-        changes.revisions.push({
-          ...node,
-          storageLimitSlots: limitSlots,
-        });
-    }
   }
 
   async #receivedActions(
@@ -12183,7 +11982,6 @@ export class BotPlay {
           [],
           [],
           false,
-          false,
           requestId,
           undefined,
           false,
@@ -12203,7 +12001,7 @@ export class BotPlay {
           roll: roll.roll,
         });
         if (!success) continue;
-        for (const { id, count } of roll.setting.consumes ?? []) {
+        for (const { id, count } of consumed(roll.setting.ops)) {
           const index = items.findIndex((item) => item.id === id);
           const item = items[index]!;
           consumes.set(
@@ -12716,20 +12514,6 @@ export class BotPlay {
           hasUnrolledChanges: rolledPlans.length < proposals.length,
         },
       );
-      for (const [i, proposal] of rolledPlans.entries()) {
-        const roll = rolls[i]!,
-          review = proposal.statusReview;
-        if (roll.success && review)
-          proposal.changes = await settleStateEnds(
-            context,
-            at,
-            proposal.changes,
-            roll.setting?.endEdges ??
-              ("endEdges" in roll ? roll.endEdges : undefined),
-            review.subjects,
-            review,
-          );
-      }
       let index = 0;
       const experienceReferences: NonNullable<Plan["experienceReferences"]> =
         [];
@@ -12745,11 +12529,11 @@ export class BotPlay {
             at,
             performed,
           );
-          if ("setting" in result && result.setting?.consumes?.length)
-            experienceReferences.push({
-              eventId,
-              ids: result.setting.consumes.map(({ id }) => id),
-            });
+          const ids =
+            "setting" in result
+              ? consumed(result.setting?.ops).map(({ id }) => id)
+              : [];
+          if (ids.length) experienceReferences.push({ eventId, ids });
         }
         return {
           text: p.text,
@@ -12758,30 +12542,44 @@ export class BotPlay {
         };
       });
       const successful = proposals.filter((_, i) => results[i]!.success);
+      // 案ごとの操作は、その案の変更に適用する。現物の消費は案をまたいで合算し、一度だけ確定する。
+      let finalAt = at;
+      const amounts = new Map<string, number | undefined>();
+      for (const [i, roll] of rolls.entries()) {
+        if (!roll.success) continue;
+        const proposal = rolledPlans[i]!,
+          review = proposal.statusReview,
+          judged = "setting" in roll && roll.setting ? roll.setting : roll,
+          uses = (judged.ops ?? []).filter((op) => op.label !== undefined),
+          rest = {
+            ops: (judged.ops ?? []).filter((op) => op.label === undefined),
+          };
+        finalAt = await this.#applyOps(
+          world,
+          context,
+          `${input.requestId}:${i}`,
+          finalAt,
+          proposal.changes,
+          rest,
+          { actor, ...(review ? { subjects: review.subjects, review } : {}) },
+        );
+        if (judged.ops) judged.ops = [...rest.ops, ...uses];
+        for (const c of consumed(uses))
+          amounts.set(
+            c.id,
+            c.count === undefined
+              ? undefined
+              : (amounts.get(c.id) ?? 0) + c.count,
+          );
+      }
       const changes = combine(successful);
       for (const [i, roll] of rolls.entries())
         if ("fumble" in roll)
           addFumble(changes, `${input.requestId}:${i}`, actor, at, roll);
-      const items = successful.flatMap((p) => p.items ?? []);
-      for (const roll of rolls) {
-        if (!roll.success || !roll.setting) continue;
-        settleItemNames(changes, roll.setting, items);
-        await this.#saveStorageLimits(context, changes, roll.setting);
-      }
-      const amounts = new Map<string, number | undefined>();
-      for (const roll of rolls)
-        if (roll.success)
-          for (const c of roll.setting?.consumes ?? [])
-            amounts.set(
-              c.id,
-              c.count === undefined
-                ? undefined
-                : (amounts.get(c.id) ?? 0) + c.count,
-            );
-      const finalAt = await this.#append(
+      finalAt = await this.#append(
         context,
         input.requestId + ":consume",
-        at,
+        finalAt,
         changes,
         [...amounts].map(([id, count]) => ({
           type: "remove",
@@ -12789,19 +12587,11 @@ export class BotPlay {
           ...(count === undefined ? {} : { count }),
         })),
       );
-      const settings = rolls.map((roll) =>
-        "setting" in roll ? roll.setting : undefined,
-      );
-      for (const [i, roll] of rolls.entries())
-        if (!roll.success) delete settings[i]?.placeStates;
-      await this.#replacePlaceStates(
-        world,
-        context,
-        changes,
-        finalAt,
-        input.requestId,
-        settings,
-      );
+      const items = successful.flatMap((p) => p.items ?? []);
+      for (const item of items) {
+        const node = changes.nodes.find((n) => n.id === item.itemId);
+        if (node) item.label = node.text;
+      }
       const outcome = {
         success: successful.length > 0,
         proposals:
@@ -14035,11 +13825,10 @@ export class BotPlay {
     if (outcome) {
       const dice = outcome as Partial<CreationRoll> & {
         success: boolean;
-        endEdges?: string[];
+        ops?: SavedOp[];
       };
       const stealth =
         concealed && !dice.success ? { observations: [] } : undefined;
-      if (!dice.success) delete dice.setting?.placeStates;
       await this.pool.query(
         "UPDATE bot_request SET outcome=$2 WHERE id=$1 AND result IS NULL",
         [input.requestId, stealth ? { outcome, stealth } : outcome],
@@ -14057,102 +13846,26 @@ export class BotPlay {
           ...(stealth ? { stealth } : {}),
         };
       }
-      if (selfStatus)
-        changes = await settleStateEnds(
-          context,
-          at,
-          changes,
-          input.treatmentTargetId
-            ? selfStatus.requestedEnds
-            : (dice.endEdges ?? dice.setting?.endEdges),
-          selfStatus.subjects,
-          selfStatus,
-        );
-      if (input.treatmentTargetId && dice.setting) {
-        const state = changes.nodes[0]!;
-        // 旧版で保存済みの判定を再開する場合だけ、当時の残存部分を引き継ぐ。
-        const text =
-          dice.setting.replacementState ??
-          (dice.setting.remainingState
-            ? `${state.text}\n${dice.setting.remainingState}`
-            : state.text);
-        changes = { ...changes, nodes: [{ ...state, text }] };
-      }
-      if (dice.setting) settleItemNames(changes, dice.setting);
-      // 探索では、GMが書き分けた道の記述と場所の説明を記録する。接続元の一部なら印を付ける。
-      const explored = dice.setting?.explored;
-      if (input.command === "explore" && explored) {
-        const place = changes.nodes[0]!.id,
-          script = derivedId(`${place}:description`);
-        if (explored.placeSeries)
-          await recordPlaceSeries(
-            context,
-            changes,
-            place,
-            explored.placeSeries,
-            at,
-          );
-        changes.nodes.find(
-          (n) => n.id === derivedId(`${input.requestId}:route`),
-        )!.text = explored.route;
-        changes.nodes.push({
-          id: script,
-          kind: "script",
-          text: explored.description,
-        });
-        changes.edges.push({
-          id: derivedId(`${script}:content`),
-          kind: "status",
-          role: "content",
-          source: place,
-          target: script,
-          period: { from: at },
-        });
-        if (explored.partOf)
-          changes.edges.push({
-            id: derivedId(`${script}:part-of`),
-            kind: "status",
-            role: "about",
-            text: "part-of",
-            source: script,
-            target: input.fromId,
-            period: { from: at },
-          });
-        // 新しい場所から直接行き来できる既知の場所へも、行き来の記述を張る。
-        for (const { id, route } of explored.connects ?? [])
-          linkRoute(
-            changes,
-            derivedId(`${input.requestId}:route:${id}`),
-            at,
-            [
-              { id: place, text: input.label },
-              { id, text: (await context.node(id))!.text },
-            ],
-            route,
-          );
-      }
-      if (dice.setting)
-        await this.#saveStorageLimits(context, changes, dice.setting);
       // 時間をかける申請の物品は届く時刻に成立させる。ここでは消費だけを確定する。
       if (wait) changes = empty();
-      if (dice.setting)
-        at = await this.#consume(
-          context,
-          input.requestId,
-          at,
-          changes,
-          dice.setting,
-        );
-      if (
-        await this.#replacePlaceStates(
-          world,
-          context,
-          changes,
-          at,
-          input.requestId,
-          [dice.setting],
-        )
-      )
+      // ダイスを振らずに確定した応答は、操作だけを持つ。
+      const judged = dice.setting ?? dice;
+      const given = judged.ops?.length;
+      at = await this.#applyOps(
+        world,
+        context,
+        input.requestId,
+        at,
+        changes,
+        judged,
+        {
+          actor,
+          ...(selfStatus && !wait
+            ? { subjects: selfStatus.subjects, review: selfStatus }
+            : {}),
+        },
+      );
+      if (judged.ops?.length !== given)
         await this.pool.query(
           "UPDATE bot_request SET outcome=$2 WHERE id=$1 AND result IS NULL",
           [input.requestId, outcome],
@@ -14165,11 +13878,8 @@ export class BotPlay {
           at,
           performed,
         );
-        if (dice.setting?.consumes?.length)
-          experienceReferences.push({
-            eventId,
-            ids: dice.setting.consumes.map(({ id }) => id),
-          });
+        const ids = consumed(dice.setting?.ops).map(({ id }) => id);
+        if (ids.length) experienceReferences.push({ eventId, ids });
       }
     }
     let stealth: StealthAction | undefined;
@@ -14238,7 +13948,6 @@ export class BotPlay {
             )
           : undefined;
         const respawns = await latestRespawns(context, affected);
-        const allowedEnds = stateRelations(selected, stateSubjects);
         const saved = await this.#oppositionRoll(
           world,
           input.requestId,
@@ -14253,12 +13962,7 @@ export class BotPlay {
           undefined,
           perception,
           affected,
-          allowedEnds,
-          protectedTarget
-            ? !!statusReview?.requestedEnds.some((id) =>
-                allowedEnds.includes(id),
-              )
-            : !!statusReview?.requestedEnds.length,
+          stateRelations(selected, stateSubjects),
           !protectedActor,
           opponents.length ? input.requestId : undefined,
           { actor: protectedActor, target: protectedTarget },
@@ -14266,6 +13970,7 @@ export class BotPlay {
           {
             recordAction: !protectedTarget,
             reasonView: { context, viewer: actor, targets: opponents },
+            texts: stateRelations(selected, losing),
             respawns,
           },
         );
@@ -14320,7 +14025,7 @@ export class BotPlay {
             );
             const ids = [
               ...affected,
-              ...(saved.setting.consumes ?? []).map(({ id }) => id),
+              ...consumed(saved.setting.ops).map(({ id }) => id),
             ];
             if (ids.length) experienceReferences.push({ eventId, ids });
           }
@@ -14350,27 +14055,16 @@ export class BotPlay {
           changes.revisions = changes.revisions.filter(
             (n) => !dropped.has(n.id),
           );
-          changes = await settleStateEnds(
+          fatal = saved.setting.fatal ?? [];
+          at = await this.#applyOps(
+            world,
             context,
+            input.requestId,
             at,
             changes,
-            saved.setting.endEdges ?? (protectedTarget ? [] : undefined),
-            stateSubjects,
-            statusReview,
+            saved.setting,
+            { actor, subjects: stateSubjects, review: statusReview },
           );
-          fatal = saved.setting.fatal ?? [];
-          for (const { id, while: condition, ...state } of saved.setting
-            .states ?? []) {
-            const stateId = addState(
-              changes,
-              `${input.requestId}:state:${id}`,
-              id,
-              at,
-              state,
-            );
-            if (condition)
-              addStateCondition(changes, stateId, condition, actor, id);
-          }
           ({ at, spUseProhibitionGrants } = await this.#applyDeathPolicy(
             session,
             context,
@@ -14379,22 +14073,7 @@ export class BotPlay {
             changes,
             fatal,
           ));
-          at = await this.#consume(
-            context,
-            input.requestId,
-            at,
-            changes,
-            saved.setting,
-          );
-          await this.#replacePlaceStates(
-            world,
-            context,
-            changes,
-            at,
-            input.requestId,
-            [saved.setting],
-          );
-        } else delete saved.setting.placeStates;
+        }
         outcome = {
           success,
           setting: saved.setting,
@@ -14789,54 +14468,6 @@ export class BotPlay {
     }
     return [...holders];
   }
-  // 物が外れた場所の説明のうちGMが選んだものを終え、物の無い説明に置き換える。人物の状態は対象にしない。
-  // 応答に起きていない置き換えを見せないよう、判定の placeStates は置き換えたものだけに絞る。
-  // 置き換えの候補があれば true を返す。
-  async #replacePlaceStates(
-    world: string,
-    context: WorldContext,
-    changes: Change,
-    at: number,
-    key: string,
-    settings: (Pick<SavedDice, "placeStates"> | undefined)[],
-  ) {
-    const given = settings.filter((s) => s?.placeStates);
-    if (!given.length) return false;
-    const losing = await this.#holders(context, changes.endEdges);
-    for (const setting of given) {
-      const applied = [];
-      for (const state of setting!.placeStates!) {
-        const edge = await context.edge(state.relationId);
-        if (
-          edge?.kind !== "status" ||
-          edge.role !== "content" ||
-          edge.period.until !== undefined ||
-          !losing.includes(edge.source) ||
-          changes.endEdges.includes(state.relationId) ||
-          (
-            await this.pool.query(
-              "SELECT 1 FROM world_controlled_actor WHERE world_id=$1 AND actor_id=$2 UNION ALL SELECT 1 FROM bot_npc WHERE world_id=$3 AND actor_id=$2",
-              [context.worldId, edge.source, world],
-            )
-          ).rowCount
-        )
-          continue;
-        changes.endEdges.push(state.relationId);
-        addState(
-          changes,
-          `${key}:place:${state.relationId}`,
-          edge.source,
-          at,
-          { text: state.text },
-          edge.placeDescriptionOrigin ?? edge.id,
-        );
-        applied.push(state);
-      }
-      if (applied.length) setting!.placeStates = applied;
-      else delete setting!.placeStates;
-    }
-    return true;
-  }
   // 死亡は復帰として扱う。死亡した人物の、判定で付いた状態と期限のある状態を終え、死亡を確定した
   // 差分で付く状態は終わった関係として記録する。所在は変えない。差分に状態をすべて加えた後に呼ぶ。
   async #endDeathStates(
@@ -15001,24 +14632,200 @@ export class BotPlay {
     changes.endEdges.push(...added.changes.endEdges);
     return added.at;
   }
-  #consume(
+  // 成功した判定の操作を、申請と同じ確定の差分に加える。変換は操作の種類ごとに一つだけ持つ。
+  // 確定しなかった改訂は、応答に見せないよう操作の並びから外す。
+  async #applyOps(
+    world: string,
     context: WorldContext,
-    request: string,
+    key: string,
     at: number,
     changes: Change,
-    setting: SavedDice,
+    setting: Pick<SavedDice, "ops"> | undefined,
+    {
+      actor,
+      subjects,
+      review,
+      skip,
+    }: {
+      actor?: string;
+      // 状態を終えてよい人物。指定したときは、申請の終了候補をGMが選んだ関係に置き換える。
+      subjects?: readonly string[];
+      review?: StatusReview | undefined;
+      // ここでは確定しない記述。
+      skip?: (op: Extract<SavedOp, { op: "describe" }>) => boolean;
+    } = {},
   ) {
-    return this.#append(
-      context,
-      request + ":consume",
-      at,
-      changes,
-      (setting.consumes ?? []).map(({ id, count }) => ({
-        type: "remove",
-        id,
-        ...(count ? { count } : {}),
-      })),
-    );
+    const ops = setting?.ops ?? [];
+    const proposed = (id: string) => changes.nodes.find((n) => n.id === id);
+    const learned = changes.edges.filter((e) => e.role === "skill");
+    const ends: string[] = [];
+    const removes: BelongingOp[] = [];
+    const dropped = new Set<SavedOp>();
+    for (const op of ops) {
+      if (op.label !== undefined && op.op !== "describe" && op.op !== "create")
+        removes.push({
+          type: "remove",
+          id: op.id,
+          ...(op.used === undefined ? {} : { count: op.used }),
+        });
+      else if (op.op === "end") {
+        if (await context.edge(op.id)) {
+          ends.push(op.id);
+          continue;
+        }
+        // 申請が新しい技能で置き換えると述べた本人の技能を終え、新しい技能の元として残す。
+        const skill = learned.length === 1 && proposed(learned[0]!.target);
+        const edge =
+          skill &&
+          (await context.relations(op.id, "has", "in", latest)).find(
+            (e) => e.source === actor && e.role === "skill",
+          );
+        if (
+          !edge ||
+          skill.kind !== "script" ||
+          changes.endEdges.includes(edge.id)
+        )
+          continue;
+        changes.endEdges.push(edge.id);
+        (skill.derivedFromSkills ??= []).push(op.id);
+      } else if (op.op === "revise") {
+        const node = proposed(op.id);
+        if (node) {
+          if (op.text !== undefined) node.text = op.text;
+          if (op.summons !== undefined && node.kind === "existence") {
+            node.summons = op.summons;
+            node.text = stoneLabel(op.summons);
+          }
+          continue;
+        }
+        if (op.limitSlots !== undefined || op.text === undefined) continue;
+        // 説明は、関係のIDか記述のIDで指す。人物の状態と、終える説明は改訂しない。
+        const edge =
+          (await context.edge(op.id)) ??
+          (await context.relations(op.id, "status", "in", latest)).find(
+            (e) => e.role === "content",
+          );
+        const script = edge && (await context.node(edge.target));
+        if (
+          edge?.kind !== "status" ||
+          edge.role !== "content" ||
+          edge.period.until !== undefined ||
+          script?.kind !== "script" ||
+          changes.endEdges.includes(edge.id) ||
+          (
+            await this.pool.query(
+              "SELECT 1 FROM world_controlled_actor WHERE world_id=$1 AND actor_id=$2 UNION ALL SELECT 1 FROM bot_npc WHERE world_id=$3 AND actor_id=$2",
+              [context.worldId, edge.source, world],
+            )
+          ).rowCount
+        ) {
+          dropped.add(op);
+          continue;
+        }
+        at = Math.max(at, (await context.latestTime(script.id)) ?? 0);
+        changes.revisions = [
+          ...changes.revisions.filter((n) => n.id !== script.id),
+          { ...script, text: op.text },
+        ];
+      }
+    }
+    if (subjects)
+      changes.endEdges = (
+        await settleStateEnds(context, at, changes, ends, subjects, review)
+      ).endEdges;
+    for (const op of ops) {
+      if (op.op !== "describe" || skip?.(op)) continue;
+      const place = proposed(op.target);
+      if (op.mark === "location") {
+        await context.assertMovable(op.target);
+        const [existing, ...same] =
+          op.about ?? (await context.namedPlaces(op.text));
+        const known =
+          existing && !same.length ? await context.node(existing) : undefined;
+        if (
+          (existing && !same.length && known?.kind !== "existence") ||
+          (!op.about && known && known.text !== op.text)
+        )
+          reject("WORLD_CHANGED", "確定する移動先が見つかりません");
+        const destination = known ?? {
+          id: derivedId(key + ":displacement-place"),
+          kind: "existence" as const,
+          text: op.text,
+        };
+        if (!known) changes.nodes.push(destination);
+        at = await this.#append(context, key + ":displacement", at, changes, [
+          {
+            type: "locate",
+            subjectId: op.target,
+            text: destination.text,
+            aboutIds: [destination.id],
+          },
+        ]);
+      } else if (op.mark === "place-series")
+        await recordPlaceSeries(context, changes, op.target, op.text, at);
+      else if (op.mark === "route") {
+        const to = op.about![0]!;
+        linkRoute(
+          changes,
+          derivedId(`${key}:route:${to}`),
+          at,
+          [
+            { id: op.target, text: place!.text },
+            { id: to, text: (await context.node(to))!.text },
+          ],
+          op.text,
+        );
+      } else if (place?.kind === "existence") {
+        // 新しい場所の説明。接続元の一部なら印を付ける。
+        const script = derivedId(`${op.target}:description`);
+        changes.nodes.push({ id: script, kind: "script", text: op.text });
+        changes.edges.push({
+          id: derivedId(`${script}:content`),
+          kind: "status",
+          role: "content",
+          source: op.target,
+          target: script,
+          period: { from: at },
+        });
+        if (op.mark === "part-of")
+          changes.edges.push({
+            id: derivedId(`${script}:part-of`),
+            kind: "status",
+            role: "about",
+            text: "part-of",
+            source: script,
+            target: op.about![0]!,
+            period: { from: at },
+          });
+      } else {
+        const { while: condition, ...state } = op;
+        const stateId = addState(
+          changes,
+          `${key}:state:${op.target}`,
+          op.target,
+          at,
+          state,
+        );
+        if (condition)
+          addStateCondition(changes, stateId, condition, actor, op.target);
+      }
+    }
+    // 新しく登録する保管先の枠数。GMが決めなければ世界の既定の枠数にする。
+    for (const id of await this.#newStorages(context, changes)) {
+      const node = await context.node(id);
+      if (node?.kind !== "existence") continue;
+      const limit = ops.find((op) => op.op === "revise" && op.id === id) as
+        Extract<SavedOp, { op: "revise" }> | undefined;
+      const storageLimitSlots =
+        limit?.limitSlots ?? (await context.inventoryLimits()).storageSlots;
+      const revised = changes.revisions.find((n) => n.id === id);
+      if (revised?.kind === "existence")
+        revised.storageLimitSlots = storageLimitSlots;
+      else changes.revisions.push({ ...node, storageLimitSlots });
+    }
+    if (dropped.size && setting)
+      setting.ops = ops.filter((op) => !dropped.has(op));
+    return this.#append(context, key + ":consume", at, changes, removes);
   }
   async #checkCompanionDeparture(
     db: Db,
@@ -15237,7 +15044,8 @@ export class BotPlay {
     changes: unknown,
     materials: unknown,
     consumable: Consumable[],
-    proposedState?: string,
+    // NPCの外界への作用で、対象に残る変化を申請の文から抜き出す対象とその文。
+    observed?: NonNullable<OpScope["excerpt"]>,
     mortal: string[] = [],
     deathCriteria = "",
     group?: { count: number; allowSeparation: boolean },
@@ -15245,7 +15053,6 @@ export class BotPlay {
     perception?: OppositionPerception,
     affected: string[] = [],
     stateEnds: string[] = [],
-    requireStateEnds = false,
     allowFumble = false,
     spRequest?: string,
     protection?: { actor: boolean; target: boolean },
@@ -15254,13 +15061,16 @@ export class BotPlay {
       recordAction = false,
       drops = [],
       reasonView,
-      destinations,
+      locate,
+      texts = [],
       respawns = [],
     }: {
       recordAction?: boolean;
       drops?: { id: string; label: string; description: string }[];
       reasonView?: { context: WorldContext; viewer: string; targets: string[] };
-      destinations?: ReadonlyMap<string, string>;
+      locate?: NonNullable<OpScope["locate"]>;
+      // 改訂してよい場所の説明。
+      texts?: string[];
       respawns?: Awaited<ReturnType<typeof latestRespawns>>;
     } = {},
   ) {
@@ -15278,27 +15088,28 @@ export class BotPlay {
             reasonView.targets,
           )
         : undefined;
-    // 再送が参照する保存済みのダイス設定にも、確定前の保護を適用する。
-    function protect(setting: SavedDice) {
-      if (!protection?.actor && !protection?.target && !setting.displacement)
-        return setting;
+    // 非戦闘地域で保護される対象には、状態・移動・説明の抜き出しを確定しない。
+    const scope: OpScope = {
+      states: stateEnds,
+      items: consumable,
+      subjects: [
+        ...affected,
+        ...(observed && !protection?.target ? [observed.target] : []),
+      ],
+      texts,
+      ...(observed && !protection?.target ? { excerpt: observed } : {}),
+      ...(locate && !protection?.target ? { locate } : {}),
+    };
+    // 保存済みのダイス設定にも、その判定で触れてよい対象と確定前の保護を適用する。
+    function protect(setting: SavedDice): SavedDice {
       const current = { ...setting };
-      if (!destinations || protection?.target) delete current.displacement;
-      if (protection?.target) {
-        const fatal = current.fatal?.filter((id) => mortal.includes(id));
-        const states = current.states?.filter((state) =>
-          affected.includes(state.id),
-        );
-        if (fatal?.length) current.fatal = fatal;
-        else delete current.fatal;
-        if (states?.length) current.states = states;
-        else delete current.states;
-        if (current.endEdges)
-          current.endEdges = current.endEdges.filter((id) =>
-            stateEnds.includes(id),
-          );
-        if (!group) delete current.instantReduction;
-      }
+      const ops = scopeOps(setting.ops, scope);
+      const fatal = setting.fatal?.filter((id) => mortal.includes(id));
+      if (ops.length) current.ops = ops;
+      else delete current.ops;
+      if (fatal?.length) current.fatal = fatal;
+      else delete current.fatal;
+      if (!group) delete current.instantReduction;
       if (protection?.actor) delete current.fumble;
       return current;
     }
@@ -15347,99 +15158,21 @@ export class BotPlay {
           ).parse(fields.performed)
         : undefined;
       delete fields.performed;
-      const decision = read(fields),
-        { observable, observableRestrictions, observableWhile } = decision,
-        setting = protect(decision.setting),
-        fatal = setting.fatal?.filter((id) => mortal.includes(id)),
-        states = setting.states?.filter((s) => affected.includes(s.id));
-      const displacement = setting.displacement;
-      if (displacement && destinations) {
-        if ("placeId" in displacement) {
-          if (!destinations.has(displacement.placeId))
-            throw new Error("移動先はdestinationsのIDを指定してください");
-        } else {
-          const matching = [...destinations].filter(
-            ([, label]) => label === displacement.newPlace,
-          );
-          if (matching.length > 1)
-            throw new Error("同名の場所のうち移動先のIDを指定してください");
-          if (matching.length === 1)
-            setting.displacement = { placeId: matching[0]![0] };
-        }
-      }
-      validateStateEnds(setting.endEdges, stateEnds, requireStateEnds);
-      delete setting.fatal;
-      delete setting.states;
+      const setting = protect(settingSchema.parse(fields));
       const reduction = setting.instantReduction;
-      if (!group) delete setting.instantReduction;
-      else if (
+      if (
+        group &&
         reduction &&
         (reduction.count > group.count ||
           (reduction.kind === "separation" && !group.allowSeparation))
       )
         throw new Error("一団の個体数と許可された変更の範囲で判定してください");
       return {
-        setting: consumption(
-          {
-            ...setting,
-            ...(fatal?.length ? { fatal } : {}),
-            ...(states?.length ? { states } : {}),
-          },
-          consumable,
-        ),
-        observable,
-        observableRestrictions,
-        observableWhile,
+        setting,
         perception: reported,
         performed,
         factors,
         priorRemainsRequired,
-      };
-    }
-    function read(result: unknown): {
-      setting: SavedDice;
-      observable: string | null;
-      observableRestrictions?: CommandRestriction[] | undefined;
-      observableWhile?: ConditionExpression | undefined;
-    } {
-      if (protection?.target && proposedState === undefined) {
-        const dice = z.record(z.string(), z.unknown()).parse(result);
-        delete dice.observable;
-        delete dice.observableRestrictions;
-        delete dice.observableWhile;
-        return { setting: settingSchema.parse(dice), observable: null };
-      }
-      if (proposedState === undefined)
-        return { setting: settingSchema.parse(result), observable: null };
-      const { observable, observableRestrictions, observableWhile, ...dice } = z
-        .object({
-          observableRestrictions: CommandRestrictions.optional(),
-          observableWhile: ConditionExpression.optional(),
-          observable: z
-            .string()
-            .trim()
-            .min(1)
-            .refine((text) => {
-              const offset = proposedState.lastIndexOf(text);
-              if (offset < 0) return false;
-              const rest = proposedState
-                .slice(offset + text.length)
-                .trimStart();
-              return (
-                !rest ||
-                /\p{Terminal_Punctuation}$/u.test(text) ||
-                /^\p{Terminal_Punctuation}/u.test(rest)
-              );
-            }, "変化後の状態を述べる箇所を、文末または句読点まで原文のまま抜き出してください")
-            .nullable(),
-        })
-        .passthrough()
-        .parse(result);
-      return {
-        setting: settingSchema.parse(dice),
-        observable,
-        observableRestrictions,
-        observableWhile,
       };
     }
     if (spRequest) {
@@ -15456,38 +15189,39 @@ export class BotPlay {
             (reasonView
               ? ""
               : "自律NPCの行動の上限の理由は同席者にも公開する。その場で観察できる行為や条件で説明し、未公開の設定を明かさない。") +
-            "受領を経ない対抗行動の確率をダイス設定だけで返す。JSON: {successThrough:整数,thresholdBasis:根拠の一文}。成否、出目、物語は生成しない。変更は以下で求められた項目だけを返す。" +
+            "受領を経ない対抗行動の確率をダイス設定だけで返す。JSON: {successThrough:整数,thresholdBasis:根拠の一文,ops:[]}。成否、出目、物語は生成しない。" +
+            opsPrompt +
             (recordAction ? performedActionPrompt : "") +
             (respawns.length
               ? "respawnsは対象IDと直近の死亡から復帰した時刻(at、Unixミリ秒)です。このIDは現在活動している本人を指します。以前の死亡と、その後の復帰を順に扱ってください。通常の出力にpriorRemainsRequiredを必ず加えてください。以前の遺体にだけ成立する申請で、申請が指定したのが復帰した本人のIDならtrue、それ以外はfalseです。現在の本人への新たな行為は通常どおり判定してください。"
               : "") +
             diceStatePrompt +
-            (destinations
-              ? "成功の結果として対象の人物が別の場所に着く場合、displacementに移動先を返す。destinationsに同じ場所があれば{placeId:その場所のID}を使う。そこに該当がなく、到着先が具体的に定まる場合だけ{newPlace:到着先の呼び名}で新しい場所を返す。押されても同じ場所にいる場合や移動が成立しない場合は省く。移動の経緯はperformed、移動先はdisplacement、移動後も続く負傷などはstatesに書く。現在の位置をstatesに含めない。"
+            (locate
+              ? '成功の結果として対象の人物が別の場所に着く場合、opsに{op:"describe",target:対象のID,mark:"location",text:到着先の呼び名,about:[移動先のID]}を加える。destinationsに同じ場所があればそのIDをaboutに入れる。そこに該当がなく、到着先が具体的に定まる場合だけ、aboutを省いてtextに新しい場所の呼び名を書く。押されても同じ場所にいる場合や移動が成立しない場合は加えない。移動の経緯はperformed、移動先はこの操作、移動後も続く負傷などは印（mark）のないdescribeに書く。現在の位置を状態に含めない。'
               : "") +
             (references?.size ? learningFactorsPrompt : "") +
             (drops.length
               ? "dropsの各物品が人間を含む生きた生物そのもの、またはそれを呼ぶ召喚石なら、summons:[{id,name}]にそのドロップのIDと生物の呼称を返す。死骸や素材は含めない。"
               : "") +
             (stateEnds.length ? stateEndsPrompt : "") +
-            (proposedState === undefined
-              ? ""
-              : "NPCの外界への作用ではさらにobservableを返す。後から対象だけを調べた人が何がどうなったかを読めるよう、changes.stateから変化後の状態を述べる箇所を文末または句読点まで原文で抜き出す。部位名だけに切り詰めない。行為者、経緯、原因の推測を除く。" +
+            (observed
+              ? 'NPCの外界への作用ではさらに、対象に残る変化を{op:"describe",target:changes.targetId,text}でopsに加える。textには、後から対象だけを調べた人が何がどうなったかを読めるよう、changes.stateから変化後の状態を述べる箇所を文末または句読点まで原文で抜き出す。部位名だけに切り詰めない。行為者、経緯、原因の推測を除く。' +
                 deathStatePrompt +
-                "観察可能な箇所がなければnull。observableを返す場合は制限をobservableRestrictionsに返す。" +
-                commandRestrictionsPrompt("observableRestrictions")) +
+                "観察可能な箇所がなければ加えない。" +
+                commandRestrictionsPrompt("このdescribeのcommandRestrictions")
+              : "") +
             (mortal.length
               ? "この行動が成功したときに死亡する対象を、mortalのIDから選んでfatal:[ID]に返す。行動と結果が対象の死を意味するときだけ選び、該当がなければ空配列。deathCriteriaがあれば、この世界で人物が死亡する条件として従う。"
               : "") +
             (affected.length
-              ? "この行動が成功したときに人物へ残る変化を、affectedのIDごとにstates:[{id,text}]で返す。申請者がchangesに書いた他人の状態は記録されないので、残る変化はここに書く。対象ごとに一件とし、後からその人物だけを調べた人が何がどうなったかを読める一文で書く。行為者、経緯、原因の推測を除く。" +
+              ? 'この行動が成功したときに人物へ残る変化を、affectedのIDごとに{op:"describe",target:ID,text}でopsに加える。申請者がchangesに書いた他人の状態は記録されないので、残る変化はここに書く。対象ごとに一件とし、後からその人物だけを調べた人が何がどうなったかを読める一文で書く。行為者、経緯、原因の推測を除く。' +
                 deathStatePrompt +
-                "追加する変化がなければ空配列。各状態にはminutesを加えてよい。" +
+                "追加する変化がなければ加えない。各describeにはminutesを加えてよい。" +
                 minutesPrompt +
-                commandRestrictionsPrompt("statesの各要素のcommandRestrictions")
+                commandRestrictionsPrompt("describeのcommandRestrictions")
               : "") +
-            (affected.length || proposedState !== undefined
-              ? "条件が崩れれば終了する状態を付けるときは、statesの要素にwhileを、observableにはobservableWhileを必ず返す。状態本文に「〜の間」と書くだけでは自動終了しない。" +
+            (affected.length || observed
+              ? "条件が崩れれば終了する状態を付けるときは、そのdescribeにwhileを必ず返す。状態本文に「〜の間」と書くだけでは自動終了しない。" +
                 '関係は{id}または{kind,source,target,role,text}で照合する。role:nullは役割なしの関係に一致する。materialsのbelongings.itemsは外側のnode.idが所持する物品を表す。ground:trueの品はその場所に置かれている。consumableは行為者の所持品から選んだ消費候補である。両方の一覧の物品IDを条件に使える。例えば対象が指定の物品を所持する間は{"kind":"has","source":"$target","target":"物品ID","role":null}。' +
                 "{all:[条件,...]}はすべての条件、{any:[条件,...]}はいずれかの条件で状態が続く。複数の代替のうち一つで足りるなら、IDが確認できる代替をそれぞれanyに含める。付与時に成立が必要なのは式全体で、anyの枝にはその時点で不成立の代替も指定できる。" +
                 "属性とIDの等値比較は{eq:[属性またはID,属性またはID]}で、directPlaceIdの値は直接の所在地の場所IDである。属性は「ノードID.directPlaceId」、対象は$targetを使える。" +
@@ -15508,7 +15242,7 @@ export class BotPlay {
                 "countは一団の個体数以下の正の整数。数が減らなければ省く。"
               : "") +
             (consumable.length ? consumePrompt : "") +
-            placeStatePrompt +
+            (texts.length ? placeStatePrompt : "") +
             (perception
               ? "隠密中の行動。成功時に使うperceptionも返す。形式は{states:{状態・物品ID:本文},about:[関係ID],observation:文字列またはnull,witnesses:{人物ID:{successThrough,thresholdBasis}}}。statesはperception.statesの全IDについて、対象を後から調べるだけで確認できる結果を書く。名前・種別・呼び名や参照を含め、攻撃や移転を起こした主体、使用者、経緯、原因の断定は入れない。傷や破損、変化した性質は残す。物品の呼称は物自体が分かるように書く。aboutは指定された関係のうち、その結果だけから確認できる参照を選ぶ。observationは行為そのものを見たときに分かる内容を書き、実行者が見えるなら呼称を含める。私的な動機や目撃だけでは分からない指示者は含めない。目撃できる内容がなければnull。witnessesは指定された全observersに対して、到着を見たかと独立に今回の行為に気づく確率を設定する。"
               : ""),
@@ -15530,8 +15264,8 @@ export class BotPlay {
             ...(respawns.length ? { respawns } : {}),
             ...(mortal.length && deathCriteria ? { deathCriteria } : {}),
             ...(affected.length ? { affected } : {}),
-            ...(destinations
-              ? { destinations: Object.fromEntries(destinations) }
+            ...(locate
+              ? { destinations: Object.fromEntries(locate.places) }
               : {}),
             ...(group ? { group } : {}),
             ...(perception ? { perception } : {}),
@@ -15543,9 +15277,6 @@ export class BotPlay {
     );
     const {
       setting,
-      observable,
-      observableRestrictions,
-      observableWhile,
       perception: reported,
       performed,
       factors,
@@ -15563,14 +15294,7 @@ export class BotPlay {
       protect,
       factors,
     );
-    return {
-      ...saved,
-      observable,
-      observableRestrictions,
-      observableWhile,
-      perception: reported,
-      performed,
-    };
+    return { ...saved, perception: reported, performed };
   }
   async #roll(
     id: string,
@@ -16784,7 +16508,7 @@ export class BotPlay {
       await this.#requireVoice(speechContext, actor);
     let promotion: Awaited<ReturnType<BotPlay["preparePromotion"]>> | undefined;
     let appearing: { success: boolean } | undefined;
-    let belongings: SavedDice["belongings"];
+    let belongings: Decided["belongings"];
     // 申請者が持つ系列品。現れる個体の同じ呼称の品へ、同じ系列を付ける。
     let currencies: Omit<InstantProfile["items"][number], "count">[] = [];
     let blueprintDecision: BlueprintJudgement | undefined;
@@ -16890,7 +16614,9 @@ export class BotPlay {
                 )[0];
                 appearing = roll;
                 if (roll && "setting" in roll)
-                  belongings = roll.setting?.belongings;
+                  belongings = roll.setting?.ops?.filter(
+                    (op) => op.op === "create",
+                  );
               }
               if (input.command === "search" && input.query.kind === "seek")
                 seeking = await this.#prepareSeek(
@@ -18286,7 +18012,7 @@ export class BotPlay {
               // GMが決めた持ち物を、出現規則の個体と同じ形で確定する。
               for (const animal of animals) {
                 const items = (belongings ?? [])
-                  .filter(({ id }) => id === animal.id)
+                  .filter(({ holder }) => holder === animal.id)
                   .slice(0, 6)
                   .map(({ label, count }) => ({
                     ...currencies.find((c) => c.label === label),
@@ -19040,10 +18766,13 @@ export class BotPlay {
       const skillResults = parts
         .filter((p) => p.person && p.reason !== "SKILL_POLICY_REJECTED")
         .map((p) => {
-          const name =
-            p.setting?.decided?.[0]?.text && p.success
-              ? p.setting.decided[0].text
-              : p.text;
+          // 中身を委ねた技能は、GMが決めた本文で示す。
+          const [decided] = p.success
+            ? (p.setting?.ops ?? []).flatMap((op) =>
+                op.op === "revise" && op.text ? [op.text] : [],
+              )
+            : [];
+          const name = decided ?? p.text;
           return p.roll === undefined
             ? `「${name}」は判定なし`
             : `「${name}」は出目${p.roll}で${p.success ? "成功" : "失敗"}`;
