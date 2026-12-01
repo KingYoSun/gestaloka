@@ -136,7 +136,13 @@ test("観察で提示した結果を共有グラフから読み、後の申請�
     spentSp: 1,
     observation: { id, text: event.text, at },
     diceReasons: [expect.stringContaining("申請した行為の内容が有利")],
-    action: { message: expect.stringContaining(finding) },
+    action: {
+      message: expect.stringMatching(
+        new RegExp(
+          `${finding}[\\s\\S]*後から届く品物はありません[\\s\\S]*record-observation で observationId に ${id}`,
+        ),
+      ),
+    },
   });
   expect(await f.send(0, observe)).toEqual(result);
   const record = {
@@ -345,7 +351,11 @@ test("他者が観察する申請は観察者が受領してから同じ本文�
     application: {
       state: "confirmed",
       observation: { id, text: preview?.text },
-      message: expect.stringContaining(finding),
+      message: expect.stringMatching(
+        new RegExp(
+          `${finding}[\\s\\S]*後から届く品物はありません[\\s\\S]*observationId に ${id}`,
+        ),
+      ),
     },
   });
   expect(await f.store.context(f.graph).node(id)).toMatchObject({

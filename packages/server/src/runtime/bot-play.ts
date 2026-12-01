@@ -1216,6 +1216,9 @@ function confirmedObservation(changes: Change, requestId: string) {
       }
     : {};
 }
+// 観察は応答の時点で確定し、品物は届かない。メモ化の手順を結果文に添える。
+const observationMessage = ({ id, text }: { id: string; text: string }) =>
+  `${text}\n観察結果はこの時点で確定しました。後から届く品物はありません。メモに残すには apply の record-observation で observationId に ${id} を指定します。`;
 const Perception = (pool: WorldDice) =>
   z
     .object({
@@ -6154,7 +6157,7 @@ export class BotPlay {
                 cancelled:
                   "の受領判断は、関係する参加者が退出したため成立しませんでした",
               }[outcome]
-            }${observation ? `。\n${observation.text}` : ""}${
+            }${observation ? `。\n${observationMessage(observation)}` : ""}${
               state === "accepted" && items?.length
                 ? `。${await itemOutcomeMessage(this.store.context((await this.world(session.world_id)).id), items)}`
                 : ""
@@ -18819,7 +18822,10 @@ export class BotPlay {
             ),
           ...refusalMessages,
           ...skillResults,
-          (result.observation as { text: string } | undefined)?.text,
+          result.observation &&
+            observationMessage(
+              result.observation as { id: string; text: string },
+            ),
         ]
           .filter(Boolean)
           .join("\n"),
