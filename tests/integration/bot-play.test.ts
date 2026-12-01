@@ -14556,7 +14556,9 @@ test("発言で登場した個体は、GMが説明から決めた持ち物を持
 test("出現個体どうしも売買でき、相手の指定を誤った案内は記録に残る", async () => {
   const f = await fixture(1);
   const source = randomUUID();
-  const [buyer, stall] = [0, 1].map((i) => derivedId(`${source}:manual:${i}`));
+  const [buyer, stall] = [0, 1].map((i) =>
+    derivedId(`${source}:manual:${i}`),
+  ) as [string, string];
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, {
       ...sure,
