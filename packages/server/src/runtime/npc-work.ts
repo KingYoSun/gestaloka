@@ -101,27 +101,27 @@ export function orderStatus(row: NpcTaskRow) {
   if (book.receipt?.confirmation)
     return `「${label}」の注文は、注文主が持つ「${book.receipt.label}」を充てて済んでいます。`;
   if (book.receipt?.itemId)
-    return `「${label}」は製作を終え、注文主が受け取りました。`;
+    return `「${label}」は用意を終え、注文主が受け取りました。`;
   if (row.state === "cancelled")
     return `「${label}」の注文は取り消されています。`;
   if (book.receipt?.outcome === "pending")
-    return `「${label}」は製作済みで、注文主の受領を待っています。`;
+    return `「${label}」は用意済みで、注文主の受領を待っています。`;
   if (book.receipt)
-    return `「${label}」は製作済みですが、前回の引き渡しは成立しませんでした。`;
+    return `「${label}」は用意済みですが、前回の引き渡しは成立しませんでした。`;
   if (book.production?.itemId)
-    return `「${label}」は製作済みです。注文主の受領はまだ確認されていません。`;
+    return `「${label}」は用意済みです。注文主の受領はまだ確認されていません。`;
   if (book.production?.outcome === "pending")
-    return `「${label}」は製作を申し込み、到着を待っています。`;
+    return `「${label}」は手配済みで、到着を待っています。`;
   if (book.production)
-    return `「${label}」を製作しようとしましたが、完成した品は確認できていません。`;
-  return `「${label}」は受注済みです。製作が成立した記録はまだありません。`;
+    return `「${label}」を用意しようとしましたが、現物は確認できていません。`;
+  return `「${label}」は受注済みです。用意できた記録はまだありません。`;
 }
 
 export function orderReport(row: NpcTaskRow) {
   const production = row.order_record?.production;
   const status = orderStatus(row);
   return production?.itemId && production.method
-    ? `${status}\n製作記録には「${production.method}」とあります。`
+    ? `${status}\n記録には「${production.method}」とあります。`
     : status;
 }
 
@@ -248,7 +248,7 @@ export function npcOperations(
     if (orders?.requests.length) {
       add(
         "accept_order",
-        "相手が注文した品を製作して後で本人に渡すと引き受ける。受諾の返答と注文の記帳を同時に確定する。条件を尋ねる、断る場合はcommunicate。",
+        "相手が注文した品を用意して後で本人に渡すと引き受ける。自分で作る品にも、仕入れて渡す品にも使う。受諾の返答と注文の記帳を同時に確定する。条件を尋ねる、断る場合はcommunicate。",
         z.object({
           requestRef: z
             .enum(orders.requests.map((r) => r.ref))
@@ -272,7 +272,7 @@ export function npcOperations(
             task: {
               action: "create",
               kind: "work",
-              purpose: `${itemLabel}を製作する`,
+              purpose: `${itemLabel}を用意する`,
               terms,
               completion: "注文主が現物を受領する",
               counterpartId: request.customerId,
@@ -285,6 +285,20 @@ export function npcOperations(
             },
           };
         },
+      );
+      add(
+        "quote_order",
+        "記録にない品を頼まれた・尋ねられたときに、注文として引き受けられる条件を相手に示す。値段と届くまでの目安は本人が決める。用意できるかは引き受けた後の手配で決まるので、見込みとして伝える。相手が頼むと答えたらaccept_orderで引き受ける。",
+        z.object({
+          text: message.describe(
+            "相手に伝える本人の言葉。値段、届くまでの目安、受け渡しの条件を入れる。",
+          ),
+          mode: mode.optional(),
+        }),
+        ({ text, mode }) => ({
+          action: { command: "say", text, mode: mode ?? "voice" },
+          endOnSuccess: true,
+        }),
       );
     }
     const selected = orders?.selected;
@@ -309,7 +323,7 @@ export function npcOperations(
         );
         add(
           "craft_order",
-          "合意した材料と本人の技術でどう作るか決め、実際に作業を進める。材料は手持ち・自分の保管先から選ぶ。保管先の材料は必要な個数を先に取り出す。",
+          "引き受けた品を実際に用意する。作るなら作り方、仕入れるなら仕入れ方をmethodに書く。用意できたかは判定で決まる。材料を使うなら手持ち・自分の保管先から選び、使わなければ空にする。保管先の材料は必要な個数を先に取り出す。",
           z.object({
             method: message,
             materials: z.array(
@@ -319,7 +333,7 @@ export function npcOperations(
               .int()
               .positive()
               .optional()
-              .describe("時間をかけて作る場合の分数"),
+              .describe("作る・届くのに時間がかかる場合の分数"),
           }),
           ({ method, materials, waitMinutes }) => {
             const missing = materials.filter(
@@ -349,7 +363,7 @@ export function npcOperations(
                 task: orderProgress(selected, method),
                 action: apply({
                   type: "direct",
-                  text: `${proof.label}の製作に使う材料を取り出す`,
+                  text: `${proof.label}の用意に使う材料を取り出す`,
                   operations: take,
                 }),
               };
@@ -382,7 +396,7 @@ export function npcOperations(
       if (finished && buyers.includes(proof.toId))
         add(
           "handoff_order",
-          "製作が確定した注文の現物を本人に差し出し、受領判断を求める。",
+          "用意できた注文の現物を本人に差し出し、受領判断を求める。",
           z.object({
             text: message.describe(
               "相手へ品を差し出す本人の言葉・身振り。受領は相手が決める。",
@@ -466,7 +480,7 @@ export function npcOperations(
     if (orders?.recent.length) {
       add(
         "report_order",
-        "注文主から製作・受領を尋ねられたときに、確定記録を返す。一覧にない品を尋ねられたら注文主と品名で過去の記録を引く。",
+        "注文主から品の用意・受領を尋ねられたときに、確定記録を返す。一覧にない品を尋ねられたら注文主と品名で過去の記録を引く。",
         z.union([
           z.object({ orderId: z.enum(orders.recent.map((t) => t.id)) }),
           z.object({ customerId: z.enum(buyers), itemLabel: message }),
@@ -484,7 +498,7 @@ export function npcOperations(
               command: "say",
               text: row
                 ? orderReport(row)
-                : "その品名の製作・受領記録を確認できませんでした。",
+                : "その品名の用意・受領の記録を確認できませんでした。",
             },
           };
         },
@@ -619,7 +633,7 @@ export function npcOperations(
     } else if (!alone)
       add(
         "communicate",
-        "手元の情報で返事をする、尋ねる、断る、または身振りで伝える。品物の製作を引き受ける返答はaccept_orderで記帳する。予告だけでは調べたことにならない。",
+        "手元の情報で返事をする、尋ねる、断る、または身振りで伝える。品物を作る・仕入れると引き受ける返答はaccept_orderで記帳する。予告だけでは調べたことにならない。",
         z.object({
           text: message,
           mode,
