@@ -715,28 +715,29 @@ export function npcOperations(
           };
         },
       );
-    add(
-      "examine",
-      "その場にある物、手持ちの品、同席者を自分の目で見て、記録にまだない今の様子を確かめる。分かることは判定で決まり、結果を見てから返事や次の操作を選べる。",
-      z.object({
-        targetId: z.uuid().describe("見る対象のID"),
-        text: message.describe(
-          "何をどう見て、何を確かめたいか。結果は書かない。",
-        ),
-      }),
-      (v) => {
-        const action = { type: "observe" as const, ...v };
-        return {
-          action: {
-            command: "apply",
-            action,
-            expectedSp: applicationSp(action),
-            dependencies: [],
-          },
-          endOnSuccess: false,
-        };
-      },
-    );
+    if (peers.length)
+      add(
+        "examine",
+        "その場にある物、手持ちの品、同席者を自分の目で見て、記録にまだない今の様子を確かめる。分かることは判定で決まり、結果を見てから返事や次の操作を選べる。",
+        z.object({
+          targetId: z.uuid().describe("見る対象のID"),
+          text: message.describe(
+            "何をどう見て、何を確かめたいか。結果は書かない。",
+          ),
+        }),
+        (v) => {
+          const action = { type: "observe" as const, ...v };
+          return {
+            action: {
+              command: "apply",
+              action,
+              expectedSp: applicationSp(action),
+              dependencies: [],
+            },
+            endOnSuccess: false,
+          };
+        },
+      );
     add(
       "pass_turn",
       "応じることや自分から行うことがなければ、無言で手番を渡す。",
