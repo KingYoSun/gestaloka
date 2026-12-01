@@ -14441,6 +14441,10 @@ test("出現個体は同席者の品を買い取り、同席者からの対面�
   expect(await f.send(0, sell(declined))).toMatchObject({ state: "receiving" });
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-server-npc");
+    // 払えるかどうかや売り文句ではなく、品の価値と使い切れる量で判断させる。
+    expect(String(messages[0]!.content)).toContain(
+      "渡す品がその見積もりを大きく上回るなら却下します。受け取る品は、自分が今の状態と持ち物で使い切れる量までにします。",
+    );
     const { npc, application } = JSON.parse(String(messages[1]!.content));
     expect(npc.id).toBe(group);
     expect(application).toMatchObject({
