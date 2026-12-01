@@ -1092,7 +1092,10 @@ export class NpcOrchestrator {
         ? { kind: "receipt", id: requestId }
         : arrival
           ? { kind: "arrival", id: requestId }
-          : change.wait;
+          : // 注文の待機に理由だけを添えたら、再開できるよう注文主に会うまで待つ。
+            selected.order_record && change.wait?.kind === "manual"
+            ? stalled(selected, change.wait.reason)
+            : change.wait;
       const unverified =
         change.state === "completed" &&
         (!succeeded || !this.#proven(selected, command, result));
