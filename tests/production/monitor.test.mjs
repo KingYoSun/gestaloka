@@ -368,7 +368,7 @@ test("未登録の参加要求は同じジョブの停止履歴で判定し、�
         {
           input: `
         CREATE TABLE bot_session (id uuid, world_id uuid, data jsonb);
-        CREATE TABLE bot_npc (world_id uuid, actor_id uuid, controller text);
+        CREATE TABLE bot_npc (world_id uuid, actor_id uuid, controller text, work_claim uuid, work_due timestamptz);
         CREATE TABLE bot_scene (session_id uuid, actor_id uuid, closed boolean);
         CREATE TABLE player_waiting (world_id uuid, actor_id uuid, user_id uuid, active boolean, last_seen timestamptz);
         INSERT INTO bot_npc VALUES ('${worldId}','${serverNpc}','server');
@@ -403,6 +403,96 @@ test("未登録の参加要求は同じジョブの停止履歴で判定し、�
             1,
           ],
         ],
+      );
+      sessions = [];
+    },
+  );
+
+  await t.test(
+    "サーバー担当NPCの受領は期限で判定し、ワーカーが扱っている手番は遅延として通知する",
+    async () => {
+      const ago = (minutes) =>
+        new Date(Date.now() - minutes * 60000).toISOString();
+      const ahead = new Date(Date.now() + 60000).toISOString();
+      // どれも直前の手番遷移から15分たち、プレイヤーが同席している。
+      const cases = {
+        receiving: {
+          receiving: { applicationId: randomUUID(), deadline: ahead },
+        },
+        processing: { work: `'${randomUUID()}',NULL` },
+        stalled: { work: "NULL,NULL" },
+      };
+      const rows = [];
+      sessions = Object.entries(cases).map(([name, c]) => {
+        const id = randomUUID(),
+          holder = randomUUID(),
+          companion = randomUUID(),
+          companionUser = randomUUID();
+        c.id = id;
+        const data = {
+          turn: holder,
+          members: [
+            { actorId: holder },
+            { actorId: companion, userId: companionUser },
+          ],
+        };
+        rows.push(
+          `INSERT INTO bot_session VALUES ('${id}','${worldId}','${JSON.stringify(data)}');`,
+          `INSERT INTO bot_npc VALUES ('${worldId}','${holder}','server',${c.work ?? "NULL,NULL"});`,
+          `INSERT INTO bot_scene VALUES ('${id}','${companion}',false);`,
+        );
+        if (name !== "receiving") notStalled.add(id);
+        return {
+          sessionId: id,
+          turn: 4,
+          holder: { actorId: holder, controller: "server", connected: true },
+          ...(c.receiving && { receiving: c.receiving }),
+          awayUntil: null,
+          parked: false,
+          progressedAt: ago(15),
+        };
+      });
+      execFileSync(
+        "docker",
+        [
+          "exec",
+          "-i",
+          container,
+          "psql",
+          "-U",
+          "monitor",
+          "-d",
+          "monitor",
+          "-v",
+          "ON_ERROR_STOP=1",
+        ],
+        { input: rows.join("\n") },
+      );
+      const advanced = advances.length,
+        before = notifications.length;
+      await scan("server");
+      assert.deepEqual(
+        advances.slice(advanced).sort(),
+        [cases.processing.id, cases.stalled.id].sort(),
+      );
+      assert.deepEqual(
+        notifications
+          .slice(before)
+          .filter((n) => n.kind === "stall")
+          .map((n) => [n.details.sessionId, n.details.npcWork, n.summary])
+          .sort(),
+        [
+          [
+            cases.processing.id,
+            "processing",
+            "プレイヤーが待たされている遅延: server担当のNPCが15分手番を持っています。ワーカーが判断中です。",
+          ],
+          [
+            cases.stalled.id,
+            null,
+            "プレイヤーが待たされている停止: server担当のNPCが15分手番を持ったまま動かず、点検からは進められません。",
+          ],
+        ].sort(),
       );
       sessions = [];
     },
