@@ -12872,6 +12872,19 @@ export class BotPlay {
           ...(count === undefined ? {} : { count }),
         })),
       );
+      const settings = rolls.map((roll) =>
+        "setting" in roll ? roll.setting : undefined,
+      );
+      for (const [i, roll] of rolls.entries())
+        if (!roll.success) delete settings[i]?.placeStates;
+      await this.#replacePlaceStates(
+        world,
+        context,
+        changes,
+        finalAt,
+        input.requestId,
+        settings,
+      );
       const outcome = {
         success: successful.length > 0,
         proposals:
@@ -14115,6 +14128,7 @@ export class BotPlay {
       };
       const stealth =
         concealed && !dice.success ? { observations: [] } : undefined;
+      if (!dice.success) delete dice.setting?.placeStates;
       await this.pool.query(
         "UPDATE bot_request SET outcome=$2 WHERE id=$1 AND result IS NULL",
         [input.requestId, stealth ? { outcome, stealth } : outcome],
@@ -14218,14 +14232,20 @@ export class BotPlay {
           changes,
           dice.setting,
         );
-      await this.#replacePlaceStates(
-        world,
-        context,
-        changes,
-        at,
-        input.requestId,
-        dice.setting?.placeStates,
-      );
+      if (
+        await this.#replacePlaceStates(
+          world,
+          context,
+          changes,
+          at,
+          input.requestId,
+          [dice.setting],
+        )
+      )
+        await this.pool.query(
+          "UPDATE bot_request SET outcome=$2 WHERE id=$1 AND result IS NULL",
+          [input.requestId, outcome],
+        );
       if (performed) {
         const eventId = recordSelfAction(
           changes,
@@ -14463,9 +14483,9 @@ export class BotPlay {
             changes,
             at,
             input.requestId,
-            saved.setting.placeStates,
+            [saved.setting],
           );
-        }
+        } else delete saved.setting.placeStates;
         outcome = {
           success,
           setting: saved.setting,
@@ -14861,42 +14881,52 @@ export class BotPlay {
     return [...holders];
   }
   // 物が外れた場所の説明のうちGMが選んだものを終え、物の無い説明に置き換える。人物の状態は対象にしない。
+  // 応答に起きていない置き換えを見せないよう、判定の placeStates は置き換えたものだけに絞る。
+  // 置き換えの候補があれば true を返す。
   async #replacePlaceStates(
     world: string,
     context: WorldContext,
     changes: Change,
     at: number,
     key: string,
-    placeStates: { relationId: string; text: string }[] = [],
+    settings: (Pick<SavedDice, "placeStates"> | undefined)[],
   ) {
-    if (!placeStates.length) return;
+    const given = settings.filter((s) => s?.placeStates);
+    if (!given.length) return false;
     const losing = await this.#holders(context, changes.endEdges);
-    for (const { relationId, text } of placeStates) {
-      const edge = await context.edge(relationId);
-      if (
-        edge?.kind !== "status" ||
-        edge.role !== "content" ||
-        edge.period.until !== undefined ||
-        !losing.includes(edge.source) ||
-        changes.endEdges.includes(relationId) ||
-        (
-          await this.pool.query(
-            "SELECT 1 FROM world_controlled_actor WHERE world_id=$1 AND actor_id=$2 UNION ALL SELECT 1 FROM bot_npc WHERE world_id=$3 AND actor_id=$2",
-            [context.worldId, edge.source, world],
-          )
-        ).rowCount
-      )
-        continue;
-      changes.endEdges.push(relationId);
-      addState(
-        changes,
-        `${key}:place:${relationId}`,
-        edge.source,
-        at,
-        { text },
-        edge.placeDescriptionOrigin ?? edge.id,
-      );
+    for (const setting of given) {
+      const applied = [];
+      for (const state of setting!.placeStates!) {
+        const edge = await context.edge(state.relationId);
+        if (
+          edge?.kind !== "status" ||
+          edge.role !== "content" ||
+          edge.period.until !== undefined ||
+          !losing.includes(edge.source) ||
+          changes.endEdges.includes(state.relationId) ||
+          (
+            await this.pool.query(
+              "SELECT 1 FROM world_controlled_actor WHERE world_id=$1 AND actor_id=$2 UNION ALL SELECT 1 FROM bot_npc WHERE world_id=$3 AND actor_id=$2",
+              [context.worldId, edge.source, world],
+            )
+          ).rowCount
+        )
+          continue;
+        changes.endEdges.push(state.relationId);
+        addState(
+          changes,
+          `${key}:place:${state.relationId}`,
+          edge.source,
+          at,
+          { text: state.text },
+          edge.placeDescriptionOrigin ?? edge.id,
+        );
+        applied.push(state);
+      }
+      if (applied.length) setting!.placeStates = applied;
+      else delete setting!.placeStates;
     }
+    return true;
   }
   // 死亡は復帰として扱う。死亡した人物の、判定で付いた状態と期限のある状態を終え、死亡を確定した
   // 差分で付く状態は終わった関係として記録する。所在は変えない。差分に状態をすべて加えた後に呼ぶ。
