@@ -19645,7 +19645,7 @@ describe("現場材料", () => {
     });
     const { message } = result.action as { message: string };
     expect(message.split("\n")[2]).toMatch(
-      /search --kind self.*search --kind surroundings.*他人の保管先・店の在庫.*持ち主から受け取り.*まだ誰も持っていない物.*command に apply.*action\.type に generate.*action\.plans\[\]\.operation\.type に create.*「船体」には同名の候補が複数.*IDをmaterialsに指定/,
+      /search --kind self.*search --kind surroundings.*他人の保管先・店の在庫.*持ち主から受け取り.*まだどこにもない物.*command に apply.*action\.type に generate.*action\.plans\[\]\.operation\.type に create.*「船体」には同名の候補が複数.*IDをmaterialsに指定/,
     );
     expect(message.split("\n")).toEqual([
       expect.stringContaining("「交易船」を新しく作りました"),
@@ -22744,6 +22744,31 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
   });
   expect(await f.send(0, hit)).toEqual(killed);
   expect(await count()).toBe(1);
+  // 発見物の一部を材料に使うと、使った数だけ減って残りはその場に残る。
+  const early = vi.spyOn(Date, "now").mockReturnValue(body.until! - 1);
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { ...sure, requiredMaterials: [{ id: body.id, count: 1 }] }),
+  );
+  const plucked = await f.send(0, {
+    command: "update",
+    requestId: randomUUID(),
+    text: "鳥の死体から羽をむしる",
+    operations: [
+      {
+        type: "create",
+        holder: f.actors[0],
+        label: "むしった羽",
+        basis: "死体からむしった",
+      },
+    ],
+    materials: [{ id: body.id, count: 1 }],
+    dependencies: [],
+  });
+  expect(plucked.outcome).toMatchObject({ success: true });
+  expect(await f.store.context(f.graph).node(body.id)).toMatchObject({
+    count: 1,
+  });
+  early.mockRestore();
   expect(
     (await f.store.receipt(f.graph, hit.requestId))?.changes.nodes,
   ).toContainEqual(
@@ -22863,17 +22888,19 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
   const clock = vi.spyOn(Date, "now").mockReturnValue(body.until! - 1);
   expect(await around()).toContain(body.id);
   expect(await nearby()).toContain(body.id);
-  expect((await pick(1, body.id)).items).toMatchObject([{ count: 1 }]);
   clock.mockReturnValue(body.until!);
   expect(await around()).not.toContain(body.id);
   expect(await nearby()).not.toContain(body.id);
   await expect(pick(1, body.id)).rejects.toMatchObject({
     code: "AUTHORITY_REQUIRED",
   });
+  clock.mockReturnValue(body.until! - 1);
+  expect((await pick(1, body.id)).items).toMatchObject([{ count: 1 }]);
+  clock.mockReturnValue(body.until!);
   expect((await carried()).sort()).toEqual([1, 6]);
   clock.mockRestore();
 });
-test("発言で登場した個体が死亡すると、期限つきの死体がその場の発見物として残る", async () => {
+test("発言で登場した個体が死亡すると、期限つきの死体がその場の発見物として残り、拾わずに材料にできる", async () => {
   const f = await fixture(),
     source = randomUUID(),
     bear = derivedId(source + ":manual:0");
@@ -22901,6 +22928,49 @@ test("発言で登場した個体が死亡すると、期限つきの死体が�
   expect((await f.status(1)).characters).not.toContainEqual(
     expect.objectContaining({ actorId: bear }),
   );
+  // 現在地の発見物は、拾わずに材料に指定できる。期限を過ぎた死体は材料にならず、
+  // 使い切った発見物はその場から外れる。
+  const [body] = killed.appearances as { id: string; until: number }[];
+  const skin = () => {
+    f.calls.mockImplementationOnce(async (id) =>
+      answer(id, { ...sure, requiredMaterials: [{ id: body!.id, count: 1 }] }),
+    );
+    return f.send(0, {
+      command: "update",
+      requestId: randomUUID(),
+      text: "クマの死体から毛皮をはぐ",
+      operations: [
+        {
+          type: "create",
+          holder: f.actors[0],
+          label: "クマの毛皮",
+          basis: "死体からはいだ",
+        },
+      ],
+      materials: [{ id: body!.id, count: 1 }],
+      dependencies: [],
+    });
+  };
+  const clock = vi.spyOn(Date, "now").mockReturnValue(body!.until);
+  expect((await skin()).outcome).toMatchObject({
+    success: false,
+    reason: "MATERIAL_SHORTAGE",
+  });
+  clock.mockReturnValue(body!.until - 1);
+  expect((await skin()).outcome).toMatchObject({
+    success: true,
+    setting: { consumes: [{ id: body!.id, count: 1 }] },
+  });
+  expect(
+    JSON.stringify(
+      (await f.send(0, { command: "search", query: { kind: "surroundings" } }))
+        .material,
+    ),
+  ).not.toContain(body!.id);
+  expect(
+    (await readBelongings(f.store.context(f.graph), f.actors[0]!)).items,
+  ).toContainEqual(expect.objectContaining({ label: "クマの毛皮" }));
+  clock.mockRestore();
 });
 test("人物への対抗行動で死亡と判定されると、対象はセッションから外れて設定された場所か最初の所在地へ移り、判定で付いた状態・期限のある状態・死亡で付いた状態が現在の状態から外れる", async () => {
   const f = await fixture(),

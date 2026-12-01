@@ -98,7 +98,7 @@ export function unrolledReasons(outcome: unknown): string[] {
       const guidance = [];
       if (missing.length)
         guidance.push(
-          `材料「${missing.join("」「")}」の候補が見つかりません。この案では、行動の前に用意しておく物品として判定しました。野の魚や草のように今回の行動でその場で得る物なら、どうやって得るかを申請文に書いてください。手持ち（search --kind self）や現在地（search --kind surroundings）に置かれた物を使うなら、そのIDをmaterialsに指定してください。${OTHERS_MATERIAL}まだ誰も持っていない物なら、取得を申請するか、現在地の発見物を拾ってから加工を申請してください。取得の申請では command に apply、action.type に generate、action.plans[].operation.type に create を指定してください。`,
+          `材料「${missing.join("」「")}」の候補が見つかりません。この案では、行動の前に用意しておく物品として判定しました。野の魚や草のように今回の行動でその場で得る物なら、どうやって得るかを申請文に書いてください。手持ち（search --kind self）の物や、現在地（search --kind surroundings）に置かれた物・発見物を使うなら、そのIDをmaterialsに指定してください。発見物は拾わずに指定できます。${OTHERS_MATERIAL}まだどこにもない物なら、取得を申請してから加工を申請してください。取得の申請では command に apply、action.type に generate、action.plans[].operation.type に create を指定してください。`,
         );
       if (ambiguous.length)
         guidance.push(

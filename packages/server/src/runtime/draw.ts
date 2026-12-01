@@ -11,7 +11,7 @@ import { visibleTo } from "../world/belongings.js";
 import { directPlaces } from "../world/locations.js";
 import { derivedId } from "../world/model.js";
 import type { WorldContext } from "../world/store.js";
-import { groundPlacement } from "./search-appearances.js";
+import { groundedAt } from "./search-appearances.js";
 
 const latest = Number.MAX_SAFE_INTEGER;
 const text = z.string().trim().min(1);
@@ -350,15 +350,5 @@ export async function drawInReach(
     )
   )
     return true;
-  for (const placement of await groundPlacement(context, target))
-    if (
-      (await context.relations(placement.source, "status", "in", latest)).some(
-        (edge) =>
-          edge.role === "content" &&
-          edge.text === "ground" &&
-          places.includes(edge.source),
-      )
-    )
-      return true;
-  return false;
+  return groundedAt(context, target, places);
 }
