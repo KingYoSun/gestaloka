@@ -25,6 +25,8 @@ flowchart LR
     npcModel -->|接続失敗・HTTPエラー・受信断・入力長超過| fallback["切り替え先のモデル"]
     run --> submit["BotPlay.submit で確定"]
     instantTurn --> finish["出現個体の手番の確定"]
+    loop --> expire["期限処理"]
+    expire -->|上限時間を過ぎ、在席中の同席者が待つ| pass["手番を次へ渡す"]
 ```
 
 | 対象             | 担当NPC                                                                    | 出現個体                                                                                     |
@@ -188,6 +190,7 @@ flowchart TD
 ```
 
 - 推論中はDBトランザクションを持たない。確定時に、判断した手番、同席が変わった回数（`wakeRevision`）、担当の割り当て、実行権、行動指針の版、選んだタスクの版を照合する。合わなければ `NPC_CHOICE_EXPIRED`・`NPC_CONTROLLER_CHANGED`・`NPC_WORK_CHANGED` で拒否する。[手番と版の照合](../packages/server/src/runtime/bot-play.ts#L16852)・[担当・指針・タスクの照合](../packages/server/src/runtime/npc-orchestrator.ts#L906)
+- 手番の上限時間（サーバー担当NPCと出現個体は5分）を過ぎ、在席中のプレイヤーか外部botが待っていれば、期限処理が手番を次へ渡す。判断の途中だった操作は、確定時の手番の照合で `NPC_CHOICE_EXPIRED` になり、確定しない。巡回は期限処理をNPCの実行と別に呼ぶので、判断が終わっていなくても上限時間は働く。NPCが一人のあいだは働かず、人物が合流した時刻から数える（[ADR-112](adr/ADR-112-turn-limit.md)）。[期限の判定](../packages/server/src/runtime/bot-play.ts#L6639)・[期限の記録](../packages/server/src/runtime/bot-play.ts#L5173)・[巡回](../apps/worker/src/play-loop.ts#L76)
 - 所持、移動、SP、承認の制約は、プレイヤーの操作と同じ検証で確かめる。NPC専用の確定経路はない。
 - タスクの変更は操作の確定と同じトランザクションで保存する。待機には条件（受領、到着、接触、相談、子タスク、時刻、手動）が付き、該当する出来事が図2の経路でタスクを実行可能に戻す。手動の待機には戻す出来事がないので、NPCが注文のタスクに手動の待機を添えたときは、注文主との接触待ちに置き換える。待つ相手が操作の後に同席していれば、待たずに実行可能のまま続ける。完了の記帳は、品物を渡す用件なら現物が受取人へ移った記録で裏付ける。裏付けがなければ完了にせず、手動待ちにする。単独作業で続行を記帳した操作が失敗したか、手番を渡しただけのときは、タスクに登録された相手との接触待ちにし、相手がいなければ手動待ちにする。成立しなかった操作（判定の失敗、受領待ちを含む）の記帳文は残さず、「成立していません」「相手の受領を待っています」に置き換える。成立したかは、確定時と保存済みの結果の回収時で同じ判定を使う。[記帳](../packages/server/src/runtime/npc-orchestrator.ts#L981)・[完了の裏付け](../packages/server/src/runtime/npc-orchestrator.ts#L1176)
 - 記憶帳への記帳（`work.remember`）は、観測・伝聞なら本人に届いた記録のIDを要求する。記憶帳の記述は本人の認識として扱い、共有グラフの出来事や関係は通常の確定で保存する。[情報源の確認](../packages/server/src/runtime/npc-orchestrator.ts#L949)
@@ -195,7 +198,7 @@ flowchart TD
 
 ## 6. 出現個体の手番
 
-出現個体は、通常の同席者の順が先頭へ戻るごとに、同席者の人数までを前回の続きから順に動く。巡回は、手番が出現個体に回っていて、受領判断中でも待機中でもないセッションを読み、個体ごとに一手を選ばせる。[手番の順](../packages/server/src/runtime/bot-play.ts#L5388)・[巡回](../packages/server/src/runtime/bot-play.ts#L2526)
+出現個体は、通常の同席者の順が先頭へ戻るごとに、同席者の人数までを前回の続きから順に動く。巡回は、手番が出現個体に回っていて、受領判断中でも待機中でもないセッションを読み、個体ごとに一手を選ばせる。個体が動かないまま上限時間の5分を過ぎた手番は、在席中の同席者が待っていれば、期限処理が次へ渡す（§5）。[手番の順](../packages/server/src/runtime/bot-play.ts#L5388)・[巡回](../packages/server/src/runtime/bot-play.ts#L2526)
 
 入力は個体の名前・説明・数、持ち物と状態（出現時の設定がない個体にも入り、持ち物は空になる。説明に書かれただけの品は持ち物として扱わない。発言で登場した個体は、出現の判定でGMが決めた持ち物を出現時の設定として持つ。[ADR-106](adr/ADR-106-spoken-appearance-belongings.md)）、受領できる交換、未決の申し出、同席者から自分への交換の申し出、その場にある対象ごとに選んだ状態、同席するほかの個体、本人に届いた履歴である。選べるのは行動文と外界への作用、立ち去り、会話で合意した交換の申し出、同席者の品の買い取り、自分への申し出の受領、手番を終えることである。作用の成否はサーバーが判定する。作用でほかの個体が死亡すると、死亡した数だけの死体が、期限つきの発見物としてその場に残る（[ADR-110](adr/ADR-110-timed-corpses.md)）。判断や確定ができなかったときは、エラーを記録して手番を終える。[入力と選択](../packages/server/src/runtime/bot-play.ts#L4684)・[確定](../packages/server/src/runtime/bot-play.ts#L4810)・[失敗時](../packages/server/src/runtime/bot-play.ts#L4481)
 
@@ -232,5 +235,6 @@ NPCの一手が期待と違うときは、起床、実行の分岐、判断の�
 | 選んだ操作と結果   | `npc_task_step` の `input`・`choice`・`result`・`outcome`・`turn`                                                                                                                      |
 | 手番をまたぐ記録   | `npc_task`、`npc_memory`、`bot_npc` の `guidelines`・`guidelines_version`・`memory`                                                                                                    |
 | 同席者に届いた内容 | `bot_chat` と `bot_session`                                                                                                                                                            |
+| 上限時間による終了 | `bot_session` の `data->>'turnDeadline'`、`bot_chat` の `payload->'transition'`（`type` が `turn-skipped` で、文が「上限時間を過ぎたため終了しました」）                               |
 
 設計の判断と受入条件は [ADR-098](adr/ADR-098-npc-task-orchestration.md) にある。実行経路は[結合試験](../tests/integration/bot-play.test.ts)、モデルの振り分けは[モデル呼び出しの試験](../tests/integration/llm.test.ts)で確かめる。
