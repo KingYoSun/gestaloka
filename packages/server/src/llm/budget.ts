@@ -428,6 +428,7 @@ export class BudgetLedger {
   ) {
     if (!(
       (provider === "gemini" && [400, 429].includes(response.status)) ||
+      (provider === "openai" && response.status === 503) ||
       (["anthropic", "openrouter"].includes(provider) &&
         response.status === 400)
     ))
@@ -455,14 +456,21 @@ export class BudgetLedger {
                   .startsWith("The total text input size exceeds"),
               }),
             })
-          : z.object({
-              type: z.literal("error"),
-              error: z.object({
-                type: z.literal("invalid_request_error"),
-                message: z.string(),
-              }),
-              request_id: z.string(),
-            })
+          : provider === "openai"
+            ? z.object({
+                error: z.object({
+                  code: z.literal("server_is_overloaded"),
+                  type: z.literal("service_unavailable_error"),
+                }),
+              })
+            : z.object({
+                type: z.literal("error"),
+                error: z.object({
+                  type: z.literal("invalid_request_error"),
+                  message: z.string(),
+                }),
+                request_id: z.string(),
+              })
     ).safeParse(raw);
     if (!rejected.success) return;
     const error = `LLM要求がHTTP ${response.status}で拒否されました。予約枠を解除しました`;
