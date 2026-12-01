@@ -7199,7 +7199,7 @@ test("作った物品は持つ人物の物になり、渡すと受け取った�
       { label: "布袋", holding: { fromId: null, toId: a } },
     ],
     action: {
-      message: expect.stringContaining("「木の札」を手元に置きました。"),
+      message: expect.stringContaining("「木の札」を新しく作りました。"),
     },
   });
   const given = await update("布袋を渡す", [
@@ -18395,6 +18395,10 @@ describe("現場材料", () => {
       roll: 9,
       setting: { consumes: [{ id: cloth, count: 2 }] },
     });
+    // 作った品も減った材料も、誰かの在庫から移した・誰かへ払ったと読めない文で返す。
+    expect((crafted.action as { message: string }).message).toContain(
+      "「雨よけ」を新しく作りました。\n「麻布×2」を使い切りました。",
+    );
     expect(await f.send(0, craft)).toEqual(crafted);
     expect((await read()).items).toEqual(
       expect.arrayContaining([
@@ -19328,11 +19332,12 @@ describe("現場材料", () => {
       ],
     });
     const { message } = result.action as { message: string };
-    expect(message.split("\n")[1]).toMatch(
+    expect(message.split("\n")[2]).toMatch(
       /search --kind self.*search --kind surroundings.*他人の保管先・店の在庫.*持ち主から受け取り.*まだ誰も持っていない物.*command に apply.*action\.type に generate.*action\.plans\[\]\.operation\.type に create.*「船体」には同名の候補が複数.*IDをmaterialsに指定/,
     );
     expect(message.split("\n")).toEqual([
-      expect.stringContaining("「交易船」を手元に置きました"),
+      expect.stringContaining("「交易船」を新しく作りました"),
+      "「船体」を使い切りました。",
       expect.stringContaining(
         `「${proposals[1]!.text}」の案は振っていません。材料「蜜蝋」「麻糸」の候補が見つかりません`,
       ),
