@@ -15997,6 +15997,28 @@ test("到着処理を待っている間も期限処理とNPC手番を進める",
   }
 });
 
+test("NPCの手番の完了を待たずに期限処理を呼ぶ", async () => {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const play = {
+    deliverArrivals: vi.fn(async () => {}),
+    expire: vi.fn(async () => {}),
+    tickNpcs: vi.fn(() => pending),
+  };
+  const stop = await startPlayLoop(play);
+  try {
+    await vi.waitFor(() => expect(play.expire).toHaveBeenCalledTimes(2), {
+      timeout: 5000,
+    });
+    expect(play.tickNpcs).toHaveBeenCalledOnce();
+  } finally {
+    release();
+    await stop();
+  }
+});
+
 test.each([false, true])(
   "NPCの対抗判定中のワーカー交換（待機上限超過=%s）",
   async (timeout) => {
@@ -18040,6 +18062,198 @@ test("受領と離席から戻った手番には無操作の期限を数え直�
     actorId: f.actors[1],
     callsUsed: 0,
   });
+});
+
+// ADR-112: 手番の上限時間は、手番が進まない原因を見ない。
+test.each([
+  { holder: "プレイヤー", bot: false, limit: 1800000 },
+  { holder: "外部bot担当NPC", bot: true, limit: 600000 },
+])(
+  "操作を続ける$holderの手番も、在席中の同席者が待っていれば上限時間で終わる",
+  async ({ bot, limit }) => {
+    const start = Date.now();
+    let elapsed = 0;
+    const play = access.botPlay;
+    vi.spyOn(play, "now").mockImplementation(() => new Date(start + elapsed));
+    const f = await fixture(2);
+    if (bot) await setNpc(f, 0, "bot");
+    await f.send(1, { command: "contact", targetId: f.actors[0] });
+    const cursor = (await play.turnFeed(f.world, f.actors[1]!, "0")).cursor;
+    // 無操作の期限（10分）より短い間隔で操作を続ける。
+    for (elapsed = 300000; elapsed < limit; elapsed += 300000) {
+      await f.send(0, { command: "say", text: "まだ続ける" });
+      await f.status(1);
+    }
+    elapsed = limit - 1;
+    expect(await f.status(1)).toMatchObject({ turn: 1, actorId: f.actors[0] });
+    elapsed = limit;
+    await expect(
+      f.send(0, { command: "say", text: "期限後の操作" }),
+    ).rejects.toMatchObject({
+      code: "TURN_REQUIRED",
+      message: expect.stringContaining("上限時間"),
+    });
+    expect(await f.status(1)).toMatchObject({ turn: 2, actorId: f.actors[1] });
+    expect(
+      (await play.turnFeed(f.world, f.actors[1]!, cursor)).updates.map(
+        (row) => row.transition,
+      ),
+    ).toMatchObject([
+      {
+        type: "turn-skipped",
+        turn: 1,
+        message: expect.stringContaining("上限時間"),
+      },
+    ]);
+  },
+);
+
+test("動かないサーバー担当NPCの手番は、待つ人がいなければ残り、合流から5分で管理操作から進められる", async () => {
+  const play = access.botPlay,
+    db = isolated.databases.postgres;
+  const f = await fixture(2),
+    admin = await auth.person(),
+    [peer, npc] = f.actors as [string, string];
+  // 管理操作は実時刻で判定するので、期限の記録を過去へ動かして経過を表す。
+  const overdue = async () => {
+    const at = new Date(Date.now() - 1000).toISOString();
+    await db.query(
+      "UPDATE bot_session SET data=jsonb_set(data,'{turnDeadline}',to_jsonb($2::text)) WHERE id=$1",
+      [(await play.current(f.world, npc))!.id, at],
+    );
+    return at;
+  };
+  const run = (input: Record<string, unknown>) =>
+    auth.operations.execute(
+      admin.id,
+      randomUUID(),
+      input as Parameters<typeof auth.operations.execute>[2],
+      { players: access.players },
+    );
+  const listed = async () =>
+    (
+      (await run({ operation: "playSessions.list", worldId: f.world }))
+        .items as {
+        sessionId: string;
+        holder: { actorId: string };
+        deadline: string | null;
+        waiting: boolean;
+      }[]
+    ).find((s) => s.holder.actorId === npc)!;
+  const advance = (sessionId: string) =>
+    run({
+      operation: "playSessions.advance",
+      worldId: f.world,
+      sessionId,
+      reason: "上限時間を過ぎた手番を進める",
+    });
+  await run({
+    operation: "npcs.put",
+    worldId: f.world,
+    actorId: npc,
+    controller: "server",
+    reason: "隔離試験の担当を切り替える",
+  });
+  await play.expire(f.world);
+  const past = await overdue();
+  await play.expire(f.world);
+  expect(await listed()).toMatchObject({ deadline: past, waiting: false });
+  expect((await play.current(f.world, npc))!.data.number).toBe(1);
+
+  const joined = Date.now();
+  await f.send(0, { command: "contact", targetId: npc });
+  const session = await listed();
+  expect(session.waiting).toBe(true);
+  expect(Date.parse(session.deadline!)).toBeGreaterThanOrEqual(joined + 300000);
+  await play.expire(f.world);
+  expect(await f.status(0)).toMatchObject({ turn: 1, actorId: npc });
+  await expect(advance(session.sessionId)).rejects.toMatchObject({
+    code: "SESSION_NOT_STALLED",
+  });
+  await overdue();
+  expect((await advance(session.sessionId)).session).toMatchObject({
+    turn: 2,
+    holder: { actorId: peer },
+  });
+  expect(f.calls).not.toHaveBeenCalled();
+});
+
+test.each([
+  { recorded: true, counted: 0 },
+  { recorded: false, counted: 600000 },
+])(
+  "動かない出現個体の手番は5分で次へ渡り、期限の記録がなければ最初の期限処理から数える（記録=$recorded）",
+  async ({ recorded, counted }) => {
+    const start = Date.now();
+    let elapsed = 0;
+    const play = access.botPlay;
+    vi.spyOn(play, "now").mockImplementation(() => new Date(start + elapsed));
+    const f = await fixture(2),
+      source = randomUUID();
+    await f.send(1, { command: "contact", targetId: f.actors[0] });
+    f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+    await f.send(0, {
+      command: "say",
+      requestId: source,
+      text: "鳥が飛んできた",
+      instantNpcs: ["鳥"],
+    });
+    await f.send(0, { command: "end-turn" });
+    const bird = derivedId(source + ":manual:0");
+    const { sessionId } = await f.send(1, { command: "end-turn" });
+    if (!recorded)
+      await isolated.databases.postgres.query(
+        "UPDATE bot_session SET data=data-'turnDeadline' WHERE id=$1",
+        [sessionId],
+      );
+    elapsed = counted;
+    for (const i of [0, 1]) await f.status(i);
+    elapsed = counted + 299999;
+    await play.expire(f.world);
+    expect(await f.status(0)).toMatchObject({ turn: 3, actorId: bird });
+    elapsed++;
+    await play.expire(f.world);
+    expect(await f.status(0)).toMatchObject({ turn: 4, actorId: f.actors[0] });
+  },
+);
+
+test("受領中の手番には上限時間を当てず、受領が決着した時刻から数え直す", async () => {
+  const start = Date.now();
+  let elapsed = 0;
+  const play = access.botPlay;
+  vi.spyOn(play, "now").mockImplementation(() => new Date(start + elapsed));
+  const f = await fixture(2);
+  await f.send(1, { command: "contact", targetId: f.actors[0] });
+  const memo = await f.send(0, {
+    command: "memo",
+    text: "受領判断の試験",
+    participants: [f.actors[1]],
+    dependencies: [],
+  });
+  await isolated.databases.postgres.query(
+    "UPDATE bot_session SET data=jsonb_set(data,'{turnDeadline}',to_jsonb($2::text)) WHERE id=$1",
+    [memo.sessionId, new Date(start).toISOString()],
+  );
+  elapsed = 300000;
+  await play.expire(f.world);
+  expect(await f.status(1)).toMatchObject({
+    turn: 1,
+    receiving: { applicationId: memo.applicationId },
+  });
+  await f.send(1, {
+    command: "receive",
+    applicationId: memo.applicationId,
+    accept: true,
+  });
+  await play.expire(f.world);
+  expect(await f.status(1)).toMatchObject({
+    turn: 1,
+    actorId: f.actors[0],
+    receiving: null,
+  });
+  expect((await play.current(f.world, f.actors[0]!))!.data.turnDeadline).toBe(
+    new Date(start + 2100000).toISOString(),
+  );
 });
 
 test("期限をまたいだ生成結果は同じ人物に手番が戻っても適用されない", async () => {
@@ -25069,6 +25283,35 @@ test("サーバーNPCへ示すコマンドは、この手番で断られる操�
     expect(schema).not.toContain('"pattern"');
   }
   expect((await f.status(0)).actorId).toBe(f.actors[0]);
+});
+
+test("サーバーNPCは実物を観察の申請で確かめ、同じ手番で結果を読んで続きを選ぶ", async () => {
+  const f = await serverNpcScene();
+  const finding = "石畳の継ぎ目に、細い割れが東へ伸びている。";
+  const inputs: string[] = [];
+  f.calls.mockImplementation(async (id, role, messages) => {
+    if (role !== "world-server-npc")
+      return answer(id, { ...sure, observation: finding });
+    inputs.push(String(messages[1]!.content));
+    return answer(
+      id,
+      inputs.length === 1
+        ? {
+            operation: "examine",
+            args: { targetId: f.place, text: "石畳の継ぎ目を目で追う" },
+          }
+        : { operation: "pass_turn", args: {} },
+    );
+  });
+  await access.botPlay.tickNpcs(f.world);
+  expect((await f.status(0)).actorId).toBe(f.npc);
+  await access.botPlay.tickNpcs(f.world);
+  expect(inputs).toHaveLength(2);
+  expect(JSON.parse(inputs[1]!).recentWork.at(-1)).toMatchObject({
+    thisTurn: true,
+    input: { action: { type: "observe", targetId: f.place } },
+  });
+  expect(inputs[1]).toContain(finding);
 });
 
 test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉じ、前の答えと新しい確認を区別する", async () => {
