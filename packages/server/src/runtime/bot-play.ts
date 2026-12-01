@@ -147,6 +147,7 @@ import type { WorldConstruction } from "./construction.js";
 import {
   groundItems,
   groundPlacement,
+  appearanceAnnouncement,
   deathDrops,
   deathDropRules,
   recordAppearances,
@@ -17904,7 +17905,8 @@ export class BotPlay {
                     {
                       actorId: actor,
                       requestId: input.requestId,
-                      input: description.appearanceText ?? "出現",
+                      // 検索そのものは履歴に残らないため、出現のきっかけを本文に書く。
+                      input: `検索による出現：${description.appearanceText ?? appearanceAnnouncement(appearances)}`,
                       result: visible,
                     },
                   ],

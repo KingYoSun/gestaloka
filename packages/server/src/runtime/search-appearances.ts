@@ -347,7 +347,7 @@ export async function instantTrades(
   return offers;
 }
 
-const appearanceAnnouncement = (appearances: Appearance[]) =>
+export const appearanceAnnouncement = (appearances: Appearance[]) =>
   appearances
     .map((a) =>
       a.kind === "instant-npc" && (a.count ?? 1) > 1
