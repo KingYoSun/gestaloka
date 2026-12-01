@@ -30,6 +30,9 @@ type OrderResult = {
   method?: string;
   itemId?: string;
   count?: number;
+  // 注文主が持つ品を充てた場合の、品の呼称と根拠にした注文主の発言。
+  label?: string;
+  confirmation?: OrderRequest;
 };
 export type OrderRequest = { ref: string; customerId: string; text: string };
 type OrderRecord = {
@@ -40,7 +43,12 @@ type OrderRecord = {
 };
 export type OrderAction =
   | { kind: "accept"; request: OrderRequest }
-  | { kind: "production" | "receipt" };
+  | { kind: "production" | "receipt" }
+  | {
+      kind: "settle";
+      request: OrderRequest;
+      item: { id: string; label: string; count?: number | undefined };
+    };
 export type NpcTaskRow = {
   id: string;
   world_id: string;
@@ -1047,20 +1055,27 @@ export class NpcOrchestrator {
       }
     } else if (change?.action === "progress") {
       const selected = await this.#task(db, scope, change.taskId);
-      const stage = work.orderAction?.kind;
+      const order = work.orderAction;
       if (
         selected.order_record &&
-        (stage === "production" || stage === "receipt")
+        order &&
+        order.kind !== "accept" &&
+        (order.kind !== "settle" || succeeded)
       ) {
         const outcome =
           pending || arrival ? "pending" : succeeded ? "accepted" : "failed";
-        const fact = orderResult(
-          selected,
-          stage,
-          requestId,
-          outcome,
-          result.items,
-        );
+        const stage = order.kind === "settle" ? "receipt" : order.kind;
+        const fact: OrderResult =
+          order.kind === "settle"
+            ? {
+                requestId,
+                outcome,
+                itemId: order.item.id,
+                count: order.item.count ?? 1,
+                label: order.item.label,
+                confirmation: order.request,
+              }
+            : orderResult(selected, stage, requestId, outcome, result.items);
         if (stage === "production") fact.method = change.note;
         selected.order_record[stage] = fact;
         await db.query(

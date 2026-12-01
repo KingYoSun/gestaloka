@@ -17314,7 +17314,6 @@
                                                 }
                                               },
                                               "skills": {
-                                                "minItems": 1,
                                                 "maxItems": 3,
                                                 "type": "array",
                                                 "items": {
@@ -17339,7 +17338,6 @@
                                                 }
                                               },
                                               "states": {
-                                                "minItems": 1,
                                                 "maxItems": 3,
                                                 "type": "array",
                                                 "items": {
@@ -18205,7 +18203,6 @@
                                                 }
                                               },
                                               "skills": {
-                                                "minItems": 1,
                                                 "maxItems": 3,
                                                 "type": "array",
                                                 "items": {
@@ -18230,7 +18227,6 @@
                                                 }
                                               },
                                               "states": {
-                                                "minItems": 1,
                                                 "maxItems": 3,
                                                 "type": "array",
                                                 "items": {
@@ -26746,7 +26742,6 @@
                                               }
                                             },
                                             "skills": {
-                                              "minItems": 1,
                                               "maxItems": 3,
                                               "type": "array",
                                               "items": {
@@ -26771,7 +26766,6 @@
                                               }
                                             },
                                             "states": {
-                                              "minItems": 1,
                                               "maxItems": 3,
                                               "type": "array",
                                               "items": {
@@ -27637,7 +27631,6 @@
                                               }
                                             },
                                             "skills": {
-                                              "minItems": 1,
                                               "maxItems": 3,
                                               "type": "array",
                                               "items": {
@@ -27662,7 +27655,6 @@
                                               }
                                             },
                                             "states": {
-                                              "minItems": 1,
                                               "maxItems": 3,
                                               "type": "array",
                                               "items": {

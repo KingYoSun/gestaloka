@@ -71,9 +71,8 @@ export const InstantProfile = z
           })
           .strict(),
       )
-      .min(1)
       .max(3),
-    states: z.array(ProfileText).min(1).max(3),
+    states: z.array(ProfileText).max(3),
   })
   .strict();
 export type InstantProfile = z.infer<typeof InstantProfile>;
