@@ -13480,7 +13480,7 @@ test("検索で発生した複数の物品は個数つきの1つの物品とし�
       payload: expect.objectContaining({
         entries: [
           expect.objectContaining({
-            input: found.appearanceText,
+            input: `検索による出現：${found.appearanceText}`,
             result: expect.objectContaining({
               sourceRequestId: body.requestId,
             }),
@@ -13739,11 +13739,15 @@ test("発生用ノードごとの出現描写を検索結果と公開ログに�
     ({ payload }) => payload.entries ?? [],
   );
   expect(
-    publicEntries.filter(({ input }) => input === event!.text),
+    publicEntries.filter(
+      ({ input }) => input === `検索による出現：${event!.text}`,
+    ),
   ).toHaveLength(1);
   expect(
     (await f.status(2)).entries.flatMap(({ payload }) => payload.entries ?? []),
-  ).not.toContainEqual(expect.objectContaining({ input: event!.text }));
+  ).not.toContainEqual(
+    expect.objectContaining({ input: `検索による出現：${event!.text}` }),
+  );
   expect(f.calls).not.toHaveBeenCalled();
 });
 
@@ -13888,6 +13892,19 @@ test("検索の外れは確定し、同じ場所と発生ルールの個体は�
   }
   expect(hit.instantNpcs).toEqual(["鳥"]);
   expect(hit.appearances).toMatchObject([{ species: "鳥", count: 2 }]);
+  // 描写のない出現でも、履歴の行から検索がきっかけと分かり、昇格の参照を読める。
+  expect(hit.appearanceText).toBeUndefined();
+  expect(
+    (await f.status(1)).entries.flatMap(({ payload }) => payload.entries ?? []),
+  ).toContainEqual(
+    expect.objectContaining({
+      input: "検索による出現：鳥 ×2が現れた",
+      result: expect.objectContaining({
+        sourceRequestId: source,
+        instantNpcs: ["鳥"],
+      }),
+    }),
+  );
   const [group] = hit.appearances as { id: string }[];
   expect(await f.store.context(f.graph).node(group!.id)).toBeUndefined();
   await f.send(0, { command: "end-turn" });

@@ -23,6 +23,7 @@ import {
   parseOutput,
   compactJsonWhitespace,
   strictOutput,
+  stablePrefix,
 } from "./prompt.js";
 import { derivedId } from "../world/model.js";
 import {
@@ -64,6 +65,7 @@ export type ChatMessage = {
   content: string;
   [diceStoragePlace]?: string | undefined;
   [diceJudgmentMaterials]?: boolean | undefined;
+  [stablePrefix]?: number | undefined;
 };
 export type Connection = {
   baseUrl: string;

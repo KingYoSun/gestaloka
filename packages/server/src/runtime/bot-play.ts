@@ -137,7 +137,7 @@ import {
 } from "../world/locations.js";
 import { readPlaceSeries, recordPlaceSeries } from "../world/place-series.js";
 import { isNonCombatPlace, type CombatPolicy } from "../world/noncombat.js";
-import { canonical, parseOutput } from "../llm/prompt.js";
+import { canonical, parseOutput, stablePrefix } from "../llm/prompt.js";
 import { changeScope, matchesChangeScope } from "../world/change-scope.js";
 import {
   diceJudgmentMaterials,
@@ -149,6 +149,7 @@ import type { WorldConstruction } from "./construction.js";
 import {
   groundItems,
   groundPlacement,
+  appearanceAnnouncement,
   deathDrops,
   deathDropRules,
   recordAppearances,
@@ -3319,6 +3320,13 @@ export class BotPlay {
             ],
             8,
           );
+          // 手番ごとに変わらない項目。入力の先頭に置き、その末尾までをモデル側で使い回す。
+          const fixed = {
+            workSchema: promptSchema(NpcUpdates),
+            workRules:
+              "行動指針の順を考慮し、記憶は本人の認識として読む。製作注文を引き受ける返答はaccept_orderで行い、注文主から経過を尋ねられたときと現物の引き渡しにはordersの確定記録を使う。注文主の手元にできた品を注文に充てるかは本人に尋ね、済ませると答えたらsettle_orderで記帳する。注文の専用操作はサーバーが記帳する。他の用件の受諾・進行、運営への相談、記憶の記帳は最上位workに添える。作業を待つなら条件を指定する。記憶のobserved/heardには本人に届いた履歴のrecordIdを指定する。別の記憶が必要な場合だけ{recall:{book,label,referenceId,id,after の必要な項目}}で本人の記憶を照会できる。",
+            commandSchema: promptSchema(commands, "requestId"),
+          };
           const messages = [
             {
               role: "system",
@@ -3328,12 +3336,9 @@ export class BotPlay {
             },
             {
               role: "user",
+              [stablePrefix]: JSON.stringify(fixed).length - 1,
               content: JSON.stringify({
-                // 手番ごとに変わらない項目を先頭に置き、モデル側が入力の先頭を使い回せるようにする。
-                workSchema: promptSchema(NpcUpdates),
-                workRules:
-                  "行動指針の順を考慮し、記憶は本人の認識として読む。製作注文を引き受ける返答はaccept_orderで行い、注文主から経過を尋ねられたときと現物の引き渡しにはordersの確定記録を使う。注文主の手元にできた品を注文に充てるかは本人に尋ね、済ませると答えたらsettle_orderで記帳する。注文の専用操作はサーバーが記帳する。他の用件の受諾・進行、運営への相談、記憶の記帳は最上位workに添える。作業を待つなら条件を指定する。記憶のobserved/heardには本人に届いた履歴のrecordIdを指定する。別の記憶が必要な場合だけ{recall:{book,label,referenceId,id,after の必要な項目}}で本人の記憶を照会できる。",
-                commandSchema: promptSchema(commands, "requestId"),
+                ...fixed,
                 premise: (await this.construction.get(npc.world_id))
                   .initial_prompt,
                 ...(pending
@@ -18214,7 +18219,8 @@ export class BotPlay {
                     {
                       actorId: actor,
                       requestId: input.requestId,
-                      input: description.appearanceText ?? "出現",
+                      // 検索そのものは履歴に残らないため、出現のきっかけを本文に書く。
+                      input: `検索による出現：${description.appearanceText ?? appearanceAnnouncement(appearances)}`,
                       result: visible,
                     },
                   ],
