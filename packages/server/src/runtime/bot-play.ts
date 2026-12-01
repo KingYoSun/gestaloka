@@ -4946,11 +4946,12 @@ export class BotPlay {
           }
         }
         if (action && plan) {
-          await this.#checkCombatPolicy(
-            db,
-            session.world_id,
-            plan.combatPolicy,
-          );
+          if (!(await this.store.receipt(graph, request)))
+            await this.#checkCombatPolicy(
+              db,
+              session.world_id,
+              plan.combatPolicy,
+            );
           const receipt = await this.#commit(
             graph,
             request,
@@ -17590,6 +17591,7 @@ export class BotPlay {
         let confirmedChanges: Change | undefined;
         let together: string[] | undefined;
         if (
+          !committed &&
           plan?.instantMembers &&
           plan.instantMembers !== JSON.stringify(d.members)
         )
