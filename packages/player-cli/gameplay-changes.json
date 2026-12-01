@@ -1,4 +1,7 @@
 {
+  "3.0.0": [
+    "判定の結果の形が変わりました。成功時に確定する変更は、項目別の欄（states、endEdges、consumes、placeStates、decided、storageLimits、displacement、explored、replacedSkills など）の代わりに、outcome.setting.ops に4種類の操作（end、describe、create、revise）の並びで入ります。減る物品は label の付いた操作で読み、revise の count は減った後に残る個数、used は減る個数です。探索の系統名は mark が place-series の describe に入ります。fatal、instantReduction、fumble、MATERIAL_ID_REQUIRED、MATERIAL_SHORTAGE は変わりません。場所の説明は、終えて作り直す代わりに同じ説明を改訂するので、説明の関係IDは変わりません。対抗判定でGMが状態の終了を返さなければ、既存の状態は終わりません。新しい保管先の枠数は、GMが決めなければ世界の既定の枠数になります。場所の説明から現物を特定したとき、持ち去れる物の記述をGMが説明から除くことがあります。操作の about に入るIDも短縮IDで表示します。読み方は references/dice.md の「判定で一緒に決まること」にあります。"
+  ],
   "2.6.13": [
     "判定の後に却下された申請（WORLD_CHANGED など）は、判定とSPの消費が取り消されます。同じ要求IDで再送すると最初から判定し直し、出目も変わります。確定の前にエラーで止まっただけの申請は、再送すると同じ判定のまま確定します。確定しないまま手番が終わった申請は取り消されてSPが戻り、再送すると state が cancelled の結果が返ります。これまでは、技能の発展でSPを払った申請だけが手番の終わりに取り消されていました。"
   ],

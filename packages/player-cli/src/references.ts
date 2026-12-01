@@ -230,6 +230,7 @@ export class PlayerReferences {
           "target",
           "participants",
           "endEdges",
+          "about",
           "holder",
           "person",
           "storage",
