@@ -452,11 +452,12 @@ async function play() {
       } else {
         if (!s.holder.connected && s.awayUntil && new Date(s.awayUntil) > now)
           continue;
+        // 受領中の progressedAt は直前の手番遷移の時刻なので、受領は期限だけで判定する。
         const candidate =
           (s.receiving?.deadline && new Date(s.receiving.deadline) < now) ||
           (!s.holder.connected && controller === "player") ||
           (s.awayUntil && new Date(s.awayUntil) < now) ||
-          ageMin >= LIMIT_MINUTES[controller];
+          (!s.receiving && ageMin >= LIMIT_MINUTES[controller]);
         if (!candidate) continue;
         if (
           controller === "player" &&
@@ -501,6 +502,7 @@ async function play() {
             `手番を3回進めても同じ手番(${controller}の保持)のままです。自動の再開では解消しません。`,
             {
               world,
+              sessionId: s.sessionId,
               controller,
               turn: s.turn,
               minutes: Math.round(ageMin),
@@ -529,16 +531,35 @@ async function play() {
         const reason = e.code ?? "ERROR";
         if (record.notified === reason) continue;
         record.notified = reason;
+        // ワーカーが判断中か順番待ちに入れているNPCは、止まっておらず遅れているだけである。
+        const [{ npcWork } = {}] =
+          controller === "server" && e.code === "SESSION_NOT_STALLED"
+            ? sql(
+                `SELECT CASE WHEN work_claim IS NOT NULL THEN 'processing'
+                  WHEN work_due <= :'checked'::timestamptz THEN 'queued' END AS "npcWork"
+                 FROM bot_npc WHERE world_id=:'world'::uuid AND actor_id=:'holder'::uuid`,
+                "-v",
+                `world=${world}`,
+                "-v",
+                `holder=${s.holder.actorId}`,
+                "-v",
+                `checked=${now.toISOString()}`,
+              )
+            : [];
         await notify(
           "stall",
           botDetails && e.code === "SESSION_NOT_STALLED"
             ? `外部botの手番を同席者が待っています。保存状態から進められませんでした(${botDetails.check})。`
-            : npc && e.code === "SESSION_NOT_STALLED"
-              ? `プレイヤーが待たされている停止: ${controller}担当のNPCが${Math.round(ageMin)}分手番を持ったまま動かず、点検からは進められません。`
-              : `手番を進められませんでした(${reason})。`,
+            : npcWork
+              ? `プレイヤーが待たされている遅延: ${controller}担当のNPCが${Math.round(ageMin)}分手番を持っています。ワーカーが${npcWork === "processing" ? "判断中です" : "順番待ちに入れています"}。`
+              : npc && e.code === "SESSION_NOT_STALLED"
+                ? `プレイヤーが待たされている停止: ${controller}担当のNPCが${Math.round(ageMin)}分手番を持ったまま動かず、点検からは進められません。`
+                : `手番を進められませんでした(${reason})。`,
           {
             world,
+            sessionId: s.sessionId,
             controller,
+            npcWork,
             turn: s.turn,
             minutes: Math.round(ageMin),
             code: reason,
