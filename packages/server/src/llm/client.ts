@@ -1070,9 +1070,14 @@ export class LlmClient {
           : selected.effort
         : role === "initial-generation"
           ? selected.initialEffort
-          : effortTarget !== target
-            ? this.settingsFor(effortTarget).effort
-            : selected.effort;
+          : // 担当NPCの判断は、ローカルのサーバー以外ではどのモデルでも同じ指定の推論量を使う。
+            role === "world-server-npc" &&
+              !npcModel &&
+              env.LLM_NPC_REASONING_EFFORT
+            ? env.LLM_NPC_REASONING_EFFORT
+            : effortTarget !== target
+              ? this.settingsFor(effortTarget).effort
+              : selected.effort;
     const wire = messages.map((message) =>
       message.role === "assistant" &&
       message.content.trimStart().startsWith("{")
