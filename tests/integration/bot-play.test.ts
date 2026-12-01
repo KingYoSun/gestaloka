@@ -24747,11 +24747,26 @@ test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉�
   };
   const query = { kind: "subject", targetId: f.place };
   const submits = vi.spyOn(access.botPlay, "submit");
-  await choose("inspect_and_reply", {
+  const offered = await choose("inspect_and_reply", {
     recipient: peer,
     question: "荷受け場所の名前",
     query,
   });
+  // 本人と周囲は手番の入力に毎回入るので、確認の対象にしない。
+  const inspection = offered.availableOperations.find(
+    ({ name }) => name === "inspect_and_reply",
+  ) as unknown as {
+    parameters: {
+      properties: {
+        query: { anyOf: { properties: { kind: { const: string } } }[] };
+      };
+    };
+  };
+  expect(
+    inspection.parameters.properties.query.anyOf.map(
+      (q) => q.properties.kind.const,
+    ),
+  ).toEqual(["memos", "history", "subject"]);
   expect((await memory()).completed).toBeUndefined();
   const firstRead = (await memory()).pending.readId;
   const reply = { mode: "nonverbal", text: "荷受けは広場です。" };
@@ -25478,7 +25493,7 @@ test("サーバー担当NPCは確定が実行担当の不一致で3回続けて�
   }
 });
 
-test("セッションの異なるサーバー担当NPCは同時に2体まで判断し、手番ごとに変わらない項目を入力の先頭に置く", async () => {
+test("セッションの異なるサーバー担当NPCは同時に2体まで判断し、手番ごとに変わらない項目と世界の前提を入力の先頭に置く", async () => {
   const scenes = [
     await serverNpcScene(),
     await serverNpcScene(),
@@ -25486,12 +25501,13 @@ test("セッションの異なるサーバー担当NPCは同時に2体まで判�
   ];
   let running = 0,
     peak = 0;
-  const leading: string[][] = [];
+  const leading: string[][] = [],
+    premises: unknown[] = [];
   scenes[0]!.calls.mockImplementation(async (id, role, messages) => {
     if (role !== "world-server-npc") return answer(id, { comparisons: [] });
-    leading.push(
-      Object.keys(JSON.parse(String(messages[1]!.content))).slice(0, 3),
-    );
+    const input = JSON.parse(String(messages[1]!.content));
+    leading.push(Object.keys(input).slice(0, 4));
+    premises.push(input.premise);
     peak = Math.max(peak, ++running);
     await new Promise((resolve) => setTimeout(resolve, 300));
     running--;
@@ -25502,7 +25518,20 @@ test("セッションの異なるサーバー担当NPCは同時に2体まで判�
   for (const f of scenes) expect((await f.status(0)).actorId).toBe(f.peer);
   expect(leading).toHaveLength(3);
   for (const keys of leading)
-    expect(keys).toEqual(["workSchema", "workRules", "commandSchema"]);
+    expect(keys).toEqual([
+      "workSchema",
+      "workRules",
+      "commandSchema",
+      "premise",
+    ]);
+  // 探索の判定と同じ世界の前提を、NPCも土地の常識として読む。
+  expect(premises.sort()).toEqual(
+    (
+      await Promise.all(
+        scenes.map(async (f) => (await runtime.get(f.world)).initial_prompt),
+      )
+    ).sort(),
+  );
 });
 
 test("サーバー担当NPCは手番の回数を使わない操作の後も、実行記録を読んで続けて操作できる", async () => {
