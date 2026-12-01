@@ -2753,6 +2753,40 @@ test("同じセッションの受領は申請者が検索で見た周囲の変�
   expect(await holding(1)).not.toContain(second);
 });
 
+test("他人への状態の受領は、判定資料の場所から同席者が去っても承認で確定する", async () => {
+  // 判定資料の意味検索を有効にすると、資料の場所に誰かが出入りするだけで版が変わる。
+  vi.stubEnv("JUDGMENT_EMBEDDING_URL", "http://127.0.0.1:1234/embed");
+  vi.stubEnv("JUDGMENT_EMBEDDING_REVISION", "receipt");
+  const f = await fixture();
+  const targetId = f.actors[1]!;
+  await f.move(2, f.place);
+  await f.send(0, { command: "contact", targetId });
+  await giveTurn(f, 2);
+  await f.send(2, { command: "contact", targetId: f.actors[0] });
+  await giveTurn(f, 0);
+  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  const offered = await f.send(0, {
+    command: "apply",
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId,
+      text: "肩に毛布を掛ける",
+      description: "肩に毛布が掛かっている",
+    },
+  });
+  expect(offered).toMatchObject({ state: "receiving" });
+  await f.move(2, f.far);
+  expect(
+    await f.send(1, {
+      command: "receive",
+      applicationId: offered.applicationId,
+      accept: true,
+    }),
+  ).toMatchObject({ application: { state: "confirmed" } });
+});
+
 test("同席受領の確定では、申請時に許可した追加の内容を照合する", async () => {
   const f = await fixture();
   await f.send(1, { command: "contact", targetId: f.actors[0] });
@@ -16241,6 +16275,10 @@ test("出現個体の手番中は本人だけが動き、外界への作用と�
     },
     { players: access.players },
   );
+  // 承認時の所在がホームになる。
+  expect(await access.botPlay.status(f.world, bear)).toMatchObject({
+    home: { placeId: f.place },
+  });
   expect((await f.send(1, { command: "end-turn" })).actorId).toBe(bear);
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
     expect((await f.status(0)).actorId).toBe(bear);
@@ -19145,39 +19183,74 @@ describe("現場材料", () => {
       tools: 1,
     });
   });
-  test("他人の持ち物を材料に指定すると、名前を見せずに使える物にないことを示す", async () => {
-    const { f, plan, inventory } = await workshop(1);
+  test("使えない材料は、使い切った物や他人が手に持つ物の名前を見せ、使えない保管先の中身だけ伏せる", async () => {
+    const { f, ids, plan, inventory } = await workshop(1);
+    f.calls.mockResolvedValueOnce(answer(randomUUID(), builtHull));
+    await f.send(0, {
+      command: "update",
+      ...plan(1, ids[0]),
+      dependencies: [],
+    });
+    expect(await inventory()).toMatchObject({ ships: 1, hulls: 0 });
     const seed = await f.apply([
       { type: "create", label: "帆布", holder: f.actors[1], basis: "仕入れた" },
     ]);
     const cloth = seed.changes.nodes[0]!.id;
+    const [chest, coin] = [randomUUID(), randomUUID()];
+    const has = (source: string, target: string, role?: "use") => ({
+      id: randomUUID(),
+      kind: "has" as const,
+      ...(role && { role }),
+      source,
+      target,
+      period: { from: 0 },
+    });
+    await f.store.commit(
+      await f.store.claim(f.graph, randomUUID()),
+      f.store.context(f.graph),
+      {
+        commitId: randomUUID(),
+        at: 0,
+        changes: {
+          nodes: [
+            { id: chest, kind: "existence", text: "鍵付きの箱" },
+            { id: coin, kind: "existence", text: "古い金貨" },
+          ],
+          edges: [
+            has(f.place, chest),
+            has(f.actors[1]!, chest, "use"),
+            has(chest, coin),
+          ],
+          revisions: [],
+          endEdges: [],
+        },
+      },
+    );
+    const materials = [ids[0]!, cloth, coin].map((id) => ({ id, count: 1 }));
     f.calls.mockResolvedValueOnce(
-      answer(randomUUID(), {
-        ...win,
-        requiredMaterials: [{ id: cloth, count: 1 }],
-      }),
+      answer(randomUUID(), { ...win, requiredMaterials: materials }),
     );
     const result = await f.send(0, {
       command: "update",
       ...plan(4),
-      materials: [{ id: cloth, count: 1 }],
+      materials,
       dependencies: [],
     });
     expect(result).toMatchObject({
       spentSp: 0,
       outcome: { reason: "MATERIAL_SHORTAGE" },
     });
-    // 本人が使えない品の呼称は返さない。
     expect(result.outcome).toHaveProperty("materialShortages", [
-      { id: cloth, required: 1, available: 0 },
+      { id: ids[0], label: "船体", required: 1, available: 0 },
+      { id: cloth, label: "帆布", required: 1, available: 0 },
+      { id: coin, required: 1, available: 0 },
     ]);
-    // 他人の物か使い切った物かは区別せず、使える物にないことだけを示す。
     expect(result.diceReasons).toEqual([
       expect.stringContaining(
-        `材料（ID: ${cloth}）は、使える物の中にありません。その材料を申請文とmaterialsから外すか、使える物を用意してそのIDを指定してください。`,
+        `材料「船体」は1個必要ですが、使えるのは0個です。材料「帆布」は1個必要ですが、使えるのは0個です。材料（ID: ${coin}）は、使える物の中にありません。その材料を申請文とmaterialsから外すか、使える物を用意してそのIDを指定してください。`,
       ),
     ]);
-    expect(await inventory()).toMatchObject({ ships: 0 });
+    expect(await inventory()).toMatchObject({ ships: 1 });
   });
   test("二人が同じ現物から同時に作って再送しても1隻", async () => {
     const { f, ids, plan, inventory } = await workshop(1);
@@ -25301,7 +25374,19 @@ test.each(tradeCases)("対面交換 $controller $series", async (variant) => {
     const failure = await propose(label);
     const reason = `${label}での交換条件を確定できませんでした。代価に使う品を確認してください。`;
     if (controller === "bot")
-      expect(failure).toMatchObject({ action: { message: reason } });
+      expect(failure).toMatchObject({
+        state: "failed",
+        action: { message: reason },
+      });
+    else
+      expect(
+        (
+          await isolated.databases.postgres.query(
+            "SELECT outcome FROM npc_task_step WHERE world_id=$1 AND actor_id=$2 AND result->>'state'='failed'",
+            [f.world, npc],
+          )
+        ).rows,
+      ).toEqual([{ outcome: expect.objectContaining({ succeeded: false }) }]);
     await advance(buyer);
     expect((await f.send(0, search)).exchangeOffers ?? []).toEqual([]);
     expect(
@@ -25613,6 +25698,141 @@ async function serverNpcScene(receiving = false) {
   };
   return { ...f, peer, npc, application, exhaust };
 }
+
+// NPCの判断ごとに選べる操作の名前を残し、指定の選択を返す。
+function recordNpcChoices(
+  f: Awaited<ReturnType<typeof serverNpcScene>>,
+  choose: (operations: string[]) => object,
+) {
+  const offered: string[][] = [];
+  f.calls.mockImplementation(async (id, _role, messages) => {
+    const operations = (
+      JSON.parse(String(messages[1]!.content)).availableOperations as {
+        name: string;
+      }[]
+    ).map((op) => op.name);
+    offered.push(operations);
+    return answer(id, choose(operations));
+  });
+  return offered;
+}
+
+test("サーバー担当NPCは自分でホームを設定し、一人になってホームを離れていれば帰ることを選べる", async () => {
+  const f = await serverNpcScene();
+  const offered = recordNpcChoices(f, (operations) =>
+    operations.includes("return_home")
+      ? { operation: "return_home", args: {} }
+      : {
+          operation: "world_command",
+          args: { action: { command: "home-set" }, endOnSuccess: true },
+        },
+  );
+  await access.botPlay.tickNpcs(f.world);
+  expect(await access.botPlay.status(f.world, f.npc)).toMatchObject({
+    home: { placeId: f.place },
+  });
+  // 二人で離れた場所へ移ったあと、相手だけがセッションを抜ける。
+  await f.move(0, f.far);
+  await f.move(1, f.far);
+  await giveTurn(f, 0);
+  await f.send(0, { command: "finish" });
+  await access.botPlay.tickNpcs(f.world);
+  expect(offered.at(-1)).toContain("return_home");
+  const context = f.store.context(f.graph);
+  expect(await directPlaces(context, f.npc)).toEqual([f.place]);
+  // ホームに着いたあとは、一人でも帰る判断を求めない。
+  const calls = f.calls.mock.calls.length;
+  await access.botPlay.tickNpcs(f.world);
+  await access.botPlay.tickNpcs(f.world);
+  expect(f.calls.mock.calls.length).toBe(calls);
+});
+
+test("管理編集でホームを設定したNPCは、同行中やホームがないときは一人でも判断せず、残ると決めたら次のきっかけまで判断を求め直さない", async () => {
+  const f = await serverNpcScene();
+  const offered = recordNpcChoices(f, () => ({
+    operation: "pass_turn",
+    args: {},
+  }));
+  const db = isolated.databases.postgres;
+  // ホームが無ければ、相手が抜けても判断しない。
+  await f.send(0, { command: "finish" });
+  await access.botPlay.tickNpcs(f.world);
+  expect(offered).toEqual([]);
+
+  const script = randomUUID();
+  await auth.operations.execute(
+    (await auth.person()).id,
+    randomUUID(),
+    {
+      operation: "worlds.edit",
+      worldId: f.world,
+      reason: "隔離試験でNPCのホームを設定する",
+      at: 0,
+      dependencies: [],
+      changes: {
+        nodes: [{ kind: "script", id: script, text: "離れた場所" }],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "status",
+            role: "content",
+            text: "respawn-home",
+            source: f.npc,
+            target: script,
+            period: { from: 0 },
+          },
+          {
+            id: randomUUID(),
+            kind: "status",
+            role: "about",
+            text: "direct-place",
+            source: script,
+            target: f.far,
+            period: { from: 0 },
+          },
+        ],
+        revisions: [],
+        endEdges: [],
+      },
+    } as unknown as z.infer<typeof Operation>,
+    { players: access.players },
+  );
+  expect(await access.botPlay.status(f.world, f.npc)).toMatchObject({
+    home: { placeId: f.far },
+  });
+
+  // 同行中のNPCは、ホームを離れて一人になっても判断しない。
+  await db.query(
+    "INSERT INTO bot_companion(world_id,npc_id,actor_id,mode) VALUES($1,$2,$3,'wait')",
+    [f.world, f.npc, randomUUID()],
+  );
+  await f.send(0, { command: "start" });
+  await f.send(0, { command: "contact", targetId: f.npc });
+  await f.send(0, { command: "finish" });
+  await access.botPlay.tickNpcs(f.world);
+  expect(offered).toEqual([]);
+
+  await db.query("DELETE FROM bot_companion WHERE world_id=$1", [f.world]);
+  await f.send(0, { command: "start" });
+  await f.send(0, { command: "contact", targetId: f.npc });
+  await f.send(0, { command: "finish" });
+  const steps = async () =>
+    (
+      await db.query(
+        "SELECT 1 FROM npc_task_step WHERE world_id=$1 AND actor_id=$2",
+        [f.world, f.npc],
+      )
+    ).rowCount;
+  await access.botPlay.tickNpcs(f.world);
+  const decided = await steps();
+  for (let i = 0; i < 3; i++) await access.botPlay.tickNpcs(f.world);
+  expect(offered).toHaveLength(1);
+  expect(offered[0]).toContain("return_home");
+  expect(await steps()).toBe(decided);
+  expect(await directPlaces(f.store.context(f.graph), f.npc)).toEqual([
+    f.place,
+  ]);
+});
 
 test("サーバー担当NPCは同じ手番で選択の失敗が3回続くと手番を渡す", async () => {
   const f = await serverNpcScene();
@@ -26070,7 +26290,7 @@ test("単独で用件を進めるNPCが相手に接触して会えたら、そ�
   });
 });
 
-test("単独で用件を進めるNPCの接触が断られても、添えた相手の待機を残して手番を渡す", async () => {
+test("単独で用件を進めるNPCのメモが断られたら、伝えたとは記帳せず、添えた相手の待機を残して手番を渡す", async () => {
   const f = await serverNpcScene();
   const db = isolated.databases.postgres;
   await f.send(0, { command: "finish" });
@@ -26099,15 +26319,20 @@ test("単独で用件を進めるNPCの接触が断られても、添えた相�
       operation: "world_command",
       args: {
         endOnSuccess: true,
-        // 本人の所在地にいない相手への接触は、ゲームの規則で断られる。
-        action: { command: "contact", targetId: randomUUID() },
+        // 同席していない相手への即時のメモは、ゲームの規則で断られる。
+        action: {
+          command: "memo",
+          text: "材料が入荷しました",
+          participants: [f.peer],
+          dependencies: [],
+        },
       },
       work: {
         task: {
           action: "progress",
           taskId: task,
           expectedVersion: tasks.selected.version,
-          note: "相手に会いに行く",
+          note: "材料の入荷をメモで知らせた",
           state: "waiting",
           wait: { kind: "contact", id: f.peer },
         },
@@ -26122,13 +26347,18 @@ test("単独で用件を進めるNPCの接触が断られても、添えた相�
         [f.world, f.npc],
       )
     ).rows,
-  ).toEqual([{ outcome: { code: "CONTACT_MISMATCH", succeeded: false } }]);
+  ).toEqual([{ outcome: { code: "REMOTE_RECEIVING", succeeded: false } }]);
   expect(
     (await db.query("SELECT * FROM npc_task WHERE id=$1", [task])).rows[0],
   ).toMatchObject({
     state: "waiting",
     wait: { kind: "contact", id: f.peer },
-    evidence: { command: "end-turn", note: "相手に会いに行く" },
+    evidence: {
+      command: "end-turn",
+      note: expect.stringMatching(
+        /^操作はREMOTE_RECEIVINGで断られ、成立していません：受領者.+が同じセッションにいません/,
+      ),
+    },
   });
   await f.send(0, { command: "start" });
   await f.send(0, { command: "contact", targetId: f.npc });
@@ -26137,6 +26367,83 @@ test("単独で用件を進めるNPCの接触が断られても、添えた相�
   ).toMatchObject({
     state: "ready",
     evidence: { kind: "contact", id: f.peer },
+  });
+});
+
+test("単独で用件を進めるNPCの判定が失敗したら、成功を見込んだ記帳文を残さない", async () => {
+  const f = await serverNpcScene();
+  const db = isolated.databases.postgres;
+  await f.send(0, { command: "finish" });
+  await finishServerNpc(f);
+  const task = randomUUID();
+  await auth.operations.execute(
+    f.admin.id,
+    task,
+    {
+      operation: "npcs.tasks.put",
+      worldId: f.world,
+      actorId: f.npc,
+      reason: "隔離試験",
+      command: {
+        action: "instruct",
+        purpose: "灯具を作る",
+        completion: "灯具ができる",
+      },
+    },
+    { players: access.players },
+  );
+  await access.botPlay.tickNpcs(f.world);
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const { tasks } = JSON.parse(String(messages[1]!.content));
+    return answer(id, {
+      operation: "world_command",
+      args: {
+        endOnSuccess: true,
+        action: {
+          command: "apply",
+          expectedSp: 1,
+          dependencies: [],
+          action: {
+            type: "generate",
+            plans: [
+              {
+                text: "灯具を組み立てる",
+                operation: {
+                  type: "create",
+                  holder: f.npc,
+                  label: "灯具",
+                  basis: "工房で組み立てる",
+                },
+              },
+            ],
+          },
+        },
+      },
+      work: {
+        task: {
+          action: "progress",
+          taskId: task,
+          expectedVersion: tasks.selected.version,
+          note: "灯具を作り上げた",
+          state: "ready",
+        },
+      },
+    });
+  });
+  // 出目の合計は9なので、成功上限3の判定は失敗する。
+  f.calls.mockImplementationOnce(async (id, role) => {
+    expect(role).toBe("world-creation-dice");
+    return answer(id, { ...sure, successThrough: 3 });
+  });
+  await access.botPlay.tickNpcs(f.world);
+  expect(
+    (await db.query("SELECT * FROM npc_task WHERE id=$1", [task])).rows[0],
+  ).toMatchObject({
+    evidence: {
+      command: "update",
+      state: "accepted",
+      note: "updateは成立していません",
+    },
   });
 });
 
@@ -26767,6 +27074,7 @@ test("NPCのタスクを引き継ぎ、単独で仕入れ・製作して受領�
   expect(receipt).toMatchObject({
     state: "waiting",
     wait: { kind: "receipt" },
+    evidence: { state: "receiving", note: "updateは相手の受領を待っています" },
   });
   await f.send(0, {
     command: "receive",

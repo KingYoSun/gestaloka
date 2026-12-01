@@ -879,6 +879,7 @@ export class NpcOrchestrator {
     requestId: string,
     command: string,
     result: Result,
+    succeeded: boolean,
   ) {
     const pending = await this.pending(work.claim);
     if (pending?.id !== requestId) return;
@@ -898,14 +899,7 @@ export class NpcOrchestrator {
           )
         ).rowCount
       )
-        await this.complete(
-          db,
-          work,
-          requestId,
-          command,
-          result,
-          result.state === "accepted",
-        );
+        await this.complete(db, work, requestId, command, result, succeeded);
       await db.query("COMMIT");
     } catch (error) {
       await db.query("ROLLBACK");
@@ -1003,6 +997,13 @@ export class NpcOrchestrator {
       state: result.state,
       commitId: result.commitId,
     };
+    // 記帳文は操作の前に成功を見込んで書かれるので、成立しなかった操作には残さない。
+    const note =
+      change?.action === "progress"
+        ? succeeded
+          ? change.note
+          : `${command}は${pending ? "相手の受領を待っています" : "成立していません"}`
+        : undefined;
     let affected = task?.id;
     let progressed = false;
     const request =
@@ -1123,7 +1124,7 @@ export class NpcOrchestrator {
         met ? undefined : condition,
         {
           ...evidence,
-          note: change.note,
+          note,
           ...(met && {
             kind: "contact",
             id: condition.id,
@@ -1183,7 +1184,7 @@ export class NpcOrchestrator {
         {
           ...evidence,
           succeeded,
-          ...(change?.action === "progress" && { note: change.note }),
+          ...(note !== undefined && { note }),
         },
         // 終了した場面の全記録は、実行記録に残さない。
         { ...result, result: undefined },

@@ -1564,6 +1564,23 @@ function judgmentConsumables(materials: unknown[], consumables: Consumable[]) {
 }
 const individualOutcomes = (proposals: ProposalOutcome[]) =>
   proposals.flatMap((p) => p.proposals ?? [p]);
+// 操作が成立したか。受領待ち・却下・不成立・判定の失敗は成立に数えない。
+// 確定時と、保存済みの結果を回収するときで同じ判定を使う。
+function operationSucceeded(result: Record<string, unknown>) {
+  const outcome = result.outcome as
+    (Partial<ProposalOutcome> & { accepted?: boolean }) | undefined;
+  return (
+    !["pending", "receiving", "rejected", "failed", "waiting"].includes(
+      String(result.state),
+    ) &&
+    result.accepted !== false &&
+    outcome?.accepted !== false &&
+    outcome?.success !== false &&
+    !individualOutcomes(outcome?.proposals ?? []).some(
+      (p) => p.success === false,
+    )
+  );
+}
 
 type CreationProposal = Extract<
   Input,
@@ -2706,6 +2723,7 @@ export class BotPlay {
       command.requestId,
       command.command,
       result,
+      operationSucceeded(result),
     );
     return result;
   }
@@ -2891,7 +2909,23 @@ export class BotPlay {
       }
       return;
     }
-    if (!external && !(solo && selected)) return;
+    // 一人になった人物がホームを離れていれば、帰るかを判断させる（#803）。
+    // 同行中の人物は同行の持ち主の指示に従うので除く。残ると決めて無言で手番を
+    // 渡したあとは、同席者の増減で quiet が外れるまで求め直さない。
+    const context = this.store.context(world.id);
+    const home =
+      solo &&
+      !selected &&
+      !current.data.receiving &&
+      !current.data.quiet?.includes(actor_id) &&
+      !(await this.companions.of(this.pool, world_id, actor_id))
+        ? await respawnHomePlace(context, actor_id)
+        : undefined;
+    const homeward =
+      home && !(await directPlaces(context, actor_id)).includes(home.id)
+        ? home
+        : undefined;
+    if (!external && !(solo && selected) && !homeward) return;
     const status = await this.status(world_id, actor_id);
     if ("session" in status || status.actorId !== actor_id || paused()) return;
     const version =
@@ -2951,7 +2985,6 @@ export class BotPlay {
             );
             return;
           }
-          const context = this.store.context(world.id);
           const self = await this.search(npc.world_id, npc.actor_id, {
               kind: "self",
             }),
@@ -3240,6 +3273,11 @@ export class BotPlay {
               item.text?.truncated ? [item.id] : [],
             ),
             !!errand,
+            homeward && {
+              actorId: actor_id,
+              placeId: homeward.id,
+              name: homeward.text,
+            },
           );
           const readChoice = (raw: string) => {
             const { work: updates, ...value } = z
@@ -3635,6 +3673,7 @@ export class BotPlay {
             }
           }
           // ゲームの規則で断られた操作に添えた相手・時刻の待機は、手番を渡しても残す。
+          // 添えた記帳文は成功を見込んで書かれているので、断られた事実に置き換える。
           const kept =
             retried || status.receiving
               ? undefined
@@ -3658,7 +3697,15 @@ export class BotPlay {
               orchestration:
                 kept?.action === "progress" &&
                 (kept.wait?.kind === "contact" || kept.wait?.kind === "time")
-                  ? { ...orchestration, updates: { task: kept } }
+                  ? {
+                      ...orchestration,
+                      updates: {
+                        task: {
+                          ...kept,
+                          note: `操作は${rejected}で断られ、成立していません：${(error as Error).message}`,
+                        },
+                      },
+                    }
                   : orchestration,
             },
           );
@@ -8065,7 +8112,9 @@ export class BotPlay {
       // 担当NPCからの案内も、本人検索の直近の発言に含める。
       result: seller.instant ? {} : { instantNpcs: [] },
     });
-    return offer ? { state: "offered", offer, message } : { message };
+    return offer
+      ? { state: "offered", offer, message }
+      : { state: "failed", message };
   }
 
   // 同じ場所に同席する売り手の対面交換。
@@ -9980,7 +10029,7 @@ export class BotPlay {
       operations?.some((op) => op.type === "learn" && op.person === actor)
         ? "learningFactors"
         : "diceFactors";
-    // 本人が使えない材料は、見えない呼称を返さずIDだけにする。
+    // 本人に見せない材料は、呼称を返さずIDだけにする。
     type MaterialShortage = {
       id: string;
       label?: string;
@@ -10046,6 +10095,15 @@ export class BotPlay {
       };
       stock.set(id, item);
       return item;
+    };
+    // 使えない材料の呼称も原則は見せる。読める相手を限った物と、
+    // 本人が使えない保管先の中身だけを伏せる。
+    const shownLabel = async (id: string) => {
+      const node = await context.node(id);
+      if (!node || !visibleTo(node, actor, true)) return;
+      const held = await context.holding(id);
+      const access = held && (await context.storageAccess(held.source, actor));
+      return access?.registered && !access.allowed ? undefined : node.text;
     };
     const publicRolls = (rolls: Result[]) =>
       rolls.map((roll) => {
@@ -11081,10 +11139,11 @@ export class BotPlay {
             if (touched.has(id)) continue;
             const item = await readMaterial(id);
             const available = item ? (item.count ?? 1) : 0;
+            const label = item?.label ?? (await shownLabel(id));
             if (!item || count > available)
               short.push({
                 id,
-                ...(item && { label: item.label }),
+                ...(label !== undefined && { label }),
                 required: count,
                 available,
               });
@@ -11692,6 +11751,9 @@ export class BotPlay {
     mentioned: readonly string[] = [],
     judgment?: JudgmentScope,
   ) {
+    // 判定資料は出目を決める参照で、確定の前提にしない。資料の場所に誰かが出入りしても、
+    // 申請や受領待ちを無効にしない。変更が読む記録は、検証の段階で申請の文脈に残る。
+    if (judgment) context = this.store.context(context.worldId);
     const result = [],
       includedStates = new Set<string>(),
       wanted = new Set([...ids, ...(judgment?.places ?? [])]);
@@ -17349,18 +17411,7 @@ export class BotPlay {
           displayed.set(member.actorId, member.instant?.name);
       });
       const finish = async (result: Record<string, unknown>) => {
-        const outcome = result.outcome as
-          (Partial<ProposalOutcome> & { accepted?: boolean }) | undefined;
-        const succeeded =
-          !["pending", "receiving", "rejected", "failed", "waiting"].includes(
-            String(result.state),
-          ) &&
-          result.accepted !== false &&
-          outcome?.accepted !== false &&
-          outcome?.success !== false &&
-          !individualOutcomes(outcome?.proposals ?? []).some(
-            (p) => p.success === false,
-          );
+        const succeeded = operationSucceeded(result);
         if (succeeded && choice?.endOnSuccess) {
           const active = await this.current(world, actor, db);
           if (
@@ -17478,11 +17529,6 @@ export class BotPlay {
         return result;
       };
       if (input.command === "home-set") {
-        if (!granted || assignment)
-          reject(
-            "PLAYER_REQUIRED",
-            "ホームを設定できるのはプレイヤーの人物だけです",
-          );
         const { at } = await this.world(world, db);
         const home = await setRespawnHome(
           this.store,
