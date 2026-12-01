@@ -20173,7 +20173,7 @@ describe("中断した技能発展のSP精算", () => {
     const row = async () =>
       (
         await isolated.databases.postgres.query(
-          "SELECT creation_pending,creation_rolls,result,sp_user,sp_reset,sp_amount FROM bot_request WHERE id=$1",
+          "SELECT creation_pending,creation_rolls,result,sp_user,sp_reset,sp_amount,(SELECT plan FROM bot_plan p WHERE p.id=r.id) AS plan FROM bot_request r WHERE id=$1",
           [request.requestId],
         )
       ).rows[0];
@@ -20211,7 +20211,7 @@ describe("中断した技能発展のSP精算", () => {
       await expect(t.f.send(0, t.request)).rejects.toThrow("確定前に中断");
       interrupted.mockRestore();
       const pending = await t.row();
-      expect(!!pending.creation_pending?.plan).toBe(planned);
+      expect(!!pending.plan).toBe(planned);
       expect(pending.creation_rolls[0].success).toBe(true);
       expect(await t.balance()).toBe(before - 1);
       expect(
@@ -20221,15 +20221,23 @@ describe("中断した技能発展のSP精算", () => {
       expect(finished).toMatchObject({
         commitId: t.request.requestId,
         spentSp: 1,
-        outcome: { success: true, roll: pending.creation_rolls[0].roll },
+        // 計画の保存より前に中断した申請は決め直すので、出目は引き継がない。
+        outcome: {
+          success: true,
+          ...(planned ? { roll: pending.creation_rolls[0].roll } : {}),
+        },
       });
       expect(await t.f.send(0, t.request)).toEqual(finished);
-      expect((await t.row()).creation_pending).toBeNull();
+      expect(await t.row()).toMatchObject({
+        creation_pending: null,
+        plan: null,
+      });
       expect(await t.balance()).toBe(before - 1);
       expect((await t.skills()).map((s) => s.text)).toEqual([
         "庭で六歩を数えられる",
       ]);
-      expect(t.f.calls).toHaveBeenCalledTimes(1);
+      // 計画があればGMを呼び直さない。計画の保存より前の中断は決め直す。
+      expect(t.f.calls).toHaveBeenCalledTimes(planned ? 1 : 2);
     },
   );
 

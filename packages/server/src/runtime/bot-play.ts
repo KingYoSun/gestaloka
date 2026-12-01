@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   workMaterialPrompt,
   decidePrompt,
@@ -818,14 +819,18 @@ type PendingCreation = {
   changes: Change[];
   history: CreationHistoryWrite[];
   turnEnded?: true;
-  plan?: Omit<Plan, "context"> & { dependencies: Dependency[] };
 };
+// 確定の前に一度だけ保存する計画。再実行はこの計画から確定と後処理をやり直す（ADR-111）。
+type StoredPlan = Omit<Plan, "context"> & { dependencies: Dependency[] };
+// 「決める」段階が、どの申請のために出目を振っているか。
+const decidingRequest = new AsyncLocalStorage<string>();
 type PendingCreationRequest = {
   id: string;
   prepared_turn: string;
   command: string;
   outcome: { creationPlan?: { outcome: unknown } } | null;
   creation_pending: PendingCreation;
+  plan: StoredPlan | null;
   sp_amount: number;
 };
 const creationTurn = (session: Session) =>
@@ -1956,6 +1961,9 @@ export class BotPlay {
         PRIMARY KEY(world_id,seller_id,buyer_id));
       CREATE TABLE IF NOT EXISTS bot_dice (
       id uuid PRIMARY KEY,setting jsonb NOT NULL,roll integer);
+      CREATE TABLE IF NOT EXISTS bot_plan (id uuid PRIMARY KEY,plan jsonb NOT NULL);
+      ALTER TABLE bot_dice ADD COLUMN IF NOT EXISTS request uuid;
+      CREATE INDEX IF NOT EXISTS bot_dice_request ON bot_dice(request) WHERE request IS NOT NULL;
       CREATE TABLE IF NOT EXISTS bot_creation_failure (
       world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
       actor_id uuid NOT NULL,scope text NOT NULL,
@@ -9715,9 +9723,7 @@ export class BotPlay {
         row.creation_pending.history,
       );
     const outcome =
-      row.creation_pending.plan?.outcome ??
-      row.outcome?.creationPlan?.outcome ??
-      row.outcome;
+      row.plan?.outcome ?? row.outcome?.creationPlan?.outcome ?? row.outcome;
     if (!receipt) {
       await db.query(
         "UPDATE bot_request SET sp_user=NULL,sp_reset=NULL WHERE id=$1",
@@ -9736,9 +9742,7 @@ export class BotPlay {
             commitId: receipt.commitId,
             outcome,
             ...(dice.length ? { dice } : {}),
-            ...(row.creation_pending.plan?.items?.length
-              ? { items: row.creation_pending.plan.items }
-              : {}),
+            ...(row.plan?.items?.length ? { items: row.plan.items } : {}),
           }
         : {}),
       spentSp: receipt ? row.sp_amount : 0,
@@ -9754,6 +9758,7 @@ export class BotPlay {
       "UPDATE bot_request SET result=$2,creation_pending=NULL,status_dependencies=NULL WHERE id=$1",
       [row.id, result],
     );
+    await db.query("DELETE FROM bot_plan WHERE id=$1", [row.id]);
     return result;
   }
 
@@ -9769,7 +9774,7 @@ export class BotPlay {
         await db.query<
           PendingCreationRequest & { result: Record<string, unknown> | null }
         >(
-          "SELECT id,prepared_turn,command,outcome,creation_pending,sp_amount,result FROM bot_request WHERE id=$1 FOR UPDATE",
+          "SELECT id,prepared_turn,command,outcome,creation_pending,sp_amount,result,(SELECT plan FROM bot_plan p WHERE p.id=r.id) AS plan FROM bot_request r WHERE id=$1 FOR UPDATE OF r",
           [request],
         )
       ).rows[0]!;
@@ -12327,22 +12332,6 @@ export class BotPlay {
     if (isVehicleCommand(input)) {
       const w = await this.world(world, db);
       const context = this.store.context(w.id);
-      const prior = await this.store.receipt(w.id, input.requestId);
-      if (prior) {
-        const { rows } = await db.query(
-          "SELECT outcome FROM bot_request WHERE id=$1",
-          [input.requestId],
-        );
-        const saved = rows[0]?.outcome;
-        return {
-          context,
-          changes: prior.changes,
-          at: prior.at,
-          recipients: [],
-          vehicleResult: saved?.vehicleResult,
-          outcome: saved?.outcome,
-        };
-      }
       if (input.command === "vehicle-request-control")
         return this.#planVehicleControl(db, world, actor, input, context, w.at);
       const { vehicleId } = input;
@@ -12459,49 +12448,6 @@ export class BotPlay {
       return plan;
     }
     const batch = batchSize ? undefined : creationGroups(input, perSkill);
-    const prior = await this.store.receipt(w.id, input.requestId);
-    if (prior) {
-      const outcome = (
-        await db.query("SELECT outcome FROM bot_request WHERE id=$1", [
-          input.requestId,
-        ])
-      ).rows[0]?.outcome;
-      if (outcome?.creationPlan) {
-        return {
-          context,
-          changes: prior.changes,
-          at: prior.at,
-          recipients: [],
-          ...outcome.creationPlan,
-        };
-      }
-      return {
-        context,
-        changes: prior.changes,
-        at: prior.at,
-        recipients: [],
-        ...(configuringDraw ? { drawReview: outcome as DrawJudgement } : {}),
-
-        outcome: configuringDraw
-          ? undefined
-          : outcome?.stealth
-            ? outcome?.outcome
-            : outcome,
-        ...(outcome?.stealth ? { stealth: outcome.stealth } : {}),
-        ...(outcome?.stealth &&
-        outcome.outcome?.success &&
-        outcome.outcome.setting?.fatal
-          ? { fatal: outcome.outcome.setting.fatal }
-          : {}),
-        items: input.placeItem
-          ? [outcome.placeItem]
-          : await this.#itemOutcomes(
-              this.store.context(w.id),
-              input,
-              prior.changes,
-            ),
-      };
-    }
     if (input.placeItem) {
       const { changes, item } = await planPlaceItem(
         context,
@@ -15718,8 +15664,13 @@ export class BotPlay {
     factors?: LearningFactor[],
   ) {
     await db.query(
-      "INSERT INTO bot_dice(id,setting,factors) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
-      [id, setting, factors?.length ? JSON.stringify(factors) : null],
+      "INSERT INTO bot_dice(id,setting,factors,request) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+      [
+        id,
+        setting,
+        factors?.length ? JSON.stringify(factors) : null,
+        decidingRequest.getStore() ?? null,
+      ],
     );
     const row = (
       await db.query<{
@@ -16446,7 +16397,7 @@ export class BotPlay {
         `SELECT c.world_id AS graph,r.creation_pending IS NOT NULL AS pending,
            a.request_id IS NOT NULL AS judging,r.result IS NOT NULL AS finished,
            r.result->>'state' AS state,r.result->>'commitId' AS commit_id,
-           COALESCE(r.result->'outcome',r.creation_pending->'plan'->'outcome',
+           COALESCE(r.result->'outcome',(SELECT p.plan->'outcome' FROM bot_plan p WHERE p.id=r.id),
              r.outcome->'creationPlan'->'outcome',r.outcome) AS outcome,
            CASE WHEN r.result IS NOT NULL THEN 0
                 WHEN r.creation_pending IS NOT NULL AND r.sp_user IS NOT NULL THEN r.sp_amount
@@ -16754,6 +16705,17 @@ export class BotPlay {
         .catch(() => undefined);
     }
   }
+  // 申請の計画と、決める途中に書いた出目・判定結果・SPの記帳を消す。次の実行は決め直しになる。
+  async #clearDecision(db: Db, request: string) {
+    await db.query("DELETE FROM bot_dice WHERE request=$1", [request]);
+    await db.query("DELETE FROM bot_plan WHERE id=$1", [request]);
+    await db.query(
+      `UPDATE bot_request SET outcome=NULL,sp_user=NULL,sp_reset=NULL,sp_opposed=false,
+       creation_rolls=NULL,creation_pending=NULL,status_dependencies=NULL
+       WHERE id=$1 AND result IS NULL`,
+      [request],
+    );
+  }
   async #executeCommand(
     world: string,
     actor: string,
@@ -16769,22 +16731,33 @@ export class BotPlay {
     await this.#requireLivingActor(this.store.context(w.id), actor);
     let prepared: Session | undefined;
     let stateBasis: Dependency[] | undefined;
-    let storedPlan: PendingCreation["plan"];
     const basis = "dependencies" in input ? input.dependencies : [];
+    // 計画があれば決め直さず、その計画で確定と後処理をやり直す（ADR-111）。
+    const storedPlan = (
+      await this.pool.query<{ plan: StoredPlan }>(
+        "SELECT plan FROM bot_plan WHERE id=$1",
+        [input.requestId],
+      )
+    ).rows[0]?.plan;
+    // 決め直すときは、前回の途中の出目・判定結果・SPの記帳を使わない。
+    if (
+      adjudicationOwner &&
+      !storedPlan &&
+      !(await this.store.receipt(w.id, input.requestId))
+    )
+      await this.#clearDecision(this.pool, input.requestId);
     if (adjudicationOwner) {
       const { rows } = await this.pool.query<{
         result: Record<string, unknown> | null;
         outcome: DrawOutcome | null;
         prepared_turn: string | null;
         status_dependencies: Dependency[] | null;
-        creation_pending: PendingCreation | null;
         spent: number;
       }>(
-        "SELECT result,outcome,prepared_turn,status_dependencies,creation_pending,CASE WHEN sp_user IS NULL THEN 0 ELSE sp_amount END AS spent FROM bot_request WHERE id=$1",
+        "SELECT result,outcome,prepared_turn,status_dependencies,CASE WHEN sp_user IS NULL THEN 0 ELSE sp_amount END AS spent FROM bot_request WHERE id=$1",
         [input.requestId],
       );
       const prior = rows[0]!;
-      storedPlan = prior.creation_pending?.plan;
       if (prior.result) return this.#replay(world, input, prior.result);
       if (
         prior.status_dependencies &&
@@ -16851,125 +16824,131 @@ export class BotPlay {
     let blueprintDecision: BlueprintJudgement | undefined;
     let companionDecision: CompanionJudgement | undefined;
     let seeking: { context: WorldContext; results: SeekResult[] } | undefined;
-    const preparedPlan = await ExecutionBudget.run(
-      this.pool,
-      input.requestId,
-      async () => {
-        if (input.command === "blueprint-start")
-          blueprintDecision = await this.#judgeBlueprint(
-            world,
-            w,
-            actor,
-            user,
-            input,
-          );
-        if (input.command === "promote-npc")
-          promotion = await this.preparePromotion(world, actor, input);
-        if (input.command === "companion-request") {
-          const application = await this.#companionApplication(
-            world,
-            w,
-            actor,
-            input,
-            prepared!,
-          );
-          if (application) return application;
-          companionDecision = await this.#judgeCompanion(
-            world,
-            w,
-            actor,
-            user,
-            input,
-            prepared!,
-            expectedSp,
-          );
-        }
-        if (input.command === "say" && input.instantNpcs?.length) {
-          const changes = empty();
-          changes.nodes = input.instantNpcs.map((text, i) => ({
-            kind: "existence",
-            id: derivedId(input.requestId + ":manual:" + i),
-            text,
-          }));
-          const context = speechContext ?? this.store.context(w.id);
-          for (const { id } of (
-            await readBelongings(context, actor, latest, undefined, false)
-          ).items) {
-            const node = await context.node(id);
-            if (node?.kind === "existence" && node.seriesId)
-              currencies.push({
-                label: node.text,
-                seriesId: node.seriesId,
-                unitsPerSlot: node.unitsPerSlot,
-              });
-          }
-          const roll = (
-            await this.#creation(
-              world,
-              actor,
-              user,
-              input.requestId,
-              context,
-              [{ text: input.text, changes }],
-              [],
-              { currencyLabels: currencies.map(({ label }) => label) },
-            )
-          )[0];
-          appearing = roll;
-          if (roll && "setting" in roll) belongings = roll.setting?.belongings;
-        }
-        if (input.command === "search" && input.query.kind === "seek")
-          seeking = await this.#prepareSeek(
-            world,
-            w.id,
-            actor,
-            prepared!,
-            input.requestId,
-          );
-        // 申請者が検索で得た依存版は申請の時点で確かめる。計画には操作が読んだ記録の版だけを残す。
-        if (basis.length && !(await this.store.receipt(w.id, input.requestId)))
-          await this.store.context(w.id, basis).validate();
-        const planned = storedPlan
-          ? {
-              ...storedPlan,
-              at: Math.max(storedPlan.at, w.at),
-              context: this.store.context(w.id, storedPlan.dependencies),
+    const preparedPlan = await decidingRequest
+      .run(input.requestId, () =>
+        ExecutionBudget.run(
+          this.pool,
+          input.requestId,
+          async () => {
+            if (input.command === "blueprint-start")
+              blueprintDecision = await this.#judgeBlueprint(
+                world,
+                w,
+                actor,
+                user,
+                input,
+              );
+            if (input.command === "promote-npc")
+              promotion = await this.preparePromotion(world, actor, input);
+            if (input.command === "companion-request") {
+              const application = await this.#companionApplication(
+                world,
+                w,
+                actor,
+                input,
+                prepared!,
+              );
+              if (application) return application;
+              companionDecision = await this.#judgeCompanion(
+                world,
+                w,
+                actor,
+                user,
+                input,
+                prepared!,
+                expectedSp,
+              );
             }
-          : await this.#plan(
-              world,
-              actor,
-              user,
-              "dependencies" in input ? { ...input, dependencies: [] } : input,
-              { expectedSp },
-            );
-        if (planned && stateBasis) planned.context.dependOn(stateBasis);
-        if (planned && !storedPlan) {
-          const { context, ...plan } = planned;
-          await this.pool.query(
-            `UPDATE bot_request SET creation_pending=jsonb_set(creation_pending,'{plan}',$2)
-             WHERE id=$1 AND creation_pending IS NOT NULL AND result IS NULL`,
-            [input.requestId, { ...plan, dependencies: context.dependencies }],
-          );
-        }
-        if (planned?.vehicleResult) {
-          await this.pool.query(
-            "UPDATE bot_request SET outcome=$2 WHERE id=$1 AND result IS NULL",
-            [
-              input.requestId,
-              {
-                vehicleResult: planned.vehicleResult,
-                outcome: planned.outcome,
-              },
-            ],
-          );
-        }
-        return planned;
-      },
-      w.id,
-      user,
-    ).catch((error) => {
-      throw playError(error);
-    });
+            if (input.command === "say" && input.instantNpcs?.length) {
+              const changes = empty();
+              changes.nodes = input.instantNpcs.map((text, i) => ({
+                kind: "existence",
+                id: derivedId(input.requestId + ":manual:" + i),
+                text,
+              }));
+              const context = speechContext ?? this.store.context(w.id);
+              for (const { id } of (
+                await readBelongings(context, actor, latest, undefined, false)
+              ).items) {
+                const node = await context.node(id);
+                if (node?.kind === "existence" && node.seriesId)
+                  currencies.push({
+                    label: node.text,
+                    seriesId: node.seriesId,
+                    unitsPerSlot: node.unitsPerSlot,
+                  });
+              }
+              const roll = (
+                await this.#creation(
+                  world,
+                  actor,
+                  user,
+                  input.requestId,
+                  context,
+                  [{ text: input.text, changes }],
+                  [],
+                  { currencyLabels: currencies.map(({ label }) => label) },
+                )
+              )[0];
+              appearing = roll;
+              if (roll && "setting" in roll)
+                belongings = roll.setting?.belongings;
+            }
+            if (input.command === "search" && input.query.kind === "seek")
+              seeking = await this.#prepareSeek(
+                world,
+                w.id,
+                actor,
+                prepared!,
+                input.requestId,
+              );
+            // 申請者が検索で得た依存版は申請の時点で確かめる。計画には操作が読んだ記録の版だけを残す。
+            if (
+              basis.length &&
+              !(await this.store.receipt(w.id, input.requestId))
+            )
+              await this.store.context(w.id, basis).validate();
+            const planned = storedPlan
+              ? {
+                  ...storedPlan,
+                  at: Math.max(storedPlan.at, w.at),
+                  // 確定済みなら依存版は照合済みなので、後処理は今の版で読む。
+                  context: this.store.context(
+                    w.id,
+                    (await this.store.receipt(w.id, input.requestId))
+                      ? []
+                      : storedPlan.dependencies,
+                  ),
+                }
+              : await this.#plan(
+                  world,
+                  actor,
+                  user,
+                  "dependencies" in input
+                    ? { ...input, dependencies: [] }
+                    : input,
+                  { expectedSp },
+                );
+            if (planned && stateBasis) planned.context.dependOn(stateBasis);
+            if (planned && !storedPlan) {
+              const { context, ...plan } = planned;
+              await this.pool.query(
+                "INSERT INTO bot_plan(id,plan) VALUES($1,$2) ON CONFLICT DO NOTHING",
+                [
+                  input.requestId,
+                  { ...plan, dependencies: context.dependencies },
+                ],
+              );
+            }
+            return planned;
+          },
+          w.id,
+          user,
+        ),
+      )
+      .catch((error) => {
+        throw playError(error);
+      });
     const plan = preparedPlan && {
       ...preparedPlan,
       ...(input.command === "update" &&
@@ -17215,6 +17194,7 @@ export class BotPlay {
           "UPDATE bot_request SET result=$2, status_dependencies=NULL WHERE id=$1",
           [input.requestId, result],
         );
+        await db.query("DELETE FROM bot_plan WHERE id=$1", [input.requestId]);
         if (choice?.orchestration)
           await this.npcWork.complete(
             db,
@@ -19105,18 +19085,16 @@ export class BotPlay {
           ? "COMMIT"
           : "ROLLBACK",
       );
+      // 確定できなくなった計画は捨てる。同じ申請IDの再送は決め直しになる（ADR-111）。
       if (
-        plan?.draw?.table &&
+        plan &&
         (error instanceof WorldConflict ||
           error instanceof AccessError ||
           error instanceof BelongingRejected ||
           error instanceof InventoryBundleError) &&
         !(await this.store.receipt(w.id, input.requestId))
       ) {
-        await db.query(
-          "UPDATE bot_request SET outcome=NULL,sp_user=NULL,sp_reset=NULL WHERE id=$1 AND result IS NULL",
-          [input.requestId],
-        );
+        await this.#clearDecision(db, input.requestId);
       }
       throw playError(error);
     } finally {
