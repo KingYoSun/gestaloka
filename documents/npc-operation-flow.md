@@ -182,7 +182,7 @@ flowchart TD
     outcome --> events["待機条件に応じて次の出来事を待つ"]
 ```
 
-- 推論中はDBトランザクションを持たない。確定時に、判断した手番、同席が変わった回数（`wakeRevision`）、担当の割り当て、実行権、行動指針の版、選んだタスクの版を照合する。合わなければ `NPC_CHOICE_EXPIRED`・`NPC_CONTROLLER_CHANGED`・`NPC_WORK_CHANGED` で拒否する。[手番と版の照合](../packages/server/src/runtime/bot-play.ts#L16828)・[担当・指針・タスクの照合](../packages/server/src/runtime/npc-orchestrator.ts#L906)
+- 推論中はDBトランザクションを持たない。確定時に、判断した手番、同席が変わった回数（`wakeRevision`）、担当の割り当て、実行権、行動指針の版、選んだタスクの版を照合する。合わなければ `NPC_CHOICE_EXPIRED`・`NPC_CONTROLLER_CHANGED`・`NPC_WORK_CHANGED` で拒否する。[手番と版の照合](../packages/server/src/runtime/bot-play.ts#L16852)・[担当・指針・タスクの照合](../packages/server/src/runtime/npc-orchestrator.ts#L906)
 - 所持、移動、SP、承認の制約は、プレイヤーの操作と同じ検証で確かめる。NPC専用の確定経路はない。
 - タスクの変更は操作の確定と同じトランザクションで保存する。待機には条件（受領、到着、接触、相談、子タスク、時刻、手動）が付き、該当する出来事が図2の経路でタスクを実行可能に戻す。待つ相手が操作の後に同席していれば、待たずに実行可能のまま続ける。完了の記帳は、品物を渡す用件なら現物が受取人へ移った記録で裏付ける。裏付けがなければ完了にせず、手動待ちにする。単独作業で続行を記帳した操作が失敗したか、手番を渡しただけのときは、タスクに登録された相手との接触待ちにし、相手がいなければ手動待ちにする。[記帳](../packages/server/src/runtime/npc-orchestrator.ts#L968)・[完了の裏付け](../packages/server/src/runtime/npc-orchestrator.ts#L1173)
 - 記憶帳への記帳（`work.remember`）は、観測・伝聞なら本人に届いた記録のIDを要求する。記憶帳の記述は本人の認識として扱い、共有グラフの出来事や関係は通常の確定で保存する。[情報源の確認](../packages/server/src/runtime/npc-orchestrator.ts#L949)
@@ -214,7 +214,7 @@ flowchart TD
     commit -->|前提の変化・確定の拒否| reject
 ```
 
-持ち物を持つ個体は、同席者からの品の受け渡しの受領者になる。対象は操作が `move` だけの申請で、期限付きの申請と、出現時の設定を持たない個体は対象にしない。巡回は、受領の判断者が出現個体になっているセッションを読み、個体の手番を待たずに判断を1回求める。入力は個体の名前・説明・数、持ち物と状態、申請者・申請文・動く品、本人に届いた履歴である。承認は既存の受領と同じ手順で確定し、品と代価が同時に移る。判断を返せなかったとき、申請時の前提が変わっていたとき、確定を断られたときは却下にする。[受領者の判定](../packages/server/src/runtime/bot-play.ts#L12773)・[巡回](../packages/server/src/runtime/bot-play.ts#L2526)・[判断と確定](../packages/server/src/runtime/bot-play.ts#L4488)
+持ち物を持つ個体は、同席者からの品の受け渡しの受領者になる。対象は操作が `move` だけの申請で、期限付きの申請と、出現時の設定を持たない個体は対象にしない。巡回は、受領の判断者が出現個体になっているセッションを読み、個体の手番を待たずに判断を1回求める。入力は個体の名前・説明・数、持ち物と状態、申請者・申請文・動く品、本人に届いた履歴である。承認は既存の受領と同じ手順で確定し、品と代価が同時に移る。判断を返せなかったとき、申請時の前提が変わっていたとき、確定を断られたときは却下にする。[受領者の判定](../packages/server/src/runtime/bot-play.ts#L12797)・[巡回](../packages/server/src/runtime/bot-play.ts#L2526)・[判断と確定](../packages/server/src/runtime/bot-play.ts#L4488)
 
 ## 7. 動作が変わったときの照合先
 
