@@ -26240,13 +26240,14 @@ test("製作注文の受諾と記帳を結び、再訪には現物の製作・�
   ]);
   const wood = stock.changes.nodes.find((n) => n.text === "木片")!.id;
   await customer("今、頼みごとはできる？");
-  choose("communicate", {
-    text: "どんな品が要りますか。",
-    mode: "voice",
-    endOnSuccess: true,
-  });
+  // 条件を示すだけでは、注文を記帳しない。
+  const quote = "名札なら一枚3ゲスタ、明日には渡せる見込みです。";
+  choose("quote_order", { text: quote });
   await tick();
   expect(await orders()).toHaveLength(0);
+  expect(
+    JSON.stringify((await play.history(f.world, f.peer)).entries),
+  ).toContain(quote);
   await customer("棚の木片から名札を二枚。木目を残してほしい。");
   choose("accept_order", {
     itemLabel: "名札",
@@ -26401,8 +26402,33 @@ test("製作注文の受諾と記帳を結び、再訪には現物の製作・�
       .filter((e) => e.actorId === f.npc)
       .map((e) => e.input),
   ).toContain(
-    "「名札」は製作を終え、注文主が受け取りました。\n製作記録には「木目に沿って木片を削る」とあります。",
+    "「名札」は用意を終え、注文主が受け取りました。\n記録には「木目に沿って木片を削る」とあります。",
   );
+  // 注文の待機に理由だけを添えても、注文主に会えば再開できる待機にする。
+  await f.send(0, { command: "finish" });
+  const clasp = (await orders())[0]!;
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      operation: "pass_turn",
+      args: {},
+      work: {
+        task: {
+          action: "progress",
+          taskId: clasp.id,
+          expectedVersion: clasp.version,
+          note: "材料の当てがない",
+          state: "waiting",
+          wait: { kind: "manual", reason: "仕入れ先を決める" },
+        },
+      },
+    }),
+  );
+  await tick();
+  expect((await orders())[0]).toMatchObject({
+    id: clasp.id,
+    state: "waiting",
+    wait: { kind: "contact", id: f.peer },
+  });
 }, 60_000);
 
 test("注文主が自分の手元に作った品は、本人の発言を根拠に注文へ充てて完了にする", async () => {
