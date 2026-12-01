@@ -29542,10 +29542,11 @@ test("場所の物が判定で外れると、GMが選んだ場所の説明を終
   const f = await fixture(1),
     actor = f.actors[0]!;
   const seed: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
-  const [anvil, tongs] = [randomUUID(), randomUUID()];
+  const [anvil, tongs, bellows] = [randomUUID(), randomUUID(), randomUUID()];
   for (const [id, text] of [
     [anvil, "古い金床"],
     [tongs, "古い火ばさみ"],
+    [bellows, "古いふいご"],
   ] as const) {
     seed.nodes.push({ id, kind: "existence", text });
     seed.edges.push({
@@ -29557,7 +29558,8 @@ test("場所の物が判定で外れると、GMが選んだ場所の説明を終
     });
   }
   mark(seed, f.place, "石積みの炉と古い金床と火ばさみがある");
-  const first = seed.edges[2]!.id;
+  mark(seed, f.place, "炉の脇に古いふいごがある。");
+  const [first, aside] = [seed.edges[3]!.id, seed.edges[4]!.id];
   await f.store.commit(
     await f.store.claim(f.graph, randomUUID()),
     f.store.context(f.graph),
@@ -29609,19 +29611,25 @@ test("場所の物が判定で外れると、GMが選んだ場所の説明を終
     },
     dependencies: [],
   });
-  expect(melted.outcome).toMatchObject({ success: true });
+  expect(melted.outcome).toMatchObject({
+    success: true,
+    setting: { placeStates: [{ relationId: first, text: second }] },
+  });
   expect(await texts()).toContain(second);
   expect(await texts()).not.toContain("石積みの炉と古い金床と火ばさみがある");
   // 対抗行動で場所の物を取り除いたときも、同じく置き換える。
-  const context = f.store.context(f.graph);
-  let replaced = "";
-  for (const e of await context.relations(
-    f.place,
-    "status",
-    "out",
-    Number.MAX_SAFE_INTEGER,
-  ))
-    if ((await context.node(e.target))?.text === second) replaced = e.id;
+  const relation = async (text: string) => {
+    const context = f.store.context(f.graph);
+    for (const e of await context.relations(
+      f.place,
+      "status",
+      "out",
+      Number.MAX_SAFE_INTEGER,
+    ))
+      if ((await context.node(e.target))?.text === text) return e.id;
+    return "";
+  };
+  const replaced = await relation(second);
   const rest = "石積みの炉が残っている。";
   const removal = (placeId = f.place) => ({
     requestId: randomUUID(),
@@ -29667,10 +29675,9 @@ test("場所の物が判定で外れると、GMが選んだ場所の説明を終
       },
     ],
   );
-  expect(await f.send(0, failed)).toMatchObject({
-    outcome: { success: false },
-    spentSp: 0,
-  });
+  const failure = await f.send(0, failed);
+  expect(failure).toMatchObject({ outcome: { success: false }, spentSp: 0 });
+  expect(failure).not.toHaveProperty("outcome.setting.placeStates");
   expect(await f.store.context(f.graph).holding(tongs)).toMatchObject({
     source: f.place,
   });
@@ -29688,6 +29695,82 @@ test("場所の物が判定で外れると、GMが選んだ場所の説明を終
   expect(await texts()).not.toContain(second);
   expect(await f.send(0, request)).toEqual(smash);
   expect(f.calls).toHaveBeenCalledTimes(3);
+
+  // 場所の物が外れない申請では、GMが返した置き換えを適用せず、応答にも残さない。
+  const current = await relation(rest),
+    gone = "炉の跡だけがある。",
+    plan = (text: string, label: string) => ({
+      text,
+      operation: { type: "create", label, holder: actor, basis: text },
+    });
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...sure,
+      placeStates: [{ relationId: current, text: gone }],
+    }),
+  );
+  const gather = {
+    requestId: randomUUID(),
+    command: "apply",
+    expectedSp: 1,
+    action: { type: "generate", plans: [plan("炉の煤を集める", "煤")] },
+    dependencies: [],
+  };
+  const gathered = await f.send(0, gather);
+  expect(gathered).toMatchObject({ outcome: { success: true } });
+  expect(gathered).not.toHaveProperty("outcome.setting.placeStates");
+  expect(await f.send(0, gather)).toEqual(gathered);
+  // 一括製作でも、成功して場所の物を使い切った案の置き換えだけを適用し、失敗した案の置き換えは残さない。
+  const cleared = "炉の脇は片付いている。";
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      settings: [
+        {
+          ...sure,
+          requiredMaterials: [{ id: bellows }],
+          placeStates: [{ relationId: aside, text: cleared }],
+        },
+        {
+          ...sure,
+          successThrough: 3,
+          placeStates: [{ relationId: current, text: gone }],
+        },
+      ],
+    }),
+  );
+  const batch = await f.send(0, {
+    command: "apply",
+    expectedSp: 2,
+    action: {
+      type: "generate",
+      plans: [
+        plan("古いふいごをばらして革袋にする", "革袋"),
+        plan("炉の石を一つ外して砥石にする", "砥石"),
+      ],
+    },
+    dependencies: [],
+  });
+  expect(batch).toMatchObject({
+    outcome: {
+      proposals: [
+        {
+          success: true,
+          setting: { placeStates: [{ relationId: aside, text: cleared }] },
+        },
+        { success: false },
+      ],
+    },
+  });
+  expect(batch).not.toHaveProperty([
+    "outcome",
+    "proposals",
+    1,
+    "setting",
+    "placeStates",
+  ]);
+  expect(await f.store.context(f.graph).holding(bellows)).toBeUndefined();
+  expect(await texts()).toEqual(expect.arrayContaining([rest, cleared]));
+  expect(await texts()).not.toContain(gone);
 });
 
 test("判定で付いた損傷のある乗り物は、GMが動けないと判断すれば運行できず、同行でも付いてこない", async () => {
