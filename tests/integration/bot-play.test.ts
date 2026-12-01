@@ -25442,7 +25442,19 @@ test.each(tradeCases)("対面交換 $controller $series", async (variant) => {
     const failure = await propose(label);
     const reason = `${label}での交換条件を確定できませんでした。代価に使う品を確認してください。`;
     if (controller === "bot")
-      expect(failure).toMatchObject({ action: { message: reason } });
+      expect(failure).toMatchObject({
+        state: "failed",
+        action: { message: reason },
+      });
+    else
+      expect(
+        (
+          await isolated.databases.postgres.query(
+            "SELECT outcome FROM npc_task_step WHERE world_id=$1 AND actor_id=$2 AND result->>'state'='failed'",
+            [f.world, npc],
+          )
+        ).rows,
+      ).toEqual([{ outcome: expect.objectContaining({ succeeded: false }) }]);
     await advance(buyer);
     expect((await f.send(0, search)).exchangeOffers ?? []).toEqual([]);
     expect(
@@ -26346,7 +26358,7 @@ test("単独で用件を進めるNPCが相手に接触して会えたら、そ�
   });
 });
 
-test("単独で用件を進めるNPCの接触が断られても、添えた相手の待機を残して手番を渡す", async () => {
+test("単独で用件を進めるNPCのメモが断られたら、伝えたとは記帳せず、添えた相手の待機を残して手番を渡す", async () => {
   const f = await serverNpcScene();
   const db = isolated.databases.postgres;
   await f.send(0, { command: "finish" });
@@ -26375,15 +26387,20 @@ test("単独で用件を進めるNPCの接触が断られても、添えた相�
       operation: "world_command",
       args: {
         endOnSuccess: true,
-        // 本人の所在地にいない相手への接触は、ゲームの規則で断られる。
-        action: { command: "contact", targetId: randomUUID() },
+        // 同席していない相手への即時のメモは、ゲームの規則で断られる。
+        action: {
+          command: "memo",
+          text: "材料が入荷しました",
+          participants: [f.peer],
+          dependencies: [],
+        },
       },
       work: {
         task: {
           action: "progress",
           taskId: task,
           expectedVersion: tasks.selected.version,
-          note: "相手に会いに行く",
+          note: "材料の入荷をメモで知らせた",
           state: "waiting",
           wait: { kind: "contact", id: f.peer },
         },
@@ -26398,13 +26415,18 @@ test("単独で用件を進めるNPCの接触が断られても、添えた相�
         [f.world, f.npc],
       )
     ).rows,
-  ).toEqual([{ outcome: { code: "CONTACT_MISMATCH", succeeded: false } }]);
+  ).toEqual([{ outcome: { code: "REMOTE_RECEIVING", succeeded: false } }]);
   expect(
     (await db.query("SELECT * FROM npc_task WHERE id=$1", [task])).rows[0],
   ).toMatchObject({
     state: "waiting",
     wait: { kind: "contact", id: f.peer },
-    evidence: { command: "end-turn", note: "相手に会いに行く" },
+    evidence: {
+      command: "end-turn",
+      note: expect.stringMatching(
+        /^操作はREMOTE_RECEIVINGで断られ、成立していません：受領者.+が同じセッションにいません/,
+      ),
+    },
   });
   await f.send(0, { command: "start" });
   await f.send(0, { command: "contact", targetId: f.npc });
@@ -26413,6 +26435,83 @@ test("単独で用件を進めるNPCの接触が断られても、添えた相�
   ).toMatchObject({
     state: "ready",
     evidence: { kind: "contact", id: f.peer },
+  });
+});
+
+test("単独で用件を進めるNPCの判定が失敗したら、成功を見込んだ記帳文を残さない", async () => {
+  const f = await serverNpcScene();
+  const db = isolated.databases.postgres;
+  await f.send(0, { command: "finish" });
+  await finishServerNpc(f);
+  const task = randomUUID();
+  await auth.operations.execute(
+    f.admin.id,
+    task,
+    {
+      operation: "npcs.tasks.put",
+      worldId: f.world,
+      actorId: f.npc,
+      reason: "隔離試験",
+      command: {
+        action: "instruct",
+        purpose: "灯具を作る",
+        completion: "灯具ができる",
+      },
+    },
+    { players: access.players },
+  );
+  await access.botPlay.tickNpcs(f.world);
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const { tasks } = JSON.parse(String(messages[1]!.content));
+    return answer(id, {
+      operation: "world_command",
+      args: {
+        endOnSuccess: true,
+        action: {
+          command: "apply",
+          expectedSp: 1,
+          dependencies: [],
+          action: {
+            type: "generate",
+            plans: [
+              {
+                text: "灯具を組み立てる",
+                operation: {
+                  type: "create",
+                  holder: f.npc,
+                  label: "灯具",
+                  basis: "工房で組み立てる",
+                },
+              },
+            ],
+          },
+        },
+      },
+      work: {
+        task: {
+          action: "progress",
+          taskId: task,
+          expectedVersion: tasks.selected.version,
+          note: "灯具を作り上げた",
+          state: "ready",
+        },
+      },
+    });
+  });
+  // 出目の合計は9なので、成功上限3の判定は失敗する。
+  f.calls.mockImplementationOnce(async (id, role) => {
+    expect(role).toBe("world-creation-dice");
+    return answer(id, { ...sure, successThrough: 3 });
+  });
+  await access.botPlay.tickNpcs(f.world);
+  expect(
+    (await db.query("SELECT * FROM npc_task WHERE id=$1", [task])).rows[0],
+  ).toMatchObject({
+    evidence: {
+      command: "update",
+      state: "accepted",
+      note: "updateは成立していません",
+    },
   });
 });
 
@@ -27043,6 +27142,7 @@ test("NPCのタスクを引き継ぎ、単独で仕入れ・製作して受領�
   expect(receipt).toMatchObject({
     state: "waiting",
     wait: { kind: "receipt" },
+    evidence: { state: "receiving", note: "updateは相手の受領を待っています" },
   });
   await f.send(0, {
     command: "receive",
