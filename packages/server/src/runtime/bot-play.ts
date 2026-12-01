@@ -148,6 +148,7 @@ import type { WorldConstruction } from "./construction.js";
 import {
   groundItems,
   groundPlacement,
+  groundedAt,
   appearanceAnnouncement,
   corpse,
   corpseHours,
@@ -9900,13 +9901,20 @@ export class BotPlay {
       const known = stock.get(id);
       if (known) return known;
       const held = await context.holding(id, false, preview);
-      if (!held || !(await currentPlaces()).includes(held.source)) return;
-      if (
-        (await context.inventoryActors(context.worldId, [held.source, id])).size
-      )
-        return;
-      const access = await context.storageAccess(held.source, actor);
-      if (access.registered && !access.allowed) return;
+      const here = await currentPlaces();
+      // 誰も持たない物は、現在地の発見物なら拾わずに材料にできる。
+      if (!held) {
+        if (!(await groundedAt(context, id, here))) return;
+      } else {
+        if (!here.includes(held.source)) return;
+        if (
+          (await context.inventoryActors(context.worldId, [held.source, id]))
+            .size
+        )
+          return;
+        const access = await context.storageAccess(held.source, actor);
+        if (access.registered && !access.allowed) return;
+      }
       if ((await context.storageAccess(id, actor)).registered) return;
       const node = preview
         ? (await context.nodes([id], true)).get(id)

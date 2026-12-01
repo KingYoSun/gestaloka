@@ -607,3 +607,21 @@ export async function groundPlacement(ctx: WorldContext, id: string) {
     (e) => about(e, "ground-item"),
   );
 }
+// 発見物が、指定した場所のどれかに残っているか。
+export async function groundedAt(
+  ctx: WorldContext,
+  id: string,
+  places: string[],
+) {
+  for (const placement of await groundPlacement(ctx, id))
+    if (
+      (await ctx.relations(placement.source, "status", "in", latest)).some(
+        (edge) =>
+          edge.role === "content" &&
+          edge.text === "ground" &&
+          places.includes(edge.source),
+      )
+    )
+      return true;
+  return false;
+}
