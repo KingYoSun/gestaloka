@@ -2753,6 +2753,40 @@ test("同じセッションの受領は申請者が検索で見た周囲の変�
   expect(await holding(1)).not.toContain(second);
 });
 
+test("他人への状態の受領は、判定資料の場所から同席者が去っても承認で確定する", async () => {
+  // 判定資料の意味検索を有効にすると、資料の場所に誰かが出入りするだけで版が変わる。
+  vi.stubEnv("JUDGMENT_EMBEDDING_URL", "http://127.0.0.1:1234/embed");
+  vi.stubEnv("JUDGMENT_EMBEDDING_REVISION", "receipt");
+  const f = await fixture();
+  const targetId = f.actors[1]!;
+  await f.move(2, f.place);
+  await f.send(0, { command: "contact", targetId });
+  await giveTurn(f, 2);
+  await f.send(2, { command: "contact", targetId: f.actors[0] });
+  await giveTurn(f, 0);
+  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  const offered = await f.send(0, {
+    command: "apply",
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId,
+      text: "肩に毛布を掛ける",
+      description: "肩に毛布が掛かっている",
+    },
+  });
+  expect(offered).toMatchObject({ state: "receiving" });
+  await f.move(2, f.far);
+  expect(
+    await f.send(1, {
+      command: "receive",
+      applicationId: offered.applicationId,
+      accept: true,
+    }),
+  ).toMatchObject({ application: { state: "confirmed" } });
+});
+
 test("同席受領の確定では、申請時に許可した追加の内容を照合する", async () => {
   const f = await fixture();
   await f.send(1, { command: "contact", targetId: f.actors[0] });
