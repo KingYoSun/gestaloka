@@ -13480,7 +13480,7 @@ test("検索で発生した複数の物品は個数つきの1つの物品とし�
       payload: expect.objectContaining({
         entries: [
           expect.objectContaining({
-            input: found.appearanceText,
+            input: `検索による出現：${found.appearanceText}`,
             result: expect.objectContaining({
               sourceRequestId: body.requestId,
             }),
@@ -13739,11 +13739,15 @@ test("発生用ノードごとの出現描写を検索結果と公開ログに�
     ({ payload }) => payload.entries ?? [],
   );
   expect(
-    publicEntries.filter(({ input }) => input === event!.text),
+    publicEntries.filter(
+      ({ input }) => input === `検索による出現：${event!.text}`,
+    ),
   ).toHaveLength(1);
   expect(
     (await f.status(2)).entries.flatMap(({ payload }) => payload.entries ?? []),
-  ).not.toContainEqual(expect.objectContaining({ input: event!.text }));
+  ).not.toContainEqual(
+    expect.objectContaining({ input: `検索による出現：${event!.text}` }),
+  );
   expect(f.calls).not.toHaveBeenCalled();
 });
 
@@ -13888,6 +13892,19 @@ test("検索の外れは確定し、同じ場所と発生ルールの個体は�
   }
   expect(hit.instantNpcs).toEqual(["鳥"]);
   expect(hit.appearances).toMatchObject([{ species: "鳥", count: 2 }]);
+  // 描写のない出現でも、履歴の行から検索がきっかけと分かり、昇格の参照を読める。
+  expect(hit.appearanceText).toBeUndefined();
+  expect(
+    (await f.status(1)).entries.flatMap(({ payload }) => payload.entries ?? []),
+  ).toContainEqual(
+    expect.objectContaining({
+      input: "検索による出現：鳥 ×2が現れた",
+      result: expect.objectContaining({
+        sourceRequestId: source,
+        instantNpcs: ["鳥"],
+      }),
+    }),
+  );
   const [group] = hit.appearances as { id: string }[];
   expect(await f.store.context(f.graph).node(group!.id)).toBeUndefined();
   await f.send(0, { command: "end-turn" });
@@ -14549,6 +14566,80 @@ test("発言で登場した個体は、GMが説明から決めた持ち物を持
     expect.arrayContaining([
       expect.objectContaining({ label: "木札", count: 25 }),
       expect.objectContaining({ label: "スープ煮", count: 1 }),
+    ]),
+  );
+});
+
+test("出現個体どうしも売買でき、相手の指定を誤った案内は記録に残る", async () => {
+  const f = await fixture(1);
+  const source = randomUUID();
+  const [buyer, stall] = [0, 1].map((i) =>
+    derivedId(`${source}:manual:${i}`),
+  ) as [string, string];
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...sure,
+      belongings: [
+        { id: buyer, label: "木札", count: 30 },
+        { id: stall, label: "焼き菓子", count: 6 },
+      ],
+    }),
+  );
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "市の屋台の前に人が集まる。",
+    instantNpcs: ["財布を持った旅人", "焼き菓子の屋台の店主"],
+  });
+  const items = async (holder: string) =>
+    (await readBelongings(f.store.context(f.graph), holder)).items;
+  const buy = (sellerId: string) => ({
+    command: "buy",
+    sellerId,
+    itemLabel: "焼き菓子",
+    count: 1,
+    paymentLabel: "木札",
+    paymentCount: 4,
+  });
+  // 旅人は1回目に相手を誤り、2回目に屋台の店主から買う。店主は申し出が届いたら受ける。
+  const choices = [buy(randomUUID()), buy(stall)];
+  let accepted = false;
+  f.calls.mockImplementation(async (id, role, messages) => {
+    expect(role).toBe("world-instant-npc");
+    const input = JSON.parse(String(messages[1]!.content));
+    if (input.npc.name === "財布を持った旅人")
+      return answer(id, choices.shift() ?? { command: "end-turn" });
+    const offer = (
+      input.exchangeOffers as { id: string; sellerId: string }[]
+    ).find((o) => o.sellerId === buyer);
+    if (!offer) return answer(id, { command: "end-turn" });
+    expect(offer).toMatchObject({
+      itemLabel: "木札",
+      paymentLabel: "焼き菓子",
+    });
+    accepted = true;
+    return answer(id, { command: "exchange", offerId: offer.id });
+  });
+  for (let i = 0; i < 8 && !accepted; i++)
+    if ((await f.status(0)).actorId === f.actors[0])
+      await f.send(0, { command: "end-turn" });
+    else await access.botPlay.tickNpcs();
+  expect(accepted).toBe(true);
+  expect(
+    JSON.stringify(
+      (await access.botPlay.history(f.world, f.actors[0]!)).entries,
+    ),
+  ).toContain("同じ場所に同席している売り手を指定してください。");
+  expect(await items(buyer)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ label: "木札", count: 26 }),
+      expect.objectContaining({ label: "焼き菓子", count: 1 }),
+    ]),
+  );
+  expect(await items(stall)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ label: "焼き菓子", count: 5 }),
+      expect.objectContaining({ label: "木札", count: 4 }),
     ]),
   );
 });
@@ -18739,10 +18830,17 @@ describe("現場材料", () => {
             { roll: 9, success: true },
           ],
         },
-        { text: second.text, success: false, reason: "MATERIAL_SHORTAGE" },
+        {
+          text: second.text,
+          success: false,
+          reason: "MATERIAL_SHORTAGE",
+          materialShortages: [
+            { id: ids[0], label: "船体", required: 1, available: 0 },
+          ],
+        },
       ],
     });
-    const shortage = `「${second.text}」の案は振っていません。使える材料が足りません`;
+    const shortage = `「${second.text}」の案は振っていません。材料「船体」は1個必要ですが、使えるのは0個です。申請文の個数を手元の数に合わせるか、足りない分を用意してから申請してください。`;
     expect(result.thresholdReasons).toEqual([
       expect.stringContaining(
         "成功上限 15 の根拠：材料と作業手順がそろっている。",
@@ -19023,14 +19121,60 @@ describe("現場材料", () => {
       dependencies: [],
     });
     expect(result).toMatchObject({
-      outcome: { reason: "MATERIAL_SHORTAGE", success: false },
+      outcome: {
+        reason: "MATERIAL_SHORTAGE",
+        success: false,
+        materialShortages: [
+          { id: board, label: "板材", required: 3, available: 2 },
+        ],
+      },
     });
+    expect(result.diceReasons).toEqual([
+      expect.stringContaining(
+        "材料「板材」は3個必要ですが、使えるのは2個です。",
+      ),
+    ]);
     expect(await inventory()).toEqual({
       ships: 2,
       hulls: 0,
       boards: 2,
       tools: 1,
     });
+  });
+  test("他人の持ち物を材料に指定すると、名前を見せずに持ち主から受け取る手順を示す", async () => {
+    const { f, plan, inventory } = await workshop(1);
+    const seed = await f.apply([
+      { type: "create", label: "帆布", holder: f.actors[1], basis: "仕入れた" },
+    ]);
+    const cloth = seed.changes.nodes[0]!.id;
+    f.calls.mockResolvedValueOnce(
+      answer(randomUUID(), {
+        ...win,
+        requiredMaterials: [{ id: cloth, count: 1 }],
+      }),
+    );
+    const result = await f.send(0, {
+      command: "update",
+      ...plan(4),
+      materials: [{ id: cloth, count: 1 }],
+      dependencies: [],
+    });
+    expect(result).toMatchObject({
+      spentSp: 0,
+      outcome: { reason: "MATERIAL_SHORTAGE" },
+    });
+    // 本人が使えない品の呼称は返さない。
+    expect(result.outcome).toHaveProperty("materialShortages", [
+      { id: cloth, required: 1, available: 0 },
+    ]);
+    expect(result.diceReasons).toEqual([
+      expect.stringMatching(
+        new RegExp(
+          `材料（ID: ${cloth}）は、手持ちにも現在地に置かれた物にもありません。他人の持ち物.*move の from に持ち主、to に本人`,
+        ),
+      ),
+    ]);
+    expect(await inventory()).toMatchObject({ ships: 0 });
   });
   test("二人が同じ現物から同時に作って再送しても1隻", async () => {
     const { f, ids, plan, inventory } = await workshop(1);
@@ -19185,7 +19329,7 @@ describe("現場材料", () => {
     });
     const { message } = result.action as { message: string };
     expect(message.split("\n")[1]).toMatch(
-      /search --kind self.*search --kind surroundings.*command に apply.*action\.type に generate.*action\.plans\[\]\.operation\.type に create.*「船体」には同名の候補が複数.*IDをmaterialsに指定/,
+      /search --kind self.*search --kind surroundings.*他人の保管先・店の在庫.*持ち主から受け取り.*まだ誰も持っていない物.*command に apply.*action\.type に generate.*action\.plans\[\]\.operation\.type に create.*「船体」には同名の候補が複数.*IDをmaterialsに指定/,
     );
     expect(message.split("\n")).toEqual([
       expect.stringContaining("「交易船」を手元に置きました"),
