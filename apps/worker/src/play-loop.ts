@@ -22,6 +22,7 @@ export async function startPlayLoop(
   const holds = new Set<Socket>();
   let stopping = false;
   let active: Promise<void> | undefined;
+  let expiring: Promise<void> | undefined;
   let arrivals: Promise<void> | undefined;
   let backgroundWork: Promise<void> | undefined;
   const paused = () => stopping || holds.size > 0;
@@ -51,7 +52,13 @@ export async function startPlayLoop(
           worker.stop,
         )),
     );
-    void Promise.all([active, arrivals, backgroundWork, ...draining]).then(
+    void Promise.all([
+      active,
+      expiring,
+      arrivals,
+      backgroundWork,
+      ...draining,
+    ]).then(
       () => {
         if (!socket.destroyed) socket.write("ready\n");
       },
@@ -66,15 +73,19 @@ export async function startPlayLoop(
   await once(server, "listening");
   const timer = setInterval(() => {
     if (paused()) return;
-    if (!active) {
-      active = play
-        .expire()
-        .catch(console.error)
-        .then(() => play.tickNpcs(undefined, paused));
-      void active.catch(console.error).finally(() => {
+    // 手番の上限時間はNPCの判断中にも過ぎるので、期限処理はNPCの手番の完了を待たない。
+    expiring ??= play
+      .expire()
+      .catch(console.error)
+      .finally(() => {
+        expiring = undefined;
+      });
+    active ??= play
+      .tickNpcs(undefined, paused)
+      .catch(console.error)
+      .finally(() => {
         active = undefined;
       });
-    }
     arrivals ??= play
       .deliverArrivals()
       .catch(console.error)
@@ -94,7 +105,7 @@ export async function startPlayLoop(
     stopping = true;
     clearInterval(timer);
     server.close();
-    await Promise.allSettled([active, arrivals, backgroundWork]);
+    await Promise.allSettled([active, expiring, arrivals, backgroundWork]);
     for (const socket of holds) socket.destroy();
   };
 }

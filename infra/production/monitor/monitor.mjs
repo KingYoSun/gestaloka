@@ -343,79 +343,14 @@ function historicalJoinStop(id, startedAt) {
   return evidence;
 }
 
-const LIMIT_MINUTES = { server: 5, instant: 5, bot: 10, player: 30 };
-function botStall(world, s) {
-  const [evidence] = sql(
-    `
-    SELECT (s.data->>'turnActivityAt')::timestamptz AS "lastActivityAt",
-           h.last_seen AS "holderLastSeen",
-           coalesce(h.connected,false) AS connected,
-           h.return_until AS "returnUntil",
-           s.data->>'awayUntil' AS "savedAwayUntil",
-           s.data->'receiving'->>'deadline' AS "receivingDeadline",
-           count(*) FILTER (WHERE n.actor_id IS NULL)::int AS "waitingPlayers",
-           count(*) FILTER (WHERE n.controller='bot')::int AS "waitingBots"
-    FROM bot_session s
-    CROSS JOIN LATERAL (
-      SELECT max(p.last_seen) AS last_seen,
-             bool_or(p.active AND p.last_seen >= :'checked'::timestamptz - interval '10 minutes') AS connected,
-             max(p.last_seen + CASE WHEN p.active THEN interval '20 minutes' ELSE interval '10 minutes' END) AS return_until
-      FROM jsonb_array_elements(s.data->'members') m
-      JOIN player_waiting p ON p.world_id=s.world_id AND p.actor_id=(m->>'actorId')::uuid
-        AND p.user_id=(m->>'userId')::uuid
-      WHERE p.actor_id=:'holder'::uuid
-    ) h
-    CROSS JOIN jsonb_array_elements(s.data->'members') m
-    LEFT JOIN bot_npc n ON n.world_id=s.world_id AND n.actor_id=(m->>'actorId')::uuid
-    WHERE s.id=:'session'::uuid AND s.world_id=:'world'::uuid AND (s.data->>'number')::int=:'turn'::int
-      AND NOT (s.data ? 'parked')
-      AND s.data->'receiving'->>'id' IS NOT DISTINCT FROM nullif(:'application','')
-      AND (:'application'<>'' OR s.data->>'turn'=:'holder')
-      AND (m->>'actorId')::uuid<>:'holder'::uuid AND NOT (m ? 'instant')
-      AND (n.actor_id IS NULL OR n.controller='bot')
-      AND EXISTS (
-        SELECT 1 FROM bot_scene a WHERE a.session_id=s.id AND a.actor_id=(m->>'actorId')::uuid AND NOT a.closed
-      )
-      AND EXISTS (
-        SELECT 1 FROM player_waiting p WHERE p.world_id=s.world_id AND p.actor_id=(m->>'actorId')::uuid
-          AND p.user_id=(m->>'userId')::uuid AND p.active
-          AND p.last_seen >= :'checked'::timestamptz - interval '10 minutes'
-      )
-    GROUP BY s.data->>'turnActivityAt', s.data->>'awayUntil', s.data->'receiving'->>'deadline',
-             h.last_seen, h.connected, h.return_until
-    `,
-    "-v",
-    `session=${s.sessionId}`,
-    "-v",
-    `world=${world}`,
-    "-v",
-    `turn=${s.turn}`,
-    "-v",
-    `holder=${s.holder.actorId}`,
-    "-v",
-    `application=${s.receiving?.applicationId ?? ""}`,
-    "-v",
-    `checked=${now.toISOString()}`,
-  );
-  if (!evidence) return null;
-
-  const { connected, returnUntil, savedAwayUntil, ...details } = evidence;
-  const { receivingDeadline } = details;
-  const awayUntil = connected ? savedAwayUntil : returnUntil;
-  let check;
-  if (receivingDeadline) {
-    if (Date.parse(receivingDeadline) <= now.getTime()) check = "receiving";
-  } else if (!connected) {
-    if (Date.parse(awayUntil) <= now.getTime()) check = "absence";
-  } else if (
-    !awayUntil &&
-    now.getTime() - Date.parse(details.lastActivityAt) >=
-      LIMIT_MINUTES.bot * 60000
-  ) {
-    check = "idle";
-  }
-  return check ? { ...details, check, awayUntil } : null;
-}
+// 製品の期限処理が進めるはずなのに、進んでいない手番か。期限は製品が決める(受領は受領期限、
+// 離席は復帰期限、それ以外は在席中の同席者が待つ手番の上限時間。ADR-112)。ここでは一覧の値だけを読む。
+const overdue = (s) =>
+  !s.parked &&
+  [
+    s.receiving ? s.receiving.deadline : s.awayUntil,
+    !s.receiving && s.waiting && s.deadline,
+  ].some((due) => due && new Date(due) <= now);
 
 async function play() {
   const baselineFile = "join-monitoring.json";
@@ -427,87 +362,32 @@ async function play() {
   state.jobs ??= {};
   const seen = new Set();
   for (const world of await worlds()) {
-    for (const s of (await tool("playSessions_list", { worldId: world }))
-      .items) {
+    const list = async () =>
+      (await tool("playSessions_list", { worldId: world })).items;
+    for (const s of await list()) {
       seen.add(s.sessionId);
-      if (s.parked) continue;
+      if (!overdue(s)) continue;
       const prior = state.sessions[s.sessionId] ?? {};
       const record = (state.sessions[s.sessionId] = { ...prior, turn: s.turn });
       if (prior.turn !== s.turn)
         Object.assign(record, { advances: 0, notified: null });
-      const controller = s.holder.controller ?? "server";
-      let ageMin = s.progressedAt
-        ? (now - new Date(s.progressedAt)) / 60000
-        : prior.turn === s.turn
-          ? Infinity
-          : 0;
-      const npc = controller !== "player";
-      let botDetails;
-      if (controller === "bot") {
-        botDetails = botStall(world, s);
-        if (!botDetails) continue;
-        if (botDetails.check === "idle")
-          ageMin =
-            (now.getTime() - Date.parse(botDetails.lastActivityAt)) / 60000;
-      } else {
-        if (!s.holder.connected && s.awayUntil && new Date(s.awayUntil) > now)
-          continue;
-        // 受領中の progressedAt は直前の手番遷移の時刻なので、受領は期限だけで判定する。
-        const candidate =
-          (s.receiving?.deadline && new Date(s.receiving.deadline) < now) ||
-          (!s.holder.connected && controller === "player") ||
-          (s.awayUntil && new Date(s.awayUntil) < now) ||
-          (!s.receiving && ageMin >= LIMIT_MINUTES[controller]);
-        if (!candidate) continue;
-        if (
-          controller === "player" &&
-          !s.holder.connected &&
-          !s.awayUntil &&
-          !s.receiving
-        ) {
-          // 復帰期限がまだ保存されていない間は、保持者本人の待受から #turnPresence と同じ期限を求める。
-          const grace = sql(
-            `
-            SELECT 1 FROM bot_session s CROSS JOIN jsonb_array_elements(s.data->'members') m
-            JOIN player_waiting p ON p.actor_id=(m->>'actorId')::uuid AND p.user_id=(m->>'userId')::uuid
-            WHERE s.id=:'session'::uuid AND p.world_id=s.world_id AND p.actor_id=:'holder'::uuid
-              AND p.last_seen + CASE WHEN p.active THEN interval '20 minutes' ELSE interval '10 minutes' END
-                  > :'checked'::timestamptz
-            LIMIT 1`,
-            "-v",
-            `session=${s.sessionId}`,
-            "-v",
-            `holder=${s.holder.actorId}`,
-            "-v",
-            `checked=${now.toISOString()}`,
-          );
-          if (grace.length) continue;
-        }
-        if (npc && ageMin >= LIMIT_MINUTES[controller]) {
-          // サーバー担当NPCは、プレイヤーか外部botが同席している間しか動かない。
-          const waiting = sql(`
-            SELECT 1 FROM bot_session s CROSS JOIN jsonb_array_elements(s.data->'members') m
-            LEFT JOIN bot_npc n ON n.world_id=s.world_id AND n.actor_id=(m->>'actorId')::uuid
-            WHERE s.id='${s.sessionId}' AND NOT (m ? 'instant')
-              AND coalesce(n.controller,'player')<>'server'
-              AND EXISTS (SELECT 1 FROM bot_scene a WHERE a.session_id=s.id AND a.actor_id=(m->>'actorId')::uuid AND NOT a.closed)`);
-          if (!waiting.length) continue;
-        }
-      }
+      const details = {
+        world,
+        sessionId: s.sessionId,
+        controller: s.holder.controller ?? "server",
+        turn: s.turn,
+        deadline: s.deadline,
+        waiting: s.waiting,
+        awayUntil: s.awayUntil,
+        receivingDeadline: s.receiving?.deadline,
+      };
       if (record.advances >= 3) {
         if (record.notified !== "repeat") {
           record.notified = "repeat";
           await notify(
             "stall",
-            `手番を3回進めても同じ手番(${controller}の保持)のままです。自動の再開では解消しません。`,
-            {
-              world,
-              sessionId: s.sessionId,
-              controller,
-              turn: s.turn,
-              minutes: Math.round(ageMin),
-              ...botDetails,
-            },
+            "手番を3回進めても同じ手番のままです。自動の再開では解消しません。",
+            details,
           );
         }
         continue;
@@ -522,50 +402,24 @@ async function play() {
         record.advances = (record.advances ?? 0) + 1;
         log("advanced", s.sessionId, s.turn);
       } catch (e) {
-        if (e.code === "SESSION_NOT_STALLED" && !npc && s.holder.connected)
+        // 一覧を読んだ後に製品が進めた手番は、止まっていない。
+        if (
+          e.code === "SESSION_NOT_STALLED" &&
+          !(await list()).some(
+            (x) =>
+              x.sessionId === s.sessionId && x.turn === s.turn && overdue(x),
+          )
+        )
           continue;
-        if (botDetails && e.code === "SESSION_NOT_STALLED") {
-          botDetails = botStall(world, s);
-          if (!botDetails) continue;
-        }
         const reason = e.code ?? "ERROR";
         if (record.notified === reason) continue;
         record.notified = reason;
-        // ワーカーが判断中か順番待ちに入れているNPCは、止まっておらず遅れているだけである。
-        const [{ npcWork } = {}] =
-          controller === "server" && e.code === "SESSION_NOT_STALLED"
-            ? sql(
-                `SELECT CASE WHEN work_claim IS NOT NULL THEN 'processing'
-                  WHEN work_due <= :'checked'::timestamptz THEN 'queued' END AS "npcWork"
-                 FROM bot_npc WHERE world_id=:'world'::uuid AND actor_id=:'holder'::uuid`,
-                "-v",
-                `world=${world}`,
-                "-v",
-                `holder=${s.holder.actorId}`,
-                "-v",
-                `checked=${now.toISOString()}`,
-              )
-            : [];
         await notify(
           "stall",
-          botDetails && e.code === "SESSION_NOT_STALLED"
-            ? `外部botの手番を同席者が待っています。保存状態から進められませんでした(${botDetails.check})。`
-            : npcWork
-              ? `プレイヤーが待たされている遅延: ${controller}担当のNPCが${Math.round(ageMin)}分手番を持っています。ワーカーが${npcWork === "processing" ? "判断中です" : "順番待ちに入れています"}。`
-              : npc && e.code === "SESSION_NOT_STALLED"
-                ? `プレイヤーが待たされている停止: ${controller}担当のNPCが${Math.round(ageMin)}分手番を持ったまま動かず、点検からは進められません。`
-                : `手番を進められませんでした(${reason})。`,
-          {
-            world,
-            sessionId: s.sessionId,
-            controller,
-            npcWork,
-            turn: s.turn,
-            minutes: Math.round(ageMin),
-            code: reason,
-            message: e.message,
-            ...botDetails,
-          },
+          e.code === "SESSION_NOT_STALLED"
+            ? "期限を過ぎた手番を同席者が待っています。保存状態から進められませんでした。"
+            : `手番を進められませんでした(${reason})。`,
+          { ...details, code: reason, message: e.message },
         );
       }
     }
