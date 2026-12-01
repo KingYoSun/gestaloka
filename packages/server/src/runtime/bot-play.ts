@@ -3924,67 +3924,6 @@ export class BotPlay {
     let effectMinutes: number | undefined;
     let effectRestrictions: CommandRestriction[] | undefined;
     let effectCondition: ConditionExpression | undefined;
-    const prior = await this.store.receipt(context.worldId, request);
-    if (prior) {
-      const saved = (
-        await this.pool.query<{
-          outcome:
-            | typeof outcome
-            | { outcome: typeof outcome; stealth: StealthAction }
-            | null;
-        }>("SELECT outcome FROM bot_request WHERE id=$1", [request])
-      ).rows[0]?.outcome;
-      const { outcome: recovered, stealth } =
-        saved && "outcome" in saved
-          ? saved
-          : { outcome: saved, stealth: undefined };
-      const state = prior.changes.nodes.find(
-        (n) => n.id === derivedId(request + ":state"),
-      );
-      // プレイヤーの再送には、地域保護を反映した判定結果を使う。
-      const stored =
-        !saved &&
-        (
-          await this.pool.query<{ setting: SavedDice }>(
-            "SELECT setting FROM bot_dice WHERE id=$1",
-            [request],
-          )
-        ).rows[0];
-      const dice = stored && (await this.#roll(request, stored.setting));
-      const restored: typeof outcome =
-        recovered ??
-        (dice
-          ? { success: dice.roll <= dice.setting.successThrough, ...dice }
-          : effect
-            ? unreachable
-            : { success: true });
-      const recorded = prior.changes.nodes.find((n) => n.id === event);
-      const instantReduction =
-        recorded?.kind === "event" ? recorded.instantReduction : undefined;
-      const effectSummary = summarize(prior.changes, state?.text);
-      return {
-        context,
-        changes: prior.changes,
-        at: prior.at,
-        recipients: [],
-        ...(stealth ? { stealth } : {}),
-        outcome: restored,
-        ...(instantReduction
-          ? {
-              instantReduction,
-              effectState: instantReductionText(instantReduction),
-            }
-          : effectSummary
-            ? { effectState: effectSummary }
-            : {}),
-        ...(restored.success && restored.setting?.fatal
-          ? { fatal: restored.setting.fatal }
-          : {}),
-        ...(recorded?.kind === "event" && recorded.appearances
-          ? { appearances: recorded.appearances }
-          : {}),
-      };
-    }
     const target = effect && instant(effect.targetId),
       victim =
         target?.places.some((p) => places.includes(p)) &&
@@ -4562,12 +4501,49 @@ export class BotPlay {
       async () => {
         await ExecutionBudget.check();
         try {
-          const choice = await this.#chooseInstantAction(
-            session,
-            request,
-            w.id,
-            w.at,
-          );
+          // 選んだ行動と判定は一度だけ決めて保存し、再実行は保存した内容から続ける（ADR-111）。
+          const committed = !!(await this.store.receipt(w.id, request));
+          const stored = (
+            await this.pool.query<{
+              plan: Omit<InstantChoice, "plan"> & { plan?: StoredPlan };
+            }>("SELECT plan FROM bot_plan WHERE id=$1", [request])
+          ).rows[0]?.plan;
+          let choice: InstantChoice;
+          if (stored)
+            choice = {
+              ...stored,
+              ...(stored.plan
+                ? {
+                    plan: {
+                      ...stored.plan,
+                      context: this.store.context(
+                        w.id,
+                        committed ? [] : stored.plan.dependencies,
+                      ),
+                    },
+                  }
+                : {}),
+            } as InstantChoice;
+          else {
+            if (!committed) await this.#clearDecision(this.pool, request);
+            choice = await decidingRequest.run(request, () =>
+              this.#chooseInstantAction(session, request, w.id, w.at),
+            );
+            const { plan, ...rest } = choice;
+            const { context, ...saved } = plan ?? ({} as Plan);
+            await this.pool.query(
+              "INSERT INTO bot_plan(id,plan) VALUES($1,$2) ON CONFLICT DO NOTHING",
+              [
+                request,
+                {
+                  ...rest,
+                  ...(plan
+                    ? { plan: { ...saved, dependencies: context.dependencies } }
+                    : {}),
+                },
+              ],
+            );
+          }
           await this.#finishInstantTurn(session, request, w.id, choice);
         } catch (error) {
           if (!instantChoiceFailed(error)) throw error;
@@ -5007,9 +4983,20 @@ export class BotPlay {
         await this.#expel(db, current, plan?.fatal ?? [], request);
         await this.#save(db, current, before);
       }
+      // 手番が進んだか、手番が変わっていて続けられない計画は残さない。
+      await db.query("DELETE FROM bot_plan WHERE id=$1", [request]);
       await db.query("COMMIT");
     } catch (error) {
       await db.query("ROLLBACK");
+      // 確定できなくなった計画は捨て、次の周期で決め直す。
+      if (
+        (error instanceof WorldConflict ||
+          error instanceof AccessError ||
+          error instanceof BelongingRejected ||
+          error instanceof InventoryBundleError) &&
+        !(await this.store.receipt(graph, request))
+      )
+        await this.#clearDecision(db, request);
       throw error;
     } finally {
       db.release();

@@ -5845,6 +5845,53 @@ test("インスタントNPCは公開行動なしで手番を終え、その後�
   );
 });
 
+// ADR-111: 出現個体の手番も、選んだ行動と判定を一度だけ決めて保存する。
+test("出現個体の手番が確定前に中断しても、選んだ行動を決め直さず同じ内容で確定する", async () => {
+  const f = await fixture(1);
+  const source = randomUUID();
+  const npc = derivedId(source + ":manual:0");
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "水盤に小鳥が降りる。",
+    instantNpcs: ["小鳥"],
+  });
+  const next = await f.send(0, { command: "end-turn" });
+  expect(next.actorId).toBe(npc);
+  const request = derivedId(`instant:${next.sessionId}:${npc}:${next.turn}`);
+  const texts = ["小鳥が水を一口飲む。", "小鳥が羽をつくろう。"];
+  let asked = 0;
+  f.calls.mockImplementation(async (id, role) => {
+    expect(role).toBe("world-instant-npc");
+    return answer(id, { text: texts[asked++]! });
+  });
+  const stored = async () =>
+    (
+      await isolated.databases.postgres.query(
+        "SELECT plan FROM bot_plan WHERE id=$1",
+        [request],
+      )
+    ).rows[0]?.plan;
+  const interrupted = vi
+    .spyOn(f.store, "commit")
+    .mockRejectedValueOnce(new Error("確定前に中断"));
+  await access.botPlay.tickNpcs(f.world).catch(() => undefined);
+  interrupted.mockRestore();
+  expect(await f.store.receipt(f.graph, request)).toBeUndefined();
+  expect((await f.status(0)).actorId).toBe(npc);
+  expect(await stored()).toMatchObject({ action: { text: texts[0] } });
+
+  await access.botPlay.tickNpcs(f.world);
+  expect(asked).toBe(1);
+  expect(await f.store.receipt(f.graph, request)).toBeDefined();
+  const acted = await f.status(0);
+  expect(acted.actorId).toBe(f.actors[0]);
+  expect(
+    acted.entries.flatMap(({ payload }) => payload.entries ?? []),
+  ).toContainEqual(expect.objectContaining({ actorId: npc, input: texts[0] }));
+  expect(await stored()).toBeUndefined();
+});
+
 test("その場の存在へ渡す入力は直近に絞られ、手番中に同席者が増えても次の試行で手番が進む", async () => {
   const f = await fixture();
   await f.send(0, {
