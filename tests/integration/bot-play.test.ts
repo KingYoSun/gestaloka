@@ -29553,7 +29553,7 @@ test("場所の物が判定で外れると、GMが選んだ場所の説明を終
   );
   const failure = await f.send(0, failed);
   expect(failure).toMatchObject({ outcome: { success: false }, spentSp: 0 });
-  expect(failure.outcome.setting).not.toHaveProperty("placeStates");
+  expect(failure).not.toHaveProperty("outcome.setting.placeStates");
   expect(await f.store.context(f.graph).holding(tongs)).toMatchObject({
     source: f.place,
   });
@@ -29593,8 +29593,8 @@ test("場所の物が判定で外れると、GMが選んだ場所の説明を終
     dependencies: [],
   };
   const gathered = await f.send(0, gather);
-  expect(gathered.outcome).toMatchObject({ success: true });
-  expect(gathered.outcome.setting).not.toHaveProperty("placeStates");
+  expect(gathered).toMatchObject({ outcome: { success: true } });
+  expect(gathered).not.toHaveProperty("outcome.setting.placeStates");
   expect(await f.send(0, gather)).toEqual(gathered);
   // 一括製作でも、成功して場所の物を使い切った案の置き換えだけを適用し、失敗した案の置き換えは残さない。
   const cleared = "炉の脇は片付いている。";
@@ -29626,14 +29626,24 @@ test("場所の物が判定で外れると、GMが選んだ場所の説明を終
     },
     dependencies: [],
   });
-  expect(batch.outcome.proposals).toMatchObject([
-    {
-      success: true,
-      setting: { placeStates: [{ relationId: aside, text: cleared }] },
+  expect(batch).toMatchObject({
+    outcome: {
+      proposals: [
+        {
+          success: true,
+          setting: { placeStates: [{ relationId: aside, text: cleared }] },
+        },
+        { success: false },
+      ],
     },
-    { success: false },
+  });
+  expect(batch).not.toHaveProperty([
+    "outcome",
+    "proposals",
+    1,
+    "setting",
+    "placeStates",
   ]);
-  expect(batch.outcome.proposals[1].setting).not.toHaveProperty("placeStates");
   expect(await f.store.context(f.graph).holding(bellows)).toBeUndefined();
   expect(await texts()).toEqual(expect.arrayContaining([rest, cleared]));
   expect(await texts()).not.toContain(gone);
