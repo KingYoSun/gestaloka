@@ -15,6 +15,7 @@ import {
 import { WorldBuilder } from "./build.js";
 import { WorldAgent, SupersededWorker, type WorldProposal } from "./agent.js";
 import { ExecutionBudget } from "../execution-budget.js";
+import { defineSchema } from "../schema.js";
 
 type Work = {
   id: string;
@@ -92,7 +93,9 @@ export class WorldConstruction {
   async setup() {
     await this.builder.setup();
     await this.agent.setup();
-    await this.pool.query(`CREATE TABLE IF NOT EXISTS world_construction (
+    await defineSchema(
+      this.pool,
+      `CREATE TABLE IF NOT EXISTS world_construction (
       id uuid PRIMARY KEY REFERENCES world_build(run_id), state text NOT NULL,
       world_id uuid, actor_id uuid, root_ids jsonb NOT NULL DEFAULT '[]',
       at bigint NOT NULL DEFAULT 0, target bigint NOT NULL DEFAULT 0,
@@ -101,16 +104,22 @@ export class WorldConstruction {
       CREATE TABLE IF NOT EXISTS construction_log (
       id bigserial PRIMARY KEY, construction_id uuid NOT NULL REFERENCES world_construction(id),
       operation_id uuid UNIQUE NOT NULL REFERENCES world_operation(id),
-      at bigint NOT NULL, result jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());`);
-    await this.pool.query(`CREATE TABLE IF NOT EXISTS world_run (
+      at bigint NOT NULL, result jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());`,
+    );
+    await defineSchema(
+      this.pool,
+      `CREATE TABLE IF NOT EXISTS world_run (
       id uuid PRIMARY KEY,construction_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
       actor_id uuid NOT NULL,action_text text NOT NULL,state text NOT NULL,
       started_at bigint NOT NULL,at bigint NOT NULL,created_at timestamptz NOT NULL DEFAULT now());
-      CREATE INDEX IF NOT EXISTS world_run_latest ON world_run(construction_id,actor_id,created_at DESC);`);
+      CREATE INDEX IF NOT EXISTS world_run_latest ON world_run(construction_id,actor_id,created_at DESC);`,
+    );
     await this.pool.query(
       "ALTER TABLE world_construction ADD COLUMN IF NOT EXISTS budget_id uuid, ADD COLUMN IF NOT EXISTS user_id uuid, ADD COLUMN IF NOT EXISTS request_id uuid, ADD COLUMN IF NOT EXISTS suspended boolean NOT NULL DEFAULT false",
     );
-    await this.pool.query(`ALTER TABLE world_construction
+    await defineSchema(
+      this.pool,
+      `ALTER TABLE world_construction
       ADD COLUMN IF NOT EXISTS public_title text NOT NULL DEFAULT '',
       ADD COLUMN IF NOT EXISTS public_description text NOT NULL DEFAULT '',
       ADD COLUMN IF NOT EXISTS player_settings text NOT NULL DEFAULT '',
@@ -129,7 +138,8 @@ export class WorldConstruction {
       ADD COLUMN IF NOT EXISTS non_combat_place_series text[] NOT NULL DEFAULT '{}',
       ADD COLUMN IF NOT EXISTS non_combat_areas jsonb NOT NULL DEFAULT '[]'::jsonb,
       ADD COLUMN IF NOT EXISTS combat_mode text NOT NULL DEFAULT 'pvp' CHECK (combat_mode IN ('pve','pvp'));
-      ALTER TABLE world_construction ALTER COLUMN combat_mode SET DEFAULT 'pve';`);
+      ALTER TABLE world_construction ALTER COLUMN combat_mode SET DEFAULT 'pve';`,
+    );
     for (const name of [this.queueName, `${this.queueName}-play`])
       await this.queue.createQueue(name, {
         retryLimit: 2,

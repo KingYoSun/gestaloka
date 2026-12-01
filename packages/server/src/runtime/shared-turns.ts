@@ -1,6 +1,7 @@
 import type pg from "pg";
 import type { SharedScenes } from "./shared-scenes.js";
 import type { SceneEnding } from "./scene-data.js";
+import { defineSchema } from "../schema.js";
 
 type Db = Pick<pg.Pool, "query">;
 export type SharedTurn = {
@@ -47,8 +48,9 @@ export class SharedTurns {
     return this.shared.pool;
   }
   async setup() {
-    await this.pool
-      .query(`ALTER TABLE world_shared_scene ADD COLUMN IF NOT EXISTS flow text NOT NULL DEFAULT 'open';
+    await defineSchema(
+      this.pool,
+      `ALTER TABLE world_shared_scene ADD COLUMN IF NOT EXISTS flow text NOT NULL DEFAULT 'open';
       ALTER TABLE world_shared_scene ADD COLUMN IF NOT EXISTS rounds integer NOT NULL DEFAULT 0;
       ALTER TABLE world_shared_scene ADD COLUMN IF NOT EXISTS last_idle_actor uuid;
       ALTER TABLE world_shared_scene ADD COLUMN IF NOT EXISTS continuation jsonb;
@@ -75,11 +77,15 @@ export class SharedTurns {
       PRIMARY KEY(vote_id,actor_id));
       ALTER TABLE world_scene_end_answer ADD COLUMN IF NOT EXISTS proposal_id uuid;
       DROP INDEX IF EXISTS world_scene_end_vote_pending;
-      CREATE INDEX IF NOT EXISTS world_scene_end_vote_open ON world_scene_end_vote(scene_id) WHERE state='pending';`);
-    await this.pool.query(`CREATE TABLE IF NOT EXISTS world_scene_absence (
+      CREATE INDEX IF NOT EXISTS world_scene_end_vote_open ON world_scene_end_vote(scene_id) WHERE state='pending';`,
+    );
+    await defineSchema(
+      this.pool,
+      `CREATE TABLE IF NOT EXISTS world_scene_absence (
       scene_id uuid NOT NULL REFERENCES world_scene(id) ON DELETE CASCADE,actor_id uuid NOT NULL,
       from_event integer NOT NULL,through_event integer,PRIMARY KEY(scene_id,actor_id,from_event));
-      CREATE UNIQUE INDEX IF NOT EXISTS world_scene_absence_open ON world_scene_absence(scene_id,actor_id) WHERE through_event IS NULL;`);
+      CREATE UNIQUE INDEX IF NOT EXISTS world_scene_absence_open ON world_scene_absence(scene_id,actor_id) WHERE through_event IS NULL;`,
+    );
   }
   async control(scene: string, db: Db = this.pool, lock = false) {
     return (

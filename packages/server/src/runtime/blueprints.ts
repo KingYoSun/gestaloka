@@ -27,6 +27,7 @@ import {
 import { deliverPickups } from "./storage-transfers.js";
 import { InventoryCapacityExceeded } from "../world/inventory.js";
 import { RuntimeControl } from "./control.js";
+import { defineSchema } from "../schema.js";
 
 type Db = Pick<pg.Pool, "query">;
 type World = { id: string; at: number };
@@ -144,7 +145,9 @@ export class Blueprints {
   ) {}
 
   async setup() {
-    await this.pool.query(`
+    await defineSchema(
+      this.pool,
+      `
       CREATE TABLE IF NOT EXISTS blueprint_template(
         id uuid PRIMARY KEY, origin uuid NOT NULL, mode text NOT NULL, version integer NOT NULL,
         data jsonb NOT NULL, published boolean NOT NULL DEFAULT true, testers uuid[] NOT NULL DEFAULT '{}');
@@ -163,7 +166,8 @@ export class Blueprints {
       CREATE TABLE IF NOT EXISTS blueprint_mutation(
         request uuid PRIMARY KEY, world uuid NOT NULL, quest uuid NOT NULL,
         mutation jsonb, result jsonb);
-      CREATE UNIQUE INDEX IF NOT EXISTS blueprint_pending ON blueprint_mutation(world,quest) WHERE mutation IS NOT NULL;`);
+      CREATE UNIQUE INDEX IF NOT EXISTS blueprint_pending ON blueprint_mutation(world,quest) WHERE mutation IS NOT NULL;`,
+    );
   }
 
   private async saveTemplate(

@@ -4,6 +4,7 @@ import { RuntimeSettings } from "@gestaloka/contracts";
 import type { z } from "zod";
 import { unseal } from "../secrets.js";
 import { RuntimeExecutions } from "./executions.js";
+import { defineSchema } from "../schema.js";
 
 type Metrics = Record<
   keyof z.infer<typeof RuntimeSettings>["thresholds"],
@@ -65,7 +66,9 @@ export class RuntimeMonitor {
     readonly transport: typeof fetch = fetch,
   ) {}
   static async setup(db: Pick<pg.Pool, "query">) {
-    await db.query(`CREATE TABLE IF NOT EXISTS monitor_state(singleton boolean PRIMARY KEY CHECK(singleton),claim uuid,
+    await defineSchema(
+      db,
+      `CREATE TABLE IF NOT EXISTS monitor_state(singleton boolean PRIMARY KEY CHECK(singleton),claim uuid,
       lease_until timestamptz NOT NULL DEFAULT '-infinity',last_at timestamptz,alerts jsonb NOT NULL DEFAULT '[]',webhook_version integer NOT NULL DEFAULT 0);
       INSERT INTO monitor_state(singleton) VALUES(true) ON CONFLICT DO NOTHING;
       CREATE TABLE IF NOT EXISTS monitor_sample(id bigserial PRIMARY KEY,sample_id uuid UNIQUE NOT NULL,at timestamptz NOT NULL,
@@ -73,7 +76,8 @@ export class RuntimeMonitor {
       CREATE TABLE IF NOT EXISTS monitor_notification(id bigserial PRIMARY KEY,event_id uuid UNIQUE NOT NULL,at timestamptz NOT NULL,
       payload jsonb NOT NULL,webhook_version integer NOT NULL,status text NOT NULL DEFAULT 'pending',attempts integer NOT NULL DEFAULT 0,
       next_at timestamptz NOT NULL DEFAULT now(),claim uuid,lease_until timestamptz NOT NULL DEFAULT '-infinity',delivered_at timestamptz,error_code text);
-      CREATE INDEX IF NOT EXISTS monitor_notification_due ON monitor_notification(status,next_at);`);
+      CREATE INDEX IF NOT EXISTS monitor_notification_due ON monitor_notification(status,next_at);`,
+    );
   }
   static async page(
     db: Pick<pg.Pool, "query">,

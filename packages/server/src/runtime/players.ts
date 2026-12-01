@@ -15,6 +15,7 @@ import { isPermanentlyDead } from "./death-policy.js";
 import { worldNow } from "../world/model.js";
 import type { PlayerCharacter, JoinWorld } from "@gestaloka/contracts";
 import { z } from "zod";
+import { defineSchema } from "../schema.js";
 
 export type CharacterEvidence = {
   ids: string[];
@@ -45,7 +46,9 @@ export class WorldPlayers {
     return this.construction.pool;
   }
   async setup() {
-    await this.pool.query(`CREATE TABLE IF NOT EXISTS world_join (
+    await defineSchema(
+      this.pool,
+      `CREATE TABLE IF NOT EXISTS world_join (
       id uuid PRIMARY KEY,subject_id uuid NOT NULL,construction_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
       preset_id uuid NOT NULL,preset_version integer NOT NULL,operation_id uuid NOT NULL REFERENCES world_operation(id),
       state text NOT NULL DEFAULT 'joining',actor_id uuid,at bigint NOT NULL,claim uuid,error text);
@@ -54,8 +57,10 @@ export class WorldPlayers {
       image text NOT NULL);
       CREATE TABLE IF NOT EXISTS world_npc_icon (
       construction_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
-      actor_id uuid NOT NULL, image text NOT NULL, PRIMARY KEY(construction_id,actor_id));`);
-    await this.pool.query(
+      actor_id uuid NOT NULL, image text NOT NULL, PRIMARY KEY(construction_id,actor_id));`,
+    );
+    await defineSchema(
+      this.pool,
       `ALTER TABLE world_join ALTER COLUMN preset_id DROP NOT NULL, ALTER COLUMN preset_version DROP NOT NULL,
         ADD COLUMN IF NOT EXISTS hidden_from_selection boolean NOT NULL DEFAULT false,
         ADD COLUMN IF NOT EXISTS respawn_disabled boolean NOT NULL DEFAULT false;

@@ -13,12 +13,15 @@ import type {
   StoryReadQuery,
   StoryDates,
 } from "@gestaloka/contracts";
+import { defineSchema } from "../schema.js";
 
 const fingerprint = (json: string) =>
   `encode(sha256(convert_to((${json})::text,'UTF8')),'hex')`;
 
 export async function setupStories(pool: pg.Pool) {
-  await pool.query(`SELECT pg_advisory_xact_lock(hashtext('player_story_setup'));
+  await defineSchema(
+    pool,
+    `SELECT pg_advisory_xact_lock(hashtext('player_story_setup'));
   CREATE TABLE IF NOT EXISTS player_story (
     id uuid PRIMARY KEY, world_id uuid NOT NULL, world_title text NOT NULL,
     author_id uuid NOT NULL, author text NOT NULL, title text NOT NULL,
@@ -80,7 +83,8 @@ export async function setupStories(pool: pg.Pool) {
   CREATE TABLE IF NOT EXISTS player_story_bookmark (
     user_id uuid NOT NULL, story_id uuid NOT NULL REFERENCES player_story(id) ON DELETE CASCADE,
     PRIMARY KEY(user_id,story_id)
-  );`);
+  );`,
+  );
 }
 
 const playerKey = "md5('stories:' || author_id::text)";

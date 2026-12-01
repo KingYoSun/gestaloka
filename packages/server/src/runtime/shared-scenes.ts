@@ -4,6 +4,7 @@ import type { WorldConstruction } from "./construction.js";
 import { SharedTurns } from "./shared-turns.js";
 import { PlayerContacts } from "./player-contact.js";
 import { SceneSessions } from "./scene-sessions.js";
+import { defineSchema } from "../schema.js";
 
 export const SceneSelection = z
   .object({
@@ -61,7 +62,9 @@ export class SharedScenes {
     return this.construction.pool;
   }
   async setup() {
-    await this.pool.query(`CREATE TABLE IF NOT EXISTS world_scene_presence (
+    await defineSchema(
+      this.pool,
+      `CREATE TABLE IF NOT EXISTS world_scene_presence (
       id uuid PRIMARY KEY,world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
       actor_id uuid NOT NULL,user_id uuid NOT NULL,device_id uuid,kind text NOT NULL,active boolean NOT NULL,expires_at timestamptz NOT NULL);
       CREATE INDEX IF NOT EXISTS world_scene_presence_actor ON world_scene_presence(world_id,actor_id,kind,expires_at) WHERE active;
@@ -79,7 +82,8 @@ export class SharedScenes {
       CREATE TABLE IF NOT EXISTS world_scene_notice (
       id bigserial PRIMARY KEY,world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,actor_id uuid NOT NULL,
       scene_id uuid REFERENCES world_scene(id) ON DELETE CASCADE,kind text NOT NULL,data jsonb NOT NULL);
-      CREATE INDEX IF NOT EXISTS world_scene_notice_actor ON world_scene_notice(world_id,actor_id,id);`);
+      CREATE INDEX IF NOT EXISTS world_scene_notice_actor ON world_scene_notice(world_id,actor_id,id);`,
+    );
     await this.pool.query(
       "ALTER TABLE world_scene_member ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'human'",
     );

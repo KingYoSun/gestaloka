@@ -114,6 +114,12 @@ services:
     environment:
       <<: *app-env
     command: [node, apps/worker/dist/main.js]
+    # 起動時の定義を終えて手番の受け付けを始めたら、停止準備用のソケットができる。
+    healthcheck:
+      test: [CMD, test, -S, /tmp/gestaloka-worker-1.sock]
+      interval: 5s
+      timeout: 5s
+      retries: 30
 
   controller:
     image: ${STACK_NAME}-controller

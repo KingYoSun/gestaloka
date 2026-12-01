@@ -38,6 +38,7 @@ import {
   materialLimit,
   selectStates,
 } from "./state-selection.js";
+import { defineSchema } from "../schema.js";
 
 const Time = z.number().int().nonnegative().safe();
 // 世界の設定から参加者へ渡す物品のID。確定は、このIDに限って系列の指定を受け付ける。
@@ -258,7 +259,9 @@ export class WorldAgent {
     await this.store.setup();
     await this.checkpointer.setup();
     await this.model.ledger.setup();
-    await this.pool.query(`CREATE TABLE IF NOT EXISTS world_operation (
+    await defineSchema(
+      this.pool,
+      `CREATE TABLE IF NOT EXISTS world_operation (
       id uuid PRIMARY KEY, run_id uuid NOT NULL, commit_id uuid UNIQUE NOT NULL,
       request jsonb NOT NULL, system_prompt text NOT NULL, state text NOT NULL DEFAULT 'queued',
       claim_key uuid, graph_generation integer, epoch integer NOT NULL DEFAULT 0, step integer NOT NULL DEFAULT 0,
@@ -266,7 +269,8 @@ export class WorldAgent {
       pause_reason text, created_at timestamptz NOT NULL DEFAULT now());
       CREATE TABLE IF NOT EXISTS world_intent (
       id uuid PRIMARY KEY, world_id uuid NOT NULL, actor_id uuid NOT NULL, at bigint NOT NULL,
-      view jsonb NOT NULL, system_prompt text NOT NULL);`);
+      view jsonb NOT NULL, system_prompt text NOT NULL);`,
+    );
     await this.pool.query(`CREATE TABLE IF NOT EXISTS world_controlled_actor (
       world_id uuid NOT NULL,actor_id uuid NOT NULL,PRIMARY KEY(world_id,actor_id));`);
     await this.pool.query(

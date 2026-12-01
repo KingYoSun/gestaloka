@@ -17,6 +17,7 @@ import { z } from "zod";
 import { AccessError } from "../http/access.js";
 import { derivedId } from "../world/model.js";
 import { operatorDecision } from "./operator-decision.js";
+import { defineSchema } from "../schema.js";
 
 type Db = Pick<pg.Pool, "query">;
 type MemoryChange = z.infer<typeof NpcMemoryChoice>;
@@ -187,7 +188,9 @@ export class NpcOrchestrator {
   ) {}
 
   async setup() {
-    await this.pool.query(`
+    await defineSchema(
+      this.pool,
+      `
       ALTER TABLE bot_npc ADD COLUMN IF NOT EXISTS work_due timestamptz DEFAULT '-infinity';
       ALTER TABLE bot_npc ADD COLUMN IF NOT EXISTS work_claim uuid, ADD COLUMN IF NOT EXISTS work_until timestamptz;
       ALTER TABLE bot_npc ADD COLUMN IF NOT EXISTS guidelines jsonb NOT NULL DEFAULT '[]',
@@ -241,7 +244,8 @@ export class NpcOrchestrator {
       CREATE UNIQUE INDEX IF NOT EXISTS npc_memory_current ON npc_memory(world_id,actor_id,id) WHERE current;
       CREATE INDEX IF NOT EXISTS npc_memory_book ON npc_memory(world_id,actor_id,book,id) WHERE current;
       CREATE INDEX IF NOT EXISTS npc_memory_refs ON npc_memory USING gin(refs) WHERE current;
-      CREATE INDEX IF NOT EXISTS npc_memory_links ON npc_memory USING gin(links) WHERE current;`);
+      CREATE INDEX IF NOT EXISTS npc_memory_links ON npc_memory USING gin(links) WHERE current;`,
+    );
     await this.pool.query(
       "CREATE INDEX IF NOT EXISTS bot_record_actor_chat ON bot_record(actor_id,chat_id)",
     );

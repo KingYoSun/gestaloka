@@ -55,6 +55,7 @@ import {
   setupInitialPresentations,
   recordInitialPresentation,
 } from "../inspection/record.js";
+import { defineSchema } from "../schema.js";
 
 const digest = (text: string) =>
   createHash("sha256").update(text).digest("hex");
@@ -162,7 +163,9 @@ export class WorldAccess {
 
   async setup() {
     await this.construction.setup();
-    await this.pool.query(`DO $$ BEGIN
+    await defineSchema(
+      this.pool,
+      `DO $$ BEGIN
       IF to_regclass('world_subject') IS NULL AND to_regclass('browser_session') IS NOT NULL THEN
         ALTER TABLE browser_session RENAME TO world_subject;
       END IF;
@@ -223,7 +226,8 @@ export class WorldAccess {
         RETURN NEW;
       END $$;
       CREATE OR REPLACE TRIGGER construction_notification AFTER UPDATE ON world_construction
-      FOR EACH ROW EXECUTE FUNCTION notify_construction();`);
+      FOR EACH ROW EXECUTE FUNCTION notify_construction();`,
+    );
     await this.scenes.setup();
     await this.botPlay.setup();
     await setupInitialPresentations(this.pool);
