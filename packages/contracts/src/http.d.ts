@@ -6081,6 +6081,8 @@ export interface paths {
                                                  * @description 出現させた発生用ノード。個体が死亡したときのドロップの抽選に使う
                                                  */
                                                 ruleId?: string;
+                                                /** @description この時刻を過ぎると、その場の発見物から消える。拾った物は消えない */
+                                                until?: number;
                                             }[];
                                             instantActor?: {
                                                 /** Format: uuid */
@@ -6272,6 +6274,8 @@ export interface paths {
                                                  * @description 出現させた発生用ノード。個体が死亡したときのドロップの抽選に使う
                                                  */
                                                 ruleId?: string;
+                                                /** @description この時刻を過ぎると、その場の発見物から消える。拾った物は消えない */
+                                                until?: number;
                                             }[];
                                             instantActor?: {
                                                 /** Format: uuid */
@@ -9769,6 +9773,8 @@ export interface paths {
                                          * @description 出現させた発生用ノード。個体が死亡したときのドロップの抽選に使う
                                          */
                                         ruleId?: string;
+                                        /** @description この時刻を過ぎると、その場の発見物から消える。拾った物は消えない */
+                                        until?: number;
                                     }[];
                                     instantActor?: {
                                         /** Format: uuid */
@@ -9960,6 +9966,8 @@ export interface paths {
                                          * @description 出現させた発生用ノード。個体が死亡したときのドロップの抽選に使う
                                          */
                                         ruleId?: string;
+                                        /** @description この時刻を過ぎると、その場の発見物から消える。拾った物は消えない */
+                                        until?: number;
                                     }[];
                                     instantActor?: {
                                         /** Format: uuid */

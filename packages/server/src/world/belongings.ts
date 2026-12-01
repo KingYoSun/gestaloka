@@ -830,7 +830,8 @@ export async function readJudgmentScope(
       "has",
       LATEST,
     ),
-    read(groundStates, "status", LATEST),
+    // 期限のある発見物は、期限の前だけ読む。
+    read(groundStates, "status", Date.now()),
   ]);
   for (const [storage, edges] of storageHeld) holdings.set(storage, edges);
   const ground = [...placements.values()].flat();

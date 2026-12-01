@@ -31,7 +31,7 @@ gestaloka say --text '広場の水盤に小鳥が一羽降りてきた。' --npc
 
 個体の側から買い取りを申し出ることもある。持ち物のある個体は、会話で品と代価が決まると自分の手番で申し出る。申し出は同じ `exchangeOffers` に出て、`itemLabel` と `count` が個体の払う品、`paymentLabel` と `paymentCount` が売る品、`paymentItemId` が売る品のIDになる。同じ呼称の品を別々に持っているときは、そのうちの一つが `paymentItemId` に入る。`exchange --offer <交換ID> --payment <売る品のID>` で受領すると、売る品が個体へ移り、個体の払う品が手元に届く。その場の個体どうしも互いに売買し、相手の個体が自分の手番で受けると品と代価が入れ替わる。個体が払えるのは手持ちの品までで、持ち物のない個体は買い取りを申し出ず、受け渡しの申請も `AUTHORITY_REQUIRED` か `TARGET_NOT_FOUND` で断られる。
 
-一団で現れた個体は共通のIDを持ち、残数は `characters[].count` に出る。分離や死亡が成立したときは `instantReduction` に変化した数と残数が出る。分かれて残った個体は `appearances` に新しいIDで出る。GMが死亡と判定した個体のIDは `outcome.setting.fatal` で確認でき、判定に成功するとその個体は同席者一覧から外れる。その場に品が残ったら `appearances[].id` と `count` を確認し、[持ち物・保管・取引](inventory.md)の手順で拾う。
+一団で現れた個体は共通のIDを持ち、残数は `characters[].count` に出る。分離や死亡が成立したときは `instantReduction` に変化した数と残数が出る。分かれて残った個体は `appearances` に新しいIDで出る。GMが死亡と判定した個体のIDは `outcome.setting.fatal` で確認でき、判定に成功するとその個体は同席者一覧から外れる。死亡した個体の死体と、世界が設定した品がその場に残る。`appearances[].id` と `count` を確認し、`until` のある品はその時刻までに、[持ち物・保管・取引](inventory.md)の手順で拾う。
 
 ## この相手とまた会いたい
 
