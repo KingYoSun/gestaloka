@@ -40,7 +40,11 @@ import {
   readBelongings,
   readJudgmentScope,
 } from "@gestaloka/server/belongings";
-import { derivedId, WorldContext } from "@gestaloka/server/world";
+import {
+  derivedId,
+  WorldConflict,
+  WorldContext,
+} from "@gestaloka/server/world";
 import type { Change, WorldNode } from "@gestaloka/contracts";
 import {
   addRoute,
@@ -8661,6 +8665,102 @@ async function conditionalFixture() {
   await f.send(1, { command: "contact", targetId: f.actors[0]! });
   return f;
 }
+
+// ADR-111: 計画の保存後は決め直さない。確定できなくなった計画は捨てて、全体を決め直す。
+test.each([
+  { title: "保存した計画で確定する", mode: "same" },
+  {
+    title: "相手の持ち物が変わっても保存した計画で確定する",
+    mode: "materials",
+  },
+  { title: "確定できなくなった計画は捨てて決め直す", mode: "conflict" },
+] as const)(
+  "対抗判定が確定前に中断しても、描写・状態・出目が同じ判定から来る: $title",
+  async ({ mode }) => {
+    const f = await conditionalFixture();
+    const target = f.actors[1]!;
+    await giveTurn(f, 0);
+    const requestId = randomUUID();
+    const text = "相手の腕をつかむ。";
+    const answers = [1, 2].map((n) => ({
+      performed: `${n}度目の判定の描写。`,
+      injury: `${n}度目の判定の負傷がある。`,
+    }));
+    let asked = 0;
+    f.calls.mockImplementation(async (id, role) => {
+      expect(role).toBe("world-opposition-dice");
+      const { performed, injury } = answers[asked++]!;
+      return answer(id, {
+        ...sure,
+        performed,
+        states: [{ id: target, text: injury }],
+      });
+    });
+    const input = {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action: { type: "oppose", targetId: target, text, description: text },
+    };
+    const dice = async () =>
+      (
+        await isolated.databases.postgres.query(
+          "SELECT roll FROM bot_dice WHERE id=$1",
+          [requestId],
+        )
+      ).rows[0]?.roll;
+    const interrupted = vi
+      .spyOn(f.store, "commit")
+      .mockRejectedValueOnce(new Error("確定前に中断"));
+    await expect(f.send(0, input)).rejects.toThrow("確定前に中断");
+    expect(await f.store.receipt(f.graph, requestId)).toBeUndefined();
+    const first = await dice();
+    expect(first).toEqual(expect.any(Number));
+    if (mode === "materials")
+      await conditionalChange(f, [
+        { type: "create", label: "拾った盾", holder: target, basis: "拾った" },
+      ]);
+    if (mode === "conflict") {
+      interrupted.mockRejectedValueOnce(new WorldConflict("世界が変わった"));
+      await expect(f.send(0, input)).rejects.toMatchObject({
+        code: "WORLD_CHANGED",
+      });
+      expect(await dice()).toBeUndefined();
+    }
+    interrupted.mockRestore();
+    const decided = mode === "conflict" ? 2 : 1;
+    const used = answers[decided - 1]!;
+    const result = await f.send(0, input);
+    expect(asked).toBe(decided);
+    expect(result).toMatchObject({
+      spentSp: 1,
+      outcome: {
+        success: true,
+        roll: await dice(),
+        setting: { states: [{ id: target, text: used.injury }] },
+      },
+    });
+    if (mode !== "conflict") expect(await dice()).toBe(first);
+    const receipt = (await f.store.receipt(f.graph, requestId))!;
+    expect(
+      receipt.changes.nodes.find((node) => node.kind === "event")?.text,
+    ).toContain(used.performed);
+    expect(
+      receipt.changes.nodes.some((node) => node.text === used.injury),
+    ).toBe(true);
+    expect(await f.send(0, input)).toEqual(result);
+    expect(asked).toBe(decided);
+    expect(
+      (
+        await isolated.databases.postgres.query(
+          "SELECT 1 FROM bot_plan WHERE id=$1",
+          [requestId],
+        )
+      ).rowCount,
+    ).toBe(0);
+  },
+);
 
 test("対抗行動で二人が同じ新しい場所に移り、次の移動後も負傷と出来事が残る", async () => {
   const f = await fixture();
