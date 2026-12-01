@@ -104,10 +104,10 @@ export function unrolledReasons(outcome: unknown): string[] {
     const lines = shortages.map((m) =>
       m.label !== undefined
         ? `材料「${m.label}」は${m.required}個必要ですが、使えるのは${m.available}個です。`
-        : `材料（ID: ${m.id}）は、手持ちにも現在地に置かれた物にもありません。`,
+        : `材料（ID: ${m.id}）は、使える物の中にありません。`,
     );
     return [
-      `${proposal}は振っていません。${lines.join("")}${shortages.some((m) => m.label === undefined) ? OTHERS_MATERIAL : "申請文の個数を手元の数に合わせるか、足りない分を用意してから申請してください。"}`,
+      `${proposal}は振っていません。${lines.join("")}${shortages.some((m) => m.label === undefined) ? "その材料を申請文とmaterialsから外すか、使える物を用意してそのIDを指定してください。" : "申請文の個数を手元の数に合わせるか、足りない分を用意してから申請してください。"}`,
     ];
   }
   if (typeof p.message === "string" && p.message.trim())
