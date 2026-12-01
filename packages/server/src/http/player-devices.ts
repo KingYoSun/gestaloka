@@ -12,6 +12,7 @@ import {
 } from "@gestaloka/contracts";
 import { playerIcon } from "../runtime/player-icons.js";
 import { playerSettings } from "../runtime/player-settings.js";
+import { defineSchema } from "../schema.js";
 
 type Device = {
   id: string;
@@ -46,12 +47,15 @@ export class PlayerDevices {
   ) {}
 
   async setup() {
-    await this.pool.query(`CREATE TABLE IF NOT EXISTS player_device (
+    await defineSchema(
+      this.pool,
+      `CREATE TABLE IF NOT EXISTS player_device (
       id uuid PRIMARY KEY,world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
       token_hash text UNIQUE NOT NULL,user_code text UNIQUE NOT NULL,
       user_id uuid REFERENCES app_identity(id) ON DELETE CASCADE,actor_id uuid,preset_id uuid,preset_version integer,
       revoked boolean NOT NULL DEFAULT false);
-      CREATE INDEX IF NOT EXISTS player_device_owner ON player_device(user_id,id);`);
+      CREATE INDEX IF NOT EXISTS player_device_owner ON player_device(user_id,id);`,
+    );
     await this.pool
       .query(`ALTER TABLE player_device ADD COLUMN IF NOT EXISTS character text,
       ADD COLUMN IF NOT EXISTS icon text, ADD COLUMN IF NOT EXISTS character_approved boolean NOT NULL DEFAULT false,

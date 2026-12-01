@@ -45,6 +45,7 @@ import {
   WorldCatalogPage,
   PlayerPresetPage,
 } from "@gestaloka/contracts";
+import { defineSchema } from "../schema.js";
 
 type Input = z.infer<typeof Operation>;
 type UserRow = {
@@ -161,13 +162,18 @@ export class Operations {
     await RuntimeMonitor.setup(this.pool);
     await WorldBudget.setup(this.pool);
     await InspectionStore.setup(this.pool);
-    await this.pool.query(`CREATE TABLE IF NOT EXISTS session_play_policy (
+    await defineSchema(
+      this.pool,
+      `CREATE TABLE IF NOT EXISTS session_play_policy (
       singleton boolean PRIMARY KEY CHECK(singleton),
       turn_calls bigint NOT NULL DEFAULT 8 CHECK(turn_calls>0),
       receipt_timeout_seconds bigint NOT NULL DEFAULT 600 CHECK(receipt_timeout_seconds>0),
       version integer NOT NULL DEFAULT 1,updated_by uuid,updated_at timestamptz NOT NULL DEFAULT now());
-      INSERT INTO session_play_policy(singleton) VALUES(true) ON CONFLICT DO NOTHING;`);
-    await this.pool.query(`CREATE TABLE IF NOT EXISTS app_user (
+      INSERT INTO session_play_policy(singleton) VALUES(true) ON CONFLICT DO NOTHING;`,
+    );
+    await defineSchema(
+      this.pool,
+      `CREATE TABLE IF NOT EXISTS app_user (
       id uuid PRIMARY KEY REFERENCES app_identity(id),role text NOT NULL CHECK(role IN ('admin','user')),
       banned boolean NOT NULL DEFAULT false, created_at timestamptz NOT NULL DEFAULT now());
       ALTER TABLE app_user ADD COLUMN IF NOT EXISTS public_spectating boolean NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS public_dice_basis boolean NOT NULL DEFAULT false;
@@ -191,7 +197,8 @@ export class Operations {
       CREATE TABLE IF NOT EXISTS operation_audit(id bigserial PRIMARY KEY,request_id uuid NOT NULL REFERENCES operation_request(id),
         actor_id uuid REFERENCES app_identity(id),operation text NOT NULL,outcome text NOT NULL,details jsonb NOT NULL,
         created_at timestamptz NOT NULL DEFAULT now());
-      CREATE INDEX IF NOT EXISTS operation_audit_request ON operation_audit(request_id,id);`);
+      CREATE INDEX IF NOT EXISTS operation_audit_request ON operation_audit(request_id,id);`,
+    );
     await this.pool.query(`CREATE TABLE IF NOT EXISTS player_preset (
       id uuid PRIMARY KEY,title text NOT NULL,description text NOT NULL,settings text NOT NULL,
       version integer NOT NULL DEFAULT 1,updated_by uuid NOT NULL REFERENCES app_identity(id),updated_at timestamptz NOT NULL DEFAULT now());`);

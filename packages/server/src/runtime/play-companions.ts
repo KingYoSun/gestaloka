@@ -5,6 +5,7 @@ import { AccessError } from "../http/access.js";
 import { directPlaces } from "../world/locations.js";
 import { derivedId, type Change } from "../world/model.js";
 import type { WorldContext } from "../world/store.js";
+import { defineSchema } from "../schema.js";
 
 type Db = Pick<pg.Pool, "query">;
 export type CompanionCommand = Extract<
@@ -67,12 +68,15 @@ const described = (
 // 追従か待機かと、プレイヤーとNPCの双方からの索引をこの表に置く。
 export class PlayCompanions {
   async setup(db: Db) {
-    await db.query(`CREATE TABLE IF NOT EXISTS bot_companion (
+    await defineSchema(
+      db,
+      `CREATE TABLE IF NOT EXISTS bot_companion (
       world_id uuid NOT NULL REFERENCES world_construction(id),
       npc_id uuid NOT NULL, actor_id uuid NOT NULL,
       mode text NOT NULL DEFAULT 'follow' CHECK(mode IN ('follow','wait')),
       PRIMARY KEY(world_id,npc_id));
-      CREATE INDEX IF NOT EXISTS bot_companion_actor ON bot_companion(world_id,actor_id);`);
+      CREATE INDEX IF NOT EXISTS bot_companion_actor ON bot_companion(world_id,actor_id);`,
+    );
   }
 
   async owned(db: Db, world: string, actor: string) {

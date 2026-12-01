@@ -256,6 +256,7 @@ import {
   drawEdgeId,
   drawInReach,
 } from "./draw.js";
+import { defineSchema } from "../schema.js";
 
 // HTTP retries can reach another WorldAccess object before the first response is saved.
 const promotionCalls = new WeakMap<
@@ -1863,7 +1864,9 @@ export class BotPlay {
     await PlayerTools.setup(this.pool);
     await this.teams.setup(this.pool);
     await this.companions.setup(this.pool);
-    await this.pool.query(`CREATE TABLE IF NOT EXISTS bot_session (
+    await defineSchema(
+      this.pool,
+      `CREATE TABLE IF NOT EXISTS bot_session (
       id uuid PRIMARY KEY,world_id uuid NOT NULL REFERENCES world_construction(id),data jsonb NOT NULL);
       CREATE INDEX IF NOT EXISTS bot_session_instant_turn ON bot_session(world_id) WHERE data ? 'nextRegular';
       CREATE INDEX IF NOT EXISTS bot_session_receiving ON bot_session(world_id) WHERE data ? 'receiving';
@@ -1943,8 +1946,11 @@ export class BotPlay {
       ALTER TABLE bot_npc ALTER COLUMN controller DROP NOT NULL;
       ALTER TABLE bot_npc ADD COLUMN IF NOT EXISTS memory jsonb;
       ALTER TABLE bot_dice ADD COLUMN IF NOT EXISTS repeated boolean NOT NULL DEFAULT false;
-      ALTER TABLE bot_dice ADD COLUMN IF NOT EXISTS factors jsonb;`);
-    await this.pool.query(`CREATE TABLE IF NOT EXISTS player_waiting (
+      ALTER TABLE bot_dice ADD COLUMN IF NOT EXISTS factors jsonb;`,
+    );
+    await defineSchema(
+      this.pool,
+      `CREATE TABLE IF NOT EXISTS player_waiting (
       world_id uuid NOT NULL,actor_id uuid NOT NULL,connection_id text NOT NULL,user_id uuid NOT NULL,
       active boolean NOT NULL,last_seen timestamptz NOT NULL,generation integer NOT NULL DEFAULT 1,
       PRIMARY KEY(world_id,actor_id,connection_id));
@@ -1959,7 +1965,8 @@ export class BotPlay {
       CREATE TABLE IF NOT EXISTS player_notice (
       id uuid PRIMARY KEY,world_id uuid NOT NULL,actor_id uuid NOT NULL,created_at timestamptz NOT NULL,
       text text NOT NULL,read boolean NOT NULL DEFAULT false);
-      CREATE INDEX IF NOT EXISTS player_notice_actor ON player_notice(world_id,actor_id,created_at);`);
+      CREATE INDEX IF NOT EXISTS player_notice_actor ON player_notice(world_id,actor_id,created_at);`,
+    );
     await this.applications.setup();
     await this.blueprints.setup();
     await this.npcWork.setup();
