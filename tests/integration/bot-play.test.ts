@@ -30201,7 +30201,12 @@ async function needFixture(overrides: object = {}, players = 1) {
       .material as {
       needs?: { id: string; remaining: number; active: boolean }[];
       states: {
-        relation: { id: string; text?: string; turns?: number };
+        relation: {
+          id: string;
+          text?: string;
+          turns?: number;
+          release?: string;
+        };
         node: { text: string };
       }[];
       belongings: { items: { id: string; count?: number; use?: unknown }[] };
@@ -30269,9 +30274,32 @@ test("欲求のカウンタは手番ごとに減り、発生中は止まり、�
   await endTurn();
   seen = await look();
   expect(seen.need).toMatchObject({ remaining: 0, active: true });
+  // 付与された状態には、解除される条件が付く。
   expect(seen.marked(`need:${needId}`)).toMatchObject([
-    { node: { text: "空腹で力が入らない。" } },
+    {
+      node: { text: "空腹で力が入らない。" },
+      relation: { release: "「空腹」を満たす物品を消費する。" },
+    },
   ]);
+  // 手番の終わりに発生した状態は、手番の記録で本人と同席者に伝える。
+  const { rows: transitions } = await isolated.databases.postgres.query(
+    `SELECT c.payload->'transition' AS transition FROM bot_chat c JOIN bot_session s ON s.id=c.session_id
+     WHERE s.world_id=$1 AND c.payload ? 'transition' ORDER BY c.id DESC LIMIT 1`,
+    [f.world],
+  );
+  expect(transitions[0].transition).toMatchObject({
+    stateChanges: [
+      {
+        actorId: f.actors[0],
+        change: "started",
+        text: "空腹で力が入らない。",
+        release: "「空腹」を満たす物品を消費する。",
+      },
+    ],
+  });
+  expect(transitions[0].transition.message).toContain(
+    "に状態「空腹で力が入らない。」が発生しました（解除の条件: 「空腹」を満たす物品を消費する。）",
+  );
   // 発生している間は、手番を終えてもカウンタが動かず、状態も重ならない。
   await endTurn();
   seen = await look();
@@ -30281,11 +30309,25 @@ test("欲求のカウンタは手番ごとに減り、発生中は止まり、�
   const requestId = randomUUID();
   const eaten = await consume(bread, requestId);
   expect(await consume(bread, requestId)).toEqual(eaten);
+  // 消費で本人に起きた変化は、その応答で伝える。
+  expect(eaten.stateChanges).toEqual([
+    { actorId: f.actors[0], change: "ended", text: "空腹で力が入らない。" },
+    {
+      actorId: f.actors[0],
+      change: "started",
+      text: "満腹で力がみなぎっている。",
+      release: "本人が手番を2回終える。",
+      turns: 2,
+    },
+  ]);
   seen = await look();
   expect(seen.need).toMatchObject({ remaining: 2, active: false });
   expect(seen.marked(`need:${needId}`)).toHaveLength(0);
   expect(seen.marked("buff")).toMatchObject([
-    { relation: { turns: 2 }, node: { text: "満腹で力がみなぎっている。" } },
+    {
+      relation: { turns: 2, release: "本人が手番を2回終える。" },
+      node: { text: "満腹で力がみなぎっている。" },
+    },
   ]);
   expect(seen.items).toContainEqual(
     expect.objectContaining({ id: bread, count: 2 }),
@@ -30414,6 +30456,30 @@ test("新しく作る物品の効果はGMが作成の判定で決め、死亡は
   expect(await ctx().marked(victim, "status", `need:${needId}`)).toHaveLength(
     1,
   );
+  // 対抗の成功で相手に残る状態には、GMが解除される条件を付ける。
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    expect(messages[0]!.content).toContain("states:[{id,text,release}]");
+    return answer(id, {
+      ...sure,
+      states: [
+        {
+          id: victim,
+          text: "肩に切り傷がある。",
+          release: "傷口を洗って縫い合わせる。",
+        },
+      ],
+    });
+  });
+  await f.send(0, {
+    command: "oppose",
+    requestId: randomUUID(),
+    text: "肩を斬りつける",
+    dependencies: [],
+    effect: { targetId: victim, state: "肩に傷を負う" },
+  });
+  expect(await ctx().marked(victim, "status", "judged")).toMatchObject([
+    { release: "傷口を洗って縫い合わせる。" },
+  ]);
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, { ...sure, fatal: [victim] }),
   );
@@ -30451,13 +30517,35 @@ test("現れた個体には欲求ごとに一度抽選して状態を付け、�
     text: "旅人",
   });
   const state = await ctx().marked(traveler, "status", `need:${needId}`);
-  expect(state).toHaveLength(1);
+  expect(state).toMatchObject([
+    { release: "「空腹」を満たす物品を消費する。" },
+  ]);
   expect((await ctx().node(state[0]!.target))?.text).toBe(
     "空腹で力が入らない。",
   );
   const jerky = await item("干し肉", 2, { satisfies: [needId] }, traveler);
   const next = await f.send(0, { command: "end-turn" });
   expect(next.actorId).toBe(traveler);
+  // 現れた個体に付いた状態は、登場させた手番の記録で同席者に伝える。
+  const { rows: appeared } = await isolated.databases.postgres.query(
+    `SELECT e AS entry FROM bot_chat c JOIN bot_session s ON s.id=c.session_id,
+     jsonb_array_elements(c.payload->'entries') e
+     WHERE s.world_id=$1 AND e->>'actorId'=$2 AND e->'result' ? 'stateChanges'`,
+    [f.world, traveler],
+  );
+  expect(appeared).toMatchObject([
+    {
+      entry: {
+        input:
+          "旅人に状態「空腹で力が入らない。」が発生しました（解除の条件: 「空腹」を満たす物品を消費する。）。",
+        result: {
+          stateChanges: [
+            { actorId: traveler, change: "started", text: "空腹で力が入らない。" },
+          ],
+        },
+      },
+    },
+  ]);
   await isolated.databases.postgres.query(
     "INSERT INTO bot_dice(id,setting,roll) VALUES($1,$2,1)",
     [
@@ -30468,7 +30556,9 @@ test("現れた個体には欲求ごとに一度抽選して状態を付け、�
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-instant-npc");
     expect(messages[0]!.content).toContain('command:"consume"');
-    expect(JSON.stringify(messages)).toContain("空腹で力が入らない。");
+    expect(JSON.stringify(messages)).toContain(
+      "空腹で力が入らない。（解除の条件: 「空腹」を満たす物品を消費する。）",
+    );
     return answer(id, {
       command: "consume",
       text: "干し肉をかじる",

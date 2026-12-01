@@ -380,6 +380,12 @@ export const WorldEdge = z
       .positive()
       .optional()
       .describe("状態が続く本人の手番数。実行側だけが記録する"),
+    release: z
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe("この状態が解除される条件。実行側だけが記録する"),
   })
   .strict()
   .refine(
@@ -420,9 +426,9 @@ export const WorldEdge = z
   )
   .refine(
     (edge) =>
-      edge.turns === undefined ||
+      (edge.turns === undefined && edge.release === undefined) ||
       (edge.kind === "status" && edge.role === "content"),
-    "手番数はstatus/contentだけに指定してください",
+    "手番数と解除の条件はstatus/contentだけに指定してください",
   );
 export type WorldEdge = z.infer<typeof WorldEdge>;
 

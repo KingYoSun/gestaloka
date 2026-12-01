@@ -38,6 +38,11 @@ export async function worldNeeds(db: Db, world: string) {
 export const isNeedMark = (text: string | undefined) =>
   text === buffMark || !!text?.startsWith("need:");
 
+// 欲求の状態と、消費で付いた状態が解除される条件。
+const needRelease = (need: Need) =>
+  "「" + need.label + "」を満たす物品を消費する。";
+const buffRelease = (turns: number) => "本人が手番を" + turns + "回終える。";
+
 export const emptyNeedChange = (): Change => ({
   nodes: [],
   revisions: [],
@@ -52,7 +57,7 @@ function addMarked(
   at: number,
   mark: string,
   text: string,
-  extra: { turns?: number; hidden?: boolean } = {},
+  extra: { turns?: number; hidden?: boolean; release?: string } = {},
 ) {
   const state = derivedId(key);
   changes.nodes.push({
@@ -70,8 +75,50 @@ function addMarked(
     target: state,
     period: { from: at },
     ...(extra.turns ? { turns: extra.turns } : {}),
+    ...(extra.release ? { release: extra.release } : {}),
   });
 }
+
+export type NeedEffect = {
+  actorId: string;
+  change: "started" | "ended";
+  text: string;
+  release?: string;
+  turns?: number;
+};
+// 確定した差分のうち、欲求の状態と消費で付いた状態の発生と終了。本人と同席者へ伝える。
+export async function needEffects(context: WorldContext, changes: Change) {
+  const effects: NeedEffect[] = [];
+  for (const id of changes.endEdges) {
+    const edge = await context.edge(id);
+    if (edge?.kind !== "status" || !isNeedMark(edge.text)) continue;
+    const text = (await context.node(edge.target))?.text;
+    if (text) effects.push({ actorId: edge.source, change: "ended", text });
+  }
+  for (const edge of changes.edges) {
+    if (edge.kind !== "status" || !isNeedMark(edge.text)) continue;
+    const text = changes.nodes.find((node) => node.id === edge.target)?.text;
+    if (text)
+      effects.push({
+        actorId: edge.source,
+        change: "started",
+        text,
+        ...(edge.release ? { release: edge.release } : {}),
+        ...(edge.turns ? { turns: edge.turns } : {}),
+      });
+  }
+  return effects;
+}
+// 手番の記録に添える、発生と終了の文。
+export const needEffectText = (effect: NeedEffect, name: string) =>
+  effect.change === "ended"
+    ? name + "の状態「" + effect.text + "」が終わりました。"
+    : name +
+      "に状態「" +
+      effect.text +
+      "」が発生しました" +
+      (effect.release ? "（解除の条件: " + effect.release + "）" : "") +
+      "。";
 
 // 現れた個体に、欲求ごとに一度だけ抽選して状態を付ける。
 export function rollAppearanceNeeds(
@@ -91,6 +138,7 @@ export function rollAppearanceNeeds(
         at,
         needMark(need.id),
         need.text,
+        { release: needRelease(need) },
       );
 }
 
@@ -122,6 +170,7 @@ export async function applyItemUse(
   if (use.buff)
     addMarked(changes, `${key}:buff`, person, at, buffMark, use.buff.text, {
       turns: use.buff.turns,
+      release: buffRelease(use.buff.turns),
     });
 }
 
@@ -174,7 +223,7 @@ export async function endTurnNeeds(
     ).rows.map((row) => [row.key, row]),
   );
   // 欲求を定義していない世界では、グラフを読まない。
-  if (!defined.length && !rows.size) return;
+  if (!defined.length && !rows.size) return [];
   const needs = (await input.buffsOnly()) ? [] : defined;
   const dice = needs.length ? await input.dice() : undefined;
   const context = store.context(graph);
@@ -187,6 +236,7 @@ export async function endTurnNeeds(
     { remaining: number; active: boolean; seen: string }
   >();
   const onsets = new Set<string>();
+  let reported: NeedEffect[] = [];
   const current = await needStates(context, actor, needs, rows);
   for (const need of needs) {
     const { remaining, active, reset, seen } = current.get(need.id)!;
@@ -205,6 +255,7 @@ export async function endTurnNeeds(
         at,
         needMark(need.id),
         need.text,
+        { release: needRelease(need) },
       );
     }
   }
@@ -225,6 +276,7 @@ export async function endTurnNeeds(
         changes,
       );
       for (const id of onsets) next.get(id)!.active = true;
+      reported = await needEffects(context, changes);
     } catch (error) {
       console.error("欲求の状態の確定に失敗", world, actor, error);
       for (const edge of buffs)
@@ -245,6 +297,7 @@ export async function endTurnNeeds(
        ON CONFLICT(world_id,actor_id,key) DO UPDATE SET remaining=$4,active=$5,seen=$6`,
       [world, actor, key, row.remaining, row.active, row.seen],
     );
+  return reported;
 }
 
 // 欲求ごとの現在の残り。発生中は止まった値、状態が終わった後と満たした後は最大値になる。

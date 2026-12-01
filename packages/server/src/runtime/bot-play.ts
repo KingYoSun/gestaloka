@@ -161,6 +161,9 @@ import { PlayerTools, type PromotionProfile } from "./player-tools.js";
 import {
   applyItemUse,
   commitNeedChange,
+  needEffects,
+  needEffectText,
+  type NeedEffect,
   endTurnNeeds,
   isNeedMark,
   needStatus,
@@ -1071,6 +1074,8 @@ const StateText = {
   text: z.string().trim().min(1),
   minutes: z.number().int().positive().max(5256000).optional(),
   commandRestrictions: CommandRestrictions.optional(),
+  // この状態が解除される条件。本人と相手が読んで次の行動を選ぶ。
+  release: z.string().trim().min(1).optional(),
 };
 // 探索が成功したときに記録する、道の記述・新しい場所の説明・接続元の一部かどうか。
 const Explored = z
@@ -1396,6 +1401,7 @@ function addState(
     text,
     minutes,
     commandRestrictions,
+    release,
   }: z.infer<z.ZodObject<typeof StateText>>,
   placeDescriptionOrigin?: string,
 ) {
@@ -1412,6 +1418,7 @@ function addState(
     period: { from: at, ...(minutes ? { until: at + minutes * 60000 } : {}) },
     ...(placeDescriptionOrigin ? { placeDescriptionOrigin } : {}),
     ...(commandRestrictions === undefined ? {} : { commandRestrictions }),
+    ...(release ? { release } : {}),
   });
   return stateId;
 }
@@ -1674,13 +1681,16 @@ const placeStatePrompt =
 const deathStatePrompt =
   "人物の死亡や、人物として動くこと・話すことが戻らない機能の停止は状態に含めない。死亡はfatalでだけ表す。";
 const itemUseFields =
-  "satisfiesには、その物品を消費して満たされる欲求のidをneedsから選んで返す。満たすものがなければ空配列。消費した本人に一時的な変化が残る物品なら、buff:{text,turns}を加える。textは変化後の本人の状態を、後から本人だけを調べた人が読める一文で書く。turnsはその状態が続く本人の手番数で、1以上の整数。変化が残らなければbuffを省く。物品の呼称と説明から読み取れる範囲で決める。";
+  "satisfiesには、その物品を消費して満たされる欲求のidをneedsから選んで返す。満たすものがなければ空配列。本人が身に取り込む・身に受ける物品には、その物品の質と量に見合う一時的な変化を、buff:{text,turns}で必ず加える。textは消費した後の本人の状態を、後から本人だけを調べた人が読める一文で書き、何がしやすくなるか・しにくくなるかが分かるようにする。turnsはその状態が続く本人の手番数で、1以上の整数。buffを省くのは、消費しても本人に作用しない物だけ。物品の呼称と説明から読み取れる範囲で決める。";
 const itemUsePrompt =
   "物品を本人が消費（食べる・飲む・使い切る）したときの効果を決めるGMです。JSON {satisfies:[欲求のid],buff:{text,turns}} を返す。" +
   itemUseFields +
   "道具や素材など、消費しても本人に作用しない物は、satisfiesを空配列にしてbuffを省く。";
+const releaseRule =
+  "その状態が解除される条件を、状態を負った本人が読んで次の行動を選べる一文で必ず書く。何が起きると終わるかを書き、時間の経過で終わる状態はそのことを書く。";
 const minutesPrompt =
-  "minutesはその状態が自然に続く実時間（分）で、何もしなくても時間の経過で終わる状態にだけ付ける。自然には終わらない状態では省く。";
+  "minutesはその状態が自然に続く実時間（分）で、何もしなくても時間の経過で終わる状態にだけ付ける。自然には終わらない状態では省く。releaseには、" +
+  releaseRule;
 const commandRestrictionsPrompt = (field: string) =>
   field +
   'には、その状態が有効な間に常にできない操作だけを指定する。"say"は発声（身振りや筆談は残る）、"move"は本人の移動、"vehicle-travel"は乗り物の運行。成功率が下がるだけの操作や、状況次第でできる操作は含めない。制限がなければ空配列。';
@@ -1709,7 +1719,7 @@ export async function readDicePolicy(db: Db, world: string) {
 }
 
 const fumblePrompt = (criteria: string) =>
-  "ファンブルの基準に照らして、この行動が失敗したうえ、さらに悪い結果として申請者本人に変化が残り得るなら、同じ応答にfumble:{through:整数,thresholdBasis:文字列,text:文字列,minutes:整数}を加える。失敗したときだけ同じ個数・面数でもう一度振り、出目がthrough以下ならtextを申請者本人の状態として記録する。throughは出目の最小値以上、最大値未満。fumble.thresholdBasisにはこの手段や状況でどの危険を見込んでその上限にしたかを書く。textは変化後の本人の状態を、後から本人だけを調べた人が読める一文で書き、経緯や原因の推測を除く。部位や程度は一つに決め、複数の候補を並べない。死亡は含めない。該当しなければfumbleを省く。" +
+  "ファンブルの基準に照らして、この行動が失敗したうえ、さらに悪い結果として申請者本人に変化が残り得るなら、同じ応答にfumble:{through:整数,thresholdBasis:文字列,text:文字列,minutes:整数,release:文字列}を加える。失敗したときだけ同じ個数・面数でもう一度振り、出目がthrough以下ならtextを申請者本人の状態として記録する。throughは出目の最小値以上、最大値未満。fumble.thresholdBasisにはこの手段や状況でどの危険を見込んでその上限にしたかを書く。textは変化後の本人の状態を、後から本人だけを調べた人が読める一文で書き、経緯や原因の推測を除く。部位や程度は一つに決め、複数の候補を並べない。死亡は含めない。該当しなければfumbleを省く。" +
   minutesPrompt +
   commandRestrictionsPrompt("fumble.commandRestrictions") +
   "ファンブルの基準: " +
@@ -3777,7 +3787,8 @@ export class BotPlay {
           text: animal.species,
         });
     }
-    if (needStates.edges.length)
+    if (!needStates.edges.length) return;
+    try {
       await commitNeedChange(
         this.store,
         world.id,
@@ -3785,9 +3796,24 @@ export class BotPlay {
         derivedId(`${event}:needs`),
         world.at,
         needStates,
-      ).catch((error) =>
-        console.error("出現個体の欲求の状態の確定に失敗", event, error),
       );
+    } catch (error) {
+      console.error("出現個体の欲求の状態の確定に失敗", event, error);
+      return;
+    }
+    // 現れた個体に付いた状態は、その手番の記録で同席者に伝える。
+    const effects = await needEffects(context, needStates);
+    for (const animal of animals) {
+      const stateChanges = effects.filter((e) => e.actorId === animal.id);
+      if (stateChanges.length)
+        session.data.entries.push({
+          actorId: animal.id,
+          input: stateChanges
+            .map((effect) => needEffectText(effect, animal.species))
+            .join(""),
+          result: { stateChanges },
+        });
+    }
   }
   // 同席者から出現個体を外す。立ち去り、死亡、場所に誰もいなくなったときに使う。
   async #removeInstants(db: Db, session: Session, ids: string[]) {
@@ -3920,6 +3946,7 @@ export class BotPlay {
     let effectState: string | null = null;
     let performed: string | undefined;
     let effectMinutes: number | undefined;
+    let effectRelease: string | undefined;
     let effectRestrictions: CommandRestriction[] | undefined;
     let effectCondition: ConditionExpression | undefined;
     const prior = await this.store.receipt(context.worldId, request);
@@ -4248,12 +4275,14 @@ export class BotPlay {
             );
             effectState = state?.text ?? null;
             effectMinutes = state?.minutes;
+            effectRelease = state?.release;
             effectRestrictions = state?.commandRestrictions;
             effectCondition = state?.while;
           } else {
             effectState = saved.observable;
             effectRestrictions = saved.observableRestrictions;
             effectCondition = saved.observableWhile;
+            effectRelease = saved.observableRelease;
           }
           if (saved.perception)
             stealth = await this.#oppositionObservations(
@@ -4465,6 +4494,7 @@ export class BotPlay {
           ...(effectRestrictions === undefined
             ? {}
             : { commandRestrictions: effectRestrictions }),
+          ...(effectRelease ? { release: effectRelease } : {}),
         },
         effectMinutes ? at + effectMinutes * 60000 : undefined,
       );
@@ -4719,7 +4749,14 @@ export class BotPlay {
   async #instantMaterials(context: WorldContext, actor: string) {
     // 出現時の設定がない個体にも、空の持ち物を渡す。説明に書かれた品を手持ちと読ませない。
     const states = (await this.#states(context, actor))
-      .map(({ node }) => node?.text)
+      .map(
+        ({ node, relation }) =>
+          node?.text &&
+          node.text +
+            (relation.release
+              ? "（解除の条件: " + relation.release + "）"
+              : ""),
+      )
       .filter(Boolean);
     const belongings = await readBelongings(
       context,
@@ -4962,6 +4999,13 @@ export class BotPlay {
                 ? { thresholdReasons: reasons.thresholdReasons }
                 : {}),
               ...(plan.effectState ? { effectState: plan.effectState } : {}),
+              ...(await (async () => {
+                const stateChanges = await needEffects(
+                  this.store.context(graph),
+                  receipt.changes,
+                );
+                return stateChanges.length ? { stateChanges } : {};
+              })()),
               ...(plan.appearances ? { appearances: plan.appearances } : {}),
               ...(plan.instantReduction
                 ? { instantReduction: plan.instantReduction }
@@ -5384,6 +5428,7 @@ export class BotPlay {
       [session.id, d.number],
     );
     const member = d.members.find((m) => m.actorId === d.turn);
+    let stateChanges: NeedEffect[] = [];
     if (member && !skipped) {
       if (d.turnStartedAt) member.lastTurnStartedAt = d.turnStartedAt;
       if (member.userId)
@@ -5396,7 +5441,7 @@ export class BotPlay {
       // 欲求のカウンタは、プレイヤーとユニークNPCの手番だけで進める。
       if (!member.instant) {
         const w = await this.world(session.world_id, db);
-        await endTurnNeeds(db, this.store, {
+        stateChanges = await endTurnNeeds(db, this.store, {
           world: session.world_id,
           graph: w.id,
           actor: member.actorId,
@@ -5425,6 +5470,7 @@ export class BotPlay {
       publicActivity,
       ...(reason === "contact" ? { cause: reason } : {}),
       ...(passedTo && { passedTo }),
+      ...(stateChanges.length ? { stateChanges } : {}),
       message:
         reason === "absence"
           ? `${turn.name}が離席中のため手番をスキップします`
@@ -5440,6 +5486,13 @@ export class BotPlay {
                       : ""
                   }しました${publicActivity ? "" : "（公開行動なし）"}`,
     };
+    // 手番の終わりに本人へ起きた状態の変化は、手番の記録で同席者にも伝える。
+    if (stateChanges.length)
+      transition.message +=
+        " " +
+        stateChanges
+          .map((effect) => needEffectText(effect, turn.name))
+          .join("");
     await this.#record(db, session, {
       turn: d.number,
       actorId: d.turn,
@@ -13570,6 +13623,7 @@ export class BotPlay {
         changes.edges.some(
           (e) =>
             e.turns !== undefined ||
+            e.release !== undefined ||
             (e.kind === "status" &&
               (isNeedMark(e.text) || e.text?.startsWith("satisfied:"))),
         )
@@ -15489,7 +15543,12 @@ export class BotPlay {
         : undefined;
       delete fields.performed;
       const decision = read(fields),
-        { observable, observableRestrictions, observableWhile } = decision,
+        {
+          observable,
+          observableRestrictions,
+          observableWhile,
+          observableRelease,
+        } = decision,
         setting = protect(decision.setting),
         fatal = setting.fatal?.filter((id) => mortal.includes(id)),
         states = setting.states?.filter((s) => affected.includes(s.id));
@@ -15531,6 +15590,7 @@ export class BotPlay {
         observable,
         observableRestrictions,
         observableWhile,
+        observableRelease,
         perception: reported,
         performed,
         factors,
@@ -15542,20 +15602,29 @@ export class BotPlay {
       observable: string | null;
       observableRestrictions?: CommandRestriction[] | undefined;
       observableWhile?: ConditionExpression | undefined;
+      observableRelease?: string | undefined;
     } {
       if (protection?.target && proposedState === undefined) {
         const dice = z.record(z.string(), z.unknown()).parse(result);
         delete dice.observable;
         delete dice.observableRestrictions;
         delete dice.observableWhile;
+        delete dice.observableRelease;
         return { setting: settingSchema.parse(dice), observable: null };
       }
       if (proposedState === undefined)
         return { setting: settingSchema.parse(result), observable: null };
-      const { observable, observableRestrictions, observableWhile, ...dice } = z
+      const {
+        observable,
+        observableRestrictions,
+        observableWhile,
+        observableRelease,
+        ...dice
+      } = z
         .object({
           observableRestrictions: CommandRestrictions.optional(),
           observableWhile: ConditionExpression.optional(),
+          observableRelease: z.string().trim().min(1).optional(),
           observable: z
             .string()
             .trim()
@@ -15581,6 +15650,7 @@ export class BotPlay {
         observable,
         observableRestrictions,
         observableWhile,
+        observableRelease,
       };
     }
     if (spRequest) {
@@ -15615,13 +15685,14 @@ export class BotPlay {
               ? ""
               : "NPCの外界への作用ではさらにobservableを返す。後から対象だけを調べた人が何がどうなったかを読めるよう、changes.stateから変化後の状態を述べる箇所を文末または句読点まで原文で抜き出す。部位名だけに切り詰めない。行為者、経緯、原因の推測を除く。" +
                 deathStatePrompt +
-                "観察可能な箇所がなければnull。observableを返す場合は制限をobservableRestrictionsに返す。" +
+                "観察可能な箇所がなければnull。observableを返す場合は制限をobservableRestrictionsに返す。observableを返す場合はobservableReleaseに、" +
+                releaseRule +
                 commandRestrictionsPrompt("observableRestrictions")) +
             (mortal.length
               ? "この行動が成功したときに死亡する対象を、mortalのIDから選んでfatal:[ID]に返す。行動と結果が対象の死を意味するときだけ選び、該当がなければ空配列。deathCriteriaがあれば、この世界で人物が死亡する条件として従う。"
               : "") +
             (affected.length
-              ? "この行動が成功したときに人物へ残る変化を、affectedのIDごとにstates:[{id,text}]で返す。申請者がchangesに書いた他人の状態は記録されないので、残る変化はここに書く。対象ごとに一件とし、後からその人物だけを調べた人が何がどうなったかを読める一文で書く。行為者、経緯、原因の推測を除く。" +
+              ? "この行動が成功したときに人物へ残る変化を、affectedのIDごとにstates:[{id,text,release}]で返す。申請者がchangesに書いた他人の状態は記録されないので、残る変化はここに書く。対象ごとに一件とし、後からその人物だけを調べた人が何がどうなったかを読める一文で書く。行為者、経緯、原因の推測を除く。" +
                 deathStatePrompt +
                 "追加する変化がなければ空配列。各状態にはminutesを加えてよい。" +
                 minutesPrompt +
@@ -15687,6 +15758,7 @@ export class BotPlay {
       observable,
       observableRestrictions,
       observableWhile,
+      observableRelease,
       perception: reported,
       performed,
       factors,
@@ -15709,6 +15781,7 @@ export class BotPlay {
       observable,
       observableRestrictions,
       observableWhile,
+      observableRelease,
       perception: reported,
       performed,
     };
@@ -18826,6 +18899,13 @@ export class BotPlay {
                   ...(plan.effectState
                     ? { effectState: plan.effectState }
                     : {}),
+                  ...(await (async () => {
+                    const stateChanges = await needEffects(
+                      this.store.context(w.id),
+                      receipt.changes,
+                    );
+                    return stateChanges.length ? { stateChanges } : {};
+                  })()),
                   ...(plan.appearances
                     ? { appearances: plan.appearances }
                     : {}),
