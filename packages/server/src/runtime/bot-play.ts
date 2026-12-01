@@ -11454,6 +11454,9 @@ export class BotPlay {
     mentioned: readonly string[] = [],
     judgment?: JudgmentScope,
   ) {
+    // 判定資料は出目を決める参照で、確定の前提にしない。資料の場所に誰かが出入りしても、
+    // 申請や受領待ちを無効にしない。変更が読む記録は、検証の段階で申請の文脈に残る。
+    if (judgment) context = this.store.context(context.worldId);
     const result = [],
       includedStates = new Set<string>(),
       wanted = new Set([...ids, ...(judgment?.places ?? [])]);
