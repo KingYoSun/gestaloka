@@ -7772,7 +7772,7 @@ test("隠密中の対抗行動は所持・負傷・死亡を確定し、行為�
     const setting = {
       ...sure,
       ...(fatal ? { fatal: [victim] } : {}),
-      ...(publicState ? { states: [{ id: victim, text: publicState }] } : {}),
+      ...(publicState ? { ops: [{ op: "describe", target: victim, text: publicState }] } : {}),
     };
     await isolated.databases.postgres.query(
       "INSERT INTO bot_dice(id,setting,roll) VALUES($1,$2,1)",
@@ -7995,7 +7995,7 @@ test("隠密対抗は非戦闘地域で抽選せず、保護外では確定結�
   };
   const injurySetting = {
     ...setting,
-    states: [{ id: target, text: actual }],
+    ops: [{ op: "describe", target: target, text: actual }],
   };
   await db.query("INSERT INTO bot_dice(id,setting,roll) VALUES($1,$2,1)", [
     requestId,
@@ -8098,7 +8098,7 @@ test("対抗申請で成立した行為を確定し、別の言い方でも同�
       sides: 6,
       thresholdBasis: "相手との間合いが遠い。",
       successThrough: 3,
-      states: [{ id: target, text: state }],
+      ops: [{ op: "describe", target: target, text: state }],
     };
     await isolated.databases.postgres.query(
       "INSERT INTO bot_dice(id,setting,roll) VALUES($1,$2,$3)",
@@ -8659,11 +8659,17 @@ async function conditionalState(
 ) {
   const target = f.actors[1]!;
   const requestId = randomUUID();
-  const state = { id: target, text, while: condition, commandRestrictions };
+  const state = {
+    op: "describe",
+    target,
+    text,
+    while: condition,
+    commandRestrictions,
+  };
   await giveTurn(f, 0);
   f.calls.mockImplementationOnce(async (id, role) => {
     expect(role).toBe("world-opposition-dice");
-    return answer(id, { ...sure, states: [state] });
+    return answer(id, { ...sure, ops: [state] });
   });
   expect(
     await f.send(0, {
@@ -8740,7 +8746,7 @@ test.each([
       return answer(id, {
         ...sure,
         performed,
-        states: [{ id: target, text: injury }],
+        ops: [{ op: "describe", target: target, text: injury }],
       });
     });
     const input = {
@@ -8785,7 +8791,7 @@ test.each([
       outcome: {
         success: true,
         roll: await dice(),
-        setting: { states: [{ id: target, text: used.injury }] },
+        setting: { ops: [{ op: "describe", target: target, text: used.injury }] },
       },
     });
     if (mode !== "conflict") expect(await dice()).toBe(first);
@@ -8829,7 +8835,7 @@ test.each([
       answer(id, {
         ...sure,
         performed: text,
-        states: [{ id: target, text: injury }],
+        ops: [{ op: "describe", target: target, text: injury }],
       }),
     );
     const input = {
@@ -8903,8 +8909,10 @@ test("対抗行動で二人が同じ新しい場所に移り、次の移動後�
         ...sure,
         successThrough: success ? sure.successThrough : 3,
         performed: text,
-        displacement: { newPlace: placeName },
-        states: [{ id: target, text: injury }],
+        ops: [
+          { op: "describe", target, mark: "location", text: placeName },
+          { op: "describe", target, text: injury },
+        ],
       });
     });
     const input = {
@@ -9039,11 +9047,11 @@ test("ダイス専用GMの候補を結合し、作用中の移動を止め、相
             performed: "相手を帯で留めた。",
             learningFactors: [],
             fumbleFactors: [],
-            endEdges: [],
             useStateCandidate: "s1",
-            states: [
+            ops: [
               {
-                id: target,
+                op: "describe",
+                target,
                 text: "帯でつなぎ止められている。",
                 while: samePlaceCondition,
               },
@@ -9077,9 +9085,10 @@ test("ダイス専用GMの候補を結合し、作用中の移動を止め、相
   expect(result.outcome).toMatchObject({
     success: true,
     setting: {
-      states: [
+      ops: [
         {
-          id: target,
+          op: "describe",
+          target,
           commandRestrictions: ["move"],
           while: { all: [{ id: "$effect" }, samePlaceCondition] },
         },
@@ -9323,7 +9332,7 @@ test("対抗と本人の状態変更は一度の判断で該当する関係だ�
     return answer(id, {
       ...sure,
       endEdges: [raised],
-      states: [{ id: target, text: tied }],
+      ops: [{ op: "describe", target: target, text: tied }],
     });
   });
   const applied = await f.send(0, bind);
@@ -11553,7 +11562,7 @@ test("場所への作用と私的解釈の申請から、人物の状態を直�
 
     f.calls.mockImplementationOnce(async (id, role) => {
       expect(role).toBe("world-creation-dice");
-      return answer(id, { ...sure, states: [{ id: person, text: state }] });
+      return answer(id, { ...sure, ops: [{ op: "describe", target: person, text: state }] });
     });
     const fog = await send(placeEffect, 1);
     expect(fog.statusCode).toBe(200);
@@ -16711,12 +16720,12 @@ test("出現個体への作用で残った状態を同席中に調べられ、�
     expect(String(messages[0]!.content)).not.toContain(
       "さらにobservableを返す",
     );
-    return answer(id, { ...sure, states: [{ id: bear, text: wound }] });
+    return answer(id, { ...sure, ops: [{ op: "describe", target: bear, text: wound }] });
   });
   const hit = await f.send(0, strike("クマの前脚を打つ"));
   expect(hit.outcome).toMatchObject({
     success: true,
-    setting: { states: [{ id: bear, text: wound }] },
+    setting: { ops: [{ op: "describe", target: bear, text: wound }] },
   });
   expect(hit.effectState).toBe(wound);
   expect(await ctx().node(bear)).toMatchObject({
@@ -22596,7 +22605,7 @@ test("非戦闘地域では子区画の車内も保護し、経路と親区画�
     thresholdBasis: "相手が抵抗できる姿勢にある。",
     successThrough: 3,
     fatal: [target],
-    states: [{ id: target, text: "新しいけがをした。" }],
+    ops: [{ op: "describe", target: target, text: "新しいけがをした。" }],
     endEdges: [changes.edges[0]!.id],
     fumble: {
       thresholdBasis: "狭い足場で動くため、体勢を崩す危険がある。",
@@ -23602,7 +23611,7 @@ test("復帰したユニークNPCへの再接触で以前の遺体に対する�
     return answer(id, {
       ...sure,
       performed: "以前の遺体を持ち去った。",
-      states: [{ id: target, text: remains }],
+      ops: [{ op: "describe", target: target, text: remains }],
       priorRemainsRequired: true,
     });
   });
@@ -23616,7 +23625,7 @@ test("復帰したユニークNPCへの再接触で以前の遺体に対する�
     answer(id, {
       ...sure,
       performed: "そこにいる番人の腕を打った。",
-      states: [{ id: target, text: bruise }],
+      ops: [{ op: "describe", target: target, text: bruise }],
       priorRemainsRequired: false,
     }),
   );
@@ -28374,7 +28383,7 @@ test("サーバーNPCの対抗操作を既存の申請として裁定し、同�
     if (role === "world-opposition-dice")
       return answer(id, {
         ...sure,
-        states: [{ id: f.peer, text: state, minutes: 5 }],
+        ops: [{ op: "describe", target: f.peer, text: state, minutes: 5 }],
       });
     expect(role).toBe("world-server-npc");
     return answer(id, {
@@ -28935,7 +28944,7 @@ test("失敗した判定はファンブルを一度だけ振り、本人に残�
         through: most,
         text: "足首をひねっている。",
       },
-      states: [{ id: target, text: "尻もちをついている。", minutes: 5 }],
+      ops: [{ op: "describe", target: target, text: "尻もちをついている。", minutes: 5 }],
     }),
   );
   const pushed = (await f.send(0, shove())).outcome;

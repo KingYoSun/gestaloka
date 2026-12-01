@@ -836,7 +836,10 @@ type StoredPlan = Omit<Plan, "context"> & {
   drawTargetId?: string;
 };
 // 「決める」段階の結果。計画と、計画を返さない申請の決定を一つにまとめて保存する。
+// 保存する計画の形式。判定の中身の形を変えたら上げる。古い形式の計画は、未確定なら使わずに決め直す。
+const planFormat = 2;
 type Decided = {
+  format?: number;
   plan?: StoredPlan;
   blueprint?: BlueprintJudgement;
   companion?: CompanionJudgement;
@@ -4317,11 +4320,14 @@ export class BotPlay {
           const committed = !!(await this.store.receipt(w.id, request));
           const stored = (
             await this.pool.query<{
-              plan: Omit<InstantChoice, "plan"> & { plan?: StoredPlan };
+              plan: Omit<InstantChoice, "plan"> & {
+                plan?: StoredPlan;
+                format?: number;
+              };
             }>("SELECT plan FROM bot_plan WHERE id=$1", [request])
           ).rows[0]?.plan;
           let choice: InstantChoice;
-          if (stored)
+          if (stored && (stored.format === planFormat || committed))
             choice = {
               ...stored,
               ...(stored.plan
@@ -4348,6 +4354,7 @@ export class BotPlay {
               [
                 request,
                 {
+                  format: planFormat,
                   ...rest,
                   ...(plan
                     ? { plan: { ...saved, dependencies: context.dependencies } }
@@ -10692,6 +10699,12 @@ export class BotPlay {
                         ...(waitMinutes ? { waitMinutes } : {}),
                         ...(currencyLabels ? { currencyLabels } : {}),
                         ...geography,
+                        ...(explore
+                          ? {
+                              placeId: fresh[0]!.changes.nodes[0]!.id,
+                              routeId: derivedId(`${requestId}:route`),
+                            }
+                          : {}),
                       },
               ),
             },
@@ -10735,6 +10748,10 @@ export class BotPlay {
           if (performed) performedActions.set(p.index, performed);
           for (const { name } of individuals ?? []) named.push(name);
           if (sameAs && neighbors.some((n) => n.id === sameAs)) same = sameAs;
+          // 作成の判定は、死亡と一団の個体数を決めない。
+          delete setting.fatal;
+          delete setting.instantReduction;
+          delete setting.summons;
           const unresolvedLabels = new Map<string, number>();
           const required = new Map<string, number>();
           for (const m of requiredMaterials ?? []) {
@@ -12216,7 +12233,7 @@ export class BotPlay {
     }
     const batch = batchSize ? undefined : creationGroups(input);
     if (input.placeItem) {
-      const { changes, item } = await planPlaceItem(
+      const { changes, item, ops } = await planPlaceItem(
         context,
         db,
         actor,
@@ -12238,19 +12255,25 @@ export class BotPlay {
             ).content,
           ),
       );
-      const outcome = { success: true, placeItem: item };
+      const revised = { ops };
+      const at = await this.#applyOps(
+        world,
+        context,
+        input.requestId,
+        w.at,
+        changes,
+        revised,
+      );
+      const outcome = {
+        success: true,
+        placeItem: item,
+        ...(revised.ops.length ? revised : {}),
+      };
       await db.query("UPDATE bot_request SET outcome=$2 WHERE id=$1", [
         input.requestId,
         outcome,
       ]);
-      return {
-        context,
-        changes,
-        at: w.at,
-        recipients: [],
-        items: [item],
-        outcome,
-      };
+      return { context, changes, at, recipients: [], items: [item], outcome };
     }
     if (input.observe) {
       const { targetId, observerId = actor, text } = input.observe;
@@ -16454,20 +16477,28 @@ export class BotPlay {
     let prepared: Session | undefined;
     const basis = "dependencies" in input ? input.dependencies : [];
     // 計画があれば決め直さず、その計画で確定と後処理をやり直す（ADR-114）。
-    const decided =
+    const stored =
       (
         await this.pool.query<{ plan: Decided | null }>(
           "SELECT plan FROM bot_plan WHERE id=$1",
           [input.requestId],
         )
       ).rows[0]?.plan ?? undefined;
+    const current = stored?.format === planFormat;
+    const confirmed =
+      (!current || !stored) &&
+      (stored || adjudicationOwner) &&
+      !!(await this.store.receipt(w.id, input.requestId));
+    const decided = current || confirmed ? stored : undefined;
     // 決め直すときは、前回の途中の出目・判定結果・SPの記帳を使わない。
-    if (
-      adjudicationOwner &&
-      !decided &&
-      !(await this.store.receipt(w.id, input.requestId))
-    )
-      await this.#clearDecision(this.pool, input.requestId);
+    if (!decided && !confirmed) {
+      if (adjudicationOwner)
+        await this.#clearDecision(this.pool, input.requestId);
+      else if (stored)
+        await this.pool.query("UPDATE bot_plan SET plan=NULL WHERE id=$1", [
+          input.requestId,
+        ]);
+    }
     if (adjudicationOwner) {
       const { rows } = await this.pool.query<{
         result: Record<string, unknown> | null;
@@ -16673,7 +16704,7 @@ export class BotPlay {
         await this.pool.query(
           `INSERT INTO bot_plan(id,plan) VALUES($1,$2)
            ON CONFLICT(id) DO UPDATE SET plan=EXCLUDED.plan WHERE bot_plan.plan IS NULL`,
-          [input.requestId, saved],
+          [input.requestId, { ...saved, format: planFormat }],
         );
     }
     const plan = preparedPlan && {
