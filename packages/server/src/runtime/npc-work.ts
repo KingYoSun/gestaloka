@@ -207,7 +207,7 @@ export function npcOperations(
   peers: string[],
   receiving: boolean,
   pending?: NpcRead,
-  completed?: NpcReport,
+  earlier?: NpcRead,
   recheck?: "changed" | "requested",
   records: string[] = [],
   followup = false,
@@ -505,19 +505,19 @@ export function npcOperations(
         },
       );
     }
-    if (completed && !pending && recheck)
+    if (earlier && !pending && recheck)
       add(
         "recheck_for_recipient",
         recheck === "changed"
-          ? "前回の報告からの変化が、元の問いへの答えや相手の今の判断に関わるときに、内容を調べる。"
+          ? "前回の確認からの変化が、元の問いへの答えや相手の今の判断に関わるときに、内容を調べる。"
           : "届いた再依頼を引き受け、同じ相手のために最新の結果を調べる。",
         z.object({ question: message.optional() }),
         (v) => ({
           inspect: task.parse({
-            ...completed,
-            question: v.question ?? completed.question,
+            ...earlier,
+            question: v.question ?? earlier.question,
           }),
-          action: { command: "search", query: completed.query },
+          action: { command: "search", query: earlier.query },
           endOnSuccess: false,
         }),
       );
@@ -525,16 +525,16 @@ export function npcOperations(
       if (pending || !peers.length) return;
       add(
         "inspect_and_reply",
-        completed
+        earlier
           ? "新しい相手か、追加の問いのために調べる。別の根拠が必要なら検索対象を変える。同じ資料を選んだ場合は、前に読めた範囲で新しい問いに答える。"
           : "引き受けた確認を実行する。知りたいこと、調べる対象と、結果を伝える相手のIDを選ぶ。",
         task.extend({ recipient: z.enum(peers), query: inspectable }),
         (v) => {
           const prior =
-            completed?.recipient === v.recipient &&
-            canonical(completed.query) === canonical(v.query) &&
+            earlier?.recipient === v.recipient &&
+            canonical(earlier.query) === canonical(v.query) &&
             !recheck
-              ? completed
+              ? earlier
               : undefined;
           if (prior && !followup) return pass();
           const inspect = task.parse(v);
@@ -556,7 +556,7 @@ export function npcOperations(
         },
       );
     };
-    if (!completed) offerInspection();
+    if (!earlier) offerInspection();
     if (buyers.length)
       add(
         "offer_exchange",
@@ -721,7 +721,7 @@ export function npcOperations(
       z.object({}),
       pass,
     );
-    if (completed) offerInspection();
+    if (earlier) offerInspection();
   }
   if (truncatedItems.length)
     add(

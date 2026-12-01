@@ -2453,7 +2453,7 @@ export class BotPlay {
     graph: string,
     world: string,
     actor: string,
-    report: NpcReport,
+    report: NpcRead,
     witnessedCommits: string[],
   ) {
     try {
@@ -3064,26 +3064,27 @@ export class BotPlay {
             .filter((p) => p.actorId !== npc.actor_id)
             .map((p) => p.actorId);
           const work = npc.memory;
-          const pending =
+          const read =
             !status.receiving &&
             work?.pending &&
             peers.includes(work.pending.recipient)
               ? work.pending
               : undefined;
           const completed =
-            !pending &&
+            !read &&
             !status.receiving &&
             work?.completed &&
             peers.includes(work.completed.recipient)
               ? work.completed
               : undefined;
+          const checked = read ?? completed;
           const comparison =
-            completed &&
+            checked &&
             (await this.#reportedMaterial(
               world.id,
               npc.world_id,
               npc.actor_id,
-              completed,
+              checked,
               history.entries.flatMap(({ payload }) =>
                 (payload.entries ?? []).flatMap((entry: Entry) => {
                   const commit = (entry.result as { commitId?: unknown } | null)
@@ -3093,6 +3094,9 @@ export class BotPlay {
               ),
             ));
           const priorResult = comparison?.priorResult;
+          // 読んだ後に見える範囲が変わった確認は、今の結果として報告させず、読み直しを選ばせる。
+          const pending = priorResult === "unchanged" ? read : undefined;
+          const earlier = pending ? undefined : checked;
           // 前回の手番から何も届かず、進める用件もなければ、判断を求めずに手番を渡す。
           if (
             member.lastServerTurn &&
@@ -3101,7 +3105,7 @@ export class BotPlay {
             !sinceLastTurn.membership?.joined.length &&
             !sinceLastTurn.membership?.left.length &&
             !selected &&
-            !pending &&
+            !read &&
             priorResult !== "visible-result-changed" &&
             recent[0]?.turn !== guard.turnKey
           ) {
@@ -3203,8 +3207,8 @@ export class BotPlay {
             peers,
             !!status.receiving,
             pending,
-            completed,
-            priorResult === "visible-result-changed"
+            earlier,
+            priorResult === "visible-result-changed" || (read && !pending)
               ? "changed"
               : recheckRequest
                 ? "requested"
@@ -3400,16 +3404,17 @@ export class BotPlay {
                             : { rejected: outcome.code }),
                         }))
                         .reverse(),
-                      completedWork: completed && {
-                        question: completed.question,
-                        recipient: completed.recipient,
-                        query: completed.query,
-                        alreadyDelivered: completed.answer,
+                      completedWork: earlier && {
+                        question: earlier.question,
+                        recipient: earlier.recipient,
+                        query: earlier.query,
+                        alreadyDelivered: completed?.answer,
                         ...comparison,
                         afterReport,
                         recheckRequest,
-                        situation:
-                          priorResult === "visible-result-changed"
+                        situation: !completed
+                          ? "確認を終えた後、相手に伝える前に見える範囲が変わった。読んだ結果は今の結果ではない。伝えるなら recheck_for_recipient で調べ直す。"
+                          : priorResult === "visible-result-changed"
                             ? "changesに、元の問いへの答えや相手の判断を変え得る具体的な根拠があれば、recheck_for_recipient で確かめられる。同じ場所の別の物が増えただけなら、探していた物まで変わったとは考えず、今の話題や目的に応じる。"
                             : recheckRequest
                               ? "相手が改めて調べてほしいと頼んだ。引き受けるなら recheck_for_recipient で現在の結果を調べ、断るならその旨を伝える。"
