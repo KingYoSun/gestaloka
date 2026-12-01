@@ -233,7 +233,11 @@ export async function recordAppearances(
     until,
   } of appearances) {
     if (kind === "instant-npc" || added.has(id)) continue;
-    const text = summons ? species : species + "：" + description;
+    // 説明がそのまま呼称になっている物は、同じ文を重ねない。
+    const text =
+      summons || species.includes(description)
+        ? species
+        : species + "：" + description;
     changes.nodes.push(
       kind === "event"
         ? { kind, id, text, period: { from: at } }

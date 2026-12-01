@@ -141,10 +141,10 @@ export async function itemOutcomeMessage(
   // 作った品には移した元がない。誰かの持ち物から受け取ったと読めないよう、作ったことだけを示す。
   return (
     await Promise.all(
-      items.map(async ({ label, count, holding }) =>
+      items.map(async ({ label, count, holding, created }) =>
         !holding
           ? ""
-          : (holding.fromId === null
+          : (created
               ? `「${label}${count ? `×${count}` : ""}」を新しく作りました。`
               : holding.toId === viewer
                 ? `「${label}」を手元に置きました。`
