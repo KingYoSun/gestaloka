@@ -45,6 +45,12 @@ export function promptSchema(type: z.ZodType, serverSet?: string): unknown {
 const query = z.union(
   PlaySearch.options.filter((q) => q.shape.kind.value !== "seek"),
 );
+// self と surroundings は手番の入力に毎回入る。確認に選ぶと同じ資料の読み直しになる。
+const inspectable = z.union(
+  query.options.filter(
+    (q) => !["self", "surroundings"].includes(q.shape.kind.value),
+  ),
+);
 const message = z.string().trim().min(1);
 const mode = z.enum(["voice", "nonverbal"]);
 const task = z.object({ question: message, recipient: z.uuid(), query });
@@ -507,7 +513,7 @@ export function npcOperations(
         completed
           ? "新しい相手か、追加の問いのために調べる。別の根拠が必要なら検索対象を変える。同じ資料を選んだ場合は、前に読めた範囲で新しい問いに答える。"
           : "引き受けた確認を実行する。知りたいこと、調べる対象と、結果を伝える相手のIDを選ぶ。",
-        task.extend({ recipient: z.enum(peers) }),
+        task.extend({ recipient: z.enum(peers), query: inspectable }),
         (v) => {
           const prior =
             completed?.recipient === v.recipient &&

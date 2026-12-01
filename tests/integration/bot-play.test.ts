@@ -24747,11 +24747,26 @@ test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉�
   };
   const query = { kind: "subject", targetId: f.place };
   const submits = vi.spyOn(access.botPlay, "submit");
-  await choose("inspect_and_reply", {
+  const offered = await choose("inspect_and_reply", {
     recipient: peer,
     question: "荷受け場所の名前",
     query,
   });
+  // 本人と周囲は手番の入力に毎回入るので、確認の対象にしない。
+  const inspection = offered.availableOperations.find(
+    ({ name }) => name === "inspect_and_reply",
+  ) as unknown as {
+    parameters: {
+      properties: {
+        query: { anyOf: { properties: { kind: { const: string } } }[] };
+      };
+    };
+  };
+  expect(
+    inspection.parameters.properties.query.anyOf.map(
+      (q) => q.properties.kind.const,
+    ),
+  ).toEqual(["memos", "history", "subject"]);
   expect((await memory()).completed).toBeUndefined();
   const firstRead = (await memory()).pending.readId;
   const reply = { mode: "nonverbal", text: "荷受けは広場です。" };
