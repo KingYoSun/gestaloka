@@ -19141,7 +19141,7 @@ describe("現場材料", () => {
       tools: 1,
     });
   });
-  test("他人の持ち物を材料に指定すると、名前を見せずに持ち主から受け取る手順を示す", async () => {
+  test("他人の持ち物を材料に指定すると、名前を見せずに使える物にないことを示す", async () => {
     const { f, plan, inventory } = await workshop(1);
     const seed = await f.apply([
       { type: "create", label: "帆布", holder: f.actors[1], basis: "仕入れた" },
@@ -19167,11 +19167,10 @@ describe("現場材料", () => {
     expect(result.outcome).toHaveProperty("materialShortages", [
       { id: cloth, required: 1, available: 0 },
     ]);
+    // 他人の物か使い切った物かは区別せず、使える物にないことだけを示す。
     expect(result.diceReasons).toEqual([
-      expect.stringMatching(
-        new RegExp(
-          `材料（ID: ${cloth}）は、手持ちにも現在地に置かれた物にもありません。他人の持ち物.*move の from に持ち主、to に本人`,
-        ),
+      expect.stringContaining(
+        `材料（ID: ${cloth}）は、使える物の中にありません。その材料を申請文とmaterialsから外すか、使える物を用意してそのIDを指定してください。`,
       ),
     ]);
     expect(await inventory()).toMatchObject({ ships: 0 });
