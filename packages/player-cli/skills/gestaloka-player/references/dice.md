@@ -47,7 +47,7 @@ CLIの `status --scene <シーンID>` では、各行動の `result.thresholdRea
 - **死亡**: 対抗の判定では、GMが成功したときに死亡する個体や人物も決める（`outcome.setting.fatal`）。プレイヤーとユニークNPCが対象になるのは、運営者が死亡判定を有効にしている世界だけである。
 - **人物の状態**: 対抗判定で、GMは成功時に人物に加わる状態（`outcome.setting.states`）と終了する状態（`outcome.setting.endEdges`）を決める。申請者が `description` に書くのは、外から観察できる結果の案。失敗すれば相手の状態は変わらない。非戦闘地域での扱いと死亡後の復帰は[死亡・怪我・治療](health.md)を参照する。
 - **ファンブル**: 作成の判定と対抗の判定では、GMが失敗の先にある悪い結果として、申請者本人に残る状態を決めることがある（ファンブルを振った判定の `outcome.setting.fumble` の `text`）。GMは、世界のファンブルの基準に従って範囲 `through` を決める。既定の基準では、行動の危険、`text` に書いた進め方、本人の状態と持ち物から決める。ファンブルすると、その状態が本人に残る。`explore` と死亡の判定にファンブルはない。
-- **解除の条件**: GMは、ファンブルの状態と、対抗行動の成功で相手に残る状態に、その状態が解除される条件（`release`）を付ける。`outcome.setting` の各状態と、本人検索の `material.states[].relation.release` で読める。
+- **解除の条件**: GMは、ファンブルの状態と、対抗行動の成功で相手に残る状態に、その状態が解除される条件（`release`）を付ける。`outcome.setting` の各状態と、本人検索の `material.states[].relation.release` で読める。条件を満たしたときの扱いは[状態](states.md)の「解除される条件」を読む。
 - **状態の期限**: GMは、ファンブルの状態と、対抗行動の成功で相手に残る状態に、続く時間（`minutes`、現実の分）を付けることがある。期限のある状態は、本人検索の `material.states[].relation.period.until` に終わる時刻が入り、その時刻を過ぎると現在の状態から外れる。手当てなどで早く終えたいときは、[状態の置き換えや終了](commands.md)を申請する。
 - **時間**: `apply` で `action.type` を `generate` にし、製作案1件にかける時間を `action.waitMinutes` に指定すると、時間をかけるほど成立しやすい申請では判定が緩くなる。成功すると、物品は `arrival.dueAt` を過ぎてから成立する。
 
