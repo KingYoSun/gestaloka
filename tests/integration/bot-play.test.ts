@@ -16275,6 +16275,10 @@ test("出現個体の手番中は本人だけが動き、外界への作用と�
     },
     { players: access.players },
   );
+  // 承認時の所在がホームになる。
+  expect(await access.botPlay.status(f.world, bear)).toMatchObject({
+    home: { placeId: f.place },
+  });
   expect((await f.send(1, { command: "end-turn" })).actorId).toBe(bear);
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
     expect((await f.status(0)).actorId).toBe(bear);
@@ -25682,6 +25686,141 @@ async function serverNpcScene(receiving = false) {
   };
   return { ...f, peer, npc, application, exhaust };
 }
+
+// NPCの判断ごとに選べる操作の名前を残し、指定の選択を返す。
+function recordNpcChoices(
+  f: Awaited<ReturnType<typeof serverNpcScene>>,
+  choose: (operations: string[]) => object,
+) {
+  const offered: string[][] = [];
+  f.calls.mockImplementation(async (id, _role, messages) => {
+    const operations = (
+      JSON.parse(String(messages[1]!.content)).availableOperations as {
+        name: string;
+      }[]
+    ).map((op) => op.name);
+    offered.push(operations);
+    return answer(id, choose(operations));
+  });
+  return offered;
+}
+
+test("サーバー担当NPCは自分でホームを設定し、一人になってホームを離れていれば帰ることを選べる", async () => {
+  const f = await serverNpcScene();
+  const offered = recordNpcChoices(f, (operations) =>
+    operations.includes("return_home")
+      ? { operation: "return_home", args: {} }
+      : {
+          operation: "world_command",
+          args: { action: { command: "home-set" }, endOnSuccess: true },
+        },
+  );
+  await access.botPlay.tickNpcs(f.world);
+  expect(await access.botPlay.status(f.world, f.npc)).toMatchObject({
+    home: { placeId: f.place },
+  });
+  // 二人で離れた場所へ移ったあと、相手だけがセッションを抜ける。
+  await f.move(0, f.far);
+  await f.move(1, f.far);
+  await giveTurn(f, 0);
+  await f.send(0, { command: "finish" });
+  await access.botPlay.tickNpcs(f.world);
+  expect(offered.at(-1)).toContain("return_home");
+  const context = f.store.context(f.graph);
+  expect(await directPlaces(context, f.npc)).toEqual([f.place]);
+  // ホームに着いたあとは、一人でも帰る判断を求めない。
+  const calls = f.calls.mock.calls.length;
+  await access.botPlay.tickNpcs(f.world);
+  await access.botPlay.tickNpcs(f.world);
+  expect(f.calls.mock.calls.length).toBe(calls);
+});
+
+test("管理編集でホームを設定したNPCは、同行中やホームがないときは一人でも判断せず、残ると決めたら次のきっかけまで判断を求め直さない", async () => {
+  const f = await serverNpcScene();
+  const offered = recordNpcChoices(f, () => ({
+    operation: "pass_turn",
+    args: {},
+  }));
+  const db = isolated.databases.postgres;
+  // ホームが無ければ、相手が抜けても判断しない。
+  await f.send(0, { command: "finish" });
+  await access.botPlay.tickNpcs(f.world);
+  expect(offered).toEqual([]);
+
+  const script = randomUUID();
+  await auth.operations.execute(
+    (await auth.person()).id,
+    randomUUID(),
+    {
+      operation: "worlds.edit",
+      worldId: f.world,
+      reason: "隔離試験でNPCのホームを設定する",
+      at: 0,
+      dependencies: [],
+      changes: {
+        nodes: [{ kind: "script", id: script, text: "離れた場所" }],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "status",
+            role: "content",
+            text: "respawn-home",
+            source: f.npc,
+            target: script,
+            period: { from: 0 },
+          },
+          {
+            id: randomUUID(),
+            kind: "status",
+            role: "about",
+            text: "direct-place",
+            source: script,
+            target: f.far,
+            period: { from: 0 },
+          },
+        ],
+        revisions: [],
+        endEdges: [],
+      },
+    } as unknown as z.infer<typeof Operation>,
+    { players: access.players },
+  );
+  expect(await access.botPlay.status(f.world, f.npc)).toMatchObject({
+    home: { placeId: f.far },
+  });
+
+  // 同行中のNPCは、ホームを離れて一人になっても判断しない。
+  await db.query(
+    "INSERT INTO bot_companion(world_id,npc_id,actor_id,mode) VALUES($1,$2,$3,'wait')",
+    [f.world, f.npc, randomUUID()],
+  );
+  await f.send(0, { command: "start" });
+  await f.send(0, { command: "contact", targetId: f.npc });
+  await f.send(0, { command: "finish" });
+  await access.botPlay.tickNpcs(f.world);
+  expect(offered).toEqual([]);
+
+  await db.query("DELETE FROM bot_companion WHERE world_id=$1", [f.world]);
+  await f.send(0, { command: "start" });
+  await f.send(0, { command: "contact", targetId: f.npc });
+  await f.send(0, { command: "finish" });
+  const steps = async () =>
+    (
+      await db.query(
+        "SELECT 1 FROM npc_task_step WHERE world_id=$1 AND actor_id=$2",
+        [f.world, f.npc],
+      )
+    ).rowCount;
+  await access.botPlay.tickNpcs(f.world);
+  const decided = await steps();
+  for (let i = 0; i < 3; i++) await access.botPlay.tickNpcs(f.world);
+  expect(offered).toHaveLength(1);
+  expect(offered[0]).toContain("return_home");
+  expect(await steps()).toBe(decided);
+  expect(await directPlaces(f.store.context(f.graph), f.npc)).toEqual([
+    f.place,
+  ]);
+});
 
 test("サーバー担当NPCは同じ手番で選択の失敗が3回続くと手番を渡す", async () => {
   const f = await serverNpcScene();

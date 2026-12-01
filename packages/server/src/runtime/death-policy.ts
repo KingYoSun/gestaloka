@@ -80,6 +80,40 @@ export async function respawnHomePlace(context: WorldContext, actor: string) {
   return place?.kind === "existence" ? place : undefined;
 }
 
+// ホームの記述と、その場所への関係。確定時には respawnHomeActor に本人を渡す。
+export function homeChange(
+  request: string,
+  actor: string,
+  place: { id: string; text: string },
+  at: number,
+): Pick<Change, "nodes" | "edges"> {
+  const script = derivedId(`${request}:${respawnHome}`);
+  const period = { from: at };
+  return {
+    nodes: [{ id: script, kind: "script", text: place.text, viewers: [] }],
+    edges: [
+      {
+        id: derivedId(`${script}:content`),
+        kind: "status",
+        role: "content",
+        text: respawnHome,
+        source: actor,
+        target: script,
+        period,
+      },
+      {
+        id: derivedId(`${script}:about`),
+        kind: "status",
+        role: "about",
+        text: "direct-place",
+        source: script,
+        target: place.id,
+        period,
+      },
+    ],
+  };
+}
+
 export async function setRespawnHome(
   store: WorldStore,
   context: WorldContext,
@@ -101,34 +135,13 @@ export async function setRespawnHome(
   const place = placeId && (await context.node(placeId));
   if (!place || place.kind !== "existence") return;
   const records = await homeRecords(context, actor);
-  const period = { from: at };
   const changes: Change = {
-    nodes: [{ id: script, kind: "script", text: place.text, viewers: [] }],
+    ...homeChange(request, actor, place, at),
     revisions: [],
     endEdges: records.flatMap(({ edge, about }) => [
       edge.id,
       ...about.map((relation) => relation.id),
     ]),
-    edges: [
-      {
-        id: derivedId(`${script}:content`),
-        kind: "status",
-        role: "content",
-        text: respawnHome,
-        source: actor,
-        target: script,
-        period,
-      },
-      {
-        id: derivedId(`${script}:about`),
-        kind: "status",
-        role: "about",
-        text: "direct-place",
-        source: script,
-        target: place.id,
-        period,
-      },
-    ],
   };
   await commitPlayChange(
     store,
