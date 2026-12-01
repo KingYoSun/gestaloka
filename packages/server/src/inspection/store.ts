@@ -13,6 +13,7 @@ import { canonical } from "../llm/prompt.js";
 import { AccessError } from "../http/access.js";
 import { measure } from "./measure.js";
 import { setupInitialPresentations } from "./record.js";
+import { defineSchema } from "../schema.js";
 
 type Database = Pick<pg.Pool, "query">;
 export const digest = (v: unknown) =>
@@ -20,7 +21,9 @@ export const digest = (v: unknown) =>
 export class InspectionStore {
   static async setup(db: Database) {
     await setupInitialPresentations(db);
-    await db.query(`CREATE TABLE IF NOT EXISTS inspection_manifest(id text PRIMARY KEY,world_id uuid NOT NULL,actor_id uuid NOT NULL,user_id uuid,captured_at timestamptz NOT NULL DEFAULT now(),data jsonb NOT NULL,measurement jsonb NOT NULL);
+    await defineSchema(
+      db,
+      `CREATE TABLE IF NOT EXISTS inspection_manifest(id text PRIMARY KEY,world_id uuid NOT NULL,actor_id uuid NOT NULL,user_id uuid,captured_at timestamptz NOT NULL DEFAULT now(),data jsonb NOT NULL,measurement jsonb NOT NULL);
       CREATE TABLE IF NOT EXISTS inspection_weights(version text PRIMARY KEY,definition jsonb NOT NULL);
       CREATE INDEX IF NOT EXISTS inspection_manifest_history ON inspection_manifest(world_id,captured_at,id);
       CREATE TABLE IF NOT EXISTS inspection_evidence(manifest_id text NOT NULL REFERENCES inspection_manifest(id) ON DELETE CASCADE,position integer NOT NULL,value jsonb NOT NULL,PRIMARY KEY(manifest_id,position));
@@ -28,7 +31,8 @@ export class InspectionStore {
       ALTER TABLE inspection_evaluation ADD COLUMN IF NOT EXISTS lease_until timestamptz;
       CREATE TABLE IF NOT EXISTS inspection_schedule(world_id uuid PRIMARY KEY,version integer NOT NULL,configuration jsonb NOT NULL,updated_at timestamptz NOT NULL DEFAULT now());
       CREATE TABLE IF NOT EXISTS inspection_batch(id uuid PRIMARY KEY,world_id uuid NOT NULL,configuration_version integer NOT NULL,configuration jsonb NOT NULL,at timestamptz NOT NULL,targets jsonb NOT NULL,status text NOT NULL DEFAULT 'queued',result jsonb);
-      CREATE INDEX IF NOT EXISTS inspection_batch_world ON inspection_batch(world_id,at,id);`);
+      CREATE INDEX IF NOT EXISTS inspection_batch_world ON inspection_batch(world_id,at,id);`,
+    );
     await db.query(
       "CREATE TABLE IF NOT EXISTS inspection_checkpoint(world_id uuid NOT NULL,scene_id uuid NOT NULL,configuration_version integer NOT NULL,revision bigint NOT NULL,PRIMARY KEY(world_id,scene_id,configuration_version))",
     );

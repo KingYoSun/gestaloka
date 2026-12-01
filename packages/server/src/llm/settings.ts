@@ -7,6 +7,7 @@ import {
 } from "@gestaloka/contracts";
 import type { z } from "zod";
 import { settings, llmApiKey } from "./config.js";
+import { defineSchema } from "../schema.js";
 
 type Configuration = z.infer<typeof ModelConfiguration>;
 type Provider = z.infer<typeof ModelProvider>;
@@ -34,10 +35,13 @@ export class ModelSettings {
     readonly transport: typeof fetch = fetch,
   ) {}
   static async setup(db: Database) {
-    await db.query(`CREATE TABLE IF NOT EXISTS llm_settings(version integer PRIMARY KEY,configuration jsonb NOT NULL,updated_by uuid,updated_at timestamptz NOT NULL DEFAULT now());
+    await defineSchema(
+      db,
+      `CREATE TABLE IF NOT EXISTS llm_settings(version integer PRIMARY KEY,configuration jsonb NOT NULL,updated_by uuid,updated_at timestamptz NOT NULL DEFAULT now());
       CREATE TABLE IF NOT EXISTS llm_credential(provider text PRIMARY KEY,cipher text NOT NULL,version integer NOT NULL DEFAULT 1,updated_by uuid,updated_at timestamptz NOT NULL DEFAULT now());
       CREATE TABLE IF NOT EXISTS llm_response_settings(id uuid PRIMARY KEY,version integer NOT NULL REFERENCES llm_settings(version));
-      ALTER TABLE llm_response_settings ADD COLUMN IF NOT EXISTS billing_version integer NOT NULL DEFAULT 1;`);
+      ALTER TABLE llm_response_settings ADD COLUMN IF NOT EXISTS billing_version integer NOT NULL DEFAULT 1;`,
+    );
   }
   static environment(
     config: Configuration,

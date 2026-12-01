@@ -17,6 +17,7 @@ import type { Session } from "./bot-play.js";
 import type { Appearance } from "@gestaloka/contracts";
 import { commitPlayChange, directChangeScope } from "./play-change-scope.js";
 import { operatorDecision } from "./operator-decision.js";
+import { defineSchema } from "../schema.js";
 
 export type PromotionProfile = {
   description: string;
@@ -37,7 +38,9 @@ export class PlayerTools {
     readonly now = () => new Date(),
   ) {}
   static async setup(db: Db) {
-    await db.query(`CREATE TABLE IF NOT EXISTS player_report_policy (
+    await defineSchema(
+      db,
+      `CREATE TABLE IF NOT EXISTS player_report_policy (
       singleton boolean PRIMARY KEY CHECK(singleton),daily_limit bigint NOT NULL DEFAULT 10 CHECK(daily_limit>0),
       turns_per_report bigint NOT NULL DEFAULT 3 CHECK(turns_per_report>0),max_characters bigint NOT NULL DEFAULT 1200 CHECK(max_characters>0),
       version integer NOT NULL DEFAULT 1,updated_by uuid,updated_at timestamptz NOT NULL DEFAULT now());
@@ -70,7 +73,8 @@ export class PlayerTools {
       ALTER TABLE creation_policy ADD COLUMN IF NOT EXISTS shown boolean NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS fumble_criteria text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS skill_criteria text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS explore_criteria text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS dice jsonb;
       CREATE UNIQUE INDEX IF NOT EXISTS npc_promotion_active ON npc_promotion(world_id,source_request_id,npc_index) WHERE state<>'rejected';
       CREATE INDEX IF NOT EXISTS npc_promotion_world_time ON npc_promotion(world_id,created_at,id);
-      CREATE INDEX IF NOT EXISTS npc_promotion_actor_time ON npc_promotion(world_id,actor_id,created_at,id);`);
+      CREATE INDEX IF NOT EXISTS npc_promotion_actor_time ON npc_promotion(world_id,actor_id,created_at,id);`,
+    );
   }
   #day(now = this.now()) {
     return new Date(now.getTime() + 9 * 3600000).toISOString().slice(0, 10);

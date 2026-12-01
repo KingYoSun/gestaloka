@@ -34,6 +34,7 @@ import {
   type WorldContext,
   type WorldStore,
 } from "../world/store.js";
+import { defineSchema } from "../schema.js";
 
 type Db = Pick<pg.Pool, "query">;
 type World = { id: string; at: number };
@@ -158,7 +159,9 @@ export class PlayApplications {
   ) {}
 
   async setup() {
-    await this.pool.query(`CREATE TABLE IF NOT EXISTS play_application (
+    await defineSchema(
+      this.pool,
+      `CREATE TABLE IF NOT EXISTS play_application (
       id uuid PRIMARY KEY REFERENCES bot_request(id),
       world_id uuid NOT NULL REFERENCES world_construction(id),
       sender uuid NOT NULL, recipients uuid[] NOT NULL DEFAULT '{}',
@@ -168,7 +171,8 @@ export class PlayApplications {
     CREATE INDEX IF NOT EXISTS play_application_sender ON play_application(world_id,sender) WHERE result IS NULL;
     CREATE INDEX IF NOT EXISTS play_application_recipients ON play_application USING gin(recipients) WHERE result IS NULL;
     CREATE INDEX IF NOT EXISTS play_application_place ON play_application(world_id,place) WHERE result IS NULL;
-    CREATE INDEX IF NOT EXISTS play_application_deadline ON play_application(deadline) WHERE result IS NULL;`);
+    CREATE INDEX IF NOT EXISTS play_application_deadline ON play_application(deadline) WHERE result IS NULL;`,
+    );
   }
 
   async notice(

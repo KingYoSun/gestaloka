@@ -2,6 +2,7 @@ import type pg from "pg";
 import type { WorldStore } from "../world/store.js";
 import { type SceneBackground, type RecordedSceneEvent } from "./scene-data.js";
 import type { SceneRow } from "./scene.js";
+import { defineSchema } from "../schema.js";
 
 type Db = Pick<pg.Pool, "query">;
 export type SceneDraft = {
@@ -32,7 +33,9 @@ export class SceneSessions {
     readonly store: WorldStore,
   ) {}
   async setup() {
-    await this.pool.query(`CREATE TABLE IF NOT EXISTS world_scene_session (
+    await defineSchema(
+      this.pool,
+      `CREATE TABLE IF NOT EXISTS world_scene_session (
       id uuid NOT NULL,actor_id uuid NOT NULL,world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
       current_id uuid NOT NULL REFERENCES world_scene(id) ON DELETE CASCADE,closed boolean NOT NULL DEFAULT false,
       opening jsonb,result jsonb,event_offset integer NOT NULL DEFAULT 0,action_offset integer NOT NULL DEFAULT 0,
@@ -49,7 +52,8 @@ export class SceneSessions {
       CREATE TABLE IF NOT EXISTS world_scene_dependency (
       child_id uuid NOT NULL REFERENCES world_scene(id) ON DELETE CASCADE,
       parent_id uuid NOT NULL REFERENCES world_scene(id) ON DELETE CASCADE,PRIMARY KEY(child_id,parent_id));
-      CREATE INDEX IF NOT EXISTS world_scene_dependency_parent ON world_scene_dependency(parent_id);`);
+      CREATE INDEX IF NOT EXISTS world_scene_dependency_parent ON world_scene_dependency(parent_id);`,
+    );
   }
   async get(id: string, actor: string, db: Db = this.pool) {
     return (

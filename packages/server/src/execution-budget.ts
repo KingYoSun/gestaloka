@@ -3,6 +3,7 @@ import { McpOrigin } from "./http/mcp-origin.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type pg from "pg";
 import { RuntimeControl, type Authority } from "./runtime/control.js";
+import { defineSchema } from "./schema.js";
 
 const scope = new AsyncLocalStorage<{
   pool: pg.Pool;
@@ -20,12 +21,15 @@ export class ExecutionBudget {
   static async setup(pool: Pick<pg.Pool, "query">) {
     await RuntimeControl.setup(pool);
     await RuntimeExecutions.setup(pool);
-    await pool.query(`CREATE TABLE IF NOT EXISTS execution_budget (
+    await defineSchema(
+      pool,
+      `CREATE TABLE IF NOT EXISTS execution_budget (
       id uuid PRIMARY KEY, llm_used integer NOT NULL DEFAULT 0,llm_limit integer NOT NULL DEFAULT 64);
       CREATE TABLE IF NOT EXISTS response_call_policy(singleton boolean PRIMARY KEY CHECK(singleton),
       calls integer NOT NULL DEFAULT 64,version integer NOT NULL DEFAULT 1,updated_by uuid,updated_at timestamptz NOT NULL DEFAULT now());
       ALTER TABLE execution_budget ADD COLUMN IF NOT EXISTS user_id uuid, ADD COLUMN IF NOT EXISTS authority jsonb;
-      INSERT INTO response_call_policy(singleton) VALUES(true) ON CONFLICT DO NOTHING;`);
+      INSERT INTO response_call_policy(singleton) VALUES(true) ON CONFLICT DO NOTHING;`,
+    );
   }
 
   static async run<T>(

@@ -76,8 +76,8 @@ if (action === "init") {
       "chown -R 1000:1000 /configuration/ory && chmod -R go-rwx /configuration/ory && chmod 755 /configuration/init && chmod 644 /configuration/init/*",
     );
   };
-  const update = (...services) =>
-    compose(
+  const update = async (...services) => {
+    await compose(
       "--profile",
       "api-handoff",
       "up",
@@ -89,6 +89,19 @@ if (action === "init") {
       "120",
       ...services,
     );
+    if (!services.includes("worker")) return;
+    // 起動中に落ちたワーカーは再起動の方針で立ち上がり直すので、待ち終えた後の再起動回数で見分ける。
+    const id = (await compose("ps", "-q", "worker")).toString().trim();
+    const restarts = (
+      await command(["inspect", "--format", "{{.RestartCount}}", id])
+    )
+      .toString()
+      .trim();
+    if (restarts !== "0")
+      throw new Error(
+        `ワーカーが起動中に${restarts}回再起動しました。ワーカーのログを確認してください。`,
+      );
+  };
   switch (action) {
     case "sync":
       await command([

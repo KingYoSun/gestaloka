@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type pg from "pg";
 import { z } from "zod";
 import { ModelLimit, ModelLimitName } from "@gestaloka/contracts";
+import { defineSchema } from "../schema.js";
 
 const Limits = z.record(ModelLimitName, ModelLimit);
 type Usage = { key: string; sent: () => void; used: (tokens: number) => void };
@@ -17,10 +18,13 @@ export class ModelLimits {
     this.limits = Limits.parse(JSON.parse(json));
   }
   static async setup(pool: pg.Pool) {
-    await pool.query(`CREATE TABLE IF NOT EXISTS llm_model_use (
+    await defineSchema(
+      pool,
+      `CREATE TABLE IF NOT EXISTS llm_model_use (
       id uuid PRIMARY KEY,scope text NOT NULL,tokens bigint NOT NULL,
       created_at timestamptz NOT NULL DEFAULT clock_timestamp(),active_until timestamptz);
-      CREATE INDEX IF NOT EXISTS llm_model_use_scope ON llm_model_use(scope,created_at);`);
+      CREATE INDEX IF NOT EXISTS llm_model_use_scope ON llm_model_use(scope,created_at);`,
+    );
     await pool.query(`CREATE TABLE IF NOT EXISTS llm_model_policy (
       name text PRIMARY KEY,limits jsonb,version integer NOT NULL DEFAULT 1,
       updated_by uuid,updated_at timestamptz NOT NULL DEFAULT now());`);

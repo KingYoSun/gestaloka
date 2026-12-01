@@ -12,6 +12,7 @@ import { sceneAnchors, sceneId } from "../runtime/scene-data.js";
 import { canonical } from "../llm/prompt.js";
 import { createHash } from "node:crypto";
 import type { WorldStore, WorldNode, WorldEdge } from "../world/store.js";
+import { defineSchema } from "../schema.js";
 
 export function canonicalInformation(
   value: WorldNode | WorldEdge,
@@ -85,8 +86,11 @@ export async function captureSceneInformation(
 }
 
 export async function setupInitialPresentations(db: Pick<pg.Pool, "query">) {
-  await db.query(`CREATE TABLE IF NOT EXISTS player_initial_presentation(id uuid PRIMARY KEY,construction_id uuid NOT NULL,actor_id uuid NOT NULL,user_id uuid,provided_at timestamptz NOT NULL,data jsonb NOT NULL);
-    CREATE INDEX IF NOT EXISTS player_initial_presentation_actor ON player_initial_presentation(construction_id,actor_id,user_id,provided_at,id);`);
+  await defineSchema(
+    db,
+    `CREATE TABLE IF NOT EXISTS player_initial_presentation(id uuid PRIMARY KEY,construction_id uuid NOT NULL,actor_id uuid NOT NULL,user_id uuid,provided_at timestamptz NOT NULL,data jsonb NOT NULL);
+    CREATE INDEX IF NOT EXISTS player_initial_presentation_actor ON player_initial_presentation(construction_id,actor_id,user_id,provided_at,id);`,
+  );
 }
 export async function recordInitialPresentation(
   db: Pick<pg.Pool, "query">,

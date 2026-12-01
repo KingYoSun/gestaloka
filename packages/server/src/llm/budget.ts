@@ -3,6 +3,7 @@ import { z } from "zod";
 import { ExecutionBudget, ExecutionLimit } from "../execution-budget.js";
 import { ModelLimits } from "./limits.js";
 import { WorldBudget } from "./world-budget.js";
+import { defineSchema } from "../schema.js";
 
 export const NANO_USD = 1_000_000_000;
 export class BudgetUnavailable extends Error {}
@@ -80,18 +81,22 @@ export class BudgetLedger {
   async setup() {
     await ExecutionBudget.setup(this.pool);
     await this.modelLimits.setup();
-    await this.pool.query(`CREATE TABLE IF NOT EXISTS llm_budget (
+    await defineSchema(
+      this.pool,
+      `CREATE TABLE IF NOT EXISTS llm_budget (
       id text PRIMARY KEY, limit_nano bigint NOT NULL, used_nano bigint NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS llm_call (
       id uuid PRIMARY KEY, budget_id text NOT NULL REFERENCES llm_budget(id), hash text NOT NULL,
       reserved_nano bigint NOT NULL, charged_nano bigint, request jsonb NOT NULL,
       response jsonb, state text NOT NULL DEFAULT 'pending', elapsed_ms integer,
-      created_at timestamptz NOT NULL DEFAULT now());`);
+      created_at timestamptz NOT NULL DEFAULT now());`,
+    );
     await this.pool.query(
       "ALTER TABLE llm_budget ALTER COLUMN limit_nano DROP NOT NULL",
     );
-    await this.pool
-      .query(`ALTER TABLE llm_call ADD COLUMN IF NOT EXISTS world_id uuid;
+    await defineSchema(
+      this.pool,
+      `ALTER TABLE llm_call ADD COLUMN IF NOT EXISTS world_id uuid;
       ALTER TABLE llm_call ADD COLUMN IF NOT EXISTS user_id uuid,
         ADD COLUMN IF NOT EXISTS response_id uuid, ADD COLUMN IF NOT EXISTS operation_id uuid,
         ADD COLUMN IF NOT EXISTS delivery text NOT NULL DEFAULT 'unknown';
@@ -101,7 +106,8 @@ export class BudgetLedger {
       CREATE INDEX IF NOT EXISTS llm_call_response ON llm_call(response_id,created_at,id);
       CREATE INDEX IF NOT EXISTS llm_call_material_selection ON llm_call(response_id)
         WHERE request->>'role'='world-judgment-materials';
-      CREATE INDEX IF NOT EXISTS llm_call_world ON llm_call(world_id,created_at);`);
+      CREATE INDEX IF NOT EXISTS llm_call_world ON llm_call(world_id,created_at);`,
+    );
     await this.pool.query(`CREATE TABLE IF NOT EXISTS llm_prompt_cache(
       key text PRIMARY KEY,call_id uuid NOT NULL,name text,expires_at timestamptz,
       tokens integer);`);

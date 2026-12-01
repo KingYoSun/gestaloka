@@ -4,6 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type pg from "pg";
 import { McpOrigin, type McpPermission } from "../http/mcp-origin.js";
 import { RuntimeStopped } from "./control.js";
+import { defineSchema } from "../schema.js";
 
 type Kind = "construction" | "scene" | "join";
 const scope = new AsyncLocalStorage<{
@@ -13,13 +14,16 @@ const scope = new AsyncLocalStorage<{
 }>();
 export class RuntimeExecutions {
   static async setup(db: Pick<pg.Pool, "query">) {
-    await db.query(`CREATE TABLE IF NOT EXISTS runtime_execution(
+    await defineSchema(
+      db,
+      `CREATE TABLE IF NOT EXISTS runtime_execution(
       kind text NOT NULL,id uuid NOT NULL,token uuid NOT NULL,job_id uuid,state text NOT NULL,
       deliveries integer NOT NULL DEFAULT 1,started_at timestamptz NOT NULL DEFAULT now(),finished_at timestamptz,
       response_id uuid,operation_id uuid,world_id uuid,user_id uuid,error_code text,PRIMARY KEY(kind,id));
       CREATE INDEX IF NOT EXISTS runtime_execution_active ON runtime_execution(state,job_id);
       CREATE TABLE IF NOT EXISTS runtime_metric(at timestamptz PRIMARY KEY,completed bigint NOT NULL DEFAULT 0,
-      failed bigint NOT NULL DEFAULT 0,latency_ms bigint NOT NULL DEFAULT 0);`);
+      failed bigint NOT NULL DEFAULT 0,latency_ms bigint NOT NULL DEFAULT 0);`,
+    );
   }
   static async run<T>(
     pool: pg.Pool,

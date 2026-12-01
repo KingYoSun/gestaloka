@@ -8,6 +8,7 @@ import {
   terms,
   privacy,
 } from "./legal.js";
+import { defineSchema } from "../schema.js";
 
 const Session = z.object({
   id: z.uuid(),
@@ -44,7 +45,9 @@ export class OryIdentity {
   ) {}
 
   async setup() {
-    await this.pool.query(`CREATE TABLE IF NOT EXISTS app_identity (
+    await defineSchema(
+      this.pool,
+      `CREATE TABLE IF NOT EXISTS app_identity (
       id uuid PRIMARY KEY, ory_id uuid UNIQUE NOT NULL,
       created_at timestamptz NOT NULL DEFAULT now());
       CREATE TABLE IF NOT EXISTS app_legal_edition (
@@ -56,7 +59,8 @@ export class OryIdentity {
       CREATE TABLE IF NOT EXISTS app_legal_registration (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(), flow_id uuid,
         version text NOT NULL, accepted_at timestamptz NOT NULL DEFAULT now());
-      CREATE INDEX IF NOT EXISTS app_legal_registration_time ON app_legal_registration(accepted_at)`);
+      CREATE INDEX IF NOT EXISTS app_legal_registration_time ON app_legal_registration(accepted_at)`,
+    );
     if (legalConfigured)
       await this.pool.query(
         "INSERT INTO app_legal_edition(version,effective_on,terms,privacy) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",

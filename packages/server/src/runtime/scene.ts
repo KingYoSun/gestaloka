@@ -24,6 +24,7 @@ import {
   type SceneEnding,
   type SceneSources,
 } from "./scene-data.js";
+import { defineSchema } from "../schema.js";
 type Narrative = {
   text: string;
   information?: z.infer<typeof InformationReference>[];
@@ -159,11 +160,14 @@ export class WorldScenes {
     return this.construction.agent;
   }
   async setup() {
-    await this.pool.query(`CREATE TABLE IF NOT EXISTS world_scene (
+    await defineSchema(
+      this.pool,
+      `CREATE TABLE IF NOT EXISTS world_scene (
       id uuid PRIMARY KEY, construction_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
       actor_id uuid NOT NULL,state text NOT NULL,data jsonb NOT NULL,claim uuid,
       created_at timestamptz NOT NULL DEFAULT now());
-      CREATE INDEX IF NOT EXISTS world_scene_latest ON world_scene(construction_id,created_at DESC,id DESC);`);
+      CREATE INDEX IF NOT EXISTS world_scene_latest ON world_scene(construction_id,created_at DESC,id DESC);`,
+    );
     await this.pool.query(
       "CREATE INDEX IF NOT EXISTS world_scene_actor_latest ON world_scene(construction_id,actor_id,created_at DESC,id DESC)",
     );
@@ -183,11 +187,14 @@ export class WorldScenes {
       expireInSeconds: 900,
       heartbeatSeconds: 30,
     });
-    await this.pool.query(`CREATE TABLE IF NOT EXISTS world_npc_scene (
+    await defineSchema(
+      this.pool,
+      `CREATE TABLE IF NOT EXISTS world_npc_scene (
       session_id uuid NOT NULL,actor_id uuid NOT NULL,scene_id uuid NOT NULL REFERENCES world_scene(id) ON DELETE CASCADE,
       event_start integer NOT NULL DEFAULT 0,choice_start integer NOT NULL DEFAULT 0,include_opening boolean NOT NULL DEFAULT true,
       event_end integer,choice_end integer,handled boolean NOT NULL DEFAULT false,PRIMARY KEY(session_id,actor_id,scene_id));
-      CREATE INDEX IF NOT EXISTS world_npc_scene_by_scene ON world_npc_scene(scene_id);`);
+      CREATE INDEX IF NOT EXISTS world_npc_scene_by_scene ON world_npc_scene(scene_id);`,
+    );
     await this.shared.setup();
   }
   async latest(
