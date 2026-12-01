@@ -5845,7 +5845,7 @@ test("インスタントNPCは公開行動なしで手番を終え、その後�
   );
 });
 
-// ADR-111: 出現個体の手番も、選んだ行動と判定を一度だけ決めて保存する。
+// ADR-114: 出現個体の手番も、選んだ行動と判定を一度だけ決めて保存する。
 test("出現個体の手番が確定前に中断しても、選んだ行動を決め直さず同じ内容で確定する", async () => {
   const f = await fixture(1);
   const source = randomUUID();
@@ -8713,7 +8713,7 @@ async function conditionalFixture() {
   return f;
 }
 
-// ADR-111: 計画の保存後は決め直さない。確定できなくなった計画は捨てて、全体を決め直す。
+// ADR-114: 計画の保存後は決め直さない。確定できなくなった計画は捨てて、全体を決め直す。
 test.each([
   { title: "保存した計画で確定する", mode: "same" },
   {
@@ -8809,7 +8809,7 @@ test.each([
   },
 );
 
-// ADR-111: 手番が終わったら、残っている申請を種類によらず精算する。
+// ADR-114: 手番が終わったら、残っている申請を種類によらず精算する。
 test.each([
   { title: "確定記録がなければ取り消してSPを戻す", committed: false },
   { title: "確定記録があれば結果だけを保存する", committed: true },
@@ -16206,6 +16206,28 @@ test("到着処理を待っている間も期限処理とNPC手番を進める",
   }
 });
 
+test("NPCの手番の完了を待たずに期限処理を呼ぶ", async () => {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const play = {
+    deliverArrivals: vi.fn(async () => {}),
+    expire: vi.fn(async () => {}),
+    tickNpcs: vi.fn(() => pending),
+  };
+  const stop = await startPlayLoop(play);
+  try {
+    await vi.waitFor(() => expect(play.expire).toHaveBeenCalledTimes(2), {
+      timeout: 5000,
+    });
+    expect(play.tickNpcs).toHaveBeenCalledOnce();
+  } finally {
+    release();
+    await stop();
+  }
+});
+
 test.each([false, true])(
   "NPCの対抗判定中のワーカー交換（待機上限超過=%s）",
   async (timeout) => {
@@ -18251,6 +18273,198 @@ test("受領と離席から戻った手番には無操作の期限を数え直�
   });
 });
 
+// ADR-112: 手番の上限時間は、手番が進まない原因を見ない。
+test.each([
+  { holder: "プレイヤー", bot: false, limit: 1800000 },
+  { holder: "外部bot担当NPC", bot: true, limit: 600000 },
+])(
+  "操作を続ける$holderの手番も、在席中の同席者が待っていれば上限時間で終わる",
+  async ({ bot, limit }) => {
+    const start = Date.now();
+    let elapsed = 0;
+    const play = access.botPlay;
+    vi.spyOn(play, "now").mockImplementation(() => new Date(start + elapsed));
+    const f = await fixture(2);
+    if (bot) await setNpc(f, 0, "bot");
+    await f.send(1, { command: "contact", targetId: f.actors[0] });
+    const cursor = (await play.turnFeed(f.world, f.actors[1]!, "0")).cursor;
+    // 無操作の期限（10分）より短い間隔で操作を続ける。
+    for (elapsed = 300000; elapsed < limit; elapsed += 300000) {
+      await f.send(0, { command: "say", text: "まだ続ける" });
+      await f.status(1);
+    }
+    elapsed = limit - 1;
+    expect(await f.status(1)).toMatchObject({ turn: 1, actorId: f.actors[0] });
+    elapsed = limit;
+    await expect(
+      f.send(0, { command: "say", text: "期限後の操作" }),
+    ).rejects.toMatchObject({
+      code: "TURN_REQUIRED",
+      message: expect.stringContaining("上限時間"),
+    });
+    expect(await f.status(1)).toMatchObject({ turn: 2, actorId: f.actors[1] });
+    expect(
+      (await play.turnFeed(f.world, f.actors[1]!, cursor)).updates.map(
+        (row) => row.transition,
+      ),
+    ).toMatchObject([
+      {
+        type: "turn-skipped",
+        turn: 1,
+        message: expect.stringContaining("上限時間"),
+      },
+    ]);
+  },
+);
+
+test("動かないサーバー担当NPCの手番は、待つ人がいなければ残り、合流から5分で管理操作から進められる", async () => {
+  const play = access.botPlay,
+    db = isolated.databases.postgres;
+  const f = await fixture(2),
+    admin = await auth.person(),
+    [peer, npc] = f.actors as [string, string];
+  // 管理操作は実時刻で判定するので、期限の記録を過去へ動かして経過を表す。
+  const overdue = async () => {
+    const at = new Date(Date.now() - 1000).toISOString();
+    await db.query(
+      "UPDATE bot_session SET data=jsonb_set(data,'{turnDeadline}',to_jsonb($2::text)) WHERE id=$1",
+      [(await play.current(f.world, npc))!.id, at],
+    );
+    return at;
+  };
+  const run = (input: Record<string, unknown>) =>
+    auth.operations.execute(
+      admin.id,
+      randomUUID(),
+      input as Parameters<typeof auth.operations.execute>[2],
+      { players: access.players },
+    );
+  const listed = async () =>
+    (
+      (await run({ operation: "playSessions.list", worldId: f.world }))
+        .items as {
+        sessionId: string;
+        holder: { actorId: string };
+        deadline: string | null;
+        waiting: boolean;
+      }[]
+    ).find((s) => s.holder.actorId === npc)!;
+  const advance = (sessionId: string) =>
+    run({
+      operation: "playSessions.advance",
+      worldId: f.world,
+      sessionId,
+      reason: "上限時間を過ぎた手番を進める",
+    });
+  await run({
+    operation: "npcs.put",
+    worldId: f.world,
+    actorId: npc,
+    controller: "server",
+    reason: "隔離試験の担当を切り替える",
+  });
+  await play.expire(f.world);
+  const past = await overdue();
+  await play.expire(f.world);
+  expect(await listed()).toMatchObject({ deadline: past, waiting: false });
+  expect((await play.current(f.world, npc))!.data.number).toBe(1);
+
+  const joined = Date.now();
+  await f.send(0, { command: "contact", targetId: npc });
+  const session = await listed();
+  expect(session.waiting).toBe(true);
+  expect(Date.parse(session.deadline!)).toBeGreaterThanOrEqual(joined + 300000);
+  await play.expire(f.world);
+  expect(await f.status(0)).toMatchObject({ turn: 1, actorId: npc });
+  await expect(advance(session.sessionId)).rejects.toMatchObject({
+    code: "SESSION_NOT_STALLED",
+  });
+  await overdue();
+  expect((await advance(session.sessionId)).session).toMatchObject({
+    turn: 2,
+    holder: { actorId: peer },
+  });
+  expect(f.calls).not.toHaveBeenCalled();
+});
+
+test.each([
+  { recorded: true, counted: 0 },
+  { recorded: false, counted: 600000 },
+])(
+  "動かない出現個体の手番は5分で次へ渡り、期限の記録がなければ最初の期限処理から数える（記録=$recorded）",
+  async ({ recorded, counted }) => {
+    const start = Date.now();
+    let elapsed = 0;
+    const play = access.botPlay;
+    vi.spyOn(play, "now").mockImplementation(() => new Date(start + elapsed));
+    const f = await fixture(2),
+      source = randomUUID();
+    await f.send(1, { command: "contact", targetId: f.actors[0] });
+    f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+    await f.send(0, {
+      command: "say",
+      requestId: source,
+      text: "鳥が飛んできた",
+      instantNpcs: ["鳥"],
+    });
+    await f.send(0, { command: "end-turn" });
+    const bird = derivedId(source + ":manual:0");
+    const { sessionId } = await f.send(1, { command: "end-turn" });
+    if (!recorded)
+      await isolated.databases.postgres.query(
+        "UPDATE bot_session SET data=data-'turnDeadline' WHERE id=$1",
+        [sessionId],
+      );
+    elapsed = counted;
+    for (const i of [0, 1]) await f.status(i);
+    elapsed = counted + 299999;
+    await play.expire(f.world);
+    expect(await f.status(0)).toMatchObject({ turn: 3, actorId: bird });
+    elapsed++;
+    await play.expire(f.world);
+    expect(await f.status(0)).toMatchObject({ turn: 4, actorId: f.actors[0] });
+  },
+);
+
+test("受領中の手番には上限時間を当てず、受領が決着した時刻から数え直す", async () => {
+  const start = Date.now();
+  let elapsed = 0;
+  const play = access.botPlay;
+  vi.spyOn(play, "now").mockImplementation(() => new Date(start + elapsed));
+  const f = await fixture(2);
+  await f.send(1, { command: "contact", targetId: f.actors[0] });
+  const memo = await f.send(0, {
+    command: "memo",
+    text: "受領判断の試験",
+    participants: [f.actors[1]],
+    dependencies: [],
+  });
+  await isolated.databases.postgres.query(
+    "UPDATE bot_session SET data=jsonb_set(data,'{turnDeadline}',to_jsonb($2::text)) WHERE id=$1",
+    [memo.sessionId, new Date(start).toISOString()],
+  );
+  elapsed = 300000;
+  await play.expire(f.world);
+  expect(await f.status(1)).toMatchObject({
+    turn: 1,
+    receiving: { applicationId: memo.applicationId },
+  });
+  await f.send(1, {
+    command: "receive",
+    applicationId: memo.applicationId,
+    accept: true,
+  });
+  await play.expire(f.world);
+  expect(await f.status(1)).toMatchObject({
+    turn: 1,
+    actorId: f.actors[0],
+    receiving: null,
+  });
+  expect((await play.current(f.world, f.actors[0]!))!.data.turnDeadline).toBe(
+    new Date(start + 2100000).toISOString(),
+  );
+});
+
 test("期限をまたいだ生成結果は同じ人物に手番が戻っても適用されない", async () => {
   const start = Date.now();
   let elapsed = 0;
@@ -18271,7 +18485,7 @@ test("期限をまたいだ生成結果は同じ人物に手番が戻っても�
     text: "期限をまたぐ発言",
     instantNpcs: ["小さな鳥"],
   };
-  // 手番が終わった時点で、実行中の申請は取り消される（ADR-111）。
+  // 手番が終わった時点で、実行中の申請は取り消される（ADR-114）。
   const cancelled = await f.send(0, input);
   expect(cancelled).toMatchObject({ state: "cancelled", spentSp: 0 });
   expect(await f.status(0)).toMatchObject({
@@ -19638,7 +19852,7 @@ describe("現場材料", () => {
     });
     const { message } = result.action as { message: string };
     expect(message.split("\n")[2]).toMatch(
-      /search --kind self.*search --kind surroundings.*他人の保管先・店の在庫.*持ち主から受け取り.*まだ誰も持っていない物.*command に apply.*action\.type に generate.*action\.plans\[\]\.operation\.type に create.*「船体」には同名の候補が複数.*IDをmaterialsに指定/,
+      /search --kind self.*search --kind surroundings.*他人の保管先・店の在庫.*持ち主から受け取り.*まだどこにもない物.*command に apply.*action\.type に generate.*action\.plans\[\]\.operation\.type に create.*「船体」には同名の候補が複数.*IDをmaterialsに指定/,
     );
     expect(message.split("\n")).toEqual([
       expect.stringContaining("「交易船」を新しく作りました"),
@@ -22745,6 +22959,31 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
   });
   expect(await f.send(0, hit)).toEqual(killed);
   expect(await count()).toBe(1);
+  // 発見物の一部を材料に使うと、使った数だけ減って残りはその場に残る。
+  const early = vi.spyOn(Date, "now").mockReturnValue(body.until! - 1);
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { ...sure, requiredMaterials: [{ id: body.id, count: 1 }] }),
+  );
+  const plucked = await f.send(0, {
+    command: "update",
+    requestId: randomUUID(),
+    text: "鳥の死体から羽をむしる",
+    operations: [
+      {
+        type: "create",
+        holder: f.actors[0],
+        label: "むしった羽",
+        basis: "死体からむしった",
+      },
+    ],
+    materials: [{ id: body.id, count: 1 }],
+    dependencies: [],
+  });
+  expect(plucked.outcome).toMatchObject({ success: true });
+  expect(await f.store.context(f.graph).node(body.id)).toMatchObject({
+    count: 1,
+  });
+  early.mockRestore();
   expect(
     (await f.store.receipt(f.graph, hit.requestId))?.changes.nodes,
   ).toContainEqual(
@@ -22864,17 +23103,27 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
   const clock = vi.spyOn(Date, "now").mockReturnValue(body.until! - 1);
   expect(await around()).toContain(body.id);
   expect(await nearby()).toContain(body.id);
-  expect((await pick(1, body.id)).items).toMatchObject([{ count: 1 }]);
   clock.mockReturnValue(body.until!);
   expect(await around()).not.toContain(body.id);
   expect(await nearby()).not.toContain(body.id);
   await expect(pick(1, body.id)).rejects.toMatchObject({
     code: "AUTHORITY_REQUIRED",
   });
+  clock.mockReturnValue(body.until! - 1);
+  // 拾った物は、作った物と読めない文で返す。
+  expect(await pick(1, body.id)).toMatchObject({
+    items: [{ count: 1 }],
+    action: {
+      message: expect.stringContaining(
+        "「鳥の死体：地面をつつく」を手元に置きました。",
+      ),
+    },
+  });
+  clock.mockReturnValue(body.until!);
   expect((await carried()).sort()).toEqual([1, 6]);
   clock.mockRestore();
 });
-test("発言で登場した個体が死亡すると、期限つきの死体がその場の発見物として残る", async () => {
+test("発言で登場した個体が死亡すると、期限つきの死体がその場の発見物として残り、拾わずに材料にできる", async () => {
   const f = await fixture(),
     source = randomUUID(),
     bear = derivedId(source + ":manual:0");
@@ -22902,6 +23151,53 @@ test("発言で登場した個体が死亡すると、期限つきの死体が�
   expect((await f.status(1)).characters).not.toContainEqual(
     expect.objectContaining({ actorId: bear }),
   );
+  // 現在地の発見物は、拾わずに材料に指定できる。期限を過ぎた死体は材料にならず、
+  // 使い切った発見物はその場から外れる。
+  const [body] = killed.appearances as { id: string; until: number }[];
+  // 説明がそのまま名前になっている個体の死体は、同じ文を重ねた呼称にしない。
+  expect((await f.store.context(f.graph).node(body!.id))?.text).toBe(
+    "クマの死体",
+  );
+  const skin = () => {
+    f.calls.mockImplementationOnce(async (id) =>
+      answer(id, { ...sure, requiredMaterials: [{ id: body!.id, count: 1 }] }),
+    );
+    return f.send(0, {
+      command: "update",
+      requestId: randomUUID(),
+      text: "クマの死体から毛皮をはぐ",
+      operations: [
+        {
+          type: "create",
+          holder: f.actors[0],
+          label: "クマの毛皮",
+          basis: "死体からはいだ",
+        },
+      ],
+      materials: [{ id: body!.id, count: 1 }],
+      dependencies: [],
+    });
+  };
+  const clock = vi.spyOn(Date, "now").mockReturnValue(body!.until);
+  expect((await skin()).outcome).toMatchObject({
+    success: false,
+    reason: "MATERIAL_SHORTAGE",
+  });
+  clock.mockReturnValue(body!.until - 1);
+  expect((await skin()).outcome).toMatchObject({
+    success: true,
+    setting: { consumes: [{ id: body!.id, count: 1 }] },
+  });
+  expect(
+    JSON.stringify(
+      (await f.send(0, { command: "search", query: { kind: "surroundings" } }))
+        .material,
+    ),
+  ).not.toContain(body!.id);
+  expect(
+    (await readBelongings(f.store.context(f.graph), f.actors[0]!)).items,
+  ).toContainEqual(expect.objectContaining({ label: "クマの毛皮" }));
+  clock.mockRestore();
 });
 test("人物への対抗行動で死亡と判定されると、対象はセッションから外れて設定された場所か最初の所在地へ移り、判定で付いた状態・期限のある状態・死亡で付いた状態が現在の状態から外れる", async () => {
   const f = await fixture(),
@@ -25214,6 +25510,35 @@ test("サーバーNPCへ示すコマンドは、この手番で断られる操�
     expect(schema).not.toContain('"pattern"');
   }
   expect((await f.status(0)).actorId).toBe(f.actors[0]);
+});
+
+test("サーバーNPCは実物を観察の申請で確かめ、同じ手番で結果を読んで続きを選ぶ", async () => {
+  const f = await serverNpcScene();
+  const finding = "石畳の継ぎ目に、細い割れが東へ伸びている。";
+  const inputs: string[] = [];
+  f.calls.mockImplementation(async (id, role, messages) => {
+    if (role !== "world-server-npc")
+      return answer(id, { ...sure, observation: finding });
+    inputs.push(String(messages[1]!.content));
+    return answer(
+      id,
+      inputs.length === 1
+        ? {
+            operation: "examine",
+            args: { targetId: f.place, text: "石畳の継ぎ目を目で追う" },
+          }
+        : { operation: "pass_turn", args: {} },
+    );
+  });
+  await access.botPlay.tickNpcs(f.world);
+  expect((await f.status(0)).actorId).toBe(f.npc);
+  await access.botPlay.tickNpcs(f.world);
+  expect(inputs).toHaveLength(2);
+  expect(JSON.parse(inputs[1]!).recentWork.at(-1)).toMatchObject({
+    thisTurn: true,
+    input: { action: { type: "observe", targetId: f.place } },
+  });
+  expect(inputs[1]).toContain(finding);
 });
 
 test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉じ、前の答えと新しい確認を区別する", async () => {

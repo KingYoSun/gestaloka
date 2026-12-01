@@ -149,6 +149,7 @@ import type { WorldConstruction } from "./construction.js";
 import {
   groundItems,
   groundPlacement,
+  groundedAt,
   appearanceAnnouncement,
   corpse,
   corpseHours,
@@ -735,6 +736,8 @@ export type Session = {
     number: number;
     turnStartedAt?: string;
     turnActivityAt: string;
+    // この時刻を過ぎ、在席中の同席者が待っていれば、手番を次へ渡す。
+    turnDeadline?: string;
     used: number;
     stealthUsed?: number;
     nextRegular?: string;
@@ -818,7 +821,7 @@ type CreationHistoryWrite = CreationAttempt & {
 type PendingCreation = {
   history: CreationHistoryWrite[];
 };
-// 確定の前に一度だけ保存する計画。再実行はこの計画から確定と後処理をやり直す（ADR-111）。
+// 確定の前に一度だけ保存する計画。再実行はこの計画から確定と後処理をやり直す（ADR-114）。
 type StoredPlan = Omit<Plan, "context"> & {
   dependencies: Dependency[];
   drawTargetId?: string;
@@ -883,6 +886,7 @@ function turnState(session: Session) {
     turn: session.data.turn,
     number: session.data.number,
     size: session.data.members.length,
+    people: session.data.members.filter((m) => !m.instant).length,
     transition: session.data.lastTransitionId,
     awayUntil: session.data.awayUntil,
     used: session.data.used,
@@ -897,6 +901,11 @@ function turnState(session: Session) {
     ]),
   };
 }
+// 保持者のほかに、在席中のプレイヤーか外部botがいるか。
+const hasWaiter = (presence: Map<string, number | null>, holder: string) =>
+  [...presence].some(
+    ([actor, offline]) => actor !== holder && offline === null,
+  );
 async function signalTurns(
   db: Db,
   world: string,
@@ -922,6 +931,13 @@ const arrivingItems = (ops: BelongingOp[]) =>
   );
 const turnReturnMs = 600000;
 const turnIdleMs = 600000;
+// 手番の上限時間（ADR-112）。保持者の種類だけで決まり、手番が進まない原因は見ない。
+const turnLimitMs = {
+  server: 300000,
+  instant: 300000,
+  bot: 600000,
+  player: 1800000,
+};
 const creationTextLimit = 1_500;
 const adjudicationLease = "interval '30 seconds'";
 function reject(code: string, message: string): never {
@@ -4513,7 +4529,7 @@ export class BotPlay {
       async () => {
         await ExecutionBudget.check();
         try {
-          // 選んだ行動と判定は一度だけ決めて保存し、再実行は保存した内容から続ける（ADR-111）。
+          // 選んだ行動と判定は一度だけ決めて保存し、再実行は保存した内容から続ける（ADR-114）。
           const committed = !!(await this.store.receipt(w.id, request));
           const stored = (
             await this.pool.query<{
@@ -5085,6 +5101,19 @@ export class BotPlay {
     }
     return session;
   }
+  // 担当のないNPCの手番は、サーバー担当NPCと同じ上限にする。
+  async #turnLimit(db: Db, session: Session) {
+    const holder = session.data.turn;
+    if (session.data.members.some((m) => m.actorId === holder && m.instant))
+      return turnLimitMs.instant;
+    const npc = (
+      await db.query<{ controller: "bot" | "server" | null }>(
+        "SELECT controller FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
+        [session.world_id, holder],
+      )
+    ).rows[0];
+    return turnLimitMs[npc ? (npc.controller ?? "server") : "player"];
+  }
   async #save(db: Db, session: Session, before: ReturnType<typeof turnState>) {
     if (
       session.data.members.length &&
@@ -5142,6 +5171,15 @@ export class BotPlay {
     if (wakeChanged) {
       session.data.wakeRevision = (session.data.wakeRevision ?? 0) + 1;
     }
+    // 上限時間は、保持者の交代・受領の決着・人物の合流から数える。出現個体の出現では数え直さない。
+    if (
+      turnChanged ||
+      before.people < after.people ||
+      !session.data.turnDeadline
+    )
+      session.data.turnDeadline = new Date(
+        this.now().getTime() + (await this.#turnLimit(db, session)),
+      ).toISOString();
     if (before.size < after.size) {
       const members = session.data.members.filter((member) => !member.instant);
       if (members.length > 1)
@@ -5382,12 +5420,13 @@ export class BotPlay {
   async #next(
     db: Db,
     session: Session,
-    reason?: "absence" | "idle" | "contact" | "team" | "companion",
+    reason?: "absence" | "idle" | "limit" | "contact" | "team" | "companion",
     departingActors: string[] = [],
     // 手番を終える人物が、次に手番を回す相手として指定した通常の同席者。
     to?: string,
   ) {
-    const skipped = reason === "absence" || reason === "idle";
+    const skipped =
+      reason === "absence" || reason === "idle" || reason === "limit";
     const d = session.data;
     const passedTo =
       to !== d.turn && d.members.some((m) => m.actorId === to && !m.instant)
@@ -5431,15 +5470,17 @@ export class BotPlay {
           ? `${turn.name}が離席中のため手番をスキップします`
           : reason === "idle"
             ? `${turn.name}の手番は操作が${turnIdleMs / 60000}分間成立しなかったため終了しました`
-            : reason === "contact"
-              ? `${turn.name}が合流したため、合流前の手番${turn.turn}を終了しました`
-              : reason === "team"
-                ? `${turn.name}がチームに合流したため、合流前の手番${turn.turn}を終了しました`
-                : `${turn.name}が手番を終了${
-                    passedTo
-                      ? `し、${(await this.#transition(db, session, passedTo, "turn-ended")).name}に手番を回`
-                      : ""
-                  }しました${publicActivity ? "" : "（公開行動なし）"}`,
+            : reason === "limit"
+              ? `${turn.name}の手番は上限時間を過ぎたため終了しました`
+              : reason === "contact"
+                ? `${turn.name}が合流したため、合流前の手番${turn.turn}を終了しました`
+                : reason === "team"
+                  ? `${turn.name}がチームに合流したため、合流前の手番${turn.turn}を終了しました`
+                  : `${turn.name}が手番を終了${
+                      passedTo
+                        ? `し、${(await this.#transition(db, session, passedTo, "turn-ended")).name}に手番を回`
+                        : ""
+                    }しました${publicActivity ? "" : "（公開行動なし）"}`,
     };
     await this.#record(db, session, {
       turn: d.number,
@@ -5450,9 +5491,12 @@ export class BotPlay {
     });
     d.entries = [];
     if (publicActivity) delete d.quiet;
-    // 離席・無操作で飛ばされた本人は、戻ったときに起こす。
+    // 離席・無操作・上限時間で飛ばされた本人は、戻ったときに起こす。
     else if (!skipped) d.quiet = [...new Set([...(d.quiet ?? []), d.turn])];
-    if ((!reason || reason === "idle") && !departingActors.length)
+    if (
+      (!reason || reason === "idle" || reason === "limit") &&
+      !departingActors.length
+    )
       await this.#separate(db, session, d.turn);
     const regular = d.members.filter(
       (m) => !m.instant && !departingActors.includes(m.actorId),
@@ -6562,7 +6606,7 @@ export class BotPlay {
     if (!d.members.length) return;
     const now = this.now();
     const before = turnState(session);
-    let idleExpired = false;
+    let expired: "idle" | "limit" | undefined;
     let changes: Change | undefined;
     let together: string[] | undefined;
     if (!r?.parallel) await beforeWrite?.();
@@ -6581,6 +6625,7 @@ export class BotPlay {
     }
     if (d.number === before.number) {
       const presence = await this.#turnPresence(db, session);
+      const waited = hasWaiter(presence, d.turn);
       if (d.parked) {
         const index = d.members.findIndex((m) => m.actorId === d.turn);
         const next = [
@@ -6591,6 +6636,15 @@ export class BotPlay {
         d.turn = next.actorId;
         delete d.parked;
         delete d.nextRegular;
+      } else if (
+        // 保持者の種類・在席・失敗の内容を見ずに、上限時間で手番を渡す（ADR-112）。
+        !r &&
+        waited &&
+        d.turnDeadline &&
+        Date.parse(d.turnDeadline) <= now.getTime()
+      ) {
+        await this.#next(db, session, "limit");
+        expired = "limit";
       } else {
         const since = presence.get(d.turn);
         if (since == null) {
@@ -6600,12 +6654,10 @@ export class BotPlay {
             !before.awayUntil &&
             since === null &&
             Date.parse(d.turnActivityAt) + turnIdleMs <= now.getTime() &&
-            [...presence].some(
-              ([actor, offline]) => actor !== d.turn && offline === null,
-            )
+            waited
           ) {
             await this.#next(db, session, "idle");
-            idleExpired = true;
+            expired = "idle";
           }
         } else {
           const deadline = new Date(since + turnReturnMs);
@@ -6614,10 +6666,12 @@ export class BotPlay {
         }
       }
     }
+    // 期限のないセッション（配備の前から続く手番、分かれた直後のセッション）は、ここから数える。
     if (
       r ||
       before.key !== turnState(session).key ||
-      before.awayUntil !== d.awayUntil
+      before.awayUntil !== d.awayUntil ||
+      !d.turnDeadline
     )
       await this.#save(db, session, before);
     if (r) {
@@ -6648,7 +6702,7 @@ export class BotPlay {
           { joinWaiting: true },
         );
     }
-    return idleExpired;
+    return expired;
   }
   async #characters(session: Session, db: Db) {
     const context = this.store.context(
@@ -7257,19 +7311,21 @@ export class BotPlay {
     const now = this.now();
     const sessions = (
       await this.pool.query<Session>(
+        // attends は、在席で判定する保持者（プレイヤーか外部bot）を表す。上限時間は保持者の種類を問わない。
         `SELECT s.* FROM bot_session s
          JOIN bot_scene a ON a.session_id=s.id AND a.actor_id=(s.data->>'turn')::uuid AND NOT a.closed
+         CROSS JOIN LATERAL (SELECT NOT (s.data ? 'nextRegular') AND NOT EXISTS (
+           SELECT 1 FROM bot_npc n WHERE n.world_id=s.world_id AND n.actor_id=a.actor_id AND n.controller='server') AS attends) h
          WHERE ($1::uuid IS NULL OR s.world_id=$1) AND (
            (s.data->'receiving'->>'deadline')::timestamptz <= $2 OR s.data ? 'awayUntil' OR s.data ? 'parked' OR
-           (NOT (s.data ? 'receiving') AND
-             NOT EXISTS (SELECT 1 FROM bot_npc n WHERE n.world_id=s.world_id AND n.actor_id=a.actor_id AND n.controller='server') AND
-             NOT (s.data ? 'nextRegular') AND
-              (NOT EXISTS (SELECT 1 FROM player_waiting p WHERE p.world_id=s.world_id AND p.actor_id=a.actor_id AND p.active AND p.last_seen >= $3) OR
-                ((s.data->>'turnActivityAt')::timestamptz <= $4 AND EXISTS (
-                  SELECT 1 FROM jsonb_array_elements(s.data->'members') AS m
-                  JOIN player_waiting p ON p.world_id=s.world_id AND p.actor_id=(m->>'actorId')::uuid AND p.user_id=(m->>'userId')::uuid
-                  WHERE p.actor_id<>a.actor_id AND p.active AND p.last_seen >= $3 AND NOT (m ? 'instant')
-                    AND NOT EXISTS (SELECT 1 FROM bot_npc n WHERE n.world_id=s.world_id AND n.actor_id=p.actor_id AND n.controller='server')))))
+           (NOT (s.data ? 'receiving') AND (
+             NOT (s.data ? 'turnDeadline') OR
+             (h.attends AND NOT EXISTS (SELECT 1 FROM player_waiting p WHERE p.world_id=s.world_id AND p.actor_id=a.actor_id AND p.active AND p.last_seen >= $3)) OR
+             (((s.data->>'turnDeadline')::timestamptz <= $2 OR (h.attends AND (s.data->>'turnActivityAt')::timestamptz <= $4)) AND EXISTS (
+               SELECT 1 FROM jsonb_array_elements(s.data->'members') AS m
+               JOIN player_waiting p ON p.world_id=s.world_id AND p.actor_id=(m->>'actorId')::uuid AND p.user_id=(m->>'userId')::uuid
+               WHERE p.actor_id<>a.actor_id AND p.active AND p.last_seen >= $3 AND NOT (m ? 'instant')
+                 AND NOT EXISTS (SELECT 1 FROM bot_npc n WHERE n.world_id=s.world_id AND n.actor_id=p.actor_id AND n.controller='server')))))
          )`,
         [
           world ?? null,
@@ -7346,7 +7402,8 @@ export class BotPlay {
       )
     ).rows;
     const items = [];
-    for (const { id, data: d, progressed_at } of sessions) {
+    for (const session of sessions) {
+      const { id, data: d, progressed_at } = session;
       const actorId = turnOwner(d),
         holder = (
           await db.query<{
@@ -7380,6 +7437,9 @@ export class BotPlay {
         awayUntil: d.awayUntil ?? null,
         parked: !!d.parked,
         progressedAt: progressed_at,
+        // 受領中でなく、deadline を過ぎて waiting が true の手番は、advance で次へ渡せる。
+        deadline: d.turnDeadline ?? null,
+        waiting: hasWaiter(await this.#turnPresence(db, session), d.turn),
       });
     }
     return items;
@@ -9862,13 +9922,20 @@ export class BotPlay {
       const known = stock.get(id);
       if (known) return known;
       const held = await context.holding(id, false, preview);
-      if (!held || !(await currentPlaces()).includes(held.source)) return;
-      if (
-        (await context.inventoryActors(context.worldId, [held.source, id])).size
-      )
-        return;
-      const access = await context.storageAccess(held.source, actor);
-      if (access.registered && !access.allowed) return;
+      const here = await currentPlaces();
+      // 誰も持たない物は、現在地の発見物なら拾わずに材料にできる。
+      if (!held) {
+        if (!(await groundedAt(context, id, here))) return;
+      } else {
+        if (!here.includes(held.source)) return;
+        if (
+          (await context.inventoryActors(context.worldId, [held.source, id]))
+            .size
+        )
+          return;
+        const access = await context.storageAccess(held.source, actor);
+        if (access.registered && !access.allowed) return;
+      }
       if ((await context.storageAccess(id, actor)).registered) return;
       const node = preview
         ? (await context.nodes([id], true)).get(id)
@@ -11983,6 +12050,7 @@ export class BotPlay {
             label: node.text,
             ...(node.count ? { count: node.count } : {}),
             holding: { fromId: null, toId: holding.source },
+            created: true,
           });
         continue;
       }
@@ -16629,7 +16697,7 @@ export class BotPlay {
       [request],
     );
   }
-  // 却下されて確定記録のない申請は、計画と途中の記録を残さない。次の実行は決め直しになる（ADR-111）。
+  // 却下されて確定記録のない申請は、計画と途中の記録を残さない。次の実行は決め直しになる（ADR-114）。
   // 運用の停止と、別の実行が判定中であることによる却下では残す。
   async #discardRejected(
     db: Db,
@@ -16661,7 +16729,7 @@ export class BotPlay {
     await this.#requireLivingActor(this.store.context(w.id), actor);
     let prepared: Session | undefined;
     const basis = "dependencies" in input ? input.dependencies : [];
-    // 計画があれば決め直さず、その計画で確定と後処理をやり直す（ADR-111）。
+    // 計画があれば決め直さず、その計画で確定と後処理をやり直す（ADR-114）。
     const decided =
       (
         await this.pool.query<{ plan: Decided | null }>(
@@ -17463,8 +17531,9 @@ export class BotPlay {
       if (session) {
         const wasOwnTurn = session.data.turn === actor;
         const wasReceiving = !!session.data.receiving;
+        const expired = await this.#expire(db, session);
         if (
-          (await this.#expire(db, session)) &&
+          expired &&
           wasOwnTurn &&
           input.command !== "start" &&
           input.command !== "leave" &&
@@ -17474,7 +17543,9 @@ export class BotPlay {
           committedRejection = new AccessError(
             409,
             "TURN_REQUIRED",
-            "無操作の期限に達したため手番が終了しました",
+            expired === "idle"
+              ? "無操作の期限に達したため手番が終了しました"
+              : "手番の上限時間に達したため手番が終了しました",
           );
           throw committedRejection;
         }

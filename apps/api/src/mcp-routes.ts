@@ -42,9 +42,9 @@ const descriptions: Record<string, string> = {
   "worlds.edit":
     "管理修正の差分を依存版と理由付きで確定する。世界内の行動とは異なる。表示済みの履歴を維持し、内部の推論を観測や解釈として記録しない。",
   "playSessions.list":
-    "世界の進行中のプレイセッションを読む。holderは手番または受領判断の保持者で、controllerはplayer・server・bot・instant（担当未指定のNPCはnull）。lastSeenは在席の最終確認時刻、progressedAtは最後の手番遷移の時刻（遷移前はnull）。",
+    "世界の進行中のプレイセッションを読む。holderは手番または受領判断の保持者で、controllerはplayer・server・bot・instant（担当未指定のNPCはnull）。lastSeenは在席の最終確認時刻、progressedAtは最後の手番遷移の時刻（遷移前はnull）。deadlineは手番の上限時間の期限（期限処理がまだ記録していなければnull）、waitingは保持者のほかに在席中のプレイヤーか外部botがいるか。",
   "playSessions.advance":
-    "止まったセッションを保存状態から進める。在席切れの手番のスキップ、期限切れの受領判断の終了、離席待ちからの再開で手番が進む場合だけ適用し、進まない場合はSESSION_NOT_STALLEDで拒否する。同じrequestIdの再送は二重に適用しない。",
+    "止まったセッションを保存状態から進める。在席切れの手番のスキップ、期限切れの受領判断の終了、離席待ちからの再開、上限時間（deadline）を過ぎて在席中の同席者が待つ（waiting）手番の終了で手番が進む場合だけ適用し、進まない場合はSESSION_NOT_STALLEDで拒否する。上限時間は保持者の種類を問わない。同じrequestIdの再送は二重に適用しない。",
   "costs.read":
     "使用量と適用単価からの計算額、予約額、使用量不明額を読む。プロバイダーの請求額ではない。view: groupsとbyで利用者・処理・モデル別に集計し、orderの回数順か計算額順で上位limit件（既定10件）と、それ以外（others）・未設定（unassigned）・全体（total）を返す。4区分の合計は同条件の総計に一致する。トークン数は使用量を記録した呼出しだけの合計で、記録が無ければnull、usageMissingCallsが欠損件数となる。cacheHitRateはキャッシュ済み入力トークン÷入力トークン。期間はオフセット付きの時刻で指定し、JSTの日境界は+09:00で表す。",
   "playUsage.read":

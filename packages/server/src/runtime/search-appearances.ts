@@ -233,7 +233,11 @@ export async function recordAppearances(
     until,
   } of appearances) {
     if (kind === "instant-npc" || added.has(id)) continue;
-    const text = summons ? species : species + "：" + description;
+    // 説明がそのまま呼称になっている物は、同じ文を重ねない。
+    const text =
+      summons || species.includes(description)
+        ? species
+        : species + "：" + description;
     changes.nodes.push(
       kind === "event"
         ? { kind, id, text, period: { from: at } }
@@ -606,4 +610,22 @@ export async function groundPlacement(ctx: WorldContext, id: string) {
   return (await ctx.relations(id, "status", "in", Date.now(), latest)).filter(
     (e) => about(e, "ground-item"),
   );
+}
+// 発見物が、指定した場所のどれかに残っているか。
+export async function groundedAt(
+  ctx: WorldContext,
+  id: string,
+  places: string[],
+) {
+  for (const placement of await groundPlacement(ctx, id))
+    if (
+      (await ctx.relations(placement.source, "status", "in", latest)).some(
+        (edge) =>
+          edge.role === "content" &&
+          edge.text === "ground" &&
+          places.includes(edge.source),
+      )
+    )
+      return true;
+  return false;
 }

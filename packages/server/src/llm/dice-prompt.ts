@@ -213,7 +213,7 @@ export function prepareDicePrompt(
       ? "consumableがtrueなら申請者のitemsの全行が消費候補。配列の文字列は申請者のitemsにある物品のIDを指す。物品行から表示名と個数を読む。"
       : "") +
     (groundItems.length
-      ? "groundItemsのIDは出現して地面にある物で、保持中の材料とは区別する。"
+      ? "groundItemsのIDは出現して地面にある物で、誰も保持していない。その場にいる申請者は拾わずに材料に使える。"
       : "") +
     (split
       ? "最初のJSONは世界設定・申請者・申請者の技能(actorSkills)。次のJSONは今回の申請と他の材料。両方を合わせて判定する。"

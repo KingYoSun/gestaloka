@@ -150,8 +150,9 @@ test("未登録の参加要求は同じジョブの停止履歴で判定し、�
     notifications = [],
     uncertainAttempts = [],
     advances = [];
-  let sessions = [],
-    notStalled = new Set();
+  let sessions = [];
+  const notStalled = new Set(),
+    raced = new Set();
   t.mock.method(globalThis, "fetch", async (url, options) => {
     const message = JSON.parse(options.body);
     if (url === "https://monitor.invalid/webhook") {
@@ -180,6 +181,9 @@ test("未登録の参加要求は同じジョブの停止履歴で判定し、�
         break;
       case "playSessions_advance":
         advances.push(args.sessionId);
+        // 一覧を読んだ後に、製品が先に手番を進めた場合を表す。
+        if (raced.has(args.sessionId))
+          sessions.find((s) => s.sessionId === args.sessionId).turn++;
         if (notStalled.has(args.sessionId))
           return reply({
             isError: true,
@@ -289,210 +293,80 @@ test("未登録の参加要求は同じジョブの停止履歴で判定し、�
   assert.equal(baseline.previousStops[observed.id].source, "job-observation");
 
   await t.test(
-    "外部botの手番は、同席者が待つ受領期限切れ・不在・無操作だけを進める",
-    async () => {
-      const ago = (minutes) =>
-        new Date(Date.now() - minutes * 60000).toISOString();
-      const serverNpc = randomUUID(),
-        application = randomUUID();
-      // 保持者(外部bot)の待受と最終操作、同席者の種類を変えた手番を並べる。
-      const cases = {
-        idle: { holderSeen: ago(1), activity: ago(15) },
-        absence: { holderSeen: ago(30), holderActive: false, activity: ago(1) },
-        receiving: { holderSeen: ago(1), activity: ago(1), deadline: ago(1) },
-        fresh: { holderSeen: ago(1), activity: ago(2) },
-        alone: { holderSeen: ago(1), activity: ago(15), companion: serverNpc },
-        notStalled: { holderSeen: ago(1), activity: ago(15) },
-      };
-      const rows = [];
-      sessions = Object.entries(cases).map(([name, c]) => {
-        const id = randomUUID(),
-          holder = randomUUID(),
-          companion = c.companion ?? randomUUID(),
-          holderUser = randomUUID(),
-          companionUser = randomUUID();
-        c.id = id;
-        const receiving = c.deadline && {
-          id: application,
-          deadline: c.deadline,
-        };
-        const data = {
-          turn: holder,
-          number: 3,
-          turnActivityAt: c.activity,
-          members: [
-            { actorId: holder, userId: holderUser },
-            { actorId: companion, userId: companionUser },
-          ],
-          ...(receiving && { receiving }),
-        };
-        rows.push(
-          `INSERT INTO bot_session VALUES ('${id}','${worldId}','${JSON.stringify(data)}');`,
-          `INSERT INTO bot_npc VALUES ('${worldId}','${holder}','bot');`,
-          `INSERT INTO bot_scene VALUES ('${id}','${companion}',false);`,
-          `INSERT INTO player_waiting VALUES ('${worldId}','${holder}','${holderUser}',${c.holderActive ?? true},'${c.holderSeen}');`,
-          `INSERT INTO player_waiting VALUES ('${worldId}','${companion}','${companionUser}',true,'${ago(1)}');`,
-        );
-        if (name === "notStalled") notStalled.add(id);
-        return {
-          sessionId: id,
-          turn: 3,
-          holder: {
-            actorId: holder,
-            controller: "bot",
-            connected: c.holderActive ?? true,
-          },
-          receiving: receiving && {
-            applicationId: application,
-            deadline: c.deadline,
-          },
-          awayUntil: null,
-          parked: false,
-          progressedAt: c.activity,
-        };
-      });
-      execFileSync(
-        "docker",
-        [
-          "exec",
-          "-i",
-          container,
-          "psql",
-          "-U",
-          "monitor",
-          "-d",
-          "monitor",
-          "-v",
-          "ON_ERROR_STOP=1",
-        ],
-        {
-          input: `
-        CREATE TABLE bot_session (id uuid, world_id uuid, data jsonb);
-        CREATE TABLE bot_npc (world_id uuid, actor_id uuid, controller text, work_claim uuid, work_due timestamptz);
-        CREATE TABLE bot_scene (session_id uuid, actor_id uuid, closed boolean);
-        CREATE TABLE player_waiting (world_id uuid, actor_id uuid, user_id uuid, active boolean, last_seen timestamptz);
-        INSERT INTO bot_npc VALUES ('${worldId}','${serverNpc}','server');
-        ${rows.join("\n")}
-      `,
-        },
-      );
-      const before = notifications.length;
-      await scan("bot");
-      assert.deepEqual(
-        advances.sort(),
-        [
-          cases.idle.id,
-          cases.absence.id,
-          cases.receiving.id,
-          cases.notStalled.id,
-        ].sort(),
-      );
-      const stalls = notifications
-        .slice(before)
-        .filter((n) => n.kind === "stall");
-      assert.deepEqual(
-        stalls.map((n) => [
-          n.summary,
-          n.details.check,
-          n.details.waitingPlayers,
-        ]),
-        [
-          [
-            "外部botの手番を同席者が待っています。保存状態から進められませんでした(idle)。",
-            "idle",
-            1,
-          ],
-        ],
-      );
-      sessions = [];
-    },
-  );
-
-  await t.test(
-    "サーバー担当NPCの受領は期限で判定し、ワーカーが扱っている手番は遅延として通知する",
+    "手番は一覧の期限だけで判定し、過ぎた手番を進め、進められなければ通知する",
     async () => {
       const ago = (minutes) =>
         new Date(Date.now() - minutes * 60000).toISOString();
       const ahead = new Date(Date.now() + 60000).toISOString();
-      // どれも直前の手番遷移から15分たち、プレイヤーが同席している。
+      const application = (deadline) => ({
+        applicationId: randomUUID(),
+        deadline,
+      });
+      // 一覧の上限時間の期限・待ち手・復帰期限・受領期限だけを変えた手番を並べる。
       const cases = {
+        overdue: { deadline: ago(1), waiting: true },
+        unwaited: { deadline: ago(1), waiting: false },
+        fresh: { deadline: ahead, waiting: true },
+        parked: { deadline: ago(1), waiting: true, parked: true },
+        away: { deadline: ahead, waiting: false, awayUntil: ago(1) },
         receiving: {
-          receiving: { applicationId: randomUUID(), deadline: ahead },
+          deadline: ago(1),
+          waiting: true,
+          receiving: application(ahead),
         },
-        processing: { work: `'${randomUUID()}',NULL` },
-        stalled: { work: "NULL,NULL" },
+        receivingDue: {
+          deadline: ahead,
+          waiting: false,
+          receiving: application(ago(1)),
+        },
+        raced: { deadline: ago(1), waiting: true },
+        stalled: { deadline: ago(1), waiting: true },
       };
-      const rows = [];
       sessions = Object.entries(cases).map(([name, c]) => {
-        const id = randomUUID(),
-          holder = randomUUID(),
-          companion = randomUUID(),
-          companionUser = randomUUID();
-        c.id = id;
-        const data = {
-          turn: holder,
-          members: [
-            { actorId: holder },
-            { actorId: companion, userId: companionUser },
-          ],
-        };
-        rows.push(
-          `INSERT INTO bot_session VALUES ('${id}','${worldId}','${JSON.stringify(data)}');`,
-          `INSERT INTO bot_npc VALUES ('${worldId}','${holder}','server',${c.work ?? "NULL,NULL"});`,
-          `INSERT INTO bot_scene VALUES ('${id}','${companion}',false);`,
-        );
-        if (name !== "receiving") notStalled.add(id);
+        c.id = randomUUID();
+        if (name === "raced" || name === "stalled") notStalled.add(c.id);
+        if (name === "raced") raced.add(c.id);
         return {
-          sessionId: id,
-          turn: 4,
-          holder: { actorId: holder, controller: "server", connected: true },
-          ...(c.receiving && { receiving: c.receiving }),
-          awayUntil: null,
-          parked: false,
+          sessionId: c.id,
+          turn: 3,
+          holder: {
+            actorId: randomUUID(),
+            controller: "server",
+            connected: false,
+          },
+          receiving: c.receiving ?? null,
+          awayUntil: c.awayUntil ?? null,
+          parked: !!c.parked,
           progressedAt: ago(15),
+          deadline: c.deadline,
+          waiting: c.waiting,
         };
       });
-      execFileSync(
-        "docker",
-        [
-          "exec",
-          "-i",
-          container,
-          "psql",
-          "-U",
-          "monitor",
-          "-d",
-          "monitor",
-          "-v",
-          "ON_ERROR_STOP=1",
-        ],
-        { input: rows.join("\n") },
-      );
       const advanced = advances.length,
         before = notifications.length;
-      await scan("server");
+      await scan("stall");
       assert.deepEqual(
         advances.slice(advanced).sort(),
-        [cases.processing.id, cases.stalled.id].sort(),
+        [
+          cases.overdue.id,
+          cases.away.id,
+          cases.receivingDue.id,
+          cases.raced.id,
+          cases.stalled.id,
+        ].sort(),
       );
       assert.deepEqual(
         notifications
           .slice(before)
           .filter((n) => n.kind === "stall")
-          .map((n) => [n.details.sessionId, n.details.npcWork, n.summary])
-          .sort(),
+          .map((n) => [n.details.sessionId, n.details.code, n.summary]),
         [
           [
-            cases.processing.id,
-            "processing",
-            "プレイヤーが待たされている遅延: server担当のNPCが15分手番を持っています。ワーカーが判断中です。",
-          ],
-          [
             cases.stalled.id,
-            null,
-            "プレイヤーが待たされている停止: server担当のNPCが15分手番を持ったまま動かず、点検からは進められません。",
+            "SESSION_NOT_STALLED",
+            "期限を過ぎた手番を同席者が待っています。保存状態から進められませんでした。",
           ],
-        ].sort(),
+        ],
       );
       sessions = [];
     },
