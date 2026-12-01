@@ -86,9 +86,14 @@ const supplies = z.object({
     storages: z.array(z.object({ id: z.uuid(), items: z.array(item) })),
   }),
 });
+const carried = z.object({
+  subjects: z.array(z.object({ id: z.uuid(), held: z.array(item) })),
+});
 export function orderStatus(row: NpcTaskRow) {
   const book = row.order_record!;
   const label = row.proof?.kind === "item" ? row.proof.label : row.purpose;
+  if (book.receipt?.confirmation)
+    return `「${label}」の注文は、注文主が持つ「${book.receipt.label}」を充てて済んでいます。`;
   if (book.receipt?.itemId)
     return `「${label}」は製作を終え、注文主が受け取りました。`;
   if (row.state === "cancelled")
@@ -206,6 +211,7 @@ export function npcOperations(
     selected?: NpcTaskRow | undefined;
     recent: NpcTaskRow[];
     self: unknown;
+    nearby: unknown;
     requests: OrderRequest[];
   },
   truncatedItems: string[] = [],
@@ -397,10 +403,64 @@ export function npcOperations(
           }),
         );
     }
+    // 注文主が自分の手元に持つ品を、本人の発言を根拠に注文へ充てる。
+    const people = carried.safeParse(orders?.nearby).data?.subjects ?? [];
+    const settleable = (orders?.recent ?? []).flatMap((row) => {
+      const proof = row.proof;
+      if (
+        !row.order_record ||
+        row.order_record.receipt?.itemId ||
+        proof?.kind !== "item" ||
+        (row.state !== "ready" && row.state !== "waiting")
+      )
+        return [];
+      const held = (
+        people.find((p) => p.id === row.counterpart_id)?.held ?? []
+      ).filter((i) => (i.count ?? 1) >= (proof.count ?? 1));
+      const said = orders!.requests.filter(
+        (r) => r.customerId === row.counterpart_id,
+      );
+      return held.length && said.length ? [{ row, held, said }] : [];
+    });
+    if (settleable.length)
+      add(
+        "settle_order",
+        "注文主が、自分の持つ品で注文を済ませると答えたときに、その発言と品を指して注文を完了として記帳する。答えをまだ聞いていなければcommunicateで尋ねる。",
+        z.object({
+          orderId: z.enum(settleable.map((s) => s.row.id)),
+          requestRef: z
+            .enum(settleable.flatMap((s) => s.said.map((r) => r.ref)))
+            .describe("注文を済ませると答えた注文主の発言の参照番号"),
+          itemId: z
+            .enum(settleable.flatMap((s) => s.held.map((i) => i.id)))
+            .describe("注文に充てる、注文主が持つ品"),
+          text: message.describe("注文主に伝える本人の言葉"),
+          mode: mode.optional(),
+        }),
+        ({ orderId, requestRef, itemId, text, mode }) => {
+          const { row, held, said } = settleable.find(
+            (s) => s.row.id === orderId,
+          )!;
+          const request = said.find((r) => r.ref === requestRef);
+          const item = held.find((i) => i.id === itemId);
+          if (!request || !item)
+            throw new Error("注文主の発言と、注文主が持つ品を指定してください");
+          return {
+            action: { command: "say", text, mode: mode ?? "voice" },
+            endOnSuccess: true,
+            orderAction: { kind: "settle", request, item },
+            task: orderProgress(
+              row,
+              `注文主が持つ「${item.label}」を注文に充てる`,
+              "completed",
+            ),
+          };
+        },
+      );
     if (orders?.recent.length) {
       add(
         "report_order",
-        "注文主に製作・受領の確定記録を返す。一覧にない品を尋ねられたら注文主と品名で過去の記録を引く。",
+        "注文主から製作・受領を尋ねられたときに、確定記録を返す。一覧にない品を尋ねられたら注文主と品名で過去の記録を引く。",
         z.union([
           z.object({ orderId: z.enum(orders.recent.map((t) => t.id)) }),
           z.object({ customerId: z.enum(buyers), itemLabel: message }),

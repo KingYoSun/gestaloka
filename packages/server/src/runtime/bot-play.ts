@@ -3159,6 +3159,7 @@ export class BotPlay {
             {
               actor: actor_id,
               self: self.material,
+              nearby: nearby.material,
               selected,
               recent: orders.filter(
                 (t) => t.counterpart_id && buyers.includes(t.counterpart_id),
@@ -3265,7 +3266,7 @@ export class BotPlay {
                 // 手番ごとに変わらない項目を先頭に置き、モデル側が入力の先頭を使い回せるようにする。
                 workSchema: promptSchema(NpcUpdates),
                 workRules:
-                  "行動指針の順を考慮し、記憶は本人の認識として読む。製作注文を引き受ける返答はaccept_orderで行い、注文主への経過報告と現物の引き渡しにはordersの確定記録を使う。注文の専用操作はサーバーが記帳する。他の用件の受諾・進行、運営への相談、記憶の記帳は最上位workに添える。作業を待つなら条件を指定する。記憶のobserved/heardには本人に届いた履歴のrecordIdを指定する。別の記憶が必要な場合だけ{recall:{book,label,referenceId,id,after の必要な項目}}で本人の記憶を照会できる。",
+                  "行動指針の順を考慮し、記憶は本人の認識として読む。製作注文を引き受ける返答はaccept_orderで行い、注文主から経過を尋ねられたときと現物の引き渡しにはordersの確定記録を使う。注文主の手元にできた品を注文に充てるかは本人に尋ね、済ませると答えたらsettle_orderで記帳する。注文の専用操作はサーバーが記帳する。他の用件の受諾・進行、運営への相談、記憶の記帳は最上位workに添える。作業を待つなら条件を指定する。記憶のobserved/heardには本人に届いた履歴のrecordIdを指定する。別の記憶が必要な場合だけ{recall:{book,label,referenceId,id,after の必要な項目}}で本人の記憶を照会できる。",
                 commandSchema: promptSchema(commands, "requestId"),
                 ...(pending
                   ? {
@@ -3387,7 +3388,7 @@ export class BotPlay {
                   {
                     role: "system",
                     content:
-                      'あなたはこの注文を受けた人物。相手の今回の用件に応じて一手を選ぶ。製作・受領を照会されたらreport_orderで確定記録を返す。相手が現物を求め、その引き渡しが選べるときはhandoff_orderで差し出せる。新しい依頼・別の話題や条件交渉など、ほかの行動を望むときはordinary_turn。出力は {"operation":"操作名","args":{...}}。',
+                      'あなたはこの注文を受けた人物。相手の今回の用件に応じて一手を選ぶ。製作・受領を尋ねられたらreport_orderで確定記録を返す。相手が現物を求め、その引き渡しが選べるときはhandoff_orderで差し出せる。相手が品の完成や進み具合を自分から伝えてきたとき、手元の品を注文に充てるかを答えたとき、新しい依頼・別の話題や条件交渉など、ほかの行動を望むときはordinary_turn。出力は {"operation":"操作名","args":{...}}。',
                   },
                   {
                     role: "user",
