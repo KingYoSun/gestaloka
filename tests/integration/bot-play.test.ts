@@ -5753,8 +5753,11 @@ test("インスタントNPCは公開行動なしで手番を終え、その後�
   expect(next.actorId).toBe(npc);
   const request = derivedId(`instant:${next.sessionId}:${npc}:${next.turn}`);
   f.calls.mockImplementationOnce(
-    async (id, role, _messages, _target, _effort, _attempt, validate) => {
+    async (id, role, messages, _target, _effort, _attempt, validate) => {
       expect(role).toBe("world-instant-npc");
+      // 発言で登場した個体には、空の持ち物を渡す。
+      const { npc } = JSON.parse(String(messages[1]!.content));
+      expect(npc.belongings.items).toEqual([]);
       const choice = { command: "end-turn" };
       expect(() => validate!(JSON.stringify(choice))).not.toThrow();
       return answer(id, choice);
