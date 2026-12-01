@@ -321,6 +321,8 @@ export function strictOutput(schema: Schema) {
   };
 }
 
+/** 呼び出しごとに変わらない、本文の先頭の文字数。その末尾を書込境界にする。 */
+export const stablePrefix = Symbol.for("gestaloka.stablePrefix");
 type PromptBlock = { type: "text"; text: string; cacheBoundary?: true };
 type PromptMessage = {
   role: ChatMessage["role"];
@@ -357,7 +359,24 @@ export function preparePrompt(
           text: m.content,
           cacheBoundary: true as const,
         })),
-      messages: messages.filter((m) => m.role !== "system"),
+      messages: messages
+        .filter((m) => m.role !== "system")
+        .map((m) => {
+          const stable = m[stablePrefix];
+          return stable
+            ? {
+                role: m.role,
+                content: [
+                  {
+                    type: "text" as const,
+                    text: m.content.slice(0, stable),
+                    cacheBoundary: true as const,
+                  },
+                  { type: "text" as const, text: m.content.slice(stable) },
+                ],
+              }
+            : m;
+        }),
       format: undefined,
     };
   const request = parsed.find((v) => v?.request)?.request as Schema | undefined;
