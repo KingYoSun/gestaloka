@@ -7731,14 +7731,14 @@ export class BotPlay {
       )
     )
       return { message: "同じ場所に同席している買い手を指定してください。" };
-    const ids = await context.materialIds(buyerId, paymentLabel);
-    const payment = ids.length === 1 ? await context.node(ids[0]!) : undefined;
+    // 同じ呼称の品を別々に持っていても、どれか一つを取引の対象にする。
+    const [paymentId] = await context.materialIds(buyerId, paymentLabel);
+    const payment = paymentId ? await context.node(paymentId) : undefined;
     // 買い取りで個体が払う品は、個体の手持ちの現物に限る。
-    const stockIds = buying
+    const [stockId] = buying
       ? await context.materialIds(sellerId, itemLabel)
       : [];
-    const stock =
-      stockIds.length === 1 ? await context.node(stockIds[0]!) : undefined;
+    const stock = stockId ? await context.node(stockId) : undefined;
     const held =
       stock?.kind === "existence" && (stock.count ?? 1) >= count
         ? stock

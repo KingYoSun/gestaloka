@@ -14432,11 +14432,11 @@ test("出現個体は同席者の品を買い取り、同席者からの対面�
   );
 });
 
-test("発言で登場した個体は、GMが説明から決めた持ち物を持って現れ、その品で買い取れる", async () => {
+test("発言で登場した個体は、GMが説明から決めた持ち物を持って現れ、その品で買い取れる。売り手が同じ呼称の品を別々に持っていても、その一つを買い取る", async () => {
   const f = await fixture(1);
   const seller = f.actors[0]!;
   const seriesId = randomUUID();
-  const soup = randomUUID();
+  const soups = [randomUUID(), randomUUID()];
   const coins = randomUUID();
   const setup = randomUUID();
   await f.store.commit(
@@ -14452,7 +14452,12 @@ test("発言で登場した個体は、GMが説明から決めた持ち物を持
       },
       changes: {
         nodes: [
-          { id: soup, kind: "existence", text: "スープ煮", count: 2 },
+          ...soups.map((id) => ({
+            id,
+            kind: "existence" as const,
+            text: "スープ煮",
+            count: 2,
+          })),
           {
             id: coins,
             kind: "existence",
@@ -14462,7 +14467,7 @@ test("発言で登場した個体は、GMが説明から決めた持ち物を持
             unitsPerSlot: "unlimited",
           },
         ],
-        edges: [soup, coins].map((target) => ({
+        edges: [...soups, coins].map((target) => ({
           kind: "has" as const,
           source: seller,
           target,
@@ -14522,18 +14527,21 @@ test("発言で登場した個体は、GMが説明から決めた持ち物を持
   });
   await access.botPlay.tickNpcs();
   const search = { command: "search", query: { kind: "surroundings" } };
-  const [offer] = (await f.send(0, search)).exchangeOffers as [{ id: string }];
+  const [offer] = (await f.send(0, search)).exchangeOffers as [
+    { id: string; paymentItemId: string },
+  ];
   expect(offer).toMatchObject({ sellerId: npc, itemLabel: "木札", count: 5 });
+  expect(soups).toContain(offer.paymentItemId);
   const exchanged = await f.send(0, {
     command: "exchange",
     requestId: randomUUID(),
     offerId: offer.id,
-    paymentItemId: soup,
+    paymentItemId: offer.paymentItemId,
   });
   expect(exchanged.state).toBe("accepted");
   expect(await items(seller)).toEqual(
     expect.arrayContaining([
-      expect.objectContaining({ id: soup, count: 1 }),
+      expect.objectContaining({ id: offer.paymentItemId, count: 1 }),
       expect.objectContaining({ id: coins, count: 8 }),
     ]),
   );
