@@ -1080,18 +1080,22 @@ test("APIの専用モデルがHTTPエラーを返した判断は、0で精算し
     LLM_NPC_MODEL: "claude-haiku-5-5",
     LLM_NPC_BASE_URL: "",
     LLM_NPC_FALLBACK_MODEL: "meta/muse-ember",
+    LLM_NPC_REASONING_EFFORT: "medium",
     ANTHROPIC_API_KEY: "claude-only",
     OPENROUTER_API_KEY: "cloud-only",
   };
+  const efforts: unknown[] = [];
   const transport = vi.fn<typeof fetch>(async (url, init) => {
     if (String(url).startsWith("https://api.anthropic.com/")) {
       expect(new Headers(init!.headers).get("x-api-key")).toBe("claude-only");
-      return String(url).endsWith("/count_tokens")
-        ? Response.json({ input_tokens: 10 })
-        : new Response(null, { status: 529 });
+      if (String(url).endsWith("/count_tokens"))
+        return Response.json({ input_tokens: 10 });
+      efforts.push(JSON.parse(String(init!.body)).output_config.effort);
+      return new Response(null, { status: 529 });
     }
     expect(String(url)).toBe("https://openrouter.ai/api/v1/chat/completions");
-    const { model } = JSON.parse(String(init!.body));
+    const { model, reasoning } = JSON.parse(String(init!.body));
+    efforts.push(reasoning.effort);
     return Response.json({
       id: randomUUID(),
       model,
@@ -1105,6 +1109,8 @@ test("APIの専用モデルがHTTPエラーを返した判断は、0で精算し
     { role: "user", content: "JSONで答える" },
   ]);
   expect(reply.model).toBe("meta/muse-ember");
+  // 担当NPCの判断は、専用モデルでも切り替え先でも指定した推論量で送る。
+  expect(efforts).toEqual(["medium", "medium"]);
   const calls = await databases.postgres.query(
     "SELECT request->'request'->>'model' AS model, charged_nano, response->>'rejection' AS rejection FROM llm_call WHERE budget_id=$1 ORDER BY charged_nano",
     [config.LLM_BUDGET_ID],
