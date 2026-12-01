@@ -6497,9 +6497,11 @@ export class BotPlay {
               unanswered: missed,
               message: locateMessage
                 ? `受領期限に達しました。${locateMessage}`
-                : r.recipients.some((id) => moved.has(id))
-                  ? "受領期限に達したため、申請者と承認した同行者の移動を確定しました"
-                  : "受領期限に達したため、申請者が単独で出発しました",
+                : !r.recipients.some((id) => moved.has(id))
+                  ? "受領期限に達したため、申請者が単独で出発しました"
+                  : moved.has(r.sender)
+                    ? "受領期限に達したため、申請者と承認した同行者の移動を確定しました"
+                    : "受領期限に達したため、承認した同行者の移動を確定しました（申請者は移動していません）",
             }
           : {}),
       }),

@@ -15360,13 +15360,34 @@ test("同行者の所在をまとめて申請すると承認した人だけが�
   expect(c.actorId).toBe(f.actors[2]);
 });
 test.each([
-  { approvals: [2, 3], alone: false, legacy: false, moved: [0, 2, 3] },
-  { approvals: [], alone: false, legacy: false, moved: [] },
-  { approvals: [], alone: true, legacy: false, moved: [0] },
-  { approvals: [1], alone: false, legacy: true, moved: [] },
+  {
+    approvals: [2, 3],
+    alone: false,
+    legacy: false,
+    moved: [0, 2, 3],
+    message: "受領期限に達したため、申請者と承認した同行者の移動を確定しました",
+  },
+  {
+    approvals: [2, 3],
+    alone: false,
+    legacy: false,
+    moved: [2, 3],
+    stay: true,
+    message:
+      "受領期限に達したため、承認した同行者の移動を確定しました（申請者は移動していません）",
+  },
+  { approvals: [], alone: false, legacy: false, moved: [] as number[] },
+  {
+    approvals: [],
+    alone: true,
+    legacy: false,
+    moved: [0],
+    message: "受領期限に達したため、申請者が単独で出発しました",
+  },
+  { approvals: [1], alone: false, legacy: true, moved: [] as number[] },
 ])(
   "同席の出発申請をCLIで試遊する（$moved・旧形式 $legacy）",
-  async ({ approvals, alone, legacy, moved }) => {
+  async ({ approvals, alone, legacy, moved, stay, message }) => {
     const f = await fixture(5);
     await f.move(2, f.place);
     for (const i of [1, 2, 3, 4])
@@ -15402,7 +15423,7 @@ test.each([
           action: {
             type: "direct",
             text: "一緒に離れた場所へ出発する",
-            operations: f.actors.slice(0, 4).map((subjectId) => ({
+            operations: f.actors.slice(stay ? 1 : 0, 4).map((subjectId) => ({
               type: "locate",
               subjectId,
               text: "離れた場所",
@@ -15499,9 +15520,9 @@ test.each([
       const states = await Promise.all(f.actors.map((_, i) => f.status(i)));
       for (const state of states) expect(state.receiving).toBeNull();
       for (const i of moved)
-        expect(states[i]!.sessionId).toBe(states[0]!.sessionId);
+        expect(states[i]!.sessionId).toBe(states[moved[0]!]!.sessionId);
       if (moved.length)
-        expect(states[1]!.sessionId).not.toBe(states[0]!.sessionId);
+        expect(states[1]!.sessionId).not.toBe(states[moved[0]!]!.sessionId);
       for (const i of [0, 1, 2, 3]) {
         const results = states[i]!.entries.flatMap(({ payload }) =>
           payload.receiptResult?.applicationId === applicationId
@@ -15511,6 +15532,7 @@ test.each([
         expect(results).toHaveLength(1);
         expect(results[0]).toMatchObject({
           outcome: moved.length ? "accepted" : "expired",
+          ...(message ? { message } : {}),
         });
       }
     } finally {
