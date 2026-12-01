@@ -138,14 +138,20 @@ export async function itemOutcomeMessage(
 ) {
   const name = async (id: string) =>
     id === viewer ? "あなた" : ((await context.node(id))?.text ?? id);
+  // 作った品には移した元がない。誰かの持ち物から受け取ったと読めないよう、作ったことだけを示す。
   return (
     await Promise.all(
-      items.map(async ({ label, holding }) =>
+      items.map(async ({ label, count, holding }) =>
         !holding
           ? ""
-          : holding.toId === viewer
-            ? `「${label}」を手元に置きました。`
-            : `「${label}」は${await name(holding.toId)}が持っています。`,
+          : (holding.fromId === null
+              ? `「${label}${count ? `×${count}` : ""}」を新しく作りました。`
+              : holding.toId === viewer
+                ? `「${label}」を手元に置きました。`
+                : "") +
+            (holding.toId === viewer
+              ? ""
+              : `「${label}」は${await name(holding.toId)}が持っています。`),
       ),
     )
   ).join("");

@@ -8,6 +8,14 @@ const DiceOutcome = z.object({
     sides: z.number().int(),
     successThrough: z.number().int(),
     fumble: z.object({ through: z.number().int() }).optional(),
+    consumes: z
+      .array(
+        z.object({
+          label: z.string().optional(),
+          count: z.number().optional(),
+        }),
+      )
+      .optional(),
   }),
   text: z.string().optional(),
   opponentId: z.string().optional(),
@@ -49,6 +57,20 @@ export function playDiceMessages(outcome: unknown): string[] {
       );
     return messages;
   });
+}
+
+// 成功した判定で減った品。誰かへの支払いと読めないよう、使い切ったことだけを示す。
+export function consumedMessage(outcome: unknown) {
+  return playedDice(outcome)
+    .filter(
+      ({ roll, setting, success }) => success ?? roll <= setting.successThrough,
+    )
+    .flatMap(({ setting }) => setting.consumes ?? [])
+    .map(
+      ({ label, count }) =>
+        `「${label ?? "材料"}${count ? `×${count}` : ""}」を使い切りました。`,
+    )
+    .join("");
 }
 
 const OTHERS_MATERIAL =
@@ -104,10 +126,10 @@ export function unrolledReasons(outcome: unknown): string[] {
     const lines = shortages.map((m) =>
       m.label !== undefined
         ? `材料「${m.label}」は${m.required}個必要ですが、使えるのは${m.available}個です。`
-        : `材料（ID: ${m.id}）は、手持ちにも現在地に置かれた物にもありません。`,
+        : `材料（ID: ${m.id}）は、使える物の中にありません。`,
     );
     return [
-      `${proposal}は振っていません。${lines.join("")}${shortages.some((m) => m.label === undefined) ? OTHERS_MATERIAL : "申請文の個数を手元の数に合わせるか、足りない分を用意してから申請してください。"}`,
+      `${proposal}は振っていません。${lines.join("")}${shortages.some((m) => m.label === undefined) ? "その材料を申請文とmaterialsから外すか、使える物を用意してそのIDを指定してください。" : "申請文の個数を手元の数に合わせるか、足りない分を用意してから申請してください。"}`,
     ];
   }
   if (typeof p.message === "string" && p.message.trim())
