@@ -1,5 +1,8 @@
 import { expect, test } from "vitest";
-import { preparePrompt } from "../../packages/server/src/llm/prompt.js";
+import {
+  preparePrompt,
+  stablePrefix,
+} from "../../packages/server/src/llm/prompt.js";
 import {
   measureDiceMaterials,
   prepareDicePrompt,
@@ -267,4 +270,26 @@ test("資料の計測は重複した根拠とキャッシュ部分を含む実�
       length - Buffer.byteLength(JSON.stringify(base)),
     );
   }
+});
+
+test("本文の先頭に固定部分を示した入力は、その末尾を書込境界にし、本文は変えない", () => {
+  const fixed = { commandSchema: { type: "object" } };
+  const content = JSON.stringify({ ...fixed, actorId: "a" });
+  const rendered = renderCachedPrompt(
+    preparePrompt([
+      { role: "system", content: "指示" },
+      {
+        role: "user",
+        content,
+        [stablePrefix]: JSON.stringify(fixed).length - 1,
+      },
+    ]),
+    "anthropic",
+    "messages",
+    "claude-haiku-5-5",
+  ) as { messages: { content: { text: string; cache_control?: unknown }[] }[] };
+  const blocks = rendered.messages[0]!.content;
+  expect(blocks.map((b) => b.text).join("")).toBe(content);
+  expect(blocks.map((b) => !!b.cache_control)).toEqual([true, false]);
+  expect(blocks[0]!.text).toBe('{"commandSchema":{"type":"object"}');
 });
