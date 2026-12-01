@@ -6451,6 +6451,8 @@ export interface paths {
                                             commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
                                             /** @description 状態が続く本人の手番数。実行側だけが記録する */
                                             turns?: number;
+                                            /** @description この状態が解除される条件。実行側だけが記録する */
+                                            release?: string;
                                         }[];
                                         endEdges: string[];
                                     };
@@ -10163,6 +10165,8 @@ export interface paths {
                                     commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
                                     /** @description 状態が続く本人の手番数。実行側だけが記録する */
                                     turns?: number;
+                                    /** @description この状態が解除される条件。実行側だけが記録する */
+                                    release?: string;
                                 }[];
                                 endEdges: string[];
                             };

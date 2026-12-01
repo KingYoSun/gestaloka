@@ -19036,6 +19036,11 @@
                                         "minimum": 0,
                                         "exclusiveMinimum": true,
                                         "maximum": 9007199254740991
+                                      },
+                                      "release": {
+                                        "description": "この状態が解除される条件。実行側だけが記録する",
+                                        "type": "string",
+                                        "minLength": 1
                                       }
                                     },
                                     "required": [
@@ -28462,6 +28467,11 @@
                                       "minimum": 0,
                                       "exclusiveMinimum": true,
                                       "maximum": 9007199254740991
+                                    },
+                                    "release": {
+                                      "description": "この状態が解除される条件。実行側だけが記録する",
+                                      "type": "string",
+                                      "minLength": 1
                                     }
                                   },
                                   "required": [

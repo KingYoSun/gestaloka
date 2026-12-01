@@ -30548,7 +30548,11 @@ test("現れた個体には欲求ごとに一度抽選して状態を付け、�
           "旅人に状態「空腹で力が入らない。」が発生しました（解除の条件: 「空腹」を満たす物品を消費する。）。",
         result: {
           stateChanges: [
-            { actorId: traveler, change: "started", text: "空腹で力が入らない。" },
+            {
+              actorId: traveler,
+              change: "started",
+              text: "空腹で力が入らない。",
+            },
           ],
         },
       },
