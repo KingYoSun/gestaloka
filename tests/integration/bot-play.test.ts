@@ -18731,10 +18731,17 @@ describe("現場材料", () => {
             { roll: 9, success: true },
           ],
         },
-        { text: second.text, success: false, reason: "MATERIAL_SHORTAGE" },
+        {
+          text: second.text,
+          success: false,
+          reason: "MATERIAL_SHORTAGE",
+          materialShortages: [
+            { id: ids[0], label: "船体", required: 1, available: 0 },
+          ],
+        },
       ],
     });
-    const shortage = `「${second.text}」の案は振っていません。使える材料が足りません`;
+    const shortage = `「${second.text}」の案は振っていません。材料「船体」は1個必要ですが、使えるのは0個です。申請文の個数を手元の数に合わせるか、足りない分を用意してから申請してください。`;
     expect(result.thresholdReasons).toEqual([
       expect.stringContaining(
         "成功上限 15 の根拠：材料と作業手順がそろっている。",
@@ -19015,14 +19022,60 @@ describe("現場材料", () => {
       dependencies: [],
     });
     expect(result).toMatchObject({
-      outcome: { reason: "MATERIAL_SHORTAGE", success: false },
+      outcome: {
+        reason: "MATERIAL_SHORTAGE",
+        success: false,
+        materialShortages: [
+          { id: board, label: "板材", required: 3, available: 2 },
+        ],
+      },
     });
+    expect(result.diceReasons).toEqual([
+      expect.stringContaining(
+        "材料「板材」は3個必要ですが、使えるのは2個です。",
+      ),
+    ]);
     expect(await inventory()).toEqual({
       ships: 2,
       hulls: 0,
       boards: 2,
       tools: 1,
     });
+  });
+  test("他人の持ち物を材料に指定すると、名前を見せずに持ち主から受け取る手順を示す", async () => {
+    const { f, plan, inventory } = await workshop(1);
+    const seed = await f.apply([
+      { type: "create", label: "帆布", holder: f.actors[1], basis: "仕入れた" },
+    ]);
+    const cloth = seed.changes.nodes[0]!.id;
+    f.calls.mockResolvedValueOnce(
+      answer(randomUUID(), {
+        ...win,
+        requiredMaterials: [{ id: cloth, count: 1 }],
+      }),
+    );
+    const result = await f.send(0, {
+      command: "update",
+      ...plan(4),
+      materials: [{ id: cloth, count: 1 }],
+      dependencies: [],
+    });
+    expect(result).toMatchObject({
+      spentSp: 0,
+      outcome: { reason: "MATERIAL_SHORTAGE" },
+    });
+    // 本人が使えない品の呼称は返さない。
+    expect(result.outcome).toHaveProperty("materialShortages", [
+      { id: cloth, required: 1, available: 0 },
+    ]);
+    expect(result.diceReasons).toEqual([
+      expect.stringMatching(
+        new RegExp(
+          `材料（ID: ${cloth}）は、手持ちにも現在地に置かれた物にもありません。他人の持ち物.*move の from に持ち主、to に本人`,
+        ),
+      ),
+    ]);
+    expect(await inventory()).toMatchObject({ ships: 0 });
   });
   test("二人が同じ現物から同時に作って再送しても1隻", async () => {
     const { f, ids, plan, inventory } = await workshop(1);
@@ -19177,7 +19230,7 @@ describe("現場材料", () => {
     });
     const { message } = result.action as { message: string };
     expect(message.split("\n")[1]).toMatch(
-      /search --kind self.*search --kind surroundings.*command に apply.*action\.type に generate.*action\.plans\[\]\.operation\.type に create.*「船体」には同名の候補が複数.*IDをmaterialsに指定/,
+      /search --kind self.*search --kind surroundings.*他人の保管先・店の在庫.*持ち主から受け取り.*まだ誰も持っていない物.*command に apply.*action\.type に generate.*action\.plans\[\]\.operation\.type に create.*「船体」には同名の候補が複数.*IDをmaterialsに指定/,
     );
     expect(message.split("\n")).toEqual([
       expect.stringContaining("「交易船」を手元に置きました"),

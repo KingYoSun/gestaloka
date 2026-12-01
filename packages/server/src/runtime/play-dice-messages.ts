@@ -51,6 +51,9 @@ export function playDiceMessages(outcome: unknown): string[] {
   });
 }
 
+const OTHERS_MATERIAL =
+  "他人の持ち物や、他人の保管先・店の在庫にある物は、申請文に取り出し方を書いても材料になりません。先に持ち主から受け取り（apply の direct で move の from に持ち主、to に本人を指定し、持ち主の受領を待つ。店の品は exchange で受領する）、そのIDをmaterialsに指定してください。";
+
 // 出目のない案には、抽選を止めた条件か審査で返された理由が保存される。
 export function unrolledReasons(outcome: unknown): string[] {
   if (!outcome || typeof outcome !== "object") return [];
@@ -73,7 +76,7 @@ export function unrolledReasons(outcome: unknown): string[] {
       const guidance = [];
       if (missing.length)
         guidance.push(
-          `材料「${missing.join("」「")}」の候補が見つかりません。この案では、行動の前に用意しておく物品として判定しました。今回その場で得るつもりなら、どうやって入手するかを申請文に書いてください。手持ち（search --kind self）や現在地（search --kind surroundings）にある物を使うなら、そのIDをmaterialsに指定してください。先に現物を用意する必要があれば、取得を申請するか、現在地の発見物を拾ってから加工を申請してください。取得の申請では command に apply、action.type に generate、action.plans[].operation.type に create を指定してください。`,
+          `材料「${missing.join("」「")}」の候補が見つかりません。この案では、行動の前に用意しておく物品として判定しました。野の魚や草のように今回の行動でその場で得る物なら、どうやって得るかを申請文に書いてください。手持ち（search --kind self）や現在地（search --kind surroundings）に置かれた物を使うなら、そのIDをmaterialsに指定してください。${OTHERS_MATERIAL}まだ誰も持っていない物なら、取得を申請するか、現在地の発見物を拾ってから加工を申請してください。取得の申請では command に apply、action.type に generate、action.plans[].operation.type に create を指定してください。`,
         );
       if (ambiguous.length)
         guidance.push(
@@ -85,6 +88,26 @@ export function unrolledReasons(outcome: unknown): string[] {
       labels?.length
         ? `${proposal}は振っていません。材料「${labels.join("」「")}」に使う物品を特定できません。使う物品のIDをmaterialsに指定するか、その材料を使う工程を申請文から外してください。`
         : `${proposal}は振っていません。申請文からどの材料を使うのか読み取れません。使う材料を申請文に明記し、その物品のIDをmaterialsに指定してください。`,
+    ];
+  }
+  const shortages = z
+    .array(
+      z.object({
+        id: z.string(),
+        label: z.string().optional(),
+        required: z.number(),
+        available: z.number(),
+      }),
+    )
+    .safeParse(p.materialShortages).data;
+  if (p.reason === "MATERIAL_SHORTAGE" && shortages?.length) {
+    const lines = shortages.map((m) =>
+      m.label !== undefined
+        ? `材料「${m.label}」は${m.required}個必要ですが、使えるのは${m.available}個です。`
+        : `材料（ID: ${m.id}）は、手持ちにも現在地に置かれた物にもありません。`,
+    );
+    return [
+      `${proposal}は振っていません。${lines.join("")}${shortages.some((m) => m.label === undefined) ? OTHERS_MATERIAL : "申請文の個数を手元の数に合わせるか、足りない分を用意してから申請してください。"}`,
     ];
   }
   if (typeof p.message === "string" && p.message.trim())

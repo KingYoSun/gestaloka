@@ -9717,6 +9717,13 @@ export class BotPlay {
       operations?.some((op) => op.type === "learn" && op.person === actor)
         ? "learningFactors"
         : "diceFactors";
+    // 本人が使えない材料は、見えない呼称を返さずIDだけにする。
+    type MaterialShortage = {
+      id: string;
+      label?: string;
+      required: number;
+      available: number;
+    };
     type Result = (
       | CreationRoll
       | AppliedStatus
@@ -9734,6 +9741,7 @@ export class BotPlay {
           message?: string;
           unresolvedMaterialLabels?: string[];
           missingMaterialLabels?: string[];
+          materialShortages?: MaterialShortage[];
         }
     ) & { performed?: string };
     // 材料を指定しない本人の状態だけの変更は製作ではないので、材料を求めない。
@@ -9894,7 +9902,7 @@ export class BotPlay {
     const performedActions = new Map<number, string>();
     const applied = new Map<number, AppliedStatus>();
     const unresolved = new Map<number, Map<string, number>>();
-    const shortages = new Set<number>();
+    const shortages = new Map<number, MaterialShortage[]>();
     const refusals = new Map<number, Extract<Result, { reason: string }>>();
     const overBudget = new Set<number>();
     const factorsByProposal = new Map<
@@ -10788,11 +10796,19 @@ export class BotPlay {
             unresolvedLabels.size
           )
             unresolved.set(p.index, unresolvedLabels);
+          const short: MaterialShortage[] = [];
           for (const [id, count] of required) {
             // 申請が状態などを付ける対象そのものは、材料に挙がっても消費しない。
             if (touched.has(id)) continue;
             const item = await readMaterial(id);
-            if (!item || count > (item.count ?? 1)) shortages.add(p.index);
+            const available = item ? (item.count ?? 1) : 0;
+            if (!item || count > available)
+              short.push({
+                id,
+                ...(item && { label: item.label }),
+                required: count,
+                available,
+              });
             else
               (setting.consumes ??= []).push({
                 id,
@@ -10800,6 +10816,7 @@ export class BotPlay {
                 ...(item.count === undefined ? {} : { count }),
               });
           }
+          if (short.length) shortages.set(p.index, short);
           if (setting.explored)
             setting.explored = knownNeighbors(setting.explored, neighbors);
           settings.set(p.index, setting);
@@ -10939,16 +10956,23 @@ export class BotPlay {
           });
           continue;
         }
-        const required = setting.consumes ?? [];
-        if (
-          shortages.has(i) ||
-          required.some(
-            (c) =>
-              (used.get(c.id) ?? 0) + (c.count ?? 1) >
-              (stock.get(c.id)?.count ?? 1),
-          )
-        ) {
-          rolls.push({ success: false, reason: "MATERIAL_SHORTAGE" });
+        const short =
+          shortages.get(i) ??
+          (setting.consumes ?? []).flatMap(({ id, label, count = 1 }) => {
+            const available = Math.max(
+              0,
+              (stock.get(id)?.count ?? 1) - (used.get(id) ?? 0),
+            );
+            return count > available
+              ? [{ id, ...(label && { label }), required: count, available }]
+              : [];
+          });
+        if (short.length) {
+          rolls.push({
+            success: false,
+            reason: "MATERIAL_SHORTAGE",
+            materialShortages: short,
+          });
           continue;
         }
         const die = await this.#rollIn(
