@@ -74,7 +74,7 @@ LLM_DECISION_REPEAT_THRESHOLD=0.80
 LLM_DECISION_MATERIAL_THRESHOLD=0.55
 ```
 
-作成・探索・対抗のダイス判定に Muse Ember を使うには、同じ配置で `LLM_DICE_MODEL=meta/muse-ember` を設定します。人物への対抗では、申請された状態を Ember minimal が意味ごとに分けます。Jev が各案の項目を判定し、Ember Max が JSON オブジェクトで残りを返します。サーバーが確定値を結合し、各ダイスの形式を検証します。空欄では既存の上位モデルを使います。参加時の世界更新と確定審査には上位モデルの設定を使います。
+作成・探索・対抗のダイス判定に Muse Ember を使うには、同じ配置で `LLM_DICE_MODEL=meta/muse-ember` を設定します。人物への対抗では、申請された状態を Ember minimal が意味ごとに分けます。Jev が各案の項目を判定し、Ember Max が JSON オブジェクトで残りを返します。サーバーが確定値を結合し、各ダイスの形式を検証します。判定用のモデルは、モデル名から決まるプロバイダーへ送ります。生成の推論量は `LLM_DICE_REASONING_EFFORT` で選び、空欄では max です。たとえば `LLM_DICE_MODEL=gpt-6.1-terra` と `LLM_DICE_REASONING_EFFORT=medium` で、生成を OpenAI の Terra に任せます。空欄では既存の上位モデルを使います。参加時の世界更新と確定審査には上位モデルの設定を使います。
 
 `LLM_DECISION_MATERIAL_THRESHOLD` は、対抗・生成で判定資料を選ぶ際に使うしきい値です。行動への適用と、成立可否や結果への影響の両方がこの値以上なら、主GMに渡す資料として優先します。出し直し判定のしきい値は別に設定します。
 

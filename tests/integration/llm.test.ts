@@ -342,6 +342,87 @@ test("ダイス専用の分解・判断・最終生成を台帳に残し、形�
   expect(stages.slice(6)).toEqual(["legacy", "legacy"]);
 });
 
+test("判定用のモデルを名前から決まるOpenAIへ送り、生成は指定の推論量、状態の分解は推論なしにする", async () => {
+  const target = randomUUID();
+  const sent: { url: string; effort?: string }[] = [];
+  const transport = vi.fn<typeof fetch>(async (url, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (String(url).endsWith("/decisions"))
+      return Response.json({
+        id: randomUUID(),
+        model: body.model,
+        answers: Object.fromEntries(
+          Object.keys(body.questions).map((k) => [k, { noul: 0.1 }]),
+        ),
+        usage: { input_tokens: 20, output_tokens: 2, cost: 0.0001 },
+      });
+    if (String(url).endsWith("/input_tokens"))
+      return Response.json({ input_tokens: 20 });
+    sent.push({ url: String(url), effort: body.reasoning?.effort });
+    const value =
+      body.reasoning?.effort === "none"
+        ? {
+            stateCandidates: [
+              { sourceSpan: "帯で縛られ", stateText: "帯で縛られている" },
+              { sourceSpan: "膝をついている", stateText: "膝をついている" },
+            ],
+          }
+        : { states: [{ id: target, text: "帯で縛られている" }] };
+    return Response.json({
+      id: randomUUID(),
+      model: body.model,
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          content: [{ type: "output_text", text: JSON.stringify(value) }],
+        },
+      ],
+      usage: { input_tokens: 20, output_tokens: 3 },
+    });
+  });
+  const client = new LlmClient(
+    databases.postgres,
+    {
+      ...environment(),
+      OPENAI_API_KEY: "unused",
+      OPENROUTER_API_KEY: "unused",
+      LLM_DECISION_MODEL: "fixture/decision",
+      LLM_DICE_MODEL: "gpt-6.1-terra",
+      LLM_DICE_REASONING_EFFORT: "medium",
+    },
+    transport,
+  );
+  await client.ledger.setup();
+  await client.complete(
+    randomUUID(),
+    "world-opposition-dice",
+    [
+      { role: "system", content: "JSONで返す" },
+      {
+        role: "user",
+        content: JSON.stringify({
+          action: "帯で縛る",
+          changes: { targetId: target, state: "帯で縛られ、膝をついている" },
+          affected: [target],
+          materials: [],
+        }),
+      },
+    ],
+    "resolution",
+  );
+  expect(sent).toEqual([
+    {
+      url: expect.stringMatching(/api\.openai\.com.*\/responses$/),
+      effort: "none",
+    },
+    {
+      url: expect.stringMatching(/api\.openai\.com.*\/responses$/),
+      effort: "medium",
+    },
+  ]);
+});
+
 test("OpenRouter Decisionsの400応答を呼び出しごとに台帳へ保存する", async () => {
   const cases = [
     {

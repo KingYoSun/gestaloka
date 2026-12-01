@@ -125,8 +125,8 @@ flowchart TD
 ```
 
 - 根拠としてGMが引用できる参照は資料の用意後に作る。本人の技能判定・通常のダイス・対抗で対象者や見せる種類が異なる。応答時は既知の参照だけを解決し、同じ成功の経験と試行を二重表示しない。「資料に入った」「根拠リストに載った」「応答で有利・不利として引用した」は別の観測点。[組み立て](../packages/server/src/runtime/bot-play.ts#L10209)・[参照解決](../packages/server/src/runtime/learning-factors.ts#L131)
-- 送信時には非公開の内部照合キー `experienceRequest` を資料から外す。選別済み資料・対抗では物品経緯を保持するが、それ以外では申請が指した物品だけに経緯を付ける。遠方保管庫の明細、重複する経緯、消費候補、技能プレフィックスは条件付きで圧縮・分割する。OpenAI Responsesの明示キャッシュ対応時にも専用分岐がある。[送信整形](../packages/server/src/llm/dice-prompt.ts#L28)・[プロバイダー別の適用](../packages/server/src/llm/client.ts#L998)
-- ダイス専用モデルが設定されていると、作成・探索・対抗では、選んだ資料を使って別のJev呼び出し `world-dice-fields` が項目を判定する。人物への対抗では必要時に状態候補を分解・照合し、探索では既知地点・系列・接続、作成では必要材料・未確定の内容・他者への作用等を扱う。確定値・ヒントを主GMの入力に加え、戻り値を結合する。前段の `world-judgment-materials` は「どの資料を読むか」、こちらは「どの項目を先に決めるか」を扱う。再送では保存した分担を使う。[分担](../packages/server/src/llm/dice-adjudication.ts#L166)・[保存・再送](../packages/server/src/llm/client.ts#L736)
+- 送信時には非公開の内部照合キー `experienceRequest` を資料から外す。選別済み資料・対抗では物品経緯を保持するが、それ以外では申請が指した物品だけに経緯を付ける。遠方保管庫の明細、重複する経緯、消費候補、技能プレフィックスは条件付きで圧縮・分割する。OpenAI Responsesの明示キャッシュ対応時にも専用分岐がある。[送信整形](../packages/server/src/llm/dice-prompt.ts#L28)・[プロバイダー別の適用](../packages/server/src/llm/client.ts#L1001)
+- ダイス専用モデルが設定されていると、作成・探索・対抗では、選んだ資料を使って別のJev呼び出し `world-dice-fields` が項目を判定する。人物への対抗では必要時に状態候補を分解・照合し、探索では既知地点・系列・接続、作成では必要材料・未確定の内容・他者への作用等を扱う。確定値・ヒントを主GMの入力に加え、戻り値を結合する。前段の `world-judgment-materials` は「どの資料を読むか」、こちらは「どの項目を先に決めるか」を扱う。再送では保存した分担を使う。判定用のモデルはモデル名から決まるプロバイダーへ送り、推論量は `LLM_DICE_REASONING_EFFORT`（空欄なら max）、状態候補の分解は OpenRouter では minimal、それ以外では none とする。[分担](../packages/server/src/llm/dice-adjudication.ts#L166)・[保存・再送](../packages/server/src/llm/client.ts#L739)・[送り先](../packages/server/src/llm/client.ts#L455)
 
 ## 6. 判定材料が消えたときの照合先
 
