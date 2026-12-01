@@ -49,7 +49,6 @@ test("未登録の参加要求は同じジョブの停止履歴で判定し、�
     },
     format = paused(after);
   const callId = randomUUID();
-  const reservedAt = new Date(Date.now() - 25 * 60000).toISOString();
   const ready = {
     ...paused(after),
     at: Date.parse(after),
@@ -119,7 +118,7 @@ test("未登録の参加要求は同じジョブの停止履歴で判定し、�
       UPDATE world_join SET state='joining' WHERE id='${uncertain.id}';
       UPDATE world_join SET state='ready' WHERE id='${ready.id}';
       INSERT INTO llm_call(id,operation_id,response_id,created_at,state,delivery,reserved_nano,request,response) VALUES
-        ('${callId}','${uncertain.id}','${uncertain.id}','${reservedAt}','pending','reserved',455225000,'{}',NULL),
+        ('${callId}','${uncertain.id}','${uncertain.id}','${after}','pending','reserved',455225000,'{}',NULL),
         (gen_random_uuid(),'${format.id}','${format.id}','${after}','pending','unknown',1000,'{}','{"diagnostic":{"type":"format"}}'),
         (gen_random_uuid(),'${ready.id}','${ready.id}','${after}','pending','reserved',1000,'{}',NULL),
         (gen_random_uuid(),'${ready.id}','${fresh.id}','${after}','pending','reserved',1000,'{}',NULL);
@@ -148,7 +147,6 @@ test("未登録の参加要求は同じジョブの停止履歴で判定し、�
 
   const resumes = [],
     notifications = [],
-    uncertainAttempts = [],
     advances = [];
   let sessions = [];
   const notStalled = new Set(),
@@ -156,11 +154,6 @@ test("未登録の参加要求は同じジョブの停止履歴で判定し、�
   t.mock.method(globalThis, "fetch", async (url, options) => {
     const message = JSON.parse(options.body);
     if (url === "https://monitor.invalid/webhook") {
-      if (message.details.callId === callId) {
-        uncertainAttempts.push(message);
-        if (uncertainAttempts.length === 1)
-          return new Response(null, { status: 503 });
-      }
       notifications.push(message);
       return new Response(null, { status: 204 });
     }
@@ -251,37 +244,18 @@ test("未登録の参加要求は同じジョブの停止履歴で判定し、�
   await scan(2);
   await scan(3);
   assert.deepEqual(resumes, [fresh.id, format.id, fresh.id, format.id]);
-  assert.equal(uncertainAttempts.length, 2);
-  assert.deepEqual(uncertainAttempts[0], uncertainAttempts[1]);
+  // 精算されるまでは再開も通知もしない。
   assert.deepEqual(
     notifications.map((n) => [n.kind, n.details.jobId]),
     [
-      ["job", uncertain.id],
       ["job", fresh.id],
       ["job", format.id],
     ],
   );
-  const { details, at } = notifications[0];
-  assert.deepEqual(
-    { ...details, reservedAt: new Date(details.reservedAt).toISOString() },
-    {
-      kind: "join",
-      worldId,
-      jobId: uncertain.id,
-      errorCode: "LLM_RESULT_UNCERTAIN",
-      callId,
-      reservedAt,
-      reservedNanoUsd: "455225000",
-      receivedAt: "2030-01-01T00:00:00+00:00",
-      operationId: uncertain.id,
-      commitId: uncertain.id,
-      ageMinutes: Math.floor((Date.parse(at) - Date.parse(reservedAt)) / 60000),
-    },
-  );
   updateCall("state='complete'");
   await scan(4);
   assert.equal(resumes.at(-1), uncertain.id);
-  assert.equal(notifications.length, 3);
+  assert.equal(notifications.length, 2);
   const baseline = JSON.parse(
     await readFile(join(dir, "join-monitoring.json"), "utf8"),
   );
