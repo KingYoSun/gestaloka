@@ -24,6 +24,7 @@ export const ItemOutcome = z.object({
   label: z.string(),
   count: count.optional(),
   holding: z.object({ fromId: id.nullable(), toId: id }).optional(),
+  created: z.literal(true).optional().describe("この申請で新しく作った物品"),
 });
 export const ExchangeTerms = z
   .object({

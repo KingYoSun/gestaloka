@@ -22895,7 +22895,15 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
     code: "AUTHORITY_REQUIRED",
   });
   clock.mockReturnValue(body.until! - 1);
-  expect((await pick(1, body.id)).items).toMatchObject([{ count: 1 }]);
+  // 拾った物は、作った物と読めない文で返す。
+  expect(await pick(1, body.id)).toMatchObject({
+    items: [{ count: 1 }],
+    action: {
+      message: expect.stringContaining(
+        "「鳥の死体：地面をつつく」を手元に置きました。",
+      ),
+    },
+  });
   clock.mockReturnValue(body.until!);
   expect((await carried()).sort()).toEqual([1, 6]);
   clock.mockRestore();
@@ -22931,6 +22939,10 @@ test("発言で登場した個体が死亡すると、期限つきの死体が�
   // 現在地の発見物は、拾わずに材料に指定できる。期限を過ぎた死体は材料にならず、
   // 使い切った発見物はその場から外れる。
   const [body] = killed.appearances as { id: string; until: number }[];
+  // 説明がそのまま名前になっている個体の死体は、同じ文を重ねた呼称にしない。
+  expect((await f.store.context(f.graph).node(body!.id))?.text).toBe(
+    "クマの死体",
+  );
   const skin = () => {
     f.calls.mockImplementationOnce(async (id) =>
       answer(id, { ...sure, requiredMaterials: [{ id: body!.id, count: 1 }] }),
