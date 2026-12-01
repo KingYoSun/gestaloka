@@ -10750,7 +10750,7 @@ export class BotPlay {
                         : individualsPrompt + fumblePrompt(policy.fumble)) +
                       (needs.length &&
                       selectedMaterial.some((p) => p.itemGeneration)
-                        ? "itemGenerationがtrueの案で新しく作る物品が、本人が消費（食べる・飲む・使い切る）する物なら、ダイス設定のuses:[{id,satisfies,buff}]に物品ノードのIDと消費したときの効果を返す。" +
+                        ? "itemGenerationがtrueの案で新しく作る物品が、本人が消費（食べる・飲む・使い切る）する物なら、ダイス設定のuses:[{id,satisfies:[欲求のid],buff:{text,turns}}]に物品ノードのIDと消費したときの効果を返す。" +
                           itemUseFields +
                           "道具や素材など、消費しても本人に作用しない物は返さない。"
                         : "") +

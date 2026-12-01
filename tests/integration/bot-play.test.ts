@@ -30377,7 +30377,9 @@ test("新しく作る物品の効果はGMが作成の判定で決め、死亡は
   };
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-creation-dice");
-    expect(messages[0]!.content).toContain("uses:[{id,satisfies,buff}]");
+    expect(messages[0]!.content).toContain(
+      "uses:[{id,satisfies:[欲求のid],buff:{text,turns}}]",
+    );
     expect(JSON.parse(String(messages[1]!.content)).needs).toEqual([
       { id: needId, label: "空腹" },
     ]);
