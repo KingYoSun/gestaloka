@@ -19179,39 +19179,74 @@ describe("現場材料", () => {
       tools: 1,
     });
   });
-  test("他人の持ち物を材料に指定すると、名前を見せずに使える物にないことを示す", async () => {
-    const { f, plan, inventory } = await workshop(1);
+  test("使えない材料は、使い切った物や他人が手に持つ物の名前を見せ、使えない保管先の中身だけ伏せる", async () => {
+    const { f, ids, plan, inventory } = await workshop(1);
+    f.calls.mockResolvedValueOnce(answer(randomUUID(), builtHull));
+    await f.send(0, {
+      command: "update",
+      ...plan(1, ids[0]),
+      dependencies: [],
+    });
+    expect(await inventory()).toMatchObject({ ships: 1, hulls: 0 });
     const seed = await f.apply([
       { type: "create", label: "帆布", holder: f.actors[1], basis: "仕入れた" },
     ]);
     const cloth = seed.changes.nodes[0]!.id;
+    const [chest, coin] = [randomUUID(), randomUUID()];
+    const has = (source: string, target: string, role?: "use") => ({
+      id: randomUUID(),
+      kind: "has" as const,
+      ...(role && { role }),
+      source,
+      target,
+      period: { from: 0 },
+    });
+    await f.store.commit(
+      await f.store.claim(f.graph, randomUUID()),
+      f.store.context(f.graph),
+      {
+        commitId: randomUUID(),
+        at: 0,
+        changes: {
+          nodes: [
+            { id: chest, kind: "existence", text: "鍵付きの箱" },
+            { id: coin, kind: "existence", text: "古い金貨" },
+          ],
+          edges: [
+            has(f.place, chest),
+            has(f.actors[1]!, chest, "use"),
+            has(chest, coin),
+          ],
+          revisions: [],
+          endEdges: [],
+        },
+      },
+    );
+    const materials = [ids[0]!, cloth, coin].map((id) => ({ id, count: 1 }));
     f.calls.mockResolvedValueOnce(
-      answer(randomUUID(), {
-        ...win,
-        requiredMaterials: [{ id: cloth, count: 1 }],
-      }),
+      answer(randomUUID(), { ...win, requiredMaterials: materials }),
     );
     const result = await f.send(0, {
       command: "update",
       ...plan(4),
-      materials: [{ id: cloth, count: 1 }],
+      materials,
       dependencies: [],
     });
     expect(result).toMatchObject({
       spentSp: 0,
       outcome: { reason: "MATERIAL_SHORTAGE" },
     });
-    // 本人が使えない品の呼称は返さない。
     expect(result.outcome).toHaveProperty("materialShortages", [
-      { id: cloth, required: 1, available: 0 },
+      { id: ids[0], label: "船体", required: 1, available: 0 },
+      { id: cloth, label: "帆布", required: 1, available: 0 },
+      { id: coin, required: 1, available: 0 },
     ]);
-    // 他人の物か使い切った物かは区別せず、使える物にないことだけを示す。
     expect(result.diceReasons).toEqual([
       expect.stringContaining(
-        `材料（ID: ${cloth}）は、使える物の中にありません。その材料を申請文とmaterialsから外すか、使える物を用意してそのIDを指定してください。`,
+        `材料「船体」は1個必要ですが、使えるのは0個です。材料「帆布」は1個必要ですが、使えるのは0個です。材料（ID: ${coin}）は、使える物の中にありません。その材料を申請文とmaterialsから外すか、使える物を用意してそのIDを指定してください。`,
       ),
     ]);
-    expect(await inventory()).toMatchObject({ ships: 0 });
+    expect(await inventory()).toMatchObject({ ships: 1 });
   });
   test("二人が同じ現物から同時に作って再送しても1隻", async () => {
     const { f, ids, plan, inventory } = await workshop(1);
