@@ -12147,6 +12147,7 @@ export class BotPlay {
             label: node.text,
             ...(node.count ? { count: node.count } : {}),
             holding: { fromId: null, toId: holding.source },
+            created: true,
           });
         continue;
       }
