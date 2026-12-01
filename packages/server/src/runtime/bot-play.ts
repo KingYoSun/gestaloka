@@ -824,6 +824,17 @@ type StoredPlan = Omit<Plan, "context"> & {
   dependencies: Dependency[];
   drawTargetId?: string;
 };
+// 「決める」段階の結果。計画と、計画を返さない申請の決定を一つにまとめて保存する。
+type Decided = {
+  plan?: StoredPlan;
+  blueprint?: BlueprintJudgement;
+  companion?: CompanionJudgement;
+  promotion?: Awaited<ReturnType<BotPlay["preparePromotion"]>>;
+  appearing?: { success: boolean };
+  belongings?: SavedDice["belongings"];
+  currencies?: Omit<InstantProfile["items"][number], "count">[];
+  seeking?: { dependencies: Dependency[]; results: SeekResult[] };
+};
 // 「決める」段階が、どの申請のために出目を振っているか。
 const decidingRequest = new AsyncLocalStorage<string>();
 type PendingCreationRequest = {
@@ -833,7 +844,7 @@ type PendingCreationRequest = {
   outcome: { creationPlan?: { outcome: unknown } } | null;
   creation_pending: PendingCreation | null;
   // 実行中の申請の行。plan は決める前なら null。
-  stored: { plan: StoredPlan | null; ended: boolean } | null;
+  stored: { plan: Decided | null; ended: boolean } | null;
   sp_amount: number;
 };
 const creationTurn = (session: Session) =>
@@ -9702,7 +9713,7 @@ export class BotPlay {
     );
     // 元の手番なら通常の経路でシーンの記録まで確定する。
     if (receipt === undefined || (receipt && !turnEnded)) return;
-    const plan = row.stored?.plan;
+    const plan = row.stored?.plan?.plan;
     if (receipt && row.creation_pending)
       await this.#saveCreationHistory(
         db,
@@ -16771,9 +16782,9 @@ export class BotPlay {
     let stateBasis: Dependency[] | undefined;
     const basis = "dependencies" in input ? input.dependencies : [];
     // 計画があれば決め直さず、その計画で確定と後処理をやり直す（ADR-111）。
-    const storedPlan =
+    const decided =
       (
-        await this.pool.query<{ plan: StoredPlan | null }>(
+        await this.pool.query<{ plan: Decided | null }>(
           "SELECT plan FROM bot_plan WHERE id=$1",
           [input.requestId],
         )
@@ -16781,7 +16792,7 @@ export class BotPlay {
     // 決め直すときは、前回の途中の出目・判定結果・SPの記帳を使わない。
     if (
       adjudicationOwner &&
-      !storedPlan &&
+      !decided &&
       !(await this.store.receipt(w.id, input.requestId))
     )
       await this.#clearDecision(this.pool, input.requestId);
@@ -16845,144 +16856,171 @@ export class BotPlay {
     let appearing: { success: boolean } | undefined;
     let belongings: SavedDice["belongings"];
     // 申請者が持つ系列品。現れる個体の同じ呼称の品へ、同じ系列を付ける。
-    const currencies: Omit<InstantProfile["items"][number], "count">[] = [];
+    let currencies: Omit<InstantProfile["items"][number], "count">[] = [];
     let blueprintDecision: BlueprintJudgement | undefined;
     let companionDecision: CompanionJudgement | undefined;
     let seeking: { context: WorldContext; results: SeekResult[] } | undefined;
-    const preparedPlan = await decidingRequest
-      .run(input.requestId, () =>
-        ExecutionBudget.run(
-          this.pool,
-          input.requestId,
-          async () => {
-            if (input.command === "blueprint-start")
-              blueprintDecision = await this.#judgeBlueprint(
-                world,
-                w,
-                actor,
-                user,
-                input,
-              );
-            if (input.command === "promote-npc")
-              promotion = await this.preparePromotion(world, actor, input);
-            if (input.command === "companion-request") {
-              const application = await this.#companionApplication(
-                world,
-                w,
-                actor,
-                input,
-                prepared!,
-              );
-              if (application) return application;
-              companionDecision = await this.#judgeCompanion(
-                world,
-                w,
-                actor,
-                user,
-                input,
-                prepared!,
-                expectedSp,
-              );
-            }
-            if (input.command === "say" && input.instantNpcs?.length) {
-              const changes = empty();
-              changes.nodes = input.instantNpcs.map((text, i) => ({
-                kind: "existence",
-                id: derivedId(input.requestId + ":manual:" + i),
-                text,
-              }));
-              const context = speechContext ?? this.store.context(w.id);
-              for (const { id } of (
-                await readBelongings(context, actor, latest, undefined, false)
-              ).items) {
-                const node = await context.node(id);
-                if (node?.kind === "existence" && node.seriesId)
-                  currencies.push({
-                    label: node.text,
-                    seriesId: node.seriesId,
-                    unitsPerSlot: node.unitsPerSlot,
-                  });
-              }
-              const roll = (
-                await this.#creation(
+    const committed = !!(await this.store.receipt(w.id, input.requestId));
+    // 申請者が検索で得た依存版は申請の時点で確かめる。計画には操作が読んだ記録の版だけを残す。
+    const rejected = async (error: unknown) => {
+      if (adjudicationOwner)
+        await this.#discardRejected(this.pool, w.id, input.requestId, error);
+      throw playError(error);
+    };
+    if (basis.length && !committed)
+      await this.store.context(w.id, basis).validate().catch(rejected);
+    // 確定済みなら依存版は照合済みなので、後処理は今の版で読む。
+    const revived = (dependencies: Dependency[]) =>
+      this.store.context(w.id, committed ? [] : dependencies);
+    let preparedPlan: Plan | undefined;
+    if (decided) {
+      blueprintDecision = decided.blueprint;
+      companionDecision = decided.companion;
+      promotion = decided.promotion;
+      appearing = decided.appearing;
+      belongings = decided.belongings;
+      currencies = decided.currencies ?? [];
+      if (decided.seeking)
+        seeking = {
+          context: revived(decided.seeking.dependencies),
+          results: decided.seeking.results,
+        };
+      if (decided.plan)
+        preparedPlan = {
+          ...decided.plan,
+          at: Math.max(decided.plan.at, w.at),
+          context: revived(decided.plan.dependencies),
+        };
+    } else {
+      preparedPlan = await decidingRequest
+        .run(input.requestId, () =>
+          ExecutionBudget.run(
+            this.pool,
+            input.requestId,
+            async () => {
+              if (input.command === "blueprint-start")
+                blueprintDecision = await this.#judgeBlueprint(
                   world,
+                  w,
                   actor,
                   user,
-                  input.requestId,
-                  context,
-                  [{ text: input.text, changes }],
-                  [],
-                  { currencyLabels: currencies.map(({ label }) => label) },
-                )
-              )[0];
-              appearing = roll;
-              if (roll && "setting" in roll)
-                belongings = roll.setting?.belongings;
-            }
-            if (input.command === "search" && input.query.kind === "seek")
-              seeking = await this.#prepareSeek(
-                world,
-                w.id,
-                actor,
-                prepared!,
-                input.requestId,
-              );
-            // 申請者が検索で得た依存版は申請の時点で確かめる。計画には操作が読んだ記録の版だけを残す。
-            if (
-              basis.length &&
-              !(await this.store.receipt(w.id, input.requestId))
-            )
-              await this.store.context(w.id, basis).validate();
-            const planned = storedPlan
-              ? {
-                  ...storedPlan,
-                  at: Math.max(storedPlan.at, w.at),
-                  // 確定済みなら依存版は照合済みなので、後処理は今の版で読む。
-                  context: this.store.context(
-                    w.id,
-                    (await this.store.receipt(w.id, input.requestId))
-                      ? []
-                      : storedPlan.dependencies,
-                  ),
-                }
-              : await this.#plan(
-                  world,
-                  actor,
-                  user,
-                  "dependencies" in input
-                    ? { ...input, dependencies: [] }
-                    : input,
-                  { expectedSp },
+                  input,
                 );
-            if (planned && stateBasis) planned.context.dependOn(stateBasis);
-            if (planned && !storedPlan) {
-              const { context, ...plan } = planned;
-              await this.pool.query(
-                `INSERT INTO bot_plan(id,plan) VALUES($1,$2)
-                 ON CONFLICT(id) DO UPDATE SET plan=EXCLUDED.plan WHERE bot_plan.plan IS NULL`,
-                [
+              if (input.command === "promote-npc")
+                promotion = await this.preparePromotion(world, actor, input);
+              if (input.command === "companion-request") {
+                const application = await this.#companionApplication(
+                  world,
+                  w,
+                  actor,
+                  input,
+                  prepared!,
+                );
+                if (application) return application;
+                companionDecision = await this.#judgeCompanion(
+                  world,
+                  w,
+                  actor,
+                  user,
+                  input,
+                  prepared!,
+                  expectedSp,
+                );
+              }
+              if (input.command === "say" && input.instantNpcs?.length) {
+                const changes = empty();
+                changes.nodes = input.instantNpcs.map((text, i) => ({
+                  kind: "existence",
+                  id: derivedId(input.requestId + ":manual:" + i),
+                  text,
+                }));
+                const context = speechContext ?? this.store.context(w.id);
+                for (const { id } of (
+                  await readBelongings(context, actor, latest, undefined, false)
+                ).items) {
+                  const node = await context.node(id);
+                  if (node?.kind === "existence" && node.seriesId)
+                    currencies.push({
+                      label: node.text,
+                      seriesId: node.seriesId,
+                      unitsPerSlot: node.unitsPerSlot,
+                    });
+                }
+                const roll = (
+                  await this.#creation(
+                    world,
+                    actor,
+                    user,
+                    input.requestId,
+                    context,
+                    [{ text: input.text, changes }],
+                    [],
+                    { currencyLabels: currencies.map(({ label }) => label) },
+                  )
+                )[0];
+                appearing = roll;
+                if (roll && "setting" in roll)
+                  belongings = roll.setting?.belongings;
+              }
+              if (input.command === "search" && input.query.kind === "seek")
+                seeking = await this.#prepareSeek(
+                  world,
+                  w.id,
+                  actor,
+                  prepared!,
                   input.requestId,
-                  {
-                    ...plan,
-                    dependencies: context.dependencies,
-                    ...(input.command === "draw"
-                      ? { drawTargetId: input.targetId }
-                      : {}),
-                  },
-                ],
+                );
+              return this.#plan(
+                world,
+                actor,
+                user,
+                "dependencies" in input
+                  ? { ...input, dependencies: [] }
+                  : input,
+                { expectedSp },
               );
+            },
+            w.id,
+            user,
+          ),
+        )
+        .catch(rejected);
+      const { context, ...planned } = preparedPlan ?? ({} as Plan);
+      const saved: Decided = {
+        ...(preparedPlan
+          ? {
+              plan: {
+                ...planned,
+                dependencies: context.dependencies,
+                ...(input.command === "draw"
+                  ? { drawTargetId: input.targetId }
+                  : {}),
+              },
             }
-            return planned;
-          },
-          w.id,
-          user,
-        ),
-      )
-      .catch(async (error) => {
-        if (adjudicationOwner)
-          await this.#discardRejected(this.pool, w.id, input.requestId, error);
-        throw playError(error);
-      });
+          : {}),
+        ...(blueprintDecision ? { blueprint: blueprintDecision } : {}),
+        ...(companionDecision ? { companion: companionDecision } : {}),
+        ...(promotion ? { promotion } : {}),
+        ...(appearing ? { appearing } : {}),
+        ...(belongings ? { belongings } : {}),
+        ...(currencies.length ? { currencies } : {}),
+        ...(seeking
+          ? {
+              seeking: {
+                dependencies: seeking.context.dependencies,
+                results: seeking.results,
+              },
+            }
+          : {}),
+      };
+      if (Object.keys(saved).length)
+        await this.pool.query(
+          `INSERT INTO bot_plan(id,plan) VALUES($1,$2)
+           ON CONFLICT(id) DO UPDATE SET plan=EXCLUDED.plan WHERE bot_plan.plan IS NULL`,
+          [input.requestId, saved],
+        );
+    }
+    if (preparedPlan && stateBasis) preparedPlan.context.dependOn(stateBasis);
     const plan = preparedPlan && {
       ...preparedPlan,
       ...(input.command === "update" &&
