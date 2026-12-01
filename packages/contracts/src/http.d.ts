@@ -1241,6 +1241,28 @@ export interface paths {
                                 /** @description 1枠あたりの個数。省くと世界の標準、unlimitedなら何個でも1枠 */
                                 unitsPerSlot?: number | "unlimited";
                             }[];
+                            needs?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 欲求のID。物品の効果と状態の印が参照する
+                                 */
+                                id: string;
+                                /** @description 欲求の呼称 */
+                                label: string;
+                                /** @description 発生したときに本人へ残る状態の本文 */
+                                text: string;
+                                /** @description カウンタの最大値（手番数） */
+                                turns: number;
+                                /** @description カウンタが残っている間の、発生の上限 */
+                                through: number;
+                                /** @description カウンタが0になった後の、発生の上限 */
+                                throughAtZero: number;
+                                /**
+                                 * @description 出現個体と召喚個体に、現れた時点で状態を付ける上限
+                                 * @default 0
+                                 */
+                                instantThrough: number;
+                            }[];
                             /** Format: date-time */
                             createdAt: string;
                             /** @enum {string} */
@@ -1429,6 +1451,28 @@ export interface paths {
                                 seriesId: string;
                                 /** @description 1枠あたりの個数。省くと世界の標準、unlimitedなら何個でも1枠 */
                                 unitsPerSlot?: number | "unlimited";
+                            }[];
+                            needs?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 欲求のID。物品の効果と状態の印が参照する
+                                 */
+                                id: string;
+                                /** @description 欲求の呼称 */
+                                label: string;
+                                /** @description 発生したときに本人へ残る状態の本文 */
+                                text: string;
+                                /** @description カウンタの最大値（手番数） */
+                                turns: number;
+                                /** @description カウンタが残っている間の、発生の上限 */
+                                through: number;
+                                /** @description カウンタが0になった後の、発生の上限 */
+                                throughAtZero: number;
+                                /**
+                                 * @description 出現個体と召喚個体に、現れた時点で状態を付ける上限
+                                 * @default 0
+                                 */
+                                instantThrough: number;
                             }[];
                             /** Format: date-time */
                             createdAt: string;
@@ -1638,6 +1682,28 @@ export interface paths {
                                 seriesId: string;
                                 /** @description 1枠あたりの個数。省くと世界の標準、unlimitedなら何個でも1枠 */
                                 unitsPerSlot?: number | "unlimited";
+                            }[];
+                            needs?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 欲求のID。物品の効果と状態の印が参照する
+                                 */
+                                id: string;
+                                /** @description 欲求の呼称 */
+                                label: string;
+                                /** @description 発生したときに本人へ残る状態の本文 */
+                                text: string;
+                                /** @description カウンタの最大値（手番数） */
+                                turns: number;
+                                /** @description カウンタが残っている間の、発生の上限 */
+                                through: number;
+                                /** @description カウンタが0になった後の、発生の上限 */
+                                throughAtZero: number;
+                                /**
+                                 * @description 出現個体と召喚個体に、現れた時点で状態を付ける上限
+                                 * @default 0
+                                 */
+                                instantThrough: number;
                             }[];
                             /** Format: date-time */
                             createdAt: string;
@@ -3631,7 +3697,7 @@ export interface paths {
                                 storage: string;
                             } | {
                                 /** @enum {string} */
-                                type: "remove";
+                                type: "consume";
                                 /** Format: uuid */
                                 id: string;
                                 /** @description 減らす個数。省くと全部 */
@@ -4787,7 +4853,7 @@ export interface paths {
                                 storage: string;
                             } | {
                                 /** @enum {string} */
-                                type: "remove";
+                                type: "consume";
                                 /** Format: uuid */
                                 id: string;
                                 /** @description 減らす個数。省くと全部 */
@@ -5946,6 +6012,17 @@ export interface paths {
                                             summons?: string;
                                             unitsPerSlot?: number | "unlimited";
                                             storageLimitSlots?: number;
+                                            /** @description 消費したときの効果。実行側だけが記録する */
+                                            use?: {
+                                                /** @description 満たす欲求のID */
+                                                satisfies: string[];
+                                                buff?: {
+                                                    /** @description 消費した本人に残る状態の本文 */
+                                                    text: string;
+                                                    /** @description 状態が続く手番数 */
+                                                    turns: number;
+                                                };
+                                            };
                                             /** @description 本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ */
                                             viewers?: "all" | string[];
                                         } | {
@@ -6137,6 +6214,17 @@ export interface paths {
                                             summons?: string;
                                             unitsPerSlot?: number | "unlimited";
                                             storageLimitSlots?: number;
+                                            /** @description 消費したときの効果。実行側だけが記録する */
+                                            use?: {
+                                                /** @description 満たす欲求のID */
+                                                satisfies: string[];
+                                                buff?: {
+                                                    /** @description 消費した本人に残る状態の本文 */
+                                                    text: string;
+                                                    /** @description 状態が続く手番数 */
+                                                    turns: number;
+                                                };
+                                            };
                                             /** @description 本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ */
                                             viewers?: "all" | string[];
                                         } | {
@@ -6361,6 +6449,8 @@ export interface paths {
                                             /** Format: uuid */
                                             placeDescriptionOrigin?: string;
                                             commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
+                                            /** @description 状態が続く本人の手番数。実行側だけが記録する */
+                                            turns?: number;
                                         }[];
                                         endEdges: string[];
                                     };
@@ -9634,6 +9724,17 @@ export interface paths {
                                     summons?: string;
                                     unitsPerSlot?: number | "unlimited";
                                     storageLimitSlots?: number;
+                                    /** @description 消費したときの効果。実行側だけが記録する */
+                                    use?: {
+                                        /** @description 満たす欲求のID */
+                                        satisfies: string[];
+                                        buff?: {
+                                            /** @description 消費した本人に残る状態の本文 */
+                                            text: string;
+                                            /** @description 状態が続く手番数 */
+                                            turns: number;
+                                        };
+                                    };
                                     /** @description 本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ */
                                     viewers?: "all" | string[];
                                 } | {
@@ -9825,6 +9926,17 @@ export interface paths {
                                     summons?: string;
                                     unitsPerSlot?: number | "unlimited";
                                     storageLimitSlots?: number;
+                                    /** @description 消費したときの効果。実行側だけが記録する */
+                                    use?: {
+                                        /** @description 満たす欲求のID */
+                                        satisfies: string[];
+                                        buff?: {
+                                            /** @description 消費した本人に残る状態の本文 */
+                                            text: string;
+                                            /** @description 状態が続く手番数 */
+                                            turns: number;
+                                        };
+                                    };
                                     /** @description 本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ */
                                     viewers?: "all" | string[];
                                 } | {
@@ -10049,6 +10161,8 @@ export interface paths {
                                     /** Format: uuid */
                                     placeDescriptionOrigin?: string;
                                     commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
+                                    /** @description 状態が続く本人の手番数。実行側だけが記録する */
+                                    turns?: number;
                                 }[];
                                 endEdges: string[];
                             };
@@ -10819,6 +10933,29 @@ export interface paths {
                                 seriesId: string;
                                 /** @description 1枠あたりの個数。省くと世界の標準、unlimitedなら何個でも1枠 */
                                 unitsPerSlot?: number | "unlimited";
+                            }[];
+                            /** @description 人物の欲求の定義。手番ごとにカウンタが減り、世界のダイスで状態が発生する。空配列で解除し、省略すると現在の設定を保つ */
+                            needs?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 欲求のID。物品の効果と状態の印が参照する
+                                 */
+                                id: string;
+                                /** @description 欲求の呼称 */
+                                label: string;
+                                /** @description 発生したときに本人へ残る状態の本文 */
+                                text: string;
+                                /** @description カウンタの最大値（手番数） */
+                                turns: number;
+                                /** @description カウンタが残っている間の、発生の上限 */
+                                through: number;
+                                /** @description カウンタが0になった後の、発生の上限 */
+                                throughAtZero: number;
+                                /**
+                                 * @description 出現個体と召喚個体に、現れた時点で状態を付ける上限
+                                 * @default 0
+                                 */
+                                instantThrough?: number;
                             }[];
                             /** @description プレイヤーとユニークNPCを対抗行動の死亡判定の対象にする。既定は有効。省略すると現在の設定を保つ */
                             deathJudgment?: boolean;

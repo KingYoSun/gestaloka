@@ -2957,6 +2957,68 @@
                         "additionalProperties": false
                       }
                     },
+                    "needs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "description": "欲求のID。物品の効果と状態の印が参照する"
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 40,
+                            "description": "欲求の呼称"
+                          },
+                          "text": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 400,
+                            "description": "発生したときに本人へ残る状態の本文"
+                          },
+                          "turns": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "exclusiveMinimum": true,
+                            "maximum": 100000,
+                            "description": "カウンタの最大値（手番数）"
+                          },
+                          "through": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991,
+                            "description": "カウンタが残っている間の、発生の上限"
+                          },
+                          "throughAtZero": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991,
+                            "description": "カウンタが0になった後の、発生の上限"
+                          },
+                          "instantThrough": {
+                            "default": 0,
+                            "description": "出現個体と召喚個体に、現れた時点で状態を付ける上限",
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "label",
+                          "text",
+                          "turns",
+                          "through",
+                          "throughAtZero",
+                          "instantThrough"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
                     "createdAt": {
                       "type": "string",
                       "format": "date-time",
@@ -3443,6 +3505,68 @@
                           "label",
                           "count",
                           "seriesId"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "needs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "description": "欲求のID。物品の効果と状態の印が参照する"
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 40,
+                            "description": "欲求の呼称"
+                          },
+                          "text": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 400,
+                            "description": "発生したときに本人へ残る状態の本文"
+                          },
+                          "turns": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "exclusiveMinimum": true,
+                            "maximum": 100000,
+                            "description": "カウンタの最大値（手番数）"
+                          },
+                          "through": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991,
+                            "description": "カウンタが残っている間の、発生の上限"
+                          },
+                          "throughAtZero": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991,
+                            "description": "カウンタが0になった後の、発生の上限"
+                          },
+                          "instantThrough": {
+                            "default": 0,
+                            "description": "出現個体と召喚個体に、現れた時点で状態を付ける上限",
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "label",
+                          "text",
+                          "turns",
+                          "through",
+                          "throughAtZero",
+                          "instantThrough"
                         ],
                         "additionalProperties": false
                       }
@@ -3995,6 +4119,68 @@
                           "label",
                           "count",
                           "seriesId"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "needs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "description": "欲求のID。物品の効果と状態の印が参照する"
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 40,
+                            "description": "欲求の呼称"
+                          },
+                          "text": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 400,
+                            "description": "発生したときに本人へ残る状態の本文"
+                          },
+                          "turns": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "exclusiveMinimum": true,
+                            "maximum": 100000,
+                            "description": "カウンタの最大値（手番数）"
+                          },
+                          "through": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991,
+                            "description": "カウンタが残っている間の、発生の上限"
+                          },
+                          "throughAtZero": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991,
+                            "description": "カウンタが0になった後の、発生の上限"
+                          },
+                          "instantThrough": {
+                            "default": 0,
+                            "description": "出現個体と召喚個体に、現れた時点で状態を付ける上限",
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "label",
+                          "text",
+                          "turns",
+                          "through",
+                          "throughAtZero",
+                          "instantThrough"
                         ],
                         "additionalProperties": false
                       }
@@ -8880,7 +9066,7 @@
                                         "type": {
                                           "type": "string",
                                           "enum": [
-                                            "remove"
+                                            "consume"
                                           ]
                                         },
                                         "id": {
@@ -12912,7 +13098,7 @@
                                         "type": {
                                           "type": "string",
                                           "enum": [
-                                            "remove"
+                                            "consume"
                                           ]
                                         },
                                         "id": {
@@ -16947,6 +17133,47 @@
                                             "exclusiveMinimum": true,
                                             "maximum": 9007199254740991
                                           },
+                                          "use": {
+                                            "description": "消費したときの効果。実行側だけが記録する",
+                                            "type": "object",
+                                            "properties": {
+                                              "satisfies": {
+                                                "type": "array",
+                                                "items": {
+                                                  "type": "string",
+                                                  "format": "uuid",
+                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                },
+                                                "description": "満たす欲求のID"
+                                              },
+                                              "buff": {
+                                                "type": "object",
+                                                "properties": {
+                                                  "text": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "description": "消費した本人に残る状態の本文"
+                                                  },
+                                                  "turns": {
+                                                    "type": "integer",
+                                                    "minimum": 0,
+                                                    "exclusiveMinimum": true,
+                                                    "maximum": 100000,
+                                                    "description": "状態が続く手番数"
+                                                  }
+                                                },
+                                                "required": [
+                                                  "text",
+                                                  "turns"
+                                                ],
+                                                "additionalProperties": false
+                                              }
+                                            },
+                                            "required": [
+                                              "satisfies"
+                                            ],
+                                            "additionalProperties": false
+                                          },
                                           "viewers": {
                                             "description": "本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ",
                                             "anyOf": [
@@ -17796,6 +18023,47 @@
                                             "minimum": 0,
                                             "exclusiveMinimum": true,
                                             "maximum": 9007199254740991
+                                          },
+                                          "use": {
+                                            "description": "消費したときの効果。実行側だけが記録する",
+                                            "type": "object",
+                                            "properties": {
+                                              "satisfies": {
+                                                "type": "array",
+                                                "items": {
+                                                  "type": "string",
+                                                  "format": "uuid",
+                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                },
+                                                "description": "満たす欲求のID"
+                                              },
+                                              "buff": {
+                                                "type": "object",
+                                                "properties": {
+                                                  "text": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "description": "消費した本人に残る状態の本文"
+                                                  },
+                                                  "turns": {
+                                                    "type": "integer",
+                                                    "minimum": 0,
+                                                    "exclusiveMinimum": true,
+                                                    "maximum": 100000,
+                                                    "description": "状態が続く手番数"
+                                                  }
+                                                },
+                                                "required": [
+                                                  "text",
+                                                  "turns"
+                                                ],
+                                                "additionalProperties": false
+                                              }
+                                            },
+                                            "required": [
+                                              "satisfies"
+                                            ],
+                                            "additionalProperties": false
                                           },
                                           "viewers": {
                                             "description": "本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ",
@@ -18765,6 +19033,13 @@
                                             "vehicle-travel"
                                           ]
                                         }
+                                      },
+                                      "turns": {
+                                        "description": "状態が続く本人の手番数。実行側だけが記録する",
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "exclusiveMinimum": true,
+                                        "maximum": 9007199254740991
                                       }
                                     },
                                     "required": [
@@ -26290,6 +26565,47 @@
                                           "exclusiveMinimum": true,
                                           "maximum": 9007199254740991
                                         },
+                                        "use": {
+                                          "description": "消費したときの効果。実行側だけが記録する",
+                                          "type": "object",
+                                          "properties": {
+                                            "satisfies": {
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string",
+                                                "format": "uuid",
+                                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                              },
+                                              "description": "満たす欲求のID"
+                                            },
+                                            "buff": {
+                                              "type": "object",
+                                              "properties": {
+                                                "text": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "description": "消費した本人に残る状態の本文"
+                                                },
+                                                "turns": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "exclusiveMinimum": true,
+                                                  "maximum": 100000,
+                                                  "description": "状態が続く手番数"
+                                                }
+                                              },
+                                              "required": [
+                                                "text",
+                                                "turns"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          },
+                                          "required": [
+                                            "satisfies"
+                                          ],
+                                          "additionalProperties": false
+                                        },
                                         "viewers": {
                                           "description": "本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ",
                                           "anyOf": [
@@ -27139,6 +27455,47 @@
                                           "minimum": 0,
                                           "exclusiveMinimum": true,
                                           "maximum": 9007199254740991
+                                        },
+                                        "use": {
+                                          "description": "消費したときの効果。実行側だけが記録する",
+                                          "type": "object",
+                                          "properties": {
+                                            "satisfies": {
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string",
+                                                "format": "uuid",
+                                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                              },
+                                              "description": "満たす欲求のID"
+                                            },
+                                            "buff": {
+                                              "type": "object",
+                                              "properties": {
+                                                "text": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "description": "消費した本人に残る状態の本文"
+                                                },
+                                                "turns": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "exclusiveMinimum": true,
+                                                  "maximum": 100000,
+                                                  "description": "状態が続く手番数"
+                                                }
+                                              },
+                                              "required": [
+                                                "text",
+                                                "turns"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          },
+                                          "required": [
+                                            "satisfies"
+                                          ],
+                                          "additionalProperties": false
                                         },
                                         "viewers": {
                                           "description": "本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ",
@@ -28106,6 +28463,13 @@
                                           "vehicle-travel"
                                         ]
                                       }
+                                    },
+                                    "turns": {
+                                      "description": "状態が続く本人の手番数。実行側だけが記録する",
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "exclusiveMinimum": true,
+                                      "maximum": 9007199254740991
                                     }
                                   },
                                   "required": [
@@ -31343,6 +31707,69 @@
                                 "label",
                                 "count",
                                 "seriesId"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "needs": {
+                            "description": "人物の欲求の定義。手番ごとにカウンタが減り、世界のダイスで状態が発生する。空配列で解除し、省略すると現在の設定を保つ",
+                            "maxItems": 8,
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                  "description": "欲求のID。物品の効果と状態の印が参照する"
+                                },
+                                "label": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 40,
+                                  "description": "欲求の呼称"
+                                },
+                                "text": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 400,
+                                  "description": "発生したときに本人へ残る状態の本文"
+                                },
+                                "turns": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "exclusiveMinimum": true,
+                                  "maximum": 100000,
+                                  "description": "カウンタの最大値（手番数）"
+                                },
+                                "through": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991,
+                                  "description": "カウンタが残っている間の、発生の上限"
+                                },
+                                "throughAtZero": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991,
+                                  "description": "カウンタが0になった後の、発生の上限"
+                                },
+                                "instantThrough": {
+                                  "default": 0,
+                                  "description": "出現個体と召喚個体に、現れた時点で状態を付ける上限",
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "label",
+                                "text",
+                                "turns",
+                                "through",
+                                "throughAtZero"
                               ],
                               "additionalProperties": false
                             }

@@ -3489,6 +3489,8 @@ export class WorldStore {
             if (node.summons !== undefined && node.summons !== original.summons)
               throw new WorldConflict("召喚石の対象は変更できません");
             if (original.summons) node.summons = original.summons;
+            // 消費の効果は、未定義の物品に実行側が一度だけ定義する。
+            if (original.use) node.use = original.use;
             if (
               node.seriesId !== undefined &&
               node.seriesId !== original.seriesId

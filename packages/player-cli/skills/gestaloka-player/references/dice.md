@@ -111,7 +111,7 @@ CLIの `status --scene <シーンID>` では、各行動の `result.thresholdRea
 
 ### 持ち物の個数を増やす
 
-`apply` の `increase-count` に物品IDと増加後の合計個数を指定する。新しい物を得る申請として判定する。消費する品を減らすときは `direct.operations` の `remove` を使う。
+`apply` の `increase-count` に物品IDと増加後の合計個数を指定する。新しい物を得る申請として判定する。消費する品を減らすときは `direct.operations` の `consume` を使う。
 
 ```json
 {

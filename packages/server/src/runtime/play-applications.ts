@@ -647,7 +647,7 @@ export class PlayApplications {
               ...paymentUnits,
               basis,
             }
-          : { type: "remove", id: payment.id, ...paymentUnits },
+          : { type: "consume", id: payment.id, ...paymentUnits },
       ];
       try {
         if (item) await context.assertMovable(item.id);

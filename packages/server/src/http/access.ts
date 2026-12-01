@@ -1159,6 +1159,7 @@ export class WorldAccess {
       prompt: row.initial_prompt,
       playerSettings: row.player_settings,
       startingItems: row.starting_items,
+      needs: row.needs,
       createdAt: row.created_at.toISOString(),
       state: row.state,
       at: row.at,

@@ -1,0 +1,309 @@
+import {
+  buffMark,
+  needMark,
+  satisfiedMark,
+  type Change,
+  type ItemUse,
+  type Need,
+  type WorldDice,
+} from "@gestaloka/contracts";
+import type pg from "pg";
+import { derivedId } from "../world/model.js";
+import type { WorldContext, WorldStore } from "../world/store.js";
+import { respawned } from "./death-policy.js";
+import { rollDice } from "./dice.js";
+import { commitPlayChange, directChangeScope } from "./play-change-scope.js";
+
+type Db = Pick<pg.Pool, "query">;
+
+// 欲求と手番数つきの状態の残りを、人物ごとに持つ。行がない欲求は最大値から始める。
+export const needTables = `CREATE TABLE IF NOT EXISTS bot_need (
+  world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
+  actor_id uuid NOT NULL,key text NOT NULL,remaining integer NOT NULL,
+  active boolean NOT NULL DEFAULT false,seen text NOT NULL DEFAULT '',
+  PRIMARY KEY(world_id,actor_id,key));
+  ALTER TABLE bot_npc ADD COLUMN IF NOT EXISTS summoned boolean NOT NULL DEFAULT false;`;
+
+export async function worldNeeds(db: Db, world: string) {
+  return (
+    (
+      await db.query<{ needs: Need[] }>(
+        "SELECT needs FROM world_construction WHERE id=$1",
+        [world],
+      )
+    ).rows[0]?.needs ?? []
+  );
+}
+
+export const isNeedMark = (text: string | undefined) =>
+  text === buffMark || !!text?.startsWith("need:");
+
+export const emptyNeedChange = (): Change => ({
+  nodes: [],
+  revisions: [],
+  edges: [],
+  endEdges: [],
+});
+
+function addMarked(
+  changes: Change,
+  key: string,
+  person: string,
+  at: number,
+  mark: string,
+  text: string,
+  extra: { turns?: number; hidden?: boolean } = {},
+) {
+  const state = derivedId(key);
+  changes.nodes.push({
+    id: state,
+    kind: "script",
+    text,
+    ...(extra.hidden ? { viewers: [] } : {}),
+  });
+  changes.edges.push({
+    id: derivedId(`${state}:content`),
+    kind: "status",
+    role: "content",
+    text: mark,
+    source: person,
+    target: state,
+    period: { from: at },
+    ...(extra.turns ? { turns: extra.turns } : {}),
+  });
+}
+
+// 現れた個体に、欲求ごとに一度だけ抽選して状態を付ける。
+export function rollAppearanceNeeds(
+  changes: Change,
+  key: string,
+  person: string,
+  at: number,
+  needs: readonly Need[],
+  dice: WorldDice,
+) {
+  for (const need of needs)
+    if (rollDice(dice) <= need.instantThrough)
+      addMarked(
+        changes,
+        `${key}:need:${need.id}`,
+        person,
+        at,
+        needMark(need.id),
+        need.text,
+      );
+}
+
+// 本人が消費した物品の効果を、同じ差分に加える。
+export async function applyItemUse(
+  context: WorldContext,
+  changes: Change,
+  key: string,
+  person: string,
+  at: number,
+  use: ItemUse,
+  needs: readonly Need[],
+) {
+  for (const need of needs) {
+    if (!use.satisfies.includes(need.id)) continue;
+    for (const mark of [needMark(need.id), satisfiedMark(need.id)])
+      for (const edge of await context.marked(person, "status", mark))
+        if (!changes.endEdges.includes(edge.id)) changes.endEdges.push(edge.id);
+    addMarked(
+      changes,
+      `${key}:satisfied:${need.id}`,
+      person,
+      at,
+      satisfiedMark(need.id),
+      `${need.label}を満たした。`,
+      { hidden: true },
+    );
+  }
+  if (use.buff)
+    addMarked(changes, `${key}:buff`, person, at, buffMark, use.buff.text, {
+      turns: use.buff.turns,
+    });
+}
+
+// seen は、最後に数えた「満たした記録」と復帰の記録。世界の時点は進まないことがあるので、関係のIDで比べる。
+type Row = { key: string; remaining: number; active: boolean; seen: string };
+
+export async function commitNeedChange(
+  store: WorldStore,
+  graph: string,
+  context: WorldContext,
+  commitId: string,
+  at: number,
+  changes: Change,
+) {
+  if (await store.receipt(graph, commitId)) return;
+  await commitPlayChange(
+    store,
+    await store.claim(graph, commitId),
+    context,
+    { commitId, at, changes },
+    directChangeScope(changes),
+    true,
+  );
+}
+
+// 手番を終えた人物の欲求のカウンタと、手番数つきの状態を進める。
+// グラフの確定に失敗しても手番は進め、発生と終了は次の手番でやり直す。
+export async function endTurnNeeds(
+  db: Db,
+  store: WorldStore,
+  input: {
+    world: string;
+    graph: string;
+    actor: string;
+    at: number;
+    turnKey: string;
+    dice: () => Promise<WorldDice>;
+    // 召喚個体は欲求のカウンタを持たず、手番数つきの状態だけを進める。
+    buffsOnly: () => Promise<boolean>;
+  },
+) {
+  const { world, graph, actor, at } = input;
+  const defined = await worldNeeds(db, world);
+  const rows = new Map(
+    (
+      await db.query<Row>(
+        "SELECT key,remaining,active,seen FROM bot_need WHERE world_id=$1 AND actor_id=$2 FOR UPDATE",
+        [world, actor],
+      )
+    ).rows.map((row) => [row.key, row]),
+  );
+  // 欲求を定義していない世界では、グラフを読まない。
+  if (!defined.length && !rows.size) return;
+  const needs = (await input.buffsOnly()) ? [] : defined;
+  const dice = needs.length ? await input.dice() : undefined;
+  const context = store.context(graph);
+  const buffs = (await context.marked(actor, "status", buffMark)).filter(
+    (edge) => edge.turns,
+  );
+  const changes = emptyNeedChange();
+  const next = new Map<
+    string,
+    { remaining: number; active: boolean; seen: string }
+  >();
+  const onsets = new Set<string>();
+  const current = await needStates(context, actor, needs, rows);
+  for (const need of needs) {
+    const { remaining, active, reset, seen } = current.get(need.id)!;
+    if (active || reset) {
+      next.set(need.id, { remaining, active, seen });
+      continue;
+    }
+    const left = Math.max(0, remaining - 1);
+    next.set(need.id, { remaining: left, active: false, seen });
+    if (rollDice(dice!) <= (left ? need.through : need.throughAtZero)) {
+      onsets.add(need.id);
+      addMarked(
+        changes,
+        `${input.turnKey}:${actor}:need:${need.id}`,
+        actor,
+        at,
+        needMark(need.id),
+        need.text,
+      );
+    }
+  }
+  for (const edge of buffs) {
+    const key = `buff:${edge.id}`;
+    const left = (rows.get(key)?.remaining ?? edge.turns!) - 1;
+    if (left > 0) next.set(key, { remaining: left, active: true, seen: "" });
+    else changes.endEdges.push(edge.id);
+  }
+  if (changes.edges.length || changes.endEdges.length)
+    try {
+      await commitNeedChange(
+        store,
+        graph,
+        context,
+        derivedId(`${input.turnKey}:${actor}:needs`),
+        at,
+        changes,
+      );
+      for (const id of onsets) next.get(id)!.active = true;
+    } catch (error) {
+      console.error("欲求の状態の確定に失敗", world, actor, error);
+      for (const edge of buffs)
+        if (changes.endEdges.includes(edge.id))
+          next.set(`buff:${edge.id}`, {
+            remaining: 1,
+            active: true,
+            seen: "",
+          });
+    }
+  await db.query(
+    "DELETE FROM bot_need WHERE world_id=$1 AND actor_id=$2 AND NOT (key=ANY($3::text[]))",
+    [world, actor, [...next.keys()]],
+  );
+  for (const [key, row] of next)
+    await db.query(
+      `INSERT INTO bot_need(world_id,actor_id,key,remaining,active,seen) VALUES($1,$2,$3,$4,$5,$6)
+       ON CONFLICT(world_id,actor_id,key) DO UPDATE SET remaining=$4,active=$5,seen=$6`,
+      [world, actor, key, row.remaining, row.active, row.seen],
+    );
+}
+
+// 欲求ごとの現在の残り。発生中は止まった値、状態が終わった後と満たした後は最大値になる。
+async function needStates(
+  context: WorldContext,
+  actor: string,
+  needs: readonly Need[],
+  rows: ReadonlyMap<string, Pick<Row, "remaining" | "active" | "seen">>,
+) {
+  const ids = async (mark: string) =>
+    (await context.marked(actor, "status", mark)).map((edge) => edge.id);
+  const respawn = needs.length ? await ids(respawned) : [];
+  const states = new Map<
+    string,
+    { remaining: number; active: boolean; reset: boolean; seen: string }
+  >();
+  for (const need of needs) {
+    const row = rows.get(need.id);
+    const remaining = Math.min(row?.remaining ?? need.turns, need.turns);
+    const seen = [...(await ids(satisfiedMark(need.id))), ...respawn].join();
+    if ((await ids(needMark(need.id))).length) {
+      states.set(need.id, { remaining, active: true, reset: false, seen });
+      continue;
+    }
+    const reset = !!row?.active || seen !== (row?.seen ?? "");
+    states.set(need.id, {
+      remaining: reset ? need.turns : remaining,
+      active: false,
+      reset,
+      seen,
+    });
+  }
+  return states;
+}
+
+// 本人検索に出す、欲求ごとの残り手番。
+export async function needStatus(
+  db: Db,
+  context: WorldContext,
+  world: string,
+  actor: string,
+) {
+  const needs = await worldNeeds(db, world);
+  if (!needs.length) return [];
+  const states = await needStates(
+    context,
+    actor,
+    needs,
+    new Map(
+      (
+        await db.query<Row>(
+          "SELECT key,remaining,active,seen FROM bot_need WHERE world_id=$1 AND actor_id=$2",
+          [world, actor],
+        )
+      ).rows.map((row) => [row.key, row]),
+    ),
+  );
+  return needs.map(({ id, label, turns }) => {
+    const { remaining, active } = states.get(id)!;
+    return { id, label, turns, remaining, active };
+  });
+}

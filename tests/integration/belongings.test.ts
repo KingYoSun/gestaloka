@@ -510,7 +510,7 @@ test("技能の習得・範囲変更・除去の前後で、当時の一覧と�
       },
     ],
   });
-  await apply(30, [{ type: "remove", id: skill }]);
+  await apply(30, [{ type: "consume", id: skill }]);
 
   expect((await read(a)).skills).toEqual([]);
   expect((await read(a, 25)).skills).toMatchObject([
@@ -660,7 +660,7 @@ test("判定の範囲には双方の技能と、指定範囲の物品・保管�
     { type: "learn", person: target, text: longText, basis: longBasis },
   ]);
   const [expired, active] = learned.changes.nodes;
-  await apply(3, [{ type: "remove", id: expired!.id }]);
+  await apply(3, [{ type: "consume", id: expired!.id }]);
   const groundState = randomUUID();
   const groundItem = randomUUID();
   await store.commit(
@@ -945,7 +945,7 @@ test("個数つきの物品は一部を渡すと分かれ、渡した先の同�
   ).toContain(`- 矢 ×10〔${given.id}〕`);
   // 個数のない物品と、持っている数を超える個数は拒否する。
   await expect(
-    apply(5, [{ type: "remove", id: bag, count: 1 }]),
+    apply(5, [{ type: "consume", id: bag, count: 1 }]),
   ).rejects.toThrow("個数");
   await expect(
     apply(5, [
@@ -960,9 +960,9 @@ test("個数つきの物品は一部を渡すと分かれ、渡した先の同�
     ]),
   ).rejects.toThrow("個数");
   // 個数を指定した消費は個数を減らし、0になれば持ち物から消える。
-  await apply(6, [{ type: "remove", id: given.id, count: 9 }]);
+  await apply(6, [{ type: "consume", id: given.id, count: 9 }]);
   expect((await read(b)).items).toMatchObject([{ id: given.id, count: 1 }]);
-  await apply(7, [{ type: "remove", id: given.id, count: 1 }]);
+  await apply(7, [{ type: "consume", id: given.id, count: 1 }]);
   expect((await read(b)).items).toEqual([]);
   await apply(9, [{ type: "update", id: bag, count: 2 }]);
   expect((await read(a)).items).toMatchObject([
