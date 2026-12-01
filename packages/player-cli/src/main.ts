@@ -1347,6 +1347,7 @@ async function run() {
                   ...(values["passenger-after"]
                     ? { passengerAfter: values["passenger-after"] }
                     : {}),
+                  ...(values.before ? { before: values.before } : {}),
                 },
               }
             : {}),

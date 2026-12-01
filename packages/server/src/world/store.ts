@@ -1912,9 +1912,13 @@ export class WorldContext {
     through: number,
     before?: { from: number; id: string },
     after?: { from: number; id: string },
+    // 指定した存在のIDを含む関係だけを読む。文字列の一致なので、正確な照合は呼び出し側で行う。
+    about?: string,
+    limit = 51,
   ) {
     z.uuid().parse(id);
     z.enum(["see", "interpret"]).parse(kind);
+    const mention = about && JSON.stringify(about);
     const cursor = after ?? before,
       order = after ? "ASC" : "DESC",
       compare = after ? ">" : "<";
@@ -1925,6 +1929,7 @@ export class WorldContext {
           `MATCH(n:WorldNode {worldId:$worldId,id:$id})-[r:${kind}]->()
          WHERE r.worldId=$worldId AND r.validFrom<=$through
          AND ($before IS NULL OR r.validFrom${compare}$before OR (r.validFrom=$before AND r.id${compare}$cursor))
+         AND ($mention IS NULL OR r.data CONTAINS $mention)
          RETURN r.data AS data ORDER BY r.validFrom ${order},r.id ${order} LIMIT $limit`,
           {
             worldId: this.worldId,
@@ -1932,7 +1937,8 @@ export class WorldContext {
             through,
             before: cursor?.from ?? null,
             cursor: cursor?.id ?? null,
-            limit: int(51),
+            mention: mention || null,
+            limit: int(limit),
           },
         );
         return result.records.map((row) =>
@@ -1947,6 +1953,7 @@ export class WorldContext {
       "out",
       (e) =>
         e.period.from <= through &&
+        (!mention || JSON.stringify(e).includes(mention)) &&
         (!cursor ||
           (after
             ? e.period.from > cursor.from ||
@@ -1956,7 +1963,7 @@ export class WorldContext {
       (a, b) =>
         (after ? 1 : -1) *
         (a.period.from - b.period.from || a.id.localeCompare(b.id)),
-      51,
+      limit,
     );
   }
 

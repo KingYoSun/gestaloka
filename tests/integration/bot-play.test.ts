@@ -4695,7 +4695,50 @@ test("個別検索を同報せず、成功した8回だけで手番を進め、�
     command: "search",
     query: { kind: "history", targetId: f.actors[0] },
   });
-  expect(unseen.material).toEqual([]);
+  expect(unseen.material).toEqual({ items: [], next: null });
+  // 新しい順に上限件数ずつ読み、相手に関わらない観測は照会の段階で除く。
+  const commitId = randomUUID(),
+    now = Date.now(),
+    seen = Array.from({ length: 16 }, (_, i) => ({
+      id: randomUUID(),
+      kind: "see" as const,
+      source: f.actors[2]!,
+      target: i % 7 ? f.actors[0]! : f.place,
+      text: `観測${i}`,
+      period: { from: now - 100 + i },
+    }));
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    {
+      commitId,
+      at: now,
+      changes: { nodes: [], revisions: [], endEdges: [], edges: seen },
+    },
+  );
+  const related = seen.filter((e) => e.target === f.actors[0]).reverse(),
+    newest = await f.send(2, {
+      command: "search",
+      query: { kind: "history", targetId: f.actors[0] },
+    });
+  expect(newest.material).toEqual({
+    items: related.slice(0, 12).map((e) => expect.objectContaining(e)),
+    next: related[11]!.id,
+  });
+  const rest = await f.send(2, {
+    command: "search",
+    query: { kind: "history", targetId: f.actors[0], before: related[11]!.id },
+  });
+  expect(rest.material).toEqual({
+    items: [expect.objectContaining(related[12]!)],
+    next: null,
+  });
+  await expect(
+    f.send(2, {
+      command: "search",
+      query: { kind: "history", before: randomUUID() },
+    }),
+  ).rejects.toMatchObject({ code: "MATERIAL_NOT_AVAILABLE" });
   expect(f.calls).not.toHaveBeenCalled();
   f.calls.mockRestore();
 });
@@ -13667,7 +13710,7 @@ test("検索の外れは確定し、同じ場所と発生ルールの個体は�
         query: { kind: "history", targetId: rule },
       })
     ).material,
-  ).toEqual([]);
+  ).toEqual({ items: [], next: null });
   const change = randomUUID();
   await f.store.commit(
     await f.store.claim(f.graph, change),

@@ -212,7 +212,11 @@ import {
   setRespawnHome,
   type RespawnHome,
 } from "./death-policy.js";
-import { historyLimit, selectStates } from "./state-selection.js";
+import {
+  historyLimit,
+  materialLimit,
+  selectStates,
+} from "./state-selection.js";
 import { selectJudgmentMaterials } from "./judgment-materials.js";
 import {
   factorMessages,
@@ -8116,13 +8120,32 @@ export class BotPlay {
       }
       material = memos;
     } else if (query.kind === "history") {
-      const seen = await context.history(actor, "see", "out", at);
-      material = seen.filter(
-        (e) =>
-          !query.targetId ||
-          e.target === query.targetId ||
-          e.observation?.sourceIds.includes(query.targetId),
+      // 新しい順に上限件数ずつ返す。続きはnextをbeforeに指定する。
+      const cursor = query.before
+        ? await context.edge(query.before)
+        : undefined;
+      if (query.before && (cursor?.kind !== "see" || cursor.source !== actor))
+        reject("MATERIAL_NOT_AVAILABLE", "本人の観測のIDを指定してください");
+      const page = await context.historyPage(
+        actor,
+        "see",
+        at,
+        cursor && { from: cursor.period.from, id: cursor.id },
+        undefined,
+        query.targetId,
+        materialLimit + 1,
       );
+      material = {
+        items: page
+          .slice(0, materialLimit)
+          .filter(
+            (e) =>
+              !query.targetId ||
+              e.target === query.targetId ||
+              e.observation?.sourceIds.includes(query.targetId),
+          ),
+        next: page[materialLimit] ? page[materialLimit - 1]!.id : null,
+      };
     } else if (query.kind === "surroundings") {
       const neighbors = await this.#nearby(context, actor, world, db);
       const locations = await locationRecords(context, actor);
