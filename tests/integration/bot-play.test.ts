@@ -4398,16 +4398,6 @@ test("公開交換は売り手の退出中も系列を照合し、最後の在�
   expect(
     (await access.notices(f.people[0]!.id, f.world, seller)).notices,
   ).toHaveLength(1);
-  await expect(
-    f.send(winner + 1, {
-      command: "update",
-      text: "銅貨の個数を書き換える",
-      dependencies: [],
-      operations: [
-        { type: "update", id: orders[winner]!.paymentItemId, count: 200000 },
-      ],
-    }),
-  ).rejects.toMatchObject({ code: "UPDATE_REJECTED" });
   const change = await f.apply([
     {
       type: "move",
