@@ -25001,6 +25001,35 @@ test("サーバーNPCへ示すコマンドは、この手番で断られる操�
   expect((await f.status(0)).actorId).toBe(f.actors[0]);
 });
 
+test("サーバーNPCは実物を観察の申請で確かめ、同じ手番で結果を読んで続きを選ぶ", async () => {
+  const f = await serverNpcScene();
+  const finding = "石畳の継ぎ目に、細い割れが東へ伸びている。";
+  const inputs: string[] = [];
+  f.calls.mockImplementation(async (id, role, messages) => {
+    if (role !== "world-server-npc")
+      return answer(id, { ...sure, observation: finding });
+    inputs.push(String(messages[1]!.content));
+    return answer(
+      id,
+      inputs.length === 1
+        ? {
+            operation: "examine",
+            args: { targetId: f.place, text: "石畳の継ぎ目を目で追う" },
+          }
+        : { operation: "pass_turn", args: {} },
+    );
+  });
+  await access.botPlay.tickNpcs(f.world);
+  expect((await f.status(0)).actorId).toBe(f.npc);
+  await access.botPlay.tickNpcs(f.world);
+  expect(inputs).toHaveLength(2);
+  expect(JSON.parse(inputs[1]!).recentWork.at(-1)).toMatchObject({
+    thisTurn: true,
+    input: { action: { type: "observe", targetId: f.place } },
+  });
+  expect(inputs[1]).toContain(finding);
+});
+
 test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉じ、前の答えと新しい確認を区別する", async () => {
   const f = await fixture(2),
     [peer, npc] = f.actors as [string, string];
