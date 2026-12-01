@@ -9898,6 +9898,26 @@ export class BotPlay {
         fresh.map(
           async ({ text, changes, materials, operations, requestText }, i) => {
             const learning = operations?.filter((op) => op.type === "learn");
+            const seriesPayouts = (
+              await Promise.all(
+                (operations ?? []).map(async (op) => {
+                  if (op.type !== "update" || op.count === undefined) return [];
+                  const item = await context.node(op.id);
+                  return item?.kind === "existence" &&
+                    item.seriesId &&
+                    op.count > (item.count ?? 0)
+                    ? [
+                        {
+                          id: item.id,
+                          label: item.text,
+                          from: item.count ?? 0,
+                          to: op.count,
+                        },
+                      ]
+                    : [];
+                }),
+              )
+            ).flat();
             return {
               text,
               requestText,
@@ -9906,6 +9926,7 @@ export class BotPlay {
               ...(fresh[i]!.statusReview ? { allowApply: allowApply[i] } : {}),
               ...(learning?.length ? { learning } : {}),
               ...(itemGeneration(operations) ? { itemGeneration: true } : {}),
+              ...(seriesPayouts.length ? { seriesPayouts } : {}),
               ...(materials?.length
                 ? {
                     declaredMaterials: await Promise.all(
@@ -10574,6 +10595,9 @@ export class BotPlay {
                         ? "探索の基準が拒否を指定した案は {reject:申請者に伝える具体的な理由} だけを返す。その他はダイス設定を返す。" +
                           explorePrompt
                         : individualsPrompt + fumblePrompt(policy.fumble)) +
+                      (selectedMaterial.some((p) => p.seriesPayouts)
+                        ? "seriesPayoutsは、管理者が系列を定めた物品（通貨など）の個数をfromからtoへ増やす払い出し。世界の中に払い手と、受け取る根拠があるか、増やす個数が根拠に見合うかを、申請文・材料・確定済みの資料から判定する。"
+                        : "") +
                       (selectedMaterial.some((p) => p.requestText)
                         ? "requestTextは元の申請の経緯。各案の技能や製作はその案のchangesだけを判定し、別の案で使う材料をこの案に割り当てない。"
                         : "") +
@@ -13107,6 +13131,13 @@ export class BotPlay {
           }
           if (!accompanying && !location.travel) await affect(op.subjectId);
         } else if (op.type === "create") {
+          // 同じ呼称で作ると系列のない別物になり、系列品の束とは別に数えられる。
+          const series = await context.heldSeriesItem(op.holder, op.label);
+          if (series)
+            reject(
+              "SERIES_PAYOUT_REQUIRED",
+              `${op.label}は系列のある物品です。同じ呼称で作ると系列のない別の品になります。増やすには、applyのincrease-countで束（${series}）の個数を申請してください`,
+            );
           parties.add(op.holder);
           needsCreation = true;
         } else if (op.type === "learn") {

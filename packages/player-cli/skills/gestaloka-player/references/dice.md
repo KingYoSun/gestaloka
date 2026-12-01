@@ -127,6 +127,8 @@ CLIの `status --scene <シーンID>` では、各行動の `result.thresholdRea
 }
 ```
 
+通貨のように系列のある品（`seriesId` を持つ品）も、手持ちの束を `increase-count` で増やして受け取る。品を売った代金や仕事の報酬を受け取るときは、`text` に誰から何の代わりに受け取るかを書く。GMは、世界の中に払い手と受け取る根拠があるか、増やす個数が根拠に見合うかを判定する。代わりに手放す品があれば `materials` に指定する。同じ呼称の品を `create` で作ると系列のない別の品になるので、`SERIES_PAYOUT_REQUIRED` で断られる。
+
 ### 技能を身につける
 
 `apply` の `action.type` を `generate` にし、`action.plans` に習得案を入れる。それぞれの案の `operation.type` は `learn` にする。ダイスを振った案と、世界の技能基準で差し戻された案は、それぞれ1 SPを使う。同じ要求IDを再送したときは保存済みの結果が返る。
@@ -187,7 +189,8 @@ CLIの `status --scene <シーンID>` では、各行動の `result.thresholdRea
 | `WAIT_NOT_APPLICABLE`       | 受領が必要な物品製作案に `waitMinutes` を付けた。時間指定は受領が不要な製作案1件に使う。                                                                                    |
 | `DEFERRED_NOT_APPLICABLE`   | `deferredUntil` を、ダイスで判定する作成を含む申請に付けた。時間差の受領は、受領が要るメモか、物品の `move` だけの申請に使う。                                              |
 | `COUNT_INCREASE_REQUIRED`   | `increase-count` に既存の品以外のIDか、現在以下の個数を指定した。                                                                                                           |
-| `SERIES_ADMIN_REQUIRED`     | 系列のある物品（通貨など）の個数を増やそうとした。系列の発行と増量は管理者だけが行える。                                                                                    |
+| `SERIES_ADMIN_REQUIRED`     | 系列のある物品（通貨など）に、`changes` で系列を付けたり個数を増やしたりしようとした。系列品を増やすときは `increase-count` を使う。                                        |
+| `SERIES_PAYOUT_REQUIRED`    | 受け取る人が持つ系列品と同じ呼称の品を `create` で作ろうとした。拒否文にある束のIDを `increase-count` に指定する。                                                          |
 | `TARGET_NOT_FOUND`          | 操作や関係の対象のIDが存在しない。短縮IDの写し間違いや、他のインスタンスの記録から拾ったIDが多い。自分の検索結果のIDを使う。                                                |
 | `BELONGING_NOT_RECORDED`    | 個数の変更などで、所持が記録されていない品を指定した。本人検索や周囲検索を読み直す。                                                                                        |
 | `HOLD_CHANGED`              | `move` の `from` が、物品を今持っている存在と違う。誰かが先に動かした。検索し直す。                                                                                         |

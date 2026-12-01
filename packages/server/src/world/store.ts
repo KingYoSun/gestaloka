@@ -1250,6 +1250,23 @@ export class WorldContext {
       ?.get("id") as string | undefined;
   }
 
+  // 保持者が直接持つ、呼称が同じ系列品のID。申請の可否の確認に使い、依存版には含めない。
+  async heldSeriesItem(holder: string, label: string) {
+    // 呼称の一致はTEXT索引で引き、保持者の持ち物を走査しない。
+    const result = await this.driver.executeQuery(
+      `MATCH (n:WorldNode) USING TEXT INDEX n:WorldNode(data)
+       WHERE n.data CONTAINS $label AND n.worldId=$world AND n.kind='existence'
+         AND n.data CONTAINS '"seriesId"'
+       MATCH (:WorldNode {worldId:$world,id:$holder})-[r:has]->(n)
+       WHERE r.role IS NULL AND r.validTo IS NULL
+       RETURN n.id AS id,n.data AS data ORDER BY id`,
+      { world: this.worldId, holder, label: JSON.stringify(label) },
+    );
+    return result.records
+      .find((r) => JSON.parse(r.get("data")).text === label)
+      ?.get("id") as string | undefined;
+  }
+
   // 指定した存在のうち、呼称が名前のどれかを含むものの呼称。1回でまとめて読む。
   async named(ids: string[], names: string[]) {
     const result = await this.driver.executeQuery(

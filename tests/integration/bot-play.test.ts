@@ -37,7 +37,7 @@ import { unrolledReasons } from "../../packages/server/src/runtime/play-dice-mes
 import { readPlayUsage } from "../../packages/server/src/runtime/play-usage.js";
 import { changeBelongings, readBelongings } from "@gestaloka/server/belongings";
 import { derivedId, WorldContext } from "@gestaloka/server/world";
-import type { Change } from "@gestaloka/contracts";
+import type { Change, WorldNode } from "@gestaloka/contracts";
 import {
   addRoute,
   directPlaces,
@@ -4427,6 +4427,149 @@ test("公開交換は売り手の退出中も系列を照合し、最後の在�
     }),
   );
   expect(f.calls).not.toHaveBeenCalled();
+});
+
+test("系列品の束はダイスの判定で払い出し、同じ呼称の作成は払い出しへ案内する", async () => {
+  const f = await fixture(),
+    actor = f.actors[0]!;
+  const seed = await f.apply([
+    { type: "create", label: "銅貨", count: 100, holder: actor, basis: "配布" },
+    { type: "create", label: "銀の指輪", holder: actor, basis: "拾った" },
+  ]);
+  const [coin, ring] = seed.changes.nodes as [
+    Extract<WorldNode, { kind: "existence" }>,
+    Extract<WorldNode, { kind: "existence" }>,
+  ];
+  const seriesId = randomUUID(),
+    admin = await auth.person(),
+    management = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, management),
+    f.store.context(f.graph),
+    {
+      commitId: management,
+      at: 0,
+      changes: {
+        nodes: [],
+        edges: [],
+        endEdges: [],
+        revisions: [{ ...coin, seriesId, unitsPerSlot: "unlimited" }],
+      },
+      management: {
+        editorId: admin.id,
+        reason: "通貨の系列",
+        requestHash: "c".repeat(64),
+      },
+    },
+  );
+  await f.store.configureInventory(f.graph, true);
+  const slots = await f.store.context(f.graph).inventorySlots(actor);
+  const held = async () =>
+    Object.fromEntries(
+      (await readBelongings(f.store.context(f.graph), actor)).items.map(
+        ({ id, count }) => [id, count],
+      ),
+    );
+  // 同じ呼称の作成は、容量やダイスより前に束への払い出しを案内する。
+  await expect(
+    f.send(0, {
+      command: "update",
+      text: "指輪を銅貨に換える",
+      operations: [
+        {
+          type: "create",
+          label: "銅貨",
+          count: 10,
+          holder: actor,
+          basis: "換金",
+        },
+      ],
+      dependencies: [],
+    }),
+  ).rejects.toMatchObject({
+    code: "SERIES_PAYOUT_REQUIRED",
+    message: expect.stringContaining(coin.id),
+  });
+  expect(f.calls).not.toHaveBeenCalled();
+  const payout = (
+    count: number,
+    text: string,
+    materials?: { id: string }[],
+  ) => ({
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "increase-count",
+      itemId: coin.id,
+      count,
+      text,
+      ...(materials ? { materials } : {}),
+    },
+  });
+  // 失敗すると束も材料も変わらない。
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-creation-dice");
+    expect(String(messages[0]!.content)).toContain("seriesPayouts");
+    expect(JSON.parse(String(messages[1]!.content))).toMatchObject({
+      seriesPayouts: [{ id: coin.id, label: "銅貨", from: 100, to: 130 }],
+    });
+    return answer(id, {
+      thresholdBasis: "払い手がいない。",
+      successThrough: 3,
+      requiredMaterials: [{ id: ring.id }],
+    });
+  });
+  const failed = await f.send(
+    0,
+    payout(130, "通りがかりの人に指輪を売りつける", [{ id: ring.id }]),
+  );
+  expect(failed.outcome).toMatchObject({ success: false });
+  expect(await held()).toEqual({ [coin.id]: 100, [ring.id]: undefined });
+  // 成功すると材料を消費し、同じ束の個数が増える。上限なしの束は1枠のまま。
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { ...sure, requiredMaterials: [{ id: ring.id }] }),
+  );
+  const sold = payout(130, "銀の指輪を両替商に売り、代金を受け取る", [
+      { id: ring.id },
+    ]),
+    paid = await f.send(0, sold);
+  expect(paid.outcome).toMatchObject({ success: true });
+  expect(await f.send(0, sold)).toEqual(paid);
+  expect(await held()).toEqual({ [coin.id]: 130 });
+  // 手放す品がなくても、判定に成功すれば払い出す。
+  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  expect(
+    (
+      await f.send(
+        0,
+        payout(100_000_000, "鉱山の権利を村に売った代金を受け取る"),
+      )
+    ).outcome,
+  ).toMatchObject({
+    success: true,
+  });
+  expect(await held()).toEqual({ [coin.id]: 100_000_000 });
+  expect(await f.store.context(f.graph).node(coin.id)).toMatchObject({
+    seriesId,
+    unitsPerSlot: "unlimited",
+  });
+  expect(await f.store.context(f.graph).inventorySlots(actor)).toBe(slots - 1);
+  // 直接の変更で系列品の個数を増やす申請は、これまでどおり管理者の確定を求める。
+  await expect(
+    f.send(0, {
+      command: "update",
+      text: "銅貨を書き足す",
+      changes: {
+        nodes: [],
+        edges: [],
+        endEdges: [],
+        revisions: [{ ...coin, seriesId, count: 100_000_001 }],
+      },
+      dependencies: [],
+    }),
+  ).rejects.toMatchObject({ code: "SERIES_ADMIN_REQUIRED" });
 });
 
 test("手番APIの15操作が受付結果を返し、確定内容と一致する", async () => {
