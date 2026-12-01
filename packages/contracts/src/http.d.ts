@@ -4226,6 +4226,8 @@ export interface paths {
                             kind: "history";
                             /** Format: uuid */
                             targetId?: string;
+                            /** Format: uuid */
+                            before?: string;
                         } | {
                             /** @enum {string} */
                             kind: "subject";
@@ -5380,6 +5382,8 @@ export interface paths {
                             kind: "history";
                             /** Format: uuid */
                             targetId?: string;
+                            /** Format: uuid */
+                            before?: string;
                         } | {
                             /** @enum {string} */
                             kind: "subject";

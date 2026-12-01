@@ -212,7 +212,11 @@ import {
   setRespawnHome,
   type RespawnHome,
 } from "./death-policy.js";
-import { historyLimit, selectStates } from "./state-selection.js";
+import {
+  historyLimit,
+  materialLimit,
+  selectStates,
+} from "./state-selection.js";
 import { selectJudgmentMaterials } from "./judgment-materials.js";
 import {
   factorMessages,
@@ -2407,6 +2411,7 @@ export class BotPlay {
     world: string,
     actor: string,
     report: NpcReport,
+    witnessedCommits: string[],
   ) {
     try {
       await this.store.context(graph, report.dependencies).validate();
@@ -2429,7 +2434,17 @@ export class BotPlay {
       )
         return { priorResult: "unchanged" as const };
       const before = await this.#npcReadMaterial(world, actor, report);
-      const changes = before && visibleMaterialChanges(before, material);
+      // What the NPC already saw happen in its scene is in its history, not new evidence.
+      const witnessed = new Set(
+        (await this.store.receipts(graph, witnessedCommits)).flatMap(
+          ({ changes: c }) => [
+            ...[...c.nodes, ...c.revisions, ...c.edges].map(({ id }) => id),
+            ...c.endEdges,
+          ],
+        ),
+      );
+      const changes =
+        before && visibleMaterialChanges(before, material, witnessed);
       return changes?.length === 0
         ? { priorResult: "unchanged" as const }
         : { priorResult: "visible-result-changed" as const, changes };
@@ -3010,6 +3025,13 @@ export class BotPlay {
               npc.world_id,
               npc.actor_id,
               completed,
+              history.entries.flatMap(({ payload }) =>
+                (payload.entries ?? []).flatMap((entry: Entry) => {
+                  const commit = (entry.result as { commitId?: unknown } | null)
+                    ?.commitId;
+                  return typeof commit === "string" ? [commit] : [];
+                }),
+              ),
             ));
           const priorResult = comparison?.priorResult;
           // 前回の手番から何も届かず、進める用件もなければ、判断を求めずに手番を渡す。
@@ -4664,8 +4686,8 @@ export class BotPlay {
           count: m.instant.count,
         });
     const response = await this.#ask(
-      derivedId(request + ":choice"),
-      "world-server-npc",
+      derivedId(request + ":action"),
+      "world-instant-npc",
       [
         {
           role: "system",
@@ -8098,13 +8120,32 @@ export class BotPlay {
       }
       material = memos;
     } else if (query.kind === "history") {
-      const seen = await context.history(actor, "see", "out", at);
-      material = seen.filter(
-        (e) =>
-          !query.targetId ||
-          e.target === query.targetId ||
-          e.observation?.sourceIds.includes(query.targetId),
+      // 新しい順に上限件数ずつ返す。続きはnextをbeforeに指定する。
+      const cursor = query.before
+        ? await context.edge(query.before)
+        : undefined;
+      if (query.before && (cursor?.kind !== "see" || cursor.source !== actor))
+        reject("MATERIAL_NOT_AVAILABLE", "本人の観測のIDを指定してください");
+      const page = await context.historyPage(
+        actor,
+        "see",
+        at,
+        cursor && { from: cursor.period.from, id: cursor.id },
+        undefined,
+        query.targetId,
+        materialLimit + 1,
       );
+      material = {
+        items: page
+          .slice(0, materialLimit)
+          .filter(
+            (e) =>
+              !query.targetId ||
+              e.target === query.targetId ||
+              e.observation?.sourceIds.includes(query.targetId),
+          ),
+        next: page[materialLimit] ? page[materialLimit - 1]!.id : null,
+      };
     } else if (query.kind === "surroundings") {
       const neighbors = await this.#nearby(context, actor, world, db);
       const locations = await locationRecords(context, actor);

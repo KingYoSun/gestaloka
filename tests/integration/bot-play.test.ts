@@ -4695,7 +4695,50 @@ test("個別検索を同報せず、成功した8回だけで手番を進め、�
     command: "search",
     query: { kind: "history", targetId: f.actors[0] },
   });
-  expect(unseen.material).toEqual([]);
+  expect(unseen.material).toEqual({ items: [], next: null });
+  // 新しい順に上限件数ずつ読み、相手に関わらない観測は照会の段階で除く。
+  const commitId = randomUUID(),
+    now = Date.now(),
+    seen = Array.from({ length: 16 }, (_, i) => ({
+      id: randomUUID(),
+      kind: "see" as const,
+      source: f.actors[2]!,
+      target: i % 7 ? f.actors[0]! : f.place,
+      text: `観測${i}`,
+      period: { from: now - 100 + i },
+    }));
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    {
+      commitId,
+      at: now,
+      changes: { nodes: [], revisions: [], endEdges: [], edges: seen },
+    },
+  );
+  const related = seen.filter((e) => e.target === f.actors[0]).reverse(),
+    newest = await f.send(2, {
+      command: "search",
+      query: { kind: "history", targetId: f.actors[0] },
+    });
+  expect(newest.material).toEqual({
+    items: related.slice(0, 12).map((e) => expect.objectContaining(e)),
+    next: related[11]!.id,
+  });
+  const rest = await f.send(2, {
+    command: "search",
+    query: { kind: "history", targetId: f.actors[0], before: related[11]!.id },
+  });
+  expect(rest.material).toEqual({
+    items: [expect.objectContaining(related[12]!)],
+    next: null,
+  });
+  await expect(
+    f.send(2, {
+      command: "search",
+      query: { kind: "history", before: randomUUID() },
+    }),
+  ).rejects.toMatchObject({ code: "MATERIAL_NOT_AVAILABLE" });
   expect(f.calls).not.toHaveBeenCalled();
   f.calls.mockRestore();
 });
@@ -5568,7 +5611,7 @@ test("インスタントNPCは公開行動なしで手番を終え、その後�
   const request = derivedId(`instant:${next.sessionId}:${npc}:${next.turn}`);
   f.calls.mockImplementationOnce(
     async (id, role, _messages, _target, _effort, _attempt, validate) => {
-      expect(role).toBe("world-server-npc");
+      expect(role).toBe("world-instant-npc");
       const choice = { command: "end-turn" };
       expect(() => validate!(JSON.stringify(choice))).not.toThrow();
       return answer(id, choice);
@@ -8096,7 +8139,7 @@ test("使用した物品を別の言い方で指定しても同じIDから古い
   );
   const decide = vi
     .spyOn(model, "decide")
-    .mockImplementation(async (_id, role, state) => {
+    .mockImplementation(async (_id, role, state, questions) => {
       if (role !== "world-judgment-materials") return {};
       const { candidates } = state as {
         candidates: { key: string; evidence: unknown }[];
@@ -8104,15 +8147,13 @@ test("使用した物品を別の言い方で指定しても同じIDから古い
       const contents = JSON.stringify(candidates);
       expect(contents).toContain(decoy);
       expect(contents).toContain(performed);
-      return Object.fromEntries(
-        candidates.flatMap(({ key, evidence }) => {
-          const score = JSON.stringify(evidence).includes(performed) ? 0.55 : 0;
-          return [
-            [`r0${key}a`, score],
-            [`r0${key}e`, score],
-          ];
-        }),
+      const scores = Object.fromEntries(
+        Object.keys(questions).map((key) => [key, 0]),
       );
+      for (const { key, evidence } of candidates)
+        if (JSON.stringify(evidence).includes(performed))
+          scores[`r0${key}a`] = scores[`r0${key}e`] = 0.55;
+      return scores;
     });
 
   const rephrased = "声を整えるため服薬する";
@@ -10264,29 +10305,29 @@ test.each(["generate", "oppose"] as const)(
           candidates: {
             key: string;
             kind: string;
-            evidence: { id?: string } | string;
-            material?: { id: string };
+            evidence: { id?: string; basis?: unknown };
+            basisKeys?: { basis?: string };
             holdingPaths?: unknown;
           }[];
         };
         const scores = new Map<string, number>();
         for (const row of candidates) {
-          const itemId =
-            typeof row.evidence === "string"
-              ? row.material?.id
-              : row.evidence?.id;
-          if (itemId !== item.id) continue;
-          kinds.push(row.kind);
+          if (row.evidence.id !== item.id) continue;
           expect(row.holdingPaths).toEqual({
             holder: { id: f.place, label: "広場" },
             registeredUsers: [actor],
           });
-          const score = row.kind === "basis" && type === "oppose" ? 0.5 : 0.55;
-          if (row.kind === "basis") expect(row.evidence).toBe(excerpt);
-          for (const suffix of ["a", "e"]) {
-            const key = `r0${row.key}${suffix}`;
-            expect(questions).toHaveProperty(key);
-            scores.set(key, score);
+          expect(row.evidence.basis).toBe(excerpt);
+          for (const [kind, key] of [
+            [row.kind, row.key],
+            ["basis", row.basisKeys?.basis],
+          ]) {
+            kinds.push(kind!);
+            const score = kind === "basis" && type === "oppose" ? 0.5 : 0.55;
+            for (const suffix of ["a", "e"]) {
+              expect(questions).toHaveProperty(`r0${key}${suffix}`);
+              scores.set(`r0${key}${suffix}`, score);
+            }
           }
         }
         return Object.fromEntries(
@@ -13669,7 +13710,7 @@ test("検索の外れは確定し、同じ場所と発生ルールの個体は�
         query: { kind: "history", targetId: rule },
       })
     ).material,
-  ).toEqual([]);
+  ).toEqual({ items: [], next: null });
   const change = randomUUID();
   await f.store.commit(
     await f.store.claim(f.graph, change),
@@ -13765,8 +13806,8 @@ test("検索の外れは確定し、同じ場所と発生ルールの個体は�
   await access.botPlay.tickNpcs();
   expect((await f.status(1)).actorId).toBe(f.actors[0]);
   expect(f.calls.mock.calls.map((c) => c[1])).toEqual([
-    "world-server-npc",
-    "world-server-npc",
+    "world-instant-npc",
+    "world-instant-npc",
   ]);
 });
 test("同名の別ルールと別の場所はそれぞれの一団を持ち、増加を見た同席者はその一団を指定できる", async () => {
@@ -14112,7 +14153,7 @@ test("出現個体は同席者の品を買い取り、同席者からの対面�
   // 持ち合わせを超える買い取りは申し出にならず、何も変えない。
   await f.send(0, { command: "end-turn" });
   f.calls.mockImplementationOnce(async (id, role, messages) => {
-    expect(role).toBe("world-server-npc");
+    expect(role).toBe("world-instant-npc");
     expect(messages[0]!.content).toContain('command:"buy"');
     const { npc } = JSON.parse(String(messages[1]!.content));
     expect(npc.belongings.items).toMatchObject([{ label: "木札", count: 5 }]);
@@ -14559,7 +14600,7 @@ test("出現個体の発生用ノードへ結んだ取引は同席中だけ受�
   await expect(f.send(0, exchange(coin))).rejects.toMatchObject({
     code: "EXCHANGE_NOT_AVAILABLE",
   });
-  expect(f.calls.mock.calls.map((c) => c[1])).toEqual(["world-server-npc"]);
+  expect(f.calls.mock.calls.map((c) => c[1])).toEqual(["world-instant-npc"]);
 });
 test("別の場所へ移って手番を終えた人物は別のセッションになり、出現個体はその場所のセッションに残る", async () => {
   const f = await fixture(),
@@ -15584,7 +15625,7 @@ test.each([false, true])(
     );
     await model.ledger.setup();
     f.calls.mockImplementation((...args) =>
-      args[1] === "world-server-npc"
+      args[1] === "world-instant-npc"
         ? Promise.resolve(
             answer(args[0], {
               text: "帽子に触れる",
@@ -24613,6 +24654,101 @@ test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉�
       .flatMap((row) => row.payload.entries ?? [])
       .some((e) => e.input === `記録には「${notice}」とあります。`),
   ).toBe(false);
+});
+
+test("サーバーNPCは相手の履歴の再確認に、場面で見た発言を含めず増えた記録だけを示す", async () => {
+  const f = await fixture(2),
+    [peer, npc] = f.actors as [string, string];
+  await f.send(0, { command: "contact", targetId: npc });
+  await giveTurn(f, 0);
+  await f.send(0, {
+    command: "say",
+    text: "灯台の鐘を誰が鳴らしたか知りませんか。",
+  });
+  await giveTurn(f, 1);
+  await auth.operations.execute(
+    (await auth.person()).id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: npc,
+      controller: "server",
+      reason: "灯台守の聞き取り",
+    },
+    { players: access.players },
+  );
+  const choose = async (operation: string, args: object) => {
+    let context:
+      | { completedWork?: { priorResult: string; changes?: unknown } }
+      | undefined;
+    f.calls.mockImplementation(async (id, role, messages) => {
+      if (role === "world-npc-recheck-request")
+        return answer(id, { intent: "other" });
+      context = JSON.parse(String(messages[1]!.content));
+      return answer(id, { operation, args });
+    });
+    await access.botPlay.tickNpcs(f.world);
+    return context!;
+  };
+  await choose("inspect_and_reply", {
+    recipient: peer,
+    question: "鐘を鳴らした人",
+    query: { kind: "history", targetId: peer },
+  });
+  await choose("report_and_pass", {
+    finding: "聞いた話に、鐘を鳴らした人の名前はない。",
+    judgment: null,
+    mode: "voice",
+    text: "私が聞いた中には、鳴らした人の名前はありませんでした。",
+  });
+  await f.send(0, { command: "say", text: "そうですか、ありがとう。" });
+  await f.send(0, { command: "end-turn" });
+  const replied = await choose("pass_turn", {});
+  expect(replied.completedWork?.priorResult).toBe("unchanged");
+  const event = randomUUID();
+  const rumor = "鐘は夜番の子が鳴らしたらしい。";
+  await f.store.commit(
+    await f.store.claim(f.graph, event),
+    f.store.context(f.graph),
+    {
+      at: 1,
+      commitId: event,
+      changes: {
+        nodes: [{ id: event, kind: "event", text: rumor, period: { from: 1 } }],
+        revisions: [],
+        endEdges: [],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "see",
+            source: npc,
+            target: event,
+            text: rumor,
+            period: { from: 1 },
+            observation: {
+              aspect: "伝聞",
+              through: 1,
+              sourceIds: [peer, event],
+              pathIds: [],
+            },
+          },
+        ],
+      },
+    },
+  );
+  await f.send(0, { command: "end-turn" });
+  const heard = await choose("pass_turn", {});
+  expect(heard.completedWork).toMatchObject({
+    priorResult: "visible-result-changed",
+    changes: [
+      {
+        field: "material",
+        before: [],
+        after: [{ target: event, text: rumor }],
+      },
+    ],
+  });
 });
 
 const tradeCases = [

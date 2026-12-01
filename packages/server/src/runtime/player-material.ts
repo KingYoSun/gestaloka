@@ -63,7 +63,7 @@ export async function playerMaterial(
   }
   if (target && hidden.has(target.id)) {
     if (target.kind === "subject") return undefined;
-    material = [];
+    material = { items: [], next: null };
   }
   if (!hidden.size) return { material, dependencies };
   const hiddenRef = (v: unknown) => typeof v === "string" && hidden.has(v);

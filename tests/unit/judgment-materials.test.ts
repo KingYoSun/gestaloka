@@ -19,6 +19,29 @@ const material = (
   belongings: { skills, items: extra.items ?? [], storages: [] },
 });
 
+type QuestionRow = {
+  key: string;
+  kind: string;
+  evidence: { id?: string; basis?: unknown; node?: { id: string } };
+  basisKeys?: Record<string, string>;
+  holdingPaths?: unknown;
+};
+
+// Each question row scores its body and every acquisition note it carries.
+const scoredRows = (state: unknown) =>
+  (state as { candidates: QuestionRow[] }).candidates.flatMap((row) => {
+    const id = row.evidence.id ?? row.evidence.node?.id;
+    return [
+      { key: row.key, id, basis: false, row },
+      ...Object.values(row.basisKeys ?? {}).map((key) => ({
+        key,
+        id,
+        basis: true,
+        row,
+      })),
+    ];
+  });
+
 test("判定点・関係・確定事実・情報の区別を同じ0〜10点にまとめる", () => {
   expect(judgmentPriority(0, 0, 0)).toBe(0);
   expect(judgmentPriority(10, 3, 2.5)).toBe(10);
@@ -242,19 +265,16 @@ test.each([
     let basisAsked = false;
     const decide = vi.fn(
       async (value: unknown, questions: Record<string, unknown>) => {
-        const { candidates } = value as {
-          candidates: { key: string; kind: string; evidence: unknown }[];
-        };
         const scores: Record<string, number> = {};
-        for (const row of candidates) {
-          const applicable = `r0${row.key}a`;
-          const effect = `r0${row.key}e`;
+        for (const { key, basis: note, row } of scoredRows(value)) {
+          const applicable = `r0${key}a`;
+          const effect = `r0${key}e`;
           if (!(applicable in questions) || !(effect in questions)) continue;
-          const relevant = row.kind === "basis" && row.evidence === basis;
+          const relevant = note && row.evidence.basis === basis;
           basisAsked ||= relevant;
           const [a, e] = relevant
             ? basisScore
-            : row.kind === "item"
+            : row.kind === "item" && !note
               ? itemScore
               : ([0.12, 0.26] as const);
           scores[applicable] = a;
@@ -437,11 +457,7 @@ test("多数の技能から当事者ごとに選び、2回以内に相手の受�
     ) => {
       const state = value as {
         participants: { id: string }[];
-        candidates: {
-          key: string;
-          evidence: { id: string };
-          material?: { id: string };
-        }[];
+        candidates: QuestionRow[];
       };
       expect(bytes({ state, questions })).toBeLessThanOrEqual(30 * 1024);
       expect(state.participants.map(({ id }) => id)).toEqual([
@@ -451,9 +467,9 @@ test("多数の技能から当事者ごとに選び、2回以内に相手の受�
       expect(state.candidates.every(({ key }) => !seen.has(key))).toBe(true);
       expect(batch).toBe(decide.mock.calls.length - 1);
       const score: Record<string, number> = {};
-      for (const { key, evidence, material } of state.candidates) {
+      for (const { key, id } of scoredRows(state)) {
         seen.add(key);
-        const p = (material?.id ?? evidence.id) === defense.id ? 0.99 : 0.05;
+        const p = id === defense.id ? 0.99 : 0.05;
         score[`r0${key}a`] = p;
         score[`r0${key}e`] = p;
       }
@@ -470,6 +486,66 @@ test("多数の技能から当事者ごとに選び、2回以内に相手の受�
     }),
   ).toMatchObject([[{ node: { id: "actor" } }, material("target", [defense])]]);
   expect(decide.mock.calls.length).toBeLessThanOrEqual(2);
+});
+
+test("多数の技能の経緯が質問枠を埋めても、名前の出ない耐性技能の本体を評価して渡す", async () => {
+  const resistance = {
+    id: "heat-hide",
+    text: "焼けない毛皮：熱した金属や炎に触れても、毛皮と皮膚が焼けない。",
+    basis:
+      "炉の事故で溶けた銅を前足に浴びたが、焼けなかった。" +
+      "記録を整えた。".repeat(100),
+  };
+  const skills = [
+    ...Array.from({ length: 30 }, (_, i) => ({
+      id: `labor-${i}`,
+      text: `坑道の仕事${i}：鉱石を砕いて運ぶ。`,
+      basis: "前足で鉱石を運んだ。".repeat(100),
+    })),
+    resistance,
+  ];
+  const scored = new Set<string>();
+  const decide = vi.fn(
+    async (value: unknown, questions: Record<string, unknown>) =>
+      Object.fromEntries(
+        scoredRows(value).flatMap(({ key, id, basis }) => {
+          if (!(`r0${key}a` in questions)) return [];
+          scored.add(basis ? `basis:${id}` : id!);
+          const [a, e] =
+            id !== resistance.id
+              ? [0.1, 0.1]
+              : basis
+                ? [0.62, 0.51]
+                : [0.9, 0.8];
+          return [
+            [`r0${key}a`, a],
+            [`r0${key}e`, e],
+          ];
+        }),
+      ),
+  );
+  const [packet] = await selectJudgmentMaterials({
+    materials: [material("actor", skills)],
+    requiredIds: new Set(["actor"]),
+    requests: [
+      {
+        text: "炉から流れ出た溶けた銅の中へ前足を沈める",
+        subjects: ["actor"],
+      },
+    ],
+    decide,
+    threshold: 0.55,
+    minimumPriority: 3,
+    directLimit: 0,
+  });
+  expect(decide.mock.calls.length).toBeLessThanOrEqual(2);
+  expect(scored).toContain(resistance.id);
+  expect(packet).toMatchObject([
+    {
+      node: { id: "actor" },
+      belongings: { skills: [{ id: resistance.id, text: resistance.text }] },
+    },
+  ]);
 });
 
 test("明示した根拠とJevの重要資料を保護し、修正量だけに関わる候補は人物の資料を優先する", async () => {
@@ -521,25 +597,19 @@ test("明示した根拠とJevの重要資料を保護し、修正量だけに�
     }),
   ];
   const reviewed = new Set<string>();
-  const decide = vi.fn(async (value: unknown) => {
-    const state = value as {
-      candidates: {
-        key: string;
-        evidence: { id: string };
-        material?: { id: string };
-      }[];
-    };
-    return Object.fromEntries(
-      state.candidates.flatMap(({ key, evidence, material }) => {
-        const id = material?.id ?? evidence.id;
-        reviewed.add(material ? `basis:${id}` : id);
-        return [
-          [`r0${key}a`, 0.99],
-          [`r0${key}e`, id === vital.id ? 0.99 : 0.2],
-        ];
-      }),
-    );
-  });
+  const decide = vi.fn(
+    async (value: unknown, questions: Record<string, unknown>) =>
+      Object.fromEntries(
+        scoredRows(value).flatMap(({ key, id, basis }) => {
+          if (!(`r0${key}a` in questions)) return [];
+          reviewed.add(basis ? `basis:${id}` : id!);
+          return [
+            [`r0${key}a`, 0.99],
+            [`r0${key}e`, id === vital.id ? 0.99 : 0.2],
+          ];
+        }),
+      ),
+  );
   expect(
     await selectJudgmentMaterials({
       materials,
@@ -597,18 +667,16 @@ test("明示した物品と技能は、長い取得経緯を個別に評価し�
       decide: async (state, questions) => {
         expect(state).toMatchObject({
           candidates: [
-            {
-              kind: "basis",
-              evidence: skill.basis,
-              material: { id: skill.id, basis: null },
-            },
-            {
-              kind: "basis",
-              evidence: item.basis,
-              material: { id: item.id, basis: null },
-            },
+            { kind: "skill", evidence: skill, basisKeys: { basis: "c2" } },
+            { kind: "item", evidence: item, basisKeys: { basis: "c4" } },
           ],
         });
+        expect(Object.keys(questions)).toEqual([
+          "r0c2a",
+          "r0c2e",
+          "r0c4a",
+          "r0c4e",
+        ]);
         return Object.fromEntries(
           Object.keys(questions).map((key) => [key, decision]),
         );
@@ -961,19 +1029,12 @@ test("本文が一部しかない資料は選別してから必要な技能と�
     },
   ];
   const decide = vi.fn(async (value: unknown) => {
-    const { candidates } = value as {
-      candidates: {
-        key: string;
-        evidence: unknown;
-        material?: { id: string };
-      }[];
-    };
     expect(
-      candidates.find(({ material }) => material?.id === "selected")?.evidence,
+      scoredRows(value).find(({ id, basis }) => basis && id === "selected")?.row
+        .evidence.basis,
     ).toBe("習得の経緯");
     return Object.fromEntries(
-      candidates.flatMap(({ key, evidence, material }) => {
-        const id = material?.id ?? (evidence as { id?: string }).id;
+      scoredRows(value).flatMap(({ key, id }) => {
         return [
           [`r0${key}a`, id === "selected" ? 0.99 : 0.1],
           [`r0${key}e`, id === "selected" ? 0.99 : 0.1],
@@ -1068,17 +1129,10 @@ test("同じ所持関係を一度だけ評価し、採用した物品に限っ�
   );
   const decide = vi.fn(
     async (value: unknown, questions: Record<string, unknown>) => {
-      const { candidates } = value as {
-        candidates: {
-          key: string;
-          evidence: HeldItem | string;
-          material?: HeldItem;
-          holdingPaths?: unknown;
-        }[];
-      };
+      const { candidates } = value as { candidates: QuestionRow[] };
       expect(
         candidates.filter(({ holdingPaths }) => holdingPaths),
-      ).toHaveLength(6);
+      ).toHaveLength(3);
       for (const row of candidates.filter(({ holdingPaths }) => holdingPaths)) {
         expect(row.holdingPaths).toEqual({
           holder: { id: "workshop", label: "workshopのプロフィール" },
@@ -1086,16 +1140,12 @@ test("同じ所持関係を一度だけ評価し、採用した物品に限っ�
         });
       }
       expect(
-        candidates.filter(
-          ({ material, evidence }) =>
-            (material ?? (evidence as HeldItem)).id === distinct.id,
-        ),
+        scoredRows(value).filter(({ id }) => id === distinct.id),
       ).toHaveLength(4);
       const scores: Record<string, number> = {};
-      for (const { key, evidence, material } of candidates) {
-        const { id } = material ?? (evidence as HeldItem);
+      for (const { key, id, basis } of scoredRows(value)) {
         for (const proposal of [0, 1]) {
-          const [applicable, effect] = !material
+          const [applicable, effect] = !basis
             ? id === excluded.id
               ? [0.54, 0.54]
               : [0.55, 0.55]
@@ -1106,7 +1156,7 @@ test("同じ所持関係を一度だけ評価し、採用した物品に限っ�
           scores[`r${proposal}${key}e`] = effect;
         }
       }
-      expect(Object.keys(questions)).toEqual(Object.keys(scores));
+      expect(Object.keys(questions).sort()).toEqual(Object.keys(scores).sort());
       return scores;
     },
   );
@@ -1152,12 +1202,9 @@ test("追加する取得経緯が正本復元後の予算に収まらなけれ�
       ) as unknown[],
   );
   const decide = vi.fn(async (value: unknown) => {
-    const { candidates } = value as {
-      candidates: { key: string; material?: HeldItem }[];
-    };
     return Object.fromEntries(
-      candidates.flatMap(({ key, material }) => {
-        const p = material ? 0.5 : 0.55;
+      scoredRows(value).flatMap(({ key, basis }) => {
+        const p = basis ? 0.5 : 0.55;
         return [
           [`r0${key}a`, p],
           [`r0${key}e`, p],
