@@ -434,14 +434,6 @@ export async function planBelongings(
           throw new BelongingRejected("物品または技能が見つかりません");
         if (op.count && node.kind !== "existence")
           throw new BelongingRejected("個数は物品にだけ指定できます");
-        if (
-          node.kind === "existence" &&
-          node.seriesId &&
-          (op.count ?? 0) > (node.count ?? 0)
-        )
-          throw new BelongingRejected(
-            "系列のある物品の個数を増やすには管理者の確定が必要です",
-          );
         await revise({
           ...node,
           ...(op.text ? { text: op.text } : {}),

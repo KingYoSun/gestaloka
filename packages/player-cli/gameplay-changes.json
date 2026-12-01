@@ -1,4 +1,7 @@
 {
+  "2.6.0": [
+    "通貨のように系列のある品も、手持ちの束を apply の increase-count で増やして受け取れるようになりました。GMが、世界の中に払い手と受け取る根拠があるかを判定します。受け取る人が持つ系列品と同じ呼称の品を create で作ろうとすると、SERIES_PAYOUT_REQUIRED で断られ、増やす束のIDが示されます。これまでは系列品の個数を増やす申請は SERIES_ADMIN_REQUIRED で断られていました。"
+  ],
   "2.5.0": [
     "search --kind history は、新しい順に12件の観測を material.items に返すようになりました。続きがあれば material.next に観測IDが入り、search --kind history --before <ID> でそれより古い観測を読めます。--target で相手を指定したときも同じです。これまでは一致した観測を全件、配列のまま返していました。"
   ],
