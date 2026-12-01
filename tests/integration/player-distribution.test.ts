@@ -75,6 +75,17 @@ test("ログインなしで公開中のCLIと一致する最新版情報・配�
     expect(await individual("help", "status")).toContain(
       "--view <wait|joins|cached>",
     );
+    expect(await individual("help", "play")).toContain(
+      "ファイルの command に apply",
+    );
+    const apply = await promisify(execFile)(
+      process.execPath,
+      [join(folder, "package/dist/main.js"), "apply", "--file", "action.json"],
+      { cwd: folder },
+    ).catch((error: { stdout: string }) => error);
+    expect(JSON.parse(apply.stdout).message).toContain(
+      "gestaloka play --file <JSONファイル>",
+    );
     const setup = await app.inject(release.setupUrl);
     expect(setup.statusCode).toBe(200);
     expect(setup.headers["content-type"]).toContain("text/markdown");

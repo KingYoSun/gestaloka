@@ -622,6 +622,10 @@ async function run() {
   values = parsed.values;
   const positionals = parsed.positionals,
     command = positionals[0] ?? "help";
+  if (command === "apply")
+    throw new Error(
+      "apply はコマンドではなく、申請ファイルの command に書く値です。ファイルは gestaloka play --file <JSONファイル> で送り、予定SPは --quote を付けて確かめてください。書式は gestaloka help play を参照してください",
+    );
   if (command === "help") {
     if (positionals.length > 2)
       throw new Error("helpにはコマンドを1つ指定してください");
