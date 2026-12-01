@@ -818,10 +818,12 @@ type CreationHistoryWrite = CreationAttempt & {
 type PendingCreation = {
   changes: Change[];
   history: CreationHistoryWrite[];
-  turnEnded?: true;
 };
 // 確定の前に一度だけ保存する計画。再実行はこの計画から確定と後処理をやり直す（ADR-111）。
-type StoredPlan = Omit<Plan, "context"> & { dependencies: Dependency[] };
+type StoredPlan = Omit<Plan, "context"> & {
+  dependencies: Dependency[];
+  drawTargetId?: string;
+};
 // 「決める」段階が、どの申請のために出目を振っているか。
 const decidingRequest = new AsyncLocalStorage<string>();
 type PendingCreationRequest = {
@@ -829,8 +831,9 @@ type PendingCreationRequest = {
   prepared_turn: string;
   command: string;
   outcome: { creationPlan?: { outcome: unknown } } | null;
-  creation_pending: PendingCreation;
-  plan: StoredPlan | null;
+  creation_pending: PendingCreation | null;
+  // 実行中の申請の行。plan は決める前なら null。
+  stored: { plan: StoredPlan | null; ended: boolean } | null;
   sp_amount: number;
 };
 const creationTurn = (session: Session) =>
@@ -1951,7 +1954,7 @@ export class BotPlay {
       CREATE INDEX IF NOT EXISTS bot_request_actor_sp ON bot_request(world_id,actor_id,sp_reset) WHERE sp_reset IS NOT NULL;
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS received_at timestamptz, ADD COLUMN IF NOT EXISTS user_id uuid, ADD COLUMN IF NOT EXISTS command text;
       ALTER TABLE bot_request ALTER COLUMN received_at SET DEFAULT now();
-      CREATE INDEX IF NOT EXISTS bot_request_ended_creation ON bot_request(received_at,id) WHERE creation_pending ? 'turnEnded';
+      DROP INDEX IF EXISTS bot_request_ended_creation;
       CREATE INDEX IF NOT EXISTS bot_request_received ON bot_request(world_id,received_at);
       CREATE INDEX IF NOT EXISTS bot_request_practice_number ON bot_request(world_id,actor_id,(left(encode(sha256(decode(id::text,'escape')),'hex'),8)))
         WHERE outcome->>'success'='true' AND result#>>'{receiving,applicationId}'=id::text;
@@ -1961,7 +1964,8 @@ export class BotPlay {
         PRIMARY KEY(world_id,seller_id,buyer_id));
       CREATE TABLE IF NOT EXISTS bot_dice (
       id uuid PRIMARY KEY,setting jsonb NOT NULL,roll integer);
-      CREATE TABLE IF NOT EXISTS bot_plan (id uuid PRIMARY KEY,plan jsonb NOT NULL);
+      CREATE TABLE IF NOT EXISTS bot_plan (id uuid PRIMARY KEY,plan jsonb,ended boolean NOT NULL DEFAULT false);
+      CREATE INDEX IF NOT EXISTS bot_plan_ended ON bot_plan(id) WHERE ended;
       ALTER TABLE bot_dice ADD COLUMN IF NOT EXISTS request uuid;
       CREATE INDEX IF NOT EXISTS bot_dice_request ON bot_dice(request) WHERE request IS NOT NULL;
       CREATE TABLE IF NOT EXISTS bot_creation_failure (
@@ -4988,15 +4992,7 @@ export class BotPlay {
       await db.query("COMMIT");
     } catch (error) {
       await db.query("ROLLBACK");
-      // 確定できなくなった計画は捨て、次の周期で決め直す。
-      if (
-        (error instanceof WorldConflict ||
-          error instanceof AccessError ||
-          error instanceof BelongingRejected ||
-          error instanceof InventoryBundleError) &&
-        !(await this.store.receipt(graph, request))
-      )
-        await this.#clearDecision(db, request);
+      await this.#discardRejected(db, graph, request, error);
       throw error;
     } finally {
       db.release();
@@ -5390,8 +5386,8 @@ export class BotPlay {
         : undefined;
     // PostgreSQLで手番が確定してから、Neo4jで取消を確定できる。
     await db.query(
-      `UPDATE bot_request SET creation_pending=jsonb_set(creation_pending,'{turnEnded}','true')
-       WHERE world_id=$1 AND actor_id=$2 AND prepared_turn=$3 AND creation_pending IS NOT NULL`,
+      `UPDATE bot_plan p SET ended=true FROM bot_request r
+       WHERE r.id=p.id AND r.world_id=$1 AND r.actor_id=$2 AND r.prepared_turn=$3`,
       [session.world_id, d.turn, creationTurn(session)],
     );
     await db.query(
@@ -7296,15 +7292,14 @@ export class BotPlay {
     }
     const ended = (
       await this.pool.query<{ id: string; world_id: string; actor_id: string }>(
-        `SELECT id,world_id,actor_id FROM bot_request WHERE creation_pending ? 'turnEnded'
-       AND ($1::uuid IS NULL OR world_id=$1) ORDER BY received_at,id LIMIT 20`,
+        `SELECT r.id,r.world_id,r.actor_id FROM bot_plan p JOIN bot_request r ON r.id=p.id
+       WHERE p.ended AND ($1::uuid IS NULL OR r.world_id=$1) ORDER BY r.received_at,r.id LIMIT 20`,
         [world ?? null],
       )
     ).rows;
     for (const row of ended)
       await this.#resumeCreation(row.world_id, row.actor_id, row.id).catch(
-        (error) =>
-          console.error("手番終了後の技能発展の精算に失敗", row.id, error),
+        (error) => console.error("手番終了後の申請の精算に失敗", row.id, error),
       );
   }
   // 自動の期限処理で手番が進む場合に、管理用操作からも進められる。
@@ -9707,7 +9702,8 @@ export class BotPlay {
     );
     // 元の手番なら通常の経路でシーンの記録まで確定する。
     if (receipt === undefined || (receipt && !turnEnded)) return;
-    if (receipt)
+    const plan = row.stored?.plan;
+    if (receipt && row.creation_pending)
       await this.#saveCreationHistory(
         db,
         world,
@@ -9715,10 +9711,10 @@ export class BotPlay {
         row.creation_pending.history,
       );
     const outcome =
-      row.plan?.outcome ?? row.outcome?.creationPlan?.outcome ?? row.outcome;
+      plan?.outcome ?? row.outcome?.creationPlan?.outcome ?? row.outcome;
     if (!receipt) {
       await db.query(
-        "UPDATE bot_request SET sp_user=NULL,sp_reset=NULL WHERE id=$1",
+        "UPDATE bot_request SET sp_user=NULL,sp_reset=NULL,sp_opposed=false WHERE id=$1",
         [row.id],
       );
       await db.query(
@@ -9732,9 +9728,11 @@ export class BotPlay {
       ...(receipt
         ? {
             commitId: receipt.commitId,
-            outcome,
+            ...(plan?.draw && plan.drawTargetId
+              ? drawResult(plan.draw, plan.drawTargetId, receipt.changes)
+              : { outcome }),
             ...(dice.length ? { dice } : {}),
-            ...(row.plan?.items?.length ? { items: row.plan.items } : {}),
+            ...(plan?.items?.length ? { items: plan.items } : {}),
           }
         : {}),
       spentSp: receipt ? row.sp_amount : 0,
@@ -9743,7 +9741,7 @@ export class BotPlay {
         command: row.command,
         message: receipt
           ? "保存済みの確定結果を回収しました"
-          : "申請した手番が終了したため、未確定の技能発展を取り消しました",
+          : "申請した手番が終了したため、未確定の申請を取り消しました",
       },
     };
     await db.query(
@@ -9766,13 +9764,13 @@ export class BotPlay {
         await db.query<
           PendingCreationRequest & { result: Record<string, unknown> | null }
         >(
-          "SELECT id,prepared_turn,command,outcome,creation_pending,sp_amount,result,(SELECT plan FROM bot_plan p WHERE p.id=r.id) AS plan FROM bot_request r WHERE id=$1 FOR UPDATE OF r",
+          "SELECT id,prepared_turn,command,outcome,creation_pending,CASE WHEN sp_user IS NULL THEN 0 ELSE sp_amount END AS sp_amount,result,(SELECT to_jsonb(p) FROM bot_plan p WHERE p.id=r.id) AS stored FROM bot_request r WHERE id=$1 FOR UPDATE OF r",
           [request],
         )
       ).rows[0]!;
       let result = row.result ?? undefined;
-      if (row.creation_pending) {
-        const current = row.creation_pending.turnEnded
+      if (row.stored && !result) {
+        const current = row.stored.ended
           ? undefined
           : await this.current(world, actor, db);
         const ended =
@@ -16572,7 +16570,13 @@ export class BotPlay {
     )
       reject("REQUEST_CONFLICT", "同じ要求IDに異なる内容は使用できません");
     if (saved.result) return this.#replay(world, input, saved.result);
-    if (saved.creation_pending) {
+    if (
+      (
+        await this.pool.query("SELECT 1 FROM bot_plan WHERE id=$1", [
+          input.requestId,
+        ])
+      ).rowCount
+    ) {
       const result = await this.#resumeCreation(world, actor, input.requestId);
       if (result) return result;
     }
@@ -16705,16 +16709,11 @@ export class BotPlay {
     try {
       return await execute(owner);
     } catch (error) {
-      if (
-        error instanceof AccessError &&
-        ["COMBAT_MODE_CHANGED", "PVP_DISABLED"].includes(error.code)
-      )
-        await this.pool.query(
-          `UPDATE bot_request r SET sp_user=NULL,sp_reset=NULL,sp_opposed=false,creation_rolls=NULL,outcome=NULL
-           FROM bot_adjudication a WHERE r.id=$4 AND r.result IS NULL AND r.sp_user IS NOT NULL
-           AND a.world_id=$1 AND a.actor_id=$2 AND a.owner=$3 AND a.request_id=r.id`,
-          [...key, input.requestId],
-        );
+      // 実行中に手番が終わって精算された申請は、保存された結果を返す。
+      const { rows } = await this.pool.query<{
+        result: Record<string, unknown> | null;
+      }>("SELECT result FROM bot_request WHERE id=$1", [input.requestId]);
+      if (rows[0]?.result) return this.#replay(world, input, rows[0].result);
       throw error;
     } finally {
       clearInterval(heartbeat);
@@ -16738,6 +16737,23 @@ export class BotPlay {
       [request],
     );
   }
+  // 却下されて確定記録のない申請は、計画と途中の記録を残さない。次の実行は決め直しになる（ADR-111）。
+  // 運用の停止と、別の実行が判定中であることによる却下では残す。
+  async #discardRejected(
+    db: Db,
+    graph: string,
+    request: string,
+    error: unknown,
+  ) {
+    const rejection = playError(error);
+    if (
+      rejection instanceof AccessError &&
+      rejection.code !== "REQUEST_IN_PROGRESS" &&
+      !(error instanceof RuntimeStopped) &&
+      !(await this.store.receipt(graph, request))
+    )
+      await this.#clearDecision(db, request);
+  }
   async #executeCommand(
     world: string,
     actor: string,
@@ -16755,12 +16771,13 @@ export class BotPlay {
     let stateBasis: Dependency[] | undefined;
     const basis = "dependencies" in input ? input.dependencies : [];
     // 計画があれば決め直さず、その計画で確定と後処理をやり直す（ADR-111）。
-    const storedPlan = (
-      await this.pool.query<{ plan: StoredPlan }>(
-        "SELECT plan FROM bot_plan WHERE id=$1",
-        [input.requestId],
-      )
-    ).rows[0]?.plan;
+    const storedPlan =
+      (
+        await this.pool.query<{ plan: StoredPlan | null }>(
+          "SELECT plan FROM bot_plan WHERE id=$1",
+          [input.requestId],
+        )
+      ).rows[0]?.plan ?? undefined;
     // 決め直すときは、前回の途中の出目・判定結果・SPの記帳を使わない。
     if (
       adjudicationOwner &&
@@ -16796,41 +16813,27 @@ export class BotPlay {
         prepared && prepared.data.turn === actor && !prepared.data.receiving
           ? creationTurn(prepared)
           : null;
-      if (
-        input.command === "draw" &&
-        prior.outcome &&
-        prior.prepared_turn !== turnKey
-      ) {
-        const receipt = await this.store.receipt(w.id, input.requestId);
-        if (receipt) {
-          const drawn = drawResult(
-            prior.outcome,
-            input.targetId,
-            receipt.changes,
-          );
-          const result = {
-            state: "accepted",
-            commitId: receipt.commitId,
-            ...drawn,
-            spentSp: prior.spent,
-            dailySp: await this.dailySp(world, actor),
-            action: { command: "draw", message: drawn.message },
-          };
-          await this.pool.query(
-            "UPDATE bot_request SET result=$2 WHERE id=$1",
-            [input.requestId, result],
-          );
-          return result;
-        }
-      }
       if (!turnKey) reject("TURN_REQUIRED", "本人の通常手番ではありません");
-      const bound = await this.pool.query(
-        `UPDATE bot_request SET prepared_turn=$2 WHERE id=$1
-         AND (prepared_turn IS NULL OR prepared_turn=$2)`,
-        [input.requestId, turnKey],
-      );
-      if (!bound.rowCount)
-        reject("TURN_REQUIRED", "申請した手番は終了しました");
+      // 受付。手番へ結び付け、実行中の申請として登録する。手番終了の処理と順序をそろえる。
+      await this.#withWorldReadLock(world, async (db) => {
+        const bound = await db.query(
+          `UPDATE bot_request SET prepared_turn=$2 WHERE id=$1
+           AND (prepared_turn IS NULL OR prepared_turn=$2)`,
+          [input.requestId, turnKey],
+        );
+        const now = await this.current(world, actor, db);
+        if (
+          !bound.rowCount ||
+          !now ||
+          now.data.turn !== actor ||
+          creationTurn(now) !== turnKey
+        )
+          reject("TURN_REQUIRED", "申請した手番は終了しました");
+        await db.query(
+          "INSERT INTO bot_plan(id) VALUES($1) ON CONFLICT DO NOTHING",
+          [input.requestId],
+        );
+      });
     }
     // Semantic work precedes all session locks; its graph dependencies are validated at commit.
     const voice = input.command === "say" && input.mode !== "nonverbal";
@@ -16955,10 +16958,17 @@ export class BotPlay {
             if (planned && !storedPlan) {
               const { context, ...plan } = planned;
               await this.pool.query(
-                "INSERT INTO bot_plan(id,plan) VALUES($1,$2) ON CONFLICT DO NOTHING",
+                `INSERT INTO bot_plan(id,plan) VALUES($1,$2)
+                 ON CONFLICT(id) DO UPDATE SET plan=EXCLUDED.plan WHERE bot_plan.plan IS NULL`,
                 [
                   input.requestId,
-                  { ...plan, dependencies: context.dependencies },
+                  {
+                    ...plan,
+                    dependencies: context.dependencies,
+                    ...(input.command === "draw"
+                      ? { drawTargetId: input.targetId }
+                      : {}),
+                  },
                 ],
               );
             }
@@ -16968,7 +16978,9 @@ export class BotPlay {
           user,
         ),
       )
-      .catch((error) => {
+      .catch(async (error) => {
+        if (adjudicationOwner)
+          await this.#discardRejected(this.pool, w.id, input.requestId, error);
         throw playError(error);
       });
     const plan = preparedPlan && {
@@ -19107,17 +19119,8 @@ export class BotPlay {
           ? "COMMIT"
           : "ROLLBACK",
       );
-      // 確定できなくなった計画は捨てる。同じ申請IDの再送は決め直しになる（ADR-111）。
-      if (
-        plan &&
-        (error instanceof WorldConflict ||
-          error instanceof AccessError ||
-          error instanceof BelongingRejected ||
-          error instanceof InventoryBundleError) &&
-        !(await this.store.receipt(w.id, input.requestId))
-      ) {
-        await this.#clearDecision(db, input.requestId);
-      }
+      if (adjudicationOwner)
+        await this.#discardRejected(db, w.id, input.requestId, error);
       throw playError(error);
     } finally {
       this.#resultAudience.delete(db);

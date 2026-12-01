@@ -8809,6 +8809,68 @@ test.each([
   },
 );
 
+// ADR-111: 手番が終わったら、残っている申請を種類によらず精算する。
+test.each([
+  { title: "確定記録がなければ取り消してSPを戻す", committed: false },
+  { title: "確定記録があれば結果だけを保存する", committed: true },
+])(
+  "対抗判定が中断したまま手番が終わると精算される: $title",
+  async ({ committed }) => {
+    const f = await conditionalFixture();
+    const target = f.actors[1]!;
+    await giveTurn(f, 0);
+    const balance = async () =>
+      (await access.botPlay.dailySp(f.world, f.actors[0]!)).remaining;
+    const before = await balance();
+    const requestId = randomUUID();
+    const text = "相手の腕をつかむ。";
+    const injury = "腕にあざがある。";
+    f.calls.mockImplementation(async (id) =>
+      answer(id, {
+        ...sure,
+        performed: text,
+        states: [{ id: target, text: injury }],
+      }),
+    );
+    const input = {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action: { type: "oppose", targetId: target, text, description: text },
+    };
+    const commit = f.store.commit.bind(f.store);
+    const interrupted = vi
+      .spyOn(f.store, "commit")
+      .mockImplementationOnce(async (...args) => {
+        if (committed) await commit(...args);
+        throw new Error("確定の前後で中断");
+      });
+    await expect(f.send(0, input)).rejects.toThrow("確定の前後で中断");
+    interrupted.mockRestore();
+    expect(await balance()).toBe(before - 1);
+    await f.send(0, { command: "end-turn" });
+    await access.botPlay.expire(f.world);
+    const settled = await f.send(0, input);
+    expect(settled).toMatchObject(
+      committed
+        ? { state: "accepted", commitId: requestId, spentSp: 1 }
+        : { state: "cancelled", spentSp: 0 },
+    );
+    expect(await balance()).toBe(committed ? before - 1 : before);
+    expect(!!(await f.store.receipt(f.graph, requestId))).toBe(committed);
+    expect(await f.send(0, input)).toEqual(settled);
+    expect(
+      (
+        await isolated.databases.postgres.query(
+          "SELECT 1 FROM bot_plan WHERE id=$1",
+          [requestId],
+        )
+      ).rowCount,
+    ).toBe(0);
+  },
+);
+
 test("対抗行動で二人が同じ新しい場所に移り、次の移動後も負傷と出来事が残る", async () => {
   const f = await fixture();
   const [actor, first, second] = f.actors as [string, string, string];
@@ -18209,17 +18271,15 @@ test("期限をまたいだ生成結果は同じ人物に手番が戻っても�
     text: "期限をまたぐ発言",
     instantNpcs: ["小さな鳥"],
   };
-  await expect(f.send(0, input)).rejects.toMatchObject({
-    code: "TURN_REQUIRED",
-  });
+  // 手番が終わった時点で、実行中の申請は取り消される（ADR-111）。
+  const cancelled = await f.send(0, input);
+  expect(cancelled).toMatchObject({ state: "cancelled", spentSp: 0 });
   expect(await f.status(0)).toMatchObject({
     turn: 3,
     actorId: f.actors[0],
     callsUsed: 0,
   });
-  await expect(f.send(0, input)).rejects.toMatchObject({
-    code: "TURN_REQUIRED",
-  });
+  expect(await f.send(0, input)).toEqual(cancelled);
   expect(await f.store.receipt(f.graph, input.requestId)).toBeUndefined();
 });
 
