@@ -8236,6 +8236,24 @@ export class BotPlay {
           reason: "本人の所在地で接触できることを確認できません",
         };
   }
+  async #heldItemInReach(
+    context: WorldContext,
+    actor: string,
+    target: string,
+    db: Db = this.pool,
+  ) {
+    const holder = (await context.holding(target))?.source;
+    if (
+      !holder ||
+      (holder !== actor &&
+        (!(await directPlaces(context, actor)).includes(holder) ||
+          (await context.storageAccess(holder, actor)).registered ||
+          (await vehiclePerson(db, context.worldId, holder))))
+    )
+      return false;
+    const item = await context.node(target);
+    return item?.kind === "existence" && visibleTo(item, actor, true);
+  }
   async #nearby(
     context: WorldContext,
     actor: string,
@@ -8566,7 +8584,8 @@ export class BotPlay {
       const accessible =
         target === actor ||
         (canSee &&
-          (await this.#nearby(context, actor, world, db)).has(target)) ||
+          ((await this.#heldItemInReach(context, actor, target, db)) ||
+            (await this.#nearby(context, actor, world, db)).has(target))) ||
         (await context.relations(actor, "has", "out", at)).some(
           (e) => e.target === target,
         ) ||
@@ -16589,6 +16608,16 @@ export class BotPlay {
     if (
       action.targetId !== actor &&
       !(await this.#places(context, actor)).includes(action.targetId) &&
+      !(
+        (await this.#heldItemInReach(context, actor, action.targetId)) &&
+        (await this.#canSee(
+          this.pool,
+          worldId,
+          context,
+          actor,
+          action.targetId,
+        ))
+      ) &&
       !(await this.#nearby(context, actor)).has(action.targetId)
     )
       reject(
