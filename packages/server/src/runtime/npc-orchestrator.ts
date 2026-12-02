@@ -43,7 +43,15 @@ type OrderRecord = {
   receipt?: OrderResult;
 };
 export type OrderAction =
-  | { kind: "accept"; request: OrderRequest }
+  | {
+      kind: "accept";
+      orders: {
+        request: OrderRequest;
+        itemLabel: string;
+        count?: number | undefined;
+        terms: string;
+      }[];
+    }
   | { kind: "production" | "receipt" }
   | {
       kind: "settle";
@@ -163,24 +171,6 @@ function orderResult(
   };
 }
 
-function acceptedOrderId(work: NpcWork) {
-  const change = work.updates?.task;
-  if (
-    work.orderAction?.kind === "accept" &&
-    change?.action === "create" &&
-    change.proof?.kind === "item"
-  )
-    return derivedId(
-      JSON.stringify([
-        "npc-order",
-        work.claim.world_id,
-        work.claim.actor_id,
-        work.orderAction.request.ref,
-        change.proof.label,
-      ]),
-    );
-}
-
 export class NpcOrchestrator {
   constructor(
     readonly pool: pg.Pool,
@@ -213,8 +203,7 @@ export class NpcOrchestrator {
         WHERE state='waiting' AND decision_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS npc_order_customer ON npc_task(world_id,actor_id,counterpart_id,(order_record->>'acceptedAt') DESC,id)
         WHERE order_record IS NOT NULL;
-      CREATE INDEX IF NOT EXISTS npc_order_product ON npc_task(world_id,actor_id,counterpart_id,(proof->>'label'),(order_record->>'acceptedAt') DESC,id)
-        WHERE order_record IS NOT NULL;
+      DROP INDEX IF EXISTS npc_order_product;
       CREATE INDEX IF NOT EXISTS npc_task_inbox ON npc_task(world_id,kind,state,id);
       CREATE INDEX IF NOT EXISTS npc_task_ready ON npc_task(world_id,actor_id,id) WHERE state='ready';
       CREATE INDEX IF NOT EXISTS npc_task_open ON npc_task(world_id,actor_id,id) WHERE state IN ('ready','waiting');
@@ -348,21 +337,15 @@ export class NpcOrchestrator {
     };
   }
 
-  async customerOrders(scope: NpcScope, customers: string[], label?: string) {
+  async customerOrders(scope: NpcScope, customers: string[]) {
     if (!customers.length) return [];
     return (
       await this.pool.query<NpcTaskRow>(
         `SELECT t.* FROM unnest($3::uuid[]) AS c(id) CROSS JOIN LATERAL (
          SELECT * FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND counterpart_id=c.id AND order_record IS NOT NULL
-         ${label === undefined ? "" : "AND proof->>'label'=$4"}
-         ORDER BY order_record->>'acceptedAt' DESC,id LIMIT 1
+         ORDER BY order_record->>'acceptedAt' DESC,id LIMIT 4
        ) t`,
-        [
-          scope.world_id,
-          scope.actor_id,
-          customers,
-          ...(label === undefined ? [] : [label]),
-        ],
+        [scope.world_id, scope.actor_id, customers],
       )
     ).rows;
   }
@@ -912,12 +895,6 @@ export class NpcOrchestrator {
 
   async validate(db: Db, work: NpcWork) {
     await this.lock(db, work);
-    const orderId = acceptedOrderId(work);
-    if (
-      orderId &&
-      (await db.query("SELECT 1 FROM npc_task WHERE id=$1", [orderId])).rowCount
-    )
-      conflict("この依頼の品は受注済みです");
     const change = work.updates?.task;
     if (change) {
       const id = change.action === "create" ? change.parentId : change.taskId;
@@ -1007,26 +984,52 @@ export class NpcOrchestrator {
         : undefined;
     let affected = task?.id;
     let progressed = false;
-    const request =
-      work.orderAction?.kind === "accept"
-        ? work.orderAction.request
-        : undefined;
     const audience = result.resultAudience as
       { displayedTo: { actorId: string }[] } | undefined;
-    if (
-      change?.action === "create" &&
-      (command !== "say" || succeeded) &&
-      (!request ||
-        audience?.displayedTo.some((p) => p.actorId === request.customerId))
-    ) {
-      affected = acceptedOrderId(work) ?? derivedId(requestId + ":task");
-      await this.#create(
-        db,
-        scope,
-        affected,
-        change,
-        request && { acceptedAt: this.now().toISOString(), request },
-      );
+    if (work.orderAction?.kind === "accept" && succeeded)
+      for (const { request, itemLabel, count, terms } of work.orderAction
+        .orders) {
+        if (
+          !audience?.displayedTo.some((p) => p.actorId === request.customerId)
+        )
+          continue;
+        // 同じ発言の同じ品は、受け直しても一件の注文にとどめる。
+        const id = derivedId(
+          JSON.stringify([
+            "npc-order",
+            scope.world_id,
+            scope.actor_id,
+            request.ref,
+            itemLabel,
+          ]),
+        );
+        if (
+          (await db.query("SELECT 1 FROM npc_task WHERE id=$1", [id])).rowCount
+        )
+          continue;
+        await this.#create(
+          db,
+          scope,
+          id,
+          {
+            kind: "work",
+            purpose: `${itemLabel}を用意する`,
+            terms,
+            completion: "注文主が現物を受領する",
+            counterpartId: request.customerId,
+            proof: {
+              kind: "item",
+              toId: request.customerId,
+              label: itemLabel,
+              ...(count && { count }),
+            },
+          },
+          { acceptedAt: this.now().toISOString(), request },
+        );
+      }
+    if (change?.action === "create" && (command !== "say" || succeeded)) {
+      affected = derivedId(requestId + ":task");
+      await this.#create(db, scope, affected, change);
       if (change.parentId) {
         const parent = await this.#task(db, scope, change.parentId);
         if (parent.state === "ready") {
