@@ -1325,7 +1325,8 @@ const PerformedAction = z.string().trim().min(1).max(240);
 const performedActionPrompt =
   "ダイス設定を返すときは、成功したとき実際に成立する行為を、対象や使った物が分かる一文（240字以内）でperformedに返す。成功時に認める範囲だけを書く。消費を書く場合は、変更に含まれる消費か、今回消費すると判定した物を記す。申請者が主張する過去や、今回の結果として認めない効果を含めない。";
 const observationPrompt =
-  "指定されたobserverIdの人物がtargetIdの対象を、申請文textの方法で調べる。JSON {successThrough:整数,thresholdBasis:根拠の一文,observation:文字列} を返す。" +
+  "指定されたobserverIdの人物がtargetIdの対象を、申請文textの方法で調べる。JSON {successThrough:整数,thresholdBasis:根拠の一文,observation:文字列,ops?:[]} を返す。" +
+  'observerIdの人物のstatesでrelationIdが付いたもののうち、この観察で使い切る・働き終えて消える状態があれば、その状態ごとにopsへ{op:"end",id:そのrelationId}を加える。成功したときだけ終わる。該当がなければopsを省く。' +
   "observationは、ダイスが成功して観察を終えた場面で、観察者が何を知覚したかをそのままプレイヤーへ伝える本文。観察者が実際に見分けた特徴や手がかりを、既に起きたこととして1200文字以内で書く。" +
   "既存の記録に結果がなくても、世界の記録と両立し、その場と方法で知覚できる具体的な特徴は今回の観察結果として定める。条件ごとの一般論、調べ方の説明、申請文の言い換えで結果を代用しない。" +
   "観察対象に関わる資料でexperiencedByがobserverIdと一致するものは、本人がすでに知る経緯。今回の手がかりの解釈に関わるときは、その経緯と今初めて見分けた特徴を書き分ける。" +
@@ -10325,6 +10326,7 @@ export class BotPlay {
             [
               ...reviews.flatMap((r) => r.subjects),
               ...(work ? await currentPlaces() : []),
+              ...(observe ? [observe.observerId ?? actor] : []),
             ],
             reviews.flatMap((r) => r.scripts),
             judgment,
@@ -10595,7 +10597,11 @@ export class BotPlay {
             items: directConsumable,
             states:
               previousState === undefined
-                ? stateRelations(selectedNodes, review?.subjects ?? [])
+                ? stateRelations(
+                    selectedNodes,
+                    review?.subjects ??
+                      (observe ? [observe.observerId ?? actor] : []),
+                  )
                 : [],
             skills:
               learned.length === 1 && learned[0]!.source === actor
@@ -12601,6 +12607,18 @@ export class BotPlay {
       const setting = roll && "setting" in roll ? roll.setting : undefined;
       const { observation, ...dice } = setting ?? {};
       const outcome = setting ? { ...roll, setting: dice } : roll;
+      // 観察で使い切った観察者の状態を、観察の結果と同じ確定で終える。
+      const at = roll?.success
+        ? await this.#applyOps(
+            world,
+            context,
+            input.requestId,
+            w.at,
+            changes,
+            dice,
+            { actor, subjects: [observerId] },
+          )
+        : w.at;
       if (roll?.success && observation) {
         const id = observationId(input.requestId);
         const period = { from: w.at };
@@ -12632,7 +12650,7 @@ export class BotPlay {
       ]);
       return {
         context,
-        at: w.at,
+        at,
         changes,
         recipients: changes.nodes.length ? [...recipients] : [],
         outcome,
