@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { CommandRestrictions, ConditionExpression } from "@gestaloka/contracts";
+import {
+  CommandRestrictions,
+  ConditionExpression,
+  ItemUse,
+} from "@gestaloka/contracts";
 
 // GMが返す成功時の影響は、データモデルの4種類の操作だけで表す（ADR-114）。
 // 状態が自然に続く実時間（分）。省いた状態は、終了を申請するまで続く。
@@ -7,6 +11,8 @@ export const StateText = {
   text: z.string().trim().min(1),
   minutes: z.number().int().positive().max(5256000).optional(),
   commandRestrictions: CommandRestrictions.optional(),
+  // この状態が解除される条件。本人と相手が読んで次の行動を選ぶ。
+  release: z.string().trim().min(1).optional(),
 };
 export const GmOp = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("end"), id: z.uuid() }),
@@ -31,6 +37,8 @@ export const GmOp = z.discriminatedUnion("op", [
     count: z.number().int().nonnegative().safe().optional(),
     limitSlots: z.number().int().positive().safe().optional(),
     summons: z.string().trim().min(1).optional(),
+    // 新しく作る物品を消費したときの効果。
+    use: ItemUse.optional(),
   }),
 ]);
 export type GmOp = z.infer<typeof GmOp>;
@@ -62,7 +70,7 @@ export type OpScope = {
   holders?: readonly string[];
   // 本文を改訂してよいノード。
   texts?: readonly string[];
-  // 召喚石にしてよい物品。
+  // 召喚石にしてよい物品。消費したときの効果も、この物品にだけ付けられる。
   summonable?: readonly string[];
   // 枠数を決める保管先。
   storages?: readonly string[];
@@ -143,6 +151,11 @@ export function scopeOps(
           : {}),
         ...(op.summons !== undefined && scope.summonable?.includes(op.id)
           ? { summons: op.summons }
+          : {}),
+        ...(op.use !== undefined &&
+        op.summons === undefined &&
+        scope.summonable?.includes(op.id)
+          ? { use: op.use }
           : {}),
         ...(op.limitSlots !== undefined && scope.storages?.includes(op.id)
           ? { limitSlots: op.limitSlots }

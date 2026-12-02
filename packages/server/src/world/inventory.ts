@@ -146,6 +146,7 @@ export const inventoryStackKey = (
             item.seriesId ?? null,
             unitsPerSlot(item, standard),
             ...(item.summons ? [item.summons] : []),
+            ...(item.use ? [item.use] : []),
           ]),
         )
         .digest("hex")

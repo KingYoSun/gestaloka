@@ -237,6 +237,7 @@ export function recordDeathSpProhibition(
       source: player,
       target: script,
       text: spUseProhibition,
+      release: "解除時刻を過ぎる。",
       period: { from: at, until },
     });
     return id;

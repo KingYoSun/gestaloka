@@ -8,6 +8,7 @@ import { z } from "zod";
 import {
   ConstructionDuration,
   type CombatMode,
+  type Need,
   type NonCombatAreas,
   type StartingItem,
 } from "@gestaloka/contracts";
@@ -60,6 +61,7 @@ export type Construction = {
   instant_npc_multiplier: number;
   free_player_limit: number;
   starting_items: z.infer<typeof StartingItem>[];
+  needs: Need[];
   death_judgment: boolean;
   respawn_enabled: boolean;
   death_criteria: string;
@@ -128,6 +130,7 @@ export class WorldConstruction {
       ADD COLUMN IF NOT EXISTS instant_npc_multiplier integer NOT NULL DEFAULT 2,
       ADD COLUMN IF NOT EXISTS daily_sp_limit integer NOT NULL DEFAULT 100 CHECK (daily_sp_limit > 0),
       ADD COLUMN IF NOT EXISTS starting_items jsonb NOT NULL DEFAULT '[]',
+      ADD COLUMN IF NOT EXISTS needs jsonb NOT NULL DEFAULT '[]',
       ADD COLUMN IF NOT EXISTS death_judgment boolean NOT NULL DEFAULT true,
       ADD COLUMN IF NOT EXISTS respawn_enabled boolean NOT NULL DEFAULT true,
       ADD COLUMN IF NOT EXISTS death_criteria text NOT NULL DEFAULT '',

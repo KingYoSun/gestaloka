@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { Change, PlaceSeries, RelationKind, StartingItem } from "./world.js";
+import {
+  Change,
+  Need,
+  PlaceSeries,
+  RelationKind,
+  StartingItem,
+} from "./world.js";
 import { BlueprintDraft, BlueprintPublication } from "./play.js";
 import { StoryDates, StoryListQuery, StoryReadQuery } from "./stories.js";
 import {
@@ -89,6 +95,11 @@ export {
   CommandRestrictions,
   ConditionExpression,
   StartingItem,
+  Need,
+  ItemUse,
+  needMark,
+  satisfiedMark,
+  buffMark,
 } from "./world.js";
 
 export const Health = z.object({
@@ -223,6 +234,7 @@ export const WorldStatus = z.object({
   prompt: z.string(),
   playerSettings: z.string().optional(),
   startingItems: z.array(StartingItem).optional(),
+  needs: z.array(Need).optional(),
   createdAt: z.iso.datetime(),
   state: z.enum([
     "generating",
@@ -1720,6 +1732,18 @@ export const Operation = z.discriminatedUnion("operation", [
         .optional()
         .describe(
           "参加する人物が最初から手に持つ系列つきの物品。設定後に始まる参加から適用する。省略すると現在の設定を保つ",
+        ),
+      needs: z
+        .array(Need)
+        .max(8)
+        .refine(
+          (needs) =>
+            new Set(needs.map((need) => need.id)).size === needs.length,
+          "欲求のIDは重複できません",
+        )
+        .optional()
+        .describe(
+          "人物の欲求の定義。手番ごとにカウンタが減り、世界のダイスで状態が発生する。空配列で解除し、省略すると現在の設定を保つ",
         ),
       deathJudgment: z
         .boolean()

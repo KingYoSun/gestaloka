@@ -42,6 +42,8 @@ import type pg from "pg";
 import { z } from "zod";
 import {
   defaultDice,
+  ItemUse,
+  type Need,
   NpcMemoryQuery,
   type WorldDice,
   PlayCommand,
@@ -161,6 +163,19 @@ import {
   type DrawnAppearance,
 } from "./search-appearances.js";
 import { PlayerTools, type PromotionProfile } from "./player-tools.js";
+import {
+  applyItemUse,
+  commitNeedChange,
+  stateEffects,
+  stateEffectText,
+  type StateEffect,
+  endTurnNeeds,
+  isNeedMark,
+  needStatus,
+  needTables,
+  rollAppearanceNeeds,
+  worldNeeds,
+} from "./needs.js";
 import {
   isHandoffOperation,
   itemOutcomeMessage,
@@ -304,6 +319,7 @@ function movementCondition(raw: string, states: readonly WorldEdge[]) {
 const BlueprintDecision = z
   .object({ accepted: z.boolean(), reason: z.string().trim().min(1) })
   .strict();
+type NpcActionInput = z.infer<typeof NpcAction>;
 const InstantTurnChoice = z.union([
   NpcAction,
   z.strictObject({ command: z.literal("end-turn") }),
@@ -311,6 +327,12 @@ const InstantTurnChoice = z.union([
   ConversationOffer.omit({ buyerId: true }).extend({
     command: z.literal("buy"),
     sellerId: z.uuid(),
+  }),
+  // 個体が手持ちの品を自分で消費する。
+  z.strictObject({
+    command: z.literal("consume"),
+    text: z.string().trim().min(1),
+    itemLabel: z.string().trim().min(1),
   }),
   z.strictObject({ command: z.literal("exchange"), offerId: z.uuid() }),
 ]);
@@ -1385,6 +1407,7 @@ function addState(
     text,
     minutes,
     commandRestrictions,
+    release,
   }: z.infer<z.ZodObject<typeof StateText>>,
   placeDescriptionOrigin?: string,
 ) {
@@ -1401,6 +1424,7 @@ function addState(
     period: { from: at, ...(minutes ? { until: at + minutes * 60000 } : {}) },
     ...(placeDescriptionOrigin ? { placeDescriptionOrigin } : {}),
     ...(commandRestrictions === undefined ? {} : { commandRestrictions }),
+    ...(release ? { release } : {}),
   });
   return stateId;
 }
@@ -1678,8 +1702,17 @@ const placeStatePrompt =
   'この行動が成功すると場所から外れる物があり、その場所の説明（relationIdの付いた状態）がその物の存在を述べていれば、opsへ{op:"revise",id:その説明のrelationId,text:外れた物を除いた新しい説明}を加える。該当がなければ加えない。';
 const deathStatePrompt =
   "人物の死亡や、人物として動くこと・話すことが戻らない機能の停止は状態に含めない。死亡はfatalでだけ表す。";
+const itemUseFields =
+  "satisfiesには、その物品を消費して満たされる欲求のidをneedsから選んで返す。満たすものがなければ空配列。本人が身に取り込む・身に受ける物品には、その物品の質と量に見合う一時的な変化を、buff:{text,turns}で必ず加える。textは消費した後の本人の状態を、後から本人だけを調べた人が読める一文で書き、何がしやすくなるか・しにくくなるかが分かるようにする。turnsはその状態が続く本人の手番数で、1以上の整数。buffを省くのは、消費しても本人に作用しない物だけ。物品の呼称と説明から読み取れる範囲で決める。";
+const itemUsePrompt =
+  "物品を本人が消費（食べる・飲む・使い切る）したときの効果を決めるGMです。JSON {satisfies:[欲求のid],buff:{text,turns}} を返す。" +
+  itemUseFields +
+  "道具や素材など、消費しても本人に作用しない物は、satisfiesを空配列にしてbuffを省く。";
+const releaseRule =
+  "その状態が解除される条件を、状態を負った本人が読んで次の行動を選べる一文で必ず書く。何が起きると終わるかを書き、時間の経過で終わる状態はそのことを書く。";
 const minutesPrompt =
-  "minutesはその状態が自然に続く実時間（分）で、何もしなくても時間の経過で終わる状態にだけ付ける。自然には終わらない状態では省く。";
+  "minutesはその状態が自然に続く実時間（分）で、何もしなくても時間の経過で終わる状態にだけ付ける。自然には終わらない状態では省く。releaseには、" +
+  releaseRule;
 const commandRestrictionsPrompt = (field: string) =>
   field +
   'には、その状態が有効な間に常にできない操作だけを指定する。"say"は発声（身振りや筆談は残る）、"move"は本人の移動、"vehicle-travel"は乗り物の運行。成功率が下がるだけの操作や、状況次第でできる操作は含めない。制限がなければ空配列。';
@@ -1708,7 +1741,7 @@ export async function readDicePolicy(db: Db, world: string) {
 }
 
 const fumblePrompt = (criteria: string) =>
-  "ファンブルの基準に照らして、この行動が失敗したうえ、さらに悪い結果として申請者本人に変化が残り得るなら、同じ応答にfumble:{through:整数,thresholdBasis:文字列,text:文字列,minutes:整数}を加える。失敗したときだけ同じ個数・面数でもう一度振り、出目がthrough以下ならtextを申請者本人の状態として記録する。throughは出目の最小値以上、最大値未満。fumble.thresholdBasisにはこの手段や状況でどの危険を見込んでその上限にしたかを書く。textは変化後の本人の状態を、後から本人だけを調べた人が読める一文で書き、経緯や原因の推測を除く。部位や程度は一つに決め、複数の候補を並べない。死亡は含めない。該当しなければfumbleを省く。" +
+  "ファンブルの基準に照らして、この行動が失敗したうえ、さらに悪い結果として申請者本人に変化が残り得るなら、同じ応答にfumble:{through:整数,thresholdBasis:文字列,text:文字列,minutes:整数,release:文字列}を加える。失敗したときだけ同じ個数・面数でもう一度振り、出目がthrough以下ならtextを申請者本人の状態として記録する。throughは出目の最小値以上、最大値未満。fumble.thresholdBasisにはこの手段や状況でどの危険を見込んでその上限にしたかを書く。textは変化後の本人の状態を、後から本人だけを調べた人が読める一文で書き、経緯や原因の推測を除く。部位や程度は一つに決め、複数の候補を並べない。死亡は含めない。該当しなければfumbleを省く。" +
   minutesPrompt +
   commandRestrictionsPrompt("fumble.commandRestrictions") +
   "ファンブルの基準: " +
@@ -1876,7 +1909,8 @@ export class BotPlay {
       ALTER TABLE bot_npc ALTER COLUMN controller DROP NOT NULL;
       ALTER TABLE bot_npc ADD COLUMN IF NOT EXISTS memory jsonb;
       ALTER TABLE bot_dice ADD COLUMN IF NOT EXISTS repeated boolean NOT NULL DEFAULT false;
-      ALTER TABLE bot_dice ADD COLUMN IF NOT EXISTS factors jsonb;`,
+      ALTER TABLE bot_dice ADD COLUMN IF NOT EXISTS factors jsonb;
+      ${needTables}`,
     );
     await defineSchema(
       this.pool,
@@ -3661,7 +3695,13 @@ export class BotPlay {
   ) {
     if (!animals.length) return;
     const world = await this.world(session.world_id, db);
-    const places = await this.#places(this.store.context(world.id), actor, db);
+    const context = this.store.context(world.id);
+    const places = await this.#places(context, actor, db);
+    const needs = await worldNeeds(db, session.world_id);
+    const dice = needs.length
+      ? (await readDicePolicy(db, session.world_id)).pool
+      : defaultDice;
+    const needStates = empty();
     for (const animal of animals) {
       const group = session.data.members.find(
         (m) => m.actorId === animal.id,
@@ -3688,6 +3728,53 @@ export class BotPlay {
         "INSERT INTO bot_scene(id,actor_id,world_id,session_id,instant_place_id) VALUES($1,$1,$2,$3,$4)",
         [animal.id, session.world_id, session.id, places[0] ?? null],
       );
+      // 現れた個体に、欲求ごとに一度だけ抽選して状態を付ける。
+      const before = needStates.edges.length;
+      rollAppearanceNeeds(
+        needStates,
+        `${event}:${animal.id}`,
+        animal.id,
+        world.at,
+        needs,
+        dice,
+      );
+      if (needStates.edges.length > before && !(await context.node(animal.id)))
+        needStates.nodes.push({
+          id: animal.id,
+          kind: "existence",
+          text: animal.species,
+        });
+    }
+    if (!needStates.edges.length) return;
+    try {
+      await commitNeedChange(
+        this.store,
+        world.id,
+        context,
+        derivedId(`${event}:needs`),
+        world.at,
+        needStates,
+      );
+    } catch (error) {
+      console.error("出現個体の欲求の状態の確定に失敗", event, error);
+      return;
+    }
+    // 現れた個体に付いた状態は、その手番の記録で同席者に伝える。
+    const effects = await stateEffects(
+      context,
+      needStates,
+      animals.map(({ id }) => id),
+    );
+    for (const animal of animals) {
+      const stateChanges = effects.filter((e) => e.actorId === animal.id);
+      if (stateChanges.length)
+        session.data.entries.push({
+          actorId: animal.id,
+          input: stateChanges
+            .map((effect) => stateEffectText(effect, animal.species))
+            .join(""),
+          result: { stateChanges },
+        });
     }
   }
   // 同席者から出現個体を外す。立ち去り、死亡、場所に誰もいなくなったときに使う。
@@ -3821,6 +3908,7 @@ export class BotPlay {
     let effectState: string | null = null;
     let performed: string | undefined;
     let effectMinutes: number | undefined;
+    let effectRelease: string | undefined;
     let effectRestrictions: CommandRestriction[] | undefined;
     let effectCondition: ConditionExpression | undefined;
     const target = effect && instant(effect.targetId),
@@ -4091,6 +4179,7 @@ export class BotPlay {
           );
           effectState = state?.text ?? null;
           effectMinutes = state?.minutes;
+          effectRelease = state?.release;
           effectRestrictions = state?.commandRestrictions;
           effectCondition = state?.while;
           if (saved.perception)
@@ -4273,6 +4362,7 @@ export class BotPlay {
           ...(effectRestrictions === undefined
             ? {}
             : { commandRestrictions: effectRestrictions }),
+          ...(effectRelease ? { release: effectRelease } : {}),
         },
         effectMinutes ? at + effectMinutes * 60000 : undefined,
       );
@@ -4580,7 +4670,14 @@ export class BotPlay {
   async #instantMaterials(context: WorldContext, actor: string) {
     // 出現時の設定がない個体にも、空の持ち物を渡す。説明に書かれた品を手持ちと読ませない。
     const states = (await this.#states(context, actor))
-      .map(({ node }) => node?.text)
+      .map(
+        ({ node, relation }) =>
+          node?.text &&
+          node.text +
+            (relation.release
+              ? "（解除の条件: " + relation.release + "）"
+              : ""),
+      )
       .filter(Boolean);
     const belongings = await readBelongings(
       context,
@@ -4637,6 +4734,7 @@ export class BotPlay {
           description: m.instant.description,
           count: m.instant.count,
         });
+    const needs = await worldNeeds(this.pool, session.world_id);
     const response = await this.#ask(
       derivedId(request + ":action"),
       "world-instant-npc",
@@ -4647,7 +4745,10 @@ export class BotPlay {
             ((npc.count ?? 1) > 1
               ? "あなたはその場に現れた一団です。npc.countは現在の個体数です。一団として一手を選んでください。"
               : "あなたはその場に現れた一個体です。") +
-            '自身の性質、見聞きした履歴、周囲から今回の一手を選んでください。tradesは受領できる交換です。該当する交換があれば案内してください。pendingOffersにある相手への申し出は繰り返さず、確定済みの交換は履歴を参照してください。会話で初めて出た品と代価で買い手と合意したら、command:"offer"にbuyerId、itemLabel、count、paymentLabel、paymentCountを指定します。代価は合意した品の呼称を使います。交換は買い手が受領すると成立します。同席者が持つ品を自分の手持ちの品で買うと合意したら、command:"buy"にsellerId、買う品のitemLabelとcount、払う品のpaymentLabelとpaymentCountを指定します。払えるのはnpc.belongingsにある品だけです。説明に書かれた品でも、npc.belongingsにない品は持っていません。買い取りは売り手が受領すると成立します。相手には同席の人物も、nearbyにいるほかの個体も選べます。exchangeOffersは同席者からあなたへの交換の申し出です。受けるならcommand:"exchange"にofferIdを指定します。払う品は申し出の条件どおりにあなたの手持ちから出ます。支払い、品物の受領、残額はtextやeffectで確定せず、成立した交換の結果を参照してください。textに行動を、外界の状態を変えようとするならeffectに対象IDと成功時の状態を、立ち去るならdeparts:trueを指定します。成否はサーバーが決めます。すでに示した状態が続き、周囲に伝わる行動や変化がなければ、そこに留まったまま {"command":"end-turn"} で手番を終えられます。schemaに沿うJSONだけを返してください。',
+            '自身の性質、見聞きした履歴、周囲から今回の一手を選んでください。tradesは受領できる交換です。該当する交換があれば案内してください。pendingOffersにある相手への申し出は繰り返さず、確定済みの交換は履歴を参照してください。会話で初めて出た品と代価で買い手と合意したら、command:"offer"にbuyerId、itemLabel、count、paymentLabel、paymentCountを指定します。代価は合意した品の呼称を使います。交換は買い手が受領すると成立します。同席者が持つ品を自分の手持ちの品で買うと合意したら、command:"buy"にsellerId、買う品のitemLabelとcount、払う品のpaymentLabelとpaymentCountを指定します。払えるのはnpc.belongingsにある品だけです。説明に書かれた品でも、npc.belongingsにない品は持っていません。買い取りは売り手が受領すると成立します。相手には同席の人物も、nearbyにいるほかの個体も選べます。exchangeOffersは同席者からあなたへの交換の申し出です。受けるならcommand:"exchange"にofferIdを指定します。払う品は申し出の条件どおりにあなたの手持ちから出ます。支払い、品物の受領、残額はtextやeffectで確定せず、成立した交換の結果を参照してください。textに行動を、外界の状態を変えようとするならeffectに対象IDと成功時の状態を、立ち去るならdeparts:trueを指定します。成否はサーバーが決めます。すでに示した状態が続き、周囲に伝わる行動や変化がなければ、そこに留まったまま {"command":"end-turn"} で手番を終えられます。schemaに沿うJSONだけを返してください。' +
+            (needs.length
+              ? 'npc.belongingsにある品を自分で消費する（食べる・飲む・使い切る）なら、command:"consume"にtext（行動）と品のitemLabelを指定します。'
+              : ""),
         },
         {
           role: "user",
@@ -4718,15 +4819,51 @@ export class BotPlay {
     if ("command" in choice && choice.command === "exchange")
       return { exchange: { offerId: choice.offerId, at } };
     if (!("text" in choice)) return {};
+    const action =
+      "command" in choice ? { text: choice.text } : (choice as NpcActionInput);
     const plan = await this.#instantAction(
       session,
       actor,
-      choice,
+      action,
       request,
       context,
       at,
     );
-    return { action: choice, plan };
+    if ("command" in choice && !(await this.store.receipt(graph, request))) {
+      const item = (
+        await readBelongings(context, actor, latest, undefined, false)
+      ).items.find(({ label }) => label === choice.itemLabel);
+      const node = item && (await context.node(item.id));
+      if (node?.kind === "existence" && needs.length) {
+        const use =
+          node.use ??
+          (await this.#itemUse(
+            derivedId(`${request}:use:${node.id}`),
+            { label: node.text },
+            needs,
+          ));
+        const consumed = await planBelongings(
+          context,
+          derivedId(request + ":consume"),
+          plan.at,
+          [{ type: "consume", id: node.id, ...(node.count && { count: 1 }) }],
+        );
+        const rest = consumed.changes.revisions.find((n) => n.id === node.id);
+        if (rest?.kind === "existence") rest.use = use;
+        for (const key of ["nodes", "revisions", "edges", "endEdges"] as const)
+          (plan.changes[key] as unknown[]).push(...consumed.changes[key]);
+        await applyItemUse(
+          context,
+          plan.changes,
+          `${request}:use`,
+          actor,
+          plan.at,
+          use,
+          needs,
+        );
+      }
+    }
+    return { action, plan };
   }
 
   async #finishInstantTurn(
@@ -4841,6 +4978,14 @@ export class BotPlay {
                 ? { thresholdReasons: reasons.thresholdReasons }
                 : {}),
               ...(plan.effectState ? { effectState: plan.effectState } : {}),
+              ...(await (async () => {
+                const stateChanges = await stateEffects(
+                  this.store.context(graph),
+                  receipt.changes,
+                  session.data.members.map((m) => m.actorId),
+                );
+                return stateChanges.length ? { stateChanges } : {};
+              })()),
               ...(plan.appearances ? { appearances: plan.appearances } : {}),
               ...(plan.instantReduction
                 ? { instantReduction: plan.instantReduction }
@@ -5281,6 +5426,7 @@ export class BotPlay {
       [session.id, d.number],
     );
     const member = d.members.find((m) => m.actorId === d.turn);
+    let stateChanges: StateEffect[] = [];
     if (member && !skipped) {
       if (d.turnStartedAt) member.lastTurnStartedAt = d.turnStartedAt;
       if (member.userId)
@@ -5290,6 +5436,24 @@ export class BotPlay {
           session.world_id,
           member.actorId,
         );
+      // 欲求のカウンタは、プレイヤーとユニークNPCの手番だけで進める。手番数つきの状態は誰の手番でも進める。
+      const w = await this.world(session.world_id, db);
+      stateChanges = await endTurnNeeds(db, this.store, {
+        world: session.world_id,
+        graph: w.id,
+        actor: member.actorId,
+        at: w.at,
+        turnKey: creationTurn(session),
+        dice: async () => (await readDicePolicy(db, session.world_id)).pool,
+        buffsOnly: async () =>
+          !!member.instant ||
+          !!(
+            await db.query(
+              "SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$2 AND summoned",
+              [session.world_id, member.actorId],
+            )
+          ).rowCount,
+      });
     }
     const turn = await this.#transition(
       db,
@@ -5303,6 +5467,7 @@ export class BotPlay {
       publicActivity,
       ...(reason === "contact" ? { cause: reason } : {}),
       ...(passedTo && { passedTo }),
+      ...(stateChanges.length ? { stateChanges } : {}),
       message:
         reason === "absence"
           ? `${turn.name}が離席中のため手番をスキップします`
@@ -5320,6 +5485,13 @@ export class BotPlay {
                         : ""
                     }しました${publicActivity ? "" : "（公開行動なし）"}`,
     };
+    // 手番の終わりに本人へ起きた状態の変化は、手番の記録で同席者にも伝える。
+    if (stateChanges.length)
+      transition.message +=
+        " " +
+        stateChanges
+          .map((effect) => stateEffectText(effect, turn.name))
+          .join("");
     await this.#record(db, session, {
       turn: d.number,
       actorId: d.turn,
@@ -8355,6 +8527,10 @@ export class BotPlay {
         ...(target === actor
           ? {
               belongings: await readBelongings(context, actor),
+              ...(await (async () => {
+                const needs = await needStatus(db, context, world, actor);
+                return needs.length ? { needs } : {};
+              })()),
               ...(aboard ? { ride: aboard } : {}),
               ...(companion
                 ? {
@@ -8517,6 +8693,7 @@ export class BotPlay {
       (edge) =>
         edge.role === "content" &&
         edge.text !== respawned &&
+        !edge.text?.startsWith("satisfied:") &&
         !isRespawnHome(edge) &&
         (showLocation || edge.text !== "location"),
     );
@@ -10213,6 +10390,7 @@ export class BotPlay {
         { indexes: number[]; nodes: typeof nodes; filtered: boolean }
       >();
       const policy = await readDicePolicy(this.pool, world);
+      const needs = await worldNeeds(this.pool, world);
       const storageReference = targets.some((ids) => ids.length)
         ? (await context.inventoryLimits()).storageSlots
         : undefined;
@@ -10636,6 +10814,12 @@ export class BotPlay {
                         ? "探索の基準が拒否を指定した案は {reject:申請者に伝える具体的な理由} だけを返す。その他はダイス設定を返す。" +
                           explorePrompt
                         : individualsPrompt + fumblePrompt(policy.fumble)) +
+                      (needs.length &&
+                      selectedMaterial.some((p) => p.itemGeneration)
+                        ? "itemGenerationがtrueの案で新しく作る物品が、本人が消費（食べる・飲む・使い切る）する物なら、opsに{op:'revise',id:物品ノードのID,use:{satisfies:[欲求のid],buff:{text,turns}}}を加え、消費したときの効果を返す。" +
+                          itemUseFields +
+                          "道具や素材など、消費しても本人に作用しない物は返さない。"
+                        : "") +
                       (selectedMaterial.some((p) => p.seriesPayouts)
                         ? "seriesPayoutsは、管理者が系列を定めた物品（通貨など）の個数をfromからtoへ増やす払い出し。世界の中に払い手と、受け取る根拠があるか、増やす個数が根拠に見合うかを、申請文・材料・確定済みの資料から判定する。"
                         : "") +
@@ -10710,6 +10894,15 @@ export class BotPlay {
                         ...(confirmed ? { confirmed } : {}),
                         ...(directConsumable.length
                           ? { consumable: directConsumable }
+                          : {}),
+                        ...(needs.length &&
+                        selectedMaterial.some((p) => p.itemGeneration)
+                          ? {
+                              needs: needs.map(({ id, label }) => ({
+                                id,
+                                label,
+                              })),
+                            }
                           : {}),
                         ...(waitMinutes ? { waitMinutes } : {}),
                         ...(currencyLabels ? { currencyLabels } : {}),
@@ -11062,6 +11255,39 @@ export class BotPlay {
     const response = complete().finally(() => calls.delete(key));
     calls.set(key, response);
     return response;
+  }
+  // 効果が未定義の物品を初めて消費するときに、GMが効果を一度だけ決める。
+  async #itemUse(
+    id: string,
+    item: { label: string; description?: string | undefined },
+    needs: readonly Need[],
+  ) {
+    const parse = (raw: string) => {
+      const use = ItemUse.parse(parseOutput(raw));
+      return {
+        ...use,
+        satisfies: use.satisfies.filter((need) =>
+          needs.some(({ id }) => id === need),
+        ),
+      };
+    };
+    const reply = await this.#ask(
+      id,
+      "world-item-use",
+      [
+        { role: "system", content: itemUsePrompt },
+        {
+          role: "user",
+          content: JSON.stringify({
+            item,
+            needs: needs.map(({ id, label }) => ({ id, label })),
+          }),
+        },
+      ],
+      "resolution",
+      parse,
+    );
+    return parse(reply.content);
   }
   async #newStorages(context: WorldContext, changes: Change) {
     const ids = [
@@ -12059,7 +12285,7 @@ export class BotPlay {
         `${requestId}:consume`,
         at,
         changes,
-        [...consumes].map(([id, count]) => ({ type: "remove", id, count })),
+        [...consumes].map(([id, count]) => ({ type: "consume", id, count })),
       );
     }
     return {
@@ -12420,7 +12646,7 @@ export class BotPlay {
       if (!place) reject("LOCATION_REQUIRED", "召喚する場所が確定していません");
       const npc = derivedId(input.requestId + ":summon");
       const planned = await planBelongings(context, input.requestId, w.at, [
-        { type: "remove", id, ...(stone.count ? { count: 1 } : {}) },
+        { type: "consume", id, ...(stone.count ? { count: 1 } : {}) },
         {
           type: "locate",
           subjectId: npc,
@@ -12433,6 +12659,16 @@ export class BotPlay {
         kind: "existence",
         text: stone.summons,
       });
+      const needs = await worldNeeds(db, world);
+      if (needs.length)
+        rollAppearanceNeeds(
+          planned.changes,
+          `${input.requestId}:summon`,
+          npc,
+          w.at,
+          needs,
+          (await readDicePolicy(db, world)).pool,
+        );
       return { ...planned, context, recipients: [] };
     }
     if (
@@ -12620,7 +12856,7 @@ export class BotPlay {
         finalAt,
         changes,
         [...amounts].map(([id, count]) => ({
-          type: "remove",
+          type: "consume",
           id,
           ...(count === undefined ? {} : { count }),
         })),
@@ -13244,6 +13480,36 @@ export class BotPlay {
         changes = plan.changes;
         changes.endEdges.push(...pickupEdges, ...release);
         at = plan.at;
+        // 本人が手に持つ物品を消費したときだけ、物品の効果を同じ確定に加える。
+        const needs =
+          input.command === "update" &&
+          plannedOps.some((op) => op.type === "consume")
+            ? await worldNeeds(db, world)
+            : [];
+        for (const [i, op] of needs.length ? plannedOps.entries() : []) {
+          if (op.type !== "consume") continue;
+          const item = await context.node(op.id);
+          const held = await context.holding(op.id);
+          if (item?.kind !== "existence" || held?.source !== actor) continue;
+          const use =
+            item.use ??
+            (await this.#itemUse(
+              derivedId(`${input.requestId}:use:${op.id}`),
+              { label: item.text, description: held.text },
+              needs,
+            ));
+          const rest = changes.revisions.find((node) => node.id === op.id);
+          if (rest?.kind === "existence") rest.use = use;
+          await applyItemUse(
+            context,
+            changes,
+            `${input.requestId}:${i}:use`,
+            actor,
+            at,
+            use,
+            needs,
+          );
+        }
         if (
           input.command === "update" &&
           plannedOps.every((op) => op.type === "locate")
@@ -13258,6 +13524,22 @@ export class BotPlay {
       changes = concealed ? structuredClone(input.changes!) : input.changes!;
       if (changes.nodes.some((n) => n.kind === "existence" && n.summons))
         reject("CREATION_REQUIRED", "召喚石は物品の生成を申請してください");
+      if (
+        [...changes.nodes, ...changes.revisions].some(
+          (n) => n.kind === "existence" && n.use,
+        ) ||
+        changes.edges.some(
+          (e) =>
+            e.turns !== undefined ||
+            e.release !== undefined ||
+            (e.kind === "status" &&
+              (isNeedMark(e.text) || e.text?.startsWith("satisfied:"))),
+        )
+      )
+        reject(
+          "NEED_EFFECT_RESERVED",
+          "欲求の状態と物品の消費の効果は申請で指定できません。物品を消費するには operations の consume を使ってください",
+        );
       if (
         changes.nodes.some(
           (node) =>
@@ -13761,7 +14043,7 @@ export class BotPlay {
             input.requestId + ":capacity",
             at,
             afterConsumption,
-            consumable.map((item) => ({ type: "remove", id: item.id })),
+            consumable.map((item) => ({ type: "consume", id: item.id })),
           );
           try {
             await context.checkInventory(afterConsumption);
@@ -14525,7 +14807,9 @@ export class BotPlay {
       for (const e of await context.relations(id, "status", "out", at))
         if (
           state(e) &&
-          (e.text === judged || e.period.until !== undefined) &&
+          (e.text === judged ||
+            isNeedMark(e.text) ||
+            e.period.until !== undefined) &&
           !changes.endEdges.includes(e.id)
         )
           changes.endEdges.push(e.id);
@@ -14702,7 +14986,7 @@ export class BotPlay {
     for (const op of ops) {
       if (op.label !== undefined && op.op !== "describe" && op.op !== "create")
         removes.push({
-          type: "remove",
+          type: "consume",
           id: op.id,
           ...(op.used === undefined ? {} : { count: op.used }),
         });
@@ -14734,6 +15018,7 @@ export class BotPlay {
             node.summons = op.summons;
             node.text = stoneLabel(op.summons);
           }
+          if (op.use && node.kind === "existence") node.use = op.use;
           continue;
         }
         if (op.limitSlots !== undefined || op.text === undefined) continue;
@@ -15243,16 +15528,17 @@ export class BotPlay {
               : "") +
             (stateEnds.length ? stateEndsPrompt : "") +
             (observed
-              ? 'NPCの外界への作用ではさらに、対象に残る変化を{op:"describe",target:changes.targetId,text}でopsに加える。textには、後から対象だけを調べた人が何がどうなったかを読めるよう、changes.stateから変化後の状態を述べる箇所を文末または句読点まで原文で抜き出す。部位名だけに切り詰めない。行為者、経緯、原因の推測を除く。' +
+              ? 'NPCの外界への作用ではさらに、対象に残る変化を{op:"describe",target:changes.targetId,text,release}でopsに加える。textには、後から対象だけを調べた人が何がどうなったかを読めるよう、changes.stateから変化後の状態を述べる箇所を文末または句読点まで原文で抜き出す。部位名だけに切り詰めない。行為者、経緯、原因の推測を除く。' +
                 deathStatePrompt +
-                "観察可能な箇所がなければ加えない。" +
+                "観察可能な箇所がなければ加えない。このdescribeのreleaseには、" +
+                releaseRule +
                 commandRestrictionsPrompt("このdescribeのcommandRestrictions")
               : "") +
             (mortal.length
               ? "この行動が成功したときに死亡する対象を、mortalのIDから選んでfatal:[ID]に返す。行動と結果が対象の死を意味するときだけ選び、該当がなければ空配列。deathCriteriaがあれば、この世界で人物が死亡する条件として従う。"
               : "") +
             (affected.length
-              ? 'この行動が成功したときに人物へ残る変化を、affectedのIDごとに{op:"describe",target:ID,text}でopsに加える。申請者がchangesに書いた他人の状態は記録されないので、残る変化はここに書く。対象ごとに一件とし、後からその人物だけを調べた人が何がどうなったかを読める一文で書く。行為者、経緯、原因の推測を除く。' +
+              ? 'この行動が成功したときに人物へ残る変化を、affectedのIDごとに{op:"describe",target:ID,text,release}でopsに加える。申請者がchangesに書いた他人の状態は記録されないので、残る変化はここに書く。対象ごとに一件とし、後からその人物だけを調べた人が何がどうなったかを読める一文で書く。行為者、経緯、原因の推測を除く。' +
                 deathStatePrompt +
                 "追加する変化がなければ加えない。各describeにはminutesを加えてよい。" +
                 minutesPrompt +
@@ -15750,7 +16036,7 @@ export class BotPlay {
         command: "update",
         text: "召喚石を使う",
         summonItemId: action.itemId,
-        operations: [{ type: "remove", id: action.itemId }],
+        operations: [{ type: "consume", id: action.itemId }],
       };
     if (action.type === "generate") {
       if ("placeItem" in action)
@@ -15870,7 +16156,7 @@ export class BotPlay {
         dependencies: context.dependencies,
         command: "oppose",
         text,
-        operations: [{ type: "remove", id: itemId, count }],
+        operations: [{ type: "consume", id: itemId, count }],
       };
     }
     if (action.type === "increase-count") {
@@ -18408,13 +18694,13 @@ export class BotPlay {
                   : undefined;
                 if (summoned) {
                   await db.query(
-                    `INSERT INTO bot_npc(world_id,actor_id,controller,user_id,assignment_id)
+                    `INSERT INTO bot_npc(world_id,actor_id,controller,user_id,assignment_id,summoned)
                      VALUES($1,$2,'server',COALESCE((
                        SELECT u.id FROM world_access a
                        JOIN world_subject s ON s.id=a.subject_id AND s.active
                        JOIN app_user u ON u.id=s.user_id AND NOT u.banned
                        WHERE a.construction_id=$1 AND a.role='admin' ORDER BY a.id LIMIT 1
-                     ),$4),$3)`,
+                     ),$4),$3,true)`,
                     [world, summoned, input.requestId, user],
                   );
                   await db.query(
@@ -18488,6 +18774,14 @@ export class BotPlay {
                   ...(plan.effectState
                     ? { effectState: plan.effectState }
                     : {}),
+                  ...(await (async () => {
+                    const stateChanges = await stateEffects(
+                      this.store.context(w.id),
+                      receipt.changes,
+                      session.data.members.map((m) => m.actorId),
+                    );
+                    return stateChanges.length ? { stateChanges } : {};
+                  })()),
                   ...(plan.appearances
                     ? { appearances: plan.appearances }
                     : {}),

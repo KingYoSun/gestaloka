@@ -1168,7 +1168,7 @@ export class Blueprints {
           ? { count: item.count }
           : {};
       if (phase !== "open")
-        ops.push({ type: "remove", id: item.itemId, ...count });
+        ops.push({ type: "consume", id: item.itemId, ...count });
       else if (item.heldBy !== quest.buildingId) {
         await context.assertMovable(item.itemId);
         ops.push({

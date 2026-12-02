@@ -153,6 +153,60 @@ export const StartingItem = z
     ),
   })
   .strict();
+// 世界ごとに定義する欲求。上限は世界のダイスの合計に対する値で、出目が上限以下なら発生する。
+export const Need = z.strictObject({
+  id: z.uuid().describe("欲求のID。物品の効果と状態の印が参照する"),
+  label: z.string().trim().min(1).max(40).describe("欲求の呼称"),
+  text: z
+    .string()
+    .trim()
+    .min(1)
+    .max(400)
+    .describe("発生したときに本人へ残る状態の本文"),
+  turns: z
+    .number()
+    .int()
+    .positive()
+    .max(100000)
+    .describe("カウンタの最大値（手番数）"),
+  through: z
+    .number()
+    .int()
+    .nonnegative()
+    .describe("カウンタが残っている間の、発生の上限"),
+  throughAtZero: z
+    .number()
+    .int()
+    .nonnegative()
+    .describe("カウンタが0になった後の、発生の上限"),
+  instantThrough: z
+    .number()
+    .int()
+    .nonnegative()
+    .default(0)
+    .describe("出現個体と召喚個体に、現れた時点で状態を付ける上限"),
+});
+export type Need = z.infer<typeof Need>;
+// 欲求の状態と、物品の消費で付いた状態の印。
+export const needMark = (needId: string) => `need:${needId}`;
+export const satisfiedMark = (needId: string) => `satisfied:${needId}`;
+export const buffMark = "buff";
+// 物品を消費したときの効果。空の satisfies は、効果なしと定義済みであることを表す。
+export const ItemUse = z.strictObject({
+  satisfies: z.array(z.uuid()).describe("満たす欲求のID"),
+  buff: z
+    .strictObject({
+      text: z.string().trim().min(1).describe("消費した本人に残る状態の本文"),
+      turns: z
+        .number()
+        .int()
+        .positive()
+        .max(100000)
+        .describe("状態が続く手番数"),
+    })
+    .optional(),
+});
+export type ItemUse = z.infer<typeof ItemUse>;
 const ConditionRelationKind = z.enum([
   "has",
   "effect",
@@ -232,6 +286,9 @@ export const WorldNode = z.discriminatedUnion("kind", [
         .describe("召喚石を使うと現れる生物の呼称"),
       unitsPerSlot: UnitsPerSlot.optional(),
       storageLimitSlots: z.number().int().positive().safe().optional(),
+      use: ItemUse.optional().describe(
+        "消費したときの効果。実行側だけが記録する",
+      ),
       viewers,
     })
     .strict(),
@@ -320,6 +377,18 @@ export const WorldEdge = z
       .optional(),
     placeDescriptionOrigin: z.uuid().optional(),
     commandRestrictions: CommandRestrictions.optional(),
+    turns: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe("状態が続く本人の手番数。実行側だけが記録する"),
+    release: z
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe("この状態が解除される条件。実行側だけが記録する"),
   })
   .strict()
   .refine(
@@ -357,6 +426,12 @@ export const WorldEdge = z
       edge.commandRestrictions === undefined ||
       (edge.kind === "status" && edge.role === "content"),
     "コマンド制限はstatus/contentだけに指定してください",
+  )
+  .refine(
+    (edge) =>
+      (edge.turns === undefined && edge.release === undefined) ||
+      (edge.kind === "status" && edge.role === "content"),
+    "手番数と解除の条件はstatus/contentだけに指定してください",
   );
 export type WorldEdge = z.infer<typeof WorldEdge>;
 

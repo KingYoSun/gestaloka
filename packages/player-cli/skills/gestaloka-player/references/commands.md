@@ -71,7 +71,7 @@
 }
 ```
 
-品と代価を同時に移す場合は二つの `move` を同じ申請に含めます。時間差の受領が必要な受け渡しでは、`deferredUntil` を `action` に指定します。使える条件は [時間差の受領](sessions.md) を参照してください。ほかに `direct.operations` では `remove` と `revoke` を使えます。
+品と代価を同時に移す場合は二つの `move` を同じ申請に含めます。時間差の受領が必要な受け渡しでは、`deferredUntil` を `action` に指定します。使える条件は [時間差の受領](sessions.md) を参照してください。ほかに `direct.operations` では `consume` と `revoke` を使えます。`consume` は物品を消費して減らす操作で、失った技能を除くときにも使います。3.0.0 より前の `remove` は廃止しました。`revoke` は保管先の登録を終えます。
 
 ### 加工の材料を用意する
 

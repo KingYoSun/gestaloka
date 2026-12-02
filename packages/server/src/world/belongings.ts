@@ -446,7 +446,7 @@ export async function planBelongings(
           has(`${index}:${edge.source}`, edge.source, op.id, "skill", op.basis);
         break;
       }
-      case "remove":
+      case "consume":
         // 使い切った物は、持つ関係と、発見物として場所に残す関係を終える。
         if (await take(op.id, op.count))
           end([
@@ -540,6 +540,9 @@ export async function planBelongings(
           : {}),
         ...(source.kind === "existence" && source.unitsPerSlot !== undefined
           ? { unitsPerSlot: source.unitsPerSlot }
+          : {}),
+        ...(source.kind === "existence" && source.use
+          ? { use: source.use }
           : {}),
       });
       const first = await context.holding(part.item, true);
@@ -745,6 +748,7 @@ const labelled = (node: WorldNode | undefined) => ({
     ? { summons: node.summons }
     : {}),
   ...(node?.kind === "existence" && node.count ? { count: node.count } : {}),
+  ...(node?.kind === "existence" && node.use ? { use: node.use } : {}),
   ...(node?.kind === "existence" && node.seriesId
     ? { seriesId: node.seriesId }
     : {}),

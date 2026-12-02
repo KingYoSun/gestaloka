@@ -29,6 +29,8 @@ const referenceGuide = z.enum([
   "npcs.md",
   "vehicles.md",
   "health.md",
+  "states.md",
+  "needs.md",
   "stories.md",
 ]);
 type BackupReader = Pick<Operations["backups"], "call">;

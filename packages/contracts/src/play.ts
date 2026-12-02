@@ -161,7 +161,7 @@ export const BelongingOp = z.discriminatedUnion("type", [
     ),
   z
     .object({
-      type: z.literal("remove"),
+      type: z.literal("consume"),
       id,
       count: count.optional().describe("減らす個数。省くと全部"),
     })
@@ -171,7 +171,7 @@ export const BelongingOp = z.discriminatedUnion("type", [
 export type BelongingOp = z.infer<typeof BelongingOp>;
 
 const directOperations = BelongingOp.options.filter((op) =>
-  ["locate", "move", "remove", "revoke"].includes(op.shape.type.value),
+  ["locate", "move", "consume", "revoke"].includes(op.shape.type.value),
 );
 const generationOperations = BelongingOp.options.filter((op) =>
   ["create", "learn", "grant"].includes(op.shape.type.value),
