@@ -10910,6 +10910,10 @@ export class BotPlay {
               otherReferences.set(`state:${state.relationId}`, {
                 label: `状態「${state.text}」`,
               });
+        for (const state of supportingStates)
+          otherReferences?.set(`state:${state.relationId}`, {
+            label: `状態「${state.text}」`,
+          });
         const referencesFor = (position: number) =>
           selectedFields[position] === "learningFactors"
             ? learnReferences

@@ -11585,11 +11585,12 @@ test("CLIで複数の短縮IDを指定すると、その状態だけを新しい
         premise,
         learningReferences: [
           "action",
-          ...ended.map((_, i) => `state:${changes.edges[i]!.id}`),
+          ...changes.edges.map((edge) => `state:${edge.id}`),
         ],
         targetId: actor,
         self: true,
         text: `${request.action.text}\n${request.action.description}`,
+        supportingStates: [{ relationId: changes.edges[2]!.id, text: kept }],
         states: ended.map((text, i) => ({
           relationId: changes.edges[i]!.id,
           since: changes.edges[i]!.period.from,
