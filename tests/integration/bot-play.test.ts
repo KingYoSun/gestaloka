@@ -2713,6 +2713,31 @@ test("同じセッションの受領は申請者が検索で見た周囲の変�
 
   const sent = await give(first);
   expect(sent).toMatchObject({ state: "receiving" });
+  // 受領を読む経路はどれも、渡す品と移動元・移動先を同じ要約で返す。
+  const preview = ["部品の束 / 人物0 → 人物1"];
+  expect((await f.status(1)).receiving).toMatchObject({
+    senderId: f.actors[0],
+    senderName: "人物0",
+    recipients: [f.actors[1]],
+    awaitingYou: true,
+    preview,
+  });
+  expect(
+    (
+      await access.waiting(
+        f.people[1]!.id,
+        f.world,
+        f.actors[1],
+        undefined,
+        undefined,
+        true,
+        true,
+      )
+    ).context?.receiving,
+  ).toMatchObject({ awaitingYou: true, preview });
+  expect(
+    (await f.send(1, { command: "applications" })).applications,
+  ).toMatchObject([{ id: sent.applicationId, preview }]);
   await f.move(2, f.place);
   await create("別の物", 1);
   expect(await approve(sent.applicationId)).toMatchObject({
@@ -7368,7 +7393,7 @@ test.each(["accepted", "rejected", "expired"] as const)(
         text,
         deadline,
         awaitingYou: true,
-        preview: ["布袋"],
+        preview: ["布袋 / 人物0 → 人物1"],
       },
     ];
     const applications = DeferredApplication.array().parse(
@@ -17366,7 +17391,7 @@ test("CLIは短縮IDを次の操作に使え、本人の未読手だけをアイ
     expect(pending.result.receiving.applicationId).toMatch(/^@/);
     expect(pending.result.receiving.text).toBe(original);
     expect((await run("status")).receiving).toMatchObject({
-      sender: first.viewerId,
+      senderId: first.viewerId,
       recipients,
       text: original,
     });
@@ -17468,7 +17493,7 @@ test("SSEは受領者だけに判断を知らせ、切断中に戻った元手�
       actorId: f.actors[1],
       phase: "receiving",
       name: "人物1",
-      receiptRequest: { memoTexts: ["試験用の共有メモ"] },
+      receiving: { awaitingYou: true, preview: ["試験用の共有メモ"] },
     });
     await vi.waitFor(() => expect(a!.frames.at(-1)?.state).toBe("standby"));
     for (const observer of [a!, c!]) {
@@ -17571,10 +17596,11 @@ test("メモ本文を未回答の宛先に渡し、申請者の復帰で承認�
   expect(await waiting(1)).toMatchObject({
     actionable: true,
     context: {
-      receiptRequest: {
+      receiving: {
         applicationId: first.applicationId,
         senderId: f.actors[0],
-        memoTexts: [text],
+        awaitingYou: true,
+        preview: [text],
       },
     },
   });
@@ -17582,7 +17608,7 @@ test("メモ本文を未回答の宛先に渡し、申請者の復帰で承認�
   const secondWake = await waiting(2);
   expect(secondWake).toMatchObject({
     actionable: true,
-    context: { receiptRequest: { memoTexts: [text] } },
+    context: { receiving: { preview: [text] } },
   });
   await expect(
     f.send(1, { command: "comment", text: "受領判断中のコメント" }),
@@ -17704,7 +17730,7 @@ test("メモ本文を未回答の宛先に渡し、申請者の復帰で承認�
     applicationId: expired.applicationId,
     outcome: "expired",
   });
-  expect((await waiting(1)).context).not.toHaveProperty("receiptRequest");
+  expect((await waiting(1)).context).not.toHaveProperty("receiving");
   const thirdView = await access.botPlay.turnFeed(f.world, f.actors[2]!, "0");
   expect(
     thirdView.receiptResults?.map(
@@ -17783,7 +17809,7 @@ test.each([
       ).actorId;
       expect(sender).toMatch(/^@[0-9a-f]+$/);
       expect(compact.receiving).toMatchObject({
-        sender,
+        senderId: sender,
         recipients: [compact.viewerId],
         text,
       });
@@ -17791,7 +17817,7 @@ test.each([
         viewerId: f.actors[1],
         receiving: {
           applicationId,
-          sender: f.actors[0],
+          senderId: f.actors[0],
           recipients: [f.actors[1]],
           text,
           changes,
@@ -17799,7 +17825,9 @@ test.each([
       });
       expect((await f.status(2)).receiving).toEqual({
         applicationId,
-        sender: f.actors[0],
+        senderId: f.actors[0],
+        senderName: "人物0",
+        awaitingYou: false,
         recipients: [f.actors[1]],
         deadline,
       });

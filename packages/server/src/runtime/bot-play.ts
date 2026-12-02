@@ -188,7 +188,6 @@ import {
   assertPlayScope,
   commitPlayChange,
   directChangeScope,
-  PlayScopeConflict,
   type DirectChangeScope,
 } from "./play-change-scope.js";
 import {
@@ -676,15 +675,7 @@ type SessionStatus = {
     remainingSeconds: number;
     message: string;
   };
-  receiving: {
-    applicationId: string;
-    sender: string;
-    recipients: string[];
-    deadline: string;
-    progress?: { approved: number; declined: number; pending: number };
-    text?: string;
-    changes?: Change;
-  } | null;
+  receiving: ReturnType<typeof receiptView> | null;
 };
 type IdleSessionStatus = {
   session: null;
@@ -767,9 +758,9 @@ export type Session = {
       directScope?: DirectChangeScope;
       moveScope?: string;
       at: number;
-      dependencies: Dependency[];
       items?: ItemOutcome[];
       text: string;
+      preview?: string[];
       // 所在の変更だけの申請では、却下した同行者を除いて確定する。
       locates?: Locate[];
       mixedMoves?: Locate[];
@@ -874,6 +865,57 @@ function receiptOwner(receipt: Receipt, viewer?: string) {
   return receipt.parallel && viewer && awaitingReceipt(receipt, viewer)
     ? viewer
     : receipt.recipients.find((id) => !receipt.decided.includes(id));
+}
+
+// 受領の内容を申請時に一度だけ読める形にする。どの経路の表示もこれを使う（ADR-117）。
+async function receiptPreview(plan: {
+  changes: Change;
+  items?: ItemOutcome[];
+  context: WorldContext;
+}) {
+  const name = async (id: string | null) =>
+    id ? ((await plan.context.node(id))?.text ?? id) : "置かれている場所";
+  return [
+    ...[...plan.changes.nodes, ...plan.changes.revisions].flatMap((node) =>
+      node.kind === "script" && node.type === "memo" ? [node.text] : [],
+    ),
+    ...(await Promise.all(
+      (plan.items ?? []).map(async (item) =>
+        [
+          `${item.label}${item.count ? ` × ${item.count}` : ""}`,
+          item.holding
+            ? `${await name(item.holding.fromId)} → ${await name(item.holding.toId)}`
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" / "),
+      ),
+    )),
+  ];
+}
+
+// 同席の受領を読む経路は、宛先・期限・判断の番と、当事者には本文と内容を同じ形で返す。
+function receiptView(r: Receipt, viewer: string, senderName?: string) {
+  return {
+    applicationId: r.id,
+    senderId: r.sender,
+    ...(senderName === undefined ? {} : { senderName }),
+    recipients: r.recipients,
+    deadline: r.deadline,
+    awaitingYou: receiptOwner(r, viewer) === viewer,
+    ...(r.parallel && r.sender === viewer
+      ? {
+          progress: {
+            approved: r.decided.length - (r.declined?.length ?? 0),
+            declined: r.declined?.length ?? 0,
+            pending: r.recipients.length - r.decided.length,
+          },
+        }
+      : {}),
+    ...(r.sender === viewer || r.recipients.includes(viewer)
+      ? { text: r.text, preview: r.preview ?? [], changes: r.changes }
+      : {}),
+  };
 }
 
 function turnOwner(data: Session["data"], viewer?: string) {
@@ -4677,10 +4719,6 @@ export class BotPlay {
               settled = await this.#settle(db, current, "rejected", {}, actor);
             else
               try {
-                if (!(await this.store.receipt(w.id, r.id)))
-                  await this.store
-                    .context(w.id, receiving.dependencies)
-                    .validate();
                 receiving.decided.push(actor);
                 if (
                   receiving.recipients.every((id) =>
@@ -5049,15 +5087,7 @@ export class BotPlay {
         text: receipt.text,
         deadline: receipt.deadline,
         awaitingYou: true,
-        preview: [
-          ...[...receipt.changes.nodes, ...receipt.changes.revisions].flatMap(
-            (node) =>
-              node.kind === "script" && node.type === "memo" ? [node.text] : [],
-          ),
-          ...(receipt.items ?? []).map(({ label, count }) =>
-            count ? `${label} × ${count}` : label,
-          ),
-        ],
+        preview: receiptView(receipt, actor).preview ?? [],
       });
     }
     return result;
@@ -6467,7 +6497,8 @@ export class BotPlay {
     }
     let receipt = prior;
     if (!receipt) {
-      const context = this.store.context(w.id, r.dependencies);
+      // 承認時の前提は、変更が触る記録を今の状態で確かめ直したものだけにする（ADR-117）。
+      const context = this.store.context(w.id);
       try {
         const approved = r.directScope ?? directChangeScope(r.changes);
         assertDirectChanges(approved, r.changes);
@@ -6487,11 +6518,13 @@ export class BotPlay {
                 requestId: r.id,
                 text: r.text,
                 operations: ops!,
-                dependencies: r.dependencies,
+                dependencies: [],
               },
               { db },
             ))!
           : undefined;
+        // 操作の種類による制限は申請時に確かめた。ここでは今の状態との整合だけを見る。
+        if (!plan) await this.#validate(context, r.changes, r.at, true);
         receipt = await this.#commitMoves(
           db,
           world,
@@ -6521,11 +6554,8 @@ export class BotPlay {
             "状態によって移動できません。",
             failure.causes,
           );
-        if (
-          !(failure instanceof AccessError) ||
-          (!timedOut && !(error instanceof PlayScopeConflict))
-        )
-          throw error;
+        // 確定がゲームの規則で拒否されたら、原因を見ずに却下として決着させる（ADR-117）。
+        if (!(failure instanceof AccessError)) throw error;
         await beforeWrite?.();
         return {
           settled: await this.#settle(db, session, "rejected", {
@@ -6533,7 +6563,9 @@ export class BotPlay {
             message:
               failure instanceof CommandRestrictionError
                 ? "状態によって移動できません。"
-                : failure.message,
+                : failure.code === "WORLD_CHANGED"
+                  ? "申請時の前提が変わりました。対象を確認して申請し直してください"
+                  : failure.message,
           }),
         };
       }
@@ -6824,24 +6856,11 @@ export class BotPlay {
       ...(waitingForReturn ? { waitingForReturn } : {}),
       // 受領判断は同席者全員に見える。宛先を示し、本文と変更内容は当事者にだけ返す。
       receiving: r
-        ? {
-            applicationId: r.id,
-            sender: r.sender,
-            recipients: r.recipients,
-            deadline: r.deadline,
-            ...(r.parallel && r.sender === actor
-              ? {
-                  progress: {
-                    approved: r.decided.length - (r.declined?.length ?? 0),
-                    declined: r.declined?.length ?? 0,
-                    pending: r.recipients.length - r.decided.length,
-                  },
-                }
-              : {}),
-            ...(r.sender === actor || r.recipients.includes(actor)
-              ? { text: r.text, changes: r.changes }
-              : {}),
-          }
+        ? receiptView(
+            r,
+            actor,
+            characters.find((person) => person.actorId === r.sender)?.name,
+          )
         : null,
     };
   }
@@ -6874,22 +6893,12 @@ export class BotPlay {
     const r = d.receiving;
     const receiving =
       r && viewer === actorId && Date.parse(r.deadline) > this.now().getTime()
-        ? {
-            applicationId: r.id,
-            senderId: r.sender,
-            senderName: characters.find((person) => person.actorId === r.sender)
-              ?.name,
-            deadline: r.deadline,
-            text: r.text,
-            changes: r.changes,
-          }
+        ? receiptView(
+            r,
+            viewer,
+            characters.find((person) => person.actorId === r.sender)?.name,
+          )
         : undefined;
-    const memoTexts = receiving
-      ? [...receiving.changes.nodes, ...receiving.changes.revisions].flatMap(
-          (node) =>
-            node.kind === "script" && node.type === "memo" ? [node.text] : [],
-        )
-      : [];
     const member = d.members.find((m) => m.actorId === viewer)!;
     const observations = (
       await db.query<{ text: string }>(
@@ -6909,17 +6918,6 @@ export class BotPlay {
       ...(observations.length ? { observations } : {}),
       ...(await this.#ownStealth(db, session.world_id, viewer)),
       ...(receiving ? { receiving } : {}),
-      ...(receiving && memoTexts.length
-        ? {
-            receiptRequest: {
-              applicationId: receiving.applicationId,
-              senderId: receiving.senderId,
-              senderName: receiving.senderName,
-              deadline: receiving.deadline,
-              memoTexts,
-            },
-          }
-        : {}),
       ...(!r && viewer === actorId && d.lastReceipt?.sender === viewer
         ? { receiptResult: d.lastReceipt.result }
         : {}),
@@ -17773,19 +17771,7 @@ export class BotPlay {
                 result: z.infer<typeof ReceiptResult>;
               }
             | undefined;
-          if (input.accept && !(await this.store.receipt(w.id, receiving.id))) {
-            try {
-              await this.store.context(w.id, receiving.dependencies).validate();
-            } catch (error) {
-              if (!(error instanceof WorldConflict)) throw error;
-              settled = await this.#settle(db, session, "rejected", {
-                code: "WORLD_CHANGED",
-                message:
-                  "申請時の前提が変わりました。対象を確認して申請し直してください",
-              });
-            }
-          }
-          if (!settled && !input.accept && !receiving.locates) {
+          if (!input.accept && !receiving.locates) {
             settled = await this.#settle(db, session, "rejected", {}, actor);
           } else if (!settled) {
             receiving.decided.push(actor);
@@ -18493,31 +18479,7 @@ export class BotPlay {
                   )}は離席中のため、同席の受領に答えられません。物やメモは deferredUntil を付けた申請なら、相手が戻ってから受け取れます。移動は離席中の人を外して申請してください`,
                 );
               if (deadline && "text" in input) {
-                const preview = [
-                  ...[...plan.changes.nodes, ...plan.changes.revisions].flatMap(
-                    (node) =>
-                      node.kind === "script" && node.type === "memo"
-                        ? [node.text]
-                        : [],
-                  ),
-                  ...(await Promise.all(
-                    (plan.items ?? []).map(async (item) => {
-                      const name = async (id: string | null) =>
-                        id
-                          ? ((await plan.context.node(id))?.text ?? id)
-                          : "置かれている場所";
-                      const hold = item.holding
-                        ? `${await name(item.holding.fromId)} → ${await name(item.holding.toId)}`
-                        : "";
-                      return [
-                        `${item.label}${item.count ? ` × ${item.count}` : ""}`,
-                        hold,
-                      ]
-                        .filter(Boolean)
-                        .join(" / ");
-                    }),
-                  )),
-                ];
+                const preview = await receiptPreview(plan);
                 await this.applications.send(
                   db,
                   world,
@@ -18592,8 +18554,8 @@ export class BotPlay {
                     : {}),
                   ...(plan.items?.length ? { items: plan.items } : {}),
                   at: plan.at,
-                  dependencies: plan.context.dependencies,
                   text: entryText,
+                  preview: await receiptPreview(plan),
                   ...(plan.locates ? { locates: plan.locates } : {}),
                   ...(plan.mixedMoves ? { mixedMoves: plan.mixedMoves } : {}),
                   ...(plan.vehicleControl
