@@ -68,10 +68,15 @@ export type OpScope = {
   storages?: readonly string[];
 };
 
-// 現物を使い切る操作と、個数を減らす操作。
+// 現物を使い切る操作と、個数を減らす操作。個数のある現物は、使い切るときも減る個数を添える。
 export function consumeOp(item: Item, used?: number): SavedOp {
   return item.count === undefined || used === undefined || used >= item.count
-    ? { op: "end", id: item.id, label: item.label }
+    ? {
+        op: "end",
+        id: item.id,
+        label: item.label,
+        ...(item.count === undefined ? {} : { used: item.count }),
+      }
     : {
         op: "revise",
         id: item.id,
@@ -217,7 +222,7 @@ export function scopeOps(
             !/\p{Terminal_Punctuation}$/u.test(op.text) &&
             !/^\p{Terminal_Punctuation}/u.test(rest))
         )
-          throw new Error(
+          throw new SyntaxError(
             "変化後の状態を述べる箇所を、文末または句読点まで原文のまま抜き出してください",
           );
       }

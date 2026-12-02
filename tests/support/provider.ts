@@ -82,8 +82,9 @@ export async function fixtureRuntime(
             : {}),
           ...(Array.isArray(proposal.storageIds)
             ? {
-                storageLimits: proposal.storageIds.map((storageId) => ({
-                  storageId,
+                ops: proposal.storageIds.map((id) => ({
+                  op: "revise",
+                  id,
                   limitSlots: 150,
                 })),
               }

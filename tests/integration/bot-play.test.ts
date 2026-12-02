@@ -94,12 +94,50 @@ const sure = {
   thresholdBasis: "申請の手順で対象に直接働きかけられる。",
   successThrough: 17,
 };
-// 探索の判定で、GMが書き分ける道の記述と場所の説明。
+// 探索の判定で、GMが書き分ける道の記述と場所の説明。入力の placeId と routeId に付ける操作で返す。
 const explored = {
   route: "広場の裏手から細い小道を抜けると、新しい場所に着く。",
   description: "木立に囲まれた静かな場所。",
-  partOf: false,
-  placeSeries: null,
+};
+const exploredOps = (
+  messages: { content: unknown }[],
+  {
+    partOf,
+    placeSeries,
+    connects = [],
+  }: {
+    partOf?: boolean;
+    placeSeries?: string;
+    connects?: { id: string; route: string }[];
+  } = {},
+) => {
+  const { placeId, routeId } = JSON.parse(String(messages[1]!.content));
+  return [
+    { op: "revise", id: routeId, text: explored.route },
+    {
+      op: "describe",
+      target: placeId,
+      text: explored.description,
+      ...(partOf ? { mark: "part-of" } : {}),
+    },
+    ...(placeSeries
+      ? [
+          {
+            op: "describe",
+            target: placeId,
+            mark: "place-series",
+            text: placeSeries,
+          },
+        ]
+      : []),
+    ...connects.map(({ id, route }) => ({
+      op: "describe",
+      target: placeId,
+      mark: "route",
+      about: [id],
+      text: route,
+    })),
+  ];
 };
 
 test("観察で提示した結果を共有グラフから読み、後の申請で同じ結果を記録できる", async () => {
@@ -1276,16 +1314,20 @@ test("他人の所持と操縦権には明示したときだけ対抗し、相�
     sides: 6,
     thresholdBasis: "操縦者が操作盤を押さえている。",
     successThrough: 3,
-    consumes: [{ id: fuel.id, count: 1 }],
   };
-  f.calls.mockImplementation(async (id) => answer(id, setting));
+  // 燃料は3個。対抗ごとに1個減り、GMは減った後に残る個数を返す。先に所持者、次に操縦者と対抗する。
+  const burn = (opponent: string) => ({
+    ...setting,
+    ops: [{ op: "revise", id: fuel.id, count: opponent === holder ? 2 : 1 }],
+  });
+  f.calls.mockImplementation(async (id) => answer(id, burn(holder)));
   const prepare = async (requestId: string, failures: string[] = []) => {
     for (const opponent of [operator, holder])
       await db.query(
         "INSERT INTO bot_dice(id,setting,roll,factors) VALUES($1,$2,$3,$4)",
         [
           derivedId(`${requestId}:vehicle-opposition:${opponent}`),
-          setting,
+          burn(opponent),
           failures.includes(opponent) ? 4 : 3,
           JSON.stringify([{ label: "所持品「道具の材料」", impact: "helped" }]),
         ],
@@ -7772,7 +7814,9 @@ test("隠密中の対抗行動は所持・負傷・死亡を確定し、行為�
     const setting = {
       ...sure,
       ...(fatal ? { fatal: [victim] } : {}),
-      ...(publicState ? { ops: [{ op: "describe", target: victim, text: publicState }] } : {}),
+      ...(publicState
+        ? { ops: [{ op: "describe", target: victim, text: publicState }] }
+        : {}),
     };
     await isolated.databases.postgres.query(
       "INSERT INTO bot_dice(id,setting,roll) VALUES($1,$2,1)",
@@ -8791,7 +8835,9 @@ test.each([
       outcome: {
         success: true,
         roll: await dice(),
-        setting: { ops: [{ op: "describe", target: target, text: used.injury }] },
+        setting: {
+          ops: [{ op: "describe", target: target, text: used.injury }],
+        },
       },
     });
     if (mode !== "conflict") expect(await dice()).toBe(first);
@@ -9331,8 +9377,10 @@ test("対抗と本人の状態変更は一度の判断で該当する関係だ�
     expect(messages[1]!.content).toContain(raised);
     return answer(id, {
       ...sure,
-      endEdges: [raised],
-      ops: [{ op: "describe", target: target, text: tied }],
+      ops: [
+        { op: "end", id: raised },
+        { op: "describe", target, text: tied },
+      ],
     });
   });
   const applied = await f.send(0, bind);
@@ -9384,14 +9432,16 @@ test("対抗と本人の状態変更は一度の判断で該当する関係だ�
             }),
           ]),
         );
-        expect(() =>
-          validate!(JSON.stringify({ apply: true, endEdges: [raised] })),
-        ).toThrow();
+        expect(
+          validate!(
+            JSON.stringify({ apply: true, ops: [{ op: "end", id: raised }] }),
+          ),
+        ).toEqual([{ apply: true, ops: [] }]);
         const setting = {
           sides: 6,
           thresholdBasis: "片手では張った紐をほどきにくい。",
           successThrough: 3,
-          endEdges: [tiedEdge],
+          ops: [{ op: "end", id: tiedEdge }],
         };
         await isolated.databases.postgres.query(
           "INSERT INTO bot_dice(id,setting,roll) VALUES($1,$2,$3)",
@@ -9484,11 +9534,11 @@ test("成立済みの変化の反映は対象と成功記録を照合し、SP残
       confirmed: { states: [{ text: "蔓はほどけて足首が自由になった" }] },
     });
     expect(input).not.toHaveProperty("nodes");
-    return answer(id, { apply: true, endEdges: [old] });
+    return answer(id, { apply: true, ops: [{ op: "end", id: old }] });
   });
   const done = await f.send(0, update);
   expect(done).toMatchObject({
-    outcome: { success: true, endEdges: [old] },
+    outcome: { success: true, ops: [{ op: "end", id: old }] },
     spentSp: 0,
   });
   expect(done.outcome).not.toHaveProperty("roll");
@@ -9511,7 +9561,7 @@ test("状態の審査後に確定が中断したとき、別の状態になっ�
   );
   const edge = change.edges[0]!.id;
   f.calls.mockImplementationOnce(async (id) =>
-    answer(id, { apply: true, endEdges: [edge] }),
+    answer(id, { apply: true, ops: [{ op: "end", id: edge }] }),
   );
   const update = {
     command: "update",
@@ -10177,7 +10227,10 @@ test("型付きの対人対抗は関係IDで状態を置き換え、期限と出
     at: 0,
     changes: prior,
   });
-  const states = [{ id: target, text: "足を止めている。", minutes: 5 }];
+  const ops = [
+    { op: "describe", target, text: "足を止めている。", minutes: 5 },
+    { op: "end", id: replaced!.id },
+  ];
   f.calls.mockImplementation(async (id, role, messages) => {
     expect(role).toBe("world-opposition-dice");
     const materials = JSON.parse(String(messages[1]!.content)).materials;
@@ -10211,7 +10264,7 @@ test("型付きの対人対抗は関係IDで状態を置き換え、期限と出
         }),
       }),
     );
-    return answer(id, { ...sure, states, endEdges: [replaced!.id] });
+    return answer(id, { ...sure, ops });
   });
   const command = PlayerPlayCommand.parse({
     requestId: randomUUID(),
@@ -10236,7 +10289,7 @@ test("型付きの対人対抗は関係IDで状態を置き換え、期限と出
   await expect(send()).resolves.toMatchObject({
     spentSp: 1,
     dailySp: { remaining: 99 },
-    outcome: { success: true, setting: { states, endEdges: [replaced!.id] } },
+    outcome: { success: true, setting: { ops } },
   });
   expect((await context().edge(replaced!.id))?.period.until).toBeDefined();
   expect((await context().edge(kept!.id))?.period.until).toBeUndefined();
@@ -10965,8 +11018,16 @@ test.each([true, false])(
         .some(({ content }) => "validationErrors" in JSON.parse(content));
       reply(repair);
       return repair
-        ? { ...setting, endEdges: [previous], performed: text }
-        : { apply: true, endEdges: [previous], decided: [], individuals: [] };
+        ? {
+            ...setting,
+            ops: [{ op: "end", id: previous }],
+            performed: text,
+          }
+        : {
+            apply: true,
+            ops: [{ op: "end", id: previous }],
+            individuals: [],
+          };
     };
 
     await expect(add(requestId, text, replacement)).resolves.toMatchObject({
@@ -11013,7 +11074,18 @@ test("本人の状態を繰り返し置き換えても本文が増えない", as
         previousState,
         changes: { nodes: [{ text: description }] },
       });
-      return answer(id, { ...sure, replacementState: description });
+      // 手当ての指示文にも、JSONで返す指定が残る。
+      expect(messages[0]!.content).toMatch(/json/i);
+      return answer(id, {
+        ...sure,
+        ops: [
+          {
+            op: "revise",
+            id: JSON.parse(String(messages[1]!.content)).changes.nodes[0].id,
+            text: description,
+          },
+        ],
+      });
     });
     const requestId = randomUUID();
     await expect(
@@ -11108,7 +11180,13 @@ test.each([false, true])(
       expect(messages[0]!.content).toMatch(/json/i);
       return answer(id, {
         ...sure,
-        replacementState,
+        ops: [
+          {
+            op: "revise",
+            id: JSON.parse(String(messages[1]!.content)).changes.nodes[0].id,
+            text: replacementState,
+          },
+        ],
         ...(bandage ? { requiredMaterials: [{ id: bandage }] } : {}),
       });
     });
@@ -11173,7 +11251,16 @@ test("他人への手当てで残る状態を受領前に読み、承認した�
       changes: { nodes: [{ text: description }] },
     });
     expect(messages[0]!.content).toMatch(/json/i);
-    return answer(id, { ...sure, replacementState: after });
+    return answer(id, {
+      ...sure,
+      ops: [
+        {
+          op: "revise",
+          id: JSON.parse(String(messages[1]!.content)).changes.nodes[0].id,
+          text: after,
+        },
+      ],
+    });
   });
   const offered = await f.send(0, {
     command: "apply",
@@ -11562,7 +11649,10 @@ test("場所への作用と私的解釈の申請から、人物の状態を直�
 
     f.calls.mockImplementationOnce(async (id, role) => {
       expect(role).toBe("world-creation-dice");
-      return answer(id, { ...sure, ops: [{ op: "describe", target: person, text: state }] });
+      return answer(id, {
+        ...sure,
+        ops: [{ op: "describe", target: person, text: state }],
+      });
     });
     const fog = await send(placeEffect, 1);
     expect(fog.statusCode).toBe(200);
@@ -12670,10 +12760,8 @@ test("登録した保管先と誰も登録していない場所には、その�
     // 同じ指示にある他の出力の空配列が付いても、確定として読む。
     return answer(id, {
       apply: true,
-      endEdges: [],
-      consumes: [],
+      ops: [],
       requiredMaterials: [],
-      decided: [],
       individuals: [],
     });
   });
@@ -12695,7 +12783,7 @@ test("登録した保管先と誰も登録していない場所には、その�
     expect(await f.store.context(f.graph).node(id)).toMatchObject({ text });
   // 確定とダイス設定が混ざった応答は、問い直さずにダイスで判定する。
   f.calls.mockImplementationOnce(async (id) =>
-    answer(id, { apply: true, endEdges: [], ...sure }),
+    answer(id, { apply: true, ops: [], ...sure }),
   );
   const mixed = await update({
     changes: {
@@ -12713,7 +12801,7 @@ test("登録した保管先と誰も登録していない場所には、その�
     text: "背が少し縮んだ",
   });
   f.calls.mockImplementationOnce(async (id) =>
-    answer(id, { apply: true, endEdges: [content] }),
+    answer(id, { apply: true, ops: [{ op: "end", id: content }] }),
   );
   await update({
     changes: { nodes: [], revisions: [], edges: [], endEdges: [content] },
@@ -12777,7 +12865,7 @@ test("登録した保管先と誰も登録していない場所には、その�
     expect(role).toBe("world-creation-dice");
     return answer(id, {
       ...sure,
-      storageLimits: [{ storageId: square, limitSlots: 83 }],
+      ops: [{ op: "revise", id: square, limitSlots: 83 }],
     });
   });
   await update({
@@ -14767,9 +14855,9 @@ test("発言で登場した個体は、GMが説明から決めた持ち物を持
     ]);
     return answer(id, {
       ...sure,
-      belongings: [
-        { id: npc, label: "木札", count: 30 },
-        { id: npc, label: "革袋", count: 1 },
+      ops: [
+        { op: "create", holder: npc, label: "木札", count: 30 },
+        { op: "create", holder: npc, label: "革袋", count: 1 },
       ],
     });
   });
@@ -14839,9 +14927,9 @@ test("出現個体どうしも売買でき、相手の指定を誤った案内�
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, {
       ...sure,
-      belongings: [
-        { id: buyer, label: "木札", count: 30 },
-        { id: stall, label: "焼き菓子", count: 6 },
+      ops: [
+        { op: "create", holder: buyer, label: "木札", count: 30 },
+        { op: "create", holder: stall, label: "焼き菓子", count: 6 },
       ],
     }),
   );
@@ -15313,8 +15401,14 @@ test("出現個体は同席者が一巡するごとに人数まで続きから�
       f.calls.mockImplementationOnce(async (id) =>
         answer(id, {
           ...sure,
-          observable: mark,
-          observableWhile: { eq: [bird + ".directPlaceId", f.place] },
+          ops: [
+            {
+              op: "describe",
+              target: wheel,
+              text: mark,
+              while: { eq: [bird + ".directPlaceId", f.place] },
+            },
+          ],
         }),
       );
     await access.botPlay.tickNpcs();
@@ -15401,8 +15495,14 @@ test("出現個体が確定できないときも別のセッションの個体�
     if (role === "world-opposition-dice")
       return answer(id, {
         ...sure,
-        observable: "羽が光る",
-        observableWhile: { eq: [bird + ".directPlaceId", f.place] },
+        ops: [
+          {
+            op: "describe",
+            target: input.changes.targetId,
+            text: "羽が光る",
+            while: { eq: [bird + ".directPlaceId", f.place] },
+          },
+        ],
       });
     if (input.npc) {
       instantChoices++;
@@ -16277,7 +16377,7 @@ test.each([false, true])(
             {
               finish_reason: "stop",
               message: {
-                content: JSON.stringify({ ...sure, observable: null }),
+                content: JSON.stringify(sure),
               },
             },
           ],
@@ -16450,7 +16550,21 @@ test("出現個体の手番中は本人だけが動き、外界への作用と�
   const peer = derivedId(source + ":manual:1");
   await isolated.databases.postgres.query(
     "INSERT INTO bot_dice(id,setting,roll) VALUES($1,$2,1)",
-    [request, { sides: 2, successThrough: 1 }],
+    [
+      request,
+      {
+        sides: 2,
+        successThrough: 1,
+        ops: [
+          {
+            op: "describe",
+            target: wheel,
+            text: "羽根が折れて回らない",
+            while: { eq: ["$actor.directPlaceId", f.place] },
+          },
+        ],
+      },
+    ],
   );
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
@@ -16478,12 +16592,23 @@ test("出現個体の手番中は本人だけが動き、外界への作用と�
           successThrough: 3,
         };
         expect(() =>
-          validate!(JSON.stringify({ ...dice, observable: "羽根" })),
+          validate!(
+            JSON.stringify({
+              ...dice,
+              ops: [{ op: "describe", target: wheel, text: "羽根" }],
+            }),
+          ),
         ).toThrow();
         return answer(id, {
           ...dice,
-          observable: "羽根が折れて回らない",
-          observableWhile: { eq: ["$actor.directPlaceId", f.place] },
+          ops: [
+            {
+              op: "describe",
+              target: wheel,
+              text: "羽根が折れて回らない",
+              while: { eq: ["$actor.directPlaceId", f.place] },
+            },
+          ],
         });
       },
     );
@@ -16718,9 +16843,12 @@ test("出現個体への作用で残った状態を同席中に調べられ、�
     expect(role).toBe("world-opposition-dice");
     expect(JSON.parse(String(messages[1]!.content)).affected).toEqual([bear]);
     expect(String(messages[0]!.content)).not.toContain(
-      "さらにobservableを返す",
+      "NPCの外界への作用ではさらに",
     );
-    return answer(id, { ...sure, ops: [{ op: "describe", target: bear, text: wound }] });
+    return answer(id, {
+      ...sure,
+      ops: [{ op: "describe", target: bear, text: wound }],
+    });
   });
   const hit = await f.send(0, strike("クマの前脚を打つ"));
   expect(hit.outcome).toMatchObject({
@@ -16753,7 +16881,11 @@ test("出現個体への作用で残った状態を同席中に調べられ、�
     "INSERT INTO bot_dice(id,setting,roll) VALUES($1,$2,1)",
     [
       derivedId(`instant:${next.sessionId}:${bear}:${next.turn}`),
-      { sides: 2, successThrough: 1 },
+      {
+        sides: 2,
+        successThrough: 1,
+        ops: [{ op: "describe", target: peer, text: "背中が濡れている" }],
+      },
     ],
   );
   f.calls
@@ -16769,7 +16901,10 @@ test("出現個体への作用で残った状態を同席中に調べられ、�
       expect(JSON.parse(String(messages[1]!.content))).not.toHaveProperty(
         "affected",
       );
-      return answer(id, { ...sure, observable: "背中が濡れている" });
+      return answer(id, {
+        ...sure,
+        ops: [{ op: "describe", target: peer, text: "背中が濡れている" }],
+      });
     });
   await access.botPlay.tickNpcs();
   expect((await f.status(0)).actorId).toBe(peer);
@@ -18891,7 +19026,7 @@ describe("現場材料", () => {
     expect(crafted.outcome).toMatchObject({
       success: true,
       roll: 9,
-      setting: { consumes: [{ id: cloth, count: 2 }] },
+      setting: { ops: [{ id: cloth, used: 2 }] },
     });
     // 作った品も減った材料も、誰かの在庫から移した・誰かへ払ったと読めない文で返す。
     expect((crafted.action as { message: string }).message).toContain(
@@ -19023,7 +19158,7 @@ describe("現場材料", () => {
     expect(first.storageStockNote).toContain("遠隔");
     expect(first.result.outcome).toMatchObject({
       success: true,
-      setting: { consumes: [{ id: cloth, count: 2 }] },
+      setting: { ops: [{ op: "revise", id: cloth, count: 7, used: 2 }] },
     });
     const context = f.store.context(f.graph);
     expect(await context.node(cloth)).toMatchObject({ count: 7 });
@@ -19123,8 +19258,12 @@ describe("現場材料", () => {
           settings: [
             {
               ...(learned ? win : lose),
-              decided: [
-                { id: proposals[0].changes.nodes[0].id, text: "伏流水を探る" },
+              ops: [
+                {
+                  op: "revise",
+                  id: proposals[0].changes.nodes[0].id,
+                  text: "伏流水を探る",
+                },
               ],
             },
             lose,
@@ -19455,7 +19594,11 @@ describe("現場材料", () => {
       outcome: {
         proposals: [
           { roll: 9, success: false },
-          { roll: 9, success: true, setting: { consumes: [{ id: ids[0] }] } },
+          {
+            roll: 9,
+            success: true,
+            setting: { ops: [{ op: "end", id: ids[0] }] },
+          },
           ...Array(3).fill({ success: false, reason: "MATERIAL_SHORTAGE" }),
         ],
       },
@@ -19892,7 +20035,11 @@ test("探索と複数案の生成は日次SPを共有し、生成と素材消費
     sides: 6,
     thresholdBasis: "手元の布を使う工程に手間がかかる。",
     successThrough: 3,
-    consumes: [{ id: material, count: 1 }],
+  };
+  // 布は4枚。保存する判定は、1枚減って3枚残る操作を持つ。
+  const saved = {
+    ...setting,
+    ops: [{ op: "revise", id: material, count: 3, used: 1, label: "布" }],
   };
   const explore = {
     command: "explore",
@@ -19905,11 +20052,11 @@ test("探索と複数案の生成は日次SPを共有し、生成と素材消費
     code: "EXPLORE_SOURCE_REQUIRED",
   });
   expect((await f.status(0)).dailySp).toMatchObject({ remaining: 100 });
-  f.calls.mockImplementationOnce(async (id) =>
+  f.calls.mockImplementationOnce(async (id, _role, messages) =>
     answer(id, {
       thresholdBasis: "広場からそのまま道が続いている。",
       successThrough: 18,
-      explored,
+      ops: exploredOps(messages),
     }),
   );
   expect(await f.send(0, explore)).toMatchObject({
@@ -19952,7 +20099,7 @@ test("探索と複数案の生成は日次SPを共有し、生成と素材消費
     for (const [i, roll] of [1, 6, 2].entries())
       await db.query("INSERT INTO bot_dice(id,setting,roll) VALUES($1,$2,$3)", [
         derivedId(derivedId(`${requestId}:proposal:${i}`) + ":creation"),
-        setting,
+        saved,
         roll,
       ]);
     return answer(id, {
@@ -19993,7 +20140,7 @@ test("探索と複数案の生成は日次SPを共有し、生成と素材消費
   f.calls.mockImplementationOnce(async (id) => {
     await db.query("INSERT INTO bot_dice(id,setting,roll) VALUES($1,$2,6)", [
       derivedId(failure + ":creation"),
-      setting,
+      saved,
     ]);
     return answer(id, setting);
   });
@@ -20213,7 +20360,7 @@ test.each([
       return answer(id, {
         ...sure,
         requiredMaterials: materials,
-        ...(summons && { summons: [{ id: itemId, name: summons }] }),
+        ...(summons && { ops: [{ op: "revise", id: itemId, summons }] }),
       });
     });
     const result = await f.send(0, {
@@ -20255,7 +20402,10 @@ test.each([0, 1])(
       expect(role).toBe("world-creation-dice");
       expect(messages[0]!.content).toContain("summons");
       expect(messages[1]!.content).toContain(proposalItem);
-      return answer(id, { ...sure, summons: [{ id: proposalItem, name }] });
+      return answer(id, {
+        ...sure,
+        ops: [{ op: "revise", id: proposalItem, summons: name }],
+      });
     });
     const made = await f.send(0, {
       command: "apply",
@@ -21268,7 +21418,13 @@ test("技能枠が満杯でも元技能を本人が選んだときだけ作成�
     const node = payload.changes.nodes[0];
     return answer(id, {
       ...sure,
-      decided: [{ id: node.id, text: "星位と潮流から夜の沿岸航路を選べる" }],
+      ops: [
+        {
+          op: "revise",
+          id: node.id,
+          text: "星位と潮流から夜の沿岸航路を選べる",
+        },
+      ],
     });
   });
   const next = request(
@@ -21308,7 +21464,10 @@ test("元技能の指定がない習得でも、GMが置き換えと判断した
     chores = own.find((s) => s.text === "家事")!.id;
   const foreign = (await list(other)).skills[0]!.id;
   f.calls.mockImplementationOnce(async (id) =>
-    answer(id, { ...sure, replacedSkillIds: [light, foreign, randomUUID()] }),
+    answer(id, {
+      ...sure,
+      ops: [light, foreign, randomUUID()].map((id) => ({ op: "end", id })),
+    }),
   );
   const won = await f.send(0, {
     requestId: randomUUID(),
@@ -21319,7 +21478,7 @@ test("元技能の指定がない習得でも、GMが置き換えと判断した
   });
   expect(won.outcome).toMatchObject({
     success: true,
-    setting: { replacedSkills: [{ id: light }] },
+    setting: { ops: [{ op: "end", id: light }] },
   });
   expect((await list(actor)).skills.map((s) => s.text).sort()).toEqual(
     ["家事", "数歩先まで届く指先の明かり"].sort(),
@@ -22065,15 +22224,22 @@ test("ダイスの出目と成功範囲を申請者と同席プレイヤーがCL
     );
     const basis = "広場からは小道の入口が植え込みに隠れて見えにくい。";
     f.calls.mockImplementation(
-      async (id, _role, _messages, _target, _effort, _attempt, validate) => {
+      async (id, _role, messages, _target, _effort, _attempt, validate) => {
+        const ops = exploredOps(messages);
         expect(() =>
-          validate!(JSON.stringify({ successThrough: 3, explored })),
+          validate!(JSON.stringify({ successThrough: 3, ops })),
         ).toThrow();
-        return answer(id, {
-          thresholdBasis: basis,
-          successThrough: 3,
-          explored,
-        });
+        // 道の本文と場所の説明は、どちらも要る。
+        expect(() =>
+          validate!(
+            JSON.stringify({
+              thresholdBasis: basis,
+              successThrough: 3,
+              ops: ops.slice(0, 1),
+            }),
+          ),
+        ).toThrow("道の本文の改訂と新しい場所の説明");
+        return answer(id, { thresholdBasis: basis, successThrough: 3, ops });
       },
     );
     const text = "広場の裏手から小道を探す";
@@ -22233,11 +22399,11 @@ test("新しい場所は接続元を指定して申請し、ダイスの成否�
       expect(messages[0]?.content).toContain(
         "接続元から見た妥当性で目標値を決める。確実に成立する場所には出目の最大値も使える。",
       );
-      expect(messages[0]?.content).toContain("explored:");
+      expect(messages[0]?.content).toContain("routeId");
       return answer(id, {
         thresholdBasis: "接続元から道筋を見通せる。",
         successThrough: 18,
-        explored,
+        ops: exploredOps(messages),
       });
     });
     const found = await run(
@@ -22380,12 +22546,12 @@ test("新しい場所は接続元を指定して申請し、ダイスの成否�
     });
     expect(await routes()).toEqual([]);
     // 接続元の一部として探索された場所は、接続元を材料にする判定へ一緒に渡る。
-    f.calls.mockImplementationOnce(async (id) =>
+    f.calls.mockImplementationOnce(async (id, _role, messages) =>
       answer(id, {
         sides: 6,
         thresholdBasis: "接続元の敷地内を歩いて確かめられる。",
         successThrough: 18,
-        explored: { ...explored, partOf: true },
+        ops: exploredOps(messages, { partOf: true }),
       }),
     );
     const part = (
@@ -22405,7 +22571,7 @@ test("新しい場所は接続元を指定して申請し、ダイスの成否�
       return answer(id, {
         thresholdBasis: "既知の道をたどれる。",
         successThrough: 18,
-        explored,
+        ops: exploredOps(messages),
       });
     });
     await f.send(0, {
@@ -22605,8 +22771,10 @@ test("非戦闘地域では子区画の車内も保護し、経路と親区画�
     thresholdBasis: "相手が抵抗できる姿勢にある。",
     successThrough: 3,
     fatal: [target],
-    ops: [{ op: "describe", target: target, text: "新しいけがをした。" }],
-    endEdges: [changes.edges[0]!.id],
+    ops: [
+      { op: "describe", target, text: "新しいけがをした。" },
+      { op: "end", id: changes.edges[0]!.id },
+    ],
     fumble: {
       thresholdBasis: "狭い足場で動くため、体勢を崩す危険がある。",
       through: 3,
@@ -22653,10 +22821,10 @@ test("非戦闘地域では子区画の車内も保護し、経路と親区画�
   const protectedSuccess = await f.send(0, seize);
   expect(protectedSuccess).toMatchObject({
     spentSp: 1,
-    outcome: { success: true, setting: { endEdges: [] } },
+    outcome: { success: true },
   });
   expect(protectedSuccess.outcome).not.toHaveProperty("setting.fatal");
-  expect(protectedSuccess.outcome).not.toHaveProperty("setting.states");
+  expect(protectedSuccess.outcome).not.toHaveProperty("setting.ops");
   expect(await f.store.context(f.graph).holding(item)).toMatchObject({
     source: actor,
   });
@@ -22700,7 +22868,7 @@ test("非戦闘地域では子区画の車内も保護し、経路と親区画�
     spentSp: 1,
     outcome: {
       success: true,
-      setting: { fatal: [target], states: setting.states },
+      setting: { fatal: [target], ops: setting.ops },
     },
   });
 });
@@ -22819,9 +22987,13 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
         "mortal",
       );
       expect(String(messages[0]!.content)).not.toContain(
-        "さらにobservableを返す",
+        "NPCの外界への作用ではさらに",
       );
-      return answer(id, { ...sure, fatal: [victim], observable: effect.state });
+      return answer(id, {
+        ...sure,
+        fatal: [victim],
+        ops: [{ op: "describe", target: victim, text: effect.state }],
+      });
     });
     const sheltered = await f.send(0, {
       command: "npc-action",
@@ -23199,7 +23371,7 @@ test("発言で登場した個体が死亡すると、期限つきの死体が�
   clock.mockReturnValue(body!.until - 1);
   expect((await skin()).outcome).toMatchObject({
     success: true,
-    setting: { consumes: [{ id: body!.id, count: 1 }] },
+    setting: { ops: [{ id: body!.id }] },
   });
   expect(
     JSON.stringify(
@@ -23284,11 +23456,11 @@ test("人物への対抗行動で死亡と判定されると、対象はセッ�
   const fatalDice = (
     victim: string,
     expected: string,
-    states: { id: string; text: string }[] = [],
+    ops: { op: string; target: string; text: string }[] = [],
   ) =>
     f.calls.mockImplementationOnce(async (id, _role, messages) => {
       expect(JSON.stringify(messages)).toContain(expected);
-      return answer(id, { ...sure, fatal: [victim], states });
+      return answer(id, { ...sure, fatal: [victim], ops });
     });
   const present = async (i: number) =>
     (await f.status(i)).characters!.map((c) => c.actorId);
@@ -23300,7 +23472,11 @@ test("人物への対抗行動で死亡と判定されると、対象はセッ�
   // 死亡判定が無効な世界では、候補を渡さず、成功しても同席は変わらない。
   // GMが返した状態は、同席している対象の人物にだけ残る。
   await configure("death_judgment", false);
-  const wound = { id: f.actors[1]!, text: "肩に切り傷がある。" };
+  const wound = {
+    op: "describe",
+    target: f.actors[1]!,
+    text: "肩に切り傷がある。",
+  };
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
     const sent = JSON.parse(String(messages[1]!.content));
     expect(sent.affected).toEqual([f.actors[1]]);
@@ -23308,13 +23484,13 @@ test("人物への対抗行動で死亡と判定されると、対象はセッ�
     return answer(id, {
       ...sure,
       fatal: [f.actors[1]],
-      states: [wound, { id: f.actors[2], text: "無関係" }],
+      ops: [wound, { op: "describe", target: f.actors[2], text: "無関係" }],
     });
   });
   const spared = await f.send(0, attack(0));
   expect(spared.outcome).toMatchObject({
     success: true,
-    setting: { states: [wound] },
+    setting: { ops: [wound] },
   });
   expect(spared.outcome).not.toHaveProperty("setting.fatal");
   expect(await present(0)).toEqual(f.actors);
@@ -23337,7 +23513,11 @@ test("人物への対抗行動で死亡と判定されると、対象はセッ�
   await configure("death_judgment", true);
   await configure("death_criteria", "致命傷で死亡する");
   await configure("death_place_id", grave);
-  const crushed = { id: f.actors[1]!, text: "頭部が砕けている。" };
+  const crushed = {
+    op: "describe",
+    target: f.actors[1]!,
+    text: "頭部が砕けている。",
+  };
   const beforeDeath = (await access.botPlay.history(f.world, f.actors[1]!))
     .entries.length;
   fatalDice(f.actors[1]!, "致命傷で死亡する", [crushed]);
@@ -23442,11 +23622,11 @@ test("人物への対抗行動で死亡と判定されると、対象はセッ�
   clock.mockReturnValue(new Date(until));
   expect((await self()).material).not.toMatchObject(penaltyState);
   const remaining = (await f.status(1)).dailySp.remaining;
-  f.calls.mockImplementationOnce(async (id) =>
+  f.calls.mockImplementationOnce(async (id, _role, messages) =>
     answer(id, {
       thresholdBasis: "接続元から道をたどれる。",
       successThrough: 18,
-      explored,
+      ops: exploredOps(messages),
     }),
   );
   const resumed = await f.send(1, explore);
@@ -23980,7 +24160,7 @@ test("持ち物は本人検索で個数つきで読め、ダイスが成功し�
     f.send(0, { command: "search", query: { kind: "belongings" } }),
   ).rejects.toMatchObject({ code: "SEARCH_KIND_MOVED" });
   expect((await f.status(0)).callsUsed).toBe(1);
-  // 製作は必須材料を消費し、再利用する道具は余分なconsumesにあっても手元に残す。
+  // 製作は必須材料を消費し、再利用する道具は、GMが使い切る操作を返しても手元に残す。
   const candidates = (messages: { content: unknown }[]) =>
     (
       JSON.parse(String(messages[1]!.content)) as {
@@ -24003,14 +24183,19 @@ test("持ち物は本人検索で個数つきで読め、ダイスが成功し�
     return answer(id, {
       ...sure,
       requiredMaterials: [{ id: arrows, count: 2 }],
-      consumes: [{ id: stone }, { id: shield }],
+      ops: [
+        { op: "end", id: stone },
+        { op: "end", id: shield },
+      ],
     });
   });
   const first = craft(),
     crafted = await f.send(0, first);
   expect(crafted.outcome).toMatchObject({
     success: true,
-    setting: { consumes: [{ id: arrows, label: "矢", count: 2 }] },
+    setting: {
+      ops: [{ op: "revise", id: arrows, label: "矢", count: 3, used: 2 }],
+    },
   });
   expect(await f.send(0, first)).toEqual(crafted);
   expect((await held(0)).map((item) => item.id)).toContain(stone);
@@ -24024,7 +24209,10 @@ test("持ち物は本人検索で個数つきで読め、ダイスが成功し�
     "INSERT INTO bot_dice(id,setting,roll) VALUES($1,$2,50)",
     [
       derivedId(`${failing.requestId}:creation`),
-      { ...lost, consumes: [{ id: arrows, label: "矢", count: 1 }] },
+      {
+        ...lost,
+        ops: [{ op: "revise", id: arrows, label: "矢", count: 2, used: 1 }],
+      },
     ],
   );
   expect((await f.send(0, failing)).outcome).toMatchObject({ success: false });
@@ -24079,7 +24267,7 @@ test("持ち物は本人検索で個数つきで読め、ダイスが成功し�
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-opposition-dice");
     expect(candidates(messages)).toContain(stone);
-    return answer(id, { ...sure, consumes: [{ id: stone, count: 3 }] });
+    return answer(id, { ...sure, ops: [{ op: "end", id: stone }] });
   });
   const seized = await f.send(0, {
     command: "oppose",
@@ -24097,28 +24285,29 @@ test("持ち物は本人検索で個数つきで読め、ダイスが成功し�
   });
   expect(seized.outcome).toMatchObject({
     success: true,
-    setting: { consumes: [{ id: stone, label: "砥石" }] },
+    setting: { ops: [{ op: "end", id: stone, label: "砥石" }] },
   });
   expect((await held(0)).map((i) => i.id)).not.toContain(stone);
   expect((await held(0)).map((i) => i.id)).toContain(shield);
   // 申請者が中身を決めていない技能と物品は、成功時の本文をGMが決める。申請が作らないノードは変わらない。
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-creation-dice");
-    expect(messages[0]?.content).toContain("decided:[{id,text}]");
+    expect(messages[0]?.content).toContain("成功したときに確定する本文を");
     const { changes } = JSON.parse(String(messages[1]!.content)) as {
       changes: { nodes: { id: string; kind: string }[] };
     };
     return answer(id, {
       ...sure,
-      decided: [
+      ops: [
         ...changes.nodes.map((n) => ({
+          op: "revise",
           id: n.id,
           text:
             n.kind === "script"
               ? "水呼び: 近くの水の在り処が分かる"
               : "祠の小石",
         })),
-        { id: shield, text: "別の物" },
+        { op: "revise", id: shield, text: "別の物" },
       ],
     });
   });
@@ -24145,8 +24334,8 @@ test("持ち物は本人検索で個数つきで読め、ダイスが成功し�
     granted = await f.send(0, prayer);
   expect(
     (
-      granted.outcome as { setting: { decided: { text: string }[] } }
-    ).setting.decided.map((d) => d.text),
+      granted.outcome as { setting: { ops: { text: string }[] } }
+    ).setting.ops.map((op) => op.text),
   ).toEqual(["水呼び: 近くの水の在り処が分かる", "祠の小石"]);
   expect(granted.items).toMatchObject([{ label: "祠の小石" }]);
   expect(await f.send(0, prayer)).toEqual(granted);
@@ -24464,7 +24653,7 @@ test("時間をかける物品の作成は、届く時刻を過ぎてから成�
     arrival = placed.arrival as { dueAt: string };
   expect(placed.outcome).toMatchObject({
     success: true,
-    setting: { consumes: [{ id: coins, count: 2 }] },
+    setting: { ops: [{ op: "revise", id: coins, count: 3, used: 2 }] },
   });
   const dueAt = Date.parse(arrival.dueAt);
   expect(dueAt).toBeGreaterThan(Date.now() + 89 * 60000);
@@ -24484,7 +24673,10 @@ test("時間をかける物品の作成は、届く時刻を過ぎてから成�
     "INSERT INTO bot_dice(id,setting,roll) VALUES($1,$2,50)",
     [
       derivedId(`${failing.requestId}:creation`),
-      { ...lost, consumes: [{ id: coins, label: "銀貨", count: 1 }] },
+      {
+        ...lost,
+        ops: [{ op: "revise", id: coins, label: "銀貨", count: 2, used: 1 }],
+      },
     ],
   );
   const failed = await f.send(0, failing);
@@ -28880,7 +29072,7 @@ test("失敗した判定はファンブルを一度だけ振り、本人に残�
   // 期限の前に、本人が終了を申請できる。
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
     expect(messages[1]!.content).toContain(wound!.id);
-    return answer(id, { ...sure, endEdges: [wound!.id] });
+    return answer(id, { ...sure, ops: [{ op: "end", id: wound!.id }] });
   });
   const healed = await f.send(0, {
     command: "update",
@@ -28944,7 +29136,14 @@ test("失敗した判定はファンブルを一度だけ振り、本人に残�
         through: most,
         text: "足首をひねっている。",
       },
-      ops: [{ op: "describe", target: target, text: "尻もちをついている。", minutes: 5 }],
+      ops: [
+        {
+          op: "describe",
+          target: target,
+          text: "尻もちをついている。",
+          minutes: 5,
+        },
+      ],
     }),
   );
   const pushed = (await f.send(0, shove())).outcome;
@@ -29146,7 +29345,10 @@ test("物品生成・探索・対抗の判定根拠は読める資料だけを�
       ref: `place:${f.place}`,
       impact: "hindered",
       message: "場所「広場」が不利に働きました",
-      setting: { ...sure, explored },
+      setting: (messages: { content: unknown }[]) => ({
+        ...sure,
+        ops: exploredOps(messages),
+      }),
     },
     {
       request: {
@@ -29171,7 +29373,7 @@ test("物品生成・探索・対抗の判定根拠は読める資料だけを�
       expect(learningReferences).toContain(ref);
       expect(learningReferences).not.toContain(`state:${privateState!.id}`);
       return answer(id, {
-        ...setting,
+        ...(typeof setting === "function" ? setting(messages) : setting),
         thresholdBasis: message,
         learningFactors: [
           { ref, impact },
@@ -29382,7 +29584,7 @@ test("既定の探索基準は乗り物で向かう描写と所有権の取得�
     return answer(id, {
       thresholdBasis: "現在地から道筋が見えている。",
       successThrough: 18,
-      explored,
+      ops: exploredOps(messages),
     });
   });
   const result = await f.send(0, {
@@ -30053,7 +30255,7 @@ test("場所の描写を照合し、既存の現物と説明を更新した後�
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, {
       ...sure,
-      placeStates: [{ relationId: source.id, text: second }],
+      ops: [{ op: "revise", id: source.id, text: second }],
     }),
   );
   await expect(
@@ -30069,16 +30271,15 @@ test("場所の描写を照合し、既存の現物と説明を更新した後�
       },
     }),
   ).resolves.toMatchObject({ outcome: { success: true } });
-  await expect(f.send(0, refer(source.id))).rejects.toMatchObject({
-    code: "PLACE_DESCRIPTION_REQUIRED",
-  });
+  // 説明は同じ関係のまま本文だけが改訂され、関係のIDは変わらない。
   const context = f.store.context(f.graph);
-  const replacement = (
-    await context.relations(f.place, "status", "out", Number.MAX_SAFE_INTEGER)
-  ).find((edge) => edge.text === "judged");
-  expect(await context.node(replacement!.target)).toMatchObject({
-    text: second,
-  });
+  expect((await context.edge(source.id))?.period.until).toBeUndefined();
+  expect(await context.node(source.target)).toMatchObject({ text: second });
+  expect(
+    (
+      await context.relations(f.place, "status", "out", Number.MAX_SAFE_INTEGER)
+    ).filter((edge) => edge.role === "content" && edge.text === "judged"),
+  ).toEqual([]);
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-place-item");
     expect(JSON.parse(messages[1]!.content)).toMatchObject({
@@ -30088,10 +30289,10 @@ test("場所の描写を照合し、既存の現物と説明を更新した後�
     });
     return answer(id, { reference: 0 });
   });
-  expect((await f.send(0, refer(replacement!.id))).items).toEqual(result.items);
+  expect((await f.send(0, refer(source.id))).items).toEqual(result.items);
 });
 
-test("場所の物が判定で外れると、GMが選んだ場所の説明を終えて物の無い説明に置き換える", async () => {
+test("場所の物が判定で外れると、GMが選んだ場所の説明を物の無い説明に改訂する", async () => {
   const f = await fixture(1),
     actor = f.actors[0]!;
   const seed: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
@@ -30137,12 +30338,12 @@ test("場所の物が判定で外れると、GMが選んだ場所の説明を終
   const second = "石積みの炉と古い火ばさみがある。";
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-creation-dice");
-    expect(messages[0]!.content).toContain("placeStates");
+    expect(messages[0]!.content).toContain("場所から外れる物があり");
     expect(messages[1]!.content).toContain(first);
     return answer(id, {
       ...sure,
       requiredMaterials: [{ id: anvil }],
-      placeStates: [{ relationId: first, text: second }],
+      ops: [{ op: "revise", id: first, text: second }],
     });
   });
   const melted = await f.send(0, {
@@ -30166,7 +30367,9 @@ test("場所の物が判定で外れると、GMが選んだ場所の説明を終
   });
   expect(melted.outcome).toMatchObject({
     success: true,
-    setting: { placeStates: [{ relationId: first, text: second }] },
+    setting: {
+      ops: expect.arrayContaining([{ op: "revise", id: first, text: second }]),
+    },
   });
   expect(await texts()).toContain(second);
   expect(await texts()).not.toContain("石積みの炉と古い金床と火ばさみがある");
@@ -30209,11 +30412,11 @@ test("場所の物が判定で外れると、GMが選んだ場所の説明を終
 
   f.calls.mockImplementation(async (id, role, messages) => {
     expect(role).toBe("world-opposition-dice");
-    expect(messages[0]!.content).toContain("placeStates");
+    expect(messages[0]!.content).toContain("場所から外れる物があり");
     expect(messages[1]!.content).toContain(replaced);
     return answer(id, {
       ...sure,
-      placeStates: [{ relationId: replaced, text: rest }],
+      ops: [{ op: "revise", id: replaced, text: rest }],
     });
   });
   const failed = removal();
@@ -30224,13 +30427,19 @@ test("場所の物が判定で外れると、GMが選んだ場所の説明を終
       {
         sides: 100,
         successThrough: 50,
-        placeStates: [{ relationId: replaced, text: rest }],
+        ops: [{ op: "revise", id: replaced, text: rest }],
       },
     ],
   );
+  // 失敗した判定の操作は、成功したときの変更として応答に残り、確定はしない。
   const failure = await f.send(0, failed);
-  expect(failure).toMatchObject({ outcome: { success: false }, spentSp: 0 });
-  expect(failure).not.toHaveProperty("outcome.setting.placeStates");
+  expect(failure).toMatchObject({
+    outcome: {
+      success: false,
+      setting: { ops: [{ op: "revise", id: replaced, text: rest }] },
+    },
+    spentSp: 0,
+  });
   expect(await f.store.context(f.graph).holding(tongs)).toMatchObject({
     source: f.place,
   });
@@ -30249,7 +30458,7 @@ test("場所の物が判定で外れると、GMが選んだ場所の説明を終
   expect(await f.send(0, request)).toEqual(smash);
   expect(f.calls).toHaveBeenCalledTimes(3);
 
-  // 場所の物が外れない申請では、GMが返した置き換えを適用せず、応答にも残さない。
+  // 資料に載っている場所の説明は、物が外れない申請でもGMが改訂できる（ADR-114）。
   const current = await relation(rest),
     gone = "炉の跡だけがある。",
     plan = (text: string, label: string) => ({
@@ -30259,7 +30468,7 @@ test("場所の物が判定で外れると、GMが選んだ場所の説明を終
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, {
       ...sure,
-      placeStates: [{ relationId: current, text: gone }],
+      ops: [{ op: "revise", id: current, text: gone }],
     }),
   );
   const gather = {
@@ -30270,23 +30479,29 @@ test("場所の物が判定で外れると、GMが選んだ場所の説明を終
     dependencies: [],
   };
   const gathered = await f.send(0, gather);
-  expect(gathered).toMatchObject({ outcome: { success: true } });
-  expect(gathered).not.toHaveProperty("outcome.setting.placeStates");
+  expect(gathered).toMatchObject({
+    outcome: {
+      success: true,
+      setting: { ops: [{ op: "revise", id: current, text: gone }] },
+    },
+  });
   expect(await f.send(0, gather)).toEqual(gathered);
-  // 一括製作でも、成功して場所の物を使い切った案の置き換えだけを適用し、失敗した案の置き換えは残さない。
-  const cleared = "炉の脇は片付いている。";
+  expect(await relation(gone)).toBe(current);
+  // 一括製作でも、成功した案の改訂だけを確定する。失敗した案の改訂は確定しない。
+  const cleared = "炉の脇は片付いている。",
+    collapsed = "炉の跡も崩れている。";
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, {
       settings: [
         {
           ...sure,
           requiredMaterials: [{ id: bellows }],
-          placeStates: [{ relationId: aside, text: cleared }],
+          ops: [{ op: "revise", id: aside, text: cleared }],
         },
         {
           ...sure,
           successThrough: 3,
-          placeStates: [{ relationId: current, text: gone }],
+          ops: [{ op: "revise", id: current, text: collapsed }],
         },
       ],
     }),
@@ -30308,22 +30523,19 @@ test("場所の物が判定で外れると、GMが選んだ場所の説明を終
       proposals: [
         {
           success: true,
-          setting: { placeStates: [{ relationId: aside, text: cleared }] },
+          setting: {
+            ops: expect.arrayContaining([
+              { op: "revise", id: aside, text: cleared },
+            ]),
+          },
         },
         { success: false },
       ],
     },
   });
-  expect(batch).not.toHaveProperty([
-    "outcome",
-    "proposals",
-    1,
-    "setting",
-    "placeStates",
-  ]);
   expect(await f.store.context(f.graph).holding(bellows)).toBeUndefined();
-  expect(await texts()).toEqual(expect.arrayContaining([rest, cleared]));
-  expect(await texts()).not.toContain(gone);
+  expect(await texts()).toEqual(expect.arrayContaining([gone, cleared]));
+  expect(await texts()).not.toContain(collapsed);
 });
 
 test("判定で付いた損傷のある乗り物は、GMが動けないと判断すれば運行できず、同行でも付いてこない", async () => {
@@ -30394,11 +30606,11 @@ test("探索のGMが系統と所属を作り、管理者が指定した系統だ
     f.calls.mockImplementationOnce(async (id, _role, messages) => {
       const input = JSON.parse(String(messages[1]!.content));
       if (known) expect(input.placeSeriesByPlace[fromId]).toBe(known);
-      expect(messages[0]!.content).toContain("explored.placeSeries");
+      expect(messages[0]!.content).toContain('mark:"place-series"');
       return answer(id, {
         thresholdBasis: "敷地の構造から次の区画に進める。",
         successThrough: 18,
-        explored: { ...explored, placeSeries: name },
+        ops: exploredOps(messages, name ? { placeSeries: name } : {}),
       });
     });
     const request = {
@@ -30495,11 +30707,11 @@ test("探索は接続元からつながる既知の場所を判定に渡し、�
     fromId: f.place,
     dependencies: [],
   });
-  f.calls.mockImplementationOnce(async (id) =>
+  f.calls.mockImplementationOnce(async (id, _role, messages) =>
     answer(id, {
       thresholdBasis: "広場から裏庭へ歩いて行ける。",
       successThrough: 18,
-      explored,
+      ops: exploredOps(messages),
     }),
   );
   const yard = (await f.send(0, explore("広場の裏庭"))).placeId as string;
@@ -30519,7 +30731,8 @@ test("探索は接続元からつながる既知の場所を判定に渡し、�
       sides: 6,
       thresholdBasis: "接続元から同じ庭を見渡せる。",
       successThrough: 18,
-      explored: { ...explored, sameAs: yard },
+      ops: exploredOps(messages),
+      sameAs: yard,
     });
   });
   const used = (await f.status(0)).callsUsed;
@@ -30532,20 +30745,19 @@ test("探索は接続元からつながる既知の場所を判定に渡し、�
   ).toBeUndefined();
   expect((await f.status(0)).callsUsed).toBe(used);
   // 別の場所なら作り、GMが選んだ既知の場所へも行き来を張る。
-  f.calls.mockImplementationOnce(async (id) =>
+  f.calls.mockImplementationOnce(async (id, _role, messages) =>
     answer(id, {
       sides: 6,
       thresholdBasis: "既存の庭から通路をたどれる。",
       successThrough: 18,
-      explored: {
-        ...explored,
-        sameAs: null,
-        // 同じ場所を重ねて返しても、行き来は一つだけ作る。
+      sameAs: null,
+      // 同じ場所を重ねて返しても、行き来は一つだけ作る。
+      ops: exploredOps(messages, {
         connects: [
           { id: yard, route: "物置の脇の戸を抜けると、裏庭に出る。" },
           { id: yard, route: "物置の裏から裏庭へ回れる。" },
         ],
-      },
+      }),
     }),
   );
   const shed = (await f.send(0, explore("広場の物置"))).placeId as string;
@@ -31117,7 +31329,7 @@ test("状態を終了した人物にだけ終了経験が残り、成立時の�
     },
   };
   f.calls.mockImplementationOnce(async (id) =>
-    answer(id, { ...sure, endEdges: [edge.id] }),
+    answer(id, { ...sure, ops: [{ op: "end", id: edge.id }] }),
   );
   await f.send(1, end);
   await f.send(1, end);
@@ -31441,4 +31653,175 @@ test("同席者のいないサーバー担当NPCは、期限内の本人宛て�
     expect(await context().node(pending.memoId as string)).toBeUndefined();
   await later.tickNpcs(f.world);
   expect(f.calls).toHaveBeenCalledTimes(2);
+});
+
+test("対抗の判定が返した操作は、その判定で触れてよい対象のものだけを確定する", async () => {
+  const f = await fixture();
+  const target = f.actors[1]!;
+  await f.send(1, { command: "contact", targetId: f.actors[0] });
+  await giveTurn(f, 0);
+  const wound = { op: "describe", target, text: "手の甲を擦りむいている。" };
+  f.calls.mockImplementationOnce(async (id, role) => {
+    expect(role).toBe("world-opposition-dice");
+    // 物を持たせる操作と保管枠の改訂は、対抗の判定の対象にならない。
+    return answer(id, {
+      ...sure,
+      ops: [
+        wound,
+        { op: "create", holder: target, label: "木札", count: 3 },
+        { op: "revise", id: f.place, limitSlots: 9 },
+      ],
+    });
+  });
+  const requestId = randomUUID();
+  const result = await f.send(0, {
+    command: "apply",
+    requestId,
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "oppose",
+      targetId: target,
+      text: "相手の手を払う",
+      description: "手を払われた",
+    },
+  });
+  expect(result.outcome).toMatchObject({
+    success: true,
+    setting: { ops: [wound] },
+  });
+  const context = f.store.context(f.graph);
+  expect((await readBelongings(context, target)).items).toEqual([]);
+  expect(await context.node(f.place)).not.toHaveProperty("storageLimitSlots");
+  const { changes } = (await f.store.receipt(f.graph, requestId))!;
+  expect(changes.nodes.filter(({ kind }) => kind === "existence")).toEqual([]);
+  expect(changes.revisions).toEqual([]);
+});
+
+test("作成の判定が返した人物への記述と死亡は、確定も表示もされない", async () => {
+  const f = await fixture();
+  const [maker, other] = f.actors as [string, string, string];
+  await giveTurn(f, 0);
+  f.calls.mockImplementationOnce(async (id, role) => {
+    expect(role).toBe("world-creation-dice");
+    return answer(id, {
+      ...sure,
+      fatal: [other],
+      instantReduction: { kind: "death", count: 1 },
+      ops: [
+        { op: "describe", target: other, text: "倒れている。" },
+        { op: "describe", target: maker, text: "疲れている。" },
+      ],
+    });
+  });
+  const requestId = randomUUID();
+  const made = await f.send(0, {
+    command: "apply",
+    requestId,
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "generate",
+      plans: [
+        {
+          text: "枝を削って杖を作る",
+          operation: {
+            type: "create",
+            label: "杖",
+            holder: maker,
+            basis: "枝を削った",
+          },
+        },
+      ],
+    },
+  });
+  expect(made.outcome).toMatchObject({ success: true });
+  for (const key of ["ops", "fatal", "instantReduction"])
+    expect(made.outcome).not.toHaveProperty(["setting", key]);
+  const { changes } = (await f.store.receipt(f.graph, requestId))!;
+  expect(changes.edges.filter(({ kind }) => kind === "status")).toEqual([]);
+  expect(
+    changes.nodes
+      .filter(({ kind }) => kind === "existence")
+      .map(({ text }) => text),
+  ).toEqual(["杖"]);
+  expect(changes.endEdges).toEqual([]);
+  expect(changes.revisions).toEqual([]);
+});
+
+test("現物を特定する応答が説明の改訂を返すと同じ確定で説明を改訂し、返さなければ変えない", async () => {
+  const f = await fixture(1);
+  const first = "井戸端に手桶がある。壁際には欠けた皿がある。";
+  const seed: Change = { nodes: [], edges: [], revisions: [], endEdges: [] };
+  mark(seed, f.place, first);
+  const source = seed.edges[0]!;
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    { commitId: randomUUID(), at: 0, changes: seed },
+  );
+  const refer = (text: string) => ({
+    command: "apply",
+    expectedSp: 0,
+    dependencies: [],
+    requestId: randomUUID(),
+    action: {
+      type: "generate",
+      placeItem: { relationId: source.id, text },
+    },
+  });
+  const description = async () =>
+    (await f.store.context(f.graph).node(source.target))?.text;
+  // 改訂を返さなければ、説明は変わらない。
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-place-item");
+    expect(JSON.parse(String(messages[1]!.content))).toMatchObject({
+      descriptionId: source.target,
+      description: first,
+    });
+    return answer(id, { quote: "手桶", label: "手桶" });
+  });
+  const bucket = await f.send(0, refer("水汲みの桶を使う"));
+  expect(bucket.outcome).toMatchObject({ success: true });
+  expect(bucket.outcome).not.toHaveProperty("ops");
+  expect(await description()).toBe(first);
+  // 改訂を返すと、物品の作成と同じ確定で説明の本文が変わる。説明のほかを指す操作は捨てる。
+  const second = "井戸端に手桶がある。";
+  const revise = { op: "revise", id: source.target, text: second };
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      quote: "欠けた皿",
+      label: "欠けた皿",
+      ops: [
+        revise,
+        { op: "revise", id: f.place, text: "別の場所" },
+        { op: "end", id: source.id },
+      ],
+    }),
+  );
+  const request = refer("壁際の皿を拾う");
+  const plate = await f.send(0, request);
+  expect(plate.outcome).toMatchObject({ success: true, ops: [revise] });
+  const { changes } = (await f.store.receipt(f.graph, request.requestId))!;
+  expect(changes.revisions).toContainEqual(
+    expect.objectContaining({ id: source.target, text: second }),
+  );
+  expect(changes.nodes).toContainEqual(
+    expect.objectContaining({ kind: "existence", text: "欠けた皿" }),
+  );
+  expect(changes.endEdges).toEqual([]);
+  expect(await description()).toBe(second);
+  const context = f.store.context(f.graph);
+  expect((await context.edge(source.id))?.period.until).toBeUndefined();
+  expect(await context.node(f.place)).not.toMatchObject({ text: "別の場所" });
+  expect(await f.send(0, request)).toEqual(plate);
+  // 改訂の後も、元の説明との対応から同じ現物を引ける。
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    expect(JSON.parse(String(messages[1]!.content))).toMatchObject({
+      description: second,
+      originalDescription: first,
+    });
+    return answer(id, { reference: 1 });
+  });
+  expect((await f.send(0, refer("皿を使う"))).items).toEqual(plate.items);
 });

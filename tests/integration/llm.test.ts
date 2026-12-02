@@ -215,10 +215,17 @@ test("ダイス専用の分解・判断・最終生成を台帳に残し、形�
     };
   const location = { eq: ["$actor.directPlaceId", "$target.directPlaceId"] };
   const raw = {
-    states: [{ id: target, text: "帯でつなぎ止められている", while: location }],
+    ops: [
+      {
+        op: "describe",
+        target,
+        text: "帯でつなぎ止められている",
+        while: location,
+      },
+    ],
     useStateCandidate: "s1",
   };
-  const replies = [{ ...raw, unexpected: true }, { states: [] }, raw];
+  const replies = [{ ...raw, unexpected: true }, { ops: [] }, raw];
   const stages: string[] = [];
   const transport = vi.fn<typeof fetch>(async (url, init) => {
     const body = JSON.parse(String(init?.body));
@@ -256,7 +263,7 @@ test("ダイス専用の分解・判断・最終生成を台帳に残し、形�
         }
       : effort === "max"
         ? replies.shift()
-        : { states: [] };
+        : { ops: [] };
     return Response.json({
       id: randomUUID(),
       model: body.model,
@@ -292,7 +299,7 @@ test("ダイス専用の分解・判断・最終生成を台帳に残し、形�
     },
   ];
   const validate = (body: string) =>
-    z.strictObject({ states: z.array(z.unknown()) }).parse(JSON.parse(body));
+    z.strictObject({ ops: z.array(z.unknown()) }).parse(JSON.parse(body));
   const result = await model.complete(
     id,
     "world-opposition-dice",
@@ -305,9 +312,10 @@ test("ダイス専用の分解・判断・最終生成を台帳に残し、形�
   expect(stages).toEqual(["minimal", "jev", "max", "max", "max"]);
   expect(result.formatAttempts).toBe(2);
   expect(JSON.parse(result.content)).toEqual({
-    states: [
+    ops: [
       {
-        id: target,
+        op: "describe",
+        target,
         text: "帯でつなぎ止められている",
         while: { all: [{ id: "$effect" }, location] },
         commandRestrictions: ["move"],
@@ -367,7 +375,7 @@ test("判定用のモデルを名前から決まるOpenAIへ送り、生成は�
               { sourceSpan: "膝をついている", stateText: "膝をついている" },
             ],
           }
-        : { states: [{ id: target, text: "帯で縛られている" }] };
+        : { ops: [{ op: "describe", target, text: "帯で縛られている" }] };
     return Response.json({
       id: randomUUID(),
       model: body.model,

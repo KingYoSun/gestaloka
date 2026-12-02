@@ -10528,7 +10528,7 @@ export class BotPlay {
             if ("apply" in value) {
               const ops = scopeOps(value.ops, { states: scope.states ?? [] });
               if (factClaim[i] && ops.length)
-                throw new Error(
+                throw new SyntaxError(
                   "現在の状態を終える場合はapplyを省き、ダイス設定とopsを返してください",
                 );
               return { apply: true as const, ops };
@@ -10553,7 +10553,7 @@ export class BotPlay {
                 )
               )
             )
-              throw new Error(
+              throw new SyntaxError(
                 "opsに、道の本文の改訂と新しい場所の説明を返してください",
               );
             return {
@@ -10590,7 +10590,7 @@ export class BotPlay {
                       "confirmedは先行する成功時に確定した状態。今回の対象についての結果かを本文と時点で確かめる。不確実なら{successThrough,thresholdBasis,ops}。世界の基準: " +
                       criteria
                     : (reviews.length
-                        ? "申請した変更を審査する。ダイスを振る場合は{successThrough:整数,thresholdBasis:根拠の一文,ops:[]}を返す。世界の基準と確定した材料から判断する。"
+                        ? "申請した変更を審査する。ダイスを振る場合は{successThrough:整数,thresholdBasis:根拠の一文,ops:[]}をJSONで返す。世界の基準と確定した材料から判断する。"
                         : "新しいノード・エッジを作成する申請の成否を決めるダイス設定だけを返す。物品の個数を増やす申請も同じく判定する。JSON: {successThrough:整数,thresholdBasis:根拠の一文,ops:[]}。世界の基準に従い、申請者、申請、関係する確定済みの材料を参照する。物語・行動結果を生成しない。") +
                       opsPrompt +
                       diceStatePrompt +
@@ -18544,12 +18544,15 @@ export class BotPlay {
                   input.waitMinutes &&
                   (plan.outcome as { success?: boolean } | undefined)?.success
                 ) {
-                  const summons = (plan.outcome as CreationRoll).setting
-                    ?.summons;
+                  // 届く時刻に作る物品にも、GMが決めた召喚の呼称を引き継ぐ。
+                  const ops = (plan.outcome as CreationRoll).setting?.ops ?? [];
                   const operations = input.operations?.map((op, i) => {
-                    const name = summons?.find(
-                      (s) => s.id === derivedId(`${input.requestId}:${i}:node`),
-                    )?.name;
+                    const node = derivedId(`${input.requestId}:${i}:node`);
+                    const name = ops.flatMap((o) =>
+                      o.op === "revise" && o.id === node && o.summons
+                        ? [o.summons]
+                        : [],
+                    )[0];
                     return op.type === "create" && name
                       ? { ...op, label: stoneLabel(name), summons: name }
                       : op;
