@@ -3005,6 +3005,22 @@ export class BotPlay {
             !status.receiving && !status.callsUsed && !status.commentUsed
               ? this.#sinceLastTurn(member, rows, status.characters ?? [])
               : undefined;
+          // 確認の報告でも、何を約束し誰が何を持つかを会話から読めるようにする。
+          const shownHistory = recentEntries(
+            {
+              ...history,
+              entries: rows.map((row) =>
+                // The delta carries these witnessed actions in full.
+                sinceLastTurn?.recordIds.has(row.id)
+                  ? {
+                      ...row,
+                      payload: omit(row.payload, ["entries", "comment"]),
+                    }
+                  : row,
+              ),
+            },
+            true,
+          );
           const peers = status.characters
             .filter((p) => p.actorId !== npc.actor_id)
             .map((p) => p.actorId);
@@ -3305,6 +3321,7 @@ export class BotPlay {
                         : undefined,
                       self,
                       people: status.characters,
+                      history: shownHistory,
                       status,
                       sinceLastTurn:
                         sinceLastTurn && omit(sinceLastTurn, ["recordIds"]),
@@ -3313,27 +3330,7 @@ export class BotPlay {
                       actorId: npc.actor_id,
                       self,
                       nearby,
-                      history: recentEntries(
-                        {
-                          ...history,
-                          entries: rows.map((row) => {
-                            // The delta carries these witnessed actions in full.
-                            if (
-                              !sinceLastTurn ||
-                              !sinceLastTurn.recordIds.has(row.id)
-                            )
-                              return row;
-                            return {
-                              ...row,
-                              payload: omit(row.payload, [
-                                "entries",
-                                "comment",
-                              ]),
-                            };
-                          }),
-                        },
-                        true,
-                      ),
+                      history: shownHistory,
                       origin: origin && recentEntries(origin, true),
                       status,
                       sinceLastTurn:
