@@ -220,9 +220,7 @@ export class PlayerReferences {
       }
       if (
         /(?:Id|Ids)$/.test(key) ||
-        (!input &&
-          parent === "receiving" &&
-          (key === "sender" || key === "recipients")) ||
+        (!input && parent === "receiving" && key === "recipients") ||
         [
           "next",
           "id",
