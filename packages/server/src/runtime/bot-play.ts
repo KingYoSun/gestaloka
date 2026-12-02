@@ -10120,7 +10120,7 @@ export class BotPlay {
     const used = new Map<string, number>();
     const ended = new Set<string>();
     // 申請順に出目を決める。全案の判定がそろうまで、出目・履歴・SPは確定しない。
-    const draw = (i: number): Result => {
+    const draw = async (i: number, db?: Db): Promise<Result> => {
       const refusal = refusals.get(i);
       if (refusal) {
         return refusal;
@@ -10168,21 +10168,28 @@ export class BotPlay {
         };
       }
 
-      const roll = rollDice(setting);
-      const success = roll <= setting.successThrough;
+      const id = derivedId(`${keys[i]}:creation`);
+      const die = db
+        ? await this.#rollIn(db, id, setting)
+        : ((
+            await this.pool.query<{ setting: SavedDice; roll: number }>(
+              "SELECT setting,roll FROM bot_dice WHERE id=$1 AND roll IS NOT NULL",
+              [id],
+            )
+          ).rows[0] ?? { setting, roll: rollDice(setting) });
+      const success = die.roll <= die.setting.successThrough;
       const performed = success && performedActions.get(i);
       return {
-        roll,
-        setting,
+        ...die,
         success,
         ...factorsByProposal.get(i),
         ...(performed && { performed }),
       };
     };
-    const drawThrough = (last: number) => {
+    const drawThrough = async (last: number, db?: Db) => {
       while (rolls.length <= last) {
         const i = rolls.length,
-          result = draw(i);
+          result = await draw(i, db);
         rolls.push(result);
         if (result.success) applySlots(i);
         if (!("setting" in result) || !result.setting || result.repeated)
@@ -10759,7 +10766,7 @@ export class BotPlay {
       for (const group of groups.values()) {
         const { indexes } = group;
         const i = indexes[0]!;
-        if (sequential) drawThrough(fresh[i]!.index - 1);
+        if (sequential) await drawThrough(fresh[i]!.index - 1);
         const selectedNodes = group.nodes.map((fact) => {
           if (!ended.size || fact.node.id !== actor) return fact;
           return {
@@ -11332,7 +11339,7 @@ export class BotPlay {
           cost(fresh.filter((p) => settings.has(p.index))),
         );
     }
-    drawThrough(proposals.length - 1);
+    const previewed = rolls.length;
     const db = await this.pool.connect();
     try {
       await db.query("BEGIN");
@@ -11366,11 +11373,12 @@ export class BotPlay {
         )
           reject("TURN_REQUIRED", "申請した手番は終了しました");
       }
+      await drawThrough(proposals.length - 1, db);
       const history: CreationHistoryWrite[] = [];
       for (const [i, result] of rolls.entries()) {
         if (!("setting" in result) || !result.setting) continue;
         const id = derivedId(`${keys[i]}:creation`);
-        if (!repeated[i]) {
+        if (i < previewed && !repeated[i]) {
           const savedDie = await this.#rollIn(
             db,
             id,
@@ -11383,6 +11391,7 @@ export class BotPlay {
             canonical(savedDie.setting) !== canonical(result.setting)
           )
             rejectAdjudication();
+          result.setting = savedDie.setting;
         }
         const rolled = await this.#fumble(db, id, result);
         rolls[i] = rolled;
