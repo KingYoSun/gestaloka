@@ -5421,16 +5421,14 @@ export class BotPlay {
     session: Session,
     reason?: "absence" | "idle" | "limit" | "contact" | "team" | "companion",
     departingActors: string[] = [],
-    // 手番を終える人物が、次に手番を回す相手として指定した通常の同席者。
+    // 手番を終える人物が、次に手番を回す相手として指定した同席者。出現個体は対抗の相手のときだけ渡る。
     to?: string,
   ) {
     const skipped =
       reason === "absence" || reason === "idle" || reason === "limit";
     const d = session.data;
     const passedTo =
-      to !== d.turn && d.members.some((m) => m.actorId === to && !m.instant)
-        ? to
-        : undefined;
+      to !== d.turn && d.members.some((m) => m.actorId === to) ? to : undefined;
     // PostgreSQLで手番が確定してから、Neo4jで取消を確定できる。
     await db.query(
       `UPDATE bot_plan p SET ended=true FROM bot_request r
@@ -5553,10 +5551,13 @@ export class BotPlay {
         : position(next) <= Math.max(at, 0)
           ? Math.min(instant.length, regular.length)
           : 0;
-      if (instant.length && left) {
+      // 対抗を受けた出現個体は、続けて一手応じる。一巡の手番が来ていれば、その1回に数える。
+      const opposed = instant.find((m) => m.actorId === passedTo);
+      if (opposed || (instant.length && left)) {
         d.nextRegular = next;
-        d.instantsLeft = left - 1;
+        d.instantsLeft = Math.max(left - 1, 0);
         d.turn =
+          opposed?.actorId ??
           instant[
             (instant.findIndex((m) => m.actorId === d.lastInstant) + 1) %
               instant.length
@@ -17722,7 +17723,8 @@ export class BotPlay {
       let endedTurn:
         | {
             number: number;
-            reason: "limit" | "explicit" | "contact" | "leave" | "finish";
+            reason:
+              "limit" | "oppose" | "explicit" | "contact" | "leave" | "finish";
           }
         | undefined;
       if (input.command === "start") {
@@ -19034,12 +19036,22 @@ export class BotPlay {
               session.data.used++;
               if (plan?.stealth)
                 session.data.stealthUsed = (session.data.stealthUsed ?? 0) + 1;
+              // 判定で確定した人物への対抗は手番を終え、次の手番を相手に渡す（ADR-120）。
+              const opponent =
+                input.command === "oppose" &&
+                input.effect &&
+                result.state === "accepted"
+                  ? input.effect.targetId
+                  : undefined;
               if (
                 !session.data.receiving &&
-                (await this.#turnCallsExhausted(db, session))
+                (opponent || (await this.#turnCallsExhausted(db, session)))
               ) {
-                endedTurn = { number: session.data.number, reason: "limit" };
-                await this.#next(db, session);
+                endedTurn = {
+                  number: session.data.number,
+                  reason: opponent ? "oppose" : "limit",
+                };
+                await this.#next(db, session, undefined, [], opponent);
               }
             }
           }
@@ -19195,7 +19207,9 @@ export class BotPlay {
                 message:
                   endedTurn.reason === "limit"
                     ? `通常枠を使い切ったため手番${endedTurn.number}を終了しました`
-                    : `手番${endedTurn.number}を終了しました`,
+                    : endedTurn.reason === "oppose"
+                      ? `対抗の判定が確定したため手番${endedTurn.number}を終了しました`
+                      : `手番${endedTurn.number}を終了しました`,
               },
             }
           : {}),
