@@ -889,7 +889,8 @@ export class NpcOrchestrator {
       await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,225))", [
         work.claim.world_id,
       ]);
-      await this.validate(db, work);
+      // 結果が保存された手順は、仕事の今の状態で検証し直さずに記帳する（ADR-114）。
+      // 二重の記帳は、未記帳の手順の行を確保して防ぐ。
       if (
         (
           await db.query(
