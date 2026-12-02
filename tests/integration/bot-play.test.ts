@@ -410,6 +410,62 @@ test("他者が観察する申請は観察者が受領してから同じ本文�
   });
 });
 
+test("観察で使い切った観察者本人の状態を、観察と同じ確定で終える", async () => {
+  const f = await fixture();
+  const [actor] = f.actors as [string];
+  const states: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
+  const used = "手にした地図に、一度だけ働く印が付いている";
+  mark(states, actor, used);
+  mark(states, f.place, "広場の石畳が濡れている");
+  const [own, other] = states.edges;
+  const commitId = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    { commitId, at: 0, changes: states },
+  );
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-creation-dice");
+    expect(messages[0]!.content).toContain('{op:"end",id:そのrelationId}');
+    const input = JSON.parse(String(messages[1]!.content));
+    expect(input.nodes).toContainEqual(
+      expect.objectContaining({
+        node: expect.objectContaining({ id: actor }),
+        states: expect.arrayContaining([
+          expect.objectContaining({ relationId: own!.id }),
+        ]),
+      }),
+    );
+    // 終えられるのは観察者の状態だけで、対象の状態は資料に関係IDが付かず、返されても捨てる。
+    expect(JSON.stringify(input)).not.toContain(other!.id);
+    return answer(id, {
+      ...sure,
+      observation: "地図の印が光って消え、広場の道筋が見分けられた。",
+      ops: [
+        { op: "end", id: own!.id },
+        { op: "end", id: other!.id },
+      ],
+    });
+  });
+  const result = await f.send(0, {
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "observe",
+      targetId: f.place,
+      text: "地図の印を働かせて、広場の道筋を見分ける",
+    },
+  });
+  expect(result.stateChanges).toEqual([
+    { actorId: actor, change: "ended", text: used },
+  ]);
+  const context = f.store.context(f.graph);
+  expect((await context.edge(own!.id))?.period.until).toBeDefined();
+  expect((await context.edge(other!.id))?.period.until).toBeUndefined();
+});
+
 test("記録の目的だけを書いた新規状態はダイスもSP消費もなく差し戻す", async () => {
   const f = await fixture(1);
   const requestId = randomUUID();
