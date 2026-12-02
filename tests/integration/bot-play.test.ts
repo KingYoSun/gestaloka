@@ -1514,13 +1514,18 @@ async function giveTurn(
   f: Awaited<ReturnType<typeof fixture>>,
   target: number,
 ) {
-  for (let i = 0; i < f.actors.length; i++) {
+  for (let i = 0; i < f.actors.length + 4; i++) {
     const status = await f.status(target);
     if (status.actorId === f.actors[target]) return;
-    await f.send(
-      f.actors.findIndex((id) => id === status.actorId),
-      { command: "end-turn" },
-    );
+    const holder = f.actors.findIndex((id) => id === status.actorId);
+    if (holder >= 0) await f.send(holder, { command: "end-turn" });
+    else {
+      // 対抗を受けて手番が回った出現個体は、何もせずに手番を終える。
+      f.calls.mockImplementationOnce(async (id) =>
+        answer(id, { command: "end-turn" }),
+      );
+      await access.botPlay.tickNpcs(f.world);
+    }
   }
   throw new Error("手番を渡せませんでした");
 }
@@ -14601,7 +14606,8 @@ test("一団の出現時に設定を一度だけ確定し、その手持ちを�
     appeared.exchangeOffers as { id: string; itemId: string }[]
   )[0]!;
   expect(offer).not.toHaveProperty("createsItem");
-  await f.send(0, { command: "end-turn" });
+  // 対抗で手番が終わり、行商の手番になっている。
+  expect((await f.status(0)).actorId).toBe(group);
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, {
       command: "offer",
@@ -23216,6 +23222,7 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
   expect(failed.appearances).toBeUndefined();
   expect(await f.send(0, missed)).toEqual(failed);
   expect(await count()).toBe(4);
+  await giveTurn(f, 0);
 
   const caught = attempt("餌をかごの中に置いて入り口に寄る", "羽音がしている");
   const pet = derivedId(caught.requestId + ":separation");
@@ -23257,6 +23264,7 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
   expect(
     (await present()).filter(({ actorId }) => actorId === pet),
   ).toHaveLength(1);
+  await giveTurn(f, 0);
 
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
     expect(JSON.parse(messages[1]!.content).drops).toContainEqual({
@@ -23304,6 +23312,7 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
   });
   expect(await f.send(0, hit)).toEqual(killed);
   expect(await count()).toBe(1);
+  await giveTurn(f, 0);
   // 発見物の一部を材料に使うと、使った数だけ減って残りはその場に残る。
   const early = vi.spyOn(Date, "now").mockReturnValue(body.until! - 1);
   f.calls.mockImplementationOnce(async (id) =>
@@ -23342,9 +23351,11 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
   );
 
   await f.send(0, { command: "end-turn" });
+  // 対抗を受けて応じた一団の次から、分かれた個体が先に動く。
   const next = await f.send(1, { command: "end-turn" });
-  expect(next.actorId).toBe(group!.id);
+  expect(next.actorId).toBe(pet);
   f.calls
+    .mockImplementationOnce(async (id) => answer(id, { text: "羽を整える" }))
     .mockImplementationOnce(async (id, _role, messages) => {
       expect(JSON.stringify(messages)).toContain(pet);
       return answer(id, {
@@ -23352,8 +23363,7 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
         effect: { targetId: pet, state: "羽が乱れる" },
       });
     })
-    .mockImplementationOnce(async (id) => answer(id, sure))
-    .mockImplementationOnce(async (id) => answer(id, { text: "羽を整える" }));
+    .mockImplementationOnce(async (id) => answer(id, sure));
   await access.botPlay.tickNpcs();
   await access.botPlay.tickNpcs();
   await f.send(0, { command: "end-turn" });
@@ -23400,7 +23410,6 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
     false,
   );
   // 目撃していない人物も、後から来てその場に残った物を見つけて拾える。
-  await f.send(1, { command: "end-turn" });
   await f.move(2, f.place);
   const seen = await f.send(2, {
     command: "search",
@@ -23523,6 +23532,7 @@ test("発言で登場した個体が死亡すると、期限つきの死体が�
       dependencies: [],
     });
   };
+  await giveTurn(f, 0);
   const clock = vi.spyOn(Date, "now").mockReturnValue(body!.until);
   expect((await skin()).outcome).toMatchObject({
     success: false,
@@ -24076,6 +24086,7 @@ test("リスポーンが有効な世界でも、作成時に無効を選んだ�
     await f.send(i, { command: "contact", targetId: f.actors[0] });
   }
   for (const targetId of f.actors.slice(1)) {
+    await giveTurn(f, 0);
     f.calls.mockImplementationOnce(async (id) =>
       answer(id, { ...sure, fatal: [targetId] }),
     );
@@ -24139,6 +24150,7 @@ test("管理者が既存の人物のリスポーンを無効にすると次の�
   await f.send(1, { command: "contact", targetId: actor });
   await f.send(2, { command: "contact", targetId: actor });
   for (const targetId of [disabled, normal]) {
+    await giveTurn(f, 0);
     f.calls.mockImplementationOnce(async (id) =>
       answer(id, { ...sure, fatal: [targetId] }),
     );
@@ -29597,7 +29609,7 @@ test("物品生成・探索・対抗の判定根拠は読める資料だけを�
     );
     expect((await f.send(0, input)).diceReasons).toEqual(result.diceReasons);
   }
-  await f.send(0, { command: "end-turn" });
+  // 最後の対抗で手番は終わっている。
   const own = JSON.stringify((await f.status(0)).entries);
   for (const { message } of inputs) expect(own).toContain(message);
   const shared = JSON.stringify((await f.status(1)).entries);
@@ -32268,6 +32280,7 @@ test("新しく作る物品の効果はGMが作成の判定で決め、死亡は
   expect(await ctx().marked(victim, "status", "judged")).toMatchObject([
     { release: "傷口を洗って縫い合わせる。" },
   ]);
+  await giveTurn(f, 0);
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, { ...sure, fatal: [victim] }),
   );
