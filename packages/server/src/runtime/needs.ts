@@ -3,6 +3,7 @@ import {
   needMark,
   satisfiedMark,
   type Change,
+  type InstantProfile,
   type ItemUse,
   type Need,
   type WorldDice,
@@ -170,6 +171,43 @@ export function rollAppearanceNeeds(
         need.text,
         { release: needRelease(need) },
       );
+}
+
+// 現れた個体の同席者への構え。友好なら状態を付けない。状態が続くあいだだけ、個体の手番の指示文に指示を添える。
+export const dispositions = {
+  hostile: {
+    mark: "disposition:hostile",
+    text: "同席する者を敵とみなし、襲いかかろうとしている。",
+    release: "敵意を解く働きかけや出来事がある。",
+    instruction:
+      "今のあなたは同席する者に敵対しています。この状態が続くあいだは、同席する人物から一人を選んで襲いかかり、effectに相手のIDと、成功したとき相手に残る傷や状態を指定してください。威嚇や身構えだけで手番を終えないでください。",
+  },
+  wary: {
+    mark: "disposition:wary",
+    text: "同席する者を警戒し、近づけば追い払おうとしている。",
+    release: "警戒を解く働きかけや出来事がある。",
+    instruction:
+      "今のあなたは同席する者を警戒しています。近づく者、触れようとする者、刺激する者には、effectに相手のIDを指定して追い払うか反撃してください。相手が距離を保っていれば、威嚇や様子見にとどめてかまいません。",
+  },
+} as const;
+// 出現時の設定の基準で、構えを一度だけ抽選する。
+export function rollAppearanceDisposition(
+  changes: Change,
+  key: string,
+  person: string,
+  at: number,
+  profile: InstantProfile | undefined,
+  dice: WorldDice,
+) {
+  const { hostileThrough = -1, waryThrough = -1 } = profile ?? {};
+  const roll = rollDice(dice);
+  const kind =
+    roll <= hostileThrough ? "hostile" : roll <= waryThrough ? "wary" : null;
+  if (!kind) return;
+  const { mark, text, release } = dispositions[kind];
+  addMarked(changes, `${key}:disposition`, person, at, mark, text, {
+    release,
+  });
 }
 
 // 物品が欲求のカウンタを戻す手番数。満たさない欲求は0。

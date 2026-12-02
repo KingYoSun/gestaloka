@@ -73,6 +73,22 @@ export const InstantProfile = z
       )
       .max(3),
     states: z.array(ProfileText).max(3),
+    hostileThrough: z
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .describe(
+        "現れた時点で世界のダイスを振り、出目がこの値以下なら同席者に敵対する",
+      ),
+    waryThrough: z
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .describe(
+        "敵対しなかった出目がこの値以下なら同席者を警戒する。どちらでもなければ友好的に振る舞う",
+      ),
   })
   .strict();
 export type InstantProfile = z.infer<typeof InstantProfile>;

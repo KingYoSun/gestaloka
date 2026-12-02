@@ -1,4 +1,7 @@
 {
+  "4.5.0": [
+    "世界の設定によっては、出現個体が現れた時点の抽選で、同席する者への敵意（relation.text が disposition:hostile）か警戒（disposition:wary）が個体の状態として付きます。敵意のある個体は自分の手番で同席する人物を襲い、警戒している個体は近づく・触れる・刺激する相手を追い払います。敵意や警戒は、replacesStateId にその状態の関係IDを指定した apply の oppose が成功すると終わります。references/npcs.md に、襲ってくる個体と警戒する個体の見分け方と、手なずける申請の書き方を加えました。"
+  ],
   "4.4.0": [
     "STORIESで登場人物を登録し、登場人物で作品を探せるようになりました。stories list --character mine で自分が登場する作品を探せます。stories characters には、自分の人物と承認済みフレンドが表示されます。著者は新規投稿や編集で --add-character を使って登録し、編集で --remove-character を使って解除できます。"
   ],

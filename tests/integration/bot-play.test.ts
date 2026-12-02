@@ -14478,6 +14478,126 @@ test("同名の別ルールと別の場所はそれぞれの一団を持ち、�
   expect(elsewhere).toMatchObject([{ count: 1 }, { count: 1 }]);
   expect(elsewhere.some((p) => first.some((a) => a.id === p.id))).toBe(false);
 });
+test.each([
+  ["敵対", { hostileThrough: 18, waryThrough: 18 }, "敵対しています"],
+  ["警戒", { waryThrough: 18 }, "警戒しています"],
+  ["友好", { hostileThrough: 0, waryThrough: 0 }, undefined],
+] as const)(
+  "出現時の設定の基準で個体の構えを抽選し、構えの状態が続くあいだだけ指示を添える（%s）",
+  async (_name, thresholds, stance) => {
+    const f = await fixture(1);
+    const rule = randomUUID(),
+      candidate = randomUUID();
+    await f.store.commit(
+      await f.store.claim(f.graph, randomUUID()),
+      f.store.context(f.graph),
+      {
+        commitId: randomUUID(),
+        at: 0,
+        management: {
+          editorId: (await auth.person()).id,
+          reason: "獣の出現設定",
+          requestHash: "c".repeat(64),
+        },
+        changes: {
+          nodes: [
+            {
+              id: rule,
+              kind: "script",
+              text: "藪の獣",
+              spawn: {
+                kind: "instant-npc",
+                species: "藪の獣",
+                description: "藪に潜む",
+                probability: 1,
+                count: 1,
+              },
+            },
+            {
+              id: candidate,
+              kind: "script",
+              text: "藪の獣の設定",
+              instantProfile: {
+                items: [],
+                skills: [],
+                states: [],
+                ...thresholds,
+              },
+            },
+          ],
+          revisions: [],
+          edges: [
+            { kind: "status", role: "content", source: f.place, target: rule },
+            {
+              kind: "status",
+              role: "about",
+              source: rule,
+              target: f.place,
+              text: "spawn-hit",
+            },
+            {
+              kind: "status",
+              role: "about",
+              source: rule,
+              target: candidate,
+              text: "spawn-profile",
+            },
+          ].map((edge) => ({ ...edge, id: randomUUID(), period: { from: 0 } })),
+          endEdges: [],
+        },
+      },
+    );
+    const appeared = await f.send(0, {
+      command: "search",
+      query: { kind: "surroundings" },
+    });
+    const group = (appeared.appearances as { id: string }[])[0]!.id;
+    const ctx = () => f.store.context(f.graph);
+    const states = (
+      await ctx().relations(group, "status", "out", Number.MAX_SAFE_INTEGER)
+    ).filter((edge) => edge.text?.startsWith("disposition:"));
+    // 敵対と警戒の両方に当たる出目は、敵対として一つだけ付ける。
+    expect(states).toHaveLength(stance ? 1 : 0);
+    const turn = async (expected: string | undefined) => {
+      await f.send(0, { command: "end-turn" });
+      f.calls.mockImplementationOnce(async (id, role, messages) => {
+        expect(role).toBe("world-instant-npc");
+        const system = String(messages[0]!.content);
+        for (const text of ["敵対しています", "警戒しています"])
+          expect(system.includes(text)).toBe(text === expected);
+        return answer(id, { command: "end-turn" });
+      });
+      await access.botPlay.tickNpcs();
+      expect(f.calls).toHaveBeenCalledOnce();
+      f.calls.mockClear();
+    };
+    await turn(stance);
+    // 付いた構えは、状態の発生として同席者の履歴に届く。
+    expect(
+      JSON.stringify(
+        await access.botPlay.history(f.world, f.actors[0]!),
+      ).includes("が発生しました"),
+    ).toBe(!!stance);
+    if (!stance) return;
+    // 働きかけで構えの状態が終われば、指示も外れる。
+    await f.store.commit(await f.store.claim(f.graph, randomUUID()), ctx(), {
+      commitId: randomUUID(),
+      at: 0,
+      management: {
+        editorId: (await auth.person()).id,
+        reason: "構えが解けた",
+        requestHash: "c".repeat(64),
+      },
+      changes: {
+        nodes: [],
+        revisions: [],
+        edges: [],
+        endEdges: [states[0]!.id],
+      },
+    });
+    await turn(undefined);
+  },
+);
 test("一団の出現時に設定を一度だけ確定し、その手持ちを現物で交換する", async () => {
   const f = await fixture();
   const buyer = f.actors[0]!;

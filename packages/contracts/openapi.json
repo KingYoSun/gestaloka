@@ -17731,6 +17731,18 @@
                                                   "minLength": 1,
                                                   "maxLength": 400
                                                 }
+                                              },
+                                              "hostileThrough": {
+                                                "description": "現れた時点で世界のダイスを振り、出目がこの値以下なら同席者に敵対する",
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 9007199254740991
+                                              },
+                                              "waryThrough": {
+                                                "description": "敵対しなかった出目がこの値以下なら同席者を警戒する。どちらでもなければ友好的に振る舞う",
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 9007199254740991
                                               }
                                             },
                                             "required": [
@@ -18635,6 +18647,18 @@
                                                   "minLength": 1,
                                                   "maxLength": 400
                                                 }
+                                              },
+                                              "hostileThrough": {
+                                                "description": "現れた時点で世界のダイスを振り、出目がこの値以下なら同席者に敵対する",
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 9007199254740991
+                                              },
+                                              "waryThrough": {
+                                                "description": "敵対しなかった出目がこの値以下なら同席者を警戒する。どちらでもなければ友好的に振る舞う",
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 9007199254740991
                                               }
                                             },
                                             "required": [
@@ -27157,6 +27181,18 @@
                                                 "minLength": 1,
                                                 "maxLength": 400
                                               }
+                                            },
+                                            "hostileThrough": {
+                                              "description": "現れた時点で世界のダイスを振り、出目がこの値以下なら同席者に敵対する",
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 9007199254740991
+                                            },
+                                            "waryThrough": {
+                                              "description": "敵対しなかった出目がこの値以下なら同席者を警戒する。どちらでもなければ友好的に振る舞う",
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 9007199254740991
                                             }
                                           },
                                           "required": [
@@ -28061,6 +28097,18 @@
                                                 "minLength": 1,
                                                 "maxLength": 400
                                               }
+                                            },
+                                            "hostileThrough": {
+                                              "description": "現れた時点で世界のダイスを振り、出目がこの値以下なら同席者に敵対する",
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 9007199254740991
+                                            },
+                                            "waryThrough": {
+                                              "description": "敵対しなかった出目がこの値以下なら同席者を警戒する。どちらでもなければ友好的に振る舞う",
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 9007199254740991
                                             }
                                           },
                                           "required": [
