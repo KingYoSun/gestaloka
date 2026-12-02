@@ -576,7 +576,6 @@ export class PlayApplications {
     id: string,
     paymentItemId: string,
     trade?: z.infer<typeof ExchangeOffer>,
-    once = false,
   ) {
     const row = trade ? undefined : await this.#row(db, world, id),
       offer = trade ?? row?.offer;
@@ -588,13 +587,6 @@ export class PlayApplications {
     const context = this.store.context(w.id),
       prior = await this.store.receipt(w.id, request);
     if (!prior) {
-      // 会話の交換では受領要求が変わっても品物のIDを固定し、確定済みの申し出を再使用できなくする。
-      const planId = once ? derivedId(id + ":exchange") : request;
-      if (once && (await context.node(derivedId(planId + ":0:node"))))
-        return reject(
-          "EXCHANGE_NOT_AVAILABLE",
-          "この交換はすでに成立しています",
-        );
       if (
         row &&
         (row.result || (await directPlaces(context, buyer))[0] !== row.place)
@@ -616,18 +608,10 @@ export class PlayApplications {
         buyer,
         offer.paymentCount,
       );
-      const exactPayment = "paymentItemId" in offer;
-      if (
-        !payment ||
-        (exactPayment
-          ? payment.id !== offer.paymentItemId
-          : payment.seriesId !== offer.paymentSeriesId)
-      )
+      if (!payment || payment.seriesId !== offer.paymentSeriesId)
         return reject(
           "EXCHANGE_PAYMENT",
-          exactPayment
-            ? "申し出で指定された品と個数を、本人の手持ちから指定してください"
-            : "提示された系列と個数を満たす、本人の手持ちの品を指定してください",
+          "提示された系列と個数を満たす、本人の手持ちの品を指定してください",
         );
       const basis = offer.text;
       const paymentUnits = payment.count ? { count: offer.paymentCount } : {};
@@ -648,7 +632,7 @@ export class PlayApplications {
               holder: buyer,
               basis,
             },
-        item || exactPayment
+        item
           ? {
               type: "move",
               item: payment.id,
@@ -662,11 +646,11 @@ export class PlayApplications {
       try {
         if (item) await context.assertMovable(item.id);
         await context.assertMovable(payment.id);
-        const plan = await planBelongings(context, planId, w.at, ops);
+        const plan = await planBelongings(context, request, w.at, ops);
         const scope = directChangeScope(plan.changes);
         await checkBelongingCapacity(
           context,
-          planId,
+          request,
           plan.at,
           plan.changes,
           ops,
