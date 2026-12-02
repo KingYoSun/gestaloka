@@ -14753,6 +14753,10 @@ test("発言で登場した個体は、GMが説明から決めた持ち物を持
     expect(messages[0]!.content).toContain(
       "キャラクターの設定に合わせた量を持たせる",
     );
+    // 富や力がその場のふつうを上回る個体ほど、現れにくくする。
+    expect(messages[0]!.content).toContain(
+      "並外れた富や力なら成功がごくまれな範囲にする。成功の余地は残す。",
+    );
     expect(JSON.parse(String(messages[1]!.content)).currencyLabels).toEqual([
       "木札",
     ]);
