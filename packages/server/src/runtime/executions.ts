@@ -7,6 +7,8 @@ import { RuntimeStopped } from "./control.js";
 import { defineSchema } from "../schema.js";
 
 type Kind = "construction" | "scene" | "join";
+/** 予約したLLM呼び出しを精算する上限時間（ADR-116）。 */
+export const settlementLimitMs = 30 * 60_000;
 const scope = new AsyncLocalStorage<{
   kind: Kind;
   id: string;
@@ -178,5 +180,13 @@ export class RuntimeExecutions {
       metrics AS (INSERT INTO runtime_metric(at,completed,failed,latency_ms) SELECT date_trunc('minute',now()),count(*),count(*),ceil(max(extract(epoch FROM now()-started_at)*1000))::bigint FROM interrupted HAVING count(*)>0
         ON CONFLICT(at) DO UPDATE SET completed=runtime_metric.completed+excluded.completed,failed=runtime_metric.failed+excluded.failed,latency_ms=greatest(runtime_metric.latency_ms,excluded.latency_ms) RETURNING at)
       UPDATE llm_call c SET delivery='unknown' FROM interrupted i WHERE c.response_id=i.response_id AND c.state='pending' AND c.created_at>=i.started_at`);
+    // 送信は最長10分で打ち切るので、上限時間を過ぎて応答を待つ処理はない。原因を見ずに予約額で精算する。
+    // 予算には予約時に同額を計上済みで、使用額は変わらない。拒否として残し、再開は新しい呼び出しで行う。
+    await db.query(
+      `UPDATE llm_call SET state='complete',charged_nano=reserved_nano,
+        response=coalesce(response,'{}')||jsonb_build_object('error','上限時間までに精算されなかったため、予約額で精算しました','rejection','settlement-limit')
+      WHERE id IN (SELECT id FROM llm_call WHERE state='pending' AND created_at<now()-$1*interval '1 millisecond' ORDER BY created_at LIMIT 100)`,
+      [settlementLimitMs],
+    );
   }
 }
