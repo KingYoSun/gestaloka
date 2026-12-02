@@ -25899,6 +25899,7 @@ test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉�
     let context:
       | {
           readResult?: unknown;
+          history?: { entries: unknown[] };
           completedWork: {
             priorResult: string;
             changes?: { field: string; before: unknown; after: unknown }[];
@@ -25954,6 +25955,9 @@ test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉�
     mode: reply.mode,
   });
   expect(JSON.stringify(reporting.readResult)).toContain("広場");
+  // 報告でも、確認を選んだ手番と同じ会話を読める。
+  expect(reporting.history).toEqual(offered.history);
+  expect(reporting.history?.entries.length).toBeGreaterThan(0);
   const operationsWhileReporting = reporting.availableOperations.map(
     ({ name }) => name,
   );
