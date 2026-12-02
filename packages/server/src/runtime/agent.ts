@@ -130,7 +130,13 @@ export const Query = z.discriminatedUnion("kind", [
     .strict(),
   z.object({ kind: z.literal("edge"), id: z.uuid() }).strict(),
   z
-    .object({ kind: z.literal("node"), id: z.uuid(), at: Time.optional() })
+    .object({
+      kind: z.literal("node"),
+      id: z.uuid(),
+      at: Time.optional(),
+      includeStates: z.boolean().optional(),
+      omitRouteStates: z.literal(true).optional(),
+    })
     .strict(),
   z
     .object({
@@ -141,6 +147,7 @@ export const Query = z.discriminatedUnion("kind", [
       direction: z.enum(["in", "out"]),
       at: Time.optional(),
       through: Time.optional(),
+      withoutText: z.string().optional(),
     })
     .strict(),
   z
@@ -221,6 +228,10 @@ type Operation = {
   suspended: boolean;
   combined_judgment: boolean;
 };
+type QueryResults = Map<
+  string,
+  { result: unknown; dependencies: Dependency[] }
+>;
 export class OperationPaused extends Error {}
 export class SupersededWorker extends Error {}
 class CandidateRejected extends Error {}
@@ -321,10 +332,19 @@ export class WorldAgent {
     if (input.phase === "participant")
       system +=
         "\n\n" +
-        (await readFile(
-          new URL("../../../../prompts/skills/belongings.md", import.meta.url),
-          "utf8",
-        ));
+        (
+          await Promise.all(
+            ["belongings", "generation"].map((name) =>
+              readFile(
+                new URL(
+                  `../../../../prompts/skills/${name}.md`,
+                  import.meta.url,
+                ),
+                "utf8",
+              ),
+            ),
+          )
+        ).join("\n\n");
     await database.query(
       "INSERT INTO world_operation (id,run_id,commit_id,request,system_prompt,combined_judgment,dependencies) VALUES ($1,$2,$3,$4,$5,$6,$7)",
       [
@@ -426,7 +446,14 @@ export class WorldAgent {
       // 照会の回数が増えても件数が上限を超えないよう、初期文脈と直近の照会結果だけを根拠にする。
       evidence: (row.messages ?? [])
         .filter((m) => m.role === "user")
-        .map((m) => JSON.parse(m.content))
+        .map((m) => {
+          const evidence = JSON.parse(m.content);
+          if ("initialContext" in evidence) {
+            delete evidence.request;
+            delete evidence.responseSchema;
+          }
+          return evidence;
+        })
         .filter((m) => !("validationErrors" in m))
         .filter((_m, i, all) => i === 0 || i >= all.length - materialLimit),
     };
@@ -436,11 +463,28 @@ export class WorldAgent {
   async read(
     row: Pick<Operation, "request" | "dependencies">,
     requests: z.infer<typeof Query>[],
+    reusable?: QueryResults,
   ) {
     const context = this.store.context(row.request.worldId, row.dependencies);
     await context.validate();
     const results: unknown[] = [];
     for (const query of requests) {
+      const key = JSON.stringify(query);
+      const saved = reusable?.get(key);
+      if (saved) {
+        try {
+          await this.store
+            .context(row.request.worldId, saved.dependencies)
+            .validate();
+          context.dependOn(saved.dependencies);
+          results.push(saved.result);
+          continue;
+        } catch (error) {
+          if (!(error instanceof WorldConflict)) throw error;
+          reusable?.delete(key);
+        }
+      }
+      const read = reusable ? this.store.context(row.request.worldId) : context;
       const horizon = row.request.until ?? row.request.at;
       const at = "at" in query ? (query.at ?? horizon) : horizon;
       const through = "through" in query ? (query.through ?? at) : at;
@@ -452,7 +496,7 @@ export class WorldAgent {
       switch (query.kind) {
         case "observations":
           results.push(
-            await context.sceneObservations(
+            await read.sceneObservations(
               query.id,
               through,
               row.request.actionText,
@@ -462,27 +506,41 @@ export class WorldAgent {
           );
           break;
         case "edge":
-          results.push((await context.edge(query.id)) ?? null);
+          results.push((await read.edge(query.id)) ?? null);
           break;
         case "node": {
+          if (query.includeStates === false) {
+            results.push({ node: (await read.node(query.id, at)) ?? null });
+            break;
+          }
           // 多くの記録が集まる対象を照会しても、同一性と選んだ状態だけを返す。
           // 関連する状態・主体・解釈者は、relationsのページ照会で必要な分だけ取得させる。
           const states = [];
-          for (const edge of await context.relations(
+          for (const edge of await read.relations(
             query.id,
             "status",
             "out",
             at,
+            at,
+            query.omitRouteStates
+              ? {
+                  role: "content",
+                  withoutText: "route",
+                  limit: materialLimit + 1,
+                }
+              : undefined,
           ))
             if (edge.role === "content")
               states.push({
                 relation: edge,
-                node: await context.node(edge.target, at),
+                node: await read.node(edge.target, at),
               });
-          const chosen = selectStates(states),
+          const chosen = selectStates(
+              query.omitRouteStates ? states.slice(0, materialLimit) : states,
+            ),
             currentStates = [];
           for (const { relation: edge, node: script } of chosen) {
-            const about = await context.relations(
+            const about = await read.relations(
                 edge.target,
                 "status",
                 "out",
@@ -493,20 +551,24 @@ export class WorldAgent {
               targets = [];
             for (const relation of about)
               if (relation.role === "about")
-                targets.push(await context.node(relation.target, at));
+                targets.push(await read.node(relation.target, at));
             currentStates.push({ edge, script, about, targets });
           }
           results.push({
-            node: (await context.node(query.id, at)) ?? null,
-            knownAt: await context.latestTime(query.id),
+            node: (await read.node(query.id, at)) ?? null,
+            knownAt: await read.latestTime(query.id),
             currentStates,
-            omittedCurrentStates: states.length - chosen.length,
+            omittedCurrentStates:
+              states.length -
+              (query.omitRouteStates
+                ? Math.min(states.length, materialLimit)
+                : chosen.length),
           });
           break;
         }
         case "history": {
           // 新しい順に12件ずつ遡る。続きはnextをbeforeに指定する。
-          const all = await context.history(
+          const all = await read.history(
               query.id,
               query.relation,
               query.direction,
@@ -526,7 +588,7 @@ export class WorldAgent {
               query.direction === "out" ? edge.target : edge.source,
             ),
           ))
-            peers.push((await context.node(id, through)) ?? null);
+            peers.push((await read.node(id, through)) ?? null);
           results.push({
             history,
             peers,
@@ -535,13 +597,17 @@ export class WorldAgent {
           break;
         }
         case "relations": {
-          const edges = await context.relations(
+          const edges = await read.relations(
             query.id,
             query.relation,
             query.direction,
             at,
             through,
-            { after: query.after, limit: materialLimit + 1 },
+            {
+              after: query.after,
+              limit: materialLimit + 1,
+              withoutText: query.withoutText,
+            },
           );
           results.push({
             edges: edges.slice(0, materialLimit),
@@ -553,9 +619,7 @@ export class WorldAgent {
           break;
         }
         case "effects":
-          results.push(
-            await context.effects(query.id, row.request.at, through),
-          );
+          results.push(await read.effects(query.id, row.request.at, through));
           break;
         case "skill":
           results.push(
@@ -569,6 +633,15 @@ export class WorldAgent {
           );
           break;
       }
+      if (reusable) {
+        context.dependOn(read.dependencies);
+        if (reusable.size >= materialLimit * 4)
+          reusable.delete(reusable.keys().next().value!);
+        reusable.set(key, {
+          result: results.at(-1),
+          dependencies: read.dependencies,
+        });
+      }
     }
     const ids = [
       ...new Set(
@@ -581,7 +654,10 @@ export class WorldAgent {
     requests.forEach((q, index) => {
       const result = results[index];
       if (q.kind === "node" && result && typeof result === "object")
-        Object.assign(result, { controlledByPlayer: controlled.has(q.id) });
+        results[index] = {
+          ...result,
+          controlledByPlayer: controlled.has(q.id),
+        };
     });
     return {
       results,
@@ -871,17 +947,71 @@ export class WorldAgent {
     ]);
     if (request.phase === "participant") {
       const context = this.store.context(request.worldId, dependencies);
-      const initialContext = [];
-      for (const id of roots)
-        initialContext.push({
+      const places = await context.mentionedPlaces(request.actionText, 8);
+      const ids = [...new Set([...roots, ...places])];
+      const initialContext = await Promise.all(
+        ids.map(async (id) => ({
           request: { kind: "node" as const, id },
           result: { node: (await context.node(id, request.at)) ?? null },
-        });
+        })),
+      );
+      const present = new Set(
+        initialContext
+          .filter((entry) => entry.result.node)
+          .map((entry) => entry.request.id),
+      );
+      const endpoints = places.filter((id) => present.has(id));
+      const routes =
+        endpoints.length < 2
+          ? []
+          : await context.routeConnections(endpoints, endpoints, request.at);
+      const descriptions = new Map(
+        await Promise.all(
+          [...new Set(routes.map(({ routeId }) => routeId))].map(
+            async (id) =>
+              [id, (await context.node(id, request.at))?.text] as const,
+          ),
+        ),
+      );
+      const connections = routes.map(
+        ({ source, target, routeId, hasRequirements }) => ({
+          source,
+          target,
+          routeId,
+          text: descriptions.get(routeId),
+          ...(hasRequirements ? { hasRequirements } : {}),
+        }),
+      );
+      const requests = endpoints.flatMap((id) => [
+        { kind: "node" as const, id, omitRouteStates: true as const },
+        {
+          kind: "relations" as const,
+          id,
+          relation: "effect" as const,
+          direction: "in" as const,
+        },
+      ]);
+      const scoped = await this.read(
+        { request, dependencies: context.dependencies },
+        requests,
+      );
       return {
-        initialContext,
-        dependencies: context.dependencies,
+        initialContext: [
+          ...initialContext.filter(
+            ({ request }) => !endpoints.includes(request.id),
+          ),
+          ...requests.map((request, index) => ({
+            request,
+            result: scoped.results[index],
+          })),
+        ],
+        ...(connections.length ? { connections } : {}),
+        dependencies: scoped.dependencies,
         controlledActorIds: [
-          ...(await this.controlledActors(request.worldId, [...roots])),
+          ...new Set([
+            ...(await this.controlledActors(request.worldId, ids)),
+            ...scoped.controlledActorIds,
+          ]),
         ],
       };
     }
@@ -1202,6 +1332,8 @@ export class WorldAgent {
           }
         },
       );
+      const reusable: QueryResults | undefined =
+        row.request.phase === "participant" ? new Map() : undefined;
       const workflow = entrypoint(
         { name: "world-operation", checkpointer: this.checkpointer },
         async () => {
@@ -1225,6 +1357,9 @@ export class WorldAgent {
                     content: JSON.stringify({
                       request: row.request,
                       initialContext: seed.initialContext,
+                      ...("connections" in seed
+                        ? { connections: seed.connections }
+                        : {}),
                       controlledActorIds: seed.controlledActorIds,
                       responseSchema: z.toJSONSchema(Decision, {
                         io: "input",
@@ -1359,7 +1494,11 @@ export class WorldAgent {
               }
               try {
                 if (decision.type === "query") {
-                  const output = await this.read(row, decision.requests);
+                  const output = await this.read(
+                    row,
+                    decision.requests,
+                    reusable,
+                  );
                   row.dependencies = output.dependencies;
                   row.messages.push({
                     role: "user",

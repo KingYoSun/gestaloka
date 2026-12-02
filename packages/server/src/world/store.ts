@@ -1531,17 +1531,9 @@ export class WorldContext {
     });
   }
   async routesBetween(from: string, to: string) {
-    return this.#read(relationKey(from, "status", "out"), async (tx) => {
-      const { records } = await tx.run(
-        `MATCH (:WorldNode {worldId:$world,id:$from})-[r:status {role:'content'}]->(s)
-         MATCH (s)-[a:status {role:'about'}]->(:WorldNode {worldId:$world,id:$to})
-         WHERE r.validTo IS NULL AND r.data CONTAINS '"text":"route"'
-           AND a.validTo IS NULL AND NOT a.data CONTAINS '"text":"route-requires"'
-         RETURN DISTINCT s.id AS id`,
-        { world: this.worldId, from, to },
-      );
-      return records.map((r) => r.get("id") as string);
-    });
+    return (await this.routeConnections([from], [to])).map(
+      ({ routeId }) => routeId,
+    );
   }
   // 行き来の記述で結ばれた既知の場所。読み取りを件数に比例させないよう、問い合わせで8件に絞る。
   async routeNeighbors(id: string, to?: string) {
@@ -1573,6 +1565,87 @@ export class WorldContext {
       { world: this.worldId, text: '"text":' + JSON.stringify(label) },
     );
     return records.map((row) => row.get("id") as string);
+  }
+
+  async mentionedPlaces(text: string, limit: number) {
+    const labels = new Set<string>();
+    for (const phrase of text
+      .slice(0, 1600)
+      .replace(/[「」『』]/g, "")
+      .split(/[。！？、，,.!?\n]/)) {
+      const words = [...experienceWords.segment(phrase)].filter(
+        (word) => word.isWordLike,
+      );
+      for (const [start, word] of words.entries())
+        for (const end of words.slice(start, start + 6)) {
+          const label = phrase.slice(
+            word.index,
+            end.index + end.segment.length,
+          );
+          if (label.length >= 2) labels.add(label);
+        }
+    }
+    if (!labels.size) return [];
+    const { records } = await this.driver.executeQuery(
+      `UNWIND $labels AS label
+       CALL (label) {
+         WITH '"text":' + label AS name
+         MATCH (n:WorldNode) USING TEXT INDEX n:WorldNode(data)
+         WHERE n.worldId=$world AND n.kind='existence' AND n.data CONTAINS name
+           AND (n.fixedPlace OR EXISTS {
+             MATCH (n)-[r:status {role:'content'}]->(:WorldNode)
+             WHERE r.validTo IS NULL AND r.data CONTAINS '"text":"route"'
+           })
+         RETURN n.id AS id LIMIT 2
+       }
+       RETURN id, max(size(label)) AS specificity ORDER BY specificity DESC, id LIMIT $limit`,
+      {
+        world: this.worldId,
+        labels: [...labels].map((label) => JSON.stringify(label)),
+        limit: int(limit),
+      },
+    );
+    return records.map((row) => row.get("id") as string);
+  }
+
+  async routeConnections(
+    sources: readonly string[],
+    targets: readonly string[],
+    at?: number,
+  ) {
+    return this.#readMany(
+      sources.map((id) =>
+        at === undefined ? relationKey(id, "status", "out") : `source:${id}`,
+      ),
+      async (tx) => {
+        const { records } = await tx.run(
+          `UNWIND $sources AS source
+         UNWIND $targets AS target
+         WITH source,target WHERE $at IS NULL OR source<>target
+         MATCH (:WorldNode {worldId:$world,id:source})-[c:status {role:'content'}]->(s:WorldNode)
+           -[a:status {role:'about'}]->(:WorldNode {worldId:$world,id:target})
+         WHERE c.data CONTAINS '"text":"route"' AND NOT a.data CONTAINS '"text":"route-requires"'
+           AND all(r IN [c,a] WHERE ($at IS NULL AND r.validTo IS NULL)
+              OR (r.validFrom <= $at AND (r.validTo IS NULL OR $at < r.validTo)))
+         RETURN DISTINCT source,target,s.id AS script, ${
+           at === undefined
+             ? "false AS hasRequirements"
+             : `EXISTS {
+               MATCH (s)-[r:status {role:'about'}]->()
+               WHERE r.data CONTAINS '"text":"route-requires"'
+                 AND r.validFrom <= $at AND (r.validTo IS NULL OR $at < r.validTo)
+             } AS hasRequirements ORDER BY source,target,script LIMIT 12`
+         }`,
+          { world: this.worldId, sources, targets, at: at ?? null },
+        );
+        return records.map((r) => ({
+          source: r.get("source") as string,
+          target: r.get("target") as string,
+          routeId: r.get("script") as string,
+          hasRequirements: r.get("hasRequirements") as boolean,
+        }));
+      },
+    );
   }
   // 場所の説明が part-of で指す親。説明や about の変更は source キーを更新する。
   async partParents(id: string, at: number) {
@@ -1674,7 +1747,12 @@ export class WorldContext {
     direction: Direction,
     at: number,
     through: number = at,
-    page?: { after?: string | undefined; limit: number },
+    page?: {
+      after?: string | undefined;
+      limit: number;
+      withoutText?: string | undefined;
+      role?: WorldEdge["role"];
+    },
   ): Promise<WorldEdge[]> {
     z.uuid().parse(id);
     RelationKind.parse(kind);
@@ -1690,6 +1768,7 @@ export class WorldContext {
           `MATCH (n:WorldNode {worldId: $worldId, id: $id})
         MATCH ${pattern} WHERE r.worldId = $worldId AND r.validFrom <= $through
         AND (r.validTo IS NULL OR $at < r.validTo) AND ($after IS NULL OR r.id>$after)
+        AND ($role IS NULL OR r.role=$role) AND ($withoutText IS NULL OR NOT r.data CONTAINS $withoutText)
         RETURN r.data AS data ORDER BY r.id ${page ? "LIMIT $limit" : ""}`,
           {
             worldId: this.worldId,
@@ -1697,6 +1776,11 @@ export class WorldContext {
             at,
             through,
             after: page?.after ?? null,
+            role: page?.role ?? null,
+            withoutText:
+              page?.withoutText === undefined
+                ? null
+                : '"text":' + JSON.stringify(page.withoutText),
             limit: int(page?.limit ?? 51),
           },
         );
@@ -1713,7 +1797,9 @@ export class WorldContext {
       (e) =>
         e.period.from <= through &&
         (e.period.until === undefined || at < e.period.until) &&
-        (!page?.after || e.id > page.after),
+        (!page?.after || e.id > page.after) &&
+        (!page?.role || e.role === page.role) &&
+        (page?.withoutText === undefined || e.text !== page.withoutText),
       (a, b) => a.id.localeCompare(b.id),
       page?.limit,
     );

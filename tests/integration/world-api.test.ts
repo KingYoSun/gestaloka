@@ -1337,6 +1337,10 @@ test("2人の参加要求から別の人物を生成し、他人の操作対象�
       const input = JSON.parse(fixtureBody(options).messages[1].content);
       const request = input.commitReview?.request ?? input.request;
       expect(request.participantCriteria).toEqual(participantCriteria);
+      if (input.commitReview)
+        expect(input.commitReview.evidence[0]).not.toHaveProperty(
+          "responseSchema",
+        );
       if (!input.commitReview || firstCandidate) return result;
       firstCandidate = input.commitReview.candidate.newParticipantId;
       const data = await result.json();
