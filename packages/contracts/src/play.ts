@@ -1047,6 +1047,21 @@ const ReceiptRequest = z.object({
   senderName: z.string().optional(),
   deadline: z.iso.datetime(),
 });
+// 同席の受領を読む経路が共通で返す形。本文・内容・変更は当事者にだけ返す。
+export const ReceiptView = ReceiptRequest.extend({
+  recipients: z.array(z.uuid()),
+  awaitingYou: z.boolean(),
+  progress: z
+    .object({
+      approved: z.number().int(),
+      declined: z.number().int(),
+      pending: z.number().int(),
+    })
+    .optional(),
+  text: z.string().optional(),
+  preview: z.array(z.string()).optional(),
+  changes: Change.optional(),
+});
 export const WaitingContextStatus = WaitingStatus.extend({
   context: z
     .object({
@@ -1056,13 +1071,7 @@ export const WaitingContextStatus = WaitingStatus.extend({
       recent: z.array(TransitionRecord).max(3),
       observations: z.array(z.string()).optional(),
       stealth: z.object({ placeId: z.uuid(), place: z.string() }).optional(),
-      receiving: ReceiptRequest.extend({
-        text: z.string(),
-        changes: Change,
-      }).optional(),
-      receiptRequest: ReceiptRequest.extend({
-        memoTexts: z.array(z.string()).min(1),
-      }).optional(),
+      receiving: ReceiptView.optional(),
       receiptResult: ReceiptResult.optional(),
     })
     .optional(),

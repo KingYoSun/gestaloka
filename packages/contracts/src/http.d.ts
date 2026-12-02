@@ -5992,8 +5992,16 @@ export interface paths {
                                     senderName?: string;
                                     /** Format: date-time */
                                     deadline: string;
-                                    text: string;
-                                    changes: {
+                                    recipients: string[];
+                                    awaitingYou: boolean;
+                                    progress?: {
+                                        approved: number;
+                                        declined: number;
+                                        pending: number;
+                                    };
+                                    text?: string;
+                                    preview?: string[];
+                                    changes?: {
                                         nodes: ({
                                             /** Format: uuid */
                                             id: string;
@@ -6460,16 +6468,6 @@ export interface paths {
                                         }[];
                                         endEdges: string[];
                                     };
-                                };
-                                receiptRequest?: {
-                                    /** Format: uuid */
-                                    applicationId: string;
-                                    /** Format: uuid */
-                                    senderId: string;
-                                    senderName?: string;
-                                    /** Format: date-time */
-                                    deadline: string;
-                                    memoTexts: string[];
                                 };
                                 receiptResult?: {
                                     /** Format: uuid */
