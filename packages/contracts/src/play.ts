@@ -164,6 +164,12 @@ export const BelongingOp = z.discriminatedUnion("type", [
       type: z.literal("consume"),
       id,
       count: count.optional().describe("減らす個数。省くと全部"),
+      onSelf: z
+        .boolean()
+        .optional()
+        .describe(
+          "食べる・飲むなど、消費した物品を本人に作用させる。作用しない物品なら申請を断り、物品は減らない",
+        ),
     })
     .strict()
     .describe("消費・消失した物品、または失った技能を除く"),

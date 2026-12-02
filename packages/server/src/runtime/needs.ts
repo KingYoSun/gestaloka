@@ -83,7 +83,7 @@ function addMarked(
 
 export type StateEffect = {
   actorId: string;
-  change: "started" | "ended";
+  change: "started" | "ended" | "satisfied";
   text: string;
   release?: string;
   turns?: number;
@@ -114,6 +114,17 @@ export async function stateEffects(
       effects.push({ actorId: edge.source, change: "ended", text: ended });
   }
   for (const edge of changes.edges) {
+    // 満たした記録は本人の状態に出さないが、満たしたことと戻した量は伝える。
+    if (persons.includes(edge.source) && edge.text?.startsWith("satisfied:")) {
+      const node = changes.nodes.find((node) => node.id === edge.target);
+      if (node?.kind === "script")
+        effects.push({
+          actorId: edge.source,
+          change: "satisfied",
+          text: node.text,
+        });
+      continue;
+    }
     const started = await text(edge as WorldEdge);
     if (started)
       effects.push({
@@ -130,12 +141,14 @@ export async function stateEffects(
 export const stateEffectText = (effect: StateEffect, name: string) =>
   effect.change === "ended"
     ? name + "の状態「" + effect.text + "」が終わりました。"
-    : name +
-      "に状態「" +
-      effect.text +
-      "」が発生しました" +
-      (effect.release ? "（解除の条件: " + effect.release + "）" : "") +
-      "。";
+    : effect.change === "satisfied"
+      ? name + "は" + effect.text
+      : name +
+        "に状態「" +
+        effect.text +
+        "」が発生しました" +
+        (effect.release ? "（解除の条件: " + effect.release + "）" : "") +
+        "。";
 
 // 現れた個体に、欲求ごとに一度だけ抽選して状態を付ける。
 export function rollAppearanceNeeds(
@@ -159,7 +172,17 @@ export function rollAppearanceNeeds(
       );
 }
 
-// 本人が消費した物品の効果を、同じ差分に加える。
+// 物品が欲求のカウンタを戻す手番数。満たさない欲求は0。
+const restoreTurns = (use: ItemUse, need: Need) =>
+  use.satisfies.includes(need.id)
+    ? Math.min(need.turns, use.restore?.[need.id] ?? need.turns)
+    : 0;
+// 消費した本人に何か作用するか。
+export const itemActs = (use: ItemUse, needs: readonly Need[]) =>
+  !!use.buff || needs.some((need) => restoreTurns(use, need) > 0);
+
+// 本人が消費した物品の効果を、同じ差分に加える。remaining は欲求のカウンタを持つ人物の今の残りで、
+// 戻した後の値に書き換える。満たした記録の turns に戻した後の値を持たせ、次に数えるときに使う。
 export async function applyItemUse(
   context: WorldContext,
   changes: Change,
@@ -168,20 +191,27 @@ export async function applyItemUse(
   at: number,
   use: ItemUse,
   needs: readonly Need[],
+  remaining?: Map<string, number>,
 ) {
   for (const need of needs) {
-    if (!use.satisfies.includes(need.id)) continue;
+    const turns = restoreTurns(use, need);
+    if (!turns) continue;
     for (const mark of [needMark(need.id), satisfiedMark(need.id)])
       for (const edge of await context.marked(person, "status", mark))
         if (!changes.endEdges.includes(edge.id)) changes.endEdges.push(edge.id);
+    const before = remaining?.get(need.id) ?? need.turns;
+    const after = Math.min(need.turns, before + turns);
+    remaining?.set(need.id, after);
     addMarked(
       changes,
       `${key}:satisfied:${need.id}`,
       person,
       at,
       satisfiedMark(need.id),
-      `${need.label}を満たした。`,
-      { hidden: true },
+      remaining
+        ? `「${need.label}」を満たした（+${after - before}、残り${after}/${need.turns}）。`
+        : `「${need.label}」を満たした。`,
+      { hidden: true, turns: after },
     );
   }
   if (use.buff)
@@ -334,14 +364,24 @@ async function needStates(
   for (const need of needs) {
     const row = rows.get(need.id);
     const remaining = Math.min(row?.remaining ?? need.turns, need.turns);
-    const seen = [...(await ids(satisfiedMark(need.id))), ...respawn].join();
+    const counted = (row?.seen ?? "").split(",");
+    const satisfied = await context.marked(
+      actor,
+      "status",
+      satisfiedMark(need.id),
+    );
+    const seen = [...satisfied.map((edge) => edge.id), ...respawn].join();
     if ((await ids(needMark(need.id))).length) {
       states.set(need.id, { remaining, active: true, reset: false, seen });
       continue;
     }
     const reset = !!row?.active || seen !== (row?.seen ?? "");
+    // まだ数えていない消費は、満たした記録が持つ戻した後の値にする。復帰と、値のない旧い記録は最大値。
+    const meal = respawn.some((id) => !counted.includes(id))
+      ? undefined
+      : satisfied.find((edge) => !counted.includes(edge.id))?.turns;
     states.set(need.id, {
-      remaining: reset ? need.turns : remaining,
+      remaining: reset ? Math.min(meal ?? need.turns, need.turns) : remaining,
       active: false,
       reset,
       seen,

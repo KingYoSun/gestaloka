@@ -9080,6 +9080,10 @@
                                           "minimum": 0,
                                           "exclusiveMinimum": true,
                                           "maximum": 9007199254740991
+                                        },
+                                        "onSelf": {
+                                          "description": "食べる・飲むなど、消費した物品を本人に作用させる。作用しない物品なら申請を断り、物品は減らない",
+                                          "type": "boolean"
                                         }
                                       },
                                       "required": [
@@ -13112,6 +13116,10 @@
                                           "minimum": 0,
                                           "exclusiveMinimum": true,
                                           "maximum": 9007199254740991
+                                        },
+                                        "onSelf": {
+                                          "description": "食べる・飲むなど、消費した物品を本人に作用させる。作用しない物品なら申請を断り、物品は減らない",
+                                          "type": "boolean"
                                         }
                                       },
                                       "required": [
@@ -17189,6 +17197,15 @@
                                                 },
                                                 "description": "満たす欲求のID"
                                               },
+                                              "restore": {
+                                                "description": "満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る",
+                                                "type": "object",
+                                                "additionalProperties": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 100000
+                                                }
+                                              },
                                               "buff": {
                                                 "type": "object",
                                                 "properties": {
@@ -18083,6 +18100,15 @@
                                                   "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                                 },
                                                 "description": "満たす欲求のID"
+                                              },
+                                              "restore": {
+                                                "description": "満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る",
+                                                "type": "object",
+                                                "additionalProperties": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 100000
+                                                }
                                               },
                                               "buff": {
                                                 "type": "object",
@@ -26597,6 +26623,15 @@
                                               },
                                               "description": "満たす欲求のID"
                                             },
+                                            "restore": {
+                                              "description": "満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る",
+                                              "type": "object",
+                                              "additionalProperties": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 100000
+                                              }
+                                            },
                                             "buff": {
                                               "type": "object",
                                               "properties": {
@@ -27491,6 +27526,15 @@
                                                 "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                               },
                                               "description": "満たす欲求のID"
+                                            },
+                                            "restore": {
+                                              "description": "満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る",
+                                              "type": "object",
+                                              "additionalProperties": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 100000
+                                              }
                                             },
                                             "buff": {
                                               "type": "object",
