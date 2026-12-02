@@ -65,6 +65,12 @@ test("その判定で触れてよい対象でない操作は捨てる", () => {
     { op: "revise", id: node, text: "決めた本文" },
     { op: "revise", id: storage, limitSlots: 12 },
   ]);
+  // 成功時に変更できる相手の状態も、本人の使い切りの補助にはできない。
+  const aids: GmOp[] = [
+    { op: "end", id: state, when: "used" },
+    { op: "end", id: other, when: "success" },
+  ];
+  expect(scopeOps(aids, { aids: [state], states: [other] })).toEqual([aids[0]]);
   expect(scopeOps(ops, {})).toEqual([]);
   expect(scopeOps(undefined, { states: [state] })).toEqual([]);
 });

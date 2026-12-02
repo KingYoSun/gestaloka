@@ -265,6 +265,8 @@ import {
 import {
   GmOp,
   StateText,
+  aidPrompt,
+  usedAids,
   consumeOp,
   consumed,
   opsPrompt,
@@ -847,7 +849,11 @@ type Decided = {
   blueprint?: BlueprintJudgement;
   companion?: CompanionJudgement;
   promotion?: Awaited<ReturnType<BotPlay["preparePromotion"]>>;
-  appearing?: { success: boolean };
+  appearing?: {
+    success: boolean;
+    setting?: SavedDice | undefined;
+    repeated?: boolean;
+  };
   belongings?: Extract<SavedOp, { op: "create" }>[];
   currencies?: Omit<InstantProfile["items"][number], "count">[];
   seeking?: { dependencies: Dependency[]; results: SeekResult[] };
@@ -1315,7 +1321,7 @@ const performedActionPrompt =
   "ダイス設定を返すときは、成功したとき実際に成立する行為を、対象や使った物が分かる一文（240字以内）でperformedに返す。成功時に認める範囲だけを書く。消費を書く場合は、変更に含まれる消費か、今回消費すると判定した物を記す。申請者が主張する過去や、今回の結果として認めない効果を含めない。";
 const observationPrompt =
   "指定されたobserverIdの人物がtargetIdの対象を、申請文textの方法で調べる。JSON {successThrough:整数,thresholdBasis:根拠の一文,observation:文字列,ops?:[]} を返す。" +
-  'observerIdの人物のstatesでrelationIdが付いたもののうち、この観察で使い切る・働き終えて消える状態があれば、その状態ごとにopsへ{op:"end",id:そのrelationId}を加える。成功したときだけ終わる。該当がなければopsを省く。' +
+  "この観察の補助を使う本人はobserverId。" +
   "observationは、ダイスが成功して観察を終えた場面で、観察者が何を知覚したかをそのままプレイヤーへ伝える本文。観察者が実際に見分けた特徴や手がかりを、既に起きたこととして1200文字以内で書く。" +
   "既存の記録に結果がなくても、世界の記録と両立し、その場と方法で知覚できる具体的な特徴は今回の観察結果として定める。条件ごとの一般論、調べ方の説明、申請文の言い換えで結果を代用しない。" +
   "観察対象に関わる資料でexperiencedByがobserverIdと一致するものは、本人がすでに知る経緯。今回の手がかりの解釈に関わるときは、その経緯と今初めて見分けた特徴を書き分ける。" +
@@ -4015,18 +4021,18 @@ export class BotPlay {
           ? await this.#facts(
               context,
               participants,
-              subjects,
+              [actorId, ...subjects],
               previous ? [previous.id] : [],
               judgment,
             )
           : victim
             ? npc
               ? []
-              : await this.#facts(context, [actorId])
+              : await this.#facts(context, [actorId], [actorId])
             : await this.#facts(
                 context,
-                [effect.targetId],
-                subjects,
+                [actorId, effect.targetId],
+                [actorId, ...subjects],
                 previous ? [previous.id] : [],
               );
         const materials = victim
@@ -4169,6 +4175,8 @@ export class BotPlay {
           success: saved.roll <= saved.setting.successThrough,
           ...(saved.fumble ? { fumble: saved.fumble } : {}),
         };
+        if (!outcome.success)
+          await this.#settleAids(context, at, changes, actorId, saved.setting);
         if (!npc) addFumble(changes, request, actorId, at, outcome);
         if (outcome.success) {
           performed = saved.performed;
@@ -4196,14 +4204,14 @@ export class BotPlay {
             saved.setting,
             {
               actor: actorId,
-              ...(subjects.length ? { subjects } : {}),
+              subjects: [actorId, ...subjects],
               skip: (op) =>
                 op.target === effect.targetId &&
                 (op.mark === undefined || fatal.includes(op.target)),
             },
           );
           endedState = !!saved.setting.ops?.some(
-            (op) => op.op === "end" && op.label === undefined,
+            (op) => op.op === "end" && !op.when && op.label === undefined,
           );
         }
         if (subjects.length && outcome.success) {
@@ -7455,14 +7463,76 @@ export class BotPlay {
     world: string,
     context: WorldContext,
     request: string,
-    action: unknown,
+    action: { actor: string } & Record<string, unknown>,
     people: string[],
     places: string[],
     checks: { key: string; actorId: string }[],
+    ended: readonly string[] = [],
   ) {
     if (!checks.length) return {};
     const { pool } = await readDicePolicy(this.pool, world);
-    const witness = z.strictObject(diceFields(pool));
+    const materials = await Promise.all(
+      [
+        ...new Set([
+          ...people,
+          ...places,
+          ...checks.map((check) => check.actorId),
+        ]),
+      ].map(async (actorId) => {
+        const current = (kind: "status" | "has") =>
+          context.relations(
+            actorId,
+            kind,
+            "out",
+            kind === "status" ? this.now().getTime() : latest,
+            latest,
+            {
+              limit: 32,
+            },
+          );
+        const [node, states, belongings] = await Promise.all([
+          context.node(actorId),
+          current("status"),
+          current("has"),
+        ]);
+        const describe = async (edge: (typeof states)[number]) => {
+          const node = await context.node(edge.target);
+          return {
+            role: edge.role,
+            ...(edge.kind === "status" ? { since: edge.period.from } : {}),
+            node,
+            ...(actorId === action.actor && editableStatus(edge, node)
+              ? { relationId: edge.id }
+              : {}),
+          };
+        };
+        return {
+          node,
+          states: await Promise.all(
+            states
+              .filter(
+                (edge) => edge.role === "content" && !ended.includes(edge.id),
+              )
+              .map(describe),
+          ),
+          belongings: await Promise.all(
+            belongings
+              .filter((edge) => !edge.role || edge.role === "skill")
+              .map(describe),
+          ),
+        };
+      }),
+    );
+    const aids = stateRelations(
+      materials
+        .filter((f) => f.node)
+        .map((f) => ({ node: f.node!, states: f.states })),
+      [action.actor],
+    );
+    const witness = z.strictObject({
+      ...diceFields(pool),
+      ops: z.array(GmOp).optional(),
+    });
     const read = (raw: string) => {
       const settings = z.record(z.string(), witness).parse(parseOutput(raw));
       if (
@@ -7470,6 +7540,13 @@ export class BotPlay {
         checks.some(({ key }) => !settings[key])
       )
         throw new Error("指定された判定キーすべてにダイス設定を返してください");
+      for (const [key, value] of Object.entries(settings)) {
+        const ops = scopeOps(value.ops, {
+          aids: key === "action" || key.startsWith("seek:") ? aids : [],
+        });
+        if (ops.length) value.ops = ops;
+        else delete value.ops;
+      }
       return settings;
     };
     const response = await this.#ask(
@@ -7481,7 +7558,10 @@ export class BotPlay {
           content:
             "隠密行動のダイス設定をJSONオブジェクトで返す。checksのkeyをキーとし、各値は{successThrough,thresholdBasis}。合計が目標値以下なら、actionは行為成功、departureとarrivalは目撃、attemptは試みの発見、seekは捜索成功。行為の成否と各人物の発見確率は独立に設定する。指定された現在の材料だけで判断し、出目や物語は返さない。" +
             dicePrompt(pool) +
-            diceStatePrompt,
+            diceStatePrompt +
+            (aids.length
+              ? "actionとseekはaction.actor本人の判定。" + aidPrompt
+              : ""),
         },
         {
           role: "user",
@@ -7489,52 +7569,7 @@ export class BotPlay {
             action,
             places,
             checks,
-            materials: await Promise.all(
-              [
-                ...new Set([
-                  ...people,
-                  ...places,
-                  ...checks.map((check) => check.actorId),
-                ]),
-              ].map(async (actorId) => {
-                const current = (kind: "status" | "has") =>
-                  context.relations(
-                    actorId,
-                    kind,
-                    "out",
-                    kind === "status" ? this.now().getTime() : latest,
-                    latest,
-                    {
-                      limit: 32,
-                    },
-                  );
-                const [node, states, belongings] = await Promise.all([
-                  context.node(actorId),
-                  current("status"),
-                  current("has"),
-                ]);
-                const describe = async (edge: (typeof states)[number]) => ({
-                  role: edge.role,
-                  ...(edge.kind === "status"
-                    ? { since: edge.period.from }
-                    : {}),
-                  node: await context.node(edge.target),
-                });
-                return {
-                  node,
-                  states: await Promise.all(
-                    states
-                      .filter((edge) => edge.role === "content")
-                      .map(describe),
-                  ),
-                  belongings: await Promise.all(
-                    belongings
-                      .filter((edge) => !edge.role || edge.role === "skill")
-                      .map(describe),
-                  ),
-                };
-              }),
-            ),
+            materials: materials,
           }),
         },
       ],
@@ -7703,23 +7738,47 @@ export class BotPlay {
     const checks = candidates
       .filter((row) => row.found === null)
       .map((row) => ({ key: "seek:" + row.actor_id, actorId: row.actor_id }));
-    const settings = await this.#stealthDice(
-      world,
-      context,
-      request,
-      { actor, kind: "seek" },
-      [actor],
-      [place],
-      checks,
-    );
-    const results: SeekResult[] = candidates.map((row) => ({
-      actorId: row.actor_id,
-      stayId: row.id,
-      found: row.found,
-      ...(row.found === null
-        ? { setting: settings["seek:" + row.actor_id]! }
-        : {}),
-    }));
+    const ended: string[] = [];
+    const judge = (remaining: typeof checks) =>
+      this.#stealthDice(
+        world,
+        context,
+        request,
+        { actor, kind: "seek" },
+        [actor],
+        [place],
+        remaining,
+        ended,
+      );
+    let settings = await judge(checks);
+    const results: SeekResult[] = [];
+    for (const row of candidates) {
+      const result: SeekResult = {
+        actorId: row.actor_id,
+        stayId: row.id,
+        found: row.found,
+      };
+      results.push(result);
+      if (row.found !== null) continue;
+      const key = "seek:" + row.actor_id;
+      const setting = settings[key]!;
+      result.setting = setting;
+      if (!setting.ops?.length) continue;
+      const die = await this.#roll(
+        derivedId(`${session.id}:${session.data.number}:seek:${row.id}`),
+        setting,
+      );
+      const spent = usedAids(
+        die.setting.ops,
+        die.roll <= die.setting.successThrough,
+      );
+      if (spent.length) {
+        ended.push(...spent);
+        settings = await judge(
+          checks.slice(checks.findIndex((c) => c.key === key) + 1),
+        );
+      }
+    }
     return { context, results };
   }
   async #hidden(db: Db, world: string, context: WorldContext, actor: string) {
@@ -10057,6 +10116,89 @@ export class BotPlay {
       number,
       Partial<Pick<CreationRoll, FactorField>>
     >();
+    const rolls: Result[] = [];
+    const used = new Map<string, number>();
+    const ended = new Set<string>();
+    // 申請順に出目を決める。全案の判定がそろうまで、出目・履歴・SPは確定しない。
+    const draw = (i: number): Result => {
+      const refusal = refusals.get(i);
+      if (refusal) {
+        return refusal;
+      }
+      if (overBudget.has(i)) {
+        return { success: false, reason: judgmentMaterialLimit };
+      }
+      if (full(i)) {
+        return { success: false, reason: "SKILL_CAPACITY_EXCEEDED" };
+      }
+      const old = repeated[i] ?? applied.get(i);
+      if (old) {
+        return old;
+      }
+      const setting = settings.get(i)!;
+      const labels = unresolved.get(i);
+      if (labels) {
+        return {
+          success: false,
+          reason: "MATERIAL_ID_REQUIRED",
+          ...(labels.size > 0 && {
+            unresolvedMaterialLabels: [...labels.keys()],
+            missingMaterialLabels: [...labels]
+              .filter(([, count]) => count === 0)
+              .map(([label]) => label),
+          }),
+        };
+      }
+      const short =
+        shortages.get(i) ??
+        consumed(setting.ops).flatMap(({ id, label, count = 1 }) => {
+          const available = Math.max(
+            0,
+            (stock.get(id)?.count ?? 1) - (used.get(id) ?? 0),
+          );
+          return count > available
+            ? [{ id, ...(label && { label }), required: count, available }]
+            : [];
+        });
+      if (short.length) {
+        return {
+          success: false,
+          reason: "MATERIAL_SHORTAGE",
+          materialShortages: short,
+        };
+      }
+
+      const roll = rollDice(setting);
+      const success = roll <= setting.successThrough;
+      const performed = success && performedActions.get(i);
+      return {
+        roll,
+        setting,
+        success,
+        ...factorsByProposal.get(i),
+        ...(performed && { performed }),
+      };
+    };
+    const drawThrough = (last: number) => {
+      while (rolls.length <= last) {
+        const i = rolls.length,
+          result = draw(i);
+        rolls.push(result);
+        if (result.success) applySlots(i);
+        if (!("setting" in result) || !result.setting || result.repeated)
+          continue;
+        for (const op of result.setting.ops ?? [])
+          if (
+            op.op === "end" &&
+            !op.label &&
+            (result.success || op.when === "used")
+          )
+            ended.add(op.id);
+        if (result.success)
+          for (const c of consumed(result.setting.ops))
+            used.set(c.id, (used.get(c.id) ?? 0) + (c.count ?? 1));
+      }
+    };
     if (fresh.length) {
       const factClaim = fresh.map((p) =>
         batch ? undefined : selfStateClaim(actor, p.changes),
@@ -10339,12 +10481,45 @@ export class BotPlay {
             [
               ...reviews.flatMap((r) => r.subjects),
               ...(work ? await currentPlaces() : []),
-              ...(observe ? [observe.observerId ?? actor] : []),
+              observe?.observerId ?? actor,
             ],
             reviews.flatMap((r) => r.scripts),
             judgment,
           );
       // 送信時だけ使い、再送の呼出しIDと保存する元入力には含めない。
+      const supportingStates = ending
+        ? await (async () => {
+            const at = this.now().getTime();
+            const scoped = await context.scopedJudgmentEdges(
+              [actor],
+              "status",
+              judgmentQueries(fresh[0]!.text),
+              at,
+              [actor],
+            );
+            const candidates =
+              scoped?.edges.get(actor) ??
+              (await context.relations(actor, "status", "out", at, latest, {
+                limit: 32,
+              }));
+            return (
+              await Promise.all(
+                candidates
+                  .filter(
+                    (e) =>
+                      e.role === "content" &&
+                      !reviews[0]!.requestedEnds.includes(e.id),
+                  )
+                  .map(async (edge) => {
+                    const node = await context.node(edge.target);
+                    return editableStatus(edge, node) && node
+                      ? [{ relationId: edge.id, text: node.text }]
+                      : [];
+                  }),
+              )
+            ).flat();
+          })()
+        : [];
       const storagePlace =
         !explore &&
         !waitMinutes &&
@@ -10409,6 +10584,8 @@ export class BotPlay {
             },
           )
         : fresh.map(() => nodes);
+      const sequential =
+        batch && packets.some((p) => p && stateRelations(p, [actor]).length);
       const groups = new Map<
         string,
         { indexes: number[]; nodes: typeof nodes; filtered: boolean }
@@ -10488,7 +10665,7 @@ export class BotPlay {
         );
         if (prior) {
           repeated[proposal.index] = prior;
-          continue;
+          if (!sequential) continue;
         }
         const claim = factClaim[i];
         const model = this.construction.agent.model;
@@ -10533,7 +10710,9 @@ export class BotPlay {
             }
           }
         }
-        const key = JSON.stringify([filtered.has(i), packet]);
+        const key = sequential
+          ? String(i)
+          : JSON.stringify([filtered.has(i), packet]);
         const group = groups.get(key);
         if (group) group.indexes.push(i);
         else
@@ -10552,6 +10731,8 @@ export class BotPlay {
       if (endStateTargetId) await context.validate();
       const { pool } = policy;
       const criteria =
+        aidPrompt +
+        "\n" +
         (explore ? policy.explore : policy.criteria) +
         "\n" +
         dicePrompt(pool, !!explore) +
@@ -10576,7 +10757,51 @@ export class BotPlay {
       const named: string[] = [];
       let same: string | undefined;
       for (const group of groups.values()) {
-        const { indexes, nodes: selectedNodes } = group;
+        const { indexes } = group;
+        const i = indexes[0]!;
+        if (sequential) drawThrough(fresh[i]!.index - 1);
+        const selectedNodes = group.nodes.map((fact) => {
+          if (!ended.size || fact.node.id !== actor) return fact;
+          return {
+            ...fact,
+            states: fact.states.filter(
+              (state) => !state.relationId || !ended.has(state.relationId),
+            ),
+          };
+        });
+        if (
+          sequential &&
+          ended.size &&
+          selectedNodes.some(
+            (fact, n) => fact.states.length !== group.nodes[n]!.states.length,
+          )
+        ) {
+          const attempt = attempts.get(fresh[i]!.index)!;
+          attempt.facts.splice(
+            1,
+            group.nodes.length,
+            ...stripJudgmentPreview(selectedNodes),
+          );
+          repeated[fresh[i]!.index] = await this.#repeatedCreation(
+            world,
+            actor,
+            keys[fresh[i]!.index]!,
+            attempt,
+            experience.get(actor)?.[0]?.origin,
+            factorField(fresh[i]!.operations),
+          );
+          if (!repeated[fresh[i]!.index] && !reserved.includes(fresh[i]!)) {
+            reserved.push(fresh[i]!);
+            await this.#reserveSp(
+              world,
+              actor,
+              user,
+              requestId,
+              cost(reserved),
+            );
+          }
+        }
+        if (sequential && repeated[fresh[i]!.index]) continue;
         const labels = judgment ? judgmentLabels(selectedNodes) : undefined;
         const selectedMaterial = indexes.map((i) => proposalFor(i, labels));
         const selectedLearners = learnersOf(selectedMaterial);
@@ -10607,6 +10832,9 @@ export class BotPlay {
               .map(({ id }) => id);
           const learned = changes.edges.filter((e) => e.role === "skill");
           return {
+            aids: ending
+              ? supportingStates.map((s) => s.relationId)
+              : stateRelations(selectedNodes, [observe?.observerId ?? actor]),
             items: directConsumable,
             states:
               previousState === undefined
@@ -10730,14 +10958,21 @@ export class BotPlay {
               const refusal = PolicyRefusal.safeParse(rawValue);
               if (refusal.success) return refusal.data;
             }
-            if (endStateTargetId)
+            if (endStateTargetId) {
+              const { ops, ...setting } = z
+                .object({ ...fields, ops: z.array(GmOp).optional() })
+                .parse(rawValue);
               return {
-                ...z.object(fields).parse(rawValue),
-                ops: fresh[i]!.changes.endEdges.map((id): SavedOp => ({
-                  op: "end",
-                  id,
-                })),
+                ...setting,
+                ops: [
+                  ...scopeOps(ops, { aids: scopeOf(i).aids ?? [] }),
+                  ...fresh[i]!.changes.endEdges.map((id): SavedOp => ({
+                    op: "end",
+                    id,
+                  })),
+                ],
               };
+            }
             const { performed, ...settings } = recordsActions
               ? z.record(z.string(), z.unknown()).parse(rawValue)
               : {};
@@ -10800,7 +11035,7 @@ export class BotPlay {
             {
               role: "system",
               content: endStateTargetId
-                ? "指定された状態を終了する申請の成否を判定する。statesは成功時にすべて終了する。selfがtrueなら申請者本人が対象。申請文（text）、終了対象の状態、世界の前提（premise）と基準から判断し、{successThrough:整数,thresholdBasis:根拠の一文}をJSONで返す。世界の基準: " +
+                ? "指定された状態を終了する申請の成否を判定する。statesは成功時にすべて終了する。selfがtrueなら申請者本人が対象。申請文（text）、終了対象の状態、本人の補助候補supportingStates、世界の前提（premise）と基準から判断し、{successThrough:整数,thresholdBasis:根拠の一文,ops?:[]}をJSONで返す。世界の基準: " +
                   criteria
                 : observe
                   ? observationPrompt + "世界の基準: " + criteria
@@ -10882,6 +11117,7 @@ export class BotPlay {
                       self: endStateTargetId === actor,
                       text: fresh[0]!.text,
                       states: nodes[0]!.states,
+                      ...(supportingStates.length && { supportingStates }),
                     }
                   : compact
                     ? {
@@ -10890,6 +11126,7 @@ export class BotPlay {
                         allowApply: true,
                         ...referencesInput(0),
                         states: nodes[0]!.states,
+                        ...(supportingStates.length && { supportingStates }),
                         confirmed,
                       }
                     : {
@@ -11095,6 +11332,7 @@ export class BotPlay {
           cost(fresh.filter((p) => settings.has(p.index))),
         );
     }
+    drawThrough(proposals.length - 1);
     const db = await this.pool.connect();
     try {
       await db.query("BEGIN");
@@ -11129,88 +11367,33 @@ export class BotPlay {
           reject("TURN_REQUIRED", "申請した手番は終了しました");
       }
       const history: CreationHistoryWrite[] = [];
-      const rolls: Result[] = [];
-      const used = new Map<string, number>();
-      const settle = (i: number, die: CreationRoll) =>
-        this.#fumble(db, derivedId(`${keys[i]}:creation`), die);
-      for (const i of proposals.keys()) {
-        const refusal = refusals.get(i);
-        if (refusal) {
-          rolls.push(refusal);
-          continue;
+      for (const [i, result] of rolls.entries()) {
+        if (!("setting" in result) || !result.setting) continue;
+        const id = derivedId(`${keys[i]}:creation`);
+        if (!repeated[i]) {
+          const savedDie = await this.#rollIn(
+            db,
+            id,
+            result.setting,
+            undefined,
+            result.roll,
+          );
+          if (
+            savedDie.roll !== result.roll ||
+            canonical(savedDie.setting) !== canonical(result.setting)
+          )
+            rejectAdjudication();
         }
-        if (overBudget.has(i)) {
-          rolls.push({ success: false, reason: judgmentMaterialLimit });
-          continue;
-        }
-        if (full(i)) {
-          rolls.push({ success: false, reason: "SKILL_CAPACITY_EXCEEDED" });
-          continue;
-        }
-        const old = repeated[i] ?? applied.get(i);
-        if (old) {
-          rolls.push(old.setting ? await settle(i, old) : old);
-          if (old.success) applySlots(i);
-          continue;
-        }
-        const setting = settings.get(i)!;
-        const labels = unresolved.get(i);
-        if (labels) {
-          rolls.push({
-            success: false,
-            reason: "MATERIAL_ID_REQUIRED",
-            ...(labels.size > 0 && {
-              unresolvedMaterialLabels: [...labels.keys()],
-              missingMaterialLabels: [...labels]
-                .filter(([, count]) => count === 0)
-                .map(([label]) => label),
-            }),
-          });
-          continue;
-        }
-        const short =
-          shortages.get(i) ??
-          consumed(setting.ops).flatMap(({ id, label, count = 1 }) => {
-            const available = Math.max(
-              0,
-              (stock.get(id)?.count ?? 1) - (used.get(id) ?? 0),
-            );
-            return count > available
-              ? [{ id, ...(label && { label }), required: count, available }]
-              : [];
-          });
-        if (short.length) {
-          rolls.push({
-            success: false,
-            reason: "MATERIAL_SHORTAGE",
-            materialShortages: short,
-          });
-          continue;
-        }
-        const die = await this.#rollIn(
-          db,
-          derivedId(`${keys[i]}:creation`),
-          setting,
-        );
-        const success = die.roll <= die.setting.successThrough;
-        const performed = success && performedActions.get(i);
-        const rolled = await settle(i, { ...die, success });
-        const factors = factorsByProposal.get(i);
-        Object.assign(rolled, factors);
-        rolls.push(performed ? { ...rolled, performed } : rolled);
+        const rolled = await this.#fumble(db, id, result);
+        rolls[i] = rolled;
+        if (repeated[i]) continue;
         const attempt = attempts.get(i)!;
-        const key = createHash("sha256").update(attempt.text).digest("hex");
         history.push({
           ...attempt,
-          key,
+          key: createHash("sha256").update(attempt.text).digest("hex"),
           roll: rolled,
-          factors: factors ?? null,
+          factors: factorsByProposal.get(i) ?? null,
         });
-        if (success) {
-          applySlots(i);
-          for (const c of consumed(die.setting.ops))
-            used.set(c.id, (used.get(c.id) ?? 0) + (c.count ?? 1));
-        }
       }
       const spent = cost(
         fresh.filter(
@@ -12251,14 +12434,24 @@ export class BotPlay {
       const items = await this.#consumable(context, actor, changes);
       const consumes = new Map<string, number | undefined>();
       const contests = [];
+      const aidChanges = empty();
       for (const opponentId of others) {
+        const facts = await this.#facts(
+          context,
+          [actor, vehicleId, opponentId],
+          [actor],
+        );
+        for (const fact of facts)
+          fact.states = fact.states.filter(
+            (s) => !s.relationId || !aidChanges.endEdges.includes(s.relationId),
+          );
         const roll = await this.#oppositionRoll(
           world,
           derivedId(`${requestId}:vehicle-opposition:${opponentId}`),
           actor,
           "乗り物の専用操縦権を取得するため、指定された相手の所持または操縦に対抗する",
           changes,
-          await this.#facts(context, [actor, vehicleId, opponentId]),
+          facts,
           items,
           undefined,
           [],
@@ -12287,6 +12480,14 @@ export class BotPlay {
           setting: roll.setting,
           roll: roll.roll,
         });
+        await this.#settleAids(
+          context,
+          at,
+          aidChanges,
+          actor,
+          roll.setting,
+          success,
+        );
         if (!success) continue;
         for (const { id, count } of consumed(roll.setting.ops)) {
           const index = items.findIndex((item) => item.id === id);
@@ -12305,10 +12506,11 @@ export class BotPlay {
       if (!success)
         return {
           ...base,
-          changes: empty(),
+          changes: aidChanges,
           outcome,
           vehicleResult: { state: "rejected", vehicleId },
         };
+      changes.endEdges.push(...aidChanges.endEdges);
       at = await this.#append(
         context,
         `${requestId}:consume`,
@@ -12633,6 +12835,8 @@ export class BotPlay {
             { actor, subjects: [observerId] },
           )
         : w.at;
+      if (roll && !roll.success && !("repeated" in roll && roll.repeated))
+        await this.#settleAids(context, at, changes, observerId, setting);
       if (roll?.success && observation) {
         const id = observationId(input.requestId);
         const period = { from: w.at };
@@ -12666,7 +12870,10 @@ export class BotPlay {
         context,
         at,
         changes,
-        recipients: changes.nodes.length ? [...recipients] : [],
+        recipients:
+          changes.nodes.length || changes.endEdges.length
+            ? [...recipients]
+            : [],
         outcome,
       };
     }
@@ -12876,7 +13083,7 @@ export class BotPlay {
           finalAt,
           proposal.changes,
           rest,
-          { actor, ...(review ? { subjects: review.subjects, review } : {}) },
+          { actor, subjects: [actor, ...(review?.subjects ?? [])], review },
         );
         if (judged.ops) judged.ops = [...rest.ops, ...uses];
         for (const c of consumed(uses))
@@ -12888,9 +13095,12 @@ export class BotPlay {
           );
       }
       const changes = combine(successful);
-      for (const [i, roll] of rolls.entries())
+      for (const [i, roll] of rolls.entries()) {
+        if (!roll.success && "setting" in roll && !roll.repeated)
+          await this.#settleAids(context, at, changes, actor, roll.setting);
         if ("fumble" in roll)
           addFumble(changes, `${input.requestId}:${i}`, actor, at, roll);
+      }
       finalAt = await this.#append(
         context,
         input.requestId + ":consume",
@@ -14145,6 +14355,15 @@ export class BotPlay {
         changes,
       );
       if (!adjudicated.outcome.success) changes = empty();
+      if ("setting" in adjudicated.outcome)
+        await this.#settleAids(
+          context,
+          at,
+          changes,
+          actor,
+          adjudicated.outcome.setting,
+          adjudicated.outcome.success,
+        );
       return {
         context,
         changes,
@@ -14212,6 +14431,8 @@ export class BotPlay {
       );
       if (!dice.success) {
         changes = empty();
+        if (!dice.repeated)
+          await this.#settleAids(context, at, changes, actor, dice.setting);
         if (!input.endStateTargetId)
           addFumble(changes, input.requestId, actor, at, dice);
         return {
@@ -14237,9 +14458,8 @@ export class BotPlay {
         judged,
         {
           actor,
-          ...(selfStatus && !wait
-            ? { subjects: selfStatus.subjects, review: selfStatus }
-            : {}),
+          subjects: [actor, ...(!wait ? (selfStatus?.subjects ?? []) : [])],
+          ...(!wait && selfStatus ? { review: selfStatus } : {}),
         },
       );
       if (judged.ops?.length !== given)
@@ -14301,7 +14521,7 @@ export class BotPlay {
         const materials = await this.#facts(
           context,
           [actor, ...parties, ...refs, ...losing],
-          [...stateSubjects, ...losing],
+          [actor, ...stateSubjects, ...losing],
           statusReview?.scripts,
           judgment,
         );
@@ -14440,7 +14660,11 @@ export class BotPlay {
             at,
             changes,
             saved.setting,
-            { actor, subjects: stateSubjects, review: statusReview },
+            {
+              actor,
+              subjects: [actor, ...stateSubjects],
+              review: statusReview,
+            },
           );
           ({ at, spUseProhibitionGrants } = await this.#applyDeathPolicy(
             session,
@@ -14464,6 +14688,7 @@ export class BotPlay {
         };
       if (!success) {
         changes = empty();
+        await this.#settleAids(context, at, changes, actor, failed?.setting);
         addFumble(changes, input.requestId, actor, at, failed);
       }
       await this.pool.query("UPDATE bot_request SET outcome=$2 WHERE id=$1", [
@@ -15013,6 +15238,21 @@ export class BotPlay {
   }
   // 成功した判定の操作を、申請と同じ確定の差分に加える。変換は操作の種類ごとに一つだけ持つ。
   // 確定しなかった改訂は、応答に見せないよう操作の並びから外す。
+  async #settleAids(
+    context: WorldContext,
+    at: number,
+    changes: Change,
+    actor: string,
+    setting?: SavedDice,
+    success = false,
+  ) {
+    const ids = usedAids(setting?.ops, success);
+    if (ids.length)
+      changes.endEdges = (
+        await settleStateEnds(context, at, changes, ids, [actor])
+      ).endEdges;
+  }
+
   async #applyOps(
     world: string,
     context: WorldContext,
@@ -15471,6 +15711,13 @@ export class BotPlay {
     // 非戦闘地域で保護される対象には、状態・移動・説明の抜き出しを確定しない。
     const scope: OpScope = {
       states: stateEnds,
+      aids:
+        typeof actor === "string" && Array.isArray(materials)
+          ? stateRelations(
+              materials.filter((f) => f?.node && Array.isArray(f.states)),
+              [actor],
+            )
+          : [],
       items: consumable,
       subjects: [
         ...affected,
@@ -15584,6 +15831,7 @@ export class BotPlay {
               ? "dropsの各物品が人間を含む生きた生物そのもの、またはそれを呼ぶ召喚石なら、summons:[{id,name}]にそのドロップのIDと生物の呼称を返す。死骸や素材は含めない。"
               : "") +
             (stateEnds.length ? stateEndsPrompt : "") +
+            (scope.aids?.length ? aidPrompt : "") +
             (observed
               ? 'NPCの外界への作用ではさらに、対象に残る変化を{op:"describe",target:changes.targetId,text,release}でopsに加える。textには、後から対象だけを調べた人が何がどうなったかを読めるよう、changes.stateから変化後の状態を述べる箇所を文末または句読点まで原文で抜き出す。部位名だけに切り詰めない。行為者、経緯、原因の推測を除く。' +
                 deathStatePrompt +
@@ -15747,6 +15995,7 @@ export class BotPlay {
     id: string,
     setting: SavedDice,
     factors?: LearningFactor[],
+    sampledRoll?: number,
   ) {
     await db.query(
       "INSERT INTO bot_dice(id,setting,factors,request) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
@@ -15763,7 +16012,7 @@ export class BotPlay {
         roll: number | null;
       }>("SELECT * FROM bot_dice WHERE id=$1 FOR UPDATE", [id])
     ).rows[0]!;
-    const roll = row.roll ?? rollDice(row.setting);
+    const roll = row.roll ?? sampledRoll ?? rollDice(row.setting);
     if (row.roll === null)
       await db.query("UPDATE bot_dice SET roll=$2 WHERE id=$1", [id, roll]);
     return { setting: row.setting, roll };
@@ -16893,7 +17142,7 @@ export class BotPlay {
     if (speechContext && !(await this.store.receipt(w.id, input.requestId)))
       await this.#requireVoice(speechContext, actor);
     let promotion: Awaited<ReturnType<BotPlay["preparePromotion"]>> | undefined;
-    let appearing: { success: boolean } | undefined;
+    let appearing: Decided["appearing"];
     let belongings: Decided["belongings"];
     // 申請者が持つ系列品。現れる個体の同じ呼称の品へ、同じ系列を付ける。
     let currencies: Omit<InstantProfile["items"][number], "count">[] = [];
@@ -17990,6 +18239,7 @@ export class BotPlay {
             if (seeking) {
               await seeking.context.validate();
               const found = [];
+              const consumedAids = empty();
               for (const attempt of seeking.results) {
                 const stay = await this.#hidden(
                   db,
@@ -18012,6 +18262,14 @@ export class BotPlay {
                   );
                   const die = await this.#rollIn(db, dieId, attempt.setting);
                   attempt.found = die.roll <= die.setting.successThrough;
+                  await this.#settleAids(
+                    seeking.context,
+                    w.at,
+                    consumedAids,
+                    actor,
+                    die.setting,
+                    attempt.found,
+                  );
                   await db.query(
                     "INSERT INTO bot_stealth_search(session_id,turn,stay_id,found) VALUES($1,$2,$3,$4)",
                     [...key, attempt.found],
@@ -18047,7 +18305,29 @@ export class BotPlay {
                 }
                 found.push({ actorId: attempt.actorId, name });
               }
+              const receipt = consumedAids.endEdges.length
+                ? await this.#commit(
+                    w.id,
+                    input.requestId,
+                    {
+                      context: seeking.context,
+                      at: w.at,
+                      changes: consumedAids,
+                    },
+                    directChangeScope(consumedAids),
+                    undefined,
+                    true,
+                  )
+                : undefined;
               result = {
+                ...(receipt && {
+                  commitId: receipt.commitId,
+                  stateChanges: await stateEffects(
+                    this.store.context(w.id),
+                    receipt.changes,
+                    [actor],
+                  ),
+                }),
                 found,
                 message: found.length
                   ? "捜索で人物を発見しました"
@@ -18466,6 +18746,15 @@ export class BotPlay {
                   "NPC_REPORT_RECIPIENT_ABSENT",
                   "結果を伝える相手がこの場にいません",
                 );
+              if (appearing && !appearing.repeated)
+                await this.#settleAids(
+                  location,
+                  w.at,
+                  changes,
+                  actor,
+                  appearing.setting,
+                  appearing.success,
+                );
               const receipt = await this.#commit(
                 w.id,
                 input.requestId,
@@ -18481,6 +18770,12 @@ export class BotPlay {
                 ...(!voice ? { mode: "nonverbal" } : {}),
                 ...(appearing ? { outcome: appearing } : {}),
               };
+              if (changes.endEdges.length) {
+                const effects = await stateEffects(location, receipt.changes, [
+                  actor,
+                ]);
+                if (effects.length) result.stateChanges = effects;
+              }
               await this.#addInstants(db, session, animals, event, actor);
               await this.#reveal(
                 db,
