@@ -27176,6 +27176,8 @@ test("単独で用件を進めるNPCは、選ばれた用件の進捗を添え�
   expect(JSON.stringify(inputs[0]!.commandSchema)).not.toContain(
     '"command":{"type":"string","const":"say"}',
   );
+  // 必要SPはサーバーが決めるので、NPCには書かせない。
+  expect(JSON.stringify(inputs[0]!.commandSchema)).not.toContain("expectedSp");
   choose(({ tasks }) => ({
     ...pass,
     work: {
@@ -27400,9 +27402,10 @@ test("単独で用件を進めるNPCの判定が失敗したら、成功を見�
       operation: "world_command",
       args: {
         endOnSuccess: true,
+        // 担当NPCが書いた必要SPが違っても、サーバーが計算した値で申請が進む。
         action: {
           command: "apply",
-          expectedSp: 1,
+          expectedSp: 0,
           dependencies: [],
           action: {
             type: "generate",

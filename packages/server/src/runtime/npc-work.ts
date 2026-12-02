@@ -16,7 +16,10 @@ import type {
 } from "./npc-orchestrator.js";
 
 // モデルへ示す形。書式の正規表現とサーバーが設定する項目は、応答の検証だけが使う。
-export function promptSchema(type: z.ZodType, serverSet?: string): unknown {
+export function promptSchema(
+  type: z.ZodType,
+  serverSet: string[] = [],
+): unknown {
   const trim = (value: unknown): unknown =>
     Array.isArray(value)
       ? value.map(trim)
@@ -24,14 +27,14 @@ export function promptSchema(type: z.ZodType, serverSet?: string): unknown {
         ? Object.fromEntries(
             Object.entries(value).flatMap(([key, item]) =>
               key === "$schema" ||
-              key === serverSet ||
+              serverSet.includes(key) ||
               (key === "pattern" && "format" in value)
                 ? []
                 : [
                     [
                       key,
                       key === "required" && Array.isArray(item)
-                        ? item.filter((name) => name !== serverSet)
+                        ? item.filter((name) => !serverSet.includes(name))
                         : trim(item),
                     ],
                   ],
