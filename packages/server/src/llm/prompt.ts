@@ -259,7 +259,7 @@ export function strictOutput(schema: Schema) {
                 (!((candidate.required as string[] | undefined) ?? []).includes(
                   key,
                 ) &&
-                  value[key] === null) ||
+                  (!Object.hasOwn(value, key) || value[key] === null)) ||
                 (((candidate.required as string[] | undefined) ?? []).includes(
                   key,
                 )
