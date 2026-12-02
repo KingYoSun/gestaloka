@@ -738,6 +738,44 @@ export function npcOperations(
           };
         },
       );
+    // 渡すと約束した自分の品が記録になければ、通常の物品生成の判定で手元に用意する。
+    if (peers.length && orders)
+      add(
+        "bring_own_item",
+        "自分の暮らしや仕事に当然あるが、手持ちにまだ記録されていない品を、相手に渡す・預ける・見せる前に手元へ用意する。品がどこにあり、どう持ってくるかをmethodに書く。用意できたかは判定で決まり、結果を見てから返事や次の操作を選べる。相手の注文で作る・仕入れる品はaccept_orderで引き受ける。",
+        z.object({
+          itemLabel: message,
+          count: z.int().positive().optional(),
+          method: message.describe("品がどこにあり、どう手元へ持ってくるか"),
+        }),
+        ({ itemLabel, count, method }) => {
+          const action: WorldApplication = {
+            type: "generate",
+            plans: [
+              {
+                text: method,
+                materials: [],
+                operation: {
+                  type: "create",
+                  holder: orders.actor,
+                  label: itemLabel,
+                  basis: method,
+                  ...(count && { count }),
+                },
+              },
+            ],
+          };
+          return {
+            action: {
+              command: "apply",
+              action,
+              expectedSp: applicationSp(action),
+              dependencies: [],
+            },
+            endOnSuccess: false,
+          };
+        },
+      );
     add(
       "pass_turn",
       "応じることや自分から行うことがなければ、無言で手番を渡す。",
