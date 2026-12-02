@@ -36,17 +36,17 @@
 
 ## 状態が付くとき
 
-| 起きる場面                                           | 状態が残る人物                 | 読む場所                                                                                                                                |
-| ---------------------------------------------------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
-| 自分の `apply` の `state` が成立した                 | `targetId` に指定した対象      | 対象の `material.states`                                                                                                                |
-| ほかの人物の対抗行動（`oppose`）が成功した           | 作用を受けた、同席している人物 | 申請者は応答の `outcome.setting.states`（`outcome.success` が `true` のときだけ記録される）。作用を受けた人物は自分の `material.states` |
-| 同席している出現個体への、人物の対抗行動が成功した   | 作用を受けた出現個体           | 申請者は応答の `outcome.setting.states`。同席している間は `search --kind subject --target <個体ID>` の `material.states`                |
-| 出現個体（インスタントNPC）の行動が成功した          | 作用を受けた人物               | セッションの記録の、その個体の行動の `entries[].result.effectState`。`npc-action` で申請したときは応答の `effectState`                  |
-| 自分の作成・対抗の判定が失敗し、さらにファンブルした | 申請した本人                   | `outcome.fumble.success` が `true` のとき、`outcome.setting.fumble.text`。判定が複数ある申請では `outcome.proposals[]` の各判定         |
-| 手番を終えたときの抽選で欲求の状態が発生した         | 手番を終えた本人               | 手番の終了の記録の `transition.message` と `transition.stateChanges`                                                                    |
-| 手に持つ品を消費した                                 | 消費した本人                   | 応答の `stateChanges`                                                                                                                   |
-| 出現個体や召喚した個体が現れた                       | 現れた個体                     | 個体が現れた手番の記録の `entries[].result.stateChanges`                                                                                |
-| プレイヤーが死亡した                                 | 死亡した本人                   | 復帰後の `material.states`（「SP使用禁止」）                                                                                            |
+| 起きる場面                                           | 状態が残る人物                 | 読む場所                                                                                                                                           |
+| ---------------------------------------------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 自分の `apply` の `state` が成立した                 | `targetId` に指定した対象      | 対象の `material.states`                                                                                                                           |
+| ほかの人物の対抗行動（`oppose`）が成功した           | 作用を受けた、同席している人物 | 申請者は応答の `outcome.setting.ops` の `describe`（`outcome.success` が `true` のときだけ記録される）。作用を受けた人物は自分の `material.states` |
+| 同席している出現個体への、人物の対抗行動が成功した   | 作用を受けた出現個体           | 申請者は応答の `outcome.setting.ops` の `describe`。同席している間は `search --kind subject --target <個体ID>` の `material.states`                |
+| 出現個体（インスタントNPC）の行動が成功した          | 作用を受けた人物               | セッションの記録の、その個体の行動の `entries[].result.effectState`。`npc-action` で申請したときは応答の `effectState`                             |
+| 自分の作成・対抗の判定が失敗し、さらにファンブルした | 申請した本人                   | `outcome.fumble.success` が `true` のとき、`outcome.setting.fumble.text`。判定が複数ある申請では `outcome.proposals[]` の各判定                    |
+| 手番を終えたときの抽選で欲求の状態が発生した         | 手番を終えた本人               | 手番の終了の記録の `transition.message` と `transition.stateChanges`                                                                               |
+| 手に持つ品を消費した                                 | 消費した本人                   | 応答の `stateChanges`                                                                                                                              |
+| 出現個体や召喚した個体が現れた                       | 現れた個体                     | 個体が現れた手番の記録の `entries[].result.stateChanges`                                                                                           |
+| プレイヤーが死亡した                                 | 死亡した本人                   | 復帰後の `material.states`（「SP使用禁止」）                                                                                                       |
 
 - 対抗行動とファンブルで残る状態の本文は、GMが書く。出現個体の行動では、行動の結果（`effect.state`）のうちGMが認めた箇所が残る。
 - 同意を待たない対抗行動（`apply` の `oppose`）では、成功時に外から観察できる結果の案を申請する。相手に残る状態はGMが決める。
@@ -57,7 +57,7 @@
 
 ## 解除される条件
 
-GMやサーバーが付けた状態には、その状態が解除される条件が文で付く。本人検索や相手の検索の `material.states[].relation.release` で読める。ファンブルの状態と対抗行動で残る状態は、応答の `outcome.setting` でも読める。
+GMやサーバーが付けた状態には、その状態が解除される条件が文で付く。本人検索や相手の検索の `material.states[].relation.release` で読める。ファンブルの状態は応答の `outcome.setting.fumble.release`、対抗行動で残る状態は `outcome.setting.ops` の `describe` の `release` でも読める。
 
 | 状態                           | 条件を決めるもの | 条件を満たしたとき                                               |
 | ------------------------------ | ---------------- | ---------------------------------------------------------------- |

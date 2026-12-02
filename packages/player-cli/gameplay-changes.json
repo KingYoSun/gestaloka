@@ -1,5 +1,6 @@
 {
   "3.0.0": [
+    "判定の結果の形が変わりました。成功時に確定する変更は、項目別の欄（states、endEdges、consumes、placeStates、decided、storageLimits、displacement、explored、replacedSkills など）の代わりに、outcome.setting.ops に4種類の操作（end、describe、create、revise）の並びで入ります。減る物品は label の付いた操作で読み、revise の count は減った後に残る個数、used は減る個数です。探索の系統名は mark が place-series の describe に入ります。fatal、instantReduction、fumble、MATERIAL_ID_REQUIRED、MATERIAL_SHORTAGE は変わりません。場所の説明は、終えて作り直す代わりに同じ説明を改訂するので、説明の関係IDは変わりません。対抗判定でGMが状態の終了を返さなければ、既存の状態は終わりません。新しい保管先の枠数は、GMが決めなければ世界の既定の枠数になります。場所の説明から現物を特定したとき、持ち去れる物の記述をGMが説明から除くことがあります。操作の about に入るIDも短縮IDで表示します。読み方は references/dice.md の「判定で一緒に決まること」にあります。",
     "物品を減らす操作の名前が remove から consume に変わりました。direct.operations の remove は使えなくなり、形式の検証で断られます。失った技能を除くときも consume を使います。食べずに手放すときは、その場に置く move を使います。",
     "運営者が欲求（空腹や渇きなど）を定義した世界では、プレイヤーとユニークNPCが欲求ごとのカウンタを持ちます。カウンタは本人の手番の終わりに1減り、手番を終えるたびの抽選で欲求の状態が発生します。発生している間はカウンタが止まり、状態が終わると最大値に戻ります。残りは search --kind self の material.needs で読めます。",
     "手に持つ品を consume すると、品の効果が本人に出ます。満たした欲求のカウンタが最大値に戻り、発生している状態が終わり、手番数で終わる状態が付きます。品の効果は持ち物の use で読めます。新しく作る品の効果は作成の判定でGMが決め、use のない品は初めて消費するときにGMが決めます。",

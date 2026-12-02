@@ -7,6 +7,7 @@ import { visibleTo } from "../world/belongings.js";
 import { directPlaces } from "../world/locations.js";
 import { derivedId, type Change } from "../world/model.js";
 import type { WorldContext } from "../world/store.js";
+import { GmOp, scopeOps, type SavedOp } from "./gm-ops.js";
 import { editableStatus } from "./status-changes.js";
 import { vehiclePerson } from "./vehicles.js";
 
@@ -21,6 +22,8 @@ const PlaceItemDecision = z.union([
     quote: z.string().min(1),
     label: z.string().trim().min(1),
     currentQuote: z.string().min(1).optional(),
+    // 特定した物を説明が重ねて述べないようにする改訂。
+    ops: z.array(GmOp).optional(),
   }),
   z.strictObject({ reason: z.string().trim().min(1) }),
 ]);
@@ -30,6 +33,7 @@ export const parsePlaceItemDecision = (raw: string) =>
 export const placeItemPrompt =
   "場所の描写に登場する現物を一つ特定するGMです。入力の申請文と描写は資料として読む。現在のdescriptionに実在する具体的な物を特定する。描写を言い換えた申請でもreferencesの現物と同じなら先に照合し、JSON {reference:候補の番号} を返す。" +
   "初めて特定する物なら {quote:originalDescriptionから物が区別できる最短の連続した原文,label:現物の呼称} を返す。申請文が現物の呼称を示しているときは、呼称を原文どおりlabelに返す。説明が改訂されているときは、同じ物が現在の説明にある根拠をcurrentQuoteに原文で返す。既存の現物candidateが指定されたときは、その物と描写が対応するときだけ確定案を返す。" +
+  '初めて特定した物は、以後その場所に置かれた物品として別に記録される。持ち去る・使い切ることができる物で、無くなると現在の説明が誤りになるなら、同じ応答にops:[{op:"revise",id:descriptionId,text:その物の記述だけを除いた新しい説明}]を加える。ほかの物・地形・様子は変えない。建物や地形のように動かせない物、除くと説明が成り立たない物では加えない。' +
   "複数の物のどれか分からないとき、対象が現在そこにあると描写されていないとき、人物・場所・噂・過去の出来事を指すとき、他人の所持物や売り物をその場から自由に取得できる物に変える必要があるときは、{reason:申請者が対象を確かめるための理由} を返す。物や個数、用途、使用の承諾を追加しない。";
 
 function reject(code: string, message: string): never {
@@ -48,7 +52,7 @@ export async function planPlaceItem(
   at: number,
   input: PlaceItemInput,
   identify: (material: object) => Promise<z.infer<typeof PlaceItemDecision>>,
-): Promise<{ changes: Change; item: ItemOutcome }> {
+): Promise<{ changes: Change; item: ItemOutcome; ops: SavedOp[] }> {
   const edge = await context.edge(input.relationId);
   if (
     edge?.kind !== "status" ||
@@ -107,6 +111,7 @@ export async function planPlaceItem(
   };
   const candidate = input.itemId ? await localItem(input.itemId) : undefined;
   const decision = await identify({
+    descriptionId: description.id,
     description: description.text,
     originalDescription,
     references: references.map(({ quote, label }, reference) => ({
@@ -125,7 +130,7 @@ export async function planPlaceItem(
         "PLACE_ITEM_NOT_RESOLVED",
         "描写のどの物か分かるように指定してください",
       );
-    return { changes, item: await localItem(reference.itemId) };
+    return { changes, item: await localItem(reference.itemId), ops: [] };
   };
   if ("reference" in decision) return reuse(decision.reference);
 
@@ -199,5 +204,9 @@ export async function planPlaceItem(
     viewers: [],
     placeItemReferences: [...references, { quote, label, itemId }],
   });
-  return { changes, item };
+  return {
+    changes,
+    item,
+    ops: scopeOps(decision.ops, { texts: [description.id] }),
+  };
 }

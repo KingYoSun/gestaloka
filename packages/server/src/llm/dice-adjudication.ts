@@ -44,7 +44,6 @@ type Question = {
 type Questions = Record<string, Question>;
 type Fields = {
   requiredMaterials?: [];
-  decided?: [];
   individuals?: [];
   partOf?: true;
   sameAs?: string;
@@ -62,6 +61,8 @@ export type DiceAssembly = {
   fixed: Fields[];
   batch: boolean;
   targetId?: string;
+  // 探索で作る場所。確定した値を操作として結合する先。
+  placeId?: string;
   rules: StateRule[];
 };
 
@@ -91,6 +92,7 @@ type Proposal = {
   declaredMaterials?: { id: string; count?: number }[];
 };
 type DiceInput = Proposal & {
+  placeId?: string;
   actor?: string;
   affected?: string[];
   proposals?: Proposal[];
@@ -145,18 +147,18 @@ function targetCandidates(
 
 function exploreInstructions(fixed: Fields) {
   return [
-    "探索が成功すると、以後も通行できる道と到着点が共有地図に残る。申請と場所の記録からその道を確かめ、保存する経路と到着点を探索の基準に照合する。未発見の道は地形と行為から通れる範囲で具体化する。一時的に見えるだけの場所から恒久的な道を作らない。基準上その経路を作れない場合は具体的な理由をrejectに返す。成立する場合はexploredに、実際に通れる道routeと、その地点だけを後から調べて分かるdescriptionを書く。",
+    '探索が成功すると、以後も通行できる道と到着点が共有地図に残る。申請と場所の記録からその道を確かめ、保存する経路と到着点を探索の基準に照合する。未発見の道は地形と行為から通れる範囲で具体化する。一時的に見えるだけの場所から恒久的な道を作らない。基準上その経路を作れない場合は具体的な理由をrejectに返す。成立する場合はopsに、実際に通れる道を{op:"revise",id:routeId,text}で、その地点だけを後から調べて分かる説明を{op:"describe",target:placeId,text}で書く。placeIdは新しい場所、routeIdは道の記述のID。',
     fixed.partOf === undefined
-      ? "接続元の説明にある内部区画なら partOf:true、それ以外は false。"
+      ? '接続元の説明にある内部区画なら、説明のdescribeに mark:"part-of" を付ける。それ以外は付けない。'
       : "",
     fixed.sameAs === undefined
-      ? "出発地・行き方・到着点を neighbors の記録と照合する。既知地点の入口や別称として既に記述された同じ到着点なら sameAs にそのID、それを経て別区画へ進むなら null。"
+      ? "出発地・行き方・到着点を neighbors の記録と照合する。既知地点の入口や別称として既に記述された同じ到着点なら最上位の sameAs にそのID、それを経て別区画へ進むなら null。"
       : "",
     fixed.placeSeries === undefined
-      ? "placeSeries は世界設定、接続元・近隣の記録、placeSeriesByPlace を照合し、所属する既存の地理的範囲か区別できる新しい固有名、不明なら null。"
+      ? '世界設定、接続元・近隣の記録、placeSeriesByPlace を照合し、所属する既存の地理的範囲か区別できる新しい固有名が決まるなら {op:"describe",target:placeId,mark:"place-series",text:固有名} を加える。不明なら加えない。'
       : "",
     fixed.connects === undefined
-      ? "connects:[{id,route}] は新地点から既知の隣接地へ直接通れる道。新地点が既知の道筋の途中なら、接続元からそこまでは route、その先の隣接地までは connects に通行条件とともに残す。同じ方角・地理的範囲、道脇や接続元に一度戻るだけでは直接の道を作らない。該当がなければ空配列。"
+      ? '新地点から既知の隣接地へ直接通れる道ごとに {op:"describe",target:placeId,mark:"route",about:[隣接地のID],text:道} を加える。新地点が既知の道筋の途中なら、接続元からそこまでは道の本文、その先の隣接地までは通行条件とともにこの操作に残す。同じ方角・地理的範囲、道脇や接続元に一度戻るだけでは直接の道を作らない。該当がなければ加えない。'
       : "",
   ]
     .filter(Boolean)
@@ -399,7 +401,7 @@ export async function prepareDiceAdjudication(
           ),
         );
       }
-      if (system.includes("decided:[{id,text}]"))
+      if (system.includes(decidePrompt))
         ask(
           "detail" + i,
           scope + "物品や技能の中身として追加で決める部分はないか。",
@@ -442,7 +444,7 @@ export async function prepareDiceAdjudication(
   } else if (!opposition && !explore) {
     fixed.forEach((f, i) => {
       if (yes(scores["material" + i])) f.requiredMaterials = [];
-      if (yes(scores["detail" + i])) f.decided = [];
+      if (yes(scores["detail" + i])) hints[i]!.contentsDecided = true;
       if (yes(scores["individual" + i])) f.individuals = [];
       if (yes(scores["observe" + i])) hints[i]!.observationResultMissing = true;
       const retained = referenced[i]!.filter((_, j) =>
@@ -452,11 +454,15 @@ export async function prepareDiceAdjudication(
     });
     for (const [key, prompt] of [
       ["requiredMaterials", workMaterialPrompt],
-      ["decided", decidePrompt],
       ["individuals", individualsPrompt],
     ] as const)
       if (fixed.length && fixed.every((f) => Object.hasOwn(f, key)))
         system = system.replace(prompt, "");
+    // 中身がすべて決まっている案には、本文を決める指示を出さない。
+    if (hints.length && hints.every((h) => h.contentsDecided)) {
+      system = system.replace(decidePrompt, "");
+      for (const h of hints) delete h.contentsDecided;
+    }
     system = system.replace(
       observationRecordPrompt,
       "観察結果を記録する案ではchanges.nodesの保存予定の本文に、今回何をどう見分けたか、何が見えたかを確かめる。手順・実践の完了・過去の経験だけなら具体的に足りない内容をrejectに書き、既に得た結果にはrecord-observation、これからの観察にはobserveを案内する。技能の習得など別の案はその用途で判断する。",
@@ -474,7 +480,7 @@ export async function prepareDiceAdjudication(
   }));
   if (opposition && data.affected?.length) {
     system +=
-      "\n成功直後から次の手番までに対象に何が残るかを先に決めて最上位のstatesを書く。各対象は1件。別々の条件で終わる事柄を一つの状態に混ぜない。" +
+      "\n成功直後から次の手番までに対象に何が残るかを先に決めて、対象ごとに印（mark）のないdescribeを1件書く。別々の条件で終わる事柄を一つの状態に混ぜない。" +
       (system.includes("でperformedに返す")
         ? "同時に起きた一時的な結果はperformedに記す。"
         : "");
@@ -493,10 +499,10 @@ export async function prepareDiceAdjudication(
   const hasHints = hints.some((h) => Object.keys(h).length);
   if (hasFields)
     system +=
-      "\nfieldJudgments.fixed は案順に確定した値。各案のそのキーを出力から省き、残る項目を返す。探索の確定値はexplored内。サーバーが結合する。rejectまたはapplyの場合はその分岐だけを返す。";
+      "\nfieldJudgments.fixed は案順に確定した値。各案のそのキーを出力から省き、残る項目を返す。探索では、確定したsameAsを最上位から省き、partOf・placeSeries・connectsに当たる操作をopsから省く。サーバーが結合する。rejectまたはapplyの場合はその分岐だけを返す。";
   if (hasHints)
     system +=
-      "\nfieldJudgments.hints は参考情報。保存本文、道筋、消費する現物は今回の資料を確認して判断する。";
+      "\nfieldJudgments.hints は参考情報。保存本文、道筋、消費する現物は今回の資料を確認して判断する。contentsDecidedがtrueの案は中身がすべて決まっているので、本文の改訂を加えない。";
   if (classified.length)
     system +=
       "\nfieldJudgments.stateCandidates は申請の候補で、成功した事実ではない。restrictions が空、whileEffect が false の項目はJevで未確定。GMが資料を使って最終判断する。";
@@ -507,7 +513,7 @@ export async function prepareDiceAdjudication(
     system +=
       "\n対象が申請どおりの候補そのものになり、確定済みの操作・条件も妥当な場合だけ、最上位のuseStateCandidateに " +
       selectable.map((r) => r.id).join("、") +
-      " のうち一つを返せる。その対象のstatesに本文と、追加で必要な制限・条件だけを書く。サーバーが候補の操作と作用の継続条件を加える。別の結果を認めるときは通常どおり全項目を判断する。";
+      " のうち一つを返せる。その対象のdescribeに本文と、追加で必要な制限・条件だけを書く。サーバーが候補の操作と作用の継続条件を加える。別の結果を認めるときは通常どおり全項目を判断する。";
   const judgments = {
     ...(hasFields && { fixed }),
     ...(hasHints && { hints }),
@@ -529,6 +535,7 @@ export async function prepareDiceAdjudication(
     fixed,
     batch: Boolean(data.proposals),
     ...(targetId && { targetId }),
+    ...(data.placeId && { placeId: data.placeId }),
     rules,
   };
   return { messages: prepared, assembly };
@@ -550,16 +557,22 @@ export function assembleDiceResult(
         "useStateCandidateには提示された採用可能な候補IDを指定してください",
       );
     if (!rule.whileEffect && !rule.restrictions.length) return answer;
-    const states = z.array(object).parse(answer.states);
-    if (states.filter((s) => s.id === plan.targetId).length !== 1)
-      throw new SyntaxError("採用した候補の対象にはstatesを1件返してください");
-    answer.states = states.map((s) => {
-      if (s.id !== plan.targetId) return s;
+    const ops = z.array(object).parse(answer.ops ?? []);
+    const chosen = (op: Record<string, unknown>) =>
+      op.op === "describe" &&
+      op.mark === undefined &&
+      op.target === plan.targetId;
+    if (ops.filter(chosen).length !== 1)
+      throw new SyntaxError(
+        "採用した候補の対象にはdescribeを1件返してください",
+      );
+    answer.ops = ops.map((op) => {
+      if (!chosen(op)) return op;
       const restrictions =
-        CommandRestrictions.optional().parse(s.commandRestrictions) ?? [];
-      const condition = ConditionExpression.optional().parse(s.while);
+        CommandRestrictions.optional().parse(op.commandRestrictions) ?? [];
+      const condition = ConditionExpression.optional().parse(op.while);
       return {
-        ...s,
+        ...op,
         commandRestrictions: [
           ...new Set([...rule.restrictions, ...restrictions]),
         ],
@@ -573,16 +586,39 @@ export function assembleDiceResult(
       fixed = plan.fixed[index]!;
     if (Object.hasOwn(fields, "reject") || Object.hasOwn(fields, "apply"))
       return fields;
-    const explore = role === "world-explore-dice",
-      body = explore ? object.parse(fields.explored) : fields;
-    for (const key of Object.keys(fixed))
-      if (Object.hasOwn(body, key))
-        throw new SyntaxError(
-          "確定済みの " + key + " は出力から省いてください",
-        );
-    return explore
-      ? { ...fields, explored: { ...body, ...fixed } }
-      : { ...body, ...fixed };
+    if (role !== "world-explore-dice") {
+      for (const key of Object.keys(fixed))
+        if (Object.hasOwn(fields, key))
+          throw new SyntaxError(
+            "確定済みの " + key + " は出力から省いてください",
+          );
+      return { ...fields, ...fixed };
+    }
+    // 探索の確定値は、同じ場所の答えと、場所に付ける操作として結合する。
+    const { sameAs, partOf, placeSeries, connects } = fixed;
+    if (sameAs !== undefined && Object.hasOwn(fields, "sameAs"))
+      throw new SyntaxError("確定済みの sameAs は出力から省いてください");
+    let ops = z.array(object).parse(fields.ops ?? []);
+    if (connects) ops = ops.filter((op) => op.mark !== "route");
+    if (placeSeries !== undefined)
+      ops = [
+        ...ops.filter((op) => op.mark !== "place-series"),
+        {
+          op: "describe",
+          target: plan.placeId,
+          mark: "place-series",
+          text: placeSeries,
+        },
+      ];
+    if (partOf)
+      ops = ops.map((op) =>
+        op.op === "describe" &&
+        op.target === plan.placeId &&
+        op.mark === undefined
+          ? { ...op, mark: "part-of" }
+          : op,
+      );
+    return { ...fields, ops, ...(sameAs === undefined ? {} : { sameAs }) };
   };
   return plan.batch
     ? {
@@ -618,7 +654,7 @@ export function preserveDiceStates(
   ) as DiceInput;
   const known = new Set(data.affected);
   const schema = z.object({
-    id: z.uuid(),
+    target: z.uuid(),
     text: z.string().trim().min(1),
     minutes: z.int().positive().max(5256000).optional(),
     commandRestrictions: CommandRestrictions.optional(),
@@ -627,8 +663,13 @@ export function preserveDiceStates(
   const saved = new Map<string, z.infer<typeof schema>>();
   function collect(value: unknown) {
     const state = schema.safeParse(value);
-    if (state.success && known.has(state.data.id) && !saved.has(state.data.id))
-      saved.set(state.data.id, state.data);
+    if (
+      state.success &&
+      (value as { mark?: unknown }).mark === undefined &&
+      known.has(state.data.target) &&
+      !saved.has(state.data.target)
+    )
+      saved.set(state.data.target, state.data);
   }
   return {
     remember(body: string) {
@@ -639,26 +680,13 @@ export function preserveDiceStates(
           "world-opposition-dice",
           plan,
         );
-        if (Array.isArray(assembled.states)) assembled.states.forEach(collect);
-        if (Array.isArray(raw.affected))
-          for (const value of raw.affected) {
-            const person = object.safeParse(value);
-            if (
-              person.success &&
-              Array.isArray(person.data.states) &&
-              person.data.states.length === 1
-            )
-              collect({
-                ...object.parse(person.data.states[0]),
-                id: person.data.id,
-              });
-          }
+        if (Array.isArray(assembled.ops)) assembled.ops.forEach(collect);
       } catch {
         /* 次の出力の根拠に使える状態がない。 */
       }
     },
     check(answer: Record<string, unknown>) {
-      const states = Array.isArray(answer.states) ? answer.states : [];
+      const states = Array.isArray(answer.ops) ? answer.ops : [];
       for (const state of saved.values())
         if (
           !states.some((value: unknown) => {

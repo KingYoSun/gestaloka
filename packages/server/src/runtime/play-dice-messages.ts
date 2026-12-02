@@ -8,11 +8,12 @@ const DiceOutcome = z.object({
     sides: z.number().int(),
     successThrough: z.number().int(),
     fumble: z.object({ through: z.number().int() }).optional(),
-    consumes: z
+    // 現物を減らす操作には、呼称と減る個数が付く。
+    ops: z
       .array(
         z.object({
           label: z.string().optional(),
-          count: z.number().optional(),
+          used: z.number().optional(),
         }),
       )
       .optional(),
@@ -65,10 +66,11 @@ export function consumedMessage(outcome: unknown) {
     .filter(
       ({ roll, setting, success }) => success ?? roll <= setting.successThrough,
     )
-    .flatMap(({ setting }) => setting.consumes ?? [])
-    .map(
-      ({ label, count }) =>
-        `「${label ?? "材料"}${count ? `×${count}` : ""}」を使い切りました。`,
+    .flatMap(({ setting }) => setting.ops ?? [])
+    .flatMap(({ label, used }) =>
+      label === undefined
+        ? []
+        : [`「${label}${used ? `×${used}` : ""}」を使い切りました。`],
     )
     .join("");
 }
