@@ -6837,6 +6837,130 @@ test.each(["出現場所あり", "旧記録", "所在不明"])(
   },
 );
 
+test("出現個体を昇格させても売却済みの品と手持ちの品は再生成されない", async () => {
+  const f = await fixture(1);
+  const buyer = f.actors[0]!;
+  const seriesId = randomUUID();
+  const coins = randomUUID();
+  const setup = randomUUID();
+  const context = () => f.store.context(f.graph);
+  await f.store.commit(await f.store.claim(f.graph, setup), context(), {
+    commitId: setup,
+    at: 0,
+    management: {
+      editorId: f.admin.id,
+      reason: "買い手の通貨を登録",
+      requestHash: "e".repeat(64),
+    },
+    changes: {
+      nodes: [
+        { id: coins, kind: "existence", text: "木札", count: 10, seriesId },
+      ],
+      edges: [
+        {
+          id: randomUUID(),
+          kind: "has",
+          source: buyer,
+          target: coins,
+          period: { from: 0 },
+        },
+      ],
+      endEdges: [],
+    },
+  });
+  const source = randomUUID();
+  const npc = derivedId(source + ":manual:0");
+  const description = "毛布と籠を持つ旅人";
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...sure,
+      ops: [
+        { op: "create", holder: npc, label: "毛布", count: 1 },
+        { op: "create", holder: npc, label: "籠", count: 1 },
+        { op: "create", holder: npc, label: "木札", count: 2 },
+      ],
+    }),
+  );
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "旅人さん、毛布を木札3枚で買いたいです。",
+    instantNpcs: [description],
+  });
+  const items = async (holder: string) =>
+    (await readBelongings(context(), holder)).items;
+  const initial = await items(npc);
+  const blanket = initial.find((item) => item.label === "毛布")!;
+  const basket = initial.find((item) => item.label === "籠")!;
+  const purse = initial.find((item) => item.seriesId === seriesId)!;
+
+  await f.send(0, { command: "end-turn" });
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      command: "offer",
+      buyerId: buyer,
+      itemLabel: "毛布",
+      count: 1,
+      paymentLabel: "木札",
+      paymentCount: 3,
+    }),
+  );
+  await access.botPlay.tickNpcs(f.world);
+  const { receiving } = await f.status(0);
+  expect(receiving).toMatchObject({ senderId: npc, awaitingYou: true });
+  expect(
+    await f.send(0, {
+      command: "receive",
+      applicationId: receiving!.applicationId,
+      accept: true,
+    }),
+  ).toMatchObject({ application: { state: "confirmed" } });
+
+  const pending = await f.send(0, {
+    command: "promote-npc",
+    sourceRequestId: source,
+    npcIndex: 0,
+    description,
+  });
+  f.calls.mockImplementationOnce(async (id, role) => {
+    expect(role).toBe("world-npc-profile");
+    return answer(id, {
+      description,
+      memory: "毛布を木札3枚で売った。",
+      items: ["毛布", "籠"].map((label) => ({ label, basis: description })),
+    });
+  });
+  expect(
+    await auth.operations.execute(
+      f.admin.id,
+      randomUUID(),
+      {
+        operation: "npcs.decidePromotion",
+        worldId: f.world,
+        promotionId: String(pending.promotionId),
+        approve: true,
+        reason: "継続する存在として許可",
+      },
+      { players: access.players },
+    ),
+  ).toMatchObject({ state: "approved", npcId: npc });
+
+  expect(await items(buyer)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: blanket.id, label: "毛布", count: 1 }),
+      expect.objectContaining({ id: coins, seriesId, count: 7 }),
+    ]),
+  );
+  expect(await items(npc)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: basket.id, label: "籠", count: 1 }),
+      expect.objectContaining({ id: purse.id, seriesId, count: 5 }),
+    ]),
+  );
+  expect(await items(buyer)).toHaveLength(2);
+  expect(await items(npc)).toHaveLength(2);
+});
+
 test("受容したNPCを根拠のある所持品と技能ごと一度だけ昇格させ、対抗判定に渡す", async () => {
   const f = await fixture(),
     admin = await auth.person(),

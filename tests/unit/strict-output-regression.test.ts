@@ -8,44 +8,56 @@ import { Query } from "../../packages/server/src/runtime/agent.js";
 import { SceneRecordQuery } from "../../packages/server/src/runtime/scene-records.js";
 
 // Hand-authored protocol examples. Do not use captured production responses.
-test.each([undefined, 0, 12])("入れ子の照会で任意の時点%jを復元する", (at) => {
-  const schema = outputSchema(
-    z.toJSONSchema(
-      z
-        .object({
-          type: z.literal("query"),
-          requests: z.array(z.union([Query, SceneRecordQuery])),
-        })
-        .strict(),
-      { io: "input" },
-    ),
-  );
-  const wire = {
-    response: {
+test.each(
+  [undefined, 0, 12].flatMap((at) =>
+    [undefined, null, { value: true }].map((omitRouteStates) => ({
+      at,
+      omitRouteStates,
+    })),
+  ),
+)(
+  "入れ子の照会で時点$atと経路の指定$omitRouteStatesを復元する",
+  ({ at, omitRouteStates }) => {
+    const schema = outputSchema(
+      z.toJSONSchema(
+        z
+          .object({
+            type: z.literal("query"),
+            requests: z.array(z.union([Query, SceneRecordQuery])),
+          })
+          .strict(),
+        { io: "input" },
+      ),
+    );
+    const wire = {
+      response: {
+        type: "query",
+        requests: [
+          {
+            kind: "node",
+            id: "73000000-0000-4000-8000-000000000001",
+            at: at === undefined ? null : { value: at },
+            ...(omitRouteStates === undefined ? {} : { omitRouteStates }),
+          },
+        ],
+      },
+    };
+    const before = JSON.stringify(wire);
+    const decoded = strictOutput(schema).decode(wire);
+    expect(decoded).toEqual({
       type: "query",
       requests: [
         {
           kind: "node",
           id: "73000000-0000-4000-8000-000000000001",
-          at: at === undefined ? null : { value: at },
+          ...(at === undefined ? {} : { at }),
+          ...(omitRouteStates?.value ? { omitRouteStates: true } : {}),
         },
       ],
-    },
-  };
-  const before = JSON.stringify(wire);
-  const decoded = strictOutput(schema).decode(wire);
-  expect(decoded).toEqual({
-    type: "query",
-    requests: [
-      {
-        kind: "node",
-        id: "73000000-0000-4000-8000-000000000001",
-        ...(at === undefined ? {} : { at }),
-      },
-    ],
-  });
-  expect(JSON.stringify(wire)).toBe(before);
-});
+    });
+    expect(JSON.stringify(wire)).toBe(before);
+  },
+);
 
 test.each([undefined, false])(
   "任意constの未指定と明示値%jを区別する",

@@ -13,6 +13,7 @@ import {
 } from "../support/model.js";
 import { WorldBudget } from "../../packages/server/src/llm/world-budget.js";
 import {
+  WorldContext,
   WorldStore,
   type Change,
   type WorldNode,
@@ -622,6 +623,15 @@ test("新規参加は同一性から始め、追加照会で状態と履歴を�
   ).rows;
   expect(calls).toHaveLength(3);
   expect(JSON.stringify(calls[2]!.request)).toContain(scene.secret.text);
+  const review = calls[2]!.request.sourceMessages
+    .filter((message: { role: string }) => message.role === "user")
+    .map((message: { content: string }) =>
+      JSON.parse(message.content),
+    )[0].commitReview;
+  expect(review.request.actionText).toBe("別の村民として参加する");
+  expect(review.evidence[0]).toHaveProperty("initialContext");
+  expect(review.evidence[0]).not.toHaveProperty("request");
+  expect(review.evidence[0]).not.toHaveProperty("responseSchema");
   expect(await runtime.run(id)).toMatchObject({
     newParticipantId: newcomer.id,
   });
@@ -635,6 +645,110 @@ test("新規参加は同一性から始め、追加照会で状態と履歴を�
   expect(
     (await runtime.view(scene.worldId, scene.actor.id, 1000)).observations,
   ).toHaveLength(1);
+});
+
+test("参加設定に登場する場所を、通路の別の行き先を含めず初回に渡す", async () => {
+  const scene = await fixture(),
+    lodge = node("existence", "峰の宿"),
+    walkway = node("existence", "風見の回廊"),
+    unrelated = node("existence", "別人の部屋"),
+    route = node("script", "宿と回廊を行き来できる"),
+    condition = node("script", "増水中は回廊の南端を使えない"),
+    otherRoute = node("script", "回廊と別人の部屋を行き来できる");
+  await store.commit(
+    await store.claim(scene.worldId, randomUUID()),
+    store.context(scene.worldId),
+    {
+      commitId: randomUUID(),
+      at: 0,
+      changes: changes(
+        [lodge, walkway, unrelated, route, condition, otherRoute],
+        [
+          edge("status", lodge, route, "route", "content"),
+          edge("status", walkway, route, "route", "content"),
+          edge("status", route, lodge, undefined, "about"),
+          edge("status", route, walkway, undefined, "about"),
+          edge("status", route, condition, "route-requires", "about"),
+          edge("status", walkway, condition, undefined, "content"),
+          edge("status", walkway, otherRoute, "route", "content"),
+          edge("status", otherRoute, unrelated, undefined, "about"),
+        ],
+      ),
+      newFixedPlaces: [lodge.id, walkway.id, unrelated.id],
+    },
+  );
+  const runtime = await agent(vi.fn<typeof fetch>());
+  const initial = await runtime.context({
+    worldId: scene.worldId,
+    phase: "participant",
+    at: 0,
+    rootIds: [scene.place.id],
+    actionText: "峰の宿に部屋を借り、風見の「回廊」へ出られる。",
+  });
+  expect(
+    initial.initialContext.flatMap(({ request }) =>
+      "id" in request ? [request.id] : [],
+    ),
+  ).toEqual(expect.arrayContaining([scene.place.id, lodge.id, walkway.id]));
+  expect(initial).toMatchObject({
+    connections: expect.arrayContaining([
+      {
+        source: lodge.id,
+        target: walkway.id,
+        routeId: route.id,
+        text: route.text,
+        hasRequirements: true,
+      },
+    ]),
+  });
+  expect(JSON.stringify(initial)).toContain(condition.text);
+  expect(JSON.stringify(initial)).not.toContain(unrelated.id);
+  expect(JSON.stringify(initial)).not.toContain(otherRoute.id);
+});
+
+test("参加中の同一性の照会は、版を照合して再利用し、改訂後は読み直す", async () => {
+  const scene = await fixture();
+  const runtime = await agent(vi.fn<typeof fetch>());
+  const row = {
+    request: {
+      worldId: scene.worldId,
+      phase: "participant" as const,
+      at: 1000,
+      rootIds: [scene.place.id],
+      actionText: "",
+    },
+    dependencies: [],
+  };
+  const queries = [
+    { kind: "node" as const, id: scene.object.id, includeStates: false },
+  ];
+  const reusable = new Map();
+  const read = vi.spyOn(WorldContext.prototype, "node");
+  try {
+    const first = await runtime.read(row, queries, reusable);
+    expect(first.results).toEqual([
+      { node: scene.object, controlledByPlayer: false },
+    ]);
+    expect((await runtime.read(row, queries, reusable)).results).toEqual(
+      first.results,
+    );
+    expect(read).toHaveBeenCalledTimes(1);
+    const revised = { ...scene.object, text: "改訂された対象" };
+    await store.commit(
+      await store.claim(scene.worldId, randomUUID()),
+      store.context(scene.worldId),
+      {
+        commitId: randomUUID(),
+        at: 1000,
+        changes: { ...changes(), revisions: [revised] },
+      },
+    );
+    expect((await runtime.read(row, queries, reusable)).results).toEqual([
+      { node: revised, controlledByPlayer: false },
+    ]);
+  } finally {
+    read.mockRestore();
+  }
 });
 
 test("世界の設定で渡す物品は、手持ち枠の制限が有効でも系列つきで参加者の手持ちになる", async () => {

@@ -18,6 +18,7 @@ import type { Appearance } from "@gestaloka/contracts";
 import { commitPlayChange, directChangeScope } from "./play-change-scope.js";
 import { homeChange } from "./death-policy.js";
 import { operatorDecision } from "./operator-decision.js";
+import { instantProfile } from "./search-appearances.js";
 import { defineSchema } from "../schema.js";
 
 export type PromotionProfile = {
@@ -573,8 +574,10 @@ export class PlayerTools {
             aboutIds: [place],
           },
         ];
-        for (const { label, basis } of profile.items)
-          operations.push({ type: "create", holder: npc, label, basis });
+        if (profile.items.length && !(await instantProfile(context, npc))) {
+          for (const { label, basis } of profile.items)
+            operations.push({ type: "create", holder: npc, label, basis });
+        }
         for (const { text, basis } of profile.skills)
           operations.push({ type: "learn", person: npc, text, basis });
         const belongings = await planBelongings(
