@@ -15,7 +15,11 @@ export const StateText = {
   release: z.string().trim().min(1).optional(),
 };
 export const GmOp = z.discriminatedUnion("op", [
-  z.strictObject({ op: z.literal("end"), id: z.uuid() }),
+  z.strictObject({
+    op: z.literal("end"),
+    id: z.uuid(),
+    when: z.enum(["used", "success"]).optional(),
+  }),
   z.strictObject({
     op: z.literal("describe"),
     target: z.uuid(),
@@ -52,6 +56,8 @@ export const opsPrompt =
 export type Item = { id: string; label: string; count?: number | undefined };
 // その判定でGMが触れてよい対象。判定の資料として渡したIDから作る。
 export type OpScope = {
+  // 判定で補助を使い切る人物の状態。
+  aids?: readonly string[];
   // 終えてよい状態の関係。
   states?: readonly string[];
   // 使い切る・減らしてよい現物と、資料に示した個数。
@@ -107,6 +113,18 @@ export function consumed(ops: readonly SavedOp[] | undefined) {
         ],
   );
 }
+export function usedAids(
+  ops: readonly SavedOp[] | undefined,
+  success: boolean,
+) {
+  return (ops ?? []).flatMap((op) =>
+    op.op === "end" && op.when && (success || op.when === "used")
+      ? [op.id]
+      : [],
+  );
+}
+export const aidPrompt =
+  '判定を行う本人のstates（短い状態判定ではsupportingStates）のうち、今回実際に補助として用い、状態や技能の文面上それで使い切るものだけ、opsに{op:"end",id:その状態のrelationId,when:"used"}を返す。成功が消費条件のものはwhen:"success"。出目の成否はサーバーが照合する。継続する技能・状態、使わなかった補助、過去の経験は消費しない。現在の候補にない補助は申請に書かれていても上限の根拠にしない。';
 export const stateOps = (ops: readonly SavedOp[] | undefined) =>
   (ops ?? []).filter(
     (op): op is Describe => op.op === "describe" && op.mark === undefined,
@@ -123,6 +141,11 @@ export function scopeOps(
   const once = (key: string) => !touched.has(key) && !!touched.add(key);
   for (const op of ops ?? []) {
     if (op.op === "end") {
+      if (op.when) {
+        if (scope.aids?.includes(op.id) && once("end:" + op.id))
+          result.push(op);
+        continue;
+      }
       const item = items.get(op.id);
       if (item && once("item:" + op.id)) result.push(consumeOp(item));
       else if (

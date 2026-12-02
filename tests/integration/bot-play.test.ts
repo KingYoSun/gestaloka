@@ -425,7 +425,7 @@ test("観察で使い切った観察者本人の状態を、観察と同じ確�
   );
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-creation-dice");
-    expect(messages[0]!.content).toContain('{op:"end",id:そのrelationId}');
+    expect(messages[0]!.content).toContain('when:"used"');
     const input = JSON.parse(String(messages[1]!.content));
     expect(input.nodes).toContainEqual(
       expect.objectContaining({
@@ -464,6 +464,110 @@ test("観察で使い切った観察者本人の状態を、観察と同じ確�
   expect((await context.edge(own!.id))?.period.until).toBeDefined();
   expect((await context.edge(other!.id))?.period.until).toBeUndefined();
 });
+
+test("一括の技能判定で補助の消費条件を照合し、次の案には残った状態だけを渡す", async () => {
+  const f = await fixture(1),
+    actor = f.actors[0]!;
+  const changes: Change = {
+    nodes: [],
+    revisions: [],
+    edges: [],
+    endEdges: [],
+  };
+  const once =
+      "墨の印。持ち主が発動すると次の読み取りを一度だけ助け、成否にかかわらず消える。",
+    light = "読み取りの灯。読み取りを助け、その判定に成功した時だけ消える。",
+    lasting = "測量の心得。地図を読み取るたびに役立ち、回数の制限はない。";
+  for (const text of [once, light, lasting]) mark(changes, actor, text);
+  const commitId = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    { commitId, at: 0, changes },
+  );
+  const live = process.env.GESTALOKA_AID_TRIAL === "1";
+  const model = live
+    ? new LlmClient(isolated.databases.postgres, {
+        ...process.env,
+        LLM_BUDGET_ID: "aid-857-trial",
+        LLM_BUDGET_USD: "2",
+      })
+    : undefined;
+  await model?.ledger.setup();
+  const packets: string[][] = [];
+  f.calls.mockImplementation(async (...args) => {
+    const input = JSON.parse(String(args[2][1]!.content));
+    const states: {
+      node: { text: string; id: string };
+      relationId?: string;
+    }[] = input.nodes.find(
+      (n: { node: { id: string } }) => n.node.id === actor,
+    ).states;
+    packets.push(states.map((s) => s.node.text));
+    for (const edge of changes.edges)
+      expect(
+        input.proposals[0].learningReferences.includes("state:" + edge.target),
+      ).toBe(states.some((s) => s.relationId === edge.id));
+    if (model) return model.complete(...args);
+    const ops = states
+      .filter((s) => s.node.text === once || s.node.text === light)
+      .map((s) => ({
+        op: "end",
+        id: s.relationId,
+        when: s.node.text === once ? "used" : "success",
+      }));
+    return answer(args[0], { settings: [{ ...sure, ops }] });
+  });
+  vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(18).mockReturnValue(3);
+  const command = {
+    command: "create-batch",
+    requestId: randomUUID(),
+    dependencies: [],
+    proposals: ["等高線", "河道", "尾根"].map((subject) => ({
+      text: `地形図から${subject}を読み取る練習をして、技能を習得する。手元にある墨の印と読み取りの灯を発動し、測量の心得を活かす。`,
+      operations: [
+        {
+          type: "learn",
+          person: actor,
+          text: subject + "を地形図から読み取る技術",
+          basis: "地形図を目の前で読み取る演習で、使える印と灯を発動する。",
+        },
+      ],
+    })),
+  };
+  const result = await f.send(0, command);
+  expect(result.outcome).toMatchObject({
+    proposals: [{ success: false }, { success: true }, { success: true }],
+  });
+  expect(
+    packets.map((p) => [
+      p.includes(once),
+      p.includes(light),
+      p.includes(lasting),
+    ]),
+  ).toEqual([
+    [true, true, true],
+    [false, true, true],
+    [false, false, true],
+  ]);
+  expect(result.stateChanges).toEqual(
+    expect.arrayContaining(
+      [once, light].map((text) => ({
+        actorId: actor,
+        change: "ended",
+        text,
+      })),
+    ),
+  );
+  const context = f.store.context(f.graph);
+  const active = await Promise.all(
+    changes.edges.map(
+      async (e) => (await context.edge(e.id))?.period.until === undefined,
+    ),
+  );
+  expect(active).toEqual([false, false, true]);
+  expect(await f.send(0, command)).toEqual(result);
+}, 240_000);
 
 test("記録の目的だけを書いた新規状態はダイスもSP消費もなく差し戻す", async () => {
   const f = await fixture(1);
@@ -11481,11 +11585,12 @@ test("CLIで複数の短縮IDを指定すると、その状態だけを新しい
         premise,
         learningReferences: [
           "action",
-          ...ended.map((_, i) => `state:${changes.edges[i]!.id}`),
+          ...changes.edges.map((edge) => `state:${edge.id}`),
         ],
         targetId: actor,
         self: true,
         text: `${request.action.text}\n${request.action.description}`,
+        supportingStates: [{ relationId: changes.edges[2]!.id, text: kept }],
         states: ended.map((text, i) => ({
           relationId: changes.edges[i]!.id,
           since: changes.edges[i]!.period.from,
