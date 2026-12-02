@@ -61,6 +61,8 @@ import {
   SceneInbox,
   SceneInboxQuery,
   StoryListQuery,
+  StoryCharacterQuery,
+  StoryCharacters,
   CatalogPageQuery,
   StoryReadQuery,
   StoryList,
@@ -117,6 +119,7 @@ export async function worldRoutes(
       const route = request.routeOptions.url ?? "";
       const storyLibrary =
         route === "/api/stories" ||
+        route === "/api/stories/characters" ||
         route === "/api/stories/:id" ||
         route === "/api/stories/:id/bookmark";
       const allowed = [
@@ -300,6 +303,17 @@ export async function worldRoutes(
       service().stories.list(await reader(request), request.query),
   );
   app.get(
+    "/api/stories/characters",
+    {
+      schema: {
+        querystring: StoryCharacterQuery,
+        response: { 200: StoryCharacters, ...errors },
+      },
+    },
+    async (request) =>
+      service().storyCharacters(await subject(request), request.query),
+  );
+  app.get(
     "/api/stories/worlds",
     {
       schema: {
@@ -381,6 +395,12 @@ export async function worldRoutes(
           409,
           "STORY_REQUEST_CONFLICT",
           "同じ投稿IDで異なる内容が送られました",
+        );
+      if (result === "invalid-characters")
+        throw new AccessError(
+          400,
+          "STORY_CHARACTERS_INVALID",
+          "投稿先の世界にいる自分の人物か、承認済みフレンドを選んでください",
         );
       if (result === "missing")
         throw new AccessError(

@@ -1453,7 +1453,10 @@ export const Operation = z.discriminatedUnion("operation", [
     reason: operationReason,
   }),
   z
-    .object({ operation: z.literal("stories.list"), ...StoryListQuery.shape })
+    .object({
+      operation: z.literal("stories.list"),
+      ...StoryListQuery.omit({ character: true }).shape,
+    })
     .strict(),
   z
     .object({

@@ -36,6 +36,8 @@ import {
   WaitingStatus,
   StoryList,
   StoryListQuery,
+  StoryCharacterQuery,
+  StoryCharacters,
   StoryPost,
   StoryEdit,
   StoryDelete,
@@ -770,7 +772,15 @@ async function run() {
   const profile = await load();
   if (command === "stories") {
     const action = z
-      .enum(["list", "read", "post", "edit", "delete", "bookmark"])
+      .enum([
+        "list",
+        "characters",
+        "read",
+        "post",
+        "edit",
+        "delete",
+        "bookmark",
+      ])
       .parse(positionals[1] ?? "list");
     const expand = (value: string | undefined) =>
       value && references!.expand(value);
@@ -791,12 +801,24 @@ async function run() {
         worldId: expand(values.world),
         author: values.author,
         player: values.player,
+        character:
+          values.character === "mine" ? "mine" : expand(values.character),
         title: values.title,
         bookmarked: values.bookmarked ? "1" : undefined,
         before: expand(values.before),
       });
       return StoryList.parse(
         await http(profile, `/api/stories?${params(query)}`),
+      );
+    }
+    if (action === "characters") {
+      const query = StoryCharacterQuery.parse({
+        worldId: expand(values.world) ?? profile.worldId,
+        storyId: expand(values.story),
+        before: expand(values.before),
+      });
+      return StoryCharacters.parse(
+        await http(profile, `/api/stories/characters?${params(query)}`),
       );
     }
     if (action === "bookmark") {
@@ -825,6 +847,16 @@ async function run() {
     }
     if (action === "post" || action === "edit") {
       const editing = action === "edit";
+      const addCharacters = values["add-character"]?.map((value) =>
+        references!.expand(value),
+      );
+      const removeCharacters = values["remove-character"]?.map((value) =>
+        references!.expand(value),
+      );
+      if (!editing && (removeCharacters || (values.story && addCharacters)))
+        throw new Error(
+          "登場人物の追加は新作の公開時かedit、解除はeditで指定してください",
+        );
       if (
         (values.text !== undefined && values.file !== undefined) ||
         (!editing && values.text === undefined && values.file === undefined)
@@ -869,6 +901,8 @@ async function run() {
               values.episode === undefined ? undefined : Number(values.episode),
             title: values.title,
             author: values.author,
+            addCharacters,
+            removeCharacters,
             public: values.public ? true : values.private ? false : undefined,
             episodeTitle:
               values["episode-title"] === undefined
@@ -882,6 +916,7 @@ async function run() {
               ? {
                   title: values.title,
                   author: values.author,
+                  characters: addCharacters,
                   public: values.public,
                 }
               : { storyId: expand(values.story) }),

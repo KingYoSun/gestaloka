@@ -89,5 +89,6 @@ Aの手番の上限時間は製品の定数（[ADR-112](adr/ADR-112-turn-limit.m
 | 利用場面15 | `integration/bot-play.test.ts`     | 設計図の着工だけがGMとSPを使い、建築・開店・不在時の購入を一度ずつ確定する                                             |
 | 利用場面15 | `integration/bot-play.test.ts`     | 抽選器を審査し、別の人物が結果を受け取り、同席者の履歴に残す                                                           |
 | 利用場面16 | `integration/stories.test.ts`      | 一般公開にした作品だけを、ログインしていない閲覧者と世界の外のアカウントが読める                                       |
+| 利用場面16 | `integration/stories.test.ts`      | 著者が登録した登場人物で、本人や承認済みフレンドが読める作品を探せる                                                   |
 | 利用場面17 | `integration/bot-play.test.ts`     | 本人が決めた閲覧範囲に従って、ほかの参加者が読める物・保管先・技能・状態が変わる                                       |
 | 利用場面18 | `integration/bot-play.test.ts`     | 報告は当日の通常手番で枠を得て、文字数・再送・並列送信・本人認可を守る                                                 |

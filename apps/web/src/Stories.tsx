@@ -22,10 +22,12 @@ function StoryWorldField({
   initial,
   title,
   required = false,
+  onChange,
 }: {
   initial?: string | undefined;
   title?: string | undefined;
   required?: boolean;
+  onChange?: (world: string) => void;
 }) {
   const [value, setValue] = useState(initial ?? "");
   const worlds = $api.useInfiniteQuery(
@@ -58,7 +60,10 @@ function StoryWorldField({
           name="worldId"
           required={required}
           value={value}
-          onChange={(event) => setValue(event.target.value)}
+          onChange={(event) => {
+            setValue(event.target.value);
+            onChange?.(event.target.value);
+          }}
         >
           <option value="">{required ? "世界を選択" : "すべての世界"}</option>
           {missingInitial && (!required || initialWorld.data?.items.length) ? (
@@ -88,6 +93,59 @@ function StoryWorldField({
       {required && worlds.data && !options.length && (
         <p>投稿するには世界に参加してください。</p>
       )}
+    </div>
+  );
+}
+
+function StoryCharacterChoices({
+  worldId,
+  storyId,
+  children,
+}: {
+  worldId: string;
+  storyId?: string | undefined;
+  children: (
+    items: { id: string; name: string; selected: boolean }[],
+  ) => React.ReactNode;
+}) {
+  const choices = $api.useInfiniteQuery(
+    "get",
+    "/api/stories/characters",
+    { params: { query: { worldId, ...(storyId && { storyId }) } } },
+    {
+      enabled: !!worldId,
+      initialPageParam: null,
+      pageParamName: "before",
+      getNextPageParam: (page) => page.next ?? undefined,
+    },
+  );
+  const items = choices.data?.pages.flatMap((page) => page.items) ?? [];
+  const names = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { name } of items) {
+    if (names.has(name)) duplicates.add(name);
+    names.add(name);
+  }
+  return (
+    <div>
+      {children(
+        items.map((item) =>
+          duplicates.has(item.name)
+            ? { ...item, name: `${item.name}（${item.id.slice(0, 8)}）` }
+            : item,
+        ),
+      )}
+      {choices.hasNextPage && (
+        <Button
+          type="button"
+          variant="outline"
+          disabled={choices.isFetchingNextPage}
+          onClick={() => void choices.fetchNextPage()}
+        >
+          登場人物の候補をさらに表示
+        </Button>
+      )}
+      {choices.error && <Problem error={choices.error} />}
     </div>
   );
 }
@@ -143,9 +201,17 @@ export function Stories({
   before,
   ...filters
 }: z.infer<typeof StoryListQuery>) {
-  const { worldId, author, player, title, since, until, sort, bookmarked } =
-    filters;
-  const navigate = useNavigate();
+  const {
+    worldId,
+    author,
+    player,
+    character,
+    title,
+    since,
+    until,
+    sort,
+    bookmarked,
+  } = filters;
   const guest = !getSession().id;
   const query = $api.useQuery("get", "/api/stories", {
     params: {
@@ -153,6 +219,7 @@ export function Stories({
         ...(worldId && { worldId }),
         ...(author && { author }),
         ...(player && { player }),
+        ...(character && { character }),
         ...(title && { title }),
         ...(since && { since }),
         ...(until && { until }),
@@ -178,70 +245,30 @@ export function Stories({
             >
               ブックマーク
             </Link>
+            <Link
+              to="/stories"
+              search={{ ...filters, character: "mine" }}
+              aria-current={character === "mine" ? "page" : undefined}
+            >
+              自分が登場
+            </Link>
           </>
         )}
         {(worldId ||
           player ||
+          character ||
           author ||
           title ||
           since ||
           until ||
           bookmarked) && <Link to="/stories">すべての作品</Link>}
       </header>
-      <form
-        className="story-filters"
-        aria-label="作品の絞り込み"
+      <StoryFilters
         key={JSON.stringify(filters)}
-        onSubmit={(event) => {
-          event.preventDefault();
-          const form = new FormData(event.currentTarget);
-          const search = StoryListQuery.parse({
-            worldId: field(form, "worldId"),
-            player,
-            bookmarked,
-            author: field(form, "author"),
-            title: field(form, "title"),
-            since: field(form, "since"),
-            until: field(form, "until"),
-            sort: field(form, "sort"),
-          });
-          void navigate({ to: "/stories", search });
-        }}
-      >
-        {player && (
-          <p>
-            プレイヤーで絞り込み中{" "}
-            <Link to="/stories" search={{ ...filters, player: undefined }}>
-              解除
-            </Link>
-          </p>
-        )}
-        <StoryWorldField
-          initial={worldId}
-          title={query.data?.items[0]?.worldTitle}
-        />
-        <label>
-          著者名
-          <Input name="author" defaultValue={author} />
-        </label>
-        <label>
-          作品名
-          <Input name="title" defaultValue={title} />
-        </label>
-        <DateFields since={since} until={until} />
-        <label>
-          作品の並び順
-          <select name="sort" defaultValue={sort ?? "updated"}>
-            <option value="updated">更新日が新しい順</option>
-            <option value="newest">公開日が新しい順</option>
-            <option value="oldest">公開日が古い順</option>
-            <option value="player">プレイヤーごと</option>
-            <option value="author">著者名順</option>
-            <option value="title">作品名順</option>
-          </select>
-        </label>
-        <Button>一覧に適用</Button>
-      </form>
+        filters={filters}
+        worldTitle={query.data?.items[0]?.worldTitle}
+        guest={guest}
+      />
       {query.error ? (
         <Problem error={query.error} />
       ) : !query.data ? (
@@ -312,6 +339,123 @@ export function Stories({
         </>
       )}
     </main>
+  );
+}
+
+function StoryFilters({
+  filters,
+  worldTitle,
+  guest,
+}: {
+  filters: z.infer<typeof StoryListQuery>;
+  worldTitle: string | undefined;
+  guest: boolean;
+}) {
+  const {
+    worldId,
+    author,
+    player,
+    character,
+    title,
+    since,
+    until,
+    sort,
+    bookmarked,
+  } = filters;
+  const navigate = useNavigate();
+  const [world, setWorld] = useState(worldId ?? "");
+  const [selectedCharacter, setSelectedCharacter] = useState(character ?? "");
+  return (
+    <form
+      className="story-filters"
+      aria-label="作品の絞り込み"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        const search = StoryListQuery.parse({
+          worldId: field(form, "worldId"),
+          character: field(form, "character"),
+          player,
+          bookmarked,
+          author: field(form, "author"),
+          title: field(form, "title"),
+          since: field(form, "since"),
+          until: field(form, "until"),
+          sort: field(form, "sort"),
+        });
+        void navigate({ to: "/stories", search });
+      }}
+    >
+      {player && (
+        <p>
+          プレイヤーで絞り込み中{" "}
+          <Link to="/stories" search={{ ...filters, player: undefined }}>
+            解除
+          </Link>
+        </p>
+      )}
+      <StoryWorldField
+        initial={worldId}
+        title={worldTitle}
+        onChange={(value) => {
+          setWorld(value);
+          setSelectedCharacter((current) =>
+            current === "mine" ? current : "",
+          );
+        }}
+      />
+      {!guest && (
+        <StoryCharacterChoices worldId={world}>
+          {(items) => (
+            <label>
+              登場人物
+              <select
+                name="character"
+                value={selectedCharacter}
+                onChange={(event) => setSelectedCharacter(event.target.value)}
+              >
+                <option value="">すべての登場人物</option>
+                <option value="mine">自分が登場</option>
+                {selectedCharacter &&
+                  selectedCharacter !== "mine" &&
+                  !items.some(({ id }) => id === selectedCharacter) && (
+                    <option value={selectedCharacter}>選択した登場人物</option>
+                  )}
+                {items.map(({ id, name }) => (
+                  <option key={id} value={id}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+              {!world && (
+                <small>フレンドを選ぶには世界を指定してください。</small>
+              )}
+            </label>
+          )}
+        </StoryCharacterChoices>
+      )}
+      <label>
+        著者名
+        <Input name="author" defaultValue={author} />
+      </label>
+      <label>
+        作品名
+        <Input name="title" defaultValue={title} />
+      </label>
+      <DateFields since={since} until={until} />
+      <label>
+        作品の並び順
+        <select name="sort" defaultValue={sort ?? "updated"}>
+          <option value="updated">更新日が新しい順</option>
+          <option value="newest">公開日が新しい順</option>
+          <option value="oldest">公開日が古い順</option>
+          <option value="player">プレイヤーごと</option>
+          <option value="author">著者名順</option>
+          <option value="title">作品名順</option>
+        </select>
+      </label>
+      <Button>一覧に適用</Button>
+    </form>
   );
 }
 
@@ -624,6 +768,8 @@ function StoryForm({
   const [body, setBody] = useState(edit?.body ?? "");
   const [title, setTitle] = useState(edit?.title ?? "");
   const [author, setAuthor] = useState(edit?.author ?? "");
+  const [world, setWorld] = useState(worldId ?? "");
+  const [characters, setCharacters] = useState<Record<string, boolean>>({});
   const [open, setOpen] = useState(edit?.open ?? false);
   const [episodeTitle, setEpisodeTitle] = useState(edit?.episodeTitle ?? "");
   const [original] = useState(edit);
@@ -640,6 +786,12 @@ function StoryForm({
     }) => {
       if (file && file.size > STORY_IMAGE_MAX_BYTES)
         throw new Error("5MiB以下の画像を指定してください。");
+      const addCharacters = Object.keys(characters).filter(
+        (id) => characters[id],
+      );
+      const removeCharacters = Object.keys(characters).filter(
+        (id) => !characters[id],
+      );
       const input =
         original && storyId
           ? {
@@ -648,6 +800,8 @@ function StoryForm({
               episode: original.episode,
               ...(title !== original.title && { title }),
               ...(author !== original.author && { author }),
+              ...(addCharacters.length && { addCharacters }),
+              ...(removeCharacters.length && { removeCharacters }),
               ...(open !== original.open && { public: open }),
               ...(body !== original.body && { body }),
               ...((episodeTitle.trim() || undefined) !==
@@ -658,7 +812,13 @@ function StoryForm({
             }
           : storyId
             ? { storyId, body }
-            : { title, author, body, ...(open && { public: true }) };
+            : {
+                title,
+                author,
+                body,
+                ...(open && { public: true }),
+                ...(addCharacters.length && { characters: addCharacters }),
+              };
       const payload = {
         ...input,
         ...(!original &&
@@ -711,11 +871,20 @@ function StoryForm({
       )}
       <p>
         {edit
-          ? "作品名と著者名の変更は全話に反映されます。"
+          ? "作品名・著者名・登場人物は作品全体の設定です。"
           : "この世界に参加しているプレイヤーが読めます。一般公開にした作品は、ログインしていない人も読めます。"}
       </p>
       <fieldset disabled={post.isPending}>
-        {!storyId && <StoryWorldField initial={worldId} required />}
+        {!storyId && (
+          <StoryWorldField
+            initial={worldId}
+            required
+            onChange={(value) => {
+              setWorld(value);
+              setCharacters({});
+            }}
+          />
+        )}
         {(!storyId || edit) && (
           <>
             <label>
@@ -734,6 +903,33 @@ function StoryForm({
                 onChange={(e) => setAuthor(e.target.value)}
               />
             </label>
+            {world && (
+              <fieldset>
+                <legend>登場人物（任意）</legend>
+                <StoryCharacterChoices worldId={world} storyId={storyId}>
+                  {(items) =>
+                    items.map(({ id, name, selected }) => (
+                      <label key={id}>
+                        <input
+                          type="checkbox"
+                          checked={characters[id] ?? selected}
+                          onChange={(event) => {
+                            const checked = event.target.checked;
+                            setCharacters((current) => {
+                              const next = { ...current };
+                              if (checked === selected) delete next[id];
+                              else next[id] = checked;
+                              return next;
+                            });
+                          }}
+                        />
+                        {name}
+                      </label>
+                    ))
+                  }
+                </StoryCharacterChoices>
+              </fieldset>
+            )}
             <label>
               <input
                 type="checkbox"
@@ -812,5 +1008,6 @@ function invalidateStories(client: ReturnType<typeof useQueryClient>) {
   return Promise.all([
     client.invalidateQueries({ queryKey: ["get", "/api/stories/{id}"] }),
     client.invalidateQueries({ queryKey: ["get", "/api/stories"] }),
+    client.invalidateQueries({ queryKey: ["get", "/api/stories/characters"] }),
   ]);
 }
