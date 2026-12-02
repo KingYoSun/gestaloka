@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { connectDatabases } from "@gestaloka/server";
+import { WorldStore } from "@gestaloka/server/world";
 import sharp from "sharp";
 import { fixtureAuth } from "../support/auth.js";
 import { test, expect } from "./fixtures.js";
@@ -70,10 +71,29 @@ test("STORIES を一行から公開し、同じ世界にプレイヤーを持つ
     await grant(reader.id, otherWorld);
 
     const {
-      rows: [{ world_id: graphId }],
+      rows: [{ world_id: graphId, actor_id: ownActor }],
     } = await db.postgres.query(
-      "SELECT world_id FROM world_construction WHERE id=$1",
+      "SELECT world_id,actor_id FROM world_construction WHERE id=$1",
       [world],
+    );
+    const friend = randomUUID();
+    const store = new WorldStore(db.graph);
+    const graph = store.context(graphId);
+    const name = (await graph.node(ownActor))!.text;
+    const commitId = randomUUID();
+    await store.commit(await store.claim(graphId, commitId), graph, {
+      commitId,
+      at: Date.now(),
+      changes: {
+        nodes: [{ id: friend, kind: "existence", text: name }],
+        edges: [],
+        revisions: [],
+        endEdges: [],
+      },
+    });
+    await db.postgres.query(
+      "INSERT INTO player_friend(id,world_id,proposer,recipient,accepted) VALUES($1,$2,$3,$4,true)",
+      [randomUUID(), world, ownActor, friend],
     );
     const snapshot = async () => ({
       graph: (
@@ -117,6 +137,12 @@ test("STORIES を一行から公開し、同じ世界にプレイヤーを持つ
     ).toBeVisible();
     await expect(destination).toHaveValue(otherWorld);
     await destination.selectOption({ label: "川の村" });
+    const characters = page.getByRole("group", { name: "登場人物（任意）" });
+    const ownCharacter = characters.getByRole("checkbox", {
+      name: `${name}（${ownActor.slice(0, 8)}）`,
+      exact: true,
+    });
+    await ownCharacter.check();
     await page.getByLabel("作品名", { exact: true }).fill("初航海");
     await page.getByLabel("著者名").fill("船主");
     await page.getByLabel("本文").fill("あの冗談でようやく綱を解けた。");
@@ -137,6 +163,9 @@ test("STORIES を一行から公開し、同じ世界にプレイヤーを持つ
     await expect(
       page.getByRole("link", { name: "川の村", exact: true }),
     ).toHaveAttribute("href", new RegExp(world));
+    await page.goto("/stories");
+    await page.getByRole("link", { name: "自分が登場", exact: true }).click();
+    await page.getByRole("link", { name: "初航海", exact: true }).click();
 
     await page.getByLabel("本文").fill("翌朝、船大工にも帆を任せてみた。");
     await page.getByRole("button", { name: "公開する" }).click();
@@ -267,6 +296,9 @@ test("STORIES を一行から公開し、同じ世界にプレイヤーを持つ
       await guestContext.close();
     }
     await grant(reader.id, world);
+    expect(
+      (await cli("stories", "list", "--character", "mine")).items,
+    ).toMatchObject([{ id: storyId }]);
     await visitor.goto("/stories");
     await filter.selectOption(otherWorld);
     await visitor.getByRole("button", { name: "一覧に適用" }).click();
@@ -275,6 +307,24 @@ test("STORIES を一行から公開し、同じ世界にプレイヤーを持つ
       visitor.getByText("条件に合う作品はありません。"),
     ).toBeVisible();
     await filter.selectOption(world);
+    const characterFilter = visitor.getByRole("combobox", {
+      name: "登場人物",
+      exact: true,
+    });
+    const mineInWorld = (await cli("stories", "characters", "--world", world))
+      .items;
+    expect(mineInWorld).toEqual(
+      expect.arrayContaining([
+        { id: ownActor, name, selected: false },
+        { id: friend, name, selected: false },
+      ]),
+    );
+    await characterFilter.selectOption(friend);
+    await visitor.getByRole("button", { name: "一覧に適用" }).click();
+    await expect(
+      visitor.getByText("条件に合う作品はありません。"),
+    ).toBeVisible();
+    await characterFilter.selectOption(ownActor);
     await visitor.getByRole("button", { name: "一覧に適用" }).click();
     await expect(
       visitor.getByRole("link", { name: "初航海", exact: true }),
@@ -284,6 +334,16 @@ test("STORIES を一行から公開し、同じ世界にプレイヤーを持つ
     await expect(visitor).not.toHaveURL(/worldId=/);
     await visitor.getByRole("link", { name: "初航海", exact: true }).click();
     await expect(visitor.getByRole("heading", { name: "第2話" })).toBeVisible();
+    await page.getByRole("button", { name: "作品・第2話を編集" }).click();
+    await expect(ownCharacter).toBeChecked();
+    await ownCharacter.uncheck();
+    await page.getByRole("button", { name: "修正を保存" }).click();
+    await expect(
+      page.getByRole("button", { name: "作品・第2話を編集" }),
+    ).toBeVisible();
+    expect((await cli("stories", "list", "--character", "mine")).items).toEqual(
+      [],
+    );
     await expect(
       visitor.getByRole("link", { name: "次の話", exact: true }),
     ).toHaveCount(0);

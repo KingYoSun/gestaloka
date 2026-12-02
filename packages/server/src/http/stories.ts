@@ -12,6 +12,7 @@ import type {
   StoryRead,
   StoryReadQuery,
   StoryDates,
+  StoryCharacterQuery,
 } from "@gestaloka/contracts";
 import { defineSchema } from "../schema.js";
 
@@ -83,14 +84,42 @@ export async function setupStories(pool: pg.Pool) {
   CREATE TABLE IF NOT EXISTS player_story_bookmark (
     user_id uuid NOT NULL, story_id uuid NOT NULL REFERENCES player_story(id) ON DELETE CASCADE,
     PRIMARY KEY(user_id,story_id)
-  );`,
+  );
+  CREATE TABLE IF NOT EXISTS player_story_character (
+    story_id uuid NOT NULL REFERENCES player_story(id) ON DELETE CASCADE,
+    actor_id uuid NOT NULL,
+    PRIMARY KEY(story_id,actor_id)
+  );
+  CREATE INDEX IF NOT EXISTS player_story_character_actor ON player_story_character(actor_id,story_id);`,
   );
 }
 
 const playerKey = "md5('stories:' || author_id::text)";
-const playerWorlds = (user: string) => `SELECT a.construction_id
+const ownedCharacters = (
+  user: string,
+) => `SELECT a.construction_id AS world_id,a.actor_id
   FROM world_access a JOIN world_subject s ON s.id=a.subject_id
   WHERE s.user_id=${user} AND s.active AND a.role='player' AND a.actor_id IS NOT NULL`;
+const playerWorlds = (user: string) =>
+  `SELECT world_id FROM (${ownedCharacters(user)}) own`;
+const availableCharacters = (
+  user: string,
+  matches: (column: string) => string,
+  limit?: number,
+) => {
+  const friends = (
+    from: string,
+    to: string,
+  ) => `(SELECT ${to} FROM player_friend
+    WHERE world_id=own.world_id AND ${from}=own.actor_id AND accepted AND ${matches(to)}
+    ${limit ? `ORDER BY ${to} LIMIT ${limit}` : ""})`;
+  return `SELECT own.world_id,c.actor_id
+    FROM (${ownedCharacters(user)}) own CROSS JOIN LATERAL (
+      SELECT own.actor_id WHERE ${matches("own.actor_id")}
+      UNION ALL ${friends("proposer", "recipient")}
+      UNION ALL ${friends("recipient", "proposer")}
+    ) c`;
+};
 /** 一般公開の作品は誰でも読める。ログインしていない閲覧者（null）には一般公開の作品だけを索引から読む。 */
 const visible = (user: string | null) =>
   user ? `(public OR world_id IN (${playerWorlds("$1")}))` : "public";
@@ -160,16 +189,48 @@ export class Stories {
     };
   }
 
+  async characters(
+    user: string,
+    { worldId, storyId, before }: z.infer<typeof StoryCharacterQuery>,
+  ) {
+    const after = (column: string) =>
+      `${column}>coalesce($4::uuid,'00000000-0000-0000-0000-000000000000')`;
+    const { rows } = await this.pool.query<{ id: string; selected: boolean }>(
+      `SELECT actor_id AS id,bool_or(selected) AS selected FROM (
+         SELECT actor_id,false AS selected FROM (${availableCharacters("$1", after, pageSize + 1)}) available WHERE world_id=$2
+         UNION ALL
+         (SELECT c.actor_id,true FROM player_story_character c JOIN player_story s ON s.id=c.story_id
+          WHERE s.id=$3 AND s.world_id=$2 AND s.author_id=$1 AND s.deleted_at IS NULL AND ${after("c.actor_id")}
+          ORDER BY c.actor_id LIMIT ${pageSize + 1})
+       ) candidates
+       GROUP BY actor_id ORDER BY actor_id LIMIT ${pageSize + 1}`,
+      [user, worldId, storyId ?? null, before ?? null],
+    );
+    const items = rows.slice(0, pageSize);
+    return { items, next: rows.length > pageSize ? items.at(-1)!.id : null };
+  }
+
   async list(
     user: string | null,
     query: z.infer<typeof StoryListQuery>,
   ): Promise<z.infer<typeof StoryList>> {
+    if (query.character && !user) return { items: [], next: null };
     const values = [user];
     const filters = [readableStory(user), ...dateWhere(values, query)];
     if (query.bookmarked) filters.push(bookmarked);
     if (query.worldId) filters.push(`world_id=$${values.push(query.worldId)}`);
     if (query.player)
       filters.push(`${playerKey}=$${values.push(query.player)}`);
+    if (query.character === "mine")
+      filters.push(`EXISTS (SELECT 1 FROM (${ownedCharacters("$1")}) own
+        JOIN player_story_character c USING(actor_id)
+        WHERE c.story_id=player_story.id AND own.world_id=player_story.world_id)`);
+    else if (query.character) {
+      const character = `$${values.push(query.character)}`;
+      filters.push(`id IN (SELECT story_id FROM player_story_character WHERE actor_id=${character})
+        AND EXISTS (SELECT 1 FROM (${availableCharacters("$1", (column) => `${column}=${character}`)}) available
+        WHERE available.world_id=player_story.world_id)`);
+    }
     for (const field of ["author", "title"] as const) {
       if (!query[field]) continue;
       const value = `$${values.push(query[field])}`;
@@ -353,6 +414,18 @@ export class Stories {
     const storyId = "storyId" in input ? input.storyId : input.requestId;
     const posting = !("operation" in input);
     const creation = !("storyId" in input);
+    const add = [
+      ...new Set(
+        creation
+          ? input.characters
+          : "addCharacters" in input
+            ? input.addCharacters
+            : [],
+      ),
+    ].sort();
+    const remove = [
+      ...new Set("removeCharacters" in input ? input.removeCharacters : []),
+    ].sort();
     const payload = JSON.stringify(
       posting
         ? [
@@ -363,6 +436,7 @@ export class Stories {
             image,
             ...(input.episodeTitle === undefined ? [] : [input.episodeTitle]),
             ...(creation && input.public ? [true] : []),
+            ...(add.length ? [{ add }] : []),
           ]
         : input.operation === "delete"
           ? ["delete", input.episode]
@@ -377,6 +451,7 @@ export class Stories {
               input.episodeTitle !== undefined,
               input.episodeTitle,
               ...(input.public === undefined ? [] : [input.public]),
+              ...(add.length || remove.length ? [{ add, remove }] : []),
             ],
     );
     try {
@@ -421,6 +496,24 @@ export class Stories {
             }
           : "conflict";
       if (story.deleted_at) return "missing";
+      if (add.length) {
+        const added = await db.query<{ count: number }>(
+          `WITH allowed AS (
+             SELECT DISTINCT actor_id FROM (${availableCharacters("$1", (column) => `${column}=ANY($3::uuid[])`)}) available
+             WHERE world_id=$2
+           ), saved AS (
+             INSERT INTO player_story_character(story_id,actor_id)
+             SELECT $4,actor_id FROM allowed ON CONFLICT DO NOTHING
+           ) SELECT count(*)::int AS count FROM allowed`,
+          [user, world, add, storyId],
+        );
+        if (added.rows[0]!.count !== add.length) return "invalid-characters";
+      }
+      if (remove.length)
+        await db.query(
+          "DELETE FROM player_story_character WHERE story_id=$1 AND actor_id=ANY($2::uuid[])",
+          [storyId, remove],
+        );
       let episode: number;
       let deleted: "story" | "episode" | undefined;
       if (posting) {

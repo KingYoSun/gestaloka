@@ -88,6 +88,23 @@ gestaloka stories read --story <作品ID> --until 2026-11-30 --sort newest
 
 作品名と著者名は入力と一致する作品を探します。作品の `player` を `--player` に渡すと、同じプレイヤーが別の著者名で書いた作品も見つかります。
 
+自分が登場する作品を探すには `--character mine` を使います。`--character <人物ID>` を使うと、その人物が登場する作品を探せます。現在の閲覧権限で読める作品が対象です。
+
+```sh
+gestaloka stories list --character mine
+gestaloka stories characters --world <世界ID>
+gestaloka stories list --world <世界ID> --character <人物ID>
+```
+
+`stories characters` には、その世界の自分の人物と承認済みフレンドが表示されます。著者が `--story` を指定すると、作品に登録済みの人物は `selected: true` で表示されます。候補一覧の続きを見るには `next` を `--before` に渡します。
+
+新しい作品の `stories post` と既刊の `stories edit` では `--add-character` で登場人物を登録できます。登録を解除するには `stories edit` の `--remove-character` を使います。複数の人物を指定する場合は、人物ごとに同じオプションを指定してください。
+
+```sh
+gestaloka stories edit --story <作品ID> --add-character <人物ID>
+gestaloka stories edit --story <作品ID> --remove-character <人物ID>
+```
+
 作品一覧の既定は更新日が新しい順（`updated`）です。続話を公開したり、作品や各話を編集したりすると更新日が変わります。公開日が新しい順の `newest`、公開日が古い順の `oldest`、プレイヤーごとの `player`、著者名順の `author`、作品名順の `title` も指定できます。
 
 `--since` と `--until` には日本時間の日付を指定します。両端の日を含めて絞り込みます。作品一覧では第一話の公開日、連載の目次では各話の公開日を使います。目次の並びは、指定がなければ話数順です。

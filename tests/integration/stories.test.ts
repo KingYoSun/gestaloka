@@ -6,6 +6,210 @@ import {
 } from "../../packages/server/src/http/stories.js";
 import { isolatedDatabases } from "../support/isolated-db.js";
 
+test("登場人物を作品ごとに設定し、本人と承認済みフレンドが読める作品を探せる", async () => {
+  const isolated = isolatedDatabases();
+  await isolated.setup();
+  try {
+    const db = isolated.databases.postgres;
+    const stories = new Stories(db);
+    const [
+      world,
+      otherWorld,
+      author,
+      reader,
+      authorActor,
+      readerActor,
+      pending,
+      otherActor,
+    ] = Array.from({ length: 8 }, () => randomUUID()) as [
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+    ];
+    await setupStories(db);
+    await db.query(`CREATE TABLE world_construction(id uuid,public_title text);
+      CREATE TABLE world_access(construction_id uuid,subject_id uuid,role text,actor_id uuid);
+      CREATE TABLE world_subject(id uuid,user_id uuid,active boolean);
+      CREATE TABLE player_friend(world_id uuid,proposer uuid,recipient uuid,accepted boolean);`);
+    await db.query("INSERT INTO world_construction VALUES($1,'港'),($2,'山')", [
+      world,
+      otherWorld,
+    ]);
+    await db.query(
+      "INSERT INTO world_subject VALUES($1,$1,true),($2,$2,true)",
+      [author, reader],
+    );
+    await db.query(
+      `INSERT INTO world_access VALUES($1,$2,'player',$3),($1,$4,'player',$5),($6,$2,'player',$7)`,
+      [world, author, authorActor, reader, readerActor, otherWorld, otherActor],
+    );
+    await db.query(
+      "INSERT INTO player_friend VALUES($1,$2,$3,true),($1,$2,$4,false)",
+      [world, authorActor, readerActor, pending],
+    );
+
+    const post = {
+      requestId: randomUUID(),
+      title: "潮が満ちる前",
+      author: "舟守",
+      body: "港の門を開けた。",
+    };
+    const tagged = { ...post, characters: [readerActor] };
+    expect(await stories.post(author, world, tagged)).toEqual({
+      storyId: post.requestId,
+      episode: 1,
+    });
+    expect(await stories.post(author, world, tagged)).toEqual({
+      storyId: post.requestId,
+      episode: 1,
+    });
+    expect(
+      await stories.post(author, world, {
+        ...tagged,
+        characters: [authorActor],
+      }),
+    ).toBe("conflict");
+    for (const actor of [pending, otherActor]) {
+      const rejected = {
+        ...post,
+        requestId: randomUUID(),
+        characters: [readerActor, actor],
+      };
+      expect(await stories.post(author, world, rejected)).toBe(
+        "invalid-characters",
+      );
+      expect(
+        (
+          await db.query("SELECT 1 FROM player_story WHERE id=$1", [
+            rejected.requestId,
+          ])
+        ).rowCount,
+      ).toBe(0);
+    }
+    expect(
+      (
+        await stories.characters(author, {
+          worldId: world,
+          storyId: post.requestId,
+        })
+      ).items,
+    ).toEqual(
+      expect.arrayContaining([
+        { id: authorActor, selected: false },
+        { id: readerActor, selected: true },
+      ]),
+    );
+    expect(
+      (
+        await stories.characters(reader, {
+          worldId: world,
+          storyId: post.requestId,
+        })
+      ).items,
+    ).toEqual(
+      expect.arrayContaining([
+        { id: authorActor, selected: false },
+        { id: readerActor, selected: false },
+      ]),
+    );
+    expect(
+      (await stories.characters(author, { worldId: world })).items,
+    ).toHaveLength(2);
+
+    const ids = async (
+      user: string | null,
+      query: Parameters<Stories["list"]>[1],
+    ) => (await stories.list(user, query)).items.map(({ id }) => id);
+    expect(await ids(reader, { character: "mine" })).toEqual([post.requestId]);
+    expect(
+      await ids(author, {
+        character: readerActor,
+        worldId: world,
+        title: post.title,
+      }),
+    ).toEqual([post.requestId]);
+    expect(await ids(author, { character: "mine" })).toEqual([]);
+    expect(await ids(author, { character: pending })).toEqual([]);
+    expect(await ids(null, { character: readerActor })).toEqual([]);
+    expect(await ids(reader, { character: "mine", bookmarked: "1" })).toEqual(
+      [],
+    );
+    await stories.bookmark(reader, post.requestId, true);
+    expect(
+      await ids(reader, {
+        character: "mine",
+        bookmarked: "1",
+        since: "2000-01-01",
+      }),
+    ).toEqual([post.requestId]);
+
+    // 当人の参加が取り消された後も、作品の公開範囲を通る。
+    await db.query(
+      "UPDATE world_access SET construction_id=$2 WHERE actor_id=$1",
+      [readerActor, otherWorld],
+    );
+    expect(await ids(reader, { character: "mine" })).toEqual([]);
+    await db.query(
+      "UPDATE world_access SET construction_id=$2 WHERE actor_id=$1",
+      [readerActor, world],
+    );
+
+    await db.query("DELETE FROM player_friend WHERE world_id=$1 AND accepted", [
+      world,
+    ]);
+    expect(await ids(author, { character: readerActor })).toEqual([]);
+    expect(await ids(reader, { character: "mine" })).toEqual([post.requestId]);
+    expect(
+      (
+        await stories.characters(author, {
+          worldId: world,
+          storyId: post.requestId,
+        })
+      ).items,
+    ).toContainEqual({ id: readerActor, selected: true });
+    const edit = {
+      operation: "edit" as const,
+      requestId: randomUUID(),
+      storyId: post.requestId,
+      addCharacters: [authorActor],
+      removeCharacters: [readerActor],
+    };
+    expect(await stories.post(author, world, edit)).toMatchObject({
+      storyId: post.requestId,
+    });
+    expect(await ids(reader, { character: "mine" })).toEqual([]);
+    expect(await ids(author, { character: "mine" })).toEqual([post.requestId]);
+
+    await db.query(
+      `WITH works AS (
+        INSERT INTO player_story(id,world_id,world_title,author_id,author,title)
+        SELECT gen_random_uuid(),$1,'港',$2,'舟守','港の話' FROM generate_series(1,50) RETURNING id
+      ) INSERT INTO player_story_character SELECT id,$3 FROM works`,
+      [world, author, authorActor],
+    );
+    const first = await stories.list(author, {
+      character: "mine",
+      sort: "title",
+    });
+    expect(first.items).toHaveLength(50);
+    const second = await stories.list(author, {
+      character: "mine",
+      sort: "title",
+      before: first.next!,
+    });
+    expect(second.items).toHaveLength(1);
+    expect(first.items.map(({ id }) => id)).not.toContain(second.items[0]!.id);
+    expect(second.next).toBeNull();
+  } finally {
+    await isolated.close();
+  }
+});
+
 test("作品一覧は続話の公開や既刊の話・作品の編集で並び替わる", async () => {
   const isolated = isolatedDatabases();
   await isolated.setup();
