@@ -1,7 +1,7 @@
 import { WORLD_DAY_MS } from "@gestaloka/contracts";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
-import { connectDatabases } from "@gestaloka/server";
+import { connectDatabases, RuntimeExecutions } from "@gestaloka/server";
 import { WorldAccess } from "@gestaloka/server/access";
 import { fixtureAuth } from "../support/auth.js";
 import { fixtureRuntime } from "../support/provider.js";
@@ -974,6 +974,43 @@ test("引継ぎ後の古いワーカーは進捗を保存できず、同じモ�
   expect(saved.rows[0]?.state).toBe("paused");
   expect((await runtime.run(id)).resolvedUntil).toBe(1000);
   expect(transport).toHaveBeenCalledTimes(1);
+});
+
+test("応答の分からない呼び出しは上限時間を過ぎたら予約額で精算し、処理を新しい呼び出しで再開できる", async () => {
+  const scene = await fixture();
+  const transport = vi
+    .fn<typeof fetch>()
+    .mockRejectedValueOnce(new Error("response lost"))
+    .mockImplementation(async () => response(proposal(changes())));
+  const runtime = await agent(transport);
+  const id = await runtime.create({
+    worldId: scene.worldId,
+    phase: "interaction",
+    at: 0,
+    until: 1000,
+    rootIds: [scene.actor.id],
+    actorId: scene.actor.id,
+    actionText: "周囲を見る",
+  });
+  operations.push(id);
+  await expect(runtime.run(id)).rejects.toThrow("response lost");
+  await expect(runtime.run(id)).rejects.toThrow("未確定");
+  const held = await runtime.model.ledger.summary();
+  expect(held.unsettled).toBe(1);
+  // 上限時間の前は精算しない。
+  await RuntimeExecutions.reconcile(databases.postgres);
+  expect((await runtime.model.ledger.summary()).unsettled).toBe(1);
+  await databases.postgres.query(
+    "UPDATE llm_call SET created_at=created_at-interval '31 minutes' WHERE state='pending' AND budget_id=$1",
+    [runtime.model.ledger.budgetId],
+  );
+  await RuntimeExecutions.reconcile(databases.postgres);
+  expect(await runtime.model.ledger.summary()).toEqual({
+    ...held,
+    unsettled: 0,
+  });
+  expect((await runtime.run(id)).resolvedUntil).toBe(1000);
+  expect(transport).toHaveBeenCalledTimes(2);
 });
 
 test("作用の受け手は同時点で判断へ進め、因果のない同時点再起動は拒否する", async () => {

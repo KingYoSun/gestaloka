@@ -106,7 +106,8 @@ export class BudgetLedger {
       CREATE INDEX IF NOT EXISTS llm_call_response ON llm_call(response_id,created_at,id);
       CREATE INDEX IF NOT EXISTS llm_call_material_selection ON llm_call(response_id)
         WHERE request->>'role'='world-judgment-materials';
-      CREATE INDEX IF NOT EXISTS llm_call_world ON llm_call(world_id,created_at);`,
+      CREATE INDEX IF NOT EXISTS llm_call_world ON llm_call(world_id,created_at);
+      CREATE INDEX IF NOT EXISTS llm_call_pending ON llm_call(created_at) WHERE state='pending';`,
     );
     await this.pool.query(`CREATE TABLE IF NOT EXISTS llm_prompt_cache(
       key text PRIMARY KEY,call_id uuid NOT NULL,name text,expires_at timestamptz,
