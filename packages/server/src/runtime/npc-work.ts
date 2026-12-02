@@ -302,20 +302,38 @@ export function npcOperations(
       expectedSp: applicationSp(action),
       dependencies: [],
     });
+    // 注文の品と記録にない自分の品は、同じ物品生成として申請する。
+    const make = (
+      label: string,
+      count: number | undefined,
+      method: string,
+      materials: { id: string; count?: number | undefined }[] = [],
+      waitMinutes?: number,
+    ) =>
+      apply({
+        type: "generate",
+        ...(waitMinutes && { waitMinutes }),
+        plans: [
+          {
+            text: method,
+            materials,
+            operation: {
+              type: "create",
+              holder: orders!.actor,
+              label,
+              basis: method,
+              ...(count && { count }),
+            },
+          },
+        ],
+      });
     const unmade = open.filter((o) => !o.made);
-    if (orders && inventory && (peers.length || unmade.length))
+    if (orders && inventory && unmade.length)
       add(
         "prepare_item",
-        "品を自分の手元に用意する。引き受けた注文の品ならorderIdを選ぶ。作るなら作り方、仕入れるなら仕入れ方、自分の暮らしや仕事に当然あるが記録にない品なら、どこにありどう持ってくるかをmethodに書く。用意できたかは判定で決まり、結果を見てから返事や次の操作を選べる。材料を使うなら手持ち・自分の保管先から選び、使わなければ空にする。保管先の材料は必要な個数を先に取り出す。",
+        "引き受けた注文の品を自分の手元に用意する。作るなら作り方、仕入れるなら仕入れ方をmethodに書く。用意できたかは判定で決まり、結果を見てから返事や次の操作を選べる。材料を使うなら手持ち・自分の保管先から選び、使わなければ空にする。保管先の材料は必要な個数を先に取り出す。",
         z.object({
-          ...(unmade.length && {
-            orderId: z
-              .enum(unmade.map((o) => o.row.id))
-              .optional()
-              .describe("注文の品を用意するとき。品名と個数は注文に合わせる。"),
-          }),
-          itemLabel: message,
-          count: z.int().positive().optional(),
+          orderId: z.enum(unmade.map((o) => o.row.id)),
           method: message,
           materials: z.array(
             z.object({ id: z.uuid(), count: z.int().positive().optional() }),
@@ -327,11 +345,8 @@ export function npcOperations(
             .describe("作る・届くのに時間がかかる場合の分数"),
         }),
         (v) => {
-          const order = unmade.find((o) => o.row.id === v.orderId);
-          const { label, count } = order?.proof ?? {
-            label: v.itemLabel,
-            count: v.count,
-          };
+          const order = unmade.find((o) => o.row.id === v.orderId)!;
+          const { label, count } = order.proof;
           const held = (
             items: z.infer<typeof item>[],
             m: (typeof v.materials)[0],
@@ -357,35 +372,14 @@ export function npcOperations(
             });
           return {
             endOnSuccess: false,
-            ...(take.length &&
-              order && {
-                task: orderProgress(order.row, v.method),
-              }),
-            action: apply(
-              take.length
-                ? {
-                    type: "direct",
-                    text: `${label}の用意に使う材料を取り出す`,
-                    operations: take,
-                  }
-                : {
-                    type: "generate",
-                    ...(v.waitMinutes && { waitMinutes: v.waitMinutes }),
-                    plans: [
-                      {
-                        text: v.method,
-                        materials: v.materials,
-                        operation: {
-                          type: "create",
-                          holder: orders.actor,
-                          label,
-                          basis: v.method,
-                          ...(count && { count }),
-                        },
-                      },
-                    ],
-                  },
-            ),
+            ...(take.length && { task: orderProgress(order.row, v.method) }),
+            action: take.length
+              ? apply({
+                  type: "direct",
+                  text: `${label}の用意に使う材料を取り出す`,
+                  operations: take,
+                })
+              : make(label, count, v.method, v.materials, v.waitMinutes),
           };
         },
       );
@@ -504,8 +498,8 @@ ${orderStatus(row)}`,
       add(
         "inspect_and_reply",
         earlier
-          ? "新しい相手か、追加の問いのために調べる。別の根拠が必要なら検索対象を変える。同じ資料を選んだ場合は、前に読めた範囲で新しい問いに答える。"
-          : "引き受けた確認を実行する。知りたいこと、調べる対象と、結果を伝える相手のIDを選ぶ。",
+          ? "新しい相手か、追加の問いのために、確定済みの記録を調べる。記録にまだない今の様子は分からない。別の根拠が必要なら検索対象を変える。同じ資料を選んだ場合は、前に読めた範囲で新しい問いに答える。"
+          : "引き受けた確認を、確定済みの記録を調べて実行する。記録にまだない今の様子は分からない。知りたいこと、調べる対象と、結果を伝える相手のIDを選ぶ。",
         task.extend({ recipient: z.enum(peers), query: inspectable }),
         (v) => {
           const prior =
@@ -695,7 +689,7 @@ ${orderStatus(row)}`,
     if (peers.length)
       add(
         "examine",
-        "その場にある物、手持ちの品、同席者を自分の目で見て、記録にまだない今の様子を確かめる。分かることは判定で決まり、結果を見てから返事や次の操作を選べる。",
+        "今いる場所、道でつながる隣の場所、その場にある物、手持ちの品、同席者を自分の目で見て、そこに何があるかなど、記録にまだない今の様子を確かめる。分かることは判定で決まり、結果を見てから返事や次の操作を選べる。",
         z.object({
           targetId: z.uuid().describe("見る対象のID"),
           text: message.describe(
@@ -714,6 +708,20 @@ ${orderStatus(row)}`,
             endOnSuccess: false,
           };
         },
+      );
+    if (peers.length && orders)
+      add(
+        "bring_own_item",
+        "自分の暮らしや仕事に当然あるが、手持ちにまだ記録されていない品を、相手に渡す・預ける・見せる前に手元へ用意する。品がどこにあり、どう持ってくるかをmethodに書く。用意できたかは判定で決まり、結果を見てから返事や次の操作を選べる。相手の注文で作る・仕入れる品はaccept_orderで引き受ける。",
+        z.object({
+          itemLabel: message,
+          count: z.int().positive().optional(),
+          method: message.describe("品がどこにあり、どう手元へ持ってくるか"),
+        }),
+        ({ itemLabel, count, method }) => ({
+          action: make(itemLabel, count, method),
+          endOnSuccess: false,
+        }),
       );
     add(
       "pass_turn",

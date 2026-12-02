@@ -26203,12 +26203,11 @@ test("サーバーNPCは渡すと約束した自分の品を物品生成の判�
       id,
       inputs.length === 1
         ? {
-            operation: "prepare_item",
+            operation: "bring_own_item",
             args: {
               itemLabel: "前掛け",
               count: 2,
               method: "屋台の棚に畳んである前掛けを取ってくる",
-              materials: [],
             },
           }
         : { operation: "pass_turn", args: {} },
@@ -27906,7 +27905,6 @@ test("製作注文の受諾と記帳を結び、再訪には現物の製作・�
   });
   await f.send(0, { command: "finish" });
   const plan = {
-    itemLabel: "名札",
     method: "木目に沿って木片を削る",
     materials: [{ id: wood }],
     waitMinutes: 1,
