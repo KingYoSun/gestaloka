@@ -1544,14 +1544,15 @@ export class WorldContext {
     });
   }
   // 行き来の記述で結ばれた既知の場所。読み取りを件数に比例させないよう、問い合わせで8件に絞る。
-  async routeNeighbors(id: string) {
+  async routeNeighbors(id: string, to?: string) {
     return this.#read(relationKey(id, "status", "out"), async (tx) => {
       const { records } = await tx.run(
         `MATCH (:WorldNode {worldId:$world,id:$id})-[c:status {role:'content'}]->()-[a:status {role:'about'}]->(x:WorldNode)
          WHERE c.validTo IS NULL AND c.data CONTAINS '"text":"route"'
            AND a.validTo IS NULL AND NOT a.data CONTAINS '"text":"route-requires"' AND x.id <> $id
+             AND ($to IS NULL OR x.id=$to)
          RETURN DISTINCT x.id AS id, x.data AS data ORDER BY id LIMIT 8`,
-        { world: this.worldId, id },
+        { world: this.worldId, id, to: to ?? null },
       );
       return records.map((r) => ({
         id: r.get("id") as string,

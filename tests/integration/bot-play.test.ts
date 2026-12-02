@@ -212,6 +212,95 @@ test("観察で提示した結果を共有グラフから読み、後の申請�
   expect(f.calls).toHaveBeenCalledTimes(1);
 });
 
+test("現在地が持つ物と、道でつながる隣の場所だけをその場から観察できる", async () => {
+  const f = await fixture();
+  const [hearth, shed, cellar, commitId] = Array.from({ length: 4 }, () =>
+    randomUUID(),
+  ) as [string, string, string, string];
+  const period = { from: 0 };
+  const road = (from: string, to: string, text: string) => {
+    const id = randomUUID();
+    return {
+      node: { id, kind: "script" as const, text },
+      edges: [from, to].flatMap((place) => [
+        {
+          id: randomUUID(),
+          kind: "status" as const,
+          role: "content",
+          text: "route",
+          source: place,
+          target: id,
+          period,
+        },
+        {
+          id: randomUUID(),
+          kind: "status" as const,
+          role: "about",
+          source: id,
+          target: place,
+          period,
+        },
+      ]),
+    };
+  };
+  const roads = [
+    road(f.place, shed, "広場の垣根の切れ目から、納屋へ出られる。"),
+    road(shed, cellar, "納屋の床板を上げると、地下へ下りられる。"),
+  ];
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    {
+      commitId,
+      at: 0,
+      changes: {
+        nodes: [
+          { id: hearth, kind: "existence", text: "共同の炉" },
+          { id: shed, kind: "existence", text: "納屋" },
+          { id: cellar, kind: "existence", text: "地下の蔵" },
+          ...roads.map(({ node }) => node),
+        ],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "has",
+            source: f.place,
+            target: hearth,
+            period,
+          },
+          ...roads.flatMap(({ edges }) => edges),
+        ],
+        revisions: [],
+        endEdges: [],
+      },
+    },
+  );
+  f.calls.mockImplementation(async (id) =>
+    answer(id, { ...sure, observation: "見えた。", learningFactors: [] }),
+  );
+  const observe = (i: number, targetId: string) =>
+    f.send(i, {
+      command: "apply",
+      expectedSp: 1,
+      dependencies: [],
+      action: { type: "observe", targetId, text: "様子を確かめる" },
+    });
+  for (const target of [hearth, shed])
+    await expect(observe(0, target)).resolves.toMatchObject({
+      observation: { text: expect.stringContaining("見えた。") },
+    });
+  expect(f.calls).toHaveBeenCalledTimes(2);
+  // 道を2つ先へたどる場所と、別の場所にいる者から見た炉は、その場から調べられない。
+  for (const [i, target] of [
+    [0, cellar],
+    [2, hearth],
+  ] as const)
+    await expect(observe(i, target)).rejects.toMatchObject({
+      code: "OBSERVATION_TARGET_NOT_AVAILABLE",
+    });
+  expect(f.calls).toHaveBeenCalledTimes(2);
+});
+
 test("観察する対象が持つ品の成立時の文をGMへ渡し、登録された保管先の中身は渡さない", async () => {
   const f = await fixture();
   const [, maker] = f.actors as [string, string];

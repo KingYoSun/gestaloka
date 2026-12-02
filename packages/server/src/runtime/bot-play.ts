@@ -12780,14 +12780,21 @@ export class BotPlay {
         !(
           targetId === observerId ||
           places.includes(targetId) ||
-          places.some((place) => targetPlaces.includes(place))
+          places.some((place) => targetPlaces.includes(place)) ||
+          // 現在地が持つ物と、現在地から道でつながる隣の場所も、その場から調べられる。
+          (holder && places.includes(holder.source)) ||
+          (
+            await Promise.all(
+              places.map((place) => context.routeNeighbors(place, targetId)),
+            )
+          ).some((found) => found.length)
         ) ||
         !(await this.#canSee(db, world, context, observerId, targetId)) ||
         !(await this.#canSee(db, world, context, actor, targetId))
       )
         reject(
           "OBSERVATION_TARGET_NOT_AVAILABLE",
-          "観察者がその場で調べられる対象を指定してください",
+          "観察者がその場で調べられる対象か、道でつながる隣の場所を指定してください",
         );
       const session = await this.current(world, actor, db);
       const recipients = new Set<string>();
