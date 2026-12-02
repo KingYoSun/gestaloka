@@ -13,6 +13,7 @@ import type {
   PlayerReportInput,
   ViewersInput,
   FriendCommand,
+  StoryCharacterQuery,
 } from "@gestaloka/contracts";
 import type { NpcModeCommand } from "@gestaloka/contracts";
 import { RuntimeControl, RuntimeStopped } from "../runtime/control.js";
@@ -159,6 +160,27 @@ export class WorldAccess {
   }
   get pool() {
     return this.construction.pool;
+  }
+
+  async storyCharacters(
+    user: string,
+    query: z.infer<typeof StoryCharacterQuery>,
+  ) {
+    const page = await this.stories.characters(user, query);
+    if (!page.items.length) return { items: [], next: page.next };
+    const world = await this.construction.get(query.worldId);
+    const people = world.world_id
+      ? await this.construction.agent.store
+          .context(world.world_id)
+          .nodes(page.items.map(({ id }) => id))
+      : undefined;
+    return {
+      items: page.items.map((item) => ({
+        ...item,
+        name: people?.get(item.id)?.text ?? item.id,
+      })),
+      next: page.next,
+    };
   }
 
   async setup() {
