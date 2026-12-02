@@ -6,12 +6,14 @@ import {
   type ItemUse,
   type Need,
   type WorldDice,
+  type WorldEdge,
 } from "@gestaloka/contracts";
 import type pg from "pg";
 import { derivedId } from "../world/model.js";
 import type { WorldContext, WorldStore } from "../world/store.js";
 import { respawned } from "./death-policy.js";
 import { rollDice } from "./dice.js";
+import { editableStatus } from "./status-changes.js";
 import { commitPlayChange, directChangeScope } from "./play-change-scope.js";
 
 type Db = Pick<pg.Pool, "query">;
@@ -79,30 +81,45 @@ function addMarked(
   });
 }
 
-export type NeedEffect = {
+export type StateEffect = {
   actorId: string;
   change: "started" | "ended";
   text: string;
   release?: string;
   turns?: number;
 };
-// 確定した差分のうち、欲求の状態と消費で付いた状態の発生と終了。本人と同席者へ伝える。
-export async function needEffects(context: WorldContext, changes: Change) {
-  const effects: NeedEffect[] = [];
+// 確定した差分のうち、同席する人物の状態の発生と終了。本人と同席者へ伝える。
+// 読める範囲を狭めた状態は載せない。
+export async function stateEffects(
+  context: WorldContext,
+  changes: Change,
+  persons: readonly string[],
+) {
+  const effects: StateEffect[] = [];
+  const text = async (edge: WorldEdge) => {
+    const node =
+      changes.nodes.find((node) => node.id === edge.target) ??
+      (await context.node(edge.target));
+    return persons.includes(edge.source) &&
+      node?.kind === "script" &&
+      editableStatus(edge, node) &&
+      (node.viewers ?? "all") === "all"
+      ? node.text
+      : undefined;
+  };
   for (const id of changes.endEdges) {
     const edge = await context.edge(id);
-    if (edge?.kind !== "status" || !isNeedMark(edge.text)) continue;
-    const text = (await context.node(edge.target))?.text;
-    if (text) effects.push({ actorId: edge.source, change: "ended", text });
+    const ended = edge && (await text(edge));
+    if (ended)
+      effects.push({ actorId: edge.source, change: "ended", text: ended });
   }
   for (const edge of changes.edges) {
-    if (edge.kind !== "status" || !isNeedMark(edge.text)) continue;
-    const text = changes.nodes.find((node) => node.id === edge.target)?.text;
-    if (text)
+    const started = await text(edge as WorldEdge);
+    if (started)
       effects.push({
         actorId: edge.source,
         change: "started",
-        text,
+        text: started,
         ...(edge.release ? { release: edge.release } : {}),
         ...(edge.turns ? { turns: edge.turns } : {}),
       });
@@ -110,7 +127,7 @@ export async function needEffects(context: WorldContext, changes: Change) {
   return effects;
 }
 // 手番の記録に添える、発生と終了の文。
-export const needEffectText = (effect: NeedEffect, name: string) =>
+export const stateEffectText = (effect: StateEffect, name: string) =>
   effect.change === "ended"
     ? name + "の状態「" + effect.text + "」が終わりました。"
     : name +
@@ -208,7 +225,7 @@ export async function endTurnNeeds(
     at: number;
     turnKey: string;
     dice: () => Promise<WorldDice>;
-    // 召喚個体は欲求のカウンタを持たず、手番数つきの状態だけを進める。
+    // 出現個体と召喚個体は欲求のカウンタを持たず、手番数つきの状態だけを進める。
     buffsOnly: () => Promise<boolean>;
   },
 ) {
@@ -236,7 +253,7 @@ export async function endTurnNeeds(
     { remaining: number; active: boolean; seen: string }
   >();
   const onsets = new Set<string>();
-  let reported: NeedEffect[] = [];
+  let reported: StateEffect[] = [];
   const current = await needStates(context, actor, needs, rows);
   for (const need of needs) {
     const { remaining, active, reset, seen } = current.get(need.id)!;
@@ -276,7 +293,7 @@ export async function endTurnNeeds(
         changes,
       );
       for (const id of onsets) next.get(id)!.active = true;
-      reported = await needEffects(context, changes);
+      reported = await stateEffects(context, changes, [actor]);
     } catch (error) {
       console.error("欲求の状態の確定に失敗", world, actor, error);
       for (const edge of buffs)

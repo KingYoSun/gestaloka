@@ -165,9 +165,9 @@ import { PlayerTools, type PromotionProfile } from "./player-tools.js";
 import {
   applyItemUse,
   commitNeedChange,
-  needEffects,
-  needEffectText,
-  type NeedEffect,
+  stateEffects,
+  stateEffectText,
+  type StateEffect,
   endTurnNeeds,
   isNeedMark,
   needStatus,
@@ -3759,14 +3759,18 @@ export class BotPlay {
       return;
     }
     // 現れた個体に付いた状態は、その手番の記録で同席者に伝える。
-    const effects = await needEffects(context, needStates);
+    const effects = await stateEffects(
+      context,
+      needStates,
+      animals.map(({ id }) => id),
+    );
     for (const animal of animals) {
       const stateChanges = effects.filter((e) => e.actorId === animal.id);
       if (stateChanges.length)
         session.data.entries.push({
           actorId: animal.id,
           input: stateChanges
-            .map((effect) => needEffectText(effect, animal.species))
+            .map((effect) => stateEffectText(effect, animal.species))
             .join(""),
           result: { stateChanges },
         });
@@ -4831,14 +4835,13 @@ export class BotPlay {
         if (rest?.kind === "existence") rest.use = use;
         for (const key of ["nodes", "revisions", "edges", "endEdges"] as const)
           (plan.changes[key] as unknown[]).push(...consumed.changes[key]);
-        // 個体は手番のカウンタを持たないので、手番数つきの状態は付けない。
         await applyItemUse(
           context,
           plan.changes,
           `${request}:use`,
           actor,
           plan.at,
-          { satisfies: use.satisfies },
+          use,
           needs,
         );
       }
@@ -4959,9 +4962,10 @@ export class BotPlay {
                 : {}),
               ...(plan.effectState ? { effectState: plan.effectState } : {}),
               ...(await (async () => {
-                const stateChanges = await needEffects(
+                const stateChanges = await stateEffects(
                   this.store.context(graph),
                   receipt.changes,
+                  session.data.members.map((m) => m.actorId),
                 );
                 return stateChanges.length ? { stateChanges } : {};
               })()),
@@ -5405,7 +5409,7 @@ export class BotPlay {
       [session.id, d.number],
     );
     const member = d.members.find((m) => m.actorId === d.turn);
-    let stateChanges: NeedEffect[] = [];
+    let stateChanges: StateEffect[] = [];
     if (member && !skipped) {
       if (d.turnStartedAt) member.lastTurnStartedAt = d.turnStartedAt;
       if (member.userId)
@@ -5415,25 +5419,24 @@ export class BotPlay {
           session.world_id,
           member.actorId,
         );
-      // 欲求のカウンタは、プレイヤーとユニークNPCの手番だけで進める。
-      if (!member.instant) {
-        const w = await this.world(session.world_id, db);
-        stateChanges = await endTurnNeeds(db, this.store, {
-          world: session.world_id,
-          graph: w.id,
-          actor: member.actorId,
-          at: w.at,
-          turnKey: creationTurn(session),
-          dice: async () => (await readDicePolicy(db, session.world_id)).pool,
-          buffsOnly: async () =>
-            !!(
-              await db.query(
-                "SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$2 AND summoned",
-                [session.world_id, member.actorId],
-              )
-            ).rowCount,
-        });
-      }
+      // 欲求のカウンタは、プレイヤーとユニークNPCの手番だけで進める。手番数つきの状態は誰の手番でも進める。
+      const w = await this.world(session.world_id, db);
+      stateChanges = await endTurnNeeds(db, this.store, {
+        world: session.world_id,
+        graph: w.id,
+        actor: member.actorId,
+        at: w.at,
+        turnKey: creationTurn(session),
+        dice: async () => (await readDicePolicy(db, session.world_id)).pool,
+        buffsOnly: async () =>
+          !!member.instant ||
+          !!(
+            await db.query(
+              "SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$2 AND summoned",
+              [session.world_id, member.actorId],
+            )
+          ).rowCount,
+      });
     }
     const turn = await this.#transition(
       db,
@@ -5470,7 +5473,7 @@ export class BotPlay {
       transition.message +=
         " " +
         stateChanges
-          .map((effect) => needEffectText(effect, turn.name))
+          .map((effect) => stateEffectText(effect, turn.name))
           .join("");
     await this.#record(db, session, {
       turn: d.number,
@@ -18732,9 +18735,10 @@ export class BotPlay {
                     ? { effectState: plan.effectState }
                     : {}),
                   ...(await (async () => {
-                    const stateChanges = await needEffects(
+                    const stateChanges = await stateEffects(
                       this.store.context(w.id),
                       receipt.changes,
+                      session.data.members.map((m) => m.actorId),
                     );
                     return stateChanges.length ? { stateChanges } : {};
                   })()),

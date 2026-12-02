@@ -31994,13 +31994,22 @@ test("新しく作る物品の効果はGMが作成の判定で決め、死亡は
       ],
     });
   });
-  await f.send(0, {
+  const cut = await f.send(0, {
     command: "oppose",
     requestId: randomUUID(),
     text: "肩を斬りつける",
     dependencies: [],
     effect: { targetId: victim, state: "肩に傷を負う" },
   });
+  // GMが付けた状態も、欲求の状態と同じ欄で伝える。
+  expect(cut.stateChanges).toEqual([
+    {
+      actorId: victim,
+      change: "started",
+      text: "肩に切り傷がある。",
+      release: "傷口を洗って縫い合わせる。",
+    },
+  ]);
   expect(await ctx().marked(victim, "status", "judged")).toMatchObject([
     { release: "傷口を洗って縫い合わせる。" },
   ]);
@@ -32047,7 +32056,12 @@ test("現れた個体には欲求ごとに一度抽選して状態を付け、�
   expect((await ctx().node(state[0]!.target))?.text).toBe(
     "空腹で力が入らない。",
   );
-  const jerky = await item("干し肉", 2, { satisfies: [needId] }, traveler);
+  const jerky = await item(
+    "干し肉",
+    2,
+    { satisfies: [needId], buff: { text: "腹が落ち着いている。", turns: 2 } },
+    traveler,
+  );
   const next = await f.send(0, { command: "end-turn" });
   expect(next.actorId).toBe(traveler);
   // 現れた個体に付いた状態は、登場させた手番の記録で同席者に伝える。
@@ -32098,6 +32112,18 @@ test("現れた個体には欲求ごとに一度抽選して状態を付け、�
     0,
   );
   expect(await ctx().node(jerky)).toMatchObject({ count: 1 });
+  // 品の状態は個体にも付き、個体の手番の終わりに減る。
+  expect(await ctx().marked(traveler, "status", "buff")).toMatchObject([
+    { turns: 2 },
+  ]);
+  expect(
+    (
+      await isolated.databases.postgres.query(
+        "SELECT remaining FROM bot_need WHERE actor_id=$1",
+        [traveler],
+      )
+    ).rows,
+  ).toEqual([{ remaining: 1 }]);
 
   // 召喚した個体にも、現れた時点で一度だけ抽選する。カウンタは持たない。
   f.calls.mockImplementationOnce(async (id) =>
