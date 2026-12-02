@@ -16946,7 +16946,17 @@ test("出現個体への作用で残った状態を同席中に調べられ、�
     text: "クマ",
   });
   expect(await ctx().marked(bear, "status", "judged")).toHaveLength(1);
-  const looked = await f.send(0, {
+
+  // 対抗を受けた個体の手番には、自分に残った状態が渡る。
+  expect((await f.status(0)).actorId).toBe(bear);
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const { npc } = JSON.parse(String(messages[1]!.content));
+    expect(npc.states).toContain(wound);
+    return answer(id, { text: "唸って身構える" });
+  });
+  await access.botPlay.tickNpcs();
+  expect((await f.status(1)).actorId).toBe(f.actors[1]);
+  const looked = await f.send(1, {
     command: "search",
     query: { kind: "subject", targetId: bear },
   });
@@ -16956,11 +16966,10 @@ test("出現個体への作用で残った状態を同席中に調べられ、�
     expect(JSON.stringify(messages)).toContain(wound);
     return answer(id, sure);
   });
-  await f.send(0, strike("よろけたクマの頭を打つ"));
+  await f.send(1, strike("よろけたクマの頭を打つ"));
 
-  // 個体の手番には自分に残った状態が渡り、別の個体への作用は観察できる結果を残す。
-  await f.send(0, { command: "end-turn" });
-  const next = await f.send(1, { command: "end-turn" });
+  // 別の個体への作用は観察できる結果を残す。
+  const next = await f.status(1);
   expect(next.actorId).toBe(bear);
   await isolated.databases.postgres.query(
     "INSERT INTO bot_dice(id,setting,roll) VALUES($1,$2,1)",
@@ -18333,6 +18342,69 @@ test("手番を終えるときに指定した同席者へ手番が回り、順�
     passedTo: f.actors[2],
     message: "人物0が手番を終了し、人物2に手番を回しました",
   });
+});
+
+test("判定で確定した対抗は成否によらず手番を終えて相手に回し、出現個体は一手応じてから順へ戻す", async () => {
+  const f = await fixture(),
+    source = randomUUID();
+  await f.move(2, f.place);
+  await f.send(1, { command: "contact", targetId: f.actors[0] });
+  await f.send(2, { command: "contact", targetId: f.actors[0] });
+  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "鳥が降りてきた",
+    instantNpcs: ["鳥"],
+  });
+  const bird = derivedId(`${source}:manual:0`);
+  const cursor = (await access.botPlay.turnFeed(f.world, f.actors[0]!, "0"))
+    .cursor;
+  const oppose = async (i: number, targetId: string, roll: number) => {
+    const requestId = randomUUID();
+    const setting = {
+      sides: 6,
+      thresholdBasis: "手の届く間合いにいる。",
+      successThrough: 3,
+      ops: [{ op: "describe", target: targetId, text: "袖を引かれている" }],
+    };
+    await isolated.databases.postgres.query(
+      "INSERT INTO bot_dice(id,setting,roll) VALUES($1,$2,$3)",
+      [requestId, setting, roll],
+    );
+    f.calls.mockImplementationOnce(async (id) => answer(id, setting));
+    return f.send(i, {
+      command: "oppose",
+      requestId,
+      text: "相手の袖を引く",
+      dependencies: [],
+      effect: { targetId, state: "袖を引かれている" },
+    });
+  };
+  // 判定に失敗しても手番は終わり、間の人物1を飛ばして対抗の相手に回る。
+  expect(await oppose(0, f.actors[2]!, 6)).toMatchObject({
+    outcome: { success: false },
+    action: { endedTurn: { number: 1, reason: "oppose" } },
+  });
+  expect(await f.status(0)).toMatchObject({ turn: 2, actorId: f.actors[2] });
+  expect(
+    (await access.botPlay.turnFeed(f.world, f.actors[0]!, cursor)).updates[0]!
+      .transition,
+  ).toMatchObject({
+    passedTo: f.actors[2],
+    message: "人物0が手番を終了し、人物2に手番を回しました",
+  });
+  // 出現個体は対抗の直後に一手応じ、その後は対抗した人物の次の同席者へ戻る。
+  expect(await oppose(2, bird, 1)).toMatchObject({
+    outcome: { success: true },
+    action: { endedTurn: { reason: "oppose" } },
+  });
+  expect((await f.status(0)).actorId).toBe(bird);
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { text: "羽ばたいて離れる" }),
+  );
+  await access.botPlay.tickNpcs();
+  expect((await f.status(0)).actorId).toBe(f.actors[0]);
 });
 
 test("同席者に手番終了と退出を残し、離席の時点によって即時スキップと600秒待機を分ける", async () => {
@@ -28715,15 +28787,12 @@ test("サーバーNPCの対抗操作を既存の申請として裁定し、同�
     expect(role).toBe("world-server-npc");
     return answer(id, {
       operation: "oppose_person",
-      args: {
-        targetId: f.peer,
-        text,
-        description: state,
-        endOnSuccess: true,
-      },
+      args: { targetId: f.peer, text, description: state },
     });
   });
   await access.botPlay.tickNpcs(f.world);
+  // 判定が確定すると、NPCの手番は対抗の相手に回る。
+  expect((await f.status(0)).actorId).toBe(f.peer);
   const { entries } = await access.botPlay.history(f.world, f.peer);
   expect(
     entries.flatMap(({ payload }) => payload.entries ?? []),

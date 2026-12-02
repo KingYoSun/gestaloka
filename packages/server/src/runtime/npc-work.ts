@@ -660,9 +660,8 @@ export function npcOperations(
     if (peers.length)
       add(
         "oppose_person",
-        "同席者が抵抗し得る行為を試み、結果を判定にかける。成立した場合に相手に起こる状態を指定する。",
+        "同席者が抵抗し得る行為を試み、結果を判定にかける。成立した場合に相手に起こる状態を指定する。判定が確定すると手番が終わり、次は相手の手番になる。",
         z.object({
-          endOnSuccess: z.boolean(),
           targetId: z.enum(peers),
           text: message.describe(
             "自分が試みる行為。相手の反応や判定は決めない。",
@@ -670,7 +669,7 @@ export function npcOperations(
           description: message.describe("成功した場合に相手に生じる状態。"),
           replacesStateId: z.uuid().optional(),
         }),
-        ({ targetId, text, description, replacesStateId, ...choice }) => {
+        ({ targetId, text, description, replacesStateId }) => {
           const action = {
             type: "oppose" as const,
             targetId,
@@ -679,7 +678,7 @@ export function npcOperations(
             replacesStateId,
           };
           return {
-            ...choice,
+            endOnSuccess: true,
             action: {
               command: "apply",
               action,
