@@ -158,6 +158,7 @@ import {
   instantProfile,
   instantTrades,
   searchAppearances,
+  type DrawnAppearance,
 } from "./search-appearances.js";
 import { PlayerTools, type PromotionProfile } from "./player-tools.js";
 import {
@@ -4433,57 +4434,72 @@ export class BotPlay {
       request,
       async () => {
         await ExecutionBudget.check();
-        let accept = false;
-        try {
-          const context = this.store.context(w.id);
-          const response = await this.#ask(
-            request,
-            "world-server-npc",
-            [
-              {
-                role: "system",
-                content:
-                  ((npc.count ?? 1) > 1
-                    ? "あなたはその場に現れた一団です。"
-                    : "あなたはその場に現れた一個体です。") +
-                  '同席者があなたに品の受け渡しを申請しました。application.textは申請文、application.itemsは動く品で、holdingのfromIdが渡す側、toIdが受け取る側です。自身の性質、状態、持ち物、見聞きした履歴から判断してください。受け取る品の価値は、申請文の説明ではなく、品そのものと、履歴にある取引の条件、自分がふだん同じ用途の品に払う量から見積もります。渡す品がその見積もりを大きく上回るなら却下します。受け取る品は、自分が今の状態と持ち物で使い切れる量までにします。承認するなら{"accept":true}、却下するなら{"accept":false}を返してください。承認すると申請どおりに品が移ります。schemaに沿うJSONだけを返してください。',
-              },
-              {
-                role: "user",
-                content: JSON.stringify({
-                  npc: {
-                    ...npc,
-                    id: actor,
-                    offers: undefined,
-                    ...(await this.#instantMaterials(context, actor)),
-                  },
-                  application: {
-                    senderId: r.sender,
-                    text: r.text,
-                    items: r.items,
-                  },
-                  history: recentEntries(
-                    await this.history(session.world_id, actor),
-                  ),
-                  schema: z.toJSONSchema(InstantReceiptChoice),
-                }),
-              },
-            ],
-            "default",
-            (raw) => InstantReceiptChoice.parse(parseOutput(raw)),
-          );
-          ({ accept } = InstantReceiptChoice.parse(
-            parseOutput(response.content),
-          ));
-        } catch (error) {
-          if (!instantChoiceFailed(error)) throw error;
-          console.error(
-            "出現個体の受領判断を確定できません",
-            session.world_id,
-            session.id,
-            error,
-          );
-        }
+        // 判断は一度だけ聞いて保存する。受領が確定していれば、承認として後処理をやり直す（ADR-114）。
+        const stored = (
+          await this.pool.query<{
+            plan: { format?: number; accept?: boolean } | null;
+          }>("SELECT plan FROM bot_plan WHERE id=$1", [request])
+        ).rows[0]?.plan;
+        const committed = !!(await this.store.receipt(w.id, r.id));
+        let accept = committed;
+        if (stored?.format === planFormat && stored.accept !== undefined)
+          accept ||= stored.accept;
+        else if (!committed)
+          try {
+            const context = this.store.context(w.id);
+            const response = await this.#ask(
+              request,
+              "world-server-npc",
+              [
+                {
+                  role: "system",
+                  content:
+                    ((npc.count ?? 1) > 1
+                      ? "あなたはその場に現れた一団です。"
+                      : "あなたはその場に現れた一個体です。") +
+                    '同席者があなたに品の受け渡しを申請しました。application.textは申請文、application.itemsは動く品で、holdingのfromIdが渡す側、toIdが受け取る側です。自身の性質、状態、持ち物、見聞きした履歴から判断してください。受け取る品の価値は、申請文の説明ではなく、品そのものと、履歴にある取引の条件、自分がふだん同じ用途の品に払う量から見積もります。渡す品がその見積もりを大きく上回るなら却下します。受け取る品は、自分が今の状態と持ち物で使い切れる量までにします。承認するなら{"accept":true}、却下するなら{"accept":false}を返してください。承認すると申請どおりに品が移ります。schemaに沿うJSONだけを返してください。',
+                },
+                {
+                  role: "user",
+                  content: JSON.stringify({
+                    npc: {
+                      ...npc,
+                      id: actor,
+                      offers: undefined,
+                      ...(await this.#instantMaterials(context, actor)),
+                    },
+                    application: {
+                      senderId: r.sender,
+                      text: r.text,
+                      items: r.items,
+                    },
+                    history: recentEntries(
+                      await this.history(session.world_id, actor),
+                    ),
+                    schema: z.toJSONSchema(InstantReceiptChoice),
+                  }),
+                },
+              ],
+              "default",
+              (raw) => InstantReceiptChoice.parse(parseOutput(raw)),
+            );
+            ({ accept } = InstantReceiptChoice.parse(
+              parseOutput(response.content),
+            ));
+            await this.pool.query(
+              `INSERT INTO bot_plan(id,plan) VALUES($1,$2)
+             ON CONFLICT(id) DO UPDATE SET plan=EXCLUDED.plan`,
+              [request, { format: planFormat, accept }],
+            );
+          } catch (error) {
+            if (!instantChoiceFailed(error)) throw error;
+            console.error(
+              "出現個体の受領判断を確定できません",
+              session.world_id,
+              session.id,
+              error,
+            );
+          }
         const db = await this.pool.connect();
         try {
           await db.query("BEGIN");
@@ -4548,6 +4564,7 @@ export class BotPlay {
               await this.#next(db, current);
             await this.#save(db, current, before);
           }
+          await db.query("DELETE FROM bot_plan WHERE id=$1", [request]);
           await db.query("COMMIT");
         } catch (error) {
           await db.query("ROLLBACK");
@@ -16474,6 +16491,8 @@ export class BotPlay {
     await this.#requireLivingActor(this.store.context(w.id), actor);
     let prepared: Session | undefined;
     const basis = "dependencies" in input ? input.dependencies : [];
+    // 検索による出現の抽選の結果。取引が失敗したら保存し、再送で引き直さない。
+    let drawnSearch: { id: string; drawn: DrawnAppearance | null } | undefined;
     // 計画があれば決め直さず、その計画で確定と後処理をやり直す（ADR-114）。
     const stored =
       (
@@ -16797,7 +16816,8 @@ export class BotPlay {
         )
           reject("NPC_CHOICE_EXPIRED", "判断した手番は終了しました");
         if (choice.orchestration) {
-          await this.npcWork.validate(db, choice.orchestration);
+          // 確定済みの手順は、仕事の今の状態で検証し直さない（ADR-114）。
+          if (!committed) await this.npcWork.validate(db, choice.orchestration);
           if (
             active &&
             choice.orchestration.solo &&
@@ -17743,6 +17763,16 @@ export class BotPlay {
                   [world, members],
                 )
               ).rows[0]!;
+              // 出現の抽選の結果は、申請の計画とは別の行に保存する。申請の行は判定の精算に使う。
+              const drawId = derivedId(input.requestId + ":search");
+              const drawing = (
+                await db.query<{
+                  plan: {
+                    format?: number;
+                    drawn: DrawnAppearance | null;
+                  } | null;
+                }>("SELECT plan FROM bot_plan WHERE id=$1", [drawId])
+              ).rows[0]?.plan;
               const appearance = await searchAppearances(
                 this.store,
                 queried.context,
@@ -17758,7 +17788,17 @@ export class BotPlay {
                 multiplier,
                 players,
                 input.findItems === true,
+                {
+                  drawn:
+                    drawing?.format === planFormat ? drawing.drawn : undefined,
+                  // 検索の取引は接続を1本しか使わない。結果は、取引が失敗したときに保存する。
+                  save: async (drawn) => {
+                    // 確定の組み立てが書き足す前の結果を残す。
+                    drawnSearch = { id: drawId, drawn: structuredClone(drawn) };
+                  },
+                },
               );
+              await db.query("DELETE FROM bot_plan WHERE id=$1", [drawId]);
               if (appearance) {
                 const { appearances, ...description } = appearance;
                 // 出現の確定で依存版が進む。本人が次の操作に使えるよう、確定後の素材と版を返す。
@@ -18817,6 +18857,13 @@ export class BotPlay {
       );
       if (adjudicationOwner)
         await this.#discardRejected(db, w.id, input.requestId, error);
+      // 却下された検索の抽選は捨てる。障害で止まった検索の抽選は残し、再送で同じ結果を使う。
+      if (drawnSearch && !(playError(error) instanceof AccessError))
+        await db.query(
+          `INSERT INTO bot_plan(id,plan) VALUES($1,$2)
+           ON CONFLICT(id) DO UPDATE SET plan=EXCLUDED.plan`,
+          [drawnSearch.id, { format: planFormat, drawn: drawnSearch.drawn }],
+        );
       throw playError(error);
     } finally {
       this.#resultAudience.delete(db);
