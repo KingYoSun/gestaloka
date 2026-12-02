@@ -50,7 +50,7 @@ import {
   PlayerPlayCommand,
   SkillRequestResult,
   type ApplyCommand,
-  type WorldApplication,
+  WorldApplication,
   applicationSp,
   playQuote,
   DrawReward,
@@ -3202,7 +3202,18 @@ export class BotPlay {
                   message: "この手番で選べるコマンド名を指定してください",
                 },
               ]);
-            const parsed = schema.safeParse({ ...input, requestId });
+            // 必要SPの事前確認はプレイヤーの同意のためにある。担当NPCの申請ではサーバーが決める。
+            const application =
+              command === "apply" &&
+              WorldApplication.safeParse("action" in input && input.action);
+            const parsed = schema.safeParse({
+              ...input,
+              requestId,
+              ...(application &&
+                application.success && {
+                  expectedSp: applicationSp(application.data),
+                }),
+            });
             if (!parsed.success)
               throw new z.ZodError(
                 locatedIssues(
@@ -3267,7 +3278,7 @@ export class BotPlay {
             workSchema: promptSchema(NpcUpdates),
             workRules:
               "行動指針の順を考慮し、記憶は本人の認識として読む。品を作る・仕入れる注文を引き受ける返答はaccept_orderで行い、注文主から経過を尋ねられたときと現物の引き渡しにはordersの確定記録を使う。注文主の手元にできた品を注文に充てるかは本人に尋ね、済ませると答えたらsettle_orderで記帳する。注文の専用操作はサーバーが記帳する。他の用件の受諾・進行、運営への相談、記憶の記帳は最上位workに添える。作業を待つなら条件を指定する。記憶のobserved/heardには本人に届いた履歴のrecordIdを指定する。別の記憶が必要な場合だけ{recall:{book,label,referenceId,id,after の必要な項目}}で本人の記憶を照会できる。",
-            commandSchema: promptSchema(commands, "requestId"),
+            commandSchema: promptSchema(commands, ["requestId", "expectedSp"]),
           };
           const messages = [
             {
