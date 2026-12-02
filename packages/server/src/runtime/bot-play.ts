@@ -7984,6 +7984,15 @@ export class BotPlay {
       // 担当NPCからの案内も、本人検索の直近の発言に含める。
       result: seller.instant ? {} : { instantNpcs: [] },
     });
+    // 会話の申し出は相手が受けて成立する。発言の履歴だけでは申し出と分からないので、相手に通知する。
+    if (offer && !buyer!.instant)
+      await this.applications.notice(
+        db,
+        session.world_id,
+        `${offer.id}:offered`,
+        [buyerId],
+        `${seller.instant?.name ?? (await context.node(sellerId))?.text ?? "同席者"}から交換の申し出があります「${message}」（交換ID ${offer.id}）。search --kind surroundings の exchangeOffers で条件を確かめ、exchange --offer で受けると成立します`,
+      );
     return offer
       ? { state: "offered", offer, message }
       : { state: "failed", message };

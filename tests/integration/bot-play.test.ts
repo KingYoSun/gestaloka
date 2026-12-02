@@ -25778,6 +25778,39 @@ test("サーバーNPCは実物を観察の申請で確かめ、同じ手番で�
   expect(inputs[1]).toContain(finding);
 });
 
+test("サーバーNPCは渡すと約束した自分の品を物品生成の判定で手元に用意し、同じ手番で続きを選ぶ", async () => {
+  const f = await serverNpcScene();
+  const inputs: string[] = [];
+  f.calls.mockImplementation(async (id, role, messages) => {
+    if (role !== "world-server-npc") return answer(id, sure);
+    inputs.push(String(messages[1]!.content));
+    return answer(
+      id,
+      inputs.length === 1
+        ? {
+            operation: "bring_own_item",
+            args: {
+              itemLabel: "前掛け",
+              count: 2,
+              method: "屋台の棚に畳んである前掛けを取ってくる",
+            },
+          }
+        : { operation: "pass_turn", args: {} },
+    );
+  });
+  await access.botPlay.tickNpcs(f.world);
+  expect((await f.status(0)).actorId).toBe(f.npc);
+  await access.botPlay.tickNpcs(f.world);
+  expect(inputs).toHaveLength(2);
+  expect(JSON.parse(inputs[1]!).recentWork.at(-1)).toMatchObject({
+    thisTurn: true,
+    input: { action: { type: "generate" } },
+  });
+  expect(
+    (await readBelongings(f.store.context(f.graph), f.npc)).items,
+  ).toContainEqual(expect.objectContaining({ label: "前掛け", count: 2 }));
+});
+
 test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉じ、前の答えと新しい確認を区別する", async () => {
   const f = await fixture(2),
     [peer, npc] = f.actors as [string, string];
@@ -26322,6 +26355,17 @@ test.each(tradeCases)("対面交換 $controller $series", async (variant) => {
   expect(offer).not.toHaveProperty(
     seriesId ? "paymentItemId" : "paymentSeriesId",
   );
+  // 申し出は発言の履歴だけでは分からないので、受ける側にだけ交換IDを通知する。
+  const offered = async (index: number) =>
+    (
+      await access.notices(f.people[index]!.id, f.world, f.actors[index]!)
+    ).notices.filter((n: { text: string }) => n.text.includes(offer!.id));
+  expect(await offered(0)).toEqual([
+    expect.objectContaining({
+      text: expect.stringContaining("exchange --offer"),
+    }),
+  ]);
+  expect(await offered(2)).toEqual([]);
   await advance(visitor);
   expect((await f.send(2, search)).exchangeOffers ?? []).toEqual([]);
   await advance(buyer);
