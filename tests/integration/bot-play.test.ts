@@ -26422,6 +26422,32 @@ test.each(tradeCases)("対面交換 $controller $series", async (variant) => {
     }),
   ]);
   expect(await offered(2)).toEqual([]);
+  if (controller === "server") {
+    // 申し出が残る間、売り手は受けるよう伝えて相手に手番を渡せる。
+    await f.send(0, { command: "say", text: "払いますので品をください" });
+    await advance(npc);
+    f.calls.mockImplementationOnce(async (id, _role, messages) => {
+      const context = JSON.parse(String(messages[1]!.content));
+      expect(context.availableOperations).toContainEqual(
+        expect.objectContaining({ name: "await_acceptance" }),
+      );
+      return answer(id, {
+        operation: "await_acceptance",
+        args: { buyerId: buyer, text: "その条件でよければ、受けてください" },
+      });
+    });
+    await access.botPlay.tickNpcs(f.world);
+    expect((await f.status(0)).actorId).toBe(buyer);
+    const history = await access.botPlay.history(f.world, buyer);
+    expect(
+      history.entries.flatMap(({ payload }) => payload.entries ?? []),
+    ).toContainEqual(
+      expect.objectContaining({
+        actorId: npc,
+        input: "その条件でよければ、受けてください",
+      }),
+    );
+  }
   await advance(visitor);
   expect((await f.send(2, search)).exchangeOffers ?? []).toEqual([]);
   await advance(buyer);

@@ -3179,6 +3179,9 @@ export class BotPlay {
               placeId: homeward.id,
               name: homeward.text,
             },
+            buyers.filter((id) =>
+              pendingOffers?.some(({ buyerId }) => buyerId === id),
+            ),
           );
           const readChoice = (raw: string) => {
             const { work: updates, ...value } = z

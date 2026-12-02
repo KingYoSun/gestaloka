@@ -223,6 +223,7 @@ export function npcOperations(
   truncatedItems: string[] = [],
   alone = false,
   home?: { actorId: string; placeId: string; name: string },
+  offered: string[] = [],
 ) {
   const operations = new Map<
     string,
@@ -566,6 +567,21 @@ export function npcOperations(
           offer,
           action: { command: "say", text: offer.itemLabel, mode: "nonverbal" },
           endOnSuccess: true,
+        }),
+      );
+    // 申し出は相手が受けて成立する。売り手が品を取り出して渡す手順はないので、受けるよう伝えて待つ。
+    if (offered.length)
+      add(
+        "await_acceptance",
+        "pendingOffersに出してある申し出について、相手に本人の言葉で伝えて手番を渡す。申し出は相手が受けた時点で成立し、品は代価と引き換えに相手へ渡る。手元にない品は相手が受けたときに用意されるので、今の記録になくてよい。取り出す・手渡す・記録を確かめる手順は要らない。条件を変えるときはoffer_exchangeで新しく申し出る。",
+        z.object({
+          buyerId: z.enum(offered),
+          text: message.describe("相手に実際に伝える本人の言葉"),
+        }),
+        ({ buyerId, text }) => ({
+          action: { command: "say", text },
+          endOnSuccess: true,
+          passTo: buyerId,
         }),
       );
     if (pending) {
