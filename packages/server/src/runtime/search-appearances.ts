@@ -389,6 +389,13 @@ function appearanceResult(appearances: Appearance[], text: string) {
   };
 }
 
+// 検索による出現の抽選の結果。現れるもの、出来事の本文、個体の設定の記録。
+export type DrawnAppearance = {
+  appearances: Appearance[];
+  text: string;
+  changes: Change;
+};
+
 export async function searchAppearances(
   store: WorldStore,
   ctx: WorldContext,
@@ -409,6 +416,11 @@ export async function searchAppearances(
   multiplier: number,
   players: number,
   findItems: boolean,
+  // 抽選の結果の保存先。外れも保存し、再実行では引き直さない（ADR-114）。
+  decision: {
+    drawn: DrawnAppearance | null | undefined;
+    save: (drawn: DrawnAppearance | null) => Promise<void>;
+  },
 ) {
   const prior = await store.receipt(ctx.worldId, request);
   if (prior) {
@@ -426,137 +438,24 @@ export async function searchAppearances(
     for (const edge of await ctx.relations(hit, "status", "in", latest))
       if (about(edge, "spawn-hit")) rules.add(edge.source);
   }
-  if (!rules.size) return;
+  if (!rules.size && !decision.drawn) return;
   const held = new Set(
     (await ctx.relations(actor, "has", "out", latest))
       .filter((e) => !e.role)
       .map((e) => e.target),
   );
   const places = await directPlaces(ctx, actor);
-  const appearances: Appearance[] = [];
-  const descriptions: string[] = [];
-  const itemCounts = new Map<
-    string,
-    { species: string; added: number; total: number }
-  >();
-  const changes: Change = { nodes: [], edges: [], endEdges: [], revisions: [] };
-  let nearby: typeof present | undefined;
-  for (const ruleId of rules) {
-    const node = await ctx.node(ruleId);
-    if (node?.kind !== "script" || !node.spawn) continue;
-    const rule = node.spawn;
-    if (rule.kind === "existence" && !findItems) continue;
-    const conditions = await ctx.relations(ruleId, "status", "out", latest);
-    if (
-      !conditions.every((edge) => {
-        if (about(edge, "spawn-hold")) return held.has(edge.target);
-        if (about(edge, "spawn-at")) return places.includes(edge.target);
-        return true;
-      })
-    )
-      continue;
-    if (!places.length && rule.kind !== "instant-npc") continue;
-    if (rule.kind === "instant-npc" && !nearby) {
-      const here = present.length ? await instantPlaces() : [];
-      nearby = present.filter((p) =>
-        p.places.some((place) => here.includes(place)),
-      );
-    }
-    // その場に残っている同種の個体と合わせて、発生数に世界ごとの倍率を掛けた数を超えない。
-    // 物品は、その場に落ちている同じ物と合わせて、発生数に同席するプレイヤーの人数（最低1）を
-    // 掛けた数を超えない。拾われれば、また現れる。
-    const label = rule.species + "：" + rule.description;
-    const limit =
-        ("count" in rule ? rule.count : rule.maxCount) *
-        (rule.kind === "instant-npc" ? multiplier : Math.max(1, players)),
-      staying =
-        rule.kind === "instant-npc"
-          ? nearby!
-              .filter((p) => p.name === rule.species || p.ruleId === ruleId)
-              .reduce((count, p) => count + (p.count ?? 1), 0)
-          : rule.kind === "existence"
-            ? await lying(ctx, places, label)
-            : 0;
-    if (staying >= limit) continue;
-    const spawned = appear(
-      request + ":" + ruleId,
-      rule,
-      draw(rule, limit - staying),
-    );
-    if (!spawned.length) continue;
-    if (rule.kind === "instant-npc") {
-      const appearance = spawned[0]!;
-      appearance.ruleId = ruleId;
-      let joined = false;
-      for (const group of nearby!) {
-        if (group.ruleId !== ruleId) continue;
-        // 一団から意図的に分けた個体には、後から現れた個体を加えない。
-        const origin = await ctx.node(group.sourceEventId);
-        if (origin?.kind !== "event" || origin.instantReduction) continue;
-        appearance.id = group.id;
-        joined = true;
-        break;
-      }
-      if (!joined) {
-        const ids = [
-          ...new Set(
-            conditions
-              .filter((edge) => about(edge, "spawn-profile"))
-              .map((edge) => edge.target),
-          ),
-        ];
-        while (ids.length) {
-          const [id] = ids.splice(randomInt(ids.length), 1);
-          const candidate = await ctx.node(id!);
-          if (candidate?.kind !== "script" || !candidate.instantProfile)
-            continue;
-          recordProfile(changes, appearance, candidate.instantProfile, at);
-          break;
-        }
-      }
-    }
-    if (rule.kind === "existence") {
-      const added = (itemCounts.get(label)?.added ?? 0) + spawned[0]!.count!;
-      itemCounts.set(label, {
-        species: rule.species,
-        added,
-        total: staying + added,
-      });
-    }
-    appearances.push(...spawned);
-    const candidates: string[] = [];
-    const descriptionIds = new Set(
-      conditions
-        .filter((edge) => about(edge, "spawn-description"))
-        .map((edge) => edge.target),
-    );
-    for (const id of descriptionIds) {
-      const candidate = await ctx.node(id);
-      if (
-        candidate?.kind === "script" &&
-        !Array.isArray(candidate.viewers) &&
-        candidate.text.trim()
-      )
-        candidates.push(candidate.text);
-    }
-    if (candidates.length)
-      descriptions.push(candidates[randomInt(candidates.length)]!);
+  let drawn = decision.drawn;
+  if (drawn === undefined) {
+    drawn = await drawAppearances();
+    await decision.save(drawn);
   }
-  if (!appearances.length) {
+  if (!drawn) {
     await ctx.validate();
     return;
   }
+  const { appearances, text, changes } = drawn;
   const event = derivedId(request + ":appearance");
-  const other = appearances.filter((a) => a.kind !== "existence");
-  const text = [
-    ...(other.length ? [appearanceAnnouncement(other)] : []),
-    ...Array.from(
-      itemCounts.values(),
-      ({ species, added, total }) =>
-        `${species}を${added}個見つけた。その場に計${total}個ある。`,
-    ),
-    ...descriptions,
-  ].join("\n\n");
   const link = await recordAppearances(
     ctx,
     changes,
@@ -579,6 +478,135 @@ export async function searchAppearances(
     true,
   );
   return appearanceResult(appearances, text);
+
+  async function drawAppearances(): Promise<DrawnAppearance | null> {
+    const appearances: Appearance[] = [];
+    const descriptions: string[] = [];
+    const itemCounts = new Map<
+      string,
+      { species: string; added: number; total: number }
+    >();
+    const changes: Change = {
+      nodes: [],
+      edges: [],
+      endEdges: [],
+      revisions: [],
+    };
+    let nearby: typeof present | undefined;
+    for (const ruleId of rules) {
+      const node = await ctx.node(ruleId);
+      if (node?.kind !== "script" || !node.spawn) continue;
+      const rule = node.spawn;
+      if (rule.kind === "existence" && !findItems) continue;
+      const conditions = await ctx.relations(ruleId, "status", "out", latest);
+      if (
+        !conditions.every((edge) => {
+          if (about(edge, "spawn-hold")) return held.has(edge.target);
+          if (about(edge, "spawn-at")) return places.includes(edge.target);
+          return true;
+        })
+      )
+        continue;
+      if (!places.length && rule.kind !== "instant-npc") continue;
+      if (rule.kind === "instant-npc" && !nearby) {
+        const here = present.length ? await instantPlaces() : [];
+        nearby = present.filter((p) =>
+          p.places.some((place) => here.includes(place)),
+        );
+      }
+      // その場に残っている同種の個体と合わせて、発生数に世界ごとの倍率を掛けた数を超えない。
+      // 物品は、その場に落ちている同じ物と合わせて、発生数に同席するプレイヤーの人数（最低1）を
+      // 掛けた数を超えない。拾われれば、また現れる。
+      const label = rule.species + "：" + rule.description;
+      const limit =
+          ("count" in rule ? rule.count : rule.maxCount) *
+          (rule.kind === "instant-npc" ? multiplier : Math.max(1, players)),
+        staying =
+          rule.kind === "instant-npc"
+            ? nearby!
+                .filter((p) => p.name === rule.species || p.ruleId === ruleId)
+                .reduce((count, p) => count + (p.count ?? 1), 0)
+            : rule.kind === "existence"
+              ? await lying(ctx, places, label)
+              : 0;
+      if (staying >= limit) continue;
+      const spawned = appear(
+        request + ":" + ruleId,
+        rule,
+        draw(rule, limit - staying),
+      );
+      if (!spawned.length) continue;
+      if (rule.kind === "instant-npc") {
+        const appearance = spawned[0]!;
+        appearance.ruleId = ruleId;
+        let joined = false;
+        for (const group of nearby!) {
+          if (group.ruleId !== ruleId) continue;
+          // 一団から意図的に分けた個体には、後から現れた個体を加えない。
+          const origin = await ctx.node(group.sourceEventId);
+          if (origin?.kind !== "event" || origin.instantReduction) continue;
+          appearance.id = group.id;
+          joined = true;
+          break;
+        }
+        if (!joined) {
+          const ids = [
+            ...new Set(
+              conditions
+                .filter((edge) => about(edge, "spawn-profile"))
+                .map((edge) => edge.target),
+            ),
+          ];
+          while (ids.length) {
+            const [id] = ids.splice(randomInt(ids.length), 1);
+            const candidate = await ctx.node(id!);
+            if (candidate?.kind !== "script" || !candidate.instantProfile)
+              continue;
+            recordProfile(changes, appearance, candidate.instantProfile, at);
+            break;
+          }
+        }
+      }
+      if (rule.kind === "existence") {
+        const added = (itemCounts.get(label)?.added ?? 0) + spawned[0]!.count!;
+        itemCounts.set(label, {
+          species: rule.species,
+          added,
+          total: staying + added,
+        });
+      }
+      appearances.push(...spawned);
+      const candidates: string[] = [];
+      const descriptionIds = new Set(
+        conditions
+          .filter((edge) => about(edge, "spawn-description"))
+          .map((edge) => edge.target),
+      );
+      for (const id of descriptionIds) {
+        const candidate = await ctx.node(id);
+        if (
+          candidate?.kind === "script" &&
+          !Array.isArray(candidate.viewers) &&
+          candidate.text.trim()
+        )
+          candidates.push(candidate.text);
+      }
+      if (candidates.length)
+        descriptions.push(candidates[randomInt(candidates.length)]!);
+    }
+    if (!appearances.length) return null;
+    const other = appearances.filter((a) => a.kind !== "existence");
+    const text = [
+      ...(other.length ? [appearanceAnnouncement(other)] : []),
+      ...Array.from(
+        itemCounts.values(),
+        ({ species, added, total }) =>
+          `${species}を${added}個見つけた。その場に計${total}個ある。`,
+      ),
+      ...descriptions,
+    ].join("\n\n");
+    return { appearances, text, changes };
+  }
 }
 // 期限のある発見物は、期限の前だけその場にある物として読む。
 export async function groundItems(ctx: WorldContext, place: string) {

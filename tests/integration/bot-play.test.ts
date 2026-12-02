@@ -32347,3 +32347,271 @@ test("現物を特定する応答が説明の改訂を返すと同じ確定で�
   });
   expect((await f.send(0, refer("皿を使う"))).items).toEqual(plate.items);
 });
+
+test("検索による出現の抽選は一度だけ行い、確定前に中断しても保存した結果で確定する", async () => {
+  const f = await fixture(),
+    setup = randomUUID(),
+    rule = randomUUID();
+  const db = isolated.databases.postgres;
+  await f.store.commit(
+    await f.store.claim(f.graph, setup),
+    f.store.context(f.graph),
+    {
+      at: 0,
+      commitId: setup,
+      changes: {
+        nodes: [
+          {
+            id: rule,
+            kind: "script",
+            text: "水辺の動物",
+            spawn: {
+              kind: "instant-npc",
+              species: "鳥",
+              description: "水辺で鳴く",
+              minCount: 2,
+              maxCount: 3,
+              probability: 1,
+            },
+          },
+        ],
+        revisions: [],
+        endEdges: [],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "status",
+            role: "content",
+            source: f.place,
+            target: rule,
+            period: { from: 0 },
+          },
+          {
+            id: randomUUID(),
+            kind: "status",
+            role: "about",
+            text: "spawn-hit",
+            source: rule,
+            target: f.place,
+            period: { from: 0 },
+          },
+        ],
+      },
+    },
+  );
+  const stored = async (id: string) =>
+    (
+      await db.query("SELECT plan FROM bot_plan WHERE id=$1", [
+        derivedId(id + ":search"),
+      ])
+    ).rows[0]?.plan;
+  const search = (requestId: string) => ({
+    requestId,
+    command: "search",
+    query: { kind: "subject", targetId: f.place },
+  });
+  // 保存した外れは、必ず現れる規則でも引き直さない。
+  const missed = randomUUID();
+  await db.query("INSERT INTO bot_plan(id,plan) VALUES($1,$2)", [
+    derivedId(missed + ":search"),
+    { format: 2, drawn: null },
+  ]);
+  expect((await f.send(0, search(missed))).appearances).toBeUndefined();
+  expect(await stored(missed)).toBeUndefined();
+
+  // 3体と決まった後に確定が中断する。再送では乱数が変わっても3体のまま確定する。
+  const uniform = vi.spyOn(Math, "random").mockReturnValue(0.999);
+  const found = randomUUID();
+  const interrupted = vi
+    .spyOn(f.store, "commit")
+    .mockRejectedValueOnce(new Error("確定前に中断"));
+  await expect(f.send(0, search(found))).rejects.toThrow("確定前に中断");
+  interrupted.mockRestore();
+  expect(await f.store.receipt(f.graph, found)).toBeUndefined();
+  expect(await stored(found)).toMatchObject({
+    drawn: { appearances: [{ species: "鳥", count: 3 }] },
+  });
+  uniform.mockReturnValue(0);
+  const hit = await f.send(0, search(found));
+  uniform.mockRestore();
+  expect(hit.appearances).toMatchObject([{ species: "鳥", count: 3 }]);
+  expect(await f.store.receipt(f.graph, found)).toBeDefined();
+  expect(await stored(found)).toBeUndefined();
+  expect(await f.send(0, search(found))).toEqual(hit);
+});
+
+test("出現個体の受領判断は一度だけ聞き、確定前に中断しても同じ判断で決着する", async () => {
+  const f = await fixture(1);
+  const seller = f.actors[0]!,
+    soup = randomUUID(),
+    setup = randomUUID(),
+    source = randomUUID();
+  const npc = derivedId(source + ":manual:0");
+  await f.store.commit(
+    await f.store.claim(f.graph, setup),
+    f.store.context(f.graph),
+    {
+      commitId: setup,
+      at: 0,
+      changes: {
+        nodes: [{ id: soup, kind: "existence", text: "スープ煮" }],
+        revisions: [],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "has",
+            source: seller,
+            target: soup,
+            period: { from: 0 },
+          },
+        ],
+        endEdges: [],
+      },
+    },
+  );
+  // 持ち物のある個体は存在として記録され、品を受け取れる。
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...sure,
+      ops: [{ op: "create", holder: npc, label: "革袋", count: 1 }],
+    }),
+  );
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "腹を空かせた旅人が屋台をのぞき込む。",
+    instantNpcs: ["旅人"],
+  });
+  const applicationId = randomUUID();
+  expect(
+    await f.send(0, {
+      command: "apply",
+      requestId: applicationId,
+      expectedSp: 0,
+      dependencies: [],
+      action: {
+        type: "direct",
+        text: "スープ煮を渡す",
+        operations: [
+          {
+            type: "move",
+            item: soup,
+            from: seller,
+            to: npc,
+            basis: "スープ煮を渡す",
+          },
+        ],
+      },
+    }),
+  ).toMatchObject({ state: "receiving" });
+  const request = derivedId(`instant-receipt:${applicationId}:${npc}`);
+  const stored = async () =>
+    (
+      await isolated.databases.postgres.query(
+        "SELECT plan FROM bot_plan WHERE id=$1",
+        [request],
+      )
+    ).rows[0]?.plan;
+  const answers = [true, false];
+  let asked = 0;
+  f.calls.mockImplementation(async (id, role) => {
+    expect(role).toBe("world-server-npc");
+    return answer(id, { accept: answers[asked++]! });
+  });
+  const interrupted = vi
+    .spyOn(f.store, "commit")
+    .mockRejectedValueOnce(new Error("確定前に中断"));
+  await access.botPlay.tickNpcs(f.world).catch(() => undefined);
+  interrupted.mockRestore();
+  expect(asked).toBe(1);
+  expect(await f.store.receipt(f.graph, applicationId)).toBeUndefined();
+  expect((await f.status(0)).receiving).not.toBeNull();
+  expect(await stored()).toMatchObject({ accept: true });
+
+  await access.botPlay.tickNpcs(f.world);
+  expect(asked).toBe(1);
+  expect((await f.status(0)).receiving).toBeNull();
+  expect(await f.store.receipt(f.graph, applicationId)).toBeDefined();
+  expect(
+    (await readBelongings(f.store.context(f.graph), npc)).items,
+  ).toContainEqual(expect.objectContaining({ id: soup }));
+  expect(await stored()).toBeUndefined();
+});
+
+test("サーバー担当NPCの手順は、結果の保存後に仕事の状態が変わっても記帳される", async () => {
+  const f = await serverNpcScene();
+  const db = isolated.databases.postgres;
+  await f.send(0, { command: "finish" });
+  await finishServerNpc(f);
+  const at = new Date(Date.now() + 60_000);
+  const task = randomUUID();
+  await auth.operations.execute(
+    f.admin.id,
+    task,
+    {
+      worldId: f.world,
+      actorId: f.npc,
+      reason: "隔離試験",
+      operation: "npcs.tasks.put",
+      command: {
+        action: "instruct",
+        purpose: "鐘楼への道を確かめる",
+        completion: "道を確認する",
+        wait: { kind: "time", at: at.toISOString() },
+      },
+    },
+    { players: access.players },
+  );
+  const due = new BotPlay(runtime, () => new Date(+at + 1000));
+  await due.tickNpcs(f.world);
+  const version = async () =>
+    (await db.query("SELECT version FROM npc_task WHERE id=$1", [task]))
+      .rows[0]!.version as number;
+  let expectedVersion = 0;
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    expectedVersion = JSON.parse(String(messages[1]!.content)).tasks.selected
+      .version;
+    return answer(id, {
+      command: "search",
+      query: { kind: "surroundings" },
+      work: {
+        task: {
+          action: "progress",
+          taskId: task,
+          expectedVersion,
+          note: "近くの道を見る",
+          state: "ready",
+        },
+      },
+    });
+  });
+  // 操作の結果は保存されたが、手順の記帳だけが残った状態を作る。
+  const skipped = vi
+    .spyOn(due.npcWork, "complete")
+    .mockImplementationOnce(async () => undefined);
+  // 回収の前に、仕事の版が進む。
+  const recover = due.npcWork.recover.bind(due.npcWork);
+  const changed = vi
+    .spyOn(due.npcWork, "recover")
+    .mockImplementationOnce(async (...args) => {
+      await db.query("UPDATE npc_task SET version=version+1 WHERE id=$1", [
+        task,
+      ]);
+      return recover(...args);
+    });
+  await due.tickNpcs(f.world);
+  skipped.mockRestore();
+  changed.mockRestore();
+  expect(await version()).toBeGreaterThan(expectedVersion);
+  const { rows } = await db.query(
+    `SELECT s.outcome,b.result IS NOT NULL AS saved FROM npc_task_step s
+     JOIN bot_request b ON b.id=s.id WHERE s.task_id=$1 ORDER BY s.at`,
+    [task],
+  );
+  const step = rows.find((row) => row.outcome?.command !== "start");
+  expect(step).toMatchObject({
+    saved: true,
+    outcome: { command: "search", succeeded: true },
+  });
+  expect(step!.outcome).not.toHaveProperty("code");
+});
