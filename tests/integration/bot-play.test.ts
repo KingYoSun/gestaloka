@@ -40,7 +40,11 @@ import {
   readBelongings,
   readJudgmentScope,
 } from "@gestaloka/server/belongings";
-import { derivedId, WorldContext } from "@gestaloka/server/world";
+import {
+  derivedId,
+  WorldConflict,
+  WorldContext,
+} from "@gestaloka/server/world";
 import type { Change, WorldNode } from "@gestaloka/contracts";
 import {
   addRoute,
@@ -5841,6 +5845,53 @@ test("インスタントNPCは公開行動なしで手番を終え、その後�
   );
 });
 
+// ADR-114: 出現個体の手番も、選んだ行動と判定を一度だけ決めて保存する。
+test("出現個体の手番が確定前に中断しても、選んだ行動を決め直さず同じ内容で確定する", async () => {
+  const f = await fixture(1);
+  const source = randomUUID();
+  const npc = derivedId(source + ":manual:0");
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "水盤に小鳥が降りる。",
+    instantNpcs: ["小鳥"],
+  });
+  const next = await f.send(0, { command: "end-turn" });
+  expect(next.actorId).toBe(npc);
+  const request = derivedId(`instant:${next.sessionId}:${npc}:${next.turn}`);
+  const texts = ["小鳥が水を一口飲む。", "小鳥が羽をつくろう。"];
+  let asked = 0;
+  f.calls.mockImplementation(async (id, role) => {
+    expect(role).toBe("world-instant-npc");
+    return answer(id, { text: texts[asked++]! });
+  });
+  const stored = async () =>
+    (
+      await isolated.databases.postgres.query(
+        "SELECT plan FROM bot_plan WHERE id=$1",
+        [request],
+      )
+    ).rows[0]?.plan;
+  const interrupted = vi
+    .spyOn(f.store, "commit")
+    .mockRejectedValueOnce(new Error("確定前に中断"));
+  await access.botPlay.tickNpcs(f.world).catch(() => undefined);
+  interrupted.mockRestore();
+  expect(await f.store.receipt(f.graph, request)).toBeUndefined();
+  expect((await f.status(0)).actorId).toBe(npc);
+  expect(await stored()).toMatchObject({ action: { text: texts[0] } });
+
+  await access.botPlay.tickNpcs(f.world);
+  expect(asked).toBe(1);
+  expect(await f.store.receipt(f.graph, request)).toBeDefined();
+  const acted = await f.status(0);
+  expect(acted.actorId).toBe(f.actors[0]);
+  expect(
+    acted.entries.flatMap(({ payload }) => payload.entries ?? []),
+  ).toContainEqual(expect.objectContaining({ actorId: npc, input: texts[0] }));
+  expect(await stored()).toBeUndefined();
+});
+
 test("その場の存在へ渡す入力は直近に絞られ、手番中に同席者が増えても次の試行で手番が進む", async () => {
   const f = await fixture();
   await f.send(0, {
@@ -8661,6 +8712,164 @@ async function conditionalFixture() {
   await f.send(1, { command: "contact", targetId: f.actors[0]! });
   return f;
 }
+
+// ADR-114: 計画の保存後は決め直さない。確定できなくなった計画は捨てて、全体を決め直す。
+test.each([
+  { title: "保存した計画で確定する", mode: "same" },
+  {
+    title: "相手の持ち物が変わっても保存した計画で確定する",
+    mode: "materials",
+  },
+  { title: "確定できなくなった計画は捨てて決め直す", mode: "conflict" },
+] as const)(
+  "対抗判定が確定前に中断しても、描写・状態・出目が同じ判定から来る: $title",
+  async ({ mode }) => {
+    const f = await conditionalFixture();
+    const target = f.actors[1]!;
+    await giveTurn(f, 0);
+    const requestId = randomUUID();
+    const text = "相手の腕をつかむ。";
+    const answers = [1, 2].map((n) => ({
+      performed: `${n}度目の判定の描写。`,
+      injury: `${n}度目の判定の負傷がある。`,
+    }));
+    let asked = 0;
+    f.calls.mockImplementation(async (id, role) => {
+      expect(role).toBe("world-opposition-dice");
+      const { performed, injury } = answers[asked++]!;
+      return answer(id, {
+        ...sure,
+        performed,
+        states: [{ id: target, text: injury }],
+      });
+    });
+    const input = {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action: { type: "oppose", targetId: target, text, description: text },
+    };
+    const dice = async () =>
+      (
+        await isolated.databases.postgres.query(
+          "SELECT roll FROM bot_dice WHERE id=$1",
+          [requestId],
+        )
+      ).rows[0]?.roll;
+    const interrupted = vi
+      .spyOn(f.store, "commit")
+      .mockRejectedValueOnce(new Error("確定前に中断"));
+    await expect(f.send(0, input)).rejects.toThrow("確定前に中断");
+    expect(await f.store.receipt(f.graph, requestId)).toBeUndefined();
+    const first = await dice();
+    expect(first).toEqual(expect.any(Number));
+    if (mode === "materials")
+      await conditionalChange(f, [
+        { type: "create", label: "拾った盾", holder: target, basis: "拾った" },
+      ]);
+    if (mode === "conflict") {
+      interrupted.mockRejectedValueOnce(new WorldConflict("世界が変わった"));
+      await expect(f.send(0, input)).rejects.toMatchObject({
+        code: "WORLD_CHANGED",
+      });
+      expect(await dice()).toBeUndefined();
+    }
+    interrupted.mockRestore();
+    const decided = mode === "conflict" ? 2 : 1;
+    const used = answers[decided - 1]!;
+    const result = await f.send(0, input);
+    expect(asked).toBe(decided);
+    expect(result).toMatchObject({
+      spentSp: 1,
+      outcome: {
+        success: true,
+        roll: await dice(),
+        setting: { states: [{ id: target, text: used.injury }] },
+      },
+    });
+    if (mode !== "conflict") expect(await dice()).toBe(first);
+    const receipt = (await f.store.receipt(f.graph, requestId))!;
+    expect(
+      receipt.changes.nodes.find((node) => node.kind === "event")?.text,
+    ).toContain(used.performed);
+    expect(
+      receipt.changes.nodes.some((node) => node.text === used.injury),
+    ).toBe(true);
+    expect(await f.send(0, input)).toEqual(result);
+    expect(asked).toBe(decided);
+    expect(
+      (
+        await isolated.databases.postgres.query(
+          "SELECT 1 FROM bot_plan WHERE id=$1",
+          [requestId],
+        )
+      ).rowCount,
+    ).toBe(0);
+  },
+);
+
+// ADR-114: 手番が終わったら、残っている申請を種類によらず精算する。
+test.each([
+  { title: "確定記録がなければ取り消してSPを戻す", committed: false },
+  { title: "確定記録があれば結果だけを保存する", committed: true },
+])(
+  "対抗判定が中断したまま手番が終わると精算される: $title",
+  async ({ committed }) => {
+    const f = await conditionalFixture();
+    const target = f.actors[1]!;
+    await giveTurn(f, 0);
+    const balance = async () =>
+      (await access.botPlay.dailySp(f.world, f.actors[0]!)).remaining;
+    const before = await balance();
+    const requestId = randomUUID();
+    const text = "相手の腕をつかむ。";
+    const injury = "腕にあざがある。";
+    f.calls.mockImplementation(async (id) =>
+      answer(id, {
+        ...sure,
+        performed: text,
+        states: [{ id: target, text: injury }],
+      }),
+    );
+    const input = {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action: { type: "oppose", targetId: target, text, description: text },
+    };
+    const commit = f.store.commit.bind(f.store);
+    const interrupted = vi
+      .spyOn(f.store, "commit")
+      .mockImplementationOnce(async (...args) => {
+        if (committed) await commit(...args);
+        throw new Error("確定の前後で中断");
+      });
+    await expect(f.send(0, input)).rejects.toThrow("確定の前後で中断");
+    interrupted.mockRestore();
+    expect(await balance()).toBe(before - 1);
+    await f.send(0, { command: "end-turn" });
+    await access.botPlay.expire(f.world);
+    const settled = await f.send(0, input);
+    expect(settled).toMatchObject(
+      committed
+        ? { state: "accepted", commitId: requestId, spentSp: 1 }
+        : { state: "cancelled", spentSp: 0 },
+    );
+    expect(await balance()).toBe(committed ? before - 1 : before);
+    expect(!!(await f.store.receipt(f.graph, requestId))).toBe(committed);
+    expect(await f.send(0, input)).toEqual(settled);
+    expect(
+      (
+        await isolated.databases.postgres.query(
+          "SELECT 1 FROM bot_plan WHERE id=$1",
+          [requestId],
+        )
+      ).rowCount,
+    ).toBe(0);
+  },
+);
 
 test("対抗行動で二人が同じ新しい場所に移り、次の移動後も負傷と出来事が残る", async () => {
   const f = await fixture();
@@ -14441,6 +14650,10 @@ test("出現個体は同席者の品を買い取り、同席者からの対面�
   expect(await f.send(0, sell(declined))).toMatchObject({ state: "receiving" });
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-server-npc");
+    // 払えるかどうかや売り文句ではなく、品の価値と使い切れる量で判断させる。
+    expect(String(messages[0]!.content)).toContain(
+      "渡す品がその見積もりを大きく上回るなら却下します。受け取る品は、自分が今の状態と持ち物で使い切れる量までにします。",
+    );
     const { npc, application } = JSON.parse(String(messages[1]!.content));
     expect(npc.id).toBe(group);
     expect(application).toMatchObject({
@@ -18276,17 +18489,15 @@ test("期限をまたいだ生成結果は同じ人物に手番が戻っても�
     text: "期限をまたぐ発言",
     instantNpcs: ["小さな鳥"],
   };
-  await expect(f.send(0, input)).rejects.toMatchObject({
-    code: "TURN_REQUIRED",
-  });
+  // 手番が終わった時点で、実行中の申請は取り消される（ADR-114）。
+  const cancelled = await f.send(0, input);
+  expect(cancelled).toMatchObject({ state: "cancelled", spentSp: 0 });
   expect(await f.status(0)).toMatchObject({
     turn: 3,
     actorId: f.actors[0],
     callsUsed: 0,
   });
-  await expect(f.send(0, input)).rejects.toMatchObject({
-    code: "TURN_REQUIRED",
-  });
+  expect(await f.send(0, input)).toEqual(cancelled);
   expect(await f.store.receipt(f.graph, input.requestId)).toBeUndefined();
 });
 
@@ -20387,7 +20598,7 @@ describe("中断した技能発展のSP精算", () => {
     const row = async () =>
       (
         await isolated.databases.postgres.query(
-          "SELECT creation_pending,creation_rolls,result,sp_user,sp_reset,sp_amount FROM bot_request WHERE id=$1",
+          "SELECT creation_pending,creation_rolls,result,sp_user,sp_reset,sp_amount,(SELECT plan FROM bot_plan p WHERE p.id=r.id) AS plan FROM bot_request r WHERE id=$1",
           [request.requestId],
         )
       ).rows[0];
@@ -20425,7 +20636,7 @@ describe("中断した技能発展のSP精算", () => {
       await expect(t.f.send(0, t.request)).rejects.toThrow("確定前に中断");
       interrupted.mockRestore();
       const pending = await t.row();
-      expect(!!pending.creation_pending?.plan).toBe(planned);
+      expect(!!pending.plan).toBe(planned);
       expect(pending.creation_rolls[0].success).toBe(true);
       expect(await t.balance()).toBe(before - 1);
       expect(
@@ -20435,15 +20646,23 @@ describe("中断した技能発展のSP精算", () => {
       expect(finished).toMatchObject({
         commitId: t.request.requestId,
         spentSp: 1,
-        outcome: { success: true, roll: pending.creation_rolls[0].roll },
+        // 計画の保存より前に中断した申請は決め直すので、出目は引き継がない。
+        outcome: {
+          success: true,
+          ...(planned ? { roll: pending.creation_rolls[0].roll } : {}),
+        },
       });
       expect(await t.f.send(0, t.request)).toEqual(finished);
-      expect((await t.row()).creation_pending).toBeNull();
+      expect(await t.row()).toMatchObject({
+        creation_pending: null,
+        plan: null,
+      });
       expect(await t.balance()).toBe(before - 1);
       expect((await t.skills()).map((s) => s.text)).toEqual([
         "庭で六歩を数えられる",
       ]);
-      expect(t.f.calls).toHaveBeenCalledTimes(1);
+      // 計画があればGMを呼び直さない。計画の保存より前の中断は決め直す。
+      expect(t.f.calls).toHaveBeenCalledTimes(planned ? 1 : 2);
     },
   );
 

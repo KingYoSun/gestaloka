@@ -39,6 +39,8 @@ x-app: &app
     LLM_NPC_FALLBACK_MODEL: ${LLM_NPC_FALLBACK_MODEL:-}
     # 担当NPCの順番待ちがこの秒数を超えたら、切り替え先のモデルへ送る。空欄なら待つ。
     LLM_NPC_MAX_WAIT_SECONDS: ${LLM_NPC_MAX_WAIT_SECONDS:-}
+    # 担当NPCの判断の推論量。空欄ならモデルの設定に従う。ローカルのサーバーには使わない。
+    LLM_NPC_REASONING_EFFORT: ${LLM_NPC_REASONING_EFFORT:-}
     LLM_NPC_BASE_URL: ${LLM_NPC_BASE_URL:-}
     LLM_NPC_API_KEY: ${LLM_NPC_API_KEY:-}
     LLM_DICE_MODEL: ${LLM_DICE_MODEL:-}
