@@ -165,6 +165,7 @@ import {
 import { PlayerTools, type PromotionProfile } from "./player-tools.js";
 import {
   applyItemUse,
+  itemActs,
   commitNeedChange,
   stateEffects,
   stateEffectText,
@@ -1704,9 +1705,9 @@ const placeStatePrompt =
 const deathStatePrompt =
   "人物の死亡や、人物として動くこと・話すことが戻らない機能の停止は状態に含めない。死亡はfatalでだけ表す。";
 const itemUseFields =
-  "satisfiesには、その物品を消費して満たされる欲求のidをneedsから選んで返す。満たすものがなければ空配列。本人が身に取り込む・身に受ける物品には、その物品の質と量に見合う一時的な変化を、buff:{text,turns}で必ず加える。textは消費した後の本人の状態を、後から本人だけを調べた人が読める一文で書き、何がしやすくなるか・しにくくなるかが分かるようにする。turnsはその状態が続く本人の手番数で、1以上の整数。buffを省くのは、消費しても本人に作用しない物だけ。物品の呼称と説明から読み取れる範囲で決める。";
+  "satisfiesには、その物品を消費して満たされる欲求のidをneedsから選んで返す。満たすものがなければ空配列。restoreには、satisfiesの欲求ごとに、消費した本人のカウンタを戻す手番数を{欲求のid:手番数}で返す。手番数は1以上、needsのturns（その欲求のカウンタの最大値）以下で、物品の量と質に見合う数にする。ひと口や軽食は最大値の一部、十分な一食分は最大値に近い数にする。本人が身に取り込む・身に受ける物品には、その物品の質と量に見合う一時的な変化を、buff:{text,turns}で必ず加える。textは消費した後の本人の状態を、後から本人だけを調べた人が読める一文で書き、何がしやすくなるか・しにくくなるかが分かるようにする。turnsはその状態が続く本人の手番数で、1以上の整数。buffを省くのは、消費しても本人に作用しない物だけ。物品の呼称と説明から読み取れる範囲で決める。";
 const itemUsePrompt =
-  "物品を本人が消費（食べる・飲む・使い切る）したときの効果を決めるGMです。JSON {satisfies:[欲求のid],buff:{text,turns}} を返す。" +
+  "物品を本人が消費（食べる・飲む・使い切る）したときの効果を決めるGMです。JSON {satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns}} を返す。" +
   itemUseFields +
   "道具や素材など、消費しても本人に作用しない物は、satisfiesを空配列にしてbuffを省く。";
 const releaseRule =
@@ -4835,14 +4836,17 @@ export class BotPlay {
         await readBelongings(context, actor, latest, undefined, false)
       ).items.find(({ label }) => label === choice.itemLabel);
       const node = item && (await context.node(item.id));
-      if (node?.kind === "existence" && needs.length) {
-        const use =
-          node.use ??
-          (await this.#itemUse(
-            derivedId(`${request}:use:${node.id}`),
-            { label: node.text },
-            needs,
-          ));
+      const use =
+        node?.kind === "existence" && needs.length
+          ? (node.use ??
+            (await this.#itemUse(
+              derivedId(`use:${node.id}`),
+              { label: node.text },
+              needs,
+            )))
+          : undefined;
+      // 個体の消費は自分に作用させるためのものなので、作用しない品は減らさない。
+      if (node?.kind === "existence" && use && itemActs(use, needs)) {
         const consumed = await planBelongings(
           context,
           derivedId(request + ":consume"),
@@ -10831,7 +10835,7 @@ export class BotPlay {
                         : individualsPrompt + fumblePrompt(policy.fumble)) +
                       (needs.length &&
                       selectedMaterial.some((p) => p.itemGeneration)
-                        ? "itemGenerationがtrueの案で新しく作る物品が、本人が消費（食べる・飲む・使い切る）する物なら、opsに{op:'revise',id:物品ノードのID,use:{satisfies:[欲求のid],buff:{text,turns}}}を加え、消費したときの効果を返す。" +
+                        ? "itemGenerationがtrueの案で新しく作る物品が、本人が消費（食べる・飲む・使い切る）する物なら、opsに{op:'revise',id:物品ノードのID,use:{satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns}}}を加え、消費したときの効果を返す。" +
                           itemUseFields +
                           "道具や素材など、消費しても本人に作用しない物は返さない。"
                         : "") +
@@ -10913,9 +10917,10 @@ export class BotPlay {
                         ...(needs.length &&
                         selectedMaterial.some((p) => p.itemGeneration)
                           ? {
-                              needs: needs.map(({ id, label }) => ({
+                              needs: needs.map(({ id, label, turns }) => ({
                                 id,
                                 label,
+                                turns,
                               })),
                             }
                           : {}),
@@ -11295,7 +11300,7 @@ export class BotPlay {
           role: "user",
           content: JSON.stringify({
             item,
-            needs: needs.map(({ id, label }) => ({ id, label })),
+            needs: needs.map(({ id, label, turns }) => ({ id, label, turns })),
           }),
         },
       ],
@@ -13508,23 +13513,38 @@ export class BotPlay {
         changes.endEdges.push(...pickupEdges, ...release);
         at = plan.at;
         // 本人が手に持つ物品を消費したときだけ、物品の効果を同じ確定に加える。
+        // onSelf の消費は、本人に作用しなければ断り、物品を減らさない。
         const needs =
           input.command === "update" &&
           plannedOps.some((op) => op.type === "consume")
             ? await worldNeeds(db, world)
             : [];
-        for (const [i, op] of needs.length ? plannedOps.entries() : []) {
+        const remaining = new Map(
+          (needs.length ? await needStatus(db, context, world, actor) : []).map(
+            (need) => [need.id, need.remaining],
+          ),
+        );
+        for (const [i, op] of input.command === "update"
+          ? plannedOps.entries()
+          : []) {
           if (op.type !== "consume") continue;
           const item = await context.node(op.id);
           const held = await context.holding(op.id);
-          if (item?.kind !== "existence" || held?.source !== actor) continue;
           const use =
-            item.use ??
-            (await this.#itemUse(
-              derivedId(`${input.requestId}:use:${op.id}`),
-              { label: item.text, description: held.text },
-              needs,
-            ));
+            needs.length && item?.kind === "existence" && held?.source === actor
+              ? (item.use ??
+                (await this.#itemUse(
+                  derivedId(`use:${op.id}`),
+                  { label: item.text, description: held.text },
+                  needs,
+                )))
+              : undefined;
+          if (op.onSelf && !(use && itemActs(use, needs)))
+            reject(
+              "ITEM_NO_EFFECT",
+              `${item?.kind === "existence" ? item.text : "その物品"}は本人に作用しないので、消費しませんでした。手に持っていない物は、手に取ってから消費してください`,
+            );
+          if (!use) continue;
           const rest = changes.revisions.find((node) => node.id === op.id);
           if (rest?.kind === "existence") rest.use = use;
           await applyItemUse(
@@ -13535,6 +13555,7 @@ export class BotPlay {
             at,
             use,
             needs,
+            remaining,
           );
         }
         if (

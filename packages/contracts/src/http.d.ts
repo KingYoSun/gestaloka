@@ -3702,6 +3702,8 @@ export interface paths {
                                 id: string;
                                 /** @description 減らす個数。省くと全部 */
                                 count?: number;
+                                /** @description 食べる・飲むなど、消費した物品を本人に作用させる。作用しない物品なら申請を断り、物品は減らない */
+                                onSelf?: boolean;
                             })[];
                             /** Format: date-time */
                             deferredUntil?: string;
@@ -4858,6 +4860,8 @@ export interface paths {
                                 id: string;
                                 /** @description 減らす個数。省くと全部 */
                                 count?: number;
+                                /** @description 食べる・飲むなど、消費した物品を本人に作用させる。作用しない物品なら申請を断り、物品は減らない */
+                                onSelf?: boolean;
                             })[];
                             /** Format: date-time */
                             deferredUntil?: string;
@@ -6024,6 +6028,10 @@ export interface paths {
                                             use?: {
                                                 /** @description 満たす欲求のID */
                                                 satisfies: string[];
+                                                /** @description 満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る */
+                                                restore?: {
+                                                    [key: string]: number;
+                                                };
                                                 buff?: {
                                                     /** @description 消費した本人に残る状態の本文 */
                                                     text: string;
@@ -6228,6 +6236,10 @@ export interface paths {
                                             use?: {
                                                 /** @description 満たす欲求のID */
                                                 satisfies: string[];
+                                                /** @description 満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る */
+                                                restore?: {
+                                                    [key: string]: number;
+                                                };
                                                 buff?: {
                                                     /** @description 消費した本人に残る状態の本文 */
                                                     text: string;
@@ -9732,6 +9744,10 @@ export interface paths {
                                     use?: {
                                         /** @description 満たす欲求のID */
                                         satisfies: string[];
+                                        /** @description 満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る */
+                                        restore?: {
+                                            [key: string]: number;
+                                        };
                                         buff?: {
                                             /** @description 消費した本人に残る状態の本文 */
                                             text: string;
@@ -9936,6 +9952,10 @@ export interface paths {
                                     use?: {
                                         /** @description 満たす欲求のID */
                                         satisfies: string[];
+                                        /** @description 満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る */
+                                        restore?: {
+                                            [key: string]: number;
+                                        };
                                         buff?: {
                                             /** @description 消費した本人に残る状態の本文 */
                                             text: string;

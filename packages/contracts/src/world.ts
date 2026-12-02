@@ -194,6 +194,12 @@ export const buffMark = "buff";
 // 物品を消費したときの効果。空の satisfies は、効果なしと定義済みであることを表す。
 export const ItemUse = z.strictObject({
   satisfies: z.array(z.uuid()).describe("満たす欲求のID"),
+  restore: z
+    .record(z.uuid(), z.number().int().nonnegative().max(100000))
+    .optional()
+    .describe(
+      "満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る",
+    ),
   buff: z
     .strictObject({
       text: z.string().trim().min(1).describe("消費した本人に残る状態の本文"),
