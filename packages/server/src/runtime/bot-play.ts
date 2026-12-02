@@ -173,6 +173,8 @@ import {
   isNeedMark,
   needStatus,
   needTables,
+  dispositions,
+  rollAppearanceDisposition,
   rollAppearanceNeeds,
   worldNeeds,
 } from "./needs.js";
@@ -3689,9 +3691,7 @@ export class BotPlay {
     const context = this.store.context(world.id);
     const places = await this.#places(context, actor, db);
     const needs = await worldNeeds(db, session.world_id);
-    const dice = needs.length
-      ? (await readDicePolicy(db, session.world_id)).pool
-      : defaultDice;
+    const dice = (await readDicePolicy(db, session.world_id)).pool;
     const needStates = empty();
     for (const animal of animals) {
       const group = session.data.members.find(
@@ -3727,6 +3727,14 @@ export class BotPlay {
         animal.id,
         world.at,
         needs,
+        dice,
+      );
+      rollAppearanceDisposition(
+        needStates,
+        `${event}:${animal.id}`,
+        animal.id,
+        world.at,
+        await instantProfile(context, animal.id),
         dice,
       );
       if (needStates.edges.length > before && !(await context.node(animal.id)))
@@ -4726,6 +4734,11 @@ export class BotPlay {
           count: m.instant.count,
         });
     const needs = await worldNeeds(this.pool, session.world_id);
+    // 出現時に抽選した構えの状態が続くあいだだけ、構えの指示を添える。
+    let stance = "";
+    for (const { mark, instruction } of Object.values(dispositions))
+      if (!stance && (await context.marked(actor, "status", mark)).length)
+        stance = instruction;
     const response = await this.#ask(
       derivedId(request + ":action"),
       "world-instant-npc",
@@ -4739,7 +4752,8 @@ export class BotPlay {
             '自身の性質、見聞きした履歴、周囲から今回の一手を選んでください。tradesは受領できる交換です。該当する交換があれば案内してください。申し出の成否と確定済みの交換は履歴を参照してください。会話で初めて出た品と代価で買い手と合意したら、command:"offer"にbuyerId、itemLabel、count、paymentLabel、paymentCountを指定します。代価は合意した品の呼称を使います。買い手が受領すると、品が買い手へ、代価があなたへ移ります。同席者が持つ品を自分の手持ちの品で買うと合意したら、command:"buy"にsellerId、買う品のitemLabelとcount、払う品のpaymentLabelとpaymentCountを指定します。払えるのはnpc.belongingsにある品だけです。説明に書かれた品でも、npc.belongingsにない品は持っていません。買い取りは売り手が受領すると成立します。相手には同席の人物も、nearbyにいるほかの個体も選べます。exchangeOffersはほかの個体の品書きです。受けるならcommand:"exchange"にofferIdを指定します。支払い、品物の受領、残額はtextやeffectで確定せず、成立した交換の結果を参照してください。textに行動を、外界の状態を変えようとするならeffectに対象IDと成功時の状態を、立ち去るならdeparts:trueを指定します。成否はサーバーが決めます。すでに示した状態が続き、周囲に伝わる行動や変化がなければ、そこに留まったまま {"command":"end-turn"} で手番を終えられます。schemaに沿うJSONだけを返してください。' +
             (needs.length
               ? 'npc.belongingsにある品を自分で消費する（食べる・飲む・使い切る）なら、command:"consume"にtext（行動）と品のitemLabelを指定します。'
-              : ""),
+              : "") +
+            stance,
         },
         {
           role: "user",

@@ -6070,6 +6070,10 @@ export interface paths {
                                                     text: string;
                                                 }[];
                                                 states: string[];
+                                                /** @description 現れた時点で世界のダイスを振り、出目がこの値以下なら同席者に敵対する */
+                                                hostileThrough?: number;
+                                                /** @description 敵対しなかった出目がこの値以下なら同席者を警戒する。どちらでもなければ友好的に振る舞う */
+                                                waryThrough?: number;
                                             };
                                             drawTable?: {
                                                 /** Format: uuid */
@@ -6278,6 +6282,10 @@ export interface paths {
                                                     text: string;
                                                 }[];
                                                 states: string[];
+                                                /** @description 現れた時点で世界のダイスを振り、出目がこの値以下なら同席者に敵対する */
+                                                hostileThrough?: number;
+                                                /** @description 敵対しなかった出目がこの値以下なら同席者を警戒する。どちらでもなければ友好的に振る舞う */
+                                                waryThrough?: number;
                                             };
                                             drawTable?: {
                                                 /** Format: uuid */
@@ -9786,6 +9794,10 @@ export interface paths {
                                             text: string;
                                         }[];
                                         states: string[];
+                                        /** @description 現れた時点で世界のダイスを振り、出目がこの値以下なら同席者に敵対する */
+                                        hostileThrough?: number;
+                                        /** @description 敵対しなかった出目がこの値以下なら同席者を警戒する。どちらでもなければ友好的に振る舞う */
+                                        waryThrough?: number;
                                     };
                                     drawTable?: {
                                         /** Format: uuid */
@@ -9994,6 +10006,10 @@ export interface paths {
                                             text: string;
                                         }[];
                                         states: string[];
+                                        /** @description 現れた時点で世界のダイスを振り、出目がこの値以下なら同席者に敵対する */
+                                        hostileThrough?: number;
+                                        /** @description 敵対しなかった出目がこの値以下なら同席者を警戒する。どちらでもなければ友好的に振る舞う */
+                                        waryThrough?: number;
                                     };
                                     drawTable?: {
                                         /** Format: uuid */
