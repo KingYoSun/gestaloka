@@ -1,0 +1,223 @@
+import { randomUUID } from "node:crypto";
+import { expect, test } from "vitest";
+import { z } from "zod";
+import {
+  GmOp,
+  consumed,
+  scopeOps,
+  stateOps,
+} from "../../packages/server/src/runtime/gm-ops.js";
+
+const ids = () => Array.from({ length: 6 }, () => randomUUID());
+
+test("成功時の影響は4種類の操作だけを受け付ける", () => {
+  const [a, b] = ids();
+  const ops = [
+    { op: "end", id: a },
+    { op: "describe", target: a, text: "座っている", minutes: 5 },
+    { op: "create", holder: a, label: "木札", count: 3 },
+    { op: "revise", id: b, text: "新しい本文", count: 2, limitSlots: 4 },
+  ];
+  expect(z.array(GmOp).parse(ops)).toEqual(ops);
+  for (const unknown of [
+    { op: "move", id: a },
+    { op: "end", id: a, label: "余分な欄" },
+    { op: "describe", target: a, text: "座っている", mark: "state" },
+    { op: "create", holder: a, label: "木札", count: 0 },
+    { states: [{ id: a, text: "旧い形" }] },
+  ])
+    expect(GmOp.safeParse(unknown).success).toBe(false);
+});
+
+test("その判定で触れてよい対象でない操作は捨てる", () => {
+  const [state, person, storage, node, other, holder] = ids() as [
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+  ];
+  const ops: GmOp[] = [
+    { op: "end", id: state },
+    { op: "end", id: other },
+    { op: "describe", target: person, text: "座っている" },
+    { op: "describe", target: person, text: "二件目は読まない" },
+    { op: "describe", target: other, text: "対象でない人物" },
+    { op: "create", holder, label: "木札", count: 3 },
+    { op: "create", holder: other, label: "革袋", count: 1 },
+    { op: "revise", id: node, text: "決めた本文", summons: "イワナ" },
+    { op: "revise", id: storage, limitSlots: 12, text: "保管先の本文" },
+    { op: "revise", id: other, text: "対象でないノード" },
+  ];
+  expect(
+    scopeOps(ops, {
+      states: [state],
+      subjects: [person],
+      holders: [holder],
+      texts: [node],
+      storages: [storage],
+    }),
+  ).toEqual([
+    { op: "end", id: state },
+    { op: "describe", target: person, text: "座っている" },
+    { op: "create", holder, label: "木札", count: 3 },
+    { op: "revise", id: node, text: "決めた本文" },
+    { op: "revise", id: storage, limitSlots: 12 },
+  ]);
+  expect(scopeOps(ops, {})).toEqual([]);
+  expect(scopeOps(undefined, { states: [state] })).toEqual([]);
+});
+
+test("個数の改訂は、資料に示した個数との差を消費として残す", () => {
+  const [cloth, stone, coins, kept] = ids() as [string, string, string, string];
+  const items = [
+    { id: cloth, label: "布", count: 4 },
+    { id: stone, label: "砥石" },
+    { id: coins, label: "銀貨", count: 5 },
+    { id: kept, label: "矢", count: 3 },
+  ];
+  const saved = scopeOps(
+    [
+      { op: "revise", id: cloth, count: 3 },
+      // 同じ現物を二度は減らさない。
+      { op: "revise", id: cloth, count: 1 },
+      { op: "end", id: stone },
+      { op: "end", id: coins },
+      // 増える個数、個数のない現物への個数は消費として読まない。
+      { op: "revise", id: kept, count: 3 },
+      { op: "revise", id: stone, count: 0 },
+    ],
+    { items },
+  );
+  expect(saved).toEqual([
+    { op: "revise", id: cloth, count: 3, used: 1, label: "布" },
+    { op: "end", id: stone, label: "砥石" },
+    { op: "end", id: coins, label: "銀貨", used: 5 },
+  ]);
+  expect(consumed(saved)).toEqual([
+    { id: cloth, label: "布", count: 1 },
+    { id: stone, label: "砥石" },
+    { id: coins, label: "銀貨", count: 5 },
+  ]);
+  // 保存した操作を同じ対象で読み直しても、消費は変わらない。
+  expect(scopeOps(saved, { items })).toEqual(saved);
+  // 使い切る個数への改訂は、関係を終える操作になる。
+  expect(scopeOps([{ op: "revise", id: cloth, count: 0 }], { items })).toEqual([
+    { op: "end", id: cloth, label: "布", used: 4 },
+  ]);
+});
+
+test("所在の記述は行き先の候補から決め、状態の記述は印のない操作だけを読む", () => {
+  const [person, square, yard, twin] = ids() as [
+    string,
+    string,
+    string,
+    string,
+  ];
+  const locate = {
+    subjects: [person],
+    places: new Map([
+      [square, "広場"],
+      [yard, "裏庭"],
+      [twin, "裏庭"],
+    ]),
+  };
+  const move = (extra: object): GmOp => ({
+    op: "describe",
+    target: person,
+    mark: "location",
+    text: "広場",
+    ...extra,
+  });
+  // 候補のIDを指せばその呼称になり、呼称が一つの候補に合えばそのIDを補う。
+  for (const op of [move({ about: [square], text: "市場" }), move({})])
+    expect(scopeOps([op], { locate })).toEqual([
+      move({ about: [square], text: "広場" }),
+    ]);
+  // 候補にない呼称は、新しい場所として残す。
+  expect(scopeOps([move({ text: "崖下" })], { locate })).toEqual([
+    move({ text: "崖下" }),
+  ]);
+  expect(() => scopeOps([move({ text: "裏庭" })], { locate })).toThrow("同名");
+  expect(() => scopeOps([move({ about: [person] })], { locate })).toThrow(
+    "destinations",
+  );
+  // 所在を変えてよい対象でなければ捨てる。
+  expect(scopeOps([move({})], { subjects: [person] })).toEqual([]);
+  const saved = scopeOps(
+    [move({}), { op: "describe", target: person, text: "膝を擦りむいた。" }],
+    { locate, subjects: [person] },
+  );
+  expect(stateOps(saved)).toEqual([
+    { op: "describe", target: person, text: "膝を擦りむいた。" },
+  ]);
+});
+
+test("原文の抜き出しに限る記述は、文末か句読点までの連続した箇所だけを通す", () => {
+  const [wheel] = ids() as [string];
+  const scope = {
+    subjects: [wheel],
+    excerpt: {
+      target: wheel,
+      source: "クマが体当たりしたため、羽根が折れて回らない",
+    },
+  };
+  const state = (text: string): GmOp => ({
+    op: "describe",
+    target: wheel,
+    text,
+  });
+  expect(scopeOps([state("羽根が折れて回らない")], scope)).toEqual([
+    state("羽根が折れて回らない"),
+  ]);
+  for (const text of ["羽根", "羽根が外れた"])
+    expect(() => scopeOps([state(text)], scope)).toThrow("原文のまま");
+});
+
+test("探索の操作は新しい場所にだけ付き、道は既知の隣の場所へ一つずつ張る", () => {
+  const [place, from, yard, far, route] = ids() as [
+    string,
+    string,
+    string,
+    string,
+    string,
+  ];
+  const scope = {
+    texts: [route],
+    explore: { place, from, neighbors: [yard] },
+  };
+  const link = (to: string, text: string): GmOp => ({
+    op: "describe",
+    target: place,
+    mark: "route",
+    about: [to],
+    text,
+  });
+  expect(
+    scopeOps(
+      [
+        { op: "revise", id: route, text: "小道を抜ける" },
+        // 接続元の一部の印が付いた説明は、接続元を指す。
+        { op: "describe", target: place, mark: "part-of", text: "祠がある" },
+        { op: "describe", target: place, mark: "place-series", text: "水車村" },
+        link(yard, "戸を抜ける"),
+        link(yard, "裏から回る"),
+        link(far, "遠くへ続く"),
+        { op: "describe", target: from, text: "接続元は変えない" },
+      ],
+      scope,
+    ),
+  ).toEqual([
+    { op: "revise", id: route, text: "小道を抜ける" },
+    {
+      op: "describe",
+      target: place,
+      mark: "part-of",
+      text: "祠がある",
+      about: [from],
+    },
+    { op: "describe", target: place, mark: "place-series", text: "水車村" },
+    link(yard, "戸を抜ける"),
+  ]);
+});

@@ -45,9 +45,9 @@ test("一括作成の確定値を該当する案だけに結合し、材料指�
   expect(decide).toHaveBeenCalledTimes(1);
   expect(prepared[0]?.content).not.toContain(decidePrompt);
   expect(JSON.parse(prepared[1]!.content).fieldJudgments.fixed).toEqual([
-    { requiredMaterials: [], decided: [] },
-    { decided: [] },
-    { requiredMaterials: [], decided: [] },
+    { requiredMaterials: [] },
+    {},
+    { requiredMaterials: [] },
   ]);
   const raw = {
     settings: [
@@ -58,12 +58,8 @@ test("一括作成の確定値を該当する案だけに結合し、材料指�
   };
   expect(assembleDiceResult(raw, "world-creation-dice", assembly)).toEqual({
     settings: [
-      { successThrough: 12, decided: [], requiredMaterials: [] },
-      {
-        successThrough: 8,
-        decided: [],
-        requiredMaterials: [{ id: peg, count: 2 }],
-      },
+      { successThrough: 12, requiredMaterials: [] },
+      { successThrough: 8, requiredMaterials: [{ id: peg, count: 2 }] },
       raw.settings[2],
     ],
   });
@@ -78,11 +74,15 @@ test("一括作成の確定値を該当する案だけに結合し、材料指�
 
 test("探索は候補IDと系統を結合し、新地点から先へ通じる道はGMが記述する", async () => {
   const gate = randomUUID(),
-    hill = randomUUID();
+    hill = randomUUID(),
+    placeId = randomUUID(),
+    routeId = randomUUID();
   const { messages: prepared, assembly } = await prepareDiceAdjudication(
     "world-explore-dice",
     messages(explorePrompt, {
       text: "丘への通路を調べる",
+      placeId,
+      routeId,
       neighbors: [
         { id: gate, label: "門" },
         { id: hill, label: "丘" },
@@ -101,22 +101,29 @@ test("探索は候補IDと系統を結合し、新地点から先へ通じる道
     }),
   );
   expect(prepared[0]?.content).toContain("既知の道筋の途中");
-  const path = { id: hill, route: "通路から丘へ登る" };
-  expect(
-    assembleDiceResult(
+  const path = {
+    op: "describe",
+    target: placeId,
+    mark: "route",
+    about: [hill],
+    text: "通路から丘へ登る",
+  };
+  const ops = [
+    { op: "revise", id: routeId, text: "門からの道" },
+    { op: "describe", target: placeId, text: "石の通路" },
+    path,
+  ];
+  expect(assembleDiceResult({ ops }, "world-explore-dice", assembly)).toEqual({
+    sameAs: gate,
+    ops: [
+      ...ops,
       {
-        explored: {
-          description: "石の通路",
-          route: "門からの道",
-          partOf: false,
-          connects: [path],
-        },
+        op: "describe",
+        target: placeId,
+        mark: "place-series",
+        text: "丘陵",
       },
-      "world-explore-dice",
-      assembly,
-    ),
-  ).toMatchObject({
-    explored: { sameAs: gate, placeSeries: "丘陵", connects: [path] },
+    ],
   });
 });
 
@@ -158,9 +165,10 @@ test("状態欄以外から抜粋した候補は元の申請状態でJevに問�
   ]);
   expect(prepared[0]?.content).toContain("振りほどく");
   const own = {
-    states: [
+    ops: [
       {
-        id: targetId,
+        op: "describe",
+        target: targetId,
         text: "仕切りの中にいる",
         commandRestrictions: ["move"],
         while: { id: "$effect" },
