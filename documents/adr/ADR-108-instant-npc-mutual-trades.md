@@ -1,6 +1,6 @@
 # ADR-108: 出現個体どうしの売買
 
-状態: 採用。2026年12月1日のユーザー判断を記録する。[ADR-100](ADR-100-instant-npc-purchases.md)の買い取りと、[ADR-081](ADR-081-instant-npc-trades.md)の会話の交換を、出現個体どうしに広げる。
+状態: 採用。2026年12月1日のユーザー判断を記録する。[ADR-100](ADR-100-instant-npc-purchases.md)の買い取りと、[ADR-081](ADR-081-instant-npc-trades.md)の会話の交換を、出現個体どうしに広げる。個体どうしの申し出と受領は [ADR-121](ADR-121-conversation-trade-receipt.md) で同席の受領に置き換えた。
 
 ## 問題
 

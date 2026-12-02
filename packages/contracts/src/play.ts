@@ -52,14 +52,7 @@ const CreatedExchangeOffer = StockExchangeOffer.omit({ itemId: true }).extend({
 });
 export const ExchangeOffer = z.union([
   StockExchangeOffer,
-  // 出現個体の買い取り。個体の手持ちの品を、相手の現物と交換する。
-  StockExchangeOffer.omit({ paymentSeriesId: true }).extend({
-    paymentItemId: id,
-  }),
   CreatedExchangeOffer,
-  CreatedExchangeOffer.omit({ paymentSeriesId: true }).extend({
-    paymentItemId: id,
-  }),
 ]);
 export const DeferredApplication = z.object({
   id,

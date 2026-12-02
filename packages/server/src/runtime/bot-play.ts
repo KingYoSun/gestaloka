@@ -58,7 +58,6 @@ import {
   type DrawTableAction,
   ExchangeTerms,
   ConversationOffer,
-  type ExchangeOffer,
   NpcAction,
   InstantReduction,
   type InstantReductionResult,
@@ -351,16 +350,6 @@ const instantChoiceFailed = (error: unknown) =>
   error instanceof z.ZodError ||
   error instanceof SyntaxError ||
   error instanceof AccessError;
-// 更新前の申し出は生成予定の品を申し出IDで表していた。
-function readExchangeOffer(
-  offer: z.infer<typeof ExchangeOffer>,
-): z.infer<typeof ExchangeOffer> {
-  if (!("itemId" in offer)) return offer;
-  const { itemId, ...terms } = offer;
-  return itemId === offer.id && offer.storageId === offer.sellerId
-    ? { ...terms, createsItem: true }
-    : offer;
-}
 type InstantChoice = {
   action?: z.infer<typeof NpcAction>;
   plan?: Plan;
@@ -727,10 +716,7 @@ type NpcChoice = {
   memory: NpcMemory;
   orchestration?: NpcWork;
 };
-type ConversationOffers = {
-  offers?: { buyerId: string; offer: z.infer<typeof ExchangeOffer> }[];
-};
-type Member = ConversationOffers & {
+type Member = {
   actorId: string;
   sceneId: string;
   userId?: string;
@@ -741,7 +727,7 @@ type Member = ConversationOffers & {
   };
   joinedAfterEntries?: number;
   joinedAfterComment?: boolean;
-  instant?: ConversationOffers & {
+  instant?: {
     name: string;
     description: string;
     sourceEventId: string;
@@ -3118,10 +3104,6 @@ export class BotPlay {
                   ),
                 ]
               : [];
-          const pendingOffers = member.offers?.map(({ buyerId, offer }) => ({
-            buyerId,
-            text: offer.text,
-          }));
           const settledExchanges = buyers.length
             ? (
                 await this.pool.query<{ buyerId: string; terms: string }>(
@@ -3196,9 +3178,6 @@ export class BotPlay {
               placeId: homeward.id,
               name: homeward.text,
             },
-            buyers.filter((id) =>
-              pendingOffers?.some(({ buyerId }) => buyerId === id),
-            ),
           );
           const readChoice = (raw: string) => {
             const { work: updates, ...value } = z
@@ -3305,7 +3284,7 @@ export class BotPlay {
               role: "system",
               content: errand
                 ? 'あなたは一人の担当人物で、いまは同席者のいない場で、引き受けた用件を進めています。tasks.selectedがこの手番で進める用件です。purposeが用件、termsが条件、completionが完了の基準で、directiveとevidenceにはこれまでの指示と経過が入ります。本人の性格と知っていることから、この用件を実際に進める操作をavailableOperationsから一つ選びます。調べる、作る、移動する、メモを送る、相手に接触するなどの操作はworld_commandで行います。その場に相手はいないので発言は選べず、予告や心づもりは用件を進めません。他人の意図や世界の裁定を代作しません。選んだ操作でこの用件がどうなるかを、必ずwork.taskに{action:"progress"}で記帳します。taskIdとexpectedVersionにはtasks.selectedのidとversionを入れ、noteには今回実際に行ったことと分かったことを書きます。続きを自分で進められるならstateはready。相手・品・時刻・判断を待つならstateはwaitingにして、waitに会う相手のID（contact）、時刻（time）、またはほかの条件と足りないもの（manualのreason）を指定します。完了の基準を満たしたらcompleted。自分で決められないことは{action:"consult"}で運営に相談します。いま進められる操作がなければpass_turnを選び、待機・完了・相談のどれかを記帳します。tasks.itemsはほかの未完了の用件で、この手番では進めません。操作の成功後、結果を見て自分で続けるならendOnSuccessはfalse、手番を終えるならtrue。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":引数,"work":{"task":記帳}} のJSONだけ。'
-                : 'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにofferIdとstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。pendingOffersにある同じ申し出は繰り返しません。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":引数} のJSONだけ。',
+                : 'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":引数} のJSONだけ。',
             },
             {
               role: "user",
@@ -3377,7 +3356,6 @@ export class BotPlay {
                               : "前回読んだ範囲の結果は相手に届いた。追加で尋ねられたことには、別の資料を調べるか、今分かる範囲を伝えられる。",
                       },
                     }),
-                pendingOffers,
                 settledExchanges,
                 memos: memos.length ? memos : undefined,
                 guidelines: claim.guidelines,
@@ -4758,7 +4736,7 @@ export class BotPlay {
             ((npc.count ?? 1) > 1
               ? "あなたはその場に現れた一団です。npc.countは現在の個体数です。一団として一手を選んでください。"
               : "あなたはその場に現れた一個体です。") +
-            '自身の性質、見聞きした履歴、周囲から今回の一手を選んでください。tradesは受領できる交換です。該当する交換があれば案内してください。pendingOffersにある相手への申し出は繰り返さず、確定済みの交換は履歴を参照してください。会話で初めて出た品と代価で買い手と合意したら、command:"offer"にbuyerId、itemLabel、count、paymentLabel、paymentCountを指定します。代価は合意した品の呼称を使います。交換は買い手が受領すると成立します。同席者が持つ品を自分の手持ちの品で買うと合意したら、command:"buy"にsellerId、買う品のitemLabelとcount、払う品のpaymentLabelとpaymentCountを指定します。払えるのはnpc.belongingsにある品だけです。説明に書かれた品でも、npc.belongingsにない品は持っていません。買い取りは売り手が受領すると成立します。相手には同席の人物も、nearbyにいるほかの個体も選べます。exchangeOffersは同席者からあなたへの交換の申し出です。受けるならcommand:"exchange"にofferIdを指定します。払う品は申し出の条件どおりにあなたの手持ちから出ます。支払い、品物の受領、残額はtextやeffectで確定せず、成立した交換の結果を参照してください。textに行動を、外界の状態を変えようとするならeffectに対象IDと成功時の状態を、立ち去るならdeparts:trueを指定します。成否はサーバーが決めます。すでに示した状態が続き、周囲に伝わる行動や変化がなければ、そこに留まったまま {"command":"end-turn"} で手番を終えられます。schemaに沿うJSONだけを返してください。' +
+            '自身の性質、見聞きした履歴、周囲から今回の一手を選んでください。tradesは受領できる交換です。該当する交換があれば案内してください。申し出の成否と確定済みの交換は履歴を参照してください。会話で初めて出た品と代価で買い手と合意したら、command:"offer"にbuyerId、itemLabel、count、paymentLabel、paymentCountを指定します。代価は合意した品の呼称を使います。買い手が受領すると、品が買い手へ、代価があなたへ移ります。同席者が持つ品を自分の手持ちの品で買うと合意したら、command:"buy"にsellerId、買う品のitemLabelとcount、払う品のpaymentLabelとpaymentCountを指定します。払えるのはnpc.belongingsにある品だけです。説明に書かれた品でも、npc.belongingsにない品は持っていません。買い取りは売り手が受領すると成立します。相手には同席の人物も、nearbyにいるほかの個体も選べます。exchangeOffersはほかの個体の品書きです。受けるならcommand:"exchange"にofferIdを指定します。支払い、品物の受領、残額はtextやeffectで確定せず、成立した交換の結果を参照してください。textに行動を、外界の状態を変えようとするならeffectに対象IDと成功時の状態を、立ち去るならdeparts:trueを指定します。成否はサーバーが決めます。すでに示した状態が続き、周囲に伝わる行動や変化がなければ、そこに留まったまま {"command":"end-turn"} で手番を終えられます。schemaに沿うJSONだけを返してください。' +
             (needs.length
               ? 'npc.belongingsにある品を自分で消費する（食べる・飲む・使い切る）なら、command:"consume"にtext（行動）と品のitemLabelを指定します。'
               : ""),
@@ -4771,10 +4749,6 @@ export class BotPlay {
               offers: undefined,
               ...(await this.#instantMaterials(context, actor)),
             },
-            pendingOffers: npc.offers?.map(({ buyerId, offer }) => ({
-              buyerId,
-              text: offer.text,
-            })),
             trades: (
               await instantTrades(context, [{ ...npc, actorId: actor }])
             ).map(({ itemLabel, count, paymentLabel, paymentCount, text }) => ({
@@ -4919,7 +4893,6 @@ export class BotPlay {
           await this.#offerConversationTrade(
             db,
             current,
-            graph,
             request,
             offer,
             false,
@@ -4930,13 +4903,10 @@ export class BotPlay {
           const terms = (await this.#trades(context, current, actor, db)).find(
             (offer) => offer.id === exchange.offerId,
           );
-          // 個体は申し出の条件どおりの品で払う。系列の代価は同じ呼称の手持ちから出す。
-          const [paymentItemId] =
-            terms && "paymentItemId" in terms
-              ? [terms.paymentItemId]
-              : terms
-                ? await context.materialIds(actor, terms.paymentLabel)
-                : [];
+          // 個体は系列の代価を同じ呼称の手持ちから払う。
+          const [paymentItemId] = terms
+            ? await context.materialIds(actor, terms.paymentLabel)
+            : [];
           try {
             await this.#exchange(
               db,
@@ -6332,7 +6302,17 @@ export class BotPlay {
           : {}),
       });
     }
-    const entry = session.data.entries.find((e) => e.applicationId === r.id)!;
+    // 申し出た個体の手番は受領を待たずに終わる。そのときは結果を今の手番の記録に加える。
+    let entry = session.data.entries.find((e) => e.applicationId === r.id);
+    if (!entry)
+      session.data.entries.push(
+        (entry = {
+          applicationId: r.id,
+          actorId: r.sender,
+          input: r.text,
+          result: { applicationId: r.id },
+        }),
+      );
     const items =
       state === "accepted"
         ? r.items
@@ -7889,10 +7869,45 @@ export class BotPlay {
       !!(await vehiclePerson(db, context.worldId, id))
     );
   }
+  // 同席の受領判断を開く。申請も会話の売買も、受け取る側の承認で確定する（ADR-117）。
+  async #openReceipt(
+    db: Db,
+    session: Session,
+    receipt: Omit<Receipt, "decided" | "comments" | "deadline" | "preview">,
+    context: WorldContext,
+    entry: Partial<Entry> = {},
+  ) {
+    const timeout = Number(
+      (
+        await db.query(
+          "SELECT receipt_timeout_seconds FROM session_play_policy WHERE singleton",
+        )
+      ).rows[0].receipt_timeout_seconds,
+    );
+    session.data.entries.push({
+      applicationId: receipt.id,
+      actorId: receipt.sender,
+      input: receipt.text,
+      ...entry,
+      result: {
+        applicationId: receipt.id,
+        state: "receiving",
+        ...(entry.result as object),
+      },
+    });
+    session.data.receiving = {
+      ...receipt,
+      decided: [],
+      comments: {},
+      deadline: new Date(this.now().getTime() + timeout * 1000).toISOString(),
+      preview: await receiptPreview({ ...receipt, context }),
+    };
+  }
+  // 会話で合意した交換は、相手の受領判断で品と代価を一度に入れ替える申請にする。
+  // 申し出る側が渡す品は手持ちから移し、手持ちになければその場で用意する。代価は申し出た側へ移る。
   async #offerConversationTrade(
     db: Db,
     session: Session,
-    graph: string,
     request: string,
     {
       buyerId,
@@ -7906,8 +7921,8 @@ export class BotPlay {
   ) {
     const sellerId = session.data.turn;
     const seller = session.data.members.find((m) => m.actorId === sellerId)!;
-    const offers = seller.instant ?? seller;
-    const context = this.store.context(graph);
+    const w = await this.world(session.world_id, db);
+    const context = this.store.context(w.id);
     const places =
       seller.instant?.places ?? (await this.#places(context, sellerId, db));
     // 個体どうしも取引できる。担当NPCが申し出る相手は人物に限る。
@@ -7920,102 +7935,104 @@ export class BotPlay {
         buyer.instant?.places ?? (await this.#places(context, buyerId, db))
       ).some((place) => places.includes(place));
     // 同じ呼称の品を別々に持っていても、どれか一つを取引の対象にする。
-    const [paymentId] = present
-      ? await context.materialIds(buyerId, paymentLabel)
-      : [];
-    const payment = paymentId ? await context.node(paymentId) : undefined;
-    // 買い取りで個体が払う品は、個体の手持ちの現物に限る。
-    const [stockId] = buying
-      ? await context.materialIds(sellerId, itemLabel)
-      : [];
-    const stock = stockId ? await context.node(stockId) : undefined;
-    const held =
-      stock?.kind === "existence" && (stock.count ?? 1) >= count
-        ? stock
-        : undefined;
-    const price =
-      payment?.kind === "existence" &&
-      (!buying || held) &&
-      (!requireVisiblePayment || visibleTo(payment, sellerId, true))
-        ? payment.seriesId
-          ? { paymentSeriesId: payment.seriesId }
-          : !seller.instant || buying
-            ? { paymentItemId: payment.id }
-            : undefined
-        : undefined;
-    const message = !present
+    const held = async (holder: string, label: string, units: number) => {
+      const [id] = await context.materialIds(holder, label);
+      const node = id ? await context.node(id) : undefined;
+      if (node?.kind === "existence" && (node.count ?? 1) >= units) return node;
+    };
+    const payment = present
+      ? await held(buyerId, paymentLabel, paymentCount)
+      : undefined;
+    const stock = await held(sellerId, itemLabel, count);
+    const away =
+      present &&
+      typeof (await this.#turnPresence(db, session)).get(buyerId) === "number";
+    let message = !present
       ? `同じ場所に同席している${buying ? "売り手" : "買い手"}を指定してください。`
-      : buying
-        ? price
-          ? `${paymentLabel}×${paymentCount}を${itemLabel}×${count}で買い取ります。`
-          : held
-            ? `${paymentLabel}を買い取る条件を確定できませんでした。買い取る品の呼称を確認してください。`
-            : `${itemLabel}×${count}の持ち合わせがなく、買い取りを申し出られませんでした。`
-        : price
-          ? `${itemLabel}×${count}を${paymentLabel}×${paymentCount}でお譲りします。`
-          : `${paymentLabel}での交換条件を確定できませんでした。代価に使う品を確認してください。`;
-    let offer: z.infer<typeof ExchangeOffer> | undefined;
-    if (price) {
-      offer = [
-        ...(seller.instant
-          ? await instantTrades(context, [
-              { ...seller.instant, actorId: sellerId },
-            ])
-          : []),
-        ...(offers.offers ?? [])
-          .filter((entry) => entry.buyerId === buyerId)
-          .map(({ offer }) => offer),
-      ].find(
-        (offer) =>
-          offer.itemLabel === itemLabel &&
-          offer.count === count &&
-          offer.paymentLabel === paymentLabel &&
-          ("paymentItemId" in price
-            ? "paymentItemId" in offer &&
-              offer.paymentItemId === price.paymentItemId
-            : "paymentSeriesId" in offer &&
-              offer.paymentSeriesId === price.paymentSeriesId) &&
-          offer.paymentCount === paymentCount,
-      );
-      if (!offer) {
-        offer = {
-          id: derivedId(request + ":exchange-offer"),
-          ...(held ? { itemId: held.id } : { createsItem: true as const }),
-          sellerId,
-          storageId: sellerId,
-          itemLabel,
-          count,
-          paymentLabel,
-          paymentCount,
-          ...price,
-          text: message,
-        };
-        (offers.offers ??= []).push({ buyerId, offer });
+      : away
+        ? "相手は離席中のため、受領に答えられません。"
+        : buying && !stock
+          ? `${itemLabel}×${count}の持ち合わせがなく、買い取りを申し出られませんでした。`
+          : !payment ||
+              (requireVisiblePayment && !visibleTo(payment, sellerId, true))
+            ? `${paymentLabel}×${paymentCount}での交換条件を確定できませんでした。代価に使う品を確認してください。`
+            : undefined;
+    if (!message) {
+      const basis = buying
+        ? `${paymentLabel}×${paymentCount}を${itemLabel}×${count}で買い取ります。`
+        : `${itemLabel}×${count}を${paymentLabel}×${paymentCount}でお譲りします。`;
+      const ops: BelongingOp[] = [
+        stock
+          ? {
+              type: "move",
+              item: stock.id,
+              from: sellerId,
+              to: buyerId,
+              ...(stock.count ? { count } : {}),
+              basis,
+            }
+          : { type: "create", label: itemLabel, count, holder: buyerId, basis },
+        // 記録を持たない出現個体は品を持てないので、受け取った代価はなくなる。
+        (await context.node(sellerId))
+          ? {
+              type: "move",
+              item: payment!.id,
+              from: buyerId,
+              to: sellerId,
+              ...(payment!.count ? { count: paymentCount } : {}),
+              basis,
+            }
+          : {
+              type: "consume",
+              id: payment!.id,
+              ...(payment!.count ? { count: paymentCount } : {}),
+            },
+      ];
+      try {
+        const plan = await planBelongings(context, request, w.at, ops);
+        await checkBelongingCapacity(
+          context,
+          request,
+          plan.at,
+          plan.changes,
+          ops,
+        );
+        await this.#openReceipt(
+          db,
+          session,
+          {
+            id: request,
+            sender: sellerId,
+            recipients: [buyerId],
+            text: basis,
+            changes: plan.changes,
+            directScope: directChangeScope(plan.changes),
+            at: plan.at,
+            items: await this.#itemOutcomes(
+              context,
+              { requestId: request, operations: ops },
+              plan.changes,
+            ),
+          },
+          context,
+        );
+        return { applicationId: request, state: "receiving", message: basis };
+      } catch (error) {
+        if (!(error instanceof BelongingRejected)) throw error;
+        message = error.message;
       }
     }
-    await context.validate();
-    session.data.entries.push({
-      actorId: sellerId,
-      ...(seller.instant ? {} : { requestId: request }),
-      input: message,
-      // 担当NPCからの案内も、本人検索の直近の発言に含める。
-      result: seller.instant ? {} : { instantNpcs: [] },
-    });
-    // 会話の申し出は相手が受けて成立する。発言の履歴だけでは申し出と分からないので、相手に通知する。
-    if (offer && !buyer!.instant)
-      await this.applications.notice(
-        db,
-        session.world_id,
-        `${offer.id}:offered`,
-        [buyerId],
-        `${seller.instant?.name ?? (await context.node(sellerId))?.text ?? "同席者"}から交換の申し出があります「${message}」（交換ID ${offer.id}）。search --kind surroundings の exchangeOffers で条件を確かめ、exchange --offer で受けると成立します`,
-      );
-    return offer
-      ? { state: "offered", offer, message }
-      : { state: "failed", message };
+    // 個体には結果を返す相手がいないので、断られた理由を履歴に残す。
+    if (seller.instant)
+      session.data.entries.push({
+        actorId: sellerId,
+        input: message,
+        result: {},
+      });
+    return { state: "failed", message };
   }
 
-  // 同じ場所に同席する売り手の対面交換。
+  // 同じ場所に同席する出現個体の品書き。
   async #trades(
     context: WorldContext,
     session: Session | undefined,
@@ -8031,25 +8048,7 @@ export class BotPlay {
         ? [{ ...m.instant, actorId: m.actorId }]
         : [],
     );
-    return [
-      ...(await instantTrades(context, sellers, retryOfferId)),
-      ...(
-        await Promise.all(
-          (session?.data.members ?? []).map(async (member) => {
-            const offers = (member.instant ?? member).offers?.filter(
-              (entry) => entry.buyerId === actor,
-            );
-            if (!offers?.length) return [];
-            const sellerPlaces =
-              member.instant?.places ??
-              (await this.#places(context, member.actorId, db));
-            return sellerPlaces.some((place) => places.includes(place))
-              ? offers.map(({ offer }) => readExchangeOffer(offer))
-              : [];
-          }),
-        )
-      ).flat(),
-    ];
+    return instantTrades(context, sellers, retryOfferId);
   }
 
   async #exchange(
@@ -8061,24 +8060,15 @@ export class BotPlay {
     input: Extract<Input, { command: "exchange" }>,
     recovering = false,
   ) {
-    const seller = session?.data.members
-      .map((m) => m.instant ?? m)
-      .find((m) => m.offers?.some(({ offer }) => offer.id === input.offerId));
-    const conversation = seller?.offers?.find(
-      ({ offer, buyerId }) => offer.id === input.offerId && buyerId === actor,
-    );
-    const trade =
-      recovering && conversation
-        ? readExchangeOffer(conversation.offer)
-        : (
-            await this.#trades(
-              this.store.context(w.id),
-              session,
-              actor,
-              db,
-              input.offerId,
-            )
-          ).find((offer) => offer.id === input.offerId);
+    const trade = (
+      await this.#trades(
+        this.store.context(w.id),
+        session,
+        actor,
+        db,
+        input.offerId,
+      )
+    ).find((offer) => offer.id === input.offerId);
     const { result, sellerId } = await this.applications.exchange(
       db,
       world,
@@ -8088,7 +8078,6 @@ export class BotPlay {
       input.offerId,
       input.paymentItemId,
       trade,
-      Boolean(conversation),
     );
     await db.query(
       `INSERT INTO npc_last_exchange(world_id,seller_id,buyer_id,terms)
@@ -8096,19 +8085,13 @@ export class BotPlay {
        ON CONFLICT(world_id,seller_id,buyer_id) DO UPDATE SET terms=EXCLUDED.terms`,
       [world, sellerId, actor, result.message],
     );
-    if (session && (!recovering || conversation)) {
-      if (seller && conversation)
-        seller.offers = seller.offers!.filter(
-          (entry) => entry !== conversation,
-        );
+    if (session && !recovering)
       session.data.entries.push({
         actorId: actor,
         requestId: input.requestId,
         input: result.message,
         result,
       });
-      if (recovering) await this.#save(db, session, turnState(session));
-    }
     return result;
   }
 
@@ -16021,11 +16004,6 @@ export class BotPlay {
   }
   async #replay(world: string, input: Input, result: Record<string, unknown>) {
     if (input.command !== "search") return result;
-    if (Array.isArray(result.exchangeOffers))
-      result = {
-        ...result,
-        exchangeOffers: result.exchangeOffers.map(readExchangeOffer),
-      };
     if (!("material" in result)) return result;
     const w = await this.world(world);
     const visible = await playerMaterial(
@@ -18076,7 +18054,6 @@ export class BotPlay {
               result = await this.#offerConversationTrade(
                 db,
                 session,
-                w.id,
                 input.requestId,
                 conversationOffer,
                 !choice,
@@ -18651,62 +18628,47 @@ export class BotPlay {
                 };
               } else if (plan.recipients.length) {
                 const dice = playDiceMessages(plan.outcome);
-                const timeout = Number(
-                  (
-                    await db.query(
-                      "SELECT receipt_timeout_seconds FROM session_play_policy WHERE singleton",
-                    )
-                  ).rows[0].receipt_timeout_seconds,
+                await this.#openReceipt(
+                  db,
+                  session,
+                  {
+                    id: input.requestId,
+                    sender: actor,
+                    recipients: plan.recipients,
+                    parallel: {
+                      departAloneOnTimeout:
+                        input.command === "update" &&
+                        input.departAloneOnTimeout === true,
+                    },
+                    changes: plan.changes,
+                    ...(plan.stateEnd ? { stateEnd: plan.stateEnd } : {}),
+                    directScope: plan.directScope,
+                    ...(plan.locates || plan.mixedMoves
+                      ? {
+                          moveScope: changeScope([
+                            plan.locates ?? [],
+                            plan.mixedMoves ?? [],
+                          ]),
+                        }
+                      : {}),
+                    ...(plan.items?.length ? { items: plan.items } : {}),
+                    at: plan.at,
+                    text: entryText,
+                    ...(plan.locates ? { locates: plan.locates } : {}),
+                    ...(plan.mixedMoves ? { mixedMoves: plan.mixedMoves } : {}),
+                    ...(plan.vehicleControl
+                      ? { vehicleControl: plan.vehicleControl }
+                      : {}),
+                    ...(plan.companion ? { companion: plan.companion } : {}),
+                  },
+                  plan.context,
+                  {
+                    ...(input.observe
+                      ? { speechWitnesses: [actor, ...plan.recipients] }
+                      : {}),
+                    result: dice.length ? { dice } : {},
+                  },
                 );
-                d.entries.push({
-                  applicationId: input.requestId,
-                  actorId: actor,
-                  input: entryText,
-                  ...(input.observe
-                    ? { speechWitnesses: [actor, ...plan.recipients] }
-                    : {}),
-                  result: {
-                    applicationId: input.requestId,
-                    state: "receiving",
-                    ...(dice.length ? { dice } : {}),
-                  },
-                });
-                d.receiving = {
-                  id: input.requestId,
-                  sender: actor,
-                  recipients: plan.recipients,
-                  decided: [],
-                  comments: {},
-                  parallel: {
-                    departAloneOnTimeout:
-                      input.command === "update" &&
-                      input.departAloneOnTimeout === true,
-                  },
-                  deadline: new Date(
-                    this.now().getTime() + timeout * 1000,
-                  ).toISOString(),
-                  changes: plan.changes,
-                  ...(plan.stateEnd ? { stateEnd: plan.stateEnd } : {}),
-                  directScope: plan.directScope,
-                  ...(plan.locates || plan.mixedMoves
-                    ? {
-                        moveScope: changeScope([
-                          plan.locates ?? [],
-                          plan.mixedMoves ?? [],
-                        ]),
-                      }
-                    : {}),
-                  ...(plan.items?.length ? { items: plan.items } : {}),
-                  at: plan.at,
-                  text: entryText,
-                  preview: await receiptPreview(plan),
-                  ...(plan.locates ? { locates: plan.locates } : {}),
-                  ...(plan.mixedMoves ? { mixedMoves: plan.mixedMoves } : {}),
-                  ...(plan.vehicleControl
-                    ? { vehicleControl: plan.vehicleControl }
-                    : {}),
-                  ...(plan.companion ? { companion: plan.companion } : {}),
-                };
                 result = { applicationId: input.requestId, state: "receiving" };
                 if (isDrawConfiguration(input))
                   result = {
