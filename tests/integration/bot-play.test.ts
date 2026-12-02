@@ -1063,6 +1063,88 @@ function mark(
   );
 }
 
+test.each(["手持ち", "現在地に置いた品"])(
+  "検索した品を乗り物に設定する申請がダイス判定に進む（%s）",
+  async (placement) => {
+    const f = await fixture(2);
+    const [actor, other] = f.actors as [string, string];
+    const held = placement === "手持ち";
+    const holder = held ? actor : f.place;
+    const item = randomUUID();
+    const commitId = randomUUID();
+    await f.store.commit(
+      await f.store.claim(f.graph, commitId),
+      f.store.context(f.graph),
+      {
+        commitId,
+        at: 0,
+        changes: {
+          nodes: [{ id: item, kind: "existence", text: "木製のそり" }],
+          edges: [
+            {
+              id: randomUUID(),
+              kind: "has",
+              source: holder,
+              target: item,
+              period: { from: 0 },
+            },
+          ],
+          revisions: [],
+          endEdges: [],
+        },
+      },
+    );
+    const { material } = await f.send(0, {
+      command: "search",
+      query: { kind: held ? "self" : "surroundings" },
+    });
+    const items = held
+      ? (material as { belongings: { items: { id: string }[] } }).belongings
+          .items
+      : (
+          material as { subjects: { id: string; held: { id: string }[] }[] }
+        ).subjects.find(({ id }) => id === f.place)!.held;
+    const found = items.find(({ id }) => id === item);
+    expect(found).toBeDefined();
+    const details = await f.send(0, {
+      command: "search",
+      query: { kind: "subject", targetId: found!.id },
+    });
+    const targetId = (details.material as { node: { id: string } }).node.id;
+    const application = {
+      command: "apply",
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "state",
+        feature: "vehicle",
+        targetId,
+        text: "そりに座席を取り付ける",
+        description: "人を乗せて雪の上を移動できるそり",
+      },
+    };
+    f.calls.mockImplementation(async (id) => answer(id, sure));
+    const dice = vi.mocked(diceRuntime.rollDice);
+    dice.mockClear();
+    // 検索後に手の届かない相手や場所へ移した場合は、同じIDでも申請できない。
+    const elsewhere = held ? other : f.far;
+    const move = (from: string, to: string) =>
+      f.apply([{ type: "move", item, from, to, basis: "そりを運ぶ" }]);
+    await move(holder, elsewhere);
+    await expect(f.send(0, application)).rejects.toMatchObject({
+      code: "TARGET_NOT_FOUND",
+    });
+    expect(dice).not.toHaveBeenCalled();
+    await move(elsewhere, holder);
+
+    await f.send(0, application);
+    expect(
+      f.calls.mock.calls.some(([, role]) => role === "world-creation-dice"),
+    ).toBe(true);
+    expect(dice).toHaveBeenCalled();
+  },
+);
+
 async function vehicleFixture(
   f: Awaited<ReturnType<typeof fixture>>,
   {
