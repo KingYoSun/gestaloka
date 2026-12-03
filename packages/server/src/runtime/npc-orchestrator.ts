@@ -88,16 +88,44 @@ export type NpcClaim = NpcScope & {
   guidelines: z.infer<typeof NpcGuidelines>;
   guidelines_version: number;
 };
-export const NpcUpdates = z.strictObject({
+const taskMemorySource = z.strictObject({
+  recordId: z.string(),
+  number: z.number().int().positive(),
+  speakerId: z.uuid(),
+});
+const taskMemorySources = z.array(taskMemorySource);
+type TaskMemorySource = z.infer<typeof taskMemorySource>;
+const TaskMemoryChoice = z.strictObject({
+  heard: z
+    .array(
+      z.strictObject({
+        ref: z.string(),
+        text: z
+          .string()
+          .trim()
+          .min(1)
+          .max(1000)
+          .regex(/^[^\r\n]+$/),
+      }),
+    )
+    .min(1)
+    .max(8),
+  keep: z.array(z.number().int().positive()).max(8).optional(),
+});
+const npcUpdates = z.strictObject({
   task: NpcTaskChoice.optional(),
   remember: NpcMemoryChoice.optional(),
+});
+export const NpcUpdates = npcUpdates.extend({
+  remember: z.union([NpcMemoryChoice, TaskMemoryChoice]).optional(),
 });
 export type NpcWork = {
   claim: Omit<NpcClaim, "guidelines">;
   task?: { id: string; version: number };
   solo: boolean;
   revision?: number;
-  updates?: z.infer<typeof NpcUpdates>;
+  updates?: z.infer<typeof npcUpdates>;
+  taskMemory?: { id: string; statements: TaskMemorySource[] };
   orderAction?: OrderAction;
 };
 type TaskFilter = {
@@ -817,6 +845,23 @@ export class NpcOrchestrator {
     };
   }
 
+  async taskMemory(scope: NpcScope, taskId: string) {
+    const id = derivedId(`npc-task-memory:${taskId}`);
+    const { items } = await this.memory(this.pool, scope, { id }, [], 1);
+    const entry = items[0];
+    const statements = taskMemorySources.safeParse(entry?.source?.statements);
+    return {
+      id,
+      version: entry?.version as number | undefined,
+      notes: statements.success
+        ? (entry.text as string).split("\n").map((text, index) => ({
+            text,
+            ...statements.data[index]!,
+          }))
+        : [],
+    };
+  }
+
   async #memoryChange(
     db: Db,
     scope: NpcScope,
@@ -1050,11 +1095,25 @@ export class NpcOrchestrator {
     const memory = work.updates?.remember;
     if (memory) {
       await this.#memoryChange(db, work.claim, memory);
-      await this.#checkMemorySource(db, work.claim, memory);
+      if (work.taskMemory && !memory.id) {
+        const current = await this.memory(db, work.claim, {
+          id: work.taskMemory.id,
+        });
+        if (current.items.length) conflict("用件の記憶が更新されました");
+      }
+      for (const source of work.taskMemory?.statements ?? [memory])
+        await this.#checkMemorySource(db, work.claim, {
+          source: memory.source,
+          recordId: source.recordId,
+        });
     }
   }
 
-  async #checkMemorySource(db: Db, scope: NpcScope, memory: MemoryChange) {
+  async #checkMemorySource(
+    db: Db,
+    scope: NpcScope,
+    memory: Pick<MemoryChange, "source" | "recordId">,
+  ) {
     if (
       (memory.source === "heard" || memory.source === "observed") &&
       !memory.recordId
@@ -1321,11 +1380,12 @@ export class NpcOrchestrator {
       await this.#remember(
         db,
         scope,
-        derivedId(requestId + ":memory"),
+        work.taskMemory?.id ?? derivedId(requestId + ":memory"),
         memory,
         {
           kind: memory.source,
           recordId: memory.recordId,
+          ...(work.taskMemory && { statements: work.taskMemory.statements }),
           ...(memory.source === "action"
             ? { requestId, commitId: result.commitId }
             : {}),

@@ -28275,6 +28275,150 @@ test("サーバー担当NPCが同じ照会を選び続けても、1手番の操�
   ).toHaveLength(callsLimit);
 });
 
+test("担当NPCは用件について聞いた答えを、訂正と別の会話を経ても単独の判断に引き継ぐ", async () => {
+  const f = await serverNpcScene(false, 3);
+  const play = access.botPlay;
+  const task = randomUUID();
+  const scope = { world_id: f.world, actor_id: f.npc };
+  await auth.operations.execute(
+    f.admin.id,
+    task,
+    {
+      operation: "npcs.tasks.put",
+      worldId: f.world,
+      actorId: f.npc,
+      reason: "隔離試験",
+      command: {
+        action: "instruct",
+        purpose: "氷壁に使う道具の見積もりを取る",
+        completion: "見積もりを依頼者に伝える",
+        counterpartId: f.peer,
+      },
+    },
+    { players: access.players },
+  );
+  const remember = async (speech: string, notes: string[], keep?: number[]) => {
+    await giveTurn(f, 0);
+    await f.send(0, { command: "say", text: speech });
+    await giveTurn(f, 1);
+    f.calls.mockImplementationOnce(async (id, _role, messages) => {
+      const input = JSON.parse(String(messages[1]!.content));
+      const statement = input.taskStatements.at(-1);
+      expect(statement.speakerId).toBe(f.peer);
+      return answer(id, {
+        operation: "communicate",
+        args: {
+          mode: "voice",
+          text: "条件は聞きました。",
+          endOnSuccess: true,
+          passTurnTo: f.peer,
+        },
+        work: {
+          remember: {
+            heard: notes.map((text) => ({ ref: statement.ref, text })),
+            keep,
+          },
+        },
+      });
+    });
+    await play.tickNpcs(f.world);
+  };
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      operation: "communicate",
+      args: {
+        mode: "voice",
+        text: "道具の条件を教えてください。",
+        endOnSuccess: true,
+        passTurnTo: f.peer,
+      },
+    }),
+  );
+  await play.tickNpcs(f.world);
+  await remember("支点具は8本。氷壁の高さは未測定です。", [
+    "支点具は8本",
+    "氷壁の高さは未測定",
+  ]);
+  const first = await play.npcWork.taskMemory(scope, task);
+  expect(first.notes).toHaveLength(2);
+  await remember("支点具は6本に訂正します。", ["支点具は6本"], [2]);
+  const updated = await play.npcWork.taskMemory(scope, task);
+  expect(updated.version).toBe(2);
+  expect(updated.notes).toEqual([
+    first.notes[1],
+    expect.objectContaining({ text: "支点具は6本", speakerId: f.peer }),
+  ]);
+  expect(updated.notes[1]?.recordId).not.toBe(first.notes[0]?.recordId);
+
+  await giveTurn(f, 0);
+  await f.send(0, { command: "finish" });
+  await finishServerNpc(f);
+  await f.move(2, f.place);
+  await f.send(2, { command: "contact", targetId: f.npc });
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      operation: "communicate",
+      args: {
+        mode: "voice",
+        text: "ご用件をどうぞ。",
+        passTurnTo: f.actors[2],
+        endOnSuccess: true,
+      },
+    }),
+  );
+  await play.tickNpcs(f.world);
+  await giveTurn(f, 2);
+  await f.send(2, { command: "say", text: "次の市はいつですか。" });
+  await giveTurn(f, 1);
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      operation: "communicate",
+      args: {
+        mode: "voice",
+        text: "市の日は分かりません。",
+        passTurnTo: f.actors[2],
+        endOnSuccess: true,
+      },
+    }),
+  );
+  await play.tickNpcs(f.world);
+  await giveTurn(f, 2);
+  await f.send(2, { command: "finish" });
+  await finishServerNpc(f);
+  await play.tickNpcs(f.world);
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const input = JSON.parse(String(messages[1]!.content));
+    expect(input.tasks.selected.id).toBe(task);
+    expect(input.tasks.selected.heard).toEqual(updated.notes);
+    expect(
+      input.privateMemory.items.map((entry: { id: string }) => entry.id),
+    ).not.toContain(updated.id);
+    expect(JSON.stringify(input.history)).not.toContain("支点具は6本に訂正");
+    return answer(id, {
+      command: "end-turn",
+      work: {
+        task: {
+          action: "progress",
+          taskId: task,
+          expectedVersion: input.tasks.selected.version,
+          state: "waiting",
+          wait: { kind: "contact", id: f.peer },
+          note: "見積もり先の紹介を待つ",
+        },
+      },
+    });
+  });
+  await play.tickNpcs(f.world);
+  expect(
+    (
+      await play.npcWork.list(isolated.databases.postgres, {
+        worldId: f.world,
+        taskId: task,
+      })
+    ).items[0]?.state,
+  ).toBe("waiting");
+});
+
 test("単独作業中のNPCは、進行を添えた照会の後も同じタスクを続ける", async () => {
   const f = await serverNpcScene();
   await f.send(0, { command: "finish" });

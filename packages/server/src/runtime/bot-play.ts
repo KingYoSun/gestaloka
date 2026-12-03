@@ -3265,12 +3265,14 @@ export class BotPlay {
                   .slice(-historyLimit)
                   .map((r) => ({ ...r.payload, recordId: r.id }))
               : []);
-          const orderRequests = observed.flatMap((r) =>
+          const statements = observed.flatMap((r) =>
             (r.entries ?? []).flatMap((e, i) =>
-              buyers.includes(e.actorId) && entryVisible(e, actor_id)
+              e.actorId !== actor_id && entryVisible(e, actor_id)
                 ? [
                     {
                       ref: `${r.recordId}.${i + 1}`,
+                      recordId: r.recordId,
+                      number: i + 1,
                       customerId: e.actorId,
                       text: e.input,
                     },
@@ -3278,6 +3280,14 @@ export class BotPlay {
                 : [],
             ),
           );
+          const orderRequests = statements
+            .filter((entry) => buyers.includes(entry.customerId))
+            .map(({ ref, customerId, text }) => ({ ref, customerId, text }));
+          const taskMemory = selected
+            ? await this.npcWork.taskMemory(claim, selected.id)
+            : undefined;
+          const taskStatements =
+            taskMemory && !status.receiving ? statements : [];
           const orderFacts = orders.map((row) => ({
             id: row.id,
             customerId: row.counterpart_id,
@@ -3317,11 +3327,82 @@ export class BotPlay {
             },
           );
           const readChoice = (raw: string) => {
-            const { work: updates, ...value } = z
+            const { work, ...value } = z
               .looseObject({
                 work: NpcUpdates.optional(),
               })
               .parse(parseOutput(raw));
+            const proposedMemory = work?.remember;
+            const heard =
+              proposedMemory && "heard" in proposedMemory
+                ? proposedMemory
+                : undefined;
+            let taskMemoryUpdate: NpcWork["taskMemory"];
+            let remember: NonNullable<NpcWork["updates"]>["remember"] =
+              proposedMemory && "source" in proposedMemory
+                ? proposedMemory
+                : undefined;
+            if (heard) {
+              const prior = [...new Set(heard.keep)].map(
+                (number) => taskMemory?.notes[number - 1],
+              );
+              const next = heard.heard.map(({ ref, text }) => {
+                const statement = taskStatements.find(
+                  (item) => item.ref === ref,
+                );
+                return (
+                  statement && {
+                    text,
+                    recordId: statement.recordId,
+                    number: statement.number,
+                    speakerId: statement.customerId,
+                  }
+                );
+              });
+              const notes = [...prior, ...next];
+              if (!selected || !taskMemory || notes.some((note) => !note))
+                throw new z.ZodError([
+                  {
+                    code: "custom",
+                    path: ["work", "remember"],
+                    message:
+                      "選択中の用件について、この手番で本人に届いた発言と、残す覚え書きの番号を指定してください",
+                  },
+                ]);
+              const validNotes = notes.filter((note) => note !== undefined);
+              const text = validNotes.map((note) => note.text).join("\n");
+              if (text.length > 1000 || validNotes.length > 8)
+                throw new z.ZodError([
+                  {
+                    code: "custom",
+                    path: ["work", "remember"],
+                    message:
+                      "用件の覚え書きは全体で1000字、8項目までです。次の判断に必要な内容を選んでください",
+                  },
+                ]);
+              remember = {
+                book: "用件",
+                label: selected.purpose,
+                text,
+                source: "heard",
+                references: [selected.id],
+                ...(taskMemory.version !== undefined && {
+                  id: taskMemory.id,
+                  expectedVersion: taskMemory.version,
+                }),
+              };
+              taskMemoryUpdate = {
+                id: taskMemory.id,
+                statements: validNotes.map(
+                  ({ recordId, number, speakerId }) => ({
+                    recordId,
+                    number,
+                    speakerId,
+                  }),
+                ),
+              };
+            }
+            const updates = work && { task: work.task, remember };
             // Previously saved completions contain only the command.
             const plan = operations.read(value);
             if (plan?.readItem) return { plan, updates };
@@ -3408,6 +3489,7 @@ export class BotPlay {
               plan,
               action,
               updates: task ? { ...updates, task } : updates,
+              taskMemoryUpdate,
               orderAction: execution?.orderAction ?? plan?.orderAction,
             };
           };
@@ -3436,7 +3518,8 @@ export class BotPlay {
           const fixed = {
             workSchema: promptSchema(NpcUpdates),
             workRules:
-              "行動指針の順を考慮し、記憶は本人の認識として読む。品を作る・仕入れる注文を引き受ける返答はaccept_orderで行い、注文主から経過を尋ねられたときと現物の引き渡しにはordersの確定記録を使う。注文主の手元にできた品を注文に充てるかは本人に尋ね、済ませると答えたらsettle_orderで記帳する。注文の専用操作はサーバーが記帳する。他の用件の受諾・進行、運営への相談、記憶の記帳は最上位workに添える。作業を待つなら条件を指定する。記憶のobserved/heardには本人に届いた履歴のrecordIdを指定する。別の記憶が必要な場合だけ{recall:{book,label,referenceId,id,after の必要な項目}}で本人の記憶を照会できる。",
+              "行動指針の順を考慮し、記憶は本人の認識として読む。品を作る・仕入れる注文を引き受ける返答はaccept_orderで行い、注文主から経過を尋ねられたときと現物の引き渡しにはordersの確定記録を使う。注文主の手元にできた品を注文に充てるかは本人に尋ね、済ませると答えたらsettle_orderで記帳する。注文の専用操作はサーバーが記帳する。他の用件の受諾・進行、運営への相談、記憶の記帳は最上位workに添える。作業を待つなら条件を指定する。記憶のobserved/heardには本人に届いた履歴のrecordIdを指定する。別の記憶が必要な場合だけ{recall:{book,label,referenceId,id,after の必要な項目}}で本人の記憶を照会できる。" +
+              "選択中の用件の次の作業に必要な条件や訂正を今回聞いたら、答える場合も調べる場合も、同じ応答の work.remember.heard に [{ref, text}] を添える。ref は taskStatements から選び、text には相手が示した条件を具体的に書く。引き継ぐ tasks.selected.heard の項目は表示順の番号（1から）を keep に入れ、訂正された項目は外す。挨拶、別件、既知の内容の復唱では追記しない。",
             commandSchema: promptSchema(commands, ["requestId", "expectedSp"]),
           };
           const receipts = await this.applications.receiptContext(
@@ -3458,8 +3541,8 @@ export class BotPlay {
                 errand?.demanded_at && !solo
                   ? 'tasks.selectedは裁定で引き受けた用件です。本人の知識と性格から、この用件を進める操作をavailableOperationsから選び、JSONのoperationとargsに入れます。必要な発言や報告もできます。work.taskには{action:"progress",taskId,expectedVersion,note,state}を返します。IDと版はtasks.selectedから取り、noteにはこの一手で行う内容を書きます。続けられるならready、完了条件を満たす一手ならcompleted、進められないならwaitingとwaitを返します。'
                   : errand
-                    ? 'あなたは一人の担当人物で、いまは同席者のいない場で、引き受けた用件を進めています。tasks.selectedがこの手番で進める用件です。purposeが用件、termsが条件、completionが完了の基準で、directiveとevidenceにはこれまでの指示と経過が入ります。本人の性格と知っていることから、この用件を実際に進める操作をavailableOperationsから一つ選びます。調べる、作る、移動する、メモを送る、相手に接触するなどの操作はworld_commandで行います。その場に相手はいないので発言は選べず、予告や心づもりは用件を進めません。他人の意図や世界の裁定を代作しません。選んだ操作でこの用件がどうなるかを、必ずwork.taskに{action:"progress"}で記帳します。taskIdとexpectedVersionにはtasks.selectedのidとversionを入れ、noteには今回実際に行ったことと分かったことを書きます。続きを自分で進められるならstateはready。相手・品・時刻・判断を待つならstateはwaitingにして、waitに会う相手のID（contact）、時刻（time）、またはほかの条件と足りないもの（manualのreason）を指定します。完了の基準を満たしたらcompleted。自分で決められないことは{action:"consult"}で運営に相談します。いま進められる操作がなければpass_turnを選び、待機・完了・相談のどれかを記帳します。tasks.itemsはほかの未完了の用件で、この手番では進めません。操作の成功後、結果を見て自分で続けるならendOnSuccessはfalse、手番を終えるならtrue。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":引数,"work":{"task":記帳}} のJSONだけ。'
-                    : 'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":引数} のJSONだけ。',
+                    ? 'あなたは一人の担当人物で、いまは同席者のいない場で、引き受けた用件を進めています。tasks.selectedがこの手番で進める用件です。purposeが用件、termsが条件、completionが完了の基準で、directiveとevidenceにはこれまでの指示と経過が入ります。tasks.selected.heard は相手から受け取った答えです。指示で確認するよう求められた各条件を、heardと照らします。既に具体的に答えが届いている条件を一から聞き直すと、用件は進みません。答えのない部分と仮に決まっている部分を分け、今の条件で着手できる作業を選びます。本人の性格と知っていることから、この用件を実際に進める操作をavailableOperationsから一つ選びます。調べる、作る、移動する、メモを送る、相手に接触するなどの操作はworld_commandで行います。その場に相手はいないので発言は選べず、予告や心づもりは用件を進めません。他人の意図や世界の裁定を代作しません。選んだ操作でこの用件がどうなるかを、必ずwork.taskに{action:"progress"}で記帳します。taskIdとexpectedVersionにはtasks.selectedのidとversionを入れ、noteには今回実際に行ったことと分かったことを書きます。続きを自分で進められるならstateはready。相手・品・時刻・判断を待つならstateはwaitingにして、waitに会う相手のID（contact）、時刻（time）、またはほかの条件と足りないもの（manualのreason）を指定します。完了の基準を満たしたらcompleted。自分で決められないことは{action:"consult"}で運営に相談します。いま進められる操作がなければpass_turnを選び、待機・完了・相談のどれかを記帳します。tasks.itemsはほかの未完了の用件で、この手番では進めません。操作の成功後、結果を見て自分で続けるならendOnSuccessはfalse、手番を終えるならtrue。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":引数,"work":{"task":記帳}} のJSONだけ。'
+                    : 'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":{},"work":{"remember":{"heard":[{"ref":"履歴ID.発言番号","text":"聞いた内容"}]}}} の形のJSONだけ。workは必要なときだけ入れます。',
             },
             {
               role: "user",
@@ -3537,7 +3620,16 @@ export class BotPlay {
                 settledExchanges,
                 memos: memos.length ? memos : undefined,
                 guidelines: claim.guidelines,
-                tasks: workContext,
+                tasks: {
+                  ...workContext,
+                  ...(workContext.selected &&
+                    taskMemory?.notes.length && {
+                      selected: {
+                        ...workContext.selected,
+                        heard: taskMemory.notes,
+                      },
+                    }),
+                },
                 ...(recovery && {
                   recovery:
                     "self.material.needsのactiveの欲求をほかの用件や帰宅より先に扱う。手持ちの品か現在地に備わるものを使うには、world_commandでapplyのdirectにconsume（idは品か現在地、onSelf:true）を入れる。売り物は先に取引する。その場で満たせなければ、本人の見聞とnearby.routesから行き先を選び、directのlocateで本人が向かう。同行の指示と移動制限を守る。同席者には必要に応じて事情を伝え、頼んだり席を外したりできる。進捗と完了はサーバーが確認する。手掛かりが尽きたら待機条件を添えて手番を渡す。",
@@ -3546,7 +3638,21 @@ export class BotPlay {
                   customerStatements: orderRequests,
                 }),
                 ...(orders.length && { orders: orderFacts }),
-                privateMemory: memoryContext,
+                privateMemory: {
+                  ...memoryContext,
+                  items: memoryContext.items.filter(
+                    (entry) => entry.id !== taskMemory?.id,
+                  ),
+                },
+                ...(taskMemory?.notes.length && {
+                  taskMemory: taskMemory.notes,
+                }),
+                ...(taskStatements.length && {
+                  taskStatements: taskStatements.map(({ ref, customerId }) => ({
+                    ref,
+                    speakerId: customerId,
+                  })),
+                }),
                 availableOperations: operations.availableOperations,
               }),
             },
@@ -3628,7 +3734,7 @@ export class BotPlay {
               ).content,
             );
           }
-          const { plan, updates, orderAction } = chosen;
+          const { plan, updates, orderAction, taskMemoryUpdate } = chosen;
           const command = chosen.action!;
           const memory: NpcMemory = { comparisons: classified.comparisons };
           choice = {
@@ -3644,6 +3750,7 @@ export class BotPlay {
             orchestration: {
               ...orchestration,
               ...(updates && { updates }),
+              ...(taskMemoryUpdate && { taskMemory: taskMemoryUpdate }),
               ...(orderAction && { orderAction }),
             },
           };
