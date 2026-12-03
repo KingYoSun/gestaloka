@@ -1737,7 +1737,7 @@ const supplyPrompt =
 const releaseRule =
   "その状態が解除される条件を、状態を負った本人が読んで次の行動を選べる一文で必ず書く。何が起きると終わるかを書き、時間の経過で終わる状態はそのことを書く。";
 const minutesPrompt =
-  "minutesはその状態が自然に続く実時間（分）で、何もしなくても時間の経過で終わる状態にだけ付ける。自然には終わらない状態では省く。releaseには、" +
+  "minutesはその状態が自然に続く実時間（分）で、何もしなくても時間の経過で終わる状態には必ず付ける。手当てなどで早く終えられる傷も、放っておいて治るなら付ける。自然には終わらない状態では省く。releaseには、" +
   releaseRule;
 const commandRestrictionsPrompt = (field: string) =>
   field +
