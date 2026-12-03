@@ -3289,6 +3289,18 @@ export class BotPlay {
               "行動指針の順を考慮し、記憶は本人の認識として読む。品を作る・仕入れる注文を引き受ける返答はaccept_orderで行い、注文主から経過を尋ねられたときと現物の引き渡しにはordersの確定記録を使う。注文主の手元にできた品を注文に充てるかは本人に尋ね、済ませると答えたらsettle_orderで記帳する。注文の専用操作はサーバーが記帳する。他の用件の受諾・進行、運営への相談、記憶の記帳は最上位workに添える。作業を待つなら条件を指定する。記憶のobserved/heardには本人に届いた履歴のrecordIdを指定する。別の記憶が必要な場合だけ{recall:{book,label,referenceId,id,after の必要な項目}}で本人の記憶を照会できる。",
             commandSchema: promptSchema(commands, ["requestId", "expectedSp"]),
           };
+          const receipts = await this.applications.receiptContext(
+            context,
+            world_id,
+            actor_id,
+            recent.flatMap(({ input, result }) =>
+              input.command === "receive" &&
+              result &&
+              typeof input.applicationId === "string"
+                ? [input.applicationId]
+                : [],
+            ),
+          );
           const messages = [
             {
               role: "system",
@@ -3344,6 +3356,7 @@ export class BotPlay {
                           at,
                           thisTurn: turn === guard.turnKey,
                           input: omit(input, ["requestId"]),
+                          receipt: receipts.get(String(input.applicationId)),
                           ...(result
                             ? { result: recentResult(result, status) }
                             : { rejected: outcome.code }),
