@@ -1737,7 +1737,7 @@ const supplyPrompt =
 const releaseRule =
   "その状態が解除される条件を、状態を負った本人が読んで次の行動を選べる一文で必ず書く。何が起きると終わるかを書き、時間の経過で終わる状態はそのことを書く。";
 const minutesPrompt =
-  "minutesはその状態が自然に続く実時間（分）で、何もしなくても時間の経過で終わる状態にだけ付ける。自然には終わらない状態では省く。releaseには、" +
+  "minutesはその状態が自然に続く実時間（分）で、自然に治る傷のように、何もしなくても時間の経過で終わる状態には必ず付ける。自然には終わらない状態では省く。releaseには、" +
   releaseRule;
 const commandRestrictionsPrompt = (field: string) =>
   field +
@@ -4336,9 +4336,7 @@ export class BotPlay {
           effect,
           selected,
           judgment ? judgmentConsumables(selected, consumable) : consumable,
-          (subjects.length && !npc) ||
-            protectedTarget ||
-            effect.state === undefined
+          subjects.length || protectedTarget || effect.state === undefined
             ? undefined
             : { target: effect.targetId, source: effect.state },
           ...(victim
@@ -4361,7 +4359,7 @@ export class BotPlay {
                 changes,
               )
             : undefined,
-          npc ? [] : subjects,
+          subjects,
           stateRelations(
             selected.filter((fact) => "node" in fact),
             subjects,
@@ -16561,7 +16559,7 @@ export class BotPlay {
     changes: unknown,
     materials: unknown,
     consumable: Consumable[],
-    // NPCの外界への作用で、対象に残る変化を申請の文から抜き出す対象とその文。
+    // 人物と出現個体以外への作用で、対象に残る変化を申請の文から抜き出す対象とその文。
     observed?: NonNullable<OpScope["excerpt"]>,
     mortal: string[] = [],
     deathCriteria = "",

@@ -1,6 +1,6 @@
 # ADR-101 出現個体への作用で残る状態を、個体に記録する
 
-状態: 採用。2026年11月30日のユーザー判断を記録する。[ADR-064](ADR-064-instant-npc-death-and-drops.md)の「出現個体は共有グラフのノードを持たない」と、[ADR-080](ADR-080-opposition-states-by-gm.md)の「出現個体への作用は申請側が結果の状態を書く今の形のまま」を改める。
+状態: 採用。2026年11月30日のユーザー判断を記録する。[ADR-064](ADR-064-instant-npc-death-and-drops.md)の「出現個体は共有グラフのノードを持たない」と、[ADR-080](ADR-080-opposition-states-by-gm.md)の「出現個体への作用は申請側が結果の状態を書く今の形のまま」を改める。出現個体の行動で人物や個体に残る状態は、[ADR-129](ADR-129-instant-npc-state-unification.md)で改めた。
 
 ## 問題
 

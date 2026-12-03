@@ -18068,7 +18068,7 @@ test("出現個体への作用で残った状態を同席中に調べられ、�
   });
   await f.send(1, strike("よろけたクマの頭を打つ"));
 
-  // 別の個体への作用は観察できる結果を残す。
+  // 別の個体への作用も、人物の対抗と同じ指示で判定し、GMが決めた期限を残す。
   const next = await f.status(1);
   expect(next.actorId).toBe(bear);
   await isolated.databases.postgres.query(
@@ -18078,7 +18078,14 @@ test("出現個体への作用で残った状態を同席中に調べられ、�
       {
         sides: 2,
         successThrough: 1,
-        ops: [{ op: "describe", target: peer, text: "背中が濡れている" }],
+        ops: [
+          {
+            op: "describe",
+            target: peer,
+            text: "背中が濡れている",
+            minutes: 30,
+          },
+        ],
       },
     ],
   );
@@ -18092,18 +18099,32 @@ test("出現個体への作用で残った状態を同席中に調べられ、�
       });
     })
     .mockImplementationOnce(async (id, _role, messages) => {
-      expect(JSON.parse(String(messages[1]!.content))).not.toHaveProperty(
-        "affected",
+      expect(JSON.parse(String(messages[1]!.content)).affected).toEqual([peer]);
+      expect(String(messages[0]!.content)).toContain(
+        "各describeにはminutesを加えてよい",
+      );
+      expect(String(messages[0]!.content)).not.toContain(
+        "NPCの外界への作用ではさらに",
       );
       return answer(id, {
         ...sure,
-        ops: [{ op: "describe", target: peer, text: "背中が濡れている" }],
+        ops: [
+          {
+            op: "describe",
+            target: peer,
+            text: "背中が濡れている",
+            minutes: 30,
+          },
+        ],
       });
     });
   await access.botPlay.tickNpcs();
   expect((await f.status(0)).actorId).toBe(peer);
-  const pushed = await ctx().marked(peer, "status", "judged");
+  const pushed = (await ctx().relations(peer, "status", "out", 60000)).filter(
+    (edge) => edge.text === "judged",
+  );
   expect(pushed).toHaveLength(1);
+  expect(pushed[0]!.period.until! - pushed[0]!.period.from).toBe(30 * 60000);
   expect((await ctx().node(pushed[0]!.target))?.text).toBe("背中が濡れている");
 
   // 状態が残って存在ノードを持つ個体も昇格でき、状態は引き継がれる。
