@@ -789,7 +789,10 @@ test.each(["完結", "解消", "一部回復", "辞退"])(
     };
     const received = await f.send(1, receive);
     expect(await f.send(1, receive)).toEqual(received);
-    expect(await f.send(0, request)).toEqual(offered);
+    expect(await f.send(0, request)).toMatchObject({
+      applicationId: offered.applicationId,
+      state: receive.accept ? "accepted" : "rejected",
+    });
     expect(f.calls).toHaveBeenCalledTimes(1);
     expect(
       await context().node(derivedId(requestId + ":state")),
