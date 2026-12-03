@@ -1,6 +1,6 @@
 import type { LlmClient } from "../llm/client.js";
 import { derivedId } from "../world/model.js";
-import type { NpcRead, NpcReport } from "./npc-work.js";
+import type { NpcReport } from "./npc-work.js";
 
 type Speech = {
   actorId: string;
@@ -10,7 +10,6 @@ type Speech = {
 };
 type Row = { id: string; payload: { entries?: Speech[] } };
 export type NpcMemory = {
-  pending?: NpcRead;
   completed?: NpcReport;
   comparisons?: Record<string, number>;
 };

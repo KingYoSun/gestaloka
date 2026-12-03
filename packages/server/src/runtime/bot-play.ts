@@ -74,6 +74,7 @@ import {
   type WorldEdge,
   type ReceiptResult,
   playActionMessage,
+  stateNote,
 } from "@gestaloka/contracts";
 import { AccessError } from "../http/access-error.js";
 import { requireMember } from "../http/operations.js";
@@ -178,6 +179,7 @@ import {
   rollAppearanceNeeds,
   worldNeeds,
 } from "./needs.js";
+import { stateLifetimes } from "./state-lifetime.js";
 import {
   isHandoffOperation,
   itemOutcomeMessage,
@@ -1934,6 +1936,14 @@ export class BotPlay {
       controller text CHECK(controller IN ('bot','server')),user_id uuid,assignment_id uuid NOT NULL,PRIMARY KEY(world_id,actor_id));
       ALTER TABLE bot_npc ALTER COLUMN controller DROP NOT NULL;
       ALTER TABLE bot_npc ADD COLUMN IF NOT EXISTS memory jsonb;
+      CREATE TABLE IF NOT EXISTS npc_pending_report (
+        world_id uuid NOT NULL, actor_id uuid NOT NULL, recipient_id uuid NOT NULL, data jsonb NOT NULL,
+        PRIMARY KEY(world_id,actor_id,recipient_id),
+        FOREIGN KEY(world_id,actor_id) REFERENCES bot_npc(world_id,actor_id) ON DELETE CASCADE);
+      INSERT INTO npc_pending_report(world_id,actor_id,recipient_id,data)
+        SELECT world_id,actor_id,(memory#>>'{pending,recipient}')::uuid,memory->'pending'
+        FROM bot_npc WHERE memory#>>'{pending,recipient}' IS NOT NULL ON CONFLICT DO NOTHING;
+      UPDATE bot_npc SET memory=memory-'pending' WHERE memory ? 'pending';
       ALTER TABLE bot_dice ADD COLUMN IF NOT EXISTS repeated boolean NOT NULL DEFAULT false;
       ALTER TABLE bot_dice ADD COLUMN IF NOT EXISTS factors jsonb;
       ${needTables}`,
@@ -2416,6 +2426,19 @@ export class BotPlay {
         [read.readId, world, actor],
       )
     ).rows[0]?.material;
+  }
+
+  async #savePendingReport(
+    db: Db,
+    world: string,
+    actor: string,
+    read: NpcRead,
+  ) {
+    await db.query(
+      `INSERT INTO npc_pending_report(world_id,actor_id,recipient_id,data) VALUES($1,$2,$3,$4)
+       ON CONFLICT(world_id,actor_id,recipient_id) DO UPDATE SET data=EXCLUDED.data`,
+      [world, actor, read.recipient, read],
+    );
   }
 
   async #reportedMaterial(
@@ -3100,10 +3123,15 @@ export class BotPlay {
             .map((p) => p.actorId);
           const work = npc.memory;
           const read =
-            !status.receiving &&
-            work?.pending &&
-            peers.includes(work.pending.recipient)
-              ? work.pending
+            !status.receiving && peers.length
+              ? (
+                  await this.pool.query<{ data: NpcRead }>(
+                    `SELECT data FROM npc_pending_report
+                   WHERE world_id=$1 AND actor_id=$2 AND recipient_id=ANY($3::uuid[])
+                   ORDER BY array_position($3::uuid[],recipient_id) LIMIT 1`,
+                    [world_id, actor_id, peers],
+                  )
+                ).rows[0]?.data
               : undefined;
           const completed =
             !read &&
@@ -4846,11 +4874,7 @@ export class BotPlay {
     const states = (await this.#states(context, actor))
       .map(
         ({ node, relation }) =>
-          node?.text &&
-          node.text +
-            (relation.release
-              ? "（解除の条件: " + relation.release + "）"
-              : ""),
+          node?.text && node.text + stateNote({ release: relation.release }),
       )
       .filter(Boolean);
     const belongings = await readBelongings(
@@ -5525,12 +5549,15 @@ export class BotPlay {
           continue;
         const speech = e.result as { mode?: string };
         await db.query(
-          `UPDATE bot_npc SET memory=(memory - 'pending') ||
-            jsonb_build_object('completed', (memory->'pending') || $4::jsonb)
-           WHERE world_id=$1 AND actor_id=$2 AND memory->'pending'->>'readId'=$3`,
+          `WITH delivered AS (
+             DELETE FROM npc_pending_report WHERE world_id=$1 AND actor_id=$2
+               AND recipient_id=$3 AND data->>'readId'=$4 RETURNING data)
+           UPDATE bot_npc SET memory=memory || jsonb_build_object('completed', delivered.data || $5::jsonb)
+           FROM delivered WHERE world_id=$1 AND actor_id=$2`,
           [
             session.world_id,
             e.actorId,
+            report.recipient,
             report.readId,
             {
               answer: e.input,
@@ -7279,9 +7306,7 @@ export class BotPlay {
     const placeId = places[0];
     const others = characters.filter((id) => id !== actor);
     const profile = async (id: string) =>
-      (await this.#physicalStates(context, id, false, actor)).states.map(
-        (state) => state.text,
-      );
+      this.#describedStates(world, context, id, actor);
     const own = {
       actorId: actor,
       name: (await context.node(actor))?.text ?? "プレイヤー",
@@ -8871,7 +8896,13 @@ export class BotPlay {
         node: await context.node(target),
         ...draw,
         locations: canSee ? await locationRecords(context, target) : [],
-        states: await this.#states(context, target, actor, canSee),
+        states: await this.#withLifetimes(
+          db,
+          world,
+          context,
+          await this.#states(context, target, actor, canSee),
+          actor,
+        ),
         ...(target === actor
           ? {
               belongings: await readBelongings(context, actor),
@@ -8956,6 +8987,13 @@ export class BotPlay {
       item,
       this.now().getTime(),
       cursor,
+      async (edge) =>
+        stateNote({
+          ...edge,
+          lifetime: (
+            await this.#lifetimes(this.pool, world, context, [edge], actor)
+          ).get(edge.id),
+        }),
     );
   }
   async inventoryContents(
@@ -8966,9 +9004,7 @@ export class BotPlay {
   ) {
     const context = this.store.context((await this.world(world)).id);
     return readInventoryContents(context, actor, container, after, async (id) =>
-      (await this.#physicalStates(context, id, true, actor)).states.map(
-        ({ text }) => text,
-      ),
+      this.#describedStates(world, context, id, actor, true),
     );
   }
 
@@ -8992,6 +9028,69 @@ export class BotPlay {
     }
   }
 
+  // 説明のための読み取りなので、検索が返す依存版には加えない。
+  async #lifetimes(
+    db: Db,
+    world: string,
+    { worldId }: WorldContext,
+    edges: readonly WorldEdge[],
+    viewer: string,
+  ) {
+    const timed = edges.filter((edge) => edge.turns);
+    const { rows } = timed.length
+      ? await db.query<{ key: string; remaining: number }>(
+          "SELECT key,remaining FROM bot_need WHERE world_id=$1 AND actor_id=$2 AND key=ANY($3::text[])",
+          [world, timed[0]!.source, timed.map((edge) => `buff:${edge.id}`)],
+        )
+      : { rows: [] };
+    return stateLifetimes(
+      this.store.context(worldId),
+      edges,
+      viewer,
+      new Map(rows.map((row) => [row.key.slice(5), row.remaining])),
+      this.now().getTime(),
+    );
+  }
+  async #withLifetimes<T extends { relation: WorldEdge }>(
+    db: Db,
+    world: string,
+    context: WorldContext,
+    states: T[],
+    viewer: string,
+  ) {
+    const lifetimes = await this.#lifetimes(
+      db,
+      world,
+      context,
+      states.map(({ relation }) => relation),
+      viewer,
+    );
+    return states.map((state) => {
+      const lifetime = lifetimes.get(state.relation.id);
+      return { ...state, ...(lifetime ? { lifetime } : {}) };
+    });
+  }
+  async #describedStates(
+    world: string,
+    context: WorldContext,
+    target: string,
+    viewer: string,
+    select = false,
+  ) {
+    const { states } = await this.#physicalStates(
+      context,
+      target,
+      select,
+      viewer,
+    );
+    return (
+      await this.#withLifetimes(this.pool, world, context, states, viewer)
+    ).map(
+      (state) =>
+        state.text + stateNote({ ...state.relation, lifetime: state.lifetime }),
+    );
+  }
+
   async #physicalStates(
     context: WorldContext,
     target: string,
@@ -9013,6 +9112,7 @@ export class BotPlay {
       states: chosen.map(({ node, relation }) => ({
         id: node!.id,
         text: node!.text,
+        relation,
         relationId: relation.id,
         ...(relation.commandRestrictions?.length
           ? { commandRestrictions: relation.commandRestrictions }
@@ -19262,10 +19362,7 @@ export class BotPlay {
                   : "新たな発見なし",
               };
             } else if (choice?.reuseRead) {
-              await db.query(
-                "UPDATE bot_npc SET memory=jsonb_set(memory,'{pending}',$3) WHERE world_id=$1 AND actor_id=$2",
-                [world, actor, choice.reuseRead],
-              );
+              await this.#savePendingReport(db, world, actor, choice.reuseRead);
               result = {};
             } else if (conversationOffer) {
               if (!choice && assignment?.controller !== "bot")
@@ -19389,21 +19486,14 @@ export class BotPlay {
                 }
               }
               if (choice?.inspect) {
-                await db.query(
-                  "UPDATE bot_npc SET memory=jsonb_set(memory,'{pending}',$3) WHERE world_id=$1 AND actor_id=$2",
-                  [
-                    world,
-                    actor,
-                    {
-                      ...choice.inspect,
-                      readId: input.requestId,
-                      dependencies: result.dependencies,
-                      materialHash: createHash("sha256")
-                        .update(canonical(result.material))
-                        .digest("hex"),
-                    },
-                  ],
-                );
+                await this.#savePendingReport(db, world, actor, {
+                  ...choice.inspect,
+                  readId: input.requestId,
+                  dependencies: queried.visible.dependencies,
+                  materialHash: createHash("sha256")
+                    .update(canonical(result.material))
+                    .digest("hex"),
+                });
               }
               if (input.query.kind === "self") {
                 const { rows } = await db.query<{

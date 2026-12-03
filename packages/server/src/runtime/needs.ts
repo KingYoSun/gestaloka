@@ -2,6 +2,7 @@ import {
   buffMark,
   needMark,
   satisfiedMark,
+  stateNote,
   type Change,
   type InstantProfile,
   type ItemUse,
@@ -14,6 +15,7 @@ import { derivedId } from "../world/model.js";
 import type { WorldContext, WorldStore } from "../world/store.js";
 import { respawned } from "./death-policy.js";
 import { rollDice } from "./dice.js";
+import { startedLifetime } from "./state-lifetime.js";
 import { editableStatus } from "./status-changes.js";
 import { commitPlayChange, directChangeScope } from "./play-change-scope.js";
 
@@ -100,6 +102,7 @@ export type StateEffect = {
   text: string;
   release?: string;
   turns?: number;
+  lifetime?: string;
 };
 // 確定した差分のうち、同席する人物の状態の発生と終了。本人と同席者へ伝える。
 // 読める範囲を狭めた状態は載せない。
@@ -139,14 +142,17 @@ export async function stateEffects(
       continue;
     }
     const started = await text(edge as WorldEdge);
-    if (started)
+    if (started) {
+      const lifetime = await startedLifetime(context, changes, edge);
       effects.push({
         actorId: edge.source,
         change: "started",
         text: started,
         ...(edge.release ? { release: edge.release } : {}),
         ...(edge.turns ? { turns: edge.turns } : {}),
+        ...(lifetime ? { lifetime } : {}),
       });
+    }
   }
   return effects;
 }
@@ -160,7 +166,7 @@ export const stateEffectText = (effect: StateEffect, name: string) =>
         "に状態「" +
         effect.text +
         "」が発生しました" +
-        (effect.release ? "（解除の条件: " + effect.release + "）" : "") +
+        stateNote(effect) +
         "。";
 
 // 現れた個体に、欲求ごとに一度だけ抽選して状態を付ける。

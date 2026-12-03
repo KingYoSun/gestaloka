@@ -10457,7 +10457,19 @@ test.each([
   );
   const current = async () =>
     (await access.botPlay.screen(f.world, target, [target])).own.profile;
-  expect(await current()).toContain(description);
+  const shown =
+    description +
+    (together
+      ? "（人物0と人物1が同じ場所にいる間だけ続く）"
+      : "（人物0と人物1が同じ場所にいる、かつこの状態を起こした作用が続いている間だけ続く）");
+  expect(await current()).toEqual(
+    expect.arrayContaining([
+      shown,
+      "拘束中は声を出せない。（人物1の状態「" +
+        description +
+        "」が続いている間だけ続く）",
+    ]),
+  );
   expect(
     await f.store
       .context(f.graph)
@@ -10481,7 +10493,7 @@ test.each([
   ]);
   expect(await read.node(attackId)).toMatchObject({ kind: "event" });
   if (together) {
-    expect(await current()).toContain(description);
+    expect(await current()).toContain(shown);
     expect(moved.changes.endEdges).not.toContain(binding.id);
     expect(
       await read.commandRestriction(target, "move", moved.at),
@@ -10495,7 +10507,7 @@ test.each([
   );
   for (const id of [binding.id, dependent.binding.id])
     expect((await read.edge(id))?.period.until).toBe(moved.at);
-  expect(await current()).not.toContain(description);
+  expect(await current()).not.toContain(shown);
   expect(
     await read.commandRestriction(target, "move", moved.at),
   ).toBeUndefined();
@@ -10565,10 +10577,11 @@ test.each([
   ]);
   const read = f.store.context(f.graph);
   expect((await read.edge(primary.id))?.period.until).toBe(returned.at);
-  const profile = (await access.botPlay.screen(f.world, target, [target])).own
-    .profile;
+  const profile = (
+    await access.botPlay.screen(f.world, target, [target])
+  ).own.profile.join();
   if (substitute) {
-    expect(profile).toContain(description);
+    expect(profile).toContain(description + "（人物1が「借りた灯具」を持って");
     expect((await read.edge(binding.id))?.period.until).toBeUndefined();
   } else {
     expect(profile).not.toContain(description);
@@ -27028,6 +27041,18 @@ test("サーバーNPCは渡すと約束した自分の品を物品生成の判�
   ).toContainEqual(expect.objectContaining({ label: "前掛け", count: 2 }));
 });
 
+async function reportMemory(world: string, npc: string, peer: string) {
+  const {
+    rows: [row],
+  } = await isolated.databases.postgres.query(
+    `SELECT n.memory,p.data FROM bot_npc n LEFT JOIN npc_pending_report p
+     ON (p.world_id,p.actor_id,p.recipient_id)=(n.world_id,n.actor_id,$3)
+     WHERE n.world_id=$1 AND n.actor_id=$2`,
+    [world, npc, peer],
+  );
+  return { ...row.memory, ...(row.data && { pending: row.data }) };
+}
+
 test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉じ、前の答えと新しい確認を区別する", async () => {
   const f = await fixture(2),
     [peer, npc] = f.actors as [string, string];
@@ -27045,13 +27070,7 @@ test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉�
     },
     { players: access.players },
   );
-  const memory = async () =>
-    (
-      await isolated.databases.postgres.query(
-        "SELECT memory FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
-        [f.world, npc],
-      )
-    ).rows[0].memory;
+  const memory = () => reportMemory(f.world, npc, peer);
   const choose = async (
     operation: string,
     args: object,
@@ -27314,6 +27333,84 @@ test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉�
   expect(JSON.stringify(fresh.readResult)).toContain("川辺の荷受け所");
 });
 
+test.each(["別の確認なし", "別の確認あり"])(
+  "895 質問者が再会したときに元の確認結果を取り出せる（%s）",
+  async (visit) => {
+    const f = await serverNpcScene(false, 3);
+    const other = f.actors[2]!;
+    let context: {
+      task?: { question: string; recipient: string };
+      readResult?: unknown;
+      availableOperations: { name: string }[];
+    };
+    const choose = async (operation: string, args: object) => {
+      f.calls.mockImplementation(async (id, role, messages) => {
+        if (role !== "world-server-npc") return answer(id, {});
+        context = JSON.parse(String(messages[1]!.content));
+        return answer(
+          id,
+          context.availableOperations.some(({ name }) => name === operation)
+            ? { operation, args }
+            : { operation: "pass_turn", args: {} },
+        );
+      });
+      await access.botPlay.tickNpcs(f.world);
+      return context!;
+    };
+    const inspect = (recipient: string, question: string) =>
+      choose("inspect_and_reply", {
+        recipient,
+        question,
+        query: { kind: "subject", targetId: f.place },
+      });
+    const firstQuestion = "荷物を受け取る場所はどこか";
+    await inspect(f.peer, firstQuestion);
+    const first = await reportMemory(f.world, f.npc, f.peer);
+    expect(first.pending).toMatchObject({
+      question: firstQuestion,
+      recipient: f.peer,
+    });
+    await f.send(0, { command: "leave" });
+    await f.move(0, f.far);
+    await f.move(2, f.place);
+    await f.send(2, { command: "contact", targetId: f.npc });
+    await giveTurn(f, 1);
+    const report = {
+      mode: "nonverbal",
+      finding: "広場",
+      judgment: null,
+      text: "集合は広場です。",
+    };
+    if (visit === "別の確認あり") {
+      await inspect(other, "集合場所の名前は何か");
+      const reporting = await choose("report_and_pass", report);
+      expect(reporting.task?.recipient).toBe(other);
+      expect(
+        JSON.stringify((await access.botPlay.history(f.world, other)).entries),
+      ).toContain(report.text);
+    }
+    await f.send(2, { command: "leave" });
+    await f.move(2, f.far);
+    await f.move(0, f.place);
+    await f.send(0, { command: "contact", targetId: f.npc });
+    await giveTurn(f, 1);
+    const firstReply = "荷物を受け取るのは広場です。";
+    const returned = await choose("report_and_pass", {
+      ...report,
+      text: firstReply,
+    });
+    expect(returned.task).toMatchObject({
+      recipient: f.peer,
+      question: firstQuestion,
+    });
+    expect(JSON.stringify(returned.readResult)).toContain("広場");
+    const firstHistory = (await access.botPlay.history(f.world, f.peer))
+      .entries;
+    expect(JSON.stringify(firstHistory)).toContain(firstReply);
+    expect(JSON.stringify(firstHistory)).not.toContain(report.text);
+  },
+);
+
 test("サーバーNPCは相手の履歴の再確認に、場面で見た発言を含めず増えた記録だけを示す", async () => {
   const f = await fixture(2),
     [peer, npc] = f.actors as [string, string];
@@ -27445,13 +27542,7 @@ test("867 NPCの確認後に渡した報酬は、直近の操作から外れて�
     },
   );
   const db = isolated.databases.postgres;
-  const memory = async () =>
-    (
-      await db.query(
-        "SELECT memory FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
-        [f.world, f.npc],
-      )
-    ).rows[0].memory;
+  const memory = () => reportMemory(f.world, f.npc, peer);
   const choose = async (operation: string, args: object) => {
     let context: Record<string, unknown> = {};
     f.calls.mockImplementation(async (id, role, messages) => {
@@ -27529,6 +27620,8 @@ test("867 NPCの確認後に渡した報酬は、直近の操作から外れて�
     "UPDATE bot_npc SET memory=$3 WHERE world_id=$1 AND actor_id=$2",
     [f.world, f.npc, { pending }],
   );
+  // 旧版で保留された確認も、起動時に同じ相手へ引き継ぐ。
+  await access.botPlay.setup();
   const reporting = await choose(
     "report_and_pass",
     report("先ほどの照会で読めた範囲は以上です。"),
@@ -34084,6 +34177,7 @@ test("欲求のカウンタは手番ごとに減り、発生中は止まり、�
       text: "満腹で力がみなぎっている。",
       release: "本人が手番を2回終える。",
       turns: 2,
+      lifetime: "本人の手番であと2回続く",
     },
   ]);
   seen = await look();
@@ -34104,7 +34198,14 @@ test("欲求のカウンタは手番ごとに減り、発生中は止まり、�
   // 手番数つきの状態は、定義した手番数で終わる。
   await endTurn();
   seen = await look();
-  expect(seen.marked("buff")).toHaveLength(1);
+  expect(seen.marked("buff")).toMatchObject([
+    { lifetime: "本人の手番であと1回続く" },
+  ]);
+  expect(
+    (await access.botPlay.screen(f.world, f.actors[0]!, [])).own.profile,
+  ).toContain(
+    "満腹で力がみなぎっている。（本人の手番であと1回続く。解除の条件: 本人が手番を2回終える。）",
+  );
   expect(seen.need).toMatchObject({ remaining: 2 });
   await endTurn();
   seen = await look();
