@@ -1936,6 +1936,14 @@ export class BotPlay {
       controller text CHECK(controller IN ('bot','server')),user_id uuid,assignment_id uuid NOT NULL,PRIMARY KEY(world_id,actor_id));
       ALTER TABLE bot_npc ALTER COLUMN controller DROP NOT NULL;
       ALTER TABLE bot_npc ADD COLUMN IF NOT EXISTS memory jsonb;
+      CREATE TABLE IF NOT EXISTS npc_pending_report (
+        world_id uuid NOT NULL, actor_id uuid NOT NULL, recipient_id uuid NOT NULL, data jsonb NOT NULL,
+        PRIMARY KEY(world_id,actor_id,recipient_id),
+        FOREIGN KEY(world_id,actor_id) REFERENCES bot_npc(world_id,actor_id) ON DELETE CASCADE);
+      INSERT INTO npc_pending_report(world_id,actor_id,recipient_id,data)
+        SELECT world_id,actor_id,(memory#>>'{pending,recipient}')::uuid,memory->'pending'
+        FROM bot_npc WHERE memory#>>'{pending,recipient}' IS NOT NULL ON CONFLICT DO NOTHING;
+      UPDATE bot_npc SET memory=memory-'pending' WHERE memory ? 'pending';
       ALTER TABLE bot_dice ADD COLUMN IF NOT EXISTS repeated boolean NOT NULL DEFAULT false;
       ALTER TABLE bot_dice ADD COLUMN IF NOT EXISTS factors jsonb;
       ${needTables}`,
@@ -2418,6 +2426,19 @@ export class BotPlay {
         [read.readId, world, actor],
       )
     ).rows[0]?.material;
+  }
+
+  async #savePendingReport(
+    db: Db,
+    world: string,
+    actor: string,
+    read: NpcRead,
+  ) {
+    await db.query(
+      `INSERT INTO npc_pending_report(world_id,actor_id,recipient_id,data) VALUES($1,$2,$3,$4)
+       ON CONFLICT(world_id,actor_id,recipient_id) DO UPDATE SET data=EXCLUDED.data`,
+      [world, actor, read.recipient, read],
+    );
   }
 
   async #reportedMaterial(
@@ -3102,10 +3123,15 @@ export class BotPlay {
             .map((p) => p.actorId);
           const work = npc.memory;
           const read =
-            !status.receiving &&
-            work?.pending &&
-            peers.includes(work.pending.recipient)
-              ? work.pending
+            !status.receiving && peers.length
+              ? (
+                  await this.pool.query<{ data: NpcRead }>(
+                    `SELECT data FROM npc_pending_report
+                   WHERE world_id=$1 AND actor_id=$2 AND recipient_id=ANY($3::uuid[])
+                   ORDER BY array_position($3::uuid[],recipient_id) LIMIT 1`,
+                    [world_id, actor_id, peers],
+                  )
+                ).rows[0]?.data
               : undefined;
           const completed =
             !read &&
@@ -5529,12 +5555,15 @@ export class BotPlay {
           continue;
         const speech = e.result as { mode?: string };
         await db.query(
-          `UPDATE bot_npc SET memory=(memory - 'pending') ||
-            jsonb_build_object('completed', (memory->'pending') || $4::jsonb)
-           WHERE world_id=$1 AND actor_id=$2 AND memory->'pending'->>'readId'=$3`,
+          `WITH delivered AS (
+             DELETE FROM npc_pending_report WHERE world_id=$1 AND actor_id=$2
+               AND recipient_id=$3 AND data->>'readId'=$4 RETURNING data)
+           UPDATE bot_npc SET memory=memory || jsonb_build_object('completed', delivered.data || $5::jsonb)
+           FROM delivered WHERE world_id=$1 AND actor_id=$2`,
           [
             session.world_id,
             e.actorId,
+            report.recipient,
             report.readId,
             {
               answer: e.input,
@@ -19339,10 +19368,7 @@ export class BotPlay {
                   : "新たな発見なし",
               };
             } else if (choice?.reuseRead) {
-              await db.query(
-                "UPDATE bot_npc SET memory=jsonb_set(memory,'{pending}',$3) WHERE world_id=$1 AND actor_id=$2",
-                [world, actor, choice.reuseRead],
-              );
+              await this.#savePendingReport(db, world, actor, choice.reuseRead);
               result = {};
             } else if (conversationOffer) {
               if (!choice && assignment?.controller !== "bot")
@@ -19466,21 +19492,14 @@ export class BotPlay {
                 }
               }
               if (choice?.inspect) {
-                await db.query(
-                  "UPDATE bot_npc SET memory=jsonb_set(memory,'{pending}',$3) WHERE world_id=$1 AND actor_id=$2",
-                  [
-                    world,
-                    actor,
-                    {
-                      ...choice.inspect,
-                      readId: input.requestId,
-                      dependencies: result.dependencies,
-                      materialHash: createHash("sha256")
-                        .update(canonical(result.material))
-                        .digest("hex"),
-                    },
-                  ],
-                );
+                await this.#savePendingReport(db, world, actor, {
+                  ...choice.inspect,
+                  readId: input.requestId,
+                  dependencies: queried.visible.dependencies,
+                  materialHash: createHash("sha256")
+                    .update(canonical(result.material))
+                    .digest("hex"),
+                });
               }
               if (input.query.kind === "self") {
                 const { rows } = await db.query<{
