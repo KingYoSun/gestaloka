@@ -2719,7 +2719,7 @@ export class BotPlay {
             "NPC_CONTROLLER_CHANGED",
           ].includes(error.code)
         ) {
-          await this.npcWork.block(orchestration, error.code);
+          await this.npcWork.block(orchestration);
           return;
         }
       }
@@ -2858,7 +2858,7 @@ export class BotPlay {
       } catch (error) {
         if (!(error instanceof AccessError)) throw error;
         await this.npcWork.discard(claim, requestId, error.code);
-        await this.npcWork.block(orchestration, error.code);
+        await this.npcWork.block(orchestration);
       }
       return;
     }
@@ -3450,14 +3450,8 @@ export class BotPlay {
               (!task ||
                 (task.action === "progress" && task.taskId === selected.id))
             ) {
-              // 完了は次の実行で本人の状態から確定する。手掛かりが尽きたときだけ待つ。
-              const idle =
-                action.command === "end-turn" || action.command === "finish";
-              const wait =
-                task?.wait ??
-                (idle
-                  ? { kind: "manual" as const, reason: "回復の手掛かりを待つ" }
-                  : undefined);
+              // 完了は次の実行で本人の状態から確定する。
+              const wait = task?.wait;
               task = {
                 action: "progress",
                 taskId: selected.id,

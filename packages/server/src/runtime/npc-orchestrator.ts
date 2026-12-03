@@ -139,14 +139,6 @@ type TaskFilter = {
   stepsBefore?: { at: string; id: string } | undefined;
 };
 type Result = Record<string, unknown>;
-// 単独作業で進捗が確定しなかった用件は、相手がいればその相手に会うまで待つ。
-const stalled = (
-  task: Pick<NpcTaskRow, "counterpart_id">,
-  reason = "次に動ける条件を確認してください",
-): Wait =>
-  task.counterpart_id
-    ? { kind: "contact", id: task.counterpart_id }
-    : { kind: "manual", reason };
 const conflict = (message: string): never => {
   throw new AccessError(409, "NPC_WORK_CHANGED", message);
 };
@@ -208,6 +200,13 @@ export class NpcOrchestrator {
     readonly pool: pg.Pool,
     readonly now: () => Date,
   ) {}
+
+  // 進められなかった用件は、相手がいればその相手に会うまで、いなければ1時間待つ。
+  #stalled(counterpart?: string | null): Wait {
+    return counterpart
+      ? { kind: "contact", id: counterpart }
+      : { kind: "time", at: new Date(+this.now() + 3_600_000).toISOString() };
+  }
 
   async setup() {
     await defineSchema(
@@ -429,7 +428,7 @@ export class NpcOrchestrator {
     const { rows } = await db.query<NpcTaskRow>(
       `UPDATE npc_task SET state='ready',version=version+1,wait=NULL,next_at=NULL,evidence=$4
        WHERE world_id=$1 AND state='waiting' AND ((wait->>'kind'=$2 AND wait->>'id'=$3)
-         OR (recovery AND wait->>'kind'='manual' AND actor_id=ANY($6::uuid[])))
+         OR (recovery AND wait->>'kind' IN ('manual','time') AND actor_id=ANY($6::uuid[])))
          AND ($5::uuid[] IS NULL OR actor_id=ANY($5))
        RETURNING *`,
       [
@@ -470,13 +469,13 @@ export class NpcOrchestrator {
 
   async met(db: Db, world: string, sessionId: string, actors: string[]) {
     const { rows } = await db.query<{ actor_id: string }>(
-      `UPDATE npc_task SET state='ready',version=version+1,wait=NULL,
+      `UPDATE npc_task SET state='ready',version=version+1,wait=NULL,next_at=NULL,
          evidence=jsonb_build_object('kind','contact','id',wait->>'id','sessionId',$3::text)
            || CASE WHEN wait->>'kind'='contact' AND evidence->>'note' IS NOT NULL
                    THEN jsonb_build_object('note',evidence->>'note') ELSE '{}'::jsonb END
        WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND state='waiting'
          AND ((wait->>'kind'='contact' AND wait->>'id'=ANY(($2::uuid[])::text[]))
-           OR (recovery AND wait->>'kind'='manual')) RETURNING actor_id`,
+           OR (recovery AND wait->>'kind' IN ('manual','time'))) RETURNING actor_id`,
       [world, actors, sessionId],
     );
     await NpcOrchestrator.wake(db, world, [
@@ -1223,7 +1222,13 @@ export class NpcOrchestrator {
       }
     if (change?.action === "create" && (command !== "say" || succeeded)) {
       affected = derivedId(requestId + ":task");
-      await this.#create(db, scope, affected, change);
+      await this.#create(db, scope, affected, {
+        ...change,
+        wait:
+          change.wait?.kind === "manual" && !change.counterpartId
+            ? this.#stalled()
+            : change.wait,
+      });
       if (change.parentId) {
         const parent = await this.#task(db, scope, change.parentId);
         if (parent.state === "ready") {
@@ -1290,23 +1295,25 @@ export class NpcOrchestrator {
         ? { kind: "receipt", id: requestId }
         : arrival
           ? { kind: "arrival", id: requestId }
-          : // 注文の待機に理由だけを添えたら、再開できるよう注文主に会うまで待つ。
-            selected.order_record && change.wait?.kind === "manual"
-            ? stalled(selected, change.wait.reason)
+          : // 注文と相手のいない用件は、待機に理由だけを添えても再開できるようにする。
+            change.wait?.kind === "manual" &&
+              (selected.order_record || !selected.counterpart_id)
+            ? this.#stalled(selected.counterpart_id)
             : change.wait;
       const unverified =
         change.state === "completed" &&
         (!succeeded || !this.#proven(selected, command, result));
       const idle =
-        work.solo &&
         change.state === "ready" &&
-        (!succeeded || command === "finish" || command === "end-turn");
+        (command === "finish" || command === "end-turn"
+          ? work.solo || selected.recovery
+          : work.solo && !succeeded);
       const condition =
         wait ??
-        (unverified
+        (unverified && selected.counterpart_id
           ? { kind: "manual" as const, reason: "完了の根拠を確認してください" }
-          : idle
-            ? stalled(selected)
+          : unverified || idle
+            ? this.#stalled(selected.counterpart_id)
             : undefined);
       // 待つ相手がこの操作の後に同席していれば、会えたものとして続ける。
       const met =
@@ -1390,7 +1397,7 @@ export class NpcOrchestrator {
         ? { kind: "receipt", id: requestId }
         : arrival
           ? { kind: "arrival", id: requestId }
-          : stalled(selected);
+          : this.#stalled(selected.counterpart_id);
       if (work.solo || selected.recovery)
         await this.#progress(db, selected, "waiting", wait, evidence);
     }
@@ -1510,7 +1517,7 @@ export class NpcOrchestrator {
       ]);
   }
 
-  async block(work: NpcWork, reason: string) {
+  async block(work: NpcWork) {
     const task =
       work.solo &&
       work.task &&
@@ -1522,7 +1529,7 @@ export class NpcOrchestrator {
       ).rows[0];
     if (work.task && task) {
       await this.pool.query(
-        `UPDATE npc_task t SET state='waiting',wait=$4,version=version+1
+        `UPDATE npc_task t SET state='waiting',wait=$4,next_at=($4::jsonb->>'at')::timestamptz,version=version+1
          WHERE t.id=$1 AND t.version=$2 AND t.state='ready' AND
            EXISTS(SELECT 1 FROM bot_npc n WHERE n.world_id=t.world_id AND n.actor_id=t.actor_id
              AND n.work_claim=$3 AND n.assignment_id=$5)`,
@@ -1530,7 +1537,7 @@ export class NpcOrchestrator {
           work.task.id,
           work.task.version,
           work.claim.work_claim,
-          stalled(task, reason),
+          this.#stalled(task.counterpart_id),
           work.claim.assignment_id,
         ],
       );
