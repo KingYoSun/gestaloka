@@ -155,7 +155,9 @@ export const BelongingOp = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("consume"),
-      id,
+      id: id.describe(
+        "物品または技能のID。onSelfなら現在地のIDも指定でき、泉や水瓶の水など、そこに備わるものをその場で飲み食いする。場所は減らない",
+      ),
       count: count.optional().describe("減らす個数。省くと全部"),
       onSelf: z
         .boolean()

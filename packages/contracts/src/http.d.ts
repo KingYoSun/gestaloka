@@ -3841,7 +3841,10 @@ export interface paths {
                             } | {
                                 /** @enum {string} */
                                 type: "consume";
-                                /** Format: uuid */
+                                /**
+                                 * Format: uuid
+                                 * @description 物品または技能のID。onSelfなら現在地のIDも指定でき、泉や水瓶の水など、そこに備わるものをその場で飲み食いする。場所は減らない
+                                 */
                                 id: string;
                                 /** @description 減らす個数。省くと全部 */
                                 count?: number;
@@ -4999,7 +5002,10 @@ export interface paths {
                             } | {
                                 /** @enum {string} */
                                 type: "consume";
-                                /** Format: uuid */
+                                /**
+                                 * Format: uuid
+                                 * @description 物品または技能のID。onSelfなら現在地のIDも指定でき、泉や水瓶の水など、そこに備わるものをその場で飲み食いする。場所は減らない
+                                 */
                                 id: string;
                                 /** @description 減らす個数。省くと全部 */
                                 count?: number;
