@@ -19,7 +19,6 @@ import {
   npcOperations,
   promptSchema,
   orderStatus,
-  orderReport,
   bindOrderStep,
   locatedIssues,
   visibleMaterialChanges,
@@ -3171,10 +3170,7 @@ export class BotPlay {
               actor: actor_id,
               self: self.material,
               nearby: nearby.material,
-              selected,
-              recent: orders.filter(
-                (t) => t.counterpart_id && buyers.includes(t.counterpart_id),
-              ),
+              rows: orders,
               requests: orderRequests,
             },
             belongings.items.flatMap((item) =>
@@ -3231,7 +3227,7 @@ export class BotPlay {
                 ),
               );
             const action = parsed.data;
-            const execution = bindOrderStep(selected, action, self.material);
+            const execution = bindOrderStep(orders, action, self.material);
             const task = execution?.task ?? plan?.task ?? updates?.task;
             if (errand) {
               const waits =
@@ -3377,69 +3373,16 @@ export class BotPlay {
               }),
             },
           ] as const;
-          const customerTurn =
-            !status.receiving &&
-            !pending &&
-            recentOrders.length &&
-            orderRequests.some((r) =>
-              recentOrders.some((t) => t.counterpart_id === r.customerId),
-            );
-          const replyOperations = operations.availableOperations.filter(
-            (op) => op.name === "report_order" || op.name === "handoff_order",
+          const completion = await this.#ask(
+            derivedId(`${requestId}:choice`),
+            "world-server-npc",
+            [...messages],
+            "default",
+            (raw) => {
+              const look = recall.safeParse(parseOutput(raw));
+              return look.success ? look.data : readChoice(raw);
+            },
           );
-          // 返答用の操作以外を選んだ応答は、通常の手番の選択へ進める。
-          const repliesToOrder = (raw: string) => {
-            const { operation } = z
-              .object({ operation: z.string() })
-              .parse(parseOutput(raw));
-            return replyOperations.some((op) => op.name === operation);
-          };
-          const orderReply = customerTurn
-            ? await this.#ask(
-                derivedId(`${requestId}:order-reply`),
-                "world-server-npc",
-                [
-                  {
-                    role: "system",
-                    content:
-                      'あなたはこの注文を受けた人物。相手の今回の用件に応じて一手を選ぶ。品の用意・受領を尋ねられたらreport_orderで確定記録を返す。相手が現物を求め、その引き渡しが選べるときはhandoff_orderで差し出せる。相手が品の完成や進み具合を自分から伝えてきたとき、手元の品を注文に充てるかを答えたとき、新しい依頼・別の話題や条件交渉など、ほかの行動を望むときはordinary_turn。出力は {"operation":"操作名","args":{...}}。',
-                  },
-                  {
-                    role: "user",
-                    content: JSON.stringify({
-                      actorId: actor_id,
-                      people: status.characters,
-                      guidelines: claim.guidelines,
-                      privateMemory: memoryContext,
-                      customerStatements: orderRequests,
-                      orders: orderFacts,
-                      availableOperations: [
-                        ...replyOperations,
-                        {
-                          name: "ordinary_turn",
-                          description: "通常の手番で行動を選ぶ",
-                        },
-                      ],
-                    }),
-                  },
-                ],
-                "default",
-                (raw) => repliesToOrder(raw) && readChoice(raw),
-              )
-            : undefined;
-          const completion =
-            orderReply && repliesToOrder(orderReply.content)
-              ? orderReply
-              : await this.#ask(
-                  derivedId(`${requestId}:choice`),
-                  "world-server-npc",
-                  [...messages],
-                  "default",
-                  (raw) => {
-                    const look = recall.safeParse(parseOutput(raw));
-                    return look.success ? look.data : readChoice(raw);
-                  },
-                );
           const look = recall.safeParse(parseOutput(completion.content));
           let chosen = readChoice(
             look.success
@@ -3509,18 +3452,6 @@ export class BotPlay {
           }
           const { plan, updates, orderAction } = chosen;
           const command = chosen.action!;
-          if (plan?.orderLookup && command.command === "say") {
-            const { customerId, itemLabel } = plan.orderLookup;
-            const [found] = await this.npcWork.customerOrders(
-              claim,
-              [customerId],
-              itemLabel,
-            );
-            if (found) {
-              command.text = orderReport(found);
-              plan.orderRead = { id: found.id, version: found.version };
-            }
-          }
           const memory: NpcMemory = { comparisons: classified.comparisons };
           choice = {
             ...(plan?.inspect && { inspect: plan.inspect }),
@@ -3536,7 +3467,6 @@ export class BotPlay {
               ...orchestration,
               ...(updates && { updates }),
               ...(orderAction && { orderAction }),
-              ...(plan?.orderRead && { task: plan.orderRead }),
             },
           };
           await this.#submitNpc(npc, command, choice);

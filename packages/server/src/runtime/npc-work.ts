@@ -80,8 +80,6 @@ type Decision = {
   reportReadId?: string;
   task?: z.infer<typeof NpcTaskChoice>;
   orderAction?: OrderAction;
-  orderRead?: { id: string; version: number };
-  orderLookup?: { customerId: string; itemLabel: string };
   readItem?: { itemId: string; offset: number; page: number };
 };
 const item = z.object({
@@ -101,6 +99,8 @@ const carried = z.object({
 export function orderStatus(row: NpcTaskRow) {
   const book = row.order_record!;
   const label = row.proof?.kind === "item" ? row.proof.label : row.purpose;
+  if (!book.acceptedAt)
+    return `「${label}」は条件を示した段階です。注文としてはまだ引き受けておらず、用意も始めていません。`;
   if (book.receipt?.confirmation)
     return `「${label}」の注文は、注文主が持つ「${book.receipt.label}」を充てて済んでいます。`;
   if (book.receipt?.itemId)
@@ -120,14 +120,6 @@ export function orderStatus(row: NpcTaskRow) {
   return `「${label}」は受注済みです。用意できた記録はまだありません。`;
 }
 
-export function orderReport(row: NpcTaskRow) {
-  const production = row.order_record?.production;
-  const status = orderStatus(row);
-  return production?.itemId && production.method
-    ? `${status}\n記録には「${production.method}」とあります。`
-    : status;
-}
-
 function orderProgress(
   row: NpcTaskRow,
   note: string,
@@ -144,56 +136,55 @@ function orderProgress(
 
 // A raw world_command goes through the same bookkeeping as the order operations.
 export function bindOrderStep(
-  row: NpcTaskRow | undefined,
+  rows: NpcTaskRow[],
   input: z.infer<typeof PlayerPlayCommand>,
   self: unknown,
 ): Pick<Decision, "orderAction" | "task"> | undefined {
-  const proof = row?.proof;
-  if (
-    !row?.order_record ||
-    row.state !== "ready" ||
-    proof?.kind !== "item" ||
-    input.command !== "apply"
-  )
-    return;
+  if (input.command !== "apply") return;
   const action = input.action;
-  const make =
-    !row.order_record.production?.itemId &&
-    action.type === "generate" &&
-    "plans" in action &&
-    action.plans.find(
-      ({ operation: o }) =>
-        o.type === "create" &&
-        o.holder === row.actor_id &&
-        o.label === proof.label &&
-        (o.count ?? 1) >= (proof.count ?? 1),
-    );
-  const handoff =
-    action.type === "direct" &&
-    action.operations.find(
-      (o) =>
-        o.type === "move" &&
-        o.from === row.actor_id &&
-        o.to === proof.toId &&
-        o.item === row.order_record?.production?.itemId,
-    );
-  if (!make && !handoff) return;
-  // An omitted move count means the whole stack. Bind that count to the
-  // submitted move so the receipt proves how many left the NPC's hands.
-  if (handoff && handoff.type === "move" && handoff.count === undefined) {
-    const held = supplies
-      .safeParse(self)
-      .data?.belongings.items.find((i) => i.id === handoff.item);
-    if (held?.count !== undefined) handoff.count = held.count;
+  for (const row of rows) {
+    const proof = row.proof;
+    if (!row.order_record || row.state !== "ready" || proof?.kind !== "item")
+      continue;
+    const made = row.order_record.production?.itemId;
+    const make =
+      !made &&
+      action.type === "generate" &&
+      "plans" in action &&
+      action.plans.find(
+        ({ operation: o }) =>
+          o.type === "create" &&
+          o.holder === row.actor_id &&
+          o.label === proof.label &&
+          (o.count ?? 1) >= (proof.count ?? 1),
+      );
+    const handoff =
+      action.type === "direct" &&
+      action.operations.find(
+        (o) =>
+          o.type === "move" &&
+          o.from === row.actor_id &&
+          o.to === proof.toId &&
+          o.item === made,
+      );
+    if (!make && !handoff) continue;
+    // An omitted move count means the whole stack. Bind that count to the
+    // submitted move so the receipt proves how many left the NPC's hands.
+    if (handoff && handoff.type === "move" && handoff.count === undefined) {
+      const held = supplies
+        .safeParse(self)
+        .data?.belongings.items.find((i) => i.id === handoff.item);
+      if (held?.count !== undefined) handoff.count = held.count;
+    }
+    return {
+      orderAction: { kind: make ? "production" : "receipt" },
+      task: orderProgress(
+        row,
+        make ? make.text : "注文の現物を引き渡す",
+        make ? "ready" : "completed",
+      ),
+    };
   }
-  return {
-    orderAction: { kind: make ? "production" : "receipt" },
-    task: orderProgress(
-      row,
-      make ? make.text : "注文の現物を引き渡す",
-      make ? "ready" : "completed",
-    ),
-  };
 }
 const pass = (): Decision => ({
   action: { command: "end-turn" },
@@ -217,8 +208,7 @@ export function npcOperations(
   buyers: string[] = [],
   orders?: {
     actor: string;
-    selected?: NpcTaskRow | undefined;
-    recent: NpcTaskRow[];
+    rows: NpcTaskRow[];
     self: unknown;
     nearby: unknown;
     requests: OrderRequest[];
@@ -250,186 +240,195 @@ export function npcOperations(
   }
   if (!receiving) {
     if (orders?.requests.length) {
-      add(
-        "accept_order",
-        "相手が注文した品を用意して後で本人に渡すと引き受ける。自分で作る品にも、仕入れて渡す品にも使う。受諾の返答と注文の記帳を同時に確定する。条件を尋ねる、断る場合はcommunicate。",
-        z.object({
-          requestRef: z
-            .enum(orders.requests.map((r) => r.ref))
-            .describe("依頼を受けた相手の発言の参照番号"),
-          itemLabel: message.describe(
-            "注文で呼ばれた納品物の名前。仕上げ等の条件はtermsに書く。",
-          ),
-          count: z.int().positive().optional(),
-          terms: message.describe(
-            "相手と合意した材料、費用、仕上げ、受け渡しなどの条件",
-          ),
-          text: message.describe("相手に伝える本人の受諾の言葉"),
-          mode: mode.optional(),
-        }),
-        ({ requestRef, itemLabel, count, terms, text, mode }) => {
-          const request = orders.requests.find((r) => r.ref === requestRef)!;
-          return {
+      // 見積もりと受諾は、同じ注文の段階として同じ形で記帳する。
+      const place = (
+        kind: "accept" | "quote",
+        description: string,
+        terms: string,
+        words: string,
+      ) =>
+        add(
+          `${kind}_order`,
+          description,
+          z.object({
+            orders: z
+              .array(
+                z.object({
+                  requestRef: z
+                    .enum(orders.requests.map((r) => r.ref))
+                    .describe("依頼を受けた相手の発言の参照番号"),
+                  itemLabel: message.describe(
+                    "注文で呼ばれた納品物の名前。仕上げ等の条件はtermsに書く。",
+                  ),
+                  count: z.int().positive().optional(),
+                  terms: message.describe(terms),
+                }),
+              )
+              .min(1),
+            text: message.describe(words),
+            mode: mode.optional(),
+          }),
+          ({ orders: placed, text, mode }) => ({
             action: { command: "say", text, mode: mode ?? "voice" },
             endOnSuccess: true,
-            orderAction: { kind: "accept", request },
-            task: {
-              action: "create",
-              kind: "work",
-              purpose: `${itemLabel}を用意する`,
-              terms,
-              completion: "注文主が現物を受領する",
-              counterpartId: request.customerId,
-              proof: {
-                kind: "item",
-                toId: request.customerId,
-                label: itemLabel,
-                ...(count && { count }),
-              },
+            orderAction: {
+              kind,
+              orders: placed.map(({ requestRef, ...order }) => ({
+                request: orders.requests.find((r) => r.ref === requestRef)!,
+                ...order,
+              })),
             },
-          };
-        },
+          }),
+        );
+      place(
+        "accept",
+        "相手が注文した品を用意して後で本人に渡すと引き受ける。自分で作る品にも、仕入れて渡す品にも使う。受諾の返答と注文の記帳を同時に確定する。引き受ける注文が複数の相手や品に分かれていれば、ordersに一つずつ入れてまとめて引き受けられる。条件を尋ねる、断る場合はcommunicate。",
+        "相手と合意した材料、費用、仕上げ、受け渡しなどの条件",
+        "相手に伝える本人の受諾の言葉",
       );
-      add(
-        "quote_order",
+      place(
+        "quote",
         "記録にない品を頼まれた・尋ねられたときに、注文として引き受けられる条件を相手に示す。値段と届くまでの目安は本人が決める。用意できるかは引き受けた後の手配で決まるので、見込みとして伝える。相手が頼むと答えたらaccept_orderで引き受ける。",
-        z.object({
-          text: message.describe(
-            "相手に伝える本人の言葉。値段、届くまでの目安、受け渡しの条件を入れる。",
-          ),
-          mode: mode.optional(),
-        }),
-        ({ text, mode }) => ({
-          action: { command: "say", text, mode: mode ?? "voice" },
-          endOnSuccess: true,
-        }),
+        "相手に示す材料、費用、仕上げ、受け渡しなどの条件",
+        "相手に伝える本人の言葉。値段、届くまでの目安、受け渡しの条件を入れる。",
       );
     }
-    const selected = orders?.selected;
-    const proof = selected?.proof;
-    if (
-      orders &&
-      selected?.order_record &&
-      proof?.kind === "item" &&
-      selected.state === "ready"
-    ) {
-      const inventory = supplies.safeParse(orders.self).data?.belongings;
-      const apply = (action: WorldApplication) => ({
-        command: "apply",
-        action,
-        expectedSp: applicationSp(action),
-        dependencies: [],
+    const open = (orders?.rows ?? []).flatMap((row) =>
+      row.order_record && row.state === "ready" && row.proof?.kind === "item"
+        ? [{ row, proof: row.proof, made: row.order_record.production?.itemId }]
+        : [],
+    );
+    const inventory = supplies.safeParse(orders?.self).data?.belongings;
+    const apply = (action: WorldApplication) => ({
+      command: "apply",
+      action,
+      expectedSp: applicationSp(action),
+      dependencies: [],
+    });
+    // 注文の品と記録にない自分の品は、同じ物品生成として申請する。
+    const make = (
+      label: string,
+      count: number | undefined,
+      method: string,
+      materials: { id: string; count?: number | undefined }[] = [],
+      waitMinutes?: number,
+    ) =>
+      apply({
+        type: "generate",
+        ...(waitMinutes && { waitMinutes }),
+        plans: [
+          {
+            text: method,
+            materials,
+            operation: {
+              type: "create",
+              holder: orders!.actor,
+              label,
+              basis: method,
+              ...(count && { count }),
+            },
+          },
+        ],
       });
-      const made = selected.order_record.production?.itemId;
-      if (!made && inventory) {
-        const stock = inventory.storages.flatMap((store) =>
-          store.items.map((i) => ({ ...i, holder: store.id })),
-        );
-        add(
-          "craft_order",
-          "引き受けた品を実際に用意する。作るなら作り方、仕入れるなら仕入れ方をmethodに書く。用意できたかは判定で決まる。材料を使うなら手持ち・自分の保管先から選び、使わなければ空にする。保管先の材料は必要な個数を先に取り出す。",
-          z.object({
-            method: message,
-            materials: z.array(
-              z.object({ id: z.uuid(), count: z.int().positive().optional() }),
-            ),
-            waitMinutes: z
-              .int()
-              .positive()
-              .optional()
-              .describe("作る・届くのに時間がかかる場合の分数"),
-          }),
-          ({ method, materials, waitMinutes }) => {
-            const missing = materials.filter(
-              (m) =>
-                !inventory.items.some(
-                  (i) => i.id === m.id && (i.count ?? 1) >= (m.count ?? 1),
-                ),
+    const unmade = open.filter((o) => !o.made);
+    if (orders && inventory && unmade.length)
+      add(
+        "prepare_item",
+        "引き受けた注文の品を自分の手元に用意する。作るなら作り方、仕入れるなら仕入れ方をmethodに書く。用意できたかは判定で決まり、結果を見てから返事や次の操作を選べる。材料を使うなら手持ち・自分の保管先から選び、使わなければ空にする。保管先の材料は必要な個数を先に取り出す。",
+        z.object({
+          orderId: z.enum(unmade.map((o) => o.row.id)),
+          method: message,
+          materials: z.array(
+            z.object({ id: z.uuid(), count: z.int().positive().optional() }),
+          ),
+          waitMinutes: z
+            .int()
+            .positive()
+            .optional()
+            .describe("作る・届くのに時間がかかる場合の分数"),
+        }),
+        (v) => {
+          const order = unmade.find((o) => o.row.id === v.orderId)!;
+          const { label, count } = order.proof;
+          const held = (
+            items: z.infer<typeof item>[],
+            m: (typeof v.materials)[0],
+          ) =>
+            items.find(
+              (i) => i.id === m.id && (i.count ?? 1) >= (m.count ?? 1),
             );
-            const take = missing.map((m) => {
-              const source = stock.find(
-                (i) => i.id === m.id && (i.count ?? 1) >= (m.count ?? 1),
-              );
-              if (!source)
-                throw new Error("使える材料と数量を指定してください");
+          const take = v.materials
+            .filter((m) => !held(inventory.items, m))
+            .map((m) => {
+              const store = inventory.storages.find((s) => held(s.items, m));
+              if (!store) throw new Error("使える材料と数量を指定してください");
               return {
                 type: "move" as const,
                 item: m.id,
-                from: source.holder,
+                from: store.id,
                 to: orders.actor,
-                ...(source.count !== undefined && { count: m.count ?? 1 }),
-                basis: `${proof.label}の材料として取り出す`,
+                ...(held(store.items, m)!.count !== undefined && {
+                  count: m.count ?? 1,
+                }),
+                basis: `${label}の材料として取り出す`,
               };
             });
-            if (take.length)
-              return {
-                endOnSuccess: false,
-                task: orderProgress(selected, method),
-                action: apply({
+          return {
+            endOnSuccess: false,
+            ...(take.length && { task: orderProgress(order.row, v.method) }),
+            action: take.length
+              ? apply({
                   type: "direct",
-                  text: `${proof.label}の用意に使う材料を取り出す`,
+                  text: `${label}の用意に使う材料を取り出す`,
                   operations: take,
-                }),
-              };
-            return {
-              endOnSuccess: false,
-              action: apply({
-                type: "generate",
-                ...(waitMinutes && { waitMinutes }),
-                plans: [
-                  {
-                    text: method,
-                    materials,
-                    operation: {
-                      type: "create",
-                      holder: orders.actor,
-                      label: proof.label,
-                      basis: method,
-                      ...(proof.count && { count: proof.count }),
-                    },
-                  },
-                ],
-              }),
-            };
-          },
-        );
-      }
-      const finished = inventory?.items.find(
-        (i) => i.id === made && (i.count ?? 1) >= (proof.count ?? 1),
+                })
+              : make(label, count, v.method, v.materials, v.waitMinutes),
+          };
+        },
       );
-      if (finished && buyers.includes(proof.toId))
-        add(
-          "handoff_order",
-          "用意できた注文の現物を本人に差し出し、受領判断を求める。",
-          z.object({
-            text: message.describe(
-              "相手へ品を差し出す本人の言葉・身振り。受領は相手が決める。",
-            ),
-          }),
-          ({ text }) => ({
+    const finished = open.flatMap((o) => {
+      const item = inventory?.items.find(
+        (i) => i.id === o.made && (i.count ?? 1) >= (o.proof.count ?? 1),
+      );
+      return item && buyers.includes(o.proof.toId) ? [{ ...o, item }] : [];
+    });
+    if (finished.length)
+      add(
+        "handoff_order",
+        "用意できた注文の現物を本人に差し出し、受領判断を求める。",
+        z.object({
+          orderId: z.enum(finished.map((o) => o.row.id)),
+          text: message.describe(
+            "相手へ品を差し出す本人の言葉・身振り。受領は相手が決める。",
+          ),
+        }),
+        ({ orderId, text }) => {
+          const { row, proof, item } = finished.find(
+            (o) => o.row.id === orderId,
+          )!;
+          return {
             endOnSuccess: true,
             action: apply({
               type: "direct",
-              text: `${text}\n${orderStatus(selected)}`,
+              text: `${text}
+${orderStatus(row)}`,
               operations: [
                 {
                   type: "move",
-                  item: finished.id,
-                  from: orders.actor,
+                  item: item.id,
+                  from: row.actor_id,
                   to: proof.toId,
-                  ...(finished.count !== undefined && {
-                    count: proof.count ?? 1,
-                  }),
-                  basis: selected.terms ?? selected.purpose,
+                  ...(item.count !== undefined && { count: proof.count ?? 1 }),
+                  basis: row.terms ?? row.purpose,
                 },
               ],
             }),
-          }),
-        );
-    }
+          };
+        },
+      );
     // 注文主が自分の手元に持つ品を、本人の発言を根拠に注文へ充てる。
     const people = carried.safeParse(orders?.nearby).data?.subjects ?? [];
-    const settleable = (orders?.recent ?? []).flatMap((row) => {
+    const settleable = (orders?.rows ?? []).flatMap((row) => {
       const proof = row.proof;
       if (
         !row.order_record ||
@@ -481,33 +480,6 @@ export function npcOperations(
           };
         },
       );
-    if (orders?.recent.length) {
-      add(
-        "report_order",
-        "注文主から品の用意・受領を尋ねられたときに、確定記録を返す。一覧にない品を尋ねられたら注文主と品名で過去の記録を引く。",
-        z.union([
-          z.object({ orderId: z.enum(orders.recent.map((t) => t.id)) }),
-          z.object({ customerId: z.enum(buyers), itemLabel: message }),
-        ]),
-        (key) => {
-          const row =
-            "orderId" in key
-              ? orders.recent.find((t) => t.id === key.orderId)
-              : undefined;
-          return {
-            endOnSuccess: true,
-            ...(row && { orderRead: { id: row.id, version: row.version } }),
-            ...("itemLabel" in key && { orderLookup: key }),
-            action: {
-              command: "say",
-              text: row
-                ? orderReport(row)
-                : "その品名の用意・受領の記録を確認できませんでした。",
-            },
-          };
-        },
-      );
-    }
     if (earlier && !pending && recheck)
       add(
         "recheck_for_recipient",
@@ -529,8 +501,8 @@ export function npcOperations(
       add(
         "inspect_and_reply",
         earlier
-          ? "新しい相手か、追加の問いのために調べる。別の根拠が必要なら検索対象を変える。同じ資料を選んだ場合は、前に読めた範囲で新しい問いに答える。"
-          : "引き受けた確認を実行する。知りたいこと、調べる対象と、結果を伝える相手のIDを選ぶ。",
+          ? "新しい相手か、追加の問いのために、確定済みの記録を調べる。記録にまだない今の様子は分からない。別の根拠が必要なら検索対象を変える。同じ資料を選んだ場合は、前に読めた範囲で新しい問いに答える。"
+          : "引き受けた確認を、確定済みの記録を調べて実行する。記録にまだない今の様子は分からない。知りたいこと、調べる対象と、結果を伝える相手のIDを選ぶ。",
         task.extend({ recipient: z.enum(peers), query: inspectable }),
         (v) => {
           const prior =
@@ -720,7 +692,7 @@ export function npcOperations(
     if (peers.length)
       add(
         "examine",
-        "その場にある物、手持ちの品、同席者を自分の目で見て、記録にまだない今の様子を確かめる。分かることは判定で決まり、結果を見てから返事や次の操作を選べる。",
+        "今いる場所、道でつながる隣の場所、その場にある物、手持ちの品、同席者を自分の目で見て、そこに何があるかなど、記録にまだない今の様子を確かめる。分かることは判定で決まり、結果を見てから返事や次の操作を選べる。",
         z.object({
           targetId: z.uuid().describe("見る対象のID"),
           text: message.describe(
@@ -740,7 +712,6 @@ export function npcOperations(
           };
         },
       );
-    // 渡すと約束した自分の品が記録になければ、通常の物品生成の判定で手元に用意する。
     if (peers.length && orders)
       add(
         "bring_own_item",
@@ -750,33 +721,10 @@ export function npcOperations(
           count: z.int().positive().optional(),
           method: message.describe("品がどこにあり、どう手元へ持ってくるか"),
         }),
-        ({ itemLabel, count, method }) => {
-          const action: WorldApplication = {
-            type: "generate",
-            plans: [
-              {
-                text: method,
-                materials: [],
-                operation: {
-                  type: "create",
-                  holder: orders.actor,
-                  label: itemLabel,
-                  basis: method,
-                  ...(count && { count }),
-                },
-              },
-            ],
-          };
-          return {
-            action: {
-              command: "apply",
-              action,
-              expectedSp: applicationSp(action),
-              dependencies: [],
-            },
-            endOnSuccess: false,
-          };
-        },
+        ({ itemLabel, count, method }) => ({
+          action: make(itemLabel, count, method),
+          endOnSuccess: false,
+        }),
       );
     add(
       "pass_turn",
