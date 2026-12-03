@@ -943,9 +943,9 @@ test("個数つきの物品は一部を渡すと分かれ、渡した先の同�
   expect(
     (await summaries(worldId)).find((s) => s.subject === b)?.text,
   ).toContain(`- 矢 ×10〔${given.id}〕`);
-  // 個数のない物品と、持っている数を超える個数は拒否する。
+  // 持っている数を超える個数は拒否する。個数のない物品は1個とみなす。
   await expect(
-    apply(5, [{ type: "consume", id: bag, count: 1 }]),
+    apply(5, [{ type: "consume", id: bag, count: 2 }]),
   ).rejects.toThrow("個数");
   await expect(
     apply(5, [
@@ -964,7 +964,18 @@ test("個数つきの物品は一部を渡すと分かれ、渡した先の同�
   expect((await read(b)).items).toMatchObject([{ id: given.id, count: 1 }]);
   await apply(7, [{ type: "consume", id: given.id, count: 1 }]);
   expect((await read(b)).items).toEqual([]);
-  await apply(9, [{ type: "update", id: bag, count: 2 }]);
+  // 個数のない物品を1個渡すと、分けずに元の物品が移る。
+  for (const [at, from, to] of [
+    [8, a, b],
+    [9, b, a],
+  ] as const) {
+    await apply(at, [
+      { type: "move", item: bag, from, to, count: 1, basis: "渡した" },
+    ]);
+    expect((await read(to)).items).toMatchObject([{ id: bag }]);
+    expect((await read(from)).items).toEqual([]);
+  }
+  await apply(10, [{ type: "update", id: bag, count: 2 }]);
   expect((await read(a)).items).toMatchObject([
     { id: bag, label: "水袋", count: 2 },
   ]);

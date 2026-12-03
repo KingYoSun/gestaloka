@@ -264,7 +264,7 @@ export async function planBelongings(
     const node = await current(id);
     if (
       count === undefined ||
-      (node?.kind === "existence" && node.count === count)
+      (node?.kind === "existence" && (node.count ?? 1) === count)
     )
       return true;
     if (node?.kind !== "existence" || !node.count || count > node.count)

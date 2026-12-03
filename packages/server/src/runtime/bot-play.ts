@@ -10102,12 +10102,9 @@ export class BotPlay {
     let places: string[] | undefined;
     const currentPlaces = async () =>
       (places ??= await directPlaces(context, actor));
-    let supplies: string[] | undefined;
-    const supplyPlaces = async () =>
-      (supplies ??= await this.#supplyPlaces(context, actor));
     const readMaterial = async (id: string, preview = false) => {
       if (touched.has(id)) return;
-      if ((await supplyPlaces()).includes(id))
+      if ((await currentPlaces()).includes(id))
         return { id, label: (await context.node(id))!.text };
       const known = stock.get(id);
       if (known) return known;
@@ -10345,15 +10342,29 @@ export class BotPlay {
           !waitMinutes,
       );
       // 現在地に備わるものを本人が取り分けて持つだけなら、出目を使わずに成立させられる。
-      const supplied =
-        work && !waitMinutes && !explore && (await supplyPlaces()).length
-          ? fresh.map(
-              (p) =>
-                !!p.operations?.length &&
-                p.operations.every(
-                  (op) => op.type === "create" && op.holder === actor,
-                ),
-            )
+      const [supply] =
+        work && !waitMinutes && !explore
+          ? await this.#supplyPlaces(context, actor)
+          : [];
+      const supplied = supply
+        ? fresh.map(
+            (p) =>
+              !!p.operations?.length &&
+              p.operations.every(
+                (op) => op.type === "create" && op.holder === actor,
+              ),
+          )
+        : [];
+      // 取り分ける場所の説明は、検索と選別で落とさない。資料なので、確定の前提にはしない。
+      const supplyStates =
+        supply && supplied.some(Boolean)
+          ? (
+              await this.#placeStates(
+                this.store.context(context.worldId),
+                supply,
+                actor,
+              )
+            ).map(({ id }) => id)
           : [];
       const premise = (await this.construction.get(world)).initial_prompt;
       const targets = await Promise.all(
@@ -10574,13 +10585,15 @@ export class BotPlay {
               actor,
               participants,
               queries: fresh.flatMap((p) => judgmentQueries(p.text, p.changes)),
-              references: fresh.flatMap((p) => [
-                ...judgmentReferences(p.changes),
-                ...(p.materials ?? []).map(({ id }) => id),
-                ...(p.operations ?? []).flatMap((op) =>
-                  op.type === "learn" ? (op.consumeSkillIds ?? []) : [],
-                ),
-              ]),
+              references: fresh
+                .flatMap((p) => [
+                  ...judgmentReferences(p.changes),
+                  ...(p.materials ?? []).map(({ id }) => id),
+                  ...(p.operations ?? []).flatMap((op) =>
+                    op.type === "learn" ? (op.consumeSkillIds ?? []) : [],
+                  ),
+                ])
+                .concat(supplyStates),
               ...(observe
                 ? {
                     observed: {
@@ -10710,6 +10723,7 @@ export class BotPlay {
                 ...learnersOf([material[i]!]),
               ],
               requiredIds: new Set([
+                ...(supplied[i] ? supplyStates : []),
                 ...judgmentReferences(p.changes),
                 ...(p.materials ?? []).map(({ id }) => id),
                 ...(p.statusReview?.scripts ?? []),
@@ -11427,7 +11441,7 @@ export class BotPlay {
           const short: MaterialShortage[] = [];
           for (const [id, count] of required) {
             // 申請が状態などを付ける対象そのものと、現在地に備わるものは、材料に挙がっても消費しない。
-            if (touched.has(id) || (await supplyPlaces()).includes(id))
+            if (touched.has(id) || (await currentPlaces()).includes(id))
               continue;
             const item = await readMaterial(id);
             const available = item ? (item.count ?? 1) : 0;
@@ -11689,7 +11703,7 @@ export class BotPlay {
     );
   }
   // 本人が読める場所の説明。
-  async #placeText(context: WorldContext, place: string, actor: string) {
+  async #placeStates(context: WorldContext, place: string, actor: string) {
     const edges = await context.relations(
       place,
       "status",
@@ -11701,16 +11715,12 @@ export class BotPlay {
       },
     );
     const nodes = await context.nodes(edges.map((e) => e.target));
-    return edges
-      .flatMap((edge) => {
-        const node = nodes.get(edge.target);
-        return editableStatus(edge, node) &&
-          node &&
-          visibleTo(node, actor, true)
-          ? [node.text]
-          : [];
-      })
-      .join("\n");
+    return edges.flatMap((edge) => {
+      const node = nodes.get(edge.target);
+      return editableStatus(edge, node) && node && visibleTo(node, actor, true)
+        ? [node]
+        : [];
+    });
   }
   async #newStorages(context: WorldContext, changes: Change) {
     const ids = [
@@ -13992,7 +14002,11 @@ export class BotPlay {
                     derivedId(`use:${input.requestId}:${i}`),
                     {
                       label: item.text,
-                      description: await this.#placeText(context, op.id, actor),
+                      description: (
+                        await this.#placeStates(context, op.id, actor)
+                      )
+                        .map(({ text }) => text)
+                        .join("\n"),
                       place: true,
                     },
                     needs,
