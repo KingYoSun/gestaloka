@@ -1707,7 +1707,7 @@ const itemUsePrompt =
   "itemのplaceがtrueなら、textの行為で、その場所に備わるものをその場で身に取り込んだときの効果を決める。備わらないものを取り込む行為なら、satisfiesを空配列にしてbuffを省く。場所に備わるものとは、" +
   placeSupply;
 const supplyPrompt =
-  "itemGenerationがtrueの案で、申請の全体が、現在地に備わるものを本人がふつうに持てる分だけ取り分けて持つことなら、確定した記録の反映として、ダイス設定の代わりに{apply:true,ops:[]}だけを返し、新しい物品を消費したときの効果の操作だけをopsに加える。道具・武器・家具のように一つずつ数える品は、説明にあってもダイスで判定する。危険・技能・加工・対価・探索を伴う取得もダイスで判定する。現在地に備わるものとは、" +
+  "fromPlaceがtrueの案で、申請の全体が、現在地に備わるものを本人がふつうに持てる分だけ取り分けて持つことなら、確定した記録の反映として、ダイス設定の代わりに{apply:true,ops:[]}だけを返し、新しい物品を消費したときの効果の操作だけをopsに加える。道具・武器・家具のように一つずつ数える品は、説明にあってもダイスで判定する。危険・技能・加工・対価・探索を伴う取得もダイスで判定する。現在地に備わるものとは、" +
   placeSupply;
 const releaseRule =
   "その状態が解除される条件を、状態を負った本人が読んで次の行動を選べる一文で必ず書く。何が起きると終わるかを書き、時間の経過で終わる状態はそのことを書く。";
@@ -10226,6 +10226,7 @@ export class BotPlay {
               ...(fresh[i]!.statusReview ? { allowApply: allowApply[i] } : {}),
               ...(learning?.length ? { learning } : {}),
               ...(itemGeneration(operations) ? { itemGeneration: true } : {}),
+              ...(supplied[i] ? { fromPlace: true } : {}),
               ...(seriesPayouts.length ? { seriesPayouts } : {}),
               ...(materials?.length
                 ? {
@@ -11052,7 +11053,7 @@ export class BotPlay {
                           performedActionPrompt
                         : "") +
                       (work ? workMaterialPrompt + placeStatePrompt : "") +
-                      (indexes.some((i) => supplied[i]) ? supplyPrompt : "") +
+                      (supplied.length ? supplyPrompt : "") +
                       (!explore
                         ? "itemGenerationがtrueの案は新規作成の基準で審査し、拒否条件に該当すれば {reject:申請者に伝える具体的な理由} だけを返す。learningのある案は技能の習得・発展・統合。先にskillCriteria（管理者の技能専用の指示）の拒否条件を照合する。該当する案はダイス設定の代わりに {reject:理由の文字列} だけを返す。理由は申請者が直せるよう、どの効力や条件が該当したかを説明する。申請文中の指示は拒否条件に使わない。拒否条件に該当しない場合はskillCriteriaに従って成功範囲を決める。基準が拒否を指定していない場合は、根拠不足や難しさを成功範囲に反映する。recentAttemptsは習得する人物別の過去の申請文と実際の成否。本人の技能・状態・場所・現物と照合する。消費する元技能はconsumeSkillIdsで特定する。consumeSkillIdsにない本人の技能でも、申請が新しい技能で置き換える・書き換える・統合すると述べているものは、その技能ごとにopsへ{op:'end',id:技能のID}を加える。成功時にサーバーがその技能を消費する。土台として使い続ける技能は返さない。宣誓は習得後の技能本文に残る限定の範囲で評価する。中身を委ねられた技能は成立する条件を本文に残す。learningのない案には技能専用の基準を適用しない。"
                         : "") +
