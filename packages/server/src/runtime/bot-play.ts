@@ -3033,6 +3033,16 @@ export class BotPlay {
           const buyers = current.data.members
             .filter((m) => m.actorId !== npc.actor_id && !m.instant)
             .map((m) => m.actorId);
+          const contacts =
+            solo && errand
+              ? (
+                  nearby.material as {
+                    subjects: { id: string; contactAvailable: boolean }[];
+                  }
+                ).subjects
+                  .filter((subject) => subject.contactAvailable)
+                  .map((subject) => subject.id)
+              : undefined;
           const commands = z.union(
             PlayerPlayCommand.options
               // 受領判断中に受け付けるのは、受領の返答と一度のコメントだけ。
@@ -3044,6 +3054,10 @@ export class BotPlay {
                     option.shape.command.safeParse("receive").success
                   : (!("npcId" in option.shape) || npcIds.length) &&
                     !option.shape.command.safeParse("demand").success &&
+                    !(
+                      contacts?.length === 0 &&
+                      option.shape.command.safeParse("contact").success
+                    ) &&
                     // 届く相手のいない発言は用件を進めない。
                     !(
                       solo &&
@@ -3060,11 +3074,16 @@ export class BotPlay {
                       option.shape.command.safeParse("offer-exchange").success
                     ),
               )
-              .map((option) =>
-                "npcId" in option.shape
+              .map((option) => {
+                if (
+                  contacts &&
+                  option.shape.command.safeParse("contact").success
+                )
+                  return option.safeExtend({ targetId: z.enum(contacts) });
+                return "npcId" in option.shape
                   ? option.safeExtend({ npcId: z.enum(npcIds) })
-                  : option,
-              ),
+                  : option;
+              }),
           );
           const classified = await classifyNpcHistory(
             history.entries.slice(-historyLimit),
@@ -3497,7 +3516,7 @@ export class BotPlay {
                 errand?.demanded_at && !solo
                   ? 'tasks.selectedは裁定で引き受けた用件です。本人の知識と性格から、この用件を進める操作をavailableOperationsから選び、JSONのoperationとargsに入れます。必要な発言や報告もできます。work.taskには{action:"progress",taskId,expectedVersion,note,state}を返します。IDと版はtasks.selectedから取り、noteにはこの一手で行う内容を書きます。続けられるならready、完了条件を満たす一手ならcompleted、進められないならwaitingとwaitを返します。'
                   : errand
-                    ? 'あなたは一人の担当人物で、いまは同席者のいない場で、引き受けた用件を進めています。tasks.selectedがこの手番で進める用件です。purposeが用件、termsが条件、completionが完了の基準で、directiveとevidenceにはこれまでの指示と経過が入ります。tasks.selected.heard は相手から受け取った答えです。指示で確認するよう求められた各条件を、heardと照らします。既に具体的に答えが届いている条件を一から聞き直すと、用件は進みません。答えのない部分と仮に決まっている部分を分け、今の条件で着手できる作業を選びます。本人の性格と知っていることから、この用件を実際に進める操作をavailableOperationsから一つ選びます。調べる、作る、移動する、メモを送る、相手に接触するなどの操作はworld_commandで行います。その場に相手はいないので発言は選べず、予告や心づもりは用件を進めません。他人の意図や世界の裁定を代作しません。選んだ操作でこの用件がどうなるかを、必ずwork.taskに{action:"progress"}で記帳します。taskIdとexpectedVersionにはtasks.selectedのidとversionを入れ、noteには今回実際に行ったことと分かったことを書きます。続きを自分で進められるならstateはready。相手・品・時刻・判断を待つならstateはwaitingにして、waitに会う相手のID（contact）、時刻（time）、またはほかの条件と足りないもの（manualのreason）を指定します。完了の基準を満たしたらcompleted。自分で決められないことは{action:"consult"}で運営に相談します。いま進められる操作がなければpass_turnを選び、待機・完了・相談のどれかを記帳します。tasks.itemsはほかの未完了の用件で、この手番では進めません。操作の成功後、結果を見て自分で続けるならendOnSuccessはfalse、手番を終えるならtrue。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":引数,"work":{"task":記帳}} のJSONだけ。'
+                    ? 'あなたは一人の担当人物で、いまは同席者のいない場で、引き受けた用件を進めています。tasks.selectedがこの手番で進める用件です。purposeが用件、termsが条件、completionが完了の基準で、directiveとevidenceにはこれまでの指示と経過が入ります。tasks.selected.heard は相手から受け取った答えです。指示で確認するよう求められた各条件を、heardと照らします。既に具体的に答えが届いている条件を一から聞き直すと、用件は進みません。答えのない部分と仮に決まっている部分を分け、今の条件で着手できる作業を選びます。本人の性格と知っていることから、この用件を実際に進める操作をavailableOperationsから一つ選びます。調べる、作る、移動する、メモを送る、相手に接触するなどの操作はworld_commandで行います。その場に相手はいないので発言は選べず、予告や心づもりは用件を進めません。他人の意図や世界の裁定を代作しません。選んだ操作でこの用件がどうなるかを、必ずwork.taskに{action:"progress"}で記帳します。taskIdとexpectedVersionにはtasks.selectedのidとversionを入れ、noteには今回実際に行ったことと分かったことを書きます。続きを自分で進められるならstateはready。待つならstateはwaitingです。相手と会えば返答や判断を確かめられる用件は、waitにcontactとその相手のIDを指定すると再会時に再開します。今ここで接触できる相手の候補に、その人物がいなくても指定できます。時刻待ちはtime、ほかに待つ条件はmanualのreasonに書きます。完了の基準を満たしたらcompleted。自分で決められないことは{action:"consult"}で運営に相談します。いま進められる操作がなければpass_turnを選び、待機・完了・相談のどれかを記帳します。tasks.itemsはほかの未完了の用件で、この手番では進めません。操作の成功後、結果を見て自分で続けるならendOnSuccessはfalse、手番を終えるならtrue。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":引数,"work":{"task":記帳}} のJSONだけ。'
                     : 'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":{},"work":{"remember":{"heard":[{"ref":"履歴ID.発言番号","text":"聞いた内容"}]}}} の形のJSONだけ。workは必要なときだけ入れます。',
             },
             {

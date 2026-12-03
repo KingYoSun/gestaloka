@@ -58,7 +58,7 @@ flowchart TD
     onset["本人の手番終了時に欲求が発生"] --> wake
     supplies["回復の手掛かりを待つ本人に品が届くか、同席者が増える"] --> ready
     receipt["受領の結果・品の到着"] --> ready["待機中のタスクを実行可能にする"]
-    met["待つ相手との同席"] --> ready
+    met["待つ相手との同席"] --> note["接触待ちの用件は直前の進捗メモを再会の記録に残す"] --> ready
     ready --> wake
     time["タスクの指定時刻"] --> release["実行権を返すときに次の予定へ入れる"]
     wake --> due["巡回が期限の来た人物を最大32人読む"]
@@ -74,7 +74,7 @@ flowchart TD
 | 本人宛ての受領依頼           | 依頼の宛先を起こす。[受領依頼](../packages/server/src/runtime/play-applications.ts#L242)                                                                                                                                                                                     |
 | 受領の結果                   | その依頼の受領を待つタスクを実行可能にして、持ち主を起こす。注文の受領なら注文の記録に結果を書き、現物が渡っていれば完了にする。[手番内の受領](../packages/server/src/runtime/bot-play.ts#L6082)・[時間差の受領](../packages/server/src/runtime/play-applications.ts#L304)   |
 | 品の到着                     | 到着を待つタスクを実行可能にして、注文の記録に用意の結果を書く。[到着](../packages/server/src/runtime/bot-play.ts#L6944)                                                                                                                                                     |
-| 待つ相手との同席             | 同席が変わったセッションで、接触を待つタスクのうち相手が同席しているものを実行可能にする。セッションの `wakeRevision` も進む。[同席の反映](../packages/server/src/runtime/bot-play.ts#L4853)・[再開](../packages/server/src/runtime/npc-orchestrator.ts#L394)                |
+| 待つ相手との同席             | 待つ相手が同席すると用件を再開し、直前の進捗メモがあれば再会の記録に残す。セッションの `wakeRevision` も進む。[同席の反映](../packages/server/src/runtime/bot-play.ts#L5367)・[再開](../packages/server/src/runtime/npc-orchestrator.ts#L471)                                |
 | 本人の欲求                   | 手番の終わりに欲求が発生したら、本人の回復の用件を再開して起こす。導入時は欲求のある世界の担当NPCを一度起こし、すでに発生している状態も共有グラフで確かめる。                                                                                                                |
 | 運営のタスク登録・回答       | 登録・進行したタスクの持ち主を起こす。相談に回答すると、その相談を待つ元のタスクが実行可能になる。[運営の操作](../packages/server/src/runtime/npc-orchestrator.ts#L549)                                                                                                      |
 | 担当の切り替え・指針の改訂   | 担当を `server` にした人物と、行動指針を改訂した人物を起こす。[担当](../packages/server/src/http/operations.ts#L1183)・[指針](../packages/server/src/runtime/npc-orchestrator.ts#L785)                                                                                       |
@@ -132,7 +132,7 @@ flowchart TD
     receiptEvidence --> recent
     checked -->|ない| recent
     kind -->|回復の用件が実行可能| recovery["手持ち・現在地・既知の道・同席者と照らす"] --> recent
-    errand --> recent
+    errand --> contacts["単独作業の接触先を周囲で接触可能な人物に絞る"] --> recent
     receiving --> recent
     recent["本人の操作と、時間差受領の送信者・本文の冒頭"] --> evidence["選択中の用件の記憶と、この手番で本人に届いた発言の参照を添える"]
     evidence --> choice["一手と必要な記帳を選ぶ"]
@@ -179,7 +179,7 @@ flowchart TD
 | `examine`                         | 同席者がいる                                                                 | 対象と見方を指定して、`observe` で未知の情報を確かめる。ダイスで判定し、SPは使わない。対象にできるのは、現在地、同じ場所にある物、現在地が持つ物、道でつながる隣の場所など（[ADR-123](adr/ADR-123-observe-held-and-adjacent.md)）。判定で分かったことを同じ手番の次の判断で読める。既知の情報は `inspect_and_reply` で検索する。                                                     |
 | `read_item_text`                  | 切り詰めた本文を持つ品がある                                                 | 世界は変えず、続きを読んで選び直す。                                                                                                                                                                                                                                                                                                                                                 |
 | `return_home`                     | 帰るかを判断する手番（§3）                                                   | 本人の所在を `status.home` の場所へ移す `direct` の `locate` を申請して手番を終える。残るなら `pass_turn`。                                                                                                                                                                                                                                                                          |
-| `world_command`                   | 常に選べる                                                                   | プレイ操作を直接指定する。申請の必要SPはサーバーが計算して入れ、NPCには書かせない。受領判断中は受領の返答と一度のコメントだけ。                                                                                                                                                                                                                                                      |
+| `world_command`                   | 常に選べる                                                                   | プレイ操作を直接指定する。申請の必要SPはサーバーが計算して入れ、NPCには書かせない。受領判断中は受領の返答と一度のコメントだけ。単独で用件を進めるとき、`contact` の相手は周囲の検索で `contactAvailable` の人物から選ぶ。候補がいなければ接触操作を外す。再会を待つ相手は用件で指定できる。                                                                                          |
 
 操作の一覧とモデルへ示す引数の形、応答の読み取りは同じ表から作る。どの操作もプレイ操作の形に直し、通常の検証を通す。[操作の表](../packages/server/src/runtime/npc-work.ts#L192)・[応答の読み取り](../packages/server/src/runtime/bot-play.ts#L3059)
 
