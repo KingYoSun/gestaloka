@@ -2141,6 +2141,8 @@ test.each(["同席", "単独", "担当NPCのみ"])(
   async (scene) => {
     const f = await fixture(scene === "担当NPCのみ" ? 3 : 2);
     const [requester, targetId] = f.actors as [string, string];
+    const finding =
+      "橋の西側が水に浸かっていた。本人に知らせるため再会を待つ。";
     await f.send(0, { command: "contact", targetId });
     if (scene === "担当NPCのみ") {
       await f.move(2, f.place);
@@ -2187,6 +2189,8 @@ test.each(["同席", "単独", "担当NPCのみ"])(
         const { tasks, availableOperations } = JSON.parse(
           String(messages[1]!.content),
         );
+        if (scene === "単独")
+          expect(tasks.instruction).toContain("work.task.note");
         expect(tasks.selected.purpose).toBe("橋について報告する");
         if (scene === "単独")
           expect(availableOperations).not.toContainEqual(
@@ -2202,7 +2206,7 @@ test.each(["同席", "単独", "担当NPCのみ"])(
               expectedVersion: tasks.selected.version,
               state: "waiting",
               wait: { kind: "contact", id: requester },
-              note: "報告する相手との再会を待つ",
+              note: finding,
             },
           },
         });
@@ -2237,7 +2241,12 @@ test.each(["同席", "単独", "担当NPCのみ"])(
     const report = "今朝見たとき、橋の西側は水に浸かっていました。";
     f.calls.mockImplementationOnce(async (id, role, messages) => {
       expect(role).toBe("world-server-npc");
-      const { tasks } = JSON.parse(String(messages[1]!.content));
+      const { tasks, privateMemory } = JSON.parse(String(messages[1]!.content));
+      expect(
+        privateMemory.items.some(
+          (entry: { text: string }) => entry.text === finding,
+        ),
+      ).toBe(scene === "単独");
       expect(tasks.selected.purpose).toBe("橋について報告する");
       return answer(id, {
         operation: "communicate",
@@ -28477,6 +28486,7 @@ test("単独作業中のNPCは、進行を添えた照会の後も同じタス�
   await access.botPlay.tickNpcs(f.world);
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
     const { tasks } = JSON.parse(String(messages[1]!.content));
+    expect(tasks.instruction).toBeUndefined();
     return answer(id, {
       command: "blueprint-templates",
       work: {

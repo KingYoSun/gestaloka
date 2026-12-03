@@ -132,7 +132,8 @@ flowchart TD
     receiptEvidence --> recent
     checked -->|ない| recent
     kind -->|回復の用件が実行可能| recovery["手持ち・現在地・既知の道・同席者と照らす"] --> recent
-    errand --> recent
+    errand -->|指定相手への報告が完了条件| reportMemory["調査結果の記帳と報告先との接触待ちを判断"] --> recent
+    errand -->|ほかの用件| recent
     receiving --> recent
     recent["本人の操作と、時間差受領の送信者・本文の冒頭"] --> evidence["選択中の用件の記憶と、この手番で本人に届いた発言の参照を添える"]
     evidence --> choice["一手と必要な記帳を選ぶ"]
@@ -141,6 +142,7 @@ flowchart TD
     recall --> chosen
     item --> chosen
     choice -->|examine| observe["observe でその場を観察"] --> chosen
+    choice -->|後日の確認を引き受ける発言| promise["目的と報告先を用件に記す"] --> chosen
     choice --> chosen["選んだ操作"]
 ```
 
@@ -158,6 +160,7 @@ flowchart TD
 | 用件について聞いたこと（`tasks.selected.heard`・`taskStatements`） | 選択中の用件に結び付く記憶の現在版を1件読む。同じ項目は `privateMemory` から外す。                                                                                                  | 受領判断中を除き、この手番で本人に届いた発言の参照から、新しく記帳する内容を選べる。単独作業も同じ記憶を読む。[ADR-127](adr/ADR-127-npc-task-conversation-memory.md)                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | 注文（`orders`・`customerStatements`）                             | 同席する相手ごとに新しい順に8件までの注文と確定記録の要約、今回届いた相手の発言の参照番号。                                                                                         | それより前の注文は入力に入れない。[注文の読み取り](../packages/server/src/runtime/npc-orchestrator.ts#L343)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | 確認依頼（`task`・`completedWork`）                                | 相手のために引き受けた確認（`bot_npc.memory` の `pending`）と、報告済みの確認（`completed`）。相手が同席しているときだけ渡す。                                                      | 報告の前に、読んだときから見える範囲が変わっていないかを照合する。変わっていなければ、読んだ資料を添えて報告を選ばせる。変わっていれば読んだ資料を渡さず、報告の代わりに再確認を選ばせる（確認の後、報告の前に相手が去って戻った場合など）。報告後に見える範囲が変わったか、相手が再依頼したときも再確認を選べる。変化（`changes`）には変わった項目だけを入れ、一覧は資料自体が一覧でも削除・追加した項目だけを渡す。本人が場面の履歴で見た確定による項目は変化に数えない。[確認依頼](../packages/server/src/runtime/bot-play.ts#L2917)・[比較](../packages/server/src/runtime/bot-play.ts#L2302) |
+| 後日の対面報告（`work.task`・`work.remember`）                     | 後で調べて本人に知らせると引き受けたときは、発言に調査目的・報告先・完了条件を添え、着手できる用件を作る。その場で答えた質問や未受諾の相談では作らない。                            | 単独作業で選んだ用件の `proof.kind` が `report` なら、報告先との接触待ちを選び、進捗に調査結果と根拠を書く。手番終了が成立したら、明示した記憶がない場合はこの進捗を本人の記憶帳にも残す。通常手番で選択中の用件の報告先が同席したら、記憶を使った発言と完了の進捗を同じ応答に添える形を示す。サーバーは発言が指定相手に届いたことを照合する。                                                                                                                                                                                                                                                    |
 | 売買・メモ                                                         | 成立済みの交換、本人が参加しているメモ。                                                                                                                                            | メモは新しい順に1手番の字数の上限まで。[メモ](../packages/server/src/runtime/bot-play.ts#L3355)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | 受領（`status.receiving`）                                         | 同席の受領の宛先・期限・本人が判断する番か。当事者には本文、内容の要約（`preview`）、変更内容。受領を読むほかの経路と同じ形である（[ADR-117](adr/ADR-117-receipt-resolution.md)）。 | 同席の受領があるとき                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
@@ -204,6 +207,7 @@ flowchart TD
     check -->|同じ| source["発言の参照と記憶の版を照合"]
     source --> rules["通常のプレイ操作として検証・確定"]
     rules --> book["同じトランザクションでタスク・記憶帳・注文の記録を更新"]
+    book -->|単独で対面報告を待つ手番の終了| findings["進捗の見立てを既存の記憶帳に保存"] --> outcome
     book --> outcome["実行記録に結果を書く"]
     outcome --> events["待機条件に応じて次の出来事を待つ"]
     outcome --> need["次の実行で本人の欲求を照合"]
