@@ -650,6 +650,28 @@ ${orderStatus(row)}`,
           passTo: (v as { passTurnTo?: string }).passTurnTo,
         }),
       );
+    if (!pending)
+      add(
+        "call_out",
+        "その場にいるのに同席者にいない人や動物（店の人、通りがかりの住民など）に声をかけて、この場に呼び込む。話す・取引するには、先に呼び込んで同席者にする。呼び込みは判定され、SPを1使う。",
+        z.object({
+          text: message.describe("相手への声かけ"),
+          mode,
+          callees: z
+            .array(message)
+            .min(1)
+            .describe("呼び込む相手。見た目や役目で短く書く。"),
+        }),
+        (v) => ({
+          action: {
+            command: "say",
+            text: v.text,
+            mode: v.mode,
+            instantNpcs: v.callees,
+          },
+          endOnSuccess: false,
+        }),
+      );
     if (peers.length)
       add(
         "oppose_person",
