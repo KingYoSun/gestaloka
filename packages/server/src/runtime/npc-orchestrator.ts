@@ -350,7 +350,7 @@ export class NpcOrchestrator {
       await db.query<NpcTaskRow>(
         `SELECT t.* FROM unnest($3::uuid[]) AS c(id) CROSS JOIN LATERAL (
          SELECT * FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND counterpart_id=c.id AND order_record IS NOT NULL
-         ORDER BY coalesce(order_record->>'acceptedAt',order_record->>'quotedAt') DESC,id LIMIT 4
+         ORDER BY coalesce(order_record->>'acceptedAt',order_record->>'quotedAt') DESC,id LIMIT 8
        ) t`,
         [scope.world_id, scope.actor_id, customers],
       )
