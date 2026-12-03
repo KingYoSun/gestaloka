@@ -4824,6 +4824,35 @@ export interface paths {
                                 /** Format: date-time */
                                 resetsAt?: string;
                             };
+                        } | {
+                            /** Format: uuid */
+                            requestId: string;
+                            /** @enum {string} */
+                            state: "receiving" | "accepted" | "rejected" | "expired" | "cancelled";
+                            receiptResult?: {
+                                /** Format: uuid */
+                                applicationId: string;
+                                /** @enum {string} */
+                                outcome: "accepted" | "rejected" | "expired" | "cancelled";
+                                turn: number;
+                                /** Format: date-time */
+                                at: string;
+                                message: string;
+                                observation?: {
+                                    /** Format: uuid */
+                                    id: string;
+                                    text: string;
+                                    /** Format: date-time */
+                                    at: string;
+                                };
+                                code?: string;
+                                rejectedBy?: {
+                                    /** Format: uuid */
+                                    actorId: string;
+                                    name: string;
+                                };
+                                unanswered?: string[];
+                            };
                         };
                     };
                 };

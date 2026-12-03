@@ -407,7 +407,7 @@ export class WorldAccess {
       >,
     );
   }
-  async skillRequestResult(
+  async playRequestResult(
     subject: string,
     id: string,
     requestId: string,
@@ -418,18 +418,13 @@ export class WorldAccess {
       actorId ??
       (
         await this.pool.query<{ actor_id: string }>(
-          "SELECT actor_id FROM bot_request WHERE id=$1 AND world_id=$2 AND user_id=$3 AND skill_request",
+          "SELECT actor_id FROM bot_request WHERE id=$1 AND world_id=$2 AND user_id=$3",
           [requestId, id, subject],
         )
       ).rows[0]?.actor_id;
     if (!requestedActor) return;
     await this.authorize(subject, id, "player", this.pool, requestedActor);
-    return this.botPlay.skillRequestResult(
-      id,
-      requestedActor,
-      subject,
-      requestId,
-    );
+    return this.botPlay.requestResult(id, requestedActor, subject, requestId);
   }
 
   async botQuote(

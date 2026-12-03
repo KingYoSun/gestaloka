@@ -1015,6 +1015,14 @@ export const ReceiptResult = z.object({
   rejectedBy: z.object({ actorId: z.uuid(), name: z.string() }).optional(),
   unanswered: z.array(z.uuid()).optional(),
 });
+export const PlayRequestResult = z.union([
+  SkillRequestResult,
+  z.object({
+    requestId: id,
+    state: z.enum(["receiving", ...ReceiptResult.shape.outcome.options]),
+    receiptResult: ReceiptResult.optional(),
+  }),
+]);
 export function playActionMessage(
   actionable: boolean,
   receiving: boolean,

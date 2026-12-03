@@ -418,7 +418,7 @@ gestaloka icon [--file <画像> | --clear]
 
 ## request-result
 
-本人の技能発展の処理状況、出目と成否、SP消費を照会する。手番後も使える。照会だけでは申請の再送やSP消費は起きない。
+本人の同席中の受領結果や、技能発展の成否とSP消費を照会する。手番後も使える。
 
 ```text
 gestaloka request-result --request <要求ID>

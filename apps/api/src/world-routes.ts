@@ -12,7 +12,7 @@ import {
   PlayerPlayCommand,
   PlayQuote,
   PlayResponse,
-  SkillRequestResult,
+  PlayRequestResult,
   SpectatingView,
   InventoryContents,
   InventoryContentsQuery,
@@ -725,12 +725,12 @@ export async function worldRoutes(
       schema: {
         params: ResourceId.extend({ requestId: z.uuid() }),
         querystring: ActorQuery,
-        response: { 200: SkillRequestResult, ...errors },
+        response: { 200: PlayRequestResult, ...errors },
       },
     },
     async (request) => {
       try {
-        const result = await service().skillRequestResult(
+        const result = await service().playRequestResult(
           await subject(request),
           request.params.id,
           request.params.requestId,
@@ -752,7 +752,7 @@ export async function worldRoutes(
       throw new AccessError(
         404,
         "SKILL_REQUEST_NOT_FOUND",
-        "照会できる技能発展の申請が見つかりません",
+        "照会できる申請が見つかりません",
       );
     },
   );
