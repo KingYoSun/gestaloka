@@ -34186,7 +34186,10 @@ test("担当NPCは以前から残る二つの欲求を一つの用件で扱い�
   expect(resumed).toBe(job);
 });
 
-test("担当NPCだけの場では回復する本人へ手番を渡し、手段のない本人は同席者が増えるまで待つ", async () => {
+test.each([
+  { name: "手段のない本人は同席者が増えるまで待つ", speak: false },
+  { name: "話しかけられた同席者は判断して応じる", speak: true },
+])("担当NPCだけの場では回復する本人へ手番が届き、$name", async ({ speak }) => {
   const f = await serverNpcScene();
   const play = access.botPlay,
     db = isolated.databases.postgres;
@@ -34224,13 +34227,32 @@ test("担当NPCだけの場では回復する本人へ手番を渡し、手段�
     { players: access.players },
   );
   const calls: string[] = [];
+  const line = "空腹で困っています。食べ物を5ゲスタで譲ってください";
   f.calls.mockImplementation(async (id, _role, messages) => {
     const input = JSON.parse(String(messages[1]!.content));
-    calls.push(input.actorId);
-    return answer(id, { operation: "pass_turn", args: {} });
+    calls.push(
+      input.actorId === f.peer &&
+        JSON.stringify(input.sinceLastTurn).includes(line)
+        ? "heard"
+        : input.actorId,
+    );
+    return answer(
+      id,
+      speak && input.actorId === f.npc
+        ? {
+            operation: "communicate",
+            args: { mode: "voice", text: line, endOnSuccess: true },
+          }
+        : { operation: "pass_turn", args: {} },
+    );
   });
   for (let i = 0; i < 6; i++) await play.tickNpcs(f.world);
-  expect(calls).toEqual([f.npc]);
+  // 同席者は前回の手番の記録がまだないので、最初の手番だけは判断する。
+  if (speak) {
+    expect(calls.slice(0, 3)).toEqual([f.peer, f.npc, "heard"]);
+    return;
+  }
+  expect(calls).toEqual([f.peer, f.npc]);
   const waiting = async () =>
     (
       await db.query(
