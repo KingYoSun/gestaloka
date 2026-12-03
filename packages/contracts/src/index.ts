@@ -62,6 +62,7 @@ export {
   PlaySearch,
   PlayResponse,
   SkillRequestResult,
+  PlayRequestResult,
   SpectatingView,
   BelongingOp,
   LocationOp,

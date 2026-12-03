@@ -16,7 +16,7 @@ import {
   PlayerDeviceCode,
   PlayerPlayCommand,
   PlayQuote,
-  SkillRequestResult,
+  PlayRequestResult,
   WorldApplication,
   applicationSp,
   PlayerDeviceStatus,
@@ -1050,7 +1050,7 @@ async function run() {
   }
   if (command === "request-result") {
     const id = z.uuid().parse(values.request);
-    return SkillRequestResult.parse(
+    return PlayRequestResult.parse(
       await http(
         profile,
         `/api/worlds/${profile.worldId}/session/requests/${id}`,
