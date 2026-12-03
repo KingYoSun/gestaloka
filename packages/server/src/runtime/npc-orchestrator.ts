@@ -471,6 +471,8 @@ export class NpcOrchestrator {
     const { rows } = await db.query<{ actor_id: string }>(
       `UPDATE npc_task SET state='ready',version=version+1,wait=NULL,next_at=NULL,
          evidence=jsonb_build_object('kind','contact','id',wait->>'id','sessionId',$3::text)
+           || CASE WHEN wait->>'kind'='contact' AND evidence->>'note' IS NOT NULL
+                   THEN jsonb_build_object('note',evidence->>'note') ELSE '{}'::jsonb END
        WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND state='waiting'
          AND ((wait->>'kind'='contact' AND wait->>'id'=ANY(($2::uuid[])::text[]))
            OR (recovery AND wait->>'kind' IN ('manual','time'))) RETURNING actor_id`,
