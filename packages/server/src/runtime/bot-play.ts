@@ -2877,7 +2877,8 @@ export class BotPlay {
       home && !(await directPlaces(context, actor_id)).includes(home.id)
         ? home
         : undefined;
-    // 担当NPCだけの場で、回復の用件がある同席者へ手番が届くようにする。
+    // 担当NPCだけの場で、回復の用件がある同席者へ手番が届き、その働きかけに応じられるようにする。
+    // 前回の手番から何も届いていなければ、下の判定で判断を求めずに手番を渡す。
     const otherRecovery =
       !external &&
       !solo &&
@@ -2935,14 +2936,6 @@ export class BotPlay {
         };
         let choice: NpcChoice | undefined;
         try {
-          if (otherRecovery) {
-            await this.#submitNpc(
-              npc,
-              { command: "end-turn", requestId },
-              { ...guard, memory: {}, endOnSuccess: false, orchestration },
-            );
-            return;
-          }
           // 手番の回数を使わない操作も含め、1手番の操作数を上限で止める。
           if (
             recent.length >= status.callsLimit &&
