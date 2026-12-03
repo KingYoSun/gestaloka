@@ -115,10 +115,12 @@ export function learningReferences(
   ] of attempts.entries()) {
     const experienceRefs =
       success && commitId
-        ? (proposalIndex === undefined
-            ? [`${commitId}:experience`, `${commitId}:action`]
-            : [`${commitId}:proposal:${proposalIndex}:experience`]
-          ).map((key) => `experience:${derivedId(key)}`)
+        ? [
+            `${commitId}:experience`,
+            proposalIndex === undefined
+              ? `${commitId}:action`
+              : `${commitId}:proposal:${proposalIndex}:experience`,
+          ].map((key) => `experience:${derivedId(key)}`)
         : undefined;
     references.set(`attempt:${index + 1}`, {
       label: `過去の試行（${success ? "成功" : "失敗"}）「${action}」`,

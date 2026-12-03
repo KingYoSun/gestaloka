@@ -181,6 +181,8 @@ import {
 import {
   isHandoffOperation,
   itemOutcomeMessage,
+  recordActionExperience,
+  recordItemExperience,
   PlayApplications,
   readHandoff,
   type Handoff,
@@ -1377,54 +1379,6 @@ const observationPrompt =
   "既存の記録に結果がなくても、世界の記録と両立し、その場と方法で知覚できる具体的な特徴は今回の観察結果として定める。条件ごとの一般論、調べ方の説明、申請文の言い換えで結果を代用しない。" +
   "観察対象に関わる資料でexperiencedByがobserverIdと一致するものは、本人がすでに知る経緯。今回の手がかりの解釈に関わるときは、その経緯と今初めて見分けた特徴を書き分ける。" +
   "方法に限界があるときも、その場で何が見えたか、何が観察を妨げたかを具体的に示す。知覚した特徴、本人が伝えたこと、そこから推測する原因を区別し、観察で届かない原因や他者の内心は断定しない。";
-
-function recordActionExperience(
-  changes: Change,
-  request: string,
-  actor: string,
-  at: number,
-  text: string,
-  affected: readonly string[] = [],
-) {
-  const event = derivedId(`${request}:experience`);
-  const period = { from: at };
-  changes.nodes.push({ id: event, kind: "event", text, period });
-  changes.edges.push(
-    {
-      id: derivedId(`${event}:happen`),
-      kind: "happen",
-      source: actor,
-      target: event,
-      text: actionExperience,
-      period,
-    },
-    {
-      id: derivedId(`${event}:see`),
-      kind: "see",
-      source: actor,
-      target: event,
-      period,
-    },
-  );
-  for (const target of affected)
-    changes.edges.push(
-      {
-        id: derivedId(event + ":effect:" + target),
-        kind: "effect",
-        source: event,
-        target,
-        period,
-      },
-      {
-        id: derivedId(event + ":see:" + target),
-        kind: "see",
-        source: target,
-        target: event,
-        period,
-      },
-    );
-  return event;
-}
 
 const newSelfStates = (changes: Change, actor: string) =>
   changes.edges.filter(
@@ -6781,6 +6735,8 @@ export class BotPlay {
             changes: plan?.changes ?? r.changes,
             ...(r.stateEnd ? { stateEnd: r.stateEnd } : {}),
             context: plan?.context ?? context,
+            items: r.items ?? [],
+            recipients: r.recipients,
             directScope: plan ? directChangeScope(plan.changes) : approved,
           },
           undefined,
@@ -7424,10 +7380,11 @@ export class BotPlay {
     const row = (
       await db.query<{
         world_id: string;
+        actor_id: string;
         operations: BelongingOp[];
         direct_scope: string | null;
       }>(
-        "SELECT world_id,operations,direct_scope FROM bot_arrival WHERE id=$1 FOR UPDATE SKIP LOCKED",
+        "SELECT world_id,actor_id,operations,direct_scope FROM bot_arrival WHERE id=$1 FOR UPDATE SKIP LOCKED",
         [id],
       )
     ).rows[0];
@@ -7455,10 +7412,29 @@ export class BotPlay {
         w.at,
         row.operations,
       );
-      const scope = directChangeScope(plan.changes);
       // 所持枠が空くまで確定を試みず、到着予定を残す。
       await context.checkInventory(plan.changes, { readOnly: true });
-      receipt = await this.#commit(w.id, commitId, { ...plan, context }, scope);
+      const experienceReferences = await recordItemExperience(
+        this.store.context(w.id),
+        plan.changes,
+        commitId,
+        row.actor_id,
+        plan.at,
+        await this.#itemOutcomes(
+          context,
+          { requestId: commitId, operations: row.operations },
+          plan.changes,
+        ),
+        new Set([row.actor_id]),
+        await this.#rolled(db, id),
+      );
+      const scope = directChangeScope(plan.changes);
+      receipt = await this.#commit(
+        w.id,
+        commitId,
+        { ...plan, context, experienceReferences },
+        scope,
+      );
     }
     const items = await this.#itemOutcomes(
       context,
@@ -16255,6 +16231,9 @@ export class BotPlay {
       | "combatPolicy"
       | "stateEnd"
       | "spUseProhibitionGrants"
+      | "experienceReferences"
+      | "items"
+      | "recipients"
     > & { directScope: DirectChangeScope },
     fixed?: string[],
     staying: string[] = [],
@@ -16335,7 +16314,51 @@ export class BotPlay {
     await beforeWrite?.();
     if (plan.combatPolicy && !(await this.store.receipt(graph, request)))
       await this.#checkCombatPolicy(db, world, plan.combatPolicy);
+    if (plan.items?.length) {
+      assertDirectChanges(scope, plan.changes);
+      // 受領の記録が持つ変更は、申請時の内容のまま残す。
+      const changes = {
+        ...plan.changes,
+        nodes: [...plan.changes.nodes],
+        edges: [...plan.changes.edges],
+      };
+      plan = {
+        ...plan,
+        changes,
+        experienceReferences: [
+          ...(plan.experienceReferences ?? []),
+          ...(await recordItemExperience(
+            this.store.context(graph),
+            changes,
+            request,
+            actor,
+            plan.at,
+            plan.items,
+            new Set([actor, ...plan.recipients]),
+            await this.#rolled(db, request),
+          )),
+        ],
+      };
+      scope = directChangeScope(changes);
+    }
     return this.#commit(graph, request, plan, scope, fixed);
+  }
+
+  // 申請の判定が、ダイスの成功で成立したか。
+  async #rolled(db: Db, request: string) {
+    const outcome = (
+      await db.query<{ outcome: ProposalOutcome | null }>(
+        `SELECT COALESCE(outcome->'creationPlan'->'outcome',outcome->'outcome',outcome) AS outcome
+         FROM bot_request WHERE id=$1`,
+        [request],
+      )
+    ).rows[0]?.outcome;
+    return (
+      !!outcome &&
+      individualOutcomes(outcome.proposals ?? [outcome]).some(
+        ({ roll, success }) => roll !== undefined && success,
+      )
+    );
   }
 
   async #commit(

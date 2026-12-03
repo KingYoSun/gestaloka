@@ -26,7 +26,12 @@ import {
   type BelongingOp,
 } from "../world/belongings.js";
 import { directPlaces } from "../world/locations.js";
-import { atTime, derivedId, type Change } from "../world/model.js";
+import {
+  actionExperience,
+  atTime,
+  derivedId,
+  type Change,
+} from "../world/model.js";
 import {
   WorldConflict,
   FixedPlaceMovement,
@@ -129,6 +134,114 @@ export async function readHandoff(
     }
   }
   return { operations, items };
+}
+
+export function recordActionExperience(
+  changes: Change,
+  request: string,
+  actor: string,
+  at: number,
+  text: string,
+  affected: readonly string[] = [],
+) {
+  const event = derivedId(`${request}:experience`);
+  const period = { from: at };
+  changes.nodes.push({ id: event, kind: "event", text, period });
+  changes.edges.push(
+    {
+      id: derivedId(`${event}:happen`),
+      kind: "happen",
+      source: actor,
+      target: event,
+      text: actionExperience,
+      period,
+    },
+    {
+      id: derivedId(`${event}:see`),
+      kind: "see",
+      source: actor,
+      target: event,
+      period,
+    },
+  );
+  for (const target of affected)
+    changes.edges.push(
+      {
+        id: derivedId(event + ":effect:" + target),
+        kind: "effect",
+        source: event,
+        target,
+        period,
+      },
+      {
+        id: derivedId(event + ":see:" + target),
+        kind: "see",
+        source: target,
+        target: event,
+        period,
+      },
+    );
+  return event;
+}
+
+// 人物の間で渡した品と、判定の成功で成立した品を、確定した内容のまま本人の経験に残す。
+// 申請の根拠や売り込みの文は本人の申告なので、文に含めない。
+export async function recordItemExperience(
+  context: WorldContext,
+  changes: Change,
+  request: string,
+  actor: string,
+  at: number,
+  items: readonly ItemOutcome[],
+  people: ReadonlySet<string>,
+  judged: boolean,
+) {
+  const event = derivedId(`${request}:experience`);
+  if (changes.nodes.some((node) => node.id === event)) return [];
+  // 正本にノードを持たない出現個体は、相手としてだけ文に現れる。
+  const parties = new Set<string>();
+  const name = async (id: string) => {
+    const node = await context.node(id);
+    if (node) parties.add(id);
+    return node?.text ?? "その場の相手";
+  };
+  await name(actor);
+  const lines: string[] = [];
+  for (const { label, count, holding, created } of items) {
+    if (!holding) continue;
+    const item = `「${label}${count ? `×${count}` : ""}」`;
+    const { toId } = holding;
+    // 会話で合意した売買では、売る品を承認のときに作って相手へ渡す。
+    const fromId = created ? actor : holding.fromId;
+    if (created && judged)
+      lines.push(
+        `${await name(actor)}が判定に成功し、${item}を新しく用意した。`,
+      );
+    else if (
+      fromId &&
+      fromId !== toId &&
+      people.has(fromId) &&
+      people.has(toId)
+    )
+      lines.push(
+        `${await name(fromId)}が${await name(toId)}に${item}を渡した。`,
+      );
+  }
+  // 申請者が出現個体なら、ノードのある相手の経験に残す。
+  const [owner, ...others] = parties;
+  if (!lines.length || !owner) return [];
+  recordActionExperience(changes, request, owner, at, lines.join(""));
+  for (const person of others)
+    for (const kind of ["happen", "see"] as const)
+      changes.edges.push({
+        id: derivedId(`${event}:${kind}:${person}`),
+        kind,
+        source: person,
+        target: event,
+        ...(kind === "happen" ? { text: actionExperience } : {}),
+        period: { from: at },
+      });
+  return [{ eventId: event, ids: items.map(({ itemId }) => itemId) }];
 }
 
 export async function itemOutcomeMessage(
@@ -685,7 +798,6 @@ export class PlayApplications {
         if (item) await context.assertMovable(item.id);
         await context.assertMovable(payment.id);
         const plan = await planBelongings(context, request, w.at, ops);
-        const scope = directChangeScope(plan.changes);
         await checkBelongingCapacity(
           context,
           request,
@@ -693,11 +805,40 @@ export class PlayApplications {
           plan.changes,
           ops,
         );
+        const experienceReferences = await recordItemExperience(
+          this.store.context(w.id),
+          plan.changes,
+          request,
+          buyer,
+          plan.at,
+          [
+            {
+              itemId: item?.id ?? derivedId(`${request}:0:node`),
+              label: offer.itemLabel,
+              count: offer.count,
+              holding: { fromId: offer.sellerId, toId: buyer },
+            },
+            {
+              itemId: payment.id,
+              label: offer.paymentLabel,
+              count: offer.paymentCount,
+              holding: { fromId: buyer, toId: offer.sellerId },
+            },
+          ],
+          new Set([offer.sellerId, buyer]),
+          false,
+        );
+        const scope = directChangeScope(plan.changes);
         await commitPlayChange(
           this.store,
           await this.store.claim(w.id, request),
           context,
-          { commitId: request, ...plan, playerAction: true },
+          {
+            commitId: request,
+            ...plan,
+            experienceReferences,
+            playerAction: true,
+          },
           scope,
           true,
         );

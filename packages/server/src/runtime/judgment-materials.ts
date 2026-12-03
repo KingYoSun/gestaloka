@@ -10,6 +10,8 @@ type Request = {
   effect?: unknown;
   subjects?: readonly string[];
   requiredIds?: ReadonlySet<string>;
+  // 本人の実績を裏付けに使う判定（技能の習得・発展など）。
+  practiceWorld?: string;
 };
 type BasisField = "basis" | "held" | "origin";
 type Candidate = {
@@ -503,6 +505,8 @@ const strength = ({ applicable, effect }: Scored) =>
 const probability = (value: unknown): value is number =>
   typeof value === "number" && value >= 0 && value <= 1;
 
+// 技能と物品で質問枠が埋まる前に、評価へ回す本人の経験の件数。
+const firstExperiences = 10;
 const judgmentWeight = 0.45;
 const estimatedContext = 0.8;
 
@@ -578,6 +582,7 @@ async function fit(
   finalize: (materials: unknown[]) => Promise<unknown[] | undefined>,
   groups: ReadonlyMap<Candidate, HoldingGroup>,
   rated: Rated[],
+  practiced: boolean,
 ) {
   // An explicitly retained item or skill must carry its grounds when Jev
   // confirms that those grounds can change what happens.
@@ -604,7 +609,15 @@ async function fit(
     return score ? strength(score) : 0;
   };
   const practice = rated
-    .filter(({ candidate }) => record(candidate.evidence).confirmedAction)
+    .filter(({ candidate }) => {
+      const { confirmedAction, experiencedBy, node } = record(
+        candidate.evidence,
+      );
+      return (
+        confirmedAction ||
+        (practiced && experiencedBy && record(node).kind === "event")
+      );
+    })
     .sort(
       (a, b) =>
         practiceStrength(b.candidate) - practiceStrength(a.candidate) ||
@@ -938,7 +951,11 @@ export async function selectJudgmentMaterials({
         ranks,
       );
       extra.set(i, list);
-      return list;
+      if (!requests[i]!.practiceWorld) return list;
+      const experienced = list.filter(
+        ({ candidate }) => record(candidate.evidence).experiencedBy,
+      );
+      return [...new Set([...experienced.slice(0, firstExperiences), ...list])];
     });
     // Round robin keeps the first proposal from spending the whole question budget.
     const offered = [
@@ -1007,6 +1024,7 @@ export async function selectJudgmentMaterials({
         (packet) => finalize(packet, i, true),
         groups,
         extra.get(i)!,
+        !!requests[i]!.practiceWorld,
       );
       if (packet) onFiltered?.(i);
       return packet;

@@ -15785,6 +15785,9 @@ test("一団の出現時に設定を一度だけ確定し、その手持ちを�
   const exchanged = await f.send(0, order);
   expect(exchanged.state).toBe("accepted");
   expect(await f.send(0, order)).toEqual(exchanged);
+  expect(
+    (await ctx().node(derivedId(order.requestId + ":experience")))!.text,
+  ).toMatch(/に「干し果物×1」を渡した。.*に「木札×2」を渡した。/);
   expect((await readBelongings(ctx(), buyer)).items).toContainEqual(
     expect.objectContaining({ id: offer.itemId, label: "干し果物", count: 1 }),
   );
@@ -16320,6 +16323,20 @@ test("発言で現れた売り手と会話で合意した交換は、買い手�
   expect(
     await f.store.context(f.graph).node(receiving!.senderId),
   ).toBeUndefined();
+  // 売り手はノードを持たないので、取引の経験は買い手に残る。
+  const context = f.store.context(f.graph);
+  const found = await context.relevantExperiences(
+    buyer!,
+    Number.MAX_SAFE_INTEGER,
+    "乾かした梨",
+  );
+  expect([
+    ...(await context.nodes(found.map((row) => row.id))).values(),
+  ]).toEqual([
+    expect.objectContaining({
+      text: expect.stringContaining("「乾かした梨×1」を渡した。"),
+    }),
+  ]);
 });
 test("出現個体の発生用ノードへ結んだ取引は同席中だけ受領でき、代価を除いて品物を一度だけ作る", async () => {
   const f = await fixture(),
@@ -25962,6 +25979,10 @@ test("時間をかける物品の作成は、届く時刻を過ぎてから成�
     ]),
   );
   expect(await held()).toHaveLength(2);
+  expect(
+    (await f.store.context(f.graph).node(derivedId(commit + ":experience")))!
+      .text,
+  ).toContain("「ミルク×10」を新しく用意した。");
   expect(await arriving()).toBeUndefined();
   // 未読は手番の状態と待受の状態に出て、読むと消える。
   expect(await f.status(0)).toMatchObject({
@@ -33032,6 +33053,183 @@ test("受領した実演が申請番号なしで習得・発展・本人の記�
   );
 });
 
+test("確定した販売と判定に成功した作成が、後のシーンの習得・発展の判定資料に本人の経験として届く", async () => {
+  const f = await fixture(2);
+  const [actor, peer] = f.actors as [string, string];
+  const seed = await f.apply([
+    { type: "create", label: "丸石", count: 3, holder: actor, basis: "拾った" },
+    { type: "create", label: "銅貨", count: 9, holder: peer, basis: "所持金" },
+  ]);
+  const id = (label: string) =>
+    seed.changes.nodes.find((node) => node.text === label)!.id;
+  await f.send(1, { command: "contact", targetId: actor });
+  await giveTurn(f, 0);
+  const move = (
+    item: string,
+    from: string,
+    to: string,
+    count: number,
+    basis: string,
+  ) => ({ type: "move", item: id(item), from, to, count, basis });
+  const trade = (pitch: string) =>
+    f.send(0, {
+      command: "apply",
+      expectedSp: 0,
+      dependencies: [],
+      action: {
+        type: "direct",
+        text: pitch,
+        operations: [
+          move("丸石", actor, peer, 1, pitch),
+          move("銅貨", peer, actor, 4, "代金"),
+        ],
+      },
+    });
+  const experiences = async (person: string) => {
+    const context = f.store.context(f.graph);
+    const found = await context.relevantExperiences(
+      person,
+      Number.MAX_SAFE_INTEGER,
+      "丸石 銅貨 根菜の煮込み",
+    );
+    const nodes = await context.nodes(found.map((row) => row.id));
+    return [...nodes.values()].map((node) => node.text);
+  };
+  const answerTrade = async (pitch: string, accept: boolean) => {
+    const { state, applicationId } = await trade(pitch);
+    expect(state).toBe("receiving");
+    await f.send(1, { command: "receive", applicationId, accept });
+    await giveTurn(f, 0);
+  };
+  // 断られた受け渡しと、自分の保管場所への出し入れは残さない。
+  await answerTrade("一度目の売り込み", false);
+  await f.apply([
+    {
+      type: "grant",
+      person: actor,
+      storage: f.place,
+      basis: "本人の持ち場",
+    },
+  ]);
+  await f.send(0, {
+    command: "apply",
+    expectedSp: 0,
+    dependencies: [],
+    action: {
+      type: "direct",
+      text: "丸石をしまう",
+      operations: [move("丸石", actor, f.place, 1, "しまう")],
+    },
+  });
+  expect(await experiences(actor)).toEqual([]);
+  await answerTrade("見事な話術で売り込む", true);
+  const cook = (labels: string[]) => ({
+    command: "apply",
+    expectedSp: labels.length,
+    dependencies: [],
+    action: {
+      type: "generate",
+      plans: labels.map((label) => ({
+        text: `かまどで${label}を作る`,
+        operation: {
+          type: "create",
+          label,
+          count: 2,
+          holder: actor,
+          basis: "かまどで火を通した",
+        },
+      })),
+    },
+  });
+  f.calls.mockImplementationOnce(async (call) => answer(call, sure));
+  await f.send(0, cook(["根菜の煮込み"]));
+  const sale = "に「丸石×1」を渡した。";
+  const dish = "判定に成功し、「根菜の煮込み×2」を新しく用意した。";
+  for (const person of [actor, peer])
+    expect(
+      (await experiences(person)).filter((text) => text.includes(sale)),
+    ).toEqual([expect.stringContaining("に「銅貨×4」を渡した。")]);
+  expect(await experiences(peer)).toHaveLength(1);
+  expect(await experiences(actor)).toHaveLength(2);
+  // 直近の試行に入る範囲より後のシーンで習得・発展する。
+  await f.send(0, { command: "leave" });
+  await f.send(0, { command: "finish" });
+  await f.move(0, f.far);
+  await f.send(0, { command: "start" });
+  await f.send(0, { command: "finish" });
+  await f.send(0, { command: "start" });
+  const packets: Record<string, unknown>[] = [];
+  fixtureResponse = (reply, user) => {
+    if (user.learning) packets.push(user);
+    return reply;
+  };
+  const learn = (text: string, consumeSkillIds?: string[]) =>
+    f.send(0, {
+      command: "update",
+      text,
+      dependencies: [],
+      operations: [
+        {
+          type: "learn",
+          person: actor,
+          text,
+          basis: "丸石の販売と根菜の煮込み",
+          ...(consumeSkillIds ? { consumeSkillIds } : {}),
+        },
+      ],
+    });
+  await learn("丸石や根菜の煮込みを売る");
+  const skill = (await readBelongings(f.store.context(f.graph), actor))
+    .skills[0]!;
+  await learn("丸石や根菜の煮込みを遠くで売る", [skill.id]);
+  expect(packets).toHaveLength(2);
+  expect(packets[0]!.recentAttempts).toEqual({ [actor]: [] });
+  for (const packet of packets) {
+    for (const text of [sale, dish])
+      expect(packet.nodes).toContainEqual(
+        expect.objectContaining({
+          experiencedBy: actor,
+          node: expect.objectContaining({
+            text: expect.stringContaining(text),
+          }),
+        }),
+      );
+    expect(JSON.stringify(packet)).not.toContain("見事な話術");
+  }
+  // 選別モデルが動き、技能だけで質問枠が埋まる設定でも、売買の経験を1件残す。
+  await f.apply(
+    Array.from({ length: 40 }, (_, i) => ({
+      type: "learn",
+      person: actor,
+      text: `丸石の技法${i}。` + "手順を詳しく書き留めた。".repeat(20),
+      basis: "練習した",
+    })),
+  );
+  const model = runtime.agent.model;
+  vi.spyOn(model, "decision", "get").mockReturnValue(
+    decisionSettings({ LLM_DECISION_MODEL: "fixture/decide" }),
+  );
+  vi.spyOn(model, "decide").mockImplementation(
+    async (_id, _role, state, questions) => {
+      const { candidates = [] } = state as {
+        candidates?: { key: string; evidence: unknown }[];
+      };
+      const sold = candidates.find(({ evidence }) =>
+        JSON.stringify(evidence).includes(sale),
+      );
+      return Object.fromEntries(
+        Object.keys(questions).map((key) => [
+          key,
+          sold && key.startsWith(`r0${sold.key}`) ? 0.5 : 0.2,
+        ]),
+      );
+    },
+  );
+  await learn("丸石や根菜の煮込みを売り歩く");
+  expect(JSON.stringify(packets[2])).toContain(sale);
+  expect(JSON.stringify(packets[2])).not.toContain("丸石の技法39。");
+});
+
 test("状態を終了した人物にだけ終了経験が残り、成立時の本文と帰属も保つ", async () => {
   const f = await fixture(2);
   const [actor, peer] = f.actors as [string, string];
@@ -33989,6 +34187,7 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
   expect(result.outcome).not.toHaveProperty("roll");
   expect(await ctx().node(water)).toMatchObject({ text: "泉の水", use });
   expect(await ctx().node(water)).not.toHaveProperty("summons");
+  expect(await ctx().node(derivedId(drawn + ":experience"))).toBeUndefined();
   expect(await balance()).toBe(before);
 
   // 場所のIDは、材料に挙がっても不足にならず、場所は減らない。
