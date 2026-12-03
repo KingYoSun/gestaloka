@@ -32,6 +32,7 @@ import { LlmClient } from "@gestaloka/server/llm";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
 import { prepareDicePrompt } from "../../packages/server/src/llm/dice-prompt.js";
 import { buildJudgmentExcerpts } from "../../packages/server/src/llm/judgment-excerpts.js";
+import { NpcOrchestrator } from "../../packages/server/src/runtime/npc-orchestrator.js";
 import { unrolledReasons } from "../../packages/server/src/runtime/play-dice-messages.js";
 import { readPlayUsage } from "../../packages/server/src/runtime/play-usage.js";
 import {
@@ -28870,7 +28871,7 @@ test("単独で用件を進めるNPCの判定が失敗したら、成功を見�
   });
 });
 
-test("単独作業で進捗が確定しないまま手番を渡した用件は、相手がいればその相手を待つ", async () => {
+test("単独作業で進まなかった用件は、相手がいればその相手を待ち、いなければ1時間後に再開する", async () => {
   const f = await serverNpcScene();
   const db = isolated.databases.postgres;
   await f.send(0, { command: "finish" });
@@ -28918,10 +28919,90 @@ test("単独作業で進捗が確定しないまま手番を渡した用件は�
       {
         id: ids[1],
         state: "waiting",
-        wait: { kind: "manual", reason: "次に動ける条件を確認してください" },
+        wait: { kind: "time", at: expect.any(String) },
       },
     ].sort((a, b) => a.id!.localeCompare(b.id!)),
   );
+  const scope = { world_id: f.world, actor_id: f.npc };
+  const work = access.botPlay.npcWork;
+  const task = async (id: string) =>
+    (await db.query("SELECT * FROM npc_task WHERE id=$1", [id])).rows[0];
+  // 1時間後の再開が保存され、その時刻まで起床しないことを確かめてから、時刻を過ぎた状態にする。
+  const resume = async (id: string) => {
+    for (let tick = 0; tick < 4; tick++) await access.botPlay.tickNpcs(f.world);
+    const { state, wait, next_at } = await task(id);
+    expect({ state, kind: wait.kind }).toEqual({
+      state: "waiting",
+      kind: "time",
+    });
+    expect(next_at).toEqual(new Date(wait.at));
+    expect(Math.abs(+next_at - Date.now() - 3_600_000)).toBeLessThan(60_000);
+    expect(await work.due(f.world)).toHaveLength(0);
+    const { rows } = await db.query(
+      "SELECT work_due FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
+      [f.world, f.npc],
+    );
+    expect(rows[0].work_due).toEqual(next_at);
+    await db.query(
+      "UPDATE npc_task SET next_at=now()-interval '1 minute' WHERE id=$1",
+      [id],
+    );
+    await db.query(
+      "UPDATE bot_npc SET work_due=now()-interval '1 minute' WHERE world_id=$1 AND actor_id=$2",
+      [f.world, f.npc],
+    );
+  };
+  // 再送を断られた用件も、1時間後に再開する。
+  await resume(ids[1]!);
+  const claim = (await work.claim(scope))!;
+  const ready = (await work.ready(scope, false))!;
+  expect(ready).toMatchObject({ id: ids[1], evidence: { kind: "time" } });
+  await work.block({ claim, task: ready, solo: true });
+  await work.ready(scope, false);
+  await work.release(claim, false);
+  // 待機に理由だけを添えた用件と、そこから作った用件も同じに扱う。
+  const choose = (change: (selected: { version: number }) => object) =>
+    f.calls.mockImplementationOnce(async (id, _role, messages) => {
+      const { selected } = JSON.parse(String(messages[1]!.content)).tasks;
+      expect(selected.id).toBe(ids[1]);
+      return answer(id, {
+        operation: "pass_turn",
+        args: {},
+        work: { task: change(selected) },
+      });
+    });
+  const manual = { kind: "manual", reason: "棚の鍵が要る" };
+  await resume(ids[1]!);
+  choose(({ version }) => ({
+    action: "progress",
+    taskId: ids[1],
+    expectedVersion: version,
+    note: "棚を開けられない",
+    state: "waiting",
+    wait: manual,
+  }));
+  await resume(ids[1]!);
+  // 完了の裏付けがない記帳も、完了にせず時刻を待つ。
+  choose(({ version }) => ({
+    action: "progress",
+    taskId: ids[1],
+    expectedVersion: version,
+    note: "数え終えた",
+    state: "completed",
+  }));
+  await resume(ids[1]!);
+  choose(() => ({
+    action: "create",
+    kind: "work",
+    purpose: "棚の鍵を探す",
+    completion: "鍵が見つかる",
+    parentId: ids[1],
+    wait: manual,
+  }));
+  for (let tick = 0; tick < 4; tick++) await access.botPlay.tickNpcs(f.world);
+  const parent = await task(ids[1]!);
+  expect(parent.wait.kind).toBe("task");
+  await resume(parent.wait.id);
 });
 
 test("製作注文の受諾と記帳を結び、再訪には現物の製作・受領から答える", async () => {
@@ -33853,12 +33934,81 @@ test("担当NPCだけの場では回復する本人へ手番を渡し、手段�
       )
     ).rows;
   expect(await waiting()).toMatchObject([
-    { state: "waiting", wait: { kind: "manual" } },
+    { state: "waiting", wait: { kind: "time" } },
   ]);
   expect(await play.npcWork.due(f.world)).toHaveLength(0);
   const session = await play.current(f.world, f.npc);
   await play.npcWork.met(db, f.world, session!.id, [f.npc, randomUUID()]);
   expect(await waiting()).toEqual([{ state: "ready", wait: null }]);
+});
+
+test("一人で回復する担当NPCは、手番を渡すだけの選択を選び直し、待機中も品が届けば再開する", async () => {
+  const { f, actor, endTurn } = await needFixture();
+  const db = isolated.databases.postgres,
+    play = access.botPlay;
+  await endTurn();
+  await endTurn();
+  await f.send(0, { command: "finish" });
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: actor,
+      controller: "server",
+      reason: "隔離試験",
+    },
+    { players: access.players },
+  );
+  const task = async () =>
+    (
+      await db.query(
+        "SELECT * FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND recovery",
+        [f.world, actor],
+      )
+    ).rows[0];
+  const choose = (change: object) =>
+    f.calls.mockImplementationOnce(async (id, _role, messages) => {
+      const { selected } = JSON.parse(String(messages[1]!.content)).tasks;
+      return answer(id, {
+        operation: "pass_turn",
+        args: {},
+        work: {
+          task: {
+            action: "progress",
+            taskId: selected.id,
+            expectedVersion: selected.version,
+            note: "食べ物の当てを考える",
+            ...change,
+          },
+        },
+      });
+    });
+  choose({ state: "ready" });
+  choose({ state: "waiting", wait: { kind: "manual", reason: "当てがない" } });
+  for (let tick = 0; tick < 4; tick++) await play.tickNpcs(f.world);
+  expect(f.calls).toHaveBeenCalledTimes(2);
+  expect(await task()).toMatchObject({
+    state: "waiting",
+    wait: { kind: "time" },
+  });
+  const itemId = randomUUID();
+  await NpcOrchestrator.event(db, f.world, "receipt", randomUUID(), {
+    outcome: "accepted",
+    items: [
+      {
+        itemId,
+        label: "携帯食",
+        holding: { id: randomUUID(), toId: actor, fromId: null },
+      },
+    ],
+  });
+  expect(await task()).toMatchObject({
+    state: "ready",
+    wait: null,
+    next_at: null,
+  });
 });
 
 test("欲求のカウンタは手番ごとに減り、発生中は止まり、物品の消費で戻る", async () => {
