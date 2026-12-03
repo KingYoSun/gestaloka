@@ -351,7 +351,7 @@ export function PlayCommandEditor({
         >
           <p className="muted">
             CLIの <code>play --file</code> と同じJSONを入力できます。
-            「周囲を見る」や「自分の情報」で調べた対象のUUIDと依存版は、直近の応答データで確認できます。
+            「周囲の記録を見る」や「自分の情報」で調べた対象のUUIDと依存版は、直近の応答データで確認できます。
           </p>
           <div className="flex flex-wrap gap-3">
             <Button

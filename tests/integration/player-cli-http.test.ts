@@ -46,6 +46,19 @@ test("簡潔な終了・検索応答でも確定履歴と本人の依存版を�
           };
         if (body.command === "search")
           return { material: { label: "観察" }, dependencies };
+        if (body.command === "observe") {
+          if ("query" in body) {
+            expect(body.query).toEqual({ kind: "seek" });
+            return { found: [], spentSp: 0 };
+          }
+          expect(body).toMatchObject({
+            targetId: actorId,
+            observerId: deviceId,
+            text: "新しい足跡があるかを見る",
+            dependencies: [],
+          });
+          return { state: "accepted", spentSp: 0 };
+        }
         expect(body.dependencies).toEqual(dependencies);
         expect(body).not.toHaveProperty("dependencyRequestId");
         applied++;
@@ -53,6 +66,23 @@ test("簡潔な終了・検索応答でも確定履歴と本人の依存版を�
       },
     );
     const run = (...args: string[]) => cli.run(profile, ...args);
+    expect(
+      (
+        await run(
+          "observe",
+          "--target",
+          actorId,
+          "--observer",
+          deviceId,
+          "--text",
+          "新しい足跡があるかを見る",
+        )
+      ).result,
+    ).toMatchObject({ state: "accepted", spentSp: 0 });
+    expect((await run("observe", "--kind", "seek")).result).toMatchObject({
+      found: [],
+      spentSp: 0,
+    });
     expect((await run("finish")).result.result).toEqual(archive);
     const finish = await run("finish", "--view", "compact");
     expect(finish).toMatchObject({

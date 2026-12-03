@@ -49,7 +49,6 @@ import {
   PlayCommand,
   PlayerPlayCommand,
   SkillRequestResult,
-  type ApplyCommand,
   WorldApplication,
   applicationSp,
   playQuote,
@@ -158,7 +157,7 @@ import {
   recordProfile,
   instantProfile,
   instantTrades,
-  searchAppearances,
+  observationAppearances,
   type DrawnAppearance,
 } from "./search-appearances.js";
 import { PlayerTools, type PromotionProfile } from "./player-tools.js";
@@ -374,7 +373,17 @@ type CompanionJudgement = z.infer<typeof BlueprintDecision> & {
   repeated?: true;
 };
 type ObservationApplication = Extract<WorldApplication, { type: "observe" }>;
-type Input = z.infer<typeof PlayCommand> & {
+type ObservationQuery = NonNullable<
+  Extract<z.infer<typeof PlayerPlayCommand>, { command: "observe" }>["query"]
+>;
+type Input = (
+  | z.infer<typeof PlayCommand>
+  | {
+      command: "observe";
+      requestId: string;
+      query: ObservationQuery;
+    }
+) & {
   summonItemId?: string;
   endStateTargetId?: string;
   treatmentTargetId?: string;
@@ -507,9 +516,9 @@ function actionMessage(
         ? "現在のセッションを継続します"
         : "単独プレイを開始しました";
     case "search":
-      return input.query.kind === "seek"
-        ? String(result.message)
-        : "検索が完了しました";
+      return "検索が完了しました";
+    case "observe":
+      return result.message ? String(result.message) : "周囲を観察しました";
     case "contact":
       return !result.joined
         ? "すでに同じセッションにいます"
@@ -3082,9 +3091,7 @@ export class BotPlay {
               .map((option) =>
                 "npcId" in option.shape
                   ? option.safeExtend({ npcId: z.enum(npcIds) })
-                  : "query" in option.shape
-                    ? option.safeExtend({ query: PlaySearch })
-                    : option,
+                  : option,
               ),
           );
           const classified = await classifyNpcHistory(
@@ -8498,8 +8505,6 @@ export class BotPlay {
         },
       };
     };
-    if (query.kind === "seek")
-      reject("TURN_REQUIRED", "捜索は本人の手番で申請してください");
     if (query.kind === "memos") {
       const memos = [];
       for (const edge of await context.relations(actor, "has", "out", at)) {
@@ -10226,7 +10231,11 @@ export class BotPlay {
       repeated[i] ? [] : [{ ...p, index: i }],
     );
     const cost = (plans: typeof fresh) =>
-      new Set(plans.map((p) => p.parent ?? p.index)).size;
+      observe ? 0 : new Set(plans.map((p) => p.parent ?? p.index)).size;
+    const reserve = async (plans: typeof fresh) => {
+      const sp = cost(plans);
+      if (sp) await this.#reserveSp(world, actor, user, requestId, sp);
+    };
     const settings = new Map<number, SavedDice>();
     const performedActions = new Map<number, string>();
     const applied = new Map<number, AppliedStatus>();
@@ -10889,8 +10898,7 @@ export class BotPlay {
         (p, i) =>
           packets[i] && !allowApply[i] && !supplied[i] && !repeated[p.index],
       );
-      if (reserved.length)
-        await this.#reserveSp(world, actor, user, requestId, cost(reserved));
+      if (reserved.length) await reserve(reserved);
       if (endStateTargetId) await context.validate();
       const { pool } = policy;
       const criteria =
@@ -10955,13 +10963,7 @@ export class BotPlay {
           );
           if (!repeated[fresh[i]!.index] && !reserved.includes(fresh[i]!)) {
             reserved.push(fresh[i]!);
-            await this.#reserveSp(
-              world,
-              actor,
-              user,
-              requestId,
-              cost(reserved),
-            );
+            await reserve(reserved);
           }
         }
         if (sequential && repeated[fresh[i]!.index]) continue;
@@ -11511,13 +11513,7 @@ export class BotPlay {
           (refusals.has(p.index) && !checkStateDescription),
       );
       if (charged.some((p) => !reserved.includes(p)))
-        await this.#reserveSp(
-          world,
-          actor,
-          user,
-          requestId,
-          cost([...reserved, ...charged]),
-        );
+        await reserve([...reserved, ...charged]);
     }
     const previewed = rolls.length;
     const db = await this.pool.connect();
@@ -16652,7 +16648,7 @@ export class BotPlay {
   async #replay(
     world: string,
     actor: string,
-    input: Input | z.infer<typeof ApplyCommand>,
+    input: Input | z.infer<typeof PlayerPlayCommand>,
     result: Record<string, unknown>,
   ) {
     if (
@@ -16674,15 +16670,18 @@ export class BotPlay {
           },
         };
     }
-    if (input.command !== "search") return result;
+    if (input.command !== "search" && input.command !== "observe")
+      return result;
+    const query = input.query;
+    if (!query || query.kind === "seek") return result;
     if (!("material" in result)) return result;
     const w = await this.world(world);
     const visible = await playerMaterial(
       this.store.context(w.id),
       result.material,
       (result.dependencies ?? []) as Dependency[],
-      "targetId" in input.query && input.query.targetId
-        ? { id: input.query.targetId, kind: input.query.kind }
+      "targetId" in query && query.targetId
+        ? { id: query.targetId, kind: query.kind }
         : undefined,
     );
     if (!visible)
@@ -16703,12 +16702,30 @@ export class BotPlay {
   async #application(
     worldId: string,
     actor: string,
-    input: z.infer<typeof ApplyCommand>,
+    input: Extract<
+      z.infer<typeof PlayerPlayCommand>,
+      { command: "apply" | "observe" }
+    >,
   ): Promise<Input> {
-    const { action, requestId, dependencies } = input;
+    const { requestId, dependencies } = input;
     const common = { requestId, dependencies };
+    if (input.command === "observe" && input.query)
+      return { command: "observe", requestId, query: input.query };
+    const action: WorldApplication =
+      input.command === "observe"
+        ? {
+            type: "observe",
+            targetId: input.targetId!,
+            observerId: input.observerId,
+            text: input.text!,
+          }
+        : input.action;
     const quoted = applicationSp(action);
-    if (quoted !== input.expectedSp)
+    if (
+      input.command === "apply" &&
+      quoted !== input.expectedSp &&
+      !(action.type === "observe" && input.expectedSp === 1)
+    )
       reject("SP_QUOTE_CHANGED", `この申請で必要なSPは${quoted}です`);
     if (action.type === "observe")
       return {
@@ -17248,7 +17265,9 @@ export class BotPlay {
       .digest("hex");
     // 履歴の再送を先に解決する。改変済みの対象を前提に申請し直さない。
     const replay =
-      submitted.command === "apply" || expectedSp !== undefined
+      submitted.command === "apply" ||
+      submitted.command === "observe" ||
+      expectedSp !== undefined
         ? (
             await this.pool.query<{
               actor_id: string;
@@ -17272,12 +17291,17 @@ export class BotPlay {
     }
     if (
       expectedSp !== undefined &&
+      !(
+        submitted.command === "apply" &&
+        submitted.action.type === "observe" &&
+        expectedSp === 1
+      ) &&
       submitted.command !== "draw" &&
       submitted.command !== "companion-request"
     )
       requireSpQuote(expectedSp, playQuote(submitted).expectedSp);
     let input: Input =
-      submitted.command === "apply"
+      submitted.command === "apply" || submitted.command === "observe"
         ? await this.#application(world, actor, submitted)
         : submitted;
     // 本人の技能だけを扱う生成案は受付時に判別できる。混在案は受領の有無を計画で確かめる。
@@ -17413,7 +17437,7 @@ export class BotPlay {
         "draw",
       ].includes(input.command) ||
       (input.command === "say" && input.instantNpcs?.length) ||
-      (input.command === "search" && input.query.kind === "seek");
+      (input.command === "observe" && input.query.kind === "seek");
     const owner = randomUUID(),
       key = [world, actor, owner];
     for (;;) {
@@ -17518,7 +17542,8 @@ export class BotPlay {
     let prepared: Session | undefined;
     const basis = "dependencies" in input ? input.dependencies : [];
     // 検索による出現の抽選の結果。取引が失敗したら保存し、再送で引き直さない。
-    let drawnSearch: { id: string; drawn: DrawnAppearance | null } | undefined;
+    let drawnObservation:
+      { id: string; drawn: DrawnAppearance | null } | undefined;
     // 計画があれば決め直さず、その計画で確定と後処理をやり直す（ADR-114）。
     const stored =
       (
@@ -17693,7 +17718,7 @@ export class BotPlay {
                     (op) => op.op === "create",
                   );
               }
-              if (input.command === "search" && input.query.kind === "seek")
+              if (input.command === "observe" && input.query.kind === "seek")
                 seeking = await this.#prepareSeek(
                   world,
                   w.id,
@@ -18785,7 +18810,10 @@ export class BotPlay {
                 conversationOffer,
                 !choice,
               );
-            } else if (input.command === "search") {
+            } else if (
+              input.command === "search" ||
+              input.command === "observe"
+            ) {
               if (input.query.kind === "seek")
                 throw new Error("捜索の準備がありません");
               if (input.query.kind === "belongings")
@@ -18801,86 +18829,94 @@ export class BotPlay {
                 db,
               );
               result = queried.visible;
-              const members = d.members
-                .filter((m) => !m.instant)
-                .map((m) => m.actorId);
-              // 物品の出現上限に掛ける人数は、同席者のうちNPCを除いたプレイヤーの数。
-              const { multiplier, players } = (
-                await db.query<{ multiplier: number; players: number }>(
-                  `SELECT instant_npc_multiplier AS multiplier,
+              if (input.command === "observe") {
+                const members = d.members
+                  .filter((m) => !m.instant)
+                  .map((m) => m.actorId);
+                // 出現数には同席中のプレイヤー数を使う。
+                const { multiplier, players } = (
+                  await db.query<{ multiplier: number; players: number }>(
+                    `SELECT instant_npc_multiplier AS multiplier,
                     (SELECT count(*)::int FROM unnest($2::uuid[]) a(id) WHERE NOT EXISTS
                       (SELECT 1 FROM bot_npc n WHERE n.world_id=$1 AND n.actor_id=a.id)) AS players
                   FROM world_construction WHERE id=$1`,
-                  [world, members],
-                )
-              ).rows[0]!;
-              // 出現の抽選の結果は、申請の計画とは別の行に保存する。申請の行は判定の精算に使う。
-              const drawId = derivedId(input.requestId + ":search");
-              const drawing = (
-                await db.query<{
-                  plan: {
-                    format?: number;
-                    drawn: DrawnAppearance | null;
-                  } | null;
-                }>("SELECT plan FROM bot_plan WHERE id=$1", [drawId])
-              ).rows[0]?.plan;
-              const appearance = await searchAppearances(
-                this.store,
-                queried.context,
-                actor,
-                members,
-                input.requestId,
-                w.at,
-                queried.visible.material,
-                d.members.flatMap((m) =>
-                  m.instant ? [{ ...m.instant, id: m.actorId }] : [],
-                ),
-                () => this.#places(queried.context, actor, db),
-                multiplier,
-                players,
-                input.findItems === true,
-                {
-                  drawn:
-                    drawing?.format === planFormat ? drawing.drawn : undefined,
-                  // 検索の取引は接続を1本しか使わない。結果は、取引が失敗したときに保存する。
-                  save: async (drawn) => {
-                    // 確定の組み立てが書き足す前の結果を残す。
-                    drawnSearch = { id: drawId, drawn: structuredClone(drawn) };
-                  },
-                },
-              );
-              await db.query("DELETE FROM bot_plan WHERE id=$1", [drawId]);
-              if (appearance) {
-                const { appearances, ...description } = appearance;
-                // 出現の確定で依存版が進む。本人が次の操作に使えるよう、確定後の素材と版を返す。
-                result = (await this.#search(world, actor, input.query, [], db))
-                  .visible;
-                await this.#addInstants(
-                  db,
-                  session,
-                  appearances.filter((a) => a.kind === "instant-npc"),
-                  derivedId(input.requestId + ":appearance"),
-                  actor,
+                    [world, members],
+                  )
+                ).rows[0]!;
+                // 出現の抽選の結果は、申請の計画とは別の行に保存する。申請の行は判定の精算に使う。
+                const drawId = derivedId(
+                  input.requestId + ":observation-appearance",
                 );
-                const visible = {
-                  sourceRequestId: input.requestId,
-                  appearances,
-                  instantNpcs: appearances
-                    .filter((a) => a.kind === "instant-npc")
-                    .map((a) => a.species),
-                };
-                result = { ...result, ...visible, ...description };
-                await this.#record(db, session, {
-                  entries: [
-                    {
-                      actorId: actor,
-                      requestId: input.requestId,
-                      // 検索そのものは履歴に残らないため、出現のきっかけを本文に書く。
-                      input: `検索による出現：${description.appearanceText ?? appearanceAnnouncement(appearances)}`,
-                      result: visible,
+                const drawing = (
+                  await db.query<{
+                    plan: {
+                      format?: number;
+                      drawn: DrawnAppearance | null;
+                    } | null;
+                  }>("SELECT plan FROM bot_plan WHERE id=$1", [drawId])
+                ).rows[0]?.plan;
+                const appearance = await observationAppearances(
+                  this.store,
+                  queried.context,
+                  actor,
+                  members,
+                  input.requestId,
+                  w.at,
+                  queried.visible.material,
+                  d.members.flatMap((m) =>
+                    m.instant ? [{ ...m.instant, id: m.actorId }] : [],
+                  ),
+                  () => this.#places(queried.context, actor, db),
+                  multiplier,
+                  players,
+                  {
+                    drawn:
+                      drawing?.format === planFormat
+                        ? drawing.drawn
+                        : undefined,
+                    // 検索の取引は接続を1本しか使わない。結果は、取引が失敗したときに保存する。
+                    save: async (drawn) => {
+                      // 確定の組み立てが書き足す前の結果を残す。
+                      drawnObservation = {
+                        id: drawId,
+                        drawn: structuredClone(drawn),
+                      };
                     },
-                  ],
-                });
+                  },
+                );
+                await db.query("DELETE FROM bot_plan WHERE id=$1", [drawId]);
+                if (appearance) {
+                  const { appearances, ...description } = appearance;
+                  // 出現の確定で依存版が進む。本人が次の操作に使えるよう、確定後の素材と版を返す。
+                  result = (
+                    await this.#search(world, actor, input.query, [], db)
+                  ).visible;
+                  await this.#addInstants(
+                    db,
+                    session,
+                    appearances.filter((a) => a.kind === "instant-npc"),
+                    derivedId(input.requestId + ":appearance"),
+                    actor,
+                  );
+                  const visible = {
+                    sourceRequestId: input.requestId,
+                    appearances,
+                    instantNpcs: appearances
+                      .filter((a) => a.kind === "instant-npc")
+                      .map((a) => a.species),
+                  };
+                  result = { ...result, ...visible, ...description };
+                  await this.#record(db, session, {
+                    entries: [
+                      {
+                        actorId: actor,
+                        requestId: input.requestId,
+                        input: `観察による出現：${description.appearanceText ?? appearanceAnnouncement(appearances)}`,
+                        result: visible,
+                      },
+                    ],
+                  });
+                }
               }
               if (choice?.inspect) {
                 await db.query(
@@ -19928,12 +19964,15 @@ export class BotPlay {
       );
       if (adjudicationOwner)
         await this.#discardRejected(db, w.id, input.requestId, error);
-      // 却下された検索の抽選は捨てる。障害で止まった検索の抽選は残し、再送で同じ結果を使う。
-      if (drawnSearch && !(playError(error) instanceof AccessError))
+      // 障害で止まった観察の抽選は残し、再送で同じ結果を使う。
+      if (drawnObservation && !(playError(error) instanceof AccessError))
         await db.query(
           `INSERT INTO bot_plan(id,plan) VALUES($1,$2)
            ON CONFLICT(id) DO UPDATE SET plan=EXCLUDED.plan`,
-          [drawnSearch.id, { format: planFormat, drawn: drawnSearch.drawn }],
+          [
+            drawnObservation.id,
+            { format: planFormat, drawn: drawnObservation.drawn },
+          ],
         );
       throw playError(error);
     } finally {

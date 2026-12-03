@@ -1,5 +1,7 @@
 # ADR-053: 検索で発生する存在と物品
 
+2026年12月3日の変更。現在は `observe` の `surroundings`・`self`・`subject` から発生用ノードを照合する。`search` は既知の情報を読む。観察では物品を発生させず、物品の作成や場所の描写にある現物の特定は `apply` の `generate` で扱う。以下は変更前の設計を記録する。
+
 インスタントNPCの同席・手番、発生数の範囲、同席中の昇格後の動作は[ADR-056](ADR-056-instant-npc-turns.md)に従う。
 
 発生用ノードは `script` とし、世界生成時にも生成後にも同じグラフ差分で追加できる。`spawn` は出現対象の `kind`（instant-npc、existence、script、event）、呼称 `species`、説明 `description`、0〜1の `probability`、1回の当たりで発生する正の整数 `count` を持つ。

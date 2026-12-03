@@ -141,20 +141,30 @@ const exploredOps = (
 
 test("観察で提示した結果を共有グラフから読み、後の申請で同じ結果を記録できる", async () => {
   const f = await fixture();
-  const [actor] = f.actors;
+  const actor = f.actors[0]!;
+  const db = isolated.databases.postgres;
+  const { resetsAt } = await access.botPlay.dailySp(f.world, actor);
+  await db.query("UPDATE world_construction SET daily_sp_limit=1 WHERE id=$1", [
+    f.world,
+  ]);
+  await db.query(
+    "INSERT INTO bot_request(id,actor_id,world_id,hash,sp_user,sp_reset,sp_amount) VALUES($1,$2,$3,'spent',$4,$5,1)",
+    [randomUUID(), actor, f.world, f.people[0]!.id, resetsAt],
+  );
+  expect((await access.botPlay.dailySp(f.world, actor)).remaining).toBe(0);
   const requestId = randomUUID();
   const finding = "石畳の溝に沿って水が流れ、東の端だけに砂がたまっている。";
   const observe = {
-    command: "apply",
+    command: "observe" as const,
     requestId,
-    expectedSp: 1,
     dependencies: [],
-    action: {
-      type: "observe",
-      targetId: f.place,
-      text: "広場の水の流れを目で追う",
-    },
+    targetId: f.place,
+    text: "広場の水の流れを目で追う",
   };
+  expect(await access.botPlay.quote(f.world, actor, observe)).toEqual({
+    expectedSp: 0,
+    chargeWhen: "never",
+  });
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-creation-dice");
     expect(JSON.parse(String(messages[1]!.content))).toMatchObject({
@@ -178,7 +188,8 @@ test("観察で提示した結果を共有グラフから読み、後の申請�
     text: expect.stringContaining(finding),
   });
   expect(result).toMatchObject({
-    spentSp: 1,
+    spentSp: 0,
+    outcome: { success: true, roll: expect.any(Number) },
     observation: { id, text: event.text, at },
     diceReasons: [expect.stringContaining("申請した行為の内容が有利")],
     action: {
@@ -190,6 +201,7 @@ test("観察で提示した結果を共有グラフから読み、後の申請�
     },
   });
   expect(await f.send(0, observe)).toEqual(result);
+  expect((await access.botPlay.dailySp(f.world, actor)).remaining).toBe(0);
   const record = {
     command: "apply",
     requestId: randomUUID(),
@@ -957,7 +969,10 @@ async function fixture(playerCount = 3, combatMode: "pve" | "pvp" = "pvp") {
     access.botCommand(
       people[i]!.id,
       world,
-      (input.command === "apply" ? PlayerPlayCommand : PlayCommand).parse({
+      (input.command === "apply" || input.command === "observe"
+        ? PlayerPlayCommand
+        : PlayCommand
+      ).parse({
         requestId: randomUUID(),
         ...input,
       }),
@@ -9361,7 +9376,12 @@ test("隠密移動の現在地は今回の滞在を発見した相手だけが�
   await expect(contact()).rejects.toMatchObject({ code: "CONTACT_MISMATCH" });
   expect(f.calls).toHaveBeenCalledTimes(1);
   const seek = (requestId = randomUUID()) =>
-    f.send(2, { requestId, command: "search", query: { kind: "seek" } });
+    f.send(2, {
+      requestId,
+      command: "observe",
+      query: { kind: "seek" },
+      dependencies: [],
+    });
   const status = await f.status(2);
   const session = status.sessionId!,
     turn = status.turn!;
@@ -9452,7 +9472,11 @@ test("同じ場所のチームメンバーでも隠密移動を発見するま�
     { sides: 6, successThrough: 3 },
   ]);
   expect(
-    await f.send(1, { command: "search", query: { kind: "seek" } }),
+    await f.send(1, {
+      command: "observe",
+      query: { kind: "seek" },
+      dependencies: [],
+    }),
   ).toMatchObject({
     found: [{ actorId: a, name: "人物0" }],
   });
@@ -14477,7 +14501,7 @@ test("GM判断中に利用停止されても長いDBロックを持たず、確�
   await expect(pending).rejects.toMatchObject({ code: "USER_BANNED" });
   expect(await f.store.context(f.graph).node(script)).toBeUndefined();
 });
-test("検索で発生した複数の物品は個数つきの1つの物品として現れ、同席者が観測し、後から来た人物が残りを拾う", async () => {
+test("既知の検索と無料の観察は物品を発生させない", async () => {
   const f = await fixture(),
     rule = randomUUID(),
     tool = randomUUID();
@@ -14556,176 +14580,35 @@ test("検索で発生した複数の物品は個数つきの1つの物品とし�
       },
     },
   );
-  await f.send(1, { command: "contact", targetId: f.actors[0] });
-  const query = { kind: "subject", targetId: f.place },
-    search = { command: "search", query },
-    find = { ...search, findItems: true },
-    body = { ...find, requestId: randomUUID() };
-  // The player still holds the required tool at the other site; a hit on it alone must not spawn anything there.
-  await f.move(0, f.far);
-  const depId = randomUUID(),
-    dep = {
-      id: randomUUID(),
-      kind: "status" as const,
-      role: "about" as const,
-      text: "spawn-hit",
-      source: rule,
-      target: tool,
-      period: { from: at },
-    };
-  await f.store.commit(
-    await f.store.claim(world, depId),
-    f.store.context(world),
-    {
-      commitId: depId,
-      at,
-      changes: { edges: [dep], nodes: [], revisions: [], endEdges: [] },
-    },
-  );
+  const query = { kind: "subject", targetId: f.place };
+  const search = { command: "search", query };
   expect(
-    (await f.send(0, { ...find, query: { kind: "self" } })).appearances,
-  ).toBeUndefined();
-  await f.move(0, f.place);
-  expect((await f.send(0, search)).appearances).toBeUndefined();
-  const found = await f.send(0, body);
-  const items = found.appearances as { id: string }[];
-  expect(found.appearanceText).toBe("砂金を3個見つけた。その場に計3個ある。");
-  expect((await f.status(1)).entries).toContainEqual(
-    expect.objectContaining({
-      payload: expect.objectContaining({
-        entries: [
-          expect.objectContaining({
-            input: `検索による出現：${found.appearanceText}`,
-            result: expect.objectContaining({
-              sourceRequestId: body.requestId,
-            }),
-          }),
-        ],
-      }),
-    }),
-  );
-  expect(items).toMatchObject([{ species: "砂金", count: 3 }]);
-  expect(items).toHaveLength(1);
-  // 出現を起こした検索が返した依存版のまま、現れた物の一部を拾える。残りはその場に残る。
-  await f.send(0, {
-    command: "update",
-    text: "現れた物を拾う",
-    dependencies: found.dependencies,
-    operations: [
-      {
-        type: "move",
-        from: null,
-        to: f.actors[0],
-        item: items[0]!.id,
-        count: 1,
-        basis: "拾う",
-      },
-    ],
-  });
-  expect(await f.send(0, body)).toEqual(found);
-  for (const player of [0, 1]) {
-    expect((await f.send(player, search)).appearances).toBeUndefined();
-    expect(await f.store.context(world).node(items[0]!.id)).toMatchObject({
-      count: 2,
-    });
-    await f.send(player, { command: "end-turn" });
+    PlayerPlayCommand.safeParse({
+      command: "search",
+      requestId: randomUUID(),
+      query: { kind: "seek" },
+    }).success,
+  ).toBe(false);
+  expect(
+    PlayerPlayCommand.safeParse({
+      ...search,
+      requestId: randomUUID(),
+      findItems: true,
+    }).success,
+  ).toBe(false);
+  for (const input of [
+    search,
+    { command: "observe", query, dependencies: [] },
+  ]) {
+    const requestId = randomUUID();
+    expect(
+      (await f.send(0, { ...input, requestId })).appearances,
+    ).toBeUndefined();
+    expect(await f.store.receipt(world, requestId)).toBeUndefined();
   }
-  // 次に現れた物品は、その場に残っている同じ物品へ足され、物品は増えない。状態が付いていても足される。
-  // 落ちている数は、発生数3に同席するプレイヤー2人を掛けた6個を超えない。
-  const state = randomUUID();
-  await f.store.commit(
-    await f.store.claim(world, state),
-    f.store.context(world),
-    {
-      commitId: state,
-      at,
-      changes: {
-        nodes: [{ id: state, kind: "script", text: "砂にまみれている" }],
-        revisions: [],
-        endEdges: [],
-        edges: [
-          {
-            id: randomUUID(),
-            kind: "status",
-            role: "content",
-            source: items[0]!.id,
-            target: state,
-            period: { from: at },
-          },
-        ],
-      },
-    },
-  );
-  const second = await f.send(0, find);
-  expect(second.appearances).toMatchObject([{ id: items[0]!.id, count: 3 }]);
-  expect(second.appearanceText).toBe("砂金を3個見つけた。その場に計5個ある。");
-  expect((await f.send(0, find)).appearances).toMatchObject([
-    { id: items[0]!.id, count: 1 },
-  ]);
-  // 上限まで落ちている間は、検索しても現れない。
-  const full = await f.send(0, find);
-  expect(full.appearances).toBeUndefined();
-  expect(JSON.stringify((await f.status(1)).entries)).toContain(items[0]!.id);
-  expect(JSON.stringify((await f.status(2)).entries)).not.toContain(
-    items[0]!.id,
-  );
-  // NPCとして担当される同席者は数えない。2個残して拾うと、上限3個まで1個だけ現れる。
-  await isolated.databases.postgres.query(
-    "INSERT INTO bot_npc(world_id,actor_id,controller,user_id,assignment_id) VALUES($1,$2,'bot',$3,$4)",
-    [f.world, f.actors[1], f.people[1]!.id, randomUUID()],
-  );
-  await f.send(0, {
-    command: "update",
-    text: "4個拾う",
-    dependencies: full.dependencies,
-    operations: [
-      {
-        type: "move",
-        from: null,
-        to: f.actors[0],
-        item: items[0]!.id,
-        count: 4,
-        basis: "拾う",
-      },
-    ],
-  });
-  expect((await f.send(0, find)).appearances).toMatchObject([
-    { id: items[0]!.id, count: 1 },
-  ]);
-  await f.send(0, { command: "finish" });
-  await f.send(1, { command: "finish" });
-  await f.move(2, f.place);
-  const seen = await f.send(2, {
-    command: "search",
-    query: { kind: "surroundings" },
-  });
-  expect(seen.appearances).toBeUndefined();
-  expect(JSON.stringify(seen.material)).toContain(items[0]!.id);
-  const pickup = {
-    command: "update",
-    text: "拾う",
-    dependencies: [],
-    operations: [
-      {
-        type: "move",
-        from: null,
-        to: f.actors[2],
-        item: items[0]!.id,
-        count: 3,
-        basis: "拾う",
-      },
-    ],
-  };
-  await f.send(2, pickup);
-  expect(
-    (await readBelongings(f.store.context(world), f.actors[2]!)).items,
-  ).toMatchObject([{ id: items[0]!.id, count: 3 }]);
-  await expect(f.send(2, pickup)).rejects.toMatchObject({
-    code: "HOLD_CHANGED",
-  });
   expect(f.calls).not.toHaveBeenCalled();
 });
-test("発生用ノードごとの出現描写を検索結果と公開ログに返し、再送では確定済みの本文を使う", async () => {
+test("発生用ノードごとの出現描写を観察結果と公開ログに返し、再送では確定済みの本文を使う", async () => {
   const f = await fixture();
   const groups = [
     {
@@ -14796,9 +14679,18 @@ test("発生用ノードごとの出現描写を検索結果と公開ログに�
     },
   );
   await f.send(1, { command: "contact", targetId: f.actors[0] });
+  const readId = randomUUID();
+  const read = await f.send(0, {
+    command: "search",
+    requestId: readId,
+    query: { kind: "subject", targetId: f.place },
+  });
+  expect(read.appearances).toBeUndefined();
+  expect(await f.store.receipt(f.graph, readId)).toBeUndefined();
   const body = {
     requestId: randomUUID(),
-    command: "search",
+    command: "observe",
+    dependencies: [],
     query: { kind: "subject", targetId: f.place },
   };
   const commit = f.store.commit.bind(f.store);
@@ -14855,18 +14747,18 @@ test("発生用ノードごとの出現描写を検索結果と公開ログに�
   );
   expect(
     publicEntries.filter(
-      ({ input }) => input === `検索による出現：${event!.text}`,
+      ({ input }) => input === `観察による出現：${event!.text}`,
     ),
   ).toHaveLength(1);
   expect(
     (await f.status(2)).entries.flatMap(({ payload }) => payload.entries ?? []),
   ).not.toContainEqual(
-    expect.objectContaining({ input: `検索による出現：${event!.text}` }),
+    expect.objectContaining({ input: `観察による出現：${event!.text}` }),
   );
   expect(f.calls).not.toHaveBeenCalled();
 });
 
-test("検索の外れは確定し、同じ場所と発生ルールの個体は再送しても一団に一度だけ加わる", async () => {
+test("観察の出現抽選で外れが確定し、同じ場所と発生ルールの個体は再送しても一団に一度だけ加わる", async () => {
   const f = await fixture(),
     id = randomUUID(),
     rule = randomUUID(),
@@ -14939,7 +14831,8 @@ test("検索の外れは確定し、同じ場所と発生ルールの個体は�
   await f.send(1, { command: "contact", targetId: f.actors[0] });
   const miss = {
     requestId: randomUUID(),
-    command: "search",
+    command: "observe",
+    dependencies: [],
     query: { kind: "subject", targetId: f.place },
   };
   const first = await f.send(0, miss);
@@ -14999,7 +14892,11 @@ test("検索の外れは確定し、同じ場所と発生ルールの個体は�
   expect(JSON.stringify(hit.dependencies)).not.toContain(rule);
   for (const targetId of [rule, randomUUID()]) {
     await expect(
-      f.send(0, { command: "search", query: { kind: "subject", targetId } }),
+      f.send(0, {
+        command: "observe",
+        query: { kind: "subject", targetId },
+        dependencies: [],
+      }),
     ).rejects.toMatchObject({
       code: "MATERIAL_NOT_AVAILABLE",
       message: "本人へ提供されている対象を指定してください",
@@ -15007,13 +14904,13 @@ test("検索の外れは確定し、同じ場所と発生ルールの個体は�
   }
   expect(hit.instantNpcs).toEqual(["鳥"]);
   expect(hit.appearances).toMatchObject([{ species: "鳥", count: 2 }]);
-  // 描写のない出現でも、履歴の行から検索がきっかけと分かり、昇格の参照を読める。
+  // 描写のない出現でも、履歴の行から観察がきっかけと分かり、昇格の参照を読める。
   expect(hit.appearanceText).toBeUndefined();
   expect(
     (await f.status(1)).entries.flatMap(({ payload }) => payload.entries ?? []),
   ).toContainEqual(
     expect.objectContaining({
-      input: "検索による出現：鳥 ×2が現れた",
+      input: "観察による出現：鳥 ×2が現れた",
       result: expect.objectContaining({
         sourceRequestId: source,
         instantNpcs: ["鳥"],
@@ -15140,7 +15037,8 @@ test("同名の別ルールと別の場所はそれぞれの一団を持ち、�
   const find = async (actor: number, targetId: string) =>
     (
       await f.send(actor, {
-        command: "search",
+        command: "observe",
+        dependencies: [],
         query: { kind: "subject", targetId },
       })
     ).appearances as { id: string; count: number }[];
@@ -15234,7 +15132,8 @@ test.each([
       },
     );
     const appeared = await f.send(0, {
-      command: "search",
+      command: "observe",
+      dependencies: [],
       query: { kind: "surroundings" },
     });
     const group = (appeared.appearances as { id: string }[])[0]!.id;
@@ -15362,8 +15261,12 @@ test("一団の出現時に設定を一度だけ確定し、その手持ちを�
       },
     },
   );
-  const search = { command: "search", query: { kind: "surroundings" } };
-  const request = { ...search, requestId: randomUUID() };
+  const observe = {
+    command: "observe",
+    query: { kind: "surroundings" },
+    dependencies: [],
+  };
+  const request = { ...observe, requestId: randomUUID() };
   const appeared = await f.send(0, request);
   expect(await f.send(0, request)).toEqual(appeared);
   const group = (appeared.appearances as { id: string }[])[0]!.id;
@@ -15380,7 +15283,7 @@ test("一団の出現時に設定を一度だけ確定し、その手持ちを�
   expect(await ctx().node(states[0]!.target)).toMatchObject({
     text: "家の果物を完売したい。",
   });
-  expect((await f.send(0, search)).appearances).toMatchObject([{ id: group }]);
+  expect((await f.send(0, observe)).appearances).toMatchObject([{ id: group }]);
   expect((await readBelongings(ctx(), group)).items).toEqual(before.items);
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-opposition-dice");
@@ -15430,7 +15333,7 @@ test("一団の出現時に設定を一度だけ確定し、その手持ちを�
   expect((await readBelongings(ctx(), group)).items).toMatchObject([
     { label: "木札", count: 2 },
   ]);
-  expect((await f.send(0, search)).exchangeOffers ?? []).not.toContainEqual(
+  expect((await f.send(0, observe)).exchangeOffers ?? []).not.toContainEqual(
     expect.objectContaining({ id: offer.id }),
   );
   await f.send(0, { command: "end-turn" });
@@ -15523,7 +15426,11 @@ test("出現個体は同席者の品を買い取り、同席者からの対面�
     },
   );
   const search = { command: "search", query: { kind: "surroundings" } };
-  const appeared = await f.send(0, search);
+  const appeared = await f.send(0, {
+    ...search,
+    command: "observe",
+    dependencies: [],
+  });
   const group = (appeared.appearances as { id: string }[])[0]!.id;
   const items = async (holder: string) =>
     (await readBelongings(f.store.context(f.graph), holder)).items;
@@ -16021,8 +15928,12 @@ test("出現個体の発生用ノードへ結んだ取引は同席中だけ受�
   );
   await f.send(1, { command: "contact", targetId: buyer });
   const surroundings = { command: "search", query: { kind: "surroundings" } };
-  // 個体が現れた検索の応答に、その個体の取引が並ぶ。
-  const listed = await f.send(0, surroundings);
+  // 個体が現れた観察の応答に、その個体の取引が並ぶ。
+  const listed = await f.send(0, {
+    ...surroundings,
+    command: "observe",
+    dependencies: [],
+  });
   const [npc] = listed.appearances as { id: string }[];
   expect(JSON.stringify(listed)).not.toContain(goods.id);
   expect(listed.exchangeOffers).toMatchObject([
@@ -23802,7 +23713,8 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
   const source = randomUUID(),
     found = await f.send(0, {
       requestId: source,
-      command: "search",
+      command: "observe",
+      dependencies: [],
       query: { kind: "subject", targetId: f.place },
     });
   const [group] = found.appearances as { id: string }[];
@@ -26598,7 +26510,7 @@ test("サーバーNPCは実物を観察の申請で確かめ、同じ手番で�
   expect(inputs).toHaveLength(2);
   expect(JSON.parse(inputs[1]!).recentWork.at(-1)).toMatchObject({
     thisTurn: true,
-    input: { action: { type: "observe", targetId: f.place } },
+    input: { command: "observe", targetId: f.place },
   });
   expect(inputs[1]).toContain(finding);
 });
@@ -34117,7 +34029,7 @@ test("現物を特定する応答が説明の改訂を返すと同じ確定で�
   expect((await f.send(0, refer("皿を使う"))).items).toEqual(plate.items);
 });
 
-test("検索による出現の抽選は一度だけ行い、確定前に中断しても保存した結果で確定する", async () => {
+test("観察による出現の抽選は一度だけ行い、確定前に中断しても保存した結果で確定する", async () => {
   const f = await fixture(),
     setup = randomUUID(),
     rule = randomUUID();
@@ -34171,21 +34083,22 @@ test("検索による出現の抽選は一度だけ行い、確定前に中断�
   const stored = async (id: string) =>
     (
       await db.query("SELECT plan FROM bot_plan WHERE id=$1", [
-        derivedId(id + ":search"),
+        derivedId(id + ":observation-appearance"),
       ])
     ).rows[0]?.plan;
-  const search = (requestId: string) => ({
+  const observe = (requestId: string) => ({
     requestId,
-    command: "search",
+    command: "observe",
+    dependencies: [],
     query: { kind: "subject", targetId: f.place },
   });
   // 保存した外れは、必ず現れる規則でも引き直さない。
   const missed = randomUUID();
   await db.query("INSERT INTO bot_plan(id,plan) VALUES($1,$2)", [
-    derivedId(missed + ":search"),
+    derivedId(missed + ":observation-appearance"),
     { format: 2, drawn: null },
   ]);
-  expect((await f.send(0, search(missed))).appearances).toBeUndefined();
+  expect((await f.send(0, observe(missed))).appearances).toBeUndefined();
   expect(await stored(missed)).toBeUndefined();
 
   // 3体と決まった後に確定が中断する。再送では乱数が変わっても3体のまま確定する。
@@ -34194,19 +34107,19 @@ test("検索による出現の抽選は一度だけ行い、確定前に中断�
   const interrupted = vi
     .spyOn(f.store, "commit")
     .mockRejectedValueOnce(new Error("確定前に中断"));
-  await expect(f.send(0, search(found))).rejects.toThrow("確定前に中断");
+  await expect(f.send(0, observe(found))).rejects.toThrow("確定前に中断");
   interrupted.mockRestore();
   expect(await f.store.receipt(f.graph, found)).toBeUndefined();
   expect(await stored(found)).toMatchObject({
     drawn: { appearances: [{ species: "鳥", count: 3 }] },
   });
   uniform.mockReturnValue(0);
-  const hit = await f.send(0, search(found));
+  const hit = await f.send(0, observe(found));
   uniform.mockRestore();
   expect(hit.appearances).toMatchObject([{ species: "鳥", count: 3 }]);
   expect(await f.store.receipt(f.graph, found)).toBeDefined();
   expect(await stored(found)).toBeUndefined();
-  expect(await f.send(0, search(found))).toEqual(hit);
+  expect(await f.send(0, observe(found))).toEqual(hit);
 });
 
 test("出現個体の受領判断は一度だけ聞き、確定前に中断しても同じ判断で決着する", async () => {

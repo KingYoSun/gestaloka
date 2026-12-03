@@ -202,13 +202,23 @@ gestaloka start
 
 ## search
 
-本人の手番で素材を検索。selfだけは手番外やセッションの外でも読め、手番の回数を使わない。手番外のselfでは出現が起きず、recentSpeechは返らない。新しく物品を探すときは --find-items を付ける。見つけた数とその場の合計は本人の検索結果と同席者のログに出る。seekは今いる場所を捜索し、発見した相手の名前とIDを返す。subjectには対象IDを指定し、historyには必要に応じて相手を指定。historyは新しい順に12件をitemsに返し、続きがあればnextを--beforeに渡すと、それより古い観測を読める。手持ちの品をsubjectで調べると、material.descriptionに説明が出る。品の文面を読めるのは、その品を今持っている本人だけ。持っていない品をsubjectで調べると、名前と存在に加えて、読めない理由がmaterial.descriptionUnavailableに出る。他の人に文面を読ませるには、品をmoveで渡す（受け取った人がsubjectで読める）か、memo --text <本文> --participants <人物ID,…> で共有する（参加者はsearch --kind memosで読める）。元の品から引き継いだ説明はinheritedに入る。description.nextがあれば、同じsubjectと対象IDに--afterで渡すと、手番を使わず続きだけ読める。selfのbelongingsに本人の持ち物・保管先の中身・技能が、乗車中はrideに乗り物と現在地が出る。surroundingsのsubjects[].heldには同じ場所の相手が手にしている物が出る。routesには現在地からの経路が出る。乗車中は乗り物の現在地から調べる。vehiclesとpassengersに続きがあれば、それぞれのnextを--vehicle-afterまたは--passenger-afterに渡す。
+本人に読める既知の情報を検索する。selfだけは手番外やセッションの外でも読め、手番の回数を使わない。手番外のselfではrecentSpeechは返らない。subjectには対象IDを指定し、historyには必要に応じて相手を指定。historyは新しい順に12件をitemsに返し、続きがあればnextを--beforeに渡すと、それより古い観測を読める。手持ちの品をsubjectで調べると、material.descriptionに説明が出る。品の文面を読めるのは、その品を今持っている本人だけ。持っていない品をsubjectで調べると、名前と存在に加えて、読めない理由がmaterial.descriptionUnavailableに出る。他の人に文面を読ませるには、品をmoveで渡す（受け取った人がsubjectで読める）か、memo --text <本文> --participants <人物ID,…> で共有する（参加者はsearch --kind memosで読める）。元の品から引き継いだ説明はinheritedに入る。description.nextがあれば、同じsubjectと対象IDに--afterで渡すと、手番を使わず続きだけ読める。selfのbelongingsに本人の持ち物・保管先の中身・技能が、乗車中はrideに乗り物と現在地が出る。surroundingsのsubjects[].heldには同じ場所の相手が手にしている物が出る。routesには現在地からの経路が出る。乗車中は乗り物の現在地から調べる。vehiclesとpassengersに続きがあれば、それぞれのnextを--vehicle-afterまたは--passenger-afterに渡す。
 
 ```text
-gestaloka search --kind <surroundings|self|history|subject|memos|seek> [--target <ID>] [--after <説明の続き>] [--before <ID>] [--vehicle-after <ID>] [--passenger-after <ID>] [--find-items] [--view compact]
+gestaloka search --kind <surroundings|self|history|subject|memos> [--target <ID>] [--after <説明の続き>] [--before <ID>] [--vehicle-after <ID>] [--passenger-after <ID>] [--view compact]
 ```
 
 実行例 `gestaloka search --kind subject --target @12ab34cd`
+
+## observe
+
+未知の情報を、その場で観察して確かめる。対象と調べ方を指定するとダイスで判定する。--kind surroundings、self、subject では該当する出現条件を確認し、seek では今いる場所に隠れている相手を捜索する。0 SP。既知の情報はsearchで読む。別の同席者への観察依頼には本人の承認が必要。
+
+```text
+gestaloka observe --target <対象ID> --text <調べ方と知りたいこと> [--observer <同席者ID>] | --kind <surroundings|self|subject|seek> [--target <ID>]
+```
+
+実行例 `gestaloka observe --target @12ab34cd --text '窓の外を見て、新しい足跡があるか確かめる'`
 
 ## draw-configure
 
