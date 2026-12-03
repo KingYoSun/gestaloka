@@ -4306,9 +4306,7 @@ export class BotPlay {
           effect,
           selected,
           judgment ? judgmentConsumables(selected, consumable) : consumable,
-          (subjects.length && !npc) ||
-            protectedTarget ||
-            effect.state === undefined
+          subjects.length || protectedTarget || effect.state === undefined
             ? undefined
             : { target: effect.targetId, source: effect.state },
           ...(victim
@@ -4331,7 +4329,7 @@ export class BotPlay {
                 changes,
               )
             : undefined,
-          npc ? [] : subjects,
+          subjects,
           stateRelations(
             selected.filter((fact) => "node" in fact),
             subjects,
@@ -16531,7 +16529,7 @@ export class BotPlay {
     changes: unknown,
     materials: unknown,
     consumable: Consumable[],
-    // NPCの外界への作用で、対象に残る変化を申請の文から抜き出す対象とその文。
+    // 人物と出現個体以外への作用で、対象に残る変化を申請の文から抜き出す対象とその文。
     observed?: NonNullable<OpScope["excerpt"]>,
     mortal: string[] = [],
     deathCriteria = "",
