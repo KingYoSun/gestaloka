@@ -5,6 +5,7 @@ import {
   ItemOutcome,
   PlayerPlayCommand,
   PlayerCharacter,
+  stateNote,
 } from "@gestaloka/contracts";
 import type { paths } from "@gestaloka/contracts/http";
 import { $api, ApiFailure, errorMessage, pendingKey } from "./api.js";
@@ -41,7 +42,15 @@ const PendingCommand = PlayerPlayCommand.or(
 );
 const Material = z.object({
   node: TextNode.optional(),
-  states: z.array(z.object({ node: TextNode })).optional(),
+  states: z
+    .array(
+      z.object({
+        node: TextNode,
+        lifetime: z.string().optional(),
+        relation: z.object({ release: z.string().optional() }).optional(),
+      }),
+    )
+    .optional(),
   interpretations: z.array(z.object({ node: TextNode })).optional(),
   locations: z.array(TextNode).optional(),
   subjects: z
@@ -295,7 +304,11 @@ function PersonalMaterial({
   } = SearchResult.parse(value);
   const texts = [
     data.node?.text,
-    ...(data.states ?? []).map((x) => x.node.text),
+    ...(data.states ?? []).map(
+      (x) =>
+        x.node.text +
+        stateNote({ lifetime: x.lifetime, release: x.relation?.release }),
+    ),
     ...(data.interpretations ?? []).map((x) => x.node.text),
     ...(data.locations ?? []).map((x) => x.text),
     data.belongings?.capacity &&
