@@ -32909,6 +32909,190 @@ async function needFixture(overrides: object = {}, players = 1) {
   return { f, actor, needId, self, item, consume, endTurn };
 }
 
+test("担当NPCは以前から残る二つの欲求を一つの用件で扱い、移動と消費の確定後に元の仕事へ戻る", async () => {
+  const { f, actor, needId, item, endTurn } = await needFixture();
+  const db = isolated.databases.postgres,
+    play = access.botPlay;
+  const second = randomUUID();
+  const needs = [hunger(needId), hunger(second, { label: "冷え" })];
+  await db.query("UPDATE world_construction SET needs=$2 WHERE id=$1", [
+    f.world,
+    JSON.stringify(needs),
+  ]);
+  const meal = await item("携帯食", 1, { satisfies: [needId] });
+  const warmer = await item("温め薬", 1, { satisfies: [second] });
+  await endTurn();
+  await endTurn();
+  await f.send(0, { command: "finish" });
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: actor,
+      controller: "server",
+      reason: "隔離試験",
+    },
+    { players: access.players },
+  );
+  const job = randomUUID();
+  await auth.operations.execute(
+    f.admin.id,
+    job,
+    {
+      operation: "npcs.tasks.put",
+      worldId: f.world,
+      actorId: actor,
+      reason: "隔離試験",
+      command: {
+        action: "instruct",
+        purpose: "日誌をつける",
+        completion: "日誌が届く",
+      },
+    },
+    { players: access.players },
+  );
+  await db.query(
+    "UPDATE bot_npc SET work_due=NULL WHERE world_id=$1 AND actor_id=$2",
+    [f.world, actor],
+  );
+  // この試験専用のスキーマを導入前の形に戻し、未起床の人物も拾うことを確かめる。
+  await db.query("ALTER TABLE npc_task DROP COLUMN recovery");
+  await play.npcWork.setup();
+  const tick = () => play.tickNpcs(f.world);
+  const state = async () =>
+    (
+      await db.query(
+        "SELECT id,state FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND recovery",
+        [f.world, actor],
+      )
+    ).rows;
+  await tick();
+  const [task] = await state();
+  expect(task?.state).toBe("ready");
+  const decisions: string[][] = [];
+  const steps = [
+    { type: "locate", subjectId: actor, aboutIds: [f.far], text: "休憩場" },
+    { type: "consume", id: meal, onSelf: true },
+    { type: "consume", id: warmer, onSelf: true },
+  ];
+  f.calls.mockImplementation(async (id, role, messages) => {
+    expect(role).toBe("world-server-npc");
+    const input = JSON.parse(String(messages[1]!.content));
+    expect(input.tasks.selected.id).toBe(task!.id);
+    decisions.push(
+      input.self.material.needs
+        .filter((n: { active: boolean }) => n.active)
+        .map((n: { label: string }) => n.label)
+        .sort(),
+    );
+    return answer(id, {
+      operation: "world_command",
+      args: {
+        endOnSuccess: false,
+        action: {
+          command: "apply",
+          dependencies: [],
+          action: {
+            type: "direct",
+            text: "体を休める",
+            operations: [steps.shift()],
+          },
+        },
+      },
+    });
+  });
+  await tick();
+  await tick();
+  await tick();
+  expect(decisions).toEqual([["冷え", "空腹"], ["冷え", "空腹"], ["冷え"]]);
+  expect(await directPlaces(f.store.context(f.graph), actor)).toEqual([f.far]);
+  let resumed: string | undefined;
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const { tasks } = JSON.parse(String(messages[1]!.content));
+    resumed = tasks.selected.id;
+    return answer(id, {
+      operation: "pass_turn",
+      args: {},
+      work: {
+        task: {
+          action: "progress",
+          taskId: job,
+          expectedVersion: tasks.selected.version,
+          state: "waiting",
+          wait: { kind: "manual", reason: "用紙を待つ" },
+          note: "用紙を待つ",
+        },
+      },
+    });
+  });
+  await tick();
+  expect(await state()).toEqual([{ id: task!.id, state: "completed" }]);
+  expect(resumed).toBe(job);
+});
+
+test("担当NPCだけの場では回復する本人へ手番を渡し、手段のない本人は同席者が増えるまで待つ", async () => {
+  const f = await serverNpcScene();
+  const play = access.botPlay,
+    db = isolated.databases.postgres;
+  const needs = [hunger(randomUUID(), { through: 18 })];
+  await db.query("UPDATE world_construction SET needs=$2 WHERE id=$1", [
+    f.world,
+    JSON.stringify(needs),
+  ]);
+  const user = (
+    await db.query(
+      "SELECT user_id FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
+      [f.world, f.npc],
+    )
+  ).rows[0].user_id;
+  await play.submit(
+    f.world,
+    f.npc,
+    { command: "end-turn", requestId: randomUUID() },
+    user,
+  );
+  await db.query("UPDATE world_construction SET needs=$2 WHERE id=$1", [
+    f.world,
+    JSON.stringify(needs.map((n) => ({ ...n, through: 0, throughAtZero: 0 }))),
+  ]);
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: f.peer,
+      controller: "server",
+      reason: "隔離試験",
+    },
+    { players: access.players },
+  );
+  const calls: string[] = [];
+  f.calls.mockImplementation(async (id, _role, messages) => {
+    const input = JSON.parse(String(messages[1]!.content));
+    calls.push(input.actorId);
+    return answer(id, { operation: "pass_turn", args: {} });
+  });
+  for (let i = 0; i < 6; i++) await play.tickNpcs(f.world);
+  expect(calls).toEqual([f.npc]);
+  const waiting = async () =>
+    (
+      await db.query(
+        "SELECT state,wait FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND recovery",
+        [f.world, f.npc],
+      )
+    ).rows;
+  expect(await waiting()).toMatchObject([
+    { state: "waiting", wait: { kind: "manual" } },
+  ]);
+  expect(await play.npcWork.due(f.world)).toHaveLength(0);
+  const session = await play.current(f.world, f.npc);
+  await play.npcWork.met(db, f.world, session!.id, [f.npc, randomUUID()]);
+  expect(await waiting()).toEqual([{ state: "ready", wait: null }]);
+});
+
 test("欲求のカウンタは手番ごとに減り、発生中は止まり、物品の消費で戻る", async () => {
   const { f, needId, self, item, consume, endTurn } = await needFixture();
   // 検索も手番の操作回数に数えるので、確認は1回の本人検索で済ませる。

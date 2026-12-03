@@ -61,6 +61,7 @@ export type OrderAction =
       item: { id: string; label: string; count?: number | undefined };
     };
 export type NpcTaskRow = {
+  recovery: boolean;
   id: string;
   world_id: string;
   actor_id: string;
@@ -208,7 +209,16 @@ export class NpcOrchestrator {
       DROP INDEX IF EXISTS npc_order_customer;
       DROP INDEX IF EXISTS npc_order_product;
       CREATE INDEX IF NOT EXISTS npc_task_inbox ON npc_task(world_id,kind,state,id);
-      CREATE INDEX IF NOT EXISTS npc_task_ready ON npc_task(world_id,actor_id,id) WHERE state='ready';
+      DO $$ BEGIN
+        IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='npc_task'::regclass AND attname='recovery' AND NOT attisdropped) THEN
+          ALTER TABLE npc_task ADD COLUMN recovery boolean NOT NULL DEFAULT false;
+          UPDATE bot_npc n SET work_due='-infinity' FROM world_construction w
+            WHERE n.controller='server' AND n.world_id=w.id AND jsonb_array_length(w.needs)>0;
+        END IF;
+      END $$;
+      CREATE UNIQUE INDEX IF NOT EXISTS npc_task_recovery ON npc_task(world_id,actor_id) WHERE recovery;
+      CREATE INDEX IF NOT EXISTS npc_task_priority ON npc_task(world_id,actor_id,recovery DESC,id) WHERE state='ready';
+      DROP INDEX IF EXISTS npc_task_ready;
       CREATE INDEX IF NOT EXISTS npc_task_open ON npc_task(world_id,actor_id,id) WHERE state IN ('ready','waiting');
       CREATE INDEX IF NOT EXISTS npc_task_time ON npc_task(world_id,actor_id,next_at) WHERE next_at IS NOT NULL;
       CREATE INDEX IF NOT EXISTS npc_task_wait ON npc_task(world_id,(wait->>'kind'),(wait->>'id'),actor_id) WHERE state='waiting';
@@ -310,8 +320,24 @@ export class NpcOrchestrator {
       await this.#task(db, work.claim, work.task.id, work.task.version);
   }
 
-  async ready(scope: NpcScope) {
+  async ready(scope: NpcScope, needsRecovery: boolean) {
     const { world_id, actor_id } = scope;
+    // 共有グラフの本人の状態を正本とし、発生した欲求を一つの用件にまとめる。
+    if (needsRecovery)
+      await this.pool.query(
+        `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,recovery)
+         VALUES(gen_random_uuid(),$1,$2,'work','ready','発生中の自分の欲求を満たす','発生中の欲求がすべて解消する',true)
+         ON CONFLICT(world_id,actor_id) WHERE recovery DO UPDATE SET
+           state='ready',version=npc_task.version+1,wait=NULL,next_at=NULL,evidence=NULL
+           WHERE npc_task.state IN ('completed','cancelled')`,
+        [world_id, actor_id],
+      );
+    else
+      await this.pool.query(
+        `UPDATE npc_task SET state='completed',version=version+1,wait=NULL,next_at=NULL
+         WHERE world_id=$1 AND actor_id=$2 AND recovery AND state IN ('ready','waiting')`,
+        [world_id, actor_id],
+      );
     await this.pool.query(
       `WITH due AS (
          SELECT id FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND next_at<=$3 ORDER BY next_at,id LIMIT 32
@@ -322,7 +348,7 @@ export class NpcOrchestrator {
     );
     return (
       await this.pool.query<NpcTaskRow>(
-        `SELECT * FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND state='ready' ORDER BY id LIMIT 1`,
+        `SELECT * FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND state='ready' ORDER BY recovery DESC,id LIMIT 1`,
         [world_id, actor_id],
       )
     ).rows[0];
@@ -365,12 +391,23 @@ export class NpcOrchestrator {
     evidence: object,
     actors?: string[],
   ) {
+    const items =
+      z.array(ItemOutcome).safeParse("items" in evidence && evidence.items)
+        .data ?? [];
     const { rows } = await db.query<NpcTaskRow>(
       `UPDATE npc_task SET state='ready',version=version+1,wait=NULL,next_at=NULL,evidence=$4
-       WHERE world_id=$1 AND state='waiting' AND wait->>'kind'=$2 AND wait->>'id'=$3
+       WHERE world_id=$1 AND state='waiting' AND ((wait->>'kind'=$2 AND wait->>'id'=$3)
+         OR (recovery AND wait->>'kind'='manual' AND actor_id=ANY($6::uuid[])))
          AND ($5::uuid[] IS NULL OR actor_id=ANY($5))
        RETURNING *`,
-      [world, kind, id, { kind, id, ...evidence }, actors ?? null],
+      [
+        world,
+        kind,
+        id,
+        { kind, id, ...evidence },
+        actors ?? null,
+        items.flatMap((item) => (item.holding ? [item.holding.toId] : [])),
+      ],
     );
     if (kind === "arrival" || kind === "receipt") {
       const stage = kind === "arrival" ? "production" : "receipt";
@@ -403,8 +440,9 @@ export class NpcOrchestrator {
     const { rows } = await db.query<{ actor_id: string }>(
       `UPDATE npc_task SET state='ready',version=version+1,wait=NULL,
          evidence=jsonb_build_object('kind','contact','id',wait->>'id','sessionId',$3::text)
-       WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND state='waiting' AND wait->>'kind'='contact'
-         AND wait->>'id'=ANY(($2::uuid[])::text[]) RETURNING actor_id`,
+       WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND state='waiting'
+         AND ((wait->>'kind'='contact' AND wait->>'id'=ANY(($2::uuid[])::text[]))
+           OR (recovery AND wait->>'kind'='manual')) RETURNING actor_id`,
       [world, actors, sessionId],
     );
     await NpcOrchestrator.wake(db, world, [
@@ -1173,10 +1211,10 @@ export class NpcOrchestrator {
     }
     if (
       task &&
-      work.solo &&
       !progressed &&
       command !== "start" &&
-      command !== "finish"
+      command !== "finish" &&
+      (work.solo || command === "end-turn")
     ) {
       const selected = await this.#task(db, scope, task.id);
       const wait: Wait = pending
@@ -1184,7 +1222,8 @@ export class NpcOrchestrator {
         : arrival
           ? { kind: "arrival", id: requestId }
           : stalled(selected);
-      await this.#progress(db, selected, "waiting", wait, evidence);
+      if (work.solo || selected.recovery)
+        await this.#progress(db, selected, "waiting", wait, evidence);
     }
     const memory = updates?.remember;
     if (memory && (memory.source !== "action" || succeeded))

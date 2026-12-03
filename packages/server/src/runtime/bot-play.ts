@@ -170,6 +170,7 @@ import {
   stateEffectText,
   type StateEffect,
   endTurnNeeds,
+  hasActiveNeed,
   isNeedMark,
   needStatus,
   needTables,
@@ -2729,7 +2730,6 @@ export class BotPlay {
         }
       }
     }
-    const selected = await this.npcWork.ready(claim);
     const current = await this.current(world_id, actor_id);
     const deferred = !current?.data.receiving
       ? await this.applications.nextReceipt(this.pool, world_id, actor_id)
@@ -2804,6 +2804,14 @@ export class BotPlay {
       // 受領が拒否されても、本人の手番は続けて処理する。
       if (received) return;
     }
+    const context = this.store.context(world.id);
+    const selected = current?.data.receiving
+      ? undefined
+      : await this.npcWork.ready(
+          claim,
+          await hasActiveNeed(this.pool, context, world_id, actor_id),
+        );
+    const recovery = selected?.recovery;
     const peers =
       current?.data.members.filter(
         (m) => m.actorId !== actor_id && !m.instant,
@@ -2862,7 +2870,6 @@ export class BotPlay {
     // 一人になった人物がホームを離れていれば、帰るかを判断させる（#803）。
     // 同行中の人物は同行の持ち主の指示に従うので除く。残ると決めて無言で手番を
     // 渡したあとは、同席者の増減で quiet が外れるまで求め直さない。
-    const context = this.store.context(world.id);
     const home =
       solo &&
       !selected &&
@@ -2875,7 +2882,37 @@ export class BotPlay {
       home && !(await directPlaces(context, actor_id)).includes(home.id)
         ? home
         : undefined;
-    if (!external && !(solo && selected) && !homeward) return;
+    // 担当NPCだけの場で、回復の用件がある同席者へ手番が届くようにする。
+    const otherRecovery =
+      !external &&
+      !solo &&
+      !recovery &&
+      !current.data.receiving &&
+      current.data.turn === actor_id &&
+      (
+        await this.pool.query(
+          `SELECT 1 FROM npc_task WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND recovery AND state='ready' LIMIT 1`,
+          [world_id, peers.map((m) => m.actorId)],
+        )
+      ).rowCount;
+    if (
+      !external &&
+      !(solo && selected) &&
+      !homeward &&
+      !recovery &&
+      !otherRecovery &&
+      !current.data.receiving
+    )
+      return;
+    if (recovery && !external && !solo && current.data.turn !== actor_id) {
+      await NpcOrchestrator.wake(
+        this.pool,
+        world_id,
+        [current.data.turn],
+        this.now().toISOString(),
+      );
+      return;
+    }
     const status = await this.status(world_id, actor_id);
     if ("session" in status || status.actorId !== actor_id || paused()) return;
     const version =
@@ -2899,6 +2936,14 @@ export class BotPlay {
         };
         let choice: NpcChoice | undefined;
         try {
+          if (otherRecovery) {
+            await this.#submitNpc(
+              npc,
+              { command: "end-turn", requestId },
+              { ...guard, memory: {}, endOnSuccess: false, orchestration },
+            );
+            return;
+          }
           // 手番の回数を使わない操作も含め、1手番の操作数を上限で止める。
           if (
             recent.length >= status.callsLimit &&
@@ -3293,7 +3338,30 @@ export class BotPlay {
               );
             const action = parsed.data;
             const execution = bindOrderStep(orders, action, self.material);
-            const task = execution?.task ?? plan?.task ?? updates?.task;
+            let task = execution?.task ?? plan?.task ?? updates?.task;
+            if (
+              recovery &&
+              selected &&
+              (!task ||
+                (task.action === "progress" && task.taskId === selected.id))
+            ) {
+              // 完了は次の実行で本人の状態から確定する。手掛かりが尽きたときだけ待つ。
+              const idle =
+                action.command === "end-turn" || action.command === "finish";
+              const wait =
+                task?.wait ??
+                (idle
+                  ? { kind: "manual" as const, reason: "回復の手掛かりを待つ" }
+                  : undefined);
+              task = {
+                action: "progress",
+                taskId: selected.id,
+                expectedVersion: selected.version,
+                note: task?.note ?? "本人の欲求を確認する",
+                state: wait ? "waiting" : "ready",
+                ...(wait && { wait }),
+              };
+            }
             if (errand) {
               const waits =
                 task?.action === "progress" && task.state === "waiting";
@@ -3375,6 +3443,7 @@ export class BotPlay {
                         query: pending.query,
                       },
                       readResult,
+                      ...(recovery && { nearby }),
                       reportRecords: reportRecords.length
                         ? reportRecords.map((text, index) => ({
                             number: index + 1,
@@ -3430,6 +3499,10 @@ export class BotPlay {
                 memos: memos.length ? memos : undefined,
                 guidelines: claim.guidelines,
                 tasks: workContext,
+                ...(recovery && {
+                  recovery:
+                    "self.material.needsのactiveの欲求をほかの用件や帰宅より先に扱う。手持ちの品か現在地に備わるものを使うには、world_commandでapplyのdirectにconsume（idは品か現在地、onSelf:true）を入れる。売り物は先に取引する。その場で満たせなければ、本人の見聞とnearby.routesから行き先を選び、directのlocateで本人が向かう。同行の指示と移動制限を守る。同席者には必要に応じて事情を伝え、頼んだり席を外したりできる。進捗と完了はサーバーが確認する。手掛かりが尽きたら待機条件を添えて手番を渡す。",
+                }),
                 ...(orderRequests.length && {
                   customerStatements: orderRequests,
                 }),
@@ -5456,6 +5529,19 @@ export class BotPlay {
             )
           ).rowCount,
       });
+      if (stateChanges.some((change) => change.change === "started")) {
+        await db.query(
+          `UPDATE npc_task SET state='ready',version=version+1,wait=NULL,next_at=NULL
+          WHERE world_id=$1 AND actor_id=$2 AND recovery AND state='waiting'`,
+          [session.world_id, member.actorId],
+        );
+        await NpcOrchestrator.wake(
+          db,
+          session.world_id,
+          [member.actorId],
+          this.now().toISOString(),
+        );
+      }
     }
     const turn = await this.#transition(
       db,

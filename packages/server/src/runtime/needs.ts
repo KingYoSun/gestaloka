@@ -41,6 +41,18 @@ export async function worldNeeds(db: Db, world: string) {
 export const isNeedMark = (text: string | undefined) =>
   text === buffMark || !!text?.startsWith("need:");
 
+export async function hasActiveNeed(
+  db: Db,
+  context: WorldContext,
+  world: string,
+  actor: string,
+) {
+  for (const need of await worldNeeds(db, world))
+    if ((await context.marked(actor, "status", needMark(need.id))).length)
+      return true;
+  return false;
+}
+
 // 欲求の状態と、消費で付いた状態が解除される条件。
 const needRelease = (need: Need) =>
   "「" + need.label + "」を満たす物品を消費する。";
