@@ -5565,6 +5565,150 @@ test("同席者への受領判断を挟み、拒否・承認後に元の手番�
   f.calls.mockRestore();
 });
 
+test("867 受領が決着した申請を元の要求IDで照会・再送しても硬貨は一度だけ動く", async () => {
+  const f = await fixture(2);
+  const [sender, recipient] = f.actors as [string, string];
+  const item = randomUUID();
+  const label = "渡し場の硬貨";
+  const commitId = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    {
+      commitId,
+      at: 0,
+      changes: {
+        nodes: [
+          {
+            id: item,
+            kind: "existence",
+            text: label,
+            count: 20,
+          },
+        ],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "has",
+            source: sender,
+            target: item,
+            period: { from: 0 },
+          },
+        ],
+        revisions: [],
+        endEdges: [],
+      },
+    },
+  );
+  await f.send(1, { command: "contact", targetId: sender });
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const cli = await playerCli(app);
+  const profile = join(cli.directory, "sender.json");
+  const run = (...args: string[]) => cli.run(profile, ...args);
+  const balances = () =>
+    Promise.all(
+      [sender, recipient].map(async (actor) =>
+        (await readBelongings(f.store.context(f.graph), actor)).items
+          .filter((entry) => entry.label === label)
+          .reduce((sum, entry) => sum + (entry.count ?? 1), 0),
+      ),
+    );
+  try {
+    const { userCode } = await run(
+      "connect",
+      "--server",
+      cli.base,
+      "--world",
+      f.world,
+    );
+    expect(
+      (await cli.approve(f.people[0]!.cookie, userCode, `actor:${sender}`))
+        .statusCode,
+    ).toBe(302);
+    const file = join(cli.directory, "payment.json");
+    await writeFile(
+      file,
+      JSON.stringify({
+        command: "apply",
+        expectedSp: 0,
+        dependencies: [],
+        action: {
+          type: "direct",
+          text: "渡し場の点検料として硬貨7枚を渡す",
+          operations: [
+            {
+              type: "move",
+              item,
+              from: sender,
+              to: recipient,
+              count: 7,
+              basis: "点検料",
+            },
+          ],
+        },
+      }),
+    );
+    expect(await balances()).toEqual([20, 0]);
+    for (const outcome of ["accepted", "rejected", "expired", "cancelled"]) {
+      const pending = await run("play", "--file", file);
+      expect(pending).toMatchObject({ result: { state: "receiving" } });
+      const { lastRequestId } = JSON.parse(await readFile(profile, "utf8"));
+      expect(
+        await run("request-result", "--request", pending.requestId),
+      ).toMatchObject({
+        state: "receiving",
+      });
+      expect(
+        (
+          await app.inject({
+            url: `/api/worlds/${f.world}/session/requests/${lastRequestId}`,
+            headers: { cookie: f.people[1]!.cookie },
+          })
+        ).statusCode,
+      ).toBe(404);
+      if (outcome === "expired")
+        await new BotPlay(runtime, () => new Date(Date.now() + 601000)).expire(
+          f.world,
+        );
+      else if (outcome === "cancelled") await f.send(1, { command: "leave" });
+      else
+        await f.send(1, {
+          command: "receive",
+          applicationId: lastRequestId,
+          accept: outcome === "accepted",
+        });
+      const before = await f.status(0);
+      const confirmed = await run("request-result", "--request", lastRequestId);
+      expect(confirmed).toMatchObject({
+        state: outcome,
+        receiptResult: { outcome },
+      });
+      expect(await run("recover", "--request", lastRequestId)).toMatchObject({
+        result: {
+          state: outcome,
+          receiving: null,
+          receiptResult: confirmed.receiptResult,
+        },
+      });
+      const after = await f.status(0);
+      expect(after.dailySp).toEqual(before.dailySp);
+      expect(await balances()).toEqual([13, 7]);
+      expect(Boolean(await f.store.receipt(f.graph, lastRequestId))).toBe(
+        outcome === "accepted",
+      );
+    }
+    expect(f.calls).not.toHaveBeenCalled();
+  } finally {
+    await cli.close();
+    await app.close();
+  }
+}, 90000);
+
 test("遠隔受領は即時拒否し、同席者の承認・退出・無応答で原子的に確定またはfailedとなる", async () => {
   const f = await fixture();
   const seed = async () => {
@@ -26864,6 +27008,168 @@ test("サーバーNPCは相手の履歴の再確認に、場面で見た発言�
     ],
   });
 });
+
+test("867 NPCの確認後に渡した報酬は、直近の操作から外れても報告と次の判断に届く", async () => {
+  const f = await serverNpcScene();
+  const peer = f.actors[0]!;
+  const item = randomUUID();
+  const text = "水門の点検報酬として硬貨75枚を渡す";
+  const commitId = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    {
+      commitId,
+      at: 0,
+      changes: {
+        nodes: [
+          {
+            id: item,
+            kind: "existence",
+            text: "水門の硬貨",
+            count: 200,
+          },
+        ],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "has",
+            source: f.npc,
+            target: item,
+            period: { from: 0 },
+          },
+        ],
+        revisions: [],
+        endEdges: [],
+      },
+    },
+  );
+  const db = isolated.databases.postgres;
+  const memory = async () =>
+    (
+      await db.query(
+        "SELECT memory FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
+        [f.world, f.npc],
+      )
+    ).rows[0].memory;
+  const choose = async (operation: string, args: object) => {
+    let context: Record<string, unknown> = {};
+    f.calls.mockImplementation(async (id, role, messages) => {
+      if (role === "world-npc-recheck-request")
+        return answer(id, { intent: "other" });
+      if (role !== "world-server-npc") return answer(id, {});
+      context = JSON.parse(String(messages[1]!.content));
+      return answer(id, { operation, args });
+    });
+    await access.botPlay.tickNpcs(f.world);
+    expect(context.availableOperations).toContainEqual(
+      expect.objectContaining({ name: operation }),
+    );
+    return context;
+  };
+  await choose("inspect_and_reply", {
+    recipient: peer,
+    question: "水門の点検報酬は受領済みか",
+    query: { kind: "history", targetId: peer },
+  });
+  const { pending } = await memory();
+  const originalReport =
+    "観測履歴では、点検報酬を受け取った記録をまだ確認できませんでした。";
+  const report = (finding: string) => ({
+    finding,
+    judgment: null,
+    mode: "nonverbal",
+    text: finding,
+  });
+  expect(
+    await choose("report_and_pass", report(originalReport)),
+  ).not.toHaveProperty("receiptEvidence");
+  const originalMemory = await memory();
+  await f.send(0, {
+    command: "say",
+    text: "点検が済みました。報酬について確認をお願いします。",
+  });
+  await f.send(0, { command: "end-turn" });
+  await choose("world_command", {
+    endOnSuccess: true,
+    action: {
+      command: "apply",
+      dependencies: [],
+      action: {
+        type: "direct",
+        text,
+        operations: [
+          {
+            type: "move",
+            item,
+            from: f.npc,
+            to: peer,
+            count: 75,
+            basis: "水門の点検報酬",
+          },
+        ],
+      },
+    },
+  });
+  const payment = (await f.status(0)).receiving as { applicationId: string };
+  await f.send(0, {
+    command: "receive",
+    applicationId: payment.applicationId,
+    accept: true,
+  });
+  const receiptEvidence = {
+    results: [
+      { applicationId: payment.applicationId, outcome: "accepted", text },
+    ],
+    more: false,
+  };
+  await giveTurn(f, 1);
+  // 同じ確認の報告を保留していた場合も、確定した受領を読める。
+  await db.query(
+    "UPDATE bot_npc SET memory=$3 WHERE world_id=$1 AND actor_id=$2",
+    [f.world, f.npc, { pending }],
+  );
+  const reporting = await choose(
+    "report_and_pass",
+    report("先ほどの照会で読めた範囲は以上です。"),
+  );
+  expect(reporting).toHaveProperty("readResult");
+  expect(reporting.receiptEvidence).toMatchObject(receiptEvidence);
+  await db.query(
+    "UPDATE bot_npc SET memory=$3 WHERE world_id=$1 AND actor_id=$2",
+    [f.world, f.npc, originalMemory],
+  );
+  await f.send(0, { command: "say", text: "続けて点検表を整理しましょう。" });
+  await f.send(0, { command: "end-turn" });
+  for (let i = 0; i < 16; i++) {
+    await choose("communicate", {
+      text: `点検表の${i + 1}番を整理します。`,
+      mode: "nonverbal",
+      endOnSuccess: true,
+    });
+    await f.send(0, {
+      command: "say",
+      text:
+        i === 15
+          ? "先ほどの点検報酬はもう受領済みか、分かりますか。"
+          : `整理した${i + 1}番を確認しました。`,
+    });
+    await f.send(0, { command: "end-turn" });
+  }
+  const following = await choose("pass_turn", {});
+  expect(JSON.stringify(following.recentWork)).not.toContain(text);
+  expect(JSON.stringify(following.history)).not.toContain(
+    payment.applicationId,
+  );
+  expect(following.completedWork).toMatchObject({
+    alreadyDelivered: originalReport,
+  });
+  expect(following.receiptEvidence).toMatchObject(receiptEvidence);
+  const coins = (
+    await readBelongings(f.store.context(f.graph), peer)
+  ).items.find(({ label }) => label === "水門の硬貨");
+  expect(coins?.count).toBe(75);
+}, 120000);
 
 const tradeCases = [
   { controller: "server", series: true },

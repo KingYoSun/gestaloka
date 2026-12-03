@@ -1894,6 +1894,7 @@ export class BotPlay {
       CREATE TABLE IF NOT EXISTS bot_record (
       scene_id uuid NOT NULL,actor_id uuid NOT NULL,chat_id bigint NOT NULL REFERENCES bot_chat(id),
       PRIMARY KEY(scene_id,actor_id,chat_id));
+      CREATE INDEX IF NOT EXISTS bot_record_actor_chat ON bot_record(actor_id,chat_id);
       CREATE TABLE IF NOT EXISTS bot_request (
       id uuid PRIMARY KEY,actor_id uuid NOT NULL,world_id uuid NOT NULL,hash text NOT NULL,result jsonb,outcome jsonb);
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS prepared_turn text;
@@ -1936,6 +1937,7 @@ export class BotPlay {
       ALTER TABLE bot_request ALTER COLUMN received_at SET DEFAULT now();
       DROP INDEX IF EXISTS bot_request_ended_creation;
       CREATE INDEX IF NOT EXISTS bot_request_received ON bot_request(world_id,received_at);
+      CREATE INDEX IF NOT EXISTS bot_request_receiving_by_actor ON bot_request(world_id,actor_id,received_at DESC,id DESC) WHERE result->>'state'='receiving';
       CREATE INDEX IF NOT EXISTS bot_request_practice_number ON bot_request(world_id,actor_id,(left(encode(sha256(decode(id::text,'escape')),'hex'),8)))
         WHERE outcome->>'success'='true' AND result#>>'{receiving,applicationId}'=id::text;
       CREATE TABLE IF NOT EXISTS npc_last_exchange (
@@ -3127,6 +3129,12 @@ export class BotPlay {
             );
             return;
           }
+          const receiptEvidence =
+            checked?.query.kind === "history" &&
+            (!checked.query.targetId ||
+              checked.query.targetId === checked.recipient)
+              ? await this.#receiptEvidence(npc.world_id, actor_id, checked)
+              : undefined;
           const afterReport = completed
             ? history.entries.slice(-historyLimit).flatMap(({ id, payload }) =>
                 BigInt(id) > BigInt(completed.recordId)
@@ -3417,6 +3425,7 @@ export class BotPlay {
                               : "前回読んだ範囲の結果は相手に届いた。追加で尋ねられたことには、別の資料を調べるか、今分かる範囲を伝えられる。",
                       },
                     }),
+                receiptEvidence,
                 settledExchanges,
                 memos: memos.length ? memos : undefined,
                 guidelines: claim.guidelines,
@@ -16439,7 +16448,111 @@ export class BotPlay {
       profile,
     };
   }
-  async #replay(world: string, input: Input, result: Record<string, unknown>) {
+  async #receiptDecisions(
+    db: Db,
+    world: string,
+    actor: string,
+    applications: string[],
+  ) {
+    const { rows } = await db.query<{ result: z.infer<typeof ReceiptResult> }>(
+      `SELECT c.payload->'receiptResult' AS result
+       FROM bot_chat c JOIN bot_session s ON s.id=c.session_id
+       WHERE s.world_id=$1 AND c.payload ? 'receiptResult'
+         AND c.payload->'receiptResult'->>'applicationId'=ANY($3::text[])
+         AND EXISTS (SELECT 1 FROM bot_record r JOIN bot_scene a ON a.id=r.scene_id AND a.actor_id=r.actor_id
+                     WHERE r.chat_id=c.id AND r.actor_id=$2 AND a.world_id=$1)
+       ORDER BY c.id`,
+      [world, actor, applications],
+    );
+    return new Map(rows.map(({ result }) => [result.applicationId, result]));
+  }
+
+  async #receiptEvidence(world: string, actor: string, read: NpcRead) {
+    const parties = [actor, read.recipient];
+    const { rows } = await this.pool.query<{
+      id: string;
+      actor_id: string;
+      receiving: { text: string; preview?: string[]; recipients: string[] };
+    }>(
+      `SELECT candidate.id,candidate.actor_id,candidate.result->'receiving' AS receiving
+       FROM bot_request basis CROSS JOIN unnest($2::uuid[]) sender(id)
+       CROSS JOIN LATERAL (
+         SELECT id,actor_id,result,received_at FROM bot_request
+         WHERE world_id=$1 AND actor_id=sender.id AND result->>'state'='receiving'
+           AND received_at>=basis.received_at
+         ORDER BY received_at DESC,id DESC LIMIT $5
+       ) candidate
+       WHERE basis.id=$3 AND basis.world_id=$1 AND basis.actor_id=$4
+       ORDER BY candidate.received_at DESC,candidate.id DESC`,
+      [world, parties, read.readId, actor, historyLimit + 1],
+    );
+    const bySender = parties.map((id) =>
+      rows.filter((row) => row.actor_id === id),
+    );
+    const matches = bySender.flatMap((group, index) =>
+      group
+        .slice(0, historyLimit)
+        .filter(({ receiving }) =>
+          receiving?.recipients?.includes(parties[1 - index]!),
+        ),
+    );
+    const decisions = matches.length
+      ? await this.#receiptDecisions(
+          this.pool,
+          world,
+          actor,
+          matches.map(({ id }) => id),
+        )
+      : new Map<string, z.infer<typeof ReceiptResult>>();
+    const results = matches.flatMap(({ id, actor_id, receiving }) => {
+      const decision = decisions.get(id);
+      return decision
+        ? [
+            {
+              ...decision,
+              senderId: actor_id,
+              text: receiving.text,
+              preview: receiving.preview,
+            },
+          ]
+        : [];
+    });
+    const more = bySender.some((group) => group.length > historyLimit);
+    if (results.length || more)
+      return {
+        sinceRequest: read.readId,
+        results,
+        more,
+        scope:
+          "確認後に本人へ届いた受領の決着。ここにない申請の成否は分からない。",
+      };
+  }
+
+  async #replay(
+    world: string,
+    actor: string,
+    input: Input | z.infer<typeof ApplyCommand>,
+    result: Record<string, unknown>,
+  ) {
+    if (
+      result.state === "receiving" &&
+      result.applicationId === input.requestId
+    ) {
+      const receiptResult = (
+        await this.#receiptDecisions(this.pool, world, actor, [input.requestId])
+      ).get(input.requestId);
+      if (receiptResult)
+        return {
+          ...result,
+          state: receiptResult.outcome,
+          receiving: null,
+          receiptResult,
+          action: {
+            ...(result.action as object),
+            message: receiptResult.message,
+          },
+        };
+    }
     if (input.command !== "search") return result;
     if (!("material" in result)) return result;
     const w = await this.world(world);
@@ -16887,7 +17000,28 @@ export class BotPlay {
     return playQuote(input);
   }
 
-  async skillRequestResult(
+  async requestResult(
+    world: string,
+    actor: string,
+    user: string,
+    request: string,
+  ) {
+    const pending = await this.pool.query(
+      `SELECT 1 FROM bot_request
+       WHERE id=$1 AND world_id=$2 AND actor_id=$3 AND user_id=$4
+         AND result->>'state'='receiving' AND result->>'applicationId'=id::text`,
+      [request, world, actor, user],
+    );
+    if (!pending.rowCount)
+      return this.#skillRequestResult(world, actor, user, request);
+    const receiptResult = (
+      await this.#receiptDecisions(this.pool, world, actor, [request])
+    ).get(request);
+    const state = receiptResult?.outcome ?? ("receiving" as const);
+    return { requestId: request, state, receiptResult };
+  }
+
+  async #skillRequestResult(
     world: string,
     actor: string,
     user: string,
@@ -17013,9 +17147,7 @@ export class BotPlay {
         replay.hash !== hash
       )
         reject("REQUEST_CONFLICT", "同じ要求IDに異なる内容は使用できません");
-      return submitted.command === "apply"
-        ? replay.result
-        : this.#replay(world, submitted, replay.result);
+      return this.#replay(world, actor, submitted, replay.result);
     }
     if (
       expectedSp !== undefined &&
@@ -17062,7 +17194,7 @@ export class BotPlay {
       saved.hash !== hash
     )
       reject("REQUEST_CONFLICT", "同じ要求IDに異なる内容は使用できません");
-    if (saved.result) return this.#replay(world, input, saved.result);
+    if (saved.result) return this.#replay(world, actor, input, saved.result);
     if (
       (
         await this.pool.query("SELECT 1 FROM bot_plan WHERE id=$1", [
@@ -17186,7 +17318,8 @@ export class BotPlay {
       const { rows } = await this.pool.query<{
         result: Record<string, unknown> | null;
       }>("SELECT result FROM bot_request WHERE id=$1", [input.requestId]);
-      if (rows[0]?.result) return this.#replay(world, input, rows[0].result);
+      if (rows[0]?.result)
+        return this.#replay(world, actor, input, rows[0].result);
       if (!active && !next) rejectAdjudication();
       active = next;
     }
@@ -17206,7 +17339,8 @@ export class BotPlay {
       const { rows } = await this.pool.query<{
         result: Record<string, unknown> | null;
       }>("SELECT result FROM bot_request WHERE id=$1", [input.requestId]);
-      if (rows[0]?.result) return this.#replay(world, input, rows[0].result);
+      if (rows[0]?.result)
+        return this.#replay(world, actor, input, rows[0].result);
       throw error;
     } finally {
       clearInterval(heartbeat);
@@ -17291,7 +17425,8 @@ export class BotPlay {
       const { rows } = await this.pool.query<{
         result: Record<string, unknown> | null;
       }>("SELECT result FROM bot_request WHERE id=$1", [input.requestId]);
-      if (rows[0]!.result) return this.#replay(world, input, rows[0]!.result);
+      if (rows[0]!.result)
+        return this.#replay(world, actor, input, rows[0]!.result);
       prepared = await this.current(world, actor);
       const turnKey =
         prepared && prepared.data.turn === actor && !prepared.data.receiving
@@ -17566,7 +17701,7 @@ export class BotPlay {
       ).rows[0]!;
       if (saved.result) {
         await db.query("COMMIT");
-        return this.#replay(world, input, saved.result);
+        return this.#replay(world, actor, input, saved.result);
       }
       await this.#requireLivingActor(this.store.context(w.id), actor);
       const active = await this.#activeAdjudication(db, world, actor);
@@ -18118,21 +18253,14 @@ export class BotPlay {
         input.command === "receive" &&
         session?.data.receiving?.id !== input.applicationId
       ) {
-        const { rows } = await db.query<{ message: string }>(
-          `SELECT c.payload->'receiptResult'->>'message' AS message
-           FROM bot_chat c JOIN bot_session s ON s.id=c.session_id
-           WHERE s.world_id=$1 AND c.payload ? 'receiptResult'
-             AND c.payload->'receiptResult'->>'applicationId'=$3
-             AND EXISTS (SELECT 1 FROM bot_record r JOIN bot_scene a ON a.id=r.scene_id AND a.actor_id=r.actor_id
-                         WHERE r.chat_id=c.id AND r.actor_id=$2 AND a.world_id=$1)
-           LIMIT 1`,
-          [world, actor, input.applicationId],
-        );
-        if (rows[0]) {
+        const decision = (
+          await this.#receiptDecisions(db, world, actor, [input.applicationId])
+        ).get(input.applicationId);
+        if (decision) {
           committedRejection = new AccessError(
             409,
             "RECEIVING_TURN_REQUIRED",
-            `${rows[0].message}（申請ID ${input.applicationId}）`,
+            `${decision.message}（申請ID ${input.applicationId}）`,
           );
           throw committedRejection;
         }
