@@ -44,10 +44,7 @@ export function promptSchema(
   return trim(z.toJSONSchema(type));
 }
 
-// seek is an adjudicated action. It has no material to read back to a recipient.
-const query = z.union(
-  PlaySearch.options.filter((q) => q.shape.kind.value !== "seek"),
-);
+const query = PlaySearch;
 // self と surroundings は手番の入力に毎回入る。確認に選ぶと同じ資料の読み直しになる。
 const inspectable = z.union(
   query.options.filter(
@@ -723,18 +720,10 @@ ${orderStatus(row)}`,
             "何をどう見て、何を確かめたいか。結果は書かない。",
           ),
         }),
-        (v) => {
-          const action = { type: "observe" as const, ...v };
-          return {
-            action: {
-              command: "apply",
-              action,
-              expectedSp: applicationSp(action),
-              dependencies: [],
-            },
-            endOnSuccess: false,
-          };
-        },
+        (v) => ({
+          action: { command: "observe", ...v, dependencies: [] },
+          endOnSuccess: false,
+        }),
       );
     if (peers.length && orders)
       add(

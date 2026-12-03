@@ -514,8 +514,8 @@ test("同席者が二人以上いるとき、次の手番の相手を選んで�
   );
 });
 
-test("検索結果とセッションのチャットに同じ出現描写を表示する", async () => {
-  const appearanceText = "木の実を2個見つけた。その場に計7個ある。";
+test("観察結果とセッションのチャットに同じ出現描写を表示する", async () => {
+  const appearanceText = "鳥が枝から飛び立った。";
   const commands = vi.fn();
   server.use(
     http.post("*/api/worlds/:id/session", async ({ request }) => {
@@ -531,13 +531,16 @@ test("検索結果とセッションのチャットに同じ出現描写を表�
       return json({
         material: { node: { text: "本人だけに返った素材" } },
         appearanceText,
+        action: { command: "observe" },
       });
     }),
   );
   show();
   await open("操作");
-  fireEvent.click(await screen.findByRole("button", { name: "新しく探す" }));
-  const search = (await screen.findByText("自分への検索結果")).parentElement!;
+  fireEvent.click(
+    await screen.findByRole("button", { name: "周囲を観察する" }),
+  );
+  const search = (await screen.findByText("自分への観察結果")).parentElement!;
   const chat = screen.getByLabelText("セッションのチャット");
   for (const text of appearanceText.split("\n\n")) {
     await within(search).findByText(text);
@@ -546,9 +549,8 @@ test("検索結果とセッションのチャットに同じ出現描写を表�
   expect(within(chat).queryByText("本人だけに返った素材")).toBeNull();
   expect(commands).toHaveBeenCalledWith(
     expect.objectContaining({
-      command: "search",
+      command: "observe",
       query: { kind: "surroundings" },
-      findItems: true,
     }),
   );
 });

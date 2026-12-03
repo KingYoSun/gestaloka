@@ -4067,6 +4067,39 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        /** @enum {string} */
+                        command: "observe";
+                        /** Format: uuid */
+                        targetId?: string;
+                        /** Format: uuid */
+                        observerId?: string;
+                        text?: string;
+                        query?: {
+                            /** @enum {string} */
+                            kind: "surroundings";
+                            /** Format: uuid */
+                            vehicleAfter?: string;
+                            /** Format: uuid */
+                            passengerAfter?: string;
+                        } | {
+                            /** @enum {string} */
+                            kind: "self";
+                        } | {
+                            /** @enum {string} */
+                            kind: "subject";
+                            /** Format: uuid */
+                            targetId: string;
+                        } | {
+                            /** @enum {string} */
+                            kind: "seek";
+                        };
+                        dependencies: {
+                            key: string;
+                            version: number;
+                        }[];
+                    } | {
+                        /** Format: uuid */
+                        requestId: string;
                         /** Format: uuid */
                         targetId: string;
                         /** @enum {string} */
@@ -4417,8 +4450,6 @@ export interface paths {
                         requestId: string;
                         /** @enum {string} */
                         command: "search";
-                        /** @description 新しく物品を探す */
-                        findItems?: boolean;
                         query: ({
                             /** @enum {string} */
                             kind: "surroundings";
@@ -4426,9 +4457,6 @@ export interface paths {
                             vehicleAfter?: string;
                             /** Format: uuid */
                             passengerAfter?: string;
-                        } | {
-                            /** @enum {string} */
-                            kind: "seek";
                         } | {
                             /** @enum {string} */
                             kind: "self";
@@ -5257,6 +5285,39 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        /** @enum {string} */
+                        command: "observe";
+                        /** Format: uuid */
+                        targetId?: string;
+                        /** Format: uuid */
+                        observerId?: string;
+                        text?: string;
+                        query?: {
+                            /** @enum {string} */
+                            kind: "surroundings";
+                            /** Format: uuid */
+                            vehicleAfter?: string;
+                            /** Format: uuid */
+                            passengerAfter?: string;
+                        } | {
+                            /** @enum {string} */
+                            kind: "self";
+                        } | {
+                            /** @enum {string} */
+                            kind: "subject";
+                            /** Format: uuid */
+                            targetId: string;
+                        } | {
+                            /** @enum {string} */
+                            kind: "seek";
+                        };
+                        dependencies: {
+                            key: string;
+                            version: number;
+                        }[];
+                    } | {
+                        /** Format: uuid */
+                        requestId: string;
                         /** Format: uuid */
                         targetId: string;
                         /** @enum {string} */
@@ -5607,8 +5668,6 @@ export interface paths {
                         requestId: string;
                         /** @enum {string} */
                         command: "search";
-                        /** @description 新しく物品を探す */
-                        findItems?: boolean;
                         query: ({
                             /** @enum {string} */
                             kind: "surroundings";
@@ -5616,9 +5675,6 @@ export interface paths {
                             vehicleAfter?: string;
                             /** Format: uuid */
                             passengerAfter?: string;
-                        } | {
-                            /** @enum {string} */
-                            kind: "seek";
                         } | {
                             /** @enum {string} */
                             kind: "self";

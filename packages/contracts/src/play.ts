@@ -187,6 +187,12 @@ const PlaceItemReference = z.strictObject({
   text: text.describe("描写のどの物を何に使いたいか"),
   itemId: id.optional().describe("対応する現物がすでに分かる場合の物品ID"),
 });
+const observation = {
+  targetId: id,
+  observerId: id.optional(),
+  text,
+};
+
 export const WorldApplication = z.xor([
   z
     .strictObject({ type: z.literal("summon"), itemId: id })
@@ -265,12 +271,7 @@ export const WorldApplication = z.xor([
     endStateIds: z.array(id).nonempty(),
     description: text.optional(),
   }),
-  z.strictObject({
-    type: z.literal("observe"),
-    targetId: id,
-    observerId: id.optional(),
-    text,
-  }),
+  z.strictObject({ type: z.literal("observe"), ...observation }),
   z.strictObject({
     type: z.literal("record-observation"),
     observationId: id,
@@ -315,6 +316,7 @@ export function applicationSp(action: WorldApplication): number {
     action.type === "remove-place-item" ||
     action.type === "clarify" ||
     action.type === "interpret" ||
+    action.type === "observe" ||
     action.type === "record-observation" ||
     action.type === "revise-memo"
   )
@@ -323,16 +325,19 @@ export function applicationSp(action: WorldApplication): number {
     return "placeItem" in action ? 0 : action.plans.length;
   return 1;
 }
+const Surroundings = z.strictObject({
+  kind: z.literal("surroundings"),
+  vehicleAfter: id.optional(),
+  passengerAfter: id.optional(),
+});
+const Self = z.strictObject({ kind: z.literal("self") });
+const Subject = z.strictObject({
+  kind: z.literal("subject"),
+  targetId: z.uuid(),
+});
 export const PlaySearch = z.discriminatedUnion("kind", [
-  z
-    .object({
-      kind: z.literal("surroundings"),
-      vehicleAfter: id.optional(),
-      passengerAfter: id.optional(),
-    })
-    .strict(),
-  z.object({ kind: z.literal("seek") }).strict(),
-  z.object({ kind: z.literal("self") }).strict(),
+  Surroundings,
+  Self,
   z.object({ kind: z.literal("memos") }).strict(),
   z
     .object({
@@ -341,7 +346,13 @@ export const PlaySearch = z.discriminatedUnion("kind", [
       before: id.optional(),
     })
     .strict(),
-  z.object({ kind: z.literal("subject"), targetId: z.uuid() }).strict(),
+  Subject,
+]);
+const ObservationQuery = z.discriminatedUnion("kind", [
+  Surroundings,
+  Self,
+  Subject,
+  z.strictObject({ kind: z.literal("seek") }),
 ]);
 const dependencies = z.array(
   z
@@ -607,7 +618,6 @@ export const PlayCommand = z.discriminatedUnion("command", [
     .object({
       ...request,
       command: z.literal("search"),
-      findItems: z.boolean().optional().describe("新しく物品を探す"),
       // 旧版のCLIが送るbelongingsは受け付けて、本人検索へ誘導する。
       query: z.union([
         PlaySearch,
@@ -832,6 +842,25 @@ export const ApplyCommand = z.strictObject({
 });
 export const PlayerPlayCommand = z.discriminatedUnion("command", [
   ApplyCommand,
+  z
+    .strictObject({
+      ...request,
+      command: z.literal("observe"),
+      targetId: observation.targetId.optional(),
+      observerId: observation.observerId,
+      text: observation.text.optional(),
+      query: ObservationQuery.optional(),
+      dependencies,
+    })
+    .refine(
+      ({ query, targetId, observerId, text }) =>
+        query
+          ? targetId === undefined &&
+            observerId === undefined &&
+            text === undefined
+          : targetId !== undefined && text !== undefined,
+      "観察の対象と調べ方、または観察の種類を指定してください",
+    ),
   ...PlayCommand.options.filter(
     (option) =>
       !["update", "create", "create-batch", "oppose", "rename"].some(

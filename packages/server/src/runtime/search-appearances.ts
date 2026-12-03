@@ -389,14 +389,14 @@ function appearanceResult(appearances: Appearance[], text: string) {
   };
 }
 
-// 検索による出現の抽選の結果。現れるもの、出来事の本文、個体の設定の記録。
+// 観察による出現の抽選結果。現れるもの、出来事の本文、個体の設定の記録。
 export type DrawnAppearance = {
   appearances: Appearance[];
   text: string;
   changes: Change;
 };
 
-export async function searchAppearances(
+export async function observationAppearances(
   store: WorldStore,
   ctx: WorldContext,
   actor: string,
@@ -415,7 +415,6 @@ export async function searchAppearances(
   instantPlaces: () => Promise<string[]>,
   multiplier: number,
   players: number,
-  findItems: boolean,
   // 抽選の結果の保存先。外れも保存し、再実行では引き直さない（ADR-114）。
   decision: {
     drawn: DrawnAppearance | null | undefined;
@@ -482,10 +481,6 @@ export async function searchAppearances(
   async function drawAppearances(): Promise<DrawnAppearance | null> {
     const appearances: Appearance[] = [];
     const descriptions: string[] = [];
-    const itemCounts = new Map<
-      string,
-      { species: string; added: number; total: number }
-    >();
     const changes: Change = {
       nodes: [],
       edges: [],
@@ -497,7 +492,7 @@ export async function searchAppearances(
       const node = await ctx.node(ruleId);
       if (node?.kind !== "script" || !node.spawn) continue;
       const rule = node.spawn;
-      if (rule.kind === "existence" && !findItems) continue;
+      if (rule.kind === "existence") continue;
       const conditions = await ctx.relations(ruleId, "status", "out", latest);
       if (
         !conditions.every((edge) => {
@@ -515,9 +510,6 @@ export async function searchAppearances(
         );
       }
       // その場に残っている同種の個体と合わせて、発生数に世界ごとの倍率を掛けた数を超えない。
-      // 物品は、その場に落ちている同じ物と合わせて、発生数に同席するプレイヤーの人数（最低1）を
-      // 掛けた数を超えない。拾われれば、また現れる。
-      const label = rule.species + "：" + rule.description;
       const limit =
           ("count" in rule ? rule.count : rule.maxCount) *
           (rule.kind === "instant-npc" ? multiplier : Math.max(1, players)),
@@ -526,9 +518,7 @@ export async function searchAppearances(
             ? nearby!
                 .filter((p) => p.name === rule.species || p.ruleId === ruleId)
                 .reduce((count, p) => count + (p.count ?? 1), 0)
-            : rule.kind === "existence"
-              ? await lying(ctx, places, label)
-              : 0;
+            : 0;
       if (staying >= limit) continue;
       const spawned = appear(
         request + ":" + ruleId,
@@ -567,14 +557,6 @@ export async function searchAppearances(
           }
         }
       }
-      if (rule.kind === "existence") {
-        const added = (itemCounts.get(label)?.added ?? 0) + spawned[0]!.count!;
-        itemCounts.set(label, {
-          species: rule.species,
-          added,
-          total: staying + added,
-        });
-      }
       appearances.push(...spawned);
       const candidates: string[] = [];
       const descriptionIds = new Set(
@@ -595,16 +577,9 @@ export async function searchAppearances(
         descriptions.push(candidates[randomInt(candidates.length)]!);
     }
     if (!appearances.length) return null;
-    const other = appearances.filter((a) => a.kind !== "existence");
-    const text = [
-      ...(other.length ? [appearanceAnnouncement(other)] : []),
-      ...Array.from(
-        itemCounts.values(),
-        ({ species, added, total }) =>
-          `${species}を${added}個見つけた。その場に計${total}個ある。`,
-      ),
-      ...descriptions,
-    ].join("\n\n");
+    const text = [appearanceAnnouncement(appearances), ...descriptions].join(
+      "\n\n",
+    );
     return { appearances, text, changes };
   }
 }
@@ -623,16 +598,6 @@ export async function groundItems(ctx: WorldContext, place: string) {
       if (about(e, "ground-item")) ids.add(e.target);
   }
   return ids;
-}
-async function lying(ctx: WorldContext, places: string[], text: string) {
-  let count = 0;
-  for (const place of places)
-    for (const id of await groundItems(ctx, place)) {
-      const node = await ctx.node(id);
-      if (node?.kind === "existence" && node.text === text)
-        count += node.count ?? 1;
-    }
-  return count;
 }
 export async function groundPlacement(ctx: WorldContext, id: string) {
   return (await ctx.relations(id, "status", "in", Date.now(), latest)).filter(

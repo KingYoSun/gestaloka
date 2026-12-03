@@ -704,6 +704,7 @@ async function run() {
   for (const key of [
     "world",
     "target",
+    "observer",
     "team",
     "place",
     "scene",
@@ -1374,9 +1375,8 @@ async function run() {
           ...(command === "team" && action === "join"
             ? { teamId: values.team }
             : {}),
-          ...(command === "search"
+          ...(command === "search" || (command === "observe" && values.kind)
             ? {
-                ...(values["find-items"] ? { findItems: true } : {}),
                 query: {
                   kind: values.kind,
                   ...(values.target ? { targetId: values.target } : {}),
@@ -1403,6 +1403,7 @@ async function run() {
               }
             : {}),
           ...(["contact", "draw", "draw-configure"].includes(command) ||
+          (command === "observe" && !values.kind) ||
           (command === "team" && action === "invite") ||
           (command === "companion" && action !== "status")
             ? { targetId: values.target }
@@ -1411,12 +1412,16 @@ async function run() {
             ? { placeId: values.place }
             : {}),
           ...(["say", "comment", "memo", "explore", "draw"].includes(command) ||
+          command === "observe" ||
           (command === "companion" && action === "request")
             ? {
                 text: values.file
                   ? await readFile(values.file, "utf8")
                   : values.text,
               }
+            : {}),
+          ...(command === "observe"
+            ? { observerId: values.observer, dependencies: [] }
             : {}),
           ...(command === "say"
             ? {

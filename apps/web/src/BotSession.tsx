@@ -59,6 +59,7 @@ const Material = z.object({
 const SearchResult = z.object({
   material: Material,
   appearanceText: z.string().optional(),
+  action: z.object({ command: z.string().optional() }).optional(),
   arriving: z
     .array(z.object({ items: Belongings.shape.items, dueAt: z.iso.datetime() }))
     .optional(),
@@ -289,6 +290,7 @@ function PersonalMaterial({
   const {
     material: data,
     appearanceText,
+    action,
     arriving,
   } = SearchResult.parse(value);
   const texts = [
@@ -314,10 +316,14 @@ function PersonalMaterial({
   ].filter(Boolean);
   return (
     <details className="rounded-lg border bg-secondary p-4" open>
-      <summary>自分への検索結果</summary>
+      <summary>
+        {action?.command === "observe"
+          ? "自分への観察結果"
+          : "自分への検索結果"}
+      </summary>
       <p className="muted">
         {appearanceText
-          ? "検索素材は本人にだけ表示されます。出現の描写はセッションのチャットにも表示されます。"
+          ? "資料は本人にだけ表示されます。出現の描写はセッションのチャットにも表示されます。"
           : "検索した時点の情報です。セッションのチャットには共有されません。"}
       </p>
       {appearanceText && <RichText text={appearanceText} />}
@@ -414,8 +420,9 @@ export function BotSession({
       });
       save(null);
       if (
-        body.command === "search" &&
-        (body.query.kind === "self" || body.query.kind === "surroundings")
+        (body.command === "search" &&
+          (body.query.kind === "self" || body.query.kind === "surroundings")) ||
+        (body.command === "observe" && body.query?.kind === "surroundings")
       )
         setSearchResult(result.material === undefined ? undefined : result);
       else if (
@@ -773,19 +780,19 @@ export function BotSession({
                                 })
                               }
                             >
-                              周囲を見る
+                              周囲の記録を見る
                             </Button>
                             <Button
                               disabled={busy}
                               onClick={() =>
                                 void send({
-                                  command: "search",
+                                  command: "observe",
                                   query: { kind: "surroundings" },
-                                  findItems: true,
+                                  dependencies: [],
                                 })
                               }
                             >
-                              新しく探す
+                              周囲を観察する
                             </Button>
                             <Button
                               disabled={busy}
