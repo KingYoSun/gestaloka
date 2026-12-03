@@ -1758,7 +1758,7 @@ const itemUsePrompt =
   "itemのplaceがtrueなら、textの行為で、その場所に備わるものをその場で身に取り込んだときの効果を決める。備わらないものを取り込む行為なら、satisfiesを空配列にしてbuffを省く。場所に備わるものとは、" +
   placeSupply;
 const supplyPrompt =
-  "fromPlaceがtrueの案で、申請の全体が、現在地に備わるものを本人がふつうに持てる分だけ取り分けて持つことなら、確定した記録の反映として、ダイス設定の代わりに{apply:true,ops:[]}だけを返し、新しい物品を消費したときの効果の操作だけをopsに加える。道具・武器・家具のように一つずつ数える品は、説明にあってもダイスで判定する。危険・技能・加工・対価・探索を伴う取得もダイスで判定する。現在地に備わるものとは、" +
+  "fromPlaceがtrueの案に限り、新しい物品が、現在地に備わるものを本人がふつうに持てる分だけ取り分けたものなら、確定した記録の反映として、必ずダイス設定の代わりに{apply:true,ops:[]}だけを返し、新しい物品を消費したときの効果の操作だけをopsに加える。申請文にある、ほかの人から受け取る代金や取り分けた後の受け渡しの予定は判定に含めない。本人が代価を払って得るときはダイスで判定する。fromPlaceのない作成の案はダイスで判定する。道具・武器・家具のように一つずつ数える品は、説明にあってもダイスで判定する。取ること自体に危険・技能・加工・探索を伴うときもダイスで判定する。現在地に備わるものとは、" +
   placeSupply;
 const releaseRule =
   "その状態が解除される条件を、状態を負った本人が読んで次の行動を選べる一文で必ず書く。何が起きると終わるかを書き、時間の経過で終わる状態はそのことを書く。";
@@ -10773,10 +10773,10 @@ export class BotPlay {
           });
       }
       const reserved = fresh.filter(
-        (p, i) => packets[i] && !allowApply[i] && !repeated[p.index],
+        (p, i) =>
+          packets[i] && !allowApply[i] && !supplied[i] && !repeated[p.index],
       );
-      const needsSp = reserved.length > 0;
-      if (needsSp)
+      if (reserved.length)
         await this.#reserveSp(world, actor, user, requestId, cost(reserved));
       if (endStateTargetId) await context.validate();
       const { pool } = policy;
@@ -11391,13 +11391,19 @@ export class BotPlay {
             `${persons.map((text) => `「${text}」`).join("・")}は登録済みの人物です。周囲で本人を確認できたら、本人のIDを指定し、受領が必要な操作か、applyのopposeで申請してください。昇格を申請した方は notices で承認時の所在地を確認できます`,
           );
       }
-      if (!needsSp && settings.size)
+      // 出目なしで成立しうる案は、出目か差し戻しに決まってから確保する。
+      const charged = fresh.filter(
+        (p) =>
+          settings.has(p.index) ||
+          (refusals.has(p.index) && !checkStateDescription),
+      );
+      if (charged.some((p) => !reserved.includes(p)))
         await this.#reserveSp(
           world,
           actor,
           user,
           requestId,
-          cost(fresh.filter((p) => settings.has(p.index))),
+          cost([...reserved, ...charged]),
         );
     }
     const previewed = rolls.length;
