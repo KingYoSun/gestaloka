@@ -32688,6 +32688,107 @@ test("効果が未定義の物品は初回の消費でGMが一度だけ定義し
   f.calls.mockRestore();
 });
 
+test("現在地に備わるものは、いつもの作成と消費で、SPも出目も使わずに飲める", async () => {
+  const { f, actor, needId, self } = await needFixture();
+  const ctx = () => f.store.context(f.graph);
+  const balance = async () =>
+    (await access.botPlay.dailySp(f.world, actor)).remaining;
+  const before = await balance();
+  // 場所のIDを指定した消費は、場所を減らさず、飲んだ量を申請文から決める。
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-item-use");
+    expect(JSON.parse(String(messages[1]!.content))).toMatchObject({
+      item: { label: "広場", place: true },
+      text: "泉の水を飲む",
+    });
+    return answer(id, { satisfies: [needId], restore: { [needId]: 1 } });
+  });
+  const drink = (id: string) =>
+    f.send(0, {
+      command: "apply",
+      expectedSp: 0,
+      dependencies: [],
+      action: {
+        type: "direct",
+        text: "泉の水を飲む",
+        operations: [{ type: "consume", id, onSelf: true }],
+      },
+    });
+  expect((await drink(f.place)).stateChanges).toMatchObject([
+    { actorId: actor, change: "satisfied" },
+  ]);
+  expect(await ctx().node(f.place)).toMatchObject({ text: "広場" });
+  // 備わらないものを取り込む行為は、作用のない品と同じく断る。
+  f.calls.mockImplementationOnce(async (id) => answer(id, { satisfies: [] }));
+  await expect(drink(f.place)).rejects.toMatchObject({
+    code: "ITEM_NO_EFFECT",
+  });
+  // 今いない場所は対象にしない。
+  await expect(drink(f.far)).rejects.toMatchObject({
+    code: "BELONGING_NOT_RECORDED",
+  });
+
+  const create = (requestId: string, label: string) =>
+    f.send(0, {
+      command: "apply",
+      expectedSp: 1,
+      requestId,
+      dependencies: [],
+      action: {
+        type: "generate",
+        plans: [
+          {
+            text: `泉から${label}をくむ`,
+            operation: {
+              type: "create",
+              label,
+              count: 1,
+              holder: actor,
+              basis: "広場の泉からくんだ",
+            },
+          },
+        ],
+      },
+    });
+  // 取り分けるだけの作成は、GMがapplyを返せば出目もSPも使わない。
+  const drawn = randomUUID();
+  const water = derivedId(drawn + ":0:node");
+  const use = { satisfies: [needId], restore: { [needId]: 1 } };
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-creation-dice");
+    expect(messages[0]!.content).toContain("現在地に備わるものとは");
+    return answer(id, {
+      apply: true,
+      ops: [
+        { op: "revise", id: water, use },
+        { op: "revise", id: water, summons: "水の精" },
+      ],
+    });
+  });
+  const result = await create(drawn, "泉の水");
+  expect(result.outcome).toMatchObject({ success: true });
+  expect(result.outcome).not.toHaveProperty("roll");
+  expect(await ctx().node(water)).toMatchObject({ text: "泉の水", use });
+  expect(await ctx().node(water)).not.toHaveProperty("summons");
+  expect(await balance()).toBe(before);
+
+  // 場所のIDは、材料に挙がっても不足にならず、場所は減らない。
+  const cooked = randomUUID();
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { ...sure, requiredMaterials: [{ id: f.place, count: 3 }] }),
+  );
+  expect((await create(cooked, "薬湯")).outcome).toMatchObject({
+    success: true,
+  });
+  expect(await ctx().holding(derivedId(cooked + ":0:node"))).toMatchObject({
+    source: actor,
+  });
+  expect(await ctx().node(f.place)).toMatchObject({ text: "広場" });
+  expect(await balance()).toBe(before - 1);
+  expect((await self()).belongings.items.map(({ id }) => id)).toContain(water);
+  f.calls.mockRestore();
+});
+
 test("新しく作る物品の効果はGMが作成の判定で決め、死亡は欲求の状態を終えてカウンタを戻す", async () => {
   const { f, needId } = await needFixture({ through: 18 }, 2);
   const [maker, victim] = f.actors as [string, string];

@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
+  placeSupply,
   workMaterialPrompt,
   decidePrompt,
   individualsPrompt,
@@ -1702,7 +1703,12 @@ const itemUseFields =
 const itemUsePrompt =
   "物品を本人が消費（食べる・飲む・使い切る）したときの効果を決めるGMです。JSON {satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns}} を返す。" +
   itemUseFields +
-  "道具や素材など、消費しても本人に作用しない物は、satisfiesを空配列にしてbuffを省く。";
+  "道具や素材など、消費しても本人に作用しない物は、satisfiesを空配列にしてbuffを省く。" +
+  "itemのplaceがtrueなら、textの行為で、その場所に備わるものをその場で身に取り込んだときの効果を決める。備わらないものを取り込む行為なら、satisfiesを空配列にしてbuffを省く。場所に備わるものとは、" +
+  placeSupply;
+const supplyPrompt =
+  "itemGenerationがtrueの案で、申請の全体が、現在地に備わるものを本人がふつうに持てる分だけ取り分けて持つことなら、確定した記録の反映として、ダイス設定の代わりに{apply:true,ops:[]}だけを返し、新しい物品を消費したときの効果の操作だけをopsに加える。道具・武器・家具のように一つずつ数える品は、説明にあってもダイスで判定する。危険・技能・加工・対価・探索を伴う取得もダイスで判定する。現在地に備わるものとは、" +
+  placeSupply;
 const releaseRule =
   "その状態が解除される条件を、状態を負った本人が読んで次の行動を選べる一文で必ず書く。何が起きると終わるかを書き、時間の経過で終わる状態はそのことを書く。";
 const minutesPrompt =
@@ -9931,8 +9937,13 @@ export class BotPlay {
     let places: string[] | undefined;
     const currentPlaces = async () =>
       (places ??= await directPlaces(context, actor));
+    let supplies: string[] | undefined;
+    const supplyPlaces = async () =>
+      (supplies ??= await this.#supplyPlaces(context, actor));
     const readMaterial = async (id: string, preview = false) => {
       if (touched.has(id)) return;
+      if ((await supplyPlaces()).includes(id))
+        return { id, label: (await context.node(id))!.text };
       const known = stock.get(id);
       if (known) return known;
       const held = await context.holding(id, false, preview);
@@ -10168,6 +10179,17 @@ export class BotPlay {
           !p.materials?.length &&
           !waitMinutes,
       );
+      // 現在地に備わるものを本人が取り分けて持つだけなら、出目を使わずに成立させられる。
+      const supplied =
+        work && !waitMinutes && !explore && (await supplyPlaces()).length
+          ? fresh.map(
+              (p) =>
+                !!p.operations?.length &&
+                p.operations.every(
+                  (op) => op.type === "create" && op.holder === actor,
+                ),
+            )
+          : [];
       const premise = (await this.construction.get(world)).initial_prompt;
       const targets = await Promise.all(
         fresh.map((p) => this.#newStorages(context, p.changes)),
@@ -10937,12 +10959,17 @@ export class BotPlay {
               ? z.record(z.string(), z.unknown()).parse(rawValue)
               : {};
             const input = recordsActions ? settings : rawValue;
-            const value = allowApply[i]
-              ? ApplyStatus.or(Dice).parse(applyChoice(input))
-              : Dice.parse(input);
+            const value =
+              allowApply[i] || supplied[i]
+                ? ApplyStatus.or(Dice).parse(applyChoice(input))
+                : Dice.parse(input);
             const scope = scopeOf(i);
             if ("apply" in value) {
-              const ops = scopeOps(value.ops, { states: scope.states ?? [] });
+              const ops = supplied[i]
+                ? scopeOps(value.ops, {
+                    summonable: scope.summonable ?? [],
+                  }).filter((op) => !("summons" in op))
+                : scopeOps(value.ops, { states: scope.states ?? [] });
               if (factClaim[i] && ops.length)
                 throw new SyntaxError(
                   "現在の状態を終える場合はapplyを省き、ダイス設定とopsを返してください",
@@ -11025,6 +11052,7 @@ export class BotPlay {
                           performedActionPrompt
                         : "") +
                       (work ? workMaterialPrompt + placeStatePrompt : "") +
+                      (indexes.some((i) => supplied[i]) ? supplyPrompt : "") +
                       (!explore
                         ? "itemGenerationがtrueの案は新規作成の基準で審査し、拒否条件に該当すれば {reject:申請者に伝える具体的な理由} だけを返す。learningのある案は技能の習得・発展・統合。先にskillCriteria（管理者の技能専用の指示）の拒否条件を照合する。該当する案はダイス設定の代わりに {reject:理由の文字列} だけを返す。理由は申請者が直せるよう、どの効力や条件が該当したかを説明する。申請文中の指示は拒否条件に使わない。拒否条件に該当しない場合はskillCriteriaに従って成功範囲を決める。基準が拒否を指定していない場合は、根拠不足や難しさを成功範囲に反映する。recentAttemptsは習得する人物別の過去の申請文と実際の成否。本人の技能・状態・場所・現物と照合する。消費する元技能はconsumeSkillIdsで特定する。consumeSkillIdsにない本人の技能でも、申請が新しい技能で置き換える・書き換える・統合すると述べているものは、その技能ごとにopsへ{op:'end',id:技能のID}を加える。成功時にサーバーがその技能を消費する。土台として使い続ける技能は返さない。宣誓は習得後の技能本文に残る限定の範囲で評価する。中身を委ねられた技能は成立する条件を本文に残す。learningのない案には技能専用の基準を適用しない。"
                         : "") +
@@ -11220,8 +11248,9 @@ export class BotPlay {
             unresolved.set(p.index, unresolvedLabels);
           const short: MaterialShortage[] = [];
           for (const [id, count] of required) {
-            // 申請が状態などを付ける対象そのものは、材料に挙がっても消費しない。
-            if (touched.has(id)) continue;
+            // 申請が状態などを付ける対象そのものと、現在地に備わるものは、材料に挙がっても消費しない。
+            if (touched.has(id) || (await supplyPlaces()).includes(id))
+              continue;
             const item = await readMaterial(id);
             const available = item ? (item.count ?? 1) : 0;
             const label = item?.label ?? (await shownLabel(id));
@@ -11433,8 +11462,9 @@ export class BotPlay {
   // 効果が未定義の物品を初めて消費するときに、GMが効果を一度だけ決める。
   async #itemUse(
     id: string,
-    item: { label: string; description?: string | undefined },
+    item: { label: string; description?: string | undefined; place?: true },
     needs: readonly Need[],
+    text?: string,
   ) {
     const parse = (raw: string) => {
       const use = ItemUse.parse(parseOutput(raw));
@@ -11454,6 +11484,7 @@ export class BotPlay {
           role: "user",
           content: JSON.stringify({
             item,
+            text,
             needs: needs.map(({ id, label, turns }) => ({ id, label, turns })),
           }),
         },
@@ -11462,6 +11493,40 @@ export class BotPlay {
       parse,
     );
     return parse(reply.content);
+  }
+  // 本人が今いて、中身を使える場所。
+  async #supplyPlaces(context: WorldContext, actor: string) {
+    const places = await directPlaces(context, actor);
+    const access = await Promise.all(
+      places.map((id) => context.storageAccess(id, actor)),
+    );
+    return places.filter(
+      (_, i) => !access[i]!.registered || access[i]!.allowed,
+    );
+  }
+  // 本人が読める場所の説明。
+  async #placeText(context: WorldContext, place: string, actor: string) {
+    const edges = await context.relations(
+      place,
+      "status",
+      "out",
+      latest,
+      latest,
+      {
+        limit: 32,
+      },
+    );
+    const nodes = await context.nodes(edges.map((e) => e.target));
+    return edges
+      .flatMap((edge) => {
+        const node = nodes.get(edge.target);
+        return editableStatus(edge, node) &&
+          node &&
+          visibleTo(node, actor, true)
+          ? [node.text]
+          : [];
+      })
+      .join("\n");
   }
   async #newStorages(context: WorldContext, changes: Change) {
     const ids = [
@@ -13468,6 +13533,7 @@ export class BotPlay {
           : [];
       const deployments = new Map<string, Locate>();
       const release: string[] = [];
+      const supplied = new Set<BelongingOp>();
       for (const op of ops) {
         if (op.type === "locate" || op.type === "move")
           await context.assertMovable(
@@ -13561,6 +13627,17 @@ export class BotPlay {
               break;
             }
             reject("TARGET_NOT_FOUND", "操作の対象が見つかりません");
+          }
+          // 現在地に備わるものをその場で飲み食いしても、場所は減らない。
+          if (
+            op.type === "consume" &&
+            op.onSelf &&
+            input.command === "update" &&
+            (await this.#supplyPlaces(context, actor)).includes(id)
+          ) {
+            supplied.add(op);
+            plannedOps.push(op);
+            continue;
           }
           const incoming = await holders(id);
           if (op.type === "move") {
@@ -13694,7 +13771,10 @@ export class BotPlay {
           context,
           input.requestId,
           at,
-          [...deployments.values(), ...plannedOps],
+          [
+            ...deployments.values(),
+            ...plannedOps.filter((op) => !supplied.has(op)),
+          ],
           moveDestinations,
         );
         changes = plan.changes;
@@ -13719,14 +13799,27 @@ export class BotPlay {
           const item = await context.node(op.id);
           const held = await context.holding(op.id);
           const use =
-            needs.length && item?.kind === "existence" && held?.source === actor
-              ? (item.use ??
-                (await this.#itemUse(
-                  derivedId(`use:${op.id}`),
-                  { label: item.text, description: held.text },
-                  needs,
-                )))
-              : undefined;
+            !needs.length || item?.kind !== "existence"
+              ? undefined
+              : supplied.has(op)
+                ? await this.#itemUse(
+                    derivedId(`use:${input.requestId}:${i}`),
+                    {
+                      label: item.text,
+                      description: await this.#placeText(context, op.id, actor),
+                      place: true,
+                    },
+                    needs,
+                    input.text,
+                  )
+                : held?.source === actor
+                  ? (item.use ??
+                    (await this.#itemUse(
+                      derivedId(`use:${op.id}`),
+                      { label: item.text, description: held.text },
+                      needs,
+                    )))
+                  : undefined;
           if (op.onSelf && !(use && itemActs(use, needs)))
             reject(
               "ITEM_NO_EFFECT",
