@@ -27978,17 +27978,16 @@ test("製作注文の受諾と記帳を結び、再訪には現物の製作・�
       const { text, ...order } = args as { text?: string };
       return answer(id, {
         operation,
-        args:
-          operation === "accept_order"
-            ? {
-                text,
-                orders: [
-                  { ...order, requestRef: data.customerStatements.at(-1).ref },
-                ],
-              }
-            : /^(prepare_item|handoff_order)$/.test(operation)
-              ? { ...args, orderId: data.orders[0].id }
-              : args,
+        args: /^(accept|quote)_order$/.test(operation)
+          ? {
+              text,
+              orders: [
+                { ...order, requestRef: data.customerStatements.at(-1).ref },
+              ],
+            }
+          : /^(prepare_item|handoff_order)$/.test(operation)
+            ? { ...args, orderId: data.orders[0].id }
+            : args,
       });
     });
   const tick = () => play.tickNpcs(f.world);
@@ -27998,24 +27997,64 @@ test("製作注文の受諾と記帳を結び、再訪には現物の製作・�
   ]);
   const wood = stock.changes.nodes.find((n) => n.text === "木片")!.id;
   await customer("今、頼みごとはできる？");
-  // 条件を示すだけでは、注文を記帳しない。
-  const quote = "名札なら一枚3ゲスタ、明日には渡せる見込みです。";
-  choose("quote_order", { text: quote });
-  await tick();
-  expect(await orders()).toHaveLength(0);
-  expect(
-    JSON.stringify((await play.history(f.world, f.peer)).entries),
-  ).toContain(quote);
-  await customer("棚の木片から名札を二枚。木目を残してほしい。");
-  choose("accept_order", {
-    itemLabel: "名札",
-    count: 2,
-    terms: "棚の木片を使い木目を残す",
-    text: "木目を残して作りましょう。",
+  // 条件を示しただけの注文は用意を始められず、同じ品の出し直しと受諾は同じ記録を進める。
+  for (const price of [4, 3]) {
+    const quote = `名札なら一枚${price}ゲスタ、明日には渡せる見込みです。`;
+    choose("quote_order", {
+      itemLabel: "名札",
+      terms: `一枚${price}ゲスタ`,
+      text: quote,
+    });
+    await tick();
+    const quoted = await orders();
+    expect(quoted).toHaveLength(1);
+    expect(quoted[0]).toMatchObject({
+      state: "completed",
+      terms: `一枚${price}ゲスタ`,
+      order_record: { quotedAt: expect.any(String) },
+    });
+    expect(quoted[0]!.order_record).not.toHaveProperty("acceptedAt");
+    expect(
+      JSON.stringify((await play.history(f.world, f.peer)).entries),
+    ).toContain(quote);
+    await customer(
+      price === 4
+        ? "もう少し安くならない？"
+        : "棚の木片から名札を二枚。木目を残してほしい。",
+    );
+  }
+  const [quoted] = await orders();
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const data = JSON.parse(String(messages[1]!.content));
+    expect(data.orders).toEqual([
+      expect.objectContaining({
+        id: quoted!.id,
+        confirmed: expect.stringContaining("条件を示した段階です"),
+      }),
+    ]);
+    const names = data.availableOperations.map((o: { name: string }) => o.name);
+    expect(names).not.toContain("prepare_item");
+    return answer(id, {
+      operation: "accept_order",
+      args: {
+        text: "木目を残して作りましょう。",
+        orders: [
+          {
+            requestRef: data.customerStatements.at(-1).ref,
+            itemLabel: "名札",
+            count: 2,
+            terms: "棚の木片を使い木目を残す",
+          },
+        ],
+      },
+    });
   });
   await tick();
-  const [order] = await orders();
+  const accepted = await orders();
+  expect(accepted).toHaveLength(1);
+  const [order] = accepted;
   expect(order).toMatchObject({
+    id: quoted!.id,
     state: "ready",
     counterpart_id: f.peer,
     terms: "棚の木片を使い木目を残す",

@@ -99,6 +99,8 @@ const carried = z.object({
 export function orderStatus(row: NpcTaskRow) {
   const book = row.order_record!;
   const label = row.proof?.kind === "item" ? row.proof.label : row.purpose;
+  if (!book.acceptedAt)
+    return `「${label}」は条件を示した段階です。注文としてはまだ引き受けておらず、用意も始めていません。`;
   if (book.receipt?.confirmation)
     return `「${label}」の注文は、注文主が持つ「${book.receipt.label}」を充てて済んでいます。`;
   if (book.receipt?.itemId)
@@ -238,56 +240,57 @@ export function npcOperations(
   }
   if (!receiving) {
     if (orders?.requests.length) {
-      add(
-        "accept_order",
+      // 見積もりと受諾は、同じ注文の段階として同じ形で記帳する。
+      const place = (
+        kind: "accept" | "quote",
+        description: string,
+        terms: string,
+        words: string,
+      ) =>
+        add(
+          `${kind}_order`,
+          description,
+          z.object({
+            orders: z
+              .array(
+                z.object({
+                  requestRef: z
+                    .enum(orders.requests.map((r) => r.ref))
+                    .describe("依頼を受けた相手の発言の参照番号"),
+                  itemLabel: message.describe(
+                    "注文で呼ばれた納品物の名前。仕上げ等の条件はtermsに書く。",
+                  ),
+                  count: z.int().positive().optional(),
+                  terms: message.describe(terms),
+                }),
+              )
+              .min(1),
+            text: message.describe(words),
+            mode: mode.optional(),
+          }),
+          ({ orders: placed, text, mode }) => ({
+            action: { command: "say", text, mode: mode ?? "voice" },
+            endOnSuccess: true,
+            orderAction: {
+              kind,
+              orders: placed.map(({ requestRef, ...order }) => ({
+                request: orders.requests.find((r) => r.ref === requestRef)!,
+                ...order,
+              })),
+            },
+          }),
+        );
+      place(
+        "accept",
         "相手が注文した品を用意して後で本人に渡すと引き受ける。自分で作る品にも、仕入れて渡す品にも使う。受諾の返答と注文の記帳を同時に確定する。引き受ける注文が複数の相手や品に分かれていれば、ordersに一つずつ入れてまとめて引き受けられる。条件を尋ねる、断る場合はcommunicate。",
-        z.object({
-          orders: z
-            .array(
-              z.object({
-                requestRef: z
-                  .enum(orders.requests.map((r) => r.ref))
-                  .describe("依頼を受けた相手の発言の参照番号"),
-                itemLabel: message.describe(
-                  "注文で呼ばれた納品物の名前。仕上げ等の条件はtermsに書く。",
-                ),
-                count: z.int().positive().optional(),
-                terms: message.describe(
-                  "相手と合意した材料、費用、仕上げ、受け渡しなどの条件",
-                ),
-              }),
-            )
-            .min(1),
-          text: message.describe("相手に伝える本人の受諾の言葉"),
-          mode: mode.optional(),
-        }),
-        ({ orders: accepted, text, mode }) => ({
-          action: { command: "say", text, mode: mode ?? "voice" },
-          endOnSuccess: true,
-          orderAction: {
-            kind: "accept",
-            orders: accepted.map(({ requestRef, itemLabel, count, terms }) => ({
-              request: orders.requests.find((r) => r.ref === requestRef)!,
-              itemLabel,
-              count,
-              terms,
-            })),
-          },
-        }),
+        "相手と合意した材料、費用、仕上げ、受け渡しなどの条件",
+        "相手に伝える本人の受諾の言葉",
       );
-      add(
-        "quote_order",
+      place(
+        "quote",
         "記録にない品を頼まれた・尋ねられたときに、注文として引き受けられる条件を相手に示す。値段と届くまでの目安は本人が決める。用意できるかは引き受けた後の手配で決まるので、見込みとして伝える。相手が頼むと答えたらaccept_orderで引き受ける。",
-        z.object({
-          text: message.describe(
-            "相手に伝える本人の言葉。値段、届くまでの目安、受け渡しの条件を入れる。",
-          ),
-          mode: mode.optional(),
-        }),
-        ({ text, mode }) => ({
-          action: { command: "say", text, mode: mode ?? "voice" },
-          endOnSuccess: true,
-        }),
+        "相手に示す材料、費用、仕上げ、受け渡しなどの条件",
+        "相手に伝える本人の言葉。値段、届くまでの目安、受け渡しの条件を入れる。",
       );
     }
     const open = (orders?.rows ?? []).flatMap((row) =>
