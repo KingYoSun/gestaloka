@@ -28168,13 +28168,47 @@ test("製作注文の受諾と記帳を結び、再訪には現物の製作・�
     ]),
   );
   await customer("別に留め具も注文したい。");
-  choose("accept_order", {
+  choose("quote_order", {
     itemLabel: "留め具",
-    terms: "一つ製作する",
-    text: "留め具の注文も引き受けます。",
+    terms: "一つ2ゲスタ",
+    text: "留め具なら一つ2ゲスタです。",
   });
   await tick();
-  expect((await orders())[0]?.proof).toMatchObject({ label: "留め具" });
+  const [fastener] = await orders();
+  await customer("その値段でお願い。");
+  choose("world_command", {
+    endOnSuccess: false,
+    action: { command: "memo", text: "留め具は頼まれた", dependencies: [] },
+  });
+  await tick();
+  // 新しい発言が並ばない二度目の判断でも、条件を示した注文は元の依頼を指して引き受けられる。
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const data = JSON.parse(String(messages[1]!.content));
+    const names = data.availableOperations.map((o: { name: string }) => o.name);
+    expect(data.customerStatements ?? []).toEqual([]);
+    expect(names).toContain("accept_order");
+    expect(names).not.toContain("quote_order");
+    return answer(id, {
+      operation: "accept_order",
+      args: {
+        text: "留め具の注文も引き受けます。",
+        orders: [
+          {
+            requestRef: data.orders[0].records.request.ref,
+            itemLabel: "留め具",
+            terms: "一つ製作する",
+          },
+        ],
+      },
+    });
+  });
+  await tick();
+  expect((await orders())[0]).toMatchObject({
+    id: fastener!.id,
+    state: "ready",
+    proof: { label: "留め具" },
+    order_record: { acceptedAt: expect.any(String) },
+  });
   await customer("先に頼んだ名札は、受け取りまで済んでいたかな。");
   // 経過を答える手番の入力に、同じ注文主の済んだ注文と新しい注文の確定記録が並ぶ。
   let confirmed: string[] = [];
