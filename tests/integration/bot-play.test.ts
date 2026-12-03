@@ -1911,6 +1911,464 @@ test("容器の所持者と現操縦者が同一なら一回だけ対抗し、�
   ).toHaveLength(2);
 });
 
+test.each([
+  "buy",
+  "accept",
+  "decline",
+  "expire",
+  "fail",
+  "impossible",
+  "conflict",
+] as const)(
+  "要求で売買を裁定し、%s を既存の確定経路で処理する",
+  async (mode) => {
+    const f = await fixture(2);
+    const [buyer, seller] = f.actors as [string, string];
+    await isolated.databases.postgres.query(
+      "UPDATE world_construction SET non_combat_areas=$2 WHERE id=$1",
+      [f.world, JSON.stringify([{ rootId: f.place, memberPlaceIds: [] }])],
+    );
+    await f.apply([
+      {
+        type: "create",
+        label: "染め布",
+        holder: seller,
+        count: 3,
+        basis: "売り物",
+      },
+      {
+        type: "create",
+        label: "銀貨",
+        holder: buyer,
+        count: 40,
+        basis: "代価",
+      },
+    ]);
+    await f.send(0, { command: "contact", targetId: seller });
+    await giveTurn(f, 1);
+    await f.send(1, {
+      command: "say",
+      text: "染め布は三枚あります。銀貨なら売ります。",
+    });
+    await giveTurn(f, 0);
+    if (mode === "accept") await setNpc(f, 1, "bot");
+    const callsBefore = f.calls.mock.calls.length;
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      expect(role).toBe("world-demand");
+      const context = JSON.parse(String(messages[1]!.content));
+      expect(context.conversation).toContainEqual(
+        expect.objectContaining({
+          speaker: seller,
+          text: expect.stringContaining("染め布は三枚"),
+        }),
+      );
+      if (mode === "conflict") {
+        const [coin] = await f.store
+          .context(f.graph)
+          .materialIds(buyer, "銀貨");
+        await f.apply([{ type: "consume", id: coin, count: 30 }]);
+      }
+      return answer(
+        id,
+        mode === "impossible"
+          ? { reason: "この価格では取引できない。" }
+          : {
+              ...sure,
+              ...(mode === "fail" ? { successThrough: 3 } : {}),
+              ...(mode === "accept" || mode === "decline" || mode === "expire"
+                ? { paymentCount: 27 }
+                : {}),
+            },
+      );
+    });
+    const input = {
+      command: "demand",
+      requestId: randomUUID(),
+      targetId: seller,
+      text: "今日三枚をまとめて引き取ります。値引きをお願いします。",
+      terms: {
+        kind: "trade",
+        itemLabel: "染め布",
+        count: 3,
+        paymentLabel: "銀貨",
+        buy: mode === "buy" || mode === "conflict",
+        ...(mode === "accept" || mode === "decline" || mode === "expire"
+          ? {}
+          : { paymentCount: 27 }),
+      },
+    };
+    const stock = async (actor: string, label: string) =>
+      (
+        await readBelongings(
+          f.store.context(f.graph),
+          actor,
+          Number.MAX_SAFE_INTEGER,
+        )
+      ).items
+        .filter((item) => item.label === label)
+        .reduce((sum, item) => sum + (item.count ?? 1), 0);
+    if (mode === "impossible" || mode === "conflict") {
+      await expect(f.send(0, input)).rejects.toMatchObject({
+        code: mode === "conflict" ? "WORLD_CHANGED" : "DEMAND_NOT_POSSIBLE",
+      });
+      expect((await f.status(0)).actorId).toBe(buyer);
+      expect(await stock(buyer, "染め布")).toBe(0);
+    } else {
+      const offered = await f.send(0, input);
+      expect(offered).toMatchObject({
+        spentSp: 1,
+        outcome: { success: mode !== "fail" },
+      });
+      expect(await stock(buyer, "染め布")).toBe(mode === "buy" ? 3 : 0);
+      if (mode === "accept" || mode === "decline" || mode === "expire") {
+        expect((await f.status(0)).receiving).toMatchObject({
+          senderId: seller,
+          awaitingYou: true,
+        });
+        if (mode === "expire") {
+          const { sessionId } = await f.status(0);
+          await isolated.databases.postgres.query(
+            "UPDATE bot_session SET data=jsonb_set(data,'{receiving,deadline}',to_jsonb('2000-01-01T00:00:00Z'::text)) WHERE id=$1",
+            [sessionId],
+          );
+          await access.botPlay.expire(f.world);
+        } else {
+          await f.send(0, {
+            command: "receive",
+            applicationId: input.requestId,
+            accept: mode === "accept",
+          });
+        }
+      }
+      expect((await f.status(1)).actorId).toBe(seller);
+      await expect(f.send(0, input)).resolves.toMatchObject({ spentSp: 1 });
+      const bought = mode === "buy" || mode === "accept";
+      expect(await stock(buyer, "染め布")).toBe(bought ? 3 : 0);
+      expect(await stock(seller, "銀貨")).toBe(bought ? 27 : 0);
+    }
+    expect(
+      f.calls.mock.calls.slice(callsBefore).map(([, role]) => role),
+    ).toEqual(["world-demand"]);
+  },
+);
+
+test.each(["player", "bot", "server"] as const)(
+  "要求された仕事を操作担当に応じて処理する（%s）",
+  async (controller) => {
+    const f = await fixture(2);
+    const [requester, targetId] = f.actors as [string, string];
+    await f.send(0, { command: "contact", targetId });
+    await giveTurn(f, 0);
+    if (controller !== "player") await setNpc(f, 1, controller);
+    const command = {
+      command: "demand",
+      requestId: randomUUID(),
+      targetId,
+      text: "橋の通行可否を調べてください",
+      terms: {
+        kind: "work",
+        purpose: "橋を調べる",
+        completion: "依頼者への報告",
+        proof: { kind: "report", toId: requester },
+      },
+    };
+    const callsBefore = f.calls.mock.calls.length;
+    if (controller === "server") {
+      f.calls.mockImplementationOnce(async (id, role) => {
+        expect(role).toBe("world-demand");
+        return answer(id, sure);
+      });
+      await expect(f.send(0, command)).resolves.toMatchObject({
+        spentSp: 1,
+        outcome: { success: true },
+      });
+      await f.send(0, command);
+      expect((await f.status(0)).actorId).toBe(targetId);
+      const tasks = await isolated.databases.postgres.query(
+        "SELECT purpose,proof,state FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND demanded_at IS NOT NULL",
+        [f.world, targetId],
+      );
+      expect(tasks.rows).toEqual([
+        {
+          purpose: "橋を調べる",
+          state: "ready",
+          proof: { kind: "report", toId: requester },
+        },
+      ]);
+      expect(f.calls.mock.calls.slice(callsBefore)).toHaveLength(1);
+    } else {
+      await expect(f.send(0, command)).rejects.toMatchObject({
+        code: "DEMAND_TRADE_ONLY",
+        message: expect.stringContaining(
+          "長期にわたって拘束することはできません",
+        ),
+      });
+      expect((await f.status(0)).actorId).toBe(requester);
+      expect(f.calls.mock.calls.slice(callsBefore)).toHaveLength(0);
+    }
+  },
+);
+
+test("要求は成立順で回復に先行し、待機中は回復と通常の仕事を選べる", async () => {
+  const f = await fixture(2);
+  const actor = f.actors[1]!;
+  await setNpc(f, 1, "server");
+  const db = isolated.databases.postgres;
+  const [later, earlier, ordinary] = [randomUUID(), randomUUID(), randomUUID()];
+  await db.query(
+    `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,demanded_at)
+     VALUES($1,$4,$5,'work','ready','後の要求','結果','2026-01-02T00:00:00Z'),
+           ($2,$4,$5,'work','ready','先の要求','結果','2026-01-01T00:00:00Z'),
+           ($3,$4,$5,'work','ready','通常の仕事','結果',NULL)`,
+    [later, earlier, ordinary, f.world, actor],
+  );
+  const scope = { world_id: f.world, actor_id: actor };
+  const orchestrator = access.botPlay.npcWork;
+  expect((await orchestrator.ready(scope, true))?.id).toBe(earlier);
+  await db.query("UPDATE npc_task SET state='waiting' WHERE id=$1", [earlier]);
+  expect((await orchestrator.ready(scope, true))?.id).toBe(later);
+  await db.query("UPDATE npc_task SET state='waiting' WHERE id=$1", [later]);
+  expect((await orchestrator.ready(scope, true))?.recovery).toBe(true);
+  expect((await orchestrator.ready(scope, false))?.id).toBe(ordinary);
+  await db.query("UPDATE npc_task SET state='ready' WHERE id=ANY($1::uuid[])", [
+    [earlier, later],
+  ]);
+  expect((await orchestrator.ready(scope, true))?.id).toBe(earlier);
+});
+
+test.each(["同席", "単独", "担当NPCのみ"])(
+  "担当NPCは通常の仕事より先に要求を進め、届いた報告を記録する（%s）",
+  async (scene) => {
+    const f = await fixture(scene === "担当NPCのみ" ? 3 : 2);
+    const [requester, targetId] = f.actors as [string, string];
+    await f.send(0, { command: "contact", targetId });
+    if (scene === "担当NPCのみ") {
+      await f.move(2, f.place);
+      await f.send(2, { command: "contact", targetId });
+    }
+    await giveTurn(f, 0);
+    const assign = (actorId: string) =>
+      auth.operations.execute(
+        f.admin.id,
+        randomUUID(),
+        {
+          operation: "npcs.put",
+          worldId: f.world,
+          actorId,
+          controller: "server",
+          reason: "試験用の担当NPC",
+        },
+        { players: access.players },
+      );
+    await assign(targetId);
+    await isolated.databases.postgres.query(
+      "INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion) VALUES($1,$2,$3,'work','ready','帳簿を整理する','記帳する')",
+      [randomUUID(), f.world, targetId],
+    );
+    const requestId = randomUUID();
+    f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+    await f.send(0, {
+      command: "demand",
+      requestId,
+      targetId,
+      text: "橋について確かめたことを報告してください",
+      terms: {
+        kind: "work",
+        purpose: "橋について報告する",
+        completion: "依頼者への報告",
+        proof: { kind: "report", toId: requester },
+      },
+    });
+    if (scene !== "同席") {
+      if (scene === "担当NPCのみ") await assign(f.actors[2]!);
+      await f.send(0, { command: "leave" });
+      f.calls.mockImplementationOnce(async (id, role, messages) => {
+        expect(role).toBe("world-server-npc");
+        const { tasks, availableOperations } = JSON.parse(
+          String(messages[1]!.content),
+        );
+        expect(tasks.selected.purpose).toBe("橋について報告する");
+        if (scene === "単独")
+          expect(availableOperations).not.toContainEqual(
+            expect.objectContaining({ name: "communicate" }),
+          );
+        return answer(id, {
+          operation: "pass_turn",
+          args: {},
+          work: {
+            task: {
+              action: "progress",
+              taskId: tasks.selected.id,
+              expectedVersion: tasks.selected.version,
+              state: "waiting",
+              wait: { kind: "contact", id: requester },
+              note: "報告する相手との再会を待つ",
+            },
+          },
+        });
+      });
+      await access.botPlay.tickNpcs(f.world);
+      const task = await isolated.databases.postgres.query(
+        "SELECT state,wait FROM npc_task WHERE id=$1",
+        [derivedId(`${requestId}:npc-demand`)],
+      );
+      expect(task.rows).toEqual([
+        { state: "waiting", wait: { kind: "contact", id: requester } },
+      ]);
+      await f.send(0, { command: "contact", targetId });
+      const turn = (await f.status(0)).actorId;
+      if (turn === f.actors[2]) {
+        await f.calls.mockImplementationOnce(async (id) =>
+          answer(id, {
+            operation: "communicate",
+            args: {
+              text: "報告のために手番を譲る。",
+              mode: "voice",
+              endOnSuccess: true,
+              passTurnTo: targetId,
+            },
+          }),
+        );
+        await access.botPlay.tickNpcs(f.world);
+      }
+      if ((await f.status(0)).actorId === requester)
+        await f.send(0, { command: "end-turn", to: targetId });
+    }
+    const report = "今朝見たとき、橋の西側は水に浸かっていました。";
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      expect(role).toBe("world-server-npc");
+      const { tasks } = JSON.parse(String(messages[1]!.content));
+      expect(tasks.selected.purpose).toBe("橋について報告する");
+      return answer(id, {
+        operation: "communicate",
+        args: {
+          mode: "voice",
+          text: report,
+          endOnSuccess: true,
+          passTurnTo: requester,
+        },
+        work: {
+          task: {
+            action: "progress",
+            taskId: tasks.selected.id,
+            expectedVersion: tasks.selected.version,
+            state: "completed",
+            note: report,
+          },
+        },
+      });
+    });
+    await access.botPlay.tickNpcs(f.world);
+    const task = await isolated.databases.postgres.query(
+      "SELECT state FROM npc_task WHERE id=$1",
+      [derivedId(`${requestId}:npc-demand`)],
+    );
+    expect(task.rows).toEqual([{ state: "completed" }]);
+    const history = await access.botPlay.history(f.world, requester);
+    expect(JSON.stringify(history.entries)).toContain(report);
+  },
+);
+
+test("出現個体は一手の要求を履行し、継続する仕事を引き受けない", async () => {
+  const f = await fixture(1);
+  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  await f.send(0, {
+    command: "say",
+    text: "柵の前に犬がいる。",
+    instantNpcs: ["柵の前に座った犬"],
+  });
+  const targetId = ((await f.status(0)).characters ?? []).find(
+    (m) => m.actorId !== f.actors[0],
+  )!.actorId;
+  const send = (terms: Record<string, unknown>) =>
+    f.send(0, {
+      command: "demand",
+      targetId,
+      text: "通してくれと身振りで示す",
+      terms,
+    });
+  const calls = f.calls.mock.calls.length;
+  await expect(
+    send({ kind: "work", purpose: "明日まで案内", completion: "目的地に着く" }),
+  ).rejects.toMatchObject({ code: "DEMAND_INSTANT_ACTION_ONLY" });
+  expect(f.calls.mock.calls).toHaveLength(calls);
+  f.calls.mockImplementationOnce(async (id, role) => {
+    expect(role).toBe("world-demand");
+    return answer(id, sure);
+  });
+  const action = "犬は柵の脇に身を寄せて道を空ける。";
+  await expect(send({ kind: "action", action })).resolves.toMatchObject({
+    spentSp: 1,
+    action: { endedTurn: { reason: "demand" } },
+  });
+  expect((await f.status(0)).actorId).toBe(targetId);
+  await access.botPlay.tickNpcs(f.world);
+  expect((await f.status(0)).actorId).toBe(f.actors[0]);
+  const history = await access.botPlay.history(f.world, f.actors[0]!);
+  expect(
+    history.entries
+      .flatMap(({ payload }) => payload.entries ?? [])
+      .filter((entry: { input: string }) => entry.input === action),
+  ).toHaveLength(1);
+  expect(f.calls.mock.calls).toHaveLength(calls + 1);
+});
+
+test("出現個体が会話に載せた品を要求で買う", async () => {
+  const f = await fixture(1);
+  const actor = f.actors[0]!;
+  await f.apply([
+    { type: "create", label: "銀貨", count: 4, holder: actor, basis: "代価" },
+  ]);
+  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  await f.send(0, {
+    command: "say",
+    text: "露店の旅人に布を見せてもらう。",
+    instantNpcs: ["染め布を売り歩く旅人"],
+  });
+  const targetId = ((await f.status(0)).characters ?? []).find(
+    (m) => m.actorId !== actor,
+  )!.actorId;
+  await f.send(0, { command: "end-turn" });
+  f.calls.mockImplementationOnce(async (id, role) => {
+    expect(role).toBe("world-instant-npc");
+    return answer(id, {
+      text: "この染め布は売り物だ。銀貨で買うなら話を聞こう。",
+    });
+  });
+  await access.botPlay.tickNpcs(f.world);
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-demand");
+    expect(
+      JSON.parse(String(messages[1]!.content)).conversation,
+    ).toContainEqual(
+      expect.objectContaining({
+        speaker: targetId,
+        text: expect.stringContaining("売り物だ"),
+      }),
+    );
+    return answer(id, sure);
+  });
+  await expect(
+    f.send(0, {
+      command: "demand",
+      targetId,
+      text: "この染め布を銀貨二枚で今買いたい。",
+      terms: {
+        kind: "trade",
+        itemLabel: "染め布",
+        count: 1,
+        paymentLabel: "銀貨",
+        paymentCount: 2,
+        buy: true,
+      },
+    }),
+  ).resolves.toMatchObject({ spentSp: 1, outcome: { success: true } });
+  expect(
+    await f.store.context(f.graph).materialIds(actor, "染め布"),
+  ).toHaveLength(1);
+  await f.send(0, { command: "finish" });
+});
+
 async function setNpc(
   f: Awaited<ReturnType<typeof fixture>>,
   i: number,
