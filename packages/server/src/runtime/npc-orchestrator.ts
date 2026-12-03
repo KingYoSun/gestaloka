@@ -139,6 +139,14 @@ type TaskFilter = {
   stepsBefore?: { at: string; id: string } | undefined;
 };
 type Result = Record<string, unknown>;
+// 申請文や所持束のIDを使わず、同じ宛先に渡す同じ品の数量を照合する。
+const taskTransfers = (items: string, sender: string) => `
+  SELECT (i->'holding'->>'toId')::uuid AS recipient, i->>'label' AS label,
+         sum(coalesce((i->>'count')::bigint,1)) AS quantity
+  FROM jsonb_array_elements(${items}) i
+  WHERE i->'holding'->>'fromId'=${sender}::text
+    AND i->'holding'->>'toId' IS DISTINCT FROM ${sender}::text
+  GROUP BY 1,2`;
 const conflict = (message: string): never => {
   throw new AccessError(409, "NPC_WORK_CHANGED", message);
 };
@@ -265,6 +273,35 @@ export class NpcOrchestrator {
       ALTER TABLE npc_task_step ADD COLUMN IF NOT EXISTS result jsonb, ADD COLUMN IF NOT EXISTS turn text;
       CREATE INDEX IF NOT EXISTS npc_task_step_recent ON npc_task_step(world_id,actor_id,at DESC,id DESC)
         WHERE input IS NOT NULL AND outcome IS NOT NULL;
+       DO $$ BEGIN
+         IF to_regclass('npc_task_transfer') IS NULL THEN
+           CREATE TABLE npc_task_transfer (
+             task_id uuid NOT NULL REFERENCES npc_task(id) ON DELETE CASCADE,
+             recipient uuid NOT NULL, label text NOT NULL, quantity bigint NOT NULL,
+             request_id uuid NOT NULL, accepted boolean NOT NULL DEFAULT false,
+             PRIMARY KEY(task_id,recipient,label,quantity)
+           );
+           INSERT INTO npc_task_transfer(task_id,recipient,label,quantity,request_id,accepted)
+           SELECT t.id, m.recipient, m.label, m.quantity, s.id, status.state='accepted'
+           FROM npc_task_step s JOIN npc_task t ON t.id=s.task_id
+           LEFT JOIN play_application a ON a.id=s.id
+           LEFT JOIN bot_session b ON b.id=(s.result->>'sessionId')::uuid
+             AND b.data#>>'{receiving,id}'=s.id::text
+           CROSS JOIN LATERAL (SELECT coalesce(a.result->>'state',s.result->>'state') AS state) status
+           CROSS JOIN LATERAL (${taskTransfers(
+             "coalesce(a.share->'items',b.data#>'{receiving,items}',s.result->'items','[]'::jsonb)",
+             "s.actor_id",
+           )}) m
+           WHERE t.order_record IS NULL AND s.input->>'command' IN ('apply','update')
+             AND s.result->>'applicationId'=s.id::text
+             AND (status.state='accepted' OR (status.state='receiving' AND b.id IS NOT NULL)
+               OR (status.state='pending' AND a.id IS NOT NULL))
+           ORDER BY (status.state='accepted') DESC,s.at,s.id
+           ON CONFLICT DO NOTHING;
+           CREATE INDEX npc_task_transfer_request ON npc_task_transfer(request_id) WHERE NOT accepted;
+           CREATE INDEX npc_task_transfer_accepted ON npc_task_transfer(task_id,recipient,label,quantity) WHERE accepted;
+         END IF;
+       END $$;
       CREATE TABLE IF NOT EXISTS npc_memory (
         world_id uuid NOT NULL, actor_id uuid NOT NULL,
         FOREIGN KEY(world_id,actor_id) REFERENCES bot_npc(world_id,actor_id) ON DELETE CASCADE,
@@ -392,9 +429,46 @@ export class NpcOrchestrator {
       [scope.world_id, scope.actor_id, selected?.id ?? null],
     );
     return {
-      selected: selected && taskView(selected),
+      selected: selected && {
+        ...taskView(selected),
+        settledTransfers: (
+          await this.pool.query(
+            `SELECT recipient,label,quantity::float8 AS count,request_id AS "requestId"
+             FROM npc_task_transfer WHERE task_id=$1 AND accepted
+             ORDER BY recipient,label,quantity LIMIT 8`,
+            [selected.id],
+          )
+        ).rows,
+      },
       items: rows.map(taskView),
     };
+  }
+
+  async reserveTaskTransfer(
+    db: Db,
+    work: NpcWork,
+    requestId: string,
+    items: unknown[],
+  ) {
+    const change = work.updates?.task;
+    const taskId =
+      change?.action === "progress" ? change.taskId : work.task?.id;
+    if (!taskId) return;
+    const { rows } = await db.query<{ repeated: boolean }>(
+      `WITH moves AS (${taskTransfers("$2::jsonb", "$3")}), reserved AS (
+         INSERT INTO npc_task_transfer(task_id,recipient,label,quantity,request_id)
+         SELECT t.id,m.recipient,m.label,m.quantity,$4 FROM npc_task t CROSS JOIN moves m
+         WHERE t.id=$1 AND t.order_record IS NULL
+         ON CONFLICT DO NOTHING RETURNING 1
+       )
+       SELECT EXISTS(SELECT FROM npc_task WHERE id=$1 AND order_record IS NULL)
+         AND (SELECT count(*) FROM reserved)<>(SELECT count(*) FROM moves) AS repeated`,
+      [taskId, JSON.stringify(items), work.claim.actor_id, requestId],
+    );
+    if (rows[0]?.repeated)
+      conflict(
+        "この用件で同じ相手に同じ品と数量を渡す申請は受領待ちか、確定済みです",
+      );
   }
 
   async customerOrders(
@@ -425,6 +499,13 @@ export class NpcOrchestrator {
     const items =
       z.array(ItemOutcome).safeParse("items" in evidence && evidence.items)
         .data ?? [];
+    if (kind === "receipt")
+      await db.query(
+        "outcome" in evidence && evidence.outcome === "accepted"
+          ? "UPDATE npc_task_transfer SET accepted=true WHERE request_id=$1 AND NOT accepted"
+          : "DELETE FROM npc_task_transfer WHERE request_id=$1 AND NOT accepted",
+        [id],
+      );
     const { rows } = await db.query<NpcTaskRow>(
       `UPDATE npc_task SET state='ready',version=version+1,wait=NULL,next_at=NULL,evidence=$4
        WHERE world_id=$1 AND state='waiting' AND ((wait->>'kind'=$2 AND wait->>'id'=$3)
@@ -1302,7 +1383,7 @@ export class NpcOrchestrator {
             : change.wait;
       const unverified =
         change.state === "completed" &&
-        (!succeeded || !this.#proven(selected, command, result));
+        (!succeeded || !(await this.#proven(db, selected, command, result)));
       const idle =
         change.state === "ready" &&
         (command === "finish" || command === "end-turn"
@@ -1433,7 +1514,7 @@ export class NpcOrchestrator {
     await NpcOrchestrator.wake(db, scope.world_id, [scope.actor_id]);
   }
 
-  #proven(task: NpcTaskRow, command: string, result: Result) {
+  async #proven(db: Db, task: NpcTaskRow, command: string, result: Result) {
     if (task.order_record) return !!task.order_record.receipt?.itemId;
     const prior = task.evidence as {
       kind?: string;
@@ -1470,7 +1551,16 @@ export class NpcOrchestrator {
         !!audience?.displayedTo.some((person) => person.actorId === to)
       );
     }
-    return settled || typeof result.commitId === "string";
+    return (
+      settled ||
+      typeof result.commitId === "string" ||
+      !!(
+        await db.query(
+          "SELECT 1 FROM npc_task_transfer WHERE task_id=$1 AND accepted LIMIT 1",
+          [task.id],
+        )
+      ).rowCount
+    );
   }
 
   async discard(claim: NpcClaim, id: string, code: string) {

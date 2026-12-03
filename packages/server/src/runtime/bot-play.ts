@@ -3513,6 +3513,7 @@ export class BotPlay {
           const fixed = {
             workSchema: promptSchema(NpcUpdates),
             workRules:
+              "tasks.selected.settledTransfersは、選択中の用件で既に確定した受け渡しの記録です。相手と品と数量を照合し、同じ支払いを申し出ず、完了の基準を満たせば受領を根拠に進捗を記します。" +
               "行動指針の順を考慮し、記憶は本人の認識として読む。品を作る・仕入れる注文を引き受ける返答はaccept_orderで行い、注文主から経過を尋ねられたときと現物の引き渡しにはordersの確定記録を使う。注文主の手元にできた品を注文に充てるかは本人に尋ね、済ませると答えたらsettle_orderで記帳する。注文の専用操作はサーバーが記帳する。他の用件の受諾・進行、運営への相談、記憶の記帳は最上位workに添える。作業を待つなら条件を指定する。記憶のobserved/heardには本人に届いた履歴のrecordIdを指定する。別の記憶が必要な場合だけ{recall:{book,label,referenceId,id,after の必要な項目}}で本人の記憶を照会できる。" +
               "選択中の用件の次の作業に必要な条件や訂正を今回聞いたら、答える場合も調べる場合も、同じ応答の work.remember.heard に [{ref, text}] を添える。ref は taskStatements から選び、text には相手が示した条件を具体的に書く。引き継ぐ tasks.selected.heard の項目は表示順の番号（1から）を keep に入れ、訂正された項目は外す。挨拶、別件、既知の内容の復唱では追記しない。",
             commandSchema: promptSchema(commands, ["requestId", "expectedSp"]),
@@ -20013,6 +20014,18 @@ export class BotPlay {
                   ).join(
                     "、",
                   )}は離席中のため、同席の受領に答えられません。物やメモは deferredUntil を付けた申請なら、相手が戻ってから受け取れます。移動は離席中の人を外して申請してください`,
+                );
+              if (
+                input.command === "update" &&
+                choice?.orchestration &&
+                plan.recipients.length &&
+                plan.items?.length
+              )
+                await this.npcWork.reserveTaskTransfer(
+                  db,
+                  choice.orchestration,
+                  input.requestId,
+                  plan.items,
                 );
               if (deadline && "text" in input) {
                 const preview = await receiptPreview(plan);

@@ -28117,6 +28117,163 @@ function recordNpcChoices(
   return offered;
 }
 
+test.each([
+  { name: "同席", deferred: false, migrate: false },
+  { name: "時間差", deferred: true, migrate: false },
+  { name: "既存の受領記録の引き継ぎ", deferred: false, migrate: true },
+])(
+  "908 担当NPCの同じ用件の支払いは、別の要求IDでも一度だけ確定する（$name）",
+  async ({ deferred, migrate }) => {
+    const f = await serverNpcScene();
+    const play = access.botPlay;
+    const db = isolated.databases.postgres;
+    const stock = await f.apply([
+      {
+        type: "create",
+        holder: f.npc,
+        label: "銀貨",
+        count: 10,
+        basis: "工房の手元資金",
+      },
+    ]);
+    const item = stock.changes.nodes.find((node) => node.text === "銀貨")!.id;
+    const taskScope = { worldId: f.world, actorId: f.npc };
+    const addTask = async (purpose: string) =>
+      (await auth.operations.execute(
+        f.admin.id,
+        randomUUID(),
+        {
+          operation: "npcs.tasks.put",
+          ...taskScope,
+          reason: "隔離試験",
+          command: {
+            action: "instruct",
+            purpose,
+            counterpartId: f.peer,
+            completion: "謝礼を一度渡し、受領を確かめる",
+          },
+        },
+        { players: access.players },
+      )) as { taskId: string };
+    const choose = (action: object, work?: object) =>
+      f.calls.mockImplementationOnce(async (id, role) => {
+        expect(role).toBe("world-server-npc");
+        return answer(id, {
+          operation: "world_command",
+          args: { action, endOnSuccess: false },
+          ...(work && { work }),
+        });
+      });
+    const pay = async (text: string) => {
+      await giveTurn(f, 1);
+      choose({
+        command: "apply",
+        action: {
+          type: "direct",
+          text,
+          ...(deferred && {
+            deferredUntil: new Date(Date.now() + 60_000).toISOString(),
+          }),
+          operations: [
+            {
+              type: "move",
+              item,
+              count: 2,
+              from: f.npc,
+              to: f.peer,
+              basis: text,
+            },
+          ],
+        },
+        dependencies: [],
+        expectedSp: 0,
+      });
+      await play.tickNpcs(f.world);
+      if (!deferred) return (await f.status(0)).receiving?.applicationId;
+      const { applications } = await f.send(0, { command: "applications" });
+      return (applications as { id: string }[])[0]?.id;
+    };
+    const receive = async (applicationId: string, accept: boolean) => {
+      const result = await f.send(0, {
+        command: "receive",
+        applicationId,
+        accept,
+      });
+      expect(result).toMatchObject({
+        ...(deferred
+          ? { state: accept ? "accepted" : "rejected" }
+          : {
+              application: { outcome: accept ? "accepted" : "rejected" },
+            }),
+        ...(accept && { items: [expect.objectContaining({ count: 2 })] }),
+      });
+    };
+    const { taskId } = await addTask("納品済みの棚の謝礼を払う");
+    const readTask = async () =>
+      (await play.npcWork.list(db, { ...taskScope, taskId })).items[0]!;
+    const progress = async (state: "ready" | "completed") => ({
+      task: {
+        action: "progress",
+        taskId,
+        expectedVersion: (await readTask()).version,
+        note: "棚の謝礼の受領を照合した",
+        state,
+      },
+    });
+    const balances = async () =>
+      Promise.all(
+        [f.npc, f.peer].map(async (actor) =>
+          (await readBelongings(f.store.context(f.graph), actor)).items
+            .filter(({ label }) => label === "銀貨")
+            .reduce((count, item) => count + (item.count ?? 1), 0),
+        ),
+      );
+
+    const denied = (await pay("棚の謝礼として銀貨を渡す"))!;
+    await receive(denied, false);
+    expect(await balances()).toEqual([10, 0]);
+    const paid = (await pay("棚の代金をもう一度申し出る"))!;
+    expect(paid).not.toBe(denied);
+    await receive(paid, true);
+    if (migrate) {
+      // 隔離DBで新版の索引を取り除き、従来の用件と受領記録から復元する。
+      await db.query("DROP TABLE npc_task_transfer");
+      await play.npcWork.setup();
+    }
+
+    // 通常の進捗で、用件の直近の根拠を受領記録から置き換える。
+    await giveTurn(f, 1);
+    choose(
+      { command: "say", text: "受領を確認しました。" },
+      await progress("ready"),
+    );
+    await play.tickNpcs(f.world);
+    expect((await readTask()).evidence).toMatchObject({ command: "say" });
+    expect(await pay("同じ棚の謝礼を手渡す")).toBeUndefined();
+    const attempt = (
+      await db.query<{ id: string; outcome: object }>(
+        "SELECT id,outcome FROM npc_task_step WHERE task_id=$1 AND input#>>'{action,text}'=$2",
+        [taskId, "同じ棚の謝礼を手渡す"],
+      )
+    ).rows[0]!;
+    expect(attempt.id).not.toBe(paid);
+    expect(attempt.outcome).toMatchObject({ code: "NPC_WORK_CHANGED" });
+    expect(await f.store.receipt(f.graph, attempt.id)).toBeFalsy();
+    expect(await f.store.receipt(f.graph, paid)).toBeTruthy();
+    expect(await balances()).toEqual([8, 2]);
+
+    await giveTurn(f, 1);
+    choose({ command: "end-turn" }, await progress("completed"));
+    await play.tickNpcs(f.world);
+    expect(await readTask()).toMatchObject({ state: "completed", wait: null });
+
+    await addTask("窓の修理の謝礼を払う");
+    const second = (await pay("窓の修理の謝礼を手渡す"))!;
+    await receive(second, true);
+    expect(await balances()).toEqual([6, 4]);
+  },
+);
+
 test("サーバー担当NPCは自分でホームを設定し、一人になってホームを離れていれば帰ることを選べる", async () => {
   const f = await serverNpcScene();
   const offered = recordNpcChoices(f, (operations) =>
