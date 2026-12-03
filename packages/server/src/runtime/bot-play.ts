@@ -13759,7 +13759,9 @@ export class BotPlay {
               }
               reject(
                 "BELONGING_NOT_RECORDED",
-                "物品・技能を持つ存在が未記録です。operationsのupdateで改められるのは物品と技能です。本人の呼称や状態の本文は、changesのrevisionsで改めてください",
+                op.type === "consume"
+                  ? "指定した対象を、今回の行動で消費できるものとして確認できませんでした。今回は何も消費していません。"
+                  : "物品・技能を持つ存在が未記録です。operationsのupdateで改められるのは物品と技能です。本人の呼称や状態の本文は、changesのrevisionsで改めてください",
               );
             }
             await affect(id);

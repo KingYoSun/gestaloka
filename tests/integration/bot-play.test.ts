@@ -32603,6 +32603,11 @@ test("物品ごとの量だけカウンタを戻し、本人に作用させる�
       text: "「空腹」を満たした（+2、残り4/4）。",
     },
   ]);
+  await expect(eat(bread, true)).rejects.toMatchObject({
+    code: "BELONGING_NOT_RECORDED",
+    message:
+      "指定した対象を、今回の行動で消費できるものとして確認できませんでした。今回は何も消費していません。",
+  });
   // 消費した後の最初の手番の終わりでは、戻した値から減らさない。
   await endTurn();
   expect(await need()).toMatchObject({ remaining: 4, active: false });
