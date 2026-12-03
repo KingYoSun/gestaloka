@@ -28604,6 +28604,7 @@ test("単独で用件を進めるNPCは、選ばれた用件の進捗を添え�
   const db = isolated.databases.postgres;
   await f.send(0, { command: "finish" });
   await finishServerNpc(f);
+  await f.move(0, f.far);
   const ids = [randomUUID(), randomUUID()];
   for (const [index, id] of ids.entries())
     await auth.operations.execute(
@@ -28688,6 +28689,9 @@ test("単独で用件を進めるNPCは、選ばれた用件の進捗を添え�
   expect(JSON.stringify(inputs[0]!.commandSchema)).not.toContain(
     '"command":{"type":"string","const":"say"}',
   );
+  expect(JSON.stringify(inputs[0]!.commandSchema)).not.toContain(
+    '"command":{"type":"string","const":"contact"}',
+  );
   // 必要SPはサーバーが決めるので、NPCには書かせない。
   expect(JSON.stringify(inputs[0]!.commandSchema)).not.toContain("expectedSp");
   choose(({ tasks }) => ({
@@ -28737,16 +28741,21 @@ test("単独で用件を進めるNPCは、選ばれた用件の進捗を添え�
   }));
   await access.botPlay.tickNpcs(f.world);
   expect(inputs.at(-1)!.tasks.selected.id).toBe(other);
+  await f.move(0, f.place);
   await f.send(0, { command: "start" });
   await f.send(0, { command: "contact", targetId: f.npc });
   expect((await rows()).find((row) => row.id === first.id)).toMatchObject({
     state: "ready",
-    evidence: { kind: "contact", id: f.peer },
+    evidence: {
+      kind: "contact",
+      id: f.peer,
+      note: "道を見たが、知らせる相手がいない",
+    },
   });
 });
 
 test("単独で用件を進めるNPCが相手に接触して会えたら、その相手を待たずに用件を続ける", async () => {
-  const f = await serverNpcScene();
+  const f = await serverNpcScene(false, 3);
   const db = isolated.databases.postgres;
   await f.send(0, { command: "finish" });
   await finishServerNpc(f);
@@ -28771,7 +28780,15 @@ test("単独で用件を進めるNPCが相手に接触して会えたら、そ�
   await access.botPlay.tickNpcs(f.world);
   await f.send(0, { command: "start" });
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
-    const { tasks } = JSON.parse(String(messages[1]!.content));
+    const { tasks, commandSchema } = JSON.parse(String(messages[1]!.content));
+    expect(commandSchema.anyOf).toContainEqual(
+      expect.objectContaining({
+        properties: expect.objectContaining({
+          command: { type: "string", const: "contact" },
+          targetId: { type: "string", enum: [f.peer] },
+        }),
+      }),
+    );
     return answer(id, {
       operation: "world_command",
       args: {
