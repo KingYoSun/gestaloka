@@ -4641,6 +4641,49 @@ export interface paths {
                         /** Format: uuid */
                         requestId: string;
                         /** @enum {string} */
+                        command: "demand";
+                        /** Format: uuid */
+                        targetId: string;
+                        text: string;
+                        terms: {
+                            /** @enum {string} */
+                            kind: "trade";
+                            itemLabel: string;
+                            count: number;
+                            paymentLabel: string;
+                            paymentCount?: number;
+                            buy: boolean;
+                            offerRecordId?: string;
+                        } | {
+                            /** @enum {string} */
+                            kind: "work";
+                            purpose: string;
+                            terms?: string;
+                            completion: string;
+                            proof?: {
+                                /** @enum {string} */
+                                kind: "item";
+                                /** Format: uuid */
+                                toId: string;
+                                label: string;
+                                count?: number;
+                            } | {
+                                /** @enum {string} */
+                                kind: "report";
+                                /** Format: uuid */
+                                toId: string;
+                            };
+                            /** Format: uuid */
+                            orderTaskId?: string;
+                        } | {
+                            /** @enum {string} */
+                            kind: "action";
+                            action: string;
+                        };
+                    } | {
+                        /** Format: uuid */
+                        requestId: string;
+                        /** @enum {string} */
                         command: "exchange";
                         /** Format: uuid */
                         offerId: string;
@@ -5855,6 +5898,49 @@ export interface paths {
                         requestId: string;
                         /** @enum {string} */
                         command: "offer-exchange";
+                    } | {
+                        /** Format: uuid */
+                        requestId: string;
+                        /** @enum {string} */
+                        command: "demand";
+                        /** Format: uuid */
+                        targetId: string;
+                        text: string;
+                        terms: {
+                            /** @enum {string} */
+                            kind: "trade";
+                            itemLabel: string;
+                            count: number;
+                            paymentLabel: string;
+                            paymentCount?: number;
+                            buy: boolean;
+                            offerRecordId?: string;
+                        } | {
+                            /** @enum {string} */
+                            kind: "work";
+                            purpose: string;
+                            terms?: string;
+                            completion: string;
+                            proof?: {
+                                /** @enum {string} */
+                                kind: "item";
+                                /** Format: uuid */
+                                toId: string;
+                                label: string;
+                                count?: number;
+                            } | {
+                                /** @enum {string} */
+                                kind: "report";
+                                /** Format: uuid */
+                                toId: string;
+                            };
+                            /** Format: uuid */
+                            orderTaskId?: string;
+                        } | {
+                            /** @enum {string} */
+                            kind: "action";
+                            action: string;
+                        };
                     } | {
                         /** Format: uuid */
                         requestId: string;

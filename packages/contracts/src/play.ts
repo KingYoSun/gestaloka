@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { Change, CommandRestrictions } from "./world.js";
 import { DrawTableActions } from "./draw.js";
+import { NpcTaskProof } from "./npc-work.js";
 
 const request = { requestId: z.uuid() },
   text = z.string().trim().min(1);
@@ -815,6 +816,40 @@ export const PlayCommand = z.discriminatedUnion("command", [
     ...request,
     command: z.literal("offer-exchange"),
   }),
+  z.strictObject({
+    ...request,
+    command: z.literal("demand"),
+    targetId: id,
+    text,
+    terms: z.discriminatedUnion("kind", [
+      z
+        .strictObject({
+          kind: z.literal("trade"),
+          itemLabel: text,
+          count,
+          paymentLabel: text,
+          paymentCount: count.optional(),
+          buy: z.boolean(),
+          offerRecordId: z
+            .string()
+            .regex(/^\d{1,18}$/)
+            .optional(),
+        })
+        .refine((trade) => !trade.buy || trade.paymentCount !== undefined),
+      z.strictObject({
+        kind: z.literal("work"),
+        purpose: text,
+        terms: text.optional(),
+        completion: text,
+        proof: NpcTaskProof.optional(),
+        orderTaskId: id.optional(),
+      }),
+      z.strictObject({
+        kind: z.literal("action"),
+        action: text,
+      }),
+    ]),
+  }),
   z
     .object({
       ...request,
@@ -885,6 +920,8 @@ export function playQuote(
   companion?: "receipt",
 ): PlayQuote {
   switch (input.command) {
+    case "demand":
+      return { expectedSp: 1, chargeWhen: "new-roll" };
     case "apply": {
       const expectedSp = applicationSp(input.action);
       return {

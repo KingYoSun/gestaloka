@@ -62,6 +62,7 @@ export type OrderAction =
     };
 export type NpcTaskRow = {
   recovery: boolean;
+  demanded_at: string | null;
   id: string;
   world_id: string;
   actor_id: string;
@@ -217,7 +218,9 @@ export class NpcOrchestrator {
         END IF;
       END $$;
       CREATE UNIQUE INDEX IF NOT EXISTS npc_task_recovery ON npc_task(world_id,actor_id) WHERE recovery;
-      CREATE INDEX IF NOT EXISTS npc_task_priority ON npc_task(world_id,actor_id,recovery DESC,id) WHERE state='ready';
+      ALTER TABLE npc_task ADD COLUMN IF NOT EXISTS demanded_at timestamptz;
+      DROP INDEX IF EXISTS npc_task_priority;
+      CREATE INDEX IF NOT EXISTS npc_task_ready_priority ON npc_task(world_id,actor_id,demanded_at NULLS LAST,recovery DESC,id) WHERE state='ready';
       DROP INDEX IF EXISTS npc_task_ready;
       CREATE INDEX IF NOT EXISTS npc_task_open ON npc_task(world_id,actor_id,id) WHERE state IN ('ready','waiting');
       CREATE INDEX IF NOT EXISTS npc_task_time ON npc_task(world_id,actor_id,next_at) WHERE next_at IS NOT NULL;
@@ -348,7 +351,8 @@ export class NpcOrchestrator {
     );
     return (
       await this.pool.query<NpcTaskRow>(
-        `SELECT * FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND state='ready' ORDER BY recovery DESC,id LIMIT 1`,
+        `SELECT * FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND state='ready'
+         ORDER BY demanded_at NULLS LAST,recovery DESC,id LIMIT 1`,
         [world_id, actor_id],
       )
     ).rows[0];
@@ -510,6 +514,66 @@ export class NpcOrchestrator {
       ).rowCount
     )
       conflict("登録済みのNPCを指定してください");
+  }
+
+  async demandOrder(
+    db: Db,
+    world: string,
+    actor: string,
+    requester: string,
+    id: string,
+  ) {
+    const row = await this.#task(db, { world_id: world, actor_id: actor }, id);
+    if (
+      row.counterpart_id !== requester ||
+      !row.order_record?.acceptedAt ||
+      row.state === "completed" ||
+      row.state === "cancelled"
+    )
+      conflict("依頼者の進行中の注文を指定してください");
+    return row.version;
+  }
+
+  async demand(
+    db: Db,
+    world: string,
+    actor: string,
+    requester: string,
+    id: string,
+    at: string,
+    task: {
+      purpose: string;
+      terms?: string | undefined;
+      completion: string;
+      proof?: z.infer<typeof NpcTaskProof> | undefined;
+    },
+    order?: { id: string; version: number },
+  ) {
+    if (order) {
+      const changed = await db.query(
+        `UPDATE npc_task SET demanded_at=coalesce(demanded_at,$5),version=version+1
+         WHERE id=$1 AND version=$2 AND world_id=$3 AND actor_id=$4`,
+        [order.id, order.version, world, actor, at],
+      );
+      if (!changed.rowCount) conflict("指定した注文が変わりました");
+    } else {
+      await db.query(
+        `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,terms,completion,counterpart_id,proof,demanded_at)
+         VALUES($1,$2,$3,'work','ready',$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING`,
+        [
+          derivedId(`${id}:npc-demand`),
+          world,
+          actor,
+          task.purpose,
+          task.terms ?? null,
+          task.completion,
+          requester,
+          task.proof ?? null,
+          at,
+        ],
+      );
+    }
+    await NpcOrchestrator.wake(db, world, [actor], at);
   }
 
   async #create(
@@ -963,6 +1027,14 @@ export class NpcOrchestrator {
           row.kind === "consultation"
         )
           conflict("進行中の仕事を指定してください");
+        if (
+          row.demanded_at &&
+          change.action === "progress" &&
+          change.state === "cancelled"
+        )
+          conflict(
+            "裁定で引き受けた仕事を進められない場合は、理由を待機として記録してください",
+          );
       }
       if (
         change.action === "progress" &&
@@ -1195,6 +1267,25 @@ export class NpcOrchestrator {
           }),
         },
       );
+      if (
+        selected.demanded_at &&
+        selected.counterpart_id &&
+        ((condition && !met) || change.state === "completed")
+      ) {
+        const message =
+          condition && !met
+            ? `要求した「${selected.purpose}」は待機中です。${condition.kind === "manual" ? condition.reason : (note ?? "")}`
+            : `要求した「${selected.purpose}」が完了しました。${note ?? ""}`;
+        await db.query(
+          "INSERT INTO player_notice(id,world_id,actor_id,created_at,text) VALUES($1,$2,$3,now(),$4) ON CONFLICT DO NOTHING",
+          [
+            derivedId(`${requestId}:demand-notice`),
+            scope.world_id,
+            selected.counterpart_id,
+            message,
+          ],
+        );
+      }
       if (
         !condition &&
         (change.state === "completed" || change.state === "cancelled")
