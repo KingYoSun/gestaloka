@@ -460,9 +460,10 @@ export class NpcOrchestrator {
           )
         )
           return;
-        return (matches.find(
-          (match) => !match.task.order_record?.production?.itemId,
-        ) ?? matches[0])!.task;
+        return (matches.find(({ task }) => {
+          const production = task.order_record?.production;
+          return !production?.itemId && production?.outcome !== "pending";
+        }) ?? matches[0])!.task;
       }
       if (!/その件|あの件|さっきの|先ほどの|そちら|それ/.test(line.text)) break;
     }

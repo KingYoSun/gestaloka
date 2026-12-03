@@ -28638,6 +28638,11 @@ test("同じ依頼人の複数用件を発言順に選び、製作後に次の�
     { speaker: f.peer, text: "その件です。" },
   ];
   expect((await work.conversationTask(scope, dialogue))?.id).toBe(pay);
+  await db.query("UPDATE npc_task SET order_record=$2 WHERE id=$1", [
+    craft,
+    { production: { requestId: randomUUID(), outcome: "pending" } },
+  ]);
+  expect((await work.conversationTask(scope, dialogue))?.id).toBe(pay);
   expect(
     await work.conversationTask(scope, [
       { speaker: f.peer, text: "別件です。" },

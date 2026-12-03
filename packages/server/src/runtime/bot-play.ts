@@ -3309,11 +3309,9 @@ export class BotPlay {
               ).rows
             : [];
           const recentOrders = await this.npcWork.customerOrders(claim, buyers);
-          const orders =
-            selected?.order_record &&
-            !recentOrders.some((t) => t.id === selected.id)
-              ? [selected, ...recentOrders]
-              : recentOrders;
+          const orders = selected?.order_record
+            ? [selected, ...recentOrders.filter((t) => t.id !== selected.id)]
+            : recentOrders;
           const observed: { recordId: string; entries?: Entry[] }[] =
             sinceLastTurn?.observed ??
             (!member.lastServerTurn
