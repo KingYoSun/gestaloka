@@ -770,6 +770,7 @@ test.each(["完結", "解消", "一部回復", "辞退"])(
     };
     const offered = await f.send(0, request);
     expect(offered.state).toBe("receiving");
+    expect(await f.send(0, request)).toEqual(offered);
     const view = await f.status(1);
     expect(view.receiving?.preview?.[0]).toBe(performed);
     expect(JSON.stringify(view.receiving)).not.toContain(proposed);
@@ -789,9 +790,13 @@ test.each(["完結", "解消", "一部回復", "辞退"])(
     };
     const received = await f.send(1, receive);
     expect(await f.send(1, receive)).toEqual(received);
+    const outcome = receive.accept ? "accepted" : "rejected";
     expect(await f.send(0, request)).toMatchObject({
-      applicationId: offered.applicationId,
-      state: receive.accept ? "accepted" : "rejected",
+      applicationId: requestId,
+      state: outcome,
+      receiving: null,
+      receiptResult: { applicationId: requestId, outcome },
+      spentSp: offered.spentSp,
     });
     expect(f.calls).toHaveBeenCalledTimes(1);
     expect(
