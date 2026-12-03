@@ -129,6 +129,16 @@ export function describeBlockingStates(states: readonly BlockingState[] = []) {
     .map(({ shortId, text }) => `原因の状態 ${shortId}「${text}」。`)
     .join("");
 }
+// 状態の本文に添える、自動で終わる条件と解除の条件。
+export function stateNote(state: {
+  lifetime?: string | undefined;
+  release?: string | undefined;
+}) {
+  const note = [state.lifetime, state.release && "解除の条件: " + state.release]
+    .filter(Boolean)
+    .join("。");
+  return note && "（" + note + "）";
+}
 export const PlayError = ApiError.extend({
   blockingStates: z.array(BlockingState).optional(),
   capacity: z

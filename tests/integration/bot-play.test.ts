@@ -10456,7 +10456,19 @@ test.each([
   );
   const current = async () =>
     (await access.botPlay.screen(f.world, target, [target])).own.profile;
-  expect(await current()).toContain(description);
+  const shown =
+    description +
+    (together
+      ? "（人物0と人物1が同じ場所にいる間だけ続く）"
+      : "（人物0と人物1が同じ場所にいる、かつこの状態を起こした作用が続いている間だけ続く）");
+  expect(await current()).toEqual(
+    expect.arrayContaining([
+      shown,
+      "拘束中は声を出せない。（人物1の状態「" +
+        description +
+        "」が続いている間だけ続く）",
+    ]),
+  );
   expect(
     await f.store
       .context(f.graph)
@@ -10480,7 +10492,7 @@ test.each([
   ]);
   expect(await read.node(attackId)).toMatchObject({ kind: "event" });
   if (together) {
-    expect(await current()).toContain(description);
+    expect(await current()).toContain(shown);
     expect(moved.changes.endEdges).not.toContain(binding.id);
     expect(
       await read.commandRestriction(target, "move", moved.at),
@@ -10494,7 +10506,7 @@ test.each([
   );
   for (const id of [binding.id, dependent.binding.id])
     expect((await read.edge(id))?.period.until).toBe(moved.at);
-  expect(await current()).not.toContain(description);
+  expect(await current()).not.toContain(shown);
   expect(
     await read.commandRestriction(target, "move", moved.at),
   ).toBeUndefined();
@@ -10564,10 +10576,11 @@ test.each([
   ]);
   const read = f.store.context(f.graph);
   expect((await read.edge(primary.id))?.period.until).toBe(returned.at);
-  const profile = (await access.botPlay.screen(f.world, target, [target])).own
-    .profile;
+  const profile = (
+    await access.botPlay.screen(f.world, target, [target])
+  ).own.profile.join();
   if (substitute) {
-    expect(profile).toContain(description);
+    expect(profile).toContain(description + "（人物1が「借りた灯具」を持って");
     expect((await read.edge(binding.id))?.period.until).toBeUndefined();
   } else {
     expect(profile).not.toContain(description);
@@ -33934,6 +33947,7 @@ test("欲求のカウンタは手番ごとに減り、発生中は止まり、�
       text: "満腹で力がみなぎっている。",
       release: "本人が手番を2回終える。",
       turns: 2,
+      lifetime: "本人の手番であと2回続く",
     },
   ]);
   seen = await look();
@@ -33954,7 +33968,14 @@ test("欲求のカウンタは手番ごとに減り、発生中は止まり、�
   // 手番数つきの状態は、定義した手番数で終わる。
   await endTurn();
   seen = await look();
-  expect(seen.marked("buff")).toHaveLength(1);
+  expect(seen.marked("buff")).toMatchObject([
+    { lifetime: "本人の手番であと1回続く" },
+  ]);
+  expect(
+    (await access.botPlay.screen(f.world, f.actors[0]!, [])).own.profile,
+  ).toContain(
+    "満腹で力がみなぎっている。（本人の手番であと1回続く。解除の条件: 本人が手番を2回終える。）",
+  );
   expect(seen.need).toMatchObject({ remaining: 2 });
   await endTurn();
   seen = await look();

@@ -75,6 +75,7 @@ export async function readItemDescription(
   item: string,
   now: number,
   cursor?: DescriptionCursor,
+  note?: (edge: WorldEdge) => Promise<string>,
 ) {
   if (
     (await context.holding(item))?.source !== actor ||
@@ -113,8 +114,11 @@ export async function readItemDescription(
         !node.type &&
         !node.spawn &&
         visibleTo(node, actor, true)
-      )
-        (source === item ? states : inherited).push(node.text);
+      ) {
+        if (source === item)
+          states.push(node.text + ((await note?.(edge)) ?? ""));
+        else inherited.push(node.text);
+      }
     }
     if (edges.length > remaining) {
       next = { source, at, after: page.at(-1)!.id };

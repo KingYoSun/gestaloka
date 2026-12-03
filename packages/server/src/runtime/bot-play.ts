@@ -74,6 +74,7 @@ import {
   type WorldEdge,
   type ReceiptResult,
   playActionMessage,
+  stateNote,
 } from "@gestaloka/contracts";
 import { AccessError } from "../http/access-error.js";
 import { requireMember } from "../http/operations.js";
@@ -178,6 +179,7 @@ import {
   rollAppearanceNeeds,
   worldNeeds,
 } from "./needs.js";
+import { stateLifetimes } from "./state-lifetime.js";
 import {
   isHandoffOperation,
   itemOutcomeMessage,
@@ -4852,11 +4854,7 @@ export class BotPlay {
     const states = (await this.#states(context, actor))
       .map(
         ({ node, relation }) =>
-          node?.text &&
-          node.text +
-            (relation.release
-              ? "（解除の条件: " + relation.release + "）"
-              : ""),
+          node?.text && node.text + stateNote({ release: relation.release }),
       )
       .filter(Boolean);
     const belongings = await readBelongings(
@@ -7285,9 +7283,7 @@ export class BotPlay {
     const placeId = places[0];
     const others = characters.filter((id) => id !== actor);
     const profile = async (id: string) =>
-      (await this.#physicalStates(context, id, false, actor)).states.map(
-        (state) => state.text,
-      );
+      this.#describedStates(world, context, id, actor);
     const own = {
       actorId: actor,
       name: (await context.node(actor))?.text ?? "プレイヤー",
@@ -8877,7 +8873,13 @@ export class BotPlay {
         node: await context.node(target),
         ...draw,
         locations: canSee ? await locationRecords(context, target) : [],
-        states: await this.#states(context, target, actor, canSee),
+        states: await this.#withLifetimes(
+          db,
+          world,
+          context,
+          await this.#states(context, target, actor, canSee),
+          actor,
+        ),
         ...(target === actor
           ? {
               belongings: await readBelongings(context, actor),
@@ -8962,6 +8964,13 @@ export class BotPlay {
       item,
       this.now().getTime(),
       cursor,
+      async (edge) =>
+        stateNote({
+          ...edge,
+          lifetime: (
+            await this.#lifetimes(this.pool, world, context, [edge], actor)
+          ).get(edge.id),
+        }),
     );
   }
   async inventoryContents(
@@ -8972,9 +8981,7 @@ export class BotPlay {
   ) {
     const context = this.store.context((await this.world(world)).id);
     return readInventoryContents(context, actor, container, after, async (id) =>
-      (await this.#physicalStates(context, id, true, actor)).states.map(
-        ({ text }) => text,
-      ),
+      this.#describedStates(world, context, id, actor, true),
     );
   }
 
@@ -8998,6 +9005,69 @@ export class BotPlay {
     }
   }
 
+  // 説明のための読み取りなので、検索が返す依存版には加えない。
+  async #lifetimes(
+    db: Db,
+    world: string,
+    { worldId }: WorldContext,
+    edges: readonly WorldEdge[],
+    viewer: string,
+  ) {
+    const timed = edges.filter((edge) => edge.turns);
+    const { rows } = timed.length
+      ? await db.query<{ key: string; remaining: number }>(
+          "SELECT key,remaining FROM bot_need WHERE world_id=$1 AND actor_id=$2 AND key=ANY($3::text[])",
+          [world, timed[0]!.source, timed.map((edge) => `buff:${edge.id}`)],
+        )
+      : { rows: [] };
+    return stateLifetimes(
+      this.store.context(worldId),
+      edges,
+      viewer,
+      new Map(rows.map((row) => [row.key.slice(5), row.remaining])),
+      this.now().getTime(),
+    );
+  }
+  async #withLifetimes<T extends { relation: WorldEdge }>(
+    db: Db,
+    world: string,
+    context: WorldContext,
+    states: T[],
+    viewer: string,
+  ) {
+    const lifetimes = await this.#lifetimes(
+      db,
+      world,
+      context,
+      states.map(({ relation }) => relation),
+      viewer,
+    );
+    return states.map((state) => {
+      const lifetime = lifetimes.get(state.relation.id);
+      return { ...state, ...(lifetime ? { lifetime } : {}) };
+    });
+  }
+  async #describedStates(
+    world: string,
+    context: WorldContext,
+    target: string,
+    viewer: string,
+    select = false,
+  ) {
+    const { states } = await this.#physicalStates(
+      context,
+      target,
+      select,
+      viewer,
+    );
+    return (
+      await this.#withLifetimes(this.pool, world, context, states, viewer)
+    ).map(
+      (state) =>
+        state.text + stateNote({ ...state.relation, lifetime: state.lifetime }),
+    );
+  }
+
   async #physicalStates(
     context: WorldContext,
     target: string,
@@ -9019,6 +9089,7 @@ export class BotPlay {
       states: chosen.map(({ node, relation }) => ({
         id: node!.id,
         text: node!.text,
+        relation,
         relationId: relation.id,
         ...(relation.commandRestrictions?.length
           ? { commandRestrictions: relation.commandRestrictions }

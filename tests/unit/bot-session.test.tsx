@@ -116,7 +116,16 @@ const server = setupServer(
       view.callsUsed = Number(view.callsUsed) + 1;
       return json({
         ...view,
-        material: { node: { text: "本人だけに返った素材" }, states: [] },
+        material: {
+          node: { text: "本人だけに返った素材" },
+          states: [
+            {
+              node: { text: "満腹。" },
+              lifetime: "本人の手番であと1回続く",
+              relation: { release: "本人が手番を2回終える。" },
+            },
+          ],
+        },
         ...(body.query?.kind === "self"
           ? {
               arriving: [
@@ -565,6 +574,9 @@ test("本人の素材を個別表示し、手番終了時に入力・結果・�
   await open("操作");
   fireEvent.click(screen.getByRole("button", { name: "自分の情報" }));
   await screen.findByText("本人だけに返った素材");
+  screen.getByText(
+    "満腹。（本人の手番であと1回続く。解除の条件: 本人が手番を2回終える。）",
+  );
   const arriving = screen.getByText("届く予定").parentElement!;
   expect(arriving.textContent).toContain("木箱 ×2、粘土");
   expect(arriving.querySelector("time")?.dateTime).toBe(
