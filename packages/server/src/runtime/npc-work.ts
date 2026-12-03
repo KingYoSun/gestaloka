@@ -369,7 +369,19 @@ export function npcOperations(
             items.find(
               (i) => i.id === m.id && (i.count ?? 1) >= (m.count ?? 1),
             );
-          const take = v.materials
+          // 取り出した材料は手元で別のIDになる。保管先のIDを指しても、
+          // 手元の同じ呼称の品で足りれば、重ねて取り出さずに使う。
+          const materials = v.materials.map((m) => {
+            const stored = inventory.storages
+              .flatMap((s) => s.items)
+              .find((i) => i.id === m.id);
+            const own = inventory.items.find(
+              (i) =>
+                i.label === stored?.label && (i.count ?? 1) >= (m.count ?? 1),
+            );
+            return own ? { ...m, id: own.id } : m;
+          });
+          const take = materials
             .filter((m) => !held(inventory.items, m))
             .map((m) => {
               const store = inventory.storages.find((s) => held(s.items, m));
@@ -394,7 +406,7 @@ export function npcOperations(
                   text: `${label}の用意に使う材料を取り出す`,
                   operations: take,
                 })
-              : make(label, count, v.method, v.materials, v.waitMinutes),
+              : make(label, count, v.method, materials, v.waitMinutes),
           };
         },
       );

@@ -28441,7 +28441,13 @@ test("製作注文の受諾と記帳を結び、再訪には現物の製作・�
   const tick = () => play.tickNpcs(f.world);
   const stock = await f.apply([
     { type: "grant", person: f.npc, storage: f.place, basis: "作業棚を使う" },
-    { type: "create", holder: f.place, label: "木片", basis: "棚の材料" },
+    {
+      type: "create",
+      holder: f.place,
+      label: "木片",
+      count: 3,
+      basis: "棚の材料",
+    },
   ]);
   const wood = stock.changes.nodes.find((n) => n.text === "木片")!.id;
   await customer("今、頼みごとはできる？");
@@ -28517,19 +28523,27 @@ test("製作注文の受諾と記帳を結び、再訪には現物の製作・�
   await f.send(0, { command: "finish" });
   const plan = {
     method: "木目に沿って木片を削る",
-    materials: [{ id: wood }],
+    materials: [{ id: wood, count: 1 }],
     waitMinutes: 1,
   };
   choose("prepare_item", plan);
   await tick();
   expect((await orders())[0]!.order_record?.production).toBeUndefined();
-  expect((await readBelongings(f.store.context(f.graph), f.npc)).items).toEqual(
-    expect.arrayContaining([expect.objectContaining({ id: wood })]),
-  );
+  const pieces = async () =>
+    (await readBelongings(f.store.context(f.graph), f.npc)).items.filter(
+      ({ label }) => label === "木片",
+    );
+  const [piece] = await pieces();
+  expect(piece).toMatchObject({ count: 1 });
+  expect(piece!.id).not.toBe(wood);
+  // 取り出した後に棚のIDを指しても、重ねて取り出さず手元の材料で作る。
   choose("prepare_item", plan);
   f.calls.mockImplementationOnce(async (id, role) => {
     expect(role).toBe("world-creation-dice");
-    return answer(id, { ...sure, requiredMaterials: [{ id: wood, count: 1 }] });
+    return answer(id, {
+      ...sure,
+      requiredMaterials: [{ id: piece!.id, count: 1 }],
+    });
   });
   await tick();
   const producing = (await orders())[0]!;
@@ -33477,6 +33491,23 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
   expect(await ctx().node(f.place)).toMatchObject({ text: "広場" });
   expect(await balance()).toBe(before - 1);
   expect((await self()).belongings.items.map(({ id }) => id)).toContain(water);
+
+  // SPの残りが0でも取り分けられる。出目が要ると決まった案は、振らずに断る。
+  await isolated.databases.postgres.query(
+    "UPDATE world_construction SET daily_sp_limit=1 WHERE id=$1",
+    [f.world],
+  );
+  expect(await balance()).toBe(0);
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { apply: true, ops: [] }),
+  );
+  expect((await create(randomUUID(), "泉の水")).outcome).toMatchObject({
+    success: true,
+  });
+  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  await expect(create(randomUUID(), "薬湯")).rejects.toMatchObject({
+    code: "DAILY_SP_EXHAUSTED",
+  });
   f.calls.mockRestore();
 });
 
