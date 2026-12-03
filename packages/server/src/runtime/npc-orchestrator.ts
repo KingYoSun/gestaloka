@@ -472,6 +472,8 @@ export class NpcOrchestrator {
     const { rows } = await db.query<{ actor_id: string }>(
       `UPDATE npc_task SET state='ready',version=version+1,wait=NULL,
          evidence=jsonb_build_object('kind','contact','id',wait->>'id','sessionId',$3::text)
+           || CASE WHEN wait->>'kind'='contact' AND evidence->>'note' IS NOT NULL
+                   THEN jsonb_build_object('note',evidence->>'note') ELSE '{}'::jsonb END
        WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND state='waiting'
          AND ((wait->>'kind'='contact' AND wait->>'id'=ANY(($2::uuid[])::text[]))
            OR (recovery AND wait->>'kind'='manual')) RETURNING actor_id`,
@@ -1312,7 +1314,7 @@ export class NpcOrchestrator {
         (result.members as { actorId: string }[] | undefined)?.some(
           (member) => member.actorId === condition.id,
         );
-      // 再会するとevidenceは接触の記録に変わるので、報告に使う進捗を本人の記憶にも残す。
+      // 用件の進捗とは別に、報告に使う見立てを本人の記憶帳に残す。
       if (
         work.solo &&
         succeeded &&
