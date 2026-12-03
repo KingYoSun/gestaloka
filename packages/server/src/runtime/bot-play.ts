@@ -897,15 +897,48 @@ function receiptOwner(receipt: Receipt, viewer?: string) {
     : receipt.recipients.find((id) => !receipt.decided.includes(id));
 }
 
+function receivedAction({
+  changes,
+  recipients,
+}: Pick<Plan, "changes" | "recipients">) {
+  const event = changes.edges.find(
+    (edge) => edge.kind === "happen" && edge.text === actionExperience,
+  )?.target;
+  if (
+    event &&
+    changes.edges.some(
+      (edge) =>
+        edge.kind === "effect" &&
+        edge.source === event &&
+        recipients.includes(edge.target),
+    )
+  )
+    return changes.nodes.find((node) => node.id === event)?.text;
+}
+
 // 受領の内容を申請時に一度だけ読める形にする。どの経路の表示もこれを使う（ADR-117）。
 async function receiptPreview(plan: {
   changes: Change;
+  recipients: string[];
   items?: ItemOutcome[];
   context: WorldContext;
 }) {
   const name = async (id: string | null) =>
     id ? ((await plan.context.node(id))?.text ?? id) : "置かれている場所";
+  const action = receivedAction(plan);
   return [
+    ...(action
+      ? [
+          action,
+          ...(await Promise.all(
+            (
+              await stateEffects(plan.context, plan.changes, plan.recipients)
+            ).map(async (effect) =>
+              stateEffectText(effect, await name(effect.actorId)),
+            ),
+          )),
+        ]
+      : []),
     ...[...plan.changes.nodes, ...plan.changes.revisions].flatMap((node) =>
       node.kind === "script" && node.type === "memo" ? [node.text] : [],
     ),
@@ -1333,6 +1366,7 @@ function recordActionExperience(
   actor: string,
   at: number,
   text: string,
+  affected: readonly string[] = [],
 ) {
   const event = derivedId(`${request}:experience`);
   const period = { from: at };
@@ -1354,6 +1388,23 @@ function recordActionExperience(
       period,
     },
   );
+  for (const target of affected)
+    changes.edges.push(
+      {
+        id: derivedId(event + ":effect:" + target),
+        kind: "effect",
+        source: event,
+        target,
+        period,
+      },
+      {
+        id: derivedId(event + ":see:" + target),
+        kind: "see",
+        source: target,
+        target: event,
+        period,
+      },
+    );
   return event;
 }
 
@@ -6316,6 +6367,10 @@ export class BotPlay {
                   "の受領判断は、関係する参加者が退出したため成立しませんでした",
               }[outcome]
             }${observation ? `。\n${observationMessage(observation)}` : ""}${
+              state === "accepted" && receivedAction(r) && r.preview?.length
+                ? "。\n" + r.preview.join("\n")
+                : ""
+            }${
               state === "accepted" && items?.length
                 ? `。${await itemOutcomeMessage(this.store.context((await this.world(session.world_id)).id), items)}`
                 : ""
@@ -9869,6 +9924,7 @@ export class BotPlay {
       previousState,
       observe,
       checkStateDescription,
+      receivedStateTarget,
       recoverable = false,
       currencyLabels,
     }: {
@@ -9883,6 +9939,7 @@ export class BotPlay {
       previousState?: string | undefined;
       observe?: ObservationApplication | undefined;
       checkStateDescription?: true | undefined;
+      receivedStateTarget?: string | undefined;
       recoverable?: boolean;
     } = {},
   ) {
@@ -10459,6 +10516,7 @@ export class BotPlay {
             // 材料を消費しうる場所は、説明の relationId を付けて渡し、GMが置き換えを選べるようにする。
             [
               ...reviews.flatMap((r) => r.subjects),
+              ...(receivedStateTarget ? [receivedStateTarget] : []),
               ...(work ? await currentPlaces() : []),
               observe?.observerId ?? actor,
             ],
@@ -10538,7 +10596,11 @@ export class BotPlay {
               factClaim[i] !== undefined
                 ? { practiceWorld: world }
                 : {}),
-              subjects: [actor, ...learnersOf([material[i]!])],
+              subjects: [
+                actor,
+                ...(receivedStateTarget ? [receivedStateTarget] : []),
+                ...learnersOf([material[i]!]),
+              ],
               requiredIds: new Set([
                 ...judgmentReferences(p.changes),
                 ...(p.materials ?? []).map(({ id }) => id),
@@ -10785,8 +10847,9 @@ export class BotPlay {
         const selectedMaterial = indexes.map((i) => proposalFor(i, labels));
         const selectedLearners = learnersOf(selectedMaterial);
         const recordsAction = (i: number) =>
-          !!fresh[i]!.statusReview &&
-          newSelfStates(fresh[i]!.changes, actor).length > 0;
+          receivedStateTarget !== undefined ||
+          (!!fresh[i]!.statusReview &&
+            newSelfStates(fresh[i]!.changes, actor).length > 0);
         const recordsActions = indexes.some(recordsAction);
         const selectedConsumable = judgment
           ? judgmentConsumables(selectedNodes, consumable)
@@ -10819,8 +10882,10 @@ export class BotPlay {
               previousState === undefined
                 ? stateRelations(
                     selectedNodes,
-                    review?.subjects ??
-                      (observe ? [observe.observerId ?? actor] : []),
+                    receivedStateTarget
+                      ? [receivedStateTarget]
+                      : (review?.subjects ??
+                          (observe ? [observe.observerId ?? actor] : [])),
                   )
                 : [],
             skills:
@@ -10835,6 +10900,7 @@ export class BotPlay {
               ...(explore ? [derivedId(`${requestId}:route`)] : []),
               ...(work ? stateRelations(selectedNodes, locations) : []),
             ],
+            ...(receivedStateTarget ? { subjects: [receivedStateTarget] } : {}),
             summonable: held(true).filter((id) =>
               changes.nodes.some((n) => n.id === id && n.kind === "existence"),
             ),
@@ -11033,7 +11099,7 @@ export class BotPlay {
                       diceStatePrompt +
                       "confirmedは先行する成功時に確定した状態。今回の対象についての結果かを本文と時点で確かめる。不確実なら{successThrough,thresholdBasis,ops}。世界の基準: " +
                       criteria
-                    : (reviews.length
+                    : (reviews.length || receivedStateTarget
                         ? "申請した変更を審査する。ダイスを振る場合は{successThrough:整数,thresholdBasis:根拠の一文,ops:[]}をJSONで返す。世界の基準と確定した材料から判断する。"
                         : "新しいノード・エッジを作成する申請の成否を決めるダイス設定だけを返す。物品の個数を増やす申請も同じく判定する。JSON: {successThrough:整数,thresholdBasis:根拠の一文,ops:[]}。世界の基準に従い、申請者、申請、関係する確定済みの材料を参照する。物語・行動結果を生成しない。") +
                       opsPrompt +
@@ -11049,7 +11115,9 @@ export class BotPlay {
                           : "") +
                       (directConsumable.length ? consumePrompt : "") +
                       (recordsActions
-                        ? "本人に新しい状態を付ける案が対象。" +
+                        ? (receivedStateTarget
+                            ? "receivedStateTargetは受領する人物のID。changesにある状態文は申請者の案。成功時に実際に起きる変化をperformedに書く。その後も対象に残る状態があれば、経緯を除き、対象だけを調べた人が今の状態を読める文を印のないdescribeで返す。資料の状態が解消するなら、そのrelationIdをendに返す。部分的に解消するなら元の関係を終え、残る状態をdescribeに書く。その場で完結し、終える既存状態もなければ対象の状態操作は返さない。"
+                            : "本人に新しい状態を付ける案が対象。") +
                           performedActionPrompt
                         : "") +
                       (work ? workMaterialPrompt + placeStatePrompt : "") +
@@ -11125,6 +11193,7 @@ export class BotPlay {
                           observerId: observe.observerId ?? actor,
                           targetId: observe.targetId,
                         }),
+                        ...(receivedStateTarget ? { receivedStateTarget } : {}),
                         ...(batch
                           ? {
                               proposals: selectedMaterial.map(
@@ -14437,6 +14506,16 @@ export class BotPlay {
         items: await this.#itemOutcomes(context, input, changes),
       };
     }
+    // 受領する人物への新規の状態案は、判定資料に使い、GMが認めた操作で置き換える。
+    const proposedState = input.checkStateDescription
+      ? changes.edges.find(
+          (edge) =>
+            edge.kind === "status" &&
+            edge.role === "content" &&
+            recipients.includes(edge.source),
+        )
+      : undefined;
+    const receivedStateTarget = proposedState?.source;
     const roll = needsCreation
       ? (
           await this.#creation(
@@ -14474,6 +14553,7 @@ export class BotPlay {
               endStateTargetId: input.endStateTargetId,
               previousState,
               checkStateDescription: input.checkStateDescription,
+              receivedStateTarget,
             },
           )
         )[0]
@@ -14509,6 +14589,12 @@ export class BotPlay {
       }
       // 時間をかける申請の物品は届く時刻に成立させる。ここでは消費だけを確定する。
       if (wait) changes = empty();
+      if (proposedState) {
+        changes.nodes = changes.nodes.filter(
+          (node) => node.id !== proposedState.target,
+        );
+        changes.edges = changes.edges.filter((edge) => edge !== proposedState);
+      }
       // ダイスを振らずに確定した応答は、操作だけを持つ。
       const judged = dice.setting ?? dice;
       const given = judged.ops?.length;
@@ -14521,23 +14607,48 @@ export class BotPlay {
         judged,
         {
           actor,
-          subjects: [actor, ...(!wait ? (selfStatus?.subjects ?? []) : [])],
+          subjects: receivedStateTarget
+            ? [actor, receivedStateTarget]
+            : [actor, ...(!wait ? (selfStatus?.subjects ?? []) : [])],
           ...(!wait && selfStatus ? { review: selfStatus } : {}),
         },
       );
+      if (proposedState) {
+        const state = changes.edges.find(
+          (edge) =>
+            edge.kind === "status" &&
+            edge.role === "content" &&
+            edge.source === receivedStateTarget,
+        );
+        if (state) {
+          if (proposedState.stateOrigin)
+            state.stateOrigin = proposedState.stateOrigin;
+          if (proposedState.text) state.text = proposedState.text;
+          if (proposedState.commandRestrictions)
+            state.commandRestrictions = proposedState.commandRestrictions;
+          if (proposedState.period.until !== undefined)
+            state.period.until =
+              state.period.from +
+              proposedState.period.until -
+              proposedState.period.from;
+        }
+      }
       if (judged.ops?.length !== given)
         await this.pool.query(
           "UPDATE bot_request SET outcome=$2 WHERE id=$1 AND result IS NULL",
           [input.requestId, outcome],
         );
       if (performed) {
-        const eventId = recordSelfAction(
-          changes,
-          input.requestId,
-          actor,
-          at,
-          performed,
-        );
+        const eventId = receivedStateTarget
+          ? recordActionExperience(
+              changes,
+              input.requestId,
+              actor,
+              at,
+              performed,
+              [receivedStateTarget],
+            )
+          : recordSelfAction(changes, input.requestId, actor, at, performed);
         const ids = consumed(dice.setting?.ops).map(({ id }) => id);
         if (ids.length) experienceReferences.push({ eventId, ids });
       }

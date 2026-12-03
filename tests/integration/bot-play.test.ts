@@ -689,6 +689,140 @@ test("記録の目的だけを書いた新規状態はダイスもSP消費もな
     await f.store.context(f.graph).node(derivedId(`${requestId}:state`)),
   ).toBeUndefined();
 });
+test.each(["完結", "解消", "一部回復", "辞退"])(
+  "他者への手当ては受領前に判定した出来事と状態変更だけを確定する（%s）",
+  async (kind) => {
+    const f = await fixture(2);
+    const [actor, targetId] = f.actors as [string, string];
+    const wound = randomUUID();
+    const woundText = "指先に浅い切り傷がある。";
+    const performed = "冷たい水で指先を洗い、清潔な布で手当てした。";
+    const proposed = "手当てのおかげで指先が癒えた。";
+    const remaining = "指先に圧迫用の布が巻いてある。";
+    const endsWound = kind === "解消" || kind === "一部回復";
+    if (endsWound) {
+      const id = randomUUID();
+      await f.store.commit(
+        await f.store.claim(f.graph, id),
+        f.store.context(f.graph),
+        {
+          commitId: id,
+          at: 0,
+          changes: {
+            nodes: [{ id, kind: "script", text: woundText }],
+            edges: [
+              {
+                id: wound,
+                kind: "status",
+                role: "content",
+                source: targetId,
+                target: id,
+                period: { from: 0 },
+              },
+            ],
+            revisions: [],
+            endEdges: [],
+          },
+        },
+      );
+    }
+    await f.send(1, { command: "contact", targetId: actor });
+    await giveTurn(f, 0);
+    f.calls.mockClear();
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      expect(role).toBe("world-creation-dice");
+      const packet = JSON.parse(messages[1]!.content);
+      expect(packet.receivedStateTarget).toBe(targetId);
+      expect(packet.changes.nodes[0].text).toBe(proposed);
+      if (endsWound)
+        expect(
+          packet.nodes.find(
+            (row: { node: { id: string } }) => row.node.id === targetId,
+          ).states,
+        ).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ relationId: wound }),
+          ]),
+        );
+      return answer(id, {
+        ...sure,
+        performed,
+        ops: [
+          ...(endsWound ? [{ op: "end", id: wound }] : []),
+          ...(kind === "一部回復" || kind === "辞退"
+            ? [{ op: "describe", target: targetId, text: remaining }]
+            : []),
+        ],
+      });
+    });
+    const requestId = randomUUID();
+    const request = {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "state",
+        targetId,
+        text: "指先を手当てする",
+        description: proposed,
+      },
+    };
+    const offered = await f.send(0, request);
+    expect(offered.state).toBe("receiving");
+    const view = await f.status(1);
+    expect(view.receiving?.preview?.[0]).toBe(performed);
+    expect(JSON.stringify(view.receiving)).not.toContain(proposed);
+    if (endsWound) expect(view.receiving?.preview?.join()).toContain(woundText);
+    if (kind === "一部回復")
+      expect(view.receiving?.preview?.join()).toContain(remaining);
+    const event = derivedId(requestId + ":experience");
+    const context = () => f.store.context(f.graph);
+    expect(await context().node(event)).toBeUndefined();
+    if (endsWound)
+      expect((await context().edge(wound))?.period.until).toBeUndefined();
+    const receive = {
+      command: "receive",
+      requestId: randomUUID(),
+      applicationId: offered.applicationId,
+      accept: kind !== "辞退",
+    };
+    const received = await f.send(1, receive);
+    expect(await f.send(1, receive)).toEqual(received);
+    expect(await f.send(0, request)).toEqual(offered);
+    expect(f.calls).toHaveBeenCalledTimes(1);
+    expect(
+      await context().node(derivedId(requestId + ":state")),
+    ).toBeUndefined();
+    const { own } = await access.botPlay.screen(f.world, targetId, []);
+    expect(own.profile).not.toContain(proposed);
+    if (endsWound) {
+      expect((await context().edge(wound))?.period.until).toBeDefined();
+      expect(own.profile).not.toContain(woundText);
+    }
+    expect(own.profile.includes(remaining)).toBe(kind === "一部回復");
+    if (receive.accept) {
+      expect(await context().node(event)).toMatchObject({
+        kind: "event",
+        text: performed,
+      });
+      for (const person of [actor, targetId]) {
+        const seen = await context().relations(
+          person,
+          "see",
+          "out",
+          Date.now(),
+        );
+        expect(seen.filter((edge) => edge.target === event)).toHaveLength(1);
+      }
+      for (const i of [0, 1])
+        expect(JSON.stringify((await f.status(i)).entries)).toContain(
+          performed,
+        );
+    } else expect(await context().node(event)).toBeUndefined();
+  },
+);
+
 const answer = (id: string, content: unknown) => ({
   id,
   model: "fixture",
@@ -31748,7 +31882,18 @@ test.each([
       await f.send(1, { command: "contact", targetId: actor });
       await giveTurn(f, 0);
     }
-    f.calls.mockImplementation(async (id) => answer(id, sure));
+    f.calls.mockImplementation(async (id) =>
+      answer(
+        id,
+        receiving
+          ? {
+              ...sure,
+              performed: text,
+              ops: [{ op: "describe", target: targetId, text: description }],
+            }
+          : sure,
+      ),
+    );
     const requestId = randomUUID();
     const state = {
       command: "apply",
@@ -31789,10 +31934,11 @@ test.each([
     }
     await f.send(0, state);
     const found = await lookup(actor);
-    expect(found).toHaveLength(1);
-    expect(await lookup(peer)).toHaveLength(0);
-    const ref = found[0]!.state!.ref;
-    expect(found[0]!.state!.text).toContain(description);
+    const stateExperience = found.find((entry) =>
+      entry.state?.text.includes(description),
+    )?.state;
+    expect(stateExperience).toBeDefined();
+    const ref = stateExperience!.ref;
     await giveTurn(f, 0);
     await f.move(0, f.far);
     f.calls.mockImplementationOnce(async (id, role, messages) => {
@@ -31832,7 +31978,7 @@ test.each([
         (e) => e.stateOrigin?.requestId === requestId,
       )!;
       await f.view(1, state.target, []);
-      expect(await lookup(actor)).toHaveLength(0);
+      expect((await lookup(actor)).every((entry) => !entry.state)).toBe(true);
     }
   },
 );
