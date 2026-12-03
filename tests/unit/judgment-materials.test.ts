@@ -94,6 +94,59 @@ test("技能の経緯が資料枠を占めても、関連する受領済みの�
   expect(bytes(packet)).toBeLessThanOrEqual(1200);
 });
 
+test.each([true, false])(
+  "技能と物品で質問枠が埋まっても、本人の実績を見る判定だけは出来事を先に評価して1件残す（実績を見る=%s）",
+  async (practiced) => {
+    const skills = Array.from({ length: 40 }, (_, i) => ({
+      id: "skill" + i,
+      text: `紙の技法${i}。` + "手順を詳しく書き留めた。".repeat(20),
+    }));
+    const happened = (id: string, text: string) => ({
+      node: { id, kind: "event", text },
+      experiencedBy: "actor",
+    });
+    const sold = happened("sold", "本人が客に「丸石×1」を渡した。");
+    const gave = happened("gave", "本人が客に「縄×1」を渡した。");
+    const asked = new Set<string>();
+    const [packet] = await selectJudgmentMaterials({
+      materials: [material("actor", skills)],
+      experiences: [[gave, sold]],
+      requiredIds: new Set(["actor"]),
+      requests: [
+        {
+          text: "値段を見立てる",
+          subjects: ["actor"],
+          ...(practiced ? { practiceWorld: "world" } : {}),
+        },
+      ],
+      minimumPriority: 3,
+      directLimit: 0,
+      decide: async (state) => {
+        const { candidates } = state as {
+          candidates: { key: string; evidence: { node?: { id: string } } }[];
+        };
+        return Object.fromEntries(
+          candidates.flatMap(({ key, evidence }) => {
+            const id = evidence.node?.id;
+            if (id) asked.add(id);
+            // 経験は足切りの基準に届かない評価でも、最も高い1件を残す。
+            const score = id === "sold" ? 0.5 : 0.2;
+            return [
+              [`r0${key}a`, score],
+              [`r0${key}e`, score],
+            ];
+          }),
+        );
+      },
+    });
+    expect(asked.has("sold")).toBe(practiced);
+    const found = [sold, gave].filter((row) =>
+      packet!.some((p) => JSON.stringify(p) === JSON.stringify(row)),
+    );
+    expect(found).toEqual(practiced ? [sold] : []);
+  },
+);
+
 test("受領済み実演の優先枠は語の一致数より適用・影響の小さい方を優先する", async () => {
   const experience = (id: string, action: string) => ({
     node: { id, text: action },

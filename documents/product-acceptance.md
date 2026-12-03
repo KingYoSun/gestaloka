@@ -81,6 +81,7 @@ Aの手番の上限時間は製品の定数（[ADR-112](adr/ADR-112-turn-limit.m
 | 利用場面7  | `integration/bot-play.test.ts`     | 登録した保管先と誰も登録していない場所には、その場にいるときだけ本人の判断で出し入れでき、拒否の理由に対象の名前が出る |
 | 利用場面8  | `integration/bot-play.test.ts`     | 公開交換は売り手の退出中も系列を照合し、最後の在庫と支払いを一度だけ移す                                               |
 | 利用場面9  | `integration/belongings.test.ts`   | 技能の習得・範囲変更・除去の前後で、当時の一覧と根拠を参照できる                                                       |
+| 利用場面9  | `integration/bot-play.test.ts`     | 確定した販売と判定に成功した作成が、後のシーンの習得・発展の判定資料に本人の経験として届く                             |
 | 利用場面10 | `integration/bot-play.test.ts`     | CLIで複数の短縮IDを指定すると、その状態だけを新しい状態なしで終了する                                                  |
 | 利用場面11 | `integration/bot-play.test.ts`     | 現在地をHomeに設定すると、手番とSPを消費せず、死亡時は世界指定よりHomeを優先する                                       |
 | 利用場面12 | `integration/bot-play.test.ts`     | ダイスの出目と成功範囲を申請者と同席プレイヤーがCLIの応答と履歴で読める                                                |
