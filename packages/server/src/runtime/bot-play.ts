@@ -3523,6 +3523,11 @@ export class BotPlay {
               "選択中の用件の次の作業に必要な条件や訂正を今回聞いたら、答える場合も調べる場合も、同じ応答の work.remember.heard に [{ref, text}] を添える。ref は taskStatements から選び、text には相手が示した条件を具体的に書く。引き継ぐ tasks.selected.heard の項目は表示順の番号（1から）を keep に入れ、訂正された項目は外す。挨拶、別件、既知の内容の復唱では追記しない。",
             commandSchema: promptSchema(commands, ["requestId", "expectedSp"]),
           };
+          const fixedText = JSON.stringify(fixed);
+          // 接触候補のIDより前の操作定義は、別の人物の単独手番でも共用できる。
+          const contactOffset = contacts?.length
+            ? fixedText.indexOf(JSON.stringify(contacts[0]))
+            : -1;
           const receipts = await this.applications.receiptContext(
             context,
             world_id,
@@ -3547,7 +3552,8 @@ export class BotPlay {
             },
             {
               role: "user",
-              [stablePrefix]: JSON.stringify(fixed).length - 1,
+              [stablePrefix]:
+                contactOffset < 0 ? fixedText.length - 1 : contactOffset,
               content: JSON.stringify({
                 ...fixed,
                 premise: (await this.construction.get(npc.world_id))
@@ -3623,6 +3629,17 @@ export class BotPlay {
                 guidelines: claim.guidelines,
                 tasks: {
                   ...workContext,
+                  instruction: solo
+                    ? selected?.proof?.kind === "report"
+                      ? "再会して報告する用件です。調査を終えて相手を待つなら、pass_turnに報告先との接触待ちを添え、work.task.noteに分かったこととその根拠を記します。進捗は本人の記憶にも残ります。"
+                      : undefined
+                    : !status.receiving && !errand
+                      ? "後で調べて相手に知らせると引き受けた発言には、最上位のwork.taskにaction:create、kind:work、purpose（調査すること）、completion（結果を本人に伝えること）、counterpartIdとproof:{kind:report,toId:報告先のID}を添える。受諾時はwaitを省き、次の作業手番で着手する。その場で答えた質問や未受諾の相談には作らない。同じ用件は進捗を記す。taskStatementsがないときはwork.remember.heardを使わない。" +
+                        (selected?.proof?.kind === "report" &&
+                        peers.includes(selected.proof.toId)
+                          ? '報告先が同席しています。privateMemoryやtasks.selected.evidence.noteに調査結果があれば、その見立てと根拠を使えます。結果を伝える発言と同じ応答に "work":{"task":{"action":"progress","taskId":"用件ID","expectedVersion":1,"note":"伝えた結果","state":"completed"}} を添え、選んだ用件のIDと版を使います。'
+                          : "")
+                      : undefined,
                   ...(workContext.selected &&
                     taskMemory?.notes.length && {
                       selected: {

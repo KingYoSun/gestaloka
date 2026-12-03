@@ -1143,6 +1143,7 @@ export class NpcOrchestrator {
     succeeded: boolean,
   ) {
     const { claim: scope, updates, task } = work;
+    let memory = updates?.remember;
     const change = updates?.task;
     const receiptId =
       result.applicationId ??
@@ -1313,6 +1314,22 @@ export class NpcOrchestrator {
         (result.members as { actorId: string }[] | undefined)?.some(
           (member) => member.actorId === condition.id,
         );
+      // 用件の進捗とは別に、報告に使う見立てを本人の記憶帳に残す。
+      if (
+        work.solo &&
+        succeeded &&
+        command === "end-turn" &&
+        selected.proof?.kind === "report" &&
+        wait?.kind === "contact" &&
+        wait.id === selected.proof.toId
+      )
+        memory ??= {
+          book: "用件",
+          label: selected.purpose,
+          text: change.note,
+          source: "inferred",
+          references: [selected.id, wait.id],
+        };
       await this.#progress(
         db,
         selected,
@@ -1377,7 +1394,6 @@ export class NpcOrchestrator {
       if (work.solo || selected.recovery)
         await this.#progress(db, selected, "waiting", wait, evidence);
     }
-    const memory = updates?.remember;
     if (memory && (memory.source !== "action" || succeeded))
       await this.#remember(
         db,
