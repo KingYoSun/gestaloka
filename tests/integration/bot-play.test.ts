@@ -33511,6 +33511,169 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
   f.calls.mockRestore();
 });
 
+test("ほかの人だけが登録した場所も、その場の作業の材料では不足にならず、取り分けるだけの作成と飲食には使えない", async () => {
+  const { f, actor } = await needFixture();
+  const keeper = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    {
+      commitId: randomUUID(),
+      at: 0,
+      changes: {
+        nodes: [{ id: keeper, kind: "existence", text: "番人" }],
+        revisions: [],
+        endEdges: [],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "has",
+            role: "use",
+            source: keeper,
+            target: f.place,
+            period: { from: 0 },
+          },
+        ],
+      },
+    },
+  );
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    expect(String(messages[1]!.content)).not.toContain("fromPlace");
+    return answer(id, {
+      ...sure,
+      requiredMaterials: [{ id: f.place, count: 1 }],
+    });
+  });
+  const made = await f.send(0, {
+    command: "apply",
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "generate",
+      plans: [
+        {
+          text: "泉の水を沸かして薬湯を作る",
+          operation: {
+            type: "create",
+            label: "薬湯",
+            holder: actor,
+            basis: "水を沸かした",
+          },
+        },
+      ],
+    },
+  });
+  expect(made.outcome).toMatchObject({ success: true });
+  expect(await f.store.context(f.graph).node(f.place)).toMatchObject({
+    text: "広場",
+  });
+  await expect(
+    f.send(0, {
+      command: "apply",
+      expectedSp: 0,
+      dependencies: [],
+      action: {
+        type: "direct",
+        text: "泉の水を飲む",
+        operations: [{ type: "consume", id: f.place, onSelf: true }],
+      },
+    }),
+  ).rejects.toMatchObject({ code: "ITEM_NO_EFFECT" });
+  f.calls.mockRestore();
+});
+
+test("個数の記録がない品は、count 1 で全部を消費できる", async () => {
+  const { f, actor, needId, consume } = await needFixture();
+  const { changes } = await f.apply([
+    { type: "create", label: "薬湯", holder: actor, basis: "用意した" },
+  ]);
+  const { id } = changes.nodes.find((n) => n.text === "薬湯")!;
+  expect(await f.store.context(f.graph).node(id)).not.toHaveProperty("count");
+  f.calls.mockImplementationOnce(async (call) =>
+    answer(call, { satisfies: [needId], restore: { [needId]: 1 } }),
+  );
+  await consume(id);
+  expect(await f.store.context(f.graph).holding(id)).toBeUndefined();
+  f.calls.mockRestore();
+});
+
+test("取り分ける場所の説明は、選別で関係が薄いとされても判定の資料に残る", async () => {
+  const f = await fixture(1);
+  const actor = f.actors[0]!;
+  const fixtureText = "壁ぎわに簡単な炊事場が付いている。";
+  const description = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    {
+      commitId: randomUUID(),
+      at: 0,
+      changes: {
+        nodes: [{ id: description, kind: "script", text: fixtureText }],
+        revisions: [],
+        endEdges: [],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "status",
+            role: "content",
+            source: f.place,
+            target: description,
+            period: { from: 0 },
+          },
+        ],
+      },
+    },
+  );
+  // 選別が要る大きさにする。
+  await f.apply(
+    Array.from({ length: 20 }, (_, i) => ({
+      type: "learn",
+      person: actor,
+      text: `技${i}：${"遠い国の古い歌を覚えている。".repeat(40)}`,
+      basis: "習った",
+    })),
+  );
+  const model = runtime.agent.model;
+  vi.spyOn(model, "decision", "get").mockReturnValue(
+    decisionSettings({ LLM_DECISION_MODEL: "fixture/decide" }),
+  );
+  const decide = vi
+    .spyOn(model, "decide")
+    .mockImplementation(async (_id, _role, _state, questions) =>
+      Object.fromEntries(Object.keys(questions).map((key) => [key, 0])),
+    );
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const input = String(messages[1]!.content);
+    expect(input).toContain('"fromPlace":true');
+    expect(input).toContain(fixtureText);
+    return answer(id, { apply: true, ops: [] });
+  });
+  const result = await f.send(0, {
+    command: "apply",
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "generate",
+      plans: [
+        {
+          text: "コップに水をくむ",
+          operation: {
+            type: "create",
+            label: "コップの水",
+            holder: actor,
+            basis: "水をくんだ",
+          },
+        },
+      ],
+    },
+  });
+  expect(result.outcome).toMatchObject({ success: true });
+  expect(decide.mock.calls.map(([, role]) => role)).toContain(
+    "world-judgment-materials",
+  );
+});
+
 test("新しく作る物品の効果はGMが作成の判定で決め、死亡は欲求の状態を終えてカウンタを戻す", async () => {
   const { f, needId } = await needFixture({ through: 18 }, 2);
   const [maker, victim] = f.actors as [string, string];
