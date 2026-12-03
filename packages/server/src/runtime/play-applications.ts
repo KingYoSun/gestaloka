@@ -257,6 +257,44 @@ export class PlayApplications {
     return rows[0];
   }
 
+  async receiptContext(
+    context: WorldContext,
+    world: string,
+    actor: string,
+    ids: string[],
+  ) {
+    type Receipt = {
+      id: string;
+      senderId: string;
+      excerpt: string;
+    };
+    const rows = ids.length
+      ? (
+          await this.pool.query<Receipt>(
+            `SELECT id,sender AS "senderId",left(share->>'text',240) AS excerpt
+       FROM play_application WHERE id=ANY($1::uuid[]) AND world_id=$2
+         AND recipients @> ARRAY[$3]::uuid[] AND share IS NOT NULL`,
+            [ids, world, actor],
+          )
+        ).rows
+      : [];
+    return new Map(
+      await Promise.all(
+        rows.map(
+          async ({ id, senderId, excerpt }) =>
+            [
+              id,
+              {
+                senderId,
+                senderName: (await context.node(senderId))?.text.slice(0, 96),
+                excerpt,
+              },
+            ] as const,
+        ),
+      ),
+    );
+  }
+
   async list(db: Db, world: string, context: WorldContext, actor: string) {
     const { rows } = await db.query<Row>(
       `SELECT * FROM play_application WHERE world_id=$1 AND result IS NULL

@@ -29689,6 +29689,48 @@ test("セッションを離れたサーバーNPCも時間差の受領を判断�
   });
 });
 
+test("担当NPCは時間差で却下したメモの送信者と本文の冒頭を次の手番で読める", async () => {
+  const f = await serverNpcScene();
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { operation: "pass_turn", args: {} }),
+  );
+  await access.botPlay.tickNpcs(f.world);
+  const applicationId = randomUUID();
+  const memo = "明日の渡し場の当番表。".padEnd(250, "あ");
+  await expect(
+    f.send(0, {
+      command: "memo",
+      requestId: applicationId,
+      text: memo,
+      participants: [f.npc],
+      deferredUntil: new Date(Date.now() + 60_000).toISOString(),
+      dependencies: [],
+    }),
+  ).resolves.toMatchObject({ state: "pending" });
+  f.calls.mockImplementationOnce(async (id) => answer(id, { accept: false }));
+  await access.botPlay.tickNpcs(f.world);
+  await f.send(0, {
+    command: "say",
+    mode: "voice",
+    text: "当番表の件、分かりましたか。",
+  });
+  await f.send(0, { command: "end-turn" });
+  const senderName = (await f.store.context(f.graph).node(f.peer))?.text;
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-server-npc");
+    expect(JSON.parse(String(messages[1]!.content)).recentWork).toContainEqual(
+      expect.objectContaining({
+        input: { command: "receive", applicationId, accept: false },
+        receipt: { senderId: f.peer, senderName, excerpt: memo.slice(0, 240) },
+        result: expect.objectContaining({ state: "rejected" }),
+      }),
+    );
+    return answer(id, { operation: "pass_turn", args: {} });
+  });
+  await access.botPlay.tickNpcs(f.world);
+  expect((await f.status(0)).actorId).toBe(f.peer);
+});
+
 test("サーバーNPCは時間差の受領を判断するあいだに手番が移っても受領を確定する", async () => {
   const f = await serverNpcScene();
   f.calls.mockImplementationOnce(async (id) =>
