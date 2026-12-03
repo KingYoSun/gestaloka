@@ -28872,12 +28872,10 @@ test("単独で用件を進めるNPCは、選ばれた用件の進捗を添え�
     "offer-exchange",
   );
   expect(inputs[0]!.availableOperations.map((o) => o.name)).toEqual([
+    "call_out",
     "pass_turn",
     "world_command",
   ]);
-  expect(JSON.stringify(inputs[0]!.commandSchema)).not.toContain(
-    '"command":{"type":"string","const":"say"}',
-  );
   expect(JSON.stringify(inputs[0]!.commandSchema)).not.toContain(
     '"command":{"type":"string","const":"contact"}',
   );
@@ -34336,6 +34334,67 @@ test("一人で回復する担当NPCは、手番を渡すだけの選択を選�
     wait: null,
     next_at: null,
   });
+});
+
+test("一人で回復する担当NPCは、見かけた人を呼び込んで話しかけられる", async () => {
+  const { f, actor, endTurn } = await needFixture();
+  const play = access.botPlay;
+  await endTurn();
+  await endTurn();
+  await f.send(0, { command: "finish" });
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: actor,
+      controller: "server",
+      reason: "隔離試験",
+    },
+    { players: access.players },
+  );
+  const offered: string[][] = [];
+  const order = "スープとパンを一食ください";
+  f.calls.mockImplementation(async (id, role, messages) => {
+    if (role !== "world-server-npc") return answer(id, sure);
+    offered.push(
+      JSON.parse(String(messages[1]!.content)).availableOperations.map(
+        (op: { name: string }) => op.name,
+      ),
+    );
+    return answer(
+      id,
+      offered.length === 1
+        ? {
+            operation: "call_out",
+            args: {
+              text: "すみません、食事をお願いできますか",
+              mode: "voice",
+              callees: ["前掛けの宿の人"],
+            },
+          }
+        : {
+            operation: "communicate",
+            args: { text: order, mode: "voice", endOnSuccess: true },
+          },
+    );
+  });
+  for (let tick = 0; tick < 4 && offered.length < 2; tick++)
+    await play.tickNpcs(f.world);
+  expect(offered[0]).toContain("call_out");
+  expect(offered[0]).not.toContain("communicate");
+  expect(offered[1]).toContain("communicate");
+  const status = await play.status(f.world, actor);
+  expect(status.characters).toContainEqual(
+    expect.objectContaining({ name: "前掛けの宿の人" }),
+  );
+  expect(JSON.stringify(await play.history(f.world, actor))).toContain(order);
+  // 呼び込んだ個体の手番を、世界を指定しない後の試験へ残さない。
+  await isolated.databases.postgres.query(
+    "UPDATE bot_session SET data=data-'nextRegular' WHERE world_id=$1",
+    [f.world],
+  );
 });
 
 test("欲求のカウンタは手番ごとに減り、発生中は止まり、物品の消費で戻る", async () => {
