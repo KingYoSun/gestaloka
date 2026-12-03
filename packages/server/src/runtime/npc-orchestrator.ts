@@ -17,6 +17,7 @@ import { z } from "zod";
 import { AccessError } from "../http/access.js";
 import { derivedId } from "../world/model.js";
 import { operatorDecision } from "./operator-decision.js";
+import { indexNpcMemory, memorySearchSchema } from "./npc-memory-search.js";
 import { defineSchema } from "../schema.js";
 
 type Db = Pick<pg.Pool, "query">;
@@ -313,7 +314,9 @@ export class NpcOrchestrator {
       CREATE UNIQUE INDEX IF NOT EXISTS npc_memory_current ON npc_memory(world_id,actor_id,id) WHERE current;
       CREATE INDEX IF NOT EXISTS npc_memory_book ON npc_memory(world_id,actor_id,book,id) WHERE current;
       CREATE INDEX IF NOT EXISTS npc_memory_refs ON npc_memory USING gin(refs) WHERE current;
-      CREATE INDEX IF NOT EXISTS npc_memory_links ON npc_memory USING gin(links) WHERE current;`,
+      CREATE INDEX IF NOT EXISTS npc_memory_links ON npc_memory USING gin(links) WHERE current;
+      ${memorySearchSchema}
+      CREATE INDEX IF NOT EXISTS npc_task_open_peer ON npc_task(world_id,actor_id,counterpart_id,id) WHERE state IN ('ready','waiting');`,
     );
     await this.pool.query(
       "CREATE INDEX IF NOT EXISTS bot_record_actor_chat ON bot_record(actor_id,chat_id)",
@@ -420,6 +423,51 @@ export class NpcOrchestrator {
         [world_id, actor_id],
       )
     ).rows[0];
+  }
+
+  indexMemory() {
+    return indexNpcMemory(this.pool);
+  }
+
+  async conversationTask(
+    scope: NpcScope,
+    dialogue: { speaker: string; text: string }[],
+  ) {
+    const latest = dialogue.at(-1);
+    if (!latest) return;
+    const { rows } = await this.pool.query<NpcTaskRow>(
+      `SELECT * FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND counterpart_id=$3
+       AND state IN ('ready','waiting') ORDER BY id LIMIT 8`,
+      [scope.world_id, scope.actor_id, latest.speaker],
+    );
+    for (const line of dialogue
+      .filter((line) => line.speaker === latest.speaker)
+      .reverse()) {
+      const matches = rows
+        .flatMap((task) => {
+          const position = line.text.includes(task.purpose)
+            ? line.text.indexOf(task.purpose)
+            : task.proof?.kind === "item"
+              ? line.text.indexOf(task.proof.label)
+              : -1;
+          return position < 0 ? [] : [{ task, position }];
+        })
+        .sort((a, b) => a.position - b.position);
+      if (matches.length) {
+        if (
+          matches.some(
+            (match, i) => i && match.position === matches[i - 1]!.position,
+          )
+        )
+          return;
+        return (matches.find(
+          (match) => !match.task.order_record?.production?.itemId,
+        ) ?? matches[0])!.task;
+      }
+      if (!/その件|あの件|さっきの|先ほどの|そちら|それ/.test(line.text)) break;
+    }
+    // Replies to the sole active assignment can give conditions without repeating its name.
+    if (rows.length === 1 && rows[0]?.state === "ready") return rows[0];
   }
 
   async context(scope: NpcScope, selected?: NpcTaskRow) {
