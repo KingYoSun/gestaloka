@@ -22,6 +22,10 @@ import {
   matchConversationTasks,
   type TaskStatement,
 } from "./npc-conversation-task.js";
+import {
+  orderProductionStatus,
+  type OrderProductionEvidence,
+} from "./npc-task-result.js";
 import { defineSchema } from "../schema.js";
 
 type Db = Pick<pg.Pool, "query">;
@@ -281,6 +285,8 @@ export class NpcOrchestrator {
       CREATE UNIQUE INDEX IF NOT EXISTS npc_task_pending_step ON npc_task_step(world_id,actor_id) WHERE outcome IS NULL;
       CREATE INDEX IF NOT EXISTS npc_task_steps ON npc_task_step(task_id,at DESC,id DESC);
       ALTER TABLE npc_task_step ADD COLUMN IF NOT EXISTS result jsonb, ADD COLUMN IF NOT EXISTS turn text;
+      CREATE INDEX IF NOT EXISTS npc_task_step_observation ON npc_task_step(task_id,at DESC,id DESC)
+        WHERE result ? 'observation' AND outcome->>'succeeded'='true';
       CREATE INDEX IF NOT EXISTS npc_task_step_recent ON npc_task_step(world_id,actor_id,at DESC,id DESC)
         WHERE input IS NOT NULL AND outcome IS NOT NULL;
        DO $$ BEGIN
@@ -517,6 +523,71 @@ export class NpcOrchestrator {
     };
   }
 
+  async orderProductionEvidence(scope: NpcScope, rows: NpcTaskRow[]) {
+    const ids = [
+      ...new Set(
+        rows.flatMap((row) => {
+          const id = row.order_record?.production?.requestId;
+          return id ? [id] : [];
+        }),
+      ),
+    ];
+    if (!ids.length) return new Map<string, OrderProductionEvidence>();
+    const { rows: evidence } = await this.pool.query<{
+      id: string;
+      result: unknown;
+      due: Date | null;
+    }>(
+      `SELECT q.id,jsonb_build_object('outcome',jsonb_build_object('reason',s.result#>'{outcome,reason}')) AS result,a.due
+       FROM unnest($3::uuid[]) q(id)
+       LEFT JOIN npc_task_step s ON s.id=q.id AND s.world_id=$1 AND s.actor_id=$2
+       LEFT JOIN bot_arrival a ON a.id=q.id AND a.world_id=$1 AND a.actor_id=$2`,
+      [scope.world_id, scope.actor_id, ids],
+    );
+    return new Map(
+      evidence.map(({ id, result, due }) => [
+        id,
+        { result, ...(due && { dueAt: due.toISOString() }) },
+      ]),
+    );
+  }
+
+  async observations(scope: NpcScope, tasks: NpcTaskRow[]) {
+    const ids = tasks
+      .filter((task) => task.proof?.kind === "report")
+      .map((task) => task.id);
+    if (!ids.length) return new Map();
+    const { rows } = await this.pool.query<{
+      id: string;
+      requestId: string;
+      observation: unknown;
+    }>(
+      `SELECT t.id,step.id AS "requestId",step.result->'observation' AS observation
+       FROM unnest($3::uuid[]) t(id) CROSS JOIN LATERAL (
+         SELECT id,result FROM npc_task_step WHERE task_id=t.id AND world_id=$1 AND actor_id=$2
+         AND result ? 'observation' AND outcome->>'succeeded'='true' ORDER BY at DESC,id DESC LIMIT 1
+       ) step`,
+      [scope.world_id, scope.actor_id, ids],
+    );
+    return new Map(rows.map(({ id, ...source }) => [id, source]));
+  }
+
+  static async notice(
+    db: Db,
+    world: string,
+    actor: string,
+    id: string,
+    text: string,
+  ) {
+    await db.query(
+      `WITH written AS (
+        INSERT INTO player_notice(id,world_id,actor_id,created_at,text)
+        VALUES($1,$2,$3,now(),$4) ON CONFLICT DO NOTHING RETURNING 1
+      ) SELECT pg_notify('gestaloka_turn',$2::uuid::text||':'||$3::uuid::text) FROM written`,
+      [id, world, actor, text],
+    );
+  }
+
   async reserveTaskTransfer(
     db: Db,
     work: NpcWork,
@@ -607,6 +678,21 @@ export class NpcOrchestrator {
           "UPDATE npc_task SET order_record=order_record || $2::jsonb, state=CASE WHEN $3 THEN 'completed' ELSE state END WHERE id=$1",
           [row.id, { [stage]: fact }, closed],
         );
+        if (kind === "arrival" && row.counterpart_id) {
+          const label =
+            row.proof?.kind === "item" ? row.proof.label : row.purpose;
+          const text =
+            result.outcome === "cancelled"
+              ? `「${label}」の到着は成立していません。今回の到着予約は取り消されました。`
+              : orderProductionStatus(label, fact);
+          await NpcOrchestrator.notice(
+            db,
+            world,
+            row.counterpart_id,
+            derivedId(`npc-order-result:${id}:arrival:${row.counterpart_id}`),
+            text,
+          );
+        }
         if (closed && row.parent_id)
           await this.event(
             db,
@@ -1291,6 +1377,7 @@ export class NpcOrchestrator {
     command: string,
     result: Result,
     succeeded: boolean,
+    display?: (recipient: string, text: string) => Promise<boolean>,
   ) {
     const { claim: scope, updates, task } = work;
     let memory = updates?.remember;
@@ -1441,6 +1528,37 @@ export class NpcOrchestrator {
           "UPDATE npc_task SET order_record=order_record || $2::jsonb WHERE id=$1",
           [selected.id, { [stage]: fact }],
         );
+        if (
+          stage === "production" &&
+          selected.counterpart_id &&
+          (outcome === "failed" || arrival || fact.itemId)
+        ) {
+          const repeat =
+            result.outcome &&
+            typeof result.outcome === "object" &&
+            "repeated" in result.outcome &&
+            result.outcome.repeated;
+          if (!repeat) {
+            const label =
+              selected.proof?.kind === "item"
+                ? selected.proof.label
+                : selected.purpose;
+            const text = orderProductionStatus(label, fact, {
+              result,
+              ...(arrival && { dueAt: arrival }),
+            });
+            if (!(await display?.(selected.counterpart_id, text)))
+              await NpcOrchestrator.notice(
+                db,
+                scope.world_id,
+                selected.counterpart_id,
+                derivedId(
+                  `npc-order-result:${requestId}:production:${selected.counterpart_id}`,
+                ),
+                text,
+              );
+          }
+        }
       }
       affected = selected.id;
       const wait: Wait | undefined = pending

@@ -15,6 +15,11 @@ import type {
   OrderRequest,
 } from "./npc-orchestrator.js";
 
+import {
+  orderProductionStatus,
+  type OrderProductionEvidence,
+} from "./npc-task-result.js";
+
 // モデルへ示す形。書式の正規表現とサーバーが設定する項目は、応答の検証だけが使う。
 export function promptSchema(
   type: z.ZodType,
@@ -93,7 +98,10 @@ const supplies = z.object({
 const carried = z.object({
   subjects: z.array(z.object({ id: z.uuid(), held: z.array(item) })),
 });
-export function orderStatus(row: NpcTaskRow) {
+export function orderStatus(
+  row: NpcTaskRow,
+  evidence?: OrderProductionEvidence,
+) {
   const book = row.order_record!;
   const label = row.proof?.kind === "item" ? row.proof.label : row.purpose;
   if (!book.acceptedAt)
@@ -108,12 +116,8 @@ export function orderStatus(row: NpcTaskRow) {
     return `「${label}」は用意済みで、注文主の受領を待っています。`;
   if (book.receipt)
     return `「${label}」は用意済みですが、前回の引き渡しは成立しませんでした。`;
-  if (book.production?.itemId)
-    return `「${label}」は用意済みです。注文主の受領はまだ確認されていません。`;
-  if (book.production?.outcome === "pending")
-    return `「${label}」は手配済みで、到着を待っています。`;
   if (book.production)
-    return `「${label}」を用意しようとしましたが、現物は確認できていません。`;
+    return orderProductionStatus(label, book.production, evidence);
   return `「${label}」は受注済みです。用意できた記録はまだありません。`;
 }
 

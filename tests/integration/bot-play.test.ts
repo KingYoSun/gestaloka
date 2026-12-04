@@ -29161,6 +29161,172 @@ test("同じ品の二注文を区別できない製作は、材料を動かさ�
   ]);
 });
 
+test.each([false, true])(
+  "NPCの注文の製作が不成立になると、注文主のその手番に結果が届く（材料指定不足=%s）",
+  async (materialsMissing) => {
+    const f = await npcBindingScene("orders", "小刀の注文を進めてください。");
+    const play = access.botPlay,
+      db = isolated.databases.postgres;
+    const {
+      rows: [order],
+    } = await db.query(
+      `UPDATE npc_task SET state='ready',wait=NULL,order_record=order_record-'production'
+      WHERE world_id=$1 AND actor_id=$2 AND proof->>'label'='小刀' RETURNING id`,
+      [f.world, f.npc],
+    );
+    const material = materialsMissing
+      ? (
+          await f.apply([
+            {
+              type: "create",
+              holder: f.npc,
+              label: "端材",
+              basis: "作業に使う品",
+            },
+          ])
+        ).changes.nodes[0]!.id
+      : undefined;
+    f.calls.mockImplementationOnce(async (id) =>
+      answer(id, {
+        operation: "prepare_item",
+        args: {
+          orderId: order.id,
+          method: material
+            ? "端材を使って小刀を仕上げる。"
+            : "店先で小刀の仕上げを試みる。",
+          materials: material ? [{ id: material }] : [],
+        },
+      }),
+    );
+    f.calls.mockImplementationOnce(async (id, role) => {
+      expect(role).toBe("world-creation-dice");
+      return answer(
+        id,
+        materialsMissing ? sure : { ...sure, successThrough: 3 },
+      );
+    });
+    await play.tickNpcs(f.world);
+    const text = materialsMissing
+      ? "「小刀」の用意は成立していません。再試行には、使う材料とその物品IDの指定が必要です。"
+      : "「小刀」を用意する今回の操作は成立していません。到着を待つ段階には進んでいません。";
+    const history = async () =>
+      JSON.stringify((await play.history(f.world, f.peer)).entries);
+    expect((await history()).split(text)).toHaveLength(2);
+    expect(
+      (
+        await db.query(
+          "SELECT order_record->'production'->>'outcome' AS outcome FROM npc_task WHERE id=$1",
+          [order.id],
+        )
+      ).rows,
+    ).toEqual([{ outcome: "failed" }]);
+  },
+);
+
+test("到着が保存された注文の通知は、注文主に一度だけ届く", async () => {
+  const f = await npcBindingScene("orders");
+  const db = isolated.databases.postgres;
+  const {
+    rows: [order],
+  } = await db.query(
+    "SELECT id,wait->>'id' AS request FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND proof->>'label'='小刀'",
+    [f.world, f.npc],
+  );
+  const knife = (
+    await f.apply([
+      { type: "create", holder: f.npc, label: "小刀", basis: "調達した現物" },
+    ])
+  ).changes.nodes[0]!.id;
+  const arrived = {
+    outcome: "accepted",
+    items: [
+      {
+        itemId: knife,
+        label: "小刀",
+        count: 1,
+        holding: { fromId: null, toId: f.npc },
+      },
+    ],
+  };
+  await NpcOrchestrator.event(db, f.world, "arrival", order.request, arrived, [
+    f.npc,
+  ]);
+  await NpcOrchestrator.event(db, f.world, "arrival", order.request, arrived, [
+    f.npc,
+  ]);
+  const notices = (await access.notices(f.people[0]!.id, f.world, f.peer))
+    .notices;
+  expect(
+    notices.filter((notice) => notice.text.includes("「小刀」は用意済み")),
+  ).toHaveLength(1);
+  expect(
+    (
+      await db.query(
+        "SELECT order_record#>>'{production,itemId}' AS item FROM npc_task WHERE id=$1",
+        [order.id],
+      )
+    ).rows,
+  ).toEqual([{ item: knife }]);
+});
+
+test("用件に紐付いた観察は直近の実行記録から外れても報告の判断資料に届く", async () => {
+  const f = await npcBindingScene("pier", "舟底の点検をしてもらえますか。");
+  const play = access.botPlay,
+    db = isolated.databases.postgres;
+  const finding = "係留柱の綱は見える。舟底は反射で見えない。";
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      operation: "examine",
+      args: { targetId: f.place, text: "船着き場の様子を見る。" },
+      work: {
+        task: {
+          action: "create",
+          kind: "work",
+          purpose: "舟底の点検",
+          completion: "舟底まで点検する",
+          counterpartId: f.peer,
+          proof: { kind: "report", toId: f.peer },
+        },
+      },
+    }),
+  );
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { ...sure, observation: finding }),
+  );
+  await play.tickNpcs(f.world);
+  const {
+    rows: [step],
+  } = await db.query(
+    "SELECT id,task_id,at FROM npc_task_step WHERE world_id=$1 AND actor_id=$2 AND input->>'command'='observe'",
+    [f.world, f.npc],
+  );
+  expect(step.task_id).toBeTruthy();
+  await db.query(
+    `INSERT INTO npc_task_step(id,world_id,actor_id,input,outcome,at)
+    SELECT gen_random_uuid(),$1,$2,'{"command":"say"}','{"succeeded":true}',$3::timestamptz+n*interval '1 second'
+    FROM generate_series(1,64) n`,
+    [f.world, f.npc, step.at],
+  );
+  f.calls.mockImplementationOnce(async (id, _, messages) => {
+    const input = JSON.parse(String(messages[1]!.content));
+    expect(JSON.stringify(input.recentWork)).not.toContain(finding);
+    expect(JSON.stringify(input.tasks)).toContain(finding);
+    expect(JSON.stringify(input.tasks)).toContain(step.id);
+    return answer(id, {
+      operation: "communicate",
+      args: { mode: "voice", text: finding, endOnSuccess: true },
+    });
+  });
+  await play.tickNpcs(f.world);
+  expect(
+    JSON.stringify((await play.history(f.world, f.peer)).entries),
+  ).toContain(finding);
+  expect(
+    (await db.query("SELECT state FROM npc_task WHERE id=$1", [step.task_id]))
+      .rows,
+  ).toEqual([{ state: "ready" }]);
+});
+
 test("担当NPCは用件について聞いた答えを、訂正と別の会話を経ても単独の判断に引き継ぐ", async () => {
   const f = await serverNpcScene(false, 3);
   const play = access.botPlay;

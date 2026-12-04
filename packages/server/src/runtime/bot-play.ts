@@ -73,7 +73,7 @@ import {
   ConditionExpression,
   type BlockingState,
   type WorldEdge,
-  type ReceiptResult,
+  ReceiptResult,
   playActionMessage,
   stateNote,
 } from "@gestaloka/contracts";
@@ -3247,11 +3247,53 @@ export class BotPlay {
             );
             return;
           }
-          const receiptEvidence =
+          const historyCheck =
             checked?.query.kind === "history" &&
             (!checked.query.targetId ||
               checked.query.targetId === checked.recipient)
-              ? await this.#receiptEvidence(npc.world_id, actor_id, checked)
+              ? checked
+              : undefined;
+          const relatedReceipts = [
+            ...new Set(
+              [selected, ...subjects.matches.map(({ row }) => row)].flatMap(
+                (row) => (row?.counterpart_id ? [row.counterpart_id] : []),
+              ),
+            ),
+          ].filter((id) => peers.includes(id));
+          const referencedReceipts = [
+            ...new Set([
+              ...incoming.flatMap(
+                ({ text }) =>
+                  text.match(
+                    /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi,
+                  ) ?? [],
+              ),
+              ...[selected, ...subjects.matches.map(({ row }) => row)].flatMap(
+                (row) => {
+                  const evidence = row?.evidence as
+                    { requestId?: unknown; id?: unknown } | undefined;
+                  return [evidence?.requestId, evidence?.id].flatMap((ref) => {
+                    const parsed = z.uuid().safeParse(ref);
+                    return parsed.success ? [parsed.data] : [];
+                  });
+                },
+              ),
+              ...recent.flatMap(({ input }) =>
+                typeof input.applicationId === "string"
+                  ? [input.applicationId]
+                  : [],
+              ),
+            ]),
+          ].slice(0, historyLimit);
+          const receiptEvidence =
+            !status.receiving && (historyCheck || relatedReceipts.length)
+              ? await this.#receiptEvidence(
+                  npc.world_id,
+                  actor_id,
+                  historyCheck,
+                  relatedReceipts,
+                  referencedReceipts,
+                )
               : undefined;
           const afterReport = completed
             ? history.entries.slice(-historyLimit).flatMap(({ id, payload }) =>
@@ -3351,12 +3393,27 @@ export class BotPlay {
                     statement.customerId === selected.counterpart_id,
                 )
               : [];
+          const taskRows = [
+            ...new Map(
+              [
+                ...(selected ? [selected] : []),
+                ...subjects.matches.map(({ row }) => row),
+              ].map((row) => [row.id, row]),
+            ).values(),
+          ];
+          const [orderEvidence, observations] = await Promise.all([
+            this.npcWork.orderProductionEvidence(claim, orders),
+            this.npcWork.observations(claim, taskRows),
+          ]);
           const orderFacts = orders.map((row) => ({
             id: row.id,
             customerId: row.counterpart_id,
             terms: row.terms,
             product: row.proof,
-            confirmed: orderStatus(row),
+            confirmed: orderStatus(
+              row,
+              orderEvidence.get(row.order_record?.production?.requestId ?? ""),
+            ),
             records: row.order_record,
           }));
           const operations = npcOperations(
@@ -3398,7 +3455,9 @@ export class BotPlay {
             last.input.command === "observe" &&
             last.outcome.succeeded
               ? await this.npcWork.activeTask(claim, last.taskId)
-              : undefined;
+              : taskRows.find(
+                  (row) => observations.has(row.id) && row.id === selected?.id,
+                );
           const readChoice = (raw: string) => {
             const { work, ...value } = z
               .looseObject({
@@ -3617,7 +3676,7 @@ export class BotPlay {
           const fixed = {
             workSchema: promptSchema(NpcUpdates, ["taskRef"]),
             workRules:
-              "tasks.selected.settledTransfersは、選択中の用件で既に確定した受け渡しの記録です。相手と品と数量を照合し、同じ支払いを申し出ず、完了の基準を満たせば受領を根拠に進捗を記します。" +
+              "tasks.selected.settledTransfersとreceiptEvidenceは確定した受け渡しの根拠です。申請の内容と決着を照らし、費目や回次が同じと分かる支払いは繰り返さない。受領額が同じだけでは今の費目や回次への支払いと断定しない。orders.confirmedが今の注文の結果です。予約のない品の納期や結果にない失敗理由は伝えない。tasksのobservationは出典がある観察です。見えた部分と残る条件を伝え、報告・点検・受領はそれぞれの完了条件で扱います。" +
               "行動指針の順を考慮し、記憶は本人の認識として読む。品を作る・仕入れる注文を引き受ける返答はaccept_orderで行い、注文主から経過を尋ねられたときと現物の引き渡しにはordersの確定記録を使う。注文主の手元にできた品を注文に充てるかは本人に尋ね、済ませると答えたらsettle_orderで記帳する。注文の専用操作はサーバーが記帳する。他の用件の受諾・進行、運営への相談、記憶の記帳は最上位workに添える。作業を待つなら条件を指定する。記憶のobserved/heardには本人に届いた履歴のrecordIdを指定する。別の記憶が必要な場合だけ{recall:{book,label,referenceId,id,after の必要な項目}}で本人の記憶を照会できる。" +
               "選択中の用件の次の作業に必要な条件や訂正を今回聞いたら、答える場合も調べる場合も、同じ応答の work.remember.heard に [{ref, text}] を添える。ref は taskStatements から選び、text には相手が示した条件を具体的に書く。引き継ぐ tasks.selected.heard の項目は表示順の番号（1から）を keep に入れ、訂正された項目は外す。挨拶、別件、既知の内容の復唱では追記しない。",
             commandSchema: promptSchema(commands, ["requestId", "expectedSp"]),
@@ -3742,9 +3801,10 @@ export class BotPlay {
                         ref,
                         match,
                         wording,
-                        ...(row.order_record && {
-                          confirmed: orderStatus(row),
-                        }),
+                        ...(row.id !== selected?.id &&
+                          observations.has(row.id) && {
+                            observation: observations.get(row.id),
+                          }),
                         ...(row.wait && { wait: row.wait }),
                       }),
                     ),
@@ -3760,13 +3820,17 @@ export class BotPlay {
                           ? '報告先が同席しています。privateMemoryやtasks.selected.evidence.noteに調査結果があれば、その見立てと根拠を使えます。結果を伝える発言と同じ応答に "work":{"task":{"action":"progress","taskId":"用件ID","expectedVersion":1,"note":"伝えた結果","state":"completed"}} を添え、選んだ用件のIDと版を使います。'
                           : "")
                       : undefined,
-                  ...(workContext.selected &&
-                    taskMemory?.notes.length && {
-                      selected: {
-                        ...workContext.selected,
+                  ...(workContext.selected && {
+                    selected: {
+                      ...workContext.selected,
+                      ...(taskMemory?.notes.length && {
                         heard: taskMemory.notes,
-                      },
-                    }),
+                      }),
+                      ...(observations.has(workContext.selected.id) && {
+                        observation: observations.get(workContext.selected.id),
+                      }),
+                    },
+                  }),
                 },
                 ...(recovery && {
                   recovery:
@@ -17356,64 +17420,126 @@ export class BotPlay {
     return new Map(rows.map(({ result }) => [result.applicationId, result]));
   }
 
-  async #receiptEvidence(world: string, actor: string, read: NpcRead) {
-    const parties = [actor, read.recipient];
+  async #receiptEvidence(
+    world: string,
+    actor: string,
+    read: NpcRead | undefined,
+    peers: string[],
+    references: string[],
+  ) {
+    const parties = [
+      actor,
+      ...new Set([...(read ? [read.recipient] : []), ...peers]),
+    ];
+    if (parties.length < 2) return;
     const { rows } = await this.pool.query<{
       id: string;
       actor_id: string;
-      receiving: { text: string; preview?: string[]; recipients: string[] };
+      received_at: Date;
+      receiving: {
+        text: string;
+        preview?: string[];
+        recipients: string[];
+        items?: unknown;
+      };
     }>(
-      `SELECT candidate.id,candidate.actor_id,candidate.result->'receiving' AS receiving
-       FROM bot_request basis CROSS JOIN unnest($2::uuid[]) sender(id)
-       CROSS JOIN LATERAL (
-         SELECT id,actor_id,result,received_at FROM bot_request
-         WHERE world_id=$1 AND actor_id=sender.id AND result->>'state'='receiving'
-           AND received_at>=basis.received_at
-         ORDER BY received_at DESC,id DESC LIMIT $5
+      `SELECT DISTINCT ON (candidate.id) candidate.id,candidate.actor_id,candidate.received_at,candidate.result->'receiving' AS receiving
+       FROM (
+         SELECT r.* FROM unnest($2::uuid[]) sender(id) CROSS JOIN LATERAL (
+           SELECT id,actor_id,received_at,result FROM bot_request
+           WHERE world_id=$1 AND actor_id=sender.id AND result->>'state'='receiving'
+           ORDER BY received_at DESC,id DESC LIMIT $4
+         ) r
+         UNION ALL
+         SELECT id,actor_id,received_at,result FROM bot_request WHERE world_id=$1 AND id=ANY($3::uuid[])
+           AND actor_id=ANY($2::uuid[]) AND result->>'state'='receiving'
        ) candidate
-       WHERE basis.id=$3 AND basis.world_id=$1 AND basis.actor_id=$4
-       ORDER BY candidate.received_at DESC,candidate.id DESC`,
-      [world, parties, read.readId, actor, historyLimit + 1],
+       WHERE CASE WHEN candidate.actor_id = $5
+          THEN coalesce(candidate.result#>'{receiving,recipients}','[]'::jsonb) ?| $6::text[]
+          ELSE coalesce(candidate.result#>'{receiving,recipients}','[]'::jsonb) ? $5::uuid::text END`,
+      [world, parties, references, historyLimit + 1, actor, parties.slice(1)],
     );
-    const bySender = parties.map((id) =>
-      rows.filter((row) => row.actor_id === id),
+    const perSender = new Map<string, number>();
+    const referenced = new Set(references);
+    const recent = rows.sort(
+      (a, b) =>
+        Number(referenced.has(b.id)) - Number(referenced.has(a.id)) ||
+        +b.received_at - +a.received_at,
     );
-    const matches = bySender.flatMap((group, index) =>
-      group
-        .slice(0, historyLimit)
-        .filter(({ receiving }) =>
-          receiving?.recipients?.includes(parties[1 - index]!),
-        ),
-    );
+    const eligible = recent.filter((row) => {
+      const count = (perSender.get(row.actor_id) ?? 0) + 1;
+      perSender.set(row.actor_id, count);
+      return row.receiving && (count <= historyLimit || referenced.has(row.id));
+    });
+    const matches = eligible.slice(0, historyLimit);
+    const more =
+      eligible.length > matches.length ||
+      [...perSender.values()].some((count) => count > historyLimit);
     const decisions = matches.length
       ? await this.#receiptDecisions(
           this.pool,
           world,
           actor,
-          matches.map(({ id }) => id),
+          matches.map((row) => row.id),
         )
       : new Map<string, z.infer<typeof ReceiptResult>>();
-    const results = matches.flatMap(({ id, actor_id, receiving }) => {
+    const results: (Pick<
+      z.infer<typeof ReceiptResult>,
+      "applicationId" | "outcome"
+    > & {
+      senderId: string;
+      text: string;
+      items?: unknown;
+      preview?: string[] | undefined;
+    })[] = matches.flatMap(({ id, actor_id, receiving }) => {
       const decision = decisions.get(id);
       return decision
         ? [
             {
               ...decision,
               senderId: actor_id,
-              text: receiving.text,
+              text: receiving.text?.slice(0, 800),
               preview: receiving.preview,
+              ...(Array.isArray(receiving.items) && { items: receiving.items }),
             },
           ]
         : [];
     });
-    const more = bySender.some((group) => group.length > historyLimit);
+    // A delayed receipt may no longer have a session record. Its saved decision is
+    // visible only to the parties, and is only looked up by an existing reference.
+    const missing = references.filter((id) => !decisions.has(id));
+    if (missing.length) {
+      const { rows: delayed } = await this.pool.query<{
+        id: string;
+        senderId: string;
+        text: string;
+        items: unknown;
+        result: { state?: string };
+      }>(
+        `SELECT id,sender AS "senderId",left(share->>'text',800) AS text,share->'items' AS items,result
+          FROM play_application WHERE world_id=$1 AND id=ANY($2::uuid[]) AND result IS NOT NULL
+            AND ((sender=$3 AND recipients && $4::uuid[]) OR (sender=ANY($4::uuid[]) AND $3=ANY(recipients)))`,
+        [world, missing, actor, parties.slice(1)],
+      );
+      for (const d of delayed) {
+        const outcome = ReceiptResult.shape.outcome.safeParse(d.result.state);
+        if (outcome.success)
+          results.push({
+            applicationId: d.id,
+            outcome: outcome.data,
+            senderId: d.senderId,
+            text: d.text,
+            ...(outcome.data === "accepted" && { items: d.items }),
+          });
+      }
+    }
     if (results.length || more)
       return {
-        sinceRequest: read.readId,
+        ...(read && { sinceRequest: read.readId }),
         results,
         more,
         scope:
-          "確認後に本人へ届いた受領の決着。ここにない申請の成否は分からない。",
+          "本人に届いた当事者間の最近の決着と、参照が示された決着。ここにない申請の成否は分かりません。",
       };
   }
 
@@ -18806,6 +18932,30 @@ export class BotPlay {
             input.command,
             result,
             succeeded,
+            async (recipient, text) => {
+              if (
+                !current?.data.members.some(
+                  (member) => member.actorId === recipient,
+                )
+              )
+                return false;
+              await this.#record(
+                db,
+                current,
+                {
+                  entries: [
+                    {
+                      actorId: actor,
+                      requestId: input.requestId,
+                      input: text,
+                      result: { state: "accepted" },
+                    },
+                  ],
+                },
+                [recipient],
+              );
+              return true;
+            },
           );
         await db.query("COMMIT");
         return result;
