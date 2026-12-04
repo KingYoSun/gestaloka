@@ -157,11 +157,12 @@ flowchart TD
     contacts -->|指定相手への報告が完了条件| reportMemory["調査結果の記帳と報告先との接触待ちを判断"] --> recent
     contacts -->|ほかの用件| recent
     receiving --> recent
-    recent["本人の操作と、時間差受領の送信者・本文の冒頭"] --> evidence["選択中の用件の記憶と、この手番で本人に届いた発言の参照を添える"]
-    evidence --> recall["本人の現行版の記憶を発言と用件で意味検索する"]
+    recent["本人の操作と、時間差受領の送信者・本文の冒頭"] --> evidence{"用件が選ばれ、参照できる発言があるか"}
+    evidence -->|ある| taskSpeech["聞いた内容の記帳を出力候補に加える"] --> recall["本人の現行版の記憶を発言と用件で意味検索する"]
+    evidence -->|ない| recall
     recall --> results["候補の要求IDから注文の決着・到着予約・受領・観察を読む"]
     results --> memo["メモの本文を引用し、重複する決着の詳細を一度だけ渡す"]
-    memo --> compact["同じ値や発言は参照に置き換え、手番間の発言・結果・出来事を残す"]
+    memo --> compact["履歴にある注文の発言は参照で示し、手番間の発言・結果・出来事を残す"]
     compact --> fumble["不成立のファンブルは出目・上限・成否を渡す"]
     fumble --> choice["一手と必要な記帳を選ぶ"]
     choice -->|記憶の照会を返した| recall["照会結果を添えて選び直す"]
@@ -200,6 +201,10 @@ flowchart TD
 同じ決着の詳細が複数のメモに付く場合は、詳細を `memoReceiptEvidence` に一度だけ載せ、各メモの `relatedReceipts` に対応する番号を残す。申請文・成立や拒否・品目の明細は、番号から参照できる。[決着の参照](../packages/server/src/runtime/receipt-recall.ts#L5)
 
 モデルに渡す `recentWork` では、同じ項目の値が繰り返される場合に最初の実行記録を参照する。`sessionLog` では、同じ記録・発言者・本文が履歴にあれば発言番号と発言者を残す。`sinceLastTurn` では発言・結果・出来事の順序を保ち、確定IDや重複した申請IDなどの属性を省く。[入力の整理](../packages/server/src/runtime/npc-history.ts#L45)
+
+`customerStatements` の本文は、同じ記録番号・発言位置に同じ発言者と本文が `history` または `sinceLastTurn` にそろう場合だけ省く。`ref` と `customerId` を残し、モデルに本文の読み方を示す。注文の記帳にはサーバーで保持した本文を使う。[発言の照合](../packages/server/src/runtime/npc-history.ts#L95)
+
+`work.remember.heard` は、用件が選ばれ、その手番の `taskStatements` に発言の参照があるときだけ、出力スキーマと指示文に載せる。通常の記憶帳への記帳は、どちらの条件でも選べる。
 
 会話の目的（目的の文、残り手番数、期限切れの目的）は入力に入れず、応答からも読まない。手番をまたいで続く用件はタスクで、場面ごとの優先は行動指針で表す。
 

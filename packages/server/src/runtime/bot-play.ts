@@ -17,6 +17,7 @@ import {
 import {
   NpcOrchestrator,
   NpcUpdates,
+  NpcUpdatesWithoutTaskSpeech,
   type NpcClaim,
   type NpcScope,
   type NpcWork,
@@ -3763,14 +3764,19 @@ export class BotPlay {
               (s): s is string => !!s,
             ),
           );
-          // 手番ごとに変わらない項目。入力の先頭に置き、その末尾までをモデル側で使い回す。
+          // 同じ出力条件の手番で使い回す項目を入力の先頭に置く。
           const fixed = {
-            workSchema: promptSchema(NpcUpdates, ["taskRef"]),
+            workSchema: promptSchema(
+              taskStatements.length ? NpcUpdates : NpcUpdatesWithoutTaskSpeech,
+              ["taskRef"],
+            ),
             workRules:
               "メモのrelatedReceiptsは、参加者と本文から引いた関連する申請の決着です。" +
               "tasks.selected.settledTransfersとreceiptEvidenceは確定した受け渡しの根拠です。申請の内容と決着を照らし、費目や回次が同じと分かる支払いは繰り返さない。受領額が同じだけでは今の費目や回次への支払いと断定しない。orders.confirmedが今の注文の結果です。予約のない品の納期や結果にない失敗理由は伝えない。tasksのobservationは出典がある観察です。見えた部分と残る条件を伝え、報告・点検・受領はそれぞれの完了条件で扱います。" +
               "行動指針の順を考慮し、記憶は本人の認識として読む。品を作る・仕入れる注文を引き受ける返答はaccept_orderで行い、注文主から経過を尋ねられたときと現物の引き渡しにはordersの確定記録を使う。注文主の手元にできた品を注文に充てるかは本人に尋ね、済ませると答えたらsettle_orderで記帳する。注文の専用操作はサーバーが記帳する。他の用件の受諾・進行、運営への相談、記憶の記帳は最上位workに添える。作業を待つなら条件を指定する。記憶のobserved/heardには本人に届いた履歴のrecordIdを指定する。別の記憶が必要な場合だけ{recall:{book,label,referenceId,id,after の必要な項目}}で本人の記憶を照会できる。" +
-              "選択中の用件の次の作業に必要な条件や訂正を今回聞いたら、答える場合も調べる場合も、同じ応答の work.remember.heard に [{ref, text}] を添える。ref は taskStatements から選び、text には相手が示した条件を具体的に書く。引き継ぐ tasks.selected.heard の項目は表示順の番号（1から）を keep に入れ、訂正された項目は外す。挨拶、別件、既知の内容の復唱では追記しない。",
+              (taskStatements.length
+                ? "選択中の用件の次の作業に必要な条件や訂正を今回聞いたら、答える場合も調べる場合も、同じ応答の work.remember.heard に [{ref, text}] を添える。ref は taskStatements から選び、text には相手が示した条件を具体的に書く。引き継ぐ tasks.selected.heard の項目は表示順の番号（1から）を keep に入れ、訂正された項目は外す。挨拶、別件、既知の内容の復唱では追記しない。"
+                : ""),
             commandSchema: promptSchema(commands, ["requestId", "expectedSp"]),
           };
           const fixedText = JSON.stringify(fixed);
@@ -3807,6 +3813,7 @@ export class BotPlay {
             sessionLog,
             shownHistory.entries,
             sinceLastTurn,
+            orderRequests,
           );
           const { memos: promptMemos, ...memoReceiptCatalog } =
             compactMemoReceipts(memos);
@@ -3820,7 +3827,7 @@ export class BotPlay {
                     ? 'あなたは一人の担当人物で、いまは同席者のいない場で、引き受けた用件を進めています。tasks.selectedがこの手番で進める用件です。purposeが用件、termsが条件、completionが完了の基準で、directiveとevidenceにはこれまでの指示と経過が入ります。tasks.selected.heard は相手から受け取った答えです。指示で確認するよう求められた各条件を、heardと照らします。既に具体的に答えが届いている条件を一から聞き直すと、用件は進みません。答えのない部分と仮に決まっている部分を分け、今の条件で着手できる作業を選びます。本人の性格と知っていることから、この用件を実際に進める操作をavailableOperationsから一つ選びます。調べる、作る、移動する、メモを送る、相手に接触するなどの操作はworld_commandで行います。同席者がいなければ発言は届きません。nearbyに載っている人物とはworld_commandのcontactで合流し、載っていないのに見かけた人はcall_outで呼び込んでから話します。予告や心づもりは用件を進めません。他人の意図や世界の裁定を代作しません。選んだ操作でこの用件がどうなるかを、必ずwork.taskに{action:"progress"}で記帳します。taskIdとexpectedVersionにはtasks.selectedのidとversionを入れ、noteには今回実際に行ったことと分かったことを書きます。続きを自分で進められるならstateはready。待つならstateはwaitingです。相手と会えば返答や判断を確かめられる用件は、waitにcontactとその相手のIDを指定すると再会時に再開します。今ここで接触できる相手の候補に、その人物がいなくても指定できます。時刻待ちはtime、ほかに待つ条件はmanualのreasonに書きます。完了の基準を満たしたらcompleted。自分で決められないことは{action:"consult"}で運営に相談します。いま進められる操作がなければpass_turnを選び、待機・完了・相談のどれかを記帳します。tasks.itemsはほかの未完了の用件で、この手番では進めません。操作の成功後、結果を見て自分で続けるならendOnSuccessはfalse、手番を終えるならtrue。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":引数,"work":{"task":記帳}} のJSONだけ。'
                     : sessionLog.length && selected && !pending
                       ? '本人の目的・性格と知っていることに沿って、sessionLogの依頼を扱います。tasks.candidatesは発言に対応し得る用件です。tasks.selectedだけがある場合、それは今の話題に対応するとは限りません。注文・進捗・受領を根拠に、今できる操作をavailableOperationsから一つ選びます。できなければ必要な条件を相手に伝えます。依頼人の受領は本人が判断します。commandRestrictionsとcompanionに従い、結果を見て続きを行うならendOnSuccessをfalseにします。出力は {"operation":"操作名","args":{},"work":記帳} のJSONだけ。workは必要なときに添えます。'
-                      : 'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":{},"work":{"remember":{"heard":[{"ref":"履歴ID.発言番号","text":"聞いた内容"}]}}} の形のJSONだけ。workは必要なときだけ入れます。',
+                      : 'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":{}} の形のJSONだけ。記帳が必要ならworkSchemaに沿ってworkを添えます。',
             },
             {
               role: "user",
@@ -3914,7 +3921,7 @@ export class BotPlay {
                       ? "再会して報告する用件です。調査を終えて相手を待つなら、pass_turnに報告先との接触待ちを添え、work.task.noteに分かったこととその根拠を記します。進捗は本人の記憶にも残ります。"
                       : undefined
                     : !status.receiving && !errand
-                      ? "本人の目的と現在の依頼を踏まえ、今できることは操作で進め、難しければ必要な条件を相手に伝える。指された用件が複数なら、それぞれの現在の状態と、必要な条件を伝える。着手、到着待ち、現物の受領を区別する。未登録の後日通知は約束せず、今の結果と次に必要な条件を伝える。操作と注文の紐づけはサーバーが行う。調査を引き受けた発言には、最上位のwork.taskにaction:create、kind:work、purpose（調査すること）、completion（結果を本人に伝えること）、counterpartIdとproof:{kind:report,toId:報告先のID}を添える。受諾時はwaitを省き、次の作業手番で着手する。その場で答えた質問や未受諾の相談には作らない。同じ用件は進捗を記す。taskStatementsがないときはwork.remember.heardを使わない。" +
+                      ? "本人の目的と現在の依頼を踏まえ、今できることは操作で進め、難しければ必要な条件を相手に伝える。指された用件が複数なら、それぞれの現在の状態と、必要な条件を伝える。着手、到着待ち、現物の受領を区別する。未登録の後日通知は約束せず、今の結果と次に必要な条件を伝える。操作と注文の紐づけはサーバーが行う。調査を引き受けた発言には、最上位のwork.taskにaction:create、kind:work、purpose（調査すること）、completion（結果を本人に伝えること）、counterpartIdとproof:{kind:report,toId:報告先のID}を添える。受諾時はwaitを省き、次の作業手番で着手する。その場で答えた質問や未受諾の相談には作らない。同じ用件は進捗を記す。" +
                         (selected?.proof?.kind === "report" &&
                         peers.includes(selected.proof.toId)
                           ? '報告先が同席しています。privateMemoryやtasks.selected.evidence.noteに調査結果があれば、その見立てと根拠を使えます。結果を伝える発言と同じ応答に "work":{"task":{"action":"progress","taskId":"用件ID","expectedVersion":1,"note":"伝えた結果","state":"completed"}} を添え、選んだ用件のIDと版を使います。'
@@ -3937,7 +3944,8 @@ export class BotPlay {
                     "self.material.needsのactiveの欲求をほかの用件や帰宅より先に扱う。手持ちの品か現在地に備わるものを使うには、world_commandでapplyのdirectにconsume（idは品か現在地、onSelf:true）を入れる。売り物は先に取引する。その場で満たせなければ、本人の見聞とnearby.routesから行き先を選び、directのlocateで本人が向かう。同行の指示と移動制限を守る。同席者には必要に応じて事情を伝え、頼んだり席を外したりできる。進捗と完了はサーバーが確認する。手掛かりが尽きたら待機条件を添えて手番を渡す。",
                 }),
                 ...(orderRequests.length && {
-                  customerStatements: orderRequests,
+                  customerStatements: turnInput.customerStatements,
+                  customerStatementReadme: turnInput.customerStatementReadme,
                 }),
                 ...(orders.length && { orders: orderFacts }),
                 privateMemory: {

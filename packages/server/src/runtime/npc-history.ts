@@ -1,5 +1,6 @@
 import type { LlmClient } from "../llm/client.js";
 import { derivedId } from "../world/model.js";
+import type { OrderRequest } from "./npc-orchestrator.js";
 import type { NpcReport } from "./npc-work.js";
 
 type Speech = {
@@ -65,6 +66,7 @@ export function compactNpcTurnInput<
   log: SessionSpeech[],
   history: unknown[],
   delta: Delta | null | undefined,
+  orderRequests: OrderRequest[] = [],
 ) {
   let reused = false;
   const firstResult = new Map<string, number>();
@@ -91,19 +93,25 @@ export function compactNpcTurnInput<
   const speech = new Map<string, Speech>();
   const index = (id: string, entries?: Speech[]) =>
     entries?.forEach((entry, i) => speech.set(id + "." + (i + 1), entry));
-  if (log.length) {
+  if (log.length || orderRequests.length) {
     for (const raw of history) {
       const row = raw as Row;
       index(row.id, row.payload?.entries);
     }
     for (const row of delta?.observed ?? []) index(row.recordId, row.entries);
   }
+  const matches = (ref: string, speaker: string, text: string) => {
+    const entry = speech.get(ref);
+    return entry?.actorId === speaker && entry.input === text;
+  };
   const sessionLog = log.map((line) => {
-    const earlier = speech.get(line.ref);
-    if (earlier?.actorId !== line.speaker || earlier.input !== line.text)
-      return line;
+    if (!matches(line.ref, line.speaker, line.text)) return line;
     reused = true;
     return { ref: line.ref, speaker: line.speaker };
+  });
+  const customerStatements = orderRequests.map((request) => {
+    const { ref, customerId, text } = request;
+    return matches(ref, customerId, text) ? { ref, customerId } : request;
   });
   const sinceLastTurn = delta && {
     ...delta,
@@ -127,6 +135,12 @@ export function compactNpcTurnInput<
   return {
     recentWork,
     sessionLog,
+    customerStatements,
+    customerStatementReadme: customerStatements.some(
+      (line) => !("text" in line),
+    )
+      ? "customerStatementsで省略された本文は、ref（記録ID.発言番号、1始まり）を使ってhistoryまたはsinceLastTurnの同じ記録から読む。"
+      : undefined,
     sinceLastTurn,
     reusedInput: reused
       ? "recentWorkの同じ値は {sameAsRecentWork:番号} で、表示順の番号（1始まり）の同じ項目を指す。sessionLogの省略したtextはref（記録ID.発言番号、1始まり）でhistoryまたはsinceLastTurnの同じ発言を指す。"
