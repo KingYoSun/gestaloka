@@ -1045,6 +1045,18 @@ export const SpectatingView = z.object({
         }),
       ),
       before: z.string().nullable(),
+      // 観戦対象の視点で見える同席者のプロフィールと状態。
+      characters: z.array(
+        z.object({
+          actorId: id,
+          name: z.string(),
+          icon: z.string().nullable(),
+          count: count.optional(),
+          instant: z.literal(true).optional(),
+          profile: z.array(z.string()),
+          states: z.array(z.string()),
+        }),
+      ),
     })
     .nullable(),
 });

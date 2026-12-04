@@ -7670,42 +7670,13 @@ export class BotPlay {
     const context = this.store.context((await this.world(world)).id);
     const places = await this.#places(context, actor);
     const placeId = places[0];
-    const others = characters.filter((id) => id !== actor);
-    // 行為の起点もラベルも無い記述は人物の設定として、それ以外は付いた状態として分けて見せる。
-    const profile = async (id: string) => {
-      const described = await this.#describedStates(world, context, id, actor);
-      return {
-        profile: described.flatMap((s) => (s.profile ? [s.text] : [])),
-        states: described.flatMap((s) => (s.profile ? [] : [s.text])),
-      };
-    };
-    const own = {
-      actorId: actor,
-      name: (await context.node(actor))?.text ?? "プレイヤー",
-      ...(await profile(actor)),
-    };
-    const people = await Promise.all(
-      others.map(async (actorId) => {
-        const member = session?.data.members.find((m) => m.actorId === actorId);
-        const visible = await this.#canSee(
-          this.pool,
-          world,
-          context,
-          actor,
-          actorId,
-        );
-        return {
-          actorId,
-          canReceive: visible && !!member && !member.instant,
-          ...(member?.instant
-            ? { profile: [member.instant.description], states: [] }
-            : visible &&
-                placeId &&
-                (await this.#places(context, actorId)).includes(placeId)
-              ? await profile(actorId)
-              : { profile: [], states: [] }),
-        };
-      }),
+    const { own, people } = await this.#profiles(
+      world,
+      context,
+      actor,
+      session,
+      characters,
+      placeId,
     );
     const [belongings, place, neighbors, past, applications, offers, trades] =
       await Promise.all([
@@ -7744,6 +7715,85 @@ export class BotPlay {
       ...applications,
       exchangeOffers: [...offers, ...trades],
     };
+  }
+  // 観戦では、進行中のシーンの同席者を観戦対象の視点で見せる。
+  async sceneProfiles(world: string, actor: string) {
+    const session = await this.current(world, actor);
+    if (!session) return [];
+    const characters = await this.#characters(session, this.pool);
+    const context = this.store.context((await this.world(world)).id);
+    const { own, people } = await this.#profiles(
+      world,
+      context,
+      actor,
+      session,
+      characters.map(({ actorId }) => actorId),
+      (await this.#places(context, actor))[0],
+    );
+    await context.validate();
+    const profiles = new Map([own, ...people].map((p) => [p.actorId, p]));
+    return characters.map((character) => ({
+      ...character,
+      profile: profiles.get(character.actorId)?.profile ?? [],
+      states: profiles.get(character.actorId)?.states ?? [],
+    }));
+  }
+  async #profiles(
+    world: string,
+    context: WorldContext,
+    actor: string,
+    session: Session | undefined,
+    characters: string[],
+    placeId: string | undefined,
+  ) {
+    const others = characters.filter((id) => id !== actor);
+    // 行為の起点もラベルも無い記述は人物の設定として、それ以外は付いた状態として分けて見せる。
+    const profile = async (id: string) => {
+      const described = await this.#describedStates(world, context, id, actor);
+      return {
+        profile: described.flatMap((s) => (s.profile ? [s.text] : [])),
+        states: described.flatMap((s) => (s.profile ? [] : [s.text])),
+      };
+    };
+    const own = {
+      actorId: actor,
+      name: (await context.node(actor))?.text ?? "プレイヤー",
+      ...(await profile(actor)),
+    };
+    const people = await Promise.all(
+      others.map(async (actorId) => {
+        const member = session?.data.members.find((m) => m.actorId === actorId);
+        const visible = await this.#canSee(
+          this.pool,
+          world,
+          context,
+          actor,
+          actorId,
+        );
+        if (member?.instant)
+          return {
+            actorId,
+            canReceive: false,
+            profile: [member.instant.description],
+            states: [],
+          };
+        // 人物の設定は離れても見せ、いまの状態は同じ場所で見えている相手だけに見せる。
+        const shown = visible
+          ? await profile(actorId)
+          : { profile: [], states: [] };
+        const here =
+          visible &&
+          !!placeId &&
+          (await this.#places(context, actorId)).includes(placeId);
+        return {
+          actorId,
+          canReceive: visible && !!member,
+          profile: shown.profile,
+          states: here ? shown.states : [],
+        };
+      }),
+    );
+    return { own, people };
   }
   // 届く時刻を過ぎた申請の物品を成立させ、本人あての通知を作る。
   async deliverArrivals(world?: string) {
