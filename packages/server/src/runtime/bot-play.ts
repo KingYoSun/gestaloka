@@ -19330,13 +19330,21 @@ export class BotPlay {
           actor,
           input.requestId,
           at,
+          this.applications.homeRequest(db, world, actor, input.requestId),
         );
         if (!home)
           reject(
             "HOME_PLACE_REQUIRED",
             "現在地を特定できる場所でホームを設定してください",
           );
-        const result = { command: input.command, home };
+        const result = {
+          command: input.command,
+          home,
+          ...(home.pending && {
+            message:
+              "この場所を保管先に登録した人物へ、ホームにする申請を送りました。承認されるとホームが切り替わります",
+          }),
+        };
         return await finish(result);
       }
       if (

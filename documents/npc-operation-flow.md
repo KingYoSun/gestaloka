@@ -407,7 +407,9 @@ flowchart LR
 | ある         | 共有グラフ上の所持と売却済みの品の移動を引き継ぐ。       |
 | ない         | 昇格用GMが返した品のうち、根拠を確認できた品を追加する。 |
 
-[昇格の確定](../packages/server/src/runtime/player-tools.ts#L389)
+承認時の所在をホームにする（#803）。その場所を本人以外が保管先に登録していれば、昇格はホームなしで確定し、昇格した本人から登録者へホームの申請を送る。登録者が承認するまで、ホームがないので帰る用件（§3）はできない（[ADR-134](adr/ADR-134-home-approval-by-storage-holder.md)）。
+
+[昇格の確定](../packages/server/src/runtime/player-tools.ts#L389)・[ホームの申請](../packages/server/src/runtime/death-policy.ts#L179)
 
 ## 8. 要求の履行
 
