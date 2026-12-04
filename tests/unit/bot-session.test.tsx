@@ -77,7 +77,7 @@ const server = setupServer(
     return json({
       ...view,
       screen: {
-        own: { actorId: actor, name: "観測者", profile: [] },
+        own: { actorId: actor, name: "観測者", profile: [], states: [] },
         people: [],
         neighbors: view.neighbors ?? [],
         past: [],
@@ -447,7 +447,7 @@ test("セッションの外で申請を開き、受領を確定する", async ()
       json({
         ...view,
         screen: {
-          own: { actorId: actor, name: "観測者", profile: [] },
+          own: { actorId: actor, name: "観測者", profile: [], states: [] },
           people: [],
           neighbors: [],
           past: [],
