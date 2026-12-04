@@ -15364,14 +15364,15 @@ export class BotPlay {
           ...(!wait && selfStatus ? { review: selfStatus } : {}),
         },
       );
-      if (replaced) {
-        const state = changes.edges.find(
-          (edge) =>
-            edge.kind === "status" &&
-            edge.role === "content" &&
-            edge.source === stateTarget,
-        );
-        if (state) {
+      // GMが対象に残した状態のすべてに、申請の由来と申請者の指定を引き継ぐ。
+      if (replaced)
+        for (const state of changes.edges) {
+          if (
+            state.kind !== "status" ||
+            state.role !== "content" ||
+            state.source !== stateTarget
+          )
+            continue;
           if (replaced.stateOrigin) state.stateOrigin = replaced.stateOrigin;
           // 本人が申請した状態には判定の印を付けず、死亡からの復帰後も残す。
           if (stateTarget === actor) delete state.text;
@@ -15382,7 +15383,6 @@ export class BotPlay {
             state.period.until =
               state.period.from + replaced.period.until - replaced.period.from;
         }
-      }
       if (judged.ops?.length !== given)
         await this.pool.query(
           "UPDATE bot_request SET outcome=$2 WHERE id=$1 AND result IS NULL",
@@ -16344,9 +16344,13 @@ export class BotPlay {
           });
       } else {
         const { while: condition, ...state } = op;
+        // 同じ対象に残る2件目からの状態は、順番でIDを分ける。
+        const nth = stateOps(ops.slice(0, ops.indexOf(op))).filter(
+          ({ target }) => target === op.target,
+        ).length;
         const stateId = addState(
           changes,
-          `${key}:state:${op.target}`,
+          `${key}:state:${op.target}${nth ? ":" + nth : ""}`,
           op.target,
           at,
           state,
@@ -16702,7 +16706,14 @@ export class BotPlay {
     // 保存済みのダイス設定にも、その判定で触れてよい対象と確定前の保護を適用する。
     function protect(setting: SavedDice): SavedDice {
       const current = { ...setting };
-      const ops = scopeOps(setting.ops, scope);
+      // 対抗の判定は、対象ごとに状態を1件だけ受け取る。
+      const targets = new Set<string>();
+      const ops = scopeOps(setting.ops, scope).filter(
+        (op) =>
+          op.op !== "describe" ||
+          op.mark ||
+          targets.size < targets.add(op.target).size,
+      );
       const fatal = setting.fatal?.filter((id) => mortal.includes(id));
       if (ops.length) current.ops = ops;
       else delete current.ops;

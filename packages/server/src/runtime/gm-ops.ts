@@ -243,10 +243,7 @@ export function scopeOps(
     } else if (scope.explore?.place === op.target) {
       if (once("description"))
         result.push({ op: "describe", target: op.target, text: op.text });
-    } else if (
-      scope.subjects?.includes(op.target) &&
-      once("state:" + op.target)
-    ) {
+    } else if (scope.subjects?.includes(op.target)) {
       const source =
         scope.excerpt?.target === op.target ? scope.excerpt.source : undefined;
       if (source !== undefined) {

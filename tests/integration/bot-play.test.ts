@@ -11546,7 +11546,11 @@ test("型付きの対人対抗は関係IDで状態を置き換え、期限と出
         }),
       }),
     );
-    return answer(id, { ...sure, ops });
+    // 対抗の判定は、同じ対象への2件目の状態を受け取らない。
+    return answer(id, {
+      ...sure,
+      ops: [...ops, { op: "describe", target, text: "息が上がっている。" }],
+    });
   });
   const command = PlayerPlayCommand.parse({
     requestId: randomUUID(),
@@ -12263,15 +12267,24 @@ test.each(["転記", "効力の拡大", "判断API失敗", "操作制限"] as co
   },
 );
 
-test.each(["GMの状態", "申請者の期限", "残る状態なし"] as const)(
+const scrape = {
+  text: "膝に擦り傷がある。",
+  minutes: 30,
+  release: "傷を洗って手当てすると終わる。",
+};
+const ache = { text: "手首が痛む。", release: "手首を休めると終わる。" };
+test.each([
+  ["GMの状態", [scrape]],
+  ["二つの状態", [scrape, ache]],
+  ["申請者の期限", [scrape]],
+  ["残る状態なし", []],
+] as const)(
   "本人への新しい状態は、申請者の案をGMが書いた状態に置き換える（%s）",
-  async (kind) => {
+  async (kind, states) => {
     const f = await fixture(1);
     const actor = f.actors[0]!;
     const proposed = "石畳で転んで膝を擦りむいた。";
     const performed = "石畳で足を滑らせ、膝を擦りむいた。";
-    const remaining = "膝に擦り傷がある。";
-    const release = "傷を洗って手当てすると終わる。";
     f.calls.mockImplementationOnce(async (id, role, messages) => {
       expect(role).toBe("world-creation-dice");
       expect(messages[0]!.content).toContain("minutesはその状態が自然に続く");
@@ -12279,18 +12292,11 @@ test.each(["GMの状態", "申請者の期限", "残る状態なし"] as const)(
       return answer(id, {
         ...sure,
         performed,
-        ops:
-          kind === "残る状態なし"
-            ? []
-            : [
-                {
-                  op: "describe",
-                  target: actor,
-                  text: remaining,
-                  minutes: 30,
-                  release,
-                },
-              ],
+        ops: states.map((state) => ({
+          op: "describe",
+          target: actor,
+          ...state,
+        })),
       });
     });
     const requestId = randomUUID();
@@ -12309,15 +12315,9 @@ test.each(["GMの状態", "申請者の期限", "残る状態なし"] as const)(
     });
     expect(result).toMatchObject({ spentSp: 1, outcome: { success: true } });
     expect(result.stateChanges ?? []).toEqual(
-      kind === "残る状態なし"
-        ? []
-        : [
-            expect.objectContaining({
-              change: "started",
-              text: remaining,
-              release,
-            }),
-          ],
+      states.map(({ text, release }) =>
+        expect.objectContaining({ change: "started", text, release }),
+      ),
     );
     const { nodes, edges } = (await f.store.receipt(f.graph, requestId))!
       .changes;
@@ -12325,21 +12325,31 @@ test.each(["GMの状態", "申請者の期限", "残る状態なし"] as const)(
     expect(nodes).toContainEqual(
       expect.objectContaining({ kind: "event", text: performed }),
     );
-    const state = edges.find(
-      (edge) => edge.kind === "status" && edge.role === "content",
-    );
-    if (kind === "残る状態なし") return expect(state).toBeUndefined();
-    expect(nodes).toContainEqual(
-      expect.objectContaining({ id: state!.target, text: remaining }),
-    );
-    expect(state).toMatchObject({
-      source: actor,
-      release,
-      stateOrigin: { requestId, actorId: actor },
-    });
-    expect(state).not.toHaveProperty("text");
-    expect(state!.period.until! - state!.period.from).toBe(
-      (kind === "申請者の期限" ? 5 : 30) * 60000,
+    // 本人が申請した状態は、判定の印を持たず、申請に由来する状態として残る。
+    expect(
+      edges
+        .filter((edge) => edge.kind === "status" && edge.role === "content")
+        .map((edge) => ({
+          text: nodes.find((node) => node.id === edge.target)?.text,
+          minutes:
+            edge.period.until && (edge.period.until - edge.period.from) / 60000,
+          release: edge.release,
+          origin: edge.stateOrigin,
+          mark: edge.text,
+        })),
+    ).toEqual(
+      states.map((state) => ({
+        text: state.text,
+        minutes:
+          kind === "申請者の期限"
+            ? 5
+            : "minutes" in state
+              ? state.minutes
+              : undefined,
+        release: state.release,
+        origin: { requestId, actorId: actor },
+        mark: undefined,
+      })),
     );
   },
 );
