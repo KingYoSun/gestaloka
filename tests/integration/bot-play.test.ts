@@ -745,7 +745,8 @@ test.each(["完結", "解消", "一部回復", "辞退"])(
     f.calls.mockImplementationOnce(async (id, role, messages) => {
       expect(role).toBe("world-creation-dice");
       const packet = JSON.parse(messages[1]!.content);
-      expect(packet.receivedStateTarget).toBe(targetId);
+      expect(packet.stateTarget).toBe(targetId);
+      expect(messages[0]!.content).toContain("minutesはその状態が自然に続く");
       expect(packet.changes.nodes[0].text).toBe(proposed);
       if (endsWound)
         expect(
@@ -9575,7 +9576,11 @@ test("使用した物品を別の言い方で指定しても同じIDから古い
       expect(messages[0]!.content).toContain("performed");
       const setting = { ...sure, requiredMaterials: [{ id: item, count: 1 }] };
       expect(() => validate!(JSON.stringify(setting))).toThrow();
-      return answer(id, { ...setting, performed });
+      return answer(id, {
+        ...setting,
+        performed,
+        ops: [{ op: "describe", target: actor, text: state }],
+      });
     },
   );
   const input = {
@@ -12256,6 +12261,87 @@ test.each(["転記", "効力の拡大", "判断API失敗", "操作制限"] as co
   },
 );
 
+test.each(["GMの状態", "申請者の期限", "残る状態なし"] as const)(
+  "本人への新しい状態は、申請者の案をGMが書いた状態に置き換える（%s）",
+  async (kind) => {
+    const f = await fixture(1);
+    const actor = f.actors[0]!;
+    const proposed = "石畳で転んで膝を擦りむいた。";
+    const performed = "石畳で足を滑らせ、膝を擦りむいた。";
+    const remaining = "膝に擦り傷がある。";
+    const release = "傷を洗って手当てすると終わる。";
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      expect(role).toBe("world-creation-dice");
+      expect(messages[0]!.content).toContain("minutesはその状態が自然に続く");
+      expect(JSON.parse(messages[1]!.content).stateTarget).toBe(actor);
+      return answer(id, {
+        ...sure,
+        performed,
+        ops:
+          kind === "残る状態なし"
+            ? []
+            : [
+                {
+                  op: "describe",
+                  target: actor,
+                  text: remaining,
+                  minutes: 30,
+                  release,
+                },
+              ],
+      });
+    });
+    const requestId = randomUUID();
+    const result = await f.send(0, {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "state",
+        targetId: actor,
+        text: "石畳で転ぶ",
+        description: proposed,
+        ...(kind === "申請者の期限" ? { minutes: 5 } : {}),
+      },
+    });
+    expect(result).toMatchObject({ spentSp: 1, outcome: { success: true } });
+    expect(result.stateChanges ?? []).toEqual(
+      kind === "残る状態なし"
+        ? []
+        : [
+            expect.objectContaining({
+              change: "started",
+              text: remaining,
+              release,
+            }),
+          ],
+    );
+    const { nodes, edges } = (await f.store.receipt(f.graph, requestId))!
+      .changes;
+    expect(nodes.map((node) => node.text)).not.toContain(proposed);
+    expect(nodes).toContainEqual(
+      expect.objectContaining({ kind: "event", text: performed }),
+    );
+    const state = edges.find(
+      (edge) => edge.kind === "status" && edge.role === "content",
+    );
+    if (kind === "残る状態なし") return expect(state).toBeUndefined();
+    expect(nodes).toContainEqual(
+      expect.objectContaining({ id: state!.target, text: remaining }),
+    );
+    expect(state).toMatchObject({
+      source: actor,
+      release,
+      stateOrigin: { requestId, actorId: actor },
+    });
+    expect(state).not.toHaveProperty("text");
+    expect(state!.period.until! - state!.period.from).toBe(
+      (kind === "申請者の期限" ? 5 : 30) * 60000,
+    );
+  },
+);
+
 test.each([true, false])(
   "本人の状態の置き換えをダイスなしで返した応答を修正し、判定結果に従う（成功=%s）",
   async (success) => {
@@ -12274,7 +12360,7 @@ test.each([true, false])(
     const replacement = "鉄の義足を使っている。";
     await add(originalRequest, "木の義足を取り付ける", original);
     const previous = derivedId(
-      `${derivedId(`${originalRequest}:state`)}:content`,
+      `${derivedId(`${originalRequest}:state:${actor}`)}:content`,
     );
     const requestId = randomUUID();
     const text = "木の義足を外して鉄の義足に替える";
@@ -12295,7 +12381,10 @@ test.each([true, false])(
       return repair
         ? {
             ...setting,
-            ops: [{ op: "end", id: previous }],
+            ops: [
+              { op: "end", id: previous },
+              { op: "describe", target: actor, text: replacement },
+            ],
             performed: text,
           }
         : {
@@ -12421,7 +12510,7 @@ test.each([false, true])(
       },
       injury,
     );
-    const wound = derivedId(`${derivedId(`${injury}:state`)}:content`);
+    const wound = derivedId(`${derivedId(`${injury}:state:${actor}`)}:content`);
     const treatment = randomUUID();
     const bandage = withMaterials
       ? (
@@ -32977,7 +33066,9 @@ test("発声制限は原因の状態を返し、無声の行動と状態終了�
   const f = await fixture(1);
   const actor = f.actors[0]!;
   const requestId = randomUUID();
-  const stateId = derivedId(`${derivedId(`${requestId}:state`)}:content`);
+  const stateId = derivedId(
+    `${derivedId(`${requestId}:state:${actor}`)}:content`,
+  );
   const description = "発声器と歩行用の脚が故障している。";
   const route: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
   linkRoute(
@@ -32999,7 +33090,12 @@ test("発声制限は原因の状態を返し、無声の行動と状態終了�
       changes: route,
     },
   );
-  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...sure,
+      ops: [{ op: "describe", target: actor, text: description }],
+    }),
+  );
   await f.send(0, {
     requestId,
     command: "apply",
