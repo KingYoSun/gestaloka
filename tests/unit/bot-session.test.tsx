@@ -898,9 +898,14 @@ test("同席者の判定の出目と成功範囲をプレイログで読める",
   expect(
     screen.getByText("判定で、技能「追跡」が有利に働きました"),
   ).toBeTruthy();
-  expect(
-    screen.getByText("成功上限 25 の根拠：霧で広場の先を見通せない。"),
-  ).toBeTruthy();
+  const reason = screen.getByText(
+    "成功上限 25 の根拠：霧で広場の先を見通せない。",
+  );
+  const details = reason.closest("details")!;
+  expect(details.open).toBe(false);
+  fireEvent.click(within(details).getByText("GM判定の根拠"));
+  expect(details.open).toBe(true);
+  expect(screen.getAllByText("GM判定の根拠")).toHaveLength(3);
   expect(screen.getAllByText(/出目/)).toHaveLength(1);
   expect(screen.queryByText(/不成立でした/)).toBeNull();
 });
@@ -924,7 +929,7 @@ test("判定直後に出目と根拠を応答データを開かずに読める",
   });
   fireEvent.click(screen.getByRole("button", { name: "発言する" }));
   expect(await screen.findByText(dice)).toBeTruthy();
-  expect(screen.getByText(reason)).toBeTruthy();
+  expect(screen.getByText(reason).closest("details")!.open).toBe(false);
 });
 
 test("受領判断を表示し、判断後は元の人物の通常手番へ戻る", async () => {

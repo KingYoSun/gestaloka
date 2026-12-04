@@ -789,7 +789,8 @@ select {
   border-bottom: 1px solid var(--border);
   padding: 0 0 16px;
 }
-.initial-setting summary {
+.initial-setting summary,
+.judgment-reasons summary {
   cursor: pointer;
   min-height: 44px;
   line-height: 44px;
