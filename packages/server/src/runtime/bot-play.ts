@@ -6396,7 +6396,12 @@ export class BotPlay {
         continue;
       }
       const target = await this.current(world, c.actor_id, db);
-      if (!target || target.data.members.some((m) => m.actorId === c.npc_id))
+      // 保留中の持ち主のシーンには、持ち主が戻ってから合流する。
+      if (
+        !target ||
+        target.data.parked ||
+        target.data.members.some((m) => m.actorId === c.npc_id)
+      )
         continue;
       const source = await this.current(world, c.npc_id, db);
       if (source && source.data.members.length > 1 && requestedNpc !== c.npc_id)
