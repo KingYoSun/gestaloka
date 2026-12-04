@@ -148,11 +148,12 @@ export function attributeConversationAction(input: {
   let binding =
     plannedOrder ?? orders.find((row) => row.id === order?.id) ?? move;
   let task = planned ?? order?.task ?? proposed;
+  const taskId = task?.action === "create" ? task.parentId : task?.taskId;
+  const explicit =
+    cited?.row ??
+    (taskId === observedTask?.id ? observedTask : undefined) ??
+    (!incoming && taskId === selected?.id ? selected : undefined);
   if (task?.action === "progress" && !planned && !order) {
-    const explicit =
-      cited?.row ??
-      (task.taskId === observedTask?.id ? observedTask : undefined) ??
-      (!incoming && task.taskId === selected?.id ? selected : undefined);
     const report =
       explicit?.proof?.kind === "report" &&
       action.command === "say" &&
@@ -163,18 +164,10 @@ export function attributeConversationAction(input: {
         ? { ...task, expectedVersion: binding.version }
         : undefined;
   }
-  if (
-    task?.action === "consult" &&
-    task.taskId &&
-    task.taskId !== (cited?.row ?? binding)?.id
-  )
-    task = undefined;
-  if (
-    task?.action === "create" &&
-    task.parentId &&
-    task.parentId !== (cited?.row ?? binding)?.id
-  )
-    task = undefined;
+  if (taskId && (task?.action === "consult" || task?.action === "create")) {
+    if (taskId === (explicit ?? binding)?.id) binding ??= explicit;
+    else task = undefined;
+  }
   return {
     action,
     binding,
