@@ -29109,7 +29109,11 @@ test("同じ依頼人の複数用件を発言順に選び、製作後に次の�
   await giveTurn(f, 1);
   let material;
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
-    material = JSON.parse(String(messages[1]!.content));
+    const prompt = JSON.parse(String(messages[1]!.content));
+    expect(JSON.stringify([prompt.history, prompt.sinceLastTurn])).toContain(
+      text,
+    );
+    material = prompt;
     return answer(id, {
       operation: "communicate",
       args: {
@@ -29130,13 +29134,6 @@ test("同じ依頼人の複数用件を発言順に選び、製作後に次の�
       expect.objectContaining({ name: "world_command" }),
     ]),
   });
-  const visibleHistory = material as {
-    history: unknown;
-    sinceLastTurn?: unknown;
-  };
-  expect(
-    JSON.stringify([visibleHistory.history, visibleHistory.sinceLastTurn]),
-  ).toContain(text);
   await db.query("UPDATE npc_task SET order_record=$2 WHERE id=$1", [
     craft,
     { production: { itemId: randomUUID(), requestId: randomUUID() } },
