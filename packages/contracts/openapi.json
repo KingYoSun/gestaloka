@@ -9542,123 +9542,254 @@
                                     "operation": {
                                       "anyOf": [
                                         {
-                                          "type": "object",
-                                          "properties": {
-                                            "type": {
-                                              "type": "string",
-                                              "enum": [
-                                                "create"
-                                              ]
+                                          "anyOf": [
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "type": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "create"
+                                                  ]
+                                                },
+                                                "label": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "count": {
+                                                  "description": "個数。数えないまとまりなら省く",
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "exclusiveMinimum": true,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "holder": {
+                                                  "type": "string",
+                                                  "format": "uuid",
+                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                                  "description": "物品を持つ存在。持つ存在の物になる"
+                                                },
+                                                "basis": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
+                                                }
+                                              },
+                                              "required": [
+                                                "type",
+                                                "label",
+                                                "holder",
+                                                "basis"
+                                              ],
+                                              "additionalProperties": false,
+                                              "description": "新しい物品を持つ存在のもとに成立させる"
                                             },
-                                            "label": {
-                                              "type": "string",
-                                              "minLength": 1
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "type": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "grant"
+                                                  ]
+                                                },
+                                                "person": {
+                                                  "type": "string",
+                                                  "format": "uuid",
+                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                },
+                                                "storage": {
+                                                  "type": "string",
+                                                  "format": "uuid",
+                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                },
+                                                "basis": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
+                                                }
+                                              },
+                                              "required": [
+                                                "type",
+                                                "person",
+                                                "storage",
+                                                "basis"
+                                              ],
+                                              "additionalProperties": false,
+                                              "description": "家・場所を保管先として登録する"
                                             },
-                                            "count": {
-                                              "description": "個数。数えないまとまりなら省く",
-                                              "type": "integer",
-                                              "minimum": 0,
-                                              "exclusiveMinimum": true,
-                                              "maximum": 9007199254740991
-                                            },
-                                            "holder": {
-                                              "type": "string",
-                                              "format": "uuid",
-                                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                                              "description": "物品を持つ存在。持つ存在の物になる"
-                                            },
-                                            "basis": {
-                                              "type": "string",
-                                              "minLength": 1,
-                                              "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "type": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "learn"
+                                                  ]
+                                                },
+                                                "person": {
+                                                  "type": "string",
+                                                  "format": "uuid",
+                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                },
+                                                "text": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "basis": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
+                                                },
+                                                "consumeSkillIds": {
+                                                  "description": "成功時に消費する本人の習得済み技能ID。1件で発展、複数で統合できる",
+                                                  "type": "array",
+                                                  "items": {
+                                                    "type": "string",
+                                                    "format": "uuid",
+                                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                  }
+                                                }
+                                              },
+                                              "required": [
+                                                "type",
+                                                "person",
+                                                "text",
+                                                "basis"
+                                              ],
+                                              "additionalProperties": false,
+                                              "description": "できることとその範囲を技能として記録する"
                                             }
-                                          },
-                                          "required": [
-                                            "type",
-                                            "label",
-                                            "holder",
-                                            "basis"
-                                          ],
-                                          "additionalProperties": false,
-                                          "description": "新しい物品を持つ存在のもとに成立させる"
+                                          ]
                                         },
                                         {
-                                          "type": "object",
-                                          "properties": {
-                                            "type": {
-                                              "type": "string",
-                                              "enum": [
-                                                "grant"
-                                              ]
-                                            },
-                                            "person": {
-                                              "type": "string",
-                                              "format": "uuid",
-                                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                            },
-                                            "storage": {
-                                              "type": "string",
-                                              "format": "uuid",
-                                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                            },
-                                            "basis": {
-                                              "type": "string",
-                                              "minLength": 1,
-                                              "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
-                                            }
-                                          },
-                                          "required": [
-                                            "type",
-                                            "person",
-                                            "storage",
-                                            "basis"
-                                          ],
-                                          "additionalProperties": false,
-                                          "description": "家・場所を保管先として登録する"
-                                        },
-                                        {
-                                          "type": "object",
-                                          "properties": {
-                                            "type": {
-                                              "type": "string",
-                                              "enum": [
-                                                "learn"
-                                              ]
-                                            },
-                                            "person": {
-                                              "type": "string",
-                                              "format": "uuid",
-                                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                            },
-                                            "text": {
-                                              "type": "string",
-                                              "minLength": 1
-                                            },
-                                            "basis": {
-                                              "type": "string",
-                                              "minLength": 1,
-                                              "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
-                                            },
-                                            "consumeSkillIds": {
-                                              "description": "成功時に消費する本人の習得済み技能ID。1件で発展、複数で統合できる",
-                                              "type": "array",
-                                              "items": {
-                                                "type": "string",
-                                                "format": "uuid",
-                                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                          "minItems": 1,
+                                          "maxItems": 5,
+                                          "type": "array",
+                                          "items": {
+                                            "anyOf": [
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "type": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "create"
+                                                    ]
+                                                  },
+                                                  "label": {
+                                                    "type": "string",
+                                                    "minLength": 1
+                                                  },
+                                                  "count": {
+                                                    "description": "個数。数えないまとまりなら省く",
+                                                    "type": "integer",
+                                                    "minimum": 0,
+                                                    "exclusiveMinimum": true,
+                                                    "maximum": 9007199254740991
+                                                  },
+                                                  "holder": {
+                                                    "type": "string",
+                                                    "format": "uuid",
+                                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                                    "description": "物品を持つ存在。持つ存在の物になる"
+                                                  },
+                                                  "basis": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
+                                                  }
+                                                },
+                                                "required": [
+                                                  "type",
+                                                  "label",
+                                                  "holder",
+                                                  "basis"
+                                                ],
+                                                "additionalProperties": false,
+                                                "description": "新しい物品を持つ存在のもとに成立させる"
+                                              },
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "type": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "grant"
+                                                    ]
+                                                  },
+                                                  "person": {
+                                                    "type": "string",
+                                                    "format": "uuid",
+                                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                  },
+                                                  "storage": {
+                                                    "type": "string",
+                                                    "format": "uuid",
+                                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                  },
+                                                  "basis": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
+                                                  }
+                                                },
+                                                "required": [
+                                                  "type",
+                                                  "person",
+                                                  "storage",
+                                                  "basis"
+                                                ],
+                                                "additionalProperties": false,
+                                                "description": "家・場所を保管先として登録する"
+                                              },
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "type": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "learn"
+                                                    ]
+                                                  },
+                                                  "person": {
+                                                    "type": "string",
+                                                    "format": "uuid",
+                                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                  },
+                                                  "text": {
+                                                    "type": "string",
+                                                    "minLength": 1
+                                                  },
+                                                  "basis": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
+                                                  },
+                                                  "consumeSkillIds": {
+                                                    "description": "成功時に消費する本人の習得済み技能ID。1件で発展、複数で統合できる",
+                                                    "type": "array",
+                                                    "items": {
+                                                      "type": "string",
+                                                      "format": "uuid",
+                                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                    }
+                                                  }
+                                                },
+                                                "required": [
+                                                  "type",
+                                                  "person",
+                                                  "text",
+                                                  "basis"
+                                                ],
+                                                "additionalProperties": false,
+                                                "description": "できることとその範囲を技能として記録する"
                                               }
-                                            }
-                                          },
-                                          "required": [
-                                            "type",
-                                            "person",
-                                            "text",
-                                            "basis"
-                                          ],
-                                          "additionalProperties": false,
-                                          "description": "できることとその範囲を技能として記録する"
+                                            ]
+                                          }
                                         }
-                                      ]
+                                      ],
+                                      "description": "この案で成立させる操作。分解して部品を取り出すなど、一つの行為で複数の物を作るときは配列に並べる。案ごとに一回だけ判定し、成功すると全部成立して材料も一度だけ減る"
                                     }
                                   },
                                   "required": [
@@ -14014,123 +14145,254 @@
                                     "operation": {
                                       "anyOf": [
                                         {
-                                          "type": "object",
-                                          "properties": {
-                                            "type": {
-                                              "type": "string",
-                                              "enum": [
-                                                "create"
-                                              ]
+                                          "anyOf": [
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "type": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "create"
+                                                  ]
+                                                },
+                                                "label": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "count": {
+                                                  "description": "個数。数えないまとまりなら省く",
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "exclusiveMinimum": true,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "holder": {
+                                                  "type": "string",
+                                                  "format": "uuid",
+                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                                  "description": "物品を持つ存在。持つ存在の物になる"
+                                                },
+                                                "basis": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
+                                                }
+                                              },
+                                              "required": [
+                                                "type",
+                                                "label",
+                                                "holder",
+                                                "basis"
+                                              ],
+                                              "additionalProperties": false,
+                                              "description": "新しい物品を持つ存在のもとに成立させる"
                                             },
-                                            "label": {
-                                              "type": "string",
-                                              "minLength": 1
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "type": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "grant"
+                                                  ]
+                                                },
+                                                "person": {
+                                                  "type": "string",
+                                                  "format": "uuid",
+                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                },
+                                                "storage": {
+                                                  "type": "string",
+                                                  "format": "uuid",
+                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                },
+                                                "basis": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
+                                                }
+                                              },
+                                              "required": [
+                                                "type",
+                                                "person",
+                                                "storage",
+                                                "basis"
+                                              ],
+                                              "additionalProperties": false,
+                                              "description": "家・場所を保管先として登録する"
                                             },
-                                            "count": {
-                                              "description": "個数。数えないまとまりなら省く",
-                                              "type": "integer",
-                                              "minimum": 0,
-                                              "exclusiveMinimum": true,
-                                              "maximum": 9007199254740991
-                                            },
-                                            "holder": {
-                                              "type": "string",
-                                              "format": "uuid",
-                                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                                              "description": "物品を持つ存在。持つ存在の物になる"
-                                            },
-                                            "basis": {
-                                              "type": "string",
-                                              "minLength": 1,
-                                              "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "type": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "learn"
+                                                  ]
+                                                },
+                                                "person": {
+                                                  "type": "string",
+                                                  "format": "uuid",
+                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                },
+                                                "text": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "basis": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
+                                                },
+                                                "consumeSkillIds": {
+                                                  "description": "成功時に消費する本人の習得済み技能ID。1件で発展、複数で統合できる",
+                                                  "type": "array",
+                                                  "items": {
+                                                    "type": "string",
+                                                    "format": "uuid",
+                                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                  }
+                                                }
+                                              },
+                                              "required": [
+                                                "type",
+                                                "person",
+                                                "text",
+                                                "basis"
+                                              ],
+                                              "additionalProperties": false,
+                                              "description": "できることとその範囲を技能として記録する"
                                             }
-                                          },
-                                          "required": [
-                                            "type",
-                                            "label",
-                                            "holder",
-                                            "basis"
-                                          ],
-                                          "additionalProperties": false,
-                                          "description": "新しい物品を持つ存在のもとに成立させる"
+                                          ]
                                         },
                                         {
-                                          "type": "object",
-                                          "properties": {
-                                            "type": {
-                                              "type": "string",
-                                              "enum": [
-                                                "grant"
-                                              ]
-                                            },
-                                            "person": {
-                                              "type": "string",
-                                              "format": "uuid",
-                                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                            },
-                                            "storage": {
-                                              "type": "string",
-                                              "format": "uuid",
-                                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                            },
-                                            "basis": {
-                                              "type": "string",
-                                              "minLength": 1,
-                                              "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
-                                            }
-                                          },
-                                          "required": [
-                                            "type",
-                                            "person",
-                                            "storage",
-                                            "basis"
-                                          ],
-                                          "additionalProperties": false,
-                                          "description": "家・場所を保管先として登録する"
-                                        },
-                                        {
-                                          "type": "object",
-                                          "properties": {
-                                            "type": {
-                                              "type": "string",
-                                              "enum": [
-                                                "learn"
-                                              ]
-                                            },
-                                            "person": {
-                                              "type": "string",
-                                              "format": "uuid",
-                                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                            },
-                                            "text": {
-                                              "type": "string",
-                                              "minLength": 1
-                                            },
-                                            "basis": {
-                                              "type": "string",
-                                              "minLength": 1,
-                                              "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
-                                            },
-                                            "consumeSkillIds": {
-                                              "description": "成功時に消費する本人の習得済み技能ID。1件で発展、複数で統合できる",
-                                              "type": "array",
-                                              "items": {
-                                                "type": "string",
-                                                "format": "uuid",
-                                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                          "minItems": 1,
+                                          "maxItems": 5,
+                                          "type": "array",
+                                          "items": {
+                                            "anyOf": [
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "type": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "create"
+                                                    ]
+                                                  },
+                                                  "label": {
+                                                    "type": "string",
+                                                    "minLength": 1
+                                                  },
+                                                  "count": {
+                                                    "description": "個数。数えないまとまりなら省く",
+                                                    "type": "integer",
+                                                    "minimum": 0,
+                                                    "exclusiveMinimum": true,
+                                                    "maximum": 9007199254740991
+                                                  },
+                                                  "holder": {
+                                                    "type": "string",
+                                                    "format": "uuid",
+                                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                                    "description": "物品を持つ存在。持つ存在の物になる"
+                                                  },
+                                                  "basis": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
+                                                  }
+                                                },
+                                                "required": [
+                                                  "type",
+                                                  "label",
+                                                  "holder",
+                                                  "basis"
+                                                ],
+                                                "additionalProperties": false,
+                                                "description": "新しい物品を持つ存在のもとに成立させる"
+                                              },
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "type": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "grant"
+                                                    ]
+                                                  },
+                                                  "person": {
+                                                    "type": "string",
+                                                    "format": "uuid",
+                                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                  },
+                                                  "storage": {
+                                                    "type": "string",
+                                                    "format": "uuid",
+                                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                  },
+                                                  "basis": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
+                                                  }
+                                                },
+                                                "required": [
+                                                  "type",
+                                                  "person",
+                                                  "storage",
+                                                  "basis"
+                                                ],
+                                                "additionalProperties": false,
+                                                "description": "家・場所を保管先として登録する"
+                                              },
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "type": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "learn"
+                                                    ]
+                                                  },
+                                                  "person": {
+                                                    "type": "string",
+                                                    "format": "uuid",
+                                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                  },
+                                                  "text": {
+                                                    "type": "string",
+                                                    "minLength": 1
+                                                  },
+                                                  "basis": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
+                                                  },
+                                                  "consumeSkillIds": {
+                                                    "description": "成功時に消費する本人の習得済み技能ID。1件で発展、複数で統合できる",
+                                                    "type": "array",
+                                                    "items": {
+                                                      "type": "string",
+                                                      "format": "uuid",
+                                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                    }
+                                                  }
+                                                },
+                                                "required": [
+                                                  "type",
+                                                  "person",
+                                                  "text",
+                                                  "basis"
+                                                ],
+                                                "additionalProperties": false,
+                                                "description": "できることとその範囲を技能として記録する"
                                               }
-                                            }
-                                          },
-                                          "required": [
-                                            "type",
-                                            "person",
-                                            "text",
-                                            "basis"
-                                          ],
-                                          "additionalProperties": false,
-                                          "description": "できることとその範囲を技能として記録する"
+                                            ]
+                                          }
                                         }
-                                      ]
+                                      ],
+                                      "description": "この案で成立させる操作。分解して部品を取り出すなど、一つの行為で複数の物を作るときは配列に並べる。案ごとに一回だけ判定し、成功すると全部成立して材料も一度だけ減る"
                                     }
                                   },
                                   "required": [

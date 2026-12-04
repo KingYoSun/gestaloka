@@ -57,6 +57,7 @@ export {
   ApplyCommand,
   WorldApplication,
   applicationSp,
+  planOperations,
   NpcAction,
   ItemOutcome,
   PlaySearch,
