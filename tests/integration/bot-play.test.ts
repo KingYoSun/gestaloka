@@ -33094,7 +33094,7 @@ test("対抗を受けた側は自分の判定内訳を読める", async () => {
   const defense = (await f.status(1)).entries
     .flatMap(({ payload }) => payload.entries ?? [])
     .find(({ result }) =>
-      result.diceReasons?.some((text) => text.includes("所持品「盾」")),
+      result.diceReasons?.some((text: string) => text.includes("所持品「盾」")),
     )?.result;
   expect(defense?.diceReasons).toEqual([
     "受けた対抗行動の判定で、あなたの状態「片手に荷物を抱えている」が不利に働きました。",
