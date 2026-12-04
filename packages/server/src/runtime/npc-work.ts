@@ -2,6 +2,7 @@ import {
   applicationSp,
   ConversationOffer,
   PlaySearch,
+  planOperations,
   type NpcTaskChoice,
   type PlayerPlayCommand,
   type WorldApplication,
@@ -154,12 +155,14 @@ export function bindOrderStep(
       !made &&
       action.type === "generate" &&
       "plans" in action &&
-      action.plans.find(
-        ({ operation: o }) =>
-          o.type === "create" &&
-          o.holder === row.actor_id &&
-          o.label === proof.label &&
-          (o.count ?? 1) >= (proof.count ?? 1),
+      action.plans.find((plan) =>
+        planOperations(plan).some(
+          (o) =>
+            o.type === "create" &&
+            o.holder === row.actor_id &&
+            o.label === proof.label &&
+            (o.count ?? 1) >= (proof.count ?? 1),
+        ),
       );
     const handoff =
       action.type === "direct" &&

@@ -3877,7 +3877,8 @@ export interface paths {
                                     id: string;
                                     count?: number;
                                 }[];
-                                operation: {
+                                /** @description この案で成立させる操作。分解して部品を取り出すなど、一つの行為で複数の物を作るときは配列に並べる。案ごとに一回だけ判定し、成功すると全部成立して材料も一度だけ減る */
+                                operation: ({
                                     /** @enum {string} */
                                     type: "create";
                                     label: string;
@@ -3909,7 +3910,39 @@ export interface paths {
                                     basis: string;
                                     /** @description 成功時に消費する本人の習得済み技能ID。1件で発展、複数で統合できる */
                                     consumeSkillIds?: string[];
-                                };
+                                }) | ({
+                                    /** @enum {string} */
+                                    type: "create";
+                                    label: string;
+                                    /** @description 個数。数えないまとまりなら省く */
+                                    count?: number;
+                                    /**
+                                     * Format: uuid
+                                     * @description 物品を持つ存在。持つ存在の物になる
+                                     */
+                                    holder: string;
+                                    /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
+                                    basis: string;
+                                } | {
+                                    /** @enum {string} */
+                                    type: "grant";
+                                    /** Format: uuid */
+                                    person: string;
+                                    /** Format: uuid */
+                                    storage: string;
+                                    /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
+                                    basis: string;
+                                } | {
+                                    /** @enum {string} */
+                                    type: "learn";
+                                    /** Format: uuid */
+                                    person: string;
+                                    text: string;
+                                    /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
+                                    basis: string;
+                                    /** @description 成功時に消費する本人の習得済み技能ID。1件で発展、複数で統合できる */
+                                    consumeSkillIds?: string[];
+                                })[];
                             }[];
                             waitMinutes?: number;
                         } | {
@@ -5138,7 +5171,8 @@ export interface paths {
                                     id: string;
                                     count?: number;
                                 }[];
-                                operation: {
+                                /** @description この案で成立させる操作。分解して部品を取り出すなど、一つの行為で複数の物を作るときは配列に並べる。案ごとに一回だけ判定し、成功すると全部成立して材料も一度だけ減る */
+                                operation: ({
                                     /** @enum {string} */
                                     type: "create";
                                     label: string;
@@ -5170,7 +5204,39 @@ export interface paths {
                                     basis: string;
                                     /** @description 成功時に消費する本人の習得済み技能ID。1件で発展、複数で統合できる */
                                     consumeSkillIds?: string[];
-                                };
+                                }) | ({
+                                    /** @enum {string} */
+                                    type: "create";
+                                    label: string;
+                                    /** @description 個数。数えないまとまりなら省く */
+                                    count?: number;
+                                    /**
+                                     * Format: uuid
+                                     * @description 物品を持つ存在。持つ存在の物になる
+                                     */
+                                    holder: string;
+                                    /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
+                                    basis: string;
+                                } | {
+                                    /** @enum {string} */
+                                    type: "grant";
+                                    /** Format: uuid */
+                                    person: string;
+                                    /** Format: uuid */
+                                    storage: string;
+                                    /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
+                                    basis: string;
+                                } | {
+                                    /** @enum {string} */
+                                    type: "learn";
+                                    /** Format: uuid */
+                                    person: string;
+                                    text: string;
+                                    /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
+                                    basis: string;
+                                    /** @description 成功時に消費する本人の習得済み技能ID。1件で発展、複数で統合できる */
+                                    consumeSkillIds?: string[];
+                                })[];
                             }[];
                             waitMinutes?: number;
                         } | {

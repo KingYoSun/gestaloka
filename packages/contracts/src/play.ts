@@ -175,14 +175,23 @@ export type BelongingOp = z.infer<typeof BelongingOp>;
 const directOperations = BelongingOp.options.filter((op) =>
   ["locate", "move", "consume", "revoke"].includes(op.shape.type.value),
 );
-const generationOperations = BelongingOp.options.filter((op) =>
-  ["create", "learn", "grant"].includes(op.shape.type.value),
+const GenerationOperation = z.union(
+  BelongingOp.options.filter((op) =>
+    ["create", "learn", "grant"].includes(op.shape.type.value),
+  ),
 );
 const Generation = z.strictObject({
   text,
   materials,
-  operation: z.union(generationOperations),
+  operation: z
+    .union([GenerationOperation, z.array(GenerationOperation).min(1).max(5)])
+    .describe(
+      "この案で成立させる操作。分解して部品を取り出すなど、一つの行為で複数の物を作るときは配列に並べる。案ごとに一回だけ判定し、成功すると全部成立して材料も一度だけ減る",
+    ),
 });
+// 案の操作を配列で読む。1件の指定と配列の指定を同じに扱う。
+export const planOperations = (plan: z.infer<typeof Generation>) =>
+  [plan.operation].flat();
 const PlaceItemReference = z.strictObject({
   relationId: id.describe("現在地の説明を指す状態の関係ID"),
   text: text.describe("描写のどの物を何に使いたいか"),
@@ -216,7 +225,7 @@ export const WorldApplication = z.xor([
       (value) =>
         value.waitMinutes === undefined ||
         (value.plans.length === 1 &&
-          value.plans[0]!.operation.type === "create"),
+          planOperations(value.plans[0]!).every((op) => op.type === "create")),
       "時間指定には物品の製作案を1件指定してください",
     ),
   z.strictObject({
@@ -933,11 +942,9 @@ export function playQuote(
                 input.action.type === "increase-count" ||
                 (input.action.type === "generate" &&
                   "plans" in input.action &&
-                  input.action.plans.some(
-                    (p) =>
-                      p.operation.type === "learn" ||
-                      p.operation.type === "create",
-                  ))
+                  input.action.plans
+                    .flatMap(planOperations)
+                    .some((op) => op.type === "learn" || op.type === "create"))
               ? "review-saved"
               : "new-roll",
       };
