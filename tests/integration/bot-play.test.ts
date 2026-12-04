@@ -45,7 +45,7 @@ import {
   WorldConflict,
   WorldContext,
 } from "@gestaloka/server/world";
-import type { Change, WorldNode } from "@gestaloka/contracts";
+import type { Change, WorldEdge, WorldNode } from "@gestaloka/contracts";
 import {
   addRoute,
   directPlaces,
@@ -816,12 +816,13 @@ test.each(["完結", "解消", "一部回復", "辞退"])(
       await context().node(derivedId(requestId + ":state")),
     ).toBeUndefined();
     const { own } = await access.botPlay.screen(f.world, targetId, []);
-    expect(own.profile).not.toContain(proposed);
+    const shown = [...own.profile, ...own.states];
+    expect(shown).not.toContain(proposed);
     if (endsWound) {
       expect((await context().edge(wound))?.period.until).toBeDefined();
-      expect(own.profile).not.toContain(woundText);
+      expect(shown).not.toContain(woundText);
     }
-    expect(own.profile.includes(remaining)).toBe(kind === "一部回復");
+    expect(shown.includes(remaining)).toBe(kind === "一部回復");
     if (receive.accept) {
       expect(await context().node(event)).toMatchObject({
         kind: "event",
@@ -10464,8 +10465,10 @@ test.each([
     { id: binding.id },
     ["say"],
   );
-  const current = async () =>
-    (await access.botPlay.screen(f.world, target, [target])).own.profile;
+  const current = async () => {
+    const { own } = await access.botPlay.screen(f.world, target, [target]);
+    return [...own.profile, ...own.states];
+  };
   const shown =
     description +
     (together
@@ -10586,9 +10589,8 @@ test.each([
   ]);
   const read = f.store.context(f.graph);
   expect((await read.edge(primary.id))?.period.until).toBe(returned.at);
-  const profile = (
-    await access.botPlay.screen(f.world, target, [target])
-  ).own.profile.join();
+  const { own } = await access.botPlay.screen(f.world, target, [target]);
+  const profile = [...own.profile, ...own.states].join();
   if (substitute) {
     expect(profile).toContain(description + "（人物1が「借りた灯具」を持って");
     expect((await read.edge(binding.id))?.period.until).toBeUndefined();
@@ -12311,7 +12313,7 @@ test.each([true, false])(
     });
     expect(reply.mock.calls).toEqual([[false], [true]]);
     const profile = (await access.botPlay.screen(f.world, actor, [actor])).own
-      .profile;
+      .states;
     expect(
       profile.filter((row) => row === original || row === replacement),
     ).toEqual([success ? replacement : original]);
@@ -12324,6 +12326,60 @@ test.each([true, false])(
     ).toBe(success);
   },
 );
+
+test("画面では人物の設定と、行為や仕組みで付いた状態を分けて返す", async () => {
+  const f = await fixture(2);
+  const [self, other] = f.actors as [string, string];
+  const changes: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
+  const record = (
+    source: string,
+    text: string,
+    extra: Partial<WorldEdge> = {},
+  ) => {
+    const target = randomUUID();
+    changes.nodes.push({ id: target, kind: "script", text });
+    changes.edges.push({
+      id: randomUUID(),
+      kind: "status",
+      role: "content",
+      source,
+      target,
+      period: { from: 0 },
+      ...extra,
+    });
+  };
+  record(self, "赤い髪を短く切っている。");
+  record(self, "盾を構えている。", {
+    stateOrigin: { requestId: randomUUID(), actorId: self },
+  });
+  record(self, "宿屋の一室を借りている。", { text: "home" });
+  record(other, "口数が少ない。");
+  record(other, "片足を引きずっている。", { text: "judged" });
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    { commitId: randomUUID(), at: 0, changes },
+  );
+  const { own, people } = await access.botPlay.screen(f.world, self, [
+    self,
+    other,
+  ]);
+  expect(own).toMatchObject({
+    profile: ["赤い髪を短く切っている。"],
+    states: expect.arrayContaining([
+      "盾を構えている。",
+      "宿屋の一室を借りている。",
+    ]),
+  });
+  expect(own.states).toHaveLength(2);
+  expect(people).toMatchObject([
+    {
+      actorId: other,
+      profile: ["口数が少ない。"],
+      states: ["片足を引きずっている。"],
+    },
+  ]);
+});
 
 test("本人の状態を繰り返し置き換えても本文が増えない", async () => {
   const f = await fixture(1);
@@ -34761,6 +34817,70 @@ test("一人で回復する担当NPCは、見かけた人を呼び込んで話�
   );
 });
 
+test("一人で回復する担当NPCは、人を待つ間も1時間後に用件を選び直す", async () => {
+  const { f, actor, endTurn } = await needFixture();
+  const db = isolated.databases.postgres;
+  const play = access.botPlay;
+  await endTurn();
+  await endTurn();
+  await f.send(0, { command: "finish" });
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: actor,
+      controller: "server",
+      reason: "隔離試験",
+    },
+    { players: access.players },
+  );
+  const friend = randomUUID();
+  let decided = 0;
+  f.calls.mockImplementation(async (id, role, messages) => {
+    if (role !== "world-server-npc") return answer(id, sure);
+    const { selected } = JSON.parse(String(messages[1]!.content)).tasks;
+    decided++;
+    return answer(id, {
+      operation: "pass_turn",
+      args: {},
+      work: {
+        task: {
+          action: "progress",
+          taskId: selected.id,
+          expectedVersion: selected.version,
+          note: "友人が食べ物を届けるのを待つ",
+          state: "waiting",
+          wait: { kind: "contact", id: friend },
+        },
+      },
+    });
+  });
+  for (let tick = 0; tick < 6; tick++) await play.tickNpcs(f.world);
+  const recovery = "world_id=$1 AND actor_id=$2 AND recovery";
+  const { wait, next_at } = (
+    await db.query(`SELECT wait,next_at FROM npc_task WHERE ${recovery}`, [
+      f.world,
+      actor,
+    ])
+  ).rows[0];
+  expect(wait).toEqual({ kind: "contact", id: friend });
+  expect(Math.abs(+next_at - Date.now() - 3_600_000)).toBeLessThan(60_000);
+  expect(await play.npcWork.due(f.world)).toHaveLength(0);
+  await db.query(
+    `UPDATE npc_task SET next_at=now()-interval '1 minute' WHERE ${recovery}`,
+    [f.world, actor],
+  );
+  await db.query(
+    "UPDATE bot_npc SET work_due=now()-interval '1 minute' WHERE world_id=$1 AND actor_id=$2",
+    [f.world, actor],
+  );
+  for (let tick = 0; tick < 4 && decided < 2; tick++)
+    await play.tickNpcs(f.world);
+  expect(decided).toBe(2);
+});
+
 test("欲求のカウンタは手番ごとに減り、発生中は止まり、物品の消費で戻る", async () => {
   const { f, needId, self, item, consume, endTurn } = await needFixture();
   // 検索も手番の操作回数に数えるので、確認は1回の本人検索で済ませる。
@@ -34859,7 +34979,7 @@ test("欲求のカウンタは手番ごとに減り、発生中は止まり、�
     { lifetime: "本人の手番であと1回続く" },
   ]);
   expect(
-    (await access.botPlay.screen(f.world, f.actors[0]!, [])).own.profile,
+    (await access.botPlay.screen(f.world, f.actors[0]!, [])).own.states,
   ).toContain(
     "満腹で力がみなぎっている。（本人の手番であと1回続く。解除の条件: 本人が手番を2回終える。）",
   );

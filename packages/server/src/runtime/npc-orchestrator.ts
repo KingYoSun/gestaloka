@@ -820,23 +820,19 @@ export class NpcOrchestrator {
     wait: Wait | undefined,
     evidence: object,
   ) {
+    // 回復の用件は、相手を待つ間も1時間後に選び直す。
+    const at =
+      wait?.kind === "time"
+        ? wait.at
+        : row.recovery && wait?.kind === "contact"
+          ? new Date(+this.now() + 3_600_000).toISOString()
+          : undefined;
     await db.query(
       "UPDATE npc_task SET state=$2,wait=$3,next_at=$4,evidence=$5,version=version+1 WHERE id=$1",
-      [
-        row.id,
-        state,
-        wait ?? null,
-        wait?.kind === "time" ? wait.at : null,
-        evidence,
-      ],
+      [row.id, state, wait ?? null, at ?? null, evidence],
     );
-    if (state === "ready" || wait?.kind === "time")
-      await NpcOrchestrator.wake(
-        db,
-        row.world_id,
-        [row.actor_id],
-        wait?.kind === "time" ? wait.at : undefined,
-      );
+    if (state === "ready" || at)
+      await NpcOrchestrator.wake(db, row.world_id, [row.actor_id], at);
   }
 
   async taskCommand(
