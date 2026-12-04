@@ -666,12 +666,21 @@ export class WorldAccess {
         const at = row.recorded_at?.toISOString() ?? row.payload.transition?.at;
         return [{ id: row.chat_id, ...(at ? { at } : {}), lines }];
       });
+    const characters = await this.botPlay.sceneProfiles(id, actorId);
+    const icons = await this.players.characterIcons(
+      id,
+      characters.map((c) => c.actorId),
+    );
     return {
       name,
       scene: {
         id: first.scene_id,
         entries,
         before: beforePage,
+        characters: characters.map((c) => ({
+          ...c,
+          icon: icons.get(c.actorId) ?? null,
+        })),
       },
     };
   }

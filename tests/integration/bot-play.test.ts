@@ -26050,6 +26050,35 @@ test("観戦は公開した人物の進行中の記録だけを本人の視点�
     });
     await records(other!, { comment: "別の人物だけに聞こえた発言" });
     await records(actor!, { comment: "現在のシーンで見た発言" }, 50);
+    const changes: Change = {
+      nodes: [],
+      revisions: [],
+      edges: [],
+      endEdges: [],
+    };
+    for (const [source, text, extra] of [
+      [actor!, "赤い髪を短く切っている。", {}],
+      [other!, "口数が少ない。", {}],
+      [other!, "片足を引きずっている。", { text: "judged" }],
+    ] as const) {
+      const target = randomUUID();
+      changes.nodes.push({ id: target, kind: "script", text });
+      changes.edges.push({
+        id: randomUUID(),
+        kind: "status",
+        role: "content",
+        source,
+        target,
+        period: { from: 0 },
+        ...extra,
+      });
+    }
+    await f.store.commit(
+      await f.store.claim(f.graph, randomUUID()),
+      f.store.context(f.graph),
+      { commitId: randomUUID(), at: 0, changes },
+    );
+    await f.send(1, { command: "contact", targetId: actor });
     const keepAlive = vi.spyOn(access.botPlay, "keepAlive");
     const expire = vi.spyOn(access.botPlay, "expire");
 
@@ -26059,6 +26088,19 @@ test("観戦は公開した人物の進行中の記録だけを本人の視点�
     expect(response.headers["x-gestaloka-subject"]).toBe(viewer.id);
     const { name, scene } = SpectatingView.parse(response.json());
     expect(name).toBe("人物0");
+    expect(scene?.characters).toEqual([
+      expect.objectContaining({
+        actorId: actor,
+        name: "人物0",
+        profile: ["赤い髪を短く切っている。"],
+        states: [],
+      }),
+      expect.objectContaining({
+        actorId: other,
+        profile: ["口数が少ない。"],
+        states: ["片足を引きずっている。"],
+      }),
+    ]);
     expect(scene?.entries).toHaveLength(50);
     expect(scene?.before).toBeTruthy();
     const older = await observe(`${url()}&before=${scene!.before}`);
