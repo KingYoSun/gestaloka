@@ -265,7 +265,7 @@ export function PlayLayout({
   children,
   unreadNotices,
 }: {
-  left: ReactNode;
+  left?: ReactNode;
   right: ReactNode;
   actions: {
     label: string;
@@ -307,6 +307,7 @@ export function PlayLayout({
     >
       {(["left", "right"] as const).map((side) => {
         const isLeft = side === "left";
+        if (isLeft && !left) return null;
         const title = isLeft ? "プレイヤー情報" : "セッション情報";
         const Icon = isLeft ? PanelLeft : PanelRight;
         const hasUnread = isLeft && unreadNotices > 0;
@@ -347,13 +348,15 @@ export function PlayLayout({
           </Dialog.Root>
         );
       })}
-      <aside
-        className="play-aside"
-        data-side="left"
-        aria-label="プレイヤー情報"
-      >
-        {left}
-      </aside>
+      {left && (
+        <aside
+          className="play-aside"
+          data-side="left"
+          aria-label="プレイヤー情報"
+        >
+          {left}
+        </aside>
+      )}
       {children}
       <div className="play-actions">
         {actions.map(({ label, icon, badge, content }) => (
@@ -1108,6 +1111,57 @@ export function SessionPanel({
   );
   return (
     <>
+      <SessionPeople
+        people={people.map((person) => ({
+          ...person,
+          profile: profiles.get(person.actorId)?.profile ?? [],
+          states: profiles.get(person.actorId)?.states ?? [],
+        }))}
+        turn={turn}
+        turnStartedAt={turnStartedAt}
+      />
+      <h2>現在地</h2>
+      <div className="session-place">
+        <span>{screen.place ?? "現在地は未確定です"}</span>
+        {screen.place && (
+          <Dialog.Root>
+            <Dialog.Trigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="play-icon"
+                aria-label="隣接する場所"
+                title="隣接する場所"
+              >
+                <DiagramFlowHorizontal />
+              </Button>
+            </Dialog.Trigger>
+            <PanelDialog title="隣接する場所">
+              <TextList
+                items={screen.neighbors.map(({ label }) => ({ text: label }))}
+                empty="隣接する場所の記録がありません"
+              />
+            </PanelDialog>
+          </Dialog.Root>
+        )}
+      </div>
+    </>
+  );
+}
+
+// 観戦画面でも同じ一覧で、各人物のプロフィールと状態を開ける。
+export function SessionPeople({
+  people,
+  turn,
+  turnStartedAt,
+}: {
+  people: (Character & { profile: string[]; states: string[] })[];
+  turn?: string | null | undefined;
+  turnStartedAt?: string | undefined;
+}) {
+  return (
+    <>
       <h2>登場人物</h2>
       <Tooltip.Provider>
         <ol className="session-people">
@@ -1146,16 +1200,12 @@ export function SessionPanel({
                   <PanelDialog title={<CharacterBadge {...person} />}>
                     <h3>プロフィール</h3>
                     <TextList
-                      items={(profiles.get(person.actorId)?.profile ?? []).map(
-                        (text) => ({ text }),
-                      )}
+                      items={person.profile.map((text) => ({ text }))}
                       empty="閲覧できるプロフィールがありません"
                     />
                     <h3>状態</h3>
                     <TextList
-                      items={(profiles.get(person.actorId)?.states ?? []).map(
-                        folded,
-                      )}
+                      items={person.states.map(folded)}
                       empty="閲覧できる状態はありません"
                     />
                   </PanelDialog>
@@ -1176,32 +1226,6 @@ export function SessionPanel({
           })}
         </ol>
       </Tooltip.Provider>
-      <h2>現在地</h2>
-      <div className="session-place">
-        <span>{screen.place ?? "現在地は未確定です"}</span>
-        {screen.place && (
-          <Dialog.Root>
-            <Dialog.Trigger asChild>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                className="play-icon"
-                aria-label="隣接する場所"
-                title="隣接する場所"
-              >
-                <DiagramFlowHorizontal />
-              </Button>
-            </Dialog.Trigger>
-            <PanelDialog title="隣接する場所">
-              <TextList
-                items={screen.neighbors.map(({ label }) => ({ text: label }))}
-                empty="隣接する場所の記録がありません"
-              />
-            </PanelDialog>
-          </Dialog.Root>
-        )}
-      </div>
     </>
   );
 }

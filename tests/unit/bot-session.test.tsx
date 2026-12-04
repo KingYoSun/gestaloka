@@ -352,7 +352,7 @@ test("初期表示の再生を省き、最新ログが進むと選んだ音色�
   expect(saved.value).toBe("electro");
 });
 
-test("観戦画面で進行中のセッションの記録を前後に移動できる", async () => {
+test("観戦画面で進行中のセッションの記録を前後に移動し、同席者のプロフィールと状態を開ける", async () => {
   const ownerReads = vi.fn();
   server.use(
     http.get("*/api/worlds/:id/session", () => {
@@ -383,11 +383,32 @@ test("観戦画面で進行中のセッションの記録を前後に移動で�
               : [{ id: "3", lines: [{ text: "船が岸に着いた" }] }]),
           ],
           before: earlier ? null : "2",
+          characters: [
+            {
+              actorId: actor,
+              name: "観測者",
+              icon: null,
+              profile: [],
+              states: [],
+            },
+            {
+              actorId: peer,
+              name: "渡し守",
+              icon: null,
+              profile: ["川を渡す船頭"],
+              states: ["櫂を握っている"],
+            },
+          ],
         },
       });
     }),
   );
   show(watchPath);
+  await open("渡し守のプロフィール");
+  const profile = screen.getByRole("dialog");
+  within(profile).getByText("川を渡す船頭");
+  within(profile).getByText("櫂を握っている");
+  await open("閉じる");
   await screen.findByRole("heading", { name: "「観測者」の観戦" });
   await screen.findByText("渡し船が戻った");
   await open("効果音設定");
