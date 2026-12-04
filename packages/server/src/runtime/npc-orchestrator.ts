@@ -285,6 +285,7 @@ export class NpcOrchestrator {
       CREATE UNIQUE INDEX IF NOT EXISTS npc_task_pending_step ON npc_task_step(world_id,actor_id) WHERE outcome IS NULL;
       CREATE INDEX IF NOT EXISTS npc_task_steps ON npc_task_step(task_id,at DESC,id DESC);
       ALTER TABLE npc_task_step ADD COLUMN IF NOT EXISTS result jsonb, ADD COLUMN IF NOT EXISTS turn text;
+      CREATE INDEX IF NOT EXISTS npc_task_step_receipt ON npc_task_step(task_id,(result->>'state'),at DESC,id DESC) WHERE result ? 'applicationId';
       CREATE INDEX IF NOT EXISTS npc_task_step_observation ON npc_task_step(task_id,at DESC,id DESC)
         WHERE result ? 'observation' AND outcome->>'succeeded'='true';
       CREATE INDEX IF NOT EXISTS npc_task_step_recent ON npc_task_step(world_id,actor_id,at DESC,id DESC)
@@ -463,7 +464,7 @@ export class NpcOrchestrator {
       ) t
       UNION
       SELECT * FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND counterpart_id=ANY($3::uuid[])
-        AND id=ANY($4::uuid[]) AND (state IN ('ready','waiting') OR order_record IS NOT NULL)`,
+        AND id=ANY($4::uuid[]) AND (state IN ('ready','waiting','completed') OR order_record IS NOT NULL)`,
       [scope.world_id, scope.actor_id, peers, ids],
     );
     const matches = await matchConversationTasks(dialogue, rows);
@@ -550,6 +551,23 @@ export class NpcOrchestrator {
         { result, ...(due && { dueAt: due.toISOString() }) },
       ]),
     );
+  }
+
+  async receiptReferences(scope: NpcScope, taskIds: string[]) {
+    if (!taskIds.length) return [];
+    const { rows } = await this.pool.query<{ id: string }>(
+      `
+      SELECT hit.id FROM unnest($3::uuid[]) t(id)
+      CROSS JOIN (VALUES ('accepted'),('rejected')) AS decision(state)
+      CROSS JOIN LATERAL (
+        SELECT result->>'applicationId' AS id FROM npc_task_step s
+        WHERE s.world_id=$1 AND s.actor_id=$2 AND s.task_id=t.id
+          AND result ? 'applicationId' AND result->>'state'=decision.state
+        ORDER BY s.at DESC,s.id DESC LIMIT 1
+      ) hit`,
+      [scope.world_id, scope.actor_id, taskIds],
+    );
+    return rows.map(({ id }) => id);
   }
 
   async observations(scope: NpcScope, tasks: NpcTaskRow[]) {

@@ -77,7 +77,8 @@ Aの手番の上限時間は製品の定数（[ADR-112](adr/ADR-112-turn-limit.m
 | 利用場面4  | `integration/bot-play.test.ts`     | 周囲の検索は、同じ場所にいる相手が手にしている物を返し、保管先の中身は返さない                                         |
 | 利用場面5  | `integration/bot-play.test.ts`     | 新しい場所は接続元を指定して申請し、ダイスの成否と行き来の手がかりを残す                                               |
 | 利用場面6  | `integration/bot-play.test.ts`     | 探索と複数案の生成は日次SPを共有し、生成と素材消費は成功した案だけに一度適用する                                       |
-| 利用場面7  | `integration/bot-play.test.ts`     | 同席者への受領判断を挟み、拒否・承認後に元の手番へ戻す。借り手の破棄は貸し手の承認を求めない                           |
+| 利用場面7  | `integration/bot-play.test.ts`     | プレイヤーが申し出た受領は決着後に元の手番へ戻す。借り手の破棄は貸し手の承認を求めない                                 |
+| 利用場面7  | `integration/bot-play.test.ts`     | 手番を終える指定で担当NPCが開いた受領を同席者が明示的に拒否したら、その人に通常手番を渡す                              |
 | 利用場面7  | `integration/bot-play.test.ts`     | 登録した保管先と誰も登録していない場所には、その場にいるときだけ本人の判断で出し入れでき、拒否の理由に対象の名前が出る |
 | 利用場面8  | `integration/bot-play.test.ts`     | 公開交換は売り手の退出中も系列を照合し、最後の在庫と支払いを一度だけ移す                                               |
 | 利用場面9  | `integration/belongings.test.ts`   | 技能の習得・範囲変更・除去の前後で、当時の一覧と根拠を参照できる                                                       |
