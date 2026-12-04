@@ -3941,7 +3941,7 @@ export class BotPlay {
                 },
                 ...(recovery && {
                   recovery:
-                    "self.material.needsのactiveの欲求をほかの用件や帰宅より先に扱う。手持ちの品か現在地に備わるものを使うには、world_commandでapplyのdirectにconsume（idは品か現在地、onSelf:true）を入れる。売り物は先に取引する。その場で満たせなければ、本人の見聞とnearby.routesから行き先を選び、directのlocateで本人が向かう。同行の指示と移動制限を守る。同席者には必要に応じて事情を伝え、頼んだり席を外したりできる。進捗と完了はサーバーが確認する。手掛かりが尽きたら待機条件を添えて手番を渡す。",
+                    "self.material.needsのactiveの欲求をほかの用件や帰宅より先に扱う。手持ちの品、現在地に置かれた品、現在地に備わるものを使うには、world_commandでapplyのdirectにconsume（idは品か現在地、onSelf:true）を入れる。置かれた品は拾わずに食べられる。売り物は先に取引する。その場で満たせなければ、本人の見聞とnearby.routesから行き先を選び、directのlocateで本人が向かう。同行の指示と移動制限を守る。同席者には必要に応じて事情を伝え、頼んだり席を外したりできる。進捗と完了はサーバーが確認する。手掛かりが尽きたら待機条件を添えて手番を渡す。",
                 }),
                 ...(orderRequests.length && {
                   customerStatements: turnInput.customerStatements,
@@ -14813,7 +14813,8 @@ export class BotPlay {
           : [];
       const deployments = new Map<string, Locate>();
       const release: string[] = [];
-      const supplied = new Set<BelongingOp>();
+      const supplied = new Set<BelongingOp>(),
+        placed = new Set<BelongingOp>();
       for (const op of ops) {
         if (op.type === "locate" || op.type === "move")
           await context.assertMovable(
@@ -15043,7 +15044,17 @@ export class BotPlay {
                   : "物品・技能を持つ存在が未記録です。operationsのupdateで改められるのは物品と技能です。本人の呼称や状態の本文は、changesのrevisionsで改めてください",
               );
             }
-            await affect(id);
+            // 現在地に置かれた品を本人が食べるときは、拾うときと同じく本人か場所の登録者が判断する。
+            const place =
+              op.type === "consume" && op.onSelf
+                ? incoming.find((e) => !e.role)?.source
+                : undefined;
+            if (place && (await this.#places(context, actor)).includes(place))
+              placed.add(op);
+            if (placed.has(op) && (await storage(place!))) {
+              refs.add(id);
+              parties.add(actor);
+            } else await affect(id);
           }
         }
         plannedOps.push(op);
@@ -15062,7 +15073,7 @@ export class BotPlay {
         changes = plan.changes;
         changes.endEdges.push(...pickupEdges, ...release);
         at = plan.at;
-        // 本人が手に持つ物品を消費したときだけ、物品の効果を同じ確定に加える。
+        // 本人が手に持つ物品と、onSelf で消費した現在地に置かれた物品だけ、物品の効果を同じ確定に加える。
         // onSelf の消費は、本人に作用しなければ断り、物品を減らさない。
         const needs =
           input.command === "update" &&
@@ -15098,7 +15109,7 @@ export class BotPlay {
                     needs,
                     input.text,
                   )
-                : held?.source === actor
+                : held && (held.source === actor || placed.has(op))
                   ? (item.use ??
                     (await this.#itemUse(
                       derivedId(`use:${op.id}`),
@@ -15109,7 +15120,7 @@ export class BotPlay {
           if (op.onSelf && !(use && itemActs(use, needs)))
             reject(
               "ITEM_NO_EFFECT",
-              `${item?.kind === "existence" ? item.text : "その物品"}は本人に作用しないので、消費しませんでした。手に持っていない物は、手に取ってから消費してください`,
+              `${item?.kind === "existence" ? item.text : "その物品"}は本人に作用しないので、消費しませんでした。保管先や他の人が持つ物は、手に取るか今いる場所に置いてから消費してください`,
             );
           if (!use) continue;
           const rest = changes.revisions.find((node) => node.id === op.id);
