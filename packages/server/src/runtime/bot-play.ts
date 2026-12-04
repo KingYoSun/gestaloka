@@ -79,6 +79,7 @@ import {
   type WorldEdge,
   ReceiptResult,
   playActionMessage,
+  planOperations,
   stateNote,
 } from "@gestaloka/contracts";
 import {
@@ -17903,9 +17904,9 @@ export class BotPlay {
           // 同時に確定した物も参照できるよう、説明と所在の依存版は計画で読む。
           dependencies: [],
         };
-      const grants = action.plans.flatMap(({ operation }) =>
-        operation.type === "grant" ? [operation] : [],
-      );
+      const grants = action.plans
+        .flatMap(planOperations)
+        .filter((op) => op.type === "grant");
       if (grants.length) {
         const world = await this.world(worldId);
         const context = this.store.context(world.id, dependencies);
@@ -17924,7 +17925,7 @@ export class BotPlay {
       }
       const proposals = action.plans.map(({ operation, ...rest }) => ({
         ...rest,
-        operations: [operation],
+        operations: [operation].flat(),
       }));
       if (proposals.length === 1)
         return {
@@ -18440,14 +18441,9 @@ export class BotPlay {
       "plans" in submitted.action
         ? submitted.action.plans
         : [];
-    const skillRequest = skillDevelopment(
-      actor,
-      plans.map((p) => p.operation),
-    )
-      ? plans.every(
-          ({ operation }) =>
-            operation.type === "learn" && operation.person === actor,
-        )
+    const planOps = plans.flatMap(planOperations);
+    const skillRequest = skillDevelopment(actor, planOps)
+      ? planOps.every((op) => op.type === "learn" && op.person === actor)
       : null;
     await this.pool.query(
       "INSERT INTO bot_request(id,actor_id,world_id,hash,user_id,command,skill_request) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
@@ -18481,9 +18477,10 @@ export class BotPlay {
     }
     if (
       plans.some(
-        ({ text, operation }) =>
-          (operation.type === "create" || operation.type === "learn") &&
-          [...text].length > creationTextLimit,
+        (plan) =>
+          planOperations(plan).some(
+            (op) => op.type === "create" || op.type === "learn",
+          ) && [...plan.text].length > creationTextLimit,
       )
     )
       reject(

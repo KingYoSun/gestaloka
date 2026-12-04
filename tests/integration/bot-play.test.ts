@@ -11711,6 +11711,56 @@ test("独立した生成案は同じGM呼び出しでも、抽選した案ごと
   expect(f.calls).toHaveBeenCalledTimes(1);
 });
 
+test("一つの案に並べた物品は一回の判定で全部成立し、材料を一度だけ減らす", async () => {
+  const f = await fixture();
+  const actor = f.actors[0]!;
+  const seed = await f.apply([
+    { type: "create", holder: actor, label: "壊れた懐中時計", basis: "拾得" },
+  ]);
+  const watch = seed.changes.nodes.find((n) => n.kind === "existence")!.id;
+  f.calls.mockImplementation(async (id, role) => {
+    expect(role).toBe("world-creation-dice");
+    return answer(id, { ...sure, requiredMaterials: [{ id: watch }] });
+  });
+  const command = PlayerPlayCommand.parse({
+    requestId: randomUUID(),
+    command: "apply",
+    expectedSp: 1,
+    action: {
+      type: "generate",
+      plans: [
+        {
+          text: "懐中時計を分解して部品を取り出す",
+          materials: [{ id: watch }],
+          operation: [
+            {
+              type: "create",
+              label: "歯車",
+              count: 5,
+              holder: actor,
+              basis: "分解",
+            },
+            { type: "create", label: "ぜんまい", holder: actor, basis: "分解" },
+          ],
+        },
+      ],
+    },
+    dependencies: [],
+  });
+  await expect(
+    access.botCommand(f.people[0]!.id, f.world, command, actor),
+  ).resolves.toMatchObject({ spentSp: 1 });
+  expect(f.calls).toHaveBeenCalledTimes(1);
+  const items = (await readBelongings(f.store.context(f.graph), actor)).items;
+  expect(items.map(({ label, count }) => ({ label, count }))).toEqual(
+    expect.arrayContaining([
+      { label: "歯車", count: 5 },
+      { label: "ぜんまい", count: undefined },
+    ]),
+  );
+  expect(items.some((item) => item.id === watch)).toBe(false);
+});
+
 test("型付きの対人対抗は関係IDで状態を置き換え、期限と出目を保存する", async () => {
   const f = await fixture();
   await f.send(0, { command: "contact", targetId: f.actors[1] });

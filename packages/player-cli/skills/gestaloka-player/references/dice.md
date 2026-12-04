@@ -132,6 +132,42 @@ CLIの `status --scene <シーンID>` では、各行動の `result.thresholdRea
 }
 ```
 
+### 一つの品を分解して複数の品を作る
+
+分解して部品を取り出すなど、一つの行為で別々の品ができるときは、案の `operation` を配列にして `create` を並べる（1案に5件まで）。判定は案ごとに一回で、使うSPは1。成功すると並べた品が全部でき、`materials` の品は一度だけ減る。失敗すると何もできず、材料も減らない。別々の行為なら案を分ける。
+
+```json
+{
+  "command": "apply",
+  "expectedSp": 1,
+  "action": {
+    "type": "generate",
+    "plans": [
+      {
+        "text": "壊れた懐中時計を分解して部品を取り出す",
+        "materials": [{ "id": "懐中時計のID" }],
+        "operation": [
+          {
+            "type": "create",
+            "label": "歯車",
+            "count": 5,
+            "holder": "本人のID",
+            "basis": "懐中時計を分解して取り出した"
+          },
+          {
+            "type": "create",
+            "label": "ぜんまい",
+            "holder": "本人のID",
+            "basis": "懐中時計を分解して取り出した"
+          }
+        ]
+      }
+    ]
+  },
+  "dependencies": []
+}
+```
+
 ### 持ち物の個数を増やす
 
 `apply` の `increase-count` に物品IDと増加後の合計個数を指定する。新しい物を得る申請として判定する。消費する品を減らすときは `direct.operations` の `consume` を使う。
