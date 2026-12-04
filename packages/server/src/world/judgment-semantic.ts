@@ -9,7 +9,7 @@ const segments = new Intl.Segmenter("ja", { granularity: "sentence" });
 let planes: Int8Array | undefined;
 
 // Fixed random hyperplanes. The index partition includes the encoder revision.
-function signature(vector: number[]) {
+export function signature(vector: number[]) {
   if (!planes) {
     let seed = 0x584;
     planes = Int8Array.from({ length: tables.length * bits * dim }, () => {
@@ -50,7 +50,7 @@ export function judgmentEdgeFilter(kind: JudgmentEdgeKind, edge: string) {
        (${edge}.role IS NULL AND (${edge}.data CONTAINS '"role":"content"'
          OR ${edge}.data CONTAINS '"role":"about"')))`;
 }
-async function embed(config: Config, inputs: string[]) {
+export async function embed(config: Config, inputs: string[]) {
   const res = await fetch(config.url, {
     method: "POST",
     headers: { "content-type": "application/json" },

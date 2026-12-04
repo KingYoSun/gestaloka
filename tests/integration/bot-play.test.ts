@@ -28577,6 +28577,79 @@ test("サーバー担当NPCが同じ照会を選び続けても、1手番の操�
   ).toHaveLength(callsLimit);
 });
 
+test("同じ依頼人の複数用件を発言順に選び、製作後に次の用件を選ぶ", async () => {
+  const f = await serverNpcScene();
+  const db = isolated.databases.postgres;
+  const work = access.botPlay.npcWork;
+  const scope = { world_id: f.world, actor_id: f.npc };
+  const craft = randomUUID(),
+    pay = randomUUID();
+  await db.query(
+    `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,counterpart_id)
+     VALUES ($1,$3,$4,'work','ready','祭りの旗','引き渡す',$5),
+            ($2,$3,$4,'work','ready','運賃','精算する',$5)`,
+    [craft, pay, f.world, f.npc, f.peer],
+  );
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      operation: "communicate",
+      args: {
+        mode: "voice",
+        text: "ご用件をどうぞ。",
+        endOnSuccess: true,
+        passTurnTo: f.peer,
+      },
+    }),
+  );
+  await access.botPlay.tickNpcs(f.world);
+  const text = "祭りの旗に着手してから、運賃もお願いします。";
+  await giveTurn(f, 0);
+  await f.send(0, { command: "say", text });
+  await giveTurn(f, 1);
+  let material;
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    material = JSON.parse(String(messages[1]!.content));
+    return answer(id, {
+      operation: "communicate",
+      args: {
+        mode: "voice",
+        text: "布を広げましょう。",
+        endOnSuccess: true,
+        passTurnTo: f.peer,
+      },
+    });
+  });
+  await access.botPlay.tickNpcs(f.world);
+  expect(material).toMatchObject({
+    sessionLog: expect.arrayContaining([
+      expect.objectContaining({ speaker: f.peer, text }),
+    ]),
+    tasks: { selected: { id: craft } },
+    availableOperations: expect.arrayContaining([
+      expect.objectContaining({ name: "world_command" }),
+    ]),
+  });
+  await db.query("UPDATE npc_task SET order_record=$2 WHERE id=$1", [
+    craft,
+    { production: { itemId: randomUUID(), requestId: randomUUID() } },
+  ]);
+  const dialogue = [
+    { speaker: f.peer, text },
+    { speaker: f.peer, text: "その件です。" },
+  ];
+  expect((await work.conversationTask(scope, dialogue))?.id).toBe(pay);
+  await db.query("UPDATE npc_task SET order_record=$2 WHERE id=$1", [
+    craft,
+    { production: { requestId: randomUUID(), outcome: "pending" } },
+  ]);
+  expect((await work.conversationTask(scope, dialogue))?.id).toBe(pay);
+  expect(
+    await work.conversationTask(scope, [
+      { speaker: f.peer, text: "別件です。" },
+    ]),
+  ).toBeUndefined();
+});
+
 test("担当NPCは用件について聞いた答えを、訂正と別の会話を経ても単独の判断に引き継ぐ", async () => {
   const f = await serverNpcScene(false, 3);
   const play = access.botPlay;

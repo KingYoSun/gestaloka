@@ -83,6 +83,7 @@ try {
     undefined,
     async () => {
       await Promise.all([
+        play.npcWork.indexMemory().catch(console.error),
         excerpts.tick().catch(console.error),
         operatorWebhook && operatorToken
           ? play.npcWork

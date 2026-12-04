@@ -38,6 +38,7 @@ import { ModelCallInProgress, ResponseFormatError } from "../llm/budget.js";
 import { npcWait } from "../llm/client.js";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { recallNpcMemory } from "./npc-memory-search.js";
 import type pg from "pg";
 import { z } from "zod";
 import {
@@ -2799,14 +2800,12 @@ export class BotPlay {
       if (received) return;
     }
     const context = this.store.context(world.id);
-    const selected = current?.data.receiving
+    let selected = current?.data.receiving
       ? undefined
       : await this.npcWork.ready(
           claim,
           await hasActiveNeed(this.pool, context, world_id, actor_id),
         );
-    const recovery = selected?.recovery;
-    const priority = recovery || !!selected?.demanded_at;
     const peers =
       current?.data.members.filter(
         (m) => m.actorId !== actor_id && !m.instant,
@@ -2820,6 +2819,67 @@ export class BotPlay {
           [world_id, peers.map((m) => m.actorId)],
         )
       ).rowCount;
+    const member = current?.data.members.find((m) => m.actorId === actor_id);
+    const conversation =
+      external &&
+      member &&
+      !current?.data.receiving &&
+      !selected?.recovery &&
+      !selected?.demanded_at
+        ? await this.history(
+            world_id,
+            actor_id,
+            member.sceneId,
+            this.pool,
+            member.sceneId === actor_id
+              ? (npc.profile_chat_id ?? undefined)
+              : undefined,
+            false,
+            { checkpoint: member.lastServerTurn?.recordId },
+          )
+        : undefined;
+    const seenSpeech = new Set<string>();
+    const sessionLog =
+      conversation?.entries
+        .slice(-historyLimit)
+        .filter((row) => row.sourceSession === current?.id)
+        .flatMap(
+          (row) =>
+            (row.payload.entries as Entry[] | undefined)?.flatMap(
+              (entry, i) => {
+                const result = entry.result as
+                  | {
+                      state?: string;
+                      instantNpcs?: unknown[];
+                      commitId?: string;
+                    }
+                  | undefined;
+                if (
+                  !entryVisible(entry, actor_id) ||
+                  entry.applicationId ||
+                  result?.state !== "accepted" ||
+                  !Array.isArray(result.instantNpcs)
+                )
+                  return [];
+                const ref = row.id + "." + (i + 1);
+                const key = result.commitId ?? ref;
+                if (seenSpeech.has(key)) return [];
+                seenSpeech.add(key);
+                return [{ speaker: entry.actorId, text: entry.input, ref }];
+              },
+            ) ?? [],
+        )
+        .slice(-8) ?? [];
+    const incoming = sessionLog.filter((line) =>
+      peers.some((peer) => peer.actorId === line.speaker),
+    );
+    if (incoming.length) {
+      const subject = await this.npcWork.conversationTask(claim, incoming);
+      // A conversation without an identified subject must not book the operation against an unrelated task.
+      selected = subject ?? (selected?.counterpart_id ? undefined : selected);
+    }
+    const recovery = selected?.recovery;
+    const priority = recovery || !!selected?.demanded_at;
     const solo = !external && !peers.length;
     const orchestration: NpcWork = {
       claim: {
@@ -2998,17 +3058,19 @@ export class BotPlay {
             (m) => m.actorId === npc.actor_id,
           )!;
           const scene = member.sceneId;
-          const history = await this.history(
-            npc.world_id,
-            npc.actor_id,
-            scene,
-            this.pool,
-            scene === npc.actor_id
-              ? (npc.profile_chat_id ?? undefined)
-              : undefined,
-            false,
-            { checkpoint: member.lastServerTurn?.recordId },
-          );
+          const history =
+            conversation ??
+            (await this.history(
+              npc.world_id,
+              npc.actor_id,
+              scene,
+              this.pool,
+              scene === npc.actor_id
+                ? (npc.profile_chat_id ?? undefined)
+                : undefined,
+              false,
+              { checkpoint: member.lastServerTurn?.recordId },
+            ));
           const origin =
             npc.profile_chat_id == null &&
             history.sceneId !== npc.actor_id &&
@@ -3241,11 +3303,9 @@ export class BotPlay {
               ).rows
             : [];
           const recentOrders = await this.npcWork.customerOrders(claim, buyers);
-          const orders =
-            selected?.order_record &&
-            !recentOrders.some((t) => t.id === selected.id)
-              ? [selected, ...recentOrders]
-              : recentOrders;
+          const orders = selected?.order_record
+            ? [selected, ...recentOrders.filter((t) => t.id !== selected.id)]
+            : recentOrders;
           const observed: { recordId: string; entries?: Entry[] }[] =
             sinceLastTurn?.observed ??
             (!member.lastServerTurn
@@ -3497,6 +3557,13 @@ export class BotPlay {
             ],
             8,
           );
+          const semantic = await recallNpcMemory(
+            this.pool,
+            claim,
+            [incoming.at(-1)?.text, selected?.purpose].filter(
+              (s): s is string => !!s,
+            ),
+          );
           // 手番ごとに変わらない項目。入力の先頭に置き、その末尾までをモデル側で使い回す。
           const fixed = {
             workSchema: promptSchema(NpcUpdates),
@@ -3531,7 +3598,9 @@ export class BotPlay {
                   ? 'tasks.selectedは裁定で引き受けた用件です。本人の知識と性格から、この用件を進める操作をavailableOperationsから選び、JSONのoperationとargsに入れます。必要な発言や報告もできます。work.taskには{action:"progress",taskId,expectedVersion,note,state}を返します。IDと版はtasks.selectedから取り、noteにはこの一手で行う内容を書きます。続けられるならready、完了条件を満たす一手ならcompleted、進められないならwaitingとwaitを返します。'
                   : errand
                     ? 'あなたは一人の担当人物で、いまは同席者のいない場で、引き受けた用件を進めています。tasks.selectedがこの手番で進める用件です。purposeが用件、termsが条件、completionが完了の基準で、directiveとevidenceにはこれまでの指示と経過が入ります。tasks.selected.heard は相手から受け取った答えです。指示で確認するよう求められた各条件を、heardと照らします。既に具体的に答えが届いている条件を一から聞き直すと、用件は進みません。答えのない部分と仮に決まっている部分を分け、今の条件で着手できる作業を選びます。本人の性格と知っていることから、この用件を実際に進める操作をavailableOperationsから一つ選びます。調べる、作る、移動する、メモを送る、相手に接触するなどの操作はworld_commandで行います。同席者がいなければ発言は届きません。その場で見かけた人と話すには、call_outで呼び込んでから話します。予告や心づもりは用件を進めません。他人の意図や世界の裁定を代作しません。選んだ操作でこの用件がどうなるかを、必ずwork.taskに{action:"progress"}で記帳します。taskIdとexpectedVersionにはtasks.selectedのidとversionを入れ、noteには今回実際に行ったことと分かったことを書きます。続きを自分で進められるならstateはready。待つならstateはwaitingです。相手と会えば返答や判断を確かめられる用件は、waitにcontactとその相手のIDを指定すると再会時に再開します。今ここで接触できる相手の候補に、その人物がいなくても指定できます。時刻待ちはtime、ほかに待つ条件はmanualのreasonに書きます。完了の基準を満たしたらcompleted。自分で決められないことは{action:"consult"}で運営に相談します。いま進められる操作がなければpass_turnを選び、待機・完了・相談のどれかを記帳します。tasks.itemsはほかの未完了の用件で、この手番では進めません。操作の成功後、結果を見て自分で続けるならendOnSuccessはfalse、手番を終えるならtrue。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":引数,"work":{"task":記帳}} のJSONだけ。'
-                    : 'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":{},"work":{"remember":{"heard":[{"ref":"履歴ID.発言番号","text":"聞いた内容"}]}}} の形のJSONだけ。workは必要なときだけ入れます。',
+                    : sessionLog.length && selected && !pending
+                      ? '本人の目的・性格と知っていることに沿って、sessionLogの依頼とtasks.selectedを扱います。この用件の注文・進捗・受領を根拠に、今できる操作をavailableOperationsから一つ選びます。できなければ必要な条件を相手に伝えます。依頼人の受領は本人が判断します。commandRestrictionsとcompanionに従い、結果を見て続きを行うならendOnSuccessをfalseにします。出力は {"operation":"操作名","args":{},"work":記帳} のJSONだけ。workは必要なときに添えます。'
+                      : 'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":{},"work":{"remember":{"heard":[{"ref":"履歴ID.発言番号","text":"聞いた内容"}]}}} の形のJSONだけ。workは必要なときだけ入れます。',
             },
             {
               role: "user",
@@ -3617,7 +3686,7 @@ export class BotPlay {
                       ? "再会して報告する用件です。調査を終えて相手を待つなら、pass_turnに報告先との接触待ちを添え、work.task.noteに分かったこととその根拠を記します。進捗は本人の記憶にも残ります。"
                       : undefined
                     : !status.receiving && !errand
-                      ? "後で調べて相手に知らせると引き受けた発言には、最上位のwork.taskにaction:create、kind:work、purpose（調査すること）、completion（結果を本人に伝えること）、counterpartIdとproof:{kind:report,toId:報告先のID}を添える。受諾時はwaitを省き、次の作業手番で着手する。その場で答えた質問や未受諾の相談には作らない。同じ用件は進捗を記す。taskStatementsがないときはwork.remember.heardを使わない。" +
+                      ? "本人の目的と現在の依頼を踏まえ、今できることは操作で進め、難しければ必要な条件を相手に伝える。別件の決着を今回の決着として扱わない。調査を引き受けた発言には、最上位のwork.taskにaction:create、kind:work、purpose（調査すること）、completion（結果を本人に伝えること）、counterpartIdとproof:{kind:report,toId:報告先のID}を添える。受諾時はwaitを省き、次の作業手番で着手する。その場で答えた質問や未受諾の相談には作らない。同じ用件は進捗を記す。taskStatementsがないときはwork.remember.heardを使わない。" +
                         (selected?.proof?.kind === "report" &&
                         peers.includes(selected.proof.toId)
                           ? '報告先が同席しています。privateMemoryやtasks.selected.evidence.noteに調査結果があれば、その見立てと根拠を使えます。結果を伝える発言と同じ応答に "work":{"task":{"action":"progress","taskId":"用件ID","expectedVersion":1,"note":"伝えた結果","state":"completed"}} を添え、選んだ用件のIDと版を使います。'
@@ -3641,9 +3710,14 @@ export class BotPlay {
                 ...(orders.length && { orders: orderFacts }),
                 privateMemory: {
                   ...memoryContext,
-                  items: memoryContext.items.filter(
-                    (entry) => entry.id !== taskMemory?.id,
-                  ),
+                  items: [
+                    ...new Map(
+                      [...memoryContext.items, ...semantic].map((entry) => [
+                        entry.id,
+                        entry,
+                      ]),
+                    ).values(),
+                  ].filter((entry) => entry.id !== taskMemory?.id),
                 },
                 ...(taskMemory?.notes.length && {
                   taskMemory: taskMemory.notes,
@@ -3654,6 +3728,7 @@ export class BotPlay {
                     speakerId: customerId,
                   })),
                 }),
+                ...(sessionLog.length && { sessionLog }),
                 availableOperations: operations.availableOperations,
               }),
             },
@@ -7264,7 +7339,7 @@ export class BotPlay {
     if (!valid) reject("SCENE_NOT_FOUND", "本人のプレイ履歴を指定してください");
     const entries = (
       await db.query(
-        `SELECT c.id,c.payload${withClock ? ',c.recorded_at AS "recordedAt"' : ""} FROM bot_record r JOIN bot_chat c ON c.id=r.chat_id
+        `SELECT c.id,c.payload${npcWindow ? ',c.session_id AS "sourceSession"' : ""}${withClock ? ',c.recorded_at AS "recordedAt"' : ""} FROM bot_record r JOIN bot_chat c ON c.id=r.chat_id
        WHERE r.scene_id=$1 AND r.actor_id=$2 AND r.chat_id > $3::bigint
        ${
          npcWindow
