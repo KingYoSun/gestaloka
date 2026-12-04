@@ -53,6 +53,11 @@ test("同じ結果と同じ記録の発言だけ参照に置き換える", () =>
     { ref: "12.1", speaker: "keeper", text: "門は閉じています" },
     { ref: "10.1", speaker: "guest", text: "前の発言の訂正です" },
   ];
+  const requests = log.map(({ ref, speaker, text }) => ({
+    ref,
+    customerId: speaker,
+    text,
+  }));
   const entry = { actorId: "guest", input: "門は閉じています", result: null };
   const delta = {
     observed: [
@@ -69,6 +74,7 @@ test("同じ結果と同じ記録の発言だけ参照に置き換える", () =>
     log,
     [{ id: "10", payload: { entries: [entry, entry] } }],
     delta,
+    requests,
   );
   expect(result.recentWork).toEqual([
     work[0],
@@ -88,8 +94,16 @@ test("同じ結果と同じ記録の発言だけ参照に置き換える", () =>
     log[3],
   ]);
   expect(result.reusedInput).toContain("1始まり");
+  expect(result.customerStatements).toEqual([
+    { ref: "10.2", customerId: "guest" },
+    { ref: "11.1", customerId: "guest" },
+    requests[2],
+    requests[3],
+  ]);
+  expect(result.customerStatementReadme).toContain("1始まり");
   expect(work[2]?.result?.resultAudience).toEqual(viewer);
   expect(log[0]?.text).toBe(entry.input);
+  expect(requests[0]?.text).toBe(entry.input);
 });
 
 test("長い手番差分の発言・結果と順序を保ち、内部属性だけを落とす", () => {

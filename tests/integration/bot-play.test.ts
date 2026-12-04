@@ -30129,6 +30129,8 @@ test("担当NPCは用件について聞いた答えを、訂正と別の会話�
     f.calls.mockImplementationOnce(async (id, _role, messages) => {
       const input = JSON.parse(String(messages[1]!.content));
       const statement = input.taskStatements.at(-1);
+      expect(JSON.stringify(input.workSchema)).toContain('"heard":');
+      expect(input.workRules).toContain("work.remember.heard");
       expect(statement.speakerId).toBe(f.peer);
       return answer(id, {
         operation: "communicate",
@@ -30148,8 +30150,14 @@ test("担当NPCは用件について聞いた答えを、訂正と別の会話�
     });
     await play.tickNpcs(f.world);
   };
-  f.calls.mockImplementationOnce(async (id) =>
-    answer(id, {
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const input = JSON.parse(String(messages[1]!.content));
+    expect(input.tasks.selected.id).toBe(task);
+    expect(input.taskStatements).toBeUndefined();
+    expect(messages[0]!.content).not.toContain('"heard":');
+    expect(JSON.stringify(input.workSchema)).not.toContain('"heard":');
+    expect(input.workRules).not.toContain("work.remember.heard");
+    return answer(id, {
       operation: "communicate",
       args: {
         mode: "voice",
@@ -30157,8 +30165,8 @@ test("担当NPCは用件について聞いた答えを、訂正と別の会話�
         endOnSuccess: true,
         passTurnTo: f.peer,
       },
-    }),
-  );
+    });
+  });
   await play.tickNpcs(f.world);
   await remember("支点具は8本。氷壁の高さは未測定です。", [
     "支点具は8本",
@@ -31188,8 +31196,29 @@ test("同じ手番に届いた二人の注文を一度の返事で受け、そ�
   }
   await giveTurn(f, 1);
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
-    const statements = JSON.parse(String(messages[1]!.content))
-      .customerStatements as { ref: string; customerId: string }[];
+    const input = JSON.parse(String(messages[1]!.content));
+    const statements = input.customerStatements as {
+      ref: string;
+      customerId: string;
+    }[];
+    expect(input.customerStatementReadme).toContain("1始まり");
+    for (const [customerId, text] of [
+      [peer, "木の匙を一本お願い。"],
+      [other, "私には布の袋を。"],
+    ]) {
+      const statement = statements.find(
+        (item) => item.customerId === customerId,
+      )!;
+      expect(statement).not.toHaveProperty("text");
+      const [recordId, position] = statement.ref.split(".");
+      const observed = input.sinceLastTurn.observed.find(
+        (row: { recordId: string }) => row.recordId === recordId,
+      );
+      expect(observed.entries[Number(position) - 1]).toMatchObject({
+        actorId: customerId,
+        input: text,
+      });
+    }
     const order = (customer: string, itemLabel: string) => ({
       requestRef: statements.find((s) => s.customerId === customer)!.ref,
       itemLabel,
@@ -31210,9 +31239,9 @@ test("同じ手番に届いた二人の注文を一度の返事で受け、そ�
   await play.tickNpcs(f.world);
   const accepted = await orders();
   expect(accepted).toHaveLength(2);
-  for (const [customer, label] of [
-    [peer, "木の匙"],
-    [other, "布の袋"],
+  for (const [customer, label, text] of [
+    [peer, "木の匙", "木の匙を一本お願い。"],
+    [other, "布の袋", "私には布の袋を。"],
   ] as const)
     expect(accepted).toContainEqual(
       expect.objectContaining({
@@ -31220,7 +31249,7 @@ test("同じ手番に届いた二人の注文を一度の返事で受け、そ�
         state: "ready",
         proof: expect.objectContaining({ label, toId: customer }),
         order_record: expect.objectContaining({
-          request: expect.objectContaining({ customerId: customer }),
+          request: expect.objectContaining({ customerId: customer, text }),
         }),
       }),
     );

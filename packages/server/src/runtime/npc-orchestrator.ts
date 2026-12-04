@@ -125,11 +125,13 @@ const npcUpdates = z.strictObject({
   task: NpcTaskChoice.optional(),
   remember: NpcMemoryChoice.optional(),
 });
-export const NpcUpdates = npcUpdates.extend({
+export const NpcUpdatesWithoutTaskSpeech = npcUpdates.extend({
   taskRef: z
     .string()
     .regex(/^\d+\.\d+$/)
     .optional(),
+});
+export const NpcUpdates = NpcUpdatesWithoutTaskSpeech.extend({
   remember: z.union([NpcMemoryChoice, TaskMemoryChoice]).optional(),
 });
 export type NpcWork = {
