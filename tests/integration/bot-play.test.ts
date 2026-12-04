@@ -849,6 +849,188 @@ test.each(["完結", "解消", "一部回復", "辞退"])(
   },
 );
 
+test.each(["一部が却下", "全員が却下"])(
+  "1回の状態申請で複数人に状態を付け、承認した人だけに確定する（%s）",
+  async (kind) => {
+    const f = await fixture(4);
+    const [actor, ...targets] = f.actors as [string, ...string[]];
+    for (const i of [1, 2, 3]) {
+      if (i > 1) await f.move(i, f.place);
+      await f.send(i, { command: "contact", targetId: actor });
+    }
+    await giveTurn(f, 0);
+    const light = (id: string) => `${id}の肩に小さな光が灯っている。`;
+    const performed = "祝福を唱え、そばの三人に光を分けた。";
+    f.calls.mockClear();
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      expect(role).toBe("world-creation-dice");
+      const packet = JSON.parse(messages[1]!.content);
+      expect(packet.stateTarget).toEqual(targets);
+      for (const target of targets)
+        expect(
+          packet.nodes.some(
+            (row: { node: { id: string } }) => row.node.id === target,
+          ),
+        ).toBe(true);
+      return answer(id, {
+        ...sure,
+        performed,
+        ops: targets.map((target) => ({
+          op: "describe",
+          target,
+          text: light(target),
+        })),
+      });
+    });
+    const request = {
+      command: "apply",
+      requestId: randomUUID(),
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "state",
+        targetId: targets,
+        text: "祝福を使う",
+        description: "光が灯っている",
+      },
+    };
+    const offered = await f.send(0, request);
+    expect(offered).toMatchObject({ state: "receiving", spentSp: 1 });
+    const declined = kind === "全員が却下" ? targets : [targets[1]!];
+    for (const [i, target] of targets.entries())
+      await f.send(i + 1, {
+        command: "receive",
+        applicationId: request.requestId,
+        accept: !declined.includes(target),
+      });
+    const outcome = kind === "全員が却下" ? "rejected" : "accepted";
+    const result = await f.send(0, request);
+    expect(result).toMatchObject({
+      state: outcome,
+      receiptResult: { outcome },
+      spentSp: 1,
+    });
+    expect(f.calls).toHaveBeenCalledTimes(1);
+    const context = f.store.context(f.graph);
+    const event = derivedId(request.requestId + ":experience");
+    for (const target of targets) {
+      const { own } = await access.botPlay.screen(f.world, target, []);
+      const approved = !declined.includes(target);
+      expect(own.states.includes(light(target))).toBe(approved);
+      const seen = await context.relations(target, "see", "out", Date.now());
+      expect(seen.some((edge) => edge.target === event)).toBe(approved);
+    }
+    if (outcome === "accepted") {
+      const { message } = result.receiptResult as { message: string };
+      const note = `${(await context.node(targets[1]!))!.text}は受け取らなかった。`;
+      expect(message).toContain("承認した人だけに反映");
+      expect(message).not.toContain(light(targets[1]!));
+      expect(message).toContain(note);
+      expect((await context.node(event))?.text).toBe(`${performed}
+${note}`);
+    } else expect(await context.node(event)).toBeUndefined();
+  },
+);
+
+test("1回の申請で複数人の状態を終え、却下した人の状態は残す", async () => {
+  const f = await fixture(3);
+  const [actor, ...targets] = f.actors as [string, ...string[]];
+  const wounds = targets.map(() => randomUUID());
+  const setup = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, setup),
+    f.store.context(f.graph),
+    {
+      commitId: setup,
+      at: 0,
+      changes: {
+        nodes: wounds.map((id) => ({
+          id: derivedId(`${id}:text`),
+          kind: "script" as const,
+          text: "腕に浅い傷がある。",
+        })),
+        edges: wounds.map((id, i) => ({
+          id,
+          kind: "status" as const,
+          role: "content",
+          source: targets[i]!,
+          target: derivedId(`${id}:text`),
+          period: { from: 0 },
+        })),
+        revisions: [],
+        endEdges: [],
+      },
+    },
+  );
+  for (const i of [1, 2]) {
+    if (i > 1) await f.move(i, f.place);
+    await f.send(i, { command: "contact", targetId: actor });
+  }
+  await giveTurn(f, 0);
+  const action = {
+    type: "state",
+    operation: "end",
+    targetId: targets,
+    text: "二人の傷を癒やす",
+    endStateIds: wounds,
+  };
+  // 置き換え・付着・乗り物の申請と、6人以上の指定は受け付けない。
+  for (const invalid of [
+    {
+      type: "state",
+      targetId: targets,
+      text: "傷を縫い直す",
+      description: "傷が縫われている",
+      stateId: wounds[0],
+    },
+    { ...action, targetId: Array.from({ length: 6 }, () => randomUUID()) },
+  ])
+    expect(
+      PlayerPlayCommand.safeParse({
+        command: "apply",
+        requestId: randomUUID(),
+        expectedSp: 1,
+        dependencies: [],
+        action: invalid,
+      }).success,
+    ).toBe(false);
+  f.calls.mockClear();
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-creation-dice");
+    expect(JSON.parse(messages[1]!.content)).toMatchObject({
+      targetId: targets,
+      self: false,
+      states: wounds.map((relationId, i) => ({
+        relationId,
+        targetId: targets[i],
+      })),
+    });
+    return answer(id, sure);
+  });
+  const request = {
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: [],
+    action,
+  };
+  expect(await f.send(0, request)).toMatchObject({ state: "receiving" });
+  await f.send(1, {
+    command: "receive",
+    applicationId: request.requestId,
+    accept: true,
+  });
+  await f.send(2, {
+    command: "receive",
+    applicationId: request.requestId,
+    accept: false,
+  });
+  expect(await f.send(0, request)).toMatchObject({ state: "accepted" });
+  const context = f.store.context(f.graph);
+  expect((await context.edge(wounds[0]!))?.period.until).toBeDefined();
+  expect((await context.edge(wounds[1]!))?.period.until).toBeUndefined();
+});
+
 const answer = (id: string, content: unknown) => ({
   id,
   model: "fixture",

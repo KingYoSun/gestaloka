@@ -4020,8 +4020,8 @@ export interface paths {
                         } | {
                             /** @enum {string} */
                             type: "state";
-                            /** Format: uuid */
-                            targetId: string;
+                            /** @description 状態を付ける・終える対象。同じ場所の複数人に一度に作用するときは配列に並べる。判定は1回で、成功すると承認した人それぞれに反映する */
+                            targetId: string | string[];
                             text: string;
                             description: string;
                             /** Format: uuid */
@@ -4045,8 +4045,8 @@ export interface paths {
                             type: "state";
                             /** @enum {string} */
                             operation: "end";
-                            /** Format: uuid */
-                            targetId: string;
+                            /** @description 状態を付ける・終える対象。同じ場所の複数人に一度に作用するときは配列に並べる。判定は1回で、成功すると承認した人それぞれに反映する */
+                            targetId: string | string[];
                             text: string;
                             endStateIds: string[];
                             description?: string;
@@ -5314,8 +5314,8 @@ export interface paths {
                         } | {
                             /** @enum {string} */
                             type: "state";
-                            /** Format: uuid */
-                            targetId: string;
+                            /** @description 状態を付ける・終える対象。同じ場所の複数人に一度に作用するときは配列に並べる。判定は1回で、成功すると承認した人それぞれに反映する */
+                            targetId: string | string[];
                             text: string;
                             description: string;
                             /** Format: uuid */
@@ -5339,8 +5339,8 @@ export interface paths {
                             type: "state";
                             /** @enum {string} */
                             operation: "end";
-                            /** Format: uuid */
-                            targetId: string;
+                            /** @description 状態を付ける・終える対象。同じ場所の複数人に一度に作用するときは配列に並べる。判定は1回で、成功すると承認した人それぞれに反映する */
+                            targetId: string | string[];
                             text: string;
                             endStateIds: string[];
                             description?: string;

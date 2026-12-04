@@ -87,6 +87,7 @@ import {
   ReceiptResult,
   playActionMessage,
   planOperations,
+  stateTargets,
   stateNote,
 } from "@gestaloka/contracts";
 import {
@@ -403,7 +404,7 @@ type Input = (
     }
 ) & {
   summonItemId?: string;
-  endStateTargetId?: string;
+  endStateTargets?: string[];
   treatmentTargetId?: string;
   observe?: ObservationApplication;
   recordObservationId?: string;
@@ -819,6 +820,8 @@ export type Session = {
       locates?: Locate[];
       mixedMoves?: Locate[];
       declined?: string[];
+      // 状態の申請では、却下した人の分だけを除いて確定する。
+      perRecipient?: true;
       parallel?: { departAloneOnTimeout: boolean };
       vehicleControl?: VehicleApplication;
       // 受領されたら、このNPCを申請者のcompanionにする。
@@ -953,6 +956,64 @@ function receivedAction({
     )
   )
     return changes.nodes.find((node) => node.id === event)?.text;
+}
+
+// 状態の申請で受領を却下した人に向けた、状態の付与・終了と出来事の記録を除く。
+// GMの出来事の文は全員を名指しするので、受け取らなかった人を書き足す。
+async function withoutDeclined(
+  context: WorldContext,
+  changes: Change,
+  declined: readonly string[],
+): Promise<Change> {
+  const out = new Set(declined);
+  const person = (edge: WorldEdge) =>
+    edge.kind === "effect" ? edge.target : edge.source;
+  const dropped = new Set<string>();
+  for (const edge of changes.edges)
+    if (edge.kind === "status" && out.has(edge.source))
+      dropped.add(edge.target);
+  const ended = await Promise.all(
+    changes.endEdges.map((id) => context.edge(id)),
+  );
+  for (const edge of ended)
+    if (edge?.kind === "status" && out.has(edge.source))
+      dropped.add(edge.target);
+  const keep = (edge: WorldEdge | undefined) =>
+    !edge ||
+    !(
+      ((edge.kind === "status" ||
+        edge.kind === "effect" ||
+        edge.kind === "see") &&
+        out.has(person(edge))) ||
+      dropped.has(edge.source) ||
+      dropped.has(edge.target)
+    );
+  const event = changes.edges.find(
+    (edge) => edge.kind === "happen" && edge.text === actionExperience,
+  )?.target;
+  const names = (
+    await Promise.all(
+      declined.map(async (id) => (await context.node(id))?.text),
+    )
+  ).join("・");
+  return {
+    nodes: changes.nodes.flatMap((node) =>
+      dropped.has(node.id)
+        ? []
+        : node.id === event
+          ? [
+              {
+                ...node,
+                text: `${node.text}
+${names}は受け取らなかった。`,
+              },
+            ]
+          : [node],
+    ),
+    revisions: changes.revisions.filter((node) => !dropped.has(node.id)),
+    edges: changes.edges.filter(keep),
+    endEdges: changes.endEdges.filter((_, i) => keep(ended[i])),
+  };
 }
 
 // 受領の内容を申請時に一度だけ読める形にする。どの経路の表示もこれを使う（ADR-117）。
@@ -7057,7 +7118,9 @@ export class BotPlay {
           : `${memo ? "メモ" : "申請"}${
               {
                 accepted: r.declined?.length
-                  ? "が確定しました（承認した人だけ移動）"
+                  ? r.perRecipient
+                    ? "が確定しました（承認した人だけに反映）"
+                    : "が確定しました（承認した人だけ移動）"
                   : "が確定しました（全員が承認）",
                 rejected: "が却下されました",
                 expired: "の受領判断が期限切れになりました",
@@ -7159,7 +7222,11 @@ export class BotPlay {
       await beforeWrite?.();
       return { settled: await this.#settle(db, session, "expired") };
     }
-    if (!prior && ops && !ops.length) {
+    if (
+      !prior &&
+      ((ops && !ops.length) ||
+        (r.perRecipient && declined.length === r.recipients.length))
+    ) {
       await beforeWrite?.();
       return {
         settled: await this.#settle(
@@ -7196,25 +7263,36 @@ export class BotPlay {
           assertPlayScope(r.moveScope, [r.locates ?? [], r.mixedMoves ?? []]);
         for (const item of r.items ?? [])
           if (item.holding) await context.assertMovable(item.itemId);
-        const plan = staying.length
-          ? (await this.#plan(
-              world,
-              r.sender,
-              session.data.members.find(
-                (member) => member.actorId === r.sender,
-              )!.userId!,
-              {
-                command: "update",
-                requestId: r.id,
-                text: r.text,
-                operations: ops!,
-                dependencies: [],
-              },
-              { db },
-            ))!
-          : undefined;
+        const plan =
+          ops && staying.length
+            ? (await this.#plan(
+                world,
+                r.sender,
+                session.data.members.find(
+                  (member) => member.actorId === r.sender,
+                )!.userId!,
+                {
+                  command: "update",
+                  requestId: r.id,
+                  text: r.text,
+                  operations: ops!,
+                  dependencies: [],
+                },
+                { db },
+              ))!
+            : undefined;
+        const kept =
+          r.perRecipient && declined.length
+            ? await withoutDeclined(context, r.changes, declined)
+            : r.changes;
+        if (kept !== r.changes)
+          r.preview = await receiptPreview({
+            changes: kept,
+            recipients: r.recipients.filter((id) => !declined.includes(id)),
+            context,
+          });
         // 操作の種類による制限は申請時に確かめた。ここでは今の状態との整合だけを見る。
-        if (!plan) await this.#validate(context, r.changes, r.at, true);
+        if (!plan) await this.#validate(context, kept, r.at, true);
         receipt = await this.#commitMoves(
           db,
           world,
@@ -7224,12 +7302,25 @@ export class BotPlay {
           ops ?? r.mixedMoves ?? [],
           {
             at: Math.max(plan?.at ?? r.at, w.at),
-            changes: plan?.changes ?? r.changes,
-            ...(r.stateEnd ? { stateEnd: r.stateEnd } : {}),
+            changes: plan?.changes ?? kept,
+            ...(r.stateEnd
+              ? {
+                  stateEnd: {
+                    ...r.stateEnd,
+                    ids: r.stateEnd.ids.filter((id) =>
+                      kept.endEdges.includes(id),
+                    ),
+                  },
+                }
+              : {}),
             context: plan?.context ?? context,
             items: r.items ?? [],
             recipients: r.recipients,
-            directScope: plan ? directChangeScope(plan.changes) : approved,
+            directScope: plan
+              ? directChangeScope(plan.changes)
+              : kept === r.changes
+                ? approved
+                : directChangeScope(kept),
           },
           undefined,
           r.parallel ? staying : [],
@@ -10828,11 +10919,11 @@ export class BotPlay {
       splitMode,
       hasUnrolledChanges = false,
       referenced = [],
-      endStateTargetId,
+      endStateTargets,
       previousState,
       observe,
       checkStateDescription,
-      stateTarget,
+      stateTargets,
       recoverable = false,
       currencyLabels,
     }: {
@@ -10843,11 +10934,11 @@ export class BotPlay {
       splitMode?: "update" | "create-batch" | undefined;
       hasUnrolledChanges?: boolean;
       referenced?: string[];
-      endStateTargetId?: string | undefined;
+      endStateTargets?: string[] | undefined;
       previousState?: string | undefined;
       observe?: ObservationApplication | undefined;
       checkStateDescription?: true | undefined;
-      stateTarget?: string | undefined;
+      stateTargets?: string[] | undefined;
       recoverable?: boolean;
     } = {},
   ) {
@@ -11138,7 +11229,7 @@ export class BotPlay {
       );
       const allowApply = fresh.map(
         (p, i) =>
-          !endStateTargetId &&
+          !endStateTargets &&
           !!p.statusReview?.onlyStateCreation &&
           (factClaim[i] !== undefined ||
             !p.changes.edges.some((edge) => edge.stateOrigin)) &&
@@ -11214,7 +11305,7 @@ export class BotPlay {
                       materials.map(async (m) => {
                         const item = await readMaterial(
                           m.id,
-                          !explore && !endStateTargetId,
+                          !explore && !endStateTargets,
                         );
                         return {
                           ...m,
@@ -11338,7 +11429,7 @@ export class BotPlay {
         fresh[0]!.changes.endEdges.length ===
           reviews[0]!.requestedEnds.length + reviews[0]!.relatedEnds.length;
       const confirmed =
-        !endStateTargetId &&
+        !endStateTargets &&
         !batch &&
         reviews[0] &&
         !fresh[0]!.changes.edges.some((edge) => edge.stateOrigin)
@@ -11372,7 +11463,7 @@ export class BotPlay {
           ...changes.edges.flatMap((e) => [e.source, e.target]),
         ]),
       ];
-      const ending = endStateTargetId ?? (compact ? actor : undefined);
+      const ending = endStateTargets?.[0] ?? (compact ? actor : undefined);
       const participants = [...new Set([actor, ...learners])];
       const judgment =
         !explore && !ending
@@ -11419,6 +11510,10 @@ export class BotPlay {
                   const edge = (await context.edge(relationId))!;
                   return {
                     relationId,
+                    // 複数人の状態を終える申請では、誰の状態かを示す。
+                    ...((endStateTargets?.length ?? 0) > 1 && {
+                      targetId: edge.source,
+                    }),
                     since: edge.period.from,
                     text: (await context.node(edge.target))!.text,
                   };
@@ -11432,7 +11527,7 @@ export class BotPlay {
             // 材料を消費しうる場所は、説明の relationId を付けて渡し、GMが置き換えを選べるようにする。
             [
               ...reviews.flatMap((r) => r.subjects),
-              ...(stateTarget ? [stateTarget] : []),
+              ...(stateTargets ?? []),
               ...(work ? await currentPlaces() : []),
               observe?.observerId ?? actor,
             ],
@@ -11516,7 +11611,7 @@ export class BotPlay {
                 subjects: [
                   actor,
                   ...(exploreFrom ? [exploreFrom] : []),
-                  ...(stateTarget ? [stateTarget] : []),
+                  ...(stateTargets ?? []),
                   ...learnersOf([material[i]!]),
                 ],
                 requiredIds: new Set([
@@ -11571,7 +11666,7 @@ export class BotPlay {
             .update(
               canonical([
                 exploreFrom,
-                endStateTargetId,
+                endStateTargets?.join(","),
                 [
                   ...new Set(
                     judgmentReferences(proposal.changes).filter(
@@ -11689,7 +11784,7 @@ export class BotPlay {
           packets[i] && !allowApply[i] && !supplied[i] && !repeated[p.index],
       );
       if (reserved.length) await reserve(reserved);
-      if (endStateTargetId) await context.validate();
+      if (endStateTargets) await context.validate();
       const { pool } = policy;
       const criteria =
         aidPrompt +
@@ -11760,7 +11855,7 @@ export class BotPlay {
         const selectedMaterial = indexes.map((i) => proposalFor(i, labels));
         const selectedLearners = learnersOf(selectedMaterial);
         const recordsAction = (i: number) =>
-          stateTarget !== undefined ||
+          stateTargets !== undefined ||
           (!!fresh[i]!.statusReview &&
             newSelfStates(fresh[i]!.changes, actor).length > 0);
         const recordsActions = indexes.some(recordsAction);
@@ -11795,10 +11890,9 @@ export class BotPlay {
               previousState === undefined
                 ? stateRelations(
                     selectedNodes,
-                    stateTarget
-                      ? [stateTarget]
-                      : (review?.subjects ??
-                          (observe ? [observe.observerId ?? actor] : [])),
+                    stateTargets ??
+                      review?.subjects ??
+                      (observe ? [observe.observerId ?? actor] : []),
                   )
                 : [],
             skills:
@@ -11813,7 +11907,7 @@ export class BotPlay {
               ...(explore ? [derivedId(`${requestId}:route`)] : []),
               ...(work ? stateRelations(selectedNodes, locations) : []),
             ],
-            ...(stateTarget ? { subjects: [stateTarget] } : {}),
+            ...(stateTargets ? { subjects: stateTargets } : {}),
             summonable: held(true).filter((id) =>
               changes.nodes.some((n) => n.id === id && n.kind === "existence"),
             ),
@@ -11920,7 +12014,7 @@ export class BotPlay {
               const refusal = PolicyRefusal.safeParse(rawValue);
               if (refusal.success) return refusal.data;
             }
-            if (endStateTargetId) {
+            if (endStateTargets) {
               const { ops, ...setting } = z
                 .object({ ...fields, ops: z.array(GmOp).optional() })
                 .parse(rawValue);
@@ -12001,7 +12095,7 @@ export class BotPlay {
           [
             {
               role: "system",
-              content: endStateTargetId
+              content: endStateTargets
                 ? "指定された状態を終了する申請の成否を判定する。statesは成功時にすべて終了する。selfがtrueなら申請者本人が対象。申請文（text）、終了対象の状態、本人の補助候補supportingStates、世界の前提（premise）と基準から判断し、{successThrough:整数,thresholdBasis:根拠の一文,ops?:[]}をJSONで返す。世界の基準: " +
                   criteria
                 : observe
@@ -12012,7 +12106,7 @@ export class BotPlay {
                       diceStatePrompt +
                       "confirmedは先行する成功時に確定した状態。今回の対象についての結果かを本文と時点で確かめる。不確実なら{successThrough,thresholdBasis,ops}。世界の基準: " +
                       criteria
-                    : (reviews.length || stateTarget
+                    : (reviews.length || stateTargets
                         ? "申請した変更を審査する。ダイスを振る場合は{successThrough:整数,thresholdBasis:根拠の一文,ops:[]}をJSONで返す。世界の基準と確定した材料から判断する。"
                         : "新しいノード・エッジを作成する申請の成否を決めるダイス設定だけを返す。物品の個数を増やす申請も同じく判定する。JSON: {successThrough:整数,thresholdBasis:根拠の一文,ops:[]}。世界の基準に従い、申請者、申請、関係する確定済みの材料を参照する。物語・行動結果を生成しない。") +
                       opsPrompt +
@@ -12028,7 +12122,7 @@ export class BotPlay {
                           : "") +
                       (directConsumable.length ? consumePrompt : "") +
                       (recordsActions
-                        ? (stateTarget
+                        ? (stateTargets
                             ? "stateTargetは状態を付ける人物のID。changesにある状態文は申請者の案。成功時に実際に起きる変化をperformedに書く。その後も対象に残る状態があれば、経緯を除き、対象だけを調べた人が今の状態を読める文を印のないdescribeで返す。describeにはminutesを加えてよい。" +
                               minutesPrompt +
                               "資料の状態が解消するなら、そのrelationIdをendに返す。部分的に解消するなら元の関係を終え、残る状態をdescribeに書く。その場で完結し、終える既存状態もなければ対象の状態操作は返さない。"
@@ -12081,12 +12175,15 @@ export class BotPlay {
               [diceStoragePlace]: group.filtered ? undefined : storagePlace,
               ...(group.filtered ? { [diceJudgmentMaterials]: true } : {}),
               content: JSON.stringify(
-                endStateTargetId
+                endStateTargets
                   ? {
                       premise,
                       ...referencesInput(0),
-                      targetId: endStateTargetId,
-                      self: endStateTargetId === actor,
+                      targetId:
+                        endStateTargets.length > 1
+                          ? endStateTargets
+                          : endStateTargets[0],
+                      self: endStateTargets.includes(actor),
                       text: fresh[0]!.text,
                       states: nodes[0]!.states,
                       ...(supportingStates.length && { supportingStates }),
@@ -12108,7 +12205,12 @@ export class BotPlay {
                           observerId: observe.observerId ?? actor,
                           targetId: observe.targetId,
                         }),
-                        ...(stateTarget ? { stateTarget } : {}),
+                        ...(stateTargets && {
+                          stateTarget:
+                            stateTargets.length > 1
+                              ? stateTargets
+                              : stateTargets[0],
+                        }),
                         ...(batch
                           ? {
                               proposals: selectedMaterial.map(
@@ -15195,7 +15297,7 @@ export class BotPlay {
         changes.endEdges.map((id) => context.edge(id)),
       );
       if (
-        (input.endStateTargetId || input.treatmentTargetId) &&
+        (input.endStateTargets || input.treatmentTargetId) &&
         ended.some(
           (edge) =>
             !edge ||
@@ -15372,7 +15474,7 @@ export class BotPlay {
       }
       // 私的解釈の追加は、同じ申請の既存事実の変更に作成権限を与えない。
       needsCreation =
-        !!input.endStateTargetId ||
+        !!input.endStateTargets ||
         (!!(changes.nodes.length || changes.edges.length) &&
           !privateInterpretation(actor, changes));
       if (input.command !== "update" || !input.resolvedState)
@@ -15380,9 +15482,11 @@ export class BotPlay {
           context,
           input.command === "oppose"
             ? controlled
-            : new Set([
-                input.treatmentTargetId ?? input.endStateTargetId ?? actor,
-              ]),
+            : new Set(
+                input.treatmentTargetId
+                  ? [input.treatmentTargetId]
+                  : (input.endStateTargets ?? [actor]),
+              ),
           changes,
           ended.filter((e) => e !== undefined),
           at,
@@ -15395,7 +15499,7 @@ export class BotPlay {
               context,
               at,
               changes,
-              input.endStateTargetId ? statusReview.requestedEnds : [],
+              input.endStateTargets ? statusReview.requestedEnds : [],
               statusReview.subjects,
               statusReview,
             )
@@ -15636,7 +15740,7 @@ export class BotPlay {
     const consumable =
       (needsCreation &&
         input.command !== "explore" &&
-        !input.endStateTargetId) ||
+        !input.endStateTargets) ||
       input.command === "oppose"
         ? await this.#consumable(
             context,
@@ -15741,15 +15845,17 @@ export class BotPlay {
       };
     }
     // 人物への新規の状態案は、判定資料に使い、GMが認めた操作で置き換える（ADR-130）。
-    const proposedState = input.checkStateDescription
-      ? changes.edges.find(
+    const proposedStates = input.checkStateDescription
+      ? changes.edges.filter(
           (edge) =>
             edge.kind === "status" &&
             edge.role === "content" &&
             (edge.source === actor || recipients.includes(edge.source)),
         )
+      : [];
+    const stateTargets = proposedStates.length
+      ? proposedStates.map((edge) => edge.source)
       : undefined;
-    const stateTarget = proposedState?.source;
     const roll = needsCreation
       ? (
           await this.#creation(
@@ -15766,7 +15872,7 @@ export class BotPlay {
                   "operations" in input ? input.operations : undefined,
                 statusReview: selfStatus,
                 materials:
-                  !input.endStateTargetId &&
+                  !input.endStateTargets &&
                   (input.command === "update" || input.command === "create")
                     ? (input.materials ?? [])
                     : undefined,
@@ -15784,10 +15890,10 @@ export class BotPlay {
                 !recipients.length &&
                 !!skillDevelopment(actor, input.operations),
               referenced: [...parties, ...refs],
-              endStateTargetId: input.endStateTargetId,
+              endStateTargets: input.endStateTargets,
               previousState,
               checkStateDescription: input.checkStateDescription,
-              stateTarget,
+              stateTargets,
             },
           )
         )[0]
@@ -15810,7 +15916,7 @@ export class BotPlay {
         changes = empty();
         if (!dice.repeated)
           await this.#settleAids(context, at, changes, actor, dice.setting);
-        if (!input.endStateTargetId)
+        if (!input.endStateTargets)
           addFumble(changes, input.requestId, actor, at, dice);
         return {
           context,
@@ -15824,13 +15930,11 @@ export class BotPlay {
       // 時間をかける申請の物品は届く時刻に成立させる。ここでは消費だけを確定する。
       if (wait) changes = empty();
       // ダイスを振らずに確定した転記は、申請者の状態文のまま残す。
-      const replaced = dice.setting ? proposedState : undefined;
-      if (replaced) {
-        changes.nodes = changes.nodes.filter(
-          (node) => node.id !== replaced.target,
-        );
-        changes.edges = changes.edges.filter((edge) => edge !== replaced);
-      }
+      const replaced = dice.setting ? proposedStates : [];
+      changes.nodes = changes.nodes.filter(
+        (node) => !replaced.some((edge) => edge.target === node.id),
+      );
+      changes.edges = changes.edges.filter((edge) => !replaced.includes(edge));
       // ダイスを振らずに確定した応答は、操作だけを持つ。
       const judged = dice.setting ?? dice;
       const given = judged.ops?.length;
@@ -15843,48 +15947,51 @@ export class BotPlay {
         judged,
         {
           actor,
-          subjects: stateTarget
-            ? [actor, stateTarget]
+          subjects: stateTargets
+            ? [actor, ...stateTargets]
             : [actor, ...(!wait ? (selfStatus?.subjects ?? []) : [])],
           ...(!wait && selfStatus ? { review: selfStatus } : {}),
         },
       );
       // GMが対象に残した状態のすべてに、申請の由来と申請者の指定を引き継ぐ。
-      if (replaced)
-        for (const state of changes.edges) {
-          if (
-            state.kind !== "status" ||
-            state.role !== "content" ||
-            state.source !== stateTarget
-          )
-            continue;
-          if (replaced.stateOrigin) state.stateOrigin = replaced.stateOrigin;
-          // 本人が申請した状態には判定の印を付けず、死亡からの復帰後も残す。
-          if (stateTarget === actor) delete state.text;
-          if (replaced.text) state.text = replaced.text;
-          if (replaced.commandRestrictions)
-            state.commandRestrictions = replaced.commandRestrictions;
-          if (replaced.period.until !== undefined)
-            state.period.until =
-              state.period.from + replaced.period.until - replaced.period.from;
-        }
+      for (const state of changes.edges) {
+        const replaced = proposedStates.find(
+          (edge) => edge.source === state.source,
+        );
+        if (
+          !dice.setting ||
+          !replaced ||
+          state.kind !== "status" ||
+          state.role !== "content"
+        )
+          continue;
+        if (replaced.stateOrigin) state.stateOrigin = replaced.stateOrigin;
+        // 本人が申請した状態には判定の印を付けず、死亡からの復帰後も残す。
+        if (state.source === actor) delete state.text;
+        if (replaced.text) state.text = replaced.text;
+        if (replaced.commandRestrictions)
+          state.commandRestrictions = replaced.commandRestrictions;
+        if (replaced.period.until !== undefined)
+          state.period.until =
+            state.period.from + replaced.period.until - replaced.period.from;
+      }
       if (judged.ops?.length !== given)
         await this.pool.query(
           "UPDATE bot_request SET outcome=$2 WHERE id=$1 AND result IS NULL",
           [input.requestId, outcome],
         );
       if (performed) {
-        const eventId =
-          stateTarget && stateTarget !== actor
-            ? recordActionExperience(
-                changes,
-                input.requestId,
-                actor,
-                at,
-                performed,
-                [stateTarget],
-              )
-            : recordSelfAction(changes, input.requestId, actor, at, performed);
+        const others = stateTargets?.filter((id) => id !== actor) ?? [];
+        const eventId = others.length
+          ? recordActionExperience(
+              changes,
+              input.requestId,
+              actor,
+              at,
+              performed,
+              others,
+            )
+          : recordSelfAction(changes, input.requestId, actor, at, performed);
         const ids = consumed(dice.setting?.ops).map(({ id }) => id);
         if (ids.length) experienceReferences.push({ eventId, ids });
       }
@@ -18281,25 +18388,21 @@ export class BotPlay {
         changes: { ...empty(), endEdges: [action.stateId] },
       };
     }
-    if (
-      action.targetId !== actor &&
-      !(await this.#places(context, actor)).includes(action.targetId) &&
-      !(
-        (await this.#heldItemInReach(context, actor, action.targetId)) &&
-        (await this.#canSee(
-          this.pool,
-          worldId,
-          context,
-          actor,
-          action.targetId,
-        ))
-      ) &&
-      !(await this.#nearby(context, actor)).has(action.targetId)
-    )
-      reject(
-        "TARGET_NOT_FOUND",
-        "本人か現在地から作用できる対象を指定してください",
-      );
+    const targets = stateTargets(action);
+    for (const target of targets)
+      if (
+        target !== actor &&
+        !(await this.#places(context, actor)).includes(target) &&
+        !(
+          (await this.#heldItemInReach(context, actor, target)) &&
+          (await this.#canSee(this.pool, worldId, context, actor, target))
+        ) &&
+        !(await this.#nearby(context, actor)).has(target)
+      )
+        reject(
+          "TARGET_NOT_FOUND",
+          `${(await context.node(target))?.text ?? target}は本人か現在地から作用できる対象ではありません`,
+        );
     const endEdges =
       "operation" in action
         ? [...new Set(action.endStateIds)]
@@ -18309,7 +18412,8 @@ export class BotPlay {
     for (const stateId of endEdges) {
       const previous = await context.edge(stateId);
       if (
-        previous?.source !== action.targetId ||
+        !previous ||
+        !targets.includes(previous.source) ||
         !editableStatus(previous, await context.node(previous.target))
       )
         reject("STATE_TARGET_CHANGED", "同じ対象の現行状態を指定してください");
@@ -18323,7 +18427,7 @@ export class BotPlay {
         text: action.description
           ? `${action.text}\n${action.description}`
           : action.text,
-        endStateTargetId: action.targetId,
+        endStateTargets: targets,
         changes: { ...empty(), endEdges },
       };
     }
@@ -18348,51 +18452,50 @@ export class BotPlay {
     if (action.attachedItemId && item?.kind !== "existence")
       reject("ATTACHMENT_REQUIRED", "本人が持つ着脱可能な物を指定してください");
     await context.validate();
-    const id = derivedId(`${requestId}:state`);
+    // 対象ごとに状態案を作る。1人目の記録IDは対象が1人の申請と同じにする。
+    const ids = targets.map((target, i) =>
+      derivedId(i ? `${requestId}:state:${target}` : `${requestId}:state`),
+    );
     return {
       ...common,
       dependencies: context.dependencies,
       command: "update",
       text: action.text,
       materials: action.materials,
-      ...(action.stateId && { treatmentTargetId: action.targetId }),
+      ...(action.stateId && { treatmentTargetId: targets[0] }),
       ...(!action.stateId && !item && { checkStateDescription: true as const }),
       changes: {
-        nodes: [
-          {
-            id,
-            kind: "script",
-            text: item ? `${item.text}が付いている。` : action.description,
-          },
-        ],
+        nodes: ids.map((id) => ({
+          id,
+          kind: "script" as const,
+          text: item ? `${item.text}が付いている。` : action.description,
+        })),
         revisions: [],
-        edges: [
-          {
-            id: derivedId(`${id}:content`),
-            kind: "status",
-            role: "content",
-            source: action.targetId,
-            target: id,
-            ...(action.feature ? { text: action.feature } : {}),
-            ...(action.commandRestrictions === undefined
-              ? {}
-              : { commandRestrictions: action.commandRestrictions }),
-            period: {
-              from: world.at,
-              ...(action.minutes
-                ? { until: world.at + action.minutes * 60000 }
-                : {}),
-            },
-            stateOrigin: {
-              requestId,
-              actorId: actor,
-              ...(action.attachedItemId
-                ? { attachedItemId: action.attachedItemId }
-                : {}),
-              ...(action.affectsMovement ? { affectsMovement: true } : {}),
-            },
+        edges: targets.map((source, i) => ({
+          id: derivedId(`${ids[i]}:content`),
+          kind: "status" as const,
+          role: "content",
+          source,
+          target: ids[i]!,
+          ...(action.feature ? { text: action.feature } : {}),
+          ...(action.commandRestrictions === undefined
+            ? {}
+            : { commandRestrictions: action.commandRestrictions }),
+          period: {
+            from: world.at,
+            ...(action.minutes
+              ? { until: world.at + action.minutes * 60000 }
+              : {}),
           },
-        ],
+          stateOrigin: {
+            requestId,
+            actorId: actor,
+            ...(action.attachedItemId
+              ? { attachedItemId: action.attachedItemId }
+              : {}),
+            ...(action.affectsMovement ? { affectsMovement: true } : {}),
+          },
+        })),
         endEdges,
       },
     };
@@ -19068,7 +19171,7 @@ export class BotPlay {
     const plan = preparedPlan && {
       ...preparedPlan,
       ...(input.command === "update" &&
-      (input.endStateTargetId ||
+      (input.endStateTargets ||
         input.treatmentTargetId ||
         input.resolvedState) &&
       input.changes?.endEdges.length
@@ -19921,7 +20024,8 @@ export class BotPlay {
                 result: z.infer<typeof ReceiptResult>;
               }
             | undefined;
-          const refused = !input.accept && !receiving.locates;
+          const refused =
+            !input.accept && !receiving.locates && !receiving.perRecipient;
           if (refused) {
             settled = await this.#settle(db, session, "rejected", {}, actor);
           } else if (!settled) {
@@ -20826,6 +20930,10 @@ export class BotPlay {
                         input.command === "update" &&
                         input.departAloneOnTimeout === true,
                     },
+                    ...(input.command === "update" &&
+                    (input.checkStateDescription || input.endStateTargets)
+                      ? { perRecipient: true as const }
+                      : {}),
                     changes: plan.changes,
                     ...(plan.stateEnd ? { stateEnd: plan.stateEnd } : {}),
                     directScope: plan.directScope,
