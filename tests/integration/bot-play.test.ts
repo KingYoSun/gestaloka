@@ -35218,6 +35218,65 @@ test("一人で回復する担当NPCは、人を待つ間も1時間後に用件�
   expect(decided).toBe(2);
 });
 
+test("接続している人がいないシーンに残った担当NPCは、退出して一人で用件を続ける", async () => {
+  const { f, actor, endTurn } = await needFixture({}, 2);
+  const db = isolated.databases.postgres;
+  const play = access.botPlay;
+  const away = f.actors[1]!;
+  await f.send(1, { command: "finish" });
+  await access.waiting(f.people[1]!.id, f.world, away, "muse-view", true);
+  // 待受が止まったまま在席期限を過ぎた。接触はまだできる。
+  await db.query(
+    "UPDATE player_waiting SET last_seen=now()-interval '1 hour' WHERE world_id=$1 AND actor_id=$2",
+    [f.world, away],
+  );
+  await endTurn();
+  await endTurn();
+  await f.send(0, { command: "finish" });
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: actor,
+      controller: "server",
+      reason: "隔離試験",
+    },
+    { players: access.players },
+  );
+  const seen: string[][] = [];
+  f.calls.mockImplementation(async (id, role, messages) => {
+    if (role !== "world-server-npc") return answer(id, sure);
+    const { tasks } = JSON.parse(String(messages[1]!.content));
+    seen.push(
+      (await play.current(f.world, actor))!.data.members.map((m) => m.actorId),
+    );
+    return answer(id, {
+      operation: "world_command",
+      args: {
+        endOnSuccess: false,
+        action:
+          seen.length === 1
+            ? { command: "contact", targetId: away }
+            : { command: "end-turn" },
+      },
+      work: {
+        task: {
+          action: "progress",
+          taskId: tasks.selected.id,
+          expectedVersion: tasks.selected.version,
+          note: "食べ物の当てを聞く",
+          state: "ready",
+        },
+      },
+    });
+  });
+  for (let tick = 0; tick < 8 && seen.length < 2; tick++)
+    await play.tickNpcs(f.world);
+  expect(seen[1]).toEqual([actor]);
+});
+
 test("欲求のカウンタは手番ごとに減り、発生中は止まり、物品の消費で戻る", async () => {
   const { f, needId, self, item, consume, endTurn } = await needFixture();
   // 検索も手番の操作回数に数えるので、確認は1回の本人検索で済ませる。
