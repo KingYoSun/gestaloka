@@ -7019,6 +7019,176 @@ test("インスタントNPCは公開行動なしで手番を終え、その後�
   );
 });
 
+test("負傷した岩ヤギを追って同じ個体に再接触し、傷を確かめられる", async () => {
+  const f = await fixture(1);
+  const rule = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    {
+      commitId: randomUUID(),
+      at: 0,
+      changes: {
+        nodes: [
+          {
+            id: rule,
+            kind: "script",
+            text: "岩場にいる岩ヤギ",
+            spawn: {
+              kind: "instant-npc",
+              species: "岩ヤギ",
+              description: "岩場にいる岩ヤギ",
+              probability: 1,
+              count: 1,
+            },
+          },
+        ],
+        revisions: [],
+        endEdges: [],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "status",
+            role: "content",
+            source: f.place,
+            target: rule,
+            period: { from: 0 },
+          },
+          {
+            id: randomUUID(),
+            kind: "status",
+            role: "about",
+            source: rule,
+            target: f.place,
+            text: "spawn-hit",
+            period: { from: 0 },
+          },
+        ],
+      },
+      management: {
+        editorId: (await auth.person()).id,
+        reason: "岩ヤギの発生条件を設定",
+        requestHash: "e".repeat(64),
+      },
+    },
+  );
+  const listed = await f.send(0, {
+    command: "observe",
+    query: { kind: "surroundings" },
+    dependencies: [],
+  });
+  const [{ id: goat }] = listed.appearances as [{ id: string }];
+  const wound = "前脚に傷がある";
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...sure,
+      ops: [{ op: "describe", target: goat, text: wound }],
+    }),
+  );
+  expect(
+    await f.send(0, {
+      command: "oppose",
+      text: "岩ヤギの前脚に矢を当てる",
+      dependencies: [],
+      effect: { targetId: goat, state: wound },
+    }),
+  ).toMatchObject({ outcome: { success: true } });
+  expect((await f.status(0)).actorId).toBe(goat);
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      text: "岩ヤギは前脚をかばいながら岩陰へ逃げる。",
+      departs: true,
+    }),
+  );
+  await access.botPlay.tickNpcs(f.world);
+  const left = await f.status(0);
+  expect(left.characters?.map((member) => member.actorId)).toEqual(f.actors);
+  expect(
+    (await access.botPlay.current(f.world, goat))?.data.members.map(
+      (member) => member.actorId,
+    ),
+  ).toEqual([goat]);
+  const nearby = await f.send(0, {
+    command: "search",
+    query: { kind: "surroundings" },
+  });
+  expect(nearby.material).toMatchObject({
+    subjects: expect.arrayContaining([
+      expect.objectContaining({ id: goat, contactAvailable: true }),
+    ]),
+  });
+  expect(await f.send(0, { command: "contact", targetId: goat })).toMatchObject(
+    {
+      sessionId: left.sessionId,
+      members: expect.arrayContaining([
+        expect.objectContaining({ actorId: goat }),
+      ]),
+    },
+  );
+  const looked = await f.send(0, {
+    command: "search",
+    query: { kind: "subject", targetId: goat },
+  });
+  expect(JSON.stringify(looked.material)).toContain(wound);
+});
+
+test("店先を離れた商人は接触から60分を数え直し、単独セッションで期限を迎えると退場する", async () => {
+  const f = await fixture(1);
+  const source = randomUUID();
+  const merchant = derivedId(source + ":manual:0");
+  const start = Date.now();
+  const hour = 60 * 60 * 1000;
+  let now = start;
+  vi.spyOn(access.botPlay, "now").mockImplementation(() => new Date(now));
+  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "店先に行商人が来る",
+    instantNpcs: ["行商人"],
+  });
+  const leave = () =>
+    f.send(0, {
+      command: "npc-action",
+      npcId: merchant,
+      text: "行商人は店じまいして店先を離れる。",
+      departs: true,
+    });
+  await leave();
+  expect(
+    (await access.botPlay.current(f.world, merchant))?.data.members,
+  ).toHaveLength(1);
+  now = start + hour - 1;
+  await access.botPlay.expire(f.world);
+  expect(await access.botPlay.current(f.world, merchant)).toBeDefined();
+  const contact = {
+    command: "contact",
+    targetId: merchant,
+    requestId: randomUUID(),
+  };
+  const rejoined = await f.send(0, contact);
+  expect(rejoined.members).toEqual(
+    expect.arrayContaining([expect.objectContaining({ actorId: merchant })]),
+  );
+  now = start + hour;
+  await access.botPlay.expire(f.world);
+  expect(
+    (await access.botPlay.current(f.world, merchant))?.data.members,
+  ).toHaveLength(2);
+  expect(await f.send(0, contact)).toEqual(rejoined);
+  await leave();
+  now = start + 2 * hour - 2;
+  await access.botPlay.expire(f.world);
+  expect(await access.botPlay.current(f.world, merchant)).toBeDefined();
+  now++;
+  // 期限処理の巡回前でも、期限を迎えた個体には接触できない。
+  await expect(
+    f.send(0, { command: "contact", targetId: merchant }),
+  ).rejects.toMatchObject({ code: "CONTACT_MISMATCH" });
+  await access.botPlay.expire(f.world);
+  expect(await access.botPlay.current(f.world, merchant)).toBeUndefined();
+});
+
 test("出現個体の売買が買い手の所持上限を超えたら、品を動かさず手番を渡す", async () => {
   const f = await fixture(1);
   const buyer = f.actors[0]!;
@@ -16850,12 +17020,26 @@ test("出現個体は同席者が一巡するごとに人数まで続きから�
   expect(states.sort()).toEqual(
     ["羽根につつき跡が二つある", "羽根は無傷"].sort(),
   );
+  const departure = Date.now();
+  vi.spyOn(access.botPlay, "now").mockReturnValue(new Date(departure));
   await f.send(0, {
     command: "npc-action",
     npcId: bird,
     text: "飛び去る",
     departs: true,
   });
+  expect(
+    (
+      await f.store
+        .context(f.graph)
+        .relations(wheel, "status", "out", Number.MAX_SAFE_INTEGER)
+    ).filter((e) => e.text !== "location"),
+  ).toHaveLength(2);
+  const afterDeparture = new BotPlay(
+    runtime,
+    () => new Date(departure + 60 * 60 * 1000),
+  );
+  await afterDeparture.expire(f.world);
   const remaining = await f.store
     .context(f.graph)
     .relations(wheel, "status", "out", Number.MAX_SAFE_INTEGER);

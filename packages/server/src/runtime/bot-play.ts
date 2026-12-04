@@ -753,6 +753,7 @@ type Member = {
   };
   joinedAfterEntries?: number;
   joinedAfterComment?: boolean;
+  instantDepartureDeadline?: string;
   instant?: {
     name: string;
     description: string;
@@ -1068,6 +1069,7 @@ const arrivingItems = (ops: BelongingOp[]) =>
   );
 const turnReturnMs = 600000;
 const turnIdleMs = 600000;
+const instantDepartureMs = 60 * 60 * 1000;
 // 手番の上限時間（ADR-112）。保持者の種類だけで決まり、手番が進まない原因は見ない。
 const turnLimitMs = {
   server: 300000,
@@ -1870,6 +1872,9 @@ export class BotPlay {
       session_id uuid NOT NULL REFERENCES bot_session(id),closed boolean NOT NULL DEFAULT false,result jsonb,
       created_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(id,actor_id));
       ALTER TABLE bot_scene ADD COLUMN IF NOT EXISTS instant_place_id uuid;
+      ALTER TABLE bot_scene ADD COLUMN IF NOT EXISTS instant_departure_at timestamptz;
+      CREATE INDEX IF NOT EXISTS bot_scene_instant_departure ON bot_scene(instant_departure_at,session_id) WHERE instant_departure_at IS NOT NULL AND NOT closed;
+      CREATE INDEX IF NOT EXISTS bot_scene_instant_contact ON bot_scene(world_id,instant_place_id,instant_departure_at,actor_id) WHERE instant_departure_at IS NOT NULL AND NOT closed;
       CREATE UNIQUE INDEX IF NOT EXISTS bot_scene_active ON bot_scene(world_id,actor_id) WHERE NOT closed;
       CREATE TABLE IF NOT EXISTS bot_chat (
       id bigserial PRIMARY KEY,session_id uuid NOT NULL REFERENCES bot_session(id),payload jsonb NOT NULL);
@@ -4280,7 +4285,7 @@ export class BotPlay {
         });
     }
   }
-  // 同席者から出現個体を外す。立ち去り、死亡、場所に誰もいなくなったときに使う。
+  // 出現個体の所在とシーンを終了する。
   async #removeInstants(db: Db, session: Session, ids: string[]) {
     if (!ids.length) return;
     const data = session.data;
@@ -4316,6 +4321,47 @@ export class BotPlay {
       [session.id, actors],
     );
   }
+  async #leaveInstants(db: Db, session: Session, members: Member[]) {
+    const removed: string[] = [];
+    for (const member of members) {
+      if (!member.instantDepartureDeadline) {
+        removed.push(member.actorId);
+        continue;
+      }
+      await this.#split(db, session, [member], randomUUID());
+      await db.query(
+        "UPDATE bot_scene SET instant_departure_at=$2 WHERE id=$1 AND actor_id=$1",
+        [member.sceneId, member.instantDepartureDeadline],
+      );
+    }
+    await this.#removeInstants(db, session, removed);
+  }
+  async #startInstantDeparture(db: Db, session: Session, actor: string) {
+    const member = session.data.members.find((m) => m.actorId === actor);
+    if (!member?.instant) return;
+    member.instantDepartureDeadline ??= this.#instantDepartureDeadline();
+    await this.#leaveInstants(db, session, [member]);
+  }
+  #instantDepartureDeadline() {
+    return new Date(this.now().getTime() + instantDepartureMs).toISOString();
+  }
+  async #instantContacts(
+    db: Db,
+    world: string,
+    places: string[],
+    actor?: string,
+  ) {
+    return (
+      await db.query<{ actor_id: string; session_id: string; name: string }>(
+        `SELECT p.actor_id,p.session_id,s.data#>>'{members,0,instant,name}' AS name
+         FROM bot_scene p JOIN bot_session s ON s.id=p.session_id
+         WHERE p.world_id=$1 AND p.instant_place_id=ANY($2::uuid[]) AND NOT p.closed
+           AND p.instant_departure_at>$3 AND ($4::uuid IS NULL OR p.actor_id=$4)
+         ORDER BY p.instant_departure_at,p.actor_id LIMIT $5`,
+        [world, places, this.now(), actor ?? null, materialLimit],
+      )
+    ).rows;
+  }
   // 出現場所に通常の同席者がいなくなった個体を外す。
   async #removeUnoccupiedInstants(
     db: Db,
@@ -4331,12 +4377,12 @@ export class BotPlay {
     for (const member of regular)
       for (const place of await this.#places(context, member.actorId))
         places.add(place);
-    await this.#removeInstants(
+    await this.#leaveInstants(
       db,
       session,
-      instants
-        .filter((m) => !m.instant!.places.some((place) => places.has(place)))
-        .map((m) => m.actorId),
+      instants.filter(
+        (m) => !m.instant!.places.some((place) => places.has(place)),
+      ),
     );
   }
   async #applyInstantReduction(
@@ -5500,10 +5546,9 @@ export class BotPlay {
           await this.#applyInstantReduction(db, current, actor, request, plan);
         }
         await this.#next(db, current);
-        await this.#removeInstants(db, current, [
-          ...(action?.departs ? [actor] : []),
-          ...(plan?.fatal ?? []),
-        ]);
+        await this.#removeInstants(db, current, plan?.fatal ?? []);
+        if (action?.departs)
+          await this.#startInstantDeparture(db, current, actor);
         await this.#expel(db, current, plan?.fatal ?? [], request);
         await this.#save(db, current, before);
       }
@@ -5606,11 +5651,7 @@ export class BotPlay {
       session.data.members.length &&
       session.data.members.every((m) => m.instant)
     ) {
-      await this.#removeInstants(
-        db,
-        session,
-        session.data.members.map((m) => m.actorId),
-      );
+      await this.#leaveInstants(db, session, session.data.members);
       delete session.data.nextRegular;
     }
     if (
@@ -6213,8 +6254,8 @@ export class BotPlay {
     session: Session,
     moving: Member[],
     id: string,
-    left: string,
-    joined: string,
+    left = "",
+    joined = "",
   ) {
     const d = session.data;
     if (!moving.length) return;
@@ -6227,7 +6268,7 @@ export class BotPlay {
         members: moving,
         turn:
           moving.find((m) => m.actorId === d.turn)?.actorId ??
-          moving.find((m) => !m.instant)!.actorId,
+          (moving.find((m) => !m.instant) ?? moving[0]!).actorId,
         number: 1,
         turnStartedAt: at,
         turnActivityAt: at,
@@ -6244,10 +6285,12 @@ export class BotPlay {
         "UPDATE bot_scene SET session_id=$3 WHERE id=$1 AND actor_id=$2",
         [m.sceneId, m.actorId, split.id],
       );
+    const people = moving.filter((m) => !m.instant);
+    if (!people.length) return;
     const graph = this.store.context(
       (await this.world(session.world_id, db)).id,
     );
-    for (const m of moving.filter((m) => !m.instant)) {
+    for (const m of people) {
       const stay = await this.#hidden(db, session.world_id, graph, m.actorId);
       const from = await this.#transition(
           db,
@@ -6299,6 +6342,10 @@ export class BotPlay {
     const d = session.data;
     for (const member of moving) {
       await this.#recordBeforeDeparture(db, session, member);
+      if (member.instant)
+        for (const entry of d.entries)
+          if (entry.actorId === member.actorId)
+            entry.label ??= member.instant.name;
       delete member.joinedAfterEntries;
       delete member.joinedAfterComment;
     }
@@ -7875,7 +7922,7 @@ export class BotPlay {
       await this.pool.query<Session>(
         // attends は、在席で判定する保持者（プレイヤーか外部bot）を表す。上限時間は保持者の種類を問わない。
         `SELECT s.* FROM bot_session s
-         JOIN bot_scene a ON a.session_id=s.id AND a.actor_id=(s.data->>'turn')::uuid AND NOT a.closed
+         JOIN bot_scene a ON a.session_id=s.id AND a.actor_id=(s.data->>'turn')::uuid AND NOT a.closed AND a.instant_departure_at IS NULL
          CROSS JOIN LATERAL (SELECT NOT (s.data ? 'nextRegular') AND NOT EXISTS (
            SELECT 1 FROM bot_npc n WHERE n.world_id=s.world_id AND n.actor_id=a.actor_id AND n.controller='server') AS attends) h
          WHERE ($1::uuid IS NULL OR s.world_id=$1) AND (
@@ -7888,7 +7935,12 @@ export class BotPlay {
                JOIN player_waiting p ON p.world_id=s.world_id AND p.actor_id=(m->>'actorId')::uuid AND p.user_id=(m->>'userId')::uuid
                WHERE p.actor_id<>a.actor_id AND p.active AND p.last_seen >= $3 AND NOT (m ? 'instant')
                  AND NOT EXISTS (SELECT 1 FROM bot_npc n WHERE n.world_id=s.world_id AND n.actor_id=p.actor_id AND n.controller='server')))))
-         )`,
+         )
+         UNION ALL
+         (SELECT s.* FROM bot_scene a JOIN bot_session s ON s.id=a.session_id
+          WHERE NOT a.closed AND a.instant_departure_at <= $2
+            AND ($1::uuid IS NULL OR a.world_id=$1)
+          ORDER BY a.instant_departure_at,a.session_id LIMIT 30)`,
         [
           world ?? null,
           now,
@@ -7942,6 +7994,15 @@ export class BotPlay {
       )
     ).rows[0];
     if (!session) return false;
+    const [member] = session.data.members;
+    const deadline = member?.instantDepartureDeadline;
+    if (deadline && session.data.members.length === 1) {
+      if (Date.parse(deadline) > this.now().getTime()) return false;
+      const before = turnState(session);
+      await this.#removeInstants(db, session, [member!.actorId]);
+      await this.#save(db, session, before);
+      return true;
+    }
     const before = turnState(session).key;
     let locked = false;
     await this.#expire(db, session, async () => {
@@ -9061,6 +9122,7 @@ export class BotPlay {
           neighbors.delete(id);
       const contacts = await this.#available(world, [...neighbors], db);
       const here = await this.#places(context, actor, db);
+      const returning = await this.#instantContacts(db, world, here);
       const session = await (turn ??= this.current(world, actor, db));
       // 持ち物を持つ同席中の個体も、手にしている品を読めるように対象へ加える。
       for (const m of session?.data.members ?? [])
@@ -9157,7 +9219,18 @@ export class BotPlay {
               })),
             ),
           })),
-        ),
+        ).then((subjects) => [
+          ...subjects,
+          ...returning.map(({ actor_id, session_id, name }) => ({
+            id: actor_id,
+            kind: "existence" as const,
+            text: name,
+            contactAvailable: true,
+            npc: true,
+            otherSessionId: session_id,
+            held: [],
+          })),
+        ]),
       };
     } else {
       const target = query.kind === "self" ? actor : query.targetId;
@@ -20093,73 +20166,99 @@ export class BotPlay {
                 result,
               });
             } else if (input.command === "contact") {
-              const context = this.store.context(w.id),
-                contact = await this.contact(
+              const context = this.store.context(w.id);
+              const [returning] = await this.#instantContacts(
+                db,
+                world,
+                await this.#places(context, actor, db),
+                input.targetId,
+              );
+              if (returning) {
+                const source = (await this.current(world, input.targetId, db))!;
+                const member = source.data.members[0]!;
+                const previous = turnState(source);
+                await this.#depart(db, source, [member]);
+                member.instantDepartureDeadline =
+                  this.#instantDepartureDeadline();
+                await db.query(
+                  "UPDATE bot_scene SET instant_departure_at=NULL WHERE id=$1 AND actor_id=$1",
+                  [member.sceneId],
+                );
+                result = {
+                  contact: "joined",
+                  targetId: input.targetId,
+                  joined: await this.#enter(db, session, member),
+                };
+                await this.#save(db, source, previous);
+              } else {
+                const contact = await this.contact(
                   context,
                   actor,
                   input.targetId,
                   world,
                   db,
                 );
-              if (!contact.allowed) reject("CONTACT_MISMATCH", contact.reason);
-              const available = (
-                await this.#available(world, [input.targetId], db)
-              )[0];
-              if (!available?.user_id)
-                reject(
-                  "PARTNER_NOT_AVAILABLE",
-                  "接触先に待機中の操作担当を確認できません",
-                );
-              const current = await this.current(world, input.targetId, db);
-              // 担当NPCは、接続している人がいない保留中のシーンへ入らない。
-              if (assignment?.controller === "server" && current?.data.parked)
-                reject("PARTNER_NOT_AVAILABLE", "接触先はいま応じられません");
-              const other =
-                current ??
-                (await this.#open(
+                if (!contact.allowed)
+                  reject("CONTACT_MISMATCH", contact.reason);
+                const available = (
+                  await this.#available(world, [input.targetId], db)
+                )[0];
+                if (!available?.user_id)
+                  reject(
+                    "PARTNER_NOT_AVAILABLE",
+                    "接触先に待機中の操作担当を確認できません",
+                  );
+                const current = await this.current(world, input.targetId, db);
+                // 担当NPCは、接続している人がいない保留中のシーンへ入らない。
+                if (assignment?.controller === "server" && current?.data.parked)
+                  reject("PARTNER_NOT_AVAILABLE", "接触先はいま応じられません");
+                const other =
+                  current ??
+                  (await this.#open(
+                    db,
+                    world,
+                    input.targetId,
+                    available.user_id,
+                    derivedId(`${input.requestId}:contact:${input.targetId}`),
+                  ));
+                await this.#reveal(
                   db,
                   world,
-                  input.targetId,
-                  available.user_id,
-                  derivedId(`${input.requestId}:contact:${input.targetId}`),
-                ));
-              await this.#reveal(
-                db,
-                world,
-                context,
-                actor,
-                other.data.members.map((m) => m.actorId),
-              );
-              result = { contact: "joined", targetId: input.targetId };
-              d.entries.push({
-                actorId: actor,
-                requestId: input.requestId,
-                input: `${(await context.node(input.targetId))?.text ?? "相手"}に接触する`,
-                result,
-              });
-              if (other.id !== session.id) {
-                const companion = await this.companions.of(db, world, actor);
-                if (companion?.mode === "follow")
-                  await this.#rejectFollowing(
-                    context,
-                    actor,
-                    companion.actor_id,
-                  );
-                await context.validate();
-                d.used++;
-                endedTurn = { number: d.number, reason: "contact" };
-                before = turnState(other);
-                if (!current || current.data.parked) before.turn = "";
-                const transfer = await this.#transfer(
-                  db,
-                  session,
-                  other,
-                  await this.#party(db, session, actor),
-                  "contact",
+                  context,
+                  actor,
+                  other.data.members.map((m) => m.actorId),
                 );
-                result.previousTurn = transfer.ended;
-                result.joined = transfer.joins.get(actor);
-                session = other;
+                result = { contact: "joined", targetId: input.targetId };
+                d.entries.push({
+                  actorId: actor,
+                  requestId: input.requestId,
+                  input: `${(await context.node(input.targetId))?.text ?? "相手"}に接触する`,
+                  result,
+                });
+                if (other.id !== session.id) {
+                  const companion = await this.companions.of(db, world, actor);
+                  if (companion?.mode === "follow")
+                    await this.#rejectFollowing(
+                      context,
+                      actor,
+                      companion.actor_id,
+                    );
+                  await context.validate();
+                  d.used++;
+                  endedTurn = { number: d.number, reason: "contact" };
+                  before = turnState(other);
+                  if (!current || current.data.parked) before.turn = "";
+                  const transfer = await this.#transfer(
+                    db,
+                    session,
+                    other,
+                    await this.#party(db, session, actor),
+                    "contact",
+                  );
+                  result.previousTurn = transfer.ended;
+                  result.joined = transfer.joins.get(actor);
+                  session = other;
+                }
               }
             } else if (input.command === "say") {
               const event = derivedId(`${input.requestId}:speech`),
@@ -20840,12 +20939,9 @@ export class BotPlay {
                   input.requestId,
                   plan,
                 );
-                await this.#removeInstants(db, session, [
-                  ...(input.command === "npc-action" && input.departs
-                    ? [input.npcId]
-                    : []),
-                  ...(plan.fatal ?? []),
-                ]);
+                await this.#removeInstants(db, session, plan.fatal ?? []);
+                if (input.command === "npc-action" && input.departs)
+                  await this.#startInstantDeparture(db, session, input.npcId);
                 await this.#expel(
                   db,
                   session,
