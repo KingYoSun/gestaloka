@@ -343,30 +343,36 @@ export class PlayerTools {
     source: Awaited<ReturnType<PlayerTools["promotionSource"]>>,
   ) {
     const { label, eventText } = source;
-    try {
-      await db.query(
-        `INSERT INTO npc_promotion(id,world_id,user_id,actor_id,source_request_id,npc_index,label,description,source_text,created_at)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-        [
-          input.requestId,
-          world,
-          user,
-          actor,
-          input.sourceRequestId,
-          input.npcIndex,
-          label,
-          input.description,
-          eventText,
-          this.now().toISOString(),
-        ],
+    const inserted = await db.query(
+      `INSERT INTO npc_promotion(id,world_id,user_id,actor_id,source_request_id,npc_index,label,description,source_text,created_at)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`,
+      [
+        input.requestId,
+        world,
+        user,
+        actor,
+        input.sourceRequestId,
+        input.npcIndex,
+        label,
+        input.description,
+        eventText,
+        this.now().toISOString(),
+      ],
+    );
+    if (!inserted.rowCount) {
+      // 承認済みなら、申請者以外にも本人のIDを示して昇格済みと分かるようにする。
+      const npc = (
+        await db.query<{ npc_id: string | null }>(
+          "SELECT npc_id FROM npc_promotion WHERE world_id=$1 AND source_request_id=$2 AND npc_index=$3 AND state<>'rejected'",
+          [world, input.sourceRequestId, input.npcIndex],
+        )
+      ).rows[0]?.npc_id;
+      reject(
+        "PROMOTION_EXISTS",
+        npc
+          ? `この個体は昇格済みです。本人のIDは ${npc} です`
+          : "この個体には審査待ちの昇格申請があります",
       );
-    } catch (error) {
-      if ((error as { code?: string }).code === "23505")
-        reject(
-          "PROMOTION_EXISTS",
-          "この出現には昇格申請または昇格済みのNPCがあります",
-        );
-      throw error;
     }
     return { promotionId: input.requestId, label, state: "pending" };
   }

@@ -8082,7 +8082,10 @@ test("受容したNPCを根拠のある所持品と技能ごと一度だけ昇�
       npcIndex: 0,
       description: "重ねた申請",
     }),
-  ).rejects.toMatchObject({ code: "PROMOTION_EXISTS" });
+  ).rejects.toMatchObject({
+    code: "PROMOTION_EXISTS",
+    message: `この個体は昇格済みです。本人のIDは ${npc} です`,
+  });
   const rejected = await f.send(0, {
     command: "promote-npc",
     sourceRequestId: source,
