@@ -172,6 +172,19 @@ const View = z.object({
 });
 type Session = z.infer<typeof View>;
 const parseView = (data: unknown) => View.parse(data);
+// 出目は常に見せ、GMが成功上限や有利・不利を決めた根拠は開いたときだけ読む。
+function JudgmentReasons({ messages }: { messages: string[] }) {
+  return messages.length ? (
+    <details className="judgment-reasons">
+      <summary>GM判定の根拠</summary>
+      {messages.map((message, i) => (
+        <p className="muted" key={i}>
+          {message}
+        </p>
+      ))}
+    </details>
+  ) : null;
+}
 // 取得のたびに同じ内容の行は同じ参照になるため、追加された記録だけを描画する。
 const LogRow = memo(function LogRow({
   row,
@@ -189,16 +202,18 @@ const LogRow = memo(function LogRow({
             {entry.label ?? name(entry.actorId) ?? "参加者"}
           </p>
           <RichText text={entry.input} />
-          {[
-            ...(entry.result.dice ?? []),
-            ...(entry.result.thresholdReasons ?? []),
-            ...(entry.result.learningReasons ?? []),
-            ...(entry.result.diceReasons ?? []),
-          ].map((message, i) => (
+          {entry.result.dice?.map((message, i) => (
             <p className="muted" key={i}>
               {message}
             </p>
           ))}
+          <JudgmentReasons
+            messages={[
+              ...(entry.result.thresholdReasons ?? []),
+              ...(entry.result.learningReasons ?? []),
+              ...(entry.result.diceReasons ?? []),
+            ]}
+          />
           {!row.payload.observation &&
             entry.result.action?.command !== "oppose" &&
             entry.result.outcome?.success !== false && (
@@ -596,13 +611,15 @@ export function BotSession({
       {DiceMessages.safeParse(mutation.data?.dice).data?.map((message, i) => (
         <Notice key={i}>{message}</Notice>
       ))}
-      {[
-        ...(DiceMessages.safeParse(mutation.data?.thresholdReasons).data ?? []),
-        ...(DiceMessages.safeParse(mutation.data?.learningReasons).data ?? []),
-        ...(DiceMessages.safeParse(mutation.data?.diceReasons).data ?? []),
-      ].map((message, i) => (
-        <Notice key={i}>{message}</Notice>
-      ))}
+      <JudgmentReasons
+        messages={[
+          ...(DiceMessages.safeParse(mutation.data?.thresholdReasons).data ??
+            []),
+          ...(DiceMessages.safeParse(mutation.data?.learningReasons).data ??
+            []),
+          ...(DiceMessages.safeParse(mutation.data?.diceReasons).data ?? []),
+        ]}
+      />
     </>
   );
   return (
