@@ -1334,14 +1334,19 @@ test("2人の参加要求から別の人物を生成し、他人の操作対象�
     .mockImplementation(async (url, options) => {
       const result = await transport(url, options);
       if (String(url).endsWith(":countTokens")) return result;
-      const input = JSON.parse(fixtureBody(options).messages[1].content);
+      const { messages } = fixtureBody(options);
+      const input = JSON.parse(messages[1].content);
       const request = input.commitReview?.request ?? input.request;
       expect(request.participantCriteria).toEqual(participantCriteria);
-      if (input.commitReview)
-        expect(input.commitReview.evidence[0]).not.toHaveProperty(
-          "responseSchema",
-        );
-      if (!input.commitReview || firstCandidate) return result;
+      if (!input.commitReview) return result;
+      expect(input.commitReview.evidence[0]).not.toHaveProperty(
+        "responseSchema",
+      );
+      expect(request.startingItems).toEqual(startingItems);
+      expect(messages[0].content).toContain(
+        "付与結果の確認を求めずに候補の変更を評価します",
+      );
+      if (firstCandidate) return result;
       firstCandidate = input.commitReview.candidate.newParticipantId;
       const data = await result.json();
       data.choices[0].message.content = JSON.stringify({
