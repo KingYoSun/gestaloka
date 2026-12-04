@@ -35466,6 +35466,7 @@ test.each([
     let firstRecovery: Awaited<ReturnType<typeof recovery>>;
     const finding = `${subject}を手元の見本と見比べた結果。`;
     const reply = `${purpose}で分かったことを伝えます。`;
+    let requestRef: string | undefined;
     const progress = (
       taskId: string,
       expectedVersion: number,
@@ -35487,9 +35488,21 @@ test.each([
       expect(input.tasks.selected.id).toBe(firstRecovery.id);
       expect(input.recovery).toContain("先に扱う");
       const source = input.sessionLog.find(
-        (entry: { text: string }) => entry.text === request,
+        (entry: { speaker: string }) => entry.speaker === peer,
       );
-      expect(source.speaker).toBe(peer);
+      expect(source).toMatchObject({ speaker: peer, ref: expect.any(String) });
+      const [recordId, entryNumber] = source.ref.split(".");
+      const record =
+        input.sinceLastTurn?.observed.find(
+          (row: { recordId: string }) => row.recordId === recordId,
+        ) ??
+        input.history.entries.find((row: { id: string }) => row.id === recordId)
+          ?.payload;
+      expect(record?.entries?.[Number(entryNumber) - 1]).toMatchObject({
+        actorId: peer,
+        input: request,
+      });
+      requestRef = source.ref;
       if (registered)
         expect(input.tasks.candidates).toContainEqual(
           expect.objectContaining({ id: workId, ref: source.ref }),
@@ -35531,13 +35544,7 @@ test.each([
         args: { mode: "voice", text: reply, endOnSuccess: false },
         // 用件を誤指定した返答も回復の進捗にしない。
         work: registered
-          ? progress(
-              workId,
-              2,
-              input.sessionLog.find(
-                (entry: { text: string }) => entry.text === request,
-              ).ref,
-            )
+          ? progress(workId, 2, requestRef)
           : progress(firstRecovery.id, firstRecovery.version),
       });
     });
