@@ -7403,12 +7403,18 @@ export class BotPlay {
     const places = await this.#places(context, actor);
     const placeId = places[0];
     const others = characters.filter((id) => id !== actor);
-    const profile = async (id: string) =>
-      this.#describedStates(world, context, id, actor);
+    // 行為の起点もラベルも無い記述は人物の設定として、それ以外は付いた状態として分けて見せる。
+    const profile = async (id: string) => {
+      const described = await this.#describedStates(world, context, id, actor);
+      return {
+        profile: described.flatMap((s) => (s.profile ? [s.text] : [])),
+        states: described.flatMap((s) => (s.profile ? [] : [s.text])),
+      };
+    };
     const own = {
       actorId: actor,
       name: (await context.node(actor))?.text ?? "プレイヤー",
-      profile: await profile(actor),
+      ...(await profile(actor)),
     };
     const people = await Promise.all(
       others.map(async (actorId) => {
@@ -7423,13 +7429,13 @@ export class BotPlay {
         return {
           actorId,
           canReceive: visible && !!member && !member.instant,
-          profile: member?.instant
-            ? [member.instant.description]
+          ...(member?.instant
+            ? { profile: [member.instant.description], states: [] }
             : visible &&
                 placeId &&
                 (await this.#places(context, actorId)).includes(placeId)
               ? await profile(actorId)
-              : [],
+              : { profile: [], states: [] }),
         };
       }),
     );
@@ -9102,7 +9108,9 @@ export class BotPlay {
   ) {
     const context = this.store.context((await this.world(world)).id);
     return readInventoryContents(context, actor, container, after, async (id) =>
-      this.#describedStates(world, context, id, actor, true),
+      (await this.#describedStates(world, context, id, actor, true)).map(
+        ({ text }) => text,
+      ),
     );
   }
 
@@ -9183,10 +9191,11 @@ export class BotPlay {
     );
     return (
       await this.#withLifetimes(this.pool, world, context, states, viewer)
-    ).map(
-      (state) =>
+    ).map((state) => ({
+      text:
         state.text + stateNote({ ...state.relation, lifetime: state.lifetime }),
-    );
+      profile: !state.relation.text && !state.relation.stateOrigin,
+    }));
   }
 
   async #physicalStates(

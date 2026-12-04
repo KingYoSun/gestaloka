@@ -358,7 +358,8 @@ test("実APIの手番・個別検索・チャット・本人の終了を狭い�
       page.getByRole("heading", { name: "2人のセッション" }),
     ).toBeVisible();
     await expect(players.getByRole("tab")).toHaveText([
-      "基本情報",
+      "プロフィール",
+      "状態",
       "所持品",
       "保管品",
       "技能",
@@ -489,7 +490,7 @@ test("実APIの手番・個別検索・チャット・本人の終了を狭い�
     const mobilePosition = await logPosition();
     await drawer.getByRole("tab", { name: "所持品" }).click();
     expect(await logPosition()).toEqual(mobilePosition);
-    await drawer.getByRole("tab", { name: "基本情報" }).click();
+    await drawer.getByRole("tab", { name: "プロフィール" }).click();
     expect(await logPosition()).toEqual(mobilePosition);
     await swipe(drawer, 170, 35);
     await expect(drawer).toBeHidden();
