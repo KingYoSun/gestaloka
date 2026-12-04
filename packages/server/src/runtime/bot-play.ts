@@ -83,6 +83,7 @@ import {
   stateNote,
 } from "@gestaloka/contracts";
 import {
+  compactMemoReceipts,
   indexReceiptDecision,
   memoReceiptIds,
   receiptRecallSchema,
@@ -3791,6 +3792,8 @@ export class BotPlay {
             shownHistory.entries,
             sinceLastTurn,
           );
+          const { memos: promptMemos, ...memoReceiptCatalog } =
+            compactMemoReceipts(memos);
           const messages = [
             {
               role: "system",
@@ -3866,7 +3869,7 @@ export class BotPlay {
                     }),
                 receiptEvidence,
                 settledExchanges,
-                memos: memos.length ? memos : undefined,
+                memos: promptMemos.length ? promptMemos : undefined,
                 guidelines: claim.guidelines,
                 tasks: {
                   ...workContext,
@@ -3946,6 +3949,7 @@ export class BotPlay {
                 ...(turnInput.reusedInput && {
                   reusedInput: turnInput.reusedInput,
                 }),
+                ...memoReceiptCatalog,
               }),
             },
           ] as const;
