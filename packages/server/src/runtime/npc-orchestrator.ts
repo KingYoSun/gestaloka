@@ -18,6 +18,10 @@ import { AccessError } from "../http/access.js";
 import { derivedId } from "../world/model.js";
 import { operatorDecision } from "./operator-decision.js";
 import { indexNpcMemory, memorySearchSchema } from "./npc-memory-search.js";
+import {
+  matchConversationTasks,
+  type TaskStatement,
+} from "./npc-conversation-task.js";
 import { defineSchema } from "../schema.js";
 
 type Db = Pick<pg.Pool, "query">;
@@ -118,11 +122,16 @@ const npcUpdates = z.strictObject({
   remember: NpcMemoryChoice.optional(),
 });
 export const NpcUpdates = npcUpdates.extend({
+  taskRef: z
+    .string()
+    .regex(/^\d+\.\d+$/)
+    .optional(),
   remember: z.union([NpcMemoryChoice, TaskMemoryChoice]).optional(),
 });
 export type NpcWork = {
   claim: Omit<NpcClaim, "guidelines">;
   task?: { id: string; version: number };
+  taskRef?: string;
   solo: boolean;
   revision?: number;
   updates?: z.infer<typeof npcUpdates>;
@@ -429,46 +438,61 @@ export class NpcOrchestrator {
     return indexNpcMemory(this.pool);
   }
 
-  async conversationTask(
-    scope: NpcScope,
-    dialogue: { speaker: string; text: string }[],
-  ) {
-    const latest = dialogue.at(-1);
-    if (!latest) return;
+  async conversationTasks(scope: NpcScope, dialogue: TaskStatement[]) {
+    const peers = [...new Set(dialogue.map((line) => line.speaker))];
+    if (!peers.length) return { matches: [] };
+    const ids = [
+      ...new Set(
+        dialogue.flatMap(
+          ({ text }) =>
+            text.match(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi) ??
+            [],
+        ),
+      ),
+    ].slice(0, 8);
     const { rows } = await this.pool.query<NpcTaskRow>(
-      `SELECT * FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND counterpart_id=$3
-       AND state IN ('ready','waiting') ORDER BY id LIMIT 8`,
-      [scope.world_id, scope.actor_id, latest.speaker],
+      `SELECT t.* FROM unnest($3::uuid[]) p(id) CROSS JOIN LATERAL (
+        SELECT * FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND counterpart_id=p.id
+          AND state IN ('ready','waiting') ORDER BY id LIMIT 8
+      ) t
+      UNION
+      SELECT * FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND counterpart_id=ANY($3::uuid[])
+        AND id=ANY($4::uuid[]) AND (state IN ('ready','waiting') OR order_record IS NOT NULL)`,
+      [scope.world_id, scope.actor_id, peers, ids],
     );
-    for (const line of dialogue
-      .filter((line) => line.speaker === latest.speaker)
-      .reverse()) {
-      const matches = rows
-        .flatMap((task) => {
-          const position = line.text.includes(task.purpose)
-            ? line.text.indexOf(task.purpose)
-            : task.proof?.kind === "item"
-              ? line.text.indexOf(task.proof.label)
-              : -1;
-          return position < 0 ? [] : [{ task, position }];
-        })
-        .sort((a, b) => a.position - b.position);
-      if (matches.length) {
-        if (
-          matches.some(
-            (match, i) => i && match.position === matches[i - 1]!.position,
+    const matches = await matchConversationTasks(dialogue, rows);
+    const active = matches.filter(
+      ({ row }) =>
+        (row.state === "ready" || row.state === "waiting") &&
+        !row.order_record?.production?.itemId &&
+        row.order_record?.production?.outcome !== "pending",
+    );
+    const latest = rows.filter(
+      (row) => row.counterpart_id === dialogue.at(-1)?.speaker,
+    );
+    const unique =
+      latest.length === 1 && latest[0]?.state === "ready"
+        ? latest[0]
+        : undefined;
+    return {
+      matches,
+      selected:
+        (
+          active[0] ??
+          matches.find(
+            ({ row }) => row.state === "ready" || row.state === "waiting",
           )
-        )
-          return;
-        return (matches.find(({ task }) => {
-          const production = task.order_record?.production;
-          return !production?.itemId && production?.outcome !== "pending";
-        }) ?? matches[0])!.task;
-      }
-      if (!/その件|あの件|さっきの|先ほどの|そちら|それ/.test(line.text)) break;
-    }
-    // Replies to the sole active assignment can give conditions without repeating its name.
-    if (rows.length === 1 && rows[0]?.state === "ready") return rows[0];
+        )?.row ?? unique,
+    };
+  }
+
+  async activeTask(scope: NpcScope, id: string) {
+    return (
+      await this.pool.query<NpcTaskRow>(
+        `SELECT * FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND id=$3 AND state IN ('ready','waiting')`,
+        [scope.world_id, scope.actor_id, id],
+      )
+    ).rows[0];
   }
 
   async context(scope: NpcScope, selected?: NpcTaskRow) {
@@ -1105,13 +1129,14 @@ export class NpcOrchestrator {
     return (
       await this.pool.query<{
         id: string;
+        taskId: string | null;
         input: Record<string, unknown>;
         result: Result | null;
-        outcome: { code?: string };
+        outcome: { code?: string; succeeded?: boolean };
         turn: string | null;
         at: Date;
       }>(
-        `SELECT id,input,result,outcome,turn,at FROM npc_task_step
+        `SELECT id,task_id AS "taskId",input,result,outcome,turn,at FROM npc_task_step
          WHERE world_id=$1 AND actor_id=$2 AND input IS NOT NULL AND outcome IS NOT NULL
          ORDER BY at DESC,id DESC LIMIT $3`,
         [scope.world_id, scope.actor_id, size],
@@ -1285,6 +1310,7 @@ export class NpcOrchestrator {
       command,
       state: result.state,
       commitId: result.commitId,
+      ...(work.taskRef && { taskRef: work.taskRef }),
     };
     // 記帳文は操作の前に成功を見込んで書かれるので、成立しなかった操作には残さない。
     const note =

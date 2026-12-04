@@ -136,8 +136,10 @@ export function bindOrderStep(
   rows: NpcTaskRow[],
   input: z.infer<typeof PlayerPlayCommand>,
   self: unknown,
-): Pick<Decision, "orderAction" | "task"> | undefined {
-  if (input.command !== "apply") return;
+): (Pick<Decision, "orderAction" | "task"> & { id: string })[] {
+  if (input.command !== "apply") return [];
+  const matches: (Pick<Decision, "orderAction" | "task"> & { id: string })[] =
+    [];
   const action = input.action;
   for (const row of rows) {
     const proof = row.proof;
@@ -173,15 +175,17 @@ export function bindOrderStep(
         .data?.belongings.items.find((i) => i.id === handoff.item);
       if (held?.count !== undefined) handoff.count = held.count;
     }
-    return {
+    matches.push({
+      id: row.id,
       orderAction: { kind: make ? "production" : "receipt" },
       task: orderProgress(
         row,
         make ? make.text : "注文の現物を引き渡す",
         make ? "ready" : "completed",
       ),
-    };
+    });
   }
+  return matches;
 }
 const pass = (): Decision => ({
   action: { command: "end-turn" },
