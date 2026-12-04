@@ -42,7 +42,7 @@ test("その判定で触れてよい対象でない操作は捨てる", () => {
     { op: "end", id: state },
     { op: "end", id: other },
     { op: "describe", target: person, text: "座っている" },
-    { op: "describe", target: person, text: "二件目は読まない" },
+    { op: "describe", target: person, text: "息が上がっている" },
     { op: "describe", target: other, text: "対象でない人物" },
     { op: "create", holder, label: "木札", count: 3 },
     { op: "create", holder: other, label: "革袋", count: 1 },
@@ -61,6 +61,7 @@ test("その判定で触れてよい対象でない操作は捨てる", () => {
   ).toEqual([
     { op: "end", id: state },
     { op: "describe", target: person, text: "座っている" },
+    { op: "describe", target: person, text: "息が上がっている" },
     { op: "create", holder, label: "木札", count: 3 },
     { op: "revise", id: node, text: "決めた本文" },
     { op: "revise", id: storage, limitSlots: 12 },
