@@ -9,6 +9,7 @@ import type {
 } from "@gestaloka/contracts";
 import { AccessError } from "../http/access.js";
 import { RuntimeControl } from "./control.js";
+import { homeApprovalMs, type HomeRequest } from "./death-policy.js";
 import { NpcOrchestrator } from "./npc-orchestrator.js";
 import { changeScope } from "../world/change-scope.js";
 import {
@@ -55,6 +56,7 @@ type HandoffItem = {
 export type Handoff = { operations: HandoffOperation[]; items: HandoffItem[] };
 type Share = {
   stateEnd?: { actorId: string; ids: string[] };
+  respawnHomeActor?: string;
   text: string;
   preview: string[];
   changes: Change;
@@ -355,6 +357,20 @@ export class PlayApplications {
     await NpcOrchestrator.wake(db, world, recipients);
   }
 
+  // ホームの申請を、登録者が後から判断できる受領依頼として送る（ADR-134）。
+  homeRequest(db: Db, world: string, sender: string, id: string): HomeRequest {
+    return (recipients, text, share) =>
+      this.send(
+        db,
+        world,
+        sender,
+        id,
+        new Date(this.now().getTime() + homeApprovalMs).toISOString(),
+        recipients,
+        { text, preview: [], ...share },
+      );
+  }
+
   async nextReceipt(db: Db, world: string, actor: string) {
     const { rows } = await db.query<{
       id: string;
@@ -558,6 +574,9 @@ export class PlayApplications {
             at,
             changes: atTime(changes, at, true),
             ...(share.stateEnd ? { stateEnd: share.stateEnd } : {}),
+            ...(share.respawnHomeActor
+              ? { respawnHomeActor: share.respawnHomeActor }
+              : {}),
             playerAction: true,
           },
           share.handoff ? directChangeScope(changes) : storedScope,

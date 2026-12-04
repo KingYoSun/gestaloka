@@ -16,7 +16,8 @@ import { WorldConflict } from "../world/store.js";
 import type { Session } from "./bot-play.js";
 import type { Appearance } from "@gestaloka/contracts";
 import { commitPlayChange, directChangeScope } from "./play-change-scope.js";
-import { homeChange } from "./death-policy.js";
+import { homeApprovers, homeChange, requestHome } from "./death-policy.js";
+import { PlayApplications } from "./play-applications.js";
 import { operatorDecision } from "./operator-decision.js";
 import { instantProfile } from "./search-appearances.js";
 import { defineSchema } from "../schema.js";
@@ -593,14 +594,24 @@ export class PlayerTools {
           operations,
         );
         // 承認時の所在をホームにする。一人になったときの帰り先になる（#803）。
-        const home = homeChange(
-          commitId,
-          npc,
-          { id: place, text: placeName },
-          at,
+        // 他者が保管先に登録した場所なら、昇格後に登録者へホームの申請を送る（ADR-134）。
+        const homeId = derivedId(`${commitId}:home`);
+        const home = {
+          ...homeChange(homeId, npc, { id: place, text: placeName }, at),
+          revisions: [],
+          endEdges: [],
+        };
+        const shared = (
+          await homeApprovers(store.context(w.world_id!), npc, place)
+        ).length;
+        changes.nodes.push(
+          ...belongings.changes.nodes,
+          ...(shared ? [] : home.nodes),
         );
-        changes.nodes.push(...belongings.changes.nodes, ...home.nodes);
-        changes.edges.push(...belongings.changes.edges, ...home.edges);
+        changes.edges.push(
+          ...belongings.changes.edges,
+          ...(shared ? [] : home.edges),
+        );
         const scope = directChangeScope(changes);
         try {
           await commitPlayChange(
@@ -614,6 +625,25 @@ export class PlayerTools {
           if (error instanceof WorldConflict)
             throw new AccessError(409, "WORLD_CHANGED", error.message);
           throw error;
+        }
+        if (shared) {
+          await db.query(
+            "INSERT INTO bot_request(id,actor_id,world_id,hash) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+            [homeId, npc, world, commitId],
+          );
+          await requestHome(
+            store,
+            w.world_id!,
+            npc,
+            { placeId: place, name: placeName },
+            home,
+            at,
+            new PlayApplications(
+              this.construction.pool,
+              store,
+              this.now,
+            ).homeRequest(db, world, npc, homeId),
+          );
         }
       }
       await db.query(

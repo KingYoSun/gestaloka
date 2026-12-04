@@ -5,10 +5,15 @@ import { derivedId, respawnHome } from "../world/model.js";
 import {
   WorldConflict,
   spUseProhibition,
+  type Dependency,
   type WorldContext,
   type WorldStore,
 } from "../world/store.js";
-import { commitPlayChange, directChangeScope } from "./play-change-scope.js";
+import {
+  commitPlayChange,
+  directChangeScope,
+  type DirectChangeScope,
+} from "./play-change-scope.js";
 
 export const permanentDeath = "permanent-death";
 export const respawned = "respawned";
@@ -55,7 +60,8 @@ export async function recordRespawn(
   });
 }
 
-export type RespawnHome = { placeId: string; name: string };
+// pending は、登録者の承認を待つ受領依頼の申請ID。
+export type RespawnHome = { placeId: string; name: string; pending?: string };
 
 async function homeRecords(context: WorldContext, actor: string) {
   return Promise.all(
@@ -120,6 +126,7 @@ export async function setRespawnHome(
   actor: string,
   request: string,
   at: number,
+  ask: HomeRequest,
 ): Promise<RespawnHome | undefined> {
   const script = derivedId(`${request}:${respawnHome}`);
   const prior = await store.receipt(context.worldId, request);
@@ -143,6 +150,9 @@ export async function setRespawnHome(
       ...about.map((relation) => relation.id),
     ]),
   };
+  const home = { placeId: place.id, name: place.text };
+  if (await requestHome(store, context.worldId, actor, home, changes, at, ask))
+    return { ...home, pending: request };
   await commitPlayChange(
     store,
     await store.claim(context.worldId, request),
@@ -150,7 +160,61 @@ export async function setRespawnHome(
     { commitId: request, at, respawnHomeActor: actor, changes },
     directChangeScope(changes),
   );
-  return { placeId: place.id, name: place.text };
+  return home;
+}
+
+export const homeApprovalMs = 7 * 24 * 3_600_000;
+export type HomeRequest = (
+  recipients: string[],
+  text: string,
+  share: {
+    changes: Change;
+    at: number;
+    dependencies: Dependency[];
+    directScope: DirectChangeScope;
+    respawnHomeActor: string;
+  },
+) => Promise<unknown>;
+
+// 本人以外が保管先に登録した場所は、登録者全員の承認を経てホームにする（ADR-134）。
+export async function homeApprovers(
+  context: WorldContext,
+  actor: string,
+  placeId: string,
+) {
+  return [
+    ...new Set(
+      (await context.relations(placeId, "has", "in", Number.MAX_SAFE_INTEGER))
+        .filter((edge) => edge.role === "use" && edge.source !== actor)
+        .map((edge) => edge.source),
+    ),
+  ];
+}
+
+// 承認が要るときは受領依頼を送り、true を返す。承認までに本人が移動しても
+// 申請が無効にならないよう、確定時の前提は登録者と終える旧ホームの関係だけにする。
+export async function requestHome(
+  store: WorldStore,
+  worldId: string,
+  actor: string,
+  home: { placeId: string; name: string },
+  changes: Change,
+  at: number,
+  ask: HomeRequest,
+) {
+  const basis = store.context(worldId);
+  const recipients = await homeApprovers(basis, actor, home.placeId);
+  if (!recipients.length) return false;
+  for (const id of changes.endEdges) await basis.edge(id);
+  const name = (await store.context(worldId).node(actor))?.text ?? "人物";
+  await ask(recipients, `${name}が「${home.name}」をホームにする`, {
+    changes,
+    at,
+    dependencies: basis.dependencies,
+    directScope: directChangeScope(changes),
+    respawnHomeActor: actor,
+  });
+  return true;
 }
 
 export async function respawnPolicy(

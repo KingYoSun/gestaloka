@@ -25713,6 +25713,145 @@ test("現在地をHomeに設定すると、手番とSPを消費せず、死亡�
   });
 });
 
+// 人物が保管先として登録した場所（has/use）を作る。
+const registerStorage = async (
+  f: Awaited<ReturnType<typeof fixture>>,
+  holder: string,
+  place: string,
+) => {
+  const commitId = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    {
+      commitId,
+      at: Date.now(),
+      changes: {
+        nodes: [],
+        revisions: [],
+        endEdges: [],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "has",
+            role: "use",
+            source: holder,
+            target: place,
+            period: { from: Date.now() },
+          },
+        ],
+      },
+    },
+  );
+};
+
+test("他者が保管先に登録した場所のHomeは、登録者が承認してから切り替わる", async () => {
+  const f = await fixture(2);
+  const [owner, guest] = f.actors as [string, string];
+  await registerStorage(f, owner, f.far);
+  await f.send(1, { command: "home-set" });
+  const before = { placeId: f.place, name: (await f.status(1)).home?.name };
+  expect(before.name).toBeTruthy();
+
+  await f.move(1, f.far);
+  const requestId = randomUUID();
+  expect(await f.send(1, { command: "home-set", requestId })).toMatchObject({
+    home: { placeId: f.far, pending: requestId },
+    message: expect.stringContaining("申請を送りました"),
+  });
+  expect((await f.status(1)).home).toEqual(before);
+  // 承認を待つ間に申請者が移動しても、申請は無効にならない。
+  await f.move(1, f.place);
+  expect(await f.send(0, { command: "applications" })).toMatchObject({
+    applications: [{ id: requestId, senderId: guest, awaitingYou: true }],
+  });
+  expect(
+    await f.send(0, {
+      command: "receive",
+      applicationId: requestId,
+      accept: true,
+    }),
+  ).toMatchObject({ state: "accepted", commitId: requestId });
+  expect((await f.status(1)).home).toEqual({
+    placeId: f.far,
+    name: "離れた場所",
+  });
+  expect(await access.notices(f.people[1]!.id, f.world, guest)).toMatchObject({
+    notices: expect.arrayContaining([
+      expect.objectContaining({
+        text: expect.stringContaining("申請を確定しました"),
+      }),
+    ]),
+  });
+
+  // 登録した本人は、その場で切り替えられる。
+  await f.move(0, f.far);
+  await f.send(0, { command: "home-set" });
+  expect((await f.status(0)).home).toEqual({
+    placeId: f.far,
+    name: "離れた場所",
+  });
+  expect(f.calls).not.toHaveBeenCalled();
+});
+
+test("他者が保管先に登録した場所で昇格したNPCは、登録者の承認後にその場所をホームにする", async () => {
+  const f = await fixture(2),
+    source = randomUUID();
+  const npc = derivedId(source + ":manual:0");
+  await registerStorage(f, f.actors[1]!, f.place);
+  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "広場で織物を並べる人に声をかけた",
+    instantNpcs: ["織り手"],
+  });
+  const pending = await f.send(0, {
+    command: "promote-npc",
+    sourceRequestId: source,
+    npcIndex: 0,
+    description: "広場で出会った織り手",
+  });
+  await f.send(0, { command: "end-turn" });
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      description: "広場で布を売る人",
+      memory: "広場で訪問者に声をかけられた。",
+    }),
+  );
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.decidePromotion",
+      worldId: f.world,
+      promotionId: String(pending.promotionId),
+      approve: true,
+      reason: "再訪できる人物にする",
+    },
+    { players: access.players },
+  );
+  expect(await access.botPlay.status(f.world, npc)).not.toHaveProperty(
+    "home.placeId",
+  );
+  const { applications } = (await f.send(1, { command: "applications" })) as {
+    applications: { id: string; senderId: string; awaitingYou: boolean }[];
+  };
+  expect(applications).toEqual([
+    expect.objectContaining({ senderId: npc, awaitingYou: true }),
+  ]);
+  expect(
+    await f.send(1, {
+      command: "receive",
+      applicationId: applications[0]!.id,
+      accept: true,
+    }),
+  ).toMatchObject({ state: "accepted" });
+  expect(await access.botPlay.status(f.world, npc)).toMatchObject({
+    home: { placeId: f.place },
+  });
+});
+
 test("リスポーンが有効な世界でも、作成時に無効を選んだ人物は死亡時に戻らない", async () => {
   const f = await fixture();
   await isolated.databases.postgres.query(
