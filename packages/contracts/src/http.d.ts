@@ -3542,6 +3542,17 @@ export interface paths {
                                     }[];
                                 }[];
                                 before: string | null;
+                                characters: {
+                                    /** Format: uuid */
+                                    actorId: string;
+                                    name: string;
+                                    icon: string | null;
+                                    count?: number;
+                                    /** @enum {boolean} */
+                                    instant?: true;
+                                    profile: string[];
+                                    states: string[];
+                                }[];
                             } | null;
                         };
                     };

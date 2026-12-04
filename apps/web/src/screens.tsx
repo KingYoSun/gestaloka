@@ -1,4 +1,10 @@
-import { PlayLog, PlayLogRows, PlayLogSoundButton } from "./play-panels.js";
+import {
+  PlayLayout,
+  PlayLog,
+  PlayLogRows,
+  PlayLogSoundButton,
+  SessionPeople,
+} from "./play-panels.js";
 import { BotSession } from "./BotSession.js";
 import { useEffect, useRef, useState } from "react";
 import { Link, useRouter, useSearch } from "@tanstack/react-router";
@@ -145,7 +151,11 @@ export function Watch({ id, actorId }: { id: string; actorId: string }) {
   if (!query.error && query.data?.scene)
     return (
       <main className="page play-page">
-        <section className="play-layout" aria-label="セッション">
+        <PlayLayout
+          right={<SessionPeople people={query.data.scene.characters} />}
+          actions={[]}
+          unreadNotices={0}
+        >
           <SpectatorLog
             key={query.data.scene.id}
             id={id}
@@ -154,7 +164,7 @@ export function Watch({ id, actorId }: { id: string; actorId: string }) {
             latest={query.data.scene}
             refresh={query.refetch}
           />
-        </section>
+        </PlayLayout>
       </main>
     );
   return (

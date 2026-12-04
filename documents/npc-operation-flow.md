@@ -163,7 +163,8 @@ flowchart TD
     evidence --> recall["本人の現行版の記憶を発言と用件で意味検索する"]
     recall --> results["候補の要求IDから注文の決着・到着予約・受領・観察を読む"]
     results --> memo["メモ本文を共有当時の文として引用し、同じ相手との成立と拒否を添える"]
-    memo --> choice["一手と必要な記帳を選ぶ"]
+    memo --> compact["同じ値や発言は参照に置き換え、手番間の発言・結果・出来事を残す"]
+    compact --> choice["一手と必要な記帳を選ぶ"]
     choice -->|記憶の照会を返した| recall["照会結果を添えて選び直す"]
     choice -->|品の続きを読む| item["読んだ本文を添えて選び直す"]
     recall --> chosen
@@ -195,6 +196,8 @@ flowchart TD
 | 受領（`status.receiving`）                                         | 同席の受領の宛先・期限・本人が判断する番か。当事者には本文、内容の要約（`preview`）、変更内容。受領を読むほかの経路と同じ形である（[ADR-117](adr/ADR-117-receipt-resolution.md)）。                | 同席の受領があるとき。手番終了を指定した担当NPCの申請が相手の明示的な拒否で決着すると、拒否した人に通常手番を渡す。                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 周辺検索で参照した版はサーバーで照合し、通常手番の判断には `nearby.material` を渡す。 [入力](../packages/server/src/runtime/bot-play.ts#L3753)・[版の照合](../packages/server/src/runtime/bot-play.ts#L9245)
+
+モデルに渡す `recentWork` では、同じ項目の値が繰り返される場合に最初の実行記録を参照する。`sessionLog` では、同じ記録・発言者・本文が履歴にあれば発言番号と発言者を残す。`sinceLastTurn` では発言・結果・出来事の順序を保ち、確定IDや重複した申請IDなどの属性を省く。[入力の整理](../packages/server/src/runtime/npc-history.ts#L45)
 
 会話の目的（目的の文、残り手番数、期限切れの目的）は入力に入れず、応答からも読まない。手番をまたいで続く用件はタスクで、場面ごとの優先は行動指針で表す。
 

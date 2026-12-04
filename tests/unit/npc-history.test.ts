@@ -1,6 +1,124 @@
 import { expect, test, vi } from "vitest";
-import { classifyNpcHistory } from "../../packages/server/src/runtime/npc-history.js";
+import {
+  classifyNpcHistory,
+  compactNpcTurnInput,
+} from "../../packages/server/src/runtime/npc-history.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
+
+test("同じ結果と同じ記録の発言だけ参照に置き換える", () => {
+  const viewer = { displayedTo: ["guest"], pendingFor: [] };
+  const work = [
+    { result: { resultAudience: viewer, dailySp: 2, state: "accepted" } },
+    { rejected: "RETRY" },
+    { result: { resultAudience: viewer, dailySp: 1, state: "accepted" } },
+  ];
+  const log = [
+    { ref: "10.2", speaker: "guest", text: "門は閉じています" },
+    { ref: "11.1", speaker: "guest", text: "別の入口を探します" },
+    { ref: "12.1", speaker: "keeper", text: "門は閉じています" },
+    { ref: "10.1", speaker: "guest", text: "前の発言の訂正です" },
+  ];
+  const entry = { actorId: "guest", input: "門は閉じています", result: null };
+  const delta = {
+    observed: [
+      {
+        recordId: "11",
+        entries: [{ ...entry, input: "別の入口を探します" }],
+      },
+      { recordId: "12", entries: [entry] },
+    ],
+    previousTurn: { actions: [] },
+  };
+  const result = compactNpcTurnInput(
+    work,
+    log,
+    [{ id: "10", payload: { entries: [entry, entry] } }],
+    delta,
+  );
+  expect(result.recentWork).toEqual([
+    work[0],
+    work[1],
+    {
+      result: {
+        resultAudience: { sameAsRecentWork: 1 },
+        dailySp: 1,
+        state: "accepted",
+      },
+    },
+  ]);
+  expect(result.sessionLog).toEqual([
+    { ref: "10.2", speaker: "guest" },
+    { ref: "11.1", speaker: "guest" },
+    log[2],
+    log[3],
+  ]);
+  expect(result.reusedInput).toContain("1始まり");
+  expect(work[2]?.result?.resultAudience).toEqual(viewer);
+  expect(log[0]?.text).toBe(entry.input);
+});
+
+test("長い手番差分の発言・結果と順序を保ち、内部属性だけを落とす", () => {
+  const observed = Array.from({ length: 38 }, (_, i) => ({
+    recordId: String(i + 1),
+    actorId: "guest",
+    comment: "本人に届いた注記",
+    transition: {
+      actorId: "guest",
+      type: "turn-ended",
+      at: i,
+      publicActivity: true,
+    },
+    entries: [
+      {
+        actorId: "guest",
+        input: "本人に届いた発言 " + i,
+        applicationId: "request",
+        result: {
+          state: "accepted",
+          outcome: "accepted",
+          applicationId: "request",
+          commitId: "internal",
+          instantNpcs: i === 0 ? ["同行者"] : [],
+        },
+      },
+    ],
+  }));
+  const { sinceLastTurn, reusedInput } = compactNpcTurnInput([], [], [], {
+    observed,
+    previousTurn: { actions: observed[0]!.entries },
+    membership: { joined: ["guest"], left: [] },
+    recordIds: new Set(["1"]),
+  });
+  const sent = JSON.parse(JSON.stringify(sinceLastTurn));
+  expect(sent.recordIds).toBeUndefined();
+  expect(sent.membership).toEqual({ joined: ["guest"], left: [] });
+  expect(sent.observed).toEqual(
+    observed.map(({ recordId, comment, transition, entries }, i) => ({
+      recordId,
+      comment,
+      transition: {
+        actorId: transition.actorId,
+        type: transition.type,
+        at: transition.at,
+      },
+      entries: [
+        {
+          actorId: "guest",
+          input: entries[0]!.input,
+          applicationId: "request",
+          result: {
+            state: "accepted",
+            outcome: "accepted",
+            ...(i === 0 && { instantNpcs: ["同行者"] }),
+          },
+        },
+      ],
+    })),
+  );
+  expect(sent.previousTurn.actions).toEqual(sent.observed[0].entries);
+  expect(observed[0]?.entries[0]?.result.commitId).toBe("internal");
+  expect(reusedInput).toBeUndefined();
+});
 
 test("発言の出所と訂正を残し、完全一致には判断を使わず、分類済みの組は再送しない", async () => {
   const rows = [

@@ -12716,6 +12716,56 @@ test("画面では人物の設定と、行為や仕組みで付いた状態を�
   ]);
 });
 
+test("終わったシーンの同席者は、離れた後もプロフィールだけを見せる", async () => {
+  const f = await fixture(2);
+  const [self, other] = f.actors as [string, string];
+  const changes: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
+  for (const [text, extra] of [
+    ["口数が少ない。", {}],
+    ["片足を引きずっている。", { text: "judged" }],
+  ] as const) {
+    const target = randomUUID();
+    changes.nodes.push({ id: target, kind: "script", text });
+    changes.edges.push({
+      id: randomUUID(),
+      kind: "status",
+      role: "content",
+      source: other,
+      target,
+      period: { from: 0 },
+      ...extra,
+    });
+  }
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    { commitId: randomUUID(), at: 0, changes },
+  );
+  await f.send(1, { command: "contact", targetId: self });
+  const person = async () =>
+    (
+      (await access.botStatus(
+        f.people[0]!.id,
+        f.world,
+        self,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      )) as { screen: { people: { actorId: string }[] } }
+    ).screen.people.find((p) => p.actorId === other);
+  expect(await person()).toMatchObject({
+    profile: ["口数が少ない。"],
+    states: ["片足を引きずっている。"],
+  });
+  await f.send(0, { command: "finish" });
+  await f.move(1, f.far);
+  expect(await person()).toMatchObject({
+    profile: ["口数が少ない。"],
+    states: [],
+  });
+});
+
 test("本人の状態を繰り返し置き換えても本文が増えない", async () => {
   const f = await fixture(1);
   const targetId = f.actors[0]!;
@@ -26234,6 +26284,35 @@ test("観戦は公開した人物の進行中の記録だけを本人の視点�
     });
     await records(other!, { comment: "別の人物だけに聞こえた発言" });
     await records(actor!, { comment: "現在のシーンで見た発言" }, 50);
+    const changes: Change = {
+      nodes: [],
+      revisions: [],
+      edges: [],
+      endEdges: [],
+    };
+    for (const [source, text, extra] of [
+      [actor!, "赤い髪を短く切っている。", {}],
+      [other!, "口数が少ない。", {}],
+      [other!, "片足を引きずっている。", { text: "judged" }],
+    ] as const) {
+      const target = randomUUID();
+      changes.nodes.push({ id: target, kind: "script", text });
+      changes.edges.push({
+        id: randomUUID(),
+        kind: "status",
+        role: "content",
+        source,
+        target,
+        period: { from: 0 },
+        ...extra,
+      });
+    }
+    await f.store.commit(
+      await f.store.claim(f.graph, randomUUID()),
+      f.store.context(f.graph),
+      { commitId: randomUUID(), at: 0, changes },
+    );
+    await f.send(1, { command: "contact", targetId: actor });
     const keepAlive = vi.spyOn(access.botPlay, "keepAlive");
     const expire = vi.spyOn(access.botPlay, "expire");
 
@@ -26243,6 +26322,19 @@ test("観戦は公開した人物の進行中の記録だけを本人の視点�
     expect(response.headers["x-gestaloka-subject"]).toBe(viewer.id);
     const { name, scene } = SpectatingView.parse(response.json());
     expect(name).toBe("人物0");
+    expect(scene?.characters).toEqual([
+      expect.objectContaining({
+        actorId: actor,
+        name: "人物0",
+        profile: ["赤い髪を短く切っている。"],
+        states: [],
+      }),
+      expect.objectContaining({
+        actorId: other,
+        profile: ["口数が少ない。"],
+        states: ["片足を引きずっている。"],
+      }),
+    ]);
     expect(scene?.entries).toHaveLength(50);
     expect(scene?.before).toBeTruthy();
     const older = await observe(`${url()}&before=${scene!.before}`);
@@ -28353,10 +28445,13 @@ test("用件のない共有メモにも次の手番と再会時に成立と拒�
   await speak(more);
   const requestedAgain = await offer("染め布", 6);
   checkEvidence(requestedAgain);
-  expect(requestedAgain.sessionLog.at(-1)).toMatchObject({
+  expect(requestedAgain.sessionLog.at(-1)).toEqual({
     speaker: buyer,
-    text: more,
+    ref: expect.any(String),
   });
+  expect(
+    JSON.stringify([requestedAgain.history, requestedAgain.sinceLastTurn]),
+  ).toContain(more);
   const additional = await receive(true);
   expect(ids).not.toContain(additional.id);
   expect(additional.result).toMatchObject({
@@ -29290,7 +29385,11 @@ test("同じ依頼人の複数用件を発言順に選び、製作後に次の�
   await giveTurn(f, 1);
   let material;
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
-    material = JSON.parse(String(messages[1]!.content));
+    const prompt = JSON.parse(String(messages[1]!.content));
+    expect(JSON.stringify([prompt.history, prompt.sinceLastTurn])).toContain(
+      text,
+    );
+    material = prompt;
     return answer(id, {
       operation: "communicate",
       args: {
@@ -29304,7 +29403,7 @@ test("同じ依頼人の複数用件を発言順に選び、製作後に次の�
   await access.botPlay.tickNpcs(f.world);
   expect(material).toMatchObject({
     sessionLog: expect.arrayContaining([
-      expect.objectContaining({ speaker: f.peer, text }),
+      { speaker: f.peer, ref: expect.any(String) },
     ]),
     tasks: { selected: { id: craft } },
     availableOperations: expect.arrayContaining([
