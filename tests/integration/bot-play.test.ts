@@ -35218,18 +35218,13 @@ test("一人で回復する担当NPCは、人を待つ間も1時間後に用件�
   expect(decided).toBe(2);
 });
 
-test("接続している人がいないシーンに残った担当NPCは、退出して一人で用件を続ける", async () => {
+test("接続している人がいないシーンに残った担当NPCは、退出して一人で用件を続け、そのシーンへは戻らない", async () => {
   const { f, actor, endTurn } = await needFixture({}, 2);
   const db = isolated.databases.postgres;
   const play = access.botPlay;
   const away = f.actors[1]!;
   await f.send(1, { command: "finish" });
   await access.waiting(f.people[1]!.id, f.world, away, "muse-view", true);
-  // 待受が止まったまま在席期限を過ぎた。接触はまだできる。
-  await db.query(
-    "UPDATE player_waiting SET last_seen=now()-interval '1 hour' WHERE world_id=$1 AND actor_id=$2",
-    [f.world, away],
-  );
   await endTurn();
   await endTurn();
   await f.send(0, { command: "finish" });
@@ -35261,10 +35256,7 @@ test("接続している人がいないシーンに残った担当NPCは、退�
       operation: "world_command",
       args: {
         endOnSuccess: false,
-        action:
-          seen.length === 1
-            ? { command: "contact", targetId: away }
-            : { command: "end-turn" },
+        action: { command: "contact", targetId: away },
       },
       work: {
         task: {
@@ -35277,9 +35269,32 @@ test("接続している人がいないシーンに残った担当NPCは、退�
       },
     });
   });
+  for (let tick = 0; tick < 8 && seen.length < 1; tick++)
+    await play.tickNpcs(f.world);
+  await play.tickNpcs(f.world);
+  // 相手の待受が止まったまま在席期限を過ぎ、合流したシーンが保留になった。
+  const shared = (await play.current(f.world, actor))!;
+  expect(shared.data.members.map((m) => m.actorId)).toContain(away);
+  await db.query(
+    "UPDATE player_waiting SET last_seen=now()-interval '1 hour' WHERE world_id=$1 AND actor_id=$2",
+    [f.world, away],
+  );
+  await db.query(
+    "UPDATE bot_session SET data=data||'{\"parked\":true}' WHERE id=$1",
+    [shared.id],
+  );
+  await db.query(
+    "UPDATE bot_npc SET work_due=now() WHERE world_id=$1 AND actor_id=$2",
+    [f.world, actor],
+  );
   for (let tick = 0; tick < 8 && seen.length < 2; tick++)
     await play.tickNpcs(f.world);
-  expect(seen[1]).toEqual([actor]);
+  expect(seen).toEqual([[actor], [actor]]);
+  const { rows } = await db.query(
+    "SELECT outcome->>'code' AS code FROM npc_task_step WHERE actor_id=$1 AND input->>'command'='contact' ORDER BY at",
+    [actor],
+  );
+  expect(rows.map((r) => r.code)).toEqual([null, "PARTNER_NOT_AVAILABLE"]);
 });
 
 test("欲求のカウンタは手番ごとに減り、発生中は止まり、物品の消費で戻る", async () => {
