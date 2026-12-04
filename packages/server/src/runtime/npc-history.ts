@@ -14,6 +14,111 @@ export type NpcMemory = {
   comparisons?: Record<string, number>;
 };
 
+type Observed = {
+  recordId: string;
+  actorId?: string;
+  entries?: Speech[];
+  transition?: Record<string, unknown>;
+};
+type TurnDelta = {
+  observed: Observed[];
+  previousTurn: { actions: Speech[] };
+};
+type SessionSpeech = { ref: string; speaker: string; text: string };
+
+const compactDeltaEntry = (entry: Speech) => {
+  if (
+    !entry.result ||
+    typeof entry.result !== "object" ||
+    Array.isArray(entry.result)
+  )
+    return entry;
+  const result = { ...(entry.result as Record<string, unknown>) };
+  delete result.commitId;
+  if (Array.isArray(result.instantNpcs) && !result.instantNpcs.length)
+    delete result.instantNpcs;
+  if (entry.applicationId && result.applicationId === entry.applicationId)
+    delete result.applicationId;
+  return { ...entry, result };
+};
+
+export function compactNpcTurnInput<
+  Work extends { result?: Record<string, unknown>; rejected?: unknown },
+  Delta extends TurnDelta,
+>(
+  recent: Work[],
+  log: SessionSpeech[],
+  history: unknown[],
+  delta: Delta | null | undefined,
+) {
+  let reused = false;
+  const firstResult = new Map<string, number>();
+  const recentWork = recent.map((work, i) => {
+    if (!work.result) return work;
+    const result = { ...work.result };
+    for (const key of [
+      "resultAudience",
+      "sessionsHere",
+      "turnHolder",
+      "dailySp",
+    ]) {
+      if (result[key] === undefined) continue;
+      const fingerprint = JSON.stringify([key, result[key]]);
+      const first = firstResult.get(fingerprint);
+      if (first === undefined) firstResult.set(fingerprint, i + 1);
+      else {
+        result[key] = { sameAsRecentWork: first };
+        reused = true;
+      }
+    }
+    return { ...work, result };
+  });
+  const speech = new Map<string, Speech>();
+  const index = (id: string, entries?: Speech[]) =>
+    entries?.forEach((entry, i) => speech.set(id + "." + (i + 1), entry));
+  if (log.length) {
+    for (const raw of history) {
+      const row = raw as Row;
+      index(row.id, row.payload?.entries);
+    }
+    for (const row of delta?.observed ?? []) index(row.recordId, row.entries);
+  }
+  const sessionLog = log.map((line) => {
+    const earlier = speech.get(line.ref);
+    if (earlier?.actorId !== line.speaker || earlier.input !== line.text)
+      return line;
+    reused = true;
+    return { ref: line.ref, speaker: line.speaker };
+  });
+  const sinceLastTurn = delta && {
+    ...delta,
+    recordIds: undefined,
+    observed: delta.observed.map((row) => {
+      const { actorId, transition, entries, ...record } = row;
+      const visible = transition && { ...transition };
+      if (visible) delete visible.publicActivity;
+      return {
+        ...record,
+        ...(actorId !== visible?.actorId && { actorId }),
+        ...(visible && { transition: visible }),
+        ...(entries && { entries: entries.map(compactDeltaEntry) }),
+      };
+    }),
+    previousTurn: {
+      ...delta.previousTurn,
+      actions: delta.previousTurn.actions.map(compactDeltaEntry),
+    },
+  };
+  return {
+    recentWork,
+    sessionLog,
+    sinceLastTurn,
+    reusedInput: reused
+      ? "recentWorkの同じ値は {sameAsRecentWork:番号} で、表示順の番号（1始まり）の同じ項目を指す。sessionLogの省略したtextはref（記録ID.発言番号、1始まり）でhistoryまたはsinceLastTurnの同じ発言を指す。"
+      : undefined,
+  };
+}
+
 // Preserve each occurrence in order. Only plain accepted speech with the same
 // speaker and mode is comparable. Outcomes and comments retain their own records.
 export async function classifyNpcHistory<T extends Row>(
