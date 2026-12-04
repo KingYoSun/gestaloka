@@ -2836,11 +2836,7 @@ export class BotPlay {
       ).rowCount;
     const member = current?.data.members.find((m) => m.actorId === actor_id);
     const conversation =
-      external &&
-      member &&
-      !current?.data.receiving &&
-      !selected?.recovery &&
-      !selected?.demanded_at
+      external && member && !current?.data.receiving && !selected?.demanded_at
         ? await this.history(
             world_id,
             actor_id,
@@ -2889,10 +2885,11 @@ export class BotPlay {
       peers.some((peer) => peer.actorId === line.speaker),
     );
     const subjects = await this.npcWork.conversationTasks(claim, incoming);
-    if (incoming.length)
+    if (incoming.length && !selected?.recovery)
       selected =
         subjects.selected ?? (selected?.counterpart_id ? undefined : selected);
     const recovery = selected?.recovery;
+    const sharedRecovery = recovery && peers.length > 0;
     const priority = recovery || !!selected?.demanded_at;
     const solo = !external && !peers.length;
     const orchestration: NpcWork = {
@@ -2903,7 +2900,10 @@ export class BotPlay {
         assignment_id: claim.assignment_id,
         guidelines_version: claim.guidelines_version,
       },
-      ...(selected && { task: { id: selected.id, version: selected.version } }),
+      ...(selected &&
+        !sharedRecovery && {
+          task: { id: selected.id, version: selected.version },
+        }),
       solo,
       ...(current && { revision: current.data.wakeRevision ?? 0 }),
     };
@@ -3603,7 +3603,7 @@ export class BotPlay {
               );
             const {
               action,
-              binding,
+              binding: attributedBinding,
               orderAction,
               task: attributed,
             } = attributeConversationAction({
@@ -3618,17 +3618,54 @@ export class BotPlay {
               ref: work?.taskRef,
               plan,
               incoming: incoming.length > 0,
-              conversation: !!conversation,
+              conversation: !!conversation || !!sharedRecovery,
               self: self.material,
               items: belongings.items,
             });
+            let binding = attributedBinding;
             let task = attributed;
-            if (taskMemoryUpdate && binding && binding.id !== selected?.id) {
+            if (sharedRecovery && selected) {
+              // 同席中の一手は、優先中の回復用件に既定では結び付けない。
+              const progress = updates?.task;
+              const waitForRecovery =
+                action.command === "end-turn" &&
+                progress?.action === "progress" &&
+                progress.taskId === selected.id &&
+                progress.state === "waiting" &&
+                progress.wait;
+              const seekForRecovery =
+                "operation" in value && value.operation === "seek_need_place";
+              if (seekForRecovery || waitForRecovery) {
+                binding = selected;
+                task = {
+                  action: "progress",
+                  taskId: selected.id,
+                  expectedVersion: selected.version,
+                  note: waitForRecovery
+                    ? progress.note
+                    : "欲求を満たせる場所へ向かう",
+                  state: waitForRecovery ? "waiting" : "ready",
+                  ...(waitForRecovery && { wait: waitForRecovery }),
+                };
+              } else if (
+                task?.action === "progress" &&
+                task.taskId === selected.id
+              ) {
+                task = undefined;
+                if (binding?.id === selected.id) binding = undefined;
+              }
+            }
+            if (
+              taskMemoryUpdate &&
+              (sharedRecovery || binding) &&
+              binding?.id !== selected?.id
+            ) {
               remember = undefined;
               taskMemoryUpdate = undefined;
             }
             if (
               recovery &&
+              !sharedRecovery &&
               selected &&
               (!task ||
                 (task.action === "progress" && task.taskId === selected.id))
@@ -3983,9 +4020,10 @@ export class BotPlay {
           const command = chosen.action!;
           const memory: NpcMemory = { comparisons: classified.comparisons };
           const { task: scheduledTask, ...baseOrchestration } = orchestration;
-          const attributed = conversation
-            ? binding && { id: binding.id, version: binding.version }
-            : scheduledTask;
+          const attributed =
+            conversation || sharedRecovery
+              ? binding && { id: binding.id, version: binding.version }
+              : scheduledTask;
           const attributionRef =
             attributed &&
             subjects.matches.find(
@@ -4073,6 +4111,9 @@ export class BotPlay {
                 (kept.wait?.kind === "contact" || kept.wait?.kind === "time")
                   ? {
                       ...orchestration,
+                      ...(choice?.orchestration?.task && {
+                        task: choice.orchestration.task,
+                      }),
                       updates: {
                         task: {
                           ...kept,

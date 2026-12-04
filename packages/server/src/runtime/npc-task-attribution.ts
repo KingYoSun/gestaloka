@@ -156,7 +156,7 @@ export function attributeConversationAction(input: {
   if (task?.action === "progress" && !planned && !order) {
     const report =
       explicit?.proof?.kind === "report" &&
-      action.command === "say" &&
+      (action.command === "say" || (action.command === "observe" && cited)) &&
       peers.includes(explicit.proof.toId);
     if (!binding && (report || !incoming)) binding = explicit;
     task =
