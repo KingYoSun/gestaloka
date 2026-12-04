@@ -3639,7 +3639,8 @@ export class BotPlay {
                 progress.wait;
               const seekForRecovery =
                 "operation" in value && value.operation === "seek_need_place";
-              if (seekForRecovery || waitForRecovery) {
+              const passForRecovery = action.command === "end-turn" && !task;
+              if (seekForRecovery || waitForRecovery || passForRecovery) {
                 binding = selected;
                 task = {
                   action: "progress",
@@ -3647,7 +3648,9 @@ export class BotPlay {
                   expectedVersion: selected.version,
                   note: waitForRecovery
                     ? progress.note
-                    : "欲求を満たせる場所へ向かう",
+                    : seekForRecovery
+                      ? "欲求を満たせる場所へ向かう"
+                      : "回復の手段を待つ",
                   state: waitForRecovery ? "waiting" : "ready",
                   ...(waitForRecovery && { wait: waitForRecovery }),
                 };

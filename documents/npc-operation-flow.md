@@ -241,7 +241,7 @@ flowchart TD
 flowchart TD
     chosen["選んだ操作と記帳"] --> bind["対面手番では操作・発言参照・注文から記帳先を照合"]
     bind -->|対面で操作に対応する用件がない| unbound["用件IDなしで実行記録に残す"] --> step
-    bind -->|回復先へ向かう専用操作・回復の待機を添えた手番終了| recoveryStep["回復用件に進捗を記す"] --> step
+    bind -->|回復先への移動・回復を待つための手番終了| recoveryStep["回復用件に進捗を記す"] --> step
     bind -->|複数の注文や移転候補を区別できない| ask["どの用件か本人に尋ねる"] --> step
     bind -->|記帳先が決まる| step["実行記録に要求ID・操作・帰属を保存"]
     step --> submit["BotPlay.submit"]
