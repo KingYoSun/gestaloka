@@ -694,7 +694,7 @@ select {
   #root:has(> .play-page) > footer {
     margin-block: 8px;
   }
-  #root:has(.play-actions) > footer {
+  #root:has(.play-actions:not(:empty)) > footer {
     margin-bottom: 64px;
   }
 }
