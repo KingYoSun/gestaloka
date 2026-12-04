@@ -58,6 +58,7 @@ export {
   WorldApplication,
   applicationSp,
   planOperations,
+  stateTargets,
   NpcAction,
   ItemOutcome,
   PlaySearch,

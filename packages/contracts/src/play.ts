@@ -197,6 +197,15 @@ const PlaceItemReference = z.strictObject({
   text: text.describe("描写のどの物を何に使いたいか"),
   itemId: id.optional().describe("対応する現物がすでに分かる場合の物品ID"),
 });
+const stateTargetId = z
+  .union([id, z.array(id).min(1).max(5)])
+  .describe(
+    "状態を付ける・終える対象。同じ場所の複数人に一度に作用するときは配列に並べる。判定は1回で、成功すると承認した人それぞれに反映する",
+  );
+// 状態の申請の対象を配列で読む。1件の指定と配列の指定を同じに扱う。
+export const stateTargets = (action: { targetId: string | string[] }) => [
+  ...new Set([action.targetId].flat()),
+];
 const observation = {
   targetId: id,
   observerId: id.optional(),
@@ -260,23 +269,30 @@ export const WorldApplication = z.xor([
     storage: id,
     basis,
   }),
-  z.strictObject({
-    type: z.literal("state"),
-    targetId: id,
-    text,
-    description: text,
-    stateId: id.optional(),
-    materials,
-    attachedItemId: id.optional(),
-    minutes: count.optional(),
-    affectsMovement: z.literal(true).optional(),
-    commandRestrictions: CommandRestrictions.optional(),
-    feature: z.literal("vehicle").optional(),
-  }),
+  z
+    .strictObject({
+      type: z.literal("state"),
+      targetId: stateTargetId,
+      text,
+      description: text,
+      stateId: id.optional(),
+      materials,
+      attachedItemId: id.optional(),
+      minutes: count.optional(),
+      affectsMovement: z.literal(true).optional(),
+      commandRestrictions: CommandRestrictions.optional(),
+      feature: z.literal("vehicle").optional(),
+    })
+    .refine(
+      (value) =>
+        typeof value.targetId === "string" ||
+        !(value.stateId || value.attachedItemId || value.feature),
+      "状態の置き換え・付着・乗り物は対象を1つだけ指定してください",
+    ),
   z.strictObject({
     type: z.literal("state"),
     operation: z.literal("end"),
-    targetId: id,
+    targetId: stateTargetId,
     text,
     endStateIds: z.array(id).nonempty(),
     description: text.optional(),
