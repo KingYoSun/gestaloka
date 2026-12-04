@@ -71,7 +71,11 @@ export const Belongings = z.object({
     }),
   ),
 });
-const Profile = z.object({ actorId: z.string(), profile: z.array(z.string()) });
+const Profile = z.object({
+  actorId: z.string(),
+  profile: z.array(z.string()),
+  states: z.array(z.string()),
+});
 export const PlayScreen = z.object({
   own: Profile.extend({ name: z.string() }),
   people: z.array(Profile.extend({ canReceive: z.boolean().optional() })),
@@ -392,7 +396,8 @@ export function PlayLayout({
 }
 
 const tabs = {
-  profile: "基本情報",
+  profile: "プロフィール",
+  states: "状態",
   items: "所持品",
   storage: "保管品",
   skills: "技能",
@@ -400,12 +405,26 @@ const tabs = {
   notices: "通知",
 };
 
-function TextList({ items, empty }: { items: string[]; empty: string }) {
+type Entry = { summary?: string | undefined; text: string };
+// 状態は最初の一文だけを見出しにし、続きと期限・解除の条件は開いたときに見せる。
+const folded = (text: string): Entry => {
+  const summary = /^[^。（]*。?/.exec(text)![0];
+  return summary && summary !== text ? { summary, text } : { text };
+};
+
+function TextList({ items, empty }: { items: Entry[]; empty: string }) {
   return items.length ? (
     <ul className="play-list">
-      {items.map((item, i) => (
+      {items.map(({ summary, text }, i) => (
         <li key={i}>
-          <RichText text={item} />
+          {summary ? (
+            <details>
+              <summary>{summary}</summary>
+              <RichText text={text} />
+            </details>
+          ) : (
+            <RichText text={text} />
+          )}
         </li>
       ))}
     </ul>
@@ -946,8 +965,14 @@ export function PlayerPanel({
         </Tabs.List>
         <Tabs.Content value="profile">
           <TextList
-            items={own.profile}
+            items={own.profile.map((text) => ({ text }))}
             empty="プロフィールの記録がありません"
+          />
+        </Tabs.Content>
+        <Tabs.Content value="states">
+          <TextList
+            items={own.states.map(folded)}
+            empty="現在の状態はありません"
           />
         </Tabs.Content>
         <Tabs.Content value="items">
@@ -987,24 +1012,13 @@ export function PlayerPanel({
               {belongings.skillCapacity.limitSlots}
             </p>
           )}
-          {belongings?.skills.length ? (
-            <ul className="play-list">
-              {belongings.skills.map(({ id, text, name }, i) => (
-                <li key={id ?? i}>
-                  {name ? (
-                    <details>
-                      <summary>{name}</summary>
-                      <RichText text={text} />
-                    </details>
-                  ) : (
-                    <RichText text={text} />
-                  )}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="muted">技能の記録がありません</p>
-          )}
+          <TextList
+            items={(belongings?.skills ?? []).map(({ text, name }) => ({
+              summary: name,
+              text,
+            }))}
+            empty="技能の記録がありません"
+          />
         </Tabs.Content>
         <Tabs.Content value="past">
           {sceneId && (
@@ -1090,10 +1104,7 @@ export function SessionPanel({
   turnStartedAt?: string | undefined;
 }) {
   const profiles = new Map(
-    [screen.own, ...screen.people].map(({ actorId, profile }) => [
-      actorId,
-      profile,
-    ]),
+    [screen.own, ...screen.people].map((person) => [person.actorId, person]),
   );
   return (
     <>
@@ -1133,9 +1144,19 @@ export function SessionPanel({
                     </Tooltip.Portal>
                   </Tooltip.Root>
                   <PanelDialog title={<CharacterBadge {...person} />}>
+                    <h3>プロフィール</h3>
                     <TextList
-                      items={profiles.get(person.actorId) ?? []}
+                      items={(profiles.get(person.actorId)?.profile ?? []).map(
+                        (text) => ({ text }),
+                      )}
                       empty="閲覧できるプロフィールがありません"
+                    />
+                    <h3>状態</h3>
+                    <TextList
+                      items={(profiles.get(person.actorId)?.states ?? []).map(
+                        folded,
+                      )}
+                      empty="閲覧できる状態はありません"
                     />
                   </PanelDialog>
                 </Dialog.Root>
@@ -1174,7 +1195,7 @@ export function SessionPanel({
             </Dialog.Trigger>
             <PanelDialog title="隣接する場所">
               <TextList
-                items={screen.neighbors.map(({ label }) => label)}
+                items={screen.neighbors.map(({ label }) => ({ text: label }))}
                 empty="隣接する場所の記録がありません"
               />
             </PanelDialog>
