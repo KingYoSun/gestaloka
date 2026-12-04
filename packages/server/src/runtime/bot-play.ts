@@ -2820,16 +2820,29 @@ export class BotPlay {
       if (received) return;
     }
     const context = this.store.context(world.id);
-    let selected = current?.data.receiving
-      ? undefined
-      : await this.npcWork.ready(
-          claim,
-          await hasActiveNeed(this.pool, context, world_id, actor_id),
-        );
     const peers =
       current?.data.members.filter(
         (m) => m.actorId !== actor_id && !m.instant,
       ) ?? [];
+    const needs =
+      !current?.data.receiving &&
+      (await hasActiveNeed(this.pool, context, world_id, actor_id));
+    // 一人でホームを離れていれば、帰るかを判断する用件を作る（#803、ADR-133）。
+    // 同行中の人物は同行の持ち主の指示に従うので除く。
+    const home =
+      !peers.length &&
+      !needs &&
+      !current?.data.receiving &&
+      !(await this.companions.of(this.pool, world_id, actor_id))
+        ? await respawnHomePlace(context, actor_id)
+        : undefined;
+    const away =
+      home && !(await directPlaces(context, actor_id)).includes(home.id)
+        ? home
+        : undefined;
+    let selected = current?.data.receiving
+      ? undefined
+      : await this.npcWork.ready(claim, needs, !!away);
     const external =
       peers.length &&
       (
@@ -2893,7 +2906,8 @@ export class BotPlay {
     if (incoming.length && !selected?.recovery)
       selected =
         subjects.selected ?? (selected?.counterpart_id ? undefined : selected);
-    const recovery = selected?.recovery;
+    const recovery = selected?.recovery && needs;
+    const homeward = selected?.recovery && !needs ? away : undefined;
     const sharedRecovery = recovery && peers.length > 0;
     const priority = recovery || !!selected?.demanded_at;
     const solo = !external && !peers.length;
@@ -2943,21 +2957,6 @@ export class BotPlay {
       }
       return;
     }
-    // 一人になった人物がホームを離れていれば、帰るかを判断させる（#803）。
-    // 同行中の人物は同行の持ち主の指示に従うので除く。残ると決めて無言で手番を
-    // 渡したあとは、同席者の増減で quiet が外れるまで求め直さない。
-    const home =
-      solo &&
-      !selected &&
-      !current.data.receiving &&
-      !current.data.quiet?.includes(actor_id) &&
-      !(await this.companions.of(this.pool, world_id, actor_id))
-        ? await respawnHomePlace(context, actor_id)
-        : undefined;
-    const homeward =
-      home && !(await directPlaces(context, actor_id)).includes(home.id)
-        ? home
-        : undefined;
     // 担当NPCだけの場で、回復の用件がある同席者へ手番が届き、その働きかけに応じられるようにする。
     // 前回の手番から何も届いていなければ、下の判定で判断を求めずに手番を渡す。
     const otherRecovery =
@@ -2976,7 +2975,6 @@ export class BotPlay {
     if (
       !external &&
       !(solo && selected) &&
-      !homeward &&
       !priority &&
       !otherRecovery &&
       !current.data.receiving
@@ -3672,19 +3670,25 @@ export class BotPlay {
               taskMemoryUpdate = undefined;
             }
             if (
-              recovery &&
+              selected?.recovery &&
               !sharedRecovery &&
-              selected &&
               (!task ||
                 (task.action === "progress" && task.taskId === selected.id))
             ) {
-              // 完了は次の実行で本人の状態から確定する。
-              const wait = task?.wait;
+              // 完了は次の実行で本人の状態から確定する。帰る用件は、待たずに手番を渡せば1時間後に判断し直す。
+              const wait =
+                task?.wait ??
+                (!recovery && action.command === "end-turn"
+                  ? {
+                      kind: "time" as const,
+                      at: new Date(+this.now() + 3_600_000).toISOString(),
+                    }
+                  : undefined);
               task = {
                 action: "progress",
                 taskId: selected.id,
                 expectedVersion: selected.version,
-                note: task?.note ?? "本人の欲求を確認する",
+                note: task?.note ?? "本人の状態を確認する",
                 state: wait ? "waiting" : "ready",
                 ...(wait && { wait }),
               };
