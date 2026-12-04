@@ -173,7 +173,9 @@ import {
   endTurnNeeds,
   hasActiveNeed,
   isNeedMark,
+  needPlaces,
   needStatus,
+  recordNeedPlaces,
   needTables,
   dispositions,
   rollAppearanceDisposition,
@@ -3448,6 +3450,17 @@ export class BotPlay {
               placeId: homeward.id,
               name: homeward.text,
             },
+            recovery
+              ? {
+                  actorId: actor_id,
+                  needs: await needPlaces(
+                    this.pool,
+                    context,
+                    world_id,
+                    actor_id,
+                  ),
+                }
+              : undefined,
           );
           const last = recent[0];
           const observedTask =
@@ -16717,7 +16730,15 @@ export class BotPlay {
       };
       scope = directChangeScope(changes);
     }
-    return this.#commit(graph, request, plan, scope, fixed);
+    const receipt = await this.#commit(graph, request, plan, scope, fixed);
+    await recordNeedPlaces(
+      db,
+      this.store.context(graph),
+      world,
+      plan.changes.edges,
+      plan.at,
+    );
+    return receipt;
   }
 
   // 申請の判定が、ダイスの成功で成立したか。

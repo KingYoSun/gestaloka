@@ -35,6 +35,7 @@ import { buildJudgmentExcerpts } from "../../packages/server/src/llm/judgment-ex
 import { NpcOrchestrator } from "../../packages/server/src/runtime/npc-orchestrator.js";
 import { unrolledReasons } from "../../packages/server/src/runtime/play-dice-messages.js";
 import { readPlayUsage } from "../../packages/server/src/runtime/play-usage.js";
+import { backfillNeedPlaces } from "../../packages/server/dist/runtime/needs.js";
 import {
   changeBelongings,
   readBelongings,
@@ -35224,6 +35225,85 @@ test("一人で回復する担当NPCは、人を待つ間も1時間後に用件�
   for (let tick = 0; tick < 4 && decided < 2; tick++)
     await play.tickNpcs(f.world);
   expect(decided).toBe(2);
+});
+
+test("欲求を満たした場所を記録し、回復の用件では二人以上が満たした場所へ向かえる", async () => {
+  const { f, actor, needId, item, consume, endTurn } = await needFixture();
+  const db = isolated.databases.postgres;
+  const meal = await item("携帯食", 1, { satisfies: [needId] });
+  await consume(meal);
+  const recorded = () =>
+    db.query(
+      "SELECT place_id,actor_id FROM need_place WHERE world_id=$1 AND need_id=$2 ORDER BY place_id",
+      [f.world, needId],
+    );
+  expect((await recorded()).rows).toEqual([
+    { place_id: f.place, actor_id: actor },
+  ]);
+  // 索引より前に確定した記録は、取り込みで同じ行になる。
+  await db.query("DELETE FROM need_place WHERE world_id=$1", [f.world]);
+  await backfillNeedPlaces(
+    db,
+    isolated.databases.graph,
+    f.store,
+    f.world,
+    f.graph,
+  );
+  expect((await recorded()).rows).toEqual([
+    { place_id: f.place, actor_id: actor },
+  ]);
+  // 離れた場所では二人が、今いる場所ではもう一人が満たしている。
+  for (const [place, person] of [
+    [f.far, randomUUID()],
+    [f.far, randomUUID()],
+    [f.place, randomUUID()],
+  ])
+    await db.query(
+      "INSERT INTO need_place(world_id,need_id,place_id,actor_id,at) VALUES($1,$2,$3,$4,0)",
+      [f.world, needId, place, person],
+    );
+  await endTurn();
+  await endTurn();
+  await f.send(0, { command: "finish" });
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: actor,
+      controller: "server",
+      reason: "隔離試験",
+    },
+    { players: access.players },
+  );
+  let offered: { name: string; parameters: object }[] = [];
+  f.calls.mockImplementation(async (id, role, messages) => {
+    if (role !== "world-server-npc") return answer(id, sure);
+    const input = JSON.parse(String(messages[1]!.content));
+    if (!offered.length) offered = input.availableOperations;
+    const { selected } = input.tasks;
+    return answer(id, {
+      operation: "seek_need_place",
+      args: { placeId: f.far },
+      work: {
+        task: {
+          action: "progress",
+          taskId: selected.id,
+          expectedVersion: selected.version,
+          note: "食事のできる場所へ向かう",
+          state: "ready",
+        },
+      },
+    });
+  });
+  for (let tick = 0; tick < 4 && !offered.length; tick++)
+    await access.botPlay.tickNpcs(f.world);
+  // 今いる場所は候補から除き、二人以上が満たした場所だけを出す。
+  expect(offered.find((op) => op.name === "seek_need_place")).toMatchObject({
+    parameters: { properties: { placeId: { enum: [f.far] } } },
+  });
+  expect(await directPlaces(f.store.context(f.graph), actor)).toEqual([f.far]);
 });
 
 test("接続している人がいないシーンに残った担当NPCは、退出して一人で用件を続け、そのシーンへは戻らない", async () => {
