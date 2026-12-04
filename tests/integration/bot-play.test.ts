@@ -7024,6 +7024,73 @@ test("インスタントNPCは公開行動なしで手番を終え、その後�
   );
 });
 
+test("出現個体が自身を作用先に選ぶと選び直し、同席者への作用は判定する", async () => {
+  const f = await fixture(1);
+  const player = f.actors[0]!;
+  const source = randomUUID();
+  const bird = derivedId(`${source}:manual:0`);
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "小鳥が降りてきた。",
+    instantNpcs: ["小鳥"],
+  });
+  expect((await f.send(0, { command: "end-turn" })).actorId).toBe(bird);
+
+  const targets: string[] = [];
+  const action = "小鳥が羽ばたいて同席者に砂を浴びせる。";
+  const model = createCountedClient(
+    isolated.databases.postgres,
+    modelEnvironment(randomUUID()),
+    async (_url, init) => {
+      const { messages } = fixtureBody(init);
+      const { validationErrors } = JSON.parse(messages.at(-1).content);
+      if (validationErrors)
+        expect(validationErrors).toContain("effect.targetId");
+      const targetId = validationErrors ? player : bird;
+      targets.push(targetId);
+      return Response.json({
+        id: randomUUID(),
+        model: "gemini-3.8-flash",
+        choices: [
+          {
+            finish_reason: "stop",
+            message: {
+              content: JSON.stringify({
+                text: action,
+                effect: { targetId, state: "砂を浴びている。" },
+              }),
+            },
+          },
+        ],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      });
+    },
+  );
+  await model.ledger.setup();
+  f.calls.mockImplementationOnce((...args) => model.complete(...args));
+  f.calls.mockImplementationOnce(async (id, role) => {
+    expect(role).toBe("world-opposition-dice");
+    return answer(id, sure);
+  });
+
+  await access.botPlay.tickNpcs(f.world);
+
+  expect(targets).toEqual([bird, player]);
+  expect(
+    f.calls.mock.calls.filter(([, role]) => role === "world-opposition-dice"),
+  ).toHaveLength(1);
+  const status = await f.status(0);
+  expect(status.actorId).toBe(player);
+  expect(status.entries.at(-1)?.payload.entries).toMatchObject([
+    {
+      actorId: bird,
+      input: action,
+      result: { outcome: { roll: expect.any(Number) } },
+    },
+  ]);
+});
+
 test("負傷した岩ヤギを追って同じ個体に再接触し、傷を確かめられる", async () => {
   const f = await fixture(1);
   const rule = randomUUID();

@@ -347,9 +347,7 @@ function movementCondition(raw: string, states: readonly WorldEdge[]) {
 const BlueprintDecision = z
   .object({ accepted: z.boolean(), reason: z.string().trim().min(1) })
   .strict();
-type NpcActionInput = z.infer<typeof NpcAction>;
-const InstantTurnChoice = z.union([
-  NpcAction,
+const instantTurnCommands = [
   z.strictObject({ command: z.literal("end-turn") }),
   ConversationOffer.extend({ command: z.literal("offer") }),
   ConversationOffer.omit({ buyerId: true }).extend({
@@ -363,12 +361,7 @@ const InstantTurnChoice = z.union([
     itemLabel: z.string().trim().min(1),
   }),
   z.strictObject({ command: z.literal("exchange"), offerId: z.uuid() }),
-]);
-const readInstantTurnChoice = (raw: string) => {
-  const parsed = InstantTurnChoice.safeParse(parseOutput(raw));
-  if (!parsed.success) throw new z.ZodError(locatedIssues(parsed.error.issues));
-  return parsed.data;
-};
+] as const;
 const InstantReceiptChoice = z.strictObject({ accept: z.boolean() });
 // 個体のモデルが選べなかった・確定できなかった失敗。手番や受領を進めて続ける。
 const instantChoiceFailed = (error: unknown) =>
@@ -5345,7 +5338,7 @@ export class BotPlay {
     const actor = session.data.turn,
       npc = session.data.members.find((m) => m.actorId === actor)!.instant!;
     const context = this.store.context(graph);
-    const nearby: unknown[] = await Promise.all(
+    const surroundings = await Promise.all(
       [...(await this.#atPlaces(context, npc.places))].map(async (id) => {
         // ダイスの材料と同じく、対象ごとに選んだ状態だけを渡す。関係のIDはサーバーが使うもので、渡さない。
         const { states, omittedStates } = await this.#physicalStates(
@@ -5362,14 +5355,40 @@ export class BotPlay {
       }),
     );
     // 同席している他の個体も、作用の対象に選べる。
-    for (const m of session.data.members)
-      if (m.instant && m.actorId !== actor)
-        nearby.push({
-          id: m.actorId,
-          name: m.instant.name,
-          description: m.instant.description,
-          count: m.instant.count,
-        });
+    const otherInstants = session.data.members.flatMap(
+      ({ actorId, instant }) =>
+        instant && actorId !== actor
+          ? [
+              {
+                id: actorId,
+                name: instant.name,
+                description: instant.description,
+                count: instant.count,
+              },
+            ]
+          : [],
+    );
+    const targetIds = [
+      ...surroundings.flatMap(({ node }) =>
+        node?.kind === "existence" && node.id !== actor ? [node.id] : [],
+      ),
+      ...otherInstants.map(({ id }) => id),
+    ];
+    const actionSchema = targetIds.length
+      ? NpcAction.extend({
+          effect: NpcAction.shape.effect
+            .unwrap()
+            .extend({ targetId: z.enum(targetIds) })
+            .optional(),
+        })
+      : NpcAction.omit({ effect: true });
+    const choiceSchema = z.union([actionSchema, ...instantTurnCommands]);
+    const readChoice = (raw: string) => {
+      const parsed = choiceSchema.safeParse(parseOutput(raw));
+      if (!parsed.success)
+        throw new z.ZodError(locatedIssues(parsed.error.issues));
+      return parsed.data;
+    };
     const needs = await worldNeeds(this.pool, session.world_id);
     // 出現時に抽選した構えの状態が続くあいだだけ、構えの指示を添える。
     let stance = "";
@@ -5430,16 +5449,16 @@ export class BotPlay {
                   text,
                 }),
               ),
-            nearby,
+            nearby: [...surroundings, ...otherInstants],
             history: recentEntries(await this.history(session.world_id, actor)),
-            schema: promptSchema(InstantTurnChoice),
+            schema: promptSchema(choiceSchema),
           }),
         },
       ],
       "default",
-      readInstantTurnChoice,
+      readChoice,
     );
-    const choice = readInstantTurnChoice(response.content);
+    const choice = readChoice(response.content);
     if ("command" in choice && choice.command === "offer")
       return { offer: choice };
     // 買い取りは、個体の手持ちの品を相手の品と交換する申し出として扱う。
@@ -5457,8 +5476,7 @@ export class BotPlay {
     if ("command" in choice && choice.command === "exchange")
       return { exchange: { offerId: choice.offerId, at } };
     if (!("text" in choice)) return {};
-    const action =
-      "command" in choice ? { text: choice.text } : (choice as NpcActionInput);
+    const action = "command" in choice ? { text: choice.text } : choice;
     const plan = await this.#instantAction(
       session,
       actor,
