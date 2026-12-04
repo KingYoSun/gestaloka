@@ -2810,16 +2810,29 @@ export class BotPlay {
       if (received) return;
     }
     const context = this.store.context(world.id);
-    let selected = current?.data.receiving
-      ? undefined
-      : await this.npcWork.ready(
-          claim,
-          await hasActiveNeed(this.pool, context, world_id, actor_id),
-        );
     const peers =
       current?.data.members.filter(
         (m) => m.actorId !== actor_id && !m.instant,
       ) ?? [];
+    const needs =
+      !current?.data.receiving &&
+      (await hasActiveNeed(this.pool, context, world_id, actor_id));
+    // 一人でホームを離れていれば、帰るかを判断する用件を作る（#803、ADR-133）。
+    // 同行中の人物は同行の持ち主の指示に従うので除く。
+    const home =
+      !peers.length &&
+      !needs &&
+      !current?.data.receiving &&
+      !(await this.companions.of(this.pool, world_id, actor_id))
+        ? await respawnHomePlace(context, actor_id)
+        : undefined;
+    const away =
+      home && !(await directPlaces(context, actor_id)).includes(home.id)
+        ? home
+        : undefined;
+    let selected = current?.data.receiving
+      ? undefined
+      : await this.npcWork.ready(claim, needs, !!away);
     const external =
       peers.length &&
       (
@@ -2887,7 +2900,8 @@ export class BotPlay {
     if (incoming.length)
       selected =
         subjects.selected ?? (selected?.counterpart_id ? undefined : selected);
-    const recovery = selected?.recovery;
+    const recovery = selected?.recovery && needs;
+    const homeward = selected?.recovery && !needs ? away : undefined;
     const priority = recovery || !!selected?.demanded_at;
     const solo = !external && !peers.length;
     const orchestration: NpcWork = {
@@ -2902,55 +2916,17 @@ export class BotPlay {
       solo,
       ...(current && { revision: current.data.wakeRevision ?? 0 }),
     };
-    // 一人になった人物がホームを離れていれば、帰るかを判断させる（#803）。
-    // 同行中の人物は同行の持ち主の指示に従うので除く。残ると決めて無言で手番を
-    // 渡したあとは、同席者の増減で quiet が外れるまで求め直さない。
-    const home =
-      solo &&
-      !selected &&
-      !current?.data.receiving &&
-      !(await this.companions.of(this.pool, world_id, actor_id))
-        ? await respawnHomePlace(context, actor_id)
-        : undefined;
-    const away =
-      home && !(await directPlaces(context, actor_id)).includes(home.id)
-        ? home
-        : undefined;
-    // 相手待ちの用件しか残らずホームを離れている人物は、1時間ごとに起こして同じ判断をさせる。
-    const idle =
-      !!away &&
-      !!(
-        await this.pool.query(
-          "SELECT 1 FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND state='waiting' LIMIT 1",
-          [world_id, actor_id],
-        )
-      ).rowCount;
-    const homeward =
-      away && !current?.data.quiet?.includes(actor_id) ? away : undefined;
-    if (idle) {
-      // 残ると決めた判断から1時間たつまでは何もせず、たったらセッションを出直して判断し直す。
-      const [last] = await this.npcWork.recent(claim, 1);
-      const next = +(last?.at ?? 0) + 3_600_000;
-      if (!homeward && next > +this.now()) {
-        claim.recheck = new Date(next);
-        return;
-      }
-      claim.recheck = new Date(+this.now() + 3_600_000);
-    }
     // 接続している人がいない保留中のシーンからは退出する。
     if (
       !current ||
       current.data.parked ||
       (solo &&
-        (current.data.npcTaskSession || idle) &&
+        current.data.npcTaskSession &&
         !selected &&
-        !current.data.receiving &&
-        !(idle && homeward))
+        !current.data.receiving)
     ) {
-      if (!current && !selected && !idle) return;
+      if (!current && !selected) return;
       const command = current ? "finish" : "start";
-      // 退出と開始は続けて行い、帰るかの判断から次の判断までを1時間空ける。
-      if (idle) claim.recheck = this.now();
       const requestId = derivedId(`npc-work:${command}:${claim.work_claim}`);
       try {
         await this.#submitNpc(
@@ -2989,7 +2965,6 @@ export class BotPlay {
     if (
       !external &&
       !(solo && selected) &&
-      !homeward &&
       !priority &&
       !otherRecovery &&
       !current.data.receiving
@@ -3646,18 +3621,24 @@ export class BotPlay {
               taskMemoryUpdate = undefined;
             }
             if (
-              recovery &&
-              selected &&
+              selected?.recovery &&
               (!task ||
                 (task.action === "progress" && task.taskId === selected.id))
             ) {
-              // 完了は次の実行で本人の状態から確定する。
-              const wait = task?.wait;
+              // 完了は次の実行で本人の状態から確定する。帰る用件は、待たずに手番を渡せば1時間後に判断し直す。
+              const wait =
+                task?.wait ??
+                (!recovery && action.command === "end-turn"
+                  ? {
+                      kind: "time" as const,
+                      at: new Date(+this.now() + 3_600_000).toISOString(),
+                    }
+                  : undefined);
               task = {
                 action: "progress",
                 taskId: selected.id,
                 expectedVersion: selected.version,
-                note: task?.note ?? "本人の欲求を確認する",
+                note: task?.note ?? "本人の状態を確認する",
                 state: wait ? "waiting" : "ready",
                 ...(wait && { wait }),
               };

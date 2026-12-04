@@ -96,8 +96,6 @@ export type NpcClaim = NpcScope & {
   work_claim: string;
   guidelines: z.infer<typeof NpcGuidelines>;
   guidelines_version: number;
-  // 実行中に決まった、次に起床を判定する時刻。
-  recheck?: Date;
 };
 const taskMemorySource = z.strictObject({
   recordId: z.string(),
@@ -377,7 +375,7 @@ export class NpcOrchestrator {
   async release(claim: NpcClaim, retry: boolean) {
     await this.pool.query(
       `UPDATE bot_npc n SET work_claim=NULL,work_until=NULL,work_due=least(
-        work_due,$4::timestamptz,$5::timestamptz,
+        work_due,$4::timestamptz,
         (SELECT min(next_at) FROM npc_task t WHERE t.world_id=n.world_id AND t.actor_id=n.actor_id AND next_at IS NOT NULL)
       ) WHERE world_id=$1 AND actor_id=$2 AND work_claim=$3`,
       [
@@ -385,7 +383,6 @@ export class NpcOrchestrator {
         claim.actor_id,
         claim.work_claim,
         retry ? this.now() : null,
-        claim.recheck ?? null,
       ],
     );
   }
@@ -409,24 +406,8 @@ export class NpcOrchestrator {
       await this.#task(db, work.claim, work.task.id, work.task.version);
   }
 
-  async ready(scope: NpcScope, needsRecovery: boolean) {
+  async ready(scope: NpcScope, needs: boolean, away = false) {
     const { world_id, actor_id } = scope;
-    // 共有グラフの本人の状態を正本とし、発生した欲求を一つの用件にまとめる。
-    if (needsRecovery)
-      await this.pool.query(
-        `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,recovery)
-         VALUES(gen_random_uuid(),$1,$2,'work','ready','発生中の自分の欲求を満たす','発生中の欲求がすべて解消する',true)
-         ON CONFLICT(world_id,actor_id) WHERE recovery DO UPDATE SET
-           state='ready',version=npc_task.version+1,wait=NULL,next_at=NULL,evidence=NULL
-           WHERE npc_task.state IN ('completed','cancelled')`,
-        [world_id, actor_id],
-      );
-    else
-      await this.pool.query(
-        `UPDATE npc_task SET state='completed',version=version+1,wait=NULL,next_at=NULL
-         WHERE world_id=$1 AND actor_id=$2 AND recovery AND state IN ('ready','waiting')`,
-        [world_id, actor_id],
-      );
     await this.pool.query(
       `WITH due AS (
          SELECT id FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND next_at<=$3 ORDER BY next_at,id LIMIT 32
@@ -435,6 +416,39 @@ export class NpcOrchestrator {
          FROM due WHERE t.id=due.id AND t.next_at<=$3`,
       [world_id, actor_id, this.now()],
     );
+    // 共有グラフの本人の状態を正本とし、発生した欲求か、ほかに進める用件がない
+    // ままホームを離れていることを、本人の状態を戻す一つの用件にまとめる。
+    const own =
+      needs ||
+      (away &&
+        !(
+          await this.pool.query(
+            "SELECT 1 FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND state='ready' AND NOT recovery LIMIT 1",
+            [world_id, actor_id],
+          )
+        ).rowCount);
+    if (own)
+      await this.pool.query(
+        `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,recovery)
+         VALUES(gen_random_uuid(),$1,$2,'work','ready',$3,$4,true)
+         ON CONFLICT(world_id,actor_id) WHERE recovery DO UPDATE SET
+           state='ready',purpose=EXCLUDED.purpose,completion=EXCLUDED.completion,
+           version=npc_task.version+1,wait=NULL,next_at=NULL,evidence=NULL
+           WHERE npc_task.state IN ('completed','cancelled') OR npc_task.purpose<>EXCLUDED.purpose`,
+        [
+          world_id,
+          actor_id,
+          ...(needs
+            ? ["発生中の自分の欲求を満たす", "発生中の欲求がすべて解消する"]
+            : ["ホームへ戻るか、出先で過ごすかを決める", "ホームに戻る"]),
+        ],
+      );
+    else
+      await this.pool.query(
+        `UPDATE npc_task SET state='completed',version=version+1,wait=NULL,next_at=NULL
+         WHERE world_id=$1 AND actor_id=$2 AND recovery AND state IN ('ready','waiting')`,
+        [world_id, actor_id],
+      );
     return (
       await this.pool.query<NpcTaskRow>(
         `SELECT * FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND state='ready'

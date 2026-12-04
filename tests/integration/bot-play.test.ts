@@ -28802,7 +28802,7 @@ test("サーバー担当NPCは自分でホームを設定し、一人になっ�
   expect(f.calls.mock.calls.length).toBe(calls);
 });
 
-test("管理編集でホームを設定したNPCは、同行中やホームがないときは一人でも判断せず、残ると決めたら次のきっかけまで判断を求め直さない", async () => {
+test("管理編集でホームを設定したNPCは、同行中やホームがないときは一人でも判断せず、残ると決めたら1時間は判断を求め直さない", async () => {
   const f = await serverNpcScene();
   const offered = recordNpcChoices(f, () => ({
     operation: "pass_turn",
@@ -28871,25 +28871,23 @@ test("管理編集でホームを設定したNPCは、同行中やホームが�
   await f.send(0, { command: "start" });
   await f.send(0, { command: "contact", targetId: f.npc });
   await f.send(0, { command: "finish" });
-  const steps = async () =>
-    (
-      await db.query(
-        "SELECT 1 FROM npc_task_step WHERE world_id=$1 AND actor_id=$2",
-        [f.world, f.npc],
-      )
-    ).rowCount;
-  await access.botPlay.tickNpcs(f.world);
-  const decided = await steps();
-  for (let i = 0; i < 3; i++) await access.botPlay.tickNpcs(f.world);
+  for (let i = 0; i < 4; i++) await access.botPlay.tickNpcs(f.world);
   expect(offered).toHaveLength(1);
   expect(offered[0]).toContain("return_home");
-  expect(await steps()).toBe(decided);
+  expect(
+    (
+      await db.query(
+        "SELECT state FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND recovery AND next_at>now()+interval '50 minutes'",
+        [f.world, f.npc],
+      )
+    ).rows,
+  ).toEqual([{ state: "waiting" }]);
   expect(await directPlaces(f.store.context(f.graph), f.npc)).toEqual([
     f.place,
   ]);
 });
 
-test("相手待ちの用件しか残らずホームを離れたNPCは、1時間ごとに起きて帰るかを判断する", async () => {
+test("ほかに進める用件がないままホームを離れたNPCには帰る用件ができ、残ると決めたら1時間後に判断し直す", async () => {
   const f = await serverNpcScene();
   const db = isolated.databases.postgres;
   const play = access.botPlay;
@@ -28926,22 +28924,26 @@ test("相手待ちの用件しか残らずホームを離れたNPCは、1時間�
   );
   await giveTurn(f, 0);
   await f.send(0, { command: "finish" });
-  const until = async () =>
+  const own = async () =>
     (
-      await db.query<{ minutes: number }>(
-        "SELECT (extract(epoch FROM work_due-now())/60)::float8 AS minutes FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
+      await db.query<{ state: string; purpose: string; minutes: number }>(
+        `SELECT state,purpose,(extract(epoch FROM next_at-now())/60)::float8 AS minutes
+         FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND recovery`,
         [f.world, f.npc],
       )
-    ).rows[0]!.minutes;
-  // 残ると決めたら、1時間は起きない。
+    ).rows[0];
+  // 残ると決めたら、帰る用件は1時間後まで待つ。
   for (let i = 0; i < 3; i++) await play.tickNpcs(f.world);
-  const asked = offered.filter((ops) => ops.includes("return_home")).length;
-  expect(asked).toBe(1);
-  expect(await until()).toBeGreaterThan(50);
-  // 1時間後に起き、新しいセッションでもう一度判断して帰る。
+  expect(offered.filter((ops) => ops.includes("return_home"))).toHaveLength(1);
+  expect(await own()).toMatchObject({
+    state: "waiting",
+    purpose: "ホームへ戻るか、出先で過ごすかを決める",
+  });
+  expect((await own())!.minutes).toBeGreaterThan(50);
+  // 1時間後に起き、もう一度判断して帰る。
   stay = false;
   await db.query(
-    "UPDATE npc_task_step SET at=at-interval '1 hour' WHERE world_id=$1 AND actor_id=$2",
+    "UPDATE npc_task SET next_at=now()-interval '1 minute' WHERE world_id=$1 AND actor_id=$2 AND recovery",
     [f.world, f.npc],
   );
   await db.query(
@@ -28953,15 +28955,23 @@ test("相手待ちの用件しか残らずホームを離れたNPCは、1時間�
   expect(await directPlaces(f.store.context(f.graph), f.npc)).toEqual([
     f.place,
   ]);
-  // ホームに着いたら、1時間ごとに起こさない。
+  // ホームに着いたら用件は完了し、相手を待つ用件が残っていても起こさない。
+  expect((await own())!.state).toBe("completed");
   const calls = f.calls.mock.calls.length;
   await db.query(
-    "UPDATE bot_npc SET work_due=least(work_due,now()-interval '1 minute') WHERE world_id=$1 AND actor_id=$2",
+    "UPDATE bot_npc SET work_due=now()-interval '1 minute' WHERE world_id=$1 AND actor_id=$2",
     [f.world, f.npc],
   );
   for (let i = 0; i < 2; i++) await play.tickNpcs(f.world);
   expect(f.calls.mock.calls.length).toBe(calls);
-  expect(await until()).toBeNull();
+  expect(
+    (
+      await db.query(
+        "SELECT work_due FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
+        [f.world, f.npc],
+      )
+    ).rows[0]!.work_due,
+  ).toBeNull();
 });
 
 test("サーバー担当NPCは同じ手番で選択の失敗が3回続くと手番を渡す", async () => {
