@@ -416,7 +416,7 @@ test("本人が観察する対象の確定経験を資料選別からGMへ渡す
     "以前、自分で左端に鋲を打ち、右端に糸を張った。横から見ると、糸の下に細い影が伸びている。";
   let wire: Record<string, unknown> | undefined;
   fixtureResponse = (reply, user) => {
-    if (user.observerId !== actor) return reply;
+    if (user.actor !== actor || user.targetId !== f.place) return reply;
     wire = user;
     return { ...sure, observation: finding };
   };
@@ -446,6 +446,8 @@ test("本人が観察する対象の確定経験を資料選別からGMへ渡す
       }),
     );
   }
+  expect(wire).not.toHaveProperty("observerId");
+  expect(wire).not.toHaveProperty("changes");
   expect(JSON.stringify(wire)).not.toContain(decoy);
   expect(observed.observation).toMatchObject({
     text: expect.stringContaining(finding),

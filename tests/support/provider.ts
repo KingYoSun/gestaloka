@@ -271,6 +271,12 @@ export async function fixtureRuntime(
         content = {
           text: "周囲の景色を確認しました。このシーンで見たことが記録に残りました。",
         };
+      } else if (input.messages[0]?.content.includes("observation:文字列")) {
+        content = {
+          successThrough: 17,
+          thresholdBasis: "申請の手順で対象を調べられる。",
+          observation: "対象の表面に細い傷が見えた。",
+        };
       } else if (user.observerId) content = { actionText: "周囲を見渡す" };
       else {
         const request = user.request,

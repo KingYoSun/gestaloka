@@ -186,6 +186,78 @@ test("対抗の資料を圧縮しても、技能の正式名・根拠と地面�
   expect(prompt.system[0]?.text).toContain("成立時点,名称(任意)");
 });
 
+test("観察は技能を別にキャッシュしても共通の指示を再利用し、本人と依頼先を区別する", () => {
+  const skill = {
+    id: "skill",
+    text: "表面の変色と傷を区別する技能。".repeat(80),
+    basis: "修理の経験",
+    since: 1,
+  };
+  const assemble = (observerId: string, cacheSkills: boolean) =>
+    cacheMessages(
+      prepareDicePrompt(
+        [
+          { role: "system", content: "観察した結果を返す" },
+          {
+            role: "user",
+            content: JSON.stringify({
+              actor: "actor",
+              observerId,
+              targetId: "target",
+              text: "斜めに光を当てて傷の向きを見る",
+              changes: { nodes: [], edges: [], endEdges: [], revisions: [] },
+              learningReferences: ["state:light"],
+              nodes: [
+                {
+                  node: { id: "actor" },
+                  belongings: { items: [], storages: [], skills: [skill] },
+                },
+                { node: { id: "target" }, states: [{ relationId: "light" }] },
+              ],
+            }),
+          },
+        ],
+        cacheSkills,
+        true,
+      )!,
+    );
+  const read = (content: { text: string }[]) =>
+    JSON.parse(
+      content
+        .map(({ text }) => text)
+        .join("")
+        .split("\n")
+        .at(-1)!,
+    );
+
+  for (const cacheSkills of [false, true]) {
+    const own = assemble("actor", cacheSkills);
+    const delegated = assemble("partner", cacheSkills);
+    expect(own[0]).toEqual(delegated[0]);
+    expect(own[0]?.content[0]).toMatchObject({
+      cacheBoundary: true,
+      text: expect.stringContaining("observerIdが省略されていればactor本人"),
+    });
+    const input = read(own[1]!.content);
+    expect(input).toMatchObject({
+      targetId: "target",
+      text: "斜めに光を当てて傷の向きを見る",
+      learningReferences: ["state:light"],
+      nodes: [
+        expect.anything(),
+        { node: { id: "target" }, states: [{ relationId: "light" }] },
+      ],
+    });
+    expect(input).not.toHaveProperty("observerId");
+    expect(input).not.toHaveProperty("changes");
+    expect(read(delegated[1]!.content)).toEqual({
+      ...input,
+      observerId: "partner",
+    });
+    if (cacheSkills) expect(own[1]!.content[0]?.cacheBoundary).toBe(true);
+  }
+});
+
 test("判定根拠の候補にある物品IDは申請者が指定した材料として扱わない", () => {
   const prompt = prepareDicePrompt(
     [

@@ -18,6 +18,9 @@ type MaterialFact = {
 type DiceInput = {
   premise?: string;
   actor: unknown;
+  observerId?: string;
+  targetId?: string;
+  changes?: Record<string, unknown>;
   nodes?: MaterialFact[];
   materials?: MaterialFact[];
   consumable?: { id: string; label: string; count?: number }[];
@@ -39,6 +42,10 @@ function compactDiceInput(input: ChatMessage, cacheSkills: boolean) {
   const nodes = creation ?? opposition;
   if (!Array.isArray(nodes)) return;
   const factKey = creation ? "nodes" : "materials";
+  const observation =
+    creation !== undefined &&
+    typeof action.observerId === "string" &&
+    typeof action.targetId === "string";
 
   // 取得経緯は物品が増えるほど入力を膨らませる。申請がID・CLIの短縮ID・呼称で指す物品にだけ付ける。
   const request = JSON.stringify(action, (key, value: unknown) =>
@@ -147,6 +154,16 @@ function compactDiceInput(input: ChatMessage, cacheSkills: boolean) {
     heldItems.size === packedConsumable.length &&
     packedConsumable.every((candidate) => typeof candidate === "string") &&
     new Set(packedConsumable).size === heldItems.size;
+  if (observation) {
+    if (action.observerId === actor) delete action.observerId;
+    if (
+      action.changes &&
+      Object.values(action.changes).every(
+        (value) => Array.isArray(value) && value.length === 0,
+      )
+    )
+      delete action.changes;
+  }
   const current = JSON.stringify({
     ...(split ? {} : { premise, actor }),
     ...action,
@@ -174,6 +191,7 @@ function compactDiceInput(input: ChatMessage, cacheSkills: boolean) {
     current,
     packedConsumable,
     groundItems,
+    observation,
   };
 }
 
@@ -206,8 +224,10 @@ export function prepareDicePrompt(
     current,
     packedConsumable,
     groundItems,
+    observation,
   } = packed;
   const instructions =
+    (observation ? "観察のobserverIdが省略されていればactor本人。" : "") +
     "itemsの列は[id,表示名,basis,成立時点,個数(任意)]、storagesは[id,表示名,物品行]、skillsは[id,説明,basis,成立時点,名称(任意)]。basisが整数ならbasisDictionaryの0始まりの添字。文字列なら取得経緯の原文。物品のbasisがnullなら、取得経緯が未記録か、申請が指さない物品なので省いた。nodesの物品のheldは現在それを持つ存在(by,label)と取得経緯、originはその物品が最初に成立したときの経緯。" +
     (packedConsumable
       ? "consumableがtrueなら申請者のitemsの全行が消費候補。配列の文字列は申請者のitemsにある物品のIDを指す。物品行から表示名と個数を読む。"
@@ -255,7 +275,7 @@ export function prepareDicePrompt(
             .join("\n\n") +
           "\n" +
           instructions,
-        ...(split ? {} : { cacheBoundary: true as const }),
+        ...(!split || observation ? { cacheBoundary: true as const } : {}),
       },
     ],
     messages: messages
