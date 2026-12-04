@@ -35245,6 +35245,11 @@ test("接続している人がいないシーンに残った担当NPCは、退�
     },
     { players: access.players },
   );
+  // 待機中の同行者でも、保留中の持ち主のシーンへは連れ戻さない。
+  await db.query(
+    "INSERT INTO bot_companion(world_id,npc_id,actor_id,mode) VALUES($1,$2,$3,'wait')",
+    [f.world, actor, away],
+  );
   const seen: string[][] = [];
   f.calls.mockImplementation(async (id, role, messages) => {
     if (role !== "world-server-npc") return answer(id, sure);
