@@ -8,7 +8,11 @@ import {
   observationRecordPrompt,
 } from "../llm/dice-instructions.js";
 import { instantPlaceEdge } from "../world/conditions.js";
-import { classifyNpcHistory, type NpcMemory } from "./npc-history.js";
+import {
+  classifyNpcHistory,
+  compactNpcTurnInput,
+  type NpcMemory,
+} from "./npc-history.js";
 import {
   NpcOrchestrator,
   NpcUpdates,
@@ -3728,6 +3732,24 @@ export class BotPlay {
                 : [],
             ),
           );
+          const turnInput = compactNpcTurnInput(
+            pending
+              ? []
+              : [...recent]
+                  .reverse()
+                  .map(({ input, result, outcome, turn, at }) => ({
+                    at,
+                    thisTurn: turn === guard.turnKey,
+                    input: omit(input, ["requestId"]),
+                    receipt: receipts.get(String(input.applicationId)),
+                    ...(result
+                      ? { result: recentResult(result, status) }
+                      : { rejected: outcome.code }),
+                  })),
+            sessionLog,
+            shownHistory.entries,
+            sinceLastTurn,
+          );
           const messages = [
             {
               role: "system",
@@ -3772,8 +3794,7 @@ export class BotPlay {
                       people: status.characters,
                       history: shownHistory,
                       status,
-                      sinceLastTurn:
-                        sinceLastTurn && omit(sinceLastTurn, ["recordIds"]),
+                      sinceLastTurn: turnInput.sinceLastTurn,
                     }
                   : {
                       actorId: npc.actor_id,
@@ -3782,20 +3803,9 @@ export class BotPlay {
                       history: shownHistory,
                       origin: origin && recentEntries(origin, true),
                       status,
-                      sinceLastTurn:
-                        sinceLastTurn && omit(sinceLastTurn, ["recordIds"]),
+                      sinceLastTurn: turnInput.sinceLastTurn,
                       currentTurn: { comment: current.data.comment },
-                      recentWork: recent
-                        .map(({ input, result, outcome, turn, at }) => ({
-                          at,
-                          thisTurn: turn === guard.turnKey,
-                          input: omit(input, ["requestId"]),
-                          receipt: receipts.get(String(input.applicationId)),
-                          ...(result
-                            ? { result: recentResult(result, status) }
-                            : { rejected: outcome.code }),
-                        }))
-                        .reverse(),
+                      recentWork: turnInput.recentWork,
                       completedWork: earlier && {
                         question: earlier.question,
                         recipient: earlier.recipient,
@@ -3890,8 +3900,11 @@ export class BotPlay {
                     speakerId: customerId,
                   })),
                 }),
-                ...(sessionLog.length && { sessionLog }),
+                ...(sessionLog.length && { sessionLog: turnInput.sessionLog }),
                 availableOperations: operations.availableOperations,
+                ...(turnInput.reusedInput && {
+                  reusedInput: turnInput.reusedInput,
+                }),
               }),
             },
           ] as const;

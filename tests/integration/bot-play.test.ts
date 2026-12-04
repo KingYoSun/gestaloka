@@ -28445,10 +28445,13 @@ test("用件のない共有メモにも次の手番と再会時に成立と拒�
   await speak(more);
   const requestedAgain = await offer("染め布", 6);
   checkEvidence(requestedAgain);
-  expect(requestedAgain.sessionLog.at(-1)).toMatchObject({
+  expect(requestedAgain.sessionLog.at(-1)).toEqual({
     speaker: buyer,
-    text: more,
+    ref: expect.any(String),
   });
+  expect(
+    JSON.stringify([requestedAgain.history, requestedAgain.sinceLastTurn]),
+  ).toContain(more);
   const additional = await receive(true);
   expect(ids).not.toContain(additional.id);
   expect(additional.result).toMatchObject({
@@ -29382,7 +29385,11 @@ test("同じ依頼人の複数用件を発言順に選び、製作後に次の�
   await giveTurn(f, 1);
   let material;
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
-    material = JSON.parse(String(messages[1]!.content));
+    const prompt = JSON.parse(String(messages[1]!.content));
+    expect(JSON.stringify([prompt.history, prompt.sinceLastTurn])).toContain(
+      text,
+    );
+    material = prompt;
     return answer(id, {
       operation: "communicate",
       args: {
@@ -29396,7 +29403,7 @@ test("同じ依頼人の複数用件を発言順に選び、製作後に次の�
   await access.botPlay.tickNpcs(f.world);
   expect(material).toMatchObject({
     sessionLog: expect.arrayContaining([
-      expect.objectContaining({ speaker: f.peer, text }),
+      { speaker: f.peer, ref: expect.any(String) },
     ]),
     tasks: { selected: { id: craft } },
     availableOperations: expect.arrayContaining([
