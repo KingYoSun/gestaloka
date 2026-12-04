@@ -139,13 +139,15 @@ export async function matchConversationTasks(
   const matches = new Map<string, ConversationTask>();
   for (const candidate of exact.flat()) {
     const prior = matches.get(candidate.row.id);
-    if (!prior || (prior.match === "similar" && candidate.match !== "similar"))
-      matches.set(candidate.row.id, {
-        row: candidate.row,
-        ref: candidate.ref,
-        match: candidate.match,
-        wording: candidate.wording,
-      });
+    if (prior && (prior.match !== "similar" || candidate.match === "similar"))
+      continue;
+    if (prior) matches.delete(candidate.row.id);
+    matches.set(candidate.row.id, {
+      row: candidate.row,
+      ref: candidate.ref,
+      match: candidate.match,
+      wording: candidate.wording,
+    });
   }
   return [...matches.values()].slice(0, 8);
 }
