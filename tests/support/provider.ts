@@ -69,13 +69,13 @@ export async function fixtureRuntime(
         const dice = (proposal: Record<string, unknown>) => ({
           successThrough: 17,
           thresholdBasis: "必要な材料と作業の手順がそろっている。",
-          ...(typeof user.receivedStateTarget === "string"
+          ...(typeof user.stateTarget === "string"
             ? {
                 performed: "申請した行為が成立した。",
                 ops: [
                   {
                     op: "describe",
-                    target: user.receivedStateTarget,
+                    target: user.stateTarget,
                     text: (proposal.changes as { nodes: { text: string }[] })
                       .nodes[0]!.text,
                   },
