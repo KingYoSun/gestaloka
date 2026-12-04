@@ -268,6 +268,7 @@ import {
   learningFactorsPrompt,
   learningReferences,
   resolveLearningFactors,
+  recipientFactorMessages,
   type LearningFactor,
 } from "./learning-factors.js";
 import {
@@ -4769,6 +4770,7 @@ export class BotPlay {
                 }
               : {}),
             respawns,
+            reasonRecipients: person ? [effect.targetId] : [],
             drops: drops
               .filter((d) => d.rule.kind === "existence")
               .map(({ id, rule }) => ({
@@ -12629,6 +12631,7 @@ export class BotPlay {
       text: string;
       outcome: unknown;
       creation_rolls: CreationRoll[] | null;
+      recipient?: string;
     }[],
   ) {
     const checks = requests.flatMap((request) => {
@@ -12637,6 +12640,7 @@ export class BotPlay {
       );
       return playedDice(request.outcome, request.text).map((die, i) => ({
         request: request.id,
+        recipient: request.recipient,
         die,
         creation: creation?.[i],
         opposition:
@@ -12672,7 +12676,7 @@ export class BotPlay {
         thresholdReasons?: string[];
       }
     >();
-    for (const { request, die, creation, opposition } of checks) {
+    for (const { request, die, creation, opposition, recipient } of checks) {
       const reasons = results.get(request) ?? {};
       const contest = opposition
         ? (opposed.get(opposition) ??
@@ -12684,6 +12688,11 @@ export class BotPlay {
           : "diceReasons";
       const factors =
         contest?.factors ?? creation?.learningFactors ?? creation?.diceFactors;
+      if (recipient) {
+        const messages = recipientFactorMessages(factors, recipient);
+        if (messages.length) results.set(request, { diceReasons: messages });
+        continue;
+      }
       const messages = (reasons[field] ??= []);
       // 対抗の申請文には実際に成立しなかった結果も書ける。履歴には出目の見出しを使う。
       const label = opposition && !die.opponentId ? "" : (die.text ?? "");
@@ -12714,6 +12723,7 @@ export class BotPlay {
       results.set(request, reasons);
     }
     for (const request of requests) {
+      if (request.recipient) continue;
       const refusals = unrolledReasons(request.outcome);
       if (refusals.length) {
         const reasons = results.get(request.id) ?? {};
@@ -15940,6 +15950,7 @@ export class BotPlay {
           {
             recordAction: !protectedTarget,
             reasonView: { context, viewer: actor, targets: opponents },
+            reasonRecipients: opponents,
             texts: stateRelations(selected, losing),
             respawns,
           },
@@ -17113,6 +17124,7 @@ export class BotPlay {
       recordAction = false,
       drops = [],
       reasonView,
+      reasonRecipients = [],
       locate,
       texts = [],
       respawns = [],
@@ -17120,6 +17132,7 @@ export class BotPlay {
       recordAction?: boolean;
       drops?: { id: string; label: string; description: string }[];
       reasonView?: { context: WorldContext; viewer: string; targets: string[] };
+      reasonRecipients?: string[];
       locate?: NonNullable<OpScope["locate"]>;
       // 改訂してよい場所の説明。
       texts?: string[];
@@ -17140,6 +17153,28 @@ export class BotPlay {
             reasonView.targets,
           )
         : undefined;
+    const recipientReferences = new Map(
+      reasonRecipients.map((recipient) => [
+        recipient,
+        new Map(
+          [
+            ...learningReferences(
+              recipient,
+              Array.isArray(materials) ? materials : [],
+              [],
+              {
+                places: [],
+                subjects: [],
+              },
+            ),
+          ].filter(([ref]) => /^(item|skill|state):/.test(ref)),
+        ),
+      ]),
+    );
+    const factorRefs = new Set([
+      ...(references?.keys() ?? []),
+      ...[...recipientReferences.values()].flatMap((refs) => [...refs.keys()]),
+    ]);
     // 非戦闘地域で保護される対象には、状態・移動・説明の抜き出しを確定しない。
     const scope: OpScope = {
       states: stateEnds,
@@ -17206,14 +17241,21 @@ export class BotPlay {
         ? z.boolean().parse(fields.priorRemainsRequired)
         : false;
       delete fields.priorRemainsRequired;
-      const factors = references
-        ? resolveLearningFactors(
-            references,
-            fields.learningFactors,
-            fields.fumbleFactors,
-          )
-        : undefined;
-      if (references) {
+      const factors = [
+        ...(references
+          ? resolveLearningFactors(
+              references,
+              fields.learningFactors,
+              fields.fumbleFactors,
+            )
+          : []),
+        ...[...recipientReferences].flatMap(([recipient, refs]) =>
+          resolveLearningFactors(refs, fields.learningFactors).map(
+            (factor) => ({ ...factor, recipient }),
+          ),
+        ),
+      ];
+      if (factorRefs.size) {
         delete fields.learningFactors;
         delete fields.fumbleFactors;
       }
@@ -17265,7 +17307,10 @@ export class BotPlay {
             (locate
               ? '成功の結果として対象の人物が別の場所に着く場合、opsに{op:"describe",target:対象のID,mark:"location",text:到着先の呼び名,about:[移動先のID]}を加える。destinationsに同じ場所があればそのIDをaboutに入れる。そこに該当がなく、到着先が具体的に定まる場合だけ、aboutを省いてtextに新しい場所の呼び名を書く。押されても同じ場所にいる場合や移動が成立しない場合は加えない。移動の経緯はperformed、移動先はこの操作、移動後も続く負傷などは印（mark）のないdescribeに書く。現在の位置を状態に含めない。'
               : "") +
-            (references?.size ? learningFactorsPrompt : "") +
+            (factorRefs.size
+              ? learningFactorsPrompt +
+                "対抗では行為者を基準にimpactを決める。対象の防具で行為が成功しにくくなるならhindered。"
+              : "") +
             (drops.length
               ? "dropsの各物品が人間を含む生きた生物そのもの、またはそれを呼ぶ召喚石なら、summons:[{id,name}]にそのドロップのIDと生物の呼称を返す。死骸や素材は含めない。"
               : "") +
@@ -17324,9 +17369,7 @@ export class BotPlay {
             ...(drops.length ? { drops } : {}),
             changes,
             materials,
-            ...(references?.size
-              ? { learningReferences: [...references.keys()] }
-              : {}),
+            ...(factorRefs.size ? { learningReferences: [...factorRefs] } : {}),
             ...(consumable.length ? { consumable } : {}),
             ...(mortal.length ? { mortal } : {}),
             ...(respawns.length ? { respawns } : {}),
