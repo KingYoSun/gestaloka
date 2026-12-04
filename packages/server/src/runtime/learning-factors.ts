@@ -45,7 +45,6 @@ export type LearningFactor = {
 
 export type LearningAttempt = {
   action: string;
-  success: boolean;
   commitId?: string | undefined;
   proposalIndex?: number | undefined;
 };
@@ -112,19 +111,18 @@ export function learningReferences(
   }
   for (const [
     index,
-    { action, success, commitId, proposalIndex },
+    { action, commitId, proposalIndex },
   ] of attempts.entries()) {
-    const experienceRefs =
-      success && commitId
-        ? [
-            `${commitId}:experience`,
-            proposalIndex === undefined
-              ? `${commitId}:action`
-              : `${commitId}:proposal:${proposalIndex}:experience`,
-          ].map((key) => `experience:${derivedId(key)}`)
-        : undefined;
+    const experienceRefs = commitId
+      ? [
+          `${commitId}:experience`,
+          proposalIndex === undefined
+            ? `${commitId}:action`
+            : `${commitId}:proposal:${proposalIndex}:experience`,
+        ].map((key) => `experience:${derivedId(key)}`)
+      : undefined;
     references.set(`attempt:${index + 1}`, {
-      label: `過去の試行（${success ? "成功" : "失敗"}）「${action}」`,
+      label: `過去の試行（成功）「${action}」`,
       ...(experienceRefs ? { experienceRefs } : {}),
     });
   }
