@@ -1,3 +1,4 @@
+import { visibleTo } from "../world/belongings.js";
 import { type WorldContext, type Dependency } from "../world/store.js";
 
 type Row = Record<string, unknown>;
@@ -11,6 +12,7 @@ export async function playerMaterial(
   ctx: WorldContext,
   material: unknown,
   dependencies: Dependency[],
+  viewer: string,
   target?: { id: string; kind: "subject" | "history" },
 ) {
   const ids = new Set<string>(),
@@ -44,6 +46,8 @@ export async function playerMaterial(
   };
   // Observation pathIds can only reference effect edges, whose endpoints cannot be spawn scripts.
   collect(material);
+  // 検索の表示から除いた所持品は、依存版にも物品IDを出さない。
+  const shown = [...ids];
   for (const d of dependencies) {
     ids.add(keyId(d.key));
     if (d.key.startsWith("edge:")) edges.add(keyId(d.key));
@@ -55,11 +59,19 @@ export async function playerMaterial(
   collect(edgeRefs);
   if (ids.size) {
     const result = await ctx.driver.executeQuery(
-      "UNWIND $ids AS id MATCH (n:WorldNode {worldId:$world,id:id,kind:'script'}) RETURN n.id AS id,n.data AS data",
-      { world: ctx.worldId, ids: [...ids] },
+      `UNWIND $ids AS id MATCH (n:WorldNode {worldId:$world,id:id})
+       WHERE n.kind='script' OR (n.kind='existence' AND NOT id IN $shown)
+       RETURN n.id AS id,n.data AS data`,
+      { world: ctx.worldId, ids: [...ids], shown },
     );
-    for (const r of result.records)
-      if (JSON.parse(r.get("data")).spawn) hidden.add(r.get("id"));
+    for (const r of result.records) {
+      const node = JSON.parse(r.get("data"));
+      if (
+        node.spawn ||
+        (node.kind === "existence" && !visibleTo(node, viewer, true))
+      )
+        hidden.add(r.get("id"));
+    }
   }
   if (target && hidden.has(target.id)) {
     if (target.kind === "subject") return undefined;

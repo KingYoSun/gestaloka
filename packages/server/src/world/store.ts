@@ -1267,6 +1267,34 @@ export class WorldContext {
       ?.get("id") as string | undefined;
   }
 
+  async paymentStack(
+    holder: string,
+    seriesId: string,
+    label: string,
+    count: number,
+  ) {
+    return this.#read(relationKey(holder, "has", "out"), async (tx) => {
+      const { records } = await tx.run(
+        `MATCH (n:WorldNode) USING TEXT INDEX n:WorldNode(data)
+         WHERE n.data CONTAINS $series AND n.worldId=$world AND n.kind='existence'
+           AND n.data CONTAINS $label
+         MATCH (:WorldNode {worldId:$world,id:$holder})-[h:has]->(n)
+         WHERE h.role IS NULL AND h.validTo IS NULL
+         WITH n, split(n.data, '"count":')[1] AS quantity
+         WHERE coalesce(toInteger(split(split(quantity, ',')[0], '}')[0]), 1) >= $count
+         RETURN n.id AS id LIMIT 1`,
+        {
+          world: this.worldId,
+          holder,
+          series: '"seriesId":' + JSON.stringify(seriesId),
+          label: '"text":' + JSON.stringify(label),
+          count: int(count),
+        },
+      );
+      return records[0]?.get("id") as string | undefined;
+    });
+  }
+
   // 指定した存在のうち、呼称が名前のどれかを含むものの呼称。1回でまとめて読む。
   async named(ids: string[], names: string[]) {
     const result = await this.driver.executeQuery(

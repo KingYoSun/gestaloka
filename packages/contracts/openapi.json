@@ -9476,6 +9476,53 @@
                                   ]
                                 }
                               },
+                              "payment": {
+                                "type": "object",
+                                "properties": {
+                                  "seriesId": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                    "description": "受領者から受け取る代価の系列ID"
+                                  },
+                                  "label": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "双方に示す代価の呼称"
+                                  },
+                                  "from": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  },
+                                  "to": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  },
+                                  "count": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "exclusiveMinimum": true,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "basis": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
+                                  }
+                                },
+                                "required": [
+                                  "seriesId",
+                                  "label",
+                                  "from",
+                                  "to",
+                                  "count",
+                                  "basis"
+                                ],
+                                "additionalProperties": false,
+                                "description": "同席の対面交換で、相手の承認後に系列品を受け取る"
+                              },
                               "deferredUntil": {
                                 "type": "string",
                                 "format": "date-time",
@@ -14108,6 +14155,53 @@
                                     }
                                   ]
                                 }
+                              },
+                              "payment": {
+                                "type": "object",
+                                "properties": {
+                                  "seriesId": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                    "description": "受領者から受け取る代価の系列ID"
+                                  },
+                                  "label": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "双方に示す代価の呼称"
+                                  },
+                                  "from": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  },
+                                  "to": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  },
+                                  "count": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "exclusiveMinimum": true,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "basis": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
+                                  }
+                                },
+                                "required": [
+                                  "seriesId",
+                                  "label",
+                                  "from",
+                                  "to",
+                                  "count",
+                                  "basis"
+                                ],
+                                "additionalProperties": false,
+                                "description": "同席の対面交換で、相手の承認後に系列品を受け取る"
                               },
                               "deferredUntil": {
                                 "type": "string",

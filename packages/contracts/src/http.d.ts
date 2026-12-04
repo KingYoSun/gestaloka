@@ -3862,6 +3862,23 @@ export interface paths {
                                 /** @description 食べる・飲むなど、消費した物品を本人に作用させる。作用しない物品なら申請を断り、物品は減らない */
                                 onSelf?: boolean;
                             })[];
+                            /** @description 同席の対面交換で、相手の承認後に系列品を受け取る */
+                            payment?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 受領者から受け取る代価の系列ID
+                                 */
+                                seriesId: string;
+                                /** @description 双方に示す代価の呼称 */
+                                label: string;
+                                /** Format: uuid */
+                                from: string;
+                                /** Format: uuid */
+                                to: string;
+                                count: number;
+                                /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
+                                basis: string;
+                            };
                             /** Format: date-time */
                             deferredUntil?: string;
                             stealth?: boolean;
@@ -5156,6 +5173,23 @@ export interface paths {
                                 /** @description 食べる・飲むなど、消費した物品を本人に作用させる。作用しない物品なら申請を断り、物品は減らない */
                                 onSelf?: boolean;
                             })[];
+                            /** @description 同席の対面交換で、相手の承認後に系列品を受け取る */
+                            payment?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 受領者から受け取る代価の系列ID
+                                 */
+                                seriesId: string;
+                                /** @description 双方に示す代価の呼称 */
+                                label: string;
+                                /** Format: uuid */
+                                from: string;
+                                /** Format: uuid */
+                                to: string;
+                                count: number;
+                                /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
+                                basis: string;
+                            };
                             /** Format: date-time */
                             deferredUntil?: string;
                             stealth?: boolean;

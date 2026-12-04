@@ -69,6 +69,7 @@ import {
   type DrawTableAction,
   ExchangeTerms,
   ConversationOffer,
+  type SeriesPayment,
   NpcAction,
   InstantReduction,
   type InstantReductionResult,
@@ -395,6 +396,9 @@ type ObservationApplication = Extract<WorldApplication, { type: "observe" }>;
 type ObservationQuery = NonNullable<
   Extract<z.infer<typeof PlayerPlayCommand>, { command: "observe" }>["query"]
 >;
+type ItemMove = Extract<BelongingOp, { type: "move" }>;
+type SeriesExchange = { given: ItemMove; payment: SeriesPayment };
+
 type Input = (
   | z.infer<typeof PlayCommand>
   | {
@@ -410,6 +414,7 @@ type Input = (
   recordObservationId?: string;
   checkStateDescription?: true;
   placeItem?: PlaceItemInput;
+  seriesExchange?: SeriesExchange;
 };
 type VehicleControl = Extract<Input, { command: "vehicle-request-control" }>;
 type VehicleApplication = {
@@ -814,6 +819,7 @@ export type Session = {
       moveScope?: string;
       at: number;
       items?: ItemOutcome[];
+      seriesExchange?: SeriesExchange;
       text: string;
       preview?: string[];
       // 所在の変更だけの申請では、却下した同行者を除いて確定する。
@@ -830,6 +836,7 @@ export type Session = {
   };
 };
 type Plan = {
+  seriesExchange?: SeriesExchange;
   demand?: {
     assignment: string | null;
     revision: number;
@@ -1021,6 +1028,7 @@ async function receiptPreview(plan: {
   changes: Change;
   recipients: string[];
   items?: ItemOutcome[];
+  seriesExchange?: SeriesExchange;
   context: WorldContext;
 }) {
   const name = async (id: string | null) =>
@@ -1042,6 +1050,11 @@ async function receiptPreview(plan: {
     ...[...plan.changes.nodes, ...plan.changes.revisions].flatMap((node) =>
       node.kind === "script" && node.type === "memo" ? [node.text] : [],
     ),
+    ...(plan.seriesExchange
+      ? [
+          `${plan.seriesExchange.payment.label} × ${plan.seriesExchange.payment.count} / ${await name(plan.seriesExchange.payment.from)} → ${await name(plan.seriesExchange.payment.to)}`,
+        ]
+      : []),
     ...(await Promise.all(
       (plan.items ?? []).map(async (item) =>
         [
@@ -7263,8 +7276,9 @@ export class BotPlay {
           assertPlayScope(r.moveScope, [r.locates ?? [], r.mixedMoves ?? []]);
         for (const item of r.items ?? [])
           if (item.holding) await context.assertMovable(item.itemId);
-        const plan =
-          ops && staying.length
+        const plan = r.seriesExchange
+          ? await this.#seriesExchangePayment(db, context, r, w.at)
+          : ops && staying.length
             ? (await this.#plan(
                 world,
                 r.sender,
@@ -7314,7 +7328,7 @@ export class BotPlay {
                 }
               : {}),
             context: plan?.context ?? context,
-            items: r.items ?? [],
+            items: (r.seriesExchange ? plan?.items : r.items) ?? [],
             recipients: r.recipients,
             directScope: plan
               ? directChangeScope(plan.changes)
@@ -7342,9 +7356,10 @@ export class BotPlay {
         await beforeWrite?.();
         return {
           settled: await this.#settle(db, session, "rejected", {
-            code: failure.code,
-            message:
-              failure instanceof CommandRestrictionError
+            code: r.seriesExchange ? "EXCHANGE_UNAVAILABLE" : failure.code,
+            message: r.seriesExchange
+              ? "交換条件を確定できませんでした。どちらの品も移りませんでした。"
+              : failure instanceof CommandRestrictionError
                 ? "状態によって移動できません。"
                 : failure.code === "WORLD_CHANGED"
                   ? "申請時の前提が変わりました。対象を確認して申請し直してください"
@@ -7393,7 +7408,13 @@ export class BotPlay {
             }
           : {}),
         ...(declined.length ? { declined } : {}),
-        ...(locateMessage ? { message: locateMessage } : {}),
+        ...(r.seriesExchange
+          ? {
+              message: `交換が成立しました。「${r.items![0]!.label}×${r.items![0]!.count}」と「${r.seriesExchange.payment.label}×${r.seriesExchange.payment.count}」が同時に移りました。`,
+            }
+          : locateMessage
+            ? { message: locateMessage }
+            : {}),
         ...(missed.length
           ? {
               unanswered: missed,
@@ -7899,6 +7920,7 @@ export class BotPlay {
       context,
       belongings,
       context.dependencies,
+      actor,
     );
     await context.validate();
     return {
@@ -9628,6 +9650,7 @@ export class BotPlay {
       context,
       material,
       context.dependencies,
+      actor,
       "targetId" in query && query.targetId
         ? { id: query.targetId, kind: query.kind }
         : undefined,
@@ -13957,6 +13980,80 @@ export class BotPlay {
     };
   }
 
+  async #requireExchangePlace(
+    db: Db,
+    context: WorldContext,
+    { from, to }: SeriesPayment,
+  ) {
+    const places = await this.#places(context, from, db);
+    if (
+      !(await this.#places(context, to, db)).some((id) => places.includes(id))
+    )
+      reject("REMOTE_RECEIVING", "同じ場所にいる相手を指定してください");
+  }
+
+  async #seriesExchangePayment(
+    db: Db,
+    context: WorldContext,
+    r: Receipt,
+    at: number,
+  ) {
+    const { given, payment } = r.seriesExchange!;
+    await this.#requireExchangePlace(db, context, payment);
+    if ((await context.node(given.item))?.text !== r.items![0]!.label)
+      reject("EXCHANGE_UNAVAILABLE", "申請した品が変わりました");
+    const { label, seriesId, ...move } = payment;
+    const item = await context.paymentStack(
+      move.from,
+      seriesId,
+      label,
+      move.count,
+    );
+    const source = item ? await context.node(item) : undefined;
+    if (
+      source?.kind !== "existence" ||
+      source.seriesId !== seriesId ||
+      source.text !== label ||
+      (source.count ?? 1) < move.count
+    )
+      reject("EXCHANGE_UNAVAILABLE", "交換条件を確定できませんでした");
+    await context.assertMovable(source.id);
+    const operations = [
+      given,
+      { type: "move" as const, ...move, item: source.id },
+    ];
+    const destinations = new Map<string, string>();
+    const plan = await planBelongings(
+      context,
+      r.id,
+      at,
+      operations,
+      destinations,
+      source.id,
+    );
+    await this.#validate(context, plan.changes, plan.at, true);
+    await checkBelongingCapacity(
+      context,
+      r.id,
+      plan.at,
+      plan.changes,
+      operations,
+    );
+    return {
+      ...plan,
+      context,
+      items: [
+        ...r.items!,
+        {
+          itemId: destinations.get(source.id)!,
+          label,
+          count: move.count,
+          holding: { fromId: move.from, toId: move.to },
+        },
+      ],
+    };
+  }
+
   async #plan(
     world: string,
     actor: string,
@@ -13978,6 +14075,40 @@ export class BotPlay {
       expectedSp?: number | undefined;
     } = {},
   ): Promise<Plan | undefined> {
+    if (input.seriesExchange) {
+      const { given, payment } = input.seriesExchange;
+      const w = await this.world(world, db);
+      const context = this.store.context(w.id);
+      await this.#requireExchangePlace(db, context, payment);
+      const item = await context.node(given.item);
+      if (
+        item?.kind !== "existence" ||
+        (await context.holding(given.item))?.source !== actor
+      )
+        reject("HOLD_CHANGED", "渡す品には本人の手持ちを指定してください");
+      await context.assertMovable(given.item);
+      const count = given.count ?? 1;
+      if (
+        count > (item.count ?? 1) ||
+        (given.count === undefined && (item.count ?? 1) > 1)
+      )
+        reject("UPDATE_REJECTED", "渡す品の個数を確認してください");
+      return {
+        context,
+        changes: empty(),
+        at: w.at,
+        recipients: [payment.from],
+        items: [
+          {
+            itemId: given.item,
+            label: item.text,
+            count,
+            holding: { fromId: actor, toId: payment.from },
+          },
+        ],
+        seriesExchange: input.seriesExchange,
+      };
+    }
     if (input.command === "npc-action") {
       const session = await this.current(world, actor);
       const npc = session?.data.members.find(
@@ -18088,6 +18219,7 @@ export class BotPlay {
       this.store.context(w.id),
       result.material,
       (result.dependencies ?? []) as Dependency[],
+      actor,
       "targetId" in query && query.targetId
         ? { id: query.targetId, kind: query.kind }
         : undefined,
@@ -18152,13 +18284,40 @@ export class BotPlay {
         recordObservationId: action.observationId,
       };
     if (action.type === "direct") {
-      const { text, operations, deferredUntil, stealth, departAloneOnTimeout } =
-        action;
+      const {
+        text,
+        operations,
+        payment,
+        deferredUntil,
+        stealth,
+        departAloneOnTimeout,
+      } = action;
+      const given = operations[0];
+      let seriesExchange: SeriesExchange | undefined;
+      if (payment) {
+        if (
+          operations.length !== 1 ||
+          given?.type !== "move" ||
+          given.from !== actor ||
+          given.to !== payment.from ||
+          payment.to !== actor ||
+          payment.from === actor ||
+          deferredUntil ||
+          stealth ||
+          departAloneOnTimeout
+        )
+          reject(
+            "INPUT_INVALID",
+            "対面交換では、本人が渡す現物と相手から受け取る系列品を一つずつ指定してください",
+          );
+        seriesExchange = { given, payment };
+      }
       return {
         ...common,
         command: "update",
         text,
         operations,
+        ...(seriesExchange ? { seriesExchange } : {}),
         deferredUntil,
         stealth,
         departAloneOnTimeout,
@@ -20928,6 +21087,7 @@ export class BotPlay {
                   message: "受領依頼を送りました",
                 };
               } else if (plan.recipients.length) {
+                if (plan.seriesExchange) await plan.context.validate();
                 const dice = playDiceMessages(plan.outcome);
                 await this.#openReceipt(
                   db,
@@ -20957,6 +21117,9 @@ export class BotPlay {
                         }
                       : {}),
                     ...(plan.items?.length ? { items: plan.items } : {}),
+                    ...(plan.seriesExchange
+                      ? { seriesExchange: plan.seriesExchange }
+                      : {}),
                     at: plan.at,
                     text: entryText,
                     ...(plan.locates ? { locates: plan.locates } : {}),
