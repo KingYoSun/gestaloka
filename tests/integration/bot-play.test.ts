@@ -28320,6 +28320,34 @@ test("用件のない共有メモにも次の手番と再会時に成立と拒�
     applicationId: memo.applicationId,
     accept: true,
   });
+  const secondMemo = randomUUID(),
+    copyRequest = randomUUID(),
+    copiedAt = Date.now();
+  await f.store.commit(
+    await f.store.claim(f.graph, copyRequest),
+    f.store.context(f.graph),
+    {
+      commitId: copyRequest,
+      at: copiedAt,
+      changes: {
+        nodes: [{ id: secondMemo, kind: "script", type: "memo", text }],
+        edges: [buyer, seller].map((source) => ({
+          id: randomUUID(),
+          kind: "has",
+          source,
+          target: secondMemo,
+          period: { from: copiedAt },
+        })),
+        revisions: [],
+        endEdges: [],
+      },
+      management: {
+        editorId: f.admin.id,
+        reason: "同じ決着を参照する控えのメモ",
+        requestHash: "f".repeat(64),
+      },
+    },
+  );
   await f.send(1, { command: "finish" });
   await f.send(0, { command: "finish" });
   await auth.operations.execute(
@@ -28438,7 +28466,10 @@ test("用件のない共有メモにも次の手番と再会時に成立と拒�
   const checkEvidence = (input: Awaited<ReturnType<typeof choose>>) => {
     expect(input.actorId).toBe(seller);
     const shared = sharedMemo(input);
-    expect(shared.relatedReceipts).toMatchObject([
+    const copy = input.memos.find((m: { id: string }) => m.id === secondMemo);
+    expect(shared.relatedReceipts).toEqual([1, 2]);
+    expect(copy.relatedReceipts).toEqual([1, 2]);
+    expect(input.memoReceiptEvidence).toMatchObject([
       {
         applicationId: ids[0],
         outcome: "accepted",
@@ -28454,7 +28485,8 @@ test("用件のない共有メモにも次の手番と再会時に成立と拒�
         rejectedBy: { actorId: buyer, name: "人物0" },
       },
     ]);
-    expect(shared.relatedReceipts[1]).not.toHaveProperty("items");
+    expect(input.memoReceiptEvidence).toHaveLength(2);
+    expect(input.memoReceiptEvidence[1]).not.toHaveProperty("items");
   };
   await speak("今度は糸巻きが必要だよ。");
   const next = await offer("糸巻き", 1);

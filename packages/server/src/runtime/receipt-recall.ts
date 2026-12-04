@@ -2,6 +2,36 @@ import type pg from "pg";
 
 type Db = Pick<pg.Pool, "query">;
 
+export function compactMemoReceipts<
+  Memo extends { relatedReceipts?: readonly { applicationId: string }[] },
+>(memos: Memo[]) {
+  const memoReceiptEvidence: NonNullable<Memo["relatedReceipts"]>[number][] =
+    [];
+  const numbers = new Map<string, number>();
+  let occurrences = 0;
+  const linkedMemos = memos.map((memo) => {
+    if (!memo.relatedReceipts?.length) return memo;
+    const relatedReceipts = memo.relatedReceipts.map((receipt) => {
+      occurrences++;
+      const key = JSON.stringify(receipt);
+      const number = numbers.get(key);
+      if (number !== undefined) return number;
+      const next = memoReceiptEvidence.push(receipt);
+      numbers.set(key, next);
+      return next;
+    });
+    return { ...memo, relatedReceipts };
+  });
+  return occurrences > memoReceiptEvidence.length
+    ? {
+        memos: linkedMemos,
+        memoReceiptEvidence,
+        memoReceiptReadme:
+          "メモのrelatedReceiptsの番号は、memoReceiptEvidence内の同じ番号（1始まり）の確定済みの決着を指す。",
+      }
+    : { memos };
+}
+
 // 本文の断片から申請IDを引く。決着は本人に届いた受領記録を読み直す。
 const indexDecisions = (condition: string) => `
   INSERT INTO npc_receipt_lookup
