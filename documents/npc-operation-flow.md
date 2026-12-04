@@ -218,6 +218,8 @@ flowchart TD
 
 応答が選んだコマンドの形に合わないときは、応答の中の場所（`args.action` からの経路）と項目を添えて出し直させる。選択肢のどれにも合わない入れ子の操作は、種別の合う選択肢の指摘に置き換え、どの種別にも合わなければ選べる種別を並べる。出現個体の選択にも同じ指摘を付ける。[場所の付け方](../packages/server/src/runtime/npc-work.ts#L827)・[選択の検証](../packages/server/src/runtime/bot-play.ts#L3084)・[出現個体の選択の検証](../packages/server/src/runtime/bot-play.ts#L308)
 
+未処理の依頼、成立後の再会、明示的な再依頼で本文の引用を比較した結果は[共有メモの検証記録](evaluations/npc-memo-receipt-replay-2026-12-05.md)にまとめた。
+
 ## 5. 確定と記帳
 
 ```mermaid
