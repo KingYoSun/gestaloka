@@ -353,6 +353,7 @@ const InstantReceiptChoice = z.strictObject({ accept: z.boolean() });
 // 個体のモデルが選べなかった・確定できなかった失敗。手番や受領を進めて続ける。
 const instantChoiceFailed = (error: unknown) =>
   error instanceof UnresolvedCondition ||
+  error instanceof InventoryCapacityExceeded ||
   error instanceof ExecutionLimit ||
   error instanceof ResponseFormatError ||
   error instanceof z.ZodError ||

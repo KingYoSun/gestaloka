@@ -7017,6 +7017,71 @@ test("インスタントNPCは公開行動なしで手番を終え、その後�
   );
 });
 
+test("出現個体の売買が買い手の所持上限を超えたら、品を動かさず手番を渡す", async () => {
+  const f = await fixture(1);
+  const buyer = f.actors[0]!;
+  const context = f.store.context(f.graph);
+  await f.store.configureInventory(f.graph, true, {
+    carrySlots: 2,
+    storageSlots: 4,
+    unitsPerSlot: 30,
+  });
+  await f.apply([
+    {
+      type: "create",
+      holder: buyer,
+      label: "木札",
+      count: 5,
+      basis: "買い物の代価",
+    },
+    {
+      type: "create",
+      holder: buyer,
+      label: "旅の帳面",
+      basis: "買い手の手持ち",
+    },
+  ]);
+  expect(await context.inventorySlots(buyer)).toBe(2);
+  const holdings = () => readBelongings(f.store.context(f.graph), buyer);
+  const before = await holdings();
+  const source = randomUUID();
+  const npc = derivedId(source + ":manual:0");
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "露店で梨を買います。",
+    instantNpcs: ["露店の売り手"],
+  });
+  const next = await f.send(0, { command: "end-turn" });
+  expect(next.actorId).toBe(npc);
+  const request = derivedId(`instant:${next.sessionId}:${npc}:${next.turn}`);
+  let choices = 0;
+  f.calls.mockImplementation(async (id, role) => {
+    expect(role).toBe("world-instant-npc");
+    choices++;
+    return answer(id, {
+      command: "offer",
+      buyerId: buyer,
+      itemLabel: "梨",
+      count: 1,
+      paymentLabel: "木札",
+      paymentCount: 2,
+    });
+  });
+  await access.botPlay.tickNpcs(f.world);
+  const after = await f.status(0);
+  expect(after.actorId).toBe(buyer);
+  expect(after.receiving).toBeFalsy();
+  expect(await holdings()).toEqual(before);
+  expect(await f.store.receipt(f.graph, request)).toBeUndefined();
+  const db = isolated.databases.postgres;
+  expect(
+    (await db.query("SELECT 1 FROM bot_plan WHERE id=$1", [request])).rowCount,
+  ).toBe(0);
+  await access.botPlay.tickNpcs(f.world);
+  expect(choices).toBe(1);
+});
+
 // ADR-114: 出現個体の手番も、選んだ行動と判定を一度だけ決めて保存する。
 test("出現個体の手番が確定前に中断しても、選んだ行動を決め直さず同じ内容で確定する", async () => {
   const f = await fixture(1);
