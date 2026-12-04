@@ -811,7 +811,7 @@ export class WorldAccess {
         result.diceReasons = [missingDiceRecord];
     }
     if (!byRequest.size) return;
-    // 申請者の設定で上限の説明だけを共有し、技能などの内訳は本人の記録にだけ重ねる。
+    // 上限の説明は申請者の公開設定に従う。内訳はそれぞれの当事者の記録に重ねる。
     const { rows } = await this.pool.query(
       `WITH requests AS (
          SELECT r.*,r.actor_id=$2 AS own,
@@ -835,13 +835,45 @@ export class WorldAccess {
       }
     const own = rows.filter((row) => row.own);
     await this.#restoreStealthRolls(own);
-    const reasons = await this.botPlay.diceReasons(
-      this.pool,
-      own.map((row) => ({
+    const requests = new Map<string, { own: boolean; command: string }>(
+      rows.map((row) => [row.id, row]),
+    );
+    const received = viewer
+      ? [...byRequest].flatMap(([id, entries]) => {
+          const row = requests.get(id);
+          // 自律NPCの対抗には申請行がない。
+          const command = row?.command ?? "npc-action";
+          if (row?.own || (command !== "oppose" && command !== "npc-action"))
+            return [];
+          const outcome = entries.find(({ result }) => result.dice?.length)
+            ?.result.outcome;
+          return outcome
+            ? [
+                {
+                  id,
+                  command,
+                  text: "",
+                  outcome,
+                  creation_rolls: null,
+                  recipient: viewer,
+                },
+              ]
+            : [];
+        })
+      : [];
+    const reasons = await this.botPlay.diceReasons(this.pool, [
+      ...own.map((row) => ({
         ...row,
         text: byRequest.get(row.id)![0]!.input,
       })),
-    );
+      ...received,
+    ]);
+    for (const { id } of received) {
+      const messages = reasons.get(id)?.diceReasons;
+      if (messages)
+        for (const { result } of byRequest.get(id)!)
+          if (result.dice?.length) result.diceReasons = messages;
+    }
     for (const row of own) {
       const notes = reasons.get(row.id);
       for (const { result } of byRequest.get(row.id)!) {

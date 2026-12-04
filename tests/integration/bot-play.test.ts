@@ -20028,11 +20028,42 @@ test("判定で確定した対抗は成否によらず手番を終えて相手�
     action: { endedTurn: { reason: "oppose" } },
   });
   expect((await f.status(0)).actorId).toBe(bird);
+  const shield = (
+    await f.apply([
+      { type: "create", holder: f.actors[0]!, label: "盾", basis: "携行" },
+    ])
+  ).changes.nodes[0]!.id;
   f.calls.mockImplementationOnce(async (id) =>
-    answer(id, { text: "羽ばたいて離れる" }),
+    answer(id, {
+      text: "羽ばたいて砂を巻き上げる",
+      effect: { targetId: f.actors[0], state: "砂が目に入った" },
+    }),
   );
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-opposition-dice");
+    expect(JSON.parse(messages[1]!.content).learningReferences).toContain(
+      `item:${shield}`,
+    );
+    return answer(id, {
+      ...sure,
+      learningFactors: [{ ref: `item:${shield}`, impact: "hindered" }],
+    });
+  });
   await access.botPlay.tickNpcs();
-  expect((await f.status(0)).actorId).toBe(f.actors[0]);
+  const status = await f.status(0);
+  expect(status.actorId).toBe(f.actors[0]);
+  expect(
+    status.entries.flatMap(({ payload }) => payload.entries ?? []),
+  ).toContainEqual(
+    expect.objectContaining({
+      actorId: bird,
+      result: expect.objectContaining({
+        diceReasons: [
+          "受けた対抗行動の判定で、あなたの所持品「盾」が有利に働きました。",
+        ],
+      }),
+    }),
+  );
 });
 
 test("同席者に手番終了と退出を残し、離席の時点によって即時スキップと600秒待機を分ける", async () => {
@@ -32200,14 +32231,24 @@ test("サーバーNPCは時間差の受領を判断するあいだに手番が�
 
 test("サーバーNPCの対抗操作を既存の申請として裁定し、同席者へ状態と判定結果を届ける", async () => {
   const f = await serverNpcScene();
+  const shield = (
+    await f.apply([
+      { type: "create", holder: f.peer, label: "練習用の盾", basis: "携行" },
+    ])
+  ).changes.nodes[0]!.id;
   const text = "練習の組み手で相手を枠の外へ押そうとする。";
   const state = "枠の外へ片足をついた。";
-  f.calls.mockImplementation(async (id, role) => {
-    if (role === "world-opposition-dice")
+  f.calls.mockImplementation(async (id, role, messages) => {
+    if (role === "world-opposition-dice") {
+      expect(JSON.parse(messages[1]!.content).learningReferences).toContain(
+        `item:${shield}`,
+      );
       return answer(id, {
         ...sure,
+        learningFactors: [{ ref: `item:${shield}`, impact: "hindered" }],
         ops: [{ op: "describe", target: f.peer, text: state, minutes: 5 }],
       });
+    }
     expect(role).toBe("world-server-npc");
     return answer(id, {
       operation: "oppose_person",
@@ -32216,7 +32257,20 @@ test("サーバーNPCの対抗操作を既存の申請として裁定し、同�
   });
   await access.botPlay.tickNpcs(f.world);
   // 判定が確定すると、NPCの手番は対抗の相手に回る。
-  expect((await f.status(0)).actorId).toBe(f.peer);
+  const status = await f.status(0);
+  expect(status.actorId).toBe(f.peer);
+  expect(
+    status.entries.flatMap(({ payload }) => payload.entries ?? []),
+  ).toContainEqual(
+    expect.objectContaining({
+      actorId: f.npc,
+      result: expect.objectContaining({
+        diceReasons: [
+          "受けた対抗行動の判定で、あなたの所持品「練習用の盾」が有利に働きました。",
+        ],
+      }),
+    }),
+  );
   const { entries } = await access.botPlay.history(f.world, f.peer);
   expect(
     entries.flatMap(({ payload }) => payload.entries ?? []),
@@ -32917,16 +32971,21 @@ test("登録済みの人物に起きることを名指しする作成は、本�
   ).toMatchObject({ success: true });
 });
 
-test("物品生成・探索・対抗の判定根拠は読める資料だけを本人に返す", async () => {
-  const f = await fixture(2);
+test("対抗を受けた側は自分の判定内訳を読める", async () => {
+  const f = await fixture(3);
   const [actor, other] = f.actors as [string, string];
+  await f.move(2, f.place);
   await f.send(1, { command: "contact", targetId: actor });
+  await f.send(2, { command: "contact", targetId: actor });
   await giveTurn(f, 0);
   await f.apply([
     { type: "create", holder: actor, label: "木槌", basis: "工房で受け取った" },
+    { type: "create", holder: other, label: "盾", basis: "工房で受け取った" },
   ]);
   const tool = (await readBelongings(f.store.context(f.graph), actor)).items[0]!
     .id;
+  const shield = (await readBelongings(f.store.context(f.graph), other))
+    .items[0]!.id;
   const states: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
   mark(states, other, "片手に荷物を抱えている");
   mark(states, other, "袖の裏に秘密の印がある");
@@ -32996,16 +33055,23 @@ test("物品生成・探索・対抗の判定根拠は読める資料だけを�
     },
   ];
   for (const { request, ref, impact, message, setting } of inputs) {
+    const opposition = request.action?.type === "oppose";
     f.calls.mockImplementationOnce(async (id, _role, messages) => {
       const { learningReferences } = JSON.parse(messages[1]!.content);
       expect(learningReferences).toContain(ref);
-      expect(learningReferences).not.toContain(`state:${privateState!.id}`);
+      if (opposition) {
+        expect(learningReferences).toContain(`item:${shield}`);
+        expect(learningReferences).toContain(`state:${privateState!.id}`);
+      } else {
+        expect(learningReferences).not.toContain(`state:${privateState!.id}`);
+      }
       return answer(id, {
         ...(typeof setting === "function" ? setting(messages) : setting),
         thresholdBasis: message,
         learningFactors: [
           { ref, impact },
           { ref: `state:${privateState!.id}`, impact: "hindered" },
+          { ref: `item:${shield}`, impact: "hindered" },
         ],
       });
     });
@@ -33024,7 +33090,19 @@ test("物品生成・探索・対抗の判定根拠は読める資料だけを�
   // 最後の対抗で手番は終わっている。
   const own = JSON.stringify((await f.status(0)).entries);
   for (const { message } of inputs) expect(own).toContain(message);
-  const shared = JSON.stringify((await f.status(1)).entries);
+  expect(own).not.toMatch(/袖の裏に秘密の印|所持品「盾」/);
+  const defense = (await f.status(1)).entries
+    .flatMap(({ payload }) => payload.entries ?? [])
+    .find(({ result }) =>
+      result.diceReasons?.some((text) => text.includes("所持品「盾」")),
+    )?.result;
+  expect(defense?.diceReasons).toEqual([
+    "受けた対抗行動の判定で、あなたの状態「片手に荷物を抱えている」が不利に働きました。",
+    "受けた対抗行動の判定で、あなたの状態「袖の裏に秘密の印がある」が有利に働きました。",
+    "受けた対抗行動の判定で、あなたの所持品「盾」が有利に働きました。",
+  ]);
+  expect(defense?.thresholdReasons).toBeUndefined();
+  const shared = JSON.stringify((await f.status(2)).entries);
   expect(shared).toContain("成功は");
   expect(shared).not.toMatch(/diceFactors|diceReasons|に働きました/);
 });
