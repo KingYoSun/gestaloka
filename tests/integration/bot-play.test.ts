@@ -27915,6 +27915,283 @@ test("867 NPCの確認後に渡した報酬は、直近の操作から外れて�
   expect(coins?.count).toBe(75);
 }, 120000);
 
+test("用件のない共有メモにも次の手番と再会時に成立と拒否が届く", async () => {
+  const f = await fixture(3);
+  const buyer = f.actors[0]!,
+    seller = f.actors[1]!;
+  const coins = randomUUID(),
+    otherCoins = randomUUID(),
+    cloth = randomUUID(),
+    seriesId = randomUUID(),
+    setup = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, setup),
+    f.store.context(f.graph),
+    {
+      commitId: setup,
+      at: 0,
+      changes: {
+        nodes: [
+          { id: cloth, kind: "existence", text: "染め布", count: 1 },
+          { id: coins, kind: "existence", text: "木札", count: 60, seriesId },
+          {
+            id: otherCoins,
+            kind: "existence",
+            text: "木札",
+            count: 10,
+            seriesId,
+          },
+        ],
+        revisions: [],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "has",
+            source: f.actors[2]!,
+            target: otherCoins,
+            period: { from: 0 },
+          },
+          {
+            id: randomUUID(),
+            kind: "has",
+            source: seller,
+            target: cloth,
+            period: { from: 0 },
+          },
+          {
+            id: randomUUID(),
+            kind: "has",
+            source: buyer,
+            target: coins,
+            period: { from: 0 },
+          },
+        ],
+        endEdges: [],
+      },
+      management: {
+        editorId: f.admin.id,
+        reason: "隔離世界の二人と所持品を用意",
+        requestHash: "e".repeat(64),
+      },
+    },
+  );
+  const db = isolated.databases.postgres;
+  await db.query("UPDATE world_construction SET state='finished' WHERE id=$1", [
+    f.world,
+  ]);
+  await db.query("UPDATE session_play_policy SET turn_calls=8 WHERE singleton");
+  await f.send(0, { command: "contact", targetId: seller });
+  await giveTurn(f, 0);
+  const text = "朝市の取り置き。染め布を一枚、木札六枚でお願いします。";
+  const memo = await f.send(0, {
+    command: "memo",
+    participants: [seller],
+    text,
+    dependencies: [],
+  });
+  await f.send(1, {
+    command: "receive",
+    applicationId: memo.applicationId,
+    accept: true,
+  });
+  await f.send(1, { command: "finish" });
+  await f.send(0, { command: "finish" });
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: seller,
+      controller: "server",
+      reason: "隔離世界の店主を担当",
+    },
+    { players: access.players },
+  );
+  const choose = async (operation: string, args: object) => {
+    const before = f.calls.mock.calls.length;
+    let wire: string | undefined;
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      expect(role).toBe("world-server-npc");
+      wire = String(messages[1]!.content);
+      return answer(id, { operation, args });
+    });
+    await access.botPlay.tickNpcs(f.world);
+    expect(
+      f.calls.mock.calls
+        .slice(before)
+        .filter((c) => c[1] === "world-server-npc"),
+    ).toHaveLength(1);
+    expect(wire).toBeDefined();
+    return JSON.parse(wire!);
+  };
+  const offer = (itemLabel: string, paymentCount: number, buyerId = buyer) =>
+    choose("offer_exchange", {
+      buyerId,
+      itemLabel,
+      count: 1,
+      paymentLabel: "木札",
+      paymentCount,
+    });
+  const receive = async (accept: boolean, customer = 0) => {
+    const request = (await f.status(customer)).receiving!;
+    const result = await f.send(customer, {
+      command: "receive",
+      applicationId: request.applicationId,
+      accept,
+    });
+    return { id: request.applicationId, result };
+  };
+  const speak = async (words: string) => {
+    await f.send(0, { command: "say", text: words });
+    await f.send(0, { command: "end-turn", to: seller });
+  };
+  const closeMeeting = async (customer: number) => {
+    await choose("world_command", {
+      action: { command: "finish" },
+      endOnSuccess: false,
+    });
+    await f.send(customer, { command: "finish" });
+  };
+  const meetBuyer = async () => {
+    await f.send(0, { command: "start" });
+    await f.send(0, { command: "contact", targetId: seller });
+    if ((await f.status(0)).actorId === buyer) await speak("また会えたね。");
+  };
+  await meetBuyer();
+  const pending = await offer("染め布", 6);
+  const sharedMemo = (input: typeof pending) => {
+    const shared = input.memos.find(
+      (m: { id: string }) => m.id === memo.memoId,
+    );
+    expect(shared.since).toBeGreaterThan(0);
+    expect(shared).not.toHaveProperty("text");
+    expect(shared).toMatchObject({
+      共有当時の記録: { "当時のメモ本文（引用）": text },
+      participants: expect.arrayContaining(["人物1", "人物0"]),
+    });
+    return shared;
+  };
+  expect(sharedMemo(pending)).not.toHaveProperty("relatedReceipts");
+  expect(pending.recentWork).toEqual([]);
+
+  const sale = await receive(true);
+  expect(sale.result.items).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        itemId: cloth,
+        label: "染め布",
+        count: 1,
+        holding: expect.objectContaining({ fromId: seller, toId: buyer }),
+      }),
+      expect.objectContaining({
+        label: "木札",
+        count: 6,
+        holding: expect.objectContaining({ toId: seller, fromId: buyer }),
+      }),
+    ]),
+  );
+  await closeMeeting(0);
+  await meetBuyer();
+  await offer("染め布", 6);
+  const denial = await receive(false);
+  expect(denial.result).toMatchObject({
+    application: { applicationId: denial.id, outcome: "rejected" },
+    action: { endedTurn: { reason: "explicit" } },
+  });
+  expect((await f.status(0)).actorId).toBe(buyer);
+  const ids = [sale.id, denial.id];
+  const steps = await db.query(
+    "SELECT task_id,result->>'state' AS state FROM npc_task_step WHERE id=ANY($1::uuid[]) ORDER BY at",
+    [ids],
+  );
+  expect(steps.rows).toEqual([
+    { task_id: null, state: "accepted" },
+    { task_id: null, state: "rejected" },
+  ]);
+  const checkEvidence = (input: Awaited<ReturnType<typeof choose>>) => {
+    expect(input.actorId).toBe(seller);
+    const shared = sharedMemo(input);
+    expect(shared.relatedReceipts).toMatchObject([
+      {
+        applicationId: ids[0],
+        outcome: "accepted",
+        senderId: seller,
+        text: expect.stringContaining("染め布×1"),
+        items: sale.result.items,
+      },
+      {
+        applicationId: ids[1],
+        outcome: "rejected",
+        senderId: seller,
+        text: expect.stringContaining("木札×6"),
+        rejectedBy: { actorId: buyer, name: "人物0" },
+      },
+    ]);
+    expect(shared.relatedReceipts[1]).not.toHaveProperty("items");
+  };
+  await speak("今度は糸巻きが必要だよ。");
+  const next = await offer("糸巻き", 1);
+  checkEvidence(next);
+  await receive(true);
+  // 同じ二人の別件を受領検索の直近枠（24件）より多く開いて決着させる。
+  for (let n = 1; n < 26; n++) {
+    if ((await f.status(0)).actorId === buyer)
+      await speak(`帳場の用を続けよう。控えは${n}枚目だ。`);
+    await offer("糸巻き", 1);
+    await receive(n % 8 === 0);
+  }
+  await f.send(0, { command: "finish" });
+  // 依頼人がいない間に、別の相手とは同じ条件で成立する。
+  await f.move(2, f.place);
+  await f.send(2, { command: "contact", targetId: seller });
+  if ((await f.status(2)).actorId === f.actors[2]) {
+    await f.send(2, { command: "say", text: "買い物に来たよ。" });
+    await f.send(2, { command: "end-turn", to: seller });
+  }
+  await offer("染め布", 6, f.actors[2]!);
+  const otherSale = await receive(true, 2);
+  expect(otherSale.result).toMatchObject({
+    application: { outcome: "accepted" },
+  });
+  await closeMeeting(2);
+  // 旧版からの起動も同じ事実を返す。隔離DBの検索索引だけを再作成する。
+  await db.query("DROP TABLE npc_receipt_lookup");
+  await access.botPlay.setup();
+  await meetBuyer();
+  const reunion = await choose("pass_turn", {});
+  expect(reunion.status.sessionId).not.toBe(next.status.sessionId);
+  expect(JSON.stringify(reunion.recentWork)).not.toContain(ids[0]);
+  expect(JSON.stringify(reunion.recentWork)).not.toContain(ids[1]);
+  checkEvidence(reunion);
+
+  const more = "同じ木札六枚で、染め布をもう一枚ください。";
+  await speak(more);
+  const requestedAgain = await offer("染め布", 6);
+  checkEvidence(requestedAgain);
+  expect(requestedAgain.sessionLog.at(-1)).toMatchObject({
+    speaker: buyer,
+    text: more,
+  });
+  const additional = await receive(true);
+  expect(ids).not.toContain(additional.id);
+  expect(additional.result).toMatchObject({
+    application: { outcome: "accepted" },
+    items: expect.arrayContaining([
+      expect.objectContaining({
+        label: "染め布",
+        count: 1,
+        holding: expect.objectContaining({ toId: buyer }),
+      }),
+      expect.objectContaining({
+        label: "木札",
+        count: 6,
+        holding: expect.objectContaining({ fromId: buyer, toId: seller }),
+      }),
+    ]),
+  });
+}, 240000);
+
 const tradeCases = [
   { controller: "server", series: true },
   { controller: "server", series: false },
@@ -34689,7 +34966,7 @@ test("サーバー担当NPCは本人宛ての申請を先に判断し、手番�
   expect(JSON.parse(turns[0]!).memos).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
-        text: joined,
+        共有当時の記録: { "当時のメモ本文（引用）": joined },
         participants: expect.arrayContaining(["人物0", "人物1"]),
       }),
     ]),

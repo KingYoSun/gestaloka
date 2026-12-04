@@ -77,6 +77,11 @@ import {
   playActionMessage,
   stateNote,
 } from "@gestaloka/contracts";
+import {
+  indexReceiptDecision,
+  memoReceiptIds,
+  receiptRecallSchema,
+} from "./receipt-recall.js";
 import { AccessError } from "../http/access-error.js";
 import { requireMember } from "../http/operations.js";
 import { RuntimeControl, RuntimeStopped } from "./control.js";
@@ -788,6 +793,7 @@ export type Session = {
     npcTaskSession?: boolean;
     comment?: string;
     receiving?: {
+      passAfterRefusal?: true;
       id: string;
       sender: string;
       recipients: string[];
@@ -1969,7 +1975,8 @@ export class BotPlay {
       CREATE TABLE IF NOT EXISTS player_notice (
       id uuid PRIMARY KEY,world_id uuid NOT NULL,actor_id uuid NOT NULL,created_at timestamptz NOT NULL,
       text text NOT NULL,read boolean NOT NULL DEFAULT false);
-      CREATE INDEX IF NOT EXISTS player_notice_actor ON player_notice(world_id,actor_id,created_at);`,
+      CREATE INDEX IF NOT EXISTS player_notice_actor ON player_notice(world_id,actor_id,created_at);
+      ${receiptRecallSchema}`,
     );
     await this.applications.setup();
     await this.blueprints.setup();
@@ -3057,7 +3064,7 @@ export class BotPlay {
             belongings.items,
             this.now().getTime(),
           );
-          const memos = await this.#npcMemos(context, npc.actor_id);
+          const memos = await this.#npcMemos(world_id, context, actor_id);
           const member = current.data.members.find(
             (m) => m.actorId === npc.actor_id,
           )!;
@@ -3257,31 +3264,41 @@ export class BotPlay {
               checked.query.targetId === checked.recipient)
               ? checked
               : undefined;
+          const taskRows = [
+            ...new Map(
+              [
+                ...(selected ? [selected] : []),
+                ...subjects.matches.map(({ row }) => row),
+              ].map((row) => [row.id, row]),
+            ).values(),
+          ];
           const relatedReceipts = [
             ...new Set(
-              [selected, ...subjects.matches.map(({ row }) => row)].flatMap(
-                (row) => (row?.counterpart_id ? [row.counterpart_id] : []),
+              taskRows.flatMap((row) =>
+                row.counterpart_id ? [row.counterpart_id] : [],
               ),
             ),
           ].filter((id) => peers.includes(id));
           const referencedReceipts = [
             ...new Set([
+              ...(await this.npcWork.receiptReferences(
+                claim,
+                taskRows.map((row) => row.id),
+              )),
               ...incoming.flatMap(
                 ({ text }) =>
                   text.match(
                     /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi,
                   ) ?? [],
               ),
-              ...[selected, ...subjects.matches.map(({ row }) => row)].flatMap(
-                (row) => {
-                  const evidence = row?.evidence as
-                    { requestId?: unknown; id?: unknown } | undefined;
-                  return [evidence?.requestId, evidence?.id].flatMap((ref) => {
-                    const parsed = z.uuid().safeParse(ref);
-                    return parsed.success ? [parsed.data] : [];
-                  });
-                },
-              ),
+              ...taskRows.flatMap((row) => {
+                const evidence = row?.evidence as
+                  { requestId?: unknown; id?: unknown } | undefined;
+                return [evidence?.requestId, evidence?.id].flatMap((ref) => {
+                  const parsed = z.uuid().safeParse(ref);
+                  return parsed.success ? [parsed.data] : [];
+                });
+              }),
               ...recent.flatMap(({ input }) =>
                 typeof input.applicationId === "string"
                   ? [input.applicationId]
@@ -3397,14 +3414,6 @@ export class BotPlay {
                     statement.customerId === selected.counterpart_id,
                 )
               : [];
-          const taskRows = [
-            ...new Map(
-              [
-                ...(selected ? [selected] : []),
-                ...subjects.matches.map(({ row }) => row),
-              ].map((row) => [row.id, row]),
-            ).values(),
-          ];
           const [orderEvidence, observations] = await Promise.all([
             this.npcWork.orderProductionEvidence(claim, orders),
             this.npcWork.observations(claim, taskRows),
@@ -3691,6 +3700,7 @@ export class BotPlay {
           const fixed = {
             workSchema: promptSchema(NpcUpdates, ["taskRef"]),
             workRules:
+              "メモのrelatedReceiptsは、参加者と本文から引いた関連する申請の決着です。" +
               "tasks.selected.settledTransfersとreceiptEvidenceは確定した受け渡しの根拠です。申請の内容と決着を照らし、費目や回次が同じと分かる支払いは繰り返さない。受領額が同じだけでは今の費目や回次への支払いと断定しない。orders.confirmedが今の注文の結果です。予約のない品の納期や結果にない失敗理由は伝えない。tasksのobservationは出典がある観察です。見えた部分と残る条件を伝え、報告・点検・受領はそれぞれの完了条件で扱います。" +
               "行動指針の順を考慮し、記憶は本人の認識として読む。品を作る・仕入れる注文を引き受ける返答はaccept_orderで行い、注文主から経過を尋ねられたときと現物の引き渡しにはordersの確定記録を使う。注文主の手元にできた品を注文に充てるかは本人に尋ね、済ませると答えたらsettle_orderで記帳する。注文の専用操作はサーバーが記帳する。他の用件の受諾・進行、運営への相談、記憶の記帳は最上位workに添える。作業を待つなら条件を指定する。記憶のobserved/heardには本人に届いた履歴のrecordIdを指定する。別の記憶が必要な場合だけ{recall:{book,label,referenceId,id,after の必要な項目}}で本人の記憶を照会できる。" +
               "選択中の用件の次の作業に必要な条件や訂正を今回聞いたら、答える場合も調べる場合も、同じ応答の work.remember.heard に [{ref, text}] を添える。ref は taskStatements から選び、text には相手が示した条件を具体的に書く。引き継ぐ tasks.selected.heard の項目は表示順の番号（1から）を keep に入れ、訂正された項目は外す。挨拶、別件、既知の内容の復唱では追記しない。",
@@ -4075,7 +4085,7 @@ export class BotPlay {
     );
   }
   // 本人が参加しているメモ。新しい順に、1手番の字数の上限まで渡す。
-  async #npcMemos(context: WorldContext, actor: string) {
+  async #npcMemos(world: string, context: WorldContext, actor: string) {
     const memos = [];
     let room = turnTextLimit;
     for (const edge of (await context.relations(actor, "has", "out", latest))
@@ -4084,16 +4094,45 @@ export class BotPlay {
       if (room <= 0) break;
       const node = await context.node(edge.target);
       if (node?.kind !== "script" || node.type !== "memo") continue;
+      const text = node.text.slice(0, room);
+      const participants = (
+        await context.relations(node.id, "has", "in", latest)
+      )
+        .filter((e) => !e.role)
+        .map((e) => e.source);
+      const peers = participants.filter((id) => id !== actor);
+      const refs = peers.length
+        ? await memoReceiptIds(
+            this.pool,
+            world,
+            actor,
+            peers,
+            text,
+            edge.period.from,
+            node.id,
+          )
+        : [];
+      const receipts = refs.length
+        ? await this.#receiptEvidence(
+            world,
+            actor,
+            undefined,
+            peers,
+            refs,
+            true,
+          )
+        : undefined;
       memos.push({
         id: node.id,
-        text: node.text.slice(0, room),
+        共有当時の記録: { "当時のメモ本文（引用）": text },
         ...(node.text.length > room ? { truncated: true } : {}),
         since: edge.period.from,
         participants: await Promise.all(
-          (await context.relations(node.id, "has", "in", latest))
-            .filter((e) => !e.role)
-            .map(async (e) => (await context.node(e.source))?.text ?? "人物"),
+          participants.map(
+            async (id) => (await context.node(id))?.text ?? "人物",
+          ),
         ),
+        ...(receipts?.results.length && { relatedReceipts: receipts.results }),
       });
       room -= node.text.length;
     }
@@ -6905,6 +6944,8 @@ export class BotPlay {
         ...r.recipients,
       ]);
     }
+    if (outcome === "accepted" || rejectedBy)
+      await indexReceiptDecision(db, r.id);
     const noticeRecipients =
       outcome === "expired" || outcome === "cancelled"
         ? pending
@@ -17461,6 +17502,7 @@ export class BotPlay {
     read: NpcRead | undefined,
     peers: string[],
     references: string[],
+    referencesOnly = false,
   ) {
     const parties = [
       actor,
@@ -17471,6 +17513,7 @@ export class BotPlay {
       id: string;
       actor_id: string;
       received_at: Date;
+      settled_items: unknown;
       receiving: {
         text: string;
         preview?: string[];
@@ -17478,9 +17521,9 @@ export class BotPlay {
         items?: unknown;
       };
     }>(
-      `SELECT DISTINCT ON (candidate.id) candidate.id,candidate.actor_id,candidate.received_at,candidate.result->'receiving' AS receiving
+      `SELECT DISTINCT ON (candidate.id) candidate.id,candidate.actor_id,candidate.received_at,candidate.result->'receiving' AS receiving,step.result->'items' AS settled_items
        FROM (
-         SELECT r.* FROM unnest($2::uuid[]) sender(id) CROSS JOIN LATERAL (
+         SELECT r.* FROM unnest(CASE WHEN $7::boolean THEN ARRAY[]::uuid[] ELSE $2::uuid[] END) sender(id) CROSS JOIN LATERAL (
            SELECT id,actor_id,received_at,result FROM bot_request
            WHERE world_id=$1 AND actor_id=sender.id AND result->>'state'='receiving'
            ORDER BY received_at DESC,id DESC LIMIT $4
@@ -17488,11 +17531,19 @@ export class BotPlay {
          UNION ALL
          SELECT id,actor_id,received_at,result FROM bot_request WHERE world_id=$1 AND id=ANY($3::uuid[])
            AND actor_id=ANY($2::uuid[]) AND result->>'state'='receiving'
-       ) candidate
+       ) candidate LEFT JOIN npc_task_step step ON step.id=candidate.id
        WHERE CASE WHEN candidate.actor_id = $5
           THEN coalesce(candidate.result#>'{receiving,recipients}','[]'::jsonb) ?| $6::text[]
           ELSE coalesce(candidate.result#>'{receiving,recipients}','[]'::jsonb) ? $5::uuid::text END`,
-      [world, parties, references, historyLimit + 1, actor, parties.slice(1)],
+      [
+        world,
+        parties,
+        references,
+        historyLimit + 1,
+        actor,
+        parties.slice(1),
+        referencesOnly,
+      ],
     );
     const perSender = new Map<string, number>();
     const referenced = new Set(references);
@@ -17526,7 +17577,7 @@ export class BotPlay {
       text: string;
       items?: unknown;
       preview?: string[] | undefined;
-    })[] = matches.flatMap(({ id, actor_id, receiving }) => {
+    })[] = matches.flatMap(({ id, actor_id, receiving, settled_items }) => {
       const decision = decisions.get(id);
       return decision
         ? [
@@ -17535,7 +17586,10 @@ export class BotPlay {
               senderId: actor_id,
               text: receiving.text?.slice(0, 800),
               preview: receiving.preview,
-              ...(Array.isArray(receiving.items) && { items: receiving.items }),
+              ...(decision.outcome === "accepted" &&
+                Array.isArray(settled_items ?? receiving.items) && {
+                  items: settled_items ?? receiving.items,
+                }),
             },
           ]
         : [];
@@ -17568,6 +17622,12 @@ export class BotPlay {
           });
       }
     }
+    if (referencesOnly)
+      results.sort((a, b) =>
+        (decisions.get(a.applicationId)?.at ?? "").localeCompare(
+          decisions.get(b.applicationId)?.at ?? "",
+        ),
+      );
     if (results.length || more)
       return {
         ...(read && { sinceRequest: read.readId }),
@@ -19560,7 +19620,8 @@ export class BotPlay {
                 result: z.infer<typeof ReceiptResult>;
               }
             | undefined;
-          if (!input.accept && !receiving.locates) {
+          const refused = !input.accept && !receiving.locates;
+          if (refused) {
             settled = await this.#settle(db, session, "rejected", {}, actor);
           } else if (!settled) {
             receiving.decided.push(actor);
@@ -19636,7 +19697,13 @@ export class BotPlay {
               },
             ],
           });
-          if (!d.receiving && (await this.#turnCallsExhausted(db, session))) {
+          if (refused && receiving.passAfterRefusal) {
+            endedTurn = { number: d.number, reason: "explicit" };
+            await this.#next(db, session, undefined, [], actor);
+          } else if (
+            !d.receiving &&
+            (await this.#turnCallsExhausted(db, session))
+          ) {
             endedTurn = { number: d.number, reason: "limit" };
             await this.#next(db, session);
           }
@@ -20828,6 +20895,12 @@ export class BotPlay {
             }
           }
         }
+        if (
+          choice?.endOnSuccess &&
+          d.receiving?.id === input.requestId &&
+          d.receiving.sender === actor
+        )
+          d.receiving.passAfterRefusal = true;
         await this.#save(db, session, before);
         const context = this.store.context(w.id);
         const { movedActors, affected, ended } = await this.#afterMoves(
