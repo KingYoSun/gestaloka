@@ -30642,6 +30642,8 @@ test("NPCのタスクを引き継ぎ、単独で仕入れ・製作して受領�
     },
   ]);
   const iron = seeded.changes.nodes.find((item) => item.text === "鉄板")!.id;
+  const nearby = await play.search(f.world, f.npc, { kind: "surroundings" });
+  expect(nearby.dependencies.length).toBeGreaterThan(0);
   select(
     { command: "say", text: "灯具を直して返そう。" },
     {
@@ -30656,6 +30658,12 @@ test("NPCのタスクを引き継ぎ、単独で仕入れ・製作して受領�
     },
   );
   await run();
+  const [, , messages] = f.calls.mock.calls.findLast(
+    ([, role]) => role === "world-server-npc",
+  )!;
+  expect(JSON.parse(String(messages[1]!.content)).nearby).toEqual({
+    material: nearby.material,
+  });
   const order = await task();
   expect(order).toMatchObject({ state: "ready" });
   await f.send(0, { command: "finish" });

@@ -3750,7 +3750,7 @@ export class BotPlay {
                   : {
                       actorId: npc.actor_id,
                       self,
-                      nearby,
+                      nearby: { material: nearby.material },
                       history: shownHistory,
                       origin: origin && recentEntries(origin, true),
                       status,
