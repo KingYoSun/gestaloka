@@ -1961,6 +1961,9 @@ test.each([
     const callsBefore = f.calls.mock.calls.length;
     f.calls.mockImplementationOnce(async (id, role, messages) => {
       expect(role).toBe("world-demand");
+      expect(messages[0]!.content).toContain(
+        diceRuntime.judgmentEvidencePrompt,
+      );
       const context = JSON.parse(String(messages[1]!.content));
       expect(context.conversation).toContainEqual(
         expect.objectContaining({
@@ -9049,6 +9052,7 @@ async function stealthRolls(request: string, rolls: Record<string, number>) {
 function stealthGm(f: Awaited<ReturnType<typeof fixture>>) {
   f.calls.mockImplementation(async (id, role, messages) => {
     expect(role).toBe("world-stealth-dice");
+    expect(messages[0]!.content).toContain(diceRuntime.judgmentEvidencePrompt);
     const request = JSON.parse(messages[1]!.content) as {
       checks: { key: string }[];
     };
@@ -34967,9 +34971,7 @@ test("受領した実演が申請番号なしで習得・発展・本人の記�
       expect.objectContaining({
         experiencedBy: actor,
         node: expect.objectContaining({ text: expect.stringContaining(state) }),
-        confirmedAction: packet.learning
-          ? { action, success: true }
-          : { action, roll: 9, success: true },
+        confirmedAction: { action, success: true },
       }),
     );
     expect(JSON.stringify(packet)).not.toContain("別の水路を開いた");
@@ -35216,7 +35218,7 @@ test("状態を終了した人物にだけ終了経験が残り、成立時の�
   ]);
 });
 
-test("会話・物品の取得・不成立を状態の経験にせず、本人の成立済み実演は一度だけ数える", async () => {
+test("不成立を経験にせず、本人の確定した実演を製作と探索のGMへ渡す", async () => {
   const f = await fixture(1),
     actor = f.actors[0]!;
   const lookup = () =>
@@ -35268,10 +35270,61 @@ test("会話・物品の取得・不成立を状態の経験にせず、本人�
       description: "安定した炎の灯具を手にしている",
     },
   });
-  const found = await lookup();
-  expect(found.map((r) => r.id)).toEqual([
-    derivedId(res.commitId + ":experience"),
-  ]);
+  const experience = derivedId(res.commitId + ":experience");
+  expect((await lookup()).map((r) => r.id)).toEqual([experience]);
+
+  for (const command of ["create", "explore"] as const) {
+    await giveTurn(f, 0);
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      expect(role).toBe(
+        command === "explore" ? "world-explore-dice" : "world-creation-dice",
+      );
+      expect(messages[0]!.content).toContain(
+        diceRuntime.judgmentEvidencePrompt,
+      );
+      const packet = JSON.parse(String(messages[1]!.content));
+      expect(packet.nodes).toContainEqual(
+        expect.objectContaining({
+          experiencedBy: actor,
+          node: expect.objectContaining({
+            id: experience,
+            text: "灯具の芯を調節し、炎が安定するまで点火した",
+          }),
+        }),
+      );
+      expect(JSON.stringify(packet.nodes)).not.toContain(
+        "葉の傷みが消えている",
+      );
+      return answer(
+        id,
+        command === "explore" ? { ...sure, ops: exploredOps(messages) } : sure,
+      );
+    });
+    await f.send(
+      0,
+      command === "explore"
+        ? {
+            command,
+            text: "灯具の点火を確かめた手順で、広場から暗い小道を探す",
+            label: "暗い小道の先",
+            fromId: f.place,
+            dependencies: [],
+          }
+        : {
+            command: "update",
+            text: "灯具の点火を確かめた手順で、灯具を作る",
+            operations: [
+              {
+                type: "create",
+                holder: actor,
+                label: "芯を調節できる灯具",
+                basis: "点火の稽古",
+              },
+            ],
+            dependencies: [],
+          },
+    );
+  }
 });
 
 test("サーバー担当NPCの手番に手持ちの品の本文を渡し、持っていない品の本文は渡さない", async () => {
