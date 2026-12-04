@@ -34470,6 +34470,70 @@ test("一人で回復する担当NPCは、見かけた人を呼び込んで話�
   );
 });
 
+test("一人で回復する担当NPCは、人を待つ間も1時間後に用件を選び直す", async () => {
+  const { f, actor, endTurn } = await needFixture();
+  const db = isolated.databases.postgres;
+  const play = access.botPlay;
+  await endTurn();
+  await endTurn();
+  await f.send(0, { command: "finish" });
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: actor,
+      controller: "server",
+      reason: "隔離試験",
+    },
+    { players: access.players },
+  );
+  const friend = randomUUID();
+  let decided = 0;
+  f.calls.mockImplementation(async (id, role, messages) => {
+    if (role !== "world-server-npc") return answer(id, sure);
+    const { selected } = JSON.parse(String(messages[1]!.content)).tasks;
+    decided++;
+    return answer(id, {
+      operation: "pass_turn",
+      args: {},
+      work: {
+        task: {
+          action: "progress",
+          taskId: selected.id,
+          expectedVersion: selected.version,
+          note: "友人が食べ物を届けるのを待つ",
+          state: "waiting",
+          wait: { kind: "contact", id: friend },
+        },
+      },
+    });
+  });
+  for (let tick = 0; tick < 6; tick++) await play.tickNpcs(f.world);
+  const recovery = "world_id=$1 AND actor_id=$2 AND recovery";
+  const { wait, next_at } = (
+    await db.query(`SELECT wait,next_at FROM npc_task WHERE ${recovery}`, [
+      f.world,
+      actor,
+    ])
+  ).rows[0];
+  expect(wait).toEqual({ kind: "contact", id: friend });
+  expect(Math.abs(+next_at - Date.now() - 3_600_000)).toBeLessThan(60_000);
+  expect(await play.npcWork.due(f.world)).toHaveLength(0);
+  await db.query(
+    `UPDATE npc_task SET next_at=now()-interval '1 minute' WHERE ${recovery}`,
+    [f.world, actor],
+  );
+  await db.query(
+    "UPDATE bot_npc SET work_due=now()-interval '1 minute' WHERE world_id=$1 AND actor_id=$2",
+    [f.world, actor],
+  );
+  for (let tick = 0; tick < 4 && decided < 2; tick++)
+    await play.tickNpcs(f.world);
+  expect(decided).toBe(2);
+});
+
 test("欲求のカウンタは手番ごとに減り、発生中は止まり、物品の消費で戻る", async () => {
   const { f, needId, self, item, consume, endTurn } = await needFixture();
   // 検索も手番の操作回数に数えるので、確認は1回の本人検索で済ませる。
