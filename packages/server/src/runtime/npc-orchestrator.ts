@@ -1478,8 +1478,8 @@ export class NpcOrchestrator {
         );
       }
     if (change?.action === "create" && (command !== "say" || succeeded)) {
-      affected = derivedId(requestId + ":task");
-      await this.#create(db, scope, affected, {
+      const created = derivedId(requestId + ":task");
+      await this.#create(db, scope, created, {
         ...change,
         wait:
           change.wait?.kind === "manual" && !change.counterpartId
@@ -1493,7 +1493,7 @@ export class NpcOrchestrator {
             db,
             parent,
             "waiting",
-            { kind: "task", id: affected },
+            { kind: "task", id: created },
             evidence,
           );
           progressed = task?.id === parent.id;

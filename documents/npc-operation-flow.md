@@ -154,7 +154,7 @@ flowchart TD
     checked -->|ある| receiptEvidence["本人に届いた受領の決着と明示参照を照合する"]
     receiptEvidence --> recent
     checked -->|ない| recent
-    kind -->|回復の用件が実行可能| recovery["手持ち・現在地・既知の道・同席者と、二人以上が欲求を満たした場所に照らす"] --> recent
+    kind -->|回復の用件が実行可能| recovery["回復を優先する。同席者の発言も記帳先の照合に使う"] --> recent
     errand --> contacts["単独作業の接触先を周囲で接触可能な人物に絞る"]
     contacts -->|指定相手への報告が完了条件| reportMemory["調査結果の記帳と報告先との接触待ちを判断"] --> recent
     contacts -->|ほかの用件| recent
@@ -240,7 +240,8 @@ flowchart TD
 ```mermaid
 flowchart TD
     chosen["選んだ操作と記帳"] --> bind["対面手番では操作・発言参照・注文から記帳先を照合"]
-    bind -->|用件と無関係な操作| unbound["手番で選んだ用件を付けない"] --> step
+    bind -->|対面で操作に対応する用件がない| unbound["用件IDなしで実行記録に残す"] --> step
+    bind -->|回復先への移動・回復を待つための手番終了| recoveryStep["回復用件に進捗を記す"] --> step
     bind -->|複数の注文や移転候補を区別できない| ask["どの用件か本人に尋ねる"] --> step
     bind -->|記帳先が決まる| step["実行記録に要求ID・操作・帰属を保存"]
     step --> submit["BotPlay.submit"]
@@ -253,6 +254,7 @@ flowchart TD
     rules --> book["同じトランザクションでタスク・記憶帳・注文の記録を更新"]
     rules -->|手番終了を指定した一手が同席の受領を開く| endReceipt["受領に手番終了の指定を残す"]
     endReceipt -->|相手が明示的に拒否して決着| pass["拒否を記録し、その相手へ通常手番を渡す"]
+    book -->|選んだ一手に新しい用件の登録を添えた| register["用件を登録し、実行記録には照合済みの用件IDを使う"] --> outcome
     book -->|注文の用意が成功・失敗・到着待ち| delivery["注文主の履歴へ。退出済みなら本人宛て通知へ"]
     book -->|単独で対面報告を待つ手番の終了| findings["進捗の見立てを既存の記憶帳に保存"] --> outcome
     rules -->|確認の検索・資料の再利用| saved["相手ごとに未報告結果を保存"]
@@ -271,6 +273,7 @@ flowchart TD
     need -->|残っている| resume["続行するか、指定の条件か1時間後の時刻を待つ"]
 ```
 
+- 回復用件は行動選択で優先する。同席者の依頼に応じた観察や発言は、対応する用件を照合して記帳する。対応先がなければ用件IDを付けずに実行結果を残す。本人の欲求が続く間は次の判断でも回復を優先し、次の実行で欲求がすべて解消したと確認したら、回復用件を完了する。
 - 推論中はDBトランザクションを持たない。確定時に、判断した手番、同席が変わった回数（`wakeRevision`）、担当の割り当て、実行権、行動指針の版、選んだタスクの版を照合する。合わなければ `NPC_CHOICE_EXPIRED`・`NPC_CONTROLLER_CHANGED`・`NPC_WORK_CHANGED` で拒否する。[手番と版の照合](../packages/server/src/runtime/bot-play.ts#L16512)・[担当・指針・タスクの照合](../packages/server/src/runtime/npc-orchestrator.ts#L902)
 - 手番の上限時間（サーバー担当NPCと出現個体は5分）を過ぎ、在席中のプレイヤーか外部botが待っていれば、期限処理が手番を次へ渡す。判断の途中だった操作は、確定時の手番の照合で `NPC_CHOICE_EXPIRED` になり、確定しない。巡回は期限処理をNPCの実行と別に呼ぶので、判断が終わっていなくても上限時間は働く。NPCが一人のあいだは働かず、人物が合流した時刻から数える（[ADR-112](adr/ADR-112-turn-limit.md)）。[期限の判定](../packages/server/src/runtime/bot-play.ts#L6357)・[期限の記録](../packages/server/src/runtime/bot-play.ts#L4881)・[巡回](../apps/worker/src/play-loop.ts#L76)
 - 所持、移動、SP、承認の制約は、プレイヤーの操作と同じ検証で確かめる。NPC専用の確定経路はない。

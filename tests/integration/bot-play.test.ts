@@ -29835,22 +29835,31 @@ test("用件に紐付いた観察は直近の実行記録から外れても報�
   const play = access.botPlay,
     db = isolated.databases.postgres;
   const finding = "係留柱の綱は見える。舟底は反射で見えない。";
-  f.calls.mockImplementationOnce(async (id) =>
-    answer(id, {
+  const task = randomUUID();
+  await db.query(
+    `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,counterpart_id,proof)
+     VALUES ($1,$2,$3,'work','ready','舟底の点検','舟底まで点検する',$4,$5)`,
+    [task, f.world, f.npc, f.peer, { kind: "report", toId: f.peer }],
+  );
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const input = JSON.parse(String(messages[1]!.content));
+    return answer(id, {
       operation: "examine",
       args: { targetId: f.place, text: "船着き場の様子を見る。" },
       work: {
+        taskRef: input.tasks.candidates.find(
+          (row: { id: string }) => row.id === task,
+        ).ref,
         task: {
-          action: "create",
-          kind: "work",
-          purpose: "舟底の点検",
-          completion: "舟底まで点検する",
-          counterpartId: f.peer,
-          proof: { kind: "report", toId: f.peer },
+          action: "progress",
+          taskId: task,
+          expectedVersion: 1,
+          state: "ready",
+          note: "舟底の点検",
         },
       },
-    }),
-  );
+    });
+  });
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, { ...sure, observation: finding }),
   );
@@ -29861,7 +29870,7 @@ test("用件に紐付いた観察は直近の実行記録から外れても報�
     "SELECT id,task_id,at FROM npc_task_step WHERE world_id=$1 AND actor_id=$2 AND input->>'command'='observe'",
     [f.world, f.npc],
   );
-  expect(step.task_id).toBeTruthy();
+  expect(step.task_id).toBe(task);
   await db.query(
     `INSERT INTO npc_task_step(id,world_id,actor_id,input,outcome,at)
     SELECT gen_random_uuid(),$1,$2,'{"command":"say"}','{"succeeded":true}',$3::timestamptz+n*interval '1 second'
@@ -35386,6 +35395,244 @@ async function needFixture(overrides: object = {}, players = 1) {
   const endTurn = () => f.send(0, { command: "end-turn" });
   return { f, actor, needId, self, item, consume, endTurn };
 }
+
+test.each([
+  { subject: "川魚四匹", purpose: "川魚の査定", registered: false },
+  { subject: "写本の三頁目", purpose: "写本の検品", registered: true },
+])(
+  "$purpose の記帳を回復から分け、渇きは解消するまで優先する",
+  async ({ subject, purpose, registered }) => {
+    const { f, actor, needId, self, item, endTurn } = await needFixture(
+      {
+        label: "渇き",
+        text: "喉が渇いて声がかすれる。",
+      },
+      2,
+    );
+    const db = isolated.databases.postgres;
+    const peer = f.actors[1]!;
+    const water = await item("飲み水", 1, { satisfies: [needId] });
+    const target = await item(subject, 1);
+    const workId = randomUUID();
+    await endTurn();
+    await endTurn();
+    expect((await self()).needs).toContainEqual(
+      expect.objectContaining({ id: needId, active: true }),
+    );
+    await f.send(1, { command: "contact", targetId: actor });
+    await giveTurn(f, 1);
+    const request = `${purpose}をお願いします。`;
+    await f.send(1, { command: "say", text: request });
+    await f.send(1, { command: "end-turn", to: actor });
+    await auth.operations.execute(
+      f.admin.id,
+      randomUUID(),
+      {
+        operation: "npcs.put",
+        worldId: f.world,
+        actorId: actor,
+        controller: "server",
+        reason: "隔離試験",
+      },
+      { players: access.players },
+    );
+    await db.query(
+      `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,counterpart_id,proof)
+     VALUES($1,$2,$3,'work','ready',$4,'調べた結果を相手に伝える',$5,$6)`,
+      [
+        workId,
+        f.world,
+        actor,
+        registered ? purpose : "帳面を整理する",
+        peer,
+        { kind: "report", toId: peer },
+      ],
+    );
+    const tick = () => access.botPlay.tickNpcs(f.world);
+    const recovery = async () =>
+      (
+        await db.query(
+          "SELECT id,state,version,evidence,wait FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND recovery",
+          [f.world, actor],
+        )
+      ).rows[0];
+    const steps = async () =>
+      (
+        await db.query(
+          "SELECT input->>'command' AS command,task_id,result,outcome FROM npc_task_step WHERE world_id=$1 AND actor_id=$2 ORDER BY at,id",
+          [f.world, actor],
+        )
+      ).rows;
+    let firstRecovery: Awaited<ReturnType<typeof recovery>>;
+    const finding = `${subject}を手元の見本と見比べた結果。`;
+    const reply = `${purpose}で分かったことを伝えます。`;
+    let requestRef: string | undefined;
+    const progress = (
+      taskId: string,
+      expectedVersion: number,
+      taskRef?: string,
+    ) => ({
+      task: {
+        action: "progress",
+        taskId,
+        expectedVersion,
+        state: "ready",
+        note: purpose,
+      },
+      ...(taskRef && { taskRef }),
+    });
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      expect(role).toBe("world-server-npc");
+      const input = JSON.parse(String(messages[1]!.content));
+      firstRecovery = await recovery();
+      expect(input.tasks.selected.id).toBe(firstRecovery.id);
+      expect(input.recovery).toContain("先に扱う");
+      const source = input.sessionLog.find(
+        (entry: { speaker: string }) => entry.speaker === peer,
+      );
+      expect(source).toMatchObject({ speaker: peer, ref: expect.any(String) });
+      const [recordId, entryNumber] = source.ref.split(".");
+      const record =
+        input.sinceLastTurn?.observed.find(
+          (row: { recordId: string }) => row.recordId === recordId,
+        ) ??
+        input.history.entries.find((row: { id: string }) => row.id === recordId)
+          ?.payload;
+      expect(record?.entries?.[Number(entryNumber) - 1]).toMatchObject({
+        actorId: peer,
+        input: request,
+      });
+      requestRef = source.ref;
+      if (registered)
+        expect(input.tasks.candidates).toContainEqual(
+          expect.objectContaining({ id: workId, ref: source.ref }),
+        );
+      return answer(id, {
+        operation: "examine",
+        args: { targetId: target, text: `${subject}を調べる。` },
+        ...(registered && { work: progress(workId, 1, source.ref) }),
+      });
+    });
+    f.calls.mockImplementationOnce(async (id, role) => {
+      expect(role).toBe("world-creation-dice");
+      return answer(id, { ...sure, observation: finding });
+    });
+    await tick();
+    expect(await recovery()).toEqual(firstRecovery!);
+    expect(await steps()).toEqual([
+      expect.objectContaining({
+        command: "observe",
+        task_id: registered ? workId : null,
+        result: expect.objectContaining({
+          observation: expect.objectContaining({
+            text: expect.stringContaining(finding),
+          }),
+        }),
+      }),
+    ]);
+
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      expect(role).toBe("world-server-npc");
+      const input = JSON.parse(String(messages[1]!.content));
+      expect(input.tasks.selected.id).toBe(firstRecovery.id);
+      expect(input.self.material.needs).toContainEqual(
+        expect.objectContaining({ id: needId, active: true }),
+      );
+      expect(JSON.stringify(input.recentWork)).toContain(finding);
+      return answer(id, {
+        operation: "communicate",
+        args: { mode: "voice", text: reply, endOnSuccess: false },
+        // 用件を誤指定した返答も回復の進捗にしない。
+        work: registered
+          ? progress(workId, 2, requestRef)
+          : progress(firstRecovery.id, firstRecovery.version),
+      });
+    });
+    await tick();
+    expect(await recovery()).toEqual(firstRecovery!);
+    expect(
+      (await steps()).map(({ command, task_id }) => [command, task_id]),
+    ).toEqual([
+      ["observe", registered ? workId : null],
+      ["say", registered ? workId : null],
+    ]);
+
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      expect(role).toBe("world-server-npc");
+      const input = JSON.parse(String(messages[1]!.content));
+      expect(input.tasks.selected.id).toBe(firstRecovery.id);
+      expect(input.self.material.needs).toContainEqual(
+        expect.objectContaining({ id: needId, active: true }),
+      );
+      return answer(id, {
+        operation: "world_command",
+        args: {
+          endOnSuccess: false,
+          action: {
+            command: "apply",
+            action: {
+              type: "direct",
+              text: "手元の水を飲む。",
+              operations: [{ type: "consume", id: water, onSelf: true }],
+            },
+            dependencies: [],
+          },
+        },
+        ...(registered && {
+          work: {
+            task: {
+              action: "create",
+              kind: "work",
+              purpose: "写本の次頁も検品する",
+              completion: "見本と比べて報告する",
+              counterpartId: peer,
+              proof: { kind: "report", toId: peer },
+            },
+          },
+        }),
+      });
+    });
+    await tick();
+    expect(
+      await access.botPlay.search(f.world, actor, { kind: "self" }),
+    ).toMatchObject({
+      material: {
+        needs: expect.arrayContaining([
+          expect.objectContaining({ id: needId, active: false }),
+        ]),
+      },
+    });
+    if (registered) {
+      expect(
+        (
+          await db.query(
+            "SELECT state FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND purpose=$3",
+            [f.world, actor, "写本の次頁も検品する"],
+          )
+        ).rows,
+      ).toEqual([{ state: "ready" }]);
+      expect((await steps()).at(-1)).toMatchObject({
+        command: "apply",
+        task_id: null,
+        outcome: { succeeded: true },
+      });
+    }
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      expect(role).toBe("world-server-npc");
+      const input = JSON.parse(String(messages[1]!.content));
+      expect(input.tasks.selected?.id).not.toBe(firstRecovery.id);
+      return answer(id, { operation: "pass_turn", args: {} });
+    });
+    await tick();
+    expect(await recovery()).toMatchObject({
+      id: firstRecovery.id,
+      state: "completed",
+    });
+    expect(
+      JSON.stringify((await access.botPlay.history(f.world, peer)).entries),
+    ).toContain(reply);
+  },
+);
 
 test("担当NPCは以前から残る二つの欲求を一つの用件で扱い、移動と消費の確定後に元の仕事へ戻る", async () => {
   const { f, actor, needId, item, endTurn } = await needFixture();
