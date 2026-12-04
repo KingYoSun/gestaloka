@@ -221,6 +221,10 @@ export function npcOperations(
   truncatedItems: string[] = [],
   alone = false,
   home?: { actorId: string; placeId: string; name: string },
+  recovery?: {
+    actorId: string;
+    needs: { label: string; places: { id: string; name: string }[] }[];
+  },
 ) {
   const operations = new Map<
     string,
@@ -711,33 +715,64 @@ ${orderStatus(row)}`,
           };
         },
       );
+    // 本人を知っている場所へ向かわせる。
+    const goTo = (
+      actorId: string,
+      placeId: string,
+      name: string,
+      text: string,
+    ) => {
+      const action: WorldApplication = {
+        type: "direct",
+        text,
+        operations: [
+          {
+            type: "locate",
+            subjectId: actorId,
+            text: name,
+            aboutIds: [placeId],
+          },
+        ],
+      };
+      return {
+        action: {
+          command: "apply" as const,
+          action,
+          expectedSp: applicationSp(action),
+          dependencies: [],
+        },
+        endOnSuccess: true,
+      };
+    };
     if (home)
       add(
         "return_home",
         `同席者がいなくなった。自分のホーム（status.home、${home.name}）へ戻る。ここに残るならpass_turn。`,
         z.object({}),
-        () => {
-          const action: WorldApplication = {
-            type: "direct",
-            text: `${home.name}へ戻る`,
-            operations: [
-              {
-                type: "locate",
-                subjectId: home.actorId,
-                text: home.name,
-                aboutIds: [home.placeId],
-              },
-            ],
-          };
-          return {
-            action: {
-              command: "apply",
-              action,
-              expectedSp: applicationSp(action),
-              dependencies: [],
-            },
-            endOnSuccess: true,
-          };
+        () => goTo(home.actorId, home.placeId, home.name, `${home.name}へ戻る`),
+      );
+    const needPlaces = new Map(
+      recovery?.needs.flatMap(({ places }) =>
+        places.map(({ id, name }) => [id, name]),
+      ),
+    );
+    if (recovery && needPlaces.size)
+      add(
+        "seek_need_place",
+        `発生中の欲求を、ほかの人たちがよく満たしている場所へ向かう。${recovery.needs
+          .map(
+            ({ label, places }) =>
+              `${label}: ${places.map((p) => p.name).join("、")}。`,
+          )
+          .join("")}着いたら、その場の人や品から満たす手立てを探す。`,
+        z.object({
+          placeId: z
+            .enum([...needPlaces.keys()] as [string, ...string[]])
+            .describe("向かう場所のID"),
+        }),
+        ({ placeId }) => {
+          const name = needPlaces.get(placeId)!;
+          return goTo(recovery.actorId, placeId, name, `${name}へ向かう`);
         },
       );
     if (peers.length)

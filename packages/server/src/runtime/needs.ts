@@ -10,7 +10,9 @@ import {
   type WorldDice,
   type WorldEdge,
 } from "@gestaloka/contracts";
+import type { Driver } from "neo4j-driver";
 import type pg from "pg";
+import { directPlaces } from "../world/locations.js";
 import { derivedId } from "../world/model.js";
 import type { WorldContext, WorldStore } from "../world/store.js";
 import { respawned } from "./death-policy.js";
@@ -27,7 +29,89 @@ export const needTables = `CREATE TABLE IF NOT EXISTS bot_need (
   actor_id uuid NOT NULL,key text NOT NULL,remaining integer NOT NULL,
   active boolean NOT NULL DEFAULT false,seen text NOT NULL DEFAULT '',
   PRIMARY KEY(world_id,actor_id,key));
-  ALTER TABLE bot_npc ADD COLUMN IF NOT EXISTS summoned boolean NOT NULL DEFAULT false;`;
+  ALTER TABLE bot_npc ADD COLUMN IF NOT EXISTS summoned boolean NOT NULL DEFAULT false;
+  CREATE TABLE IF NOT EXISTS need_place (
+  world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
+  need_id text NOT NULL,place_id uuid NOT NULL,actor_id uuid NOT NULL,at bigint NOT NULL,
+  PRIMARY KEY(world_id,need_id,place_id,actor_id));
+  CREATE INDEX IF NOT EXISTS need_place_recent ON need_place(world_id,need_id,at DESC);`;
+
+// 欲求を満たした場所の索引。確定した満たした記録と、そのときの本人の滞在先から作る（ADR-132）。
+export async function recordNeedPlaces(
+  db: Db,
+  context: WorldContext,
+  world: string,
+  edges: readonly { kind: string; text?: string | undefined; source: string }[],
+  at: number,
+) {
+  for (const edge of edges) {
+    if (edge.kind !== "status" || !edge.text?.startsWith("satisfied:"))
+      continue;
+    for (const place of await directPlaces(context, edge.source, at))
+      await db.query(
+        `INSERT INTO need_place(world_id,need_id,place_id,actor_id,at) VALUES($1,$2,$3,$4,$5)
+         ON CONFLICT(world_id,need_id,place_id,actor_id) DO UPDATE SET at=GREATEST(need_place.at,EXCLUDED.at)`,
+        [world, edge.text.slice("satisfied:".length), place, edge.source, at],
+      );
+  }
+}
+
+// 索引を作る前に確定した満たした記録を、一度だけ索引へ取り込む。何度実行しても結果は同じ。
+export async function backfillNeedPlaces(
+  db: Db,
+  driver: Driver,
+  store: WorldStore,
+  world: string,
+  graph: string,
+) {
+  const session = driver.session({ defaultAccessMode: "READ" });
+  try {
+    const { records } = await session.run(
+      `MATCH (p:WorldNode {worldId:$graph})-[s:status]->(:WorldNode {worldId:$graph})
+       WHERE s.data CONTAINS '"text":"satisfied:' RETURN p.id AS actor,s.data AS data,s.validFrom AS at`,
+      { graph },
+    );
+    const context = store.context(graph);
+    for (const record of records)
+      await recordNeedPlaces(
+        db,
+        context,
+        world,
+        [{ ...JSON.parse(record.get("data")), source: record.get("actor") }],
+        Number(record.get("at")),
+      );
+    return records.length;
+  } finally {
+    await session.close();
+  }
+}
+
+// 発生中の欲求ごとに、直近に二人以上が満たした場所を、人数の多い順に三か所まで。今いる場所は除く。
+export async function needPlaces(
+  db: Db,
+  context: WorldContext,
+  world: string,
+  actor: string,
+) {
+  const here = await directPlaces(context, actor);
+  const found = [];
+  for (const need of await needStatus(db, context, world, actor)) {
+    if (!need.active) continue;
+    const { rows } = await db.query<{ place_id: string }>(
+      `SELECT place_id FROM (SELECT place_id,at FROM need_place WHERE world_id=$1 AND need_id=$2 ORDER BY at DESC LIMIT 100) r
+       WHERE NOT (place_id=ANY($3::uuid[])) GROUP BY place_id HAVING count(*)>=2 ORDER BY count(*) DESC,max(at) DESC LIMIT 3`,
+      [world, need.id, here],
+    );
+    const places = [];
+    for (const { place_id } of rows) {
+      const node = await context.node(place_id);
+      if (node?.kind === "existence")
+        places.push({ id: place_id, name: node.text });
+    }
+    if (places.length) found.push({ label: need.label, places });
+  }
+  return found;
+}
 
 export async function worldNeeds(db: Db, world: string) {
   return (
