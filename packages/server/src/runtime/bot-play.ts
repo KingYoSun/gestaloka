@@ -2893,8 +2893,10 @@ export class BotPlay {
       solo,
       ...(current && { revision: current.data.wakeRevision ?? 0 }),
     };
+    // 接続している人がいない保留中のシーンからは退出する。
     if (
       !current ||
+      current.data.parked ||
       (solo &&
         current.data.npcTaskSession &&
         !selected &&
@@ -5581,8 +5583,15 @@ export class BotPlay {
           break;
         await this.#next(db, session, "absence");
       }
-      if (presence.size && ![...presence.values()].includes(null))
+      if (presence.size && ![...presence.values()].includes(null)) {
         session.data.parked = true;
+        // 残った担当NPCは起こし、退出して一人で用件を続けさせる。
+        await NpcOrchestrator.wake(
+          db,
+          session.world_id,
+          session.data.members.map((m) => m.actorId),
+        );
+      }
     }
     const after = turnState(session);
     const turnChanged = before.key !== after.key;
