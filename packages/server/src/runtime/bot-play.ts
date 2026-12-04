@@ -20022,16 +20022,19 @@ export class BotPlay {
                   "PARTNER_NOT_AVAILABLE",
                   "接触先に待機中の操作担当を確認できません",
                 );
-              const current = await this.current(world, input.targetId, db),
-                other =
-                  current ??
-                  (await this.#open(
-                    db,
-                    world,
-                    input.targetId,
-                    available.user_id,
-                    derivedId(`${input.requestId}:contact:${input.targetId}`),
-                  ));
+              const current = await this.current(world, input.targetId, db);
+              // 担当NPCは、接続している人がいない保留中のシーンへ入らない。
+              if (assignment?.controller === "server" && current?.data.parked)
+                reject("PARTNER_NOT_AVAILABLE", "接触先はいま応じられません");
+              const other =
+                current ??
+                (await this.#open(
+                  db,
+                  world,
+                  input.targetId,
+                  available.user_id,
+                  derivedId(`${input.requestId}:contact:${input.targetId}`),
+                ));
               await this.#reveal(
                 db,
                 world,
