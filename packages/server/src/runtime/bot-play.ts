@@ -11,6 +11,7 @@ import { instantPlaceEdge } from "../world/conditions.js";
 import {
   classifyNpcHistory,
   compactNpcTurnInput,
+  stringifyNpcInput,
   type NpcMemory,
 } from "./npc-history.js";
 import {
@@ -3814,7 +3815,7 @@ export class BotPlay {
               role: "user",
               [stablePrefix]:
                 contactOffset < 0 ? fixedText.length - 1 : contactOffset,
-              content: JSON.stringify({
+              content: stringifyNpcInput({
                 ...fixed,
                 premise: (await this.construction.get(npc.world_id))
                   .initial_prompt,
@@ -5170,7 +5171,7 @@ export class BotPlay {
                 },
                 {
                   role: "user",
-                  content: JSON.stringify({
+                  content: stringifyNpcInput({
                     npc: {
                       ...npc,
                       id: actor,
@@ -5373,7 +5374,7 @@ export class BotPlay {
         },
         {
           role: "user",
-          content: JSON.stringify({
+          content: stringifyNpcInput({
             npc: {
               ...npc,
               offers: undefined,

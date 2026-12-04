@@ -15,7 +15,7 @@ flowchart LR
     tick --> due["実行予定が来た担当NPC"]
     due --> lanes["セッションごとに分け、同時に2体まで"]
     lanes --> run["担当NPCの一回の実行"]
-    instantTurn --> instantModel["world-instant-npc の行動選択"]
+    instantTurn -->|履歴から不成立のファンブルの状態候補を省く| instantModel["world-instant-npc の行動選択"]
     instantModel --> lower
     run --> model["world-server-npc の判断"]
     model --> local{"専用モデルの設定があるか"}
@@ -162,7 +162,8 @@ flowchart TD
     recall --> results["候補の要求IDから注文の決着・到着予約・受領・観察を読む"]
     results --> memo["メモの本文を引用し、重複する決着の詳細を一度だけ渡す"]
     memo --> compact["同じ値や発言は参照に置き換え、手番間の発言・結果・出来事を残す"]
-    compact --> choice["一手と必要な記帳を選ぶ"]
+    compact --> fumble["不成立のファンブルは出目・上限・成否を渡す"]
+    fumble --> choice["一手と必要な記帳を選ぶ"]
     choice -->|記憶の照会を返した| recall["照会結果を添えて選び直す"]
     choice -->|品の続きを読む| item["読んだ本文を添えて選び直す"]
     recall --> chosen
@@ -179,6 +180,7 @@ flowchart TD
 | 履歴（`history`・`sinceLastTurn`）                                 | 本人に届いたシーンの履歴と、前回の公開行動より後に届いた発言・結果・参加者の増減。                                                                                                                                                    | 同じ話者の同じ内容の発言は、発言の比較で `repeatOf` に置き換える。比較結果は `bot_npc.memory` に保存して再利用する。確認結果を報告する手番にも同じ `history` を渡し、誰が何を約束し何を持つかを会話から読めるようにする（#848）。[比較](../packages/server/src/runtime/npc-history.ts#L20)・[履歴](../packages/server/src/runtime/bot-play.ts#L2993)                                                                                                                                                                                                                                              |
 | 回復の用件（`tasks.selected`・`recovery`）                         | 世界が定めた欲求の状態を本人の共有グラフで読む。発生中の欲求を本人につき一つの用件にまとめ、実行可能なら通常の仕事より先に選ぶ。欲求がなく、一人でホームを離れ、ほかに実行可能な用件がなければ、同じ用件を帰る用件にする（ADR-133）。 | 手持ちやその場に備わるものの消費、本人が知る道への移動、調達を既存の操作から選ぶ。発生中の欲求を直近に二人以上が満たした場所があれば、人数の多い順に三か所まで `seek_need_place` で向かえる（ADR-132）。会話中は頼んだり席を外したりできる。同行・待機・移動の制限に従う。                                                                                                                                                                                                                                                                                                                        |
 | 実行記録（`recentWork`）                                           | 本人が確定した最近の操作と結果を、手番をまたいで1手番の操作回数の上限と同じ件数だけ渡す。                                                                                                                                             | 結果は場面の長さによらない大きさに絞る。今の手番で済ませた操作に `thisTurn` を付ける。時間差の受領操作には、本人宛ての申請から送信者と本文の冒頭240文字を添える。[実行記録](../packages/server/src/runtime/bot-play.ts#L3413)・[読み取り](../packages/server/src/runtime/npc-orchestrator.ts#L830)                                                                                                                                                                                                                                                                                                |
+| 判定結果（実行記録・履歴）                                         | 保存した結果をNPCの判断入力に含める。                                                                                                                                                                                                 | ファンブルが不成立なら出目・上限・成否を渡す。成立したら状態の内容も渡す。この処理は担当NPCと出現個体で共用する。[判断入力](../packages/server/src/runtime/npc-history.ts#L29)                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | 受領の決着（`receiptEvidence`）                                    | 照会の相手と発言から選ばれた用件の相手について、現在のNPCに届いた受領の決着を読む。最近の申請、明示された要求ID、用件の実行記録に残る成立と拒否を照合する。                                                                           | 申請文・送信者・確定の結果を添える。費目や回次は申請や用件の根拠で区別する。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | タスク（`tasks`）                                                  | 実行可能なタスクの先頭1件を `selected` に、ほかの実行可能・待機中のタスクを8件まで `items` に入れる。                                                                                                                                 | 単独で用件を進める手番では `selected` がこの手番で進める用件になる。[タスクの文脈](../packages/server/src/runtime/npc-orchestrator.ts#L323)                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | 行動指針（`guidelines`）                                           | 実行権を取ったときに読んだ指針と版。                                                                                                                                                                                                  | 確定までに版が変わると、その判断は確定できない。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -379,7 +381,7 @@ flowchart TD
     profile -->|いいえ| refuse
     profile -->|はい| wait["受領判断待ち"]
     wait --> tick["巡回が個体の判断待ちを読む"]
-    tick --> model["world-server-npc が承認か却下を選ぶ"]
+    tick -->|履歴から不成立のファンブルの状態候補を省く| model["world-server-npc が承認か却下を選ぶ"]
     model -->|承認| commit["既存の受領の確定"]
     model -->|却下・判断できない| reject["却下"]
     commit -->|前提の変化・確定の拒否| reject

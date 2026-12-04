@@ -26,6 +26,21 @@ type TurnDelta = {
 };
 type SessionSpeech = { ref: string; speaker: string; text: string };
 
+export function stringifyNpcInput(input: object) {
+  return JSON.stringify(input, (_key, value: unknown) => {
+    const outcome = value as {
+      fumble?: { success: boolean };
+      setting?: { fumble?: { through: number } };
+    } | null;
+    const fumble = outcome?.setting?.fumble;
+    if (outcome?.fumble?.success !== false || !fumble) return value;
+    return {
+      ...outcome,
+      setting: { ...outcome.setting, fumble: { through: fumble.through } },
+    };
+  });
+}
+
 const compactDeltaEntry = (entry: Speech) => {
   if (
     !entry.result ||
