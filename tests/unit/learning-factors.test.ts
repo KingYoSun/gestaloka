@@ -24,13 +24,11 @@ test.each([":experience", ":action", ":proposal:2:experience"])(
       [
         {
           action: "茶を味見する",
-          success: true,
           commitId,
           proposalIndex: suffix.startsWith(":proposal") ? 2 : undefined,
         },
         {
           action: "茶を味見する",
-          success: true,
           commitId: derivedId("別の行動"),
         },
       ],

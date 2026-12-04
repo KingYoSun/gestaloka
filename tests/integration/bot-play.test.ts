@@ -23199,10 +23199,7 @@ test("技能枠が満杯でも元技能を本人が選んだときだけ作成�
   expect((await list(actor)).skills.map((s) => s.id)).toEqual(ids);
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
     const payload = JSON.parse(String(messages[1]!.content));
-    expect(payload.recentAttempts[actor]).toContainEqual({
-      action: "遠洋航海",
-      success: false,
-    });
+    expect(payload.recentAttempts[actor]).toEqual([]);
     const node = payload.changes.nodes[0];
     return answer(id, {
       ...sure,
@@ -33300,7 +33297,7 @@ test("世界外に接続する技能だけを差し戻し、同じ申請の技�
   });
 });
 
-test("技能判定で使った技能・状態・試行を本人にだけ返し、別の試行が加われば振り直す", async () => {
+test("技能判定の根拠を本人にだけ返し、失敗が増えても出目を再利用し、実演が加われば再判定する", async () => {
   const f = await fixture(2);
   const [actor, other] = f.actors as [string, string];
   await f.send(1, { command: "contact", targetId: actor });
@@ -33463,29 +33460,80 @@ test("技能判定で使った技能・状態・試行を本人にだけ返し�
   expect(equipped).toMatchObject({ spentSp: 1, outcome: { success: false } });
   expect(equipped.outcome).not.toHaveProperty("repeated");
 
-  const practice = learn("星を読み方角を探る", "星の方位を読む");
+  const unrelated = learn("星を読み方角を探る", "星の方位を読む");
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, {
       successThrough: 3,
       thresholdBasis: "星の位置から方角を読むには練習が足りない。",
     }),
   );
-  expect(await f.send(0, practice)).toMatchObject({
+  expect(await f.send(0, unrelated)).toMatchObject({
     outcome: { success: false },
   });
+  expect(await retry()).toMatchObject({
+    spentSp: 0,
+    outcome: { repeated: true },
+  });
+  expect(f.calls).toHaveBeenCalledTimes(4);
 
-  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+  const performed = "夜の浅瀬で測深棒を使い、膝より浅くなる境目を測った";
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { ...sure, performed }),
+  );
+  const practice = await f.send(0, {
+    command: "apply",
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId: actor,
+      text: "夜の浅瀬で測深棒を使う稽古をする",
+      description: "測深棒で夜の浅瀬の境目を測った",
+    },
+  });
+  expect(practice).toMatchObject({ outcome: { success: true } });
+  await giveTurn(f, 0);
+  const experience = derivedId(practice.commitId + ":experience");
+  const ref = `experience:${experience}`;
+  expect(
+    (await readBelongings(f.store.context(f.graph), actor)).skills,
+  ).not.toContainEqual(
+    expect.objectContaining({ text: "暗闇で浅瀬を見分ける" }),
+  );
+
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-creation-dice");
     const payload = JSON.parse(String(messages[1]!.content));
-    expect(payload.recentAttempts[actor].slice(0, 2)).toEqual([
-      { action: practice.action.plans[0]!.text, success: false },
-      { action: failed.action.plans[0]!.text, success: false },
-    ]);
-    return answer(id, sure);
+    expect(payload.recentAttempts[actor]).toContainEqual({
+      action: first.action.plans[0]!.text,
+      success: true,
+    });
+    expect(
+      payload.recentAttempts[actor].every(
+        (a: { success: boolean; roll?: number }) =>
+          a.success && a.roll === undefined,
+      ),
+    ).toBe(true);
+    expect(payload.learningReferences).toContain(ref);
+    expect(payload.learningReferences).not.toContain("attempt:3");
+    expect(payload.nodes).toContainEqual(
+      expect.objectContaining({
+        experiencedBy: actor,
+        node: expect.objectContaining({ id: experience, text: performed }),
+      }),
+    );
+    return answer(id, {
+      ...sure,
+      learningFactors: [{ ref, impact: "helped" }],
+    });
   });
   const retried = await retry();
-  expect(retried).toMatchObject({ spentSp: 1, outcome: { success: true } });
+  expect(retried).toMatchObject({
+    spentSp: 1,
+    learningReasons: [expect.stringContaining(performed)],
+  });
   expect(retried.outcome).not.toHaveProperty("repeated");
-  expect(f.calls).toHaveBeenCalledTimes(5);
+  expect(f.calls).toHaveBeenCalledTimes(6);
 
   await f.send(0, { command: "end-turn" });
   const { entries } = await f.status(1);
@@ -34863,10 +34911,7 @@ test("受領した実演が申請番号なしで習得・発展・本人の記�
   search.mockRestore();
   const fallback = packets.pop()!;
   expect(fallback.recentAttempts).toMatchObject({
-    [actor]: expect.arrayContaining([
-      { action, success: true, roll: 9 },
-      { action: failedText, success: false },
-    ]),
+    [actor]: [{ action, success: true }],
   });
   expect(JSON.stringify(fallback.recentAttempts)).not.toContain("別の綱を試す");
   await f.send(0, learn("流水を導く技術"));
@@ -34914,15 +34959,17 @@ test("受領した実演が申請番号なしで習得・発展・本人の記�
     },
   });
   expect(packets).toHaveLength(3);
-  expect(packets[0]!.recentAttempts).toMatchObject({
-    [actor]: expect.arrayContaining([{ action: failedText, success: false }]),
+  expect(packets[0]!.recentAttempts).toEqual({
+    [actor]: [{ action: "綱の太さを見分ける", success: true }],
   });
   for (const packet of packets) {
     expect(packet.nodes).toContainEqual(
       expect.objectContaining({
         experiencedBy: actor,
         node: expect.objectContaining({ text: expect.stringContaining(state) }),
-        confirmedAction: { action, roll: 9, success: true },
+        confirmedAction: packet.learning
+          ? { action, success: true }
+          : { action, roll: 9, success: true },
       }),
     );
     expect(JSON.stringify(packet)).not.toContain("別の水路を開いた");
@@ -34936,7 +34983,7 @@ test("受領した実演が申請番号なしで習得・発展・本人の記�
   await f.send(0, learn("申請@" + short + "の実演から学ぶ"));
   expect(packets.at(-1)!.nodes).toContainEqual(
     expect.objectContaining({
-      confirmedAction: { action, roll: 9, success: true },
+      confirmedAction: { action, success: true },
     }),
   );
 });
