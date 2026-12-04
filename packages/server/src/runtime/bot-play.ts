@@ -2902,17 +2902,55 @@ export class BotPlay {
       solo,
       ...(current && { revision: current.data.wakeRevision ?? 0 }),
     };
+    // 一人になった人物がホームを離れていれば、帰るかを判断させる（#803）。
+    // 同行中の人物は同行の持ち主の指示に従うので除く。残ると決めて無言で手番を
+    // 渡したあとは、同席者の増減で quiet が外れるまで求め直さない。
+    const home =
+      solo &&
+      !selected &&
+      !current?.data.receiving &&
+      !(await this.companions.of(this.pool, world_id, actor_id))
+        ? await respawnHomePlace(context, actor_id)
+        : undefined;
+    const away =
+      home && !(await directPlaces(context, actor_id)).includes(home.id)
+        ? home
+        : undefined;
+    // 相手待ちの用件しか残らずホームを離れている人物は、1時間ごとに起こして同じ判断をさせる。
+    const idle =
+      !!away &&
+      !!(
+        await this.pool.query(
+          "SELECT 1 FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND state='waiting' LIMIT 1",
+          [world_id, actor_id],
+        )
+      ).rowCount;
+    const homeward =
+      away && !current?.data.quiet?.includes(actor_id) ? away : undefined;
+    if (idle) {
+      // 残ると決めた判断から1時間たつまでは何もせず、たったらセッションを出直して判断し直す。
+      const [last] = await this.npcWork.recent(claim, 1);
+      const next = +(last?.at ?? 0) + 3_600_000;
+      if (!homeward && next > +this.now()) {
+        claim.recheck = new Date(next);
+        return;
+      }
+      claim.recheck = new Date(+this.now() + 3_600_000);
+    }
     // 接続している人がいない保留中のシーンからは退出する。
     if (
       !current ||
       current.data.parked ||
       (solo &&
-        current.data.npcTaskSession &&
+        (current.data.npcTaskSession || idle) &&
         !selected &&
-        !current.data.receiving)
+        !current.data.receiving &&
+        !(idle && homeward))
     ) {
-      if (!current && !selected) return;
+      if (!current && !selected && !idle) return;
       const command = current ? "finish" : "start";
+      // 退出と開始は続けて行い、帰るかの判断から次の判断までを1時間空ける。
+      if (idle) claim.recheck = this.now();
       const requestId = derivedId(`npc-work:${command}:${claim.work_claim}`);
       try {
         await this.#submitNpc(
@@ -2933,21 +2971,6 @@ export class BotPlay {
       }
       return;
     }
-    // 一人になった人物がホームを離れていれば、帰るかを判断させる（#803）。
-    // 同行中の人物は同行の持ち主の指示に従うので除く。残ると決めて無言で手番を
-    // 渡したあとは、同席者の増減で quiet が外れるまで求め直さない。
-    const home =
-      solo &&
-      !selected &&
-      !current.data.receiving &&
-      !current.data.quiet?.includes(actor_id) &&
-      !(await this.companions.of(this.pool, world_id, actor_id))
-        ? await respawnHomePlace(context, actor_id)
-        : undefined;
-    const homeward =
-      home && !(await directPlaces(context, actor_id)).includes(home.id)
-        ? home
-        : undefined;
     // 担当NPCだけの場で、回復の用件がある同席者へ手番が届き、その働きかけに応じられるようにする。
     // 前回の手番から何も届いていなければ、下の判定で判断を求めずに手番を渡す。
     const otherRecovery =

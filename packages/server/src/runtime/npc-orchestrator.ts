@@ -96,6 +96,8 @@ export type NpcClaim = NpcScope & {
   work_claim: string;
   guidelines: z.infer<typeof NpcGuidelines>;
   guidelines_version: number;
+  // 実行中に決まった、次に起床を判定する時刻。
+  recheck?: Date;
 };
 const taskMemorySource = z.strictObject({
   recordId: z.string(),
@@ -375,7 +377,7 @@ export class NpcOrchestrator {
   async release(claim: NpcClaim, retry: boolean) {
     await this.pool.query(
       `UPDATE bot_npc n SET work_claim=NULL,work_until=NULL,work_due=least(
-        work_due,$4::timestamptz,
+        work_due,$4::timestamptz,$5::timestamptz,
         (SELECT min(next_at) FROM npc_task t WHERE t.world_id=n.world_id AND t.actor_id=n.actor_id AND next_at IS NOT NULL)
       ) WHERE world_id=$1 AND actor_id=$2 AND work_claim=$3`,
       [
@@ -383,6 +385,7 @@ export class NpcOrchestrator {
         claim.actor_id,
         claim.work_claim,
         retry ? this.now() : null,
+        claim.recheck ?? null,
       ],
     );
   }

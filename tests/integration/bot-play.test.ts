@@ -28889,6 +28889,81 @@ test("管理編集でホームを設定したNPCは、同行中やホームが�
   ]);
 });
 
+test("相手待ちの用件しか残らずホームを離れたNPCは、1時間ごとに起きて帰るかを判断する", async () => {
+  const f = await serverNpcScene();
+  const db = isolated.databases.postgres;
+  const play = access.botPlay;
+  let stay = true;
+  const offered = recordNpcChoices(f, (operations) =>
+    !operations.includes("return_home")
+      ? {
+          operation: "world_command",
+          args: { action: { command: "home-set" }, endOnSuccess: true },
+        }
+      : stay
+        ? { operation: "pass_turn", args: {} }
+        : { operation: "return_home", args: {} },
+  );
+  await play.tickNpcs(f.world);
+  await f.move(0, f.far);
+  await f.move(1, f.far);
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.tasks.put",
+      worldId: f.world,
+      actorId: f.npc,
+      reason: "隔離試験",
+      command: {
+        action: "instruct",
+        purpose: "注文の品を渡す",
+        completion: "品を渡し終える",
+        wait: { kind: "contact", id: f.peer },
+      },
+    },
+    { players: access.players },
+  );
+  await giveTurn(f, 0);
+  await f.send(0, { command: "finish" });
+  const until = async () =>
+    (
+      await db.query<{ minutes: number }>(
+        "SELECT (extract(epoch FROM work_due-now())/60)::float8 AS minutes FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
+        [f.world, f.npc],
+      )
+    ).rows[0]!.minutes;
+  // 残ると決めたら、1時間は起きない。
+  for (let i = 0; i < 3; i++) await play.tickNpcs(f.world);
+  const asked = offered.filter((ops) => ops.includes("return_home")).length;
+  expect(asked).toBe(1);
+  expect(await until()).toBeGreaterThan(50);
+  // 1時間後に起き、新しいセッションでもう一度判断して帰る。
+  stay = false;
+  await db.query(
+    "UPDATE npc_task_step SET at=at-interval '1 hour' WHERE world_id=$1 AND actor_id=$2",
+    [f.world, f.npc],
+  );
+  await db.query(
+    "UPDATE bot_npc SET work_due=now()-interval '1 minute' WHERE world_id=$1 AND actor_id=$2",
+    [f.world, f.npc],
+  );
+  for (let i = 0; i < 4; i++) await play.tickNpcs(f.world);
+  expect(offered.filter((ops) => ops.includes("return_home"))).toHaveLength(2);
+  expect(await directPlaces(f.store.context(f.graph), f.npc)).toEqual([
+    f.place,
+  ]);
+  // ホームに着いたら、1時間ごとに起こさない。
+  const calls = f.calls.mock.calls.length;
+  await db.query(
+    "UPDATE bot_npc SET work_due=least(work_due,now()-interval '1 minute') WHERE world_id=$1 AND actor_id=$2",
+    [f.world, f.npc],
+  );
+  for (let i = 0; i < 2; i++) await play.tickNpcs(f.world);
+  expect(f.calls.mock.calls.length).toBe(calls);
+  expect(await until()).toBeNull();
+});
+
 test("サーバー担当NPCは同じ手番で選択の失敗が3回続くと手番を渡す", async () => {
   const f = await serverNpcScene();
   f.calls.mockRejectedValue(new Error("選択を読み取れません"));
