@@ -12546,6 +12546,56 @@ test("画面では人物の設定と、行為や仕組みで付いた状態を�
   ]);
 });
 
+test("終わったシーンの同席者は、離れた後もプロフィールだけを見せる", async () => {
+  const f = await fixture(2);
+  const [self, other] = f.actors as [string, string];
+  const changes: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
+  for (const [text, extra] of [
+    ["口数が少ない。", {}],
+    ["片足を引きずっている。", { text: "judged" }],
+  ] as const) {
+    const target = randomUUID();
+    changes.nodes.push({ id: target, kind: "script", text });
+    changes.edges.push({
+      id: randomUUID(),
+      kind: "status",
+      role: "content",
+      source: other,
+      target,
+      period: { from: 0 },
+      ...extra,
+    });
+  }
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    { commitId: randomUUID(), at: 0, changes },
+  );
+  await f.send(1, { command: "contact", targetId: self });
+  const person = async () =>
+    (
+      (await access.botStatus(
+        f.people[0]!.id,
+        f.world,
+        self,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      )) as { screen: { people: { actorId: string }[] } }
+    ).screen.people.find((p) => p.actorId === other);
+  expect(await person()).toMatchObject({
+    profile: ["口数が少ない。"],
+    states: ["片足を引きずっている。"],
+  });
+  await f.send(0, { command: "finish" });
+  await f.move(1, f.far);
+  expect(await person()).toMatchObject({
+    profile: ["口数が少ない。"],
+    states: [],
+  });
+});
+
 test("本人の状態を繰り返し置き換えても本文が増えない", async () => {
   const f = await fixture(1);
   const targetId = f.actors[0]!;

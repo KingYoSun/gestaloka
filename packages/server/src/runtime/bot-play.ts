@@ -7682,16 +7682,26 @@ export class BotPlay {
           actor,
           actorId,
         );
+        if (member?.instant)
+          return {
+            actorId,
+            canReceive: false,
+            profile: [member.instant.description],
+            states: [],
+          };
+        // 人物の設定は離れても見せ、いまの状態は同じ場所で見えている相手だけに見せる。
+        const shown = visible
+          ? await profile(actorId)
+          : { profile: [], states: [] };
+        const here =
+          visible &&
+          !!placeId &&
+          (await this.#places(context, actorId)).includes(placeId);
         return {
           actorId,
-          canReceive: visible && !!member && !member.instant,
-          ...(member?.instant
-            ? { profile: [member.instant.description], states: [] }
-            : visible &&
-                placeId &&
-                (await this.#places(context, actorId)).includes(placeId)
-              ? await profile(actorId)
-              : { profile: [], states: [] }),
+          canReceive: visible && !!member,
+          profile: shown.profile,
+          states: here ? shown.states : [],
         };
       }),
     );
