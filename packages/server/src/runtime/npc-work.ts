@@ -6,6 +6,7 @@ import {
   type NpcTaskChoice,
   type PlayerPlayCommand,
   type WorldApplication,
+  WaitMinutes,
 } from "@gestaloka/contracts";
 import { z } from "zod";
 import { canonical } from "../llm/prompt.js";
@@ -443,11 +444,9 @@ export function npcOperations(
           materials: z.array(
             z.object({ id: z.uuid(), count: z.int().positive().optional() }),
           ),
-          waitMinutes: z
-            .int()
-            .positive()
-            .optional()
-            .describe("作る・届くのに時間がかかる場合の分数"),
+          waitMinutes: WaitMinutes.optional().describe(
+            "作る・届くのに時間がかかる場合の分数。360分（6時間）まで",
+          ),
         }),
         (v) => {
           const order = unmade.find((o) => o.row.id === v.orderId)!;
