@@ -36607,6 +36607,42 @@ test.each([
   expect(await waiting()).toEqual([{ state: "ready", wait: null }]);
 });
 
+test("担当NPCだけの場で回復も要求もなければ、判断を求めずに退出し、一人で用件を続ける", async () => {
+  const f = await serverNpcScene();
+  const play = access.botPlay,
+    db = isolated.databases.postgres;
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: f.peer,
+      controller: "server",
+      reason: "隔離試験",
+    },
+    { players: access.players },
+  );
+  await db.query(
+    "INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion) VALUES($1,$2,$3,'work','ready','炉で鉱石を熱する','成分を確かめる')",
+    [randomUUID(), f.world, f.npc],
+  );
+  const calls: { actor: string; members: number }[] = [];
+  f.calls.mockImplementation(async (id, _role, messages) => {
+    const input = JSON.parse(String(messages[1]!.content));
+    calls.push({
+      actor: input.actorId,
+      members: (await play.current(f.world, input.actorId))!.data.members
+        .length,
+    });
+    return answer(id, { operation: "pass_turn", args: {} });
+  });
+  for (let i = 0; i < 4; i++) await play.tickNpcs(f.world);
+  expect(await play.current(f.world, f.peer)).toBeUndefined();
+  expect(calls.length).toBeGreaterThan(0);
+  expect(calls.every((c) => c.actor === f.npc && c.members === 1)).toBe(true);
+});
+
 test("一人で回復する担当NPCは、手番を渡すだけの選択を選び直し、待機中も品が届けば再開する", async () => {
   const { f, actor, endTurn } = await needFixture();
   const db = isolated.databases.postgres,
