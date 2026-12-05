@@ -2339,6 +2339,9 @@ export class WorldStore {
     await this.driver.executeQuery(
       "CREATE INDEX WorldEdge_required_subject IF NOT EXISTS FOR ()-[r:required]-() ON (r.worldId,r.requiredSubject,r.requiredUntil)",
     );
+    await this.driver.executeQuery(
+      "CREATE INDEX WorldReservationReady_id IF NOT EXISTS FOR (m:WorldReservationReady) ON (m.id)",
+    );
     for (const subject of Object.values(restrictionSubject)) {
       await this.driver.executeQuery(
         `CREATE INDEX IF NOT EXISTS FOR ()-[r:status]-() ON (r.worldId,r.${subject},r.restrictionUntil)`,
@@ -3100,6 +3103,22 @@ export class WorldStore {
     );
   }
 
+  // 成立の条件がそろった予約（ADR-144）。印は予約を終えるときに消す。
+  async readyReservations(id?: string) {
+    const { records } = await this.driver.executeQuery(
+      `MATCH (m:WorldReservationReady) ${id ? "WHERE m.id=$id " : ""}RETURN m.id AS id ORDER BY m.at DESC LIMIT 200`,
+      { id: id ?? null },
+    );
+    return records.map((row) => row.get("id") as string);
+  }
+
+  async clearReservationReady(id: string) {
+    await this.driver.executeQuery(
+      "MATCH (m:WorldReservationReady {id:$id}) DELETE m",
+      { id },
+    );
+  }
+
   async #conditionEnds(
     tx: ManagedTransaction,
     worldId: string,
@@ -3259,27 +3278,30 @@ export class WorldStore {
     const newConditions = new Map(fresh.map((node) => [node.id, node]));
     const pending = new Map(newConditions);
     for (const condition of fresh) {
-      const state = added.get(condition.stateId);
+      // 予約の成立の条件は、状態を持たず、期限まで関係の変化を待つ（ADR-144）。
+      const state = condition.reservationId
+        ? undefined
+        : added.get(condition.stateId!);
       if (
-        !state ||
-        state.kind !== "status" ||
-        state.role !== "content" ||
-        state.text === "location" ||
-        isRespawnHome(state) ||
-        isPlaceSeriesMembership(state) ||
-        isSpUseProhibition(state) ||
-        !active(state) ||
-        states.has(state.id)
+        !condition.reservationId &&
+        (!state ||
+          state.kind !== "status" ||
+          state.role !== "content" ||
+          state.text === "location" ||
+          isRespawnHome(state) ||
+          isPlaceSeriesMembership(state) ||
+          isSpUseProhibition(state) ||
+          !active(state) ||
+          states.has(state.id))
       )
         throw new UnresolvedCondition(
           "継続条件には新しい状態を一件指定してください",
         );
-      states.add(state.id);
+      if (state) states.add(state.id);
       const { edgeIds, nodeIds } = conditionAnchors(condition.expression);
       for (const id of edgeIds) {
         const fact = await readEdge(id);
-        if (!fact)
-          throw new UnresolvedCondition("継続条件の関係が見つかりません");
+        if (!fact) throw new UnresolvedCondition("条件の関係が見つかりません");
         nodeIds.push(fact.source, fact.target);
       }
       const require = (source: string, target: string) => {
@@ -3288,12 +3310,12 @@ export class WorldStore {
           kind: "required",
           source,
           target,
-          period: state.period,
+          period: state ? state.period : { from: at, until: condition.until },
         };
         added.set(edge.id, edge);
         changes.edges.push(edge);
       };
-      require(state.target, condition.id);
+      if (state) require(state.target, condition.id);
       const anchors = new Set<string>();
       for (const id of new Set(nodeIds))
         anchors.add((await instantLocation(id))?.source ?? id);
@@ -3373,11 +3395,28 @@ export class WorldStore {
       }
       changed.clear();
       for (const [id, condition] of pending) {
-        const state = await readEdge(condition.stateId);
+        if (condition.reservationId) {
+          if ((await evaluateCondition(condition.expression, reader)) !== true)
+            continue;
+          // 成り立った予約に印を付け、巡回が確定する。条件の関係はここで終える。
+          await tx.run(
+            "MERGE (m:WorldReservationReady {worldId:$worldId,id:$id}) ON CREATE SET m.at=$at",
+            { worldId, id: condition.reservationId, at },
+          );
+          if (newConditions.has(id))
+            changes.edges = changes.edges.filter(
+              (edge) => edge.kind !== "required" || edge.source !== id,
+            );
+          else
+            for (const relation of await relations(id, "required", "out"))
+              close(relation);
+          continue;
+        }
+        const state = await readEdge(condition.stateId!);
         const current = state && active(state);
         const result =
           current && (await evaluateCondition(condition.expression, reader));
-        if (states.has(condition.stateId) && result !== true)
+        if (states.has(condition.stateId!) && result !== true)
           throw new UnresolvedCondition("状態の継続条件が成立していません");
         if (current && result !== false) continue;
         if (state && current) {

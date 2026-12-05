@@ -377,12 +377,20 @@ export const WorldNode = z.discriminatedUnion("kind", [
       period: Period,
     })
     .strict(),
-  z.strictObject({
-    ...Content,
-    kind: z.literal("condition"),
-    expression: ConditionExpression,
-    stateId: z.uuid(),
-  }),
+  // stateIdは状態の継続条件、reservationIdは予約の成立の条件（ADR-144）。成立の条件はuntilまで待つ。
+  z
+    .strictObject({
+      ...Content,
+      kind: z.literal("condition"),
+      expression: ConditionExpression,
+      stateId: z.uuid().optional(),
+      reservationId: z.uuid().optional(),
+      until: z.number().int().nonnegative().safe().optional(),
+    })
+    .refine(
+      (node) => !node.stateId !== !node.reservationId,
+      "条件は状態か予約の一方に付けてください",
+    ),
 ]);
 export type WorldNode = z.infer<typeof WorldNode>;
 // hasの役割。useは家・場所の保管先の登録、skillは身につけた技能を表す。

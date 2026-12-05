@@ -16,6 +16,7 @@ test("NPCの操作定義を参照から展開すると全コマンドと引数�
   const original = promptSchema(z.union(PlayerPlayCommand.options), [
     "requestId",
     "expectedSp",
+    "when",
   ]);
   const { $defs, ...compacted } = compactCommandSchema(original);
   const expand = (value: unknown): unknown => {

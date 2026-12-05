@@ -50,7 +50,21 @@ export function promptSchema(
             ),
           )
         : value;
-  return trim(z.toJSONSchema(type)) as JsonSchema;
+  const { $defs, ...schema } = trim(z.toJSONSchema(type)) as JsonSchema;
+  if (!$defs) return schema;
+  // 外した項目だけが参照していた定義は渡さない。
+  const used: Record<string, JsonSchema> = {};
+  const visit = (value: unknown) => {
+    for (const [, key] of JSON.stringify(value).matchAll(
+      /"#\/\$defs\/([^"]+)"/g,
+    ))
+      if (key && !(key in used) && $defs[key]) {
+        used[key] = $defs[key] as JsonSchema;
+        visit($defs[key]);
+      }
+  };
+  visit(schema);
+  return Object.keys(used).length ? { ...schema, $defs: used } : schema;
 }
 
 // JSON Schemaの子定義だけをたどり、propertiesの辞書、既定値、説明は置き換えない。
