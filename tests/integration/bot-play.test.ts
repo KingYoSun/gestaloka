@@ -22016,10 +22016,14 @@ describe("現場材料", () => {
       from: new Date(Date.parse(resetsAt) - 86400000).toISOString(),
       to: resetsAt,
     };
+    // 受付はSPの日の始まりから1時間後とし、旧記録に付く回復時刻の日付と同じ日本時間の日付にする。
+    const received = new Date(Date.parse(day.from) + 3600000);
+    await db.query("UPDATE bot_request SET received_at=$2 WHERE world_id=$1", [
+      f.world,
+      received,
+    ]);
     const read = (query: typeof day) => readPlayUsage(db, f.store, query);
-    const date = new Date(Date.parse(day.from) + 9 * 3600000)
-      .toISOString()
-      .slice(0, 10);
+    const date = new Date(+received + 9 * 3600000).toISOString().slice(0, 10);
     const base = {
       date,
       userId: user,
