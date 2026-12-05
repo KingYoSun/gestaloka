@@ -20452,19 +20452,31 @@ test("同席者に手番終了と退出を残し、離席の時点によって�
   const restored = await f.status(0);
   expect(restored).not.toHaveProperty("waitingForReturn");
   expect(restored).toStrictEqual(JSON.parse(JSON.stringify(restored)));
+  // 離席から10分戻らなかった人物2は、セッションから外れて一人で続け、接触で合流し直せる（ADR-139）。
+  expect(await ready(2, true)).toMatchObject({ actionable: true });
+  const removed = await f.status(2);
+  expect(removed).toMatchObject({
+    actorId: f.actors[2],
+    characters: [{ actorId: f.actors[2] }],
+  });
+  expect(JSON.stringify(removed.entries)).toContain(
+    "同じ場所の人物に接触すると合流できます",
+  );
+  await f.send(2, { command: "contact", targetId: f.actors[0] });
   await isolated.databases.postgres.query(
     "UPDATE player_waiting SET last_seen=$3 WHERE world_id=$1 AND actor_id=$2",
     [f.world, f.actors[0], new Date(now.getTime() - 601000)],
   );
   expect(await f.status(2)).toMatchObject({
     actorId: f.actors[0],
-    turn: 4,
+    characters: [{ actorId: f.actors[0] }, { actorId: f.actors[2] }],
     waitingForReturn: { remainingSeconds: 599 },
   });
   expect(f.calls).not.toHaveBeenCalled();
 });
 
-test("在席中も最後の操作から10分で手番を一度だけ進め、成立済みの発言を残す", async () => {
+// ADR-139: 待ち手のいる場で10分操作しないプレイヤーは、手番を終えてセッションから外れる。
+test("在席中も最後の操作から10分で手番を一度だけ進めてセッションから外し、成立済みの発言を残す", async () => {
   const start = Date.now();
   let elapsed = 0;
   const play = access.botPlay;
@@ -20494,14 +20506,20 @@ test("在席中も最後の操作から10分で手番を一度だけ進め、成
       publicActivity: true,
       message: expect.stringContaining("10分間"),
     },
+    {
+      type: "session-left",
+      turn: 2,
+      message: "人物0はセッションから外れました",
+    },
   ]);
   const session = (await play.current(f.world, f.actors[1]!))!;
   const history = await play.history(
     f.world,
     f.actors[1]!,
-    session.data.members[1]!.sceneId,
+    session.data.members.find((m) => m.actorId === f.actors[1])!.sceneId,
   );
   expect(JSON.stringify(history.entries)).toContain("成立済みの発言");
+  expect(session.data.members.map((m) => m.actorId)).toEqual(f.actors.slice(1));
 });
 
 test("受領と離席から戻った手番には無操作の期限を数え直す", async () => {
@@ -20550,11 +20568,13 @@ test("受領と離席から戻った手番には無操作の期限を数え直�
     f.send(0, { command: "say", text: "期限後の操作" }),
   ).rejects.toMatchObject({
     code: "TURN_REQUIRED",
+    message: expect.stringContaining("セッションから外れました"),
   });
   expect(await f.status(1)).toMatchObject({
     turn: 2,
     actorId: f.actors[1],
     callsUsed: 0,
+    characters: [{ actorId: f.actors[1] }],
   });
 });
 
@@ -20771,10 +20791,11 @@ test("期限をまたいだ生成結果は同じ人物に手番が戻っても�
     instantNpcs: ["小さな鳥"],
   };
   // 手番が終わった時点で、実行中の申請は取り消される（ADR-114）。
+  // 無操作で外れた本人は、一人のセッションで再び手番を持つ（ADR-139）。
   const cancelled = await f.send(0, input);
   expect(cancelled).toMatchObject({ state: "cancelled", spentSp: 0 });
   expect(await f.status(0)).toMatchObject({
-    turn: 3,
+    turn: 1,
     actorId: f.actors[0],
     callsUsed: 0,
   });
@@ -24813,7 +24834,9 @@ test("管理操作で止まったセッションを一覧から見つけ、保�
     code: "SESSION_NOT_STALLED",
   });
 
+  // 離席で外れた人物0が合流し直し、人物1の手番を待つ（ADR-139）。
   await f.status(0);
+  await f.send(0, { command: "contact", targetId: f.actors[1] });
   const db = isolated.databases.postgres;
   await db.query(
     "UPDATE bot_session SET data=data-'turnActivityAt' WHERE id=$1",

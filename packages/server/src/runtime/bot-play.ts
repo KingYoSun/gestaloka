@@ -5835,18 +5835,18 @@ export class BotPlay {
     }
     return session;
   }
-  // 担当のないNPCの手番は、サーバー担当NPCと同じ上限にする。
-  async #turnLimit(db: Db, session: Session) {
+  // 手番の保持者の種類。担当のないNPCは、サーバー担当NPCと同じに扱う。
+  async #holderKind(db: Db, session: Session) {
     const holder = session.data.turn;
     if (session.data.members.some((m) => m.actorId === holder && m.instant))
-      return turnLimitMs.instant;
+      return "instant";
     const npc = (
       await db.query<{ controller: "bot" | "server" | null }>(
         "SELECT controller FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
         [session.world_id, holder],
       )
     ).rows[0];
-    return turnLimitMs[npc ? (npc.controller ?? "server") : "player"];
+    return npc ? (npc.controller ?? "server") : "player";
   }
   async #save(db: Db, session: Session, before: ReturnType<typeof turnState>) {
     if (
@@ -5915,7 +5915,7 @@ export class BotPlay {
       !session.data.turnDeadline
     )
       session.data.turnDeadline = new Date(
-        this.now().getTime() + (await this.#turnLimit(db, session)),
+        this.now().getTime() + turnLimitMs[await this.#holderKind(db, session)],
       ).toISOString();
     if (before.size < after.size) {
       const members = session.data.members.filter((member) => !member.instant);
@@ -7465,7 +7465,7 @@ export class BotPlay {
     if (!d.members.length) return;
     const now = this.now();
     const before = turnState(session);
-    let expired: "idle" | "limit" | undefined;
+    let expired: "idle" | "limit" | "removed" | undefined;
     let changes: Change | undefined;
     let together: string[] | undefined;
     if (!r?.parallel) await beforeWrite?.();
@@ -7506,6 +7506,7 @@ export class BotPlay {
         expired = "limit";
       } else {
         const since = presence.get(d.turn);
+        let skipped: "idle" | "absence" | undefined;
         if (since == null) {
           delete d.awayUntil;
           if (
@@ -7514,14 +7515,32 @@ export class BotPlay {
             since === null &&
             Date.parse(d.turnActivityAt) + turnIdleMs <= now.getTime() &&
             waited
-          ) {
-            await this.#next(db, session, "idle");
-            expired = "idle";
-          }
+          )
+            skipped = expired = "idle";
         } else {
           const deadline = new Date(since + turnReturnMs);
-          if (deadline <= now) await this.#next(db, session, "absence");
+          if (deadline <= now) skipped = "absence";
           else d.awayUntil = deadline.toISOString();
+        }
+        if (skipped) {
+          // 待ち手のいる場で10分操作しないか戻らないプレイヤーは、手番を終えてセッションから外す（ADR-139）。
+          const holder = d.members.find((m) => m.actorId === d.turn)!;
+          const removed =
+            !r && waited && (await this.#holderKind(db, session)) === "player";
+          await this.#next(db, session, skipped);
+          if (removed && d.members.includes(holder)) {
+            await this.#split(
+              db,
+              session,
+              [holder],
+              derivedId(
+                `${session.id}:${before.number}:${holder.actorId}:idle`,
+              ),
+              "はセッションから外れました",
+              `は手番で${turnIdleMs / 60000}分間操作が成立しなかったため、セッションから外れました。同じ場所の人物に接触すると合流できます`,
+            );
+            expired = "removed";
+          }
         }
       }
     }
@@ -20017,13 +20036,15 @@ export class BotPlay {
           committedRejection = new AccessError(
             409,
             "TURN_REQUIRED",
-            expired === "idle"
-              ? "無操作の期限に達したため手番が終了しました"
-              : "手番の上限時間に達したため手番が終了しました",
+            expired === "removed"
+              ? `手番で${turnIdleMs / 60000}分間操作が成立しなかったため、セッションから外れました`
+              : expired === "idle"
+                ? "無操作の期限に達したため手番が終了しました"
+                : "手番の上限時間に達したため手番が終了しました",
           );
           throw committedRejection;
         }
-        if (wasReceiving && !session.data.receiving)
+        if ((wasReceiving && !session.data.receiving) || expired === "removed")
           session = await this.current(world, actor, db);
       }
       if (
