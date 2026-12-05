@@ -10,6 +10,12 @@ const id = z.uuid(),
     "この事実が成立した根拠。初期設定、または成立した出来事の内容",
   ),
   count = z.number().int().positive().safe();
+// 時間をかける製作は、待たせる時間が長すぎないよう6時間までにする。
+export const WaitMinutes = count
+  .max(360, "時間指定は360分（6時間）までです")
+  .describe(
+    "物品のcreateだけの申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品はこの時間の後に成立する",
+  );
 const materials = z
   .array(z.object({ id, count: count.optional() }).strict())
   .refine(
@@ -241,7 +247,7 @@ export const WorldApplication = z.xor([
     .strictObject({
       type: z.literal("generate"),
       plans: z.array(Generation).nonempty().max(5),
-      waitMinutes: count.optional(),
+      waitMinutes: WaitMinutes.optional(),
     })
     .refine(
       (value) =>
@@ -768,11 +774,7 @@ export const PlayCommand = z.discriminatedUnion("command", [
         .describe(
           "同行者の承認がなく、未回答のまま期限に達したら単独で出発する",
         ),
-      waitMinutes: count
-        .optional()
-        .describe(
-          "物品のcreateだけの申請にかける実時間（分）。ダイスの材料になり、成功すると物品はこの時間の後に成立する",
-        ),
+      waitMinutes: WaitMinutes.optional(),
       dependencies,
     })
     .strict()

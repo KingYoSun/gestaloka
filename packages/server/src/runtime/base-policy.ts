@@ -7,7 +7,7 @@ import { derivedId } from "../world/model.js";
 import type { WorldContext, WorldStore } from "../world/store.js";
 import { commitPlayChange, directChangeScope } from "./play-change-scope.js";
 
-// 拠点の条件（ADR-141）。場所ごとに1件のscriptに持ち、許可・出禁の人物はそこからのstatus/aboutで表す。
+// 拠点の条件（ADR-143）。場所ごとに1件のscriptに持ち、許可・出禁の人物はそこからのstatus/aboutで表す。
 type Db = Pick<pg.Pool, "query">;
 const latest = Number.MAX_SAFE_INTEGER;
 type Configure = Extract<

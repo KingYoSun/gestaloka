@@ -268,7 +268,7 @@ export async function checkLocation(
       op.subjectId,
       to,
     );
-    // 乗り物で拠点へ入るときは、操縦する人物が条件を満たして入場料を払う（ADR-141）。
+    // 乗り物で拠点へ入るときは、操縦する人物が条件を満たして入場料を払う（ADR-143）。
     return {
       travel,
       fees: await checkBaseEntry(db, world, context, actor, travel.fromId, to),

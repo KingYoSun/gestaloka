@@ -56,6 +56,7 @@ export {
   playQuote,
   ApplyCommand,
   WorldApplication,
+  WaitMinutes,
   applicationSp,
   planOperations,
   stateTargets,

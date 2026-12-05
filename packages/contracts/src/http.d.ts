@@ -3961,6 +3961,7 @@ export interface paths {
                                     consumeSkillIds?: string[];
                                 })[];
                             }[];
+                            /** @description 物品のcreateだけの申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品はこの時間の後に成立する */
                             waitMinutes?: number;
                         } | {
                             /** @enum {string} */
@@ -5302,6 +5303,7 @@ export interface paths {
                                     consumeSkillIds?: string[];
                                 })[];
                             }[];
+                            /** @description 物品のcreateだけの申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品はこの時間の後に成立する */
                             waitMinutes?: number;
                         } | {
                             /** @enum {string} */

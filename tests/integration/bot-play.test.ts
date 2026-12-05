@@ -24743,7 +24743,7 @@ test("新しい場所は接続元を指定して申請し、ダイスの成否�
     });
     expect(await routes()).toEqual([]);
     // 接続元の一部として探索された場所は、接続元を材料にする判定へ一緒に渡る。
-    // 一部かどうかは、接続元の記録にあるかを問わず、内側の区画かで問う（ADR-141）。
+    // 一部かどうかは、接続元の記録にあるかを問わず、内側の区画かで問う（ADR-143）。
     f.calls.mockImplementationOnce(async (id, _role, messages) => {
       expect(String(messages[0]!.content)).toContain(
         "接続元の内側にある物や区画",
@@ -26064,7 +26064,7 @@ test("現在地をHomeに設定すると、手番とSPを消費せず、死亡�
   expect(f.calls).not.toHaveBeenCalled();
 
   await f.move(1, f.place);
-  // リスポーンでは拠点の条件を確かめない（ADR-141）。
+  // リスポーンでは拠点の条件を確かめない（ADR-143）。
   await registerStorage(f, f.actors[0]!, f.far);
   await f.send(0, { command: "base-configure", placeId: f.far, ban: [target] });
   await f.send(1, { command: "contact", targetId: f.actors[0] });
