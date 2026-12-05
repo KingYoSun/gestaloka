@@ -224,6 +224,7 @@ export async function planBelongings(
   requestedAt: number,
   ops: readonly (BelongingOp & { summons?: string })[],
   destinations?: Map<string, string>,
+  privateSource?: string,
 ) {
   const change: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
   const released = new Set<string>();
@@ -464,6 +465,7 @@ export async function planBelongings(
   const moving = new Set(parts.map((part) => part.item));
   let stackSize: number | undefined;
   for (const part of parts) {
+    const privatePayment = part.item === privateSource;
     const source = (await current(part.item))!,
       held = (await incoming(part.item)).filter((edge) => !edge.role),
       count =
@@ -528,7 +530,8 @@ export async function planBelongings(
       if (added >= 0) change.nodes[added] = merged;
       else await revise(merged);
       if (!part.count) end(await incoming(part.item));
-    } else if (part.count) {
+    } else if (part.count || privatePayment) {
+      // 非公開の支払元と受け取り側の物品は、全数が移るときも別のIDにする。
       const node = derivedId(`${commitId}:${part.key}:part`);
       destinations?.set(part.item, node);
       change.nodes.push({
@@ -538,7 +541,7 @@ export async function planBelongings(
         ...(source.kind === "existence" && source.summons
           ? { summons: source.summons }
           : {}),
-        count: part.count,
+        ...(source.kind === "existence" && source.count ? { count } : {}),
         ...(source.kind === "existence" && source.seriesId
           ? { seriesId: source.seriesId }
           : {}),
@@ -549,13 +552,25 @@ export async function planBelongings(
           ? { use: source.use }
           : {}),
       });
-      const first = await context.holding(part.item, true);
-      has(`${part.key}:hold`, part.to, node, undefined, part.basis, {
-        source: part.item,
-        originEdge: first?.splitDescription
-          ? first.splitDescription.originEdge
-          : (first?.id ?? null),
-      });
+      const first = privatePayment
+        ? undefined
+        : await context.holding(part.item, true);
+      has(
+        `${part.key}:hold`,
+        part.to,
+        node,
+        undefined,
+        part.basis,
+        privatePayment
+          ? undefined
+          : {
+              source: part.item,
+              originEdge: first?.splitDescription
+                ? first.splitDescription.originEdge
+                : (first?.id ?? null),
+            },
+      );
+      if (!part.count) end(held);
     } else {
       destinations?.set(part.item, part.item);
       end(held);

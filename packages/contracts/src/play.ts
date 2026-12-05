@@ -175,6 +175,18 @@ export type BelongingOp = z.infer<typeof BelongingOp>;
 const directOperations = BelongingOp.options.filter((op) =>
   ["locate", "move", "consume", "revoke"].includes(op.shape.type.value),
 );
+const SeriesPayment = z
+  .strictObject({
+    seriesId: id.describe("受領者から受け取る代価の系列ID"),
+    label: text.describe("双方に示す代価の呼称"),
+    from: id,
+    to: id,
+    count,
+    basis,
+  })
+  .describe("同席の対面交換で、相手の承認後に系列品を受け取る");
+export type SeriesPayment = z.infer<typeof SeriesPayment>;
+
 const GenerationOperation = z.union(
   BelongingOp.options.filter((op) =>
     ["create", "learn", "grant"].includes(op.shape.type.value),
@@ -220,6 +232,7 @@ export const WorldApplication = z.xor([
     type: z.literal("direct"),
     text,
     operations: z.array(z.union(directOperations)).nonempty(),
+    payment: SeriesPayment.optional(),
     deferredUntil: z.iso.datetime().optional(),
     stealth: z.boolean().optional(),
     departAloneOnTimeout: z.boolean().optional(),

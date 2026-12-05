@@ -67,6 +67,7 @@ export {
   PlayRequestResult,
   SpectatingView,
   BelongingOp,
+  type SeriesPayment,
   LocationOp,
   PlayerReportInput,
   PlayerReportStatus,

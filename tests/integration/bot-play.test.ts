@@ -28978,6 +28978,232 @@ test("用件のない共有メモにも次の手番と再会時に成立と拒�
   });
 }, 240000);
 
+test.each([
+  { name: "一部を支払う", balance: 7319, outcome: "accepted" },
+  { name: "全額を支払う", balance: 400, outcome: "accepted" },
+  {
+    name: "承認前に残高が減る",
+    balance: 7319,
+    outcome: "rejected",
+    spend: 7000,
+  },
+  { name: "NPCが却下する", balance: 7319, outcome: "rejected", decline: true },
+  { name: "期限が切れる", balance: 7319, outcome: "expired" },
+])("936 非公開の系列品を代価とする交換（$name）", async (scenario) => {
+  const f = await fixture(2);
+  const [player, npc] = f.actors as [string, string];
+  const proof = randomUUID(),
+    payerItem = randomUUID(),
+    seriesId = randomUUID();
+  const otherSeries = randomUUID();
+  await f.store.configureInventory(f.graph, true);
+  const setup = randomUUID();
+  const context = () => f.store.context(f.graph);
+  await f.store.commit(await f.store.claim(f.graph, setup), context(), {
+    commitId: setup,
+    at: 0,
+    changes: {
+      nodes: [
+        { id: proof, kind: "existence", text: "討伐の証", count: 2 },
+        {
+          id: payerItem,
+          kind: "existence",
+          text: "銅貨",
+          count: scenario.balance,
+          seriesId,
+          unitsPerSlot: "unlimited",
+          viewers: [],
+        },
+        {
+          id: otherSeries,
+          kind: "existence",
+          text: "銅貨",
+          count: 9201,
+          seriesId: randomUUID(),
+          unitsPerSlot: "unlimited",
+          viewers: [],
+        },
+      ],
+      edges: [
+        [player, proof],
+        [npc, payerItem],
+        [npc, otherSeries],
+      ].map(([source, target]) => ({
+        id: randomUUID(),
+        kind: "has",
+        source: source!,
+        target: target!,
+        period: { from: 0 },
+      })),
+      revisions: [],
+      endEdges: [],
+    },
+    management: {
+      editorId: f.admin.id,
+      reason: "非公開の試験用所持品",
+      requestHash: "c".repeat(64),
+    },
+  });
+  await f.send(0, { command: "contact", targetId: npc });
+  await giveTurn(f, 0);
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: npc,
+      controller: "server",
+      reason: "試験用の支払者",
+    },
+    { players: access.players },
+  );
+
+  const requestId = randomUUID();
+  const input = {
+    command: "apply",
+    requestId,
+    expectedSp: 0,
+    dependencies: [],
+    action: {
+      type: "direct",
+      text: "討伐の証と報奨を交換したい",
+      operations: [
+        {
+          type: "move",
+          item: proof,
+          from: player,
+          to: npc,
+          count: 2,
+          basis: "討伐の証",
+        },
+      ],
+      payment: {
+        seriesId,
+        label: "銅貨",
+        from: npc,
+        to: player,
+        count: 400,
+        basis: "討伐報奨",
+      },
+    },
+  };
+  const recover = () =>
+    access.playRequestResult(f.people[0]!.id, f.world, requestId, player);
+  const assertPrivate = (value: unknown) => {
+    const packet = JSON.stringify(value);
+    expect(packet).not.toContain(payerItem);
+    expect(packet).not.toContain(otherSeries);
+    for (const count of [
+      9201,
+      scenario.balance,
+      scenario.balance - (scenario.spend ?? 0),
+      scenario.balance - 400,
+    ]) {
+      if (count > 0 && count !== 400)
+        expect(packet).not.toMatch(
+          new RegExp(`(?<![A-Za-z0-9_-])${count}(?![A-Za-z0-9_-])`),
+        );
+    }
+  };
+
+  assertPrivate(
+    await f.send(0, { command: "search", query: { kind: "surroundings" } }),
+  );
+  assertPrivate(
+    await f.send(0, {
+      command: "search",
+      query: { kind: "subject", targetId: npc },
+    }),
+  );
+  const pending = await f.send(0, input);
+  expect(pending).toMatchObject({
+    state: "receiving",
+    applicationId: requestId,
+  });
+  const status = await f.status(0);
+  expect(status.receiving?.preview).toEqual([
+    expect.stringContaining("銅貨 × 400"),
+    expect.stringContaining("討伐の証 × 2"),
+  ]);
+  const pendingResult = await recover();
+  expect(pendingResult).toMatchObject({ state: "receiving" });
+  [pending, status, pendingResult].forEach(assertPrivate);
+  expect(await f.store.receipt(f.graph, requestId)).toBeUndefined();
+
+  if (scenario.spend) {
+    await f.apply([{ type: "consume", id: payerItem, count: scenario.spend }]);
+  }
+  if (scenario.outcome === "expired") {
+    await new BotPlay(runtime, () => new Date(Date.now() + 601000)).expire(
+      f.world,
+    );
+  } else {
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      expect(role).toBe("world-server-npc");
+      const { status } = JSON.parse(String(messages[1]!.content));
+      expect(status.receiving.preview).toContainEqual(
+        expect.stringContaining("銅貨 × 400"),
+      );
+      return answer(id, {
+        endOnSuccess: false,
+        action: {
+          command: "receive",
+          applicationId: requestId,
+          accept: !scenario.decline,
+        },
+      });
+    });
+    await access.botPlay.tickNpcs(f.world);
+  }
+
+  const result = await recover();
+  expect(result).toMatchObject({
+    state: scenario.outcome,
+    receiptResult: { outcome: scenario.outcome },
+  });
+  if (scenario.outcome === "accepted") {
+    expect(result).toMatchObject({
+      receiptResult: { message: expect.stringContaining("銅貨×400") },
+    });
+  } else if (scenario.spend) {
+    expect(result).toMatchObject({
+      receiptResult: { code: "EXCHANGE_UNAVAILABLE" },
+    });
+  }
+  const replay = await f.send(0, input);
+  expect(replay).toMatchObject({ state: scenario.outcome });
+  const history = await f.status(0);
+  expect(JSON.stringify(history)).toContain(requestId);
+  const own = await f.send(0, { command: "search", query: { kind: "self" } });
+  [result, replay, history, own].forEach(assertPrivate);
+
+  const paid = scenario.outcome === "accepted";
+  expect(Boolean(await f.store.receipt(f.graph, requestId))).toBe(paid);
+  const funds = (await readBelongings(context(), npc)).items;
+  const remaining = scenario.balance - (scenario.spend ?? 0) - (paid ? 400 : 0);
+  expect(funds.find(({ id }) => id === payerItem)?.count ?? 0).toBe(remaining);
+  expect(funds.find(({ id }) => id === otherSeries)?.count).toBe(9201);
+  expect((await context().holding(proof))?.source).toBe(paid ? npc : player);
+  const wallet = (await readBelongings(context(), player)).items.find(
+    (item) => item.seriesId === seriesId,
+  );
+  if (paid) {
+    expect(wallet).toMatchObject({ count: 400 });
+    expect(wallet?.id).not.toBe(payerItem);
+    expect(JSON.stringify(history)).toContain("銅貨×400");
+    expect(own).toMatchObject({
+      material: {
+        belongings: {
+          items: expect.arrayContaining([
+            expect.objectContaining({ id: wallet!.id, count: 400 }),
+          ]),
+        },
+      },
+    });
+  } else expect(wallet).toBeUndefined();
+});
+
 const tradeCases = [
   { controller: "server", series: true },
   { controller: "server", series: false },
