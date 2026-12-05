@@ -655,6 +655,10 @@ test("参加設定に登場する場所を、通路の別の行き先を含め�
     route = node("script", "宿と回廊を行き来できる"),
     condition = node("script", "増水中は回廊の南端を使えない"),
     otherRoute = node("script", "回廊と別人の部屋を行き来できる");
+  const otherRooms = Array.from({ length: 13 }, (_, i) => ({
+    room: node("existence", "共用寝室"),
+    route: node("script", `別人の部屋${i}への経路`),
+  }));
   await store.commit(
     await store.claim(scene.worldId, randomUUID()),
     store.context(scene.worldId),
@@ -662,7 +666,15 @@ test("参加設定に登場する場所を、通路の別の行き先を含め�
       commitId: randomUUID(),
       at: 0,
       changes: changes(
-        [lodge, walkway, unrelated, route, condition, otherRoute],
+        [
+          lodge,
+          walkway,
+          unrelated,
+          route,
+          condition,
+          otherRoute,
+          ...otherRooms.flatMap(({ room, route }) => [room, route]),
+        ],
         [
           edge("status", lodge, route, "route", "content"),
           edge("status", walkway, route, "route", "content"),
@@ -672,19 +684,24 @@ test("参加設定に登場する場所を、通路の別の行き先を含め�
           edge("status", walkway, condition, undefined, "content"),
           edge("status", walkway, otherRoute, "route", "content"),
           edge("status", otherRoute, unrelated, undefined, "about"),
+          ...otherRooms.flatMap(({ room, route }) => [
+            edge("status", walkway, route, "route", "content"),
+            edge("status", route, room, undefined, "about"),
+          ]),
         ],
       ),
       newFixedPlaces: [lodge.id, walkway.id, unrelated.id],
     },
   );
   const runtime = await agent(vi.fn<typeof fetch>());
-  const initial = await runtime.context({
+  const request = {
     worldId: scene.worldId,
-    phase: "participant",
+    phase: "participant" as const,
     at: 0,
     rootIds: [scene.place.id],
     actionText: "峰の宿に部屋を借り、風見の「回廊」へ出られる。",
-  });
+  };
+  const initial = await runtime.context(request);
   expect(
     initial.initialContext.flatMap(({ request }) =>
       "id" in request ? [request.id] : [],
@@ -704,6 +721,103 @@ test("参加設定に登場する場所を、通路の別の行き先を含め�
   expect(JSON.stringify(initial)).toContain(condition.text);
   expect(JSON.stringify(initial)).not.toContain(unrelated.id);
   expect(JSON.stringify(initial)).not.toContain(otherRoute.id);
+  const extra = await runtime.read(
+    { request, dependencies: initial.dependencies },
+    [
+      { kind: "node", id: walkway.id },
+      {
+        kind: "relations",
+        id: walkway.id,
+        relation: "status",
+        direction: "out",
+      },
+      { kind: "routes", source: walkway.id, target: lodge.id },
+      { kind: "routes", source: walkway.id, target: { name: lodge.text } },
+      { kind: "routes", source: walkway.id, target: { name: "空室" } },
+    ],
+  );
+  expect(extra.results[1]).toMatchObject({
+    edges: [expect.objectContaining({ target: condition.id })],
+    next: null,
+  });
+  expect(extra.results[2]).toEqual([
+    {
+      source: walkway.id,
+      target: lodge.id,
+      routeId: route.id,
+      text: route.text,
+      hasRequirements: true,
+    },
+  ]);
+  expect(extra.results[3]).toEqual({
+    connections: extra.results[2],
+    next: null,
+  });
+  expect(extra.results[4]).toEqual({ connections: [], next: null });
+  for (const id of [
+    unrelated.id,
+    otherRoute.id,
+    ...otherRooms.map(({ route }) => route.id),
+  ])
+    expect(JSON.stringify(extra.results)).not.toContain(id);
+
+  const namedPage = { name: "共用寝室" };
+  const pages = store.context(scene.worldId);
+  const firstPage = await pages.routeConnections([walkway.id], namedPage, 0);
+  expect(firstPage).toHaveLength(13);
+  const { target, routeId } = firstPage[11]!;
+  expect(
+    await pages.routeConnections(
+      [walkway.id],
+      { ...namedPage, after: { target, routeId } },
+      0,
+    ),
+  ).toEqual(firstPage.slice(12));
+
+  const position = node("script", "人が回廊に来た");
+  const arrival = edge("status", position, walkway, "direct-place", "about");
+  const location = edge("status", scene.actor, position, "location", "content");
+  const commit = async (delta: Change) =>
+    store.commit(
+      await store.claim(scene.worldId, randomUUID()),
+      store.context(scene.worldId),
+      {
+        commitId: randomUUID(),
+        at: 1000,
+        changes: delta,
+      },
+    );
+  const readContext = store.context(scene.worldId, extra.dependencies);
+  await commit(changes([position], [arrival, location]));
+  await readContext.validate();
+  await commit({ ...changes(), endEdges: [arrival.id, location.id] });
+  await readContext.validate();
+
+  const routeRead = store.context(scene.worldId);
+  await routeRead.routeConnections([walkway.id], [lodge.id], 1000);
+  const restriction = node("script", "修理中は通行できない");
+  await commit(
+    changes(
+      [restriction],
+      [edge("status", route, restriction, "route-requires", "about")],
+    ),
+  );
+  await expect(routeRead.validate()).rejects.toThrow(
+    "保存済みの文脈が変わりました",
+  );
+  const absent = store.context(scene.worldId);
+  expect(
+    await absent.routeConnections([walkway.id], { name: "空室" }, 1000),
+  ).toEqual([]);
+  await commit({ ...changes(), revisions: [{ ...lodge, text: "空室" }] });
+  await expect(absent.validate()).rejects.toThrow(
+    "保存済みの文脈が変わりました",
+  );
+  expect(
+    await store
+      .context(scene.worldId)
+      .routeConnections([walkway.id], { name: "空室" }, 1000),
+  ).toMatchObject([{ source: walkway.id, target: lodge.id }]);
 });
 
 test("参加中の同一性の照会は、版を照合して再利用し、改訂後は読み直す", async () => {
