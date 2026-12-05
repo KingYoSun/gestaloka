@@ -13149,28 +13149,23 @@ test("本人の状態を繰り返し置き換えても本文が増えない", as
     { commitId: randomUUID(), at: 0, changes },
   );
   let stateId = changes.edges[0]!.id;
-  for (const [text, previousState] of [
-    ["布の外套を脱いで革の外套に着替える", original],
-    ["革の外套を着ている状態に置き換える", description],
-  ] as const) {
+  for (const text of [
+    "布の外套を脱いで革の外套に着替える",
+    "革の外套を着ている状態に置き換える",
+  ]) {
     f.calls.mockImplementationOnce(async (id, role, messages) => {
       expect(role).toBe("world-creation-dice");
-      expect(JSON.parse(messages[1]!.content)).toMatchObject({
+      const packet = JSON.parse(messages[1]!.content);
+      expect(packet).toMatchObject({
         text,
-        previousState,
-        changes: { nodes: [{ text: description }] },
+        stateTarget: targetId,
+        changes: { nodes: [{ text: description }], endEdges: [stateId] },
       });
-      // 手当ての指示文にも、JSONで返す指定が残る。
+      expect(packet).not.toHaveProperty("previousState");
       expect(messages[0]!.content).toMatch(/json/i);
       return answer(id, {
         ...sure,
-        ops: [
-          {
-            op: "revise",
-            id: JSON.parse(String(messages[1]!.content)).changes.nodes[0].id,
-            text: description,
-          },
-        ],
+        ops: [{ op: "describe", target: targetId, text: description }],
       });
     });
     const requestId = randomUUID();
@@ -13185,7 +13180,12 @@ test("本人の状態を繰り返し置き換えても本文が増えない", as
     ).resolves.toMatchObject({ state: "accepted", outcome: { success: true } });
     const receipt = await f.store.receipt(f.graph, requestId);
     expect(receipt?.changes.endEdges).toContain(stateId);
-    stateId = derivedId(`${derivedId(`${requestId}:state`)}:content`);
+    stateId = receipt!.changes.edges.find(
+      (edge) =>
+        edge.kind === "status" &&
+        edge.role === "content" &&
+        edge.source === targetId,
+    )!.id;
     const { material } = await f.send(0, {
       command: "search",
       query: { kind: "self" },
@@ -13249,54 +13249,56 @@ test.each([false, true])(
       stateId: wound,
       ...(bandage ? { materials: [{ id: bandage }] } : {}),
     };
-    const replacementState = withMaterials
-      ? action.description
-      : "指に浅い傷があり、手当てされている";
+    // 手当て後に残る状態は、続く時間と解除の条件を含めてGMが書く（#968）。
+    const replacementState = {
+      text: "指に浅い傷があり、包帯で覆われている。",
+      minutes: 4320,
+      release: "傷は時間の経過で自然に治る。",
+    };
     f.calls.mockClear();
     f.calls.mockImplementation(async (id, role, messages) => {
       expect(role).toBe("world-creation-dice");
       expect(String(messages[0]!.content).includes("requiredMaterials")).toBe(
         withMaterials,
       );
+      expect(messages[0]!.content).toContain("minutesはその状態が自然に続く");
       const review = JSON.parse(String(messages[1]!.content));
-      expect(review.previousState).toBe(previousState);
-      expect(review.allowApply).toBe(false);
+      expect(review).toMatchObject({
+        stateTarget: actor,
+        allowApply: false,
+        changes: { endEdges: [wound] },
+      });
+      expect(review).not.toHaveProperty("previousState");
       expect(review).not.toHaveProperty("confirmed");
       // Responsesのjson_objectは、技能や申請本文にかかわらず入力にJSONの明記が必要。
       expect(messages[0]!.content).toMatch(/json/i);
       return answer(id, {
         ...sure,
-        ops: [
-          {
-            op: "revise",
-            id: JSON.parse(String(messages[1]!.content)).changes.nodes[0].id,
-            text: replacementState,
-          },
-        ],
+        ops: [{ op: "describe", target: actor, ...replacementState }],
         ...(bandage ? { requiredMaterials: [{ id: bandage }] } : {}),
       });
     });
     await expect(apply(action, treatment)).resolves.toMatchObject({
       spentSp: 1,
     });
+    // 試験の世界は時刻0から始まり、期限付きの状態は検索に出ないので、確定記録で確かめる。
     const receipt = await f.store.receipt(f.graph, treatment);
     expect(receipt?.changes.endEdges).toContain(wound);
-    const { material } = await f.send(0, {
-      command: "search",
-      query: { kind: "self" },
+    const treated = receipt!.changes.edges.find(
+      (edge) => edge.stateOrigin?.requestId === treatment,
+    )!;
+    expect({
+      text: receipt?.changes.nodes.find((node) => node.id === treated.target)
+        ?.text,
+      minutes: (treated.period.until! - treated.period.from) / 60000,
+      release: treated.release,
+      mark: treated.text,
+    }).toEqual({
+      text: replacementState.text,
+      minutes: replacementState.minutes,
+      release: replacementState.release,
+      mark: undefined,
     });
-    expect(material).toMatchObject({
-      states: expect.arrayContaining([
-        expect.objectContaining({
-          node: expect.objectContaining({ text: replacementState }),
-        }),
-      ]),
-    });
-    expect(
-      receipt?.changes.edges.some(
-        (edge) => edge.stateOrigin?.requestId === treatment,
-      ),
-    ).toBe(true);
     if (bandage)
       expect(
         (await readBelongings(f.store.context(f.graph), actor)).items,
@@ -13329,22 +13331,19 @@ test("他人への手当てで残る状態を受領前に読み、承認した�
     "左耳の先を失っており、布で傷口を押さえて出血は落ち着いている。";
   await f.send(0, { command: "contact", targetId });
   await giveTurn(f, 0);
+  const release = "傷口が乾けば布を外して終わる。";
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-creation-dice");
     expect(JSON.parse(messages[1]!.content)).toMatchObject({
-      previousState,
+      stateTarget: targetId,
       text,
-      changes: { nodes: [{ text: description }] },
+      changes: { nodes: [{ text: description }], endEdges: [stateId] },
     });
     expect(messages[0]!.content).toMatch(/json/i);
     return answer(id, {
       ...sure,
       ops: [
-        {
-          op: "revise",
-          id: JSON.parse(String(messages[1]!.content)).changes.nodes[0].id,
-          text: after,
-        },
+        { op: "describe", target: targetId, text: after, minutes: 60, release },
       ],
     });
   });
@@ -13389,9 +13388,6 @@ test("他人への手当てで残る状態を受領前に読み、承認した�
   expect(current.material).toMatchObject({
     states: expect.arrayContaining([
       expect.objectContaining({
-        node: expect.objectContaining({ text: after }),
-      }),
-      expect.objectContaining({
         relation: expect.objectContaining({ id: changes.edges[1]!.id }),
       }),
     ]),
@@ -13399,6 +13395,67 @@ test("他人への手当てで残る状態を受領前に読み、承認した�
   expect(
     (await f.store.context(f.graph).edge(stateId))?.period.until,
   ).toBeDefined();
+  // 試験の世界は時刻0から始まり、期限付きの状態は検索に出ないので、確定記録で確かめる。
+  const receipt = (await f.store.receipt(
+    f.graph,
+    offered.applicationId as string,
+  ))!;
+  const treated = receipt.changes.edges.find(
+    (edge) =>
+      edge.kind === "status" &&
+      edge.role === "content" &&
+      edge.source === targetId,
+  )!;
+  expect({
+    text: receipt.changes.nodes.find((node) => node.id === treated.target)
+      ?.text,
+    minutes: (treated.period.until! - treated.period.from) / 60000,
+    release: treated.release,
+  }).toEqual({ text: after, minutes: 60, release });
+});
+
+test("場所の状態の置き換えは、置き換え前の本文を渡してGMに改訂させ、指定した状態を終える", async () => {
+  const f = await fixture(1);
+  const original = "石畳に落ち葉が積もっている。";
+  const changes: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
+  mark(changes, f.place, original);
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    { commitId: randomUUID(), at: 0, changes },
+  );
+  const stateId = changes.edges[0]!.id;
+  const text = "広場の落ち葉を掃き集める";
+  const revised = "石畳は掃き清められ、落ち葉は隅に集められている。";
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-creation-dice");
+    const packet = JSON.parse(messages[1]!.content);
+    expect(packet).toMatchObject({ text, previousState: original });
+    expect(packet).not.toHaveProperty("stateTarget");
+    return answer(id, {
+      ...sure,
+      ops: [{ op: "revise", id: packet.changes.nodes[0].id, text: revised }],
+    });
+  });
+  const requestId = randomUUID();
+  await expect(
+    f.send(0, {
+      requestId,
+      command: "apply",
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "state",
+        targetId: f.place,
+        stateId,
+        text,
+        description: "石畳は掃き清められている。",
+      },
+    }),
+  ).resolves.toMatchObject({ state: "accepted", outcome: { success: true } });
+  const receipt = (await f.store.receipt(f.graph, requestId))!;
+  expect(receipt.changes.endEdges).toContain(stateId);
+  expect(receipt.changes.nodes.map((node) => node.text)).toContain(revised);
 });
 
 test("CLIで複数の短縮IDを指定すると、その状態だけを新しい状態なしで終了する", async () => {

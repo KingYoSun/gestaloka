@@ -12128,10 +12128,10 @@ export class BotPlay {
                 );
               return { apply: true as const, ops };
             }
-            // 手当ての申請は、指定された状態を終える。
+            // 置き換えの申請は、指定された状態を終える。
             const ops = [
               ...scopeOps(value.ops, scope),
-              ...(previousState === undefined
+              ...(previousState === undefined && !stateTargets
                 ? []
                 : (fresh[i]!.statusReview?.requestedEnds ?? []).map(
                     (id): SavedOp => ({ op: "end", id }),
@@ -16071,15 +16071,16 @@ export class BotPlay {
         items: await this.#itemOutcomes(context, input, changes),
       };
     }
-    // 人物への新規の状態案は、判定資料に使い、GMが認めた操作で置き換える（ADR-130）。
-    const proposedStates = input.checkStateDescription
-      ? changes.edges.filter(
-          (edge) =>
-            edge.kind === "status" &&
-            edge.role === "content" &&
-            (edge.source === actor || recipients.includes(edge.source)),
-        )
-      : [];
+    // 人物への新規の状態案と手当て後の状態案は、判定資料に使い、GMが認めた操作で置き換える（ADR-130）。
+    const proposedStates =
+      input.checkStateDescription || input.treatmentTargetId
+        ? changes.edges.filter(
+            (edge) =>
+              edge.kind === "status" &&
+              edge.role === "content" &&
+              (edge.source === actor || recipients.includes(edge.source)),
+          )
+        : [];
     const stateTargets = proposedStates.length
       ? proposedStates.map((edge) => edge.source)
       : undefined;
@@ -16118,7 +16119,7 @@ export class BotPlay {
                 !!skillDevelopment(actor, input.operations),
               referenced: [...parties, ...refs],
               endStateTargets: input.endStateTargets,
-              previousState,
+              previousState: stateTargets ? undefined : previousState,
               checkStateDescription: input.checkStateDescription,
               stateTargets,
             },
