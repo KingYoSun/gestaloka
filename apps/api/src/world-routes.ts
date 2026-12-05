@@ -292,6 +292,22 @@ export async function worldRoutes(
     async (request) => ({ id: await subject(request) }),
   );
   app.get(
+    "/sitemap.xml",
+    { schema: { hide: true } },
+    async (_request, reply) => {
+      const origin = process.env.ORY_APP_URL?.replace(/\/$/, "") ?? "";
+      const urls = (await service().stories.sitemap()).map(
+        (story) =>
+          `<url><loc>${origin}/stories/${story.id}</loc><lastmod>${story.updated_at.toISOString()}</lastmod></url>`,
+      );
+      return reply
+        .type("application/xml; charset=utf-8")
+        .send(
+          `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${origin}/stories</loc></url>${urls.join("")}</urlset>`,
+        );
+    },
+  );
+  app.get(
     "/api/stories",
     {
       schema: {
