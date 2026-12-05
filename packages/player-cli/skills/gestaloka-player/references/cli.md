@@ -116,6 +116,16 @@ gestaloka status [--scene <ID>] [--after <カーソル>] [--view <wait|joins|cac
 gestaloka home-set
 ```
 
+## base-configure
+
+本人が保管先に登録した場所と、その内側の場所への立ち入りの条件を設定する。--accessのinvitedは--allowの人物と登録者だけが入れる。--banの人物は入れない。--capacityはその場所に直接いられるプレイヤーとユニークNPCの数。--feeは外から入るたびに手持ちから引く系列品で、その場所に置かれる。--allowと--banは指定した一覧に置き換わり、空文字で空になる。登録者は条件を受けない。現地にいなくても設定でき、手番や通常枠、SPを使わない。変更する項目を省くと今の条件のまま。
+
+```text
+gestaloka base-configure --place <場所ID> [--access <open|invited>] [--capacity <人数|none>] [--fee <系列品のID|none> --fee-count <個数>] [--allow <人物ID,...>] [--ban <人物ID,...>]
+```
+
+実行例 `gestaloka base-configure --place @12ab34cd --access invited --allow @56ef78ab`
+
 ## result
 
 本人のプレイ履歴と終了結果をまとめて読む。以前のプレイは--sceneに履歴IDを指定する。

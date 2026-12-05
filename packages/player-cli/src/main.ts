@@ -718,9 +718,10 @@ async function run() {
     "from",
     "vehicle-after",
     "passenger-after",
+    "fee",
   ] as const)
     if (values[key]) values[key] = references.expand(values[key]!);
-  for (const key of ["participants", "to"] as const)
+  for (const key of ["participants", "to", "allow", "ban"] as const)
     if (values[key])
       values[key] = values[key]!.split(",")
         .map((id) => references!.expand(id.trim()))
@@ -1431,6 +1432,32 @@ async function run() {
             : {}),
           ...(command === "draw-configure"
             ? { description: values.description }
+            : {}),
+          ...(command === "base-configure"
+            ? {
+                placeId: values.place,
+                access: values.access,
+                ...(values.capacity !== undefined && {
+                  capacity:
+                    values.capacity === "none" ? null : Number(values.capacity),
+                }),
+                ...(values.fee !== undefined && {
+                  fee:
+                    values.fee === "none"
+                      ? null
+                      : {
+                          itemId: values.fee,
+                          count: Number(values["fee-count"]),
+                        },
+                }),
+                ...Object.fromEntries(
+                  (["allow", "ban"] as const).flatMap((key) =>
+                    values[key] === undefined
+                      ? []
+                      : [[key, values[key]!.split(",").filter(Boolean)]],
+                  ),
+                ),
+              }
             : {}),
           ...(command === "draw"
             ? {

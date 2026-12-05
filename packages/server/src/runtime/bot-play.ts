@@ -157,6 +157,12 @@ import {
   locationRecords,
 } from "../world/locations.js";
 import { readPlaceSeries, recordPlaceSeries } from "../world/place-series.js";
+import {
+  configureBase,
+  feeMoves,
+  feeNotices,
+  type BaseFee,
+} from "./base-policy.js";
 import { isNonCombatPlace, type CombatPolicy } from "../world/noncombat.js";
 import { canonical, parseOutput, stablePrefix } from "../llm/prompt.js";
 import { changeScope, matchesChangeScope } from "../world/change-scope.js";
@@ -882,6 +888,7 @@ type Plan = {
   vehicleResult?: Record<string, unknown>;
   vehicleUnchanged?: true;
   boardings?: Boarding[];
+  baseFees?: BaseFee[];
 };
 type CreationHistoryWrite = CreationAttempt & {
   key: string;
@@ -12794,8 +12801,7 @@ export class BotPlay {
         ...receipt.changes.nodes,
         ...receipt.changes.revisions,
       ]) {
-        if (node.kind !== "script" || node.type === "draw-source" || node.spawn)
-          continue;
+        if (node.kind !== "script" || node.type || node.spawn) continue;
         const links = receipt.changes.revisions.includes(node)
           ? await context.relations(node.id, "status", "in", latest)
           : receipt.changes.edges.filter((e) => e.target === node.id);
@@ -13433,14 +13439,16 @@ export class BotPlay {
     configuringDraw = false,
   ) {
     const guardDraw = (node: Awaited<ReturnType<WorldContext["node"]>>) => {
-      if (
-        !configuringDraw &&
-        node?.kind === "script" &&
-        node.type === "draw-source"
-      )
+      if (node?.kind !== "script") return;
+      if (!configuringDraw && node.type === "draw-source")
         reject(
           "DRAW_CONFIGURATION_REQUIRED",
           "抽選器の設定にはdraw-configureを使用してください",
+        );
+      if (node.type === "base-policy")
+        reject(
+          "BASE_CONFIGURATION_REQUIRED",
+          "拠点の条件の設定にはbase-configureを使用してください",
         );
     };
     for (const node of changes.nodes)
@@ -14923,7 +14931,8 @@ export class BotPlay {
       fatal: string[] = [],
       locates: Locate[] | undefined;
     let mixedMoves: Locate[] | undefined;
-    const boardings: Boarding[] = [];
+    const boardings: Boarding[] = [],
+      baseFees: BaseFee[] = [];
     let statusReview: StatusReview | undefined;
     let previousState: string | undefined;
     let spUseProhibitionGrants: Plan["spUseProhibitionGrants"];
@@ -15161,6 +15170,7 @@ export class BotPlay {
           externalEffect = true;
         if (op.type === "locate") {
           const location = await checkLocation(db, world, context, actor, op);
+          baseFees.push(...(location.fees ?? []));
           await this.#requirePassable(context, actor, op);
           if (location.travel)
             await this.#requireVehicleMovable(
@@ -15396,6 +15406,7 @@ export class BotPlay {
           [
             ...deployments.values(),
             ...plannedOps.filter((op) => !supplied.has(op)),
+            ...feeMoves(baseFees),
           ],
           moveDestinations,
         );
@@ -16062,6 +16073,7 @@ export class BotPlay {
         ...adjudicated,
         ...(policy && { combatPolicy: policy.combat.combat_mode }),
         items: await this.#itemOutcomes(context, input, changes),
+        ...(baseFees.length && { baseFees }),
       };
     }
     // 人物への新規の状態案と手当て後の状態案は、判定資料に使い、GMが認めた操作で置き換える（ADR-130）。
@@ -16457,6 +16469,7 @@ export class BotPlay {
       ...(locates ? { locates } : {}),
       ...(mixedMoves?.length ? { mixedMoves } : {}),
       ...(boardings.length ? { boardings } : {}),
+      ...(baseFees.length && { baseFees }),
       ...(vehicleResult ? { vehicleResult } : {}),
       ...(fatal.length ? { fatal } : {}),
       spUseProhibitionGrants,
@@ -17257,12 +17270,14 @@ export class BotPlay {
       | "experienceReferences"
       | "items"
       | "recipients"
+      | "baseFees"
     > & { directScope: DirectChangeScope },
     fixed?: string[],
     staying: string[] = [],
     beforeWrite?: () => Promise<void>,
   ) {
     let scope = plan.directScope;
+    const fees = [...(plan.baseFees ?? [])];
     if (ops.length) {
       const prior = await this.store.receipt(graph, request);
       if (prior) return prior;
@@ -17304,13 +17319,22 @@ export class BotPlay {
         )
           continue;
         await plan.context.assertMovable(c.npc_id);
-        const { travel } = await checkLocation(
-          db,
-          world,
-          plan.context,
-          c.actor_id,
-          next,
-        );
+        let location;
+        try {
+          location = await checkLocation(
+            db,
+            world,
+            plan.context,
+            c.actor_id,
+            next,
+          );
+        } catch (error) {
+          // 拠点の条件を満たせない同行者は追従せず、その場に残る（ADR-143）。
+          if (error instanceof AccessError && error.code.startsWith("BASE_"))
+            continue;
+          throw error;
+        }
+        const { travel } = location;
         // 損傷で動けない乗り物は追従せず、その場に残る。
         if (
           travel &&
@@ -17324,13 +17348,14 @@ export class BotPlay {
         )
           continue;
         follows.push(next);
+        fees.push(...(location.fees ?? []));
       }
       plan.at = await this.#append(
         plan.context,
         request + ":follow",
         plan.at,
         plan.changes,
-        follows,
+        [...follows, ...feeMoves(fees.slice(plan.baseFees?.length ?? 0))],
       );
       if (follows.length) scope = directChangeScope(plan.changes);
     }
@@ -17365,6 +17390,14 @@ export class BotPlay {
       scope = directChangeScope(changes);
     }
     const receipt = await this.#commit(graph, request, plan, scope, fixed);
+    for (const notice of await feeNotices(plan.context, request, fees))
+      await this.tools.playerNotice(
+        db,
+        world,
+        notice.actorId,
+        notice.id,
+        notice.text,
+      );
     await recordNeedPlaces(
       db,
       this.store.context(graph),
@@ -19700,6 +19733,21 @@ export class BotPlay {
         await db.query("COMMIT");
         return result;
       };
+      if (input.command === "base-configure") {
+        const { at } = await this.world(world, db);
+        const base = await configureBase(
+          this.store,
+          this.store.context(w.id),
+          actor,
+          input,
+          at,
+        );
+        return await finish({
+          command: input.command,
+          base,
+          message: `「${base.name}」の拠点の条件を設定しました`,
+        });
+      }
       if (input.command === "home-set") {
         const { at } = await this.world(world, db);
         const home = await setRespawnHome(

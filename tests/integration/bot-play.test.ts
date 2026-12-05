@@ -24800,14 +24800,18 @@ test("新しい場所は接続元を指定して申請し、ダイスの成否�
     });
     expect(await routes()).toEqual([]);
     // 接続元の一部として探索された場所は、接続元を材料にする判定へ一緒に渡る。
-    f.calls.mockImplementationOnce(async (id, _role, messages) =>
-      answer(id, {
+    // 一部かどうかは、接続元の記録にあるかを問わず、内側の区画かで問う（ADR-143）。
+    f.calls.mockImplementationOnce(async (id, _role, messages) => {
+      expect(String(messages[0]!.content)).toContain(
+        "接続元の内側にある物や区画",
+      );
+      return answer(id, {
         sides: 6,
         thresholdBasis: "接続元の敷地内を歩いて確かめられる。",
         successThrough: 18,
         ops: exploredOps(messages, { partOf: true }),
-      }),
-    );
+      });
+    });
     const part = (
       await f.send(0, {
         command: "explore",
@@ -26117,6 +26121,9 @@ test("現在地をHomeに設定すると、手番とSPを消費せず、死亡�
   expect(f.calls).not.toHaveBeenCalled();
 
   await f.move(1, f.place);
+  // リスポーンでは拠点の条件を確かめない（ADR-143）。
+  await registerStorage(f, f.actors[0]!, f.far);
+  await f.send(0, { command: "base-configure", placeId: f.far, ban: [target] });
   await f.send(1, { command: "contact", targetId: f.actors[0] });
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, { ...sure, fatal: [target] }),
@@ -26225,6 +26232,169 @@ test("他者が保管先に登録した場所のHomeは、登録者が承認し�
     name: "離れた場所",
   });
   expect(f.calls).not.toHaveBeenCalled();
+});
+
+test("拠点の条件は登録者だけがbase-configureで決め、外から木へ入る移動で境界ごとに確かめる", async () => {
+  const f = await fixture(2);
+  const [owner, guest] = f.actors as [string, string];
+  const context = () => f.store.context(f.graph);
+  const room = randomUUID(),
+    dog = randomUUID(),
+    series = randomUUID(),
+    purse = randomUUID(),
+    sample = randomUUID();
+  const changes: Change = {
+    nodes: [
+      { id: room, kind: "existence", text: "奥の部屋" },
+      { id: dog, kind: "existence", text: "野良犬" },
+      {
+        id: purse,
+        kind: "existence",
+        text: "銅貨",
+        count: 5,
+        seriesId: series,
+      },
+      {
+        id: sample,
+        kind: "existence",
+        text: "銅貨",
+        count: 1,
+        seriesId: series,
+      },
+    ],
+    edges: [
+      [guest, purse],
+      [owner, sample],
+    ].map(([source, target]) => ({
+      id: randomUUID(),
+      kind: "has" as const,
+      source: source!,
+      target: target!,
+      period: { from: 0 },
+    })),
+    revisions: [],
+    endEdges: [],
+  };
+  mark(changes, room, "離れた場所の一部", [{ id: f.far, text: "part-of" }]);
+  await f.store.commit(await f.store.claim(f.graph, randomUUID()), context(), {
+    commitId: randomUUID(),
+    at: 0,
+    management: {
+      editorId: f.admin.id,
+      reason: "拠点の試験",
+      requestHash: "0".repeat(64),
+    },
+    changes,
+  });
+  await f.apply([
+    { type: "locate", subjectId: dog, text: "離れた場所", aboutIds: [f.far] },
+  ]);
+  await registerStorage(f, owner, f.far);
+  const configure = (input: Record<string, unknown>, placeId = f.far) =>
+    f.send(0, { command: "base-configure", placeId, ...input });
+  const enter = async (place: string, requestId = randomUUID()) => {
+    await giveTurn(f, 1);
+    return f.send(1, { ...locate(guest, place), requestId });
+  };
+  const at = () => directPlaces(context(), guest);
+  const coins = async (holder: string) => {
+    let total = 0;
+    for (const edge of await context().relations(
+      holder,
+      "has",
+      "out",
+      Date.now(),
+    )) {
+      const node = await context().node(edge.target);
+      if (node?.kind === "existence" && node.seriesId === series)
+        total += node.count ?? 1;
+    }
+    return total;
+  };
+  const notices = async (i: number) =>
+    (await access.notices(f.people[i]!.id, f.world, f.actors[i])).notices.map(
+      (notice) => notice.text,
+    );
+
+  // 設定できるのは登録者だけで、手番・通常枠・SPを使わない。
+  await expect(
+    f.send(1, { command: "base-configure", placeId: f.far, access: "invited" }),
+  ).rejects.toMatchObject({ code: "BASE_REGISTRANT_REQUIRED" });
+  const before = await f.status(0);
+  expect(await configure({ ban: [guest] })).toMatchObject({
+    base: {
+      placeId: f.far,
+      access: "open",
+      allow: [],
+      ban: [{ actorId: guest, name: "人物1" }],
+    },
+  });
+  expect(await f.status(0)).toMatchObject({
+    sessionId: before.sessionId,
+    turn: before.turn,
+    callsUsed: before.callsUsed,
+    dailySp: before.dailySp,
+  });
+  expect(f.calls).not.toHaveBeenCalled();
+
+  // 出禁は、外から内側の部屋へ入るときにも効く。
+  for (const place of [f.far, room])
+    await expect(enter(place)).rejects.toMatchObject({ code: "BASE_BANNED" });
+  // 「許可した人だけ」では、許可されていない人物は入れない。
+  await configure({ ban: [], access: "invited" });
+  await expect(enter(f.far)).rejects.toMatchObject({
+    code: "BASE_INVITED_ONLY",
+  });
+  // 定員はその場所に直接いるプレイヤーとユニークNPCを数え、出現個体は数えない。登録者は免除する。
+  await configure({
+    allow: [guest],
+    capacity: 1,
+    fee: { itemId: sample, count: 6 },
+  });
+  await f.move(0, f.far);
+  await expect(enter(f.far)).rejects.toMatchObject({ code: "BASE_FULL" });
+  await f.move(0, f.place);
+  // 入場料が足りなければ断り、必要な品と個数を示す。
+  await expect(enter(room)).rejects.toMatchObject({
+    code: "BASE_FEE_SHORT",
+    message: expect.stringContaining("銅貨×6"),
+  });
+  expect(await at()).toEqual([f.place]);
+  expect(await coins(guest)).toBe(5);
+
+  // 外から内側の部屋へ入るときは、外側と部屋の両方の条件を確かめる。
+  await registerStorage(f, owner, room);
+  await configure({ access: "invited" }, room);
+  await configure({ fee: { itemId: sample, count: 2 } });
+  await expect(enter(room)).rejects.toMatchObject({
+    code: "BASE_INVITED_ONLY",
+    message: expect.stringContaining("奥の部屋"),
+  });
+  await configure({ allow: [guest] }, room);
+
+  // 入場料は払った本人から外側の場所へ移り、再送では二重に引かない。
+  const requestId = randomUUID();
+  await enter(room, requestId);
+  await f.send(1, { ...locate(guest, room), requestId });
+  expect(await at()).toEqual([room]);
+  expect(await coins(guest)).toBe(3);
+  expect(await coins(f.far)).toBe(2);
+  expect(
+    (await notices(1)).filter((text) =>
+      text.includes("入場料「銅貨×2」を払いました"),
+    ),
+  ).toHaveLength(1);
+  expect(
+    (await notices(0)).filter((text) =>
+      text.includes("人物1が「離れた場所」に入り、入場料「銅貨×2」"),
+    ),
+  ).toHaveLength(1);
+
+  // 木の内側どうしの移動では、外側の条件を確かめず、入場料も引かない。
+  await configure({ ban: [guest] });
+  await enter(f.far);
+  expect(await at()).toEqual([f.far]);
+  expect(await coins(guest)).toBe(3);
 });
 
 test("他者が保管先に登録した場所で昇格したNPCは、登録者の承認後にその場所をホームにする", async () => {
