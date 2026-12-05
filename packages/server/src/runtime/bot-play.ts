@@ -13729,14 +13729,19 @@ export class BotPlay {
       const ended = await Promise.all(
         changes.endEdges.map((id) => context.edge(id)),
       );
+      // 下書きは終える関係を反映しないので、確定後に残る関係だけで照合する。
       for (const binding of bindingScripts([
         ...changes.edges,
         ...ended.filter((e) => e !== undefined),
       ]))
-        validateBindings(binding.kind, binding.id, [
-          ...(await draft.relations(binding.id, binding.kind, "in", latest)),
-          ...(await draft.relations(binding.id, binding.kind, "out", latest)),
-        ]);
+        validateBindings(
+          binding.kind,
+          binding.id,
+          [
+            ...(await draft.relations(binding.id, binding.kind, "in", latest)),
+            ...(await draft.relations(binding.id, binding.kind, "out", latest)),
+          ].filter((edge) => !changes.endEdges.includes(edge.id)),
+        );
     } catch (error) {
       if (error instanceof AccessError) throw error;
       reject("CONNECTION_REJECTED", (error as Error).message);
