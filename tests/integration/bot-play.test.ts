@@ -13077,12 +13077,9 @@ test.each([
     ).toEqual(
       states.map((state) => ({
         text: state.text,
+        // GMの30分は、6時間未満へ縮める写し方で28分になる。申請者の指定はそのまま。
         minutes:
-          kind === "申請者の期限"
-            ? 5
-            : "minutes" in state
-              ? state.minutes
-              : undefined,
+          kind === "申請者の期限" ? 5 : "minutes" in state ? 28 : undefined,
         release: state.release,
         origin: { requestId, actorId: actor },
         mark: undefined,
@@ -13426,7 +13423,8 @@ test.each([false, true])(
       mark: treated.text,
     }).toEqual({
       text: replacementState.text,
-      minutes: replacementState.minutes,
+      // GMの3日（4320分）は6時間未満へ縮み、333分になる。
+      minutes: 333,
       release: replacementState.release,
       mark: undefined,
     });
@@ -13542,8 +13540,85 @@ test("他人への手当てで残る状態を受領前に読み、承認した�
       ?.text,
     minutes: (treated.period.until! - treated.period.from) / 60000,
     release: treated.release,
-  }).toEqual({ text: after, minutes: 60, release });
+  }).toEqual({ text: after, minutes: 52, release });
 });
+
+test.each([
+  ["GMが長い期限を付けた", { minutes: 4320 }],
+  ["GMが期限を省いた", {}],
+] as const)(
+  "手当て後に残る状態の期限は、手当て前の残りの半分までにする（%s）",
+  async (_kind, duration) => {
+    const f = await fixture(1);
+    const actor = f.actors[0]!;
+    const script = randomUUID(),
+      stateId = randomUUID();
+    // 試験の世界は時刻0から始まる。手当て前の傷は残り120分。
+    const until = 120 * 60000;
+    await f.store.commit(
+      await f.store.claim(f.graph, randomUUID()),
+      f.store.context(f.graph),
+      {
+        commitId: randomUUID(),
+        at: 0,
+        changes: {
+          nodes: [
+            { id: script, kind: "script", text: "腕に深い切り傷がある。" },
+          ],
+          revisions: [],
+          endEdges: [],
+          edges: [
+            {
+              id: stateId,
+              kind: "status",
+              role: "content",
+              text: "judged",
+              source: actor,
+              target: script,
+              period: { from: 0, until },
+            },
+          ],
+        },
+      },
+    );
+    f.calls.mockImplementationOnce(async (id) =>
+      answer(id, {
+        ...sure,
+        ops: [
+          {
+            op: "describe",
+            target: actor,
+            text: "腕に深い切り傷があり、布で覆われている。",
+            ...duration,
+          },
+        ],
+      }),
+    );
+    const requestId = randomUUID();
+    await f.send(0, {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "state",
+        targetId: actor,
+        stateId,
+        text: "傷を洗って布で覆う",
+        description: "傷が布で覆われている",
+      },
+    });
+    const treated = (await f.store.receipt(
+      f.graph,
+      requestId,
+    ))!.changes.edges.find(
+      (edge) => edge.stateOrigin?.requestId === requestId,
+    )!;
+    expect(treated.period.until).toBe(
+      treated.period.from + Math.floor((until - treated.period.from) / 2),
+    );
+  },
+);
 
 test("場所の状態の置き換えは、置き換え前の本文を渡してGMに改訂させ、指定した状態を終える", async () => {
   const f = await fixture(1);
@@ -19291,7 +19366,7 @@ test("出現個体への作用で残った状態を同席中に調べられ、�
     (edge) => edge.text === "judged",
   );
   expect(pushed).toHaveLength(1);
-  expect(pushed[0]!.period.until! - pushed[0]!.period.from).toBe(30 * 60000);
+  expect(pushed[0]!.period.until! - pushed[0]!.period.from).toBe(28 * 60000);
   expect((await ctx().node(pushed[0]!.target))?.text).toBe("背中が濡れている");
 
   // 状態が残って存在ノードを持つ個体も昇格でき、状態は引き継がれる。
@@ -27908,7 +27983,7 @@ test("成立の条件を付けた状態は、条件の関係ができた後に�
   );
   await Promise.all([patrol(), patrol()]);
   expect(await f.store.readyReservations(first)).toEqual([]);
-  // 予約した状態は成立した時点から、GMが決めた長さだけ続く。
+  // 予約した状態は成立した時点から、GMが決めた長さだけ続く。GMの30分は28分に縮める（ADR-147）。
   const periods = (
     await f.store.driver.executeQuery(
       "MATCH (:WorldNode {worldId:$w,id:$a})-[r:status]->(t:WorldNode) RETURN r.data AS r, t.data AS t",
@@ -27919,7 +27994,7 @@ test("成立の条件を付けた状態は、条件の関係ができた後に�
       ? [JSON.parse(row.get("r")).period]
       : [],
   );
-  expect(periods).toEqual([{ from: 3600000, until: 3600000 + 30 * 60000 }]);
+  expect(periods).toEqual([{ from: 3600000, until: 3600000 + 28 * 60000 }]);
   // 申請した時に条件が成り立っていれば、そのまま成立する。
   judge();
   const second = randomUUID();
@@ -34477,7 +34552,8 @@ test("失敗した判定はファンブルを一度だけ振り、本人に残�
   const [wound] = await states(0);
   expect(await states(0)).toHaveLength(1);
   expect(wound).toMatchObject({ text: cut.text });
-  expect(wound!.period.until! - wound!.period.from).toBe(3600000);
+  // GMの60分は、6時間未満へ縮める写し方で52分になる。
+  expect(wound!.period.until! - wound!.period.from).toBe(52 * 60000);
   // 2回目の出目が範囲を超えれば残らない。成功した判定では2回目を振らない。
   const missed = craft(),
     die = derivedId(`${missed.requestId}:creation`);

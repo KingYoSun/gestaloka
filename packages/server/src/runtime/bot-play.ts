@@ -305,6 +305,7 @@ import {
   opsPrompt,
   scopeOps,
   stateOps,
+  stateUntil,
   type OpScope,
   type SavedOp,
 } from "./gm-ops.js";
@@ -1677,7 +1678,10 @@ function addState(
     text: judged,
     source: person,
     target: state,
-    period: { from: at, ...(minutes ? { until: at + minutes * 60000 } : {}) },
+    period: {
+      from: at,
+      ...(minutes ? { until: stateUntil(at, minutes) } : {}),
+    },
     ...(placeDescriptionOrigin ? { placeDescriptionOrigin } : {}),
     ...(commandRestrictions === undefined ? {} : { commandRestrictions }),
     ...(release ? { release } : {}),
@@ -5238,7 +5242,7 @@ export class BotPlay {
             : { commandRestrictions: effectRestrictions }),
           ...(effectRelease ? { release: effectRelease } : {}),
         },
-        effectMinutes ? at + effectMinutes * 60000 : undefined,
+        effectMinutes ? stateUntil(at, effectMinutes) : undefined,
       );
       if (effectCondition) {
         const subjects = new Set<string>();
@@ -16452,6 +16456,10 @@ export class BotPlay {
       // ダイスを振らずに確定した応答は、操作だけを持つ。
       const judged = dice.setting ?? dice;
       const given = judged.ops?.length;
+      // 手当てで終える状態の期限。手当て後に残る状態は、その残りの半分までにする（ADR-147）。
+      const treatedUntil = input.treatmentTargetId
+        ? (await context.edge(changes.endEdges[0]!))?.period.until
+        : undefined;
       at = await this.#applyOps(
         world,
         context,
@@ -16488,6 +16496,12 @@ export class BotPlay {
         if (replaced.period.until !== undefined)
           state.period.until =
             state.period.from + replaced.period.until - replaced.period.from;
+        if (treatedUntil !== undefined)
+          state.period.until = Math.min(
+            state.period.until ?? Infinity,
+            state.period.from +
+              Math.floor((treatedUntil - state.period.from) / 2),
+          );
       }
       if (judged.ops?.length !== given)
         await this.pool.query(
