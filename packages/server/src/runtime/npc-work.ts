@@ -21,11 +21,13 @@ import {
   type OrderProductionEvidence,
 } from "./npc-task-result.js";
 
+type JsonSchema = z.core.JSONSchema.JSONSchema;
+
 // モデルへ示す形。書式の正規表現とサーバーが設定する項目は、応答の検証だけが使う。
 export function promptSchema(
   type: z.ZodType,
   serverSet: string[] = [],
-): unknown {
+): JsonSchema {
   const trim = (value: unknown): unknown =>
     Array.isArray(value)
       ? value.map(trim)
@@ -47,7 +49,83 @@ export function promptSchema(
             ),
           )
         : value;
-  return trim(z.toJSONSchema(type));
+  return trim(z.toJSONSchema(type)) as JsonSchema;
+}
+
+// JSON Schemaの子定義だけをたどり、propertiesの辞書、既定値、説明は置き換えない。
+function commandSubschemas(
+  schema: JsonSchema,
+  visit: (child: JsonSchema) => JsonSchema,
+): JsonSchema {
+  const result = { ...schema };
+  if (schema.properties)
+    result.properties = Object.fromEntries(
+      Object.entries(schema.properties).map(([key, child]) => [
+        key,
+        typeof child === "boolean" ? child : visit(child),
+      ]),
+    );
+  if (
+    schema.items &&
+    typeof schema.items === "object" &&
+    !Array.isArray(schema.items)
+  )
+    result.items = visit(schema.items);
+  for (const key of ["anyOf", "oneOf", "allOf"] as const)
+    if (schema[key]) result[key] = schema[key].map(visit);
+  return result;
+}
+
+// 同じ定義を一つにまとめる。NPCが返した操作の検証には元のZod定義を使う。
+export function compactCommandSchema(schema: JsonSchema): JsonSchema {
+  if (schema.$defs) return schema;
+  const definitions: Record<string, JsonSchema> = {};
+  let root = schema;
+  for (;;) {
+    const key = (Object.keys(definitions).length + 1).toString(36);
+    const reference = { $ref: `#/$defs/${key}` };
+    const referenceSize = JSON.stringify(reference).length;
+    const candidates = new Map<string, { schema: JsonSchema; count: number }>();
+    const collect = (child: JsonSchema) => {
+      const text = JSON.stringify(child);
+      if (!child.$ref && text.length > referenceSize + 2) {
+        const candidate = candidates.get(text);
+        if (candidate) candidate.count++;
+        else candidates.set(text, { schema: child, count: 1 });
+      }
+      commandSubschemas(child, collect);
+      return child;
+    };
+    commandSubschemas(root, collect);
+    for (const definition of Object.values(definitions))
+      commandSubschemas(definition, collect);
+
+    let best: { text: string; schema: JsonSchema } | undefined;
+    let saved = 7;
+    for (const [text, candidate] of candidates) {
+      const gain =
+        candidate.count * (text.length - referenceSize) -
+        (text.length + key.length + 4);
+      if (gain > saved) {
+        best = { text, schema: candidate.schema };
+        saved = gain;
+      }
+    }
+    if (!best)
+      return Object.keys(definitions).length
+        ? { ...root, $defs: definitions }
+        : root;
+
+    const text = best.text;
+    const replace = (child: JsonSchema): JsonSchema =>
+      JSON.stringify(child) === text
+        ? reference
+        : commandSubschemas(child, replace);
+    root = commandSubschemas(root, replace);
+    for (const [name, definition] of Object.entries(definitions))
+      definitions[name] = commandSubschemas(definition, replace);
+    definitions[key] = best.schema;
+  }
 }
 
 const query = PlaySearch;

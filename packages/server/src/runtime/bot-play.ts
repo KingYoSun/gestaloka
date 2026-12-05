@@ -23,6 +23,7 @@ import {
   type NpcWork,
 } from "./npc-orchestrator.js";
 import {
+  compactCommandSchema,
   npcOperations,
   promptSchema,
   orderStatus,
@@ -3865,7 +3866,9 @@ export class BotPlay {
               (taskStatements.length
                 ? "選択中の用件の次の作業に必要な条件や訂正を今回聞いたら、答える場合も調べる場合も、同じ応答の work.remember.heard に [{ref, text}] を添える。ref は taskStatements から選び、text には相手が示した条件を具体的に書く。引き継ぐ tasks.selected.heard の項目は表示順の番号（1から）を keep に入れ、訂正された項目は外す。挨拶、別件、既知の内容の復唱では追記しない。"
                 : ""),
-            commandSchema: promptSchema(commands, ["requestId", "expectedSp"]),
+            commandSchema: compactCommandSchema(
+              promptSchema(commands, ["requestId", "expectedSp"]),
+            ),
           };
           const fixedText = JSON.stringify(fixed);
           // 接触候補のIDより前の操作定義は、別の人物の単独手番でも共用できる。
@@ -4064,6 +4067,10 @@ export class BotPlay {
                   reusedInput: turnInput.reusedInput,
                 }),
                 ...memoReceiptCatalog,
+                ...(fixed.commandSchema.$defs && {
+                  commandSchemaReadme:
+                    "commandSchemaの$refは、同じcommandSchema内の$defsを参照します。",
+                }),
               }),
             },
           ] as const;
