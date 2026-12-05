@@ -3,33 +3,71 @@ import type pg from "pg";
 type Db = Pick<pg.Pool, "query">;
 
 export function compactMemoReceipts<
-  Memo extends { relatedReceipts?: readonly { applicationId: string }[] },
+  Memo extends {
+    共有当時の記録?: { "当時のメモ本文（引用）": string };
+    relatedReceipts?: readonly {
+      applicationId: string;
+      text?: string | undefined;
+      preview?: readonly string[] | undefined;
+    }[];
+  },
 >(memos: Memo[]) {
-  const memoReceiptEvidence: NonNullable<Memo["relatedReceipts"]>[number][] =
-    [];
+  type Receipt = NonNullable<Memo["relatedReceipts"]>[number];
+  const memoNumbers = new Map<string, number>();
+  for (const [i, memo] of memos.entries()) {
+    const text = memo.共有当時の記録?.["当時のメモ本文（引用）"];
+    if (text && text.length >= 140 && !memoNumbers.has(text))
+      memoNumbers.set(text, i + 1);
+  }
+  let textReferences = 0;
+  const reference = (text: string) => {
+    const memoText = memoNumbers.get(text);
+    if (memoText === undefined) return text;
+    textReferences++;
+    return { memoText };
+  };
+  const project = (receipt: Receipt) => ({
+    ...receipt,
+    ...(typeof receipt.text === "string" && { text: reference(receipt.text) }),
+    ...(receipt.preview && { preview: receipt.preview.map(reference) }),
+  });
+  const memoReceiptEvidence: ReturnType<typeof project>[] = [];
   const numbers = new Map<string, number>();
   let occurrences = 0;
-  const linkedMemos = memos.map((memo) => {
-    if (!memo.relatedReceipts?.length) return memo;
-    const relatedReceipts = memo.relatedReceipts.map((receipt) => {
+  const memoReceipts = memos.map((memo) =>
+    memo.relatedReceipts?.map((receipt) => {
       occurrences++;
       const key = JSON.stringify(receipt);
       const number = numbers.get(key);
       if (number !== undefined) return number;
-      const next = memoReceiptEvidence.push(receipt);
+      const next = memoReceiptEvidence.push(project(receipt));
       numbers.set(key, next);
       return next;
-    });
-    return { ...memo, relatedReceipts };
-  });
-  return occurrences > memoReceiptEvidence.length
-    ? {
-        memos: linkedMemos,
-        memoReceiptEvidence,
-        memoReceiptReadme:
-          "メモのrelatedReceiptsの番号は、memoReceiptEvidence内の同じ番号（1始まり）の確定済みの決着を指す。",
-      }
-    : { memos };
+    }),
+  );
+  const shared = occurrences > memoReceiptEvidence.length;
+  if (!shared && !textReferences) return { memos };
+  return {
+    memos: memos.map((memo, i) => {
+      const refs = memoReceipts[i];
+      if (!refs?.length) return memo;
+      return {
+        ...memo,
+        relatedReceipts: shared
+          ? refs
+          : refs.map((number) => memoReceiptEvidence[number - 1]!),
+      };
+    }),
+    ...(shared && {
+      memoReceiptEvidence,
+      memoReceiptReadme:
+        "メモのrelatedReceiptsの番号は、memoReceiptEvidence内の同じ番号（1始まり）の確定済みの決着を指す。",
+    }),
+    ...(textReferences > 0 && {
+      memoTextReadme:
+        "受領結果のtext・previewの {memoText:番号} は、memosの表示順（1始まり）の「共有当時の記録」にある「当時のメモ本文（引用）」と同じ本文です。",
+    }),
+  };
 }
 
 // 本文の断片から申請IDを引く。決着は本人に届いた受領記録を読み直す。

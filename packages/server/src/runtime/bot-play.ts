@@ -1257,9 +1257,11 @@ const omit = (value: Record<string, unknown>, keys: string[]) =>
 // 実行記録の結果から、今の手番の状態と重なる項目を外す。1件は1手番の字数の上限まで。
 const recentResult = (result: Record<string, unknown>, status: object) => {
   const shown = omit(result, Object.keys(status));
-  return JSON.stringify(shown).length > turnTextLimit
-    ? { truncated: true }
-    : shown;
+  if (JSON.stringify(shown).length > turnTextLimit) return { truncated: true };
+  delete shown.commitId;
+  if (Array.isArray(shown.instantNpcs) && !shown.instantNpcs.length)
+    delete shown.instantNpcs;
+  return shown;
 };
 const compactRecord = (record: unknown, forJudgment = false) => {
   const { payload, ...row } = record as { payload?: Record<string, unknown> };
@@ -3936,14 +3938,16 @@ export class BotPlay {
                         query: pending.query,
                       },
                       readResult,
-                      ...(recovery && { nearby }),
+                      ...(recovery && {
+                        nearby: { material: nearby.material },
+                      }),
                       reportRecords: reportRecords.length
                         ? reportRecords.map((text, index) => ({
                             number: index + 1,
                             text,
                           }))
                         : undefined,
-                      self,
+                      self: { material: self.material },
                       people: status.characters,
                       history: shownHistory,
                       status,
@@ -3951,7 +3955,7 @@ export class BotPlay {
                     }
                   : {
                       actorId: npc.actor_id,
-                      self,
+                      self: { material: self.material },
                       nearby: { material: nearby.material },
                       history: shownHistory,
                       origin: origin && recentEntries(origin, true),
