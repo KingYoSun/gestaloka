@@ -106,7 +106,14 @@ ${frontend(
   `
   redir /docs /docs/ 308
   redir /llms.txt /docs/llms.txt 308
-  handle /docs/ {
+  handle /robots.txt {
+    respond <<TXT
+      Sitemap: ${env.ORY_APP_URL}/docs/sitemap-index.xml
+      Sitemap: ${env.ORY_APP_URL}/sitemap.xml
+      TXT 200
+  }
+  @api_page path /docs/ /sitemap.xml
+  handle @api_page {
     reverse_proxy {app_api}:3000
   }
   handle /docs/* {
