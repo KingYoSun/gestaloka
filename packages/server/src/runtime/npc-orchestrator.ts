@@ -40,6 +40,8 @@ type OrderResult = {
   method?: string;
   itemId?: string;
   count?: number;
+  // 用意した品を本人の手元でなく、登録した保管先に置いた場合の置き場所。
+  holderId?: string;
   // 注文主が持つ品を充てた場合の、品の呼称と根拠にした注文主の発言。
   label?: string;
   confirmation?: OrderRequest;
@@ -63,7 +65,8 @@ export type OrderAction =
         terms: string;
       }[];
     }
-  | { kind: "production" | "receipt" }
+  | { kind: "production"; holderId?: string }
+  | { kind: "receipt" }
   | {
       kind: "settle";
       request: OrderRequest;
@@ -193,6 +196,7 @@ function orderResult(
   requestId: string,
   outcome: string,
   items: unknown,
+  holder = row.order_record?.production?.holderId ?? row.actor_id,
 ): OrderResult {
   const proof = row.proof;
   const item =
@@ -205,10 +209,10 @@ function orderResult(
               i.label === proof.label &&
               (i.count ?? 1) >= (proof.count ?? 1) &&
               i.holding?.toId ===
-                (stage === "production" ? row.actor_id : proof.toId) &&
+                (stage === "production" ? holder : proof.toId) &&
               (stage === "production"
                 ? i.holding.fromId === null
-                : i.holding.fromId === row.actor_id &&
+                : i.holding.fromId === holder &&
                   i.itemId === row.order_record?.production?.itemId),
           )
       : undefined;
@@ -216,6 +220,7 @@ function orderResult(
     requestId,
     outcome,
     ...(item && { itemId: item.itemId, count: item.count ?? 1 }),
+    ...(holder !== row.actor_id && { holderId: holder }),
   };
 }
 
@@ -1558,7 +1563,16 @@ export class NpcOrchestrator {
                 label: order.item.label,
                 confirmation: order.request,
               }
-            : orderResult(selected, stage, requestId, outcome, result.items);
+            : orderResult(
+                selected,
+                stage,
+                requestId,
+                outcome,
+                result.items,
+                ...(order.kind === "production" && order.holderId
+                  ? [order.holderId]
+                  : []),
+              );
         if (stage === "production") fact.method = change.note;
         selected.order_record[stage] = fact;
         await db.query(

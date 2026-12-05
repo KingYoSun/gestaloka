@@ -1249,6 +1249,28 @@ function playError(error: unknown) {
     );
   return error;
 }
+// 手持ちが持ち枠の3分の2に達したら、今いる場所にある空きのある自分の保管先を預け先に挙げる。
+async function stowTargets(
+  context: WorldContext,
+  actor: string,
+  material: unknown,
+) {
+  const { capacity, storages } = (
+    material as { belongings: Awaited<ReturnType<typeof readBelongings>> }
+  ).belongings;
+  if (!capacity || capacity.usedSlots * 3 < capacity.limitSlots * 2) return [];
+  const here = await directPlaces(context, actor);
+  const found = [];
+  for (const { id, label, capacity: room } of storages)
+    if (
+      room &&
+      room.usedSlots < room.limitSlots &&
+      (here.includes(id) ||
+        (await directPlaces(context, id)).some((p) => here.includes(p)))
+    )
+      found.push({ id, label });
+  return found;
+}
 // 判定へ渡す変更案から、処理した時刻で決まる関係の開始時刻を外す。同じ要求の再送を同じGM呼び出しにする。
 const undated = (changes: Change) => ({
   ...changes,
@@ -3603,6 +3625,7 @@ export class BotPlay {
                   ),
                 }
               : undefined,
+            await stowTargets(context, actor_id, self.material),
           );
           const last = recent[0];
           const observedTask =
@@ -11098,14 +11121,24 @@ export class BotPlay {
       if (!held) {
         if (!(await groundedAt(context, id, here))) return;
       } else {
-        if (!here.includes(held.source)) return;
+        const access = await context.storageAccess(held.source, actor);
+        if (access.registered && !access.allowed) return;
+        // 本人が使える保管先は、今いる場所にあれば中身を取り出さずに材料にできる。
+        if (
+          !here.includes(held.source) &&
+          !(
+            access.allowed &&
+            (await directPlaces(context, held.source)).some((p) =>
+              here.includes(p),
+            )
+          )
+        )
+          return;
         if (
           (await context.inventoryActors(context.worldId, [held.source, id]))
             .size
         )
           return;
-        const access = await context.storageAccess(held.source, actor);
-        if (access.registered && !access.allowed) return;
       }
       if ((await context.storageAccess(id, actor)).registered) return;
       const node = preview

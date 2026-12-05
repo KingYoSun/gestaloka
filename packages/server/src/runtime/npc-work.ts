@@ -173,6 +173,7 @@ const supplies = z.object({
   belongings: z.object({
     items: z.array(item),
     storages: z.array(z.object({ id: z.uuid(), items: z.array(item) })),
+    capacity: z.object({ usedSlots: z.int(), limitSlots: z.int() }).optional(),
   }),
 });
 const carried = z.object({
@@ -225,30 +226,37 @@ export function bindOrderStep(
   const matches: (Pick<Decision, "orderAction" | "task"> & { id: string })[] =
     [];
   const action = input.action;
+  const own = supplies.safeParse(self).data?.belongings;
   for (const row of rows) {
     const proof = row.proof;
     if (!row.order_record || row.state !== "ready" || proof?.kind !== "item")
       continue;
-    const made = row.order_record.production?.itemId;
+    const { itemId: made, holderId = row.actor_id } =
+      row.order_record.production ?? {};
+    // 注文の品は本人の手元か、本人が登録した保管先に作る。
+    const holders = [row.actor_id, ...(own?.storages ?? []).map((s) => s.id)];
+    let placed: string | undefined;
     const make =
       !made &&
       action.type === "generate" &&
       "plans" in action &&
       action.plans.find((plan) =>
-        planOperations(plan).some(
-          (o) =>
+        planOperations(plan).some((o) => {
+          const hit =
             o.type === "create" &&
-            o.holder === row.actor_id &&
+            holders.includes(o.holder) &&
             o.label === proof.label &&
-            (o.count ?? 1) >= (proof.count ?? 1),
-        ),
+            (o.count ?? 1) >= (proof.count ?? 1);
+          if (hit) placed = o.holder;
+          return hit;
+        }),
       );
     const handoff =
       action.type === "direct" &&
       action.operations.find(
         (o) =>
           o.type === "move" &&
-          o.from === row.actor_id &&
+          o.from === holderId &&
           o.to === proof.toId &&
           o.item === made,
       );
@@ -256,14 +264,20 @@ export function bindOrderStep(
     // An omitted move count means the whole stack. Bind that count to the
     // submitted move so the receipt proves how many left the NPC's hands.
     if (handoff && handoff.type === "move" && handoff.count === undefined) {
-      const held = supplies
-        .safeParse(self)
-        .data?.belongings.items.find((i) => i.id === handoff.item);
+      const held = [
+        ...(own?.items ?? []),
+        ...(own?.storages ?? []).flatMap((s) => s.items),
+      ].find((i) => i.id === handoff.item);
       if (held?.count !== undefined) handoff.count = held.count;
     }
     matches.push({
       id: row.id,
-      orderAction: { kind: make ? "production" : "receipt" },
+      orderAction: make
+        ? {
+            kind: "production",
+            ...(placed && placed !== row.actor_id && { holderId: placed }),
+          }
+        : { kind: "receipt" },
       task: orderProgress(
         row,
         make ? make.text : "注文の現物を引き渡す",
@@ -307,6 +321,7 @@ export function npcOperations(
     actorId: string;
     needs: { label: string; places: { id: string; name: string }[] }[];
   },
+  stowTo: { id: string; label: string }[] = [],
 ) {
   const operations = new Map<
     string,
@@ -415,6 +430,7 @@ export function npcOperations(
       method: string,
       materials: { id: string; count?: number | undefined }[] = [],
       waitMinutes?: number,
+      holder = orders!.actor,
     ) =>
       apply({
         type: "generate",
@@ -425,7 +441,7 @@ export function npcOperations(
             materials,
             operation: {
               type: "create",
-              holder: orders!.actor,
+              holder,
               label,
               basis: method,
               ...(count && { count }),
@@ -437,7 +453,7 @@ export function npcOperations(
     if (orders && inventory && unmade.length)
       add(
         "prepare_item",
-        "引き受けた注文の品を自分の手元に用意する。作るなら作り方、仕入れるなら仕入れ方をmethodに書く。用意できたかは判定で決まり、結果を見てから返事や次の操作を選べる。材料を使うなら手持ち・自分の保管先から選び、使わなければ空にする。保管先の材料は必要な個数を先に取り出す。",
+        "引き受けた注文の品を自分の手元に用意する。作るなら作り方、仕入れるなら仕入れ方をmethodに書く。用意できたかは判定で決まり、結果を見てから返事や次の操作を選べる。材料を使うなら手持ち・今いる場所にある自分の保管先から選び、使わなければ空にする。手持ちが満杯なら、品は今いる場所の自分の保管先に置かれる。",
         z.object({
           orderId: z.enum(unmade.map((o) => o.row.id)),
           method: message,
@@ -449,61 +465,35 @@ export function npcOperations(
           ),
         }),
         (v) => {
-          const order = unmade.find((o) => o.row.id === v.orderId)!;
-          const { label, count } = order.proof;
-          const held = (
-            items: z.infer<typeof item>[],
-            m: (typeof v.materials)[0],
-          ) =>
-            items.find(
-              (i) => i.id === m.id && (i.count ?? 1) >= (m.count ?? 1),
-            );
-          // 取り出した材料は手元で別のIDになる。保管先のIDを指しても、
-          // 手元の同じ呼称の品で足りれば、重ねて取り出さずに使う。
-          const materials = v.materials.map((m) => {
-            const stored = inventory.storages
-              .flatMap((s) => s.items)
-              .find((i) => i.id === m.id);
-            const own = inventory.items.find(
-              (i) =>
-                i.label === stored?.label && (i.count ?? 1) >= (m.count ?? 1),
-            );
-            return own ? { ...m, id: own.id } : m;
-          });
-          const take = materials
-            .filter((m) => !held(inventory.items, m))
-            .map((m) => {
-              const store = inventory.storages.find((s) => held(s.items, m));
-              if (!store) throw new Error("使える材料と数量を指定してください");
-              return {
-                type: "move" as const,
-                item: m.id,
-                from: store.id,
-                to: orders.actor,
-                ...(held(store.items, m)!.count !== undefined && {
-                  count: m.count ?? 1,
-                }),
-                basis: `${label}の材料として取り出す`,
-              };
-            });
+          const { label, count } = unmade.find(
+            (o) => o.row.id === v.orderId,
+          )!.proof;
           return {
             endOnSuccess: false,
-            ...(take.length && { task: orderProgress(order.row, v.method) }),
-            action: take.length
-              ? apply({
-                  type: "direct",
-                  text: `${label}の用意に使う材料を取り出す`,
-                  operations: take,
-                })
-              : make(label, count, v.method, materials, v.waitMinutes),
+            action: make(
+              label,
+              count,
+              v.method,
+              v.materials,
+              v.waitMinutes,
+              // 手持ちが満杯なら、今いる場所の自分の保管先に作る。
+              inventory.capacity &&
+                inventory.capacity.usedSlots >= inventory.capacity.limitSlots
+                ? stowTo[0]?.id
+                : undefined,
+            ),
           };
         },
       );
     const finished = open.flatMap((o) => {
-      const item = inventory?.items.find(
-        (i) => i.id === o.made && (i.count ?? 1) >= (o.proof.count ?? 1),
-      );
-      return item && buyers.includes(o.proof.toId) ? [{ ...o, item }] : [];
+      const from = o.row.order_record!.production?.holderId ?? o.row.actor_id;
+      const item = [
+        ...(inventory?.items ?? []),
+        ...(inventory?.storages ?? []).flatMap((s) => s.items),
+      ].find((i) => i.id === o.made && (i.count ?? 1) >= (o.proof.count ?? 1));
+      return item && buyers.includes(o.proof.toId)
+        ? [{ ...o, item, from }]
+        : [];
     });
     if (finished.length)
       add(
@@ -516,7 +506,7 @@ export function npcOperations(
           ),
         }),
         ({ orderId, text }) => {
-          const { row, proof, item } = finished.find(
+          const { row, proof, item, from } = finished.find(
             (o) => o.row.id === orderId,
           )!;
           return {
@@ -529,7 +519,7 @@ ${orderStatus(row)}`,
                 {
                   type: "move",
                   item: item.id,
-                  from: row.actor_id,
+                  from,
                   to: proof.toId,
                   ...(item.count !== undefined && { count: proof.count ?? 1 }),
                   basis: row.terms ?? row.purpose,
@@ -881,6 +871,45 @@ ${orderStatus(row)}`,
         }),
         ({ itemLabel, count, method }) => ({
           action: make(itemLabel, count, method),
+          endOnSuccess: false,
+        }),
+      );
+    const loose = inventory?.items ?? [];
+    if (stowTo.length && loose.length)
+      add(
+        "stow_items",
+        `手持ちが持ち枠（belongings.capacity）の3分の2を超えている。手が満杯になると、作った品や受け取る品が手元に入らず、製作・取り出し・受け取りが断られる。今いる場所にある自分の保管先（${stowTo.map((s) => s.label).join("、")}）へ、すぐには使わない品を預けて手を空ける。保管先の品は、ここにいれば製作の材料にそのまま使える。`,
+        z.object({
+          storageId: z.enum(stowTo.map((s) => s.id) as [string, ...string[]]),
+          items: z
+            .array(
+              z.object({
+                id: z.enum(loose.map((i) => i.id) as [string, ...string[]]),
+                count: z
+                  .int()
+                  .positive()
+                  .optional()
+                  .describe("個数のある品で一部だけ預けるときの数"),
+              }),
+            )
+            .min(1),
+        }),
+        ({ storageId, items }) => ({
+          action: apply({
+            type: "direct",
+            text: `手持ちの品を${stowTo.find((s) => s.id === storageId)!.label}に預ける`,
+            operations: items.map(({ id, count }) => {
+              const held = loose.find((i) => i.id === id)!;
+              return {
+                type: "move" as const,
+                item: id,
+                from: orders!.actor,
+                to: storageId,
+                ...(held.count !== undefined && { count: count ?? held.count }),
+                basis: "手を空けるために預ける",
+              };
+            }),
+          }),
           endOnSuccess: false,
         }),
       );
