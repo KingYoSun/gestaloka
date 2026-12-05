@@ -17194,6 +17194,69 @@ test("発言で登場した個体は、GMが説明から決めた持ち物を持
   );
 });
 
+test("出現個体は見返りなしで手持ちの品を渡す申請を出し、相手の承認で品だけが移る", async () => {
+  const f = await fixture(1);
+  const player = f.actors[0]!;
+  const source = randomUUID();
+  const npc = derivedId(source + ":manual:0");
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...sure,
+      ops: [{ op: "create", holder: npc, label: "木札", count: 30 }],
+    }),
+  );
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "獲物を売った相手が代金を数えている。",
+    instantNpcs: ["獲物を買い取る肉屋"],
+  });
+  const items = async (holder: string) =>
+    (await readBelongings(f.store.context(f.graph), holder)).items;
+  const give = (count: number) => ({
+    command: "give",
+    recipientId: player,
+    itemLabel: "木札",
+    count,
+  });
+
+  // 持ち合わせを超える品は渡す申請にならず、品を作りもしない。
+  await f.send(0, { command: "end-turn" });
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-instant-npc");
+    expect(messages[0]!.content).toContain(
+      '見返りを受け取らずにnpc.belongingsにある品を渡すなら、command:"give"',
+    );
+    return answer(id, give(31));
+  });
+  await access.botPlay.tickNpcs();
+  expect((await f.status(0)).receiving).toBeNull();
+  expect(await items(npc)).toMatchObject([{ label: "木札", count: 30 }]);
+  expect(await items(player)).toEqual([]);
+
+  await f.send(0, { command: "end-turn" });
+  f.calls.mockImplementationOnce(async (id) => answer(id, give(5)));
+  await access.botPlay.tickNpcs();
+  const { receiving } = await f.status(0);
+  expect(receiving).toMatchObject({
+    senderId: npc,
+    awaitingYou: true,
+    text: "木札×5をお渡しします。",
+  });
+  const receive = {
+    command: "receive",
+    applicationId: receiving!.applicationId,
+    accept: true,
+  };
+  expect(await f.send(0, receive)).toMatchObject({
+    application: { state: "confirmed" },
+  });
+  // 再送は確定済みとして断られ、二度は移らない。
+  await expect(f.send(0, receive)).rejects.toThrow("申請が確定しました");
+  expect(await items(player)).toMatchObject([{ label: "木札", count: 5 }]);
+  expect(await items(npc)).toMatchObject([{ label: "木札", count: 25 }]);
+});
+
 test("出現個体どうしも売買でき、相手の指定を誤った案内は記録に残る", async () => {
   const f = await fixture(1);
   const source = randomUUID();
