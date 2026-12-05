@@ -651,7 +651,13 @@ export class PlayerTools {
         [world, npc, admin, id],
       );
       if (currentSession && member && instant) {
+        // 一人で再接触を待っていた個体も、昇格した人物は退場させない。
         delete member.instant;
+        delete member.instantDepartureDeadline;
+        await db.query(
+          "UPDATE bot_scene SET instant_departure_at=NULL WHERE id=$1 AND actor_id=$1",
+          [npc],
+        );
         if (currentSession !== playingSession)
           await db.query("UPDATE bot_session SET data=$2 WHERE id=$1", [
             currentSession.id,
