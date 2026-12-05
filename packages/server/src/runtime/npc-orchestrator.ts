@@ -566,7 +566,7 @@ export class NpcOrchestrator {
       `SELECT q.id,jsonb_build_object('outcome',jsonb_build_object('reason',s.result#>'{outcome,reason}')) AS result,a.due
        FROM unnest($3::uuid[]) q(id)
        LEFT JOIN npc_task_step s ON s.id=q.id AND s.world_id=$1 AND s.actor_id=$2
-       LEFT JOIN bot_arrival a ON a.id=q.id AND a.world_id=$1 AND a.actor_id=$2`,
+       LEFT JOIN bot_reservation a ON a.id=q.id AND a.world_id=$1 AND a.actor_id=$2`,
       [scope.world_id, scope.actor_id, ids],
     );
     return new Map(
