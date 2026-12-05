@@ -4504,29 +4504,22 @@ export class BotPlay {
       [session.id, actors],
     );
   }
+  // 単独になった個体は、その時点から60分だけ現在地で再接触を待つ。
   async #leaveInstants(db: Db, session: Session, members: Member[]) {
-    const removed: string[] = [];
     for (const member of members) {
-      if (!member.instantDepartureDeadline) {
-        removed.push(member.actorId);
-        continue;
-      }
+      member.instantDepartureDeadline ??= new Date(
+        this.now().getTime() + instantDepartureMs,
+      ).toISOString();
       await this.#split(db, session, [member], randomUUID());
       await db.query(
         "UPDATE bot_scene SET instant_departure_at=$2 WHERE id=$1 AND actor_id=$1",
         [member.sceneId, member.instantDepartureDeadline],
       );
     }
-    await this.#removeInstants(db, session, removed);
   }
   async #startInstantDeparture(db: Db, session: Session, actor: string) {
     const member = session.data.members.find((m) => m.actorId === actor);
-    if (!member?.instant) return;
-    member.instantDepartureDeadline ??= this.#instantDepartureDeadline();
-    await this.#leaveInstants(db, session, [member]);
-  }
-  #instantDepartureDeadline() {
-    return new Date(this.now().getTime() + instantDepartureMs).toISOString();
+    if (member?.instant) await this.#leaveInstants(db, session, [member]);
   }
   async #instantContacts(
     db: Db,
@@ -20767,8 +20760,7 @@ export class BotPlay {
                 const member = source.data.members[0]!;
                 const previous = turnState(source);
                 await this.#depart(db, source, [member]);
-                member.instantDepartureDeadline =
-                  this.#instantDepartureDeadline();
+                delete member.instantDepartureDeadline;
                 await db.query(
                   "UPDATE bot_scene SET instant_departure_at=NULL WHERE id=$1 AND actor_id=$1",
                   [member.sceneId],

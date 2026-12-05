@@ -7448,7 +7448,7 @@ test("負傷した岩ヤギを追って同じ個体に再接触し、傷を確�
   expect(JSON.stringify(looked.material)).toContain(wound);
 });
 
-test("店先を離れた商人は接触から60分を数え直し、単独セッションで期限を迎えると退場する", async () => {
+test("店先を離れた商人は同席中は退場せず、再び単独になってから60分で退場する", async () => {
   const f = await fixture(1);
   const source = randomUUID();
   const merchant = derivedId(source + ":manual:0");
@@ -7486,14 +7486,20 @@ test("店先を離れた商人は接触から60分を数え直し、単独セッ
   expect(rejoined.members).toEqual(
     expect.arrayContaining([expect.objectContaining({ actorId: merchant })]),
   );
-  now = start + hour;
+  now = start + 3 * hour;
   await access.botPlay.expire(f.world);
   expect(
     (await access.botPlay.current(f.world, merchant))?.data.members,
   ).toHaveLength(2);
   expect(await f.send(0, contact)).toEqual(rejoined);
+  // 時間切れで回った商人の手番を終えてから、商人を立ち去らせる。
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { command: "end-turn" }),
+  );
+  await access.botPlay.tickNpcs(f.world);
+  expect((await f.status(0)).actorId).toBe(f.actors[0]);
   await leave();
-  now = start + 2 * hour - 2;
+  now = start + 4 * hour - 1;
   await access.botPlay.expire(f.world);
   expect(await access.botPlay.current(f.world, merchant)).toBeDefined();
   now++;
@@ -8098,7 +8104,12 @@ test.each(["出現場所あり", "旧記録", "所在不明"])(
     });
     await f.move(0, f.far, Date.now());
     await f.send(0, { command: "end-turn" });
-    expect(await access.botPlay.current(f.world, npc)).toBeUndefined();
+    // 申請者が去った後も、個体は一人で出現場所に残る。
+    expect(
+      (await access.botPlay.current(f.world, npc))?.data.members.map(
+        (m) => m.actorId,
+      ),
+    ).toEqual([npc]);
     if (record === "旧記録") {
       await isolated.databases.postgres.query(
         "UPDATE bot_scene SET instant_place_id=NULL WHERE id=$1 AND actor_id=$1",
@@ -17558,7 +17569,7 @@ test("出現個体が確定できないときも別のセッションの個体�
   ).toBeUndefined();
 });
 test.each([false, true])(
-  "出現場所の全員が移ると、確定直後に個体が外れて同じ手番が続く（同行者あり: %s）",
+  "出現場所の全員が移ると、確定直後に個体が外れて60分その場に残り、同じ手番が続く（同行者あり: %s）",
   async (withCompanion) => {
     const f = await fixture(),
       source = randomUUID(),
@@ -17618,11 +17629,21 @@ test.each([false, true])(
       expect((await f.status(i)).characters!.map((c) => c.actorId)).toEqual(
         ids,
       );
-    const { rows } = await isolated.databases.postgres.query(
-      "SELECT closed FROM bot_scene WHERE id=$1",
-      [bird],
-    );
-    expect(rows).toEqual([{ closed: true }]);
+    const { rows } = await isolated.databases.postgres.query<{
+      closed: boolean;
+      instant_departure_at: Date;
+    }>("SELECT closed,instant_departure_at FROM bot_scene WHERE id=$1", [bird]);
+    expect(rows).toEqual([
+      { closed: false, instant_departure_at: expect.any(Date) },
+    ]);
+    expect(
+      Math.abs(+rows[0]!.instant_departure_at - Date.now() - 60 * 60 * 1000),
+    ).toBeLessThan(60_000);
+    expect(
+      (await access.botPlay.current(f.world, bird))?.data.members.map(
+        (m) => m.actorId,
+      ),
+    ).toEqual([bird]);
 
     await f.send(0, { command: "end-turn" });
     expect((await f.status(0)).entries).toContainEqual(
