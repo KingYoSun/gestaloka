@@ -6285,6 +6285,23 @@ test("同席者への受領判断を挟み、拒否・承認後に元の手番�
   expect(
     (await readBelongings(f.store.context(f.graph), f.actors[0]!)).items,
   ).toHaveLength(1);
+  // 受領判断の間の通常の申請は、判断者には未決の申請と次の操作、申請者には待っている申請を示して断る。
+  await expect(
+    f.send(1, { command: "say", text: "受領の前に話す" }),
+  ).rejects.toMatchObject({
+    code: "TURN_REQUIRED",
+    message: expect.stringMatching(
+      new RegExp(`未決.*${pending.applicationId}.*receive`),
+    ),
+  });
+  await expect(
+    f.send(0, { command: "say", text: "返事を待つ" }),
+  ).rejects.toMatchObject({
+    code: "TURN_REQUIRED",
+    message: expect.stringContaining(
+      `${pending.applicationId}）の判断を待って`,
+    ),
+  });
   await f.send(1, {
     command: "receive",
     applicationId: pending.applicationId,
