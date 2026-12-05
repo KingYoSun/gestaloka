@@ -68,6 +68,16 @@
 
 `stateChanges` の各要素は対象の人物（`actorId`）、発生か終了か（`change` が `started` か `ended`）、状態の本文（`text`）を持つ。発生した状態には解除される条件（`release`）、続く手番数（`turns`）、自動で終わる条件の説明（`lifetime`）が付く。品の消費で欲求を満たしたときは、`change` が `satisfied` で、`text` に戻した量と残りが入る要素も出る。
 
+## 時間をかけて成立する状態
+
+種をまいて芽が出るのを待つように、時間をかけてから成立する状態は、`apply` の `state` に `waitMinutes`（実時間の分、360分まで）を付けて申請する。
+
+- 判定は申請したときに1回だけ行い、SPは1使う。かける時間はダイスを決める材料になる。
+- 成功しても状態はまだ付かない。応答の `arrival.dueAt` の時刻を過ぎると成立する。成立も、成立しなかったことも、本人への通知（`notices`）で届く。
+- 待っている間の状態は、申請した本人の `search --kind self` の `pendingStates` と、申請した場所に居合わせた人の `search --kind surroundings` の `material.pendingStates` で読める。判定資料にも、確定済みの状態と分けて出る。
+- `premises` に関係ID（状態・所持・所在、8件まで）を並べると、成立する時点でそれらが続いているかを確かめる。どれかが終わっていれば状態は成立せず、終わっていた関係IDが通知に出る。前提にした状態を置き換えると関係IDが変わるので、前提から外れる。
+- 指定できるのは、置き換え・付着・乗り物ではない新しい状態で、ほかの人物の受領が要らない対象に限る（本人、場所、物）。ほかの人物を対象にした申請や `stateId` と一緒に指定すると、`WAIT_NOT_APPLICABLE` などで断られる。
+
 ## 解除される条件
 
 GMやサーバーが付けた状態には、その状態が解除される条件が文で付く。本人検索や相手の検索の `material.states[].relation.release` で読める。ファンブルの状態は応答の `outcome.setting.fumble.release`、対抗行動で残る状態は `outcome.setting.ops` の `describe` の `release` でも読める。

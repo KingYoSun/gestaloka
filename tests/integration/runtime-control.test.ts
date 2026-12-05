@@ -207,7 +207,7 @@ test("管理修正の期限中だけ停止中のグラフを編集でき、通�
     });
   const arrival = randomUUID();
   await db.query(
-    "INSERT INTO bot_arrival(id,world_id,actor_id,due,text,operations) VALUES($1,$2,$3,now(),$4,$5)",
+    "INSERT INTO bot_reservation(id,world_id,actor_id,due,text,operations) VALUES($1,$2,$3,now(),$4,$5)",
     [
       arrival,
       world,
@@ -296,9 +296,9 @@ test("管理修正の期限中だけ停止中のグラフを編集でき、通�
       reason: "保守中の進行を確認",
     }),
   ).rejects.toMatchObject({ code: "MAINTENANCE" });
-  await access.botPlay.deliverArrivals(world);
+  await access.botPlay.deliverReservations(world);
   const arrived = () =>
-    db.query("SELECT id FROM bot_arrival WHERE id=$1", [arrival]);
+    db.query("SELECT id FROM bot_reservation WHERE id=$1", [arrival]);
   expect((await arrived()).rowCount).toBe(1);
 
   await policy(true, new Date(Date.now() - 60_000).toISOString());
@@ -308,7 +308,7 @@ test("管理修正の期限中だけ停止中のグラフを編集でき、通�
   expect(
     (await RuntimeControl.read(db)).configuration.worldEditsUntil,
   ).toBeUndefined();
-  await access.botPlay.deliverArrivals(world);
+  await access.botPlay.deliverReservations(world);
   expect((await arrived()).rowCount).toBe(0);
 });
 
