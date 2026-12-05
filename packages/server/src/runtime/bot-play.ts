@@ -8299,6 +8299,7 @@ export class BotPlay {
       return;
     }
     if (!row.operations) return;
+    const destinations = new Map<string, string>();
     if (!receipt) {
       if (
         row.direct_scope &&
@@ -8317,6 +8318,7 @@ export class BotPlay {
         commitId,
         w.at,
         row.operations,
+        destinations,
       );
       // 所持枠が空くまで確定を試みず、到着予定を残す。
       await context.checkInventory(plan.changes, { readOnly: true });
@@ -8330,6 +8332,7 @@ export class BotPlay {
           context,
           { requestId: commitId, operations: row.operations },
           plan.changes,
+          destinations,
         ),
         new Set([row.actor_id]),
         await this.#rolled(db, id),
@@ -8346,6 +8349,7 @@ export class BotPlay {
       context,
       { requestId: commitId, operations: row.operations },
       receipt.changes,
+      destinations,
     );
     await this.#finishArrival(
       db,
@@ -9276,7 +9280,14 @@ export class BotPlay {
               },
         );
       try {
-        const plan = await planBelongings(context, request, w.at, ops);
+        const destinations = new Map<string, string>();
+        const plan = await planBelongings(
+          context,
+          request,
+          w.at,
+          ops,
+          destinations,
+        );
         await checkBelongingCapacity(
           context,
           request,
@@ -9294,6 +9305,7 @@ export class BotPlay {
             context,
             { requestId: request, operations: ops },
             plan.changes,
+            destinations,
           ),
         };
       } catch (error) {
@@ -13777,10 +13789,12 @@ export class BotPlay {
     return combined;
   }
   // 物品ごとに、新しく持った存在と前に持っていた存在を返す。
+  // 移した品が別の物品として渡ったり、移った先の物品に合わさったりしたら、その物品を示す。
   async #itemOutcomes(
     context: WorldContext,
     input: { requestId: string; operations?: BelongingOp[] | undefined },
     changes: Change,
+    destinations?: ReadonlyMap<string, string>,
   ): Promise<ItemOutcome[]> {
     if (!input.operations) return [];
     const applied = changes.edges.length || changes.revisions.length,
@@ -13807,7 +13821,7 @@ export class BotPlay {
       if (op.type !== "move") continue;
       const key = `${op.item}:${op.count ?? ""}`,
         item = items.get(key) ?? {
-          itemId: op.item,
+          itemId: (applied && destinations?.get(op.item)) || op.item,
           label:
             changes.revisions.find((node) => node.id === op.item)?.text ??
             (await context.node(op.item))!.text,
@@ -14568,7 +14582,7 @@ export class BotPlay {
     const concealed =
       input.command === "oppose" &&
       (hidden || !!(await this.#hidden(db, world, context, actor)));
-    const moveDestinations = concealed ? new Map<string, string>() : undefined;
+    const moveDestinations = new Map<string, string>();
     if (input.command === "oppose" && input.effect) {
       const plan = await this.#instantAction(
         (await this.current(world, actor))!,
@@ -16324,7 +16338,12 @@ export class BotPlay {
               boardings,
             }
           : {}),
-        items: await this.#itemOutcomes(context, input, changes),
+        items: await this.#itemOutcomes(
+          context,
+          input,
+          changes,
+          moveDestinations,
+        ),
       };
     }
     if (hidden) {
@@ -16352,7 +16371,12 @@ export class BotPlay {
         recipients: [],
         ...adjudicated,
         ...(policy && { combatPolicy: policy.combat.combat_mode }),
-        items: await this.#itemOutcomes(context, input, changes),
+        items: await this.#itemOutcomes(
+          context,
+          input,
+          changes,
+          moveDestinations,
+        ),
         ...(baseFees.length && { baseFees }),
       };
     }
@@ -16594,7 +16618,7 @@ export class BotPlay {
               context,
               actor,
               changes,
-              new Set(moveDestinations?.values()),
+              new Set(moveDestinations.values()),
             )
           : undefined;
         const respawns = await latestRespawns(context, affected);
@@ -16750,11 +16774,17 @@ export class BotPlay {
         stealth ? { outcome, stealth } : outcome,
       ]);
     }
-    const items = await this.#itemOutcomes(context, input, changes);
+    const items = await this.#itemOutcomes(
+      context,
+      input,
+      changes,
+      moveDestinations,
+    );
     if (handoff) {
       for (const item of items) {
         const count = handoff.items.find(
-          (fact) => fact.itemId === item.itemId,
+          (fact) =>
+            (moveDestinations.get(fact.itemId) ?? fact.itemId) === item.itemId,
         )?.wholeCount;
         if (item.count === undefined && count != null) item.count = count;
       }
