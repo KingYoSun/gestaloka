@@ -243,7 +243,7 @@ flowchart TD
 
 **失敗したときは追加の判断をせずに手番を渡す。** 呼び出し回数の上限に達したとき、確定を断られたときは、受領判断中なら却下、それ以外は `end-turn` を確定する。担当・指針・手番の変化による拒否と判断の失敗は、同じ手番で3回続くまで次の巡回で選び直す。3回目で手番を渡す。ゲームの規則で断られた操作に添えた進捗が選ばれたタスクを相手か時刻で待つものなら、同じ待機を `end-turn` に添えて確定する。記帳文は成功を見込んで書かれているので、断られた理由に置き換える。単独作業で選ばれたタスクの進捗が確定しなかったときは、そのタスクを登録された相手との接触待ちにし、相手がいなければ1時間後の時刻待ちにする。[失敗時の扱い](../packages/server/src/runtime/bot-play.ts#L3761)
 
-入力のJSONは、手番ごとに変わらない項目（記帳の形 `workSchema`、記帳の決まり `workRules`、コマンドの形 `commandSchema`、世界の前提 `premise`）を先頭に置く。モデル側が入力の先頭を使い回せるようにするためである。[項目の並び](../packages/server/src/runtime/bot-play.ts#L3187)
+入力のJSONは、手番ごとに変わらない項目（記帳の形 `workSchema`、記帳の決まり `workRules`、コマンドの形 `commandSchema`、世界の前提 `premise`）を先頭に置く。モデル側が入力の先頭を使い回せるようにするためである。記帳の決まりの冒頭には、客を迎える仕事に営業時間がなく、時刻を理由に店を閉めないことを置く（[ADR-145](adr/ADR-145-npc-shops-open-all-day.md)）。[項目の並び](../packages/server/src/runtime/bot-play.ts#L3187)
 
 応答が選んだコマンドの形に合わないときは、応答の中の場所（`args.action` からの経路）と項目を添えて出し直させる。選択肢のどれにも合わない入れ子の操作は、種別の合う選択肢の指摘に置き換え、どの種別にも合わなければ選べる種別を並べる。出現個体の選択にも同じ指摘を付ける。[場所の付け方](../packages/server/src/runtime/npc-work.ts#L827)・[選択の検証](../packages/server/src/runtime/bot-play.ts#L3091)・[出現個体の選択の検証](../packages/server/src/runtime/bot-play.ts#L314)
 
