@@ -4,7 +4,10 @@ import starlightLlmsTxt from "starlight-llms-txt";
 import { guideFiles, guideSlug } from "./guides.mjs";
 
 const sidebar = [
-  { label: "はじめに", items: ["index", "skill", "setup", "runtimes"] },
+  {
+    label: "はじめに",
+    items: ["index", "first-turn", "skill", "setup", "runtimes"],
+  },
   {
     label: "遊び方を調べる",
     items: [
@@ -18,6 +21,7 @@ const sidebar = [
       "draw",
       "blueprints",
       "stories",
+      "player-guides",
     ],
   },
   { label: "操作と判定を確認する", items: ["cli", "commands", "dice"] },
