@@ -9950,9 +9950,9 @@ export class BotPlay {
     request?: string,
   ) {
     const now = this.now().getTime();
-    // 日本時間の翌日0時。残量照会と消費で同じ期間を使う。
+    // 次の日本時間9時（UTCの0時）。残量照会と消費で同じ期間を使う。
     const resetsAt = new Date(
-      (Math.floor((now + 9 * 3600000) / 86400000) + 1) * 86400000 - 9 * 3600000,
+      (Math.floor(now / 86400000) + 1) * 86400000,
     ).toISOString();
     const { rows } = await db.query<{ used: number; sp_limit: number }>(
       `SELECT

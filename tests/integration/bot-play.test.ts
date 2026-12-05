@@ -22328,7 +22328,7 @@ test("世界別のSP上限を下げた当日も消費を引き継ぎ、翌日に
   const admin = await auth.person();
   const time = vi
     .spyOn(access.botPlay, "now")
-    .mockReturnValue(new Date("2026-11-20T14:59:59Z"));
+    .mockReturnValue(new Date("2026-11-20T23:59:59Z"));
   const { resetsAt } = await access.botPlay.dailySp(f.world, f.actors[0]!);
   try {
     await db.query(
@@ -22373,7 +22373,7 @@ test("世界別のSP上限を下げた当日も消費を引き継ぎ、翌日に
         dependencies: [],
       }),
     ).rejects.toMatchObject({ code: "DAILY_SP_EXHAUSTED" });
-    time.mockReturnValue(new Date("2026-11-20T15:00:00Z"));
+    time.mockReturnValue(new Date("2026-11-21T00:00:00Z"));
     expect((await f.status(0)).dailySp).toMatchObject({
       limit: 50,
       remaining: 50,
@@ -22389,9 +22389,9 @@ test("同じアカウントの2人が同時に各自のSPを消費し、再送�
     user = f.people[0]!.id;
   const time = vi
     .spyOn(access.botPlay, "now")
-    .mockReturnValue(new Date("2026-11-20T14:59:59Z"));
+    .mockReturnValue(new Date("2026-11-20T23:59:59Z"));
   const { resetsAt } = await access.botPlay.dailySp(f.world, f.actors[0]!);
-  expect(resetsAt).toBe("2026-11-20T15:00:00.000Z");
+  expect(resetsAt).toBe("2026-11-21T00:00:00.000Z");
   await db.query(
     `INSERT INTO bot_request(id,actor_id,world_id,hash,sp_user,sp_reset) SELECT gen_random_uuid(),$1,$2,'fixture',$3,$4 FROM generate_series(1,99)`,
     [f.actors[0], f.world, user, resetsAt],
