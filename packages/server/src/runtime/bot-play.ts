@@ -9949,14 +9949,20 @@ export class BotPlay {
     db: Db = this.pool,
     request?: string,
   ) {
-    const now = this.now().getTime();
-    // 次の日本時間9時（UTCの0時）。残量照会と消費で同じ期間を使う。
+    const { sp_limit: limit, reset } = (
+      await db.query<{ sp_limit: number; reset: number }>(
+        "SELECT daily_sp_limit AS sp_limit,extract(epoch FROM daily_sp_reset)::int/60 AS reset FROM world_construction WHERE id=$1",
+        [world],
+      )
+    ).rows[0] ?? { sp_limit: 100, reset: 540 };
+    // 世界で決めた日本時間の時刻の次の到来。残量照会と消費で同じ期間を使う。
+    const shift = (540 - reset) * 60000;
     const resetsAt = new Date(
-      (Math.floor(now / 86400000) + 1) * 86400000,
+      (Math.floor((this.now().getTime() + shift) / 86400000) + 1) * 86400000 -
+        shift,
     ).toISOString();
-    const { rows } = await db.query<{ used: number; sp_limit: number }>(
+    const { rows } = await db.query<{ used: number }>(
       `SELECT
-      coalesce((SELECT daily_sp_limit FROM world_construction WHERE id=$1),100) AS sp_limit,
       (SELECT coalesce(sum(sp_amount),0) FROM bot_request WHERE world_id=$1 AND actor_id=$2 AND sp_reset=$3)
       + (SELECT coalesce(sum(greatest(a.sp_amount-coalesce(r.sp_amount,0),0)),0)
          FROM bot_adjudication a
@@ -9964,7 +9970,7 @@ export class BotPlay {
          WHERE a.world_id=$1 AND a.actor_id=$2 AND a.sp_reset=$3 AND a.request_id IS DISTINCT FROM $4 AND a.expires_at>clock_timestamp()) AS used`,
       [world, actor, resetsAt, request ?? null],
     );
-    const { used, sp_limit: limit } = rows[0]!;
+    const { used } = rows[0]!;
     return { remaining: Math.max(0, limit - used), limit, resetsAt };
   }
   async #reserveSp(

@@ -22320,7 +22320,7 @@ test("探索と複数案の生成は日次SPを共有し、生成と素材消費
   ).toBe(2);
 });
 
-test("世界別のSP上限を下げた当日も消費を引き継ぎ、翌日に新しい上限まで回復する", async () => {
+test("世界別のSP上限を下げた当日も消費を引き継ぎ、翌日と回復時刻の変更時に新しい上限まで回復する", async () => {
   const f = await fixture();
   const other = await fixture();
   const db = isolated.databases.postgres;
@@ -22374,9 +22374,30 @@ test("世界別のSP上限を下げた当日も消費を引き継ぎ、翌日に
       }),
     ).rejects.toMatchObject({ code: "DAILY_SP_EXHAUSTED" });
     time.mockReturnValue(new Date("2026-11-21T00:00:00Z"));
-    expect((await f.status(0)).dailySp).toMatchObject({
+    const next = await access.botPlay.dailySp(f.world, f.actors[0]!);
+    expect(next).toEqual({
       limit: 50,
       remaining: 50,
+      resetsAt: "2026-11-22T00:00:00.000Z",
+    });
+    await db.query(
+      `INSERT INTO bot_request(id,actor_id,world_id,hash,sp_user,sp_reset)
+       SELECT gen_random_uuid(),$1,$2,'fixture',$3,$4 FROM generate_series(1,50)`,
+      [f.actors[0], f.world, user, next.resetsAt],
+    );
+    expect((await f.status(0)).dailySp).toMatchObject({ remaining: 0 });
+    expect(
+      await auth.operations.execute(
+        admin.id,
+        randomUUID(),
+        { ...configure, dailySpResetTime: "12:30" },
+        { players: access.players },
+      ),
+    ).toMatchObject({ dailySpLimit: 50, dailySpResetTime: "12:30" });
+    expect((await f.status(0)).dailySp).toEqual({
+      limit: 50,
+      remaining: 50,
+      resetsAt: "2026-11-21T03:30:00.000Z",
     });
   } finally {
     time.mockRestore();

@@ -58,6 +58,7 @@ export type Construction = {
   accepting: boolean;
   player_list: boolean;
   daily_sp_limit: number;
+  daily_sp_reset: string;
   instant_npc_multiplier: number;
   free_player_limit: number;
   starting_items: z.infer<typeof StartingItem>[];
@@ -129,6 +130,7 @@ export class WorldConstruction {
       ADD COLUMN IF NOT EXISTS player_list boolean NOT NULL DEFAULT false,
       ADD COLUMN IF NOT EXISTS instant_npc_multiplier integer NOT NULL DEFAULT 2,
       ADD COLUMN IF NOT EXISTS daily_sp_limit integer NOT NULL DEFAULT 100 CHECK (daily_sp_limit > 0),
+      ADD COLUMN IF NOT EXISTS daily_sp_reset time(0) NOT NULL DEFAULT '09:00',
       ADD COLUMN IF NOT EXISTS starting_items jsonb NOT NULL DEFAULT '[]',
       ADD COLUMN IF NOT EXISTS needs jsonb NOT NULL DEFAULT '[]',
       ADD COLUMN IF NOT EXISTS death_judgment boolean NOT NULL DEFAULT true,

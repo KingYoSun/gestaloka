@@ -114,6 +114,7 @@ beforeAll(async () => {
     published: true,
     accepting: true,
     dailySpLimit: 73,
+    dailySpResetTime: "06:15",
     reason: "検証",
   });
   preset = randomUUID();
@@ -655,6 +656,7 @@ test("CLIから参加時の画像を復旧し、Webとの更新・解除と村�
     });
     expect(ready.welcome.markdown).toContain(firstPlayer.name);
     expect(ready.welcome.markdown).toContain("1日73 SP");
+    expect(ready.welcome.markdown).toContain("毎日06:15（日本時間）");
     expect(ready.welcome.markdown).toContain(
       `[この世界のプレイヤー一覧](${webUrl}/worlds/${world})`,
     );

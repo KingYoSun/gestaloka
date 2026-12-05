@@ -33256,6 +33256,11 @@
                             "exclusiveMinimum": true,
                             "maximum": 2147483647
                           },
+                          "dailySpResetTime": {
+                            "description": "この世界の日次SPが上限まで回復する日本時間の時刻（HH:MM）。既定は09:00。変えると、その時点で全員の日次SPが上限まで回復する。省略すると現在の設定を保つ",
+                            "type": "string",
+                            "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+                          },
                           "inventoryCapacity": {
                             "description": "所持・保管枠の制限を有効にする",
                             "type": "boolean"
@@ -37402,6 +37407,9 @@
                           "exclusiveMinimum": true,
                           "maximum": 9007199254740991
                         },
+                        "dailySpResetTime": {
+                          "type": "string"
+                        },
                         "webUrl": {
                           "type": "string",
                           "format": "uri"
@@ -37410,7 +37418,8 @@
                       "required": [
                         "worldName",
                         "playerName",
-                        "dailySpLimit"
+                        "dailySpLimit",
+                        "dailySpResetTime"
                       ],
                       "additionalProperties": false
                     },

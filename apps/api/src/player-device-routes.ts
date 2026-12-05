@@ -104,6 +104,7 @@ export async function playerDeviceRoutes(
           worldName: world.public_title || world.id,
           playerName: player.text,
           dailySpLimit: world.daily_sp_limit,
+          dailySpResetTime: world.daily_sp_reset.slice(0, 5),
           webUrl: process.env.ORY_APP_URL || undefined,
         },
       };
