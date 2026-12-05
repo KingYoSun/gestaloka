@@ -102,3 +102,36 @@ test("種別を持たない選択肢を含む応答には、どの項目が余�
   ).toBe("✖ Invalid input");
   expect(located({ text: "休む", command: "end-turn" })).toContain('"command"');
 });
+
+test("時間をかける製作は360分まで受け付け、超えると上限を示して断る", () => {
+  const holder = randomUUID();
+  const apply = (waitMinutes: number) =>
+    PlayerPlayCommand.safeParse({
+      command: "apply",
+      requestId: randomUUID(),
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "generate",
+        waitMinutes,
+        plans: [
+          {
+            text: "鉄を打って鍋を作る",
+            operation: { type: "create", holder, label: "鍋", basis: "製作" },
+          },
+        ],
+      },
+    });
+  expect(apply(360).success).toBe(true);
+  // CLIは検証の失敗をそのまま表示し、NPCには応答の中の場所を添えて返す。
+  expect(apply(361).error!.message).toContain(
+    "時間指定は360分（6時間）までです",
+  );
+  expect(
+    z.prettifyError(
+      new z.ZodError(locatedIssues(apply(361).error!.issues, ["args"])),
+    ),
+  ).toContain(
+    "時間指定は360分（6時間）までです\n  → at args.action.waitMinutes",
+  );
+});

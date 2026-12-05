@@ -9850,7 +9850,8 @@
                                 "type": "integer",
                                 "minimum": 0,
                                 "exclusiveMinimum": true,
-                                "maximum": 9007199254740991
+                                "maximum": 360,
+                                "description": "物品のcreateだけの申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品はこの時間の後に成立する"
                               }
                             },
                             "required": [
@@ -14530,7 +14531,8 @@
                                 "type": "integer",
                                 "minimum": 0,
                                 "exclusiveMinimum": true,
-                                "maximum": 9007199254740991
+                                "maximum": 360,
+                                "description": "物品のcreateだけの申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品はこの時間の後に成立する"
                               }
                             },
                             "required": [
