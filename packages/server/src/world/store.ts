@@ -276,8 +276,10 @@ function parseJudgmentRecord<T extends object>(
 }
 const relationKey = (id: string, kind: RelationKind, direction: Direction) =>
   `relations:${id}:${kind}:${direction}`;
+const routeKey = (id: string) => `routes:${id}`;
 const experienceToken = (text: string) =>
   createHash("sha256").update(text).digest("hex");
+const placeNameKey = (name: string) => `place-name:${experienceToken(name)}`;
 const experienceTime = (at: number) => String(at).padStart(16, "0");
 const experienceWords = new Intl.Segmenter("ja", { granularity: "word" });
 // 分かち書きで複合語の区切りが揺れる場合にも、隣り合う漢字で照合する。
@@ -1638,21 +1640,33 @@ export class WorldContext {
 
   async routeConnections(
     sources: readonly string[],
-    targets: readonly string[],
+    targets:
+      | readonly string[]
+      | {
+          name: string;
+          after?: { target: string; routeId: string } | undefined;
+        },
     at?: number,
   ) {
-    return this.#readMany(
-      sources.map((id) =>
-        at === undefined ? relationKey(id, "status", "out") : `source:${id}`,
-      ),
-      async (tx) => {
-        const { records } = await tx.run(
-          `UNWIND $sources AS source
-         UNWIND $targets AS target
-         WITH source,target WHERE $at IS NULL OR source<>target
+    const named = "name" in targets ? targets : undefined;
+    const keys = sources.map(routeKey);
+    if (named) keys.push(placeNameKey(named.name));
+    return this.#readMany(keys, async (tx) => {
+      const { records } = await tx.run(
+        `${
+          named
+            ? `MATCH (destination:WorldNode) USING TEXT INDEX destination:WorldNode(data)
+               WHERE destination.worldId=$world AND destination.kind='existence'
+                 AND destination.data CONTAINS $name`
+            : `UNWIND $targets AS id
+               MATCH (destination:WorldNode {worldId:$world,id:id})`
+        }
+         UNWIND $sources AS source
+         WITH source,destination,destination.id AS target WHERE $at IS NULL OR source<>destination.id
          MATCH (:WorldNode {worldId:$world,id:source})-[c:status {role:'content'}]->(s:WorldNode)
-           -[a:status {role:'about'}]->(:WorldNode {worldId:$world,id:target})
+           -[a:status {role:'about'}]->(destination)
          WHERE c.data CONTAINS '"text":"route"' AND NOT a.data CONTAINS '"text":"route-requires"'
+           AND ($afterTarget IS NULL OR target>$afterTarget OR (target=$afterTarget AND s.id>$afterRoute))
            AND all(r IN [c,a] WHERE ($at IS NULL AND r.validTo IS NULL)
               OR (r.validFrom <= $at AND (r.validTo IS NULL OR $at < r.validTo)))
          RETURN DISTINCT source,target,s.id AS script, ${
@@ -1662,18 +1676,26 @@ export class WorldContext {
                MATCH (s)-[r:status {role:'about'}]->()
                WHERE r.data CONTAINS '"text":"route-requires"'
                  AND r.validFrom <= $at AND (r.validTo IS NULL OR $at < r.validTo)
-             } AS hasRequirements ORDER BY source,target,script LIMIT 12`
+             } AS hasRequirements ORDER BY source,target,script LIMIT $limit`
          }`,
-          { world: this.worldId, sources, targets, at: at ?? null },
-        );
-        return records.map((r) => ({
-          source: r.get("source") as string,
-          target: r.get("target") as string,
-          routeId: r.get("script") as string,
-          hasRequirements: r.get("hasRequirements") as boolean,
-        }));
-      },
-    );
+        {
+          world: this.worldId,
+          sources,
+          targets: named ? [] : targets,
+          name: named ? '"text":' + JSON.stringify(named.name) : null,
+          afterTarget: named?.after?.target ?? null,
+          afterRoute: named?.after?.routeId ?? null,
+          limit: int(named ? 13 : 12),
+          at: at ?? null,
+        },
+      );
+      return records.map((r) => ({
+        source: r.get("source") as string,
+        target: r.get("target") as string,
+        routeId: r.get("script") as string,
+        hasRequirements: r.get("hasRequirements") as boolean,
+      }));
+    });
   }
   // 場所の説明が part-of で指す親。説明や about の変更は source キーを更新する。
   async partParents(id: string, at: number) {
@@ -1779,6 +1801,7 @@ export class WorldContext {
       after?: string | undefined;
       limit: number;
       withoutText?: string | undefined;
+      omitRoutes?: boolean;
       role?: WorldEdge["role"];
     },
   ): Promise<WorldEdge[]> {
@@ -1797,6 +1820,7 @@ export class WorldContext {
         MATCH ${pattern} WHERE r.worldId = $worldId AND r.validFrom <= $through
         AND (r.validTo IS NULL OR $at < r.validTo) AND ($after IS NULL OR r.id>$after)
         AND ($role IS NULL OR r.role=$role) AND ($withoutText IS NULL OR NOT r.data CONTAINS $withoutText)
+        AND (NOT $omitRoutes OR NOT (coalesce(r.role,'')='content' AND r.data CONTAINS '"text":"route"'))
         RETURN r.data AS data ORDER BY r.id ${page ? "LIMIT $limit" : ""}`,
           {
             worldId: this.worldId,
@@ -1805,6 +1829,7 @@ export class WorldContext {
             through,
             after: page?.after ?? null,
             role: page?.role ?? null,
+            omitRoutes: page?.omitRoutes ?? false,
             withoutText:
               page?.withoutText === undefined
                 ? null
@@ -1827,6 +1852,7 @@ export class WorldContext {
         (e.period.until === undefined || at < e.period.until) &&
         (!page?.after || e.id > page.after) &&
         (!page?.role || e.role === page.role) &&
+        (!page?.omitRoutes || e.role !== "content" || e.text !== "route") &&
         (page?.withoutText === undefined || e.text !== page.withoutText),
       (a, b) => a.id.localeCompare(b.id),
       page?.limit,
@@ -3562,6 +3588,11 @@ export class WorldStore {
           endEdges: [...submitted.endEdges],
         };
         const dependencies = context.dependencies;
+        const changedNames = new Set(
+          changes.nodes
+            .filter((node) => node.kind === "existence")
+            .map((node) => placeNameKey(node.text)),
+        );
         const revised: { node: WorldNode; knownFrom: number }[] = [];
         for (const node of changes.revisions) {
           dependencies.push({
@@ -3582,6 +3613,10 @@ export class WorldStore {
               "同一性・種別・既存の記録履歴を維持できない改訂です",
             );
           const original = WorldNode.parse(JSON.parse(row.get("data")));
+          if (node.kind === "existence" && node.text !== original.text) {
+            changedNames.add(placeNameKey(original.text));
+            changedNames.add(placeNameKey(node.text));
+          }
           if (
             !parsed.management &&
             original.kind === "script" &&
@@ -3815,6 +3850,7 @@ export class WorldStore {
             .map((e) => e.target),
         );
         const touched = new Set([
+          ...changedNames,
           ...changedHolderKeys,
           ...(parsed.storageEffect?.type === "install" ||
           parsed.storageEffect?.type === "relocate"
@@ -3840,6 +3876,12 @@ export class WorldStore {
           [...changes.nodes, ...changes.revisions].map((node) => node.id),
         );
         for (const edge of [...changes.edges, ...ended]) {
+          if (
+            edge.kind === "status" &&
+            edge.role === "content" &&
+            edge.text === "route"
+          )
+            touched.add(routeKey(edge.source));
           if (edge.kind !== "see" && edge.kind !== "interpret") {
             sourceIds.add(edge.source);
             sourceIds.add(edge.target);
@@ -3880,7 +3922,9 @@ export class WorldStore {
             OPTIONAL MATCH (o:WorldNode)-[r:status {worldId:$worldId}]->(s)
             WHERE o.worldId=$worldId AND o.kind='existence' AND r.validFrom<=$at AND (r.validTo IS NULL OR $at<r.validTo)
             RETURN DISTINCT o.id AS id,r.data CONTAINS '"text":"location"' AS location,
-              r.role='content' AND r.data CONTAINS $home AS respawnHome,s.spUseProhibition AS spUseProhibition`,
+              r.role='content' AND r.data CONTAINS $home AS respawnHome,
+              r.role='content' AND r.data CONTAINS '"text":"route"' AS route,
+              s.spUseProhibition AS spUseProhibition`,
             {
               worldId,
               id,
@@ -3895,6 +3939,7 @@ export class WorldStore {
             if (owner.get("respawnHome") && !canChangeHome(owner.get("id")))
               throw respawnHomeCommandRequired();
             sourceIds.add(owner.get("id"));
+            if (owner.get("route")) touched.add(routeKey(owner.get("id")));
             if (changedAbout.has(id) && owner.get("location"))
               movementTargets.add(owner.get("id"));
           }

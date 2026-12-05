@@ -159,6 +159,25 @@ export const Query = z.discriminatedUnion("kind", [
     .strict(),
   z
     .object({
+      kind: z.literal("routes"),
+      source: z.uuid(),
+      target: z.union([
+        z.uuid(),
+        z
+          .object({
+            name: z.string().min(1),
+            after: z
+              .object({ target: z.uuid(), routeId: z.uuid() })
+              .strict()
+              .optional(),
+          })
+          .strict(),
+      ]),
+      at: Time.optional(),
+    })
+    .strict(),
+  z
+    .object({
       kind: z.literal("skill"),
       name: z.enum(["context", "generation"]),
     })
@@ -459,6 +478,22 @@ export class WorldAgent {
     };
   }
 
+  async #connections(
+    context: WorldContext,
+    sources: string[],
+    targets: Parameters<WorldContext["routeConnections"]>[1],
+    at: number,
+  ) {
+    const routes = await context.routeConnections(sources, targets, at);
+    return Promise.all(
+      routes.map(async ({ hasRequirements, ...route }) => ({
+        ...route,
+        text: (await context.node(route.routeId, at))?.text,
+        ...(hasRequirements ? { hasRequirements } : {}),
+      })),
+    );
+  }
+
   // 照会結果は、対象の持つ記録の件数にかかわらず上限のある件数で返し、続きは指定して取得させる。
   async read(
     row: Pick<Operation, "request" | "dependencies">,
@@ -515,6 +550,8 @@ export class WorldAgent {
           }
           // 多くの記録が集まる対象を照会しても、同一性と選んだ状態だけを返す。
           // 関連する状態・主体・解釈者は、relationsのページ照会で必要な分だけ取得させる。
+          const omitRouteStates =
+            query.omitRouteStates || row.request.phase === "participant";
           const states = [];
           for (const edge of await read.relations(
             query.id,
@@ -522,7 +559,7 @@ export class WorldAgent {
             "out",
             at,
             at,
-            query.omitRouteStates
+            omitRouteStates
               ? {
                   role: "content",
                   withoutText: "route",
@@ -536,7 +573,7 @@ export class WorldAgent {
                 node: await read.node(edge.target, at),
               });
           const chosen = selectStates(
-              query.omitRouteStates ? states.slice(0, materialLimit) : states,
+              omitRouteStates ? states.slice(0, materialLimit) : states,
             ),
             currentStates = [];
           for (const { relation: edge, node: script } of chosen) {
@@ -560,7 +597,7 @@ export class WorldAgent {
             currentStates,
             omittedCurrentStates:
               states.length -
-              (query.omitRouteStates
+              (omitRouteStates
                 ? Math.min(states.length, materialLimit)
                 : chosen.length),
           });
@@ -607,6 +644,10 @@ export class WorldAgent {
               after: query.after,
               limit: materialLimit + 1,
               withoutText: query.withoutText,
+              omitRoutes:
+                row.request.phase === "participant" &&
+                query.relation === "status" &&
+                query.direction === "out",
             },
           );
           results.push({
@@ -621,6 +662,27 @@ export class WorldAgent {
         case "effects":
           results.push(await read.effects(query.id, row.request.at, through));
           break;
+        case "routes": {
+          const target = query.target;
+          const connections = await this.#connections(
+            read,
+            [query.source],
+            typeof target === "string" ? [target] : target,
+            at,
+          );
+          if (typeof target === "string") results.push(connections);
+          else {
+            const last = connections[materialLimit - 1];
+            results.push({
+              connections: connections.slice(0, materialLimit),
+              next:
+                last && connections.length > materialLimit
+                  ? { target: last.target, routeId: last.routeId }
+                  : null,
+            });
+          }
+          break;
+        }
         case "skill":
           results.push(
             await readFile(
@@ -961,27 +1023,10 @@ export class WorldAgent {
           .map((entry) => entry.request.id),
       );
       const endpoints = places.filter((id) => present.has(id));
-      const routes =
+      const connections =
         endpoints.length < 2
           ? []
-          : await context.routeConnections(endpoints, endpoints, request.at);
-      const descriptions = new Map(
-        await Promise.all(
-          [...new Set(routes.map(({ routeId }) => routeId))].map(
-            async (id) =>
-              [id, (await context.node(id, request.at))?.text] as const,
-          ),
-        ),
-      );
-      const connections = routes.map(
-        ({ source, target, routeId, hasRequirements }) => ({
-          source,
-          target,
-          routeId,
-          text: descriptions.get(routeId),
-          ...(hasRequirements ? { hasRequirements } : {}),
-        }),
-      );
+          : await this.#connections(context, endpoints, endpoints, request.at);
       const requests = endpoints.flatMap((id) => [
         { kind: "node" as const, id, omitRouteStates: true as const },
         {
