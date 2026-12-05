@@ -21962,6 +21962,11 @@ describe("現場材料", () => {
       user = f.people[0]!.id,
       batchId = randomUUID(),
       updateId = randomUUID();
+    // 受付時刻がある申請とSP回復時刻だけが残る旧記録を、同じ日本時間の暦日で比べる。
+    await db.query(
+      "UPDATE world_construction SET daily_sp_reset='00:00' WHERE id=$1",
+      [f.world],
+    );
     const first = plan(1, ids[0]);
     // 技能ごとに分けた出目は3つでも、元案は2案。2案目は材料不足で振らない。
     const batch = {
