@@ -164,7 +164,7 @@ flowchart TD
     evidence -->|ある| taskSpeech["聞いた内容の記帳を出力候補に加える"] --> recall["本人の現行版の記憶を発言と用件で意味検索する"]
     evidence -->|ない| recall
     recall --> results["候補の要求IDから注文の決着・到着予約・受領・観察を読む"]
-    results --> memo["メモの本文を引用し、重複する決着の詳細を一度だけ渡す"]
+    results --> memo["決着を一度ずつ載せ、メモと同じ長い本文はメモへの参照にする"]
     memo --> compact["履歴にある注文の発言は参照で示し、手番間の発言・結果・出来事を残す"]
     compact --> fumble["不成立のファンブルは出目・上限・成否を渡す"]
     fumble --> choice["一手と必要な記帳を選ぶ"]
@@ -199,11 +199,11 @@ flowchart TD
 | 売買・メモ                                                         | 成立済みの交換、本人が参加しているメモ。                                                                                                                                                                                              | メモは新しい順に1手番の字数の上限まで。決着の有無にかかわらず、共有当時の本文を原文のまま引用する。参加者と本文から関連する申請を引き、共有後の成立と明示的な拒否を最大1件ずつ決着順に添える。メモ自体を共有した際の承認は除く。[メモの検索索引](../packages/server/src/runtime/receipt-recall.ts)                                                                                                                                                                                                                                                                                                |
 | 受領（`status.receiving`）                                         | 同席の受領の宛先・期限・本人が判断する番か。当事者には本文、内容の要約（`preview`）、変更内容。受領を読むほかの経路と同じ形である（[ADR-117](adr/ADR-117-receipt-resolution.md)）。                                                   | 同席の受領があるとき。手番終了を指定した担当NPCの申請が相手の明示的な拒否で決着すると、拒否した人に通常手番を渡す。                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
-周辺検索で参照した版はサーバーで照合し、通常手番の判断には `nearby.material` を渡す。 [入力](../packages/server/src/runtime/bot-play.ts#L3753)・[版の照合](../packages/server/src/runtime/bot-play.ts#L9245)
+検索で参照した版はサーバーで照合し、判断には `self.material` と、周囲を示す手番では `nearby.material` を渡す。 [入力](../packages/server/src/runtime/bot-play.ts#L3927)・[版の照合](../packages/server/src/runtime/bot-play.ts#L9245)
 
-同じ決着の詳細が複数のメモに付く場合は、詳細を `memoReceiptEvidence` に一度だけ載せ、各メモの `relatedReceipts` に対応する番号を残す。申請文・成立や拒否・品目の明細は、番号から参照できる。[決着の参照](../packages/server/src/runtime/receipt-recall.ts#L5)
+同じ決着の詳細が複数のメモに付く場合は、詳細を `memoReceiptEvidence` に一度だけ載せ、各メモの `relatedReceipts` に対応する番号を残す。受領結果の申請文やプレビューが、140文字以上のメモ本文と完全に一致する場合は、`memoText` で表示順のメモを指す。申請ID、成立・拒否、品目の明細は決着に残す。[決着の参照](../packages/server/src/runtime/receipt-recall.ts#L5)
 
-モデルに渡す `recentWork` では、同じ項目の値が繰り返される場合に最初の実行記録を参照する。`sessionLog` では、同じ記録・発言者・本文が履歴にあれば発言番号と発言者を残す。`sinceLastTurn` では発言・結果・出来事の順序を保ち、確定IDや重複した申請IDなどの属性を省く。[入力の整理](../packages/server/src/runtime/npc-history.ts#L45)
+モデルに渡す `recentWork` では、結果の確定IDと空の出現一覧を省き、同じ項目の値が繰り返される場合に最初の実行記録を参照する。`sessionLog` では、同じ記録・発言者・本文が履歴にあれば発言番号と発言者を残す。`sinceLastTurn` では発言・結果・出来事の順序を保ち、確定IDや重複した申請IDなどの属性を省く。[入力の整理](../packages/server/src/runtime/npc-history.ts#L45)
 
 `customerStatements` の本文は、同じ記録番号・発言位置に同じ発言者と本文が `history` または `sinceLastTurn` にそろう場合だけ省く。`ref` と `customerId` を残し、モデルに本文の読み方を示す。注文の記帳にはサーバーで保持した本文を使う。[発言の照合](../packages/server/src/runtime/npc-history.ts#L95)
 

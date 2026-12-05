@@ -27961,6 +27961,9 @@ test("サーバーNPCへ示すコマンドは、この手番で断られる操�
   f.calls.mockImplementation(async (id, _role, messages) => {
     const input = JSON.parse(String(messages[1]!.content));
     schemas.push(JSON.stringify(input.commandSchema));
+    expect(input.self.material).toBeDefined();
+    expect(input.self).not.toHaveProperty("dependencies");
+    expect(input.nearby).not.toHaveProperty("dependencies");
     // 書式を表す正規表現だけを外し、項目固有の正規表現は残す。
     expect(JSON.stringify(input.workSchema)).not.toContain("0-9a-fA-F");
     return answer(id, plans[schemas.length - 1]);
@@ -27979,6 +27982,99 @@ test("サーバーNPCへ示すコマンドは、この手番で断られる操�
     expect(schema).not.toContain('"pattern"');
   }
   expect((await f.status(0)).actorId).toBe(f.actors[0]);
+});
+
+test("担当NPCの受領資料は共有メモの同文を参照し、成立と拒否を別々に読める", async () => {
+  const f = await fixture(2);
+  const [peer, npc] = f.actors as [string, string];
+  await f.send(0, { command: "contact", targetId: npc });
+  const text =
+    "受付では荷札の番号と預かった時刻を控え、引き渡しの前に相手と照合します。".repeat(
+      5,
+    );
+  const share = async (accept: boolean) => {
+    await giveTurn(f, 0);
+    const request = {
+      command: "memo",
+      requestId: randomUUID(),
+      participants: [npc],
+      text,
+      dependencies: [],
+    };
+    const sent = await f.send(0, request);
+    const decision = {
+      command: "receive",
+      requestId: randomUUID(),
+      applicationId: sent.applicationId,
+      accept,
+    };
+    const result = await f.send(1, decision);
+    expect(await f.send(1, decision)).toEqual(result);
+    return sent;
+  };
+  const first = await share(true);
+  const denied = await share(false);
+  const accepted = await share(true);
+  await expect(
+    f.store.context(f.graph).node(denied.memoId as string),
+  ).resolves.toBeUndefined();
+  const holds = await f.store
+    .context(f.graph)
+    .relations(accepted.memoId as string, "has", "in", Number.MAX_SAFE_INTEGER);
+  expect(holds.map((edge) => edge.source).sort()).toEqual([peer, npc].sort());
+
+  await giveTurn(f, 0);
+  await f.send(0, { command: "say", text: "受付の控えは確定していますか。" });
+  await f.send(0, { command: "end-turn", to: npc });
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: npc,
+      controller: "server",
+      reason: "受領資料の隔離試験",
+    },
+    { players: access.players },
+  );
+  const calls = f.calls.mock.calls.length;
+  f.calls.mockImplementation(async (id, role, messages) => {
+    if (role !== "world-server-npc") return answer(id, { comparisons: [] });
+    const input = JSON.parse(String(messages[1]!.content));
+    const memo = input.memos.find(
+      (item: { id: string }) => item.id === first.memoId,
+    );
+    const results = memo.relatedReceipts.map((item: number | object) =>
+      typeof item === "number" ? input.memoReceiptEvidence[item - 1] : item,
+    );
+    const check = (id: unknown, outcome: string) => {
+      const receipt = results.find(
+        (item: { applicationId: unknown }) => item.applicationId === id,
+      );
+      expect(receipt).toMatchObject({
+        applicationId: id,
+        outcome,
+        text: { memoText: expect.any(Number) },
+      });
+      expect(
+        input.memos[receipt.text.memoText - 1].共有当時の記録[
+          "当時のメモ本文（引用）"
+        ],
+      ).toBe(text);
+    };
+    check(accepted.applicationId, "accepted");
+    check(denied.applicationId, "rejected");
+    expect(input.memoTextReadme).toContain("1始まり");
+    return answer(id, { operation: "pass_turn", args: {} });
+  });
+  await access.botPlay.tickNpcs(f.world);
+  expect(
+    f.calls.mock.calls
+      .slice(calls)
+      .filter((args) => args[1] === "world-server-npc"),
+  ).toHaveLength(1);
+  expect((await f.status(0)).actorId).toBe(peer);
 });
 
 test("サーバーNPCは実物を観察の申請で確かめ、同じ手番で結果を読んで続きを選ぶ", async () => {
@@ -28003,10 +28099,13 @@ test("サーバーNPCは実物を観察の申請で確かめ、同じ手番で�
   expect((await f.status(0)).actorId).toBe(f.npc);
   await access.botPlay.tickNpcs(f.world);
   expect(inputs).toHaveLength(2);
-  expect(JSON.parse(inputs[1]!).recentWork.at(-1)).toMatchObject({
+  const recent = JSON.parse(inputs[1]!).recentWork.at(-1);
+  expect(recent).toMatchObject({
     thisTurn: true,
     input: { command: "observe", targetId: f.place },
   });
+  expect(recent.result).not.toHaveProperty("commitId");
+  expect(recent.result).not.toHaveProperty("instantNpcs");
   expect(inputs[1]).toContain(finding);
 });
 
