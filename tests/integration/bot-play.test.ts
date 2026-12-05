@@ -994,6 +994,74 @@ ${note}`);
   },
 );
 
+test("期限のある状態は、期限のない出来事の参照が付いていても終了の申請で終えられる", async () => {
+  const f = await fixture(1);
+  const [actor] = f.actors as [string];
+  const wound = randomUUID();
+  const text = derivedId(`${wound}:text`);
+  const event = derivedId(`${wound}:event`);
+  const about = derivedId(`${wound}:about`);
+  const setup = randomUUID();
+  // 対抗行動で付いた傷と同じく、本文の期限は主体からの関係にだけある。
+  await f.store.commit(
+    await f.store.claim(f.graph, setup),
+    f.store.context(f.graph),
+    {
+      commitId: setup,
+      at: 0,
+      changes: {
+        nodes: [
+          { id: text, kind: "script", text: "体に深い刺し傷が残っている。" },
+          {
+            id: event,
+            kind: "event",
+            text: "角で突かれた。",
+            period: { from: 0 },
+          },
+        ],
+        edges: [
+          {
+            id: wound,
+            kind: "status",
+            role: "content",
+            text: "judged",
+            source: actor,
+            target: text,
+            period: { from: 0, until: 9e12 },
+          },
+          {
+            id: about,
+            kind: "status",
+            role: "about",
+            source: text,
+            target: event,
+            period: { from: 0 },
+          },
+        ],
+        revisions: [],
+        endEdges: [],
+      },
+    },
+  );
+  f.calls.mockImplementation(async (id) => answer(id, sure));
+  await f.send(0, {
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      operation: "end",
+      targetId: actor,
+      text: "傷がふさがった",
+      endStateIds: [wound],
+    },
+  });
+  const context = f.store.context(f.graph);
+  for (const id of [wound, about])
+    expect((await context.edge(id))?.period.until).toBeLessThan(9e12);
+});
+
 test("1回の申請で複数人の状態を終え、却下した人の状態は残す", async () => {
   const f = await fixture(3);
   const [actor, ...targets] = f.actors as [string, ...string[]];
