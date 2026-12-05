@@ -994,6 +994,74 @@ ${note}`);
   },
 );
 
+test("期限のある状態は、期限のない出来事の参照が付いていても終了の申請で終えられる", async () => {
+  const f = await fixture(1);
+  const [actor] = f.actors as [string];
+  const wound = randomUUID();
+  const text = derivedId(`${wound}:text`);
+  const event = derivedId(`${wound}:event`);
+  const about = derivedId(`${wound}:about`);
+  const setup = randomUUID();
+  // 対抗行動で付いた傷と同じく、本文の期限は主体からの関係にだけある。
+  await f.store.commit(
+    await f.store.claim(f.graph, setup),
+    f.store.context(f.graph),
+    {
+      commitId: setup,
+      at: 0,
+      changes: {
+        nodes: [
+          { id: text, kind: "script", text: "体に深い刺し傷が残っている。" },
+          {
+            id: event,
+            kind: "event",
+            text: "角で突かれた。",
+            period: { from: 0 },
+          },
+        ],
+        edges: [
+          {
+            id: wound,
+            kind: "status",
+            role: "content",
+            text: "judged",
+            source: actor,
+            target: text,
+            period: { from: 0, until: 9e12 },
+          },
+          {
+            id: about,
+            kind: "status",
+            role: "about",
+            source: text,
+            target: event,
+            period: { from: 0 },
+          },
+        ],
+        revisions: [],
+        endEdges: [],
+      },
+    },
+  );
+  f.calls.mockImplementation(async (id) => answer(id, sure));
+  await f.send(0, {
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      operation: "end",
+      targetId: actor,
+      text: "傷がふさがった",
+      endStateIds: [wound],
+    },
+  });
+  const context = f.store.context(f.graph);
+  for (const id of [wound, about])
+    expect((await context.edge(id))?.period.until).toBeLessThan(9e12);
+});
+
 test("1回の申請で複数人の状態を終え、却下した人の状態は残す", async () => {
   const f = await fixture(3);
   const [actor, ...targets] = f.actors as [string, ...string[]];
@@ -2573,6 +2641,41 @@ test("出現個体は一手の要求を履行し、継続する仕事を引き�
       .filter((entry: { input: string }) => entry.input === action),
   ).toHaveLength(1);
   expect(f.calls.mock.calls).toHaveLength(calls + 1);
+});
+
+test("発言で登場させる個体は呼び名を名前にし、人物像をプロフィールと持ち物の判定に使う", async () => {
+  const f = await fixture(1);
+  const actor = f.actors[0]!;
+  const name = "広場の演説家";
+  const description =
+    "毎日広場で大声で演説している長身の男。尊大な態度で、役人の悪口ばかり言う";
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    expect(JSON.stringify(messages)).toContain(description);
+    return answer(id, sure);
+  });
+  await expect(
+    f.send(0, {
+      command: "say",
+      text: "広場の真ん中から大きな声が聞こえる。",
+      instantNpcs: [{ name, description }],
+    }),
+  ).resolves.toMatchObject({ instantNpcs: [name] });
+  const npc = ((await f.status(0)).characters ?? []).find(
+    (m) => m.actorId !== actor,
+  )!;
+  expect(npc.name).toBe(name);
+  expect(
+    (await access.botPlay.screen(f.world, actor, [npc.actorId])).people,
+  ).toContainEqual(
+    expect.objectContaining({ actorId: npc.actorId, profile: [description] }),
+  );
+  expect(() =>
+    f.send(0, {
+      command: "say",
+      text: "もう一人やってくる。",
+      instantNpcs: [description],
+    }),
+  ).toThrow("呼び名は30字まで");
 });
 
 test("出現個体が会話に載せた品を要求で買う", async () => {
@@ -17157,6 +17260,69 @@ test("発言で登場した個体は、GMが説明から決めた持ち物を持
       expect.objectContaining({ label: "スープ煮", count: 1 }),
     ]),
   );
+});
+
+test("出現個体は見返りなしで手持ちの品を渡す申請を出し、相手の承認で品だけが移る", async () => {
+  const f = await fixture(1);
+  const player = f.actors[0]!;
+  const source = randomUUID();
+  const npc = derivedId(source + ":manual:0");
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...sure,
+      ops: [{ op: "create", holder: npc, label: "木札", count: 30 }],
+    }),
+  );
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "獲物を売った相手が代金を数えている。",
+    instantNpcs: ["獲物を買い取る肉屋"],
+  });
+  const items = async (holder: string) =>
+    (await readBelongings(f.store.context(f.graph), holder)).items;
+  const give = (count: number) => ({
+    command: "give",
+    recipientId: player,
+    itemLabel: "木札",
+    count,
+  });
+
+  // 持ち合わせを超える品は渡す申請にならず、品を作りもしない。
+  await f.send(0, { command: "end-turn" });
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-instant-npc");
+    expect(messages[0]!.content).toContain(
+      '見返りを受け取らずにnpc.belongingsにある品を渡すなら、command:"give"',
+    );
+    return answer(id, give(31));
+  });
+  await access.botPlay.tickNpcs();
+  expect((await f.status(0)).receiving).toBeNull();
+  expect(await items(npc)).toMatchObject([{ label: "木札", count: 30 }]);
+  expect(await items(player)).toEqual([]);
+
+  await f.send(0, { command: "end-turn" });
+  f.calls.mockImplementationOnce(async (id) => answer(id, give(5)));
+  await access.botPlay.tickNpcs();
+  const { receiving } = await f.status(0);
+  expect(receiving).toMatchObject({
+    senderId: npc,
+    awaitingYou: true,
+    text: "木札×5をお渡しします。",
+  });
+  const receive = {
+    command: "receive",
+    applicationId: receiving!.applicationId,
+    accept: true,
+  };
+  expect(await f.send(0, receive)).toMatchObject({
+    application: { state: "confirmed" },
+  });
+  // 再送は確定済みとして断られ、二度は移らない。
+  await expect(f.send(0, receive)).rejects.toThrow("申請が確定しました");
+  expect(await items(player)).toMatchObject([{ label: "木札", count: 5 }]);
+  expect(await items(npc)).toMatchObject([{ label: "木札", count: 25 }]);
 });
 
 test("出現個体どうしも売買でき、相手の指定を誤った案内は記録に残る", async () => {
@@ -34524,6 +34690,15 @@ test("登録済みの人物に起きることを名指しする作成は、本�
       command: "say",
       text: "人物2が現れる",
       instantNpcs: ["人物2"],
+    }),
+  ).rejects.toMatchObject(refused);
+  // 人物像を添えても、呼び名で照合する。
+  named([]);
+  await expect(
+    f.send(0, {
+      command: "say",
+      text: "人物2が現れる",
+      instantNpcs: [{ name: "人物2", description: "旅装の若者" }],
     }),
   ).rejects.toMatchObject(refused);
   // 人物の呼称に一致しない名前と申請者本人は、これまでどおりダイスへ進む。

@@ -4640,7 +4640,10 @@ export interface paths {
                         /** @enum {string} */
                         mode?: "voice" | "nonverbal";
                         /** @default [] */
-                        instantNpcs?: string[];
+                        instantNpcs?: (string | {
+                            name: string;
+                            description: string;
+                        })[];
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -5987,7 +5990,10 @@ export interface paths {
                         /** @enum {string} */
                         mode?: "voice" | "nonverbal";
                         /** @default [] */
-                        instantNpcs?: string[];
+                        instantNpcs?: (string | {
+                            name: string;
+                            description: string;
+                        })[];
                     } | {
                         /** Format: uuid */
                         requestId: string;
