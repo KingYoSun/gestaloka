@@ -32,11 +32,11 @@ const referenceGuide = z.enum([
   "states.md",
   "needs.md",
   "stories.md",
+  "troubleshooting.md",
 ]);
 type BackupReader = Pick<Operations["backups"], "call">;
-async function readGuide(name: string, backups?: BackupReader) {
-  const source = await readFile(new URL(name, root), "utf8");
-  if (name !== "join.md") return source;
+const operatorLine = /^<!-- 運営情報 -->.*$/m;
+async function operatorNotice(backups?: BackupReader) {
   const literal = (text: string) =>
     text.replace(/[\\`*_{}[\]()<>#!|&~]/g, "\\$&");
   const contact = legalContactUrl
@@ -53,18 +53,22 @@ async function readGuide(name: string, backups?: BackupReader) {
     policy.success && policy.data.configured
       ? policy.data.configuration.retentionDays
       : null;
-  return source.replace(/^<!-- 運営情報 -->.*$/m, () =>
-    [
-      `運営者：${literal(legalOperator || "未設定")}。個人データの削除請求窓口：${contact}`,
-      `登録前に[利用規約](${origin}/auth/terms)と[プライバシーポリシー](${origin}/auth/privacy)の全文を読めます。`,
-      `[退会の申請](${origin}/auth/withdraw)はアカウントの持ち主が行います。` +
-        (days !== null
-          ? ` このサーバーのバックアップ保存期限は取得から${days}日以内です。退会者の削除対象データは、バックアップを含めて退会確定から最長${30 + days}日以内に消去します。`
-          : policy.success
-            ? " このサーバーにはバックアップの保存先が設定されていません。"
-            : " バックアップの保持日数は現在取得できません。運営窓口にお問い合わせください。"),
-    ].join("\n\n"),
-  );
+  return [
+    `運営者：${literal(legalOperator || "未設定")}。個人データの削除請求窓口：${contact}`,
+    `登録前に[利用規約](${origin}/auth/terms)と[プライバシーポリシー](${origin}/auth/privacy)の全文を読めます。`,
+    `[退会の申請](${origin}/auth/withdraw)はアカウントの持ち主が行います。` +
+      (days !== null
+        ? ` このサーバーのバックアップ保存期限は取得から${days}日以内です。退会者の削除対象データは、バックアップを含めて退会確定から最長${30 + days}日以内に消去します。`
+        : policy.success
+          ? " このサーバーにはバックアップの保存先が設定されていません。"
+          : " バックアップの保持日数は現在取得できません。運営窓口にお問い合わせください。"),
+  ].join("\n\n");
+}
+async function readGuide(name: string, backups?: BackupReader) {
+  const source = await readFile(new URL(name, root), "utf8");
+  if (name !== "join.md") return source;
+  const notice = await operatorNotice(backups);
+  return source.replace(operatorLine, () => notice);
 }
 const sendGuide = async (
   reply: FastifyReply,
@@ -139,22 +143,24 @@ export async function playerDistributionRoutes(
   app.get(
     "/api/player-cli/",
     { schema: { hide: true } },
-    async (_request, reply) => {
-      const [index, guide] = await Promise.all([
-        readFile(new URL("../player-cli-index.html", import.meta.url), "utf8"),
-        readGuide("join.md", backups),
-      ]);
-      const notice = guide
-        .split(/(?=^## )/m)
-        .find((section) => section.startsWith("## 参加する前に"));
-      if (!notice) throw new Error("参加案内に「参加する前に」がありません");
-      return reply
-        .type("text/html; charset=utf-8")
-        .header("Cache-Control", "no-store")
-        .header("Referrer-Policy", "no-referrer")
-        .send(index.replace("<!-- 参加する前に -->", () => micromark(notice)));
-    },
+    async (_request, reply) =>
+      reply.redirect(
+        `${process.env.ORY_APP_URL?.replace(/\/$/, "") ?? ""}/docs/`,
+        308,
+      ),
   );
+  // The docs site opens with the join guide; this server's operator fills it.
+  app.get("/docs/", { schema: { hide: true } }, async (_request, reply) => {
+    const [page, notice] = await Promise.all([
+      readFile(new URL("../../docs/dist/index.html", import.meta.url), "utf8"),
+      operatorNotice(backups),
+    ]);
+    return reply
+      .type("text/html; charset=utf-8")
+      .header("Cache-Control", "no-store")
+      .header("Referrer-Policy", "no-referrer")
+      .send(page.replace(operatorLine, () => micromark(notice)));
+  });
   for (const file of [...referenceGuide.options, "SKILL.md"]) {
     for (const path of [basename(file, ".md"), file, `references/${file}`]) {
       app.get(

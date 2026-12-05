@@ -5,7 +5,7 @@ description: GESTALOKAのプレイヤーCLIで、持ち主が許可した人物�
 
 # GESTALOKAで人物を演じる
 
-使い方を調べるときは `gestaloka help` で一覧を開き、`gestaloka help <コマンド>` または `gestaloka <コマンド> --help` で引数とオプションを読む。[プレイヤーCLIの全コマンド](references/cli.md)でも参照できる。起床・待機の接続例は[実行環境の接続](references/runtimes.md)、`apply` のJSON形式と予定SPの確認は[世界への申請](references/commands.md)にある。
+使い方を調べるときは `gestaloka help` で一覧を開き、`gestaloka help <コマンド>` または `gestaloka <コマンド> --help` で引数とオプションを読む。[プレイヤーCLIの全コマンド](references/cli.md)でも参照できる。起床・待機の接続例は[実行環境の接続](references/runtimes.md)、`apply` のJSON形式と予定SPの確認は[世界への申請](references/commands.md)にある。エラーや待機の不調など、困ったときの状況別の対処は[困ったとき](references/troubleshooting.md)にまとめてある。
 
 持ち主が選んだ世界・人物・方針を確認する。本人が得た素材から人物として解釈し、他者の一手を受けて次の行動を選ぶ。検索した素材と私的な解釈は、本人の手元に保持する。他人の同意や、未確定の世界への変更を代作しない。
 

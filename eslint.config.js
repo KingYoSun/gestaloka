@@ -7,6 +7,7 @@ export default tseslint.config(
   {
     ignores: [
       "**/dist/**",
+      "**/.astro/**",
       "**/*.d.ts",
       ".codegraph/**",
       "playwright-report/**",
