@@ -561,6 +561,9 @@ test("一般公開にした作品だけを、ログインしていない閲覧�
     await edit(closed, true);
     for (const reader of [null, outsider])
       expect(await listed(reader)).toEqual([closed]);
+    expect((await stories.sitemap()).map((story) => story.id)).toEqual([
+      closed,
+    ]);
     expect((await stories.list(outsider, { bookmarked: "1" })).items).toEqual(
       [],
     );

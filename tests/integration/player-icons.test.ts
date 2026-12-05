@@ -238,7 +238,7 @@ test.each([false, true])(
     const path = workerSocket(process.pid);
     const idle = async () => {};
     const stop = await startPlayLoop(
-      { tickNpcs: idle, expire: idle, deliverArrivals: idle },
+      { tickNpcs: idle, expire: idle, deliverReservations: idle },
       path,
       undefined,
       workers,

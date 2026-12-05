@@ -3961,7 +3961,7 @@ export interface paths {
                                     consumeSkillIds?: string[];
                                 })[];
                             }[];
-                            /** @description 物品のcreateだけの申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品はこの時間の後に成立する */
+                            /** @description 物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する */
                             waitMinutes?: number;
                         } | {
                             /** @enum {string} */
@@ -4058,6 +4058,10 @@ export interface paths {
                             commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
                             /** @enum {string} */
                             feature?: "vehicle";
+                            /** @description 物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する */
+                            waitMinutes?: number;
+                            /** @description waitMinutesの後に成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
+                            premises?: string[];
                         } | {
                             /** @enum {string} */
                             type: "state";
@@ -5303,7 +5307,7 @@ export interface paths {
                                     consumeSkillIds?: string[];
                                 })[];
                             }[];
-                            /** @description 物品のcreateだけの申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品はこの時間の後に成立する */
+                            /** @description 物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する */
                             waitMinutes?: number;
                         } | {
                             /** @enum {string} */
@@ -5400,6 +5404,10 @@ export interface paths {
                             commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
                             /** @enum {string} */
                             feature?: "vehicle";
+                            /** @description 物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する */
+                            waitMinutes?: number;
+                            /** @description waitMinutesの後に成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
+                            premises?: string[];
                         } | {
                             /** @enum {string} */
                             type: "state";

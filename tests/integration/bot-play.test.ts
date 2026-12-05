@@ -7857,7 +7857,7 @@ test("バックグラウンドのlistenが待機を維持し、後から来た�
       runtime,
       () =>
         new Date(Date.parse((ordered.arrival as { dueAt: string }).dueAt) + 1),
-    ).deliverArrivals(f.world);
+    ).deliverReservations(f.world);
     await vi.waitFor(
       () =>
         expect(events).toContainEqual(
@@ -18481,14 +18481,14 @@ test("到着処理を待っている間も期限処理とNPC手番を進める",
   const failure = new Error("期限処理の失敗");
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
   const play = {
-    deliverArrivals: vi.fn(() => pending),
+    deliverReservations: vi.fn(() => pending),
     expire: vi.fn(async () => {}).mockRejectedValueOnce(failure),
     tickNpcs: vi.fn(async () => {}),
   };
   const stop = await startPlayLoop(play);
   try {
     await vi.waitFor(
-      () => expect(play.deliverArrivals).toHaveBeenCalledOnce(),
+      () => expect(play.deliverReservations).toHaveBeenCalledOnce(),
       {
         timeout: 5000,
       },
@@ -18498,7 +18498,7 @@ test("到着処理を待っている間も期限処理とNPC手番を進める",
     });
     expect(logged).toHaveBeenCalledWith(failure);
     expect(play.expire).toHaveBeenCalledTimes(2);
-    expect(play.deliverArrivals).toHaveBeenCalledOnce();
+    expect(play.deliverReservations).toHaveBeenCalledOnce();
   } finally {
     release();
     await stop();
@@ -18511,7 +18511,7 @@ test("NPCの手番の完了を待たずに期限処理を呼ぶ", async () => {
     release = resolve;
   });
   const play = {
-    deliverArrivals: vi.fn(async () => {}),
+    deliverReservations: vi.fn(async () => {}),
     expire: vi.fn(async () => {}),
     tickNpcs: vi.fn(() => pending),
   };
@@ -18585,7 +18585,7 @@ test.each([false, true])(
     const path = workerSocket(process.pid);
     let paused = () => false;
     const play = {
-      deliverArrivals: () => access.botPlay.deliverArrivals(f.world),
+      deliverReservations: () => access.botPlay.deliverReservations(f.world),
       expire: () => access.botPlay.expire(f.world),
       tickNpcs: (_?: string, stopping = () => false) => {
         paused = stopping;
@@ -22790,7 +22790,7 @@ test.each([0, 1])(
     });
     if (waitMinutes) {
       const due = new Date((made.arrival as { dueAt: string }).dueAt);
-      await new BotPlay(runtime, () => due).deliverArrivals(f.world);
+      await new BotPlay(runtime, () => due).deliverReservations(f.world);
     } else
       expect(made.items).toMatchObject([
         { itemId: proposalItem, label: "旅の薬師の召喚石", count: 2 },
@@ -27402,7 +27402,7 @@ test("時間をかける物品の作成は、届く時刻を過ぎてから成�
   // 届く時刻の前の定期処理では何も変わらない。
   const user = f.people[0]!.id,
     waiting = () => access.waiting(user, f.world, f.actors[0], "view", true);
-  await new BotPlay(runtime, () => new Date(dueAt - 1)).deliverArrivals(
+  await new BotPlay(runtime, () => new Date(dueAt - 1)).deliverReservations(
     f.world,
   );
   expect(await held()).toHaveLength(1);
@@ -27422,13 +27422,13 @@ test("時間をかける物品の作成は、届く時刻を過ぎてから成�
   await f.store.configureInventory(f.graph, true);
   const claim = vi.spyOn(f.store, "claim"),
     commit = derivedId(first.requestId + ":arrival");
-  await later.deliverArrivals(f.world);
+  await later.deliverReservations(f.world);
   expect(claim).not.toHaveBeenCalledWith(f.graph, commit);
   expect(await held()).not.toContainEqual({ label: "ミルク", count: 10 });
   expect(
     (
       await isolated.databases.postgres.query(
-        "SELECT due FROM bot_arrival WHERE id=$1",
+        "SELECT due FROM bot_reservation WHERE id=$1",
         [first.requestId],
       )
     ).rows,
@@ -27440,8 +27440,8 @@ test("時間をかける物品の作成は、届く時刻を過ぎてから成�
     },
   ]);
   await Promise.all([
-    later.deliverArrivals(f.world),
-    later.deliverArrivals(f.world),
+    later.deliverReservations(f.world),
+    later.deliverReservations(f.world),
   ]);
   expect(claim.mock.calls.filter(([, id]) => id === commit)).toHaveLength(1);
   expect(await held()).toEqual(
@@ -27478,6 +27478,167 @@ test("時間をかける物品の作成は、届く時刻を過ぎてから成�
   expect((await waiting()).noticeKey).toBeNull();
 });
 
+test("旧版の届く予定は、起動時に予約した確定へ移して届ける（ADR-144）", async () => {
+  const f = await fixture(1);
+  const db = isolated.databases.postgres;
+  const id = randomUUID();
+  const operations = [
+    {
+      type: "create",
+      label: "干し草",
+      count: 2,
+      holder: f.actors[0],
+      basis: "取り寄せた",
+    },
+  ];
+  await db.query(
+    `CREATE TABLE bot_arrival (id uuid PRIMARY KEY,world_id uuid NOT NULL,actor_id uuid NOT NULL,due timestamptz NOT NULL,
+     text text NOT NULL,operations jsonb NOT NULL,direct_scope text)`,
+  );
+  await db.query(
+    "INSERT INTO bot_arrival VALUES($1,$2,$3,now(),'干し草を取り寄せる',$4,NULL)",
+    [id, f.world, f.actors[0], JSON.stringify(operations)],
+  );
+  await new BotPlay(runtime).setup();
+  expect(
+    (await db.query("SELECT to_regclass('bot_arrival') AS old")).rows,
+  ).toEqual([{ old: null }]);
+  await new BotPlay(
+    runtime,
+    () => new Date(Date.now() + 1000),
+  ).deliverReservations(f.world);
+  expect(
+    (await readBelongings(f.store.context(f.graph), f.actors[0]!)).items,
+  ).toContainEqual(expect.objectContaining({ label: "干し草", count: 2 }));
+});
+
+test("時間をかける状態は時刻に成立し、前提が終わっていれば成立しない（ADR-144）", async () => {
+  const f = await fixture(2);
+  const actor = f.actors[0]!;
+  const user = f.people[0]!.id;
+  const seed = async (label: string) => {
+    const { edges } = (
+      await f.apply([
+        { type: "create", label, holder: actor, basis: "初期設定" },
+      ])
+    ).changes;
+    return edges.find((edge) => edge.kind === "has" && !edge.role)!;
+  };
+  const [can, seeds] = [await seed("じょうろ"), await seed("種")];
+  const sprout = "鉢から小さな芽が出ている。";
+  const apply = async (
+    requestId: string,
+    action: Record<string, unknown>,
+    sp = 1,
+  ) =>
+    f.send(0, {
+      command: "apply",
+      requestId,
+      expectedSp: sp,
+      dependencies: [],
+      action: {
+        type: "state",
+        targetId: actor,
+        text: "鉢に種をまいて水をやる",
+        description: sprout,
+        ...action,
+      },
+    });
+  // 上限を超える時間、時間なしの前提、続いていない前提は断る。
+  await expect(apply(randomUUID(), { waitMinutes: 361 })).rejects.toThrow(
+    "時間指定は360分",
+  );
+  await expect(apply(randomUUID(), { premises: [can.id] })).rejects.toThrow(
+    "前提はwaitMinutes",
+  );
+  await expect(
+    apply(randomUUID(), { waitMinutes: 60, premises: [randomUUID()] }),
+  ).rejects.toMatchObject({ code: "PREMISE_NOT_FOUND" });
+  expect(f.calls).not.toHaveBeenCalled();
+  // かける時間と状態であることがGMへ渡り、成功しても状態はまだ成立しない。
+  const judge = (performed: string) =>
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      expect(role).toBe("world-creation-dice");
+      expect(String(messages[0]!.content)).toContain(
+        "成功すると状態はその時間の後に成立する",
+      );
+      expect(JSON.parse(String(messages[1]!.content)).waitMinutes).toBe(60);
+      return answer(id, {
+        ...sure,
+        performed,
+        ops: [{ op: "describe", target: actor, text: sprout }],
+      });
+    });
+  judge("鉢に種をまき、水をやった。");
+  const first = randomUUID();
+  const placed = await apply(first, { waitMinutes: 60, premises: [can.id] });
+  expect(placed).toMatchObject({ spentSp: 1, outcome: { success: true } });
+  expect(placed.stateChanges ?? []).toEqual([]);
+  const dueAt = Date.parse((placed.arrival as { dueAt: string }).dueAt);
+  expect(dueAt).toBeGreaterThan(Date.now() + 59 * 60000);
+  expect(await apply(first, { waitMinutes: 60, premises: [can.id] })).toEqual(
+    placed,
+  );
+  const own = async () =>
+    (await access.botPlay.screen(f.world, actor, [actor])).own.states;
+  expect(await own()).not.toContain(sprout);
+  const pending = {
+    reservationId: first,
+    targetId: actor,
+    text: sprout,
+    dueAt: new Date(dueAt).toISOString(),
+    premises: [can.id],
+  };
+  // 本人と、同じ場所に居合わせた人の照会に、成立を待つ状態が出る。
+  expect(
+    (await f.send(0, { command: "search", query: { kind: "self" } }))
+      .pendingStates,
+  ).toEqual([pending]);
+  expect(
+    (
+      (await f.send(1, { command: "search", query: { kind: "surroundings" } }))
+        .material as { pendingStates?: unknown }
+    ).pendingStates,
+  ).toEqual([pending]);
+  // 前提に種を指定した二件目は、種を使い切ると成立しない。
+  judge("もう一つの鉢にも種をまいた。");
+  const second = randomUUID();
+  await apply(second, { waitMinutes: 60, premises: [seeds.id] });
+  // 成立を待つ状態は、次の判定資料に確定済みの状態と分けて出る。
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const material = JSON.stringify(JSON.parse(String(messages[1]!.content)));
+    expect(material).toContain('"pendingStates"');
+    expect(material).toContain(sprout);
+    return answer(id, { ...sure, ops: [] });
+  });
+  await apply(randomUUID(), { description: "鉢の様子を眺めている。" });
+  await f.apply([{ type: "consume", id: seeds.target }]);
+  // 時刻の前は何も起きず、過ぎた後は一度だけ確定して通知する。
+  await new BotPlay(runtime, () => new Date(dueAt - 1)).deliverReservations(
+    f.world,
+  );
+  expect(await own()).not.toContain(sprout);
+  const later = new BotPlay(runtime, () => new Date(dueAt + 60001));
+  await Promise.all([
+    later.deliverReservations(f.world),
+    later.deliverReservations(f.world),
+  ]);
+  expect((await own()).filter((text) => text === sprout)).toHaveLength(1);
+  const notices = (await access.notices(user, f.world, actor)).notices.map(
+    (notice) => notice.text,
+  );
+  expect(notices).toEqual(
+    expect.arrayContaining([
+      expect.stringContaining(`「${sprout}」が成立しました`),
+      expect.stringMatching(new RegExp(`${seeds.id}.*成立しませんでした`)),
+    ]),
+  );
+  expect(
+    (await f.send(0, { command: "search", query: { kind: "self" } }))
+      .pendingStates,
+  ).toBeUndefined();
+});
+
 test("到着予定の内容が変わった申請だけを取りやめ、後続の物品を届ける", async () => {
   const f = await fixture(1);
   const actor = f.actors[0]!;
@@ -27501,14 +27662,14 @@ test("到着予定の内容が変わった申請だけを取りやめ、後続�
   const changed = await order("布"),
     accepted = await order("木材");
   const edited = await isolated.databases.postgres.query(
-    `UPDATE bot_arrival SET due=due-interval '1 minute',
+    `UPDATE bot_reservation SET due=due-interval '1 minute',
        operations=jsonb_set(operations,'{0,label}',to_jsonb($2::text),false)
      WHERE id=$1 AND direct_scope IS NOT NULL`,
     [changed, "申請にない品"],
   );
   expect(edited.rowCount).toBe(1);
   const later = new BotPlay(runtime, () => new Date(Date.now() + 120_000));
-  await later.deliverArrivals(f.world);
+  await later.deliverReservations(f.world);
   expect(
     await f.store.receipt(f.graph, derivedId(changed + ":arrival")),
   ).toBeUndefined();
@@ -32255,11 +32416,11 @@ test.each([{ full: false }, { full: true }])(
       order_record: { production: { outcome: "pending" } },
     });
     const due = (
-      await db.query("SELECT due FROM bot_arrival WHERE id=$1", [
+      await db.query("SELECT due FROM bot_reservation WHERE id=$1", [
         producing.order_record!.production!.requestId,
       ])
     ).rows[0].due;
-    await new BotPlay(runtime, () => new Date(+due + 1)).deliverArrivals(
+    await new BotPlay(runtime, () => new Date(+due + 1)).deliverReservations(
       f.world,
     );
     const made = (await orders())[0]!.order_record!.production!;
@@ -32815,17 +32976,18 @@ test("NPCのタスクを引き継ぎ、単独で仕入れ・製作して受領�
     wait: { kind: "arrival" },
   });
   const { due } = (
-    await db.query<{ due: Date }>("SELECT due FROM bot_arrival WHERE id=$1", [
-      waiting.wait!.id,
-    ])
+    await db.query<{ due: Date }>(
+      "SELECT due FROM bot_reservation WHERE id=$1",
+      [waiting.wait!.id],
+    )
   ).rows[0]!;
   const callsBefore = f.calls.mock.calls.length;
   await run();
   await run();
   expect(f.calls).toHaveBeenCalledTimes(callsBefore);
   const arrived = new BotPlay(runtime, () => new Date(+due + 1));
-  await arrived.deliverArrivals(f.world);
-  await arrived.deliverArrivals(f.world);
+  await arrived.deliverReservations(f.world);
+  await arrived.deliverReservations(f.world);
   expect(await task()).toMatchObject({
     state: "ready",
     evidence: { kind: "arrival", outcome: "accepted" },
