@@ -3014,10 +3014,34 @@ export class BotPlay {
       solo,
       ...(current && { revision: current.data.wakeRevision ?? 0 }),
     };
-    // 接続している人がいない保留中のシーンからは退出する。
+    // 担当NPCだけの場には、だれかに欲求か実行可能な要求・回復の用件がある間だけ残る。
+    // 回復の用件は本人の実行で作られるので、同席者の欲求は共有グラフで照合する。
+    const npcOnly = !external && !solo && !priority && !current?.data.receiving;
+    const peerPriority =
+      npcOnly &&
+      !!(
+        await this.pool.query(
+          `SELECT 1 FROM npc_task WHERE world_id=$1 AND actor_id=ANY($2::uuid[])
+            AND (recovery OR demanded_at IS NOT NULL) AND state='ready' LIMIT 1`,
+          [world_id, peers.map((m) => m.actorId)],
+        )
+      ).rowCount;
+    const idle =
+      npcOnly &&
+      !needs &&
+      !peerPriority &&
+      !(
+        await Promise.all(
+          peers.map((m) =>
+            hasActiveNeed(this.pool, context, world_id, m.actorId),
+          ),
+        )
+      ).some(Boolean);
+    // 接続している人がいない保留中のシーンと、用件の尽きた担当NPCだけの場からは退出する。
     if (
       !current ||
       current.data.parked ||
+      idle ||
       (solo &&
         current.data.npcTaskSession &&
         !selected &&
@@ -3047,19 +3071,7 @@ export class BotPlay {
     }
     // 担当NPCだけの場で、回復の用件がある同席者へ手番が届き、その働きかけに応じられるようにする。
     // 前回の手番から何も届いていなければ、下の判定で判断を求めずに手番を渡す。
-    const otherRecovery =
-      !external &&
-      !solo &&
-      !priority &&
-      !current.data.receiving &&
-      current.data.turn === actor_id &&
-      (
-        await this.pool.query(
-          `SELECT 1 FROM npc_task WHERE world_id=$1 AND actor_id=ANY($2::uuid[])
-            AND (recovery OR demanded_at IS NOT NULL) AND state='ready' LIMIT 1`,
-          [world_id, peers.map((m) => m.actorId)],
-        )
-      ).rowCount;
+    const otherRecovery = peerPriority && current.data.turn === actor_id;
     if (
       !external &&
       !(solo && selected) &&
