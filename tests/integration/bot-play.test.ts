@@ -37025,7 +37025,16 @@ test("担当NPCだけの場で回復も要求もなければ、判断を求め�
     return answer(id, { operation: "pass_turn", args: {} });
   });
   for (let i = 0; i < 4; i++) await play.tickNpcs(f.world);
-  expect(await play.current(f.world, f.peer)).toBeUndefined();
+  // 先に起きた側が退出すれば、残った側は一人になるので、二人が同じ場に残らないことを照合する。
+  for (const [actor, other] of [
+    [f.npc, f.peer],
+    [f.peer, f.npc],
+  ])
+    expect(
+      (await play.current(f.world, actor))?.data.members.map(
+        (m) => m.actorId,
+      ) ?? [],
+    ).not.toContain(other);
   expect(calls.length).toBeGreaterThan(0);
   expect(calls.every((c) => c.actor === f.npc && c.members === 1)).toBe(true);
 });
