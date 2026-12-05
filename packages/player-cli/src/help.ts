@@ -51,6 +51,12 @@ export const playerOptions = {
   observer: { type: "string" },
   team: { type: "string" },
   place: { type: "string" },
+  access: { type: "string" },
+  capacity: { type: "string" },
+  fee: { type: "string" },
+  "fee-count": { type: "string" },
+  allow: { type: "string" },
+  ban: { type: "string" },
   application: { type: "string" },
   "deferred-until": { type: "string" },
   offer: { type: "string" },
@@ -115,6 +121,11 @@ const commands = {
   "home-set": [
     "",
     "現在地をリスポーン先のHomeに設定。設定したHomeはstatusのhomeで確認できる。手番や通常枠、SPを使わない。ほかの人物が保管先に登録した場所では、登録者への申請になり（期限7日）、承認されるとHomeが切り替わる。",
+  ],
+  "base-configure": [
+    "--place <場所ID> [--access <open|invited>] [--capacity <人数|none>] [--fee <系列品のID|none> --fee-count <個数>] [--allow <人物ID,...>] [--ban <人物ID,...>]",
+    "本人が保管先に登録した場所と、その内側の場所への立ち入りの条件を設定する。--accessのinvitedは--allowの人物と登録者だけが入れる。--banの人物は入れない。--capacityはその場所に直接いられるプレイヤーとユニークNPCの数。--feeは外から入るたびに手持ちから引く系列品で、その場所に置かれる。--allowと--banは指定した一覧に置き換わり、空文字で空になる。登録者は条件を受けない。現地にいなくても設定でき、手番や通常枠、SPを使わない。変更する項目を省くと今の条件のまま。",
+    "base-configure --place @12ab34cd --access invited --allow @56ef78ab",
   ],
   result: [
     "[--scene <ID>]",

@@ -44,6 +44,25 @@ const TradePrice = z
     count: spawnCount,
   })
   .strict();
+// 拠点の条件（ADR-140）。許可・出禁の人物は、このscriptから人物へのstatus/aboutで表す。
+export const BasePolicy = z
+  .object({
+    access: z
+      .enum(["open", "invited"])
+      .describe("openは誰でも、invitedは許可した人物と登録者だけが入れる"),
+    capacity: z
+      .number()
+      .int()
+      .positive()
+      .max(100)
+      .optional()
+      .describe("この場所に直接いるプレイヤーとユニークNPCの上限"),
+    fee: TradePrice.optional().describe(
+      "外から入るたびに手持ちから引き、この場所に置く系列品",
+    ),
+  })
+  .strict();
+export type BasePolicy = z.infer<typeof BasePolicy>;
 const ProfileText = z.string().trim().min(1).max(400);
 export const InstantProfile = z
   .object({
@@ -320,7 +339,10 @@ export const WorldNode = z.discriminatedUnion("kind", [
       kind: z.literal("script"),
       name: z.string().trim().min(1).optional(),
       derivedFromSkills: z.array(z.uuid()).optional(),
-      type: z.enum(["memo", "draw-source", "place-series"]).optional(),
+      type: z
+        .enum(["memo", "draw-source", "place-series", "base-policy"])
+        .optional(),
+      basePolicy: BasePolicy.optional(),
       instantProfile: InstantProfile.optional(),
       drawTable: DrawTable.optional(),
       spawn: SpawnRule.optional(),
@@ -339,6 +361,10 @@ export const WorldNode = z.discriminatedUnion("kind", [
     .refine(
       (node) => !node.drawTable || node.type === "draw-source",
       "固定表は抽選器に指定してください",
+    )
+    .refine(
+      (node) => !node.basePolicy === (node.type !== "base-policy"),
+      "拠点の条件は拠点の条件のscriptだけに指定してください",
     ),
   z
     .object({
