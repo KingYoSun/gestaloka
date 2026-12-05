@@ -2575,6 +2575,41 @@ test("出現個体は一手の要求を履行し、継続する仕事を引き�
   expect(f.calls.mock.calls).toHaveLength(calls + 1);
 });
 
+test("発言で登場させる個体は呼び名を名前にし、人物像をプロフィールと持ち物の判定に使う", async () => {
+  const f = await fixture(1);
+  const actor = f.actors[0]!;
+  const name = "広場の演説家";
+  const description =
+    "毎日広場で大声で演説している長身の男。尊大な態度で、役人の悪口ばかり言う";
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    expect(JSON.stringify(messages)).toContain(description);
+    return answer(id, sure);
+  });
+  await expect(
+    f.send(0, {
+      command: "say",
+      text: "広場の真ん中から大きな声が聞こえる。",
+      instantNpcs: [{ name, description }],
+    }),
+  ).resolves.toMatchObject({ instantNpcs: [name] });
+  const npc = ((await f.status(0)).characters ?? []).find(
+    (m) => m.actorId !== actor,
+  )!;
+  expect(npc.name).toBe(name);
+  expect(
+    (await access.botPlay.screen(f.world, actor, [npc.actorId])).people,
+  ).toContainEqual(
+    expect.objectContaining({ actorId: npc.actorId, profile: [description] }),
+  );
+  expect(() =>
+    f.send(0, {
+      command: "say",
+      text: "もう一人やってくる。",
+      instantNpcs: [description],
+    }),
+  ).toThrow("呼び名は30字まで");
+});
+
 test("出現個体が会話に載せた品を要求で買う", async () => {
   const f = await fixture(1);
   const actor = f.actors[0]!;
@@ -34208,6 +34243,15 @@ test("登録済みの人物に起きることを名指しする作成は、本�
       command: "say",
       text: "人物2が現れる",
       instantNpcs: ["人物2"],
+    }),
+  ).rejects.toMatchObject(refused);
+  // 人物像を添えても、呼び名で照合する。
+  named([]);
+  await expect(
+    f.send(0, {
+      command: "say",
+      text: "人物2が現れる",
+      instantNpcs: [{ name: "人物2", description: "旅装の若者" }],
     }),
   ).rejects.toMatchObject(refused);
   // 人物の呼称に一致しない名前と申請者本人は、これまでどおりダイスへ進む。

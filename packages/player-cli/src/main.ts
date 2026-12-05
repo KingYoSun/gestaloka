@@ -1426,7 +1426,10 @@ async function run() {
             : {}),
           ...(command === "say"
             ? {
-                instantNpcs: values.npc,
+                instantNpcs: values.npc?.map((name, i) => {
+                  const description = values["npc-profile"]?.[i];
+                  return description ? { name, description } : name;
+                }),
                 ...(values.nonverbal ? { mode: "nonverbal" } : {}),
               }
             : {}),
