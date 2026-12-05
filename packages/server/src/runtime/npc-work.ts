@@ -740,9 +740,9 @@ ${orderStatus(row)}`,
           text: message.describe("相手への声かけ"),
           mode,
           callees: z
-            .array(message)
+            .array(message.max(30))
             .min(1)
-            .describe("呼び込む相手。見た目や役目で短く書く。"),
+            .describe("呼び込む相手の呼び名。見た目や役目で30字までに書く。"),
         }),
         (v) => ({
           action: {

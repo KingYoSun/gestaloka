@@ -1189,6 +1189,8 @@ const arrivingItems = (ops: BelongingOp[]) =>
   ops.flatMap((op) =>
     op.type === "create" ? [{ label: op.label, count: op.count }] : [],
   );
+const instantNpc = (npc: string | { name: string; description?: string }) =>
+  typeof npc === "string" ? { name: npc, description: undefined } : npc;
 // 時刻に成立する予約の状態（status/contentの元と先の本文）。
 const reservedStates = (changes: Change) =>
   changes.edges.flatMap((edge) => {
@@ -12214,7 +12216,11 @@ export class BotPlay {
             ),
             storages: targets[i]!,
             ...(currencyLabels
-              ? { holders: changes.nodes.map(({ id }) => id) }
+              ? {
+                  holders: changes.nodes.flatMap(({ id, kind }) =>
+                    kind === "existence" ? [id] : [],
+                  ),
+                }
               : {}),
             ...(exploreFrom
               ? {
@@ -12454,7 +12460,7 @@ export class BotPlay {
                         ? "seriesPayoutsは、管理者が系列を定めた物品（通貨など）の個数をfromからtoへ増やす払い出し。世界の中に払い手と、受け取る根拠があるか、増やす個数が根拠に見合うかを、申請文・材料・確定済みの資料から判定する。"
                         : "") +
                       (currencyLabels
-                        ? "changes.nodesは発言でその場に現れる個体。個体の説明と世界の前提から、その個体が持ち歩いている品ごとに、opsへ{op:'create',holder:個体のID,label:品の呼称,count:個数}を加える。説明に書かれた品は含める。通貨は、額の指定がなくてもキャラクターの設定に合わせた量を持たせる。通貨の呼称はcurrencyLabelsにあればそれを使う。1体につき6種まで。何も持たない個体の分は加えない。成功範囲は、その個体が居合わせる見込みに加えて、個体が持つ金銭や所持品の量、武器・装備・技能の強さでも決める。その場でふつうに出会う相手と同じ程度なら狭めない。ふつうの数倍なら成功が半分を下回る範囲、数十倍なら成功が1割ほどの範囲、それを超える並外れた富や力なら成功がごくまれな範囲にする。成功の余地は残す。"
+                        ? "changes.nodesのexistenceは発言でその場に現れる個体で、textは呼び名。status/contentで結んだscriptがあれば、それが個体の人物像。個体の呼び名・人物像と世界の前提から、その個体が持ち歩いている品ごとに、opsへ{op:'create',holder:個体のID,label:品の呼称,count:個数}を加える。人物像に書かれた品は含める。通貨は、額の指定がなくてもキャラクターの設定に合わせた量を持たせる。通貨の呼称はcurrencyLabelsにあればそれを使う。1体につき6種まで。何も持たない個体の分は加えない。成功範囲は、その個体が居合わせる見込みに加えて、個体が持つ金銭や所持品の量、武器・装備・技能の強さでも決める。その場でふつうに出会う相手と同じ程度なら狭めない。ふつうの数倍なら成功が半分を下回る範囲、数十倍なら成功が1割ほどの範囲、それを超える並外れた富や力なら成功がごくまれな範囲にする。成功の余地は残す。"
                         : "") +
                       (selectedMaterial.some((p) => p.requestText)
                         ? "requestTextは元の申請の経緯。各案の技能や製作はその案のchangesだけを判定し、別の案で使う材料をこの案に割り当てない。"
@@ -19622,11 +19628,28 @@ export class BotPlay {
               }
               if (input.command === "say" && input.instantNpcs?.length) {
                 const changes = empty();
-                changes.nodes = input.instantNpcs.map((text, i) => ({
-                  kind: "existence",
-                  id: derivedId(input.requestId + ":manual:" + i),
-                  text,
-                }));
+                // 呼び名を存在の本文に、人物像をその設定（status/content）にして判定へ渡す。
+                for (const [i, npc] of input.instantNpcs
+                  .map(instantNpc)
+                  .entries()) {
+                  const id = derivedId(input.requestId + ":manual:" + i);
+                  changes.nodes.push({ kind: "existence", id, text: npc.name });
+                  if (!npc.description) continue;
+                  const profile = derivedId(id + ":profile-description");
+                  changes.nodes.push({
+                    kind: "script",
+                    id: profile,
+                    text: npc.description,
+                  });
+                  changes.edges.push({
+                    id: derivedId(profile + ":status"),
+                    kind: "status",
+                    source: id,
+                    target: profile,
+                    role: "content",
+                    period: { from: w.at },
+                  });
+                }
                 const context = speechContext ?? this.store.context(w.id);
                 for (const { id } of (
                   await readBelongings(context, actor, latest, undefined, false)
@@ -21160,12 +21183,14 @@ export class BotPlay {
               const event = derivedId(`${input.requestId}:speech`),
                 changes = empty();
               const appeared =
-                appearing?.success === false ? [] : (input.instantNpcs ?? []);
-              const animals = appeared.map((species, i) => ({
+                appearing?.success === false
+                  ? []
+                  : (input.instantNpcs ?? []).map(instantNpc);
+              const animals = appeared.map(({ name, description }, i) => ({
                 id: derivedId(input.requestId + ":manual:" + i),
                 kind: "instant-npc" as const,
-                species,
-                description: species,
+                species: name,
+                description: description ?? name,
               }));
               changes.nodes.push({
                 id: event,
@@ -21256,7 +21281,7 @@ export class BotPlay {
               result = {
                 state: "accepted",
                 commitId: receipt.commitId,
-                instantNpcs: appeared,
+                instantNpcs: appeared.map(({ name }) => name),
                 ...(!voice ? { mode: "nonverbal" } : {}),
                 ...(appearing ? { outcome: appearing } : {}),
               };

@@ -10,6 +10,10 @@ const id = z.uuid(),
     "この事実が成立した根拠。初期設定、または成立した出来事の内容",
   ),
   count = z.number().int().positive().safe();
+const instantNpcName = text.max(
+  30,
+  "登場させる個体の呼び名は30字までです。人物像は {name, description} の description に書いてください",
+);
 // 時間をかける製作と状態は、待たせる時間が長すぎないよう6時間までにする。
 export const WaitMinutes = count
   .max(360, "時間指定は360分（6時間）までです")
@@ -775,7 +779,15 @@ export const PlayCommand = z.discriminatedUnion("command", [
       command: z.literal("say"),
       text,
       mode: z.enum(["voice", "nonverbal"]).optional(),
-      instantNpcs: z.array(text).default([]),
+      // 呼び名は人物の名前、descriptionは人物像としてプロフィールに出る。文字列だけなら呼び名とみなす。
+      instantNpcs: z
+        .array(
+          z.union([
+            instantNpcName,
+            z.object({ name: instantNpcName, description: text }).strict(),
+          ]),
+        )
+        .default([]),
     })
     .strict(),
   z
