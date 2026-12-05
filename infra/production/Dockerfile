@@ -16,6 +16,7 @@ CMD ["node", "apps/api/dist/main.js"]
 FROM caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b AS web
 COPY --from=build /app/apps/web/dist /srv/user
 COPY --from=build /app/apps/admin/dist /srv/admin
+COPY --from=build /app/apps/docs/dist /srv/docs
 
 FROM docker:29-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25 AS docker-cli
 FROM build AS controller

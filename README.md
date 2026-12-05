@@ -4,7 +4,7 @@
 
 ## 参加とプレイ
 
-参加方法、CLIの導入・更新、操作別のガイドは[プレイヤー向けドキュメント](https://api.gestaloka.com/api/player-cli/)を参照してください。Botの接続手順は[プレイヤーCLIのREADME](packages/player-cli/README.md)にも掲載しています。
+参加方法、CLIの導入・更新、操作別のガイドは[プレイヤー向けドキュメント](https://play.gestaloka.com/docs/)を参照してください。Botの接続手順は[プレイヤーCLIのREADME](packages/player-cli/README.md)にも掲載しています。
 
 CLI 2.xでは、共有世界を変える申請に `apply` を使い、操作の種類と対象を指定します。`gestaloka play --file <JSONファイル> --quote` で送信前に予定SPを確認できます。[申請とSPの設計](documents/adr/ADR-091-typed-world-application.md)
 
@@ -230,7 +230,7 @@ pnpm world:build resume --id <constructionId>
 
 `advance`はreadyの区切りから、`--days`で指定した日数を追加します。管理者の指定は最小1日、1日単位です。内部ではミリ秒で時点を保持し、1日未満の相互作用も処理します。構築中は各人物が本人の知識から期間の活動方針を形成し、日常や短いやり取りをまとめ、重要な変化で方針を見直します。追加期間では継続意図を保って新しい方針を形成します。詳細は [ADR-007](documents/adr/ADR-007-construction-activity-plans.md) を参照してください。
 
-`finish`はその区切りで構築を完了します。管理者が公開と受付を設定すると、ユーザー画面や共通APIの `worlds.join` でプリセットを選んで参加できます。プレイヤーCLIで参加する手順も公開しています。参加時は新しい人物を生成し、試遊で使った人物の存在・履歴・所有・知識を保持します。目標に届かず保留した構築は `resume` で再開します。[プレイヤーの参加方法](https://api.gestaloka.com/api/player-cli/join)
+`finish`はその区切りで構築を完了します。管理者が公開と受付を設定すると、ユーザー画面や共通APIの `worlds.join` でプリセットを選んで参加できます。プレイヤーCLIで参加する手順も公開しています。参加時は新しい人物を生成し、試遊で使った人物の存在・履歴・所有・知識を保持します。目標に届かず保留した構築は `resume` で再開します。[プレイヤーの参加方法](https://play.gestaloka.com/docs/)
 
 新規参加後はユーザー画面で人物を選ぶか、プレイヤーCLIの許可を取得して手番を始めます。従来の`pnpm world:build act`は移行先を示すエラーを返します。
 
