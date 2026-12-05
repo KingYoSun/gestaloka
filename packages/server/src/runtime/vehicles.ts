@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { AccessError } from "../http/access.js";
+import { checkBaseEntry, type BaseFee } from "./base-policy.js";
 import type { BelongingOp } from "../world/belongings.js";
 import { directPlaces } from "../world/locations.js";
 import { derivedId, type Change } from "../world/model.js";
@@ -253,20 +254,24 @@ export async function checkLocation(
   leave?: { vehicleId: string; directPlaceId: string };
   deploy?: Locate;
   release?: string;
+  fees?: BaseFee[];
 }> {
   const to = destinationOf(op);
   const [from] = await directPlaces(context, op.subjectId);
   if (await isVehicle(context, op.subjectId)) {
     if (!to) vehicleError("VEHICLE_PLACE_REQUIRED", "移動先を指定してください");
+    const travel = await checkVehicleTravel(
+      db,
+      world,
+      context,
+      actor,
+      op.subjectId,
+      to,
+    );
+    // 乗り物で拠点へ入るときは、操縦する人物が条件を満たして入場料を払う（ADR-143）。
     return {
-      travel: await checkVehicleTravel(
-        db,
-        world,
-        context,
-        actor,
-        op.subjectId,
-        to,
-      ),
+      travel,
+      fees: await checkBaseEntry(db, world, context, actor, travel.fromId, to),
     };
   }
   if (to && (await isVehicle(context, to))) {
@@ -302,5 +307,7 @@ export async function checkLocation(
     return { leave: { vehicleId: from, directPlaceId: placeId! } };
   }
   await checkRoute(context, op.subjectId, from, to);
-  return {};
+  return {
+    fees: await checkBaseEntry(db, world, context, op.subjectId, from, to),
+  };
 }

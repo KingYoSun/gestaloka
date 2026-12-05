@@ -149,7 +149,7 @@ function exploreInstructions(fixed: Fields) {
   return [
     '探索が成功すると、以後も通行できる道と到着点が共有地図に残る。申請と場所の記録からその道を確かめ、保存する経路と到着点を探索の基準に照合する。未発見の道は地形と行為から通れる範囲で具体化する。一時的に見えるだけの場所から恒久的な道を作らない。基準上その経路を作れない場合は具体的な理由をrejectに返す。成立する場合はopsに、実際に通れる道を{op:"revise",id:routeId,text}で、その地点だけを後から調べて分かる説明を{op:"describe",target:placeId,text}で書く。placeIdは新しい場所、routeIdは道の記述のID。',
     fixed.partOf === undefined
-      ? '接続元の説明にある内部区画なら、説明のdescribeに mark:"part-of" を付ける。それ以外は付けない。'
+      ? '到着点が接続元の内側にある物や区画なら、記録にあるかを問わず、説明のdescribeに mark:"part-of" を付ける。接続元の外へ出た場所には付けない。'
       : "",
     fixed.sameAs === undefined
       ? "出発地・行き方・到着点を neighbors の記録と照合する。既知地点の入口や別称として既に記述された同じ到着点なら最上位の sameAs にそのID、それを経て別区画へ進むなら null。"

@@ -619,6 +619,40 @@ export const PlayCommand = z.discriminatedUnion("command", [
   z
     .object({
       ...request,
+      command: z.literal("base-configure"),
+      placeId: id.describe("本人が保管先に登録した場所"),
+      access: z
+        .enum(["open", "invited"])
+        .optional()
+        .describe("openは誰でも、invitedは許可した人物と登録者だけが入れる"),
+      capacity: count
+        .max(100)
+        .nullable()
+        .optional()
+        .describe("この場所に直接いられる人数。nullで上限をなくす"),
+      fee: z
+        .strictObject({
+          itemId: id.describe("入場料にする系列品。本人の手持ちから選ぶ"),
+          count,
+        })
+        .nullable()
+        .optional()
+        .describe("外から入るたびに払わせる系列品と個数。nullでなくす"),
+      allow: z
+        .array(id)
+        .max(32)
+        .optional()
+        .describe("入れる人物の一覧。指定すると置き換わる"),
+      ban: z
+        .array(id)
+        .max(32)
+        .optional()
+        .describe("出入り禁止の人物の一覧。指定すると置き換わる"),
+    })
+    .strict(),
+  z
+    .object({
+      ...request,
       command: z.literal("vehicle-request-control"),
       vehicleId: id,
       oppose: z.boolean().optional(),

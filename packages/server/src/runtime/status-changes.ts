@@ -21,7 +21,7 @@ export function editableStatus(edge: WorldEdge, node?: WorldNode) {
     !isRespawnHome(edge) &&
     !isSpUseProhibition(edge) &&
     node?.kind === "script" &&
-    node.type !== "draw-source" &&
+    !node.type &&
     !node.spawn
   );
 }

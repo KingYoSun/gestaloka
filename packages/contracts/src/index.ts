@@ -86,6 +86,7 @@ export {
   WaitingStatus,
 } from "./play.js";
 export {
+  BasePolicy,
   PlaceSeries,
   Change,
   Appearance,

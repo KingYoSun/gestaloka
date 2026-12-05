@@ -4428,6 +4428,36 @@ export interface paths {
                         /** Format: uuid */
                         requestId: string;
                         /** @enum {string} */
+                        command: "base-configure";
+                        /**
+                         * Format: uuid
+                         * @description 本人が保管先に登録した場所
+                         */
+                        placeId: string;
+                        /**
+                         * @description openは誰でも、invitedは許可した人物と登録者だけが入れる
+                         * @enum {string}
+                         */
+                        access?: "open" | "invited";
+                        /** @description この場所に直接いられる人数。nullで上限をなくす */
+                        capacity?: number | null;
+                        /** @description 外から入るたびに払わせる系列品と個数。nullでなくす */
+                        fee?: {
+                            /**
+                             * Format: uuid
+                             * @description 入場料にする系列品。本人の手持ちから選ぶ
+                             */
+                            itemId: string;
+                            count: number;
+                        } | null;
+                        /** @description 入れる人物の一覧。指定すると置き換わる */
+                        allow?: string[];
+                        /** @description 出入り禁止の人物の一覧。指定すると置き換わる */
+                        ban?: string[];
+                    } | {
+                        /** Format: uuid */
+                        requestId: string;
+                        /** @enum {string} */
                         command: "vehicle-request-control";
                         /** Format: uuid */
                         vehicleId: string;
@@ -5740,6 +5770,36 @@ export interface paths {
                         /** Format: uuid */
                         requestId: string;
                         /** @enum {string} */
+                        command: "base-configure";
+                        /**
+                         * Format: uuid
+                         * @description 本人が保管先に登録した場所
+                         */
+                        placeId: string;
+                        /**
+                         * @description openは誰でも、invitedは許可した人物と登録者だけが入れる
+                         * @enum {string}
+                         */
+                        access?: "open" | "invited";
+                        /** @description この場所に直接いられる人数。nullで上限をなくす */
+                        capacity?: number | null;
+                        /** @description 外から入るたびに払わせる系列品と個数。nullでなくす */
+                        fee?: {
+                            /**
+                             * Format: uuid
+                             * @description 入場料にする系列品。本人の手持ちから選ぶ
+                             */
+                            itemId: string;
+                            count: number;
+                        } | null;
+                        /** @description 入れる人物の一覧。指定すると置き換わる */
+                        allow?: string[];
+                        /** @description 出入り禁止の人物の一覧。指定すると置き換わる */
+                        ban?: string[];
+                    } | {
+                        /** Format: uuid */
+                        requestId: string;
+                        /** @enum {string} */
                         command: "vehicle-request-control";
                         /** Format: uuid */
                         vehicleId: string;
@@ -6483,7 +6543,23 @@ export interface paths {
                                             name?: string;
                                             derivedFromSkills?: string[];
                                             /** @enum {string} */
-                                            type?: "memo" | "draw-source" | "place-series";
+                                            type?: "memo" | "draw-source" | "place-series" | "base-policy";
+                                            basePolicy?: {
+                                                /**
+                                                 * @description openは誰でも、invitedは許可した人物と登録者だけが入れる
+                                                 * @enum {string}
+                                                 */
+                                                access: "open" | "invited";
+                                                /** @description この場所に直接いるプレイヤーとユニークNPCの上限 */
+                                                capacity?: number;
+                                                /** @description 外から入るたびに手持ちから引き、この場所に置く系列品 */
+                                                fee?: {
+                                                    /** Format: uuid */
+                                                    seriesId: string;
+                                                    label: string;
+                                                    count: number;
+                                                };
+                                            };
                                             instantProfile?: {
                                                 items: {
                                                     label: string;
@@ -6695,7 +6771,23 @@ export interface paths {
                                             name?: string;
                                             derivedFromSkills?: string[];
                                             /** @enum {string} */
-                                            type?: "memo" | "draw-source" | "place-series";
+                                            type?: "memo" | "draw-source" | "place-series" | "base-policy";
+                                            basePolicy?: {
+                                                /**
+                                                 * @description openは誰でも、invitedは許可した人物と登録者だけが入れる
+                                                 * @enum {string}
+                                                 */
+                                                access: "open" | "invited";
+                                                /** @description この場所に直接いるプレイヤーとユニークNPCの上限 */
+                                                capacity?: number;
+                                                /** @description 外から入るたびに手持ちから引き、この場所に置く系列品 */
+                                                fee?: {
+                                                    /** Format: uuid */
+                                                    seriesId: string;
+                                                    label: string;
+                                                    count: number;
+                                                };
+                                            };
                                             instantProfile?: {
                                                 items: {
                                                     label: string;
@@ -10207,7 +10299,23 @@ export interface paths {
                                     name?: string;
                                     derivedFromSkills?: string[];
                                     /** @enum {string} */
-                                    type?: "memo" | "draw-source" | "place-series";
+                                    type?: "memo" | "draw-source" | "place-series" | "base-policy";
+                                    basePolicy?: {
+                                        /**
+                                         * @description openは誰でも、invitedは許可した人物と登録者だけが入れる
+                                         * @enum {string}
+                                         */
+                                        access: "open" | "invited";
+                                        /** @description この場所に直接いるプレイヤーとユニークNPCの上限 */
+                                        capacity?: number;
+                                        /** @description 外から入るたびに手持ちから引き、この場所に置く系列品 */
+                                        fee?: {
+                                            /** Format: uuid */
+                                            seriesId: string;
+                                            label: string;
+                                            count: number;
+                                        };
+                                    };
                                     instantProfile?: {
                                         items: {
                                             label: string;
@@ -10419,7 +10527,23 @@ export interface paths {
                                     name?: string;
                                     derivedFromSkills?: string[];
                                     /** @enum {string} */
-                                    type?: "memo" | "draw-source" | "place-series";
+                                    type?: "memo" | "draw-source" | "place-series" | "base-policy";
+                                    basePolicy?: {
+                                        /**
+                                         * @description openは誰でも、invitedは許可した人物と登録者だけが入れる
+                                         * @enum {string}
+                                         */
+                                        access: "open" | "invited";
+                                        /** @description この場所に直接いるプレイヤーとユニークNPCの上限 */
+                                        capacity?: number;
+                                        /** @description 外から入るたびに手持ちから引き、この場所に置く系列品 */
+                                        fee?: {
+                                            /** Format: uuid */
+                                            seriesId: string;
+                                            label: string;
+                                            count: number;
+                                        };
+                                    };
                                     instantProfile?: {
                                         items: {
                                             label: string;
