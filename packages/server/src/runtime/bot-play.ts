@@ -393,6 +393,12 @@ type CompanionJudgement = z.infer<typeof BlueprintDecision> & {
   repeated?: true;
 };
 type ObservationApplication = Extract<WorldApplication, { type: "observe" }>;
+type ObservedScene = ObservationApplication & {
+  present?: { name: string; count?: number | undefined }[];
+  presentMore?: true;
+};
+// 観察のGMへ渡す、その場にいる人物と出現個体の上限。
+const presentLimit = 32;
 type ObservationQuery = NonNullable<
   Extract<z.infer<typeof PlayerPlayCommand>, { command: "observe" }>["query"]
 >;
@@ -1478,7 +1484,8 @@ const observationPrompt =
   "observationは、ダイスが成功して観察を終えた場面で、観察者が何を知覚したかをそのままプレイヤーへ伝える本文。観察者が実際に見分けた特徴や手がかりを、既に起きたこととして1200文字以内で書く。" +
   "既存の記録に結果がなくても、世界の記録と両立し、その場と方法で知覚できる具体的な特徴は今回の観察結果として定める。条件ごとの一般論、調べ方の説明、申請文の言い換えで結果を代用しない。" +
   "観察対象に関わる資料でexperiencedByがobserverIdと一致するものは、本人がすでに知る経緯。今回の手がかりの解釈に関わるときは、その経緯と今初めて見分けた特徴を書き分ける。" +
-  "方法に限界があるときも、その場で何が見えたか、何が観察を妨げたかを具体的に示す。知覚した特徴、本人が伝えたこと、そこから推測する原因を区別し、観察で届かない原因や他者の内心は断定しない。";
+  "方法に限界があるときも、その場で何が見えたか、何が観察を妨げたかを具体的に示す。知覚した特徴、本人が伝えたこと、そこから推測する原因を区別し、観察で届かない原因や他者の内心は断定しない。" +
+  "presentは観察時に対象の場所にいる人物と出現個体で、presentMoreがtrueなら一部だけ。申請文が挙げた人物がpresentになく、presentMoreもなければ、その場にいる者として描写しない。";
 
 const newSelfStates = (changes: Change, actor: string) =>
   changes.edges.filter(
@@ -10959,7 +10966,7 @@ export class BotPlay {
       referenced?: string[];
       endStateTargets?: string[] | undefined;
       previousState?: string | undefined;
-      observe?: ObservationApplication | undefined;
+      observe?: ObservedScene | undefined;
       checkStateDescription?: true | undefined;
       stateTargets?: string[] | undefined;
       recoverable?: boolean;
@@ -12227,6 +12234,8 @@ export class BotPlay {
                         ...(observe && {
                           observerId: observe.observerId ?? actor,
                           targetId: observe.targetId,
+                          present: observe.present,
+                          presentMore: observe.presentMore,
                         }),
                         ...(stateTargets && {
                           stateTarget:
@@ -14374,6 +14383,27 @@ export class BotPlay {
           );
         recipients.add(targetId);
       }
+      // 観察する場所に今いる人物と出現個体。申請文が挙げた人物がその場にいるかをGMが確かめられるようにする。
+      const scene = [targetId, ...targetPlaces];
+      const seen = await this.#atPlaces(context, scene, db, (id) =>
+        this.#canSee(db, world, context, observerId, id),
+      );
+      const { rows: persons } = await db.query<{ actor_id: string }>(
+        "SELECT actor_id FROM world_controlled_actor WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) UNION SELECT actor_id FROM bot_npc WHERE world_id=$3 AND actor_id=ANY($2::uuid[]) ORDER BY actor_id LIMIT $4",
+        [w.id, [...seen], world, presentLimit + 1],
+      );
+      const present = [
+        ...(await Promise.all(
+          persons.map(async (r) => ({
+            name: (await context.node(r.actor_id))!.text,
+          })),
+        )),
+        ...(session?.data.members ?? []).flatMap((m) =>
+          m.instant?.places.some((place) => scene.includes(place))
+            ? [{ name: m.instant.name, count: m.instant.count }]
+            : [],
+        ),
+      ];
       const changes = empty();
       const [roll] = await this.#creation(
         world,
@@ -14383,7 +14413,14 @@ export class BotPlay {
         context,
         [{ text, changes }],
         [],
-        { observe: input.observe, referenced: [observerId, targetId] },
+        {
+          observe: {
+            ...input.observe,
+            present: present.slice(0, presentLimit),
+            ...(present.length > presentLimit && { presentMore: true }),
+          },
+          referenced: [observerId, targetId],
+        },
       );
       const setting = roll && "setting" in roll ? roll.setting : undefined;
       const { observation, ...dice } = setting ?? {};

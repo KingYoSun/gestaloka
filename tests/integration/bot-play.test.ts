@@ -315,6 +315,68 @@ test("現在地が持つ物と、道でつながる隣の場所だけをその�
   expect(f.calls).toHaveBeenCalledTimes(2);
 });
 
+test("観察のGMへ、対象の場所に今いて観察者に見える人物だけを上限まで渡す", async () => {
+  const f = await fixture(4);
+  const hidden = f.actors[3]!;
+  const context = f.store.context(f.graph);
+  const [location] = await locationRecords(context, hidden);
+  await isolated.databases.postgres.query(
+    "INSERT INTO bot_stealth(world_id,actor_id,id,place_id,discovered) VALUES($1,$2,$3,$4,$5)",
+    [f.world, hidden, location!.id, f.place, []],
+  );
+  const inputs: { present: unknown[]; presentMore?: true }[] = [];
+  f.calls.mockImplementation(async (id, role, messages) => {
+    expect(role).toBe("world-creation-dice");
+    inputs.push(JSON.parse(String(messages[1]!.content)));
+    return answer(id, {
+      ...sure,
+      observation: "台は空だ。",
+      learningFactors: [],
+    });
+  });
+  const observe = () =>
+    f.send(0, {
+      command: "observe",
+      dependencies: [],
+      targetId: f.place,
+      text: "人物2が運び込まれた台を見る",
+    });
+  await observe();
+  expect(inputs[0]!.present).toHaveLength(2);
+  expect(inputs[0]!.present).toEqual(
+    expect.arrayContaining([{ name: "人物0" }, { name: "人物1" }]),
+  );
+  expect(inputs[0]!.presentMore).toBeUndefined();
+  // 人物が上限を超えても、渡すのは上限までにして一部だと示す。
+  const crowd = Array.from({ length: 31 }, () => randomUUID());
+  await f.store.commit(await f.store.claim(f.graph, randomUUID()), context, {
+    commitId: randomUUID(),
+    at: 0,
+    changes: {
+      nodes: crowd.map((id) => ({ id, kind: "existence", text: "見物人" })),
+      edges: [],
+      revisions: [],
+      endEdges: [],
+    },
+  });
+  for (const id of crowd)
+    await isolated.databases.postgres.query(
+      "INSERT INTO world_controlled_actor(world_id,actor_id) VALUES($1,$2)",
+      [f.graph, id],
+    );
+  await f.apply(
+    crowd.map((subjectId) => ({
+      type: "locate",
+      subjectId,
+      text: "広場",
+      aboutIds: [f.place],
+    })),
+  );
+  await observe();
+  expect(inputs[1]!.present).toHaveLength(32);
+  expect(inputs[1]!.presentMore).toBe(true);
+});
+
 test("観察する対象が持つ品の成立時の文をGMへ渡し、登録された保管先の中身は渡さない", async () => {
   const f = await fixture();
   const [, maker] = f.actors as [string, string];
