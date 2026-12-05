@@ -7,7 +7,7 @@ import {
   explorePrompt,
   observationRecordPrompt,
 } from "../llm/dice-instructions.js";
-import { instantPlaceEdge } from "../world/conditions.js";
+import { conditionAnchors, instantPlaceEdge } from "../world/conditions.js";
 import {
   classifyNpcHistory,
   compactNpcTurnInput,
@@ -1201,6 +1201,8 @@ const reservedStates = (changes: Change) =>
       ? [{ targetId: edge.source, text: node.text }]
       : [];
   });
+// 成立の条件を待つ予約は、期日から7日で取りやめる（ADR-144）。
+const conditionWaitMs = 7 * 86400000;
 // 現在地と判定資料に出す、時刻に成立を待つ状態の予約の上限。期日の近い順に出す。
 const pendingStateLimit = 20;
 // 時刻に成立する状態の予約を、照会と判定資料に出す形にする（ADR-144）。
@@ -1210,14 +1212,19 @@ const pendingStateRows = (
     changes: Change | null;
     premises: string[];
     due: Date;
+    condition: ConditionExpression | null;
   }[],
 ) =>
-  rows.flatMap(({ id, changes, premises, due }) =>
+  rows.flatMap(({ id, changes, premises, due, condition }) =>
     reservedStates(changes ?? empty()).map((state) => ({
       reservationId: id,
       ...state,
       dueAt: due.toISOString(),
       ...(premises.length && { premises }),
+      ...(condition && {
+        when: condition,
+        expiresAt: new Date(+due + conditionWaitMs).toISOString(),
+      }),
     })),
   );
 // 時間をかける状態の申請で、判定に成功した状態を予約へ取り分ける。残りは申請時に確定する。
@@ -1233,7 +1240,7 @@ function takeReservedStates(changes: Change, targets: readonly string[]) {
   const stateIds = new Set(states.map((edge) => edge.id));
   const moved = (node: Change["nodes"][number]) =>
     scripts.has(node.id) ||
-    (node.kind === "condition" && stateIds.has(node.stateId));
+    (node.kind === "condition" && stateIds.has(node.stateId ?? ""));
   const conditions = new Set(
     changes.nodes.filter(moved).map((node) => node.id),
   );
@@ -1678,9 +1685,10 @@ function addState(
   return stateId;
 }
 
+// 状態の継続条件か、予約の成立の条件（ADR-144）を付ける。
 function addStateCondition(
   changes: Change,
-  stateId: string,
+  owner: string | { reservationId: string; until: number },
   condition: ConditionExpression,
   actor: string | undefined,
   target: string,
@@ -1723,10 +1731,12 @@ function addStateCondition(
     };
   };
   changes.nodes.push({
-    id: derivedId(`${stateId}:condition`),
+    id: derivedId(
+      `${typeof owner === "string" ? owner : owner.reservationId}:condition`,
+    ),
     kind: "condition",
     text: "",
-    stateId,
+    ...(typeof owner === "string" ? { stateId: owner } : owner),
     expression: bind(condition),
   });
 }
@@ -2199,6 +2209,8 @@ export class BotPlay {
       CREATE INDEX IF NOT EXISTS bot_reservation_actor ON bot_reservation(world_id,actor_id,due);
       CREATE INDEX IF NOT EXISTS bot_reservation_place ON bot_reservation(world_id,place_id,due) WHERE place_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS bot_reservation_targets ON bot_reservation USING gin(target_ids);
+      -- 成立の条件（申請者が書いた式）。条件のある予約は期日から7日で取りやめる。
+      ALTER TABLE bot_reservation ADD COLUMN IF NOT EXISTS condition jsonb;
       DO $$ BEGIN
         IF to_regclass('bot_arrival') IS NOT NULL THEN
           INSERT INTO bot_reservation(id,world_id,actor_id,due,text,operations,direct_scope)
@@ -4001,8 +4013,9 @@ export class BotPlay {
               (taskStatements.length
                 ? "選択中の用件の次の作業に必要な条件や訂正を今回聞いたら、答える場合も調べる場合も、同じ応答の work.remember.heard に [{ref, text}] を添える。ref は taskStatements から選び、text には相手が示した条件を具体的に書く。引き継ぐ tasks.selected.heard の項目は表示順の番号（1から）を keep に入れ、訂正された項目は外す。挨拶、別件、既知の内容の復唱では追記しない。"
                 : ""),
+            // 成立の条件（when）は式の定義が大きく、担当NPCには渡さない（ADR-144）。
             commandSchema: compactCommandSchema(
-              promptSchema(commands, ["requestId", "expectedSp"]),
+              promptSchema(commands, ["requestId", "expectedSp", "when"]),
             ),
           };
           const fixedText = JSON.stringify(fixed);
@@ -8203,8 +8216,9 @@ export class BotPlay {
     if (await RuntimeControl.isPaused(this.pool)) return;
     const due = (
       await this.pool.query<{ id: string }>(
-        "SELECT id FROM bot_reservation WHERE ($1::uuid IS NULL OR world_id=$1) AND due<=$2 ORDER BY due,id",
-        [world ?? null, this.now()],
+        `SELECT id FROM bot_reservation WHERE ($1::uuid IS NULL OR world_id=$1) AND due<=$2
+           AND (condition IS NULL OR id=ANY($3::uuid[]) OR due<=$2::timestamptz-interval '7 days') ORDER BY due,id`,
+        [world ?? null, this.now(), await this.store.readyReservations()],
       )
     ).rows;
     for (const { id } of due) {
@@ -8229,8 +8243,10 @@ export class BotPlay {
         changes: Change | null;
         premises: string[];
         direct_scope: string | null;
+        due: Date;
+        condition: ConditionExpression | null;
       }>(
-        "SELECT world_id,actor_id,operations,changes,premises,direct_scope FROM bot_reservation WHERE id=$1 FOR UPDATE SKIP LOCKED",
+        "SELECT world_id,actor_id,operations,changes,premises,direct_scope,due,condition FROM bot_reservation WHERE id=$1 FOR UPDATE SKIP LOCKED",
         [id],
       )
     ).rows[0];
@@ -8244,7 +8260,12 @@ export class BotPlay {
         .map(({ text }) => `「${text}」`)
         .join("、");
       let reason: string | undefined;
-      if (!receipt) {
+      const ready =
+        !row.condition || !!(await this.store.readyReservations(id)).length;
+      if (!receipt && !ready) {
+        if (+row.due + conditionWaitMs > +this.now()) return;
+        reason = "成立の条件が7日のうちにそろわなかった";
+      } else if (!receipt) {
         const ended: string[] = [];
         for (const premise of row.premises) {
           const edge = await context.edge(premise);
@@ -8258,7 +8279,7 @@ export class BotPlay {
             receipt = await this.#commit(
               w.id,
               commitId,
-              { context, at: w.at, changes: row.changes },
+              { context, at: w.at, changes: atTime(row.changes, w.at, true) },
               directChangeScope(row.changes),
             );
           } catch (error) {
@@ -8274,6 +8295,7 @@ export class BotPlay {
           : `${states}が成立しました。search で対象の状態を確かめられます`,
         reason ? "cancelled" : "accepted",
       );
+      if (row.condition) await this.store.clearReservationReady(id);
       return;
     }
     if (!row.operations) return;
@@ -9517,8 +9539,9 @@ export class BotPlay {
         changes: Change | null;
         premises: string[];
         due: Date;
+        condition: ConditionExpression | null;
       }>(
-        `SELECT id,text,operations,changes,premises,due FROM bot_reservation WHERE ${where} ORDER BY due,id${limit ? ` LIMIT ${limit}` : ""}`,
+        `SELECT id,text,operations,changes,premises,due,condition FROM bot_reservation WHERE ${where} ORDER BY due,id${limit ? ` LIMIT ${limit}` : ""}`,
         params,
       )
     ).rows;
@@ -16173,24 +16196,26 @@ export class BotPlay {
       return { context, at, changes, recipients, drawReview };
     }
     const wait = input.command === "update" ? input.waitMinutes : undefined;
-    // 時間をかける状態は、時刻に成立する予約として確定する（ADR-144）。
+    const when = input.command === "update" ? input.when : undefined;
+    // 時間をかける状態と条件で成立する状態は、予約として確定する（ADR-144）。
     const waitState =
-      !!wait &&
+      !!(wait || when) &&
       input.command === "update" &&
       !!input.checkStateDescription &&
       !input.operations;
     if (
-      wait &&
+      (wait || when) &&
       (recipients.length ||
         !(
           waitState ||
-          ("operations" in input &&
+          (!when &&
+            "operations" in input &&
             input.operations?.every((op) => op.type === "create"))
         ))
     )
       reject(
         "WAIT_NOT_APPLICABLE",
-        "かける時間は、受領を必要としない物品のcreateだけの申請か、新しい状態の申請に指定してください",
+        "かける時間は、受領を必要としない物品のcreateだけの申請か、新しい状態の申請に指定してください。成立の条件は、受領を必要としない新しい状態の申請だけに指定できます",
       );
     const opposed =
       input.command === "oppose" &&
@@ -16469,7 +16494,7 @@ export class BotPlay {
           "UPDATE bot_request SET outcome=$2 WHERE id=$1 AND result IS NULL",
           [input.requestId, outcome],
         );
-      if (waitState)
+      if (waitState) {
         reservedState = takeReservedStates(
           changes,
           changes.edges.flatMap((edge) =>
@@ -16478,6 +16503,19 @@ export class BotPlay {
               : [],
           ),
         );
+        // 成立の条件は申請時にグラフへ置き、関係が変わるたびに評価する。
+        if (when)
+          addStateCondition(
+            changes,
+            {
+              reservationId: input.requestId,
+              until: at + (wait ?? 0) * 60000 + conditionWaitMs,
+            },
+            when,
+            actor,
+            reservedStates(reservedState)[0]?.targetId ?? actor,
+          );
+      }
       if (performed) {
         const others = stateTargets?.filter((id) => id !== actor) ?? [];
         const eventId = others.length
@@ -17122,7 +17160,7 @@ export class BotPlay {
     if (endedOnCreation.size)
       changes.nodes = changes.nodes.filter(
         (node) =>
-          node.kind !== "condition" || !endedOnCreation.has(node.stateId),
+          node.kind !== "condition" || !endedOnCreation.has(node.stateId ?? ""),
       );
   }
   async #applyDeathPolicy(
@@ -19007,6 +19045,27 @@ export class BotPlay {
           `前提 ${premise} は続いている関係ではありません。状態・所持・所在の関係IDを指定してください`,
         );
     }
+    // 成立の条件が指す関係と存在は、申請時に記録にあるものに限る。
+    if (action.when) {
+      const { edgeIds, nodeIds } = conditionAnchors(action.when);
+      for (const ref of [...edgeIds, ...nodeIds].filter(
+        (ref) => !ref.startsWith("$"),
+      ))
+        if (
+          !(edgeIds.includes(ref)
+            ? await context.edge(ref)
+            : await context.node(ref))
+        )
+          reject(
+            "CONDITION_NOT_FOUND",
+            `成立の条件の ${ref} が見つかりません。検索で得た関係・存在のIDか、$actor・$target を指定してください`,
+          );
+      if (edgeIds.includes("$effect"))
+        reject(
+          "CONDITION_NOT_FOUND",
+          "成立の条件に $effect は使えません。関係のIDか、種類と接続先を指定してください",
+        );
+    }
     await context.validate();
     // 対象ごとに状態案を作る。1人目の記録IDは対象が1人の申請と同じにする。
     const ids = targets.map((target, i) =>
@@ -19018,8 +19077,9 @@ export class BotPlay {
       command: "update",
       text: action.text,
       materials: action.materials,
-      ...(action.waitMinutes && {
+      ...((action.waitMinutes || action.when) && {
         waitMinutes: action.waitMinutes,
+        when: action.when,
         premises: action.premises,
       }),
       ...(action.stateId && { treatmentTargetId: targets[0] }),
@@ -21760,7 +21820,7 @@ export class BotPlay {
                   };
                 if (
                   input.command === "update" &&
-                  input.waitMinutes &&
+                  (input.waitMinutes || input.when) &&
                   (plan.outcome as { success?: boolean } | undefined)?.success
                 ) {
                   // 届く時刻に作る物品にも、GMが決めた召喚の呼称を引き継ぐ。
@@ -21781,30 +21841,36 @@ export class BotPlay {
                   const targets = reserved
                     ? reservedStates(reserved).map((state) => state.targetId)
                     : [];
+                  const { due } = (
+                    await db.query<{ due: Date }>(
+                      "INSERT INTO bot_reservation(id,world_id,actor_id,due,text,operations,changes,direct_scope,premises,place_id,target_ids,condition) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING due",
+                      [
+                        input.requestId,
+                        world,
+                        actor,
+                        new Date(
+                          this.now().getTime() +
+                            (input.waitMinutes ?? 0) * 60000,
+                        ),
+                        input.text,
+                        reserved ? null : JSON.stringify(operations),
+                        reserved ? JSON.stringify(reserved) : null,
+                        operations ? changeScope(operations) : null,
+                        input.premises ?? [],
+                        reserved
+                          ? ((await directPlaces(plan.context, actor))[0] ??
+                            null)
+                          : null,
+                        [...new Set(targets)],
+                        input.when ? JSON.stringify(input.when) : null,
+                      ],
+                    )
+                  ).rows[0]!;
                   result.arrival = {
-                    dueAt: (
-                      await db.query<{ due: Date }>(
-                        "INSERT INTO bot_reservation(id,world_id,actor_id,due,text,operations,changes,direct_scope,premises,place_id,target_ids) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING due",
-                        [
-                          input.requestId,
-                          world,
-                          actor,
-                          new Date(
-                            this.now().getTime() + input.waitMinutes * 60000,
-                          ),
-                          input.text,
-                          reserved ? null : JSON.stringify(operations),
-                          reserved ? JSON.stringify(reserved) : null,
-                          operations ? changeScope(operations) : null,
-                          input.premises ?? [],
-                          reserved
-                            ? ((await directPlaces(plan.context, actor))[0] ??
-                              null)
-                            : null,
-                          [...new Set(targets)],
-                        ],
-                      )
-                    ).rows[0]!.due.toISOString(),
+                    dueAt: due.toISOString(),
+                    ...(input.when && {
+                      expiresAt: new Date(+due + conditionWaitMs).toISOString(),
+                    }),
                   };
                 }
                 if (plan.stealth) {

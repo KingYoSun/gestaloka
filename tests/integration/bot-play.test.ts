@@ -27805,6 +27805,156 @@ test("時間をかける状態は時刻に成立し、前提が終わってい�
   ).toBeUndefined();
 });
 
+test("成立の条件を付けた状態は、条件の関係ができた後に一度だけ成立し、7日でそろわなければ取りやめる（ADR-144）", async () => {
+  const f = await fixture(2);
+  const actor = f.actors[0]!;
+  const user = f.people[0]!.id;
+  const key = (
+    await f.apply([
+      { type: "create", label: "鍵", holder: f.actors[1], basis: "初期設定" },
+    ])
+  ).changes.edges.find((edge) => edge.kind === "has" && !edge.role)!;
+  const opened = "扉の錠が外れている。";
+  const holds = (source: string) => ({
+    kind: "has",
+    source,
+    target: key.target,
+    role: null,
+  });
+  const apply = async (requestId: string, action: Record<string, unknown>) =>
+    f.send(0, {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "state",
+        targetId: actor,
+        text: "鍵を手にしたら扉を開ける",
+        description: opened,
+        ...action,
+      },
+    });
+  // 記録にない関係や、作用を指す $effect は条件に使えない。
+  await expect(
+    apply(randomUUID(), { when: { id: randomUUID() } }),
+  ).rejects.toMatchObject({ code: "CONDITION_NOT_FOUND" });
+  await expect(
+    apply(randomUUID(), { when: { id: "$effect" } }),
+  ).rejects.toMatchObject({ code: "CONDITION_NOT_FOUND" });
+  expect(f.calls).not.toHaveBeenCalled();
+  const judge = () =>
+    f.calls.mockImplementationOnce(async (id, _role, messages) => {
+      expect(String(messages[0]!.content)).not.toContain(
+        "成功すると状態はその時間の後に成立する",
+      );
+      return answer(id, {
+        ...sure,
+        performed: "扉の前で鍵を待つ。",
+        ops: [{ op: "describe", target: actor, text: opened, minutes: 30 }],
+      });
+    });
+  judge();
+  const first = randomUUID();
+  const placed = await apply(first, { when: holds("$actor") });
+  expect(placed.stateChanges ?? []).toEqual([]);
+  const { dueAt, expiresAt } = placed.arrival as {
+    dueAt: string;
+    expiresAt: string;
+  };
+  expect(Date.parse(expiresAt) - Date.parse(dueAt)).toBe(7 * 86400000);
+  expect(
+    (await f.send(0, { command: "search", query: { kind: "self" } }))
+      .pendingStates,
+  ).toEqual([
+    {
+      reservationId: first,
+      targetId: actor,
+      text: opened,
+      dueAt,
+      when: holds("$actor"),
+      expiresAt,
+    },
+  ]);
+  const own = async () =>
+    (await access.botPlay.screen(f.world, actor, [actor])).own.states;
+  const patrol = (offset = 1000) =>
+    new BotPlay(
+      runtime,
+      () => new Date(Date.now() + offset),
+    ).deliverReservations(f.world);
+  // 条件に関わらない確定と巡回では成立しない。
+  await f.apply([
+    { type: "create", label: "灯り", holder: f.actors[1], basis: "初期設定" },
+  ]);
+  await patrol(3600000);
+  expect(await own()).not.toContain(opened);
+  expect(await f.store.readyReservations(first)).toEqual([]);
+  // 鍵が本人に渡る確定の後の巡回で、一度だけ成立する。
+  await f.apply([
+    {
+      type: "move",
+      item: key.target,
+      from: f.actors[1],
+      to: actor,
+      basis: "受け取った",
+    },
+  ]);
+  expect(await f.store.readyReservations(first)).toEqual([first]);
+  // 世界の時刻を進めてから確定する。
+  await isolated.databases.postgres.query(
+    "UPDATE world_construction SET at=3600000 WHERE id=$1",
+    [f.world],
+  );
+  await Promise.all([patrol(), patrol()]);
+  expect(await f.store.readyReservations(first)).toEqual([]);
+  // 予約した状態は成立した時点から、GMが決めた長さだけ続く。
+  const periods = (
+    await f.store.driver.executeQuery(
+      "MATCH (:WorldNode {worldId:$w,id:$a})-[r:status]->(t:WorldNode) RETURN r.data AS r, t.data AS t",
+      { w: f.graph, a: actor },
+    )
+  ).records.flatMap((row) =>
+    JSON.parse(row.get("t")).text === opened
+      ? [JSON.parse(row.get("r")).period]
+      : [],
+  );
+  expect(periods).toEqual([{ from: 3600000, until: 3600000 + 30 * 60000 }]);
+  // 申請した時に条件が成り立っていれば、そのまま成立する。
+  judge();
+  const second = randomUUID();
+  await apply(second, { when: holds("$actor") });
+  await patrol();
+  expect(await f.store.readyReservations(second)).toEqual([]);
+  expect(
+    (await f.send(0, { command: "search", query: { kind: "self" } }))
+      .pendingStates,
+  ).toBeUndefined();
+  // 7日のうちに条件がそろわなければ成立しない。
+  judge();
+  const third = randomUUID();
+  await apply(third, { when: holds(f.actors[1]!) });
+  await patrol(7 * 86400000 - 60000);
+  expect(
+    (await f.send(0, { command: "search", query: { kind: "self" } }))
+      .pendingStates,
+  ).toHaveLength(1);
+  await patrol(7 * 86400000 + 60000);
+  expect(
+    (await f.send(0, { command: "search", query: { kind: "self" } }))
+      .pendingStates,
+  ).toBeUndefined();
+  const notices = (await access.notices(user, f.world, actor)).notices.map(
+    (notice) => notice.text,
+  );
+  expect(notices.filter((text) => text.includes("成立しました"))).toHaveLength(
+    2,
+  );
+  expect(notices).toContainEqual(
+    expect.stringContaining("成立の条件が7日のうちにそろわなかった"),
+  );
+});
+
 test("到着予定の内容が変わった申請だけを取りやめ、後続の物品を届ける", async () => {
   const f = await fixture(1);
   const actor = f.actors[0]!;

@@ -4060,7 +4060,8 @@ export interface paths {
                             feature?: "vehicle";
                             /** @description 物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する */
                             waitMinutes?: number;
-                            /** @description waitMinutesの後に成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
+                            when?: components["schemas"]["WorldConditionExpressionInput"];
+                            /** @description waitMinutesかwhenで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
                             premises?: string[];
                         } | {
                             /** @enum {string} */
@@ -5409,7 +5410,8 @@ export interface paths {
                             feature?: "vehicle";
                             /** @description 物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する */
                             waitMinutes?: number;
-                            /** @description waitMinutesの後に成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
+                            when?: components["schemas"]["WorldConditionExpressionInput"];
+                            /** @description waitMinutesかwhenで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
                             premises?: string[];
                         } | {
                             /** @enum {string} */
@@ -6738,7 +6740,10 @@ export interface paths {
                                             kind: "condition";
                                             expression: components["schemas"]["WorldConditionExpression"];
                                             /** Format: uuid */
-                                            stateId: string;
+                                            stateId?: string;
+                                            /** Format: uuid */
+                                            reservationId?: string;
+                                            until?: number;
                                         })[];
                                         /** @default [] */
                                         revisions: ({
@@ -6966,7 +6971,10 @@ export interface paths {
                                             kind: "condition";
                                             expression: components["schemas"]["WorldConditionExpression"];
                                             /** Format: uuid */
-                                            stateId: string;
+                                            stateId?: string;
+                                            /** Format: uuid */
+                                            reservationId?: string;
+                                            until?: number;
                                         })[];
                                         edges: {
                                             /** Format: uuid */
@@ -10494,7 +10502,10 @@ export interface paths {
                                     kind: "condition";
                                     expression: components["schemas"]["WorldConditionExpressionInput"];
                                     /** Format: uuid */
-                                    stateId: string;
+                                    stateId?: string;
+                                    /** Format: uuid */
+                                    reservationId?: string;
+                                    until?: number;
                                 })[];
                                 /** @default [] */
                                 revisions?: ({
@@ -10722,7 +10733,10 @@ export interface paths {
                                     kind: "condition";
                                     expression: components["schemas"]["WorldConditionExpressionInput"];
                                     /** Format: uuid */
-                                    stateId: string;
+                                    stateId?: string;
+                                    /** Format: uuid */
+                                    reservationId?: string;
+                                    until?: number;
                                 })[];
                                 edges: {
                                     /** Format: uuid */

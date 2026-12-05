@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Change, CommandRestrictions } from "./world.js";
+import { Change, CommandRestrictions, ConditionExpression } from "./world.js";
 import { DrawTableActions } from "./draw.js";
 import { NpcTaskProof } from "./npc-work.js";
 
@@ -27,8 +27,11 @@ export const Premises = z
   .max(8)
   .refine((ids) => new Set(ids).size === ids.length, "同じ前提が重複しています")
   .describe(
-    "waitMinutesの後に成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで",
+    "waitMinutesかwhenで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで",
   );
+// 予約した確定の成立の条件。継続条件と同じ式で、成り立った後に状態が成立する（ADR-144）。
+// 式の定義は参照で共有するので、説明は付けない。
+export const When = ConditionExpression;
 const materials = z
   .array(z.object({ id, count: count.optional() }).strict())
   .refine(
@@ -315,6 +318,7 @@ export const WorldApplication = z.xor([
       commandRestrictions: CommandRestrictions.optional(),
       feature: z.literal("vehicle").optional(),
       waitMinutes: WaitMinutes.optional(),
+      when: When.optional(),
       premises: Premises.optional(),
     })
     .refine(
@@ -325,13 +329,14 @@ export const WorldApplication = z.xor([
     )
     .refine(
       (value) =>
-        value.waitMinutes === undefined ||
+        (value.waitMinutes === undefined && !value.when) ||
         !(value.stateId || value.attachedItemId || value.feature),
-      "時間をかける状態は、置き換え・付着・乗り物ではない新しい状態に指定してください",
+      "後から成立する状態は、置き換え・付着・乗り物ではない新しい状態に指定してください",
     )
     .refine(
-      (value) => !value.premises || value.waitMinutes !== undefined,
-      "前提はwaitMinutesと一緒に指定してください",
+      (value) =>
+        !value.premises || value.waitMinutes !== undefined || !!value.when,
+      "前提はwaitMinutesかwhenと一緒に指定してください",
     ),
   z.strictObject({
     type: z.literal("state"),
@@ -808,6 +813,7 @@ export const PlayCommand = z.discriminatedUnion("command", [
           "同行者の承認がなく、未回答のまま期限に達したら単独で出発する",
         ),
       waitMinutes: WaitMinutes.optional(),
+      when: When.optional(),
       premises: Premises.optional(),
       dependencies,
     })
