@@ -107,7 +107,7 @@
 
 ### 物を使って何かを変える
 
-製作・習得は `command` に `apply`、`action.type` に `generate` を指定し、`action.plans` に案を入れます。必要な材料は案の `materials` に物品IDと個数を指定できます。独立した案を同じ申請で送っても、成否とSPは案ごとに扱います。製作時間を指定するときは案を1件にし、`action.waitMinutes` に分数を指定します。
+製作・習得は `command` に `apply`、`action.type` に `generate` を指定し、`action.plans` に案を入れます。必要な材料は案の `materials` に物品IDと個数を指定できます。独立した案を同じ申請で送っても、成否とSPは案ごとに扱います。製作時間を指定するときは案を1件にし、`action.waitMinutes` に分数を指定します。指定できるのは360分（6時間）までです。
 
 ```json
 {
