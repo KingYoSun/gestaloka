@@ -14,11 +14,20 @@ const instantNpcName = text.max(
   30,
   "登場させる個体の呼び名は30字までです。人物像は {name, description} の description に書いてください",
 );
-// 時間をかける製作は、待たせる時間が長すぎないよう6時間までにする。
+// 時間をかける製作と状態は、待たせる時間が長すぎないよう6時間までにする。
 export const WaitMinutes = count
   .max(360, "時間指定は360分（6時間）までです")
   .describe(
-    "物品のcreateだけの申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品はこの時間の後に成立する",
+    "物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する",
+  );
+// 予約した確定の前提。確定する時点で続いている必要のある関係（状態・所持・所在）のID（ADR-144）。
+export const Premises = z
+  .array(id)
+  .nonempty()
+  .max(8)
+  .refine((ids) => new Set(ids).size === ids.length, "同じ前提が重複しています")
+  .describe(
+    "waitMinutesの後に成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで",
   );
 const materials = z
   .array(z.object({ id, count: count.optional() }).strict())
@@ -305,12 +314,24 @@ export const WorldApplication = z.xor([
       affectsMovement: z.literal(true).optional(),
       commandRestrictions: CommandRestrictions.optional(),
       feature: z.literal("vehicle").optional(),
+      waitMinutes: WaitMinutes.optional(),
+      premises: Premises.optional(),
     })
     .refine(
       (value) =>
         typeof value.targetId === "string" ||
         !(value.stateId || value.attachedItemId || value.feature),
       "状態の置き換え・付着・乗り物は対象を1つだけ指定してください",
+    )
+    .refine(
+      (value) =>
+        value.waitMinutes === undefined ||
+        !(value.stateId || value.attachedItemId || value.feature),
+      "時間をかける状態は、置き換え・付着・乗り物ではない新しい状態に指定してください",
+    )
+    .refine(
+      (value) => !value.premises || value.waitMinutes !== undefined,
+      "前提はwaitMinutesと一緒に指定してください",
     ),
   z.strictObject({
     type: z.literal("state"),
@@ -787,6 +808,7 @@ export const PlayCommand = z.discriminatedUnion("command", [
           "同行者の承認がなく、未回答のまま期限に達したら単独で出発する",
         ),
       waitMinutes: WaitMinutes.optional(),
+      premises: Premises.optional(),
       dependencies,
     })
     .strict()

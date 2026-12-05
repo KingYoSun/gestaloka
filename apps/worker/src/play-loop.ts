@@ -14,7 +14,7 @@ type QueueWorker = {
 // The deployer holds its connection until Compose finishes. Disconnecting before
 // readiness cancels the drain without cancelling the outstanding model request.
 export async function startPlayLoop(
-  play: Pick<BotPlay, "deliverArrivals" | "expire" | "tickNpcs">,
+  play: Pick<BotPlay, "deliverReservations" | "expire" | "tickNpcs">,
   path = workerSocket(process.pid),
   background?: () => Promise<void>,
   workers: QueueWorker[] = [],
@@ -87,7 +87,7 @@ export async function startPlayLoop(
         active = undefined;
       });
     arrivals ??= play
-      .deliverArrivals()
+      .deliverReservations()
       .catch(console.error)
       .finally(() => {
         arrivals = undefined;

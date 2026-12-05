@@ -116,7 +116,7 @@ test("抜粋を待っている間もプレイ手番を進め、停止時には�
   });
   const excerpt = vi.fn(() => pending);
   const play = {
-    deliverArrivals: vi.fn(async () => {}),
+    deliverReservations: vi.fn(async () => {}),
     expire: vi.fn(async () => {}),
     tickNpcs: vi.fn(async () => {}),
   };

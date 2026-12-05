@@ -9851,7 +9851,7 @@
                                 "minimum": 0,
                                 "exclusiveMinimum": true,
                                 "maximum": 360,
-                                "description": "物品のcreateだけの申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品はこの時間の後に成立する"
+                                "description": "物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する"
                               }
                             },
                             "required": [
@@ -10227,6 +10227,24 @@
                                 "enum": [
                                   "vehicle"
                                 ]
+                              },
+                              "waitMinutes": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "exclusiveMinimum": true,
+                                "maximum": 360,
+                                "description": "物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する"
+                              },
+                              "premises": {
+                                "minItems": 1,
+                                "maxItems": 8,
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                },
+                                "description": "waitMinutesの後に成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで"
                               }
                             },
                             "required": [
@@ -14644,7 +14662,7 @@
                                 "minimum": 0,
                                 "exclusiveMinimum": true,
                                 "maximum": 360,
-                                "description": "物品のcreateだけの申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品はこの時間の後に成立する"
+                                "description": "物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する"
                               }
                             },
                             "required": [
@@ -15020,6 +15038,24 @@
                                 "enum": [
                                   "vehicle"
                                 ]
+                              },
+                              "waitMinutes": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "exclusiveMinimum": true,
+                                "maximum": 360,
+                                "description": "物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する"
+                              },
+                              "premises": {
+                                "minItems": 1,
+                                "maxItems": 8,
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                },
+                                "description": "waitMinutesの後に成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで"
                               }
                             },
                             "required": [

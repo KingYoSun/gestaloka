@@ -170,6 +170,15 @@ function dateWhere(
 export class Stories {
   constructor(private readonly pool: pg.Pool) {}
 
+  /** 検索エンジン向けに、一般公開の作品を更新の新しい順に、サイトマップ1ファイルの上限の5万件まで返す。 */
+  async sitemap() {
+    const { rows } = await this.pool.query<{ id: string; updated_at: Date }>(
+      `SELECT id,updated_at FROM player_story WHERE ${readableStory(null)}
+       ORDER BY updated_at DESC,id DESC LIMIT 50000`,
+    );
+    return rows;
+  }
+
   async worlds(
     user: string,
     {
