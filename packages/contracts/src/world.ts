@@ -44,7 +44,7 @@ const TradePrice = z
     count: spawnCount,
   })
   .strict();
-// 拠点の条件（ADR-140）。許可・出禁の人物は、このscriptから人物へのstatus/aboutで表す。
+// 拠点の条件（ADR-141）。許可・出禁の人物は、このscriptから人物へのstatus/aboutで表す。
 export const BasePolicy = z
   .object({
     access: z

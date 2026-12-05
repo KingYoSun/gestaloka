@@ -17328,7 +17328,7 @@ export class BotPlay {
             next,
           );
         } catch (error) {
-          // 拠点の条件を満たせない同行者は追従せず、その場に残る（ADR-140）。
+          // 拠点の条件を満たせない同行者は追従せず、その場に残る（ADR-141）。
           if (error instanceof AccessError && error.code.startsWith("BASE_"))
             continue;
           throw error;

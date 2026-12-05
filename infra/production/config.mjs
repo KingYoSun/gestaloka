@@ -56,7 +56,7 @@ export function caddy(
     );
   const tls = tlsMode === "internal" ? "tls internal" : "";
   const protect = `@blocked not remote_ip ${config.accessCidrs}\n respond @blocked "公開準備中です" 503`;
-  const frontend = (host, origin, root) => `http://${host}:80 {
+  const frontend = (host, origin, root, routes = "") => `http://${host}:80 {
   redir ${origin}{uri} 308
 }
 https://${host} {
@@ -67,7 +67,7 @@ https://${host} {
   redir @auth ${env.ORY_KRATOS_PUBLIC_URL}{uri} 303
   handle /api/* {
     reverse_proxy {app_api}:3000
-  }
+  }${routes}
   handle {
     root * {app_web}/${root}
     try_files {path} /index.html
@@ -99,7 +99,21 @@ http://:3000 {
   }
   respond 404
 }
-${frontend(`play.${config.domain}`, env.ORY_APP_URL, "user")}
+${frontend(
+  `play.${config.domain}`,
+  env.ORY_APP_URL,
+  "user",
+  `
+  redir /docs /docs/ 308
+  redir /llms.txt /docs/llms.txt 308
+  handle /docs/ {
+    reverse_proxy {app_api}:3000
+  }
+  handle /docs/* {
+    root * {app_web}
+    file_server
+  }`,
+)}
 ${frontend(`admin.${config.domain}`, env.ORY_ADMIN_APP_URL, "admin")}
 http://api.${config.domain}:80 {
   redir ${env.ORY_KRATOS_PUBLIC_URL}{uri} 308

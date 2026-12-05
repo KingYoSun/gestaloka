@@ -2,6 +2,7 @@ AGENTS.local.md
 .codegraph/
 node_modules/
 dist/
+.astro/
 *.tsbuildinfo
 .env
 .env.ory

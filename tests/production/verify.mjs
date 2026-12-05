@@ -137,7 +137,7 @@ async function verifyLocalRecovery(deployment) {
     "local",
   );
   const before = await ops(name, { operation: "runtime.read" });
-  for (const path of ["/api/player-cli/join", "/api/player-cli/"]) {
+  for (const path of ["/api/player-cli/join", "/docs/"]) {
     const page = await https(deployment, "play", path);
     assert.equal(page.status, 200);
     for (const text of [
