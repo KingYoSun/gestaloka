@@ -30,7 +30,7 @@ export default async function setupWorker() {
     const timer = setInterval(() => {
       tick ??= Promise.all([
         play.expire().catch(console.error),
-        play.deliverArrivals().catch(console.error),
+        play.deliverReservations().catch(console.error),
       ]).finally(() => {
         tick = undefined;
       });

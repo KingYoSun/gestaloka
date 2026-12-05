@@ -149,6 +149,21 @@ async function verifyLocalRecovery(deployment) {
     ])
       assert(page.text.includes(text), text);
   }
+  const origin = deployment.env.ORY_APP_URL;
+  assert.equal(
+    (await https(deployment, "play", "/robots.txt")).text,
+    `Sitemap: ${origin}/docs/sitemap-index.xml\nSitemap: ${origin}/sitemap.xml`,
+  );
+  for (const [path, loc] of [
+    ["/docs/sitemap-index.xml", "/docs/sitemap-0.xml"],
+    ["/sitemap.xml", "/stories"],
+  ])
+    assert(
+      (await https(deployment, "play", path)).text.includes(
+        `<loc>${origin}${loc}</loc>`,
+      ),
+      path,
+    );
   const editUntil = () => new Date(Date.now() + 15 * 60 * 1000).toISOString();
   await ops(name, {
     operation: "runtime.put",
