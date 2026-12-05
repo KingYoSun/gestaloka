@@ -1111,6 +1111,21 @@ function receiptView(r: Receipt, viewer: string, senderName?: string) {
 function turnOwner(data: Session["data"], viewer?: string) {
   return data.receiving ? receiptOwner(data.receiving, viewer) : data.turn;
 }
+// 受領判断の間は通常の申請を断る。判断者には未決の申請と次の操作を示す。
+function rejectRegularTurn(
+  data: Session["data"] | undefined,
+  actor: string,
+): never {
+  const r = data?.receiving;
+  return reject(
+    "TURN_REQUIRED",
+    !r
+      ? "本人の通常手番ではありません"
+      : receiptOwner(r, actor) === actor
+        ? `本人宛ての受領申請が未決です（申請ID ${r.id}、期限 ${r.deadline}）。receive で承認か却下を決めてから申請してください`
+        : `受領申請（申請ID ${r.id}）の判断を待っています`,
+  );
+}
 function turnState(session: Session) {
   const actor = turnOwner(session.data);
   return {
@@ -19250,7 +19265,7 @@ export class BotPlay {
         prepared && prepared.data.turn === actor && !prepared.data.receiving
           ? creationTurn(prepared)
           : null;
-      if (!turnKey) reject("TURN_REQUIRED", "本人の通常手番ではありません");
+      if (!turnKey) rejectRegularTurn(prepared?.data, actor);
       // 受付。手番へ結び付け、実行中の申請として登録する。手番終了の処理と順序をそろえる。
       await this.#withWorldReadLock(world, async (db) => {
         const bound = await db.query(
@@ -20412,8 +20427,7 @@ export class BotPlay {
             await this.#next(db, session);
           }
         } else {
-          if (receiving || d.turn !== actor)
-            reject("TURN_REQUIRED", "本人の通常手番ではありません");
+          if (receiving || d.turn !== actor) rejectRegularTurn(d, actor);
           if (input.command === "comment") {
             if (d.comment)
               reject("COMMENT_USED", "この手番のコメントは投稿済みです");
