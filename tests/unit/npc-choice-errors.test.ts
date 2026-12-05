@@ -6,9 +6,36 @@ import {
   PlayerPlayCommand,
 } from "../../packages/contracts/src/index.js";
 import {
+  compactCommandSchema,
   locatedIssues,
+  promptSchema,
   visibleMaterialChanges,
 } from "../../packages/server/src/runtime/npc-work.js";
+
+test("NPCの操作定義を参照から展開すると全コマンドと引数条件が元の定義に戻る", () => {
+  const original = promptSchema(z.union(PlayerPlayCommand.options), [
+    "requestId",
+    "expectedSp",
+  ]);
+  const { $defs, ...compacted } = compactCommandSchema(original);
+  const expand = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(expand);
+    if (!value || typeof value !== "object") return value;
+    if ("$ref" in value && typeof value.$ref === "string") {
+      expect(Object.keys(value)).toEqual(["$ref"]);
+      const key = value.$ref.replace(/^#\/\$defs\//, "");
+      expect($defs?.[key]).toBeDefined();
+      return expand($defs?.[key]);
+    }
+    return Object.fromEntries(
+      Object.entries(value).map(([key, child]) => [key, expand(child)]),
+    );
+  };
+  expect(expand(compacted)).toEqual(original);
+  expect(JSON.stringify({ ...compacted, $defs }).length).toBeLessThan(
+    JSON.stringify(original).length,
+  );
+});
 
 test("一覧の資料を比べると、変わらない項目の件数によらず変わった項目だけを示す", () => {
   const record = (text: string) => ({ id: randomUUID(), kind: "see", text });

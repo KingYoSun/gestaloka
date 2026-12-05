@@ -28067,6 +28067,8 @@ test("サーバーNPCへ示すコマンドは、この手番で断られる操�
   f.calls.mockImplementation(async (id, _role, messages) => {
     const input = JSON.parse(String(messages[1]!.content));
     schemas.push(JSON.stringify(input.commandSchema));
+    expect(Object.keys(input.commandSchema.$defs)).not.toHaveLength(0);
+    expect(input.commandSchemaReadme).toContain("$defs");
     expect(input.self.material).toBeDefined();
     expect(input.self).not.toHaveProperty("dependencies");
     expect(input.nearby).not.toHaveProperty("dependencies");
