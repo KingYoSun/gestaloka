@@ -37029,7 +37029,7 @@ test("担当NPCだけの場で回復も要求もなければ、判断を求め�
   for (const [actor, other] of [
     [f.npc, f.peer],
     [f.peer, f.npc],
-  ])
+  ] as const)
     expect(
       (await play.current(f.world, actor))?.data.members.map(
         (m) => m.actorId,
