@@ -11374,6 +11374,8 @@ export interface paths {
                             freePlayerLimit?: number;
                             /** @description この世界のアカウントごとの日次SP上限。既定は100。省略すると現在の設定を保つ */
                             dailySpLimit?: number;
+                            /** @description この世界の日次SPが上限まで回復する日本時間の時刻（HH:MM）。既定は09:00。変えると、その時点で全員の日次SPが上限まで回復する。省略すると現在の設定を保つ */
+                            dailySpResetTime?: string;
                             /** @description 所持・保管枠の制限を有効にする */
                             inventoryCapacity?: boolean;
                             inventoryLimits?: {
@@ -13130,6 +13132,7 @@ export interface paths {
                                 worldName: string;
                                 playerName: string;
                                 dailySpLimit: number;
+                                dailySpResetTime: string;
                                 /** Format: uri */
                                 webUrl?: string;
                             };

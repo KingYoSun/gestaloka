@@ -826,6 +826,7 @@ export const PlayerDeviceStatus = z.object({
       worldName: z.string(),
       playerName: z.string(),
       dailySpLimit: z.number().int().positive(),
+      dailySpResetTime: z.string(),
       webUrl: z.url().optional(),
     })
     .optional(),
@@ -1718,6 +1719,13 @@ export const Operation = z.discriminatedUnion("operation", [
         .optional()
         .describe(
           "この世界のアカウントごとの日次SP上限。既定は100。省略すると現在の設定を保つ",
+        ),
+      dailySpResetTime: z
+        .string()
+        .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+        .optional()
+        .describe(
+          "この世界の日次SPが上限まで回復する日本時間の時刻（HH:MM）。既定は09:00。変えると、その時点で全員の日次SPが上限まで回復する。省略すると現在の設定を保つ",
         ),
       inventoryCapacity: z
         .boolean()
