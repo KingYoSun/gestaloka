@@ -11772,6 +11772,7 @@ export class BotPlay {
             | "EXPLORE_POLICY_REJECTED"
             | "STATE_DESCRIPTION_REQUIRED"
             | "CONDITION_UNRESOLVED"
+            | "RESERVATION_EMPTY"
             | typeof judgmentMaterialLimit;
           message?: string;
           unresolvedMaterialLabels?: string[];
@@ -17117,6 +17118,20 @@ export class BotPlay {
           ),
           ends,
         );
+        // GMが対象に何も残さなかった申請は、中身のない予約にせず、SPを使わずに断る。
+        if (!reservedStates(reservedState).length) {
+          outcome = {
+            success: false,
+            reason: "RESERVATION_EMPTY",
+            message:
+              "申請の対象に残る状態・技能がなかったため、予約にしませんでした。対象に残る変化をdescriptionに書いてください。物や場所の状態を変えるなら、targetIdにその物や場所を指定してください",
+          };
+          await this.pool.query(
+            "UPDATE bot_request SET outcome=$2,sp_user=NULL,sp_reset=NULL WHERE id=$1 AND result IS NULL",
+            [input.requestId, outcome],
+          );
+          return { context, changes: empty(), at, recipients: [], outcome };
+        }
         if (input.profile)
           for (const edge of reservedState.edges)
             if (edge.kind === "status" && edge.role === "content") {
@@ -22122,7 +22137,11 @@ export class BotPlay {
               result = { state: "accepted", ...plan.vehicleResult };
             } else if (
               plan &&
-              ["STATE_DESCRIPTION_REQUIRED", "CONDITION_UNRESOLVED"].includes(
+              [
+                "STATE_DESCRIPTION_REQUIRED",
+                "CONDITION_UNRESOLVED",
+                "RESERVATION_EMPTY",
+              ].includes(
                 (plan.outcome as ProposalOutcome | undefined)?.reason ?? "",
               )
             ) {
