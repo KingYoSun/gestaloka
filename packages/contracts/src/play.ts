@@ -1,10 +1,5 @@
 import { z } from "zod";
-import {
-  Change,
-  CommandRestrictions,
-  ConditionExpression,
-  PickupKinds,
-} from "./world.js";
+import { Change, CommandRestrictions, PickupKinds } from "./world.js";
 import { DrawTableActions } from "./draw.js";
 import { NpcTaskProof } from "./npc-work.js";
 
@@ -42,9 +37,10 @@ export const MaterialRequirements = z
   .describe(
     "成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される",
   );
-// 予約した確定の成立の条件。継続条件と同じ式で、成り立った後に状態が成立する（ADR-144）。
-// 式の定義は参照で共有するので、説明は付けない。
-export const When = ConditionExpression;
+// 予約した確定の成立の条件。申請者は文で書き、GMが継続条件と同じ式に直す。成り立った後に状態が成立する（ADR-144）。
+export const When = text.describe(
+  "成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる",
+);
 const materials = z
   .array(z.object({ id, count: count.optional() }).strict())
   .refine(

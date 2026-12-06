@@ -28368,7 +28368,7 @@ test("時間をかける状態は時刻に成立し、前提が終わってい�
   ).toBeUndefined();
 });
 
-test("成立の条件を付けた状態は、条件の関係ができた後に一度だけ成立し、7日でそろわなければ取りやめる（ADR-144）", async () => {
+test("文で書いた成立の条件はGMが式に直し、条件の関係ができた後に一度だけ成立し、7日でそろわなければ取りやめる（ADR-144）", async () => {
   const f = await fixture(2);
   const actor = f.actors[0]!;
   const user = f.people[0]!.id;
@@ -28384,6 +28384,7 @@ test("成立の条件を付けた状態は、条件の関係ができた後に�
     target: key.target,
     role: null,
   });
+  const wish = "鍵を手に入れたら";
   const apply = async (requestId: string, action: Record<string, unknown>) =>
     f.send(0, {
       command: "apply",
@@ -28398,33 +28399,60 @@ test("成立の条件を付けた状態は、条件の関係ができた後に�
         ...action,
       },
     });
-  // 記録にない関係や、作用を指す $effect は条件に使えない。
+  // 条件式での入力は受け付けない。
   await expect(
-    apply(randomUUID(), { when: { id: randomUUID() } }),
-  ).rejects.toMatchObject({ code: "CONDITION_NOT_FOUND" });
-  await expect(
-    apply(randomUUID(), { when: { id: "$effect" } }),
-  ).rejects.toMatchObject({ code: "CONDITION_NOT_FOUND" });
+    apply(randomUUID(), { when: holds("$actor") }),
+  ).rejects.toThrow();
   expect(f.calls).not.toHaveBeenCalled();
-  const judge = () =>
+  // GMには申請者の文と式の書き方が渡り、返した式が成立の条件になる。
+  const judge = (when: unknown, text = wish, state = opened) =>
     f.calls.mockImplementationOnce(async (id, _role, messages) => {
       expect(String(messages[0]!.content)).not.toContain(
         "成功すると状態はその時間の後に成立する",
       );
+      expect(String(messages[0]!.content)).toContain(
+        "whenは申請者が書いた成立の条件",
+      );
+      expect(JSON.parse(String(messages[1]!.content)).when).toBe(text);
       return answer(id, {
         ...sure,
-        performed: "扉の前で鍵を待つ。",
-        ops: [{ op: "describe", target: actor, text: opened, minutes: 30 }],
+        performed: "扉の前で待つ。",
+        ops: [{ op: "describe", target: actor, text: state, minutes: 30 }],
+        when,
       });
     });
-  judge();
+  // 式に直せない条件と、記録にない関係を指す式は、SPを使わずに断る。
+  for (const reply of [
+    { unresolvedWhen: "山の主はこの場の記録にいません。" },
+    {
+      ...sure,
+      performed: "扉の前で山の主を待つ。",
+      ops: [{ op: "describe", target: actor, text: opened, minutes: 30 }],
+      when: { id: randomUUID() },
+    },
+  ]) {
+    f.calls.mockImplementationOnce(async (id) => answer(id, reply));
+    expect(
+      await apply(randomUUID(), { when: "山の主が現れたら" }),
+    ).toMatchObject({
+      state: "rejected",
+      outcome: { reason: "CONDITION_UNRESOLVED" },
+    });
+  }
+  expect(
+    (await f.send(0, { command: "search", query: { kind: "self" } }))
+      .pendingStates,
+  ).toBeUndefined();
+  judge(holds("$actor"));
   const first = randomUUID();
-  const placed = await apply(first, { when: holds("$actor") });
+  const placed = await apply(first, { when: wish });
   expect(placed.stateChanges ?? []).toEqual([]);
-  const { dueAt, expiresAt } = placed.arrival as {
+  const { dueAt, expiresAt, whenCondition } = placed.arrival as {
     dueAt: string;
     expiresAt: string;
+    whenCondition: unknown;
   };
+  expect(whenCondition).toEqual(holds("$actor"));
   expect(Date.parse(expiresAt) - Date.parse(dueAt)).toBe(7 * 86400000);
   expect(
     (await f.send(0, { command: "search", query: { kind: "self" } }))
@@ -28435,7 +28463,8 @@ test("成立の条件を付けた状態は、条件の関係ができた後に�
       targetId: actor,
       text: opened,
       dueAt,
-      when: holds("$actor"),
+      when: wish,
+      whenCondition: holds("$actor"),
       expiresAt,
     },
   ]);
@@ -28453,6 +28482,49 @@ test("成立の条件を付けた状態は、条件の関係ができた後に�
   await patrol(3600000);
   expect(await own()).not.toContain(opened);
   expect(await f.store.readyReservations(first)).toEqual([]);
+  // まだ記録にない物は呼称で待ち、その呼称を含む物を手にした確定で成立する。
+  const second = randomUUID();
+  judge(
+    { kind: "has", source: "$actor", role: null, named: "合言葉" },
+    "合言葉の札を手に入れたら",
+    "合言葉を覚えている。",
+  );
+  await apply(second, { when: "合言葉の札を手に入れたら" });
+  await f.apply([
+    { type: "create", label: "木の札", holder: actor, basis: "拾った" },
+  ]);
+  expect(await f.store.readyReservations(second)).toEqual([]);
+  await f.apply([
+    { type: "create", label: "古い合言葉の札", holder: actor, basis: "拾った" },
+  ]);
+  expect(await f.store.readyReservations(second)).toEqual([second]);
+  // IDのない行き先は、所在の記述を場所の呼び名で待つ。
+  const away = randomUUID();
+  judge(
+    {
+      kind: "status",
+      source: "$actor",
+      role: "content",
+      text: "location",
+      named: "離れた",
+    },
+    "離れた場所に着いたら",
+    "離れた場所で一息ついている。",
+  );
+  await apply(away, { when: "離れた場所に着いたら" });
+  expect(await f.store.readyReservations(away)).toEqual([]);
+  await f.move(0, f.far);
+  expect(await f.store.readyReservations(away)).toEqual([away]);
+  await f.move(0, f.place);
+  // 今ある関係が終わるのを待つ条件は、その関係が終わった確定で成立する。
+  const third = randomUUID();
+  judge(
+    { not: { id: key.id } },
+    "相手が鍵を手放したら",
+    "相手の手が空いたのを見ている。",
+  );
+  await apply(third, { when: "相手が鍵を手放したら" });
+  expect(await f.store.readyReservations(third)).toEqual([]);
   // 鍵が本人に渡る確定の後の巡回で、一度だけ成立する。
   await f.apply([
     {
@@ -28463,14 +28535,16 @@ test("成立の条件を付けた状態は、条件の関係ができた後に�
       basis: "受け取った",
     },
   ]);
-  expect(await f.store.readyReservations(first)).toEqual([first]);
+  expect((await f.store.readyReservations()).sort()).toEqual(
+    [first, second, away, third].sort(),
+  );
   // 世界の時刻を進めてから確定する。
   await isolated.databases.postgres.query(
     "UPDATE world_construction SET at=3600000 WHERE id=$1",
     [f.world],
   );
   await Promise.all([patrol(), patrol()]);
-  expect(await f.store.readyReservations(first)).toEqual([]);
+  expect(await f.store.readyReservations()).toEqual([]);
   // 予約した状態は成立した時点から、GMが決めた長さだけ続く。GMの30分は28分に縮める（ADR-147）。
   const periods = (
     await f.store.driver.executeQuery(
@@ -28484,37 +28558,33 @@ test("成立の条件を付けた状態は、条件の関係ができた後に�
   );
   expect(periods).toEqual([{ from: 3600000, until: 3600000 + 28 * 60000 }]);
   // 申請した時に条件が成り立っていれば、そのまま成立する。
-  judge();
-  const second = randomUUID();
-  await apply(second, { when: holds("$actor") });
+  judge(holds("$actor"));
+  const fourth = randomUUID();
+  await apply(fourth, { when: wish });
   await patrol();
-  expect(await f.store.readyReservations(second)).toEqual([]);
-  expect(
-    (await f.send(0, { command: "search", query: { kind: "self" } }))
-      .pendingStates,
-  ).toBeUndefined();
+  expect(await f.store.readyReservations(fourth)).toEqual([]);
+  const pending = async () =>
+    (
+      (await f.send(0, { command: "search", query: { kind: "self" } }))
+        .pendingStates as { reservationId: string }[] | undefined
+    )?.map((state) => state.reservationId);
+  expect(await pending()).toBeUndefined();
   // 7日のうちに条件がそろわなければ成立しない。
-  judge();
-  const third = randomUUID();
-  await apply(third, { when: holds(f.actors[1]!) });
+  judge(holds(f.actors[1]!));
+  const last = randomUUID();
+  await apply(last, { when: wish });
   await patrol(7 * 86400000 - 60000);
-  expect(
-    (await f.send(0, { command: "search", query: { kind: "self" } }))
-      .pendingStates,
-  ).toHaveLength(1);
+  expect(await pending()).toContain(last);
   await patrol(7 * 86400000 + 60000);
-  expect(
-    (await f.send(0, { command: "search", query: { kind: "self" } }))
-      .pendingStates,
-  ).toBeUndefined();
+  expect(await pending()).toBeUndefined();
   const notices = (await access.notices(user, f.world, actor)).notices.map(
     (notice) => notice.text,
   );
   expect(notices.filter((text) => text.includes("成立しました"))).toHaveLength(
-    2,
+    5,
   );
-  expect(notices).toContainEqual(
-    expect.stringContaining("成立の条件が7日のうちにそろわなかった"),
+  expect(notices.filter((text) => text.includes("7日のうちに"))).toHaveLength(
+    1,
   );
 });
 

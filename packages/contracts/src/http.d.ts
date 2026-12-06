@@ -4069,7 +4069,8 @@ export interface paths {
                             feature?: "vehicle";
                             /** @description 物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する */
                             waitMinutes?: number;
-                            when?: components["schemas"]["WorldConditionExpressionInput"];
+                            /** @description 成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる */
+                            when?: string;
                             /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される */
                             requirements?: {
                                 label: string;
@@ -5429,7 +5430,8 @@ export interface paths {
                             feature?: "vehicle";
                             /** @description 物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する */
                             waitMinutes?: number;
-                            when?: components["schemas"]["WorldConditionExpressionInput"];
+                            /** @description 成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる */
+                            when?: string;
                             /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される */
                             requirements?: {
                                 label: string;
@@ -13459,6 +13461,8 @@ export interface components {
         } | {
             any: components["schemas"]["WorldConditionExpressionInput"][];
         } | {
+            not: components["schemas"]["WorldConditionExpressionInput"];
+        } | {
             eq: ((string) | (string))[];
         } | {
             id?: string | "$effect";
@@ -13469,12 +13473,15 @@ export interface components {
             /** @enum {string|null} */
             role?: "content" | "about" | "use" | "skill" | "summary" | null;
             text?: string;
+            named?: string;
         };
         WorldConditionExpression: {
             all: components["schemas"]["WorldConditionExpression"][];
         } | {
             any: components["schemas"]["WorldConditionExpression"][];
         } | {
+            not: components["schemas"]["WorldConditionExpression"];
+        } | {
             eq: ((string) | (string))[];
         } | {
             id?: string | "$effect";
@@ -13485,6 +13492,7 @@ export interface components {
             /** @enum {string|null} */
             role?: "content" | "about" | "use" | "skill" | "summary" | null;
             text?: string;
+            named?: string;
         };
     };
     responses: never;
