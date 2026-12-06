@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { createRequire } from "node:module";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { z } from "zod";
 import {
@@ -17,7 +18,10 @@ import {
 } from "@gestaloka/server/llm";
 import { createCountedClient } from "../support/token-counting.js";
 import { expandPrompt } from "../support/expand-prompt.js";
-import { canonical } from "../../packages/server/src/llm/prompt.js";
+import {
+  canonical,
+  stablePrefix,
+} from "../../packages/server/src/llm/prompt.js";
 import { selectJudgmentMaterials } from "../../packages/server/src/runtime/judgment-materials.js";
 
 const databases = connectDatabases();
@@ -53,6 +57,203 @@ const response = () =>
       },
     }),
   );
+
+test("OpenRouterのGoogle Vertex固定は担当NPCのMuse Emberにだけ適用する", async () => {
+  const config = {
+    ...environment(),
+    LLM_MODEL: "meta/muse-ember",
+    LLM_NPC_MODEL: "meta/muse-ember",
+    LLM_NPC_OPENROUTER_VERTEX_ONLY: "true",
+    OPENROUTER_API_KEY: "unused",
+  };
+  const routed = {
+    require_parameters: true,
+    order: ["google-vertex/global"],
+    allow_fallbacks: false,
+  };
+  const messages = [{ role: "user" as const, content: "操作を選ぶ。" }];
+  const transport = vi.fn<typeof fetch>(async (url, init) => {
+    expect(String(url)).toBe("https://openrouter.ai/api/v1/chat/completions");
+    const { model, provider } = JSON.parse(String(init?.body));
+    expect(model).toBe("meta/muse-ember");
+    expect(provider).toEqual(
+      transport.mock.calls.length === 2 ? { require_parameters: true } : routed,
+    );
+    if (transport.mock.calls.length === 3)
+      return new Response(null, { status: 503 });
+    return Response.json({
+      id: randomUUID(),
+      model,
+      choices: [{ finish_reason: "stop", message: { content: '{"ok":true}' } }],
+      usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
+    });
+  });
+  const client = new LlmClient(databases.postgres, config, transport);
+  await client.ledger.setup();
+  await client.complete(randomUUID(), "world-server-npc", messages);
+  await client.complete(randomUUID(), "world-instant-npc", messages);
+  await expect(
+    client.complete(randomUUID(), "world-server-npc", messages),
+  ).rejects.toThrow(/503/);
+  expect(transport).toHaveBeenCalledTimes(3);
+  expect(
+    () =>
+      new LlmClient(databases.postgres, {
+        ...config,
+        LLM_NPC_FALLBACK_MODEL: "claude-haiku-5-5",
+      }),
+  ).toThrow("LLM_NPC_OPENROUTER_VERTEX_ONLY");
+});
+
+test("担当NPCのMuse EmberをVertexへ直接送り、キャッシュと長文料金を精算する", async () => {
+  const requireServer = createRequire(
+    new URL("../../packages/server/package.json", import.meta.url),
+  );
+  const { GoogleAuth } = requireServer("google-auth-library") as {
+    GoogleAuth: { prototype: { getAccessToken(): Promise<string | null> } };
+  };
+  const credential = vi
+    .spyOn(GoogleAuth.prototype, "getAccessToken")
+    .mockResolvedValue("fixture-vertex-token");
+  const counts = [200_000, 200_001];
+  const transport = vi.fn<typeof fetch>(async (url, init) => {
+    expect(String(url)).toBe(
+      "https://aiplatform.googleapis.com/v1/projects/test-world/locations/global/publishers/meta/v1/responses",
+    );
+    expect(new Headers(init?.headers).get("authorization")).toBe(
+      "Bearer fixture-vertex-token",
+    );
+    expect(new Headers(init?.headers).get("x-goog-user-project")).toBe(
+      "test-world",
+    );
+    expect(JSON.parse(String(init?.body))).toEqual({
+      model: "muse-ember-1.0",
+      input: [
+        { role: "system", content: "操作を選ぶ。" },
+        { role: "user", content: "{}" },
+      ],
+      text: { format: { type: "json_object" } },
+      reasoning: { effort: "low" },
+      max_output_tokens: 4096,
+      store: false,
+      stream: false,
+    });
+    return Response.json({
+      id: randomUUID(),
+      model: "muse-ember-1.0",
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          content: [{ type: "output_text", text: '{"operation":"pass_turn"}' }],
+        },
+      ],
+      usage: {
+        input_tokens: counts.shift(),
+        input_tokens_details: { cached_tokens: 1000 },
+        output_tokens: 20,
+      },
+    });
+  });
+  try {
+    const client = new LlmClient(
+      databases.postgres,
+      {
+        ...environment(),
+        LLM_NPC_MODEL: "meta/muse-ember",
+        LLM_NPC_VERTEX_PROJECT: "test-world",
+      },
+      transport,
+    );
+    await client.ledger.setup();
+    const ids = [randomUUID(), randomUUID()];
+    const messages = [
+      { role: "system", content: "操作を選ぶ。" },
+      { role: "user", content: "{}" },
+    ] as const;
+    for (const id of ids) {
+      const result = await client.complete(id, "world-server-npc", [
+        ...messages,
+      ]);
+      expect(result.usage.prompt_cache_hit_tokens).toBe(1000);
+      expect(result.content).toBe('{"operation":"pass_turn"}');
+    }
+    const { rows } = await databases.postgres.query(
+      "SELECT id,charged_nano::int AS charge,request FROM llm_call WHERE id=ANY($1::uuid[])",
+      [ids],
+    );
+    expect(ids.map((id) => rows.find((row) => row.id === id)?.charge)).toEqual([
+      19_914_000, 59_742_300,
+    ]);
+    expect(JSON.stringify(rows)).not.toContain("fixture-vertex-token");
+    expect(transport).toHaveBeenCalledTimes(2);
+  } finally {
+    credential.mockRestore();
+  }
+});
+
+test("担当NPCの判断は送信時に短縮し、返答の識別子を復元して再送に使う", async () => {
+  const item = randomUUID();
+  const prefix = { workSchema: {}, workRules: "", commandSchema: {} };
+  const entry = {
+    itemId: item,
+    text: "青い布に包んだ石を棚にしまった。".repeat(24),
+  };
+  const prompt = JSON.stringify({
+    ...prefix,
+    item: entry,
+    history: [entry],
+    pointer: item,
+  });
+  const messages = [
+    { role: "system" as const, content: "操作をJSONで選ぶ。" },
+    {
+      role: "user" as const,
+      content: prompt,
+      [stablePrefix]: JSON.stringify(prefix).length - 1,
+    },
+  ];
+  const transport = vi.fn<typeof fetch>(async (_url, init) => {
+    const sent = JSON.parse(String(init?.body)).messages[1].content;
+    const data = JSON.parse(sent);
+    expect(sent.length).toBeLessThan(prompt.length);
+    expect(data.inputIds).toEqual([item]);
+    return Response.json({
+      id: randomUUID(),
+      model: "meta/muse-ember",
+      choices: [
+        {
+          finish_reason: "stop",
+          message: {
+            content: '{"operation":"read_item_text","args":{"itemId":"~u0~"}}',
+          },
+        },
+      ],
+      usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 },
+    });
+  });
+  const client = new LlmClient(
+    databases.postgres,
+    {
+      ...environment(),
+      LLM_MODEL: "meta/muse-ember",
+      OPENROUTER_API_KEY: "unused",
+    },
+    transport,
+  );
+  await client.ledger.setup();
+  const id = randomUUID();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const answer = await client.complete(id, "world-server-npc", messages);
+    expect(JSON.parse(answer.content).args.itemId).toBe(item);
+  }
+  expect(transport).toHaveBeenCalledTimes(1);
+  const { rows } = await databases.postgres.query(
+    "SELECT request->'sourceMessages' AS messages FROM llm_call WHERE id=$1",
+    [id],
+  );
+  expect(rows[0]?.messages[1]?.content).toBe(prompt);
+});
 
 test("判断APIの未送信・送信後切断・回答形式違反を台帳に記録し、次の選別へ進める", async () => {
   const reply = {
@@ -1082,54 +1283,67 @@ test.each(["http", "disconnect", "stream", "context"])(
   },
 );
 
-test("APIの専用モデルがHTTPエラーを返した判断は、0で精算して切り替え先へ送る", async () => {
-  const config = {
-    ...environment(),
-    LLM_NPC_MODEL: "claude-haiku-5-5",
-    LLM_NPC_BASE_URL: "",
-    LLM_NPC_FALLBACK_MODEL: "meta/muse-ember",
-    LLM_NPC_REASONING_EFFORT: "medium",
-    ANTHROPIC_API_KEY: "claude-only",
-    OPENROUTER_API_KEY: "cloud-only",
-  };
-  const efforts: unknown[] = [];
-  const transport = vi.fn<typeof fetch>(async (url, init) => {
-    if (String(url).startsWith("https://api.anthropic.com/")) {
-      expect(new Headers(init!.headers).get("x-api-key")).toBe("claude-only");
-      if (String(url).endsWith("/count_tokens"))
-        return Response.json({ input_tokens: 10 });
-      efforts.push(JSON.parse(String(init!.body)).output_config.effort);
-      return new Response(null, { status: 529 });
-    }
-    expect(String(url)).toBe("https://openrouter.ai/api/v1/chat/completions");
-    const { model, reasoning } = JSON.parse(String(init!.body));
-    efforts.push(reasoning.effort);
-    return Response.json({
-      id: randomUUID(),
-      model,
-      choices: [{ finish_reason: "stop", message: { content: '{"ok":true}' } }],
-      usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
+test.each([false, true])(
+  "HaikuのHTTPエラーは0で精算してMuse Emberへ切り替える（Google Vertex固定=%s）",
+  async (vertexOnly) => {
+    const config = {
+      ...environment(),
+      LLM_NPC_MODEL: "claude-haiku-5-5",
+      LLM_NPC_BASE_URL: "",
+      LLM_NPC_FALLBACK_MODEL: "meta/muse-ember",
+      LLM_NPC_OPENROUTER_VERTEX_ONLY: String(vertexOnly),
+      LLM_NPC_REASONING_EFFORT: "medium",
+      ANTHROPIC_API_KEY: "claude-only",
+      OPENROUTER_API_KEY: "cloud-only",
+    };
+    const efforts: unknown[] = [];
+    const transport = vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url).startsWith("https://api.anthropic.com/")) {
+        expect(new Headers(init!.headers).get("x-api-key")).toBe("claude-only");
+        if (String(url).endsWith("/count_tokens"))
+          return Response.json({ input_tokens: 10 });
+        efforts.push(JSON.parse(String(init!.body)).output_config.effort);
+        return new Response(null, { status: 529 });
+      }
+      expect(String(url)).toBe("https://openrouter.ai/api/v1/chat/completions");
+      const { model, reasoning, provider } = JSON.parse(String(init!.body));
+      expect(provider).toEqual({
+        require_parameters: true,
+        ...(vertexOnly && {
+          order: ["google-vertex/global"],
+          allow_fallbacks: false,
+        }),
+      });
+      efforts.push(reasoning.effort);
+      return Response.json({
+        id: randomUUID(),
+        model,
+        choices: [
+          { finish_reason: "stop", message: { content: '{"ok":true}' } },
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
+      });
     });
-  });
-  const client = new LlmClient(databases.postgres, config, transport);
-  await client.ledger.setup();
-  const reply = await client.complete(randomUUID(), "world-server-npc", [
-    { role: "user", content: "JSONで答える" },
-  ]);
-  expect(reply.model).toBe("meta/muse-ember");
-  // 担当NPCの判断は、専用モデルでも切り替え先でも指定した推論量で送る。
-  expect(efforts).toEqual(["medium", "medium"]);
-  const calls = await databases.postgres.query(
-    "SELECT request->'request'->>'model' AS model, charged_nano, response->>'rejection' AS rejection FROM llm_call WHERE budget_id=$1 ORDER BY charged_nano",
-    [config.LLM_BUDGET_ID],
-  );
-  expect(
-    calls.rows.map((r) => [r.model, Number(r.charged_nano), r.rejection]),
-  ).toEqual([
-    ["claude-haiku-5-5", 0, "local-npc-unavailable"],
-    ["meta/muse-ember", 2500, null],
-  ]);
-});
+    const client = new LlmClient(databases.postgres, config, transport);
+    await client.ledger.setup();
+    const reply = await client.complete(randomUUID(), "world-server-npc", [
+      { role: "user", content: "JSONで答える" },
+    ]);
+    expect(reply.model).toBe("meta/muse-ember");
+    // 担当NPCの判断は、専用モデルでも切り替え先でも指定した推論量で送る。
+    expect(efforts).toEqual(["medium", "medium"]);
+    const calls = await databases.postgres.query(
+      "SELECT request->'request'->>'model' AS model, charged_nano, response->>'rejection' AS rejection FROM llm_call WHERE budget_id=$1 ORDER BY charged_nano",
+      [config.LLM_BUDGET_ID],
+    );
+    expect(
+      calls.rows.map((r) => [r.model, Number(r.charged_nano), r.rejection]),
+    ).toEqual([
+      ["claude-haiku-5-5", 0, "local-npc-unavailable"],
+      ["meta/muse-ember", 2500, null],
+    ]);
+  },
+);
 
 test("担当NPCの順番待ちが上限を超えた判断は、専用モデルを待たずに切り替え先へ送る", async () => {
   const config = {

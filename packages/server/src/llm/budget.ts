@@ -429,6 +429,8 @@ export class BudgetLedger {
   ) {
     if (!(
       (provider === "gemini" && [400, 429].includes(response.status)) ||
+      (provider === "vertex" &&
+        [400, 401, 403, 404, 429].includes(response.status)) ||
       (provider === "openai" && response.status === 503) ||
       (["anthropic", "openrouter"].includes(provider) &&
         response.status === 400)
@@ -446,7 +448,7 @@ export class BudgetLedger {
       }),
     });
     const rejected = (
-      provider === "gemini"
+      provider === "gemini" || provider === "vertex"
         ? z.union([gemini, z.tuple([gemini])])
         : provider === "openrouter"
           ? z.object({
