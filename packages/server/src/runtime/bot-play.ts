@@ -16349,10 +16349,12 @@ export class BotPlay {
           externalEffect = true;
       }
       // 私的解釈の追加は、同じ申請の既存事実の変更に作成権限を与えない。
+      // 本人の着脱（resolvedState）は、確定記録として判定なしで残す。
       needsCreation =
         !!input.endStateTargets ||
         (!!(changes.nodes.length || changes.edges.length) &&
-          !privateInterpretation(actor, changes));
+          !privateInterpretation(actor, changes) &&
+          !(input.command === "update" && input.resolvedState));
       if (input.command !== "update" || !input.resolvedState)
         statusReview = await directStatusReview(
           context,
@@ -19031,6 +19033,16 @@ export class BotPlay {
     const common = { requestId, dependencies };
     if (input.command === "observe" && input.query)
       return { command: "observe", requestId, query: input.query };
+    if (input.command === "apply") {
+      const quoted = applicationSp(input.action);
+      if (
+        quoted !== input.expectedSp &&
+        !(input.action.type === "observe" && input.expectedSp === 1)
+      )
+        reject("SP_QUOTE_CHANGED", `この申請で必要なSPは${quoted}です`);
+    }
+    // 本人が手に持つ物を身に付けるときは、付着の状態を判定なしで記録する。
+    const attach = input.command === "apply" && input.action.type === "attach";
     const action: WorldApplication =
       input.command === "observe"
         ? {
@@ -19039,14 +19051,15 @@ export class BotPlay {
             observerId: input.observerId,
             text: input.text!,
           }
-        : input.action;
-    const quoted = applicationSp(action);
-    if (
-      input.command === "apply" &&
-      quoted !== input.expectedSp &&
-      !(action.type === "observe" && input.expectedSp === 1)
-    )
-      reject("SP_QUOTE_CHANGED", `この申請で必要なSPは${quoted}です`);
+        : input.action.type === "attach"
+          ? {
+              type: "state",
+              targetId: actor,
+              text: "物を身に付ける",
+              description: "物を身に付ける",
+              attachedItemId: input.action.itemId,
+            }
+          : input.action;
     if (action.type === "observe")
       return {
         ...common,
@@ -19388,6 +19401,11 @@ export class BotPlay {
       ).some((edge) => !edge.role && edge.source === actor)
     )
       reject("ATTACHMENT_REQUIRED", "本人が持つ着脱可能な物を指定してください");
+    if (action.attachedItemId && targets[0] === actor && !attach)
+      reject(
+        "ATTACHMENT_REQUIRED",
+        "本人に身に付けるときは attach に物のIDを指定してください",
+      );
     if (
       action.attachedItemId &&
       (action.stateId || action.affectsMovement || action.feature)
@@ -19428,6 +19446,7 @@ export class BotPlay {
       }),
       ...(action.stateId && { treatmentTargetId: targets[0] }),
       ...(!action.stateId && !item && { checkStateDescription: true as const }),
+      ...(attach && { resolvedState: true }),
       changes: {
         nodes: ids.map((id) => ({
           id,

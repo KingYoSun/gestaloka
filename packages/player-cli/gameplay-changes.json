@@ -1,7 +1,8 @@
 {
   "7.0.0": [
     "状態の予約の成立の条件（state の when）は、条件式ではなく文で書く形に変わりました。「鍵を手に入れたら」「本人が山頂に着いたら」「足の傷が治ったら」のように書くと、判定のときにGMが記録の関係で照合する式に直します。IDを調べて書く必要はありません。これまでの条件式での入力は受け付けません。",
-    "まだ記録にない物は呼称に含まれる語で、今ある状態や関係は「終わったら」の形で待てるようになりました。GMが直した式は、応答の arrival.whenCondition と、search --kind self の pendingStates の whenCondition で確かめられます。式に直せない条件は、SPを使わずに CONDITION_UNRESOLVED で理由とともに断られます。"
+    "まだ記録にない物は呼称に含まれる語で、今ある状態や関係は「終わったら」の形で待てるようになりました。GMが直した式は、応答の arrival.whenCondition と、search --kind self の pendingStates の whenCondition で確かめられます。式に直せない条件は、SPを使わずに CONDITION_UNRESOLVED で理由とともに断られます。",
+    "手に持つ装備を自分に身に付ける apply の attach を加えました。itemId に本人が直接持つ物のIDを指定すると、SPもダイスも使わずに「{品の呼び名}が付いている。」の状態が残ります。外すときはこれまでどおり detach で、SPもダイスも使いません。state の attachedItemId で自分に付ける申請は断るようになりました。attachedItemId は他人に付けるときだけ使い、これまでどおり1 SPとダイス判定がかかります。"
   ],
   "6.4.1": [
     "設計図のガイドに「製作した物を乗り物にする」を加えました。craft で作った小舟や荷車を、apply の state に feature: vehicle を付けて乗り物にし、操縦権を得て乗客と運行するまでの手順です。"
