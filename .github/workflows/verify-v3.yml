@@ -17,9 +17,17 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: node tests/production/tls.mjs
       - run: pnpm test:recovery
-  verify:
+  tests:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: standard
+            integration-args: --exclude tests/integration/bot-play.test.ts
+          - suite: bot-play
+            integration-args: tests/integration/bot-play.test.ts
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -29,22 +37,39 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: node tests/production/tls.mjs
-      - run: pnpm check
-      - uses: actions/upload-artifact@v7
+      - if: matrix.suite == 'standard'
+        run: pnpm check
+      - if: matrix.suite == 'standard'
+        uses: actions/upload-artifact@v7
         with:
           name: gestaloka-player-cli
           path: artifacts/player-cli/*.tgz
-      - run: pnpm test:deployment
+      - if: matrix.suite == 'standard'
+        run: pnpm test:deployment
       - run: pnpm env:init
       - run: pnpm db:up
-      - run: pnpm test:integration
-      - run: pnpm auth:up
-      - run: pnpm test:auth
-      - run: |
+      - run: pnpm test:integration ${{ matrix.integration-args }}
+      - if: matrix.suite == 'standard'
+        run: pnpm auth:up
+      - if: matrix.suite == 'standard'
+        run: pnpm test:auth
+      - if: matrix.suite == 'standard'
+        run: |
           sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g' /etc/apt/sources.list.d/ubuntu.sources
           pnpm exec playwright install --with-deps chromium
-      - run: pnpm test:e2e
+      - if: matrix.suite == 'standard'
+        run: pnpm test:e2e
       - if: failure()
-        run: docker compose logs && docker compose --env-file .env --env-file .env.ory -f compose.yaml -f compose.ory.yaml logs --no-color
+        run: docker compose logs
+      - if: failure() && matrix.suite == 'standard'
+        run: docker compose --env-file .env --env-file .env.ory -f compose.yaml -f compose.ory.yaml logs --no-color
       - if: always()
-        run: docker compose stop && pnpm auth:stop
+        run: docker compose stop
+      - if: always() && matrix.suite == 'standard'
+        run: pnpm auth:stop
+  verify:
+    runs-on: ubuntu-latest
+    needs: tests
+    if: always()
+    steps:
+      - run: test '${{ needs.tests.result }}' = success
