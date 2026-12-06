@@ -10164,6 +10164,28 @@
                               "type": {
                                 "type": "string",
                                 "enum": [
+                                  "attach"
+                                ]
+                              },
+                              "itemId": {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "itemId"
+                            ],
+                            "additionalProperties": false,
+                            "description": "本人が手に持つ着脱可能な物を、本人に身に付ける"
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "enum": [
                                   "detach"
                                 ]
                               },
@@ -15014,6 +15036,28 @@
                               "text"
                             ],
                             "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "enum": [
+                                  "attach"
+                                ]
+                              },
+                              "itemId": {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "itemId"
+                            ],
+                            "additionalProperties": false,
+                            "description": "本人が手に持つ着脱可能な物を、本人に身に付ける"
                           },
                           {
                             "type": "object",
