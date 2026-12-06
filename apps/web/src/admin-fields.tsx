@@ -26,7 +26,6 @@ export const labels: Record<string, string> = {
   template: "設計図テンプレート",
   installation: "製作した物を保管先として設置",
   relocatable: "管理者による移設を許可",
-  pickup: "無償受領の対象（public は現地の全員、addressed は指定した本人）",
   templateId: "テンプレートID",
   instructions: "プレイヤー向けの使い方",
   testerIds: "試遊者の人物ID",

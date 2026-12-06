@@ -3755,7 +3755,7 @@ test("craftの定義から保管先を設置し、管理者不在の無償受領
         ...definition,
         name: "石の受領台",
         materials: [{ label: "石材", count: 1, usage: "consume" }],
-        installation: { relocatable: false, pickup: ["public", "addressed"] },
+        installation: { relocatable: false },
       },
       "試験用の受領台",
       [{ actor: 0, id: stone!, count: 1 }],
@@ -26677,6 +26677,190 @@ test("他者が保管先に登録した場所のHomeは、登録者が承認し�
   });
   expect(f.calls).not.toHaveBeenCalled();
 });
+
+test("登録者以外は受け取り枠の宛先で手元の品を預け、受取人だけが受け取れる（ADR-143）", async () => {
+  const f = await fixture(3);
+  const [owner, a, b] = f.actors as [string, string, string];
+  const context = () => f.store.context(f.graph);
+  const db = isolated.databases.postgres;
+  const shelf = randomUUID(),
+    legacy = randomUUID();
+  const seed = await f.apply([
+    { type: "create", label: "外套", holder: a, basis: "預ける品" },
+    { type: "create", label: "干し肉", holder: a, count: 4, basis: "預ける品" },
+    { type: "create", label: "小石", holder: b, basis: "預ける品" },
+  ]);
+  const [coat, jerky, pebble] = seed.changes.nodes
+    .filter((n) => n.kind === "existence")
+    .map((n) => n.id);
+  const installId = randomUUID();
+  await f.store.commit(await f.store.claim(f.graph, installId), context(), {
+    commitId: installId,
+    at: Date.now(),
+    management: {
+      editorId: f.admin.id,
+      reason: "預け入れの試験",
+      requestHash: "0".repeat(64),
+    },
+    changes: {
+      nodes: [{ id: shelf, kind: "existence", text: "預かり棚" }],
+      edges: [],
+      revisions: [],
+      endEdges: [],
+    },
+    storageEffect: {
+      type: "install",
+      storageId: shelf,
+      placeId: f.place,
+      managerId: owner,
+      policy: { relocatable: true },
+    },
+  });
+  await f.apply([
+    { type: "locate", subjectId: shelf, text: "広場", aboutIds: [f.place] },
+    { type: "grant", person: owner, storage: shelf, basis: "設置" },
+  ]);
+  // 旧版の家具とテンプレートは受け取り枠を持っていた。起動時の移行で移設の可否だけが残る。
+  await f.store.driver.executeQuery(
+    `MATCH (n:InstalledStorage {worldId:$graph,id:$shelf}) SET n.policy='{"relocatable":true,"pickup":["public","addressed"]}'`,
+    { graph: f.graph, shelf },
+  );
+  await db.query(
+    "INSERT INTO blueprint_template(id,origin,mode,version,data,published) VALUES($1,$1,'craft',1,$2,false)",
+    [
+      legacy,
+      {
+        id: legacy,
+        mode: "craft",
+        installation: { relocatable: false, pickup: ["public"] },
+      },
+    ],
+  );
+  await f.store.setup();
+  await access.botPlay.blueprints.setup();
+  expect(await context().installation(shelf)).toMatchObject({
+    policy: { relocatable: true },
+  });
+  expect(
+    (
+      await db.query(
+        "SELECT data->'installation' AS installation FROM blueprint_template WHERE id=$1",
+        [legacy],
+      )
+    ).rows[0].installation,
+  ).toEqual({ relocatable: false });
+  await db.query("DELETE FROM blueprint_template WHERE id=$1", [legacy]);
+
+  const configure = (input: Record<string, unknown>, placeId = shelf) =>
+    f.send(0, { command: "base-configure", placeId, ...input });
+  const post = (
+    i: number,
+    itemId: string,
+    allocations: unknown[],
+    storageId = shelf,
+  ) =>
+    f.send(i, {
+      command: "storage-post",
+      storageId,
+      itemId,
+      allocations,
+    }) as Promise<{ allocationIds: string[] }>;
+  const offers = async (i: number, storageId = shelf) =>
+    (await f.send(i, { command: "storage-offers", storageId })).items;
+  const claim = (
+    i: number,
+    allocationId: string,
+    count = 1,
+    storageId = shelf,
+  ) => f.send(i, { command: "storage-claim", storageId, allocationId, count });
+  const holder = async (id: string) => (await context().holding(id))?.source;
+
+  // 設定できるのは登録者だけ。人数と入場料は家具に決められない。
+  await expect(
+    f.send(1, {
+      command: "base-configure",
+      placeId: shelf,
+      pickup: ["public"],
+    }),
+  ).rejects.toMatchObject({ code: "BASE_REGISTRANT_REQUIRED" });
+  await expect(
+    configure({ pickup: ["addressed"], capacity: 2 }),
+  ).rejects.toMatchObject({ code: "BASE_PLACE_ONLY" });
+  // 受け取り枠を決めるまでは、登録者以外は預けられない。
+  await expect(
+    post(1, coat!, [{ count: 1, recipientId: a }]),
+  ).rejects.toMatchObject({ code: "BASE_PICKUP_UNAVAILABLE" });
+  expect(await holder(coat!)).toBe(a);
+  expect(await configure({ pickup: ["addressed"], ban: [b] })).toMatchObject({
+    base: { placeId: shelf, pickup: ["addressed"] },
+  });
+
+  // 管理者が不在でも、自分宛てに預けて本人だけが受け取れる。
+  await f.move(0, f.far);
+  await f.move(2, f.place);
+  const {
+    allocationIds: [kept],
+  } = await post(1, coat!, [{ count: 1, recipientId: a }]);
+  expect(await holder(coat!)).toBe(shelf);
+  expect(await offers(1)).toEqual([
+    expect.objectContaining({ id: kept, itemId: coat, recipientId: a }),
+  ]);
+  expect(await offers(2)).toEqual([]);
+  await expect(claim(2, kept!)).rejects.toMatchObject({
+    code: "STORAGE_UNAVAILABLE",
+  });
+  // 受け取り枠にない公開の預け入れと、出禁の人物の預け入れは断る。
+  await expect(post(1, jerky!, [{ count: 1 }])).rejects.toMatchObject({
+    code: "BASE_PICKUP_UNAVAILABLE",
+  });
+  await expect(
+    post(2, pebble!, [{ count: 1, recipientId: b }]),
+  ).rejects.toMatchObject({ code: "BASE_BANNED" });
+  expect(await holder(pebble!)).toBe(b);
+  await claim(1, kept!);
+  expect(await holder(coat!)).toBe(a);
+
+  // 招待制では、許可された人物だけが預けられる。公開で置いた品は第三者が受け取れる。
+  await configure({
+    pickup: ["public", "addressed"],
+    ban: [],
+    access: "invited",
+    allow: [a],
+  });
+  await expect(
+    post(2, pebble!, [{ count: 1, recipientId: b }]),
+  ).rejects.toMatchObject({ code: "BASE_INVITED_ONLY" });
+  const {
+    allocationIds: [shared],
+  } = await post(1, jerky!, [{ count: 3 }]);
+  expect(await context().node(jerky!)).toMatchObject({ count: 1 });
+  expect(await offers(2)).toEqual([
+    expect.objectContaining({ id: shared, count: 3, recipientId: null }),
+  ]);
+  const jerkyOf = async (id: string) =>
+    (await readBelongings(context(), id)).items
+      .filter((item) => item.label === "干し肉")
+      .reduce((sum, item) => sum + (item.count ?? 1), 0);
+  await claim(2, shared!, 2);
+  expect(await jerkyOf(b)).toBe(2);
+
+  // 受け取り枠を決めた場所も、保管先として同じように使える。
+  await registerStorage(f, owner, f.far);
+  await configure({ pickup: ["public"] }, f.far);
+  await f.move(1, f.far);
+  expect(
+    ((await f.send(1, { command: "storage-list" })) as { items: unknown[] })
+      .items[0],
+  ).toMatchObject({ id: f.far, pickup: ["public"] });
+  const {
+    allocationIds: [left],
+  } = await post(1, jerky!, [{ count: 1 }], f.far);
+  expect(await holder(jerky!)).toBe(f.far);
+  await f.move(2, f.far);
+  await claim(2, left!, 1, f.far);
+  expect(await jerkyOf(b)).toBe(3);
+  expect(await jerkyOf(a)).toBe(0);
+}, 60000);
 
 test("拠点の条件は登録者だけがbase-configureで決め、外から木へ入る移動で境界ごとに確かめる", async () => {
   const f = await fixture(2);

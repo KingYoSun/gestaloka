@@ -2306,6 +2306,11 @@ export class WorldStore {
       "FOR (r:InventoryBundleRequest) ON (r.worldId,r.actor,r.id)",
     ])
       await this.driver.executeQuery("CREATE INDEX IF NOT EXISTS " + index);
+    // 受け取り枠は拠点の条件へ移した（ADR-143）。設置済みの家具には移設の可否だけを残す。
+    await this.driver.executeQuery(
+      `MATCH (n:InstalledStorage) WHERE n.policy CONTAINS '"pickup"'
+       SET n.policy = CASE WHEN n.policy CONTAINS '"relocatable":true' THEN '{"relocatable":true}' ELSE '{"relocatable":false}' END`,
+    );
     await this.driver.executeQuery(
       "CREATE INDEX WorldReceipt_delivery IF NOT EXISTS FOR (n:WorldReceipt) ON (n.worldId, n.pendingDelivery)",
     );
@@ -4084,8 +4089,9 @@ export class WorldStore {
           );
           for (const row of records) {
             const id: string = row.get("id");
+            const held = Number(row.get("reserved"));
             const quantity =
-              Number(row.get("reserved")) +
+              held +
               additions
                 .filter((a) => a.itemId === id)
                 .reduce((n, a) => n + a.count, 0);
@@ -4096,7 +4102,8 @@ export class WorldStore {
               after.kind !== "existence" ||
               (after.count ?? 1) < quantity ||
               before.text !== after.text ||
-              moving.has(id)
+              // 同じ確定で保管先へ預けて取り置く品は動かせる。
+              (moving.has(id) && held)
             )
               throw new WorldConflict(
                 "クエストで取り置きした物品です。取り置きのない分だけ使えます",

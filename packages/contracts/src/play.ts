@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { Change, CommandRestrictions, ConditionExpression } from "./world.js";
+import {
+  Change,
+  CommandRestrictions,
+  ConditionExpression,
+  PickupKinds,
+} from "./world.js";
 import { DrawTableActions } from "./draw.js";
 import { NpcTaskProof } from "./npc-work.js";
 
@@ -461,11 +466,9 @@ export const NpcAction = z
   .object({ text, effect: Effect.optional(), departs: z.boolean().optional() })
   .strict();
 const BlueprintMode = z.enum(["build", "open", "build-and-open", "craft"]);
+// 受け取り枠は拠点の条件（BasePolicy.pickup）で決める（ADR-143）。
 export const InstallationPolicy = z
-  .object({
-    relocatable: z.boolean(),
-    pickup: z.array(z.enum(["public", "addressed"])),
-  })
+  .object({ relocatable: z.boolean() })
   .strict();
 export const BlueprintPublication = z
   .object({
@@ -484,7 +487,7 @@ const BlueprintMaterial = z
   .strict();
 export const BlueprintDraft = BlueprintPublication.extend({
   installation: InstallationPolicy.optional().describe(
-    "製作した物を保管先として設置し、許可する利用条件",
+    "製作した物を保管先として設置する。受け取り枠は設置後に管理者が base-configure で決める",
   ),
   instructions: text.describe("プレイヤーに示す使い方と、完成後にできること"),
   materials: z
@@ -601,7 +604,9 @@ const StorageActions = [
     .object({
       ...storage,
       command: z.literal("storage-post"),
-      itemId: id,
+      itemId: id.describe(
+        "保管先の中の品（登録者だけ）か、手元の品（保管先へ移して預ける）",
+      ),
       allocations: z
         .array(z.object({ count, recipientId: id.optional() }).strict())
         .nonempty(),
@@ -650,16 +655,18 @@ export const PlayCommand = z.discriminatedUnion("command", [
     .object({
       ...request,
       command: z.literal("base-configure"),
-      placeId: id.describe("本人が保管先に登録した場所"),
+      placeId: id.describe("本人が保管先に登録した場所か、設置した家具"),
       access: z
         .enum(["open", "invited"])
         .optional()
-        .describe("openは誰でも、invitedは許可した人物と登録者だけが入れる"),
+        .describe(
+          "openは誰でも、invitedは許可した人物と登録者だけが入れて、預けられる",
+        ),
       capacity: count
         .max(100)
         .nullable()
         .optional()
-        .describe("この場所に直接いられる人数。nullで上限をなくす"),
+        .describe("この場所に直接いられる人数。nullで上限をなくす。場所だけ"),
       fee: z
         .strictObject({
           itemId: id.describe("入場料にする系列品。本人の手持ちから選ぶ"),
@@ -667,17 +674,22 @@ export const PlayCommand = z.discriminatedUnion("command", [
         })
         .nullable()
         .optional()
-        .describe("外から入るたびに払わせる系列品と個数。nullでなくす"),
+        .describe(
+          "外から入るたびに払わせる系列品と個数。nullでなくす。場所だけ",
+        ),
+      pickup: PickupKinds.optional().describe(
+        "登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる。空にすると預けられない",
+      ),
       allow: z
         .array(id)
         .max(32)
         .optional()
-        .describe("入れる人物の一覧。指定すると置き換わる"),
+        .describe("入れて、預けられる人物の一覧。指定すると置き換わる"),
       ban: z
         .array(id)
         .max(32)
         .optional()
-        .describe("出入り禁止の人物の一覧。指定すると置き換わる"),
+        .describe("出入りと預け入れを禁じる人物の一覧。指定すると置き換わる"),
     })
     .strict(),
   z

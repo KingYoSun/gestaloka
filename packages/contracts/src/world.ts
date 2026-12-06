@@ -44,12 +44,16 @@ const TradePrice = z
     count: spawnCount,
   })
   .strict();
+// 保管先で登録者以外が預けられる宛先（ADR-143）。
+export const PickupKinds = z.array(z.enum(["public", "addressed"])).max(2);
 // 拠点の条件（ADR-143）。許可・出禁の人物は、このscriptから人物へのstatus/aboutで表す。
 export const BasePolicy = z
   .object({
     access: z
       .enum(["open", "invited"])
-      .describe("openは誰でも、invitedは許可した人物と登録者だけが入れる"),
+      .describe(
+        "openは誰でも、invitedは許可した人物と登録者だけが入れて、預けられる",
+      ),
     capacity: z
       .number()
       .int()
@@ -59,6 +63,9 @@ export const BasePolicy = z
       .describe("この場所に直接いるプレイヤーとユニークNPCの上限"),
     fee: TradePrice.optional().describe(
       "外から入るたびに手持ちから引き、この場所に置く系列品",
+    ),
+    pickup: PickupKinds.optional().describe(
+      "登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる",
     ),
   })
   .strict();

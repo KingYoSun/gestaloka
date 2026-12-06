@@ -7,7 +7,7 @@ import { derivedId } from "../world/model.js";
 import type { WorldContext, WorldStore } from "../world/store.js";
 import { commitPlayChange, directChangeScope } from "./play-change-scope.js";
 
-// 拠点の条件（ADR-143）。場所ごとに1件のscriptに持ち、許可・出禁の人物はそこからのstatus/aboutで表す。
+// 拠点の条件（ADR-143）。場所と設置した家具ごとに1件のscriptに持ち、許可・出禁の人物はそこからのstatus/aboutで表す。
 type Db = Pick<pg.Pool, "query">;
 const latest = Number.MAX_SAFE_INTEGER;
 type Configure = Extract<
@@ -28,12 +28,12 @@ function reject(code: string, message: string): never {
   throw new AccessError(409, code, message);
 }
 
-const registrants = async (context: WorldContext, place: string) =>
+export const registrants = async (context: WorldContext, place: string) =>
   (await context.relations(place, "has", "in", latest))
     .filter((edge) => edge.role === "use")
     .map((edge) => edge.source);
 
-async function readPolicy(context: WorldContext, place: string) {
+export async function readPolicy(context: WorldContext, place: string) {
   const node = await context.node(policyId(place));
   if (node?.kind !== "script" || !node.basePolicy) return;
   const people = (
@@ -48,13 +48,56 @@ async function readPolicy(context: WorldContext, place: string) {
   };
 }
 
-const policyText = (name: string, { access, capacity, fee }: BasePolicy) =>
+const policyText = (
+  name: string,
+  { access, capacity, fee, pickup }: BasePolicy,
+) =>
   [
     `「${name}」の拠点の条件。`,
     access === "invited" ? "許可された人物だけが入れる。" : "誰でも入れる。",
     capacity ? `定員${capacity}人。` : "",
     fee ? `入場料は「${fee.label}×${fee.count}」。` : "",
+    pickup?.length
+      ? `登録者以外も、${pickup.map((kind) => (kind === "public" ? "誰でも受け取れる形" : "受取人を決めた形")).join("か")}で品を預けられる。`
+      : "",
   ].join("");
+
+// 登録者でない人物が、出禁と招待制の条件を満たすかを確かめる。
+function admit(
+  base: Awaited<ReturnType<typeof readPolicy>>,
+  person: string,
+  name: string,
+  use: string,
+) {
+  if (base?.ban.some((edge) => edge.target === person))
+    reject("BASE_BANNED", `「${name}」への${use}を禁じられています`);
+  if (
+    base?.policy.access === "invited" &&
+    !base.allow.some((edge) => edge.target === person)
+  )
+    reject(
+      "BASE_INVITED_ONLY",
+      `「${name}」への${use}は、許可された人物だけができます`,
+    );
+}
+
+/** 登録者でない人物が手元の品を保管先へ預けるときに、受け取り枠と参加権を確かめる。 */
+export async function checkDeposit(
+  context: WorldContext,
+  storage: string,
+  person: string,
+  kinds: readonly ("public" | "addressed")[],
+) {
+  if ((await registrants(context, storage)).includes(person)) return;
+  const base = await readPolicy(context, storage);
+  const name = (await context.node(storage))?.text ?? "保管先";
+  if (!kinds.every((kind) => base?.policy.pickup?.includes(kind)))
+    reject(
+      "BASE_PICKUP_UNAVAILABLE",
+      `「${name}」の受け取り枠では、その形で預けられません`,
+    );
+  admit(base, person, name, "預け入れ");
+}
 
 // 内側から外側へ part-of をたどった場所。自身を含む。
 async function enclosing(context: WorldContext, place?: string) {
@@ -86,17 +129,8 @@ export async function checkBaseEntry(
     const holders = await registrants(context, place);
     if (holders.includes(mover)) continue;
     const name = (await context.node(place))?.text ?? "場所";
-    const { access, capacity, fee } = base.policy;
-    if (base.ban.some((edge) => edge.target === mover))
-      reject("BASE_BANNED", `「${name}」への出入りを禁じられています`);
-    if (
-      access === "invited" &&
-      !base.allow.some((edge) => edge.target === mover)
-    )
-      reject(
-        "BASE_INVITED_ONLY",
-        `「${name}」には、許可された人物しか入れません`,
-      );
+    const { capacity, fee } = base.policy;
+    admit(base, mover, name, "出入り");
     if (capacity && place === to) {
       const present = (
         await context.locationSubjects(place, latest, { limit: capacity + 32 })
@@ -185,6 +219,7 @@ async function describe(context: WorldContext, place: string) {
     access: base?.policy.access ?? "open",
     ...(base?.policy.capacity && { capacity: base.policy.capacity }),
     ...(base?.policy.fee && { fee: base.policy.fee }),
+    pickup: base?.policy.pickup ?? [],
     allow: await people(base?.allow ?? []),
     ban: await people(base?.ban ?? []),
   };
@@ -205,8 +240,14 @@ export async function configureBase(
     )
       reject(
         "BASE_REGISTRANT_REQUIRED",
-        "拠点の条件を決められるのは、その場所を保管先に登録した人物だけです",
+        "拠点の条件を決められるのは、その場所や家具を保管先に登録した人物だけです",
       );
+    // 入場の条件は場所にだけ効く。
+    if (
+      (input.capacity || input.fee) &&
+      (await context.installation(input.placeId))
+    )
+      reject("BASE_PLACE_ONLY", "人数と入場料は場所にだけ決められます");
     const current = await readPolicy(context, input.placeId);
     let fee = current?.policy.fee;
     if (input.fee === null) fee = undefined;
@@ -229,10 +270,12 @@ export async function configureBase(
     }
     const capacity =
       input.capacity === undefined ? current?.policy.capacity : input.capacity;
+    const pickup = input.pickup ?? current?.policy.pickup;
     const policy: BasePolicy = {
       access: input.access ?? current?.policy.access ?? "open",
       ...(capacity && { capacity }),
       ...(fee && { fee }),
+      ...(pickup?.length && { pickup: [...new Set(pickup)] }),
     };
     const node = {
       id: policyId(input.placeId),

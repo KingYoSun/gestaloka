@@ -11134,7 +11134,8 @@
                       "itemId": {
                         "type": "string",
                         "format": "uuid",
-                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "description": "保管先の中の品（登録者だけ）か、手元の品（保管先へ移して預ける）"
                       },
                       "allocations": {
                         "minItems": 1,
@@ -11761,10 +11762,10 @@
                         "type": "string",
                         "format": "uuid",
                         "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                        "description": "本人が保管先に登録した場所"
+                        "description": "本人が保管先に登録した場所か、設置した家具"
                       },
                       "access": {
-                        "description": "openは誰でも、invitedは許可した人物と登録者だけが入れる",
+                        "description": "openは誰でも、invitedは許可した人物と登録者だけが入れて、預けられる",
                         "type": "string",
                         "enum": [
                           "open",
@@ -11772,7 +11773,7 @@
                         ]
                       },
                       "capacity": {
-                        "description": "この場所に直接いられる人数。nullで上限をなくす",
+                        "description": "この場所に直接いられる人数。nullで上限をなくす。場所だけ",
                         "nullable": true,
                         "type": "integer",
                         "minimum": 0,
@@ -11780,7 +11781,7 @@
                         "maximum": 100
                       },
                       "fee": {
-                        "description": "外から入るたびに払わせる系列品と個数。nullでなくす",
+                        "description": "外から入るたびに払わせる系列品と個数。nullでなくす。場所だけ",
                         "nullable": true,
                         "type": "object",
                         "properties": {
@@ -11803,8 +11804,20 @@
                         ],
                         "additionalProperties": false
                       },
+                      "pickup": {
+                        "description": "登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる。空にすると預けられない",
+                        "maxItems": 2,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "public",
+                            "addressed"
+                          ]
+                        }
+                      },
                       "allow": {
-                        "description": "入れる人物の一覧。指定すると置き換わる",
+                        "description": "入れて、預けられる人物の一覧。指定すると置き換わる",
                         "maxItems": 32,
                         "type": "array",
                         "items": {
@@ -11814,7 +11827,7 @@
                         }
                       },
                       "ban": {
-                        "description": "出入り禁止の人物の一覧。指定すると置き換わる",
+                        "description": "出入りと預け入れを禁じる人物の一覧。指定すると置き換わる",
                         "maxItems": 32,
                         "type": "array",
                         "items": {
@@ -15921,7 +15934,8 @@
                       "itemId": {
                         "type": "string",
                         "format": "uuid",
-                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "description": "保管先の中の品（登録者だけ）か、手元の品（保管先へ移して預ける）"
                       },
                       "allocations": {
                         "minItems": 1,
@@ -16548,10 +16562,10 @@
                         "type": "string",
                         "format": "uuid",
                         "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                        "description": "本人が保管先に登録した場所"
+                        "description": "本人が保管先に登録した場所か、設置した家具"
                       },
                       "access": {
-                        "description": "openは誰でも、invitedは許可した人物と登録者だけが入れる",
+                        "description": "openは誰でも、invitedは許可した人物と登録者だけが入れて、預けられる",
                         "type": "string",
                         "enum": [
                           "open",
@@ -16559,7 +16573,7 @@
                         ]
                       },
                       "capacity": {
-                        "description": "この場所に直接いられる人数。nullで上限をなくす",
+                        "description": "この場所に直接いられる人数。nullで上限をなくす。場所だけ",
                         "nullable": true,
                         "type": "integer",
                         "minimum": 0,
@@ -16567,7 +16581,7 @@
                         "maximum": 100
                       },
                       "fee": {
-                        "description": "外から入るたびに払わせる系列品と個数。nullでなくす",
+                        "description": "外から入るたびに払わせる系列品と個数。nullでなくす。場所だけ",
                         "nullable": true,
                         "type": "object",
                         "properties": {
@@ -16590,8 +16604,20 @@
                         ],
                         "additionalProperties": false
                       },
+                      "pickup": {
+                        "description": "登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる。空にすると預けられない",
+                        "maxItems": 2,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "public",
+                            "addressed"
+                          ]
+                        }
+                      },
                       "allow": {
-                        "description": "入れる人物の一覧。指定すると置き換わる",
+                        "description": "入れて、預けられる人物の一覧。指定すると置き換わる",
                         "maxItems": 32,
                         "type": "array",
                         "items": {
@@ -16601,7 +16627,7 @@
                         }
                       },
                       "ban": {
-                        "description": "出入り禁止の人物の一覧。指定すると置き換わる",
+                        "description": "出入りと預け入れを禁じる人物の一覧。指定すると置き換わる",
                         "maxItems": 32,
                         "type": "array",
                         "items": {
@@ -19133,7 +19159,7 @@
                                                   "open",
                                                   "invited"
                                                 ],
-                                                "description": "openは誰でも、invitedは許可した人物と登録者だけが入れる"
+                                                "description": "openは誰でも、invitedは許可した人物と登録者だけが入れて、預けられる"
                                               },
                                               "capacity": {
                                                 "description": "この場所に直接いるプレイヤーとユニークNPCの上限",
@@ -19168,6 +19194,18 @@
                                                   "count"
                                                 ],
                                                 "additionalProperties": false
+                                              },
+                                              "pickup": {
+                                                "description": "登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる",
+                                                "maxItems": 2,
+                                                "type": "array",
+                                                "items": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "public",
+                                                    "addressed"
+                                                  ]
+                                                }
                                               }
                                             },
                                             "required": [
@@ -20110,7 +20148,7 @@
                                                   "open",
                                                   "invited"
                                                 ],
-                                                "description": "openは誰でも、invitedは許可した人物と登録者だけが入れる"
+                                                "description": "openは誰でも、invitedは許可した人物と登録者だけが入れて、預けられる"
                                               },
                                               "capacity": {
                                                 "description": "この場所に直接いるプレイヤーとユニークNPCの上限",
@@ -20145,6 +20183,18 @@
                                                   "count"
                                                 ],
                                                 "additionalProperties": false
+                                              },
+                                              "pickup": {
+                                                "description": "登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる",
+                                                "maxItems": 2,
+                                                "type": "array",
+                                                "items": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "public",
+                                                    "addressed"
+                                                  ]
+                                                }
                                               }
                                             },
                                             "required": [
@@ -28705,7 +28755,7 @@
                                                 "open",
                                                 "invited"
                                               ],
-                                              "description": "openは誰でも、invitedは許可した人物と登録者だけが入れる"
+                                              "description": "openは誰でも、invitedは許可した人物と登録者だけが入れて、預けられる"
                                             },
                                             "capacity": {
                                               "description": "この場所に直接いるプレイヤーとユニークNPCの上限",
@@ -28740,6 +28790,18 @@
                                                 "count"
                                               ],
                                               "additionalProperties": false
+                                            },
+                                            "pickup": {
+                                              "description": "登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる",
+                                              "maxItems": 2,
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "public",
+                                                  "addressed"
+                                                ]
+                                              }
                                             }
                                           },
                                           "required": [
@@ -29682,7 +29744,7 @@
                                                 "open",
                                                 "invited"
                                               ],
-                                              "description": "openは誰でも、invitedは許可した人物と登録者だけが入れる"
+                                              "description": "openは誰でも、invitedは許可した人物と登録者だけが入れて、預けられる"
                                             },
                                             "capacity": {
                                               "description": "この場所に直接いるプレイヤーとユニークNPCの上限",
@@ -29717,6 +29779,18 @@
                                                 "count"
                                               ],
                                               "additionalProperties": false
+                                            },
+                                            "pickup": {
+                                              "description": "登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる",
+                                              "maxItems": 2,
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "public",
+                                                  "addressed"
+                                                ]
+                                              }
                                             }
                                           },
                                           "required": [
@@ -32227,26 +32301,15 @@
                                 "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                               },
                               "installation": {
-                                "description": "製作した物を保管先として設置し、許可する利用条件",
+                                "description": "製作した物を保管先として設置する。受け取り枠は設置後に管理者が base-configure で決める",
                                 "type": "object",
                                 "properties": {
                                   "relocatable": {
                                     "type": "boolean"
-                                  },
-                                  "pickup": {
-                                    "type": "array",
-                                    "items": {
-                                      "type": "string",
-                                      "enum": [
-                                        "public",
-                                        "addressed"
-                                      ]
-                                    }
                                   }
                                 },
                                 "required": [
-                                  "relocatable",
-                                  "pickup"
+                                  "relocatable"
                                 ],
                                 "additionalProperties": false
                               },
