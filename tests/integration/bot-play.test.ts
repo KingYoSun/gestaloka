@@ -4491,6 +4491,30 @@ test("設計図の着工だけがGMとSPを使い、建築・開店・不在時�
   await expect(f.store.context(f.graph).assertMovable(shopId)).rejects.toThrow(
     "固定場所",
   );
+  // 建てた人は発案者だけで、管理者と材料を出した人は含まない。経験は発案者に残る（ADR-152）。
+  const builders = async () => {
+    const context = f.store.context(f.graph),
+      max = Number.MAX_SAFE_INTEGER;
+    const described = await context.relations(shopId, "status", "out", max);
+    return (
+      await Promise.all(
+        described.map((e) => context.relations(e.target, "status", "out", max)),
+      )
+    )
+      .flat()
+      .filter((a) => a.text === "builder")
+      .map((a) => a.target);
+  };
+  expect(await builders()).toEqual([f.actors[0]]);
+  const builtEvent = derivedId(`blueprint:${questId}:build:experience`);
+  expect(await item(builtEvent)).toMatchObject({
+    text: `設計図で場所「${building.label}」を建てた。`,
+  });
+  expect(
+    await f.store
+      .context(f.graph)
+      .relations(f.actors[0]!, "happen", "out", Number.MAX_SAFE_INTEGER),
+  ).toContainEqual(expect.objectContaining({ target: builtEvent }));
   expect(await held(boards[0]!)).toBeUndefined();
   expect(await item(boards[1]!)).toMatchObject({ count: 1 });
   expect(await held(tools[1]!)).toBe(f.actors[1]);
@@ -4547,6 +4571,8 @@ test("設計図の着工だけがGMとSPを使い、建築・開店・不在時�
     spentSp: 0,
     quest: { phase: "done" },
   });
+  // 開店では建てた人を足さない。
+  expect(await builders()).toEqual([f.actors[0]]);
   const view = await f.send(2, {
     command: "search",
     query: { kind: "surroundings" },
@@ -25312,6 +25338,54 @@ test("新しい場所は接続元を指定して申請し、ダイスの成否�
       ).map((e) => f.store.context(f.graph).node(e.target)),
     );
     expect(described.map((n) => n?.text)).toContain(explored.description);
+    // 見つけた人の経験が残り、その場所を調べられる人に読む時点の呼び名で出る（ADR-152）。
+    const finder = (await f.store.context(f.graph).node(f.actors[0]!))!.text;
+    const happened = async () =>
+      Promise.all(
+        (
+          await f.store
+            .context(f.graph)
+            .relations(f.actors[0]!, "happen", "out", Number.MAX_SAFE_INTEGER)
+        ).map((e) => f.store.context(f.graph).node(e.target)),
+      );
+    const experiences = async () => (await happened()).map((n) => n?.text);
+    const discovery = (await happened()).find(
+      (n) => n?.text === "場所「広場の裏の小道」を見つけた。",
+    )!;
+    // 見つけた経験は本人の経験検索に載り、ほかの人の経験には入らない。
+    const relevant = async (i: number) =>
+      (
+        await f.store
+          .context(f.graph)
+          .relevantExperiences(
+            f.actors[i]!,
+            Number.MAX_SAFE_INTEGER,
+            "広場の裏の小道を見つけた",
+          )
+      ).map(({ id }) => id);
+    expect(await relevant(0)).toContain(discovery.id);
+    expect(await relevant(1)).not.toContain(discovery.id);
+    const founders = async (i: number, target: string) =>
+      (
+        (
+          await access.botPlay.search(f.world, f.actors[i]!, {
+            kind: "subject",
+            targetId: target,
+          })
+        ).material as {
+          states: {
+            about: { text?: string; target: string; targetName?: string }[];
+          }[];
+        }
+      ).states
+        .flatMap((s) => s.about)
+        .filter((a) => a.text === "discoverer");
+    // 同じ場所にいる、後から道をたどる人にも見える。
+    expect(await founders(1, placed)).toEqual([
+      expect.objectContaining({ target: f.actors[0], targetName: finder }),
+    ]);
+    // 世界の初期の場所には、見つけた人を付けない。
+    expect(await founders(1, f.place)).toEqual([]);
     const path = found.result.placeId as string,
       me = (await run("status")).device.actorId as string,
       move = join(cli.directory, "move.json");
@@ -25365,9 +25439,11 @@ test("新しい場所は接続元を指定して申請し、ダイスの成否�
     });
     expect(missed.outcome).toMatchObject({ success: false, roll: 90 });
     expect(missed.placeId).toBeUndefined();
-    expect(
-      await f.store.context(f.graph).node(derivedId(`${failing}:place`)),
-    ).toBeUndefined();
+    for (const id of [`${failing}:place`, `${failing}:discoverer`])
+      expect(
+        await f.store.context(f.graph).node(derivedId(id)),
+      ).toBeUndefined();
+    expect(await experiences()).not.toContain("場所「城」を見つけた。");
     expect((await f.status(0)).callsUsed).toBe(used + 1);
     // 同じ呼び名の場所は申請できず、先にある場所のIDが返る。GMは呼ばれない。
     const asked = f.calls.mock.calls.length;
@@ -25422,6 +25498,13 @@ test("新しい場所は接続元を指定して申請し、ダイスの成否�
         dependencies: [],
       })
     ).placeId as string;
+    // 道のつながった場所にいる人には見え、つながっていない人には場所も見つけた人も見えない。
+    expect(await founders(2, part)).toEqual([
+      expect.objectContaining({ target: f.actors[0], targetName: finder }),
+    ]);
+    await expect(founders(1, part)).rejects.toMatchObject({
+      code: "MATERIAL_NOT_AVAILABLE",
+    });
     f.calls.mockImplementationOnce(async (id, _role, messages) => {
       const nodes = JSON.parse(String(messages[1]!.content)).nodes as {
         node: { id: string };
@@ -37439,9 +37522,8 @@ test("探索は接続元からつながる既知の場所を判定に渡し、�
     code: "EXPLORE_SAME_PLACE",
     message: expect.stringContaining(yard),
   });
-  expect(
-    await f.store.context(f.graph).node(derivedId(`${same.requestId}:place`)),
-  ).toBeUndefined();
+  for (const id of [`${same.requestId}:place`, `${same.requestId}:discoverer`])
+    expect(await f.store.context(f.graph).node(derivedId(id))).toBeUndefined();
   expect((await f.status(0)).callsUsed).toBe(used);
   // 別の場所なら作り、GMが選んだ既知の場所へも行き来を張る。
   f.calls.mockImplementationOnce(async (id, _role, messages) =>
