@@ -378,6 +378,58 @@ test("観察のGMへ、対象の場所に今いて観察者に見える人物だ
   expect(inputs[1]!.presentMore).toBe(true);
 });
 
+test("同じ会話の相手を観察するとき、双方に届いた発言をGMへ渡し、相手が新しく動けば前回の失敗を使い回さない", async () => {
+  const f = await fixture(2);
+  const target = f.actors[1]!;
+  await f.send(0, { command: "contact", targetId: target });
+  await giveTurn(f, 1);
+  await f.send(1, { command: "say", text: "木剣を振り下ろして止める" });
+  await giveTurn(f, 0);
+  const inputs: { conversation?: { speaker: string; text: string }[] }[] = [];
+  f.calls.mockImplementation(async (id, role, messages) => {
+    expect(role).toBe("world-creation-dice");
+    inputs.push(JSON.parse(String(messages[1]!.content)));
+    return answer(id, {
+      ...sure,
+      successThrough: 3,
+      observation: "剣先がわずかに揺れていた。",
+      learningFactors: [],
+    });
+  });
+  const observe = () =>
+    f.send(0, {
+      command: "observe",
+      dependencies: [],
+      targetId: target,
+      text: "止めた剣先が揺れていないかを見る",
+    });
+  await observe();
+  expect(inputs[0]!.conversation).toContainEqual(
+    expect.objectContaining({
+      speaker: target,
+      text: "木剣を振り下ろして止める",
+    }),
+  );
+  // 相手がその後に何もしていなければ、同じ観察は前回の失敗を返す。
+  await expect(observe()).resolves.toMatchObject({
+    outcome: { repeated: true },
+  });
+  expect(inputs).toHaveLength(1);
+  await giveTurn(f, 1);
+  await f.send(1, { command: "say", text: "腰を落として、もう一度振る" });
+  await giveTurn(f, 0);
+  await expect(observe()).resolves.not.toMatchObject({
+    outcome: { repeated: true },
+  });
+  expect(inputs).toHaveLength(2);
+  expect(inputs[1]!.conversation).toContainEqual(
+    expect.objectContaining({
+      speaker: target,
+      text: "腰を落として、もう一度振る",
+    }),
+  );
+});
+
 test("観察する対象が持つ品の成立時の文をGMへ渡し、登録された保管先の中身は渡さない", async () => {
   const f = await fixture();
   const [, maker] = f.actors as [string, string];
