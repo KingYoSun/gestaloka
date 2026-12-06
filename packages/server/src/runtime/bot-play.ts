@@ -3869,6 +3869,7 @@ export class BotPlay {
               action,
               binding: attributedBinding,
               orderAction,
+              orderProgress,
               task: attributed,
             } = attributeConversationAction({
               action: parsed.data,
@@ -3981,6 +3982,7 @@ export class BotPlay {
               clarification: action !== parsed.data,
               taskMemoryUpdate,
               orderAction,
+              orderProgress,
             };
           };
           const recall = z.strictObject({ recall: NpcMemoryQuery });
@@ -4322,6 +4324,7 @@ export class BotPlay {
             clarification,
             updates,
             orderAction,
+            orderProgress,
             taskMemoryUpdate,
           } = chosen;
           const command = chosen.action!;
@@ -4356,6 +4359,7 @@ export class BotPlay {
               ...(updates && { updates }),
               ...(taskMemoryUpdate && { taskMemory: taskMemoryUpdate }),
               ...(orderAction && { orderAction }),
+              ...(orderProgress && { orderProgress }),
             },
           };
           await this.#submitNpc(npc, command, choice);

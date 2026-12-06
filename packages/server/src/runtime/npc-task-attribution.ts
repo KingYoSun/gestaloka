@@ -48,14 +48,23 @@ export function attributeConversationAction(input: {
     conversation,
   } = input;
   const orderSteps = bindOrderStep(orders, action, self);
-  if (!conversation) {
+  if (!conversation || selected?.demanded_at) {
     const order =
       orderSteps.find((step) => step.id === selected?.id) ?? orderSteps[0];
+    const progress = plan?.task ?? order?.task;
+    const orderAction = plan?.orderAction ?? order?.orderAction;
+    const separateOrder =
+      selected?.demanded_at &&
+      progress?.action === "progress" &&
+      progress.taskId !== selected.id &&
+      orderAction &&
+      !("orders" in orderAction);
     return {
       action,
       binding: selected,
-      task: plan?.task ?? order?.task ?? proposed,
-      orderAction: plan?.orderAction ?? order?.orderAction,
+      task: separateOrder ? proposed : (progress ?? proposed),
+      ...(separateOrder && { orderProgress: progress }),
+      orderAction,
     };
   }
 
