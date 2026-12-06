@@ -109,9 +109,9 @@ test("担当NPCのMuse EmberをVertexへ直接送り、キャッシュと長文�
   const requireServer = createRequire(
     new URL("../../packages/server/package.json", import.meta.url),
   );
-  const { GoogleAuth } = requireServer(
-    "google-auth-library",
-  ) as typeof import("../../packages/server/node_modules/google-auth-library");
+  const { GoogleAuth } = requireServer("google-auth-library") as {
+    GoogleAuth: { prototype: { getAccessToken(): Promise<string | null> } };
+  };
   const credential = vi
     .spyOn(GoogleAuth.prototype, "getAccessToken")
     .mockResolvedValue("fixture-vertex-token");
