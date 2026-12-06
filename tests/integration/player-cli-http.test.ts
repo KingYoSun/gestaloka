@@ -372,7 +372,7 @@ test("長い履歴と定型の応答を短くしても次の操作に必要な�
         buildingId: null,
       },
       requirements: [{ label: "石材", count: 3, provided: 2 }],
-      next: "blueprint-provide",
+      next: "provide",
     };
     app.post<{ Body: { command: string } }>(
       `${world}/session`,
@@ -489,7 +489,7 @@ test("長い履歴と定型の応答を短くしても次の操作に必要な�
     expect((await play({ command: "blueprint-list" })).result.quests).toEqual([
       {
         quest: { id: questId, name: "石橋", phase: "build", buildingId: null },
-        next: "blueprint-provide",
+        next: "provide",
       },
     ]);
     expect(

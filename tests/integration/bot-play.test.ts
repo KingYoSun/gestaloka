@@ -3459,9 +3459,8 @@ test("craftの定義から保管先を設置し、管理者不在の無償受領
       let result;
       for (const [requirement, item] of items.entries())
         result = await play(item.actor, {
-          command: "blueprint-provide",
-          questId: quest.id,
-          phase: "craft",
+          command: "provide",
+          reservationId: quest.id,
           requirement,
           itemId: item.id,
           count: item.count,
@@ -3789,9 +3788,8 @@ test("craftの定義から保管先を設置し、管理者不在の無償受領
         await f.store.configureInventory(f.graph, true);
         await expect(
           f.send(0, {
-            command: "blueprint-provide",
-            questId,
-            phase: "craft",
+            command: "provide",
+            reservationId: questId,
             requirement: 0,
             itemId: cloth!,
             count: 1,
@@ -4383,9 +4381,8 @@ test("設計図の着工だけがGMとSPを使い、建築・開店・不在時�
     requestId = randomUUID(),
   ) =>
     f.send(actor, {
-      command: "blueprint-provide",
-      questId,
-      phase: itemId === stock ? "open" : "build",
+      command: "provide",
+      reservationId: questId,
       requirement,
       itemId,
       count,
@@ -4406,11 +4403,7 @@ test("設計図の着工だけがGMとSPを使い、建築・開店・不在時�
   await expect(
     f.apply([{ type: "consume", id: boards[0]!, count: 2 }]),
   ).rejects.toThrow("取り置き");
-  await f.send(0, {
-    command: "blueprint-withdraw",
-    questId,
-    contributionId: first,
-  });
+  await f.send(0, { command: "withdraw", contributionId: first });
   await f.apply([{ type: "consume", id: boards[0]!, count: 1 }]);
   await provide(0, 0, boards[0]!);
   await provide(1, 0, boards[1]!);
@@ -4623,26 +4616,29 @@ test("設計図の着工だけがGMとSPを使い、建築・開店・不在時�
     });
     const next = secondStart.requirements[0];
     expect(next).toMatchObject({ label: "銅貨", count: 1, provided: 0 });
-    expect(
-      await play({
-        command: "blueprint-show",
-        questId: second.quest.id,
-        provision: { requirement: next.index, itemId: payment },
-      }),
-    ).toMatchObject({
-      next: "blueprint-provide",
-      actions: {
-        "blueprint-provide": { allowed: true, requirements: [{ maxCount: 1 }] },
-      },
-    });
-    const built = await play({
+    const offer = {
       command: secondStart.next,
-      questId: second.quest.id,
-      phase: secondStart.quest.phase,
+      reservationId: secondStart.reservationId,
       requirement: next.index,
       itemId: payment,
       count: 1,
+    };
+    expect(
+      await play({ command: "blueprint-show", questId: second.quest.id }),
+    ).toMatchObject({
+      next: "provide",
+      actions: { provide: { allowed: true } },
     });
+    // 品ごとに出せる数は provide の事前確認で返る。
+    await writeFile(file, JSON.stringify(offer), "utf8");
+    expect(
+      await cli.run(profile, "play", "--file", file, "--quote", "--full-ids"),
+    ).toMatchObject({
+      expectedSp: 0,
+      chargeWhen: "never",
+      provision: { maxCount: 1, remaining: 1 },
+    });
+    const built = await play(offer);
     expect(built.quest).toMatchObject({
       phase: "done",
       template: { authorId: f.actors[0], origin: f.world },
@@ -4666,8 +4662,7 @@ test("設計図の着工だけがGMとSPを使い、建築・開店・不在時�
     });
     const opened = await play({
       command: open.next,
-      questId: existing.quest.id,
-      phase: open.quest.phase,
+      reservationId: open.reservationId,
       requirement: 0,
       itemId: payment,
       count: 1,
@@ -4733,21 +4728,25 @@ test("クエスト照会で本人の操作可否と、取り置きを引いた�
   const [stock, stored] = created.changes.nodes
     .filter((node) => node.kind === "existence")
     .map(({ id }) => id);
-  const show = (actor: number, questId: string, itemId?: string) =>
-    f.send(actor, {
-      command: "blueprint-show",
-      questId,
-      ...(itemId ? { provision: { requirement: 0, itemId } } : {}),
-    });
-  const provide = (questId: string, phase: "build" | "open", count: number) =>
-    f.send(1, {
-      command: "blueprint-provide",
-      questId,
-      phase,
-      requirement: 0,
-      itemId: stock,
-      count,
-    });
+  const show = (actor: number, questId: string) =>
+    f.send(actor, { command: "blueprint-show", questId });
+  const offer = (reservationId: string, count: number) => ({
+    command: "provide" as const,
+    requestId: randomUUID(),
+    reservationId,
+    requirement: 0,
+    itemId: stock!,
+    count,
+  });
+  const quote = async (actor: number, questId: string, itemId = stock!) =>
+    (
+      await access.botPlay.quote(f.world, f.actors[actor]!, {
+        ...offer(questId, 1),
+        itemId,
+      })
+    ).provision;
+  const provide = (questId: string, count: number) =>
+    f.send(1, offer(questId, count));
   const buildId = randomUUID();
   await f.send(1, {
     command: "blueprint-propose",
@@ -4765,32 +4764,24 @@ test("クエスト照会で本人の操作可否と、取り置きを引いた�
   });
   await f.send(1, { command: "blueprint-start", questId: buildId });
   expect(await show(1, buildId)).toMatchObject({
-    next: "blueprint-provide",
-    actions: {
-      "blueprint-provide": {
-        allowed: false,
-        requirements: [{ maxCount: null, reason: { code: "ITEM_REQUIRED" } }],
-      },
-    },
+    next: "provide",
+    reservationId: buildId,
+    actions: { provide: { allowed: true } },
   });
-  expect(await show(1, buildId, stored!)).toMatchObject({
-    actions: {
-      "blueprint-provide": {
-        allowed: true,
-        requirements: [
-          { heldBy: f.place, totalCount: 2, reservedCount: 0, maxCount: 2 },
-        ],
-      },
-    },
+  expect(await quote(1, buildId, stored!)).toMatchObject({
+    heldBy: f.place,
+    totalCount: 2,
+    reservedCount: 0,
+    maxCount: 2,
   });
-  const lock = await provide(buildId, "build", 2);
+  const lock = await provide(buildId, 2);
   expect(lock).toMatchObject({
     quest: { phase: "build" },
     requirements: [{ provided: 2 }],
   });
   const build = await show(1, buildId);
   expect(build).toMatchObject({
-    actions: { "blueprint-withdraw": { allowed: true } },
+    actions: { withdraw: { allowed: true } },
   });
   const contribution = (build.contributions as { id: string }[])[0]!.id;
 
@@ -4870,20 +4861,11 @@ test("クエスト照会で本人の操作可否と、取り置きを引いた�
   });
   await f.send(0, { command: "blueprint-start", questId: shopId });
 
-  const other = await show(0, shopId);
-  expect(other).toMatchObject({
-    actions: {
-      "blueprint-provide": {
-        allowed: false,
-        requirements: [
-          { maxCount: 0, reason: { code: "ITEM_ACCESS_REQUIRED" } },
-        ],
-      },
-    },
+  const otherDetails = await quote(0, shopId);
+  expect(otherDetails).toMatchObject({
+    maxCount: 0,
+    reason: { code: "ITEM_ACCESS_REQUIRED" },
   });
-  const otherDetails = (
-    other.actions as { "blueprint-provide": { requirements: object[] } }
-  )["blueprint-provide"].requirements[0];
   expect(otherDetails).not.toHaveProperty("totalCount");
   expect(otherDetails).not.toHaveProperty("reservedCount");
   expect(otherDetails).not.toHaveProperty("heldBy");
@@ -4891,80 +4873,51 @@ test("クエスト照会で本人の操作可否と、取り置きを引いた�
   await f.move(1, f.far);
   const away = await show(1, shopId);
   expect(away).toMatchObject({
-    next: "blueprint-provide",
+    next: "provide",
     location: { current: { id: f.far }, contributionPlaces: [{ id: f.place }] },
     actions: {
-      "blueprint-provide": {
-        allowed: false,
-        reason: { code: "QUEST_LOCATION_REQUIRED" },
-      },
+      provide: { allowed: false, reason: { code: "QUEST_LOCATION_REQUIRED" } },
     },
+  });
+  expect(await quote(1, shopId)).toMatchObject({
+    maxCount: 0,
+    reason: { code: "QUEST_LOCATION_REQUIRED" },
   });
   await f.move(1, f.place);
-  expect(await show(1, shopId)).toMatchObject({
-    spentSp: 0,
-    actions: {
-      "blueprint-provide": {
-        allowed: true,
-        requirements: [
-          {
-            itemId: stock,
-            totalCount: 5,
-            reservedCount: 2,
-            remaining: 4,
-            maxCount: 3,
-          },
-        ],
-      },
-    },
+  expect(await quote(1, shopId)).toMatchObject({
+    totalCount: 5,
+    reservedCount: 2,
+    remaining: 4,
+    maxCount: 3,
   });
   expect(await f.store.context(f.graph).reserved(stock!)).toBe(2);
-  await expect(provide(shopId, "open", 4)).rejects.toThrow(
-    "3個まで提供できます",
-  );
-  expect(await provide(shopId, "open", 3)).toMatchObject({
+  await expect(provide(shopId, 4)).rejects.toThrow("3個まで提供できます");
+  expect(await provide(shopId, 3)).toMatchObject({
     spentSp: 0,
     requirements: [{ provided: 3 }],
   });
 
-  await f.send(1, {
-    command: "blueprint-withdraw",
-    questId: buildId,
-    contributionId: contribution,
-  });
+  await f.send(1, { command: "withdraw", contributionId: contribution });
   await f.apply([{ type: "revoke", person: keeper, storage: f.place }]);
-  expect(await show(1, shopId)).toMatchObject({
-    actions: {
-      "blueprint-provide": {
-        allowed: false,
-        requirements: [
-          {
-            remaining: 1,
-            maxCount: 0,
-            reason: { code: "SHOP_STORAGE_REQUIRED" },
-          },
-        ],
-      },
-    },
+  expect(await quote(1, shopId)).toMatchObject({
+    remaining: 1,
+    maxCount: 0,
+    reason: { code: "SHOP_STORAGE_REQUIRED" },
   });
-  await expect(provide(shopId, "open", 1)).rejects.toThrow("保管先として登録");
+  await expect(provide(shopId, 1)).rejects.toThrow("保管先として登録");
   await f.apply([grant]);
-  expect(await show(1, shopId)).toMatchObject({
-    actions: {
-      "blueprint-provide": { allowed: true, requirements: [{ maxCount: 1 }] },
-    },
-  });
+  expect(await quote(1, shopId)).toMatchObject({ maxCount: 1 });
   await f.move(1, f.far);
-  await expect(provide(shopId, "open", 1)).rejects.toThrow("現地へ移動");
+  await expect(provide(shopId, 1)).rejects.toThrow("現地へ移動");
   await f.move(1, f.place);
-  expect(await provide(shopId, "open", 1)).toMatchObject({
+  expect(await provide(shopId, 1)).toMatchObject({
     spentSp: 0,
     next: null,
     quest: { phase: "done", buildingId: f.place },
   });
   expect(await show(1, shopId)).toMatchObject({
     actions: {
-      "blueprint-provide": { allowed: false, reason: { code: "QUEST_PHASE" } },
+      provide: { allowed: false, reason: { code: "QUEST_PHASE" } },
     },
   });
   expect(f.calls.mock.calls.map((args) => args[1])).toEqual([
@@ -5051,20 +5004,46 @@ test("建築後に中止すると、開店用の取り置きだけが解放さ�
     spentSp: 1,
     dailySp: { remaining: 98 },
   });
-  const give = (itemId: string, phase: string) =>
+  const give = (itemId: string) =>
     f.send(0, {
-      command: "blueprint-provide",
-      questId,
+      command: "provide",
+      reservationId: questId,
       requirement: 0,
       itemId,
       count: 1,
-      phase,
     });
-  const built = await give(beam!, "build");
-  expect(built).toMatchObject({ quest: { phase: "open" } });
+  const built = await give(beam!);
+  expect(built).toMatchObject({
+    quest: { phase: "open" },
+    reservationId: questId,
+    requirements: [{ provided: 0 }],
+  });
   const building = derivedId(`blueprint:${questId}:building`);
-  await give(cup!, "open");
+  await give(cup!);
   expect(await f.store.context(f.graph).reserved(cup!)).toBe(1);
+  // 旧い版の提供済み数と取り置きは、起動時に予約へ移る（ADR-144）。
+  const db = isolated.databases.postgres;
+  await db.query(
+    "CREATE TABLE blueprint_contribution(id uuid PRIMARY KEY, quest uuid NOT NULL, data jsonb NOT NULL)",
+  );
+  await db.query(
+    "INSERT INTO blueprint_contribution SELECT id,reservation,data FROM bot_reservation_contribution WHERE reservation=$1",
+    [questId],
+  );
+  await db.query(
+    `UPDATE blueprint_quest SET data=data||jsonb_build_object('totals',(SELECT jsonb_agg((e->>'provided')::int)
+      FROM bot_reservation r,jsonb_array_elements(r.requirements) e WHERE r.id=$1)) WHERE id=$1`,
+    [questId],
+  );
+  await db.query("DELETE FROM bot_reservation WHERE id=$1", [questId]);
+  await access.botPlay.blueprints.setup();
+  expect(await f.send(0, { command: "blueprint-show", questId })).toMatchObject(
+    {
+      reservationId: questId,
+      requirements: [{ count: 2, provided: 1 }],
+      contributions: [{ itemId: cup }],
+    },
+  );
   expect(
     await f.send(0, { command: "blueprint-cancel", questId }),
   ).toMatchObject({
@@ -27953,6 +27932,180 @@ test("成立の条件を付けた状態は、条件の関係ができた後に�
   expect(notices).toContainEqual(
     expect.stringContaining("成立の条件が7日のうちにそろわなかった"),
   );
+});
+
+test("材料の必要数を付けた状態は、別々のセッションの提供でそろうと成立し、提供した品を消費する（ADR-144）", async () => {
+  const f = await fixture();
+  const [actor, helper] = f.actors as [string, string, string];
+  const created = await f.apply(
+    [0, 1, 2].map((i) => ({
+      type: "create",
+      label: "薪",
+      holder: f.actors[i],
+      count: 3,
+      basis: "初期設定",
+    })),
+  );
+  const [mine, theirs, distant] = created.changes.nodes
+    .filter((node) => node.kind === "existence")
+    .map(({ id }) => id) as [string, string, string];
+  const lit = "焚き火が燃えている。";
+  const apply = async (
+    requestId: string,
+    requirements: object[],
+    extra: object = {},
+  ) => {
+    f.calls.mockImplementationOnce(async (id) =>
+      answer(id, {
+        ...sure,
+        performed: "薪を集めて火を起こす支度をする。",
+        ops: [{ op: "describe", target: actor, text: lit, minutes: 30 }],
+      }),
+    );
+    return f.send(0, {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "state",
+        targetId: actor,
+        text: "薪がそろったら火を起こす",
+        description: lit,
+        requirements,
+        ...extra,
+      },
+    });
+  };
+  const offer = (reservationId: string, itemId: string, count: number) => ({
+    command: "provide" as const,
+    requestId: randomUUID(),
+    reservationId,
+    requirement: 0,
+    itemId,
+    count,
+  });
+  const quote = async (i: number, reservationId: string, itemId: string) =>
+    (
+      await access.botPlay.quote(
+        f.world,
+        f.actors[i]!,
+        offer(reservationId, itemId, 1),
+      )
+    ).provision;
+  // 試験の世界の時刻は0なので、実時刻で読む照会ではなく記録を直接数える。
+  const fires = async () =>
+    (
+      await f.store.driver.executeQuery(
+        "MATCH (:WorldNode {worldId:$w,id:$a})-[:status]->(t:WorldNode) RETURN t.data AS t",
+        { w: f.graph, a: actor },
+      )
+    ).records.filter((row) => JSON.parse(row.get("t")).text === lit).length;
+  const ctx = () => f.store.context(f.graph);
+  const held = async (id: string) =>
+    (await ctx().relations(id, "has", "in", Number.MAX_SAFE_INTEGER)).find(
+      (edge) => !edge.role,
+    )?.source;
+  const patrol = (offset: number) =>
+    new BotPlay(
+      runtime,
+      () => new Date(Date.now() + offset),
+    ).deliverReservations(f.world);
+  const first = randomUUID();
+  const placed = await apply(first, [{ label: "薪", count: 4 }]);
+  expect(placed.arrival).toMatchObject({
+    expiresAt: expect.any(String),
+    requirements: [{ label: "薪", count: 4, provided: 0, index: 0 }],
+  });
+  // 申請した場所に居合わせた人は、予約を見つけて材料を出せる。
+  const surroundings = await f.send(1, {
+    command: "search",
+    query: { kind: "surroundings" },
+  });
+  expect(
+    (surroundings.material as { pendingStates: object[] }).pendingStates,
+  ).toEqual([
+    expect.objectContaining({
+      reservationId: first,
+      text: lit,
+      requirements: [expect.objectContaining({ count: 4, provided: 0 })],
+    }),
+  ]);
+  expect(await quote(2, first, distant)).toMatchObject({
+    maxCount: 0,
+    reason: { code: "RESERVATION_LOCATION_REQUIRED" },
+  });
+  expect(await quote(1, first, theirs)).toMatchObject({
+    maxCount: 3,
+    remaining: 4,
+    heldBy: helper,
+  });
+  const lent = offer(first, theirs, 2);
+  expect(await f.send(1, lent)).toMatchObject({
+    reservationId: first,
+    requirements: [{ provided: 2 }],
+    missing: 2,
+  });
+  await expect(
+    f.apply([{ type: "consume", id: theirs, count: 2 }]),
+  ).rejects.toThrow("取り置き");
+  // 取り下げた品は通常どおり使える。
+  expect(
+    await f.send(1, { command: "withdraw", contributionId: lent.requestId }),
+  ).toMatchObject({ requirements: [{ provided: 0 }], missing: 4 });
+  await f.apply([{ type: "consume", id: theirs, count: 1 }]);
+  await f.send(1, offer(first, theirs, 2));
+  await expect(f.send(0, offer(first, mine, 3))).rejects.toThrow(
+    "2個まで提供できます",
+  );
+  expect(await fires()).toBe(0);
+  // 最後の提供の申請の中で成立し、出された品を消費する。
+  const settled = await f.send(0, offer(first, mine, 2));
+  expect(settled).toMatchObject({
+    missing: 0,
+    settled: expect.stringContaining("成立しました"),
+  });
+  expect(await fires()).toBe(1);
+  expect(await ctx().node(mine)).toMatchObject({ count: 1 });
+  expect(await held(theirs)).toBeUndefined();
+  expect(await ctx().reserved(mine)).toBe(0);
+  expect(
+    (await access.notices(f.people[1]!.id, f.world, helper)).notices,
+  ).toContainEqual(
+    expect.objectContaining({ text: expect.stringContaining("成立しました") }),
+  );
+
+  // 時刻も指定した予約は、材料がそろっても期日まで成立しない。
+  const timed = randomUUID();
+  await apply(timed, [{ label: "薪", count: 1 }], { waitMinutes: 60 });
+  expect(await f.send(0, offer(timed, mine, 1))).toMatchObject({
+    missing: 0,
+  });
+  await patrol(1000);
+  expect(await ctx().node(mine)).toMatchObject({ count: 1 });
+  await patrol(2 * 3600000);
+  expect(await held(mine)).toBeUndefined();
+  expect(await fires()).toBe(2);
+
+  // 期日から7日のうちにそろわなければ成立せず、取り置きを解く。
+  const stalled = randomUUID();
+  await apply(stalled, [{ label: "薪", count: 5 }]);
+  await f.move(2, f.place);
+  await f.send(2, offer(stalled, distant, 1));
+  expect(await ctx().reserved(distant)).toBe(1);
+  await patrol(7 * 86400000 - 60000);
+  expect(await ctx().reserved(distant)).toBe(1);
+  await patrol(7 * 86400000 + 60000);
+  expect(await ctx().reserved(distant)).toBe(0);
+  expect(await ctx().node(distant)).toMatchObject({ count: 3 });
+  for (const i of [0, 2])
+    expect(
+      (await access.notices(f.people[i]!.id, f.world, f.actors[i]!)).notices,
+    ).toContainEqual(
+      expect.objectContaining({
+        text: expect.stringContaining("材料が7日のうちにそろわなかった"),
+      }),
+    );
 });
 
 test("到着予定の内容が変わった申請だけを取りやめ、後続の物品を届ける", async () => {

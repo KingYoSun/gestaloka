@@ -49,6 +49,8 @@ type Requirement = {
   usage: "consume" | "tool" | "stock";
   itemId?: string;
 };
+// 予約の材料の要件と提供済みの数（ADR-144）。
+type Needed = Requirement & { provided: number };
 type Quest = {
   id: string;
   author: string;
@@ -59,7 +61,6 @@ type Quest = {
     open: Requirement[];
     craft?: Requirement[];
   };
-  totals: number[];
   productId?: string;
   storageLimitSlots?: number;
   phase:
@@ -69,7 +70,7 @@ type Quest = {
   contributors: string[];
   reason?: string;
 };
-type Contribution = {
+export type Contribution = {
   id: string;
   actor: string;
   heldBy: string;
@@ -77,18 +78,36 @@ type Contribution = {
   count: number;
   requirement: number;
 };
-type Show = Extract<BlueprintAction, { command: "blueprint-show" }>;
+// 材料を集めている予約。設計図の段階はクエストのIDを予約のIDにし、状態の予約は申請した場所で受け付ける。
+type Materials = {
+  id: string;
+  requirements: Needed[];
+  place: string | null;
+  quest?: Quest;
+};
+type Withdrawal = {
+  requestId: string;
+  command: "withdraw";
+  contributionId: string;
+};
 type Reason = { code: string; message: string };
 type ProvisionCheck = {
-  maxCount: number | null;
+  maxCount: number;
+  remaining?: number;
   totalCount?: number;
   reservedCount?: number;
   heldBy?: string;
   reason?: Reason;
   completionBlock?: Reason;
 };
+type Result =
+  | { state: "conflict"; reason: string }
+  | { reservation: string; quest?: Quest; requirements: Needed[] | null };
 type Mutation = {
-  quest: Quest;
+  reservation: string;
+  quest?: Quest;
+  // 確定後の要件。null は予約を消す。
+  requirements: Needed[] | null;
   commit: string;
   at: number;
   dependencies: Dependency[];
@@ -132,10 +151,60 @@ const startRestriction = (quest: Quest, actor: string) => {
       `${keeperTitle(quest.template)}の同意を待ってください`,
     );
 };
+const missing = (items: Needed[]) =>
+  items.reduce((sum, item) => sum + item.count - item.provided, 0);
+const needed = (items: Requirement[] = []) =>
+  items.map((item) => ({ ...item, provided: 0 }));
+const local = (target: Materials, here: string | undefined) =>
+  !!here &&
+  (target.quest
+    ? here === target.quest.plan.placeId || here === target.quest.buildingId
+    : here === target.place);
+// 取り置いた品を品ごとにまとめる。道具は使い終えて手元に残し、数で持つ品だけ個数を指定する。
+async function used(
+  context: Context,
+  contributions: Contribution[],
+  requirements: Requirement[],
+) {
+  const counts = new Map<string, Contribution>();
+  for (const item of contributions)
+    if (requirements[item.requirement]?.usage !== "tool")
+      counts.set(item.itemId, {
+        ...item,
+        count: (counts.get(item.itemId)?.count ?? 0) + item.count,
+      });
+  const items = [];
+  for (const item of counts.values()) {
+    const current = await context.node(item.itemId);
+    items.push({
+      ...item,
+      amount:
+        current?.kind === "existence" && current.count
+          ? { count: item.count }
+          : {},
+    });
+  }
+  return items;
+}
+// 状態の予約が成立するとき、取り置いた品を消費する操作（ADR-144）。
+export const consumption = async (
+  context: Context,
+  contributions: Contribution[],
+  requirements: Requirement[],
+): Promise<BelongingOp[]> =>
+  (await used(context, contributions, requirements)).map((item) => ({
+    type: "consume",
+    id: item.itemId,
+    ...item.amount,
+  }));
 
 export const isBlueprint = (input: {
   command: string;
-}): input is BlueprintAction => input.command.startsWith("blueprint-");
+  contributionId?: string | undefined;
+}): input is BlueprintAction | Withdrawal =>
+  input.command.startsWith("blueprint-") ||
+  input.command === "provide" ||
+  !!input.contributionId;
 
 export class Blueprints {
   constructor(
@@ -160,13 +229,34 @@ export class Blueprints {
         id uuid PRIMARY KEY, world uuid NOT NULL, place uuid NOT NULL, building uuid, data jsonb NOT NULL);
       CREATE INDEX IF NOT EXISTS blueprint_quest_place ON blueprint_quest(world,place,id);
       CREATE INDEX IF NOT EXISTS blueprint_quest_building ON blueprint_quest(world,building,id);
-      CREATE TABLE IF NOT EXISTS blueprint_contribution(
-        id uuid PRIMARY KEY, quest uuid NOT NULL REFERENCES blueprint_quest(id), data jsonb NOT NULL);
-      CREATE INDEX IF NOT EXISTS blueprint_contribution_quest ON blueprint_contribution(quest);
-      CREATE TABLE IF NOT EXISTS blueprint_mutation(
-        request uuid PRIMARY KEY, world uuid NOT NULL, quest uuid NOT NULL,
+      -- 予約に取り置いた品（ADR-144）。予約を消すと一緒に消える。
+      CREATE TABLE IF NOT EXISTS bot_reservation_contribution(
+        id uuid PRIMARY KEY, reservation uuid NOT NULL REFERENCES bot_reservation(id) ON DELETE CASCADE, data jsonb NOT NULL);
+      CREATE INDEX IF NOT EXISTS bot_reservation_contribution_reservation ON bot_reservation_contribution(reservation);
+      -- 設計図の材料集めを、クエストのIDを持つ予約へ移す。
+      DO $$ BEGIN
+        IF to_regclass('blueprint_mutation') IS NOT NULL THEN
+          ALTER TABLE blueprint_mutation RENAME COLUMN quest TO reservation;
+          ALTER TABLE blueprint_mutation RENAME TO reservation_mutation;
+          ALTER INDEX blueprint_pending RENAME TO reservation_pending;
+        END IF;
+        IF to_regclass('blueprint_contribution') IS NOT NULL THEN
+          INSERT INTO bot_reservation(id,world_id,actor_id,due,text,quest_id,requirements,missing)
+            SELECT q.id,q.world,(q.data->>'author')::uuid,now(),q.data->'plan'->>'description',q.id,r.requirements,r.missing
+            FROM blueprint_quest q, LATERAL (
+              SELECT jsonb_agg(e||jsonb_build_object('provided',p) ORDER BY n) AS requirements,sum((e->>'count')::int-p) AS missing
+              FROM jsonb_array_elements(q.data->'requirements'->(q.data->>'phase')) WITH ORDINALITY t(e,n),
+                LATERAL (SELECT COALESCE((q.data->'totals'->>(n::int-1))::int,0) AS p) v) r
+            WHERE q.data->>'phase' IN ('build','open','craft') ON CONFLICT (id) DO NOTHING;
+          INSERT INTO bot_reservation_contribution SELECT id,quest,data FROM blueprint_contribution;
+          UPDATE blueprint_quest SET data=data-'totals';
+          DROP TABLE blueprint_contribution;
+        END IF;
+      END $$;
+      CREATE TABLE IF NOT EXISTS reservation_mutation(
+        request uuid PRIMARY KEY, world uuid NOT NULL, reservation uuid NOT NULL,
         mutation jsonb, result jsonb);
-      CREATE UNIQUE INDEX IF NOT EXISTS blueprint_pending ON blueprint_mutation(world,quest) WHERE mutation IS NOT NULL;`,
+      CREATE UNIQUE INDEX IF NOT EXISTS reservation_pending ON reservation_mutation(world,reservation) WHERE mutation IS NOT NULL;`,
     );
   }
 
@@ -285,11 +375,51 @@ export class Blueprints {
   }
 
   private async read(db: Db, world: string, id: string) {
-    const { rows } = await db.query<{ data: Quest }>(
-      "SELECT data FROM blueprint_quest WHERE world=$1 AND id=$2",
+    const { rows } = await db.query<{
+      data: Quest;
+      requirements: Needed[] | null;
+    }>(
+      "SELECT q.data,r.requirements FROM blueprint_quest q LEFT JOIN bot_reservation r ON r.id=q.id WHERE q.world=$1 AND q.id=$2",
       [world, id],
     );
-    return rows[0]?.data ?? reject("設計図が見つかりません");
+    const row = rows[0] ?? reject("設計図が見つかりません");
+    return { quest: row.data, requirements: row.requirements ?? [] };
+  }
+
+  private async materials(
+    db: Db,
+    world: string,
+    id: string,
+  ): Promise<Materials | undefined> {
+    const row = (
+      await db.query<{
+        requirements: Needed[];
+        place_id: string | null;
+        quest: Quest | null;
+      }>(
+        `SELECT r.requirements,r.place_id,q.data AS quest FROM bot_reservation r
+        LEFT JOIN blueprint_quest q ON q.id=r.quest_id
+        WHERE r.id=$1 AND r.world_id=$2 AND r.requirements IS NOT NULL`,
+        [id, world],
+      )
+    ).rows[0];
+    return (
+      row && {
+        id,
+        requirements: row.requirements,
+        place: row.place_id,
+        ...(row.quest && { quest: row.quest }),
+      }
+    );
+  }
+
+  // 予約に取り置いた品。actor を指定すると本人の分だけを返す。
+  async contributions(db: Db, reservation: string, actor?: string) {
+    const { rows } = await db.query<{ data: Contribution }>(
+      "SELECT data FROM bot_reservation_contribution WHERE reservation=$1 AND ($2::text IS NULL OR data->>'actor'=$2) ORDER BY id",
+      [reservation, actor ?? null],
+    );
+    return rows.map(({ data }) => data);
   }
 
   private async write(db: Db, quest: Quest) {
@@ -299,17 +429,7 @@ export class Blueprints {
     );
   }
 
-  private view(quest: Quest, actor: string) {
-    const requirements =
-      quest.phase === "build" ||
-      quest.phase === "open" ||
-      quest.phase === "craft"
-        ? (quest.requirements[quest.phase] ?? []).map((item, index) => ({
-            ...item,
-            index,
-            provided: quest.totals[index] ?? 0,
-          }))
-        : [];
+  private view(quest: Quest, actor: string, requirements: Needed[]) {
     const next =
       quest.phase === "draft"
         ? !quest.consent && actor === quest.plan.keeperId
@@ -318,9 +438,29 @@ export class Blueprints {
             ? "blueprint-start"
             : null
         : requirements.length
-          ? "blueprint-provide"
+          ? "provide"
           : null;
-    return { quest, requirements, next };
+    return {
+      quest,
+      ...(requirements.length && { reservationId: quest.id }),
+      requirements: requirements.map((item, index) => ({ ...item, index })),
+      next,
+    };
+  }
+
+  private result(result: Result, actor: string) {
+    if ("state" in result) return result;
+    const requirements = result.requirements ?? [];
+    return result.quest
+      ? this.view(result.quest, actor, requirements)
+      : {
+          reservationId: result.reservation,
+          requirements: requirements.map((item, index) => ({
+            ...item,
+            index,
+          })),
+          missing: missing(requirements),
+        };
   }
 
   private async validatePlace(w: World, quest: Quest, actor: string) {
@@ -378,7 +518,7 @@ export class Blueprints {
   }
 
   async prepareStart(world: string, w: World, actor: string, id: string) {
-    const quest = await this.read(this.pool, world, id);
+    const { quest } = await this.read(this.pool, world, id);
     if (startRestriction(quest, actor))
       return reject(
         `${keeperTitle(quest.template)}が同意した設計図を発案者が申請してください`,
@@ -392,16 +532,17 @@ export class Blueprints {
     };
   }
 
-  private async pending(db: Db, world: string, w: World, questId: string) {
+  private async pending(db: Db, world: string, w: World, reservation: string) {
     const { rows } = await db.query<{ request: string; mutation: Mutation }>(
-      "SELECT request,mutation FROM blueprint_mutation WHERE world=$1 AND quest=$2 AND mutation IS NOT NULL FOR UPDATE",
-      [world, questId],
+      "SELECT request,mutation FROM reservation_mutation WHERE world=$1 AND reservation=$2 AND mutation IS NOT NULL FOR UPDATE",
+      [world, reservation],
     );
     const pending = rows[0];
     if (!pending) return;
     const { request, mutation } = pending;
     const {
       quest,
+      requirements,
       commit,
       changes,
       reservations,
@@ -412,7 +553,7 @@ export class Blueprints {
       offers,
       notice,
     } = mutation;
-    let result: object = quest;
+    let result: Result = { reservation, ...(quest && { quest }), requirements };
     try {
       if (!(await this.store.receipt(w.id, commit)))
         await commitPlayChange(
@@ -424,7 +565,7 @@ export class Blueprints {
             at,
             changes,
             playerAction: true,
-            ...(quest.productId &&
+            ...(quest?.productId &&
             quest.template.installation &&
             changes.nodes.some((n) => n.id === quest.productId)
               ? {
@@ -437,7 +578,7 @@ export class Blueprints {
                   },
                 }
               : {}),
-            ...(quest.buildingId &&
+            ...(quest?.buildingId &&
             changes.nodes.some((n) => n.id === quest.buildingId)
               ? { newFixedPlaces: [quest.buildingId] }
               : {}),
@@ -463,18 +604,23 @@ export class Blueprints {
           : {}),
       };
     }
-    if (result === quest) {
+    if (!("state" in result)) {
       if (added && !released.includes(added.id))
-        await db.query("INSERT INTO blueprint_contribution VALUES($1,$2,$3)", [
-          added.id,
-          quest.id,
-          added,
-        ]);
+        await db.query(
+          "INSERT INTO bot_reservation_contribution VALUES($1,$2,$3)",
+          [added.id, reservation, added],
+        );
       if (released.length)
         await db.query(
-          "DELETE FROM blueprint_contribution WHERE quest=$1 AND id=ANY($2::uuid[])",
-          [quest.id, released],
+          "DELETE FROM bot_reservation_contribution WHERE reservation=$1 AND id=ANY($2::uuid[])",
+          [reservation, released],
         );
+      await (requirements
+        ? db.query(
+            "UPDATE bot_reservation SET requirements=$2,missing=$3 WHERE id=$1",
+            [reservation, JSON.stringify(requirements), missing(requirements)],
+          )
+        : db.query("DELETE FROM bot_reservation WHERE id=$1", [reservation]));
       for (const offer of offers) {
         await db.query(
           "INSERT INTO bot_request(id,actor_id,world_id,hash) VALUES($1,$2,$3,$4)",
@@ -482,7 +628,7 @@ export class Blueprints {
         );
         await this.applications.publishOffer(db, world, offer.storageId, offer);
       }
-      await this.write(db, quest);
+      if (quest) await this.write(db, quest);
       if (notice)
         await this.applications.notice(
           db,
@@ -493,7 +639,7 @@ export class Blueprints {
         );
     }
     await db.query(
-      "UPDATE blueprint_mutation SET mutation=NULL,result=$2 WHERE request=$1",
+      "UPDATE reservation_mutation SET mutation=NULL,result=$2 WHERE request=$1",
       [request, result],
     );
   }
@@ -502,11 +648,11 @@ export class Blueprints {
     await deliverPickups(this.pool, this.store, this.applications, world);
     const { rows } = await this.pool.query<{
       world: string;
-      quest: string;
+      reservation: string;
       graph: string;
       at: string;
     }>(
-      `SELECT m.world,m.quest,w.world_id AS graph,w.at FROM blueprint_mutation m
+      `SELECT m.world,m.reservation,w.world_id AS graph,w.at FROM reservation_mutation m
       JOIN world_construction w ON w.id=m.world WHERE m.mutation IS NOT NULL
       AND ($1::uuid IS NULL OR m.world=$1) ORDER BY m.request LIMIT 20`,
       [world ?? null],
@@ -522,7 +668,7 @@ export class Blueprints {
             db,
             row.world,
             { id: row.graph, at: Number(row.at) },
-            row.quest,
+            row.reservation,
           );
         }))
       )
@@ -535,7 +681,7 @@ export class Blueprints {
     world: string,
     w: World,
     actor: string,
-    input: BlueprintAction,
+    input: BlueprintAction | Withdrawal,
     startBlock: () => Promise<Reason | undefined>,
     decision?: {
       accepted: boolean;
@@ -580,15 +726,23 @@ export class Blueprints {
     const context = this.store.context(w.id);
     const [here] = await directPlaces(context, actor);
     if (input.command === "blueprint-list") {
-      const { rows } = await db.query<{ data: Quest }>(
-        `SELECT data FROM blueprint_quest WHERE world=$1 AND (place=$2 OR building=$2)
-        AND data->>'phase' NOT IN ('draft','rejected')
-        AND (data->>'phase' <> 'cancelled' OR building IS NOT NULL)
-        AND ($3::uuid IS NULL OR id>$3) ORDER BY id LIMIT 21`,
+      const { rows } = await db.query<{
+        data: Quest;
+        requirements: Needed[] | null;
+      }>(
+        `SELECT q.data,r.requirements FROM blueprint_quest q LEFT JOIN bot_reservation r ON r.id=q.id
+        WHERE q.world=$1 AND (q.place=$2 OR q.building=$2)
+        AND q.data->>'phase' NOT IN ('draft','rejected')
+        AND (q.data->>'phase' <> 'cancelled' OR q.building IS NOT NULL)
+        AND ($3::uuid IS NULL OR q.id>$3) ORDER BY q.id LIMIT 21`,
         [world, here ?? null, input.after ?? null],
       );
       return {
-        quests: rows.slice(0, 20).map(({ data }) => this.view(data, actor)),
+        quests: rows
+          .slice(0, 20)
+          .map(({ data, requirements }) =>
+            this.view(data, actor, requirements ?? []),
+          ),
         next: rows[20] ? rows[19]!.data.id : null,
       };
     }
@@ -672,7 +826,6 @@ export class Blueprints {
           template.mode === "craft"
             ? { build: [], open: [], craft: materials! }
             : { build: materials ?? [], open },
-        totals: [],
         phase: "draft",
         consent: plan.keeperId === actor,
         buildingId: null,
@@ -691,42 +844,98 @@ export class Blueprints {
           [plan.keeperId],
           `${keeperTitle(template)}になる同意を求められています。設計図 ${quest.id} を blueprint-show で確認できます`,
         );
-      return this.view(quest, actor);
+      return this.view(quest, actor, []);
     }
-
-    await this.pending(db, world, w, input.questId);
+    // 材料の提供と取り下げは予約を、ほかの操作はクエストを起点にする。クエストの予約のIDはクエストのID（ADR-144）。
+    const withdrawn =
+      input.command === "withdraw"
+        ? (
+            await db.query<{ reservation: string; data: Contribution }>(
+              "SELECT reservation,data FROM bot_reservation_contribution WHERE id=$1",
+              [input.contributionId],
+            )
+          ).rows[0]
+        : undefined;
+    const reservation =
+      input.command === "provide"
+        ? input.reservationId
+        : input.command === "withdraw"
+          ? withdrawn?.reservation
+          : input.questId;
+    if (reservation) await this.pending(db, world, w, reservation);
     const saved = (
-      await db.query<{ result: Quest | { state: "conflict"; reason: string } }>(
-        "SELECT result FROM blueprint_mutation WHERE request=$1",
+      await db.query<{ result: Result }>(
+        "SELECT result FROM reservation_mutation WHERE request=$1",
         [input.requestId],
       )
     ).rows[0]?.result;
-    if (saved) return "state" in saved ? saved : this.view(saved, actor);
-    const quest = await this.read(db, world, input.questId);
+    if (saved) return this.result(saved, actor);
+    if (input.command === "provide") {
+      const target =
+        (await this.materials(db, world, input.reservationId)) ??
+        reject("材料を集めている予約を指定してください");
+      return this.change(
+        db,
+        world,
+        w,
+        context,
+        actor,
+        input.requestId,
+        target,
+        {
+          added: await this.provision(
+            context,
+            target,
+            local(target, here) ? here : undefined,
+            actor,
+            input,
+          ),
+        },
+      );
+    }
+    if (input.command === "withdraw") {
+      const target =
+        withdrawn?.data.actor === actor &&
+        (await this.materials(db, world, withdrawn.reservation));
+      if (!target)
+        return reject("自分が提供した未確定の取り置きを指定してください");
+      return this.change(
+        db,
+        world,
+        w,
+        context,
+        actor,
+        input.requestId,
+        target,
+        {
+          withdrawn: withdrawn.data,
+        },
+      );
+    }
+    const { quest, requirements } = await this.read(db, world, input.questId);
     const member = actor === quest.author || actor === quest.plan.keeperId;
-    const local = here === quest.plan.placeId || here === quest.buildingId;
+    const isLocal = here === quest.plan.placeId || here === quest.buildingId;
     if (input.command === "blueprint-show") {
       if (
         !member &&
-        (!local || quest.phase === "draft" || quest.phase === "rejected")
+        (!isLocal || quest.phase === "draft" || quest.phase === "rejected")
       )
         return reject("クエストの場所で確認してください");
-      const { rows } = await db.query<{ data: Contribution }>(
-        "SELECT data FROM blueprint_contribution WHERE quest=$1 AND data->>'actor'=$2 ORDER BY id",
-        [quest.id, actor],
-      );
+      const contributions = requirements.length
+        ? await this.contributions(db, quest.id, actor)
+        : [];
       return {
         ...(await this.show(
           context,
           quest,
+          requirements,
           actor,
           here,
-          local,
-          rows.length > 0,
-          input,
+          isLocal,
+          contributions.length > 0,
           startBlock,
         )),
-        contributions: rows.map(({ data }) => data),
+        contributions,
       };
     }
     if (input.command === "blueprint-consent") {
@@ -736,7 +945,7 @@ export class Blueprints {
         );
       quest.consent = true;
       await this.write(db, quest);
-      return this.view(quest, actor);
+      return this.view(quest, actor, requirements);
     }
     if (input.command === "blueprint-start") {
       if (!decision || startRestriction(quest, actor))
@@ -765,84 +974,125 @@ export class Blueprints {
       if (decision.accepted && quest.template.mode === "open")
         quest.buildingId = quest.plan.placeId;
       await this.write(db, quest);
-      return this.view(quest, actor);
-    }
-    if (
-      quest.phase !== "build" &&
-      quest.phase !== "open" &&
-      quest.phase !== "craft"
-    )
-      return reject("材料を集めているクエストを指定してください");
-
-    const phase = quest.phase;
-    const requirements = quest.requirements[phase] ?? [];
-    const added: Contribution | undefined =
-      input.command === "blueprint-provide"
-        ? await this.provision(
-            context,
-            quest,
-            local ? here : undefined,
-            actor,
-            input,
-          )
-        : undefined;
-    const contribution = async (id: string) =>
-      (
-        await db.query<{ data: Contribution }>(
-          "SELECT data FROM blueprint_contribution WHERE quest=$1 AND id=$2",
-          [quest.id, id],
-        )
-      ).rows[0]?.data;
-    let released: Contribution[] = [];
-    if (input.command === "blueprint-withdraw") {
-      const item = await contribution(input.contributionId);
-      if (!item || item.actor !== actor)
-        return reject("自分が提供した未確定の取り置きを指定してください");
-      released = [item];
-      quest.totals[item.requirement]! -= item.count;
-    }
-    if (input.command === "blueprint-cancel") {
-      if (!member)
-        return reject(
-          `発案者または${keeperTitle(quest.template)}が中止できます`,
+      // 採用された段階の材料集めを予約として作る。
+      const next =
+        quest.phase === "rejected"
+          ? []
+          : needed(quest.requirements[quest.phase]);
+      if (next.length)
+        await db.query(
+          "INSERT INTO bot_reservation(id,world_id,actor_id,due,text,quest_id,requirements,missing) VALUES($1,$2,$3,now(),$4,$1,$5,$6)",
+          [
+            quest.id,
+            world,
+            quest.author,
+            quest.plan.description,
+            JSON.stringify(next),
+            missing(next),
+          ],
         );
-      quest.phase = "cancelled";
-      quest.totals = [];
+      return this.view(quest, actor, next);
     }
-    if (added)
-      quest.totals[added.requirement] =
-        (quest.totals[added.requirement] ?? 0) + added.count;
-    const complete = requirements.every(
-      (item, i) => quest.totals[i] === item.count,
-    );
-    if (complete || quest.phase === "cancelled")
-      released = (
-        await db.query<{ data: Contribution }>(
-          "SELECT data FROM blueprint_contribution WHERE quest=$1",
-          [quest.id],
-        )
-      ).rows.map(({ data }) => data);
-
-    const commit = complete
-      ? derivedId(`blueprint:${quest.id}:${phase}`)
-      : input.requestId;
-    const plan = await this.planStage(
-      context,
+    if (!requirements.length)
+      return reject("材料を集めているクエストを指定してください");
+    if (!member)
+      return reject(`発案者または${keeperTitle(quest.template)}が中止できます`);
+    quest.phase = "cancelled";
+    return this.change(
+      db,
+      world,
       w,
-      quest,
-      phase,
-      commit,
-      added,
-      released,
-      complete,
+      context,
+      actor,
+      input.requestId,
+      { id: quest.id, requirements, place: null, quest },
+      {},
     );
+  }
+
+  // provide の事前確認。その品から今出せる数と出せない理由を返す（ADR-144）。
+  async quote(
+    db: Db,
+    world: string,
+    w: World,
+    actor: string,
+    input: Extract<BlueprintAction, { command: "provide" }>,
+  ) {
+    const target =
+      (await this.materials(db, world, input.reservationId)) ??
+      reject("材料を集めている予約を指定してください");
+    const context = this.store.context(w.id);
+    const [here] = await directPlaces(context, actor);
+    return this.inspectProvision(
+      context,
+      target,
+      actor,
+      local(target, here) ? here : undefined,
+      input.requirement,
+      input.itemId,
+    );
+  }
+
+  // 取り置きの追加・取り下げと、クエストの段階の完成・中止を、意図を保存してから確定する。
+  private async change(
+    db: pg.PoolClient,
+    world: string,
+    w: World,
+    context: Context,
+    actor: string,
+    request: string,
+    target: Materials,
+    { added, withdrawn }: { added?: Contribution; withdrawn?: Contribution },
+  ) {
+    const quest = target.quest;
+    const requirements = target.requirements.map((item) => ({ ...item }));
+    if (added) requirements[added.requirement]!.provided += added.count;
+    if (withdrawn)
+      requirements[withdrawn.requirement]!.provided -= withdrawn.count;
+    const cancelled = quest?.phase === "cancelled";
+    // 状態の予約は、ほかの契機と合わせて予約の確定で成立させる。
+    const complete = !!quest && !cancelled && !missing(requirements);
+    const released =
+      complete || cancelled
+        ? await this.contributions(db, target.id)
+        : withdrawn
+          ? [withdrawn]
+          : [];
+    const phase = quest?.phase as "build" | "open" | "craft";
+    const commit = complete
+      ? derivedId(`blueprint:${quest!.id}:${phase}`)
+      : request;
+    const plan = complete
+      ? await this.planStage(context, w, quest!, phase, commit, [
+          ...released,
+          ...(added ? [added] : []),
+        ])
+      : {
+          changes: { nodes: [], revisions: [], edges: [], endEdges: [] },
+          at: w.at,
+          offers: [],
+        };
     await context.checkInventory(plan.changes);
     const mutation: Mutation = {
       ...plan,
-      quest,
+      reservation: target.id,
+      ...(quest && { quest }),
+      requirements: cancelled
+        ? null
+        : !complete
+          ? requirements
+          : quest!.phase === "open"
+            ? needed(quest!.requirements.open)
+            : null,
       commit,
       dependencies: context.dependencies,
       directScope: directChangeScope(plan.changes),
+      reservations: {
+        release: released.map((item) => item.id),
+        ...(added && !complete
+          ? { add: { id: added.id, itemId: added.itemId, count: added.count } }
+          : {}),
+      },
       released: [
         ...released.map((item) => item.id),
         ...(complete && added ? [added.id] : []),
@@ -850,41 +1100,41 @@ export class Blueprints {
       ...(added ? { added } : {}),
     };
     await db.query(
-      "INSERT INTO blueprint_mutation(request,world,quest,mutation) VALUES($1,$2,$3,$4)",
-      [input.requestId, world, quest.id, mutation],
+      "INSERT INTO reservation_mutation(request,world,reservation,mutation) VALUES($1,$2,$3,$4)",
+      [request, world, target.id, mutation],
     );
     // 意図を先に保存し、グラフの確定後にSQL側だけを再開できるようにする。
     await db.query("COMMIT");
     await db.query("BEGIN");
     await db.query("SELECT id FROM bot_request WHERE id=$1 FOR UPDATE", [
-      input.requestId,
+      request,
     ]);
     await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,225))", [
       world,
     ]);
-    await this.pending(db, world, w, quest.id);
+    await this.pending(db, world, w, target.id);
     const done = (
-      await db.query<{ result: Quest | { state: "conflict"; reason: string } }>(
-        "SELECT result FROM blueprint_mutation WHERE request=$1",
-        [input.requestId],
+      await db.query<{ result: Result }>(
+        "SELECT result FROM reservation_mutation WHERE request=$1",
+        [request],
       )
     ).rows[0]!.result;
-    return "state" in done ? done : this.view(done, actor);
+    return this.result(done, actor);
   }
 
   private async show(
     context: Context,
     quest: Quest,
+    requirements: Needed[],
     actor: string,
     here: string | undefined,
-    local: boolean,
+    isLocal: boolean,
     hasContributions: boolean,
-    input: Show,
     startBlock: () => Promise<Reason | undefined>,
   ) {
-    const view = this.view(quest, actor);
+    const view = this.view(quest, actor, requirements);
     const draft = quest.phase === "draft";
-    const collecting = view.requirements.length > 0;
+    const collecting = requirements.length > 0;
     const consent = !draft
       ? phaseBlock
       : actor !== quest.plan.keeperId
@@ -915,46 +1165,6 @@ export class Blueprints {
               )
             ).issue ?? (await startBlock()));
 
-    const selected = input.provision;
-    if (selected && collecting && !view.requirements[selected.requirement])
-      return reject("この段階にある要件の番号を指定してください");
-    const provisions = [];
-    for (const requirement of view.requirements) {
-      const itemId =
-        requirement.itemId ??
-        (selected?.requirement === requirement.index
-          ? selected.itemId
-          : undefined);
-      const assessment = await this.inspectProvision(
-        context,
-        quest,
-        actor,
-        local ? here : undefined,
-        requirement.index,
-        itemId,
-      );
-      const allowed = (assessment.maxCount ?? 0) > 0;
-      provisions.push({
-        requirement: requirement.index,
-        ...(itemId ? { itemId } : {}),
-        remaining: requirement.count - requirement.provided,
-        allowed,
-        ...assessment,
-      });
-    }
-    const provide = !collecting
-      ? phaseBlock
-      : !local
-        ? wrongPlace
-        : provisions.some((item) => item.allowed)
-          ? undefined
-          : provisions.length === 1
-            ? provisions[0]!.reason
-            : reason(
-                "PROVISION_REQUIRED",
-                "必要な品ごとの案内を確認してください",
-              );
-
     const place = async (id: string) => ({
       id,
       label: (await context.node(id))?.text ?? id,
@@ -973,8 +1183,11 @@ export class Blueprints {
       actions: {
         "blueprint-consent": action(consent),
         "blueprint-start": action(start),
-        "blueprint-provide": { ...action(provide), requirements: provisions },
-        "blueprint-withdraw": action(
+        // 品ごとに出せる数は provide の事前確認（--quote）で確かめる。
+        provide: action(
+          !collecting ? phaseBlock : isLocal ? undefined : wrongPlace,
+        ),
+        withdraw: action(
           !collecting
             ? phaseBlock
             : hasContributions
@@ -1000,47 +1213,42 @@ export class Blueprints {
 
   private async inspectProvision(
     context: Context,
-    quest: Quest,
+    target: Materials,
     actor: string,
     here: string | undefined,
     index: number,
-    itemId: string | undefined,
+    itemId: string,
   ): Promise<ProvisionCheck> {
-    const phase = quest.phase;
-    if (phase !== "build" && phase !== "open" && phase !== "craft")
-      return { maxCount: 0, reason: phaseBlock };
-    const requirements = quest.requirements[phase] ?? [];
-    const requirement = requirements[index];
-    if (!here) return { maxCount: 0, reason: wrongPlace };
+    const requirement = target.requirements[index];
+    if (!here)
+      return {
+        maxCount: 0,
+        reason: target.quest
+          ? wrongPlace
+          : reason(
+              "RESERVATION_LOCATION_REQUIRED",
+              "状態を申請した場所へ移動してください",
+            ),
+      };
     if (!requirement)
       return {
         maxCount: 0,
         reason: reason(
           "REQUIREMENT_REQUIRED",
-          "この段階にある要件の番号を指定してください",
+          "requirements にある要件の番号を指定してください",
         ),
       };
-    const remaining = requirement.count - (quest.totals[index] ?? 0);
+    const remaining = requirement.count - requirement.provided;
     if (remaining === 0)
       return {
         maxCount: 0,
+        remaining,
         reason: reason("REQUIREMENT_FILLED", "この品は必要数に達しています"),
-      };
-    if (!itemId)
-      return {
-        maxCount: null,
-        reason: reason(
-          "ITEM_REQUIRED",
-          "提供したい品のIDを指定して確認してください",
-        ),
       };
 
     const mismatch = reason("ITEM_MISMATCH", "要件に合う品を指定してください");
     if (requirement.itemId && requirement.itemId !== itemId)
-      return {
-        maxCount: 0,
-        reason: mismatch,
-      };
+      return { maxCount: 0, remaining, reason: mismatch };
     const holding = (await context.relations(itemId, "has", "in", latest)).find(
       (edge) => !edge.role,
     );
@@ -1051,6 +1259,7 @@ export class Blueprints {
     )
       return {
         maxCount: 0,
+        remaining,
         reason: reason(
           "ITEM_ACCESS_REQUIRED",
           "本人の手持ち品か登録済みの保管先から品を選んでください",
@@ -1063,6 +1272,7 @@ export class Blueprints {
     )
       return {
         maxCount: 0,
+        remaining,
         reason: reason(
           "ITEM_STORAGE_NOT_HERE",
           "この品を出せる保管先に移動してから提供してください",
@@ -1071,18 +1281,25 @@ export class Blueprints {
 
     const item = await context.node(itemId);
     if (item?.kind !== "existence" || item.text !== requirement.label)
-      return { maxCount: 0, reason: mismatch };
+      return { maxCount: 0, remaining, reason: mismatch };
     const totalCount = item.count ?? 1;
     const reservedCount = await context.reserved(itemId);
     const capacity = Math.min(totalCount - reservedCount, remaining);
     const finishes =
       capacity === remaining &&
-      requirements.every(
-        (other, i) => i === index || quest.totals[i] === other.count,
+      target.requirements.every(
+        (other, i) => i === index || other.provided === other.count,
       );
-    const completionBlock = finishes
-      ? (await this.inspectSite(context, quest, phase)).issue
-      : undefined;
+    const completionBlock =
+      finishes && target.quest
+        ? (
+            await this.inspectSite(
+              context,
+              target.quest,
+              target.quest.phase as "build" | "open" | "craft",
+            )
+          ).issue
+        : undefined;
     // 完成条件が不足している間は、必要数の1個手前まで取り置ける。
     const maxCount = Math.max(0, capacity - (completionBlock ? 1 : 0));
     const issue =
@@ -1094,6 +1311,7 @@ export class Blueprints {
             "取り置きのない分がありません。取り置きの状況を確認してください",
           ));
     return {
+      remaining,
       totalCount,
       reservedCount,
       maxCount,
@@ -1105,21 +1323,20 @@ export class Blueprints {
 
   private async provision(
     context: Context,
-    quest: Quest,
+    target: Materials,
     here: string | undefined,
     actor: string,
-    input: Extract<BlueprintAction, { command: "blueprint-provide" }>,
-  ) {
-    if (input.phase !== quest.phase) return reject(phaseBlock.message);
+    input: Extract<BlueprintAction, { command: "provide" }>,
+  ): Promise<Contribution> {
     const check = await this.inspectProvision(
       context,
-      quest,
+      target,
       actor,
       here,
       input.requirement,
       input.itemId,
     );
-    if (input.count > (check.maxCount ?? 0) || !check.heldBy)
+    if (input.count > check.maxCount || !check.heldBy)
       return reject(
         check.reason?.message ??
           check.completionBlock?.message ??
@@ -1136,39 +1353,25 @@ export class Blueprints {
   }
 
   private async planStage(
-    context: ReturnType<WorldStore["context"]>,
+    context: Context,
     w: World,
     quest: Quest,
     phase: "build" | "open" | "craft",
     request: string,
-    added: Contribution | undefined,
-    released: Contribution[],
-    complete: boolean,
+    completion: Contribution[],
   ) {
     const ops: BelongingOp[] = [];
     const offers: Offer[] = [];
     const destinations = new Map<string, string>();
     const source = quest.plan.placeId;
     const basis = quest.plan.description;
-    const completion = complete ? [...released, ...(added ? [added] : [])] : [];
-    const counts = new Map<string, Contribution>();
-    for (const item of completion) {
-      if (quest.requirements[phase]?.[item.requirement]?.usage === "tool")
-        continue;
-      const prior = counts.get(item.itemId);
-      counts.set(item.itemId, {
-        ...item,
-        count: (prior?.count ?? 0) + item.count,
-      });
-    }
-    for (const item of counts.values()) {
-      const current = await context.node(item.itemId);
-      const count =
-        current?.kind === "existence" && current.count
-          ? { count: item.count }
-          : {};
+    for (const item of await used(
+      context,
+      completion,
+      quest.requirements[phase] ?? [],
+    )) {
       if (phase !== "open")
-        ops.push({ type: "consume", id: item.itemId, ...count });
+        ops.push({ type: "consume", id: item.itemId, ...item.amount });
       else if (item.heldBy !== quest.buildingId) {
         await context.assertMovable(item.itemId);
         ops.push({
@@ -1177,11 +1380,11 @@ export class Blueprints {
           from: item.heldBy,
           to: quest.buildingId!,
           basis,
-          ...count,
+          ...item.amount,
         });
       }
     }
-    if (complete && phase === "craft") {
+    if (phase === "craft") {
       const product = (quest.productId = derivedId(
         `blueprint:${quest.id}:product`,
       ));
@@ -1210,15 +1413,6 @@ export class Blueprints {
       destinations,
     );
     const { changes, at } = plan;
-    const reservations: ItemReservations = {
-      release: released.map((item) => item.id),
-      ...(added && !complete
-        ? { add: { id: added.id, itemId: added.itemId, count: added.count } }
-        : {}),
-    };
-    if (!complete)
-      return { changes: atTime(changes, at), reservations, at, offers };
-
     for (const item of completion)
       if (
         !(await context.relations(item.itemId, "has", "in", latest)).some(
@@ -1301,10 +1495,8 @@ export class Blueprints {
       }
     }
     quest.phase = phase === "build" && quest.plan.shop ? "open" : "done";
-    quest.totals = [];
     return {
       changes: atTime(changes, at),
-      reservations,
       at,
       offers,
       notice: {

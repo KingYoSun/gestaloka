@@ -109,6 +109,7 @@ import {
   isSpUseProhibition,
   WorldContext,
   type Dependency,
+  type ItemReservations,
 } from "../world/store.js";
 import {
   atTime,
@@ -219,7 +220,7 @@ import {
   readHandoff,
   type Handoff,
 } from "./play-applications.js";
-import { Blueprints, isBlueprint } from "./blueprints.js";
+import { Blueprints, consumption, isBlueprint } from "./blueprints.js";
 import {
   isStorageAction,
   storageCommand,
@@ -1213,16 +1214,21 @@ const pendingStateRows = (
     premises: string[];
     due: Date;
     condition: ConditionExpression | null;
+    requirements: object[] | null;
   }[],
 ) =>
-  rows.flatMap(({ id, changes, premises, due, condition }) =>
+  rows.flatMap(({ id, changes, premises, due, condition, requirements }) =>
     reservedStates(changes ?? empty()).map((state) => ({
       reservationId: id,
       ...state,
       dueAt: due.toISOString(),
       ...(premises.length && { premises }),
-      ...(condition && {
-        when: condition,
+      ...(condition && { when: condition }),
+      // 材料は現地にいる人が provide で、要件の番号（index）を指定して出す。
+      ...(requirements && {
+        requirements: requirements.map((item, index) => ({ ...item, index })),
+      }),
+      ...((condition || requirements) && {
         expiresAt: new Date(+due + conditionWaitMs).toISOString(),
       }),
     })),
@@ -2199,18 +2205,20 @@ export class BotPlay {
       CREATE INDEX IF NOT EXISTS bot_chat_session ON bot_chat(session_id,id);
       CREATE INDEX IF NOT EXISTS bot_chat_entry_actors ON bot_chat USING gin(jsonb_path_query_array(payload,'$.entries[*].actorId'));
       CREATE INDEX IF NOT EXISTS bot_chat_receipt_application ON bot_chat ((payload->'receiptResult'->>'applicationId')) WHERE payload ? 'receiptResult';
-      -- 予約した確定（ADR-144）。operations は届く物品、changes は時刻に成立する状態。
+      -- 予約した確定（ADR-144）。operations は届く物品、changes は後から成立する状態、quest_id は設計図の段階。
       CREATE TABLE IF NOT EXISTS bot_reservation (
       id uuid PRIMARY KEY,world_id uuid NOT NULL,actor_id uuid NOT NULL,due timestamptz NOT NULL,
       text text NOT NULL,operations jsonb,changes jsonb,direct_scope text,
-      premises uuid[] NOT NULL DEFAULT '{}',place_id uuid,target_ids uuid[] NOT NULL DEFAULT '{}',
-      CHECK ((operations IS NULL) <> (changes IS NULL)));
+      premises uuid[] NOT NULL DEFAULT '{}',place_id uuid,target_ids uuid[] NOT NULL DEFAULT '{}');
       CREATE INDEX IF NOT EXISTS bot_reservation_due ON bot_reservation(due,id);
       CREATE INDEX IF NOT EXISTS bot_reservation_actor ON bot_reservation(world_id,actor_id,due);
       CREATE INDEX IF NOT EXISTS bot_reservation_place ON bot_reservation(world_id,place_id,due) WHERE place_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS bot_reservation_targets ON bot_reservation USING gin(target_ids);
       -- 成立の条件（申請者が書いた式）。条件のある予約は期日から7日で取りやめる。
-      ALTER TABLE bot_reservation ADD COLUMN IF NOT EXISTS condition jsonb;
+      ALTER TABLE bot_reservation ADD COLUMN IF NOT EXISTS condition jsonb,
+        -- 材料の要件と提供済みの数、未提供の数の合計。
+        ADD COLUMN IF NOT EXISTS requirements jsonb,ADD COLUMN IF NOT EXISTS missing integer NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS quest_id uuid,DROP CONSTRAINT IF EXISTS bot_reservation_check;
       DO $$ BEGIN
         IF to_regclass('bot_arrival') IS NOT NULL THEN
           INSERT INTO bot_reservation(id,world_id,actor_id,due,text,operations,direct_scope)
@@ -4013,9 +4021,14 @@ export class BotPlay {
               (taskStatements.length
                 ? "選択中の用件の次の作業に必要な条件や訂正を今回聞いたら、答える場合も調べる場合も、同じ応答の work.remember.heard に [{ref, text}] を添える。ref は taskStatements から選び、text には相手が示した条件を具体的に書く。引き継ぐ tasks.selected.heard の項目は表示順の番号（1から）を keep に入れ、訂正された項目は外す。挨拶、別件、既知の内容の復唱では追記しない。"
                 : ""),
-            // 成立の条件（when）は式の定義が大きく、担当NPCには渡さない（ADR-144）。
+            // 状態の成立の条件（when）と材料（requirements）は担当NPCには渡さない（ADR-144）。
             commandSchema: compactCommandSchema(
-              promptSchema(commands, ["requestId", "expectedSp", "when"]),
+              promptSchema(commands, [
+                "requestId",
+                "expectedSp",
+                "when",
+                "requirements",
+              ]),
             ),
           };
           const fixedText = JSON.stringify(fixed);
@@ -8216,8 +8229,8 @@ export class BotPlay {
     if (await RuntimeControl.isPaused(this.pool)) return;
     const due = (
       await this.pool.query<{ id: string }>(
-        `SELECT id FROM bot_reservation WHERE ($1::uuid IS NULL OR world_id=$1) AND due<=$2
-           AND (condition IS NULL OR id=ANY($3::uuid[]) OR due<=$2::timestamptz-interval '7 days') ORDER BY due,id`,
+        `SELECT id FROM bot_reservation WHERE ($1::uuid IS NULL OR world_id=$1) AND due<=$2 AND quest_id IS NULL
+           AND (missing=0 AND (condition IS NULL OR id=ANY($3::uuid[])) OR due<=$2::timestamptz-interval '7 days') ORDER BY due,id`,
         [world ?? null, this.now(), await this.store.readyReservations()],
       )
     ).rows;
@@ -8234,6 +8247,7 @@ export class BotPlay {
       }
     }
   }
+  // 成立した状態の予約は、知らせの文を返す。
   async #deliverReservation(db: Db, id: string) {
     const row = (
       await db.query<{
@@ -8245,8 +8259,10 @@ export class BotPlay {
         direct_scope: string | null;
         due: Date;
         condition: ConditionExpression | null;
+        requirements: { label: string; count: number; usage: "consume" }[];
+        missing: number;
       }>(
-        "SELECT world_id,actor_id,operations,changes,premises,direct_scope,due,condition FROM bot_reservation WHERE id=$1 FOR UPDATE SKIP LOCKED",
+        "SELECT world_id,actor_id,operations,changes,premises,direct_scope,due,condition,requirements,missing FROM bot_reservation WHERE id=$1 FOR UPDATE SKIP LOCKED",
         [id],
       )
     ).rows[0];
@@ -8259,12 +8275,18 @@ export class BotPlay {
       const states = reservedStates(row.changes)
         .map(({ text }) => `「${text}」`)
         .join("、");
+      // 取り置いた品は、成立すれば同じ確定で消費し、取りやめれば解く。
+      const held = row.requirements
+        ? await this.blueprints.contributions(db, id)
+        : [];
+      const release = { release: held.map((item) => item.id) };
       let reason: string | undefined;
       const ready =
-        !row.condition || !!(await this.store.readyReservations(id)).length;
+        !row.missing &&
+        (!row.condition || !!(await this.store.readyReservations(id)).length);
       if (!receipt && !ready) {
         if (+row.due + conditionWaitMs > +this.now()) return;
-        reason = "成立の条件が7日のうちにそろわなかった";
+        reason = `${row.missing ? "材料" : "成立の条件"}が7日のうちにそろわなかった`;
       } else if (!receipt) {
         const ended: string[] = [];
         for (const premise of row.premises) {
@@ -8276,27 +8298,61 @@ export class BotPlay {
           reason = `前提の関係 ${ended.join("、")} が終わっていた`;
         else
           try {
+            const reserved = atTime(row.changes, w.at, true);
+            const { changes: used } = await planBelongings(
+              context,
+              commitId,
+              w.at,
+              await consumption(context, held, row.requirements ?? []),
+            );
+            const changes: Change = {
+              nodes: [...reserved.nodes, ...used.nodes],
+              revisions: [...reserved.revisions, ...used.revisions],
+              edges: [...reserved.edges, ...used.edges],
+              endEdges: [...reserved.endEdges, ...used.endEdges],
+            };
             receipt = await this.#commit(
               w.id,
               commitId,
-              { context, at: w.at, changes: atTime(row.changes, w.at, true) },
-              directChangeScope(row.changes),
+              { context, at: w.at, changes },
+              directChangeScope(changes),
+              undefined,
+              false,
+              release,
             );
           } catch (error) {
             if (!(error instanceof WorldConflict)) throw error;
             reason = `対象の記録が変わっていた（${error.message}）`;
           }
       }
+      if (reason && held.length)
+        await this.#commit(
+          w.id,
+          derivedId(id + ":release"),
+          { context, at: w.at, changes: empty() },
+          directChangeScope(empty()),
+          undefined,
+          false,
+          release,
+        );
+      const text = reason
+        ? `${reason}ため、${states}は成立しませんでした。${held.length ? "取り置いた品は解かれました。" : ""}`
+        : `${states}が成立しました。${held.length ? "提供された品は消費されました。" : ""}search で対象の状態を確かめられます`;
+      await this.applications.notice(
+        db,
+        row.world_id,
+        id,
+        held.map((item) => item.actor).filter((a) => a !== row.actor_id),
+        text,
+      );
       await this.#finishArrival(
         db,
         id,
-        reason
-          ? `${reason}ため、${states}は成立しませんでした。`
-          : `${states}が成立しました。search で対象の状態を確かめられます`,
+        text,
         reason ? "cancelled" : "accepted",
       );
       if (row.condition) await this.store.clearReservationReady(id);
-      return;
+      return text;
     }
     if (!row.operations) return;
     if (!receipt) {
@@ -9540,8 +9596,9 @@ export class BotPlay {
         premises: string[];
         due: Date;
         condition: ConditionExpression | null;
+        requirements: object[] | null;
       }>(
-        `SELECT id,text,operations,changes,premises,due,condition FROM bot_reservation WHERE ${where} ORDER BY due,id${limit ? ` LIMIT ${limit}` : ""}`,
+        `SELECT id,text,operations,changes,premises,due,condition,requirements FROM bot_reservation WHERE ${where} ORDER BY due,id${limit ? ` LIMIT ${limit}` : ""}`,
         params,
       )
     ).rows;
@@ -16197,25 +16254,27 @@ export class BotPlay {
     }
     const wait = input.command === "update" ? input.waitMinutes : undefined;
     const when = input.command === "update" ? input.when : undefined;
-    // 時間をかける状態と条件で成立する状態は、予約として確定する（ADR-144）。
+    const needs = input.command === "update" ? input.requirements : undefined;
+    // 時間・条件・材料を待って成立する状態は、予約として確定する（ADR-144）。
     const waitState =
-      !!(wait || when) &&
+      !!(wait || when || needs) &&
       input.command === "update" &&
       !!input.checkStateDescription &&
       !input.operations;
     if (
-      (wait || when) &&
+      (wait || when || needs) &&
       (recipients.length ||
         !(
           waitState ||
           (!when &&
+            !needs &&
             "operations" in input &&
             input.operations?.every((op) => op.type === "create"))
         ))
     )
       reject(
         "WAIT_NOT_APPLICABLE",
-        "かける時間は、受領を必要としない物品のcreateだけの申請か、新しい状態の申請に指定してください。成立の条件は、受領を必要としない新しい状態の申請だけに指定できます",
+        "かける時間は、受領を必要としない物品のcreateだけの申請か、新しい状態の申請に指定してください。成立の条件と材料は、受領を必要としない新しい状態の申請だけに指定できます",
       );
     const opposed =
       input.command === "oppose" &&
@@ -17745,6 +17804,7 @@ export class BotPlay {
     scope: DirectChangeScope,
     newFixedPlaces?: string[],
     instantProfileSnapshot = false,
+    reservations?: ItemReservations,
   ) {
     const prior = await this.store.receipt(world, requestId);
     return (
@@ -17771,6 +17831,7 @@ export class BotPlay {
         },
         scope,
         true,
+        reservations,
       )
     );
   }
@@ -19077,9 +19138,10 @@ export class BotPlay {
       command: "update",
       text: action.text,
       materials: action.materials,
-      ...((action.waitMinutes || action.when) && {
+      ...((action.waitMinutes || action.when || action.requirements) && {
         waitMinutes: action.waitMinutes,
         when: action.when,
+        requirements: action.requirements,
         premises: action.premises,
       }),
       ...(action.stateId && { treatmentTargetId: targets[0] }),
@@ -19126,6 +19188,17 @@ export class BotPlay {
     actor: string,
     input: z.infer<typeof PlayerPlayCommand>,
   ) {
+    if (input.command === "provide")
+      return this.#withWorldReadLock(world, async (db) => ({
+        ...playQuote(input),
+        provision: await this.blueprints.quote(
+          db,
+          world,
+          await this.world(world, db),
+          actor,
+          input,
+        ),
+      }));
     if (input.command === "draw")
       return this.#withWorldReadLock(world, async (db) => {
         const context = this.store.context((await this.world(world, db)).id);
@@ -20201,6 +20274,18 @@ export class BotPlay {
           spentSp: saved.spent,
           dailySp: await dailySp(),
         };
+        // 最後の材料がそろった状態の予約は、ほかの契機もそろっていればこの申請の中で確定する（ADR-144）。
+        if (
+          input.command === "provide" &&
+          "missing" in result &&
+          !result.missing
+        ) {
+          const settled = await this.#deliverReservation(
+            db,
+            input.reservationId,
+          );
+          if (settled) return await finish({ ...result, settled });
+        }
         return await finish(result);
       }
       if (isCompanionCommand(input) && !plan) {
@@ -20353,7 +20438,7 @@ export class BotPlay {
                 world,
                 w,
                 actor,
-                input.applicationId,
+                input.applicationId!,
               )
             : input.command === "receive"
               ? await this.applications.receive(
@@ -21820,7 +21905,7 @@ export class BotPlay {
                   };
                 if (
                   input.command === "update" &&
-                  (input.waitMinutes || input.when) &&
+                  (input.waitMinutes || input.when || input.requirements) &&
                   (plan.outcome as { success?: boolean } | undefined)?.success
                 ) {
                   // 届く時刻に作る物品にも、GMが決めた召喚の呼称を引き継ぐ。
@@ -21841,9 +21926,15 @@ export class BotPlay {
                   const targets = reserved
                     ? reservedStates(reserved).map((state) => state.targetId)
                     : [];
+                  // 材料の要件は、提供済みの数を0にして持つ。
+                  const needs = input.requirements?.map((item) => ({
+                    ...item,
+                    usage: "consume",
+                    provided: 0,
+                  }));
                   const { due } = (
                     await db.query<{ due: Date }>(
-                      "INSERT INTO bot_reservation(id,world_id,actor_id,due,text,operations,changes,direct_scope,premises,place_id,target_ids,condition) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING due",
+                      "INSERT INTO bot_reservation(id,world_id,actor_id,due,text,operations,changes,direct_scope,premises,place_id,target_ids,condition,requirements,missing) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING due",
                       [
                         input.requestId,
                         world,
@@ -21863,13 +21954,21 @@ export class BotPlay {
                           : null,
                         [...new Set(targets)],
                         input.when ? JSON.stringify(input.when) : null,
+                        needs ? JSON.stringify(needs) : null,
+                        needs?.reduce((sum, item) => sum + item.count, 0) ?? 0,
                       ],
                     )
                   ).rows[0]!;
                   result.arrival = {
                     dueAt: due.toISOString(),
-                    ...(input.when && {
+                    ...((input.when || needs) && {
                       expiresAt: new Date(+due + conditionWaitMs).toISOString(),
+                    }),
+                    ...(needs && {
+                      requirements: needs.map((item, index) => ({
+                        ...item,
+                        index,
+                      })),
                     }),
                   };
                 }

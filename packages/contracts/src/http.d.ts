@@ -4061,7 +4061,12 @@ export interface paths {
                             /** @description 物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する */
                             waitMinutes?: number;
                             when?: components["schemas"]["WorldConditionExpressionInput"];
-                            /** @description waitMinutesかwhenで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
+                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される */
+                            requirements?: {
+                                label: string;
+                                count: number;
+                            }[];
+                            /** @description waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
                             premises?: string[];
                         } | {
                             /** @enum {string} */
@@ -4375,12 +4380,6 @@ export interface paths {
                         command: "blueprint-show";
                         /** Format: uuid */
                         questId: string;
-                        /** @description 呼称で指定された建材・道具について、提供可能数を照会する */
-                        provision?: {
-                            requirement: number;
-                            /** Format: uuid */
-                            itemId: string;
-                        };
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -4399,24 +4398,16 @@ export interface paths {
                         /** Format: uuid */
                         requestId: string;
                         /** @enum {string} */
-                        command: "blueprint-provide";
-                        /** Format: uuid */
-                        questId: string;
-                        /** @enum {string} */
-                        phase: "build" | "open" | "craft";
+                        command: "provide";
+                        /**
+                         * Format: uuid
+                         * @description 材料を集めている予約（設計図の段階か状態）
+                         */
+                        reservationId: string;
                         requirement: number;
                         /** Format: uuid */
                         itemId: string;
                         count: number;
-                    } | {
-                        /** Format: uuid */
-                        requestId: string;
-                        /** @enum {string} */
-                        command: "blueprint-withdraw";
-                        /** Format: uuid */
-                        questId: string;
-                        /** Format: uuid */
-                        contributionId: string;
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -4710,7 +4701,12 @@ export interface paths {
                         /** @enum {string} */
                         command: "withdraw";
                         /** Format: uuid */
-                        applicationId: string;
+                        applicationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description provideで取り置いた本人の品の取り置きID
+                         */
+                        contributionId?: string;
                     } | {
                         /** Format: uuid */
                         storageId: string;
@@ -5411,7 +5407,12 @@ export interface paths {
                             /** @description 物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する */
                             waitMinutes?: number;
                             when?: components["schemas"]["WorldConditionExpressionInput"];
-                            /** @description waitMinutesかwhenで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
+                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される */
+                            requirements?: {
+                                label: string;
+                                count: number;
+                            }[];
+                            /** @description waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
                             premises?: string[];
                         } | {
                             /** @enum {string} */
@@ -5725,12 +5726,6 @@ export interface paths {
                         command: "blueprint-show";
                         /** Format: uuid */
                         questId: string;
-                        /** @description 呼称で指定された建材・道具について、提供可能数を照会する */
-                        provision?: {
-                            requirement: number;
-                            /** Format: uuid */
-                            itemId: string;
-                        };
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -5749,24 +5744,16 @@ export interface paths {
                         /** Format: uuid */
                         requestId: string;
                         /** @enum {string} */
-                        command: "blueprint-provide";
-                        /** Format: uuid */
-                        questId: string;
-                        /** @enum {string} */
-                        phase: "build" | "open" | "craft";
+                        command: "provide";
+                        /**
+                         * Format: uuid
+                         * @description 材料を集めている予約（設計図の段階か状態）
+                         */
+                        reservationId: string;
                         requirement: number;
                         /** Format: uuid */
                         itemId: string;
                         count: number;
-                    } | {
-                        /** Format: uuid */
-                        requestId: string;
-                        /** @enum {string} */
-                        command: "blueprint-withdraw";
-                        /** Format: uuid */
-                        questId: string;
-                        /** Format: uuid */
-                        contributionId: string;
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -6060,7 +6047,12 @@ export interface paths {
                         /** @enum {string} */
                         command: "withdraw";
                         /** Format: uuid */
-                        applicationId: string;
+                        applicationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description provideで取り置いた本人の品の取り置きID
+                         */
+                        contributionId?: string;
                     } | {
                         /** Format: uuid */
                         storageId: string;
@@ -6171,6 +6163,23 @@ export interface paths {
                              * @description 抽選器の公開版
                              */
                             versionId?: string;
+                            /** @description provideで、その品から今出せる数と出せない理由 */
+                            provision?: {
+                                maxCount: number;
+                                remaining?: number;
+                                totalCount?: number;
+                                reservedCount?: number;
+                                /** Format: uuid */
+                                heldBy?: string;
+                                reason?: {
+                                    code: string;
+                                    message: string;
+                                };
+                                completionBlock?: {
+                                    code: string;
+                                    message: string;
+                                };
+                            };
                         };
                     };
                 };

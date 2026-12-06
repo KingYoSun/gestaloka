@@ -709,6 +709,7 @@ async function run() {
     "place",
     "scene",
     "application",
+    "contribution",
     "offer",
     "payment",
     "table-version",
@@ -1492,7 +1493,10 @@ async function run() {
             ? { applicationId: values.application, accept: !!values.accept }
             : {}),
           ...(command === "withdraw"
-            ? { applicationId: values.application }
+            ? {
+                applicationId: values.application,
+                contributionId: values.contribution,
+              }
             : {}),
           ...(command === "end-turn" && values.to ? { to: values.to } : {}),
           ...(command === "exchange"

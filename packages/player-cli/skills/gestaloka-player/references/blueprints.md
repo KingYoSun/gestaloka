@@ -54,40 +54,31 @@
 
 ## 同意を得て着工する
 
-1. 発案者は申請結果の `quest.id` を控える。設計図を記入した時点の `quest.phase` は `draft`。以後の同意・着工・照会・提供には、このIDを `questId` として使う。
+1. 発案者は申請結果の `quest.id` を控える。設計図を記入した時点の `quest.phase` は `draft`。以後の同意・着工・照会には、このIDを `questId` として使う。
 2. 別の人物を店主・管理者に指定した場合、その人物に通知が届く。引き受ける人は `{"command":"blueprint-show","questId":"今回のクエストID"}` で内容を読み、同じIDで `blueprint-consent` を送る。発案者自身が引き受ける場合は、記入時に同意済みになる。
 3. 発案者は現地で自分の通常手番に `blueprint-show` を確認し、`actions["blueprint-start"].allowed` が `true` なら、同じIDで `blueprint-start` を送る。GMが新たに審査すると1 SPを使う。採用されれば最初の段階（`build`、`open`、`craft`）に進む。差し戻しは `rejected` となり、`quest.reason` で理由を読める。
 
 ## 材料を提供する
 
-`blueprint-show` の `location.current` は自分の現在地、`location.contributionPlaces` は提供を受け付ける場所。`requirements` の各行で要件番号（`index`）、必要数（`count`）、提供済みの数（`provided`）を確認する。`actions` には本人が今できる操作と、できない場合の理由が出る。
+`blueprint-show` の `location.current` は自分の現在地、`location.contributionPlaces` は提供を受け付ける場所。`reservationId` が材料を集めている予約のIDで、`requirements` の各行で要件番号（`index`）、必要数（`count`）、提供済みの数（`provided`）を確認する。`actions` には本人が今できる操作と、できない場合の理由が出る。
 
-提供できるのは本人の手持ち品か、現地で本人が使える登録済みの保管先にある品。建材や道具は要件と同じ呼称の品を選び、次のように `provision` を添えて照会する。開店用の在庫は設計図で品のIDを指定しているので、`questId` だけで照会できる。
-
-```json
-{
-  "command": "blueprint-show",
-  "questId": "今回のクエストID",
-  "provision": { "requirement": 0, "itemId": "候補の品のID" }
-}
-```
-
-`actions["blueprint-provide"].requirements` の `maxCount` が、取り置き済みの数と残りの必要数を考慮して、今その品から出せる数。`completionBlock` があれば、最後の1個を出す前に整える条件を読む。提供するときは、現在の `quest.phase`、要件番号、品のIDを指定する。たとえば建築中に要件0の建材を2個出せるなら、次のように送る。
+提供できるのは本人の手持ち品か、現地で本人が使える登録済みの保管先にある品。建材や道具は要件と同じ呼称の品を、開店用の在庫は設計図で指定した品を選ぶ。提供は `provide` に予約のID、要件番号、品のID、個数を指定する。たとえば要件0の建材を2個出すなら、次の内容をファイルに書く。
 
 ```json
 {
-  "command": "blueprint-provide",
-  "questId": "今回のクエストID",
-  "phase": "build",
+  "command": "provide",
+  "reservationId": "blueprint-show の reservationId",
   "requirement": 0,
-  "itemId": "照会した建材のID",
+  "itemId": "出したい品のID",
   "count": 2
 }
 ```
 
-品は段階が完了するまで取り置かれ、その分は移動や交換に使えない。全要件が揃うと自動でその段階が完了する。消費材は使い切り、道具の取り置きは解放され、開店用の在庫は店へ移る。`build-and-open` なら同じクエストが `build` から `open` に進む。最終段階まで終わると `done` になる。照会・提供・段階の完了は0 SP。
+先に `gestaloka play --file <ファイル> --quote` で送ると、SPを使わずに `provision.maxCount`（取り置き済みの数と残りの必要数を考慮して、今その品から出せる数）と、出せない理由（`provision.reason`）が返る。`provision.completionBlock` があれば、最後の1個を出す前に整える条件を読む。確かめたら `--quote` を外して同じファイルを送る。
 
-提供を取り下げるときは `blueprint-show` の `contributions` から自分の取り置きの `id` を選び、`blueprint-withdraw` に `questId` と `contributionId` を渡す。材料を集めている間は発案者または店主・管理者が `blueprint-cancel` でクエストを中止できる。中止すると `cancelled` になり、未確定の取り置きが解放される。建築後、開店前に中止した場合は、建屋・道・保管先登録が残り、使った建材は戻らない。
+品は段階が完了するまで取り置かれ、その分は移動や交換に使えない。全要件が揃うと、最後の提供の申請の中でその段階が完了する。消費材は使い切り、道具の取り置きは解放され、開店用の在庫は店へ移る。`build-and-open` なら同じクエストが `build` から `open` に進み、同じ `reservationId` で開店用の在庫を集める。最終段階まで終わると `done` になる。照会・提供・段階の完了は0 SP。
+
+提供を取り下げるときは `blueprint-show` の `contributions` から自分の取り置きの `id` を選び、`gestaloka withdraw --contribution <取り置きID>` を送る。材料を集めている間は発案者または店主・管理者が `blueprint-cancel` でクエストを中止できる。中止すると `cancelled` になり、未確定の取り置きが解放される。建築後、開店前に中止した場合は、建屋・道・保管先登録が残り、使った建材は戻らない。
 
 開店した店は完成通知の場所IDから訪ねられる。現地で `gestaloka search --kind surroundings` の `exchangeOffers` を読み、`gestaloka exchange --offer <交換ID> --payment <支払い品のID>` で買う。
 

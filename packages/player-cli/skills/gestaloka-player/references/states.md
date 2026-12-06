@@ -88,6 +88,16 @@
 - 時刻の指定がなければ申請した時刻から、あれば `arrival.dueAt` から7日のうちにそろわなければ成立せず、通知が届く。応答の `arrival.expiresAt` と、`pendingStates` の `when`・`expiresAt` で確かめられる。
 - 記録にない関係・存在のIDや `$effect` を書くと `CONDITION_NOT_FOUND` で断られる。`premises` も一緒に指定できる。
 
+### 材料がそろうと成立する状態
+
+薪が4本集まったら焚き火が燃える、のように、品が集まったときに成立する状態は、`state` に `requirements` を付けて申請する。`requirements` には品の呼称と個数を `[{"label":"薪","count":4}]` のように8件まで書く。`waitMinutes`・`when` と同じ対象に指定でき、一緒に付けると、時刻・条件・材料がすべてそろった後に成立する。
+
+- 材料は、申請した場所にいる人なら誰でも出せる。居合わせた人は `search --kind surroundings` の `material.pendingStates` で予約のID（`reservationId`）と要件（`requirements` の `index`・`count`・`provided`）を読む。申請者は応答の `arrival.requirements` と本人検索の `pendingStates` でも読める。
+- 出すときは `provide` に予約のID、要件の番号、呼称の同じ品のID、個数を指定する。出せるのは本人の手持ち品か、その場で使える登録済みの保管先の品。`play --quote` で送ると、SPを使わずに今出せる数（`provision.maxCount`）と出せない理由が返る。手順は[テンプレート・設計図・クエスト](blueprints.md)の「材料を提供する」と同じ。
+- 出した品は成立まで取り置かれ、移動や交換に使えない。`withdraw --contribution <取り置きID>` で取り下げると、通常どおり使える。取り置きIDは provide の `requestId`。
+- 最後の品が出た時点でほかの契機もそろっていれば、その提供の応答の `settled` に成立が返る。そろっていなければ、そろった後の巡回で成立する。成立すると出された品は消費される。
+- 期日（時刻の指定がなければ申請した時刻）から7日のうちにそろわなければ成立せず、取り置きは解かれる。成立も、成立しなかったことも、申請者と品を出した人の notices に届く。
+
 ## 解除される条件
 
 GMやサーバーが付けた状態には、その状態が解除される条件が文で付く。本人検索や相手の検索の `material.states[].relation.release` で読める。ファンブルの状態は応答の `outcome.setting.fumble.release`、対抗行動で残る状態は `outcome.setting.ops` の `describe` の `release` でも読める。
