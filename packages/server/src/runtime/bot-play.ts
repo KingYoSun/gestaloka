@@ -212,6 +212,7 @@ import {
 } from "./needs.js";
 import { stateLifetimes } from "./state-lifetime.js";
 import {
+  addFounder,
   isHandoffOperation,
   itemOutcomeMessage,
   recordActionExperience,
@@ -10119,7 +10120,23 @@ export class BotPlay {
           db,
           world,
           context,
-          await this.#states(context, target, actor, canSee),
+          await this.#states(context, target, actor, canSee).then(
+            async (states) => {
+              // 記述が指す人物や場所には、読む時点の呼び名を添える（ADR-152）。
+              const nodes = await context.nodes(
+                states.flatMap(({ about }) => about.map((a) => a.target)),
+              );
+              return states.map((state) => ({
+                ...state,
+                about: state.about.map((edge) => {
+                  const node = nodes.get(edge.target);
+                  return node?.kind === "existence"
+                    ? { ...edge, targetName: node.text }
+                    : edge;
+                }),
+              }));
+            },
+          ),
           actor,
         ),
         ...(target === actor
@@ -16753,6 +16770,11 @@ export class BotPlay {
           ...(!wait && selfStatus ? { review: selfStatus } : {}),
         },
       );
+      const found = changes.nodes.find(
+        (node) => node.id === derivedId(`${input.requestId}:place`),
+      );
+      if (input.command === "explore" && found)
+        addFounder(changes, input.requestId, at, found, actor, "discoverer");
       // GMが対象に残した状態のすべてに、申請の由来と申請者の指定を引き継ぐ。
       for (const state of changes.edges) {
         const replaced = proposedStates.find(

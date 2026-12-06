@@ -191,6 +191,55 @@ export function recordActionExperience(
   return event;
 }
 
+// 探索で見つけた場所と設計図で建てた場所に、見つけた人・建てた人を記述で残し、本人の経験にもする（ADR-152）。
+export function addFounder(
+  changes: Change,
+  key: string,
+  at: number,
+  place: { id: string; text: string },
+  person: string,
+  role: "discoverer" | "builder",
+) {
+  const script = derivedId(`${key}:${role}`);
+  const period = { from: at };
+  changes.nodes.push({
+    id: script,
+    kind: "script",
+    text:
+      role === "discoverer"
+        ? "この場所を最初に見つけた人物"
+        : "この場所を建てた人物",
+  });
+  changes.edges.push(
+    {
+      id: derivedId(`${script}:content`),
+      kind: "status",
+      role: "content",
+      source: place.id,
+      target: script,
+      period,
+    },
+    {
+      id: derivedId(`${script}:about`),
+      kind: "status",
+      role: "about",
+      text: role,
+      source: script,
+      target: person,
+      period,
+    },
+  );
+  recordActionExperience(
+    changes,
+    key,
+    person,
+    at,
+    role === "discoverer"
+      ? `場所「${place.text}」を見つけた。`
+      : `設計図で場所「${place.text}」を建てた。`,
+  );
+}
+
 // 人物の間で渡した品と、判定の成功で成立した品を、確定した内容のまま本人の経験に残す。
 // 申請の根拠や売り込みの文は本人の申告なので、文に含めない。
 export async function recordItemExperience(
