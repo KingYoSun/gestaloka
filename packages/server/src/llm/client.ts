@@ -25,6 +25,7 @@ import {
   strictOutput,
   stablePrefix,
 } from "./prompt.js";
+import { prepareNpcTurn } from "../runtime/npc-input.js";
 import { derivedId } from "../world/model.js";
 import {
   assembleDiceResult,
@@ -1078,12 +1079,24 @@ export class LlmClient {
             : effortTarget !== target
               ? this.settingsFor(effortTarget).effort
               : selected.effort;
-    const wire = messages.map((message) =>
-      message.role === "assistant" &&
-      message.content.trimStart().startsWith("{")
-        ? { ...message, content: compactJsonWhitespace(message.content) }
-        : message,
-    );
+    // 送信時だけ短縮し、再送照合に使う元の入力と保存する応答は従来の形にする。
+    const npcInput =
+      role === "world-server-npc"
+        ? messages.find(
+            (message) =>
+              message.role === "user" && message[stablePrefix] !== undefined,
+          )
+        : undefined;
+    const npc = npcInput && prepareNpcTurn(npcInput);
+    const wire = messages.map((message) => {
+      if (npc && message === npcInput) return npc.message;
+      if (
+        message.role === "assistant" &&
+        message.content.trimStart().startsWith("{")
+      )
+        return { ...message, content: compactJsonWhitespace(message.content) };
+      return message;
+    });
     const dice =
       role === "world-creation-dice" ||
       role === "world-explore-dice" ||
@@ -1640,6 +1653,7 @@ export class LlmClient {
                 },
               };
             }
+            if (npc) completion.content = npc.resolve(completion.content);
             const usage = completion.usage;
             if (interrupted) {
               completion.formatError = JSON_WHITESPACE_ERROR;

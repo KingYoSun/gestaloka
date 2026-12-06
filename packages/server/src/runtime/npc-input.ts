@@ -1,0 +1,159 @@
+import { stablePrefix } from "../llm/prompt.js";
+import type { ChatMessage } from "../llm/client.js";
+import { stringifyNpcInput } from "./npc-history.js";
+
+type Value = null | boolean | number | string | Value[] | Fields;
+type Fields = { [key: string]: Value };
+const uuid =
+  /(?<![0-9a-f])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9a-f])/gi;
+const alias = /~u([0-9]+)~/g;
+const encode = JSON.stringify;
+const instructions =
+  '同じ入力内で {"$v":番号,"=":値} は値を登録し、{"$r":番号} はその値を指す。$cols は列名、$rows は列順に並べた各行。~u番号~ は末尾の inputIds の0始まりの番号。操作の参照には元のUUIDか対応する ~u番号~ を使う。';
+
+export function prepareNpcTurn(message: ChatMessage) {
+  const offset = message[stablePrefix]!;
+  const firstContact = /^"([0-9a-f-]{36})"/i.exec(
+    message.content.slice(offset),
+  )?.[1];
+  return npcTurnPrompt(
+    JSON.parse(message.content),
+    ["workSchema", "workRules", "commandSchema"],
+    firstContact,
+  );
+}
+
+function shareValues(fields: Fields, nextReference: () => number): Fields {
+  const interned = new Map<string, number>();
+  const entries: { value: Value; children: number[]; count: number }[] = [];
+  function index(value: Value): number {
+    const children =
+      value && typeof value === "object" ? Object.values(value).map(index) : [];
+    const key = encode(
+      Array.isArray(value)
+        ? [0, children]
+        : value && typeof value === "object"
+          ? [1, Object.keys(value), children]
+          : [2, value],
+    );
+    const known = interned.get(key);
+    if (known !== undefined) {
+      entries[known]!.count++;
+      return known;
+    }
+    const id = entries.length;
+    interned.set(key, id);
+    entries.push({ value, children, count: 1 });
+    return id;
+  }
+  const roots = Object.entries(fields).map(
+    ([key, value]) => [key, index(value)] as const,
+  );
+  const references = new Map<number, number>();
+  function write(id: number): Value {
+    const ref = references.get(id);
+    if (ref !== undefined) return { $r: ref };
+    const { value, children, count } = entries[id]!;
+    let packed = value;
+    if (Array.isArray(value)) {
+      const rows = children.map(write);
+      const first = rows[0];
+      packed = rows;
+      if (
+        rows.length > 1 &&
+        first &&
+        typeof first === "object" &&
+        !Array.isArray(first)
+      ) {
+        const columns = Object.keys(first);
+        if (
+          columns.length &&
+          columns.every((key) => !key.startsWith("$")) &&
+          rows.every(
+            (row) =>
+              row &&
+              typeof row === "object" &&
+              !Array.isArray(row) &&
+              Object.keys(row).join("\0") === columns.join("\0"),
+          )
+        ) {
+          const table = {
+            $cols: columns,
+            $rows: rows.map((row) => Object.values(row as Fields)),
+          };
+          if (encode(table).length < encode(rows).length) packed = table;
+        }
+      }
+    } else if (value && typeof value === "object") {
+      packed = Object.fromEntries(
+        Object.keys(value).map((key, i) => [key, write(children[i]!)]),
+      );
+    }
+    if (count < 2 || encode(packed).length <= 48) return packed;
+    const next = nextReference();
+    references.set(id, next);
+    return { $v: next, "=": packed };
+  }
+  return Object.fromEntries(roots.map(([key, id]) => [key, write(id)]));
+}
+
+export function npcTurnPrompt(
+  input: object,
+  fixedKeys: readonly string[],
+  firstContact?: string,
+) {
+  const raw = stringifyNpcInput(input);
+  const fields = JSON.parse(raw) as Fields;
+  const stable = Object.fromEntries(
+    fixedKeys.flatMap((key) =>
+      Object.hasOwn(fields, key) ? [[key, fields[key]!]] : [],
+    ),
+  );
+  const boundary = (prefix: string) => {
+    const contact = firstContact ? prefix.indexOf(encode(firstContact)) : -1;
+    return contact < 0 ? prefix.length - 1 : contact;
+  };
+  const plain = {
+    role: "user" as const,
+    content: raw,
+    [stablePrefix]: boundary(encode(stable)),
+  };
+  const original = { message: plain, resolve: (response: string) => response };
+  if (
+    /"(?:\$v|\$r|\$cols|\$rows|inputIds|inputEncoding)"\s*:|~u[0-9]+~/.test(raw)
+  )
+    return original;
+
+  // 共通部分の各項目は独立に読める形を保ち、参照は手番ごとの部分で共有する。
+  const rest = Object.fromEntries(
+    Object.entries(fields).filter(([key]) => !fixedKeys.includes(key)),
+  );
+  if (!Object.keys(stable).length || !Object.keys(rest).length) return original;
+  let index = 0;
+  const nextReference = () => index++;
+  const sharedPrefix = encode(
+    Object.assign(
+      {},
+      ...Object.entries(stable).map(([key, value]) =>
+        shareValues({ [key]: value }, nextReference),
+      ),
+    ),
+  );
+  const shared = encode(shareValues(rest, nextReference));
+  const counts = new Map<string, number>();
+  for (const [id] of shared.matchAll(uuid))
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  const ids = [...counts].filter(([, n]) => n >= 2).map(([id]) => id);
+  const aliases = new Map(ids.map((id, i) => [id, `~u${i}~`]));
+  const content =
+    sharedPrefix.slice(0, -1) +
+    `,"inputEncoding":${encode(instructions)},` +
+    shared.replace(uuid, (id) => aliases.get(id) ?? id).slice(1, -1) +
+    `${ids.length ? `,"inputIds":${encode(ids)}` : ""}}`;
+  if (content.length >= raw.length) return original;
+  return {
+    message: { ...plain, content, [stablePrefix]: boundary(sharedPrefix) },
+    resolve: (response: string) =>
+      response.replace(alias, (token, i: string) => ids[Number(i)] ?? token),
+  };
+}

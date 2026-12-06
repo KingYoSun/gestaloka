@@ -17,7 +17,8 @@ flowchart LR
     lanes --> run["担当NPCの一回の実行"]
     instantTurn -->|履歴から不成立のファンブルの状態候補を省く| instantModel["world-instant-npc の行動選択"]
     instantModel --> lower
-    run --> model["world-server-npc の判断"]
+    run --> pack["担当NPCの判断入力の重複を短く表す"]
+    pack --> model["world-server-npc の判断"]
     model --> local{"専用モデルの設定があるか"}
     local -->|ある| where{"接続先があるか"}
     where -->|ある| npcModel["ローカルの専用モデル"]
@@ -238,6 +239,8 @@ flowchart TD
 **モデルへ示す定義は、検証に使う定義より小さい。** 単独作業の接触候補を示すときは、最初の候補IDの直前までを入力キャッシュの対象にする。 `commandSchema`・`workSchema`・操作の引数・出現個体の選択肢からは、UUIDや日時の書式を表す正規表現を外し、書式の名前だけを残す。`commandSchema` からはサーバーが設定する `requestId` と、状態の成立の条件 `when`（式の定義で操作定義が約3割増えるため）と材料の必要数 `requirements` も外し（[ADR-144](adr/ADR-144-reserved-commits.md)）、外した項目だけが使っていた定義も載せない。応答は元の定義で検証するので、受け付ける形は変わらない。`commandSchema` には、その手番で必ず断られる操作を載せない。受領判断中は受領の返答と一度のコメントだけ、出現個体が同席していなければ `npc-action` なし、単独で用件を進める手番は `say` なし、コメント済みの手番は `comment` なし、出現個体を除く同席者がいなければ `offer-exchange` なしとする。[示す定義](../packages/server/src/runtime/npc-work.ts#L18)・[コマンドの絞り込み](../packages/server/src/runtime/bot-play.ts#L2849)
 
 `commandSchema` で完全に一致する引数などの定義は、同じスキーマ内の `$defs` に一度だけ載せる。各 `$ref` はその定義を指す。[操作定義の参照](../packages/server/src/runtime/npc-work.ts#L75)
+
+担当NPCの手番をモデルに送るときは、同じ値を参照で共有する。同じ列を持つ行は列名をまとめ、繰り返すUUIDには短い記号と対応表を付ける。送信前の入力は再送照合に用い、応答の短い記号はUUIDに戻してから操作と記帳を検証する。[入力の短縮](../packages/server/src/runtime/npc-input.ts)
 
 **単独で用件を進める手番は判断を絞る。** `communicate` は、`call_out` で呼び込んだ出現個体が同席するときだけ選べる。確定できるのは、選ばれたタスクの進捗（続行、待機、完了、取消、運営への相談、子タスクの作成）を `work.task` に添えた操作だけである。回復の用件では、進捗を省くとサーバーが続行として補い、帰る用件で手番を渡すだけなら1時間後の時刻待ちとして補う。ほかの用件で進捗のない応答、選ばれていないタスクを進める応答、条件のない待機、手番を渡すだけの続行（回復の用件でサーバーが補ったものを含む）は、読み取りの誤りとして選び直させる。[進捗の検査](../packages/server/src/runtime/bot-play.ts#L3471)
 
