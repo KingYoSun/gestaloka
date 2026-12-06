@@ -3686,6 +3686,15 @@ export class BotPlay {
             this.npcWork.orderProductionEvidence(claim, orders),
             this.npcWork.observations(claim, taskRows),
           ]);
+          // 材料の指定不足など規則で断られたものは除き、この手番で判定に失敗した申請。
+          const failed = recent.flatMap((step) =>
+            step.turn === guard.turnKey &&
+            !step.outcome.succeeded &&
+            typeof (step.result?.outcome as { roll?: unknown } | undefined)
+              ?.roll === "number"
+              ? [step.id]
+              : [],
+          );
           const orderFacts = orders.map((row) => ({
             id: row.id,
             customerId: row.counterpart_id,
@@ -3694,6 +3703,7 @@ export class BotPlay {
             confirmed: orderStatus(
               row,
               orderEvidence.get(row.order_record?.production?.requestId ?? ""),
+              failed,
             ),
             records: row.order_record,
           }));
@@ -3716,6 +3726,7 @@ export class BotPlay {
               nearby: nearby.material,
               rows: orders,
               requests: orderRequests,
+              failed,
             },
             belongings.items.flatMap((item) =>
               item.text?.truncated ? [item.id] : [],
@@ -3887,6 +3898,20 @@ export class BotPlay {
               self: self.material,
               items: belongings.items,
             });
+            if (
+              orderAction?.kind === "production" &&
+              failed.includes(
+                attributedBinding?.order_record?.production?.requestId ?? "",
+              )
+            )
+              throw new z.ZodError([
+                {
+                  code: "custom",
+                  path: ["args", "action"],
+                  message:
+                    "この注文の用意は、この手番の判定で失敗しています。作り直しは次の手番で選べます。今は改善の方法を考え、調べるか注文主に伝えてください",
+                },
+              ]);
             let binding = attributedBinding;
             let task = attributed;
             if (sharedRecovery && selected) {

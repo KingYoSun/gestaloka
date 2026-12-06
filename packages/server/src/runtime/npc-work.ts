@@ -196,6 +196,7 @@ const carried = z.object({
 export function orderStatus(
   row: NpcTaskRow,
   evidence?: OrderProductionEvidence,
+  failed: string[] = [],
 ) {
   const book = row.order_record!;
   const label = row.proof?.kind === "item" ? row.proof.label : row.purpose;
@@ -211,6 +212,8 @@ export function orderStatus(
     return `「${label}」は用意済みで、注文主の受領を待っています。`;
   if (book.receipt)
     return `「${label}」は用意済みですが、前回の引き渡しは成立しませんでした。`;
+  if (book.production?.outcome === "failed")
+    return `${orderProductionStatus(label, book.production, evidence)}${failed.includes(book.production.requestId) ? "この手番の判定で失敗したので、作り直しは次の手番で選べます。" : ""}延期や中止を持ちかける前に、判定の有利・不利（diceReasons・thresholdReasons）から、申請の内容を変える、技能を身につける、補助の品や消耗品を作る、場所を変えるといった改善を考えます。`;
   if (book.production)
     return orderProductionStatus(label, book.production, evidence);
   return `「${label}」は受注済みです。用意できた記録はまだありません。`;
@@ -327,6 +330,7 @@ export function npcOperations(
     self: unknown;
     nearby: unknown;
     requests: OrderRequest[];
+    failed: string[];
   },
   truncatedItems: string[] = [],
   alone = false,
@@ -463,7 +467,14 @@ export function npcOperations(
           },
         ],
       });
-    const unmade = open.filter((o) => !o.made);
+    // 同じ手番で判定に失敗した注文は、次の手番まで作り直しを選ばせない。
+    const unmade = open.filter(
+      (o) =>
+        !o.made &&
+        !orders!.failed.includes(
+          o.row.order_record?.production?.requestId ?? "",
+        ),
+    );
     if (orders && inventory && unmade.length)
       add(
         "prepare_item",
