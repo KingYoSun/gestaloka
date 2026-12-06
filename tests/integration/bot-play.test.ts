@@ -29114,6 +29114,120 @@ test("外部botが担当するNPCへの同行申請は本人の受領で決ま�
   expect(await ctx().marked(npc, "status", "companion")).toEqual([]);
 });
 
+test("同行NPCの持ち主は、離れていても範囲に関係なくNPCの状態・持ち物・保管先・技能を読める", async () => {
+  const { f, npc } = await companionFixture(),
+    [chest, state] = [randomUUID(), randomUUID()];
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    {
+      commitId: randomUUID(),
+      at: 0,
+      changes: {
+        nodes: [
+          { id: chest, kind: "existence", text: "木箱" },
+          { id: state, kind: "script", text: "背中に古い傷がある" },
+        ],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "status",
+            role: "content",
+            source: npc,
+            target: state,
+            period: { from: 0 },
+          },
+        ],
+        revisions: [],
+        endEdges: [],
+      },
+    },
+  );
+  await f.apply([
+    { type: "create", label: "古い鍵", holder: npc, basis: "検証" },
+    { type: "grant", person: npc, storage: chest, basis: "検証" },
+    { type: "create", label: "銀貨", count: 3, holder: chest, basis: "検証" },
+    { type: "learn", person: npc, text: "鍵開け", basis: "検証" },
+  ]);
+  const own = await readBelongings(f.store.context(f.graph), npc),
+    key = own.items[0]!.id,
+    skill = own.skills[0]!.id;
+  // NPC本人が自分だけに絞った物・状態・技能も、持ち主には見える。
+  for (const id of [key, state, skill]) await f.view(1, id, []);
+  await f.move(1, f.far);
+  const subject = async (i: number) =>
+    (
+      await f.send(i, {
+        command: "search",
+        query: { kind: "subject", targetId: npc },
+      })
+    ).material as { states: { node: { id: string } }[] };
+  const mine = await subject(0);
+  expect(mine.states.map((s) => s.node.id)).toContain(state);
+  expect(mine).toMatchObject({
+    belongings: {
+      items: [{ id: key, label: "古い鍵" }],
+      storages: [
+        { id: chest, label: "木箱", items: [{ label: "銀貨", count: 3 }] },
+      ],
+      skills: [{ id: skill, text: "鍵開け" }],
+      capacity: expect.any(Object),
+      skillCapacity: { usedSlots: 1 },
+    },
+  });
+  expect(mine).not.toHaveProperty("interpretations");
+  expect(mine).not.toHaveProperty("needs");
+  // 持ち主でない人物2が同じ場所で調べても、閲覧範囲の既定どおり出ない。
+  const others = async (i: number) => {
+    const material = await subject(i);
+    expect(material.states.map((s) => s.node.id)).not.toContain(state);
+    expect(material).not.toHaveProperty("belongings");
+  };
+  await others(2);
+  // 同行を終えると、持ち主にもほかの参加者と同じ範囲だけが出る。
+  await f.move(1, f.place);
+  await f.send(0, { command: "companion-dismiss", targetId: npc });
+  await others(0);
+});
+
+test("同行NPCの持ち主は、NPCの判定の上限の根拠と有利・不利の内訳も読める", async () => {
+  const { f, npc } = await companionFixture();
+  const basis = "広場からは小道の入口が植え込みに隠れて見えにくい。",
+    text = "広場の裏手から小道を探す";
+  f.calls.mockImplementation(async (id, _role, messages) =>
+    answer(id, {
+      thresholdBasis: basis,
+      successThrough: 3,
+      ops: exploredOps(messages),
+    }),
+  );
+  await giveTurn(f, 1);
+  await f.send(1, {
+    command: "explore",
+    text,
+    label: "裏手の小道",
+    fromId: f.place,
+    dependencies: [],
+  });
+  await f.send(1, { command: "end-turn" });
+  // NPCを担当するbotは根拠を公開していないが、持ち主には本人と同じく出る。
+  const entry = async () =>
+    (await f.status(0)).entries
+      .flatMap(({ payload }) => payload.entries ?? [])
+      .find((e: { input: string }) => e.input === text).result;
+  expect(await entry()).toMatchObject({
+    dice: [expect.stringContaining("成功は 3 以下")],
+    thresholdReasons: [expect.stringContaining(basis)],
+    diceReasons: [expect.stringContaining("成功上限 3")],
+  });
+  // 同行を終えると、出目だけに戻る。
+  await f.send(0, { command: "companion-dismiss", targetId: npc });
+  const after = await entry();
+  expect(after.dice).toHaveLength(1);
+  expect(after).not.toHaveProperty("thresholdReasons");
+  expect(after).not.toHaveProperty("diceReasons");
+});
+
 test("CLIのcompanionは操作ごとに対象と場所を送り、一覧を返す", async () => {
   const f = await fixture(),
     db = isolated.databases.postgres,
