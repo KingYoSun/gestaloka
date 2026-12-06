@@ -297,11 +297,11 @@ export async function planBelongings(
       continue;
     switch (op.type) {
       case "locate": {
-        const ids = [...new Set(op.aboutIds)];
         const direct =
-          op.directPlaceId ?? (ids.length === 1 ? ids[0] : undefined);
-        if (direct && !ids.includes(direct))
-          throw new BelongingRejected("直接の滞在先をaboutIdsに含めてください");
+          op.directPlaceId ??
+          (new Set(op.aboutIds).size === 1 ? op.aboutIds[0] : undefined);
+        // 直接の滞在先は、aboutIdsに書かれていなくても所在の参照に含める。
+        const ids = [...new Set([...op.aboutIds, ...(direct ? [direct] : [])])];
         // 所在の本文は、直接の滞在先が決まればその呼び名にする。移動の申請の文は使わない。
         const text = (direct && (await context.node(direct))?.text) || op.text;
         const { latest, last, active } = await context.locations(op.subjectId);
@@ -340,7 +340,7 @@ export async function planBelongings(
           text: "location",
           period: { from: at },
         });
-        for (const target of new Set(op.aboutIds))
+        for (const target of ids)
           change.edges.push({
             id: derivedId(`${node}:${target}`),
             kind: "status",

@@ -11840,6 +11840,11 @@ test("同じ地域の異なる直接滞在先では接触できず、直接の�
         },
       ],
     });
+  // 直接の滞在先だけを指定しても、所在の参照に含めて移動する。
+  await move(0, [], f.far);
+  expect(
+    (await f.send(0, { command: "search", query: { kind: "self" } })).material,
+  ).toMatchObject({ locations: [{ directPlaceId: f.far }] });
   await move(0, [area, f.place], f.place);
   await move(1, [area, f.far], f.far);
   await expect(
@@ -34147,6 +34152,35 @@ test.each([
       state: "ready",
       proof: { label: "留め具" },
       order_record: { acceptedAt: expect.any(String) },
+    });
+    // 引き受けた後に値下げを伝えるときは、元の依頼を指して受け直すと同じ注文の条件が書き換わる。
+    const acceptedAt = (await orders())[0]!.order_record!.acceptedAt;
+    await customer("留め具、少しまけてくれない？");
+    f.calls.mockImplementationOnce(async (id) =>
+      answer(id, {
+        operation: "accept_order",
+        args: {
+          text: "では一つ1ゲスタにします。",
+          orders: [
+            {
+              requestRef: fastener!.order_record!.request.ref,
+              itemLabel: "留め具",
+              terms: "一つ1ゲスタ",
+            },
+          ],
+        },
+      }),
+    );
+    await tick();
+    const revised = await orders();
+    expect(revised.filter((o) => o.purpose.startsWith("留め具"))).toHaveLength(
+      1,
+    );
+    expect(revised[0]).toMatchObject({
+      id: fastener!.id,
+      state: "ready",
+      terms: "一つ1ゲスタ",
+      order_record: { acceptedAt },
     });
     await customer("先に頼んだ名札は、受け取りまで済んでいたかな。");
     // 経過を答える手番の入力に、同じ注文主の済んだ注文と新しい注文の確定記録が並ぶ。

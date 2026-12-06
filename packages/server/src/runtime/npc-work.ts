@@ -410,18 +410,21 @@ export function npcOperations(
             },
           }),
         );
-      // 条件を示した注文は、新しい発言がなくても元の依頼を指して引き受けられる。
-      const quoted = orders.rows.flatMap(({ order_record: book }) =>
-        book && !book.acceptedAt ? [book.request] : [],
+      // 条件を示した注文と渡し終えていない注文は、新しい発言がなくても元の依頼を指して引き受け直せる。
+      const revisable = orders.rows.flatMap(({ order_record: book, state }) =>
+        book &&
+        (!book.acceptedAt || (state !== "completed" && state !== "cancelled"))
+          ? [book.request]
+          : [],
       );
       place(
         "accept",
         [
           ...new Map(
-            [...orders.requests, ...quoted].map((r) => [r.ref, r]),
+            [...orders.requests, ...revisable].map((r) => [r.ref, r]),
           ).values(),
         ],
-        "相手が注文した品を用意して後で本人に渡すと引き受ける。自分で作る品にも、仕入れて渡す品にも使う。受諾の返答と注文の記帳を同時に確定する。引き受ける注文が複数の相手や品に分かれていれば、ordersに一つずつ入れてまとめて引き受けられる。条件を尋ねる、断る場合はcommunicate。",
+        "相手が注文した品を用意して後で本人に渡すと引き受ける。自分で作る品にも、仕入れて渡す品にも使う。受諾の返答と注文の記帳を同時に確定する。引き受ける注文が複数の相手や品に分かれていれば、ordersに一つずつ入れてまとめて引き受けられる。引き受けた後に値段や納期などの条件を変えると伝えるときは、元の依頼を指して同じ品名で入れ直すと条件が書き換わる。条件を尋ねる、断る場合はcommunicate。",
         "相手と合意した材料、費用、仕上げ、受け渡しなどの条件",
         "相手に伝える本人の受諾の言葉",
       );
@@ -738,7 +741,7 @@ ${orderStatus(row)}`,
     } else if (!alone)
       add(
         "communicate",
-        "手元の情報で返事をする、尋ねる、断る、または身振りで伝える。品物を作る・仕入れると引き受ける返答はaccept_orderで記帳する。予告だけでは調べたことにならない。",
+        "手元の情報で返事をする、尋ねる、断る、または身振りで伝える。品物を作る・仕入れると引き受ける返答と、引き受けた注文の値段や納期を変える返答はaccept_orderで記帳する。予告だけでは調べたことにならない。",
         z.object({
           text: message,
           mode,
