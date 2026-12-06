@@ -173,7 +173,7 @@ export function attributeConversationAction(input: {
         ? { ...task, expectedVersion: binding.version }
         : undefined;
   }
-  if (taskId && (task?.action === "consult" || task?.action === "create")) {
+  if (taskId && task?.action === "create") {
     if (taskId === (explicit ?? binding)?.id) binding ??= explicit;
     else task = undefined;
   }

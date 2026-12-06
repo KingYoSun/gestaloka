@@ -171,7 +171,16 @@ type Decision = {
   passTo?: string | undefined;
   inspect?: NpcTask;
   reuseRead?: NpcRead;
-  offer?: z.infer<typeof ConversationOffer>;
+  // 代価のない申し出は、手持ちの品を相手へ渡すだけの受け渡しになる。
+  offer?: Pick<
+    z.infer<typeof ConversationOffer>,
+    "buyerId" | "itemLabel" | "count"
+  > &
+    Partial<z.infer<typeof ConversationOffer>> & {
+      personal?: boolean | undefined;
+    };
+  // 品書きに載せる品と代価（ADR-154）。
+  menu?: Omit<z.infer<typeof ConversationOffer>, "buyerId">;
   recipient?: string;
   reportReadId?: string;
   task?: z.infer<typeof NpcTaskChoice>;
@@ -344,7 +353,11 @@ export function npcOperations(
     storages: { id: string; label: string }[];
     places: { id: string; label: string }[];
   },
+  // 同席者がいないか、相手がこの場にいない用件の手番。reach は、この場にいなくても届けられる用件の相手（ADR-154）。
+  errand?: { reach: string[] },
 ) {
+  // 伝える・渡す・交換を申し出る相手。同席していない用件の相手にも、後で受け取れる申請として届く。
+  const partners = [...new Set([...buyers, ...(errand?.reach ?? [])])];
   const operations = new Map<
     string,
     {
@@ -520,14 +533,12 @@ export function npcOperations(
         ...(inventory?.items ?? []),
         ...(inventory?.storages ?? []).flatMap((s) => s.items),
       ].find((i) => i.id === o.made && (i.count ?? 1) >= (o.proof.count ?? 1));
-      return item && buyers.includes(o.proof.toId)
-        ? [{ ...o, item, from }]
-        : [];
+      return item ? [{ ...o, item, from }] : [];
     });
     if (finished.length)
       add(
         "handoff_order",
-        "用意できた注文の現物を本人に差し出し、受領判断を求める。",
+        "用意できた注文の現物を注文主に差し出し、受領判断を求める。注文主がこの場にいなくても差し出せ、注文主があとで受け取ると品が移る。",
         z.object({
           orderId: z.enum(finished.map((o) => o.row.id)),
           text: message.describe(
@@ -664,14 +675,50 @@ ${orderStatus(row)}`,
       );
     };
     if (!earlier) offerInspection();
-    if (buyers.length)
+    if (partners.length) {
       add(
         "offer_exchange",
-        "買い手とその場で合意した品と代価を申し出る。売るかどうかと値段は売り手の自分が決める。記録や控えで確かめられないことは、決める前に待つ理由にならない。棚や奥から取り出して渡す品も、取り出す前に申し出てよい。paymentLabelには買い手の手持ちの品の呼称を指定する。買い手に受領判断が届き、承認されると品が買い手へ、代価が自分へ移る。手持ちにない品はそのとき用意する。店に並べる在庫には保管先を指定する通常のofferを使う。",
-        ConversationOffer.extend({ buyerId: z.enum(buyers) }),
+        "買い手と合意した品と代価の交換を申し出る。売るかどうかと値段は売り手の自分が決める。記録や控えで確かめられないことは、決める前に待つ理由にならない。棚や奥から取り出して渡す品も、取り出す前に申し出てよい。paymentLabelには買い手の手持ちの品の呼称を指定する。買い手に受領判断が届き、承認されると品が買い手へ、代価が自分へ移る。買い手がこの場にいなくても申し出られ、買い手があとで承認すると移る。手持ちにない品はそのとき用意し、売れた条件は品書きに載って、ほかの人も会話なしで同じ条件で買える。店に並べる在庫には保管先を指定する通常のofferを使う。",
+        ConversationOffer.extend({
+          buyerId: z.enum(partners),
+          personal: z
+            .boolean()
+            .optional()
+            .describe("この相手だけの条件で売り、品書きに載せないときにtrue。"),
+        }),
         (offer) => ({
           offer,
           action: { command: "say", text: offer.itemLabel, mode: "nonverbal" },
+          endOnSuccess: true,
+        }),
+      );
+      add(
+        "hand_over",
+        "手元の品や代金を相手に渡す。見返りは求めない。相手に受領判断が届き、承認されると相手へ移る。相手がこの場にいなくても申請でき、相手があとで受け取ると移る。",
+        z.object({
+          to: z.enum(partners),
+          itemLabel: message.describe("渡す手持ちの品の呼称"),
+          count: z.int().positive(),
+        }),
+        ({ to, itemLabel, count }) => ({
+          offer: { buyerId: to, itemLabel, count },
+          action: { command: "say", text: itemLabel, mode: "nonverbal" },
+          endOnSuccess: true,
+        }),
+      );
+    }
+    if (errand?.reach.length)
+      add(
+        "tell",
+        "用件の相手に、伝える・尋ねる・答える。相手がこの場にいなくても届き、相手はあとで読んで返事ができる。会うのを待たずに使う。",
+        z.object({ to: z.enum(errand.reach), text: message }),
+        ({ to, text }) => ({
+          action: {
+            command: "memo",
+            text,
+            participants: [to],
+            dependencies: [],
+          },
           endOnSuccess: true,
         }),
       );
@@ -992,12 +1039,25 @@ ${orderStatus(row)}`,
         },
       );
     }
-    add(
-      "pass_turn",
-      "応じることや自分から行うことがなければ、無言で手番を渡す。",
-      z.object({}),
-      pass,
-    );
+    // 同席者がいないか、相手がこの場にいない用件の手番では、手番を渡すだけの選択肢を示さない。
+    if (!errand) {
+      add(
+        "list_menu",
+        "売る品を品書きに載せる。載せた品は、自分がこの場所にいる間、ほかの人が会話なしで買える。買われるたびに品が用意されて買い手へ、代価が自分へ移るので、手元に在庫がなくても載せられる。paymentLabelには、自分の手持ちにある代価の品の呼称を指定する。同じ呼称の品は新しい条件に置き換わる。載せた品書きはownOffersにあり、やめるときはworld_commandのwithdrawにそのidをapplicationIdとして指定する。",
+        ConversationOffer.omit({ buyerId: true }),
+        (menu) => ({
+          menu,
+          action: { command: "say", text: menu.itemLabel, mode: "nonverbal" },
+          endOnSuccess: false,
+        }),
+      );
+      add(
+        "pass_turn",
+        "応じることや自分から行うことがなければ、無言で手番を渡す。",
+        z.object({}),
+        pass,
+      );
+    }
     if (earlier) offerInspection();
   }
   if (truncatedItems.length)

@@ -11260,11 +11260,6 @@ export interface paths {
                             kind?: "work" | "procurement" | "consultation" | "instruction";
                             /** @enum {string} */
                             state?: "ready" | "waiting" | "completed" | "cancelled";
-                            /**
-                             * @description 人間の運営者の決定を待つ相談だけを返す
-                             * @enum {boolean}
-                             */
-                            humanDecisionPending?: true;
                             /** Format: uuid */
                             after?: string;
                             stepsBefore?: {
@@ -11303,30 +11298,12 @@ export interface paths {
                                 counterpartId?: string;
                                 /** Format: uuid */
                                 parentId?: string;
+                                /** @description 決めた時刻まで後回しにするときだけ指定する。相手に会うのを待つためには使わない。 */
                                 wait?: {
                                     /** @enum {string} */
                                     kind: "time";
                                     /** Format: date-time */
                                     at: string;
-                                } | {
-                                    /** @enum {string} */
-                                    kind: "contact";
-                                    /** Format: uuid */
-                                    id: string;
-                                } | {
-                                    /** @enum {string} */
-                                    kind: "receipt";
-                                    /** Format: uuid */
-                                    id: string;
-                                } | {
-                                    /** @enum {string} */
-                                    kind: "arrival";
-                                    /** Format: uuid */
-                                    id: string;
-                                } | {
-                                    /** @enum {string} */
-                                    kind: "manual";
-                                    reason: string;
                                 };
                             } | {
                                 /** @enum {string} */
@@ -11337,53 +11314,13 @@ export interface paths {
                                 note: string;
                                 /** @enum {string} */
                                 state: "ready" | "waiting" | "completed" | "cancelled";
+                                /** @description 決めた時刻まで後回しにするときだけ指定する。相手に会うのを待つためには使わない。 */
                                 wait?: {
                                     /** @enum {string} */
                                     kind: "time";
                                     /** Format: date-time */
                                     at: string;
-                                } | {
-                                    /** @enum {string} */
-                                    kind: "contact";
-                                    /** Format: uuid */
-                                    id: string;
-                                } | {
-                                    /** @enum {string} */
-                                    kind: "receipt";
-                                    /** Format: uuid */
-                                    id: string;
-                                } | {
-                                    /** @enum {string} */
-                                    kind: "arrival";
-                                    /** Format: uuid */
-                                    id: string;
-                                } | {
-                                    /** @enum {string} */
-                                    kind: "manual";
-                                    reason: string;
                                 };
-                                /** Format: uuid */
-                                managementRequestId?: string;
-                            } | {
-                                /** @enum {string} */
-                                action: "escalate";
-                                /** Format: uuid */
-                                taskId: string;
-                                expectedVersion: number;
-                                /** @description 人間の運営者に判断してほしい事項 */
-                                question: string;
-                            } | {
-                                /** @enum {string} */
-                                action: "answer";
-                                /** Format: uuid */
-                                taskId: string;
-                                expectedVersion: number;
-                                answer: string;
-                                /**
-                                 * Format: uuid
-                                 * @description 人間の判断待ちの相談では、決定を確認してその記録IDを指定する
-                                 */
-                                decisionId?: string;
                                 /** Format: uuid */
                                 managementRequestId?: string;
                             };
