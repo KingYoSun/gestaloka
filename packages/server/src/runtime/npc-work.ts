@@ -339,7 +339,11 @@ export function npcOperations(
     actorId: string;
     needs: { label: string; places: { id: string; name: string }[] }[];
   },
-  stowTo: { id: string; label: string }[] = [],
+  organize?: {
+    actorId: string;
+    storages: { id: string; label: string }[];
+    places: { id: string; label: string }[];
+  },
 ) {
   const operations = new Map<
     string,
@@ -502,10 +506,7 @@ export function npcOperations(
               v.materials,
               v.waitMinutes,
               // 手持ちが満杯なら、今いる場所の自分の保管先に作る。
-              inventory.capacity &&
-                inventory.capacity.usedSlots >= inventory.capacity.limitSlots
-                ? stowTo[0]?.id
-                : undefined,
+              organize?.storages[0]?.id,
             ),
           };
         },
@@ -900,44 +901,94 @@ ${orderStatus(row)}`,
         }),
       );
     const loose = inventory?.items ?? [];
-    if (stowTo.length && loose.length)
+    if (organize && loose.length) {
+      const destinations: string[] = [
+        ...organize.storages.map((p) => p.id),
+        ...organize.places.map((p) => p.id),
+        "consume",
+      ];
       add(
-        "stow_items",
-        `手持ちが持ち枠（belongings.capacity）の3分の2を超えている。手が満杯になると、作った品や受け取る品が手元に入らず、製作・取り出し・受け取りが断られる。今いる場所にある自分の保管先（${stowTo.map((s) => s.label).join("、")}）へ、すぐには使わない品を預けて手を空ける。保管先の品は、ここにいれば製作の材料にそのまま使える。`,
+        "organize_items",
+        "手持ちが持ち枠（belongings.capacity）の上限に達している。手が満杯のままだと、作った品・買う品・受け取る品が手元に入らず、製作・購入・受け取りが断られる。すぐには使わない品を手から離して空きを作る。品ごとに、自分の保管先へ預ける・今いる場所に置く・食べる、飲む、使い切るなどで消費する、のどれかを選ぶ。保管先の品は、そこにいれば製作の材料にそのまま使える。置いた品は自分の物でなくなる。",
         z.object({
-          storageId: z.enum(stowTo.map((s) => s.id) as [string, ...string[]]),
           items: z
             .array(
               z.object({
-                id: z.enum(loose.map((i) => i.id) as [string, ...string[]]),
+                label: z
+                  .enum([...new Set(loose.map((i) => i.label))] as [
+                    string,
+                    ...string[],
+                  ])
+                  .describe("手放す品の名前。同じ名前の品はまとめて選ぶ"),
                 count: z
                   .int()
                   .positive()
-                  .optional()
-                  .describe("個数のある品で一部だけ預けるときの数"),
+                  .describe(
+                    "手放す数。個数のある品は個数、同じ名前の品が複数あれば何点か",
+                  ),
+                to: z
+                  .enum(destinations as [string, ...string[]])
+                  .describe(
+                    [
+                      ...organize.storages.map(
+                        (p) => `${p.label}へ預けるならそのID`,
+                      ),
+                      ...organize.places.map(
+                        (p) => `${p.label}に置くならそのID`,
+                      ),
+                      "消費するならconsume",
+                    ].join("、"),
+                  ),
               }),
             )
             .min(1),
         }),
-        ({ storageId, items }) => ({
-          action: apply({
-            type: "direct",
-            text: `手持ちの品を${stowTo.find((s) => s.id === storageId)!.label}に預ける`,
-            operations: items.map(({ id, count }) => {
-              const held = loose.find((i) => i.id === id)!;
-              return {
-                type: "move" as const,
-                item: id,
-                from: orders!.actor,
-                to: storageId,
-                ...(held.count !== undefined && { count: count ?? held.count }),
-                basis: "手を空けるために預ける",
-              };
+        ({ items }) => {
+          // 同じ名前の品を行き先ごとに分けても、同じ品を二度手放さない。
+          const used = new Map<string, number>();
+          return {
+            action: apply({
+              type: "direct",
+              text: "手持ちの品を整理して手を空ける",
+              operations: items.flatMap(({ label, count, to }) => {
+                let rest = count;
+                return loose.flatMap(
+                  (
+                    held,
+                  ): Extract<
+                    WorldApplication,
+                    { type: "direct" }
+                  >["operations"] => {
+                    const left = (held.count ?? 1) - (used.get(held.id) ?? 0);
+                    if (held.label !== label || rest <= 0 || left <= 0)
+                      return [];
+                    const part = Math.min(rest, left);
+                    rest -= part;
+                    used.set(held.id, (used.get(held.id) ?? 0) + part);
+                    const counted = held.count !== undefined && { count: part };
+                    return to === "consume"
+                      ? [{ type: "consume" as const, id: held.id, ...counted }]
+                      : [
+                          {
+                            type: "move" as const,
+                            item: held.id,
+                            from: organize.actorId,
+                            to,
+                            ...counted,
+                            basis: organize.storages.some((p) => p.id === to)
+                              ? "手を空けるために預ける"
+                              : "手を空けるために置く",
+                          },
+                        ];
+                  },
+                );
+              }),
             }),
-          }),
-          endOnSuccess: false,
-        }),
+            endOnSuccess: false,
+          };
+        },
       );
+    }
     add(
       "pass_turn",
       "応じることや自分から行うことがなければ、無言で手番を渡す。",
