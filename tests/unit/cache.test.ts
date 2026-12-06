@@ -116,6 +116,8 @@ test("技能を追加しても以前の技能の境界を再利用でき、判�
     skillInput(length, partition).at(-1)!.content;
   const first = contents(28, true),
     appended = contents(29, true);
+  expect(skillInput(28, true)[0]!.content[0]?.cacheBoundary).toBe(true);
+  expect(first.filter(({ cacheBoundary }) => cacheBoundary)).toHaveLength(3);
   expect(appended.slice(0, 3)).toEqual(first.slice(0, 3));
   expect(first[2]?.cacheBoundary).toBe(true);
   expect(appended[2]?.cacheBoundary).toBe(true);
