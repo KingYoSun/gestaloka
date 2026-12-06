@@ -462,6 +462,8 @@ type Input = (
   observe?: ObservationApplication;
   recordObservationId?: string;
   checkStateDescription?: true;
+  // 成立した状態を、プロフィールの項目として記録する。
+  profile?: true;
   placeItem?: PlaceItemInput;
   seriesExchange?: SeriesExchange;
 };
@@ -1218,14 +1220,20 @@ const instantNpc = (npc: string | { name: string; description?: string }) =>
   typeof npc === "string" ? { name: npc, description: undefined } : npc;
 // 予約の成立の条件。申請者が書いた文と、GMが直した式（ADR-144）。
 type ReservedCondition = { text: string; expression: ConditionExpression };
-// 時刻に成立する予約の状態（status/contentの元と先の本文）。
+// 予約で成立する状態・プロフィールの項目・技能（関係の元と先の本文）。
 const reservedStates = (changes: Change) =>
   changes.edges.flatMap((edge) => {
     const node = changes.nodes.find((n) => n.id === edge.target);
-    return edge.kind === "status" &&
-      edge.role === "content" &&
-      node?.kind === "script"
-      ? [{ targetId: edge.source, text: node.text }]
+    const state = edge.kind === "status" && edge.role === "content";
+    // 状態にはkindを付けない。申請の由来のない状態は、プロフィールの項目。
+    const kind =
+      edge.role === "skill"
+        ? "skill"
+        : state && !edge.stateOrigin
+          ? "profile"
+          : undefined;
+    return (state || kind) && node?.kind === "script"
+      ? [{ targetId: edge.source, text: node.text, ...(kind && { kind }) }]
       : [];
   });
 // 成立の条件を待つ予約は、期日から7日で取りやめる（ADR-144）。
@@ -1262,13 +1270,19 @@ const pendingStateRows = (
       }),
     })),
   );
-// 時間をかける状態の申請で、判定に成功した状態を予約へ取り分ける。残りは申請時に確定する。
-function takeReservedStates(changes: Change, targets: readonly string[]) {
+// 時間をかける申請で、判定に成功した状態・技能と、それが置き換える関係（ends）の終了を予約へ取り分ける。
+// 残りは申請時に確定する。
+function takeReservedStates(
+  changes: Change,
+  targets: readonly string[],
+  ends: readonly string[],
+) {
   const states = changes.edges.filter(
     (edge) =>
-      edge.kind === "status" &&
-      edge.role === "content" &&
-      targets.includes(edge.source) &&
+      (edge.role === "skill" ||
+        (edge.kind === "status" &&
+          edge.role === "content" &&
+          targets.includes(edge.source))) &&
       changes.nodes.some((n) => n.id === edge.target && n.kind === "script"),
   );
   const scripts = new Set(states.map((edge) => edge.target));
@@ -1288,10 +1302,11 @@ function takeReservedStates(changes: Change, targets: readonly string[]) {
     nodes: changes.nodes.filter(moved),
     revisions: [],
     edges: changes.edges.filter(edgeMoved),
-    endEdges: [],
+    endEdges: changes.endEdges.filter((id) => ends.includes(id)),
   };
   changes.nodes = changes.nodes.filter((node) => !moved(node));
   changes.edges = changes.edges.filter((edge) => !edgeMoved(edge));
+  changes.endEdges = changes.endEdges.filter((id) => !ends.includes(id));
   return reserved;
 }
 const turnReturnMs = 600000;
@@ -1587,6 +1602,8 @@ type SavedDice = Omit<
 > & {
   ops?: SavedOp[] | undefined;
   observation?: string;
+  // 2回振った予約の出目。低い方を使う。
+  advantage?: readonly [number, number];
   count?: number | undefined;
   thresholdBasis?: string | undefined;
   fumble?:
@@ -2162,7 +2179,7 @@ function stateRelations(
 }
 const consumePrompt =
   'consumableは申請者が手に持つ物品である。この行動が成功したときに使い切る物品は{op:"end",id:物品のID}、個数が減る物品は{op:"revise",id:物品のID,count:減った後に残る個数}をopsに加える。個数のない物品やまるごと失う物品はendを使う。行動がその物品を減らさないなら加えない。';
-const waitPrompt = (subject: "物品" | "状態") =>
+const waitPrompt = (subject: "物品" | "状態" | "技能") =>
   `waitMinutesは申請者がこの作成にかける実時間（分）で、成功すると${subject}はその時間の後に成立する。その場にない物の取り寄せや手間のかかる製作のように、時間をかけるほど成立しやすい申請では、かける時間に応じて成功範囲を広げる。`;
 /** Bots select their own material; only completed public actions enter the chat. */
 export class BotPlay {
@@ -4194,13 +4211,14 @@ export class BotPlay {
               (taskStatements.length
                 ? "選択中の用件の次の作業に必要な条件や訂正を今回聞いたら、答える場合も調べる場合も、同じ応答の work.remember.heard に [{ref, text}] を添える。ref は taskStatements から選び、text には相手が示した条件を具体的に書く。引き継ぐ tasks.selected.heard の項目は表示順の番号（1から）を keep に入れ、訂正された項目は外す。挨拶、別件、既知の内容の復唱では追記しない。"
                 : ""),
-            // 状態の成立の条件（when）と材料（requirements）は担当NPCには渡さない（ADR-144）。
+            // 成立の条件（when）、材料（requirements）、プロフィールの指定は担当NPCには渡さない（ADR-144）。
             commandSchema: compactCommandSchema(
               promptSchema(commands, [
                 "requestId",
                 "expectedSp",
                 "when",
                 "requirements",
+                "profile",
               ]),
             ),
           };
@@ -8514,7 +8532,7 @@ export class BotPlay {
         );
       const text = reason
         ? `${reason}ため、${states}は成立しませんでした。${held.length ? "取り置いた品は解かれました。" : ""}`
-        : `${states}が成立しました。${held.length ? "提供された品は消費されました。" : ""}search で対象の状態を確かめられます`;
+        : `${states}が成立しました。${held.length ? "提供された品は消費されました。" : ""}search で確かめられます`;
       await this.applications.notice(
         db,
         row.world_id,
@@ -11504,6 +11522,7 @@ export class BotPlay {
       exploreFrom,
       waitMinutes,
       when,
+      advantage,
       splitMode,
       hasUnrolledChanges = false,
       referenced = [],
@@ -11521,6 +11540,8 @@ export class BotPlay {
       waitMinutes?: number | undefined;
       // 申請者が自然文で書いた成立の条件。GMが式に直す（ADR-144）。
       when?: string | undefined;
+      // 材料か60分以上の時間をかける予約は、2回振って低い方の出目を使う（ADR-144）。
+      advantage?: boolean;
       splitMode?: "update" | "create-batch" | undefined;
       hasUnrolledChanges?: boolean;
       referenced?: string[];
@@ -11787,14 +11808,21 @@ export class BotPlay {
       }
 
       const id = derivedId(`${keys[i]}:creation`);
+      const pair = advantage
+        ? ([rollDice(setting), rollDice(setting)] as const)
+        : undefined;
+      const rolled = {
+        setting: pair ? { ...setting, advantage: pair } : setting,
+        roll: pair ? Math.min(...pair) : rollDice(setting),
+      };
       const die = db
-        ? await this.#rollIn(db, id, setting)
+        ? await this.#rollIn(db, id, rolled.setting, undefined, rolled.roll)
         : ((
             await this.pool.query<{ setting: SavedDice; roll: number }>(
               "SELECT setting,roll FROM bot_dice WHERE id=$1 AND roll IS NOT NULL",
               [id],
             )
-          ).rows[0] ?? { setting, roll: rollDice(setting) });
+          ).rows[0] ?? rolled);
       const success = die.roll <= die.setting.successThrough;
       const performed = success && performedActions.get(i);
       return {
@@ -12433,6 +12461,14 @@ export class BotPlay {
           : creationDice;
       const decides =
         !explore && (!batch || splitMode === "update") && !waitMinutes;
+      // 予約で後から成立するもの。待ち時間と成立の条件の指示文に書く。
+      const reservedSubject = fresh.some((p) =>
+        p.changes.edges.some((e) => e.role === "skill"),
+      )
+        ? "技能"
+        : checkStateDescription || stateTargets
+          ? "状態"
+          : "物品";
       const named: string[] = [];
       let same: string | undefined;
       for (const group of groups.values()) {
@@ -12792,10 +12828,13 @@ export class BotPlay {
                       (batch
                         ? "proposalsの順に各案の判定結果を1件ずつ含む配列をsettingsに持つJSONオブジェクトを返す。"
                         : "") +
-                      (waitMinutes
-                        ? waitPrompt(checkStateDescription ? "状態" : "物品")
+                      (waitMinutes ? waitPrompt(reservedSubject) : "") +
+                      (when
+                        ? whenPrompt.replace("状態は", `${reservedSubject}は`) +
+                          (reservedSubject === "技能"
+                            ? "技能の申請は、条件が成り立った後に習得するものとして判定する。条件が指す品や状況は、成立の時点で本人にあるものとして扱い、今ないことを成功範囲を狭める根拠にしない。"
+                            : "")
                         : "") +
-                      (when ? whenPrompt : "") +
                       (storageReference !== undefined
                         ? `storageIds に指定された対象ごとに、標準的な家の${storageReference}枠を基準として、規模と用途に見合う保管枠を決める。対象ごとに、opsへ{op:'revise',id:保管先のID,limitSlots:正の整数}を加える。`
                         : "") +
@@ -13530,6 +13569,10 @@ export class BotPlay {
       if (die.fumble && die.setting.fumble)
         basis.push(
           `${heading}ファンブル上限 ${die.setting.fumble.through} の根拠：${contest?.fumble_basis ?? creation?.setting.fumble?.thresholdBasis ?? unrecorded}`,
+        );
+      if (creation?.setting.advantage)
+        messages.push(
+          `${heading}材料か60分以上の時間をかけた予約のため2回振り、出目 ${creation.setting.advantage.join(" と ")} の低い方を使いました`,
         );
       messages.push(
         ...factorMessages(label, factors, die.roll, die.setting.successThrough),
@@ -16530,12 +16573,15 @@ export class BotPlay {
     const wait = input.command === "update" ? input.waitMinutes : undefined;
     const when = input.command === "update" ? input.when : undefined;
     const needs = input.command === "update" ? input.requirements : undefined;
-    // 時間・条件・材料を待って成立する状態は、予約として確定する（ADR-144）。
+    // 時間・条件・材料を待って成立する状態と本人の技能は、予約として確定する（ADR-144）。
     const waitState =
       !!(wait || when || needs) &&
       input.command === "update" &&
-      !!input.checkStateDescription &&
-      !input.operations;
+      (input.operations
+        ? input.operations.every(
+            (op) => op.type === "learn" && op.person === actor,
+          )
+        : !!(input.checkStateDescription || input.treatmentTargetId));
     if (
       (wait || when || needs) &&
       (recipients.length ||
@@ -16549,7 +16595,7 @@ export class BotPlay {
     )
       reject(
         "WAIT_NOT_APPLICABLE",
-        "かける時間は、受領を必要としない物品のcreateだけの申請か、新しい状態の申請に指定してください。成立の条件と材料は、受領を必要としない新しい状態の申請だけに指定できます",
+        "かける時間は、受領を必要としない物品のcreateだけの申請か、状態・本人の技能の申請に指定してください。成立の条件と材料は、受領を必要としない状態・本人の技能の申請だけに指定できます",
       );
     const opposed =
       input.command === "oppose" &&
@@ -16741,6 +16787,7 @@ export class BotPlay {
                 input.command === "explore" ? input.fromId : undefined,
               waitMinutes: wait,
               when,
+              advantage: !!needs || (wait ?? 0) >= 60,
               recoverable:
                 input.command === "update" &&
                 !wait &&
@@ -16798,8 +16845,9 @@ export class BotPlay {
       const judged = dice.setting ?? dice;
       const given = judged.ops?.length;
       // 手当てで終える状態の期限。手当て後に残る状態は、その残りの半分までにする（ADR-147）。
-      const treatedUntil = input.treatmentTargetId
-        ? (await context.edge(changes.endEdges[0]!))?.period.until
+      const treatedId = input.treatmentTargetId && changes.endEdges[0]!;
+      const treatedUntil = treatedId
+        ? (await context.edge(treatedId))?.period.until
         : undefined;
       at = await this.#applyOps(
         world,
@@ -16850,6 +16898,11 @@ export class BotPlay {
           [input.requestId, outcome],
         );
       if (waitState) {
+        // 置き換える状態と元の技能は、新しい状態・技能が成立する時に終える。
+        const ends: string[] = [];
+        for (const id of changes.endEdges)
+          if (id === treatedId || (await context.edge(id))?.role === "skill")
+            ends.push(id);
         reservedState = takeReservedStates(
           changes,
           changes.edges.flatMap((edge) =>
@@ -16857,7 +16910,15 @@ export class BotPlay {
               ? [edge.source]
               : [],
           ),
+          ends,
         );
+        if (input.profile)
+          for (const edge of reservedState.edges)
+            if (edge.kind === "status" && edge.role === "content") {
+              delete edge.stateOrigin;
+              delete edge.text;
+              delete edge.period.until;
+            }
         // 成立の条件は、GMが直した式を申請時にグラフへ置き、関係が変わるたびに評価する。
         if (when)
           addStateCondition(
@@ -19150,6 +19211,9 @@ export class BotPlay {
           ...proposals[0]!,
           command: "update",
           waitMinutes: action.waitMinutes,
+          when: action.when,
+          requirements: action.requirements,
+          premises: action.premises,
         };
       return { ...common, command: "create-batch", proposals };
     }
@@ -19409,6 +19473,33 @@ export class BotPlay {
           `前提 ${premise} は続いている関係ではありません。状態・所持・所在の関係IDを指定してください`,
         );
     }
+    // プロフィールの項目は、予約でだけ足せる・置き換えられる。置き換えた項目はプロフィールのまま残す。
+    const replaced = action.stateId
+      ? await context.edge(action.stateId)
+      : undefined;
+    const profile =
+      action.profile || (!!replaced && !replaced.text && !replaced.stateOrigin);
+    if (profile && !(action.waitMinutes || action.when || action.requirements))
+      reject(
+        "PROFILE_RESERVATION_REQUIRED",
+        "プロフィールの項目を置き換えるには、waitMinutes・when・requirementsのどれかを付けて申請してください。項目を終えるだけなら operation:end を指定してください",
+      );
+    if (action.profile && targets[0] !== actor)
+      reject(
+        "PROFILE_NOT_APPLICABLE",
+        "プロフィールの項目は本人を対象に申請してください",
+      );
+    if (
+      action.profile &&
+      !replaced &&
+      (await this.#physicalStates(context, actor)).states.filter(
+        ({ relation }) => !relation.text && !relation.stateOrigin,
+      ).length >= 8
+    )
+      reject(
+        "PROFILE_LIMIT",
+        "プロフィールの項目は8件までです。stateIdで今ある項目を置き換えるか、operation:end で終えてから申請してください",
+      );
     await context.validate();
     // 対象ごとに状態案を作る。1人目の記録IDは対象が1人の申請と同じにする。
     const ids = targets.map((target, i) =>
@@ -19427,6 +19518,7 @@ export class BotPlay {
         premises: action.premises,
       }),
       ...(action.stateId && { treatmentTargetId: targets[0] }),
+      ...(profile && { profile: true as const }),
       ...(!action.stateId && !item && { checkStateDescription: true as const }),
       changes: {
         nodes: ids.map((id) => ({
@@ -22230,7 +22322,10 @@ export class BotPlay {
                         reserved ? null : JSON.stringify(operations),
                         reserved ? JSON.stringify(reserved) : null,
                         operations ? changeScope(operations) : null,
-                        input.premises ?? [],
+                        [
+                          ...(input.premises ?? []),
+                          ...(reserved?.endEdges ?? []),
+                        ],
                         reserved
                           ? ((await directPlaces(plan.context, actor))[0] ??
                             null)

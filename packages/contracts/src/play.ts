@@ -18,7 +18,7 @@ const instantNpcName = text.max(
 export const WaitMinutes = count
   .max(360, "時間指定は360分（6時間）までです")
   .describe(
-    "物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する",
+    "物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って良い方を使う",
   );
 // 予約した確定の前提。確定する時点で続いている必要のある関係（状態・所持・所在）のID（ADR-144）。
 export const Premises = z
@@ -276,14 +276,28 @@ export const WorldApplication = z.xor([
       type: z.literal("generate"),
       plans: z.array(Generation).nonempty().max(5),
       waitMinutes: WaitMinutes.optional(),
+      when: When.optional(),
+      requirements: MaterialRequirements.optional(),
+      premises: Premises.optional(),
     })
-    .refine(
-      (value) =>
-        value.waitMinutes === undefined ||
+    .refine((value) => {
+      const kinds = new Set(
+        value.plans.flatMap(planOperations).map((op) => op.type),
+      );
+      const reserved =
+        value.waitMinutes !== undefined || !!value.when || !!value.requirements;
+      // 後から成立させられるのは、物品の製作（時間だけ）か、技能の習得・発展（時間・条件・材料）の1案。
+      return (
+        (!reserved && !value.premises) ||
         (value.plans.length === 1 &&
-          planOperations(value.plans[0]!).every((op) => op.type === "create")),
-      "時間指定には物品の製作案を1件指定してください",
-    ),
+          kinds.size === 1 &&
+          (kinds.has("learn") ||
+            (kinds.has("create") &&
+              !value.when &&
+              !value.requirements &&
+              !value.premises)))
+      );
+    }, "waitMinutesは物品の製作か技能の習得の1案に、when・requirements・premisesは技能の習得の1案に指定してください"),
   z.strictObject({
     type: z.literal("generate"),
     placeItem: PlaceItemReference,
@@ -333,6 +347,12 @@ export const WorldApplication = z.xor([
       when: When.optional(),
       requirements: MaterialRequirements.optional(),
       premises: Premises.optional(),
+      profile: z
+        .literal(true)
+        .optional()
+        .describe(
+          "成立した状態を本人のプロフィールの項目として記録する。対象は本人だけで、waitMinutes・when・requirementsのどれかを付けた申請に指定する。stateIdにプロフィールの項目を指定した置き換えは、指定しなくてもプロフィールとして記録する。1人8件まで",
+        ),
     })
     .refine(
       (value) =>
@@ -345,8 +365,20 @@ export const WorldApplication = z.xor([
         (value.waitMinutes === undefined &&
           !value.when &&
           !value.requirements) ||
-        !(value.stateId || value.attachedItemId || value.feature),
-      "後から成立する状態は、置き換え・付着・乗り物ではない新しい状態に指定してください",
+        !(value.attachedItemId || value.feature),
+      "後から成立する状態は、付着・乗り物ではない状態に指定してください",
+    )
+    .refine(
+      (value) =>
+        !value.profile ||
+        ((value.waitMinutes !== undefined ||
+          !!value.when ||
+          !!value.requirements) &&
+          typeof value.targetId === "string" &&
+          !value.minutes &&
+          !value.affectsMovement &&
+          !value.commandRestrictions),
+      "プロフィールの項目は、本人を対象に、waitMinutes・when・requirementsのどれかを付けて申請してください。minutes・affectsMovement・commandRestrictionsは指定できません",
     )
     .refine(
       (value) =>
