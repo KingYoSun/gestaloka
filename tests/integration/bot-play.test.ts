@@ -5441,7 +5441,7 @@ test("別の受け渡しで元の束が減っても、残数が足りれば時�
   expect(await f.accept(applicationId, requestId)).toMatchObject({
     state: "accepted",
     commitId: applicationId,
-    items: [{ itemId: f.source, count: 200 }],
+    items: [{ itemId: f.target, count: 200 }],
   });
   expect(await f.accept(applicationId, requestId)).toMatchObject({
     state: "accepted",
@@ -9305,6 +9305,69 @@ test("作った物品は持つ人物の物になり、渡すと受け取った�
     entries.find(({ input }: { input: string }) => input === "二つの物を拾う")
       ?.result,
   ).toMatchObject({ items: created.items });
+});
+
+test("受け渡しの記録は、受け取った人物が実際に持つ物品のIDを示す", async () => {
+  const f = await fixture(),
+    a = f.actors[0]!,
+    b = f.actors[1]!;
+  await f.send(1, { command: "contact", targetId: a });
+  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  const update = (text: string, operations: unknown[]) =>
+    f.send(0, { command: "update", text, operations, dependencies: [] });
+  const made = await update("鹿の死体を3頭運び込む", [
+    { type: "create", label: "鹿の死体", count: 3, holder: a, basis: "狩り" },
+  ]);
+  const source = (made.items as { itemId: string }[])[0]!.itemId;
+  const move = {
+    type: "move",
+    item: source,
+    count: 1,
+    from: a,
+    to: b,
+    basis: "渡す",
+  };
+  // 受け取る側がまだ持っていないときに、期限付きの受領依頼を出しておく。
+  const deferred = await f.send(0, {
+    command: "update",
+    text: "鹿の死体を1頭預ける",
+    operations: [move],
+    dependencies: [],
+    deferredUntil: new Date(Date.now() + 60_000).toISOString(),
+  });
+  const give = async () => {
+    const given = await update("鹿の死体を1頭渡す", [move]);
+    const received = await f.send(1, {
+      command: "receive",
+      applicationId: given.applicationId,
+      accept: true,
+    });
+    const [item] = received.items as { itemId: string }[];
+    expect(item).toMatchObject({ holding: { fromId: a, toId: b } });
+    return item!.itemId;
+  };
+  const context = () => f.store.context(f.graph);
+  // 個数を指定して渡すと、受け取った側には別の物品ができ、元の物品は渡した側に残る。
+  const first = await give();
+  expect(first).not.toBe(source);
+  expect((await context().holding(source))?.source).toBe(a);
+  expect((await context().holding(first))?.source).toBe(b);
+  // 受け取った側の同じ物品へ合わさるときも、記録は合わさった先を示す。
+  expect(await give()).toBe(first);
+  expect((await context().holding(first))?.source).toBe(b);
+  expect(await context().node(first)).toMatchObject({ count: 2 });
+  // 期限付きの受領依頼は、申請時ではなく確定したときの行き先を示す。
+  expect(
+    await f.send(1, {
+      command: "receive",
+      applicationId: deferred.applicationId,
+      accept: true,
+    }),
+  ).toMatchObject({
+    state: "accepted",
+    items: [{ itemId: first, holding: { fromId: a, toId: b } }],
+  });
+  expect(await context().node(first)).toMatchObject({ count: 3 });
 });
 
 test.each(["accepted", "rejected", "expired"] as const)(
@@ -17132,6 +17195,8 @@ test("出現個体は同席者の品を買い取り、同席者からの対面�
 
   // 売り手からの対面売買の申請は、個体が受領を判断する。
   const [wood] = (await items(group)).filter((item) => item.label === "木札");
+  // 個体が持つ同じ品に合わさるので、申請の品はその物品を示す。
+  const [bowl] = bought.filter((item) => item.label === "スープ煮");
   // 個体が払う品のIDは、周囲の検索で読める。
   expect(JSON.stringify(await f.send(0, search))).toContain(wood!.id);
   const sell = (requestId: string) => ({
@@ -17177,7 +17242,7 @@ test("出現個体は同席者の品を買い取り、同席者からの対面�
     });
     expect(application.items).toContainEqual(
       expect.objectContaining({
-        itemId: soup,
+        itemId: bowl!.id,
         holding: { fromId: seller, toId: group },
       }),
     );
@@ -25875,9 +25940,13 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
       (item) => item.count,
     );
   // 一部だけ拾うと残りはその場に残り、後から残りを拾うと手持ちの同じ物品に足される。
-  expect((await pick(1)).items).toMatchObject([{ itemId: stone.id, count: 1 }]);
+  // 記録は、拾った人物が持つ物品を示す。
+  const first = (await pick(1)).items;
   expect(await carried()).toEqual([1]);
-  expect((await pick(5)).items).toMatchObject([{ itemId: stone.id }]);
+  const [held] = (await readBelongings(f.store.context(f.graph), f.actors[2]!))
+    .items;
+  expect(first).toMatchObject([{ itemId: held!.id, count: 1 }]);
+  expect((await pick(5)).items).toMatchObject([{ itemId: held!.id }]);
   expect(await carried()).toEqual([6]);
   expect(
     (await readBelongings(f.store.context(f.graph), f.actors[2]!)).items[0],
