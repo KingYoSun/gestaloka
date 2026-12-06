@@ -33295,6 +33295,7 @@ test("単独で用件を進めるNPCのメモが断られたら、伝えたと�
         action: "instruct",
         purpose: "預かり金を確かめる",
         completion: "相手と金額を確かめる",
+        counterpartId: f.peer,
       },
     },
     { players: access.players },
@@ -33302,6 +33303,10 @@ test("単独で用件を進めるNPCのメモが断られたら、伝えたと�
   await access.botPlay.tickNpcs(f.world);
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
     const { tasks } = JSON.parse(String(messages[1]!.content));
+    // 同席していない相手も、用件が指すIDと名前を結べる。
+    expect(tasks.names).toEqual([
+      { id: f.peer, name: expect.stringMatching(/.+/) },
+    ]);
     return answer(id, {
       operation: "world_command",
       args: {
@@ -33343,7 +33348,7 @@ test("単独で用件を進めるNPCのメモが断られたら、伝えたと�
     evidence: {
       command: "end-turn",
       note: expect.stringMatching(
-        /^操作はREMOTE_RECEIVINGで断られ、成立していません：受領者.+が同じセッションにいません/,
+        /^操作はREMOTE_RECEIVINGで断られ、成立していません：受領者.+が同じセッションにいません。.+deferredUntil を付けた申請で、相手が後で受け取れます/,
       ),
     },
   });

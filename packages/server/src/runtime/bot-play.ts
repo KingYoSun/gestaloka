@@ -4105,6 +4105,29 @@ export class BotPlay {
           };
           const recall = z.strictObject({ recall: NpcMemoryQuery });
           const workContext = await this.npcWork.context(claim, selected);
+          // 用件が指す相手は同席していなくても、IDと名前を結べるようにする。
+          const taskRefs = [
+            workContext.selected,
+            ...workContext.items,
+            ...subjects.matches.map(({ row }) => ({
+              counterpartId: row.counterpart_id,
+              wait: row.wait,
+              proof: row.proof,
+            })),
+          ].flatMap((task) =>
+            task
+              ? [
+                  task.counterpartId,
+                  task.wait && "id" in task.wait ? task.wait.id : null,
+                  task.proof?.toId,
+                ].filter((id) => id != null)
+              : [],
+          );
+          const taskNames = [
+            ...(await this.store.context(world.id).nodes(taskRefs)).values(),
+          ].flatMap(({ id, text }) =>
+            id === actor_id ? [] : [{ id, name: text }],
+          );
           const memoryContext = await this.npcWork.memory(
             this.pool,
             claim,
@@ -4273,6 +4296,7 @@ export class BotPlay {
                 memos: promptMemos.length ? promptMemos : undefined,
                 guidelines: claim.guidelines,
                 tasks: {
+                  ...(taskNames.length && { names: taskNames }),
                   ...workContext,
                   ...(subjects.matches.length && {
                     candidates: subjects.matches.map(
@@ -16351,7 +16375,11 @@ export class BotPlay {
         if (!deadline && !session?.data.members.some((m) => m.actorId === id))
           reject(
             "REMOTE_RECEIVING",
-            `受領者${await named(id)}が同じセッションにいません。contactで合流してから申請してください`,
+            `受領者${await named(id)}が同じセッションにいません。contactで合流してから申請してください${
+              input.command === "memo" || input.command === "update"
+                ? "。合流しないなら、deferredUntil を付けた申請で、相手が後で受け取れます"
+                : ""
+            }`,
           );
       }
       const unowned = [...parties].filter(
