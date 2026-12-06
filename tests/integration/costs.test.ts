@@ -998,7 +998,7 @@ test("OpenAIの30分・12時間書込を重複せず精算し、旧応答の料�
   expect(JSON.stringify(row)).not.toContain("private-key");
 });
 
-test("ダイスの所持品を圧縮し、同じ技能だけをキャッシュに書き込む", async () => {
+test("ダイスの所持品を圧縮し、作成の共通指示と技能をキャッシュに書き込む", async () => {
   const pool = isolated.databases.postgres;
   const transport = vi.fn<typeof fetch>().mockImplementation(async () =>
     Response.json({
@@ -1116,9 +1116,9 @@ test("ダイスの所持品を圧縮し、同じ技能だけをキャッシュ�
     { ...skills[0], text: skills[0]!.text + "変更" },
   ]);
   expect(prefix.prompt_cache_breakpoint).toEqual({ mode: "explicit" });
-  expect(original.input[0].content[0]).not.toHaveProperty(
-    "prompt_cache_breakpoint",
-  );
+  expect(original.input[0].content[0].prompt_cache_breakpoint).toEqual({
+    mode: "explicit",
+  });
   expect(JSON.parse(prefix.text + "]}")).toEqual({
     premise: "世界の前提",
     actor: "actor",
