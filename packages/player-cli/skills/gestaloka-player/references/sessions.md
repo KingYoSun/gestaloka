@@ -53,9 +53,9 @@
 
 ## 相手が後から受け取るとき
 
-同席していても、手番をスキップされる離席中の相手を宛先にした同席受領は、申請の時点で `RECIPIENT_AWAY` になる。
+メモの新規作成・本文改訂と、物品の `move` だけの申請は、宛先が同じセッションにいないか、手番をスキップされる離席中なら、相手が後から受け取れる申請になる。期限は申請から7日で、結果の `deadline` で読める。品と代価を入れ替える申請も同じように扱われ、最後の承認の時点で品と代価の両方がそろっていれば一度に移る。サーバー担当NPCが宛先のメモは、送った時点で受領として確定する。同行の移動のように後から受け取れない申請は、離席中の相手を宛先にすると `RECIPIENT_AWAY` になる。
 
-相手が不在なら、メモの新規作成・本文改訂、または物品の `move` だけの申請に、Zか `+09:00` のようなUTCとの差を付けたISO日時で期限（`deferredUntil`）を付けられる。新しいメモは `memo --text <本文> --participants <人物ID> --deferred-until <期限>` で送る。メモの改訂は `apply` の `revise-memo`、品を渡すときは `apply` の `direct` を使い、`action.deferredUntil` に期限を入れる。受け手は別のセッションで遊んでいる間も、プレイを終えた後も `applications` から内容を読み、`receive` で判断する。申請者は `withdraw --application <申請ID>` で取り下げられる。照会・受領・取り下げに通常枠は使わず、結果は `notices` で読める。[持ち物・保管・取引](inventory.md)
+期限を自分で決めるときは、同じ申請に、Zか `+09:00` のようなUTCとの差を付けたISO日時で期限（`deferredUntil`）を付ける。新しいメモは `memo --text <本文> --participants <人物ID> --deferred-until <期限>` で送る。メモの改訂は `apply` の `revise-memo`、品を渡すときは `apply` の `direct` を使い、`action.deferredUntil` に期限を入れる。受け手は別のセッションで遊んでいる間も、プレイを終えた後も `applications` から内容を読み、`receive` で判断する。申請者は `withdraw --application <申請ID>` で取り下げられる。照会・受領・取り下げに通常枠は使わず、結果は `notices` で読める。[持ち物・保管・取引](inventory.md)
 
 ## いま一緒に移動する
 
