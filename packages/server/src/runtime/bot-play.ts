@@ -10213,10 +10213,10 @@ export class BotPlay {
           "現在の技能は本人検索（search --kind self）から個別に参照してください",
         );
       const aboard = target === actor ? await ride(context, actor) : undefined;
-      const companion =
-        target === actor
-          ? await this.companions.of(db, world, actor)
-          : undefined;
+      const companion = await this.companions.of(db, world, target);
+      // 同行NPCの持ち主は、そのNPCの状態・持ち物・保管先・技能を、範囲の設定に関係なく本人と同じく読む（ADR-153）。
+      const owner = target !== actor && companion?.actor_id === actor,
+        reader = owner ? undefined : actor;
       const canSee = await this.#canSee(
         db,
         world,
@@ -10226,6 +10226,7 @@ export class BotPlay {
       );
       const accessible =
         target === actor ||
+        owner ||
         (canSee &&
           ((await this.#heldItemInReach(context, actor, target, db)) ||
             (await this.#nearby(context, actor, world, db)).has(target))) ||
@@ -10271,7 +10272,7 @@ export class BotPlay {
           db,
           world,
           context,
-          await this.#states(context, target, actor, canSee).then(
+          await this.#states(context, target, reader, canSee).then(
             async (states) => {
               // 記述が指す人物や場所には、読む時点の呼び名を添える（ADR-152）。
               const nodes = await context.nodes(
@@ -10323,26 +10324,28 @@ export class BotPlay {
                   })),
               ),
             }
-          : // ほかの参加者には、読める範囲の保管先の中身(呼称と個数)と技能の本文だけを返す。手にしている物はsurroundingsのheldに出る。
-            await readBelongings(context, target, at, actor).then(
-              ({ storages, skills }) =>
-                storages.length || skills.length
-                  ? {
-                      belongings: {
-                        storages: storages.map(({ id, label, items }) => ({
-                          id,
-                          label,
-                          items: items.map(({ id, label, count }) => ({
+          : owner
+            ? { belongings: await readBelongings(context, target) }
+            : // ほかの参加者には、読める範囲の保管先の中身(呼称と個数)と技能の本文だけを返す。手にしている物はsurroundingsのheldに出る。
+              await readBelongings(context, target, at, actor).then(
+                ({ storages, skills }) =>
+                  storages.length || skills.length
+                    ? {
+                        belongings: {
+                          storages: storages.map(({ id, label, items }) => ({
                             id,
                             label,
-                            ...(count ? { count } : {}),
+                            items: items.map(({ id, label, count }) => ({
+                              id,
+                              label,
+                              ...(count ? { count } : {}),
+                            })),
                           })),
-                        })),
-                        skills: skills.map(({ id, text }) => ({ id, text })),
-                      },
-                    }
-                  : {},
-            )),
+                          skills: skills.map(({ id, text }) => ({ id, text })),
+                        },
+                      }
+                    : {},
+              )),
       };
     }
     const visible = await playerMaterial(
