@@ -32,6 +32,8 @@ async function conditionText(
     );
     return parts.join(all ? "、かつ" : "、または");
   }
+  if ("not" in expression)
+    return "「" + (await conditionText(expression.not, reader)) + "」ではない";
   if ("eq" in expression) {
     const located = expression.eq.filter((v) => v.endsWith(".directPlaceId"));
     const who = await Promise.all(located.map((v) => person(v.split(".")[0])));
@@ -43,6 +45,13 @@ async function conditionText(
   const edge =
     (expression.id && (await reader.edge(expression.id))) || expression;
   if (edge.kind === "effect") return "この状態を起こした作用が続いている";
+  // 呼称で指す相手は、まだ記録にないことがある。
+  if ("named" in edge && edge.named) {
+    const anchor = await person(edge.source ?? edge.target);
+    return edge.kind === "has" && edge.source
+      ? anchor + "が「" + edge.named + "」と呼べる物を持っている"
+      : anchor + "に「" + edge.named + "」を含む記録がある";
+  }
   const target = edge.target ? await reader.node(edge.target) : undefined;
   const readable =
     !!edge.source &&

@@ -43,6 +43,18 @@
           {
             "type": "object",
             "properties": {
+              "not": {
+                "$ref": "#/components/schemas/WorldConditionExpressionInput"
+              }
+            },
+            "required": [
+              "not"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
               "eq": {
                 "type": "array",
                 "items": {
@@ -160,6 +172,10 @@
               },
               "text": {
                 "type": "string"
+              },
+              "named": {
+                "type": "string",
+                "minLength": 1
               }
             },
             "additionalProperties": false
@@ -203,6 +219,18 @@
           {
             "type": "object",
             "properties": {
+              "not": {
+                "$ref": "#/components/schemas/WorldConditionExpression"
+              }
+            },
+            "required": [
+              "not"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
               "eq": {
                 "type": "array",
                 "items": {
@@ -320,6 +348,10 @@
               },
               "text": {
                 "type": "string"
+              },
+              "named": {
+                "type": "string",
+                "minLength": 1
               }
             },
             "additionalProperties": false
@@ -10246,11 +10278,9 @@
                                 "description": "物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する"
                               },
                               "when": {
-                                "allOf": [
-                                  {
-                                    "$ref": "#/components/schemas/WorldConditionExpressionInput"
-                                  }
-                                ]
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる"
                               },
                               "requirements": {
                                 "minItems": 1,
@@ -15056,11 +15086,9 @@
                                 "description": "物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する"
                               },
                               "when": {
-                                "allOf": [
-                                  {
-                                    "$ref": "#/components/schemas/WorldConditionExpressionInput"
-                                  }
-                                ]
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる"
                               },
                               "requirements": {
                                 "minItems": 1,
