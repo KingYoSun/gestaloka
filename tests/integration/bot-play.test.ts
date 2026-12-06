@@ -6630,7 +6630,7 @@ test("867 受領が決着した申請を元の要求IDで照会・再送して�
   }
 }, 90000);
 
-test("遠隔受領は即時拒否し、同席者の承認・退出・無応答で原子的に確定またはfailedとなる", async () => {
+test("同席していない相手への受け渡しは後で受け取れる申請になり、同席者の承認・退出・無応答で原子的に確定またはfailedとなる", async () => {
   const f = await fixture();
   const seed = async () => {
     const item = randomUUID();
@@ -6667,11 +6667,20 @@ test("遠隔受領は即時拒否し、同席者の承認・退出・無応答�
       ],
       dependencies: [],
     });
-  const remote = await seed();
-  await expect(give(remote, f.actors[2]!)).rejects.toMatchObject({
-    code: "REMOTE_RECEIVING",
-  });
+  const later = await give(await seed(), f.actors[2]!);
+  expect(later).toMatchObject({ state: "pending" });
+  expect(new Date(later.deadline as string).getTime()).toBeGreaterThan(
+    Date.now() + 6 * 86_400_000,
+  );
+  expect(
+    await f.send(2, {
+      command: "receive",
+      applicationId: later.applicationId,
+      accept: true,
+    }),
+  ).toMatchObject({ state: "accepted" });
   expect(f.calls).not.toHaveBeenCalled();
+  const remote = await seed();
   await f.send(1, { command: "contact", targetId: f.actors[0] });
   const accepted = await give(remote, f.actors[1]!);
   await f.send(1, {
@@ -6710,7 +6719,7 @@ test("遠隔受領は即時拒否し、同席者の承認・退出・無応答�
   expect(f.calls).not.toHaveBeenCalled();
 });
 
-test("離席中の同席者を宛先にした同席受領は申請時に断り、戻れば受け付ける", async () => {
+test("離席中の同席者への受け渡しは後で受け取れる申請になり、戻った相手が受け取る", async () => {
   const f = await fixture();
   const item = randomUUID();
   await f.store.commit(
@@ -6754,12 +6763,20 @@ test("離席中の同席者を宛先にした同席受領は申請時に断り�
   const ready = (active: boolean) =>
     access.waiting(f.people[1]!.id, f.world, f.actors[1], undefined, active);
   await ready(false);
-  const away = give();
-  await expect(away).rejects.toMatchObject({ code: "RECIPIENT_AWAY" });
-  await expect(away).rejects.toThrow(`人物1（${f.actors[1]}）は離席中`);
+  const away = await give();
+  expect(away).toMatchObject({
+    state: "pending",
+    message: "相手があとで受け取れる受領依頼として送りました",
+  });
   expect((await f.status(0)).receiving).toBeNull();
   await ready(true);
-  expect(await give()).toMatchObject({ state: "receiving" });
+  expect(
+    await f.send(1, {
+      command: "receive",
+      applicationId: away.applicationId,
+      accept: true,
+    }),
+  ).toMatchObject({ state: "accepted" });
   expect(f.calls).not.toHaveBeenCalled();
 });
 
@@ -8143,9 +8160,14 @@ test("メモノードは自由な本文で作成し、共有と更新に関係�
   expect(
     await f.store.context(f.graph).node(declined.memoId as string),
   ).toBeUndefined();
-  await expect(
-    f.send(0, { ...request, participants: [f.actors[2]] }),
-  ).rejects.toMatchObject({ code: "REMOTE_RECEIVING" });
+  // 同席していない相手へのメモは、相手が後で受け取れる申請になる。
+  const later = await f.send(0, { ...request, participants: [f.actors[2]] });
+  expect(later).toMatchObject({ state: "pending" });
+  await f.send(2, {
+    command: "receive",
+    applicationId: later.applicationId,
+    accept: false,
+  });
   const shared = await f.send(0, request);
   await f.send(1, {
     command: "receive",
@@ -15338,9 +15360,9 @@ test("登録した保管先と誰も登録していない場所には、その�
     code: "AUTHORITY_REQUIRED",
     message: expect.stringContaining(`「誰のものでもない箱」（ID: ${loose}）`),
   });
-  await expect(move(axe, f.actors[0]!, others)).rejects.toMatchObject({
-    code: "REMOTE_RECEIVING",
-    message: expect.stringContaining(`「人物2」（ID: ${f.actors[2]}）`),
+  // 登録者が同席していない保管先への移動は、登録者が後で受け取れる申請になる。
+  expect(await move(axe, f.actors[0]!, others)).toMatchObject({
+    state: "pending",
   });
   const dish = (await readBelongings(f.store.context(f.graph), others))
     .items[0]!.id;
@@ -33410,6 +33432,42 @@ test("単独で用件を進めるNPCが相手に接触して会えたら、そ�
     wait: null,
     evidence: { kind: "contact", id: f.peer, note: "相手に会いに行った" },
   });
+});
+
+test("担当NPC宛てのメモは、不在でも同席中でもサーバーが受領として確定する", async () => {
+  const f = await serverNpcScene();
+  const memo = (text: string) =>
+    f.send(0, {
+      command: "memo",
+      text,
+      participants: [f.npc],
+      dependencies: [],
+    });
+  await f.send(0, { command: "finish" });
+  await finishServerNpc(f);
+  await f.send(0, { command: "start" });
+  const far = await memo("留守中に置いていく覚え書き");
+  await f.send(0, { command: "contact", targetId: f.npc });
+  if ((await f.status(0)).actorId === f.npc)
+    await access.botPlay.submit(
+      f.world,
+      f.npc,
+      { command: "end-turn", requestId: randomUUID() },
+      (
+        await isolated.databases.postgres.query<{ user_id: string }>(
+          "SELECT user_id FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
+          [f.world, f.npc],
+        )
+      ).rows[0]!.user_id,
+    );
+  const near = await memo("同席中に渡す覚え書き");
+  for (const sent of [far, near]) {
+    expect(sent).toMatchObject({ state: "accepted" });
+    expect(
+      await f.store.context(f.graph).node(sent.memoId as string),
+    ).toMatchObject({ kind: "script", type: "memo" });
+  }
+  expect(f.calls).not.toHaveBeenCalled();
 });
 
 test("単独で用件を進めるNPCのメモが断られたら、伝えたとは記帳せず、添えた相手の待機を残して手番を渡す", async () => {

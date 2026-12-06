@@ -886,6 +886,8 @@ export type Session = {
   };
 };
 type Plan = {
+  // 相手が不在のため、サーバーが付けた受領期限。
+  deferredUntil?: string;
   seriesExchange?: SeriesExchange;
   demand?: {
     assignment: string | null;
@@ -1207,6 +1209,8 @@ async function signalTurns(
 }
 const latest = Number.MAX_SAFE_INTEGER;
 const waitLeaseMs = 600000;
+// 不在の相手への申請に、サーバーが付ける受領期限（ADR-154）。
+const absentReceiptMs = 7 * 86_400_000;
 // 待受が止まっても、待機を解除していない人物は最終更新から1日のあいだ接触を受ける。
 // 不在の間の手番はスキップし、本人は戻ったときに記録を読む。
 const contactLeaseMs = 86400000;
@@ -14829,20 +14833,21 @@ export class BotPlay {
     if (input.command === "draw")
       return this.#planDraw(world, w.id, w.at, actor, user, input, expectedSp);
     const deadline = deferred(input);
-    if (
-      deadline &&
-      input.command === "update" &&
-      (input.waitMinutes ||
+    // メモの共有・更新と物品の移動・譲渡だけの申請は、相手が後で受け取れる。
+    const deferrable =
+      input.command === "memo" ||
+      (input.command === "update" &&
+        !input.waitMinutes &&
         (input.operations
-          ? !input.operations.every(isHandoffOperation)
-          : !input.changes?.revisions.length ||
-            !!input.changes.nodes.length ||
-            !!input.changes.edges.length ||
-            !!input.changes.endEdges.length ||
-            !input.changes.revisions.every(
+          ? input.operations.every(isHandoffOperation)
+          : !!input.changes?.revisions.length &&
+            !input.changes.nodes.length &&
+            !input.changes.edges.length &&
+            !input.changes.endEdges.length &&
+            input.changes.revisions.every(
               (node) => node.kind === "script" && node.type === "memo",
-            )))
-    )
+            )));
+    if (deadline && !deferrable)
       reject(
         "DEFERRED_NOT_APPLICABLE",
         "時間差の受領は、メモの共有・更新と物品の移動・譲渡に指定できます",
@@ -16383,6 +16388,43 @@ export class BotPlay {
       const session = deadline
         ? undefined
         : await this.current(world, actor, db);
+      const presence =
+        session && deferrable && recipients.length
+          ? await this.#turnPresence(db, session)
+          : undefined;
+      // 同席していないか離席中の相手への申請と、担当NPC宛てのメモは、
+      // 期限を付けて後で受け取れる申請にする（ADR-154）。
+      if (
+        !deadline &&
+        deferrable &&
+        !hidden &&
+        !needsCreation &&
+        recipients.length &&
+        (recipients.some(
+          (id) =>
+            !session?.data.members.some((m) => m.actorId === id) ||
+            (presence?.get(id) ?? null) !== null,
+        ) ||
+          (!("operations" in input && input.operations) &&
+            (
+              await db.query(
+                "SELECT 1 FROM bot_npc WHERE world_id=$1 AND controller='server' AND actor_id=ANY($2::uuid[]) LIMIT 1",
+                [world, recipients],
+              )
+            ).rowCount))
+      ) {
+        const deferredUntil = new Date(
+          this.now().getTime() + absentReceiptMs,
+        ).toISOString();
+        const plan = await this.#plan(
+          world,
+          actor,
+          user,
+          { ...input, deferredUntil } as Input,
+          { db, expectedSp },
+        );
+        return plan && { ...plan, deferredUntil };
+      }
       for (const id of recipients) {
         if (registered.some((n) => n.actor_id === id && n.controller === null))
           reject(
@@ -16392,11 +16434,7 @@ export class BotPlay {
         if (!deadline && !session?.data.members.some((m) => m.actorId === id))
           reject(
             "REMOTE_RECEIVING",
-            `受領者${await named(id)}が同じセッションにいません。contactで合流してから申請してください${
-              input.command === "memo" || input.command === "update"
-                ? "。合流しないなら、deferredUntil を付けた申請で、相手が後で受け取れます"
-                : ""
-            }`,
+            `受領者${await named(id)}が同じセッションにいません。contactで合流してから申請してください`,
           );
       }
       const unowned = [...parties].filter(
@@ -21763,7 +21801,7 @@ export class BotPlay {
               await plan.context.validate();
               result = { state: "rejected", outcome: plan.outcome };
             } else if (plan) {
-              const deadline = deferred(input);
+              const deadline = plan.deferredUntil ?? deferred(input);
               const reviewedSource = plan.drawReview?.versionId
                 ? (plan.changes.nodes[0] ?? plan.changes.revisions[0])
                 : undefined;
@@ -21886,7 +21924,7 @@ export class BotPlay {
                     )
                   ).join(
                     "、",
-                  )}は離席中のため、同席の受領に答えられません。物やメモは deferredUntil を付けた申請なら、相手が戻ってから受け取れます。移動は離席中の人を外して申請してください`,
+                  )}は離席中のため、同席の受領に答えられません。移動は離席中の人を外して申請してください`,
                 );
               if (
                 input.command === "update" &&
@@ -21925,8 +21963,29 @@ export class BotPlay {
                   applicationId: input.requestId,
                   state: "pending",
                   deadline,
-                  message: "受領依頼を送りました",
+                  message: plan.deferredUntil
+                    ? "相手があとで受け取れる受領依頼として送りました"
+                    : "受領依頼を送りました",
                 };
+                // 担当NPC宛てのメモは、サーバーが受領として確定する（ADR-154）。
+                if (!plan.handoff)
+                  for (const { actor_id } of (
+                    await db.query<{ actor_id: string }>(
+                      "SELECT actor_id FROM bot_npc WHERE world_id=$1 AND controller='server' AND actor_id=ANY($2::uuid[])",
+                      [world, plan.recipients],
+                    )
+                  ).rows)
+                    result =
+                      (await this.applications.receive(
+                        db,
+                        world,
+                        w,
+                        actor_id,
+                        input.requestId,
+                        true,
+                        () =>
+                          Promise.reject(new Error("メモの受領に計画は不要")),
+                      )) ?? result;
               } else if (plan.recipients.length) {
                 if (plan.seriesExchange) await plan.context.validate();
                 const dice = playDiceMessages(plan.outcome);
