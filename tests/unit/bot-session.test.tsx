@@ -846,6 +846,29 @@ test("コマンド名がない行動結果を含む保存済みのプレイロ�
   expect(screen.getAllByText("結果：受理しました")).toHaveLength(1);
 });
 
+test("受領の結果を本文で示し、表示文のない記録は空の行にしない", async () => {
+  view.entries = [
+    {
+      id: "12",
+      recordedAt: "2026-01-01T00:00:00.000Z",
+      payload: { entries: [] },
+    },
+    {
+      id: "13",
+      recordedAt: "2026-01-01T00:00:01.000Z",
+      payload: {
+        receiptResult: {
+          message: "縄の受け渡しが成立しました。\n縄を受け取った",
+        },
+      },
+    },
+  ];
+  show();
+  await screen.findByText(/縄の受け渡しが成立しました/);
+  const log = screen.getByRole("region", { name: "セッションのチャット" });
+  expect(log.querySelectorAll(".play-log-row")).toHaveLength(1);
+});
+
 test("同席者の判定の出目と成功範囲をプレイログで読める", async () => {
   view.characters = [
     { actorId: actor, name: "観測者", icon: null },
