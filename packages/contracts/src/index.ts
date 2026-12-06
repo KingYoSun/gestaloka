@@ -1706,6 +1706,20 @@ export const Operation = z.discriminatedUnion("operation", [
     .strict(),
   z
     .object({
+      operation: z.literal("worlds.grantDailySp"),
+      worldId: z.uuid(),
+      actorId: z.uuid(),
+      amount: z
+        .int32()
+        .positive()
+        .describe(
+          "補う日次SP。今の回復期間（次の回復時刻まで）の残量に足し、上限を超えてもよい",
+        ),
+      reason: operationReason,
+    })
+    .strict(),
+  z
+    .object({
       operation: z.literal("worlds.configure"),
       worldId: z.uuid(),
       freePlayerLimit: z

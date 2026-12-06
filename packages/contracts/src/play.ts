@@ -154,6 +154,9 @@ export const BelongingOp = z.discriminatedUnion("type", [
       type: z.literal("learn"),
       person: id,
       text,
+      name: text
+        .optional()
+        .describe("技能の呼び名。成功時に名前欄へ入る。省くと名前欄は空"),
       basis,
       consumeSkillIds: z
         .array(id)

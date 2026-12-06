@@ -11981,20 +11981,22 @@ test("要約中の昇格再送は最初の判定を待ち、保留で先に確�
   expect(reviews).toBe(1);
   expect(profiles).toBe(1);
 });
-test("型付きの正式改名は1 SPで審査し、技能の本文と習得根拠を維持する", async () => {
+test("名前欄が空の技能への初回命名はSPを使わず、名前がある技能の改名は1 SPで審査する", async () => {
   const f = await fixture();
   const person = f.actors[0]!;
+  // 本文の先頭に書いた「名前：」は名前欄に入らない。
   await f.apply([
     {
       type: "learn",
       person,
-      text: "周囲数歩を照らす",
+      text: "灯り：周囲数歩を照らす",
       basis: "灯りを練習した",
     },
   ]);
   const skills = () =>
     readBelongings(f.store.context(f.graph), person).then((r) => r.skills);
   const [skill] = await skills();
+  expect(skill).not.toHaveProperty("name");
   f.calls.mockImplementation(async (id, role) => {
     expect(role).toBe("world-rename-review");
     return answer(id, { success: true, reason: "習得済みの技能の呼び名" });
@@ -12012,11 +12014,11 @@ test("型付きの正式改名は1 SPで審査し、技能の本文と習得根�
     command,
     person,
   );
-  expect(result).toMatchObject({ spentSp: 1, outcome: { success: true } });
+  expect(result).toMatchObject({ spentSp: 0, outcome: { success: true } });
   expect(await skills()).toEqual([{ ...skill, name: "宵灯" }]);
   await access.botCommand(f.people[0]!.id, f.world, command, person);
   expect(f.calls).toHaveBeenCalledTimes(1);
-  expect((await f.status(0)).dailySp.remaining).toBe(99);
+  expect((await f.status(0)).dailySp.remaining).toBe(100);
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, { success: false, reason: "呼び名を変えるだけでは成立しない" }),
   );
@@ -12035,7 +12037,7 @@ test("型付きの正式改名は1 SPで審査し、技能の本文と習得根�
     access.botCommand(f.people[0]!.id, f.world, refused, person),
   ).resolves.toMatchObject({ spentSp: 1, outcome: { success: false } });
   expect(await skills()).toEqual([{ ...skill, name: "宵灯" }]);
-  expect((await f.status(0)).dailySp.remaining).toBe(98);
+  expect((await f.status(0)).dailySp.remaining).toBe(99);
   const legacy = PlayCommand.parse({
     command: "update",
     requestId: randomUUID(),
@@ -12044,6 +12046,165 @@ test("型付きの正式改名は1 SPで審査し、技能の本文と習得根�
     dependencies: [],
   });
   expect(PlayerPlayCommand.safeParse(legacy).success).toBe(false);
+});
+
+test("習得で付けた名前は判定の前に改名審査を通し、GMの判定には渡さず、成功後に名前欄へ入れる", async () => {
+  const f = await fixture();
+  const actor = f.actors[0]!;
+  const text = "周囲数歩を照らす";
+  const roles: string[] = [];
+  f.calls.mockImplementation(async (id, role, messages) => {
+    roles.push(role);
+    const input = JSON.parse(String(messages[1]!.content));
+    if (role === "world-rename-review") {
+      expect(input).toEqual({
+        original: { kind: "script", text },
+        name: input.name,
+      });
+      return input.name === "宵灯"
+        ? answer(id, { success: true, reason: "呼び名" })
+        : answer(id, { success: false, reason: "起きていない出来事が要る" });
+    }
+    expect(role).toBe("world-creation-dice");
+    expect(JSON.stringify(messages)).not.toContain("宵灯");
+    return answer(id, sure);
+  });
+  const learn = (name: string) =>
+    f.send(0, {
+      command: "apply",
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "generate",
+        plans: [
+          {
+            text: "灯りを練習する",
+            operation: {
+              type: "learn",
+              person: actor,
+              text,
+              name,
+              basis: "灯りを練習した",
+            },
+          },
+        ],
+      },
+    });
+  await expect(learn("世界を照らした灯り")).rejects.toMatchObject({
+    code: "SKILL_NAME_REJECTED",
+  });
+  expect(roles).toEqual(["world-rename-review"]);
+  expect((await f.status(0)).dailySp.remaining).toBe(100);
+  await expect(learn("宵灯")).resolves.toMatchObject({ spentSp: 1 });
+  expect(roles.slice(1)).toEqual([
+    "world-rename-review",
+    "world-creation-dice",
+  ]);
+  expect(
+    (await readBelongings(f.store.context(f.graph), actor)).skills,
+  ).toEqual([expect.objectContaining({ text, name: "宵灯" })]);
+});
+
+test.each([
+  { score: 0.8, directly: true },
+  { score: 0.79, directly: false },
+])(
+  "改名は Jev が0.80以上なら上位モデルを呼ばずに承認する（$score）",
+  async ({ score, directly }) => {
+    const f = await fixture(1);
+    const { changes } = await f.apply([
+      { type: "create", label: "木箱", holder: f.actors[0]!, basis: "手持ち" },
+    ]);
+    const item = changes.nodes.find((node) => node.kind === "existence")!;
+    const model = runtime.agent.model;
+    vi.spyOn(model, "decision", "get").mockReturnValue(
+      decisionSettings({ LLM_DECISION_MODEL: "fixture/decide" }),
+    );
+    const decide = vi
+      .spyOn(model, "decide")
+      .mockImplementation(async (_id, role, facts) => {
+        expect(role).toBe("world-rename-fact");
+        expect(facts).toMatchObject({
+          original: { id: item.id },
+          name: "薬箱",
+        });
+        return { preserves: score };
+      });
+    f.calls.mockImplementation(async (id, role) => {
+      expect(role).toBe("world-rename-review");
+      return answer(id, { success: true, reason: "正式な呼び名" });
+    });
+    await expect(
+      f.send(0, {
+        command: "apply",
+        expectedSp: 1,
+        dependencies: [],
+        action: { type: "rename", targetId: item.id, name: "薬箱" },
+      }),
+    ).resolves.toMatchObject({ spentSp: 1, outcome: { success: true } });
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(f.calls).toHaveBeenCalledTimes(directly ? 0 : 1);
+  },
+);
+
+test("日次SPの補填は理由を監査に残し、指定した人物の今の期間の残量だけを増やす", async () => {
+  const f = await fixture(2);
+  const [actor, other] = f.actors as [string, string];
+  const db = isolated.databases.postgres;
+  const { resetsAt } = await access.botPlay.dailySp(f.world, actor);
+  await db.query(
+    "INSERT INTO bot_request(id,actor_id,world_id,hash,sp_user,sp_reset,sp_amount) VALUES($1,$2,$3,'spent',$4,$5,4)",
+    [randomUUID(), actor, f.world, f.people[0]!.id, resetsAt],
+  );
+  const grant = (actorId: string, amount: number, requestId = randomUUID()) =>
+    auth.operations.execute(
+      f.admin.id,
+      requestId,
+      {
+        operation: "worlds.grantDailySp",
+        worldId: f.world,
+        actorId,
+        amount,
+        reason: "初回命名で使ったSPを補う",
+      },
+      { players: access.players },
+    );
+  const requestId = randomUUID();
+  await expect(grant(actor, 4, requestId)).resolves.toMatchObject({
+    amount: 4,
+    dailySp: { remaining: 100, limit: 100, resetsAt },
+  });
+  // 同じ要求の再送は二重に補わない。上限を超えて補える。
+  await grant(actor, 4, requestId);
+  await expect(grant(actor, 3)).resolves.toMatchObject({
+    dailySp: { remaining: 103, limit: 100 },
+  });
+  expect((await access.botPlay.dailySp(f.world, other)).remaining).toBe(100);
+  await expect(grant(randomUUID(), 1)).rejects.toMatchObject({
+    code: "ACTOR_NOT_FOUND",
+  });
+  const audit = await db.query(
+    "SELECT details FROM operation_audit WHERE request_id=$1 AND outcome='accepted'",
+    [requestId],
+  );
+  expect(audit.rows).toEqual([
+    {
+      details: expect.objectContaining({
+        reason: "初回命名で使ったSPを補う",
+        dailySp: expect.objectContaining({ remaining: 100 }),
+      }),
+    },
+  ]);
+  // 次の回復期間には補填が残らない。
+  await db.query(
+    "UPDATE daily_sp_grant SET sp_reset=sp_reset-interval '1 day' WHERE world_id=$1",
+    [f.world],
+  );
+  await db.query(
+    "UPDATE bot_request SET sp_reset=sp_reset-interval '1 day' WHERE world_id=$1",
+    [f.world],
+  );
+  expect((await access.botPlay.dailySp(f.world, actor)).remaining).toBe(100);
 });
 
 test("物品と登録した場所を正式改名しても、所持・登録と経路は変わらない", async () => {

@@ -9683,6 +9683,11 @@
                                                   "type": "string",
                                                   "minLength": 1
                                                 },
+                                                "name": {
+                                                  "description": "技能の呼び名。成功時に名前欄へ入る。省くと名前欄は空",
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
                                                 "basis": {
                                                   "type": "string",
                                                   "minLength": 1,
@@ -9805,6 +9810,11 @@
                                                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                                   },
                                                   "text": {
+                                                    "type": "string",
+                                                    "minLength": 1
+                                                  },
+                                                  "name": {
+                                                    "description": "技能の呼び名。成功時に名前欄へ入る。省くと名前欄は空",
                                                     "type": "string",
                                                     "minLength": 1
                                                   },
@@ -14483,6 +14493,11 @@
                                                   "type": "string",
                                                   "minLength": 1
                                                 },
+                                                "name": {
+                                                  "description": "技能の呼び名。成功時に名前欄へ入る。省くと名前欄は空",
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
                                                 "basis": {
                                                   "type": "string",
                                                   "minLength": 1,
@@ -14605,6 +14620,11 @@
                                                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                                   },
                                                   "text": {
+                                                    "type": "string",
+                                                    "minLength": 1
+                                                  },
+                                                  "name": {
+                                                    "description": "技能の呼び名。成功時に名前欄へ入る。省くと名前欄は空",
                                                     "type": "string",
                                                     "minLength": 1
                                                   },
@@ -33813,6 +33833,46 @@
                           "operation",
                           "worldId",
                           "actorId",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "operation": {
+                            "type": "string",
+                            "enum": [
+                              "worlds.grantDailySp"
+                            ]
+                          },
+                          "worldId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          },
+                          "actorId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          },
+                          "amount": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "exclusiveMinimum": true,
+                            "maximum": 2147483647,
+                            "description": "補う日次SP。今の回復期間（次の回復時刻まで）の残量に足し、上限を超えてもよい"
+                          },
+                          "reason": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "operation",
+                          "worldId",
+                          "actorId",
+                          "amount",
                           "reason"
                         ],
                         "additionalProperties": false
