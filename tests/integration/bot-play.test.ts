@@ -28748,6 +28748,67 @@ test("他の人物を育てる予約は本人の受領で作られ、育てら�
   ).rejects.toMatchObject({ code: "TARGET_NOT_FOUND" });
 });
 
+test("担当NPCは同席者を育てる予約を立て、自分の行動で要件を進められる（ADR-144）", async () => {
+  const f = await serverNpcScene();
+  const skill = "火床の色で鉄の温度を見分けられる";
+  const offered: string[][] = [];
+  f.calls.mockImplementation(async (id, role, messages) => {
+    if (role !== "world-server-npc") return answer(id, sure);
+    const input = JSON.parse(String(messages[1]!.content));
+    const operations = input.availableOperations as {
+      name: string;
+      description: string;
+    }[];
+    offered.push(operations.map((op) => op.name));
+    // 予約があれば、いる場所によらず本人の入力に載り、進める操作の説明に出る。
+    const pending = input.self.pendingStates?.[0];
+    if (!pending)
+      return answer(id, {
+        operation: "start_growth",
+        args: {
+          targetId: f.peer,
+          kind: "skill",
+          text: "火床の色の見方を、鉄を焼きながら教える",
+          result: skill,
+          actionLabel: "火床の番",
+          count: 1,
+        },
+      });
+    expect(
+      operations.find((op) => op.name === "continue_growth")!.description,
+    ).toContain(`1: ${skill}（火床の番 0/1回）`);
+    return answer(id, {
+      operation: "continue_growth",
+      args: {
+        growth: 1,
+        text: "弟子の横で火床を起こし、色の変わり目を示す",
+        trace: "火床の熱で額に汗がにじんでいる。",
+      },
+    });
+  });
+  await access.botPlay.tickNpcs(f.world);
+  // 予約のないうちは、進める操作を示さない。
+  expect(offered[0]).toContain("start_growth");
+  expect(offered[0]).not.toContain("continue_growth");
+  const receiving = (await f.status(0)).receiving!;
+  expect(receiving.preview?.join("\n")).toContain(
+    `後から成立する予約：${skill}`,
+  );
+  await f.send(0, {
+    command: "receive",
+    applicationId: receiving.applicationId,
+    accept: true,
+  });
+  const skills = async () =>
+    (await readBelongings(f.store.context(f.graph), f.peer)).skills.map(
+      (s) => s.text,
+    );
+  expect(await skills()).toEqual([]);
+  // 担当NPCの行動が判定に成功すると、弟子の技能が成立する。
+  await access.botPlay.tickNpcs(f.world);
+  expect(await skills()).toEqual([skill]);
+});
+
 test("文で書いた成立の条件はGMが式に直し、条件の関係ができた後に一度だけ成立し、7日でそろわなければ取りやめる（ADR-144）", async () => {
   const f = await fixture(2);
   const actor = f.actors[0]!;

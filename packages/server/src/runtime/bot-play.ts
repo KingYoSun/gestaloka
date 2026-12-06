@@ -3543,6 +3543,13 @@ export class BotPlay {
             nearby = await this.search(npc.world_id, npc.actor_id, {
               kind: "surroundings",
             });
+          // 本人が立てた予約と本人を対象にした予約は、いる場所によらず判断の入力に載せる（ADR-144）。
+          const reserved = await this.#arriving(
+            this.pool,
+            npc.world_id,
+            npc.actor_id,
+          );
+          const selfInput = { material: self.material, ...reserved };
           const { belongings } = self.material as {
             belongings: {
               items: {
@@ -3978,6 +3985,30 @@ export class BotPlay {
             handFull
               ? await organizeTargets(context, actor_id, self.material)
               : undefined,
+            {
+              actorId: actor_id,
+              open: (reserved.pendingStates ?? []).flatMap((state) =>
+                (
+                  (state.requirements ?? []) as {
+                    index: number;
+                    label: string;
+                    count: number;
+                    usage: string;
+                    provided: number;
+                  }[]
+                ).flatMap((need) =>
+                  need.usage === "action" && need.provided < need.count
+                    ? [
+                        {
+                          reservationId: state.reservationId,
+                          requirement: need.index,
+                          label: `${state.text}（${need.label} ${need.provided}/${need.count}回）`,
+                        },
+                      ]
+                    : [],
+                ),
+              ),
+            },
           );
           const last = recent[0];
           const observedTask =
@@ -4303,7 +4334,7 @@ export class BotPlay {
               (taskStatements.length
                 ? "選択中の用件の次の作業に必要な条件や訂正を今回聞いたら、答える場合も調べる場合も、同じ応答の work.remember.heard に [{ref, text}] を添える。ref は taskStatements から選び、text には相手が示した条件を具体的に書く。引き継ぐ tasks.selected.heard の項目は表示順の番号（1から）を keep に入れ、訂正された項目は外す。挨拶、別件、既知の内容の復唱では追記しない。"
                 : ""),
-            // 成立の条件（when）、材料（requirements）、プロフィールの指定は担当NPCには渡さない（ADR-144）。
+            // 成立の条件（when）、材料（requirements）、プロフィール、予約を進める指定は担当NPCには渡さない。予約は start_growth・continue_growth で扱う（ADR-144）。
             commandSchema: compactCommandSchema(
               promptSchema(commands, [
                 "requestId",
@@ -4395,7 +4426,7 @@ export class BotPlay {
                             text,
                           }))
                         : undefined,
-                      self: { material: self.material },
+                      self: selfInput,
                       people: status.characters,
                       history: shownHistory,
                       status,
@@ -4403,7 +4434,7 @@ export class BotPlay {
                     }
                   : {
                       actorId: npc.actor_id,
-                      self: { material: self.material },
+                      self: selfInput,
                       nearby: { material: nearby.material },
                       history: shownHistory,
                       origin: origin && recentEntries(origin, true),
