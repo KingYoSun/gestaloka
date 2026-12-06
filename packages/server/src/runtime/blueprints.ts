@@ -18,7 +18,7 @@ import {
   type WorldStore,
 } from "../world/store.js";
 import { canonical } from "../llm/prompt.js";
-import type { PlayApplications } from "./play-applications.js";
+import { addFounder, type PlayApplications } from "./play-applications.js";
 import {
   commitPlayChange,
   directChangeScope,
@@ -1485,6 +1485,14 @@ export class Blueprints {
         text: basis,
         period: { from: at },
       });
+      addFounder(
+        changes,
+        `blueprint:${quest.id}:build`,
+        at,
+        { id, text: building.label },
+        quest.author,
+        "builder",
+      );
       quest.buildingId = id;
     } else {
       for (const { stockCount, ...item } of quest.plan.shop!.stock) {

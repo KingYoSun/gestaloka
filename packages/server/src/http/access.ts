@@ -812,11 +812,13 @@ export class WorldAccess {
     }
     if (!byRequest.size) return;
     // 上限の説明は申請者の公開設定に従う。内訳はそれぞれの当事者の記録に重ねる。
+    // 同行NPCの判定は、持ち主にも本人と同じく読ませる（ADR-153）。
     const { rows } = await this.pool.query(
       `WITH requests AS (
-         SELECT r.*,r.actor_id=$2 AS own,
-                (r.user_id=$4 OR u.public_dice_basis OR (r.user_id IS NULL AND r.actor_id=$2)) AS show_basis
+         SELECT r.*,(r.actor_id=$2 OR c.npc_id IS NOT NULL) AS own,
+                (r.user_id=$4 OR u.public_dice_basis OR r.actor_id=$2 AND r.user_id IS NULL OR c.npc_id IS NOT NULL) AS show_basis
          FROM bot_request r LEFT JOIN app_user u ON u.id=r.user_id AND NOT u.banned
+         LEFT JOIN bot_companion c ON c.world_id=r.world_id AND c.npc_id=r.actor_id AND c.actor_id=$2
          WHERE r.world_id=$1 AND r.id=ANY($3::uuid[])
        )
        SELECT id,own,show_basis,command,

@@ -1554,10 +1554,6 @@ export const Operation = z.discriminatedUnion("operation", [
     taskId: z.uuid().optional(),
     kind: NpcTaskKind.optional(),
     state: NpcTaskState.optional(),
-    humanDecisionPending: z
-      .literal(true)
-      .optional()
-      .describe("人間の運営者の決定を待つ相談だけを返す"),
     after: z.uuid().optional(),
     stepsBefore: z
       .strictObject({ at: z.iso.datetime(), id: z.uuid() })
