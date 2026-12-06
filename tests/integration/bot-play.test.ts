@@ -28368,6 +28368,65 @@ test("時間をかける状態は時刻に成立し、前提が終わってい�
   ).toBeUndefined();
 });
 
+test("申請の対象に何も残らない予約は、SPを使わずに断り、予約も通知も作らない（ADR-144）", async () => {
+  const f = await fixture(1);
+  const db = isolated.databases.postgres;
+  const actor = f.actors[0]!;
+  const axe = (
+    await f.apply([
+      { type: "create", label: "手斧", holder: actor, basis: "初期設定" },
+    ])
+  ).changes.nodes.find((node) => node.kind === "existence")!.id;
+  // 申請の対象ではない物に状態を書いた判定と、状態を書かなかった判定。
+  for (const ops of [
+    [{ op: "describe", target: axe, text: "刃が鋭く研がれている。" }],
+    [],
+  ]) {
+    f.calls.mockImplementationOnce(async (id) =>
+      answer(id, { ...sure, performed: "手斧を研ぐ。", ops }),
+    );
+    expect(
+      await f.send(0, {
+        command: "apply",
+        requestId: randomUUID(),
+        expectedSp: 1,
+        dependencies: [],
+        action: {
+          type: "state",
+          targetId: actor,
+          text: "研ぎ石で手斧の刃を研ぎ直す",
+          description: "手斧の刃が鋭く研がれている。",
+          waitMinutes: 30,
+        },
+      }),
+    ).toMatchObject({
+      state: "rejected",
+      spentSp: 0,
+      outcome: { reason: "RESERVATION_EMPTY" },
+    });
+  }
+  expect(
+    (
+      await db.query(
+        "SELECT count(*)::int AS n FROM bot_reservation WHERE world_id=$1",
+        [f.world],
+      )
+    ).rows[0].n,
+  ).toBe(0);
+  await new BotPlay(
+    runtime,
+    () => new Date(Date.now() + 3_600_000),
+  ).deliverReservations(f.world);
+  expect(
+    (
+      await db.query(
+        "SELECT count(*)::int AS n FROM player_notice WHERE world_id=$1 AND text LIKE '%成立しました%'",
+        [f.world],
+      )
+    ).rows[0].n,
+  ).toBe(0);
+});
+
 test("本人の技能とプロフィールの項目は予約で成立し、置き換える元は成立の時に終わる（ADR-144）", async () => {
   const f = await fixture(1);
   const actor = f.actors[0]!;
