@@ -30,12 +30,24 @@ export const Premises = z
     "waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで",
   );
 // 予約した確定の材料の必要数。現地にいる誰でも同じ呼称の品を provide で出せ、成立時に消費する（ADR-144）。
+// by が action の要件は品ではなく行動の回数で、本人が advances で結び付けた申請の成功で数える。
 export const MaterialRequirements = z
-  .array(z.strictObject({ label: text, count }))
+  .array(
+    z
+      .strictObject({
+        label: text,
+        count,
+        by: z.literal("action").optional(),
+      })
+      .refine(
+        (item) => !item.by || item.count <= 20,
+        "行動の回数は20回までです",
+      ),
+  )
   .nonempty()
   .max(8)
   .describe(
-    "成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される",
+    '成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、本人が apply の advances で結び付けた申請の判定に成功するたびに1回と数える',
   );
 // 予約した確定の成立の条件。申請者は文で書き、GMが継続条件と同じ式に直す。成り立った後に状態が成立する（ADR-144）。
 export const When = text.describe(
@@ -1045,6 +1057,15 @@ export const ApplyCommand = z.strictObject({
   ...request,
   command: z.literal("apply"),
   action: WorldApplication,
+  advances: z
+    .strictObject({
+      reservationId: id,
+      requirement: z.number().int().nonnegative(),
+    })
+    .optional()
+    .describe(
+      "この申請を、本人の予約の、行動の回数で数える要件に結び付ける。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。ダイスの判定に成功すると1回と数え、必要な回数に届くと予約が成立する。ダイスで判定する1件の申請（状態、1案の製作・習得）に指定でき、waitMinutes・when・requirementsを付けた申請には指定できない",
+    ),
   expectedSp: z.number().int().nonnegative(),
   dependencies,
 });

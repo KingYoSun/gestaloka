@@ -464,6 +464,8 @@ type Input = (
   checkStateDescription?: true;
   // 成立した状態を、プロフィールの項目として記録する。
   profile?: true;
+  // この申請が進める本人の予約と、行動の回数で数える要件（ADR-144）。
+  advances?: Advance;
   placeItem?: PlaceItemInput;
   seriesExchange?: SeriesExchange;
 };
@@ -1218,6 +1220,15 @@ const arrivingItems = (ops: BelongingOp[]) =>
   );
 const instantNpc = (npc: string | { name: string; description?: string }) =>
   typeof npc === "string" ? { name: npc, description: undefined } : npc;
+// 申請が進める予約の文と、要件の呼び名・必要な回数・済んだ回数。
+type Advance = {
+  reservationId: string;
+  requirement: number;
+  reservation: string;
+  label: string;
+  count: number;
+  provided: number;
+};
 // 予約の成立の条件。申請者が書いた文と、GMが直した式（ADR-144）。
 type ReservedCondition = { text: string; expression: ConditionExpression };
 // 予約で成立する状態・プロフィールの項目・技能（関係の元と先の本文）。
@@ -2179,6 +2190,10 @@ function stateRelations(
 }
 const consumePrompt =
   'consumableは申請者が手に持つ物品である。この行動が成功したときに使い切る物品は{op:"end",id:物品のID}、個数が減る物品は{op:"revise",id:物品のID,count:減った後に残る個数}をopsに加える。個数のない物品やまるごと失う物品はendを使う。行動がその物品を減らさないなら加えない。';
+const requirementsPrompt =
+  "requirementsは、成功した後、成立までにそろえると申請者が約束したもの。byがactionの要件は申請者本人が別の申請で重ねる行動の呼び名と回数、それ以外は集めて消費する品の呼称と個数。そろうまで成立しない。手間や品をかけるほど成立しやすい申請では、その量に応じて成功範囲を広げる。回数や個数が多いほど広げる。";
+const advancePrompt =
+  "advancesは、申請者がこの行動で進めたい本人の予約。reservationは予約の文、labelは行動の回数で数える要件の呼び名、countは必要な回数、providedは済んだ回数。成功すると1回と数える。この行動が、reservationとlabelの表す内容を実際に進めるものかを照合する。結び付かない行動や、中身がなく数えるためだけの行動は、成功上限を出目の最小値に近づける。結び付く行動は、advancesのない同じ行動と同じ基準で判定する。";
 const waitPrompt = (subject: "物品" | "状態" | "技能") =>
   `waitMinutesは申請者がこの作成にかける実時間（分）で、成功すると${subject}はその時間の後に成立する。その場にない物の取り寄せや手間のかかる製作のように、時間をかけるほど成立しやすい申請では、かける時間に応じて成功範囲を広げる。`;
 /** Bots select their own material; only completed public actions enter the chat. */
@@ -4219,6 +4234,7 @@ export class BotPlay {
                 "when",
                 "requirements",
                 "profile",
+                "advances",
               ]),
             ),
           };
@@ -11523,6 +11539,8 @@ export class BotPlay {
       waitMinutes,
       when,
       advantage,
+      advances,
+      requirements,
       splitMode,
       hasUnrolledChanges = false,
       referenced = [],
@@ -11542,6 +11560,9 @@ export class BotPlay {
       when?: string | undefined;
       // 材料か60分以上の時間をかける予約は、2回振って低い方の出目を使う（ADR-144）。
       advantage?: boolean;
+      advances?: Advance | undefined;
+      // 予約が成立までに求める品と行動の回数。成功範囲の根拠にする（ADR-144）。
+      requirements?: object[] | undefined;
       splitMode?: "update" | "create-batch" | undefined;
       hasUnrolledChanges?: boolean;
       referenced?: string[];
@@ -11864,7 +11885,8 @@ export class BotPlay {
             !p.changes.edges.some((edge) => edge.stateOrigin)) &&
           !p.materials?.length &&
           !waitMinutes &&
-          !when,
+          !when &&
+          !advances,
       );
       // 現在地に備わるものを本人が取り分けて持つだけなら、出目を使わずに成立させられる。
       const [supply] =
@@ -12829,6 +12851,8 @@ export class BotPlay {
                         ? "proposalsの順に各案の判定結果を1件ずつ含む配列をsettingsに持つJSONオブジェクトを返す。"
                         : "") +
                       (waitMinutes ? waitPrompt(reservedSubject) : "") +
+                      (advances ? advancePrompt : "") +
+                      (requirements ? requirementsPrompt : "") +
                       (when
                         ? whenPrompt.replace("状態は", `${reservedSubject}は`) +
                           (reservedSubject === "技能"
@@ -12923,6 +12947,17 @@ export class BotPlay {
                           : {}),
                         ...(waitMinutes ? { waitMinutes } : {}),
                         ...(when ? { when } : {}),
+                        ...(requirements ? { requirements } : {}),
+                        ...(advances
+                          ? {
+                              advances: {
+                                reservation: advances.reservation,
+                                label: advances.label,
+                                count: advances.count,
+                                provided: advances.provided,
+                              },
+                            }
+                          : {}),
                         ...(currencyLabels ? { currencyLabels } : {}),
                         ...geography,
                         ...(explore
@@ -16790,6 +16825,8 @@ export class BotPlay {
               waitMinutes: wait,
               when,
               advantage: !!needs || (wait ?? 0) >= 60,
+              advances: input.advances,
+              requirements: needs,
               recoverable:
                 input.command === "update" &&
                 !wait &&
@@ -19082,6 +19119,47 @@ export class BotPlay {
     );
     return rows[0];
   }
+  // 申請が進める予約の要件を確かめる。数えられるのは、ダイスで判定する1件の申請だけ（ADR-144）。
+  async #advance(
+    actor: string,
+    input: Input,
+    advances: { reservationId: string; requirement: number },
+  ): Promise<Advance> {
+    if (
+      input.command !== "update" ||
+      input.waitMinutes ||
+      input.when ||
+      input.requirements
+    )
+      reject(
+        "ADVANCE_NOT_APPLICABLE",
+        "advances は、ダイスで判定する1件の申請（状態、1案の製作・習得）に指定してください。waitMinutes・when・requirements を付けた申請には指定できません",
+      );
+    const row = (
+      await this.pool.query<{
+        text: string;
+        requirements:
+          | { label: string; count: number; usage: string; provided: number }[]
+          | null;
+      }>(
+        "SELECT text,requirements FROM bot_reservation WHERE id=$1 AND actor_id=$2",
+        [advances.reservationId, actor],
+      )
+    ).rows[0];
+    const need = row?.requirements?.[advances.requirement];
+    if (!row || need?.usage !== "action" || need.provided >= need.count)
+      reject(
+        "ADVANCE_NOT_FOUND",
+        "本人の予約の、回数が残っている行動の要件を指定してください。search --kind self の pendingStates で予約のIDと要件の番号を確かめられます",
+      );
+    return {
+      ...advances,
+      reservation: row.text,
+      label: need.label,
+      count: need.count,
+      provided: need.provided,
+    };
+  }
   async #application(
     worldId: string,
     actor: string,
@@ -19783,6 +19861,11 @@ export class BotPlay {
       submitted.command === "apply" || submitted.command === "observe"
         ? await this.#application(world, actor, submitted)
         : submitted;
+    if (submitted.command === "apply" && submitted.advances)
+      input = {
+        ...input,
+        advances: await this.#advance(actor, input, submitted.advances),
+      };
     // 本人の技能だけを扱う生成案は受付時に判別できる。混在案は受領の有無を計画で確かめる。
     const plans =
       submitted.command === "apply" &&
@@ -22321,9 +22404,9 @@ export class BotPlay {
                     ? reservedStates(reserved).map((state) => state.targetId)
                     : [];
                   // 材料の要件は、提供済みの数を0にして持つ。
-                  const needs = input.requirements?.map((item) => ({
+                  const needs = input.requirements?.map(({ by, ...item }) => ({
                     ...item,
-                    usage: "consume",
+                    usage: by ?? "consume",
                     provided: 0,
                   }));
                   const { due } = (
@@ -22379,6 +22462,39 @@ export class BotPlay {
                       })),
                     }),
                   };
+                }
+                // 予約に結び付けた申請は、ダイスの判定に成功したときだけ要件の回数を進める。届けば、その場で成立させる（ADR-144）。
+                const judged = plan.outcome as
+                  Partial<CreationRoll> | undefined;
+                if (
+                  input.advances &&
+                  judged?.success &&
+                  judged.roll !== undefined
+                ) {
+                  const { reservationId, requirement } = input.advances;
+                  const counted = (
+                    await db.query<{
+                      requirements: { count: number; provided: number }[];
+                      missing: number;
+                    }>(
+                      "UPDATE bot_reservation SET requirements=jsonb_set(requirements,ARRAY[$2::text,'provided'],to_jsonb((requirements->$3::int->>'provided')::int+1)),missing=missing-1 WHERE id=$1 AND (requirements->$3::int->>'provided')::int<(requirements->$3::int->>'count')::int RETURNING requirements,missing",
+                      [reservationId, String(requirement), requirement],
+                    )
+                  ).rows[0];
+                  if (counted) {
+                    const { count, provided } =
+                      counted.requirements[requirement]!;
+                    const settled = counted.missing
+                      ? undefined
+                      : await this.#deliverReservation(db, reservationId);
+                    result.advanced = {
+                      reservationId,
+                      requirement,
+                      count,
+                      provided,
+                      ...(settled && { settled }),
+                    };
+                  }
                 }
                 if (plan.stealth) {
                   const { observations } = plan.stealth;

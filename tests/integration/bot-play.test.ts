@@ -28488,6 +28488,138 @@ test("本人の技能とプロフィールの項目は予約で成立し、置�
   expect(await own()).toMatchObject({ profile: [faded], states: [] });
 });
 
+test("行動の回数で数える要件は、本人が結び付けた申請の成功で数え、必要な回数に届くと予約が成立する（ADR-144）", async () => {
+  const f = await fixture(1);
+  const actor = f.actors[0]!;
+  const skill = "片手で薪を割れる";
+  const send = (
+    action: Record<string, unknown>,
+    requestId = randomUUID(),
+    advances?: object,
+  ) =>
+    f.send(0, {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action,
+      ...(advances && { advances }),
+    });
+  // 予約の判定には、成立までに重ねる行動の回数が成功範囲の根拠として渡る。
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    expect(String(messages[0]!.content)).toContain(
+      "回数や個数が多いほど広げる",
+    );
+    expect(JSON.parse(String(messages[1]!.content)).requirements).toEqual([
+      { label: "薪割りの稽古", count: 2, by: "action" },
+    ]);
+    return answer(id, sure);
+  });
+  const reservationId = randomUUID();
+  const reserved = await send(
+    {
+      type: "generate",
+      requirements: [{ label: "薪割りの稽古", count: 2, by: "action" }],
+      plans: [
+        {
+          text: "片手で薪を割る稽古を重ねる",
+          operation: {
+            type: "learn",
+            person: actor,
+            text: skill,
+            basis: "薪割りの稽古",
+          },
+        },
+      ],
+    },
+    reservationId,
+  );
+  expect(reserved.arrival).toMatchObject({
+    requirements: [{ usage: "action", count: 2, provided: 0, index: 0 }],
+  });
+  const practise = (
+    requestId = randomUUID(),
+    requirement = 0,
+    text = "片手で斧を振り、薪を割る",
+  ) =>
+    send(
+      {
+        type: "state",
+        targetId: actor,
+        text,
+        description: "薪割りで腕が張っている。",
+      },
+      requestId,
+      { reservationId, requirement },
+    );
+  const provided = async () =>
+    (
+      (await f.send(0, { command: "search", query: { kind: "self" } }))
+        .pendingStates as { requirements: { provided: number }[] }[]
+    )[0]!.requirements[0]!.provided;
+  await expect(practise(randomUUID(), 1)).rejects.toMatchObject({
+    code: "ADVANCE_NOT_FOUND",
+  });
+  // 後から成立する申請は、ほかの予約を進められない。
+  await expect(
+    send(
+      {
+        type: "state",
+        targetId: actor,
+        text: "薪を割り続ける",
+        description: "薪割りで腕が張っている。",
+        waitMinutes: 30,
+      },
+      randomUUID(),
+      { reservationId, requirement: 0 },
+    ),
+  ).rejects.toMatchObject({ code: "ADVANCE_NOT_APPLICABLE" });
+  // 予約の文と要件がGMへ渡る。失敗した行動は数えない。
+  const judge = (successThrough: number) =>
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      expect(role).toBe("world-creation-dice");
+      expect(String(messages[0]!.content)).toContain("advancesは、申請者が");
+      expect(JSON.parse(String(messages[1]!.content)).advances).toMatchObject({
+        reservation: "片手で薪を割る稽古を重ねる",
+        label: "薪割りの稽古",
+        count: 2,
+      });
+      return answer(id, { ...sure, successThrough, ops: [] });
+    });
+  judge(3);
+  const failed = await practise(randomUUID(), 0, "目を閉じて薪を割る");
+  expect(failed).toMatchObject({ outcome: { success: false } });
+  expect(failed.advanced).toBeUndefined();
+  expect(await provided()).toBe(0);
+  // 成功した行動は1回と数え、同じ要求の再送では増えない。
+  judge(17);
+  const first = randomUUID();
+  const counted = await practise(first);
+  expect(counted.advanced).toEqual({
+    reservationId,
+    requirement: 0,
+    count: 2,
+    provided: 1,
+  });
+  expect(await practise(first)).toEqual(counted);
+  expect(await provided()).toBe(1);
+  // 必要な回数に届いた行動の応答で、技能が成立する。
+  judge(17);
+  const last = await practise();
+  expect(last.advanced).toMatchObject({
+    provided: 2,
+    settled: expect.stringContaining(`「${skill}」が成立しました`),
+  });
+  expect(
+    (await readBelongings(f.store.context(f.graph), actor)).skills.map(
+      (s) => s.text,
+    ),
+  ).toEqual([skill]);
+  await expect(practise()).rejects.toMatchObject({
+    code: "ADVANCE_NOT_FOUND",
+  });
+});
+
 test("文で書いた成立の条件はGMが式に直し、条件の関係ができた後に一度だけ成立し、7日でそろわなければ取りやめる（ADR-144）", async () => {
   const f = await fixture(2);
   const actor = f.actors[0]!;
