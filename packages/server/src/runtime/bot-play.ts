@@ -413,12 +413,35 @@ type CompanionJudgement = z.infer<typeof BlueprintDecision> & {
   repeated?: true;
 };
 type ObservationApplication = Extract<WorldApplication, { type: "observe" }>;
+type Talk = { speaker: string; recordId?: string | undefined; text: string };
 type ObservedScene = ObservationApplication & {
   present?: { name: string; count?: number | undefined }[];
   presentMore?: true;
+  conversation?: Talk[];
 };
 // 観察のGMへ渡す、その場にいる人物と出現個体の上限。
 const presentLimit = 32;
+// 二人のどちらかの発言・行動で、二人とも見聞きしたもの。
+const sharedBy = (parties: string[]) => (entry: Entry) =>
+  parties.includes(entry.actorId) &&
+  parties.every((id) => entryVisible(entry, id));
+// 会話と判定資料は同じ入力枠を使う。発言元と本文を保ち、古いものから枠の外にする。
+const conversation = (
+  entries: (Entry & { recordId?: string })[],
+  limit: number,
+): Talk[] => {
+  let remaining = limit;
+  return entries
+    .toReversed()
+    .flatMap((entry) => {
+      const text = entry.input.slice(0, Math.max(0, remaining));
+      remaining -= text.length;
+      return text
+        ? [{ speaker: entry.actorId, recordId: entry.recordId, text }]
+        : [];
+    })
+    .reverse();
+};
 type ObservationQuery = NonNullable<
   Extract<z.infer<typeof PlayerPlayCommand>, { command: "observe" }>["query"]
 >;
@@ -12060,7 +12083,12 @@ export class BotPlay {
                 decideMaterials: !explore,
                 action: (index, labels) => {
                   const proposal = proposalFor(index, labels);
-                  return batch ? { proposals: [proposal] } : proposal;
+                  return {
+                    ...(batch ? { proposals: [proposal] } : proposal),
+                    ...(observe?.conversation && {
+                      conversation: observe.conversation,
+                    }),
+                  };
                 },
                 onFiltered: (index) => filtered.add(index),
               },
@@ -12123,6 +12151,16 @@ export class BotPlay {
             ...(material[i]!.declaredMaterials ?? []),
             ...(confirmed ? [{ confirmed }] : []),
             ...(geography ? [geography] : []),
+            // 観察する相手が新しく何かをすれば、前回の失敗の出し直しではなく新しい試みになる。
+            ...(observe?.conversation
+              ? [
+                  {
+                    targetActs: observe.conversation.filter(
+                      (talk) => talk.speaker === observe.targetId,
+                    ),
+                  },
+                ]
+              : []),
             ...(material[i]!.learning
               ? [
                   {
@@ -12637,6 +12675,7 @@ export class BotPlay {
                           targetId: observe.targetId,
                           present: observe.present,
                           presentMore: observe.presentMore,
+                          conversation: observe.conversation,
                         }),
                         ...(stateTargets && {
                           stateTarget:
@@ -14136,6 +14175,40 @@ export class BotPlay {
     };
   }
 
+  // 同じ会話にいる二人の、双方に届いた直近の発言・行動。要求と観察の判定に渡す。
+  async #sharedTalk(session: Session, actor: string, other: string) {
+    const [witness, target] = [actor, other].map((id) =>
+      session.data.members.find((m) => m.actorId === id)!,
+    );
+    const recorded = await this.pool.query<{
+      id: string;
+      entries: Entry[] | null;
+    }>(
+      `SELECT c.id,c.payload->'entries' AS entries
+       FROM (SELECT chat_id FROM bot_record WHERE actor_id=$1 AND scene_id=$2
+         ORDER BY chat_id DESC LIMIT $4) r
+       JOIN bot_chat c ON c.id=r.chat_id
+       WHERE EXISTS(SELECT 1 FROM bot_record other WHERE other.scene_id=$3
+         AND other.actor_id=$5 AND other.chat_id=c.id)
+       ORDER BY c.id`,
+      [actor, witness!.sceneId, target!.sceneId, historyLimit, other],
+    );
+    const joined = Math.max(
+      witness!.joinedAfterEntries ?? 0,
+      target!.joinedAfterEntries ?? 0,
+    );
+    return [
+      ...recorded.rows.flatMap(({ id, entries }) =>
+        (entries ?? []).map((entry) => ({ ...entry, recordId: id })),
+      ),
+      ...session.data.entries.slice(
+        Math.max(joined, session.data.entries.length - historyLimit),
+      ),
+    ]
+      .filter(sharedBy([actor, other]))
+      .slice(-historyLimit);
+  }
+
   async #demandAssignment(db: Db, world: string, actor: string) {
     const { rows } = await db.query<{ assignment_id: string }>(
       "SELECT assignment_id FROM bot_npc WHERE world_id=$1 AND actor_id=$2 AND controller='server'",
@@ -14213,37 +14286,8 @@ export class BotPlay {
       reject("DEMAND_TRADE_UNAVAILABLE", trade.message!);
     context.dependOn(trade?.context?.dependencies ?? []);
     const parties = [actor, targetId];
-    const visible = (entry: Entry) =>
-      parties.includes(entry.actorId) &&
-      parties.every((id) => entryVisible(entry, id));
-    const witness = session.data.members.find((m) => m.actorId === actor)!;
-    const recorded = await this.pool.query<{
-      id: string;
-      entries: Entry[] | null;
-    }>(
-      `SELECT c.id,c.payload->'entries' AS entries
-       FROM (SELECT chat_id FROM bot_record WHERE actor_id=$1 AND scene_id=$2
-         ORDER BY chat_id DESC LIMIT $4) r
-       JOIN bot_chat c ON c.id=r.chat_id
-       WHERE EXISTS(SELECT 1 FROM bot_record other WHERE other.scene_id=$3
-         AND other.actor_id=$5 AND other.chat_id=c.id)
-       ORDER BY c.id`,
-      [actor, witness.sceneId, target.sceneId, historyLimit, targetId],
-    );
-    const joined = Math.max(
-      witness.joinedAfterEntries ?? 0,
-      target.joinedAfterEntries ?? 0,
-    );
-    const recent = [
-      ...recorded.rows.flatMap(({ id, entries }) =>
-        (entries ?? []).map((entry) => ({ ...entry, recordId: id })),
-      ),
-      ...session.data.entries.slice(
-        Math.max(joined, session.data.entries.length - historyLimit),
-      ),
-    ]
-      .filter(visible)
-      .slice(-historyLimit);
+    const visible = sharedBy(parties);
+    const recent = await this.#sharedTalk(session, actor, targetId);
     let offer: Entry[] | undefined;
     if (terms.kind === "trade" && terms.offerRecordId) {
       const record = await this.pool.query<{ entries: Entry[] | null }>(
@@ -14271,23 +14315,6 @@ export class BotPlay {
         "DEMAND_OFFER_UNAVAILABLE",
         "会話で相手が示した売買の条件を確認してから要求してください",
       );
-    // 会話と判定資料は同じ入力枠を使う。発言元と本文を保ち、古いものから枠の外にする。
-    const conversation = (
-      entries: (Entry & { recordId?: string })[],
-      limit: number,
-    ) => {
-      let remaining = limit;
-      return entries
-        .toReversed()
-        .flatMap((entry) => {
-          const text = entry.input.slice(0, Math.max(0, remaining));
-          remaining -= text.length;
-          return text
-            ? [{ speaker: entry.actorId, recordId: entry.recordId, text }]
-            : [];
-        })
-        .reverse();
-    };
     const facts = await this.#facts(context, parties, parties, [], {
       actor,
       participants: parties,
@@ -14823,6 +14850,17 @@ export class BotPlay {
             : [],
         ),
       ];
+      // 同じ会話にいる相手なら、双方に届いた直近の発言・行動から、相手が今したことをGMが描けるようにする。
+      const talk =
+        session &&
+        [observerId, targetId].every((id) =>
+          session.data.members.some((member) => member.actorId === id),
+        )
+          ? conversation(
+              await this.#sharedTalk(session, observerId, targetId),
+              turnTextLimit,
+            )
+          : [];
       const changes = empty();
       const [roll] = await this.#creation(
         world,
@@ -14837,6 +14875,7 @@ export class BotPlay {
             ...input.observe,
             present: present.slice(0, presentLimit),
             ...(present.length > presentLimit && { presentMore: true }),
+            ...(talk.length && { conversation: talk }),
           },
           referenced: [observerId, targetId],
         },
