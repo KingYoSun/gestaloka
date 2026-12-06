@@ -38091,7 +38091,7 @@ test("受領した実演が申請番号なしで習得・発展・本人の記�
   );
 });
 
-test("確定した販売と判定に成功した作成が、後のシーンの習得・発展の判定資料に本人の経験として届く", async () => {
+test("確定した販売と判定に成功した作成・探索が、後のシーンの習得・発展の判定資料に本人の経験として届く", async () => {
   const f = await fixture(2);
   const [actor, peer] = f.actors as [string, string];
   const seed = await f.apply([
@@ -38189,6 +38189,28 @@ test("確定した販売と判定に成功した作成が、後のシーンの�
     ).toEqual([expect.stringContaining("に「銅貨×4」を渡した。")]);
   expect(await experiences(peer)).toHaveLength(1);
   expect(await experiences(actor)).toHaveLength(2);
+  // 探索は成功したときだけ、確定した場所の名前で残す。
+  const explore = async (label: string, successThrough: number) => {
+    await giveTurn(f, 0);
+    f.calls.mockImplementationOnce(async (call, _role, messages) =>
+      answer(call, { ...sure, successThrough, ops: exploredOps(messages) }),
+    );
+    await f.send(0, {
+      command: "explore",
+      text: `見事な勘で${label}を探す`,
+      label,
+      fromId: f.place,
+      dependencies: [],
+    });
+  };
+  await explore("根菜の干し場", 3);
+  expect(await experiences(actor)).toHaveLength(2);
+  await explore("根菜の畑", sure.successThrough);
+  const place = (await f.store.context(f.graph).node(f.place))!.text;
+  const found = `判定に成功し、「${place}」から「根菜の畑」を見つけた。`;
+  expect(await experiences(actor)).toContainEqual(
+    expect.stringContaining(found),
+  );
   // 直近の試行に入る範囲より後のシーンで習得・発展する。
   await f.send(0, { command: "leave" });
   await f.send(0, { command: "finish" });
@@ -38223,7 +38245,7 @@ test("確定した販売と判定に成功した作成が、後のシーンの�
   expect(packets).toHaveLength(2);
   expect(packets[0]!.recentAttempts).toEqual({ [actor]: [] });
   for (const packet of packets) {
-    for (const text of [sale, dish])
+    for (const text of [sale, dish, found])
       expect(packet.nodes).toContainEqual(
         expect.objectContaining({
           experiencedBy: actor,
@@ -38232,7 +38254,7 @@ test("確定した販売と判定に成功した作成が、後のシーンの�
           }),
         }),
       );
-    expect(JSON.stringify(packet)).not.toContain("見事な話術");
+    expect(JSON.stringify(packet)).not.toMatch(/見事な(話術|勘)/);
   }
   // 選別モデルが動き、技能だけで質問枠が埋まる設定でも、売買の経験を1件残す。
   await f.apply(
