@@ -19,6 +19,7 @@ import type {
 import type { PlayApplications } from "./play-applications.js";
 import { RuntimeControl } from "./control.js";
 import { commitPlayChange, directChangeScope } from "./play-change-scope.js";
+import { checkDeposit, readPolicy, registrants } from "./base-policy.js";
 
 export const isStorageAction = (input: {
   command: string;
@@ -230,18 +231,32 @@ export async function storageCommand(
       "MATCH(n:InstalledStorage {worldId:$world,place:$here}) WHERE n.id>$after RETURN n.id AS id,n.data AS data,n.manager AS manager,n.policy AS policy ORDER BY n.id LIMIT 21",
       { here, after: input.after ?? "" },
     );
-    return page(
-      rows.map((r) => ({
+    const pickup = async (id: string) =>
+      (await readPolicy(context, id))?.policy.pickup ?? [];
+    // 受け取り枠を決めた現在地も、保管先として先頭に出す。
+    const room = input.after ? [] : await pickup(here);
+    const items: { id: string; [key: string]: unknown }[] = room.length
+      ? [{ id: here, label: (await context.node(here))?.text, pickup: room }]
+      : [];
+    for (const r of rows)
+      items.push({
         id: r.get("id") as string,
         label: JSON.parse(r.get("data")).text,
         managerId: r.get("manager"),
         installation: JSON.parse(r.get("policy")),
-      })),
-    );
+        pickup: await pickup(r.get("id")),
+      });
+    return page(items);
   }
+  // 保管先は設置した家具か、登録者のいる場所（ADR-143）。
   const storageId = input.storageId,
-    site = await context.installation(storageId);
-  if (!site) return reject("設置済みの保管先を指定してください");
+    installed = await context.installation(storageId),
+    holders = await registrants(context, storageId),
+    site = installed ?? (holders.length ? { place: storageId } : undefined);
+  if (!site)
+    return reject(
+      "設置済みの保管先か、保管先に登録された場所を指定してください",
+    );
   if (input.command === "storage-history") {
     // 宛先と依頼者それぞれの索引から1ページを読み、当事者本人の履歴だけを返す。
     const rows = await read(
@@ -284,7 +299,8 @@ export async function storageCommand(
   }
   if (
     here !== site.place ||
-    !(await directPlaces(context, storageId)).includes(site.place)
+    (installed &&
+      !(await directPlaces(context, storageId)).includes(site.place))
   )
     return reject("保管先の現在の設置場所に移動してください");
   if (input.command === "storage-offers") {
@@ -317,33 +333,21 @@ export async function storageCommand(
   let effect: StorageEffect;
   const reservations: ItemReservations = { release: [] };
   if (input.command === "storage-post") {
-    if (actor !== site.manager)
-      return reject("この保管先の管理者が掲示してください");
     const item = await context.node(input.itemId);
-    if (
-      item?.kind !== "existence" ||
-      !(
-        await context.relations(
-          input.itemId,
-          "has",
-          "in",
-          Number.MAX_SAFE_INTEGER,
-        )
-      ).some((e) => !e.role && e.source === storageId)
-    )
-      return reject("保管先にある実物を指定してください");
+    const holder = (await context.holding(input.itemId))?.source;
+    // 手元の品は保管先へ移して預ける。保管先の中の品を掲示できるのは登録者だけ。
+    const depositing = holder === actor;
+    if (item?.kind !== "existence" || (!depositing && holder !== storageId))
+      return reject("保管先にある実物か、手元の品を指定してください");
+    if (!depositing && !holders.includes(actor))
+      return reject("保管先の中の品を掲示できるのは登録者だけです");
     await context.assertMovable(item.id);
     const total = input.allocations.reduce((sum, r) => sum + r.count, 0);
     if (total > (item.count ?? 1) - (await context.reserved(item.id)))
       return reject("取り置き可能な個数を超えています");
-    const recipients = new Set<string>();
-    for (const entry of input.allocations) {
-      if (
-        !site.policy.pickup.includes(entry.recipientId ? "addressed" : "public")
-      )
-        return reject("この保管先で許可された受領対象を選んでください");
-      if (entry.recipientId) recipients.add(entry.recipientId);
-    }
+    const recipients = new Set(
+      input.allocations.flatMap((entry) => entry.recipientId ?? []),
+    );
     if (
       recipients.size &&
       (
@@ -354,9 +358,47 @@ export async function storageCommand(
       ).rowCount !== recipients.size
     )
       return reject("同じ世界で操作される人物を受取人に指定してください");
+    let itemId = item.id;
+    if (depositing) {
+      await checkDeposit(context, storageId, actor, [
+        ...new Set(
+          input.allocations.map((entry) =>
+            entry.recipientId ? ("addressed" as const) : ("public" as const),
+          ),
+        ),
+      ]);
+      const operations: BelongingOp[] = [
+        {
+          type: "move",
+          item: item.id,
+          from: actor,
+          to: storageId,
+          ...(item.count ? { count: total } : {}),
+          basis: "預け入れ",
+        },
+      ];
+      const destinations = new Map<string, string>();
+      const plan = await planBelongings(
+        context,
+        request,
+        at,
+        operations,
+        destinations,
+      );
+      await checkBelongingCapacity(
+        context,
+        request,
+        plan.at,
+        plan.changes,
+        operations,
+      );
+      ({ changes, at } = plan);
+      scope = directChangeScope(changes);
+      itemId = destinations.get(item.id) ?? item.id;
+    }
     reservations.allocations = input.allocations.map((slot, i) => ({
       id: derivedId(request + ":allocation:" + i),
-      itemId: item.id,
+      itemId,
       count: slot.count,
       storageId,
       sender: actor,

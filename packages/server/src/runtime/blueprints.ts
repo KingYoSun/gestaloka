@@ -256,7 +256,12 @@ export class Blueprints {
       CREATE TABLE IF NOT EXISTS reservation_mutation(
         request uuid PRIMARY KEY, world uuid NOT NULL, reservation uuid NOT NULL,
         mutation jsonb, result jsonb);
-      CREATE UNIQUE INDEX IF NOT EXISTS reservation_pending ON reservation_mutation(world,reservation) WHERE mutation IS NOT NULL;`,
+      CREATE UNIQUE INDEX IF NOT EXISTS reservation_pending ON reservation_mutation(world,reservation) WHERE mutation IS NOT NULL;
+      -- 受け取り枠は拠点の条件へ移した（ADR-143）。テンプレートには移設の可否だけを残す。
+      UPDATE blueprint_template SET data=data#-'{installation,pickup}' WHERE data->'installation' ? 'pickup';
+      UPDATE blueprint_quest SET data=data#-'{template,installation,pickup}' WHERE data->'template'->'installation' ? 'pickup';
+      UPDATE reservation_mutation SET mutation=mutation#-'{quest,template,installation,pickup}'
+        WHERE mutation->'quest'->'template'->'installation' ? 'pickup';`,
     );
   }
 
@@ -708,12 +713,7 @@ export class Blueprints {
                   ...(data.installation.relocatable
                     ? ["管理者による移設"]
                     : []),
-                  ...(data.installation.pickup.includes("public")
-                    ? ["公開分の無償受領"]
-                    : []),
-                  ...(data.installation.pickup.includes("addressed")
-                    ? ["本人宛ての無償受領"]
-                    : []),
+                  "掲示と預け入れによる無償受領",
                 ].join("、")
               : "物品を製作して受け取る",
           }[data.mode],

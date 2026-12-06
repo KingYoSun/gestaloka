@@ -4271,7 +4271,10 @@ export interface paths {
                         storageId: string;
                         /** @enum {string} */
                         command: "storage-post";
-                        /** Format: uuid */
+                        /**
+                         * Format: uuid
+                         * @description 保管先の中の品（登録者だけ）か、手元の品（保管先へ移して預ける）
+                         */
                         itemId: string;
                         allocations: {
                             count: number;
@@ -4431,17 +4434,17 @@ export interface paths {
                         command: "base-configure";
                         /**
                          * Format: uuid
-                         * @description 本人が保管先に登録した場所
+                         * @description 本人が保管先に登録した場所か、設置した家具
                          */
                         placeId: string;
                         /**
-                         * @description openは誰でも、invitedは許可した人物と登録者だけが入れる
+                         * @description openは誰でも、invitedは許可した人物と登録者だけが入れて、預けられる
                          * @enum {string}
                          */
                         access?: "open" | "invited";
-                        /** @description この場所に直接いられる人数。nullで上限をなくす */
+                        /** @description この場所に直接いられる人数。nullで上限をなくす。場所だけ */
                         capacity?: number | null;
-                        /** @description 外から入るたびに払わせる系列品と個数。nullでなくす */
+                        /** @description 外から入るたびに払わせる系列品と個数。nullでなくす。場所だけ */
                         fee?: {
                             /**
                              * Format: uuid
@@ -4450,9 +4453,11 @@ export interface paths {
                             itemId: string;
                             count: number;
                         } | null;
-                        /** @description 入れる人物の一覧。指定すると置き換わる */
+                        /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる。空にすると預けられない */
+                        pickup?: ("public" | "addressed")[];
+                        /** @description 入れて、預けられる人物の一覧。指定すると置き換わる */
                         allow?: string[];
-                        /** @description 出入り禁止の人物の一覧。指定すると置き換わる */
+                        /** @description 出入りと預け入れを禁じる人物の一覧。指定すると置き換わる */
                         ban?: string[];
                     } | {
                         /** Format: uuid */
@@ -5621,7 +5626,10 @@ export interface paths {
                         storageId: string;
                         /** @enum {string} */
                         command: "storage-post";
-                        /** Format: uuid */
+                        /**
+                         * Format: uuid
+                         * @description 保管先の中の品（登録者だけ）か、手元の品（保管先へ移して預ける）
+                         */
                         itemId: string;
                         allocations: {
                             count: number;
@@ -5781,17 +5789,17 @@ export interface paths {
                         command: "base-configure";
                         /**
                          * Format: uuid
-                         * @description 本人が保管先に登録した場所
+                         * @description 本人が保管先に登録した場所か、設置した家具
                          */
                         placeId: string;
                         /**
-                         * @description openは誰でも、invitedは許可した人物と登録者だけが入れる
+                         * @description openは誰でも、invitedは許可した人物と登録者だけが入れて、預けられる
                          * @enum {string}
                          */
                         access?: "open" | "invited";
-                        /** @description この場所に直接いられる人数。nullで上限をなくす */
+                        /** @description この場所に直接いられる人数。nullで上限をなくす。場所だけ */
                         capacity?: number | null;
-                        /** @description 外から入るたびに払わせる系列品と個数。nullでなくす */
+                        /** @description 外から入るたびに払わせる系列品と個数。nullでなくす。場所だけ */
                         fee?: {
                             /**
                              * Format: uuid
@@ -5800,9 +5808,11 @@ export interface paths {
                             itemId: string;
                             count: number;
                         } | null;
-                        /** @description 入れる人物の一覧。指定すると置き換わる */
+                        /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる。空にすると預けられない */
+                        pickup?: ("public" | "addressed")[];
+                        /** @description 入れて、預けられる人物の一覧。指定すると置き換わる */
                         allow?: string[];
-                        /** @description 出入り禁止の人物の一覧。指定すると置き換わる */
+                        /** @description 出入りと預け入れを禁じる人物の一覧。指定すると置き換わる */
                         ban?: string[];
                     } | {
                         /** Format: uuid */
@@ -6579,7 +6589,7 @@ export interface paths {
                                             type?: "memo" | "draw-source" | "place-series" | "base-policy";
                                             basePolicy?: {
                                                 /**
-                                                 * @description openは誰でも、invitedは許可した人物と登録者だけが入れる
+                                                 * @description openは誰でも、invitedは許可した人物と登録者だけが入れて、預けられる
                                                  * @enum {string}
                                                  */
                                                 access: "open" | "invited";
@@ -6592,6 +6602,8 @@ export interface paths {
                                                     label: string;
                                                     count: number;
                                                 };
+                                                /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる */
+                                                pickup?: ("public" | "addressed")[];
                                             };
                                             instantProfile?: {
                                                 items: {
@@ -6810,7 +6822,7 @@ export interface paths {
                                             type?: "memo" | "draw-source" | "place-series" | "base-policy";
                                             basePolicy?: {
                                                 /**
-                                                 * @description openは誰でも、invitedは許可した人物と登録者だけが入れる
+                                                 * @description openは誰でも、invitedは許可した人物と登録者だけが入れて、預けられる
                                                  * @enum {string}
                                                  */
                                                 access: "open" | "invited";
@@ -6823,6 +6835,8 @@ export interface paths {
                                                     label: string;
                                                     count: number;
                                                 };
+                                                /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる */
+                                                pickup?: ("public" | "addressed")[];
                                             };
                                             instantProfile?: {
                                                 items: {
@@ -10341,7 +10355,7 @@ export interface paths {
                                     type?: "memo" | "draw-source" | "place-series" | "base-policy";
                                     basePolicy?: {
                                         /**
-                                         * @description openは誰でも、invitedは許可した人物と登録者だけが入れる
+                                         * @description openは誰でも、invitedは許可した人物と登録者だけが入れて、預けられる
                                          * @enum {string}
                                          */
                                         access: "open" | "invited";
@@ -10354,6 +10368,8 @@ export interface paths {
                                             label: string;
                                             count: number;
                                         };
+                                        /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる */
+                                        pickup?: ("public" | "addressed")[];
                                     };
                                     instantProfile?: {
                                         items: {
@@ -10572,7 +10588,7 @@ export interface paths {
                                     type?: "memo" | "draw-source" | "place-series" | "base-policy";
                                     basePolicy?: {
                                         /**
-                                         * @description openは誰でも、invitedは許可した人物と登録者だけが入れる
+                                         * @description openは誰でも、invitedは許可した人物と登録者だけが入れて、預けられる
                                          * @enum {string}
                                          */
                                         access: "open" | "invited";
@@ -10585,6 +10601,8 @@ export interface paths {
                                             label: string;
                                             count: number;
                                         };
+                                        /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる */
+                                        pickup?: ("public" | "addressed")[];
                                     };
                                     instantProfile?: {
                                         items: {
@@ -11165,10 +11183,9 @@ export interface paths {
                                 version: number;
                                 /** Format: uuid */
                                 authorId: string;
-                                /** @description 製作した物を保管先として設置し、許可する利用条件 */
+                                /** @description 製作した物を保管先として設置する。受け取り枠は設置後に管理者が base-configure で決める */
                                 installation?: {
                                     relocatable: boolean;
-                                    pickup: ("public" | "addressed")[];
                                 };
                                 /** @description プレイヤーに示す使い方と、完成後にできること */
                                 instructions: string;

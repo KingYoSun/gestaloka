@@ -1455,7 +1455,7 @@ async function run() {
                         },
                 }),
                 ...Object.fromEntries(
-                  (["allow", "ban"] as const).flatMap((key) =>
+                  (["allow", "ban", "pickup"] as const).flatMap((key) =>
                     values[key] === undefined
                       ? []
                       : [[key, values[key]!.split(",").filter(Boolean)]],
