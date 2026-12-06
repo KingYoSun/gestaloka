@@ -1508,6 +1508,15 @@ export class NpcOrchestrator {
         );
         const at = this.now().toISOString();
         const accepted = order.kind === "accept";
+        // 引き受け済みの注文を受け直したときは、伝えた条件だけを書き換える。
+        if (same?.order_record?.acceptedAt) {
+          if (accepted && same.terms !== terms)
+            await db.query(
+              "UPDATE npc_task SET terms=$2,version=version+1 WHERE id=$1",
+              [same.id, terms],
+            );
+          continue;
+        }
         await this.#create(
           db,
           scope,
