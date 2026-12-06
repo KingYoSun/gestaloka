@@ -58,6 +58,53 @@ const response = () =>
     }),
   );
 
+test("OpenRouterのGoogle Vertex固定は担当NPCのMuse Emberにだけ適用する", async () => {
+  const config = {
+    ...environment(),
+    LLM_MODEL: "meta/muse-ember",
+    LLM_NPC_MODEL: "meta/muse-ember",
+    LLM_NPC_OPENROUTER_VERTEX_ONLY: "true",
+    OPENROUTER_API_KEY: "unused",
+  };
+  const routed = {
+    require_parameters: true,
+    order: ["google-vertex/global"],
+    allow_fallbacks: false,
+  };
+  const messages = [{ role: "user" as const, content: "操作を選ぶ。" }];
+  const transport = vi.fn<typeof fetch>(async (url, init) => {
+    expect(String(url)).toBe("https://openrouter.ai/api/v1/chat/completions");
+    const { model, provider } = JSON.parse(String(init?.body));
+    expect(model).toBe("meta/muse-ember");
+    expect(provider).toEqual(
+      transport.mock.calls.length === 2 ? { require_parameters: true } : routed,
+    );
+    if (transport.mock.calls.length === 3)
+      return new Response(null, { status: 503 });
+    return Response.json({
+      id: randomUUID(),
+      model,
+      choices: [{ finish_reason: "stop", message: { content: '{"ok":true}' } }],
+      usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
+    });
+  });
+  const client = new LlmClient(databases.postgres, config, transport);
+  await client.ledger.setup();
+  await client.complete(randomUUID(), "world-server-npc", messages);
+  await client.complete(randomUUID(), "world-instant-npc", messages);
+  await expect(
+    client.complete(randomUUID(), "world-server-npc", messages),
+  ).rejects.toThrow(/503/);
+  expect(transport).toHaveBeenCalledTimes(3);
+  expect(
+    () =>
+      new LlmClient(databases.postgres, {
+        ...config,
+        LLM_NPC_FALLBACK_MODEL: "claude-haiku-5-5",
+      }),
+  ).toThrow("LLM_NPC_OPENROUTER_VERTEX_ONLY");
+});
+
 test("担当NPCのMuse EmberをVertexへ直接送り、キャッシュと長文料金を精算する", async () => {
   const requireServer = createRequire(
     new URL("../../packages/server/package.json", import.meta.url),

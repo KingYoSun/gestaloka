@@ -64,6 +64,12 @@ npx wrangler@4.168.0 deploy --config infra/production/api-monitor/wrangler.jsonc
 
 停止準備に未対応の旧版が稼働中の場合も75で終了する。初回は、実行中の処理を完了させて旧ワーカーを停止した状態で新版を起動する。
 
+## 担当NPCのMuse EmberをOpenRouter経由でGoogle Vertexに固定する
+
+`LLM_NPC_MODEL=meta/muse-ember` と `LLM_NPC_OPENROUTER_VERTEX_ONLY=true` を設定します。認証にはOpenRouterのAPIキーを使います。`LLM_NPC_BASE_URL`、`LLM_NPC_VERTEX_PROJECT`、`LLM_NPC_FALLBACK_MODEL` は空欄にします。
+
+担当NPCの手番と時間差の受領判断、および出現個体の受領判断をOpenRouterの `google-vertex/global` へ送ります。接続先が使えない場合は、OpenRouterからのエラーを受け取ります。
+
 ## 担当NPCのMuse EmberをVertex AIに直接接続する
 
 `LLM_NPC_MODEL=meta/muse-ember` を指定し、`LLM_NPC_VERTEX_PROJECT` にGoogle CloudのプロジェクトIDを設定します。`LLM_NPC_BASE_URL` は空欄にします。担当NPCの判断は、指定プロジェクトのグローバルResponses APIへ `muse-ember-1.0` として送ります。接続先をVertex AIに固定する場合は `LLM_NPC_FALLBACK_MODEL` も空欄にします。

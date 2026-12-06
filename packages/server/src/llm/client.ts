@@ -314,6 +314,7 @@ export const npcWait = new AsyncLocalStorage<number>();
 export class LlmClient {
   readonly #baseEnvironment: NodeJS.ProcessEnv;
   readonly #vertexMuse: ReturnType<typeof vertexMuse>;
+  readonly #npcOpenRouterVertexOnly: boolean;
   #configuration: ModelSettings | undefined;
   readonly ledger: BudgetLedger;
   readonly limits: ModelLimits;
@@ -324,6 +325,22 @@ export class LlmClient {
     managed = false,
   ) {
     this.#baseEnvironment = { ...environment };
+    this.#npcOpenRouterVertexOnly =
+      z
+        .enum(["true", "false"])
+        .parse(
+          environment.LLM_NPC_OPENROUTER_VERTEX_ONLY?.trim() || "false",
+        ) === "true";
+    if (
+      this.#npcOpenRouterVertexOnly &&
+      (environment.LLM_NPC_MODEL !== museEmber ||
+        environment.LLM_NPC_BASE_URL ||
+        environment.LLM_NPC_VERTEX_PROJECT ||
+        environment.LLM_NPC_FALLBACK_MODEL)
+    )
+      throw new Error(
+        "LLM_NPC_OPENROUTER_VERTEX_ONLYにはLLM_NPC_MODEL=meta/muse-emberを指定し、LLM_NPC_BASE_URL、LLM_NPC_VERTEX_PROJECT、LLM_NPC_FALLBACK_MODELは空欄にしてください",
+      );
     this.#vertexMuse = vertexMuse(environment);
     if (!managed) settings(this.#baseEnvironment);
     const budget = budgetSettings(environment);
@@ -1265,7 +1282,15 @@ export class LlmClient {
                 : provider === "openrouter"
                   ? {
                       reasoning: { effort, exclude: true },
-                      provider: { require_parameters: true },
+                      provider: {
+                        require_parameters: true,
+                        ...(this.#npcOpenRouterVertexOnly &&
+                          role === "world-server-npc" &&
+                          model === museEmber && {
+                            order: ["google-vertex/global"],
+                            allow_fallbacks: false,
+                          }),
+                      },
                     }
                   : { reasoning_effort: effort }),
               ...(provider === "openai"
