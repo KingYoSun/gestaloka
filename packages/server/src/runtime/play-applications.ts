@@ -93,7 +93,12 @@ type ReplanHandoff = (input: {
   deadline: string;
   recipients: string[];
   handoff: Handoff;
-}) => Promise<{ context: WorldContext; changes: Change; at: number }>;
+}) => Promise<{
+  context: WorldContext;
+  changes: Change;
+  at: number;
+  items?: ItemOutcome[] | undefined;
+}>;
 const latest = Number.MAX_SAFE_INTEGER;
 const reject = (code: string, message: string): never => {
   throw new AccessError(409, code, message);
@@ -500,8 +505,14 @@ export class PlayApplications {
       });
   }
 
-  async #confirmed(db: Db, w: World, row: Row, commitId: string) {
-    const items = row.share?.items;
+  // 受け渡しは確定時に計画し直すので、物品の行き先はその計画の結果を示す。
+  async #confirmed(
+    db: Db,
+    w: World,
+    row: Row,
+    commitId: string,
+    items = row.share?.items,
+  ) {
     return this.#finish(db, row, {
       state: "accepted",
       commitId,
@@ -547,12 +558,13 @@ export class PlayApplications {
       });
     const share = row.share;
     const storedScope = share.directScope ?? directChangeScope(share.changes);
+    let items = share.items;
     for (let attempt = 0; ; attempt++) {
       try {
         if (share.handoff) assertDirectChanges(storedScope, share.changes);
         if (share.handoffScope)
           assertPlayScope(share.handoffScope, share.handoff ?? null);
-        const { context, changes, at } = share.handoff
+        const plan = share.handoff
           ? await replan({
               sender: row.sender,
               text: share.text,
@@ -565,6 +577,8 @@ export class PlayApplications {
               changes: share.changes,
               at: Math.max(w.at, share.at),
             };
+        const { context, changes, at } = plan;
+        if (plan.items) items = plan.items;
         await commitPlayChange(
           this.store,
           await this.store.claim(w.id, id),
@@ -618,7 +632,7 @@ export class PlayApplications {
         });
       }
     }
-    return this.#confirmed(db, w, row, id);
+    return this.#confirmed(db, w, row, id, items);
   }
 
   async withdraw(db: Db, world: string, w: World, actor: string, id: string) {

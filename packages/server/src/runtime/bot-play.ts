@@ -306,6 +306,7 @@ import {
   opsPrompt,
   scopeOps,
   stateOps,
+  stateUntil,
   type OpScope,
   type SavedOp,
 } from "./gm-ops.js";
@@ -1683,7 +1684,10 @@ function addState(
     text: judged,
     source: person,
     target: state,
-    period: { from: at, ...(minutes ? { until: at + minutes * 60000 } : {}) },
+    period: {
+      from: at,
+      ...(minutes ? { until: stateUntil(at, minutes) } : {}),
+    },
     ...(placeDescriptionOrigin ? { placeDescriptionOrigin } : {}),
     ...(commandRestrictions === undefined ? {} : { commandRestrictions }),
     ...(release ? { release } : {}),
@@ -5251,7 +5255,7 @@ export class BotPlay {
             : { commandRestrictions: effectRestrictions }),
           ...(effectRelease ? { release: effectRelease } : {}),
         },
-        effectMinutes ? at + effectMinutes * 60000 : undefined,
+        effectMinutes ? stateUntil(at, effectMinutes) : undefined,
       );
       if (effectCondition) {
         const subjects = new Set<string>();
@@ -8355,6 +8359,7 @@ export class BotPlay {
       return text;
     }
     if (!row.operations) return;
+    const destinations = new Map<string, string>();
     if (!receipt) {
       if (
         row.direct_scope &&
@@ -8373,6 +8378,7 @@ export class BotPlay {
         commitId,
         w.at,
         row.operations,
+        destinations,
       );
       // 所持枠が空くまで確定を試みず、到着予定を残す。
       await context.checkInventory(plan.changes, { readOnly: true });
@@ -8386,6 +8392,7 @@ export class BotPlay {
           context,
           { requestId: commitId, operations: row.operations },
           plan.changes,
+          destinations,
         ),
         new Set([row.actor_id]),
         await this.#rolled(db, id),
@@ -8402,6 +8409,7 @@ export class BotPlay {
       context,
       { requestId: commitId, operations: row.operations },
       receipt.changes,
+      destinations,
     );
     await this.#finishArrival(
       db,
@@ -9332,7 +9340,14 @@ export class BotPlay {
               },
         );
       try {
-        const plan = await planBelongings(context, request, w.at, ops);
+        const destinations = new Map<string, string>();
+        const plan = await planBelongings(
+          context,
+          request,
+          w.at,
+          ops,
+          destinations,
+        );
         await checkBelongingCapacity(
           context,
           request,
@@ -9350,6 +9365,7 @@ export class BotPlay {
             context,
             { requestId: request, operations: ops },
             plan.changes,
+            destinations,
           ),
         };
       } catch (error) {
@@ -13834,10 +13850,12 @@ export class BotPlay {
     return combined;
   }
   // 物品ごとに、新しく持った存在と前に持っていた存在を返す。
+  // 移した品が別の物品として渡ったり、移った先の物品に合わさったりしたら、その物品を示す。
   async #itemOutcomes(
     context: WorldContext,
     input: { requestId: string; operations?: BelongingOp[] | undefined },
     changes: Change,
+    destinations?: ReadonlyMap<string, string>,
   ): Promise<ItemOutcome[]> {
     if (!input.operations) return [];
     const applied = changes.edges.length || changes.revisions.length,
@@ -13864,7 +13882,7 @@ export class BotPlay {
       if (op.type !== "move") continue;
       const key = `${op.item}:${op.count ?? ""}`,
         item = items.get(key) ?? {
-          itemId: op.item,
+          itemId: (applied && destinations?.get(op.item)) || op.item,
           label:
             changes.revisions.find((node) => node.id === op.item)?.text ??
             (await context.node(op.item))!.text,
@@ -14625,7 +14643,7 @@ export class BotPlay {
     const concealed =
       input.command === "oppose" &&
       (hidden || !!(await this.#hidden(db, world, context, actor)));
-    const moveDestinations = concealed ? new Map<string, string>() : undefined;
+    const moveDestinations = new Map<string, string>();
     if (input.command === "oppose" && input.effect) {
       const plan = await this.#instantAction(
         (await this.current(world, actor))!,
@@ -16383,7 +16401,12 @@ export class BotPlay {
               boardings,
             }
           : {}),
-        items: await this.#itemOutcomes(context, input, changes),
+        items: await this.#itemOutcomes(
+          context,
+          input,
+          changes,
+          moveDestinations,
+        ),
       };
     }
     if (hidden) {
@@ -16411,7 +16434,12 @@ export class BotPlay {
         recipients: [],
         ...adjudicated,
         ...(policy && { combatPolicy: policy.combat.combat_mode }),
-        items: await this.#itemOutcomes(context, input, changes),
+        items: await this.#itemOutcomes(
+          context,
+          input,
+          changes,
+          moveDestinations,
+        ),
         ...(baseFees.length && { baseFees }),
       };
     }
@@ -16511,6 +16539,10 @@ export class BotPlay {
       // ダイスを振らずに確定した応答は、操作だけを持つ。
       const judged = dice.setting ?? dice;
       const given = judged.ops?.length;
+      // 手当てで終える状態の期限。手当て後に残る状態は、その残りの半分までにする（ADR-147）。
+      const treatedUntil = input.treatmentTargetId
+        ? (await context.edge(changes.endEdges[0]!))?.period.until
+        : undefined;
       at = await this.#applyOps(
         world,
         context,
@@ -16547,6 +16579,12 @@ export class BotPlay {
         if (replaced.period.until !== undefined)
           state.period.until =
             state.period.from + replaced.period.until - replaced.period.from;
+        if (treatedUntil !== undefined)
+          state.period.until = Math.min(
+            state.period.until ?? Infinity,
+            state.period.from +
+              Math.floor((treatedUntil - state.period.from) / 2),
+          );
       }
       if (judged.ops?.length !== given)
         await this.pool.query(
@@ -16653,7 +16691,7 @@ export class BotPlay {
               context,
               actor,
               changes,
-              new Set(moveDestinations?.values()),
+              new Set(moveDestinations.values()),
             )
           : undefined;
         const respawns = await latestRespawns(context, affected);
@@ -16809,11 +16847,17 @@ export class BotPlay {
         stealth ? { outcome, stealth } : outcome,
       ]);
     }
-    const items = await this.#itemOutcomes(context, input, changes);
+    const items = await this.#itemOutcomes(
+      context,
+      input,
+      changes,
+      moveDestinations,
+    );
     if (handoff) {
       for (const item of items) {
         const count = handoff.items.find(
-          (fact) => fact.itemId === item.itemId,
+          (fact) =>
+            (moveDestinations.get(fact.itemId) ?? fact.itemId) === item.itemId,
         )?.wholeCount;
         if (item.count === undefined && count != null) item.count = count;
       }

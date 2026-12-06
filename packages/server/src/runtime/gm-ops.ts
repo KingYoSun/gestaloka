@@ -14,6 +14,9 @@ export const StateText = {
   // この状態が解除される条件。本人と相手が読んで次の行動を選ぶ。
   release: z.string().trim().min(1).optional(),
 };
+// GMが見積もった続く時間を、長さの順を保って6時間未満の期限へ縮める（ADR-147）。
+export const stateUntil = (at: number, minutes: number) =>
+  at + Math.ceil((360 * minutes) / (minutes + 360)) * 60000;
 export const GmOp = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("end"),
