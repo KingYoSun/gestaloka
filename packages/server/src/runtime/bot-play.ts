@@ -16773,8 +16773,19 @@ export class BotPlay {
       const found = changes.nodes.find(
         (node) => node.id === derivedId(`${input.requestId}:place`),
       );
+      // 見つけた経験は、場所と接続元のIDでも検索できるようにする（ADR-128）。
       if (input.command === "explore" && found)
-        addFounder(changes, input.requestId, at, found, actor, "discoverer");
+        experienceReferences.push({
+          eventId: addFounder(
+            changes,
+            input.requestId,
+            at,
+            found,
+            actor,
+            "discoverer",
+          ),
+          ids: [found.id, input.fromId],
+        });
       // GMが対象に残した状態のすべてに、申請の由来と申請者の指定を引き継ぐ。
       for (const state of changes.edges) {
         const replaced = proposedStates.find(
@@ -16844,25 +16855,6 @@ export class BotPlay {
           : recordSelfAction(changes, input.requestId, actor, at, performed);
         const ids = consumed(dice.setting?.ops).map(({ id }) => id);
         if (ids.length) experienceReferences.push({ eventId, ids });
-      }
-      // 探索で見つけた場所は、確定した名前だけで本人の経験に残す（ADR-128と同じ方法）。
-      const place = derivedId(`${input.requestId}:place`);
-      if (
-        input.command === "explore" &&
-        dice.setting &&
-        changes.nodes.some((node) => node.id === place)
-      ) {
-        const [person, source] = await Promise.all(
-          [actor, input.fromId].map((id) => context.node(id)),
-        );
-        const eventId = recordActionExperience(
-          changes,
-          input.requestId,
-          actor,
-          at,
-          `${person!.text}が判定に成功し、「${source!.text}」から「${input.label}」を見つけた。`,
-        );
-        experienceReferences.push({ eventId, ids: [place, input.fromId] });
       }
     }
     let stealth: StealthAction | undefined;

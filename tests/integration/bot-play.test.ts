@@ -38253,8 +38253,7 @@ test("確定した販売と判定に成功した作成・探索が、後のシ�
   await explore("根菜の干し場", 3);
   expect(await experiences(actor)).toHaveLength(2);
   await explore("根菜の畑", sure.successThrough);
-  const place = (await f.store.context(f.graph).node(f.place))!.text;
-  const found = `判定に成功し、「${place}」から「根菜の畑」を見つけた。`;
+  const found = "場所「根菜の畑」を見つけた。";
   expect(await experiences(actor)).toContainEqual(
     expect.stringContaining(found),
   );
