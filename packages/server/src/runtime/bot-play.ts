@@ -14877,11 +14877,26 @@ export class BotPlay {
         ((await this.#turnPresence(db, session)).get(payment.from) ?? null) !==
           null;
       const item = await context.node(given.item);
+      const from = (await context.holding(given.item))?.source;
+      // 渡す品は、本人の手持ちか、今いる場所にある本人の保管先から出す。
       if (
         item?.kind !== "existence" ||
-        (await context.holding(given.item))?.source !== actor
+        from !== given.from ||
+        (from !== actor &&
+          !(
+            (await context.relations(from, "has", "in", w.at)).some(
+              (e) => e.role === "use" && e.source === actor,
+            ) &&
+            ((await this.#nearby(context, actor)).has(from) ||
+              (await locationRecords(context, actor)).some((r) =>
+                r.aboutIds.includes(from),
+              ))
+          ))
       )
-        reject("HOLD_CHANGED", "渡す品には本人の手持ちを指定してください");
+        reject(
+          "HOLD_CHANGED",
+          "渡す品には、本人の手持ちか、今いる場所にある本人の保管先の品を指定してください",
+        );
       await context.assertMovable(given.item);
       const count = given.count ?? 1;
       if (
@@ -19250,7 +19265,6 @@ export class BotPlay {
         if (
           operations.length !== 1 ||
           given?.type !== "move" ||
-          given.from !== actor ||
           given.to !== payment.from ||
           payment.to !== actor ||
           payment.from === actor ||

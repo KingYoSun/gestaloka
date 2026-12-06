@@ -34515,6 +34515,7 @@ test.each([
       await f.send(0, { command: "end-turn" });
       await giveTurn(f, 1);
     };
+    let shown = "";
     const choose = (operation: string, args: object = {}) =>
       f.calls.mockImplementationOnce(async (id, role, messages) => {
         expect(role).toBe("world-server-npc");
@@ -34522,6 +34523,11 @@ test.each([
         expect(
           data.availableOperations.map((o: { name: string }) => o.name),
         ).toContain(operation);
+        shown = JSON.stringify(
+          data.availableOperations.find(
+            (o: { name: string }) => o.name === operation,
+          ),
+        );
         const { text, ...order } = args as { text?: string };
         return answer(id, {
           operation,
@@ -34740,6 +34746,8 @@ test.each([
     };
     // 注文主がその場にいなくても、仕上がった品を後で受け取れる受領依頼として差し出す（ADR-154）。
     await handoff(false);
+    // 系列の品を持たない売り手には、代価を添える欄を示さない。
+    expect(shown).not.toContain("payment");
     expect((await orders())[0]).toMatchObject({
       state: "ready",
       order_record: { production: made, receipt: { outcome: "rejected" } },
@@ -34876,6 +34884,75 @@ test.each([
     await f.send(0, { command: "start" });
     await f.send(0, { command: "contact", targetId: f.npc });
     expect((await orders())[0]).toMatchObject({ id: clasp.id, state: "ready" });
+    if (full) return;
+    // 用意の記録がない注文も、保管先にある同じ呼称の品を、不在の注文主へ代価を添えて差し出せる（ADR-154）。
+    await f.send(0, { command: "finish" });
+    const seriesId = randomUUID(),
+      setup = randomUUID(),
+      [stocked, till, purse] = [randomUUID(), randomUUID(), randomUUID()];
+    const ctx = () => f.store.context(f.graph);
+    await f.store.commit(await f.store.claim(f.graph, setup), ctx(), {
+      commitId: setup,
+      at: 0,
+      changes: {
+        nodes: [
+          { id: stocked, kind: "existence", text: "留め具" },
+          { id: till, kind: "existence", text: "ゲスタ", count: 1, seriesId },
+          { id: purse, kind: "existence", text: "ゲスタ", count: 3, seriesId },
+        ],
+        revisions: [],
+        edges: [
+          [f.place, stocked],
+          [f.npc, till],
+          [f.peer, purse],
+        ].map(([source, target]) => ({
+          id: randomUUID(),
+          kind: "has" as const,
+          source: source!,
+          target: target!,
+          period: { from: 0 },
+        })),
+        endEdges: [],
+      },
+      management: {
+        editorId: f.admin.id,
+        reason: "棚の在庫と代価を用意",
+        requestHash: "d".repeat(64),
+      },
+    });
+    choose("handoff_order", {
+      text: "留め具は棚にあります。",
+      payment: { label: "ゲスタ", count: 1 },
+    });
+    await tick();
+    expect(shown).toContain("payment");
+    const offered = (await orders())[0]!;
+    expect(offered).toMatchObject({
+      id: clasp.id,
+      state: "waiting",
+      wait: { kind: "receipt" },
+      order_record: { receipt: { outcome: "pending" } },
+    });
+    expect(offered.order_record).not.toHaveProperty("production");
+    await f.send(0, {
+      command: "receive",
+      applicationId: offered.order_record!.receipt!.requestId,
+      accept: true,
+    });
+    expect((await orders())[0]).toMatchObject({
+      id: clasp.id,
+      state: "completed",
+      order_record: { receipt: { outcome: "accepted", itemId: stocked } },
+    });
+    const held = async (actor: string) =>
+      (await readBelongings(ctx(), actor)).items.map((i) => [i.label, i.count]);
+    expect(await held(f.peer)).toEqual(
+      expect.arrayContaining([
+        ["留め具", undefined],
+        ["ゲスタ", 2],
+      ]),
+    );
+    expect(await held(f.npc)).toEqual([["ゲスタ", 2]]);
   },
   60_000,
 );

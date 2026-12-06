@@ -213,11 +213,10 @@ function orderResult(
             (i) =>
               i.label === proof.label &&
               (i.count ?? 1) >= (proof.count ?? 1) &&
+              // 受領は、注文主に渡った同じ呼称の品で確かめる。用意の記録は求めない（ADR-154）。
               (stage === "production"
                 ? i.holding?.fromId === null
-                : i.holding?.toId === proof.toId &&
-                  i.holding.fromId === holder &&
-                  i.itemId === row.order_record?.production?.itemId),
+                : i.holding?.toId === proof.toId),
           )
       : undefined;
   // 作った品は、届いた先（手元・保管先・その場）から渡す（ADR-148）。

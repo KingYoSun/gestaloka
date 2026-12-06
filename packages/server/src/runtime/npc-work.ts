@@ -191,6 +191,7 @@ const item = z.object({
   id: z.uuid(),
   label: message,
   count: z.int().positive().optional(),
+  seriesId: z.uuid().optional(),
 });
 const supplies = z.object({
   belongings: z.object({
@@ -257,8 +258,11 @@ export function bindOrderStep(
     const proof = row.proof;
     if (!row.order_record || row.state !== "ready" || proof?.kind !== "item")
       continue;
-    const { itemId: made, holderId = row.actor_id } =
-      row.order_record.production ?? {};
+    const made = row.order_record.production?.itemId;
+    const stocked = [
+      ...(own?.items ?? []),
+      ...(own?.storages ?? []).flatMap((s) => s.items),
+    ];
     // 注文の品は本人の手元か、本人が登録した保管先に作る。
     const holders = [row.actor_id, ...(own?.storages ?? []).map((s) => s.id)];
     let placed: string | undefined;
@@ -282,18 +286,16 @@ export function bindOrderStep(
       action.operations.find(
         (o) =>
           o.type === "move" &&
-          o.from === holderId &&
           o.to === proof.toId &&
-          o.item === made,
+          // 用意の記録がなくても、同じ呼称の自分の品は注文の品として渡せる（ADR-154）。
+          (o.item === made ||
+            stocked.find((i) => i.id === o.item)?.label === proof.label),
       );
     if (!make && !handoff) continue;
     // An omitted move count means the whole stack. Bind that count to the
     // submitted move so the receipt proves how many left the NPC's hands.
     if (handoff && handoff.type === "move" && handoff.count === undefined) {
-      const held = [
-        ...(own?.items ?? []),
-        ...(own?.storages ?? []).flatMap((s) => s.items),
-      ].find((i) => i.id === handoff.item);
+      const held = stocked.find((i) => i.id === handoff.item);
       if (held?.count !== undefined) handoff.count = held.count;
     }
     matches.push({
@@ -527,25 +529,51 @@ export function npcOperations(
           };
         },
       );
+    // 注文の品は、用意の記録がなくても、手元か自分の保管先にある同じ呼称の品で渡せる（ADR-154）。
+    const stock = [
+      ...(inventory?.items ?? []).map((item) => ({
+        item,
+        from: orders!.actor,
+      })),
+      ...(inventory?.storages ?? []).flatMap((s) =>
+        s.items.map((item) => ({ item, from: s.id })),
+      ),
+    ];
     const finished = open.flatMap((o) => {
-      const from = o.row.order_record!.production?.holderId ?? o.row.actor_id;
-      const item = [
-        ...(inventory?.items ?? []),
-        ...(inventory?.storages ?? []).flatMap((s) => s.items),
-      ].find((i) => i.id === o.made && (i.count ?? 1) >= (o.proof.count ?? 1));
-      return item ? [{ ...o, item, from }] : [];
+      const held = stock.filter(
+        ({ item }) =>
+          (item.id === o.made || item.label === o.proof.label) &&
+          (item.count ?? 1) >= (o.proof.count ?? 1),
+      );
+      const found = held.find(({ item }) => item.id === o.made) ?? held[0];
+      return found ? [{ ...o, ...found }] : [];
     });
-    if (finished.length)
+    // 受け渡しに添えられる代価は、自分の手持ちにある系列の品と同じ系列に限る。
+    const currencies = (inventory?.items ?? []).filter((i) => i.seriesId);
+    if (finished.length) {
+      const handoff = z.object({
+        orderId: z.enum(finished.map((o) => o.row.id)),
+        text: message.describe(
+          "相手へ品を差し出す本人の言葉・身振り。受領は相手が決める。",
+        ),
+        payment: z
+          .object({ label: message, count: z.int().positive() })
+          .optional()
+          .describe(
+            "受け渡しと引き換えに受け取る代価。注文主が承認すると、品と代価が一度に移る。代価を受け取り済みのとき、後で受け取るときは省く。labelには自分の手持ちにある系列の品の呼称を指定する。",
+          ),
+      });
       add(
         "handoff_order",
-        "用意できた注文の現物を注文主に差し出し、受領判断を求める。注文主がこの場にいなくても差し出せ、注文主があとで受け取ると品が移る。",
-        z.object({
-          orderId: z.enum(finished.map((o) => o.row.id)),
-          text: message.describe(
-            "相手へ品を差し出す本人の言葉・身振り。受領は相手が決める。",
-          ),
-        }),
-        ({ orderId, text }) => {
+        "注文の品が手元か自分の保管先にあれば、注文主に差し出し、受領判断を求める。用意した記録がなくても、同じ呼称の品が必要な数だけあれば差し出せる。注文主がこの場にいなくても差し出せ、注文主があとで受け取ると品が移り、注文が完了する。",
+        handoff,
+        ({ orderId, text, payment }) => {
+          const currency =
+            payment && currencies.find((c) => c.label === payment.label);
+          if (payment && !currency)
+            throw new Error(
+              "代価には、自分の手持ちにある系列の品の呼称を指定してください",
+            );
           const { row, proof, item, from } = finished.find(
             (o) => o.row.id === orderId,
           )!;
@@ -565,10 +593,22 @@ ${orderStatus(row)}`,
                   basis: row.terms ?? row.purpose,
                 },
               ],
+              ...(payment && {
+                payment: {
+                  seriesId: currency!.seriesId!,
+                  label: payment.label,
+                  from: proof.toId,
+                  to: row.actor_id,
+                  count: payment.count,
+                  basis: row.terms ?? row.purpose,
+                },
+              }),
             }),
           };
         },
+        currencies.length ? handoff : handoff.omit({ payment: true }),
       );
+    }
     // 注文主が自分の手元に持つ品を、本人の発言を根拠に注文へ充てる。
     const people = carried.safeParse(orders?.nearby).data?.subjects ?? [];
     const settleable = (orders?.rows ?? []).flatMap((row) => {
