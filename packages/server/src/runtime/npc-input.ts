@@ -1,6 +1,5 @@
 import { stablePrefix } from "../llm/prompt.js";
 import type { ChatMessage } from "../llm/client.js";
-import { stringifyNpcInput } from "./npc-history.js";
 
 type Value = null | boolean | number | string | Value[] | Fields;
 type Fields = { [key: string]: Value };
@@ -16,9 +15,13 @@ export function prepareNpcTurn(message: ChatMessage) {
   const firstContact = /^"([0-9a-f-]{36})"/i.exec(
     message.content.slice(offset),
   )?.[1];
+  const { premise, workRules, workSchema, commandSchema, ...turn } = JSON.parse(
+    message.content,
+  ) as Fields;
+  const common = { premise, workRules, workSchema, commandSchema };
   return npcTurnPrompt(
-    JSON.parse(message.content),
-    ["workSchema", "workRules", "commandSchema"],
+    { ...common, ...turn },
+    Object.keys(common),
     firstContact,
   );
 }
@@ -102,7 +105,7 @@ export function npcTurnPrompt(
   fixedKeys: readonly string[],
   firstContact?: string,
 ) {
-  const raw = stringifyNpcInput(input);
+  const raw = encode(input);
   const fields = JSON.parse(raw) as Fields;
   const stable = Object.fromEntries(
     fixedKeys.flatMap((key) =>

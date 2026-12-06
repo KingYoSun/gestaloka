@@ -1,7 +1,38 @@
 import { describe, expect, test } from "vitest";
-import { npcTurnPrompt } from "../../packages/server/src/runtime/npc-input.js";
+import {
+  npcTurnPrompt,
+  prepareNpcTurn,
+} from "../../packages/server/src/runtime/npc-input.js";
+import { stablePrefix } from "../../packages/server/src/llm/prompt.js";
 
 describe("担当NPCの判断入力の短縮", () => {
+  test("共通部分を先頭に置き、変わる接触候補と履歴をキャッシュ範囲から外す", () => {
+    const pack = (contact: string, history: string) => {
+      const fixed = {
+        workSchema: {},
+        workRules: "作業規則",
+        commandSchema: { enum: [contact] },
+      };
+      const serialized = JSON.stringify(fixed);
+      return prepareNpcTurn({
+        role: "user",
+        content: JSON.stringify({ ...fixed, premise: "世界の前提", history }),
+        [stablePrefix]: serialized.indexOf(JSON.stringify(contact)),
+      }).message;
+    };
+    const first = pack("00000000-0000-4000-8000-000000000001", "一人目の発言");
+    const second = pack("00000000-0000-4000-8000-000000000002", "二人目の発言");
+    expect(Object.keys(JSON.parse(first.content)).slice(0, 4)).toEqual([
+      "premise",
+      "workRules",
+      "workSchema",
+      "commandSchema",
+    ]);
+    const prefix = first.content.slice(0, first[stablePrefix]);
+    expect(prefix).toBe(second.content.slice(0, second[stablePrefix]));
+    expect(prefix).not.toContain("00000000");
+    expect(prefix).not.toContain("発言");
+  });
   test("同名の別の品、数量、配列順を復元し、返答の参照を元の品に戻す", () => {
     const first = "00000000-0000-4000-8000-000000000001";
     const second = "00000000-0000-4000-8000-000000000002";
