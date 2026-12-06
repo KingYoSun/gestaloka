@@ -4027,6 +4027,11 @@ export interface paths {
                             }[];
                         } | {
                             /** @enum {string} */
+                            type: "attach";
+                            /** Format: uuid */
+                            itemId: string;
+                        } | {
+                            /** @enum {string} */
                             type: "detach";
                             /** Format: uuid */
                             stateId: string;
@@ -5380,6 +5385,11 @@ export interface paths {
                                 id: string;
                                 count?: number;
                             }[];
+                        } | {
+                            /** @enum {string} */
+                            type: "attach";
+                            /** Format: uuid */
+                            itemId: string;
                         } | {
                             /** @enum {string} */
                             type: "detach";

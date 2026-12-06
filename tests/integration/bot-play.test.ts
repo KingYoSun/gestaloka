@@ -13134,7 +13134,7 @@ test.each(["generate", "oppose"] as const)(
   },
 );
 
-test("着脱の確定は付着した関係だけを終え、追加のGMとSPを使わない", async () => {
+test("本人が持つ物の着脱はSPと判定を使わず、他人への付着は従来どおり判定する", async () => {
   const f = await fixture();
   const person = f.actors[0]!;
   const wearer = f.actors[1]!;
@@ -13142,9 +13142,11 @@ test("着脱の確定は付着した関係だけを終え、追加のGMとSPを�
   await giveTurn(f, 0);
   await f.apply([
     { type: "create", label: "布の花飾り", holder: person, basis: "携行品" },
+    { type: "create", label: "革の籠手", holder: wearer, basis: "携行品" },
   ]);
   const context = () => f.store.context(f.graph);
   const item = (await readBelongings(context(), person)).items[0]!.id;
+  const others = (await readBelongings(context(), wearer)).items[0]!.id;
   const act = (action: unknown, expectedSp: number, id = randomUUID(), i = 0) =>
     access.botCommand(
       f.people[i]!.id,
@@ -13158,6 +13160,54 @@ test("着脱の確定は付着した関係だけを終え、追加のGMとSPを�
       }),
       f.actors[i],
     );
+  f.calls.mockClear();
+  const attachId = randomUUID();
+  const attached = await act({ type: "attach", itemId: item }, 0, attachId);
+  const own = derivedId(`${derivedId(`${attachId}:state`)}:content`);
+  expect(attached).toMatchObject({ spentSp: 0 });
+  expect(attached.stateChanges).toEqual([
+    expect.objectContaining({
+      actorId: person,
+      change: "started",
+      text: `${(await context().node(item))!.text}が付いている。`,
+    }),
+  ]);
+  expect((await context().edge(own))?.stateOrigin).toEqual({
+    requestId: attachId,
+    actorId: person,
+    attachedItemId: item,
+  });
+  await expect(
+    f.send(0, { command: "search", query: { kind: "self" } }),
+  ).resolves.toMatchObject({
+    material: {
+      states: expect.arrayContaining([
+        expect.objectContaining({
+          relation: expect.objectContaining({ id: own }),
+        }),
+      ]),
+    },
+  });
+  await expect(act({ type: "detach", stateId: own }, 0)).resolves.toMatchObject(
+    { spentSp: 0 },
+  );
+  expect((await context().edge(own))?.period.until).toBeDefined();
+  expect(f.calls).not.toHaveBeenCalled();
+  await expect(
+    act({ type: "attach", itemId: others }, 0),
+  ).rejects.toMatchObject({ code: "ATTACHMENT_REQUIRED" });
+  await expect(
+    act(
+      {
+        type: "state",
+        targetId: person,
+        text: "胸に花飾りを付ける",
+        description: "花飾りが付いている",
+        attachedItemId: item,
+      },
+      1,
+    ),
+  ).rejects.toMatchObject({ code: "ATTACHMENT_REQUIRED" });
   const id = randomUUID();
   const offered = await act(
     {

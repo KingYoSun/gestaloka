@@ -313,6 +313,9 @@ export const WorldApplication = z.xor([
     text,
     materials,
   }),
+  z
+    .strictObject({ type: z.literal("attach"), itemId: id })
+    .describe("本人が手に持つ着脱可能な物を、本人に身に付ける"),
   z.strictObject({ type: z.literal("detach"), stateId: id }),
   z.strictObject({
     type: z.literal("share-storage"),
@@ -408,6 +411,7 @@ export function applicationSp(action: WorldApplication): number {
   if (
     action.type === "direct" ||
     action.type === "summon" ||
+    action.type === "attach" ||
     action.type === "detach" ||
     action.type === "share-storage" ||
     action.type === "remove-place-item" ||
