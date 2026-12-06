@@ -146,6 +146,10 @@ export type NpcWork = {
   updates?: z.infer<typeof npcUpdates>;
   taskMemory?: { id: string; statements: TaskMemorySource[] };
   orderAction?: OrderAction;
+  orderProgress?: Extract<
+    z.infer<typeof NpcTaskChoice>,
+    { action: "progress" }
+  >;
 };
 type TaskFilter = {
   worldId: string;
@@ -208,14 +212,15 @@ function orderResult(
             (i) =>
               i.label === proof.label &&
               (i.count ?? 1) >= (proof.count ?? 1) &&
-              i.holding?.toId ===
-                (stage === "production" ? holder : proof.toId) &&
               (stage === "production"
-                ? i.holding.fromId === null
-                : i.holding.fromId === holder &&
+                ? i.holding?.fromId === null
+                : i.holding?.toId === proof.toId &&
+                  i.holding.fromId === holder &&
                   i.itemId === row.order_record?.production?.itemId),
           )
       : undefined;
+  // 作った品は、届いた先（手元・保管先・その場）から渡す（ADR-148）。
+  if (stage === "production" && item?.holding) holder = item.holding.toId;
   return {
     requestId,
     outcome,
@@ -636,7 +641,7 @@ export class NpcOrchestrator {
     requestId: string,
     items: unknown[],
   ) {
-    const change = work.updates?.task;
+    const change = work.orderProgress ?? work.updates?.task;
     const taskId =
       change?.action === "progress" ? change.taskId : work.task?.id;
     if (!taskId) return;
@@ -1336,8 +1341,8 @@ export class NpcOrchestrator {
 
   async validate(db: Db, work: NpcWork) {
     await this.lock(db, work);
-    const change = work.updates?.task;
-    if (change) {
+    for (const change of [work.updates?.task, work.orderProgress]) {
+      if (!change) continue;
       const id = change.action === "create" ? change.parentId : change.taskId;
       if (id) {
         const row = await this.#task(
@@ -1349,7 +1354,8 @@ export class NpcOrchestrator {
         if (
           row.state === "completed" ||
           row.state === "cancelled" ||
-          row.kind === "consultation"
+          row.kind === "consultation" ||
+          (change === work.orderProgress && !row.order_record)
         )
           conflict("進行中の仕事を指定してください");
         if (
@@ -1442,11 +1448,13 @@ export class NpcOrchestrator {
       ...(work.taskRef && { taskRef: work.taskRef }),
     };
     // 記帳文は操作の前に成功を見込んで書かれるので、成立しなかった操作には残さない。
+    const recordedNote = (text: string, waitsForReceipt: boolean) =>
+      succeeded
+        ? text
+        : `${command}は${waitsForReceipt ? "相手の受領を待っています" : "成立していません"}`;
     const note =
       change?.action === "progress"
-        ? succeeded
-          ? change.note
-          : `${command}は${pending ? "相手の受領を待っています" : "成立していません"}`
+        ? recordedNote(change.note, !work.orderProgress && pending)
         : undefined;
     let affected = task?.id;
     let progressed = false;
@@ -1542,9 +1550,18 @@ export class NpcOrchestrator {
         );
         progressed = task?.id === selected.id;
       }
-    } else if (change?.action === "progress") {
-      const selected = await this.#task(db, scope, change.taskId);
+    }
+    for (const progress of [change, work.orderProgress]) {
+      if (progress?.action !== "progress") continue;
+      const selected = await this.#task(db, scope, progress.taskId);
+      const separateOrder = progress === work.orderProgress;
+      const usesOperationResult = !work.orderProgress || separateOrder;
+      const progressNote = recordedNote(
+        progress.note,
+        usesOperationResult && pending,
+      );
       if (
+        usesOperationResult &&
         selected.order_record &&
         order &&
         !("orders" in order) &&
@@ -1573,7 +1590,7 @@ export class NpcOrchestrator {
                   ? [order.holderId]
                   : []),
               );
-        if (stage === "production") fact.method = change.note;
+        if (stage === "production") fact.method = progress.note;
         selected.order_record[stage] = fact;
         await db.query(
           "UPDATE npc_task SET order_record=order_record || $2::jsonb WHERE id=$1",
@@ -1611,21 +1628,28 @@ export class NpcOrchestrator {
           }
         }
       }
-      affected = selected.id;
-      const wait: Wait | undefined = pending
-        ? { kind: "receipt", id: requestId }
-        : arrival
-          ? { kind: "arrival", id: requestId }
-          : // 注文と相手のいない用件は、待機に理由だけを添えても再開できるようにする。
-            change.wait?.kind === "manual" &&
-              (selected.order_record || !selected.counterpart_id)
-            ? this.#stalled(selected.counterpart_id)
-            : change.wait;
+      if (!separateOrder) affected = selected.id;
+      const wait: Wait | undefined =
+        usesOperationResult && pending
+          ? { kind: "receipt", id: requestId }
+          : usesOperationResult && arrival
+            ? { kind: "arrival", id: requestId }
+            : // 注文と相手のいない用件は、待機に理由だけを添えても再開できるようにする。
+              progress.wait?.kind === "manual" &&
+                (selected.order_record || !selected.counterpart_id)
+              ? this.#stalled(selected.counterpart_id)
+              : progress.wait;
       const unverified =
-        change.state === "completed" &&
-        (!succeeded || !(await this.#proven(db, selected, command, result)));
+        progress.state === "completed" &&
+        (!succeeded ||
+          !(await this.#proven(
+            db,
+            selected,
+            command,
+            usesOperationResult ? result : {},
+          )));
       const idle =
-        change.state === "ready" &&
+        progress.state === "ready" &&
         (command === "finish" || command === "end-turn"
           ? work.solo || selected.recovery
           : work.solo && !succeeded);
@@ -1654,18 +1678,18 @@ export class NpcOrchestrator {
         memory ??= {
           book: "用件",
           label: selected.purpose,
-          text: change.note,
+          text: progress.note,
           source: "inferred",
           references: [selected.id, wait.id],
         };
       await this.#progress(
         db,
         selected,
-        met ? "ready" : condition ? "waiting" : change.state,
+        met ? "ready" : condition ? "waiting" : progress.state,
         met ? undefined : condition,
         {
           ...evidence,
-          note,
+          note: progressNote,
           ...(met && {
             kind: "contact",
             id: condition.id,
@@ -1676,16 +1700,20 @@ export class NpcOrchestrator {
       if (
         selected.demanded_at &&
         selected.counterpart_id &&
-        ((condition && !met) || change.state === "completed")
+        ((condition && !met) || progress.state === "completed")
       ) {
         const message =
           condition && !met
-            ? `要求した「${selected.purpose}」は待機中です。${condition.kind === "manual" ? condition.reason : (note ?? "")}`
-            : `要求した「${selected.purpose}」が完了しました。${note ?? ""}`;
+            ? `要求した「${selected.purpose}」は待機中です。${condition.kind === "manual" ? condition.reason : progressNote}`
+            : `要求した「${selected.purpose}」が完了しました。${progressNote}`;
         await db.query(
           "INSERT INTO player_notice(id,world_id,actor_id,created_at,text) VALUES($1,$2,$3,now(),$4) ON CONFLICT DO NOTHING",
           [
-            derivedId(`${requestId}:demand-notice`),
+            derivedId(
+              separateOrder
+                ? `${requestId}:order-demand-notice`
+                : `${requestId}:demand-notice`,
+            ),
             scope.world_id,
             selected.counterpart_id,
             message,
@@ -1694,17 +1722,17 @@ export class NpcOrchestrator {
       }
       if (
         !condition &&
-        (change.state === "completed" || change.state === "cancelled")
+        (progress.state === "completed" || progress.state === "cancelled")
       )
         await NpcOrchestrator.event(
           db,
           scope.world_id,
           "task",
           selected.id,
-          { taskState: change.state, ...evidence },
+          { taskState: progress.state, ...evidence },
           [scope.actor_id],
         );
-      progressed = task?.id === selected.id;
+      progressed ||= task?.id === selected.id;
     }
     if (
       task &&

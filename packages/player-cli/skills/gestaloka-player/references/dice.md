@@ -62,7 +62,7 @@ CLIの `status --scene <シーンID>` では、各行動の `result.thresholdRea
 - **ファンブル**: 作成の判定と対抗の判定では、GMが失敗の先にある悪い結果として、申請者本人に残る状態を決めることがある（ファンブルを振った判定の `outcome.setting.fumble` の `text`）。GMは、世界のファンブルの基準に従って範囲 `through` を決める。既定の基準では、行動の危険、`text` に書いた進め方、本人の状態と持ち物から決める。ファンブルすると、その状態が本人に残る。`explore` と死亡の判定にファンブルはない。
 - **解除の条件**: GMは、ファンブルの状態と、対抗行動の成功で相手に残る状態に、その状態が解除される条件（`release`）を付ける。応答の `outcome.setting.fumble.release` と `outcome.setting.ops` の `describe` の `release`、本人検索の `material.states[].relation.release` で読める。条件を満たしたときの扱いは[状態](states.md)の「解除される条件」を読む。
 - **状態の期限**: GMは、ファンブルの状態、対抗行動や出現個体の行動の成功で相手に残る状態、`state` の成功で人物に残る状態に、続く時間（`minutes`、現実の分）を付けることがある。期限のある状態は、本人検索の `material.states[].relation.period.until` に終わる時刻が入り、その時刻を過ぎると現在の状態から外れる。手当てなどで早く終えたいときは、[状態の置き換えや終了](commands.md)を申請する。
-- **時間**: `apply` で `action.type` を `generate` にし、製作案1件にかける時間を `action.waitMinutes` に360分（6時間）までで指定すると、時間をかけるほど成立しやすい申請では判定が緩くなる。成功すると、物品は `arrival.dueAt` を過ぎてから成立する。
+- **時間**: `apply` で `action.type` を `generate` にし、製作案1件にかける時間を `action.waitMinutes` に360分（6時間）までで指定すると、時間をかけるほど成立しやすい申請では判定が緩くなる。成功すると、物品は `arrival.dueAt` を過ぎてから成立する。届いたときに手持ちが満杯なら、自分が登録した保管先に、そこにも入らなければ今いる場所に届く。届いた先は notices の知らせで分かる。
 
 ### 今いる場所に備わるもの
 

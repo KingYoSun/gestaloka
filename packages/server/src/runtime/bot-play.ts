@@ -3892,6 +3892,7 @@ export class BotPlay {
               action,
               binding: attributedBinding,
               orderAction,
+              orderProgress,
               task: attributed,
             } = attributeConversationAction({
               action: parsed.data,
@@ -4004,6 +4005,7 @@ export class BotPlay {
               clarification: action !== parsed.data,
               taskMemoryUpdate,
               orderAction,
+              orderProgress,
             };
           };
           const recall = z.strictObject({ recall: NpcMemoryQuery });
@@ -4345,6 +4347,7 @@ export class BotPlay {
             clarification,
             updates,
             orderAction,
+            orderProgress,
             taskMemoryUpdate,
           } = chosen;
           const command = chosen.action!;
@@ -4379,6 +4382,7 @@ export class BotPlay {
               ...(updates && { updates }),
               ...(taskMemoryUpdate && { taskMemory: taskMemoryUpdate }),
               ...(orderAction && { orderAction }),
+              ...(orderProgress && { orderProgress }),
             },
           };
           await this.#submitNpc(npc, command, choice);
@@ -8396,15 +8400,37 @@ export class BotPlay {
         );
         return;
       }
-      const plan = await planBelongings(
-        context,
-        commitId,
-        w.at,
-        row.operations,
-        destinations,
-      );
-      // 所持枠が空くまで確定を試みず、到着予定を残す。
-      await context.checkInventory(plan.changes, { readOnly: true });
+      // 手に収まらなければ本人が登録した保管先へ、そこにも入らなければ本人のいる場所へ届ける（ADR-148）。
+      const holders = [
+        row.actor_id,
+        ...(await context.relations(row.actor_id, "has", "out", latest))
+          .filter((edge) => edge.role === "use")
+          .map((edge) => edge.target),
+        ...(await directPlaces(context, row.actor_id)),
+      ];
+      let plan!: Awaited<ReturnType<typeof planBelongings>>;
+      for (const holder of holders) {
+        destinations.clear();
+        plan = await planBelongings(
+          context,
+          commitId,
+          w.at,
+          row.operations.map((op) =>
+            op.type === "create" ? { ...op, holder } : op,
+          ),
+          destinations,
+        );
+        try {
+          await context.checkInventory(plan.changes, { readOnly: true });
+          break;
+        } catch (error) {
+          if (
+            !(error instanceof InventoryCapacityExceeded) ||
+            holder === holders.at(-1)
+          )
+            throw error;
+        }
+      }
       const experienceReferences = await recordItemExperience(
         this.store.context(w.id),
         plan.changes,
@@ -8441,7 +8467,7 @@ export class BotPlay {
         .map((item) => item.label + (item.count ? `（${item.count}個）` : ""))
         .join("、") +
         "が届きました。" +
-        (await itemOutcomeMessage(context, items)) +
+        (await itemOutcomeMessage(context, items, row.actor_id)) +
         "search --kind self の belongings で確かめられます",
       "accepted",
       items,

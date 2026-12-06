@@ -275,7 +275,9 @@ export function prepareDicePrompt(
             .join("\n\n") +
           "\n" +
           instructions,
-        ...(!split || observation ? { cacheBoundary: true as const } : {}),
+        ...(!split || observation || (partitionSkills && skillBlocks.length < 4)
+          ? { cacheBoundary: true as const }
+          : {}),
       },
     ],
     messages: messages
