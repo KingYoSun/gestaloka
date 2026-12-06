@@ -32188,6 +32188,53 @@ test("会話から選び直した裁定用件の進捗を、手番を渡す際�
   });
 });
 
+test("要求された用件を管理操作で完了にしても、依頼者に完了を知らせる", async () => {
+  const f = await serverNpcScene();
+  const db = isolated.databases.postgres;
+  const task = randomUUID();
+  await db.query(
+    `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,counterpart_id,wait,demanded_at)
+     VALUES($1,$2,$3,'work','waiting','預かった金具の修理','修理が済む',$4,$5,now())`,
+    [
+      task,
+      f.world,
+      f.npc,
+      f.peer,
+      { kind: "manual", reason: "完了の根拠を確認してください" },
+    ],
+  );
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.tasks.put",
+      worldId: f.world,
+      actorId: f.npc,
+      reason: "隔離試験",
+      command: {
+        action: "progress",
+        taskId: task,
+        expectedVersion: 1,
+        state: "completed",
+        note: "修理した金具を本人に返した",
+      },
+    },
+    { players: access.players },
+  );
+  expect(
+    (
+      await db.query(
+        "SELECT text FROM player_notice WHERE world_id=$1 AND actor_id=$2",
+        [f.world, f.peer],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      text: "要求した「預かった金具の修理」が完了しました。修理した金具を本人に返した",
+    },
+  ]);
+});
+
 test("裁定用件と別の注文を同じ一手で別々に記帳し、到着は注文だけを進める", async () => {
   const f = await serverNpcScene();
   const play = access.botPlay;
