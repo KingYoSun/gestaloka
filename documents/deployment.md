@@ -64,6 +64,14 @@ npx wrangler@4.168.0 deploy --config infra/production/api-monitor/wrangler.jsonc
 
 停止準備に未対応の旧版が稼働中の場合も75で終了する。初回は、実行中の処理を完了させて旧ワーカーを停止した状態で新版を起動する。
 
+## 担当NPCのMuse EmberをVertex AIに直接接続する
+
+`LLM_NPC_MODEL=meta/muse-ember` を指定し、`LLM_NPC_VERTEX_PROJECT` にGoogle CloudのプロジェクトIDを設定します。`LLM_NPC_BASE_URL` は空欄にします。担当NPCの判断は、指定プロジェクトのグローバルResponses APIへ `muse-ember-1.0` として送ります。接続先をVertex AIに固定する場合は `LLM_NPC_FALLBACK_MODEL` も空欄にします。
+
+プロジェクトではCloud Billing、Vertex AI API、Model GardenのMuse Emberを有効にします。APIとワーカーからGoogle Cloudのアプリケーションデフォルト認証情報（ADC）を参照できるようにします。Google Cloud外で動かすコンテナでは、ADCが参照する認証設定ファイルを読み取り専用でマウントし、コンテナ内のパスを `GOOGLE_APPLICATION_CREDENTIALS` に指定します。
+
+費用台帳はResponses APIが返す入力・キャッシュ済み入力・出力トークンから計算します。1リクエストの入力が20万トークンを超える場合は、全トークンに長文単価を適用します。[Google Cloudの接続手順](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/meta)
+
 ## 判断モデル
 
 同じ手番でダイスに失敗した申請の出し直しを見分けるには、配置先の `deployment.env` に判断モデルを設定し、`api` と `worker` を作り直します（[ADR-061](adr/ADR-061-decision-model-and-repeated-applications.md)）。キーは管理画面に保存したOpenRouterのキーを使います。空欄なら判断APIを呼びません。

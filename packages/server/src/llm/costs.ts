@@ -174,6 +174,9 @@ export async function readCosts(
     });
   }
   values.push(cursor?.at ?? null, cursor?.id ?? null);
+  const rate = (key: string) => `(request->'connection'->>'${key}')::float8 *
+    CASE WHEN (response->'usage'->>'prompt_tokens')::int > (request->'connection'->'longContext'->>'threshold')::int
+      THEN (request->'connection'->'longContext'->>'multiplier')::float8 ELSE 1 END`;
   const rows = (
     await db.query(
       `${source} SELECT id,created_at,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,construction_id,world_id,user_id,response_id,operation_id,
@@ -190,7 +193,7 @@ export async function readCosts(
       'cacheWrite30m',response->'usage'->'cache_write_30m_tokens','cacheWrite12h',response->'usage'->'cache_write_12h_tokens',
       'reasoning',response->'usage'->'reasoning_tokens') END AS usage,
     CASE WHEN request->'connection' IS NULL THEN NULL ELSE jsonb_build_object(
-      'input',request->'connection'->'inputMiss','cachedInput',request->'connection'->'inputHit','output',request->'connection'->'output',
+      'input',${rate("inputMiss")},'cachedInput',${rate("inputHit")},'output',${rate("output")},
       'cacheWrite5m',request->'connection'->'cacheWrite5m','cacheWrite1h',request->'connection'->'cacheWrite1h',
       'cacheWrite30m',request->'connection'->'cacheWrite30m','cacheWrite12h',request->'connection'->'cacheWrite12h') END AS rates
     FROM selected WHERE ($${values.length - 1}::timestamptz IS NULL OR (created_at,id)>($${values.length - 1},$${values.length}::uuid))

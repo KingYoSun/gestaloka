@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { createRequire } from "node:module";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { z } from "zod";
 import {
@@ -56,6 +57,93 @@ const response = () =>
       },
     }),
   );
+
+test("担当NPCのMuse EmberをVertexへ直接送り、キャッシュと長文料金を精算する", async () => {
+  const requireServer = createRequire(
+    new URL("../../packages/server/package.json", import.meta.url),
+  );
+  const { GoogleAuth } = requireServer(
+    "google-auth-library",
+  ) as typeof import("../../packages/server/node_modules/google-auth-library");
+  const credential = vi
+    .spyOn(GoogleAuth.prototype, "getAccessToken")
+    .mockResolvedValue("fixture-vertex-token");
+  const counts = [200_000, 200_001];
+  const transport = vi.fn<typeof fetch>(async (url, init) => {
+    expect(String(url)).toBe(
+      "https://aiplatform.googleapis.com/v1/projects/test-world/locations/global/publishers/meta/v1/responses",
+    );
+    expect(new Headers(init?.headers).get("authorization")).toBe(
+      "Bearer fixture-vertex-token",
+    );
+    expect(new Headers(init?.headers).get("x-goog-user-project")).toBe(
+      "test-world",
+    );
+    expect(JSON.parse(String(init?.body))).toEqual({
+      model: "muse-ember-1.0",
+      input: [
+        { role: "system", content: "操作を選ぶ。" },
+        { role: "user", content: "{}" },
+      ],
+      text: { format: { type: "json_object" } },
+      reasoning: { effort: "low" },
+      max_output_tokens: 4096,
+      store: false,
+      stream: false,
+    });
+    return Response.json({
+      id: randomUUID(),
+      model: "muse-ember-1.0",
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          content: [{ type: "output_text", text: '{"operation":"pass_turn"}' }],
+        },
+      ],
+      usage: {
+        input_tokens: counts.shift(),
+        input_tokens_details: { cached_tokens: 1000 },
+        output_tokens: 20,
+      },
+    });
+  });
+  try {
+    const client = new LlmClient(
+      databases.postgres,
+      {
+        ...environment(),
+        LLM_NPC_MODEL: "meta/muse-ember",
+        LLM_NPC_VERTEX_PROJECT: "test-world",
+      },
+      transport,
+    );
+    await client.ledger.setup();
+    const ids = [randomUUID(), randomUUID()];
+    const messages = [
+      { role: "system", content: "操作を選ぶ。" },
+      { role: "user", content: "{}" },
+    ] as const;
+    for (const id of ids) {
+      const result = await client.complete(id, "world-server-npc", [
+        ...messages,
+      ]);
+      expect(result.usage.prompt_cache_hit_tokens).toBe(1000);
+      expect(result.content).toBe('{"operation":"pass_turn"}');
+    }
+    const { rows } = await databases.postgres.query(
+      "SELECT id,charged_nano::int AS charge,request FROM llm_call WHERE id=ANY($1::uuid[])",
+      [ids],
+    );
+    expect(ids.map((id) => rows.find((row) => row.id === id)?.charge)).toEqual([
+      19_914_000, 59_742_300,
+    ]);
+    expect(JSON.stringify(rows)).not.toContain("fixture-vertex-token");
+    expect(transport).toHaveBeenCalledTimes(2);
+  } finally {
+    credential.mockRestore();
+  }
+});
 
 test("担当NPCの判断は送信時に短縮し、返答の識別子を復元して再送に使う", async () => {
   const item = randomUUID();

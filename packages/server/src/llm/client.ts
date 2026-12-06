@@ -16,6 +16,12 @@ import {
 import { ModelLimits } from "./limits.js";
 import { responseDeadline } from "./response-deadline.js";
 import { generationFetch, UnsentGeneration } from "./generation-fetch.js";
+import {
+  museEmber,
+  vertexMuseId,
+  vertexLongContext,
+  vertexMuse,
+} from "./vertex-muse.js";
 import { JSON_WHITESPACE_ERROR, streamedChat, streamEvents } from "./stream.js";
 import {
   preparePrompt,
@@ -81,6 +87,7 @@ export type Connection = {
   cacheStorage?: number;
   provider?: Provider;
   api?: Api;
+  longContext?: { threshold: number; multiplier: number };
 };
 type StoredRequest = {
   model: string;
@@ -306,6 +313,7 @@ const configurationScope = new AsyncLocalStorage<SettingsSnapshot | null>();
 export const npcWait = new AsyncLocalStorage<number>();
 export class LlmClient {
   readonly #baseEnvironment: NodeJS.ProcessEnv;
+  readonly #vertexMuse: ReturnType<typeof vertexMuse>;
   #configuration: ModelSettings | undefined;
   readonly ledger: BudgetLedger;
   readonly limits: ModelLimits;
@@ -316,6 +324,7 @@ export class LlmClient {
     managed = false,
   ) {
     this.#baseEnvironment = { ...environment };
+    this.#vertexMuse = vertexMuse(environment);
     if (!managed) settings(this.#baseEnvironment);
     const budget = budgetSettings(environment);
     this.limits = new ModelLimits(
@@ -1015,6 +1024,10 @@ export class LlmClient {
       return (await this.ledger.reserve(id, cachedInput!.hash, 0, previous))!;
     }
     const env = this.#baseEnvironment;
+    const vertex =
+      role === "world-server-npc" && !localNpc && fallbackModel === museEmber
+        ? this.#vertexMuse
+        : undefined;
     // 専用モデルの失敗は、ローカルでもAPIでも切り替え先へ回す。
     const canFailOver =
       role === "world-server-npc" &&
@@ -1045,16 +1058,29 @@ export class LlmClient {
             cacheWrite30m: undefined,
             cacheWrite12h: undefined,
           }
-        : fallbackModel
-          ? // 切り替え先は、モデル名から決まるプロバイダーへ直接送る。
-            // 推論も出力上限に含まれるので、本文が途中で切れない上限にする。
-            settings({
-              LLM_MODEL: fallbackModel,
-              [`${providerFor(fallbackModel).toUpperCase()}_API_KEY`]:
-                await this.apiKey(providerFor(fallbackModel)),
-              LLM_MAX_OUTPUT_TOKENS: "4096",
-            })
-          : this.settingsFor(target, diceAssembly?.model),
+        : vertex
+          ? {
+              ...settings({
+                LLM_MODEL: museEmber,
+                OPENROUTER_API_KEY: "vertex-adc",
+                LLM_MAX_OUTPUT_TOKENS: "4096",
+              }),
+              model: vertexMuseId,
+              version: vertexMuseId,
+              baseUrl: vertex.baseUrl,
+              api: "responses" as const,
+              pricingDate: "2026-12-06",
+            }
+          : fallbackModel
+            ? // 切り替え先は、モデル名から決まるプロバイダーへ直接送る。
+              // 推論も出力上限に含まれるので、本文が途中で切れない上限にする。
+              settings({
+                LLM_MODEL: fallbackModel,
+                [`${providerFor(fallbackModel).toUpperCase()}_API_KEY`]:
+                  await this.apiKey(providerFor(fallbackModel)),
+                LLM_MAX_OUTPUT_TOKENS: "4096",
+              })
+            : this.settingsFor(target, diceAssembly?.model),
       model = selected.model,
       provider = selected.provider,
       api = selected.api,
@@ -1138,7 +1164,10 @@ export class LlmClient {
       ? renderCachedPrompt(prompt, provider, api, model)
       : undefined;
     const strict =
-      target !== "dice" && provider === "openrouter" && prompt?.format
+      !vertex &&
+      target !== "dice" &&
+      provider === "openrouter" &&
+      prompt?.format
         ? strictOutput(prompt.format.schema)
         : undefined;
     const streamChat =
@@ -1201,7 +1230,7 @@ export class LlmClient {
               max_output_tokens: maxOutput,
               store: false,
               stream: false,
-              service_tier: "default",
+              ...(!vertex && { service_tier: "default" }),
             }
           : {
               model,
@@ -1254,7 +1283,7 @@ export class LlmClient {
       inputMiss: selected.inputMiss,
       inputHit: selected.inputHit,
       output: selected.output,
-      provider,
+      ...(vertex ? { longContext: vertexLongContext } : { provider }),
       api,
       ...(selected.cacheWrite5m === undefined
         ? {}
@@ -1287,10 +1316,12 @@ export class LlmClient {
         .digest("hex");
     return this.limits.run(
       {
-        name: `${provider}:${model}`,
-        key: localNpc
-          ? z.string().min(1).parse(env.LLM_NPC_API_KEY)
-          : () => this.apiKey(provider),
+        name: `${provider}:${vertex ? museEmber : model}`,
+        key: vertex
+          ? vertex.accessToken
+          : localNpc
+            ? z.string().min(1).parse(env.LLM_NPC_API_KEY)
+            : () => this.apiKey(provider),
         request: cacheName ? { ...request, ...rendered } : request,
         maxOutput,
         cached: false,
@@ -1372,7 +1403,7 @@ export class LlmClient {
           id,
           hash,
           Math.ceil(
-            (inputTokens ?? connection.context) *
+            ((inputTokens ?? connection.context) *
               Math.max(
                 connection.inputMiss,
                 connection.inputHit,
@@ -1381,7 +1412,8 @@ export class LlmClient {
                 connection.cacheWrite30m ?? 0,
                 connection.cacheWrite12h ?? 0,
               ) +
-              maxOutput * connection.output,
+              maxOutput * connection.output) *
+              (connection.longContext?.multiplier ?? 1),
           ),
           stored,
           inputTokens,
@@ -1412,7 +1444,12 @@ export class LlmClient {
             const response = await send(`${connection.baseUrl}/${path}`, {
               method: "POST",
               headers: {
-                ...(await this.headers(provider, quota.key)),
+                ...(vertex
+                  ? {
+                      Authorization: `Bearer ${quota.key}`,
+                      "x-goog-user-project": vertex.project,
+                    }
+                  : await this.headers(provider, quota.key)),
                 "Content-Type": "application/json",
               },
               body: JSON.stringify(request),
@@ -1463,7 +1500,7 @@ export class LlmClient {
               }
               const rejection = await this.ledger.reject(
                 id,
-                provider,
+                vertex ? "vertex" : provider,
                 response.clone(),
                 Math.round(performance.now() - started),
               );
@@ -1803,6 +1840,7 @@ export function calculatedCharge(
     | "cacheWrite1h"
     | "cacheWrite30m"
     | "cacheWrite12h"
+    | "longContext"
   >,
 ) {
   const write5m = usage.cache_write_5m_tokens ?? 0,
@@ -1814,13 +1852,20 @@ export function calculatedCharge(
     (usage.reasoning_tokens ?? 0) > usage.completion_tokens
   )
     throw new Error("LLMの使用量内訳が整合しません。予約枠は保持します");
+  const multiplier =
+    rates.longContext && usage.prompt_tokens > rates.longContext.threshold
+      ? rates.longContext.multiplier
+      : 1;
   return Math.round(
-    usage.prompt_cache_hit_tokens * rates.inputHit +
-      usage.prompt_cache_miss_tokens * rates.inputMiss +
-      write5m * ((rates.cacheWrite5m ?? rates.inputMiss) - rates.inputMiss) +
-      write1h * ((rates.cacheWrite1h ?? rates.inputMiss) - rates.inputMiss) +
-      write30m * ((rates.cacheWrite30m ?? rates.inputMiss) - rates.inputMiss) +
-      write12h * ((rates.cacheWrite12h ?? rates.inputMiss) - rates.inputMiss) +
-      usage.completion_tokens * rates.output,
+    multiplier *
+      (usage.prompt_cache_hit_tokens * rates.inputHit +
+        usage.prompt_cache_miss_tokens * rates.inputMiss +
+        write5m * ((rates.cacheWrite5m ?? rates.inputMiss) - rates.inputMiss) +
+        write1h * ((rates.cacheWrite1h ?? rates.inputMiss) - rates.inputMiss) +
+        write30m *
+          ((rates.cacheWrite30m ?? rates.inputMiss) - rates.inputMiss) +
+        write12h *
+          ((rates.cacheWrite12h ?? rates.inputMiss) - rates.inputMiss) +
+        usage.completion_tokens * rates.output),
   );
 }
