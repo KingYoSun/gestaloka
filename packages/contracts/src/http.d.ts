@@ -3969,10 +3969,12 @@ export interface paths {
                             waitMinutes?: number;
                             /** @description 成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる */
                             when?: string;
-                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される */
+                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、本人が apply の advances で結び付けた申請の判定に成功するたびに1回と数える */
                             requirements?: {
                                 label: string;
                                 count: number;
+                                /** @enum {string} */
+                                by?: "action";
                             }[];
                             /** @description waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
                             premises?: string[];
@@ -4080,10 +4082,12 @@ export interface paths {
                             waitMinutes?: number;
                             /** @description 成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる */
                             when?: string;
-                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される */
+                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、本人が apply の advances で結び付けた申請の判定に成功するたびに1回と数える */
                             requirements?: {
                                 label: string;
                                 count: number;
+                                /** @enum {string} */
+                                by?: "action";
                             }[];
                             /** @description waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
                             premises?: string[];
@@ -4154,6 +4158,12 @@ export interface paths {
                                 basis: string;
                             };
                             stealth?: boolean;
+                        };
+                        /** @description この申請を、本人の予約の、行動の回数で数える要件に結び付ける。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。ダイスの判定に成功すると1回と数え、必要な回数に届くと予約が成立する。ダイスで判定する1件の申請（状態、1案の製作・習得）に指定でき、waitMinutes・when・requirementsを付けた申請には指定できない */
+                        advances?: {
+                            /** Format: uuid */
+                            reservationId: string;
+                            requirement: number;
                         };
                         expectedSp: number;
                         dependencies: {
@@ -5344,10 +5354,12 @@ export interface paths {
                             waitMinutes?: number;
                             /** @description 成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる */
                             when?: string;
-                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される */
+                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、本人が apply の advances で結び付けた申請の判定に成功するたびに1回と数える */
                             requirements?: {
                                 label: string;
                                 count: number;
+                                /** @enum {string} */
+                                by?: "action";
                             }[];
                             /** @description waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
                             premises?: string[];
@@ -5455,10 +5467,12 @@ export interface paths {
                             waitMinutes?: number;
                             /** @description 成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる */
                             when?: string;
-                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される */
+                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、本人が apply の advances で結び付けた申請の判定に成功するたびに1回と数える */
                             requirements?: {
                                 label: string;
                                 count: number;
+                                /** @enum {string} */
+                                by?: "action";
                             }[];
                             /** @description waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
                             premises?: string[];
@@ -5529,6 +5543,12 @@ export interface paths {
                                 basis: string;
                             };
                             stealth?: boolean;
+                        };
+                        /** @description この申請を、本人の予約の、行動の回数で数える要件に結び付ける。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。ダイスの判定に成功すると1回と数え、必要な回数に届くと予約が成立する。ダイスで判定する1件の申請（状態、1案の製作・習得）に指定でき、waitMinutes・when・requirementsを付けた申請には指定できない */
+                        advances?: {
+                            /** Format: uuid */
+                            reservationId: string;
+                            requirement: number;
                         };
                         expectedSp: number;
                         dependencies: {

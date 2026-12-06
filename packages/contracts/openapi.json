@@ -9916,6 +9916,12 @@
                                       "minimum": 0,
                                       "exclusiveMinimum": true,
                                       "maximum": 9007199254740991
+                                    },
+                                    "by": {
+                                      "type": "string",
+                                      "enum": [
+                                        "action"
+                                      ]
                                     }
                                   },
                                   "required": [
@@ -9924,7 +9930,7 @@
                                   ],
                                   "additionalProperties": false
                                 },
-                                "description": "成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される"
+                                "description": "成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:\"action\" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、本人が apply の advances で結び付けた申請の判定に成功するたびに1回と数える"
                               },
                               "premises": {
                                 "minItems": 1,
@@ -10362,6 +10368,12 @@
                                       "minimum": 0,
                                       "exclusiveMinimum": true,
                                       "maximum": 9007199254740991
+                                    },
+                                    "by": {
+                                      "type": "string",
+                                      "enum": [
+                                        "action"
+                                      ]
                                     }
                                   },
                                   "required": [
@@ -10370,7 +10382,7 @@
                                   ],
                                   "additionalProperties": false
                                 },
-                                "description": "成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される"
+                                "description": "成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:\"action\" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、本人が apply の advances で結び付けた申請の判定に成功するたびに1回と数える"
                               },
                               "premises": {
                                 "minItems": 1,
@@ -10667,6 +10679,27 @@
                             "additionalProperties": false
                           }
                         ]
+                      },
+                      "advances": {
+                        "description": "この申請を、本人の予約の、行動の回数で数える要件に結び付ける。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。ダイスの判定に成功すると1回と数え、必要な回数に届くと予約が成立する。ダイスで判定する1件の申請（状態、1案の製作・習得）に指定でき、waitMinutes・when・requirementsを付けた申請には指定できない",
+                        "type": "object",
+                        "properties": {
+                          "reservationId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          },
+                          "requirement": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "reservationId",
+                          "requirement"
+                        ],
+                        "additionalProperties": false
                       },
                       "expectedSp": {
                         "type": "integer",
@@ -14795,6 +14828,12 @@
                                       "minimum": 0,
                                       "exclusiveMinimum": true,
                                       "maximum": 9007199254740991
+                                    },
+                                    "by": {
+                                      "type": "string",
+                                      "enum": [
+                                        "action"
+                                      ]
                                     }
                                   },
                                   "required": [
@@ -14803,7 +14842,7 @@
                                   ],
                                   "additionalProperties": false
                                 },
-                                "description": "成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される"
+                                "description": "成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:\"action\" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、本人が apply の advances で結び付けた申請の判定に成功するたびに1回と数える"
                               },
                               "premises": {
                                 "minItems": 1,
@@ -15241,6 +15280,12 @@
                                       "minimum": 0,
                                       "exclusiveMinimum": true,
                                       "maximum": 9007199254740991
+                                    },
+                                    "by": {
+                                      "type": "string",
+                                      "enum": [
+                                        "action"
+                                      ]
                                     }
                                   },
                                   "required": [
@@ -15249,7 +15294,7 @@
                                   ],
                                   "additionalProperties": false
                                 },
-                                "description": "成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される"
+                                "description": "成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:\"action\" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、本人が apply の advances で結び付けた申請の判定に成功するたびに1回と数える"
                               },
                               "premises": {
                                 "minItems": 1,
@@ -15546,6 +15591,27 @@
                             "additionalProperties": false
                           }
                         ]
+                      },
+                      "advances": {
+                        "description": "この申請を、本人の予約の、行動の回数で数える要件に結び付ける。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。ダイスの判定に成功すると1回と数え、必要な回数に届くと予約が成立する。ダイスで判定する1件の申請（状態、1案の製作・習得）に指定でき、waitMinutes・when・requirementsを付けた申請には指定できない",
+                        "type": "object",
+                        "properties": {
+                          "reservationId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          },
+                          "requirement": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "reservationId",
+                          "requirement"
+                        ],
+                        "additionalProperties": false
                       },
                       "expectedSp": {
                         "type": "integer",

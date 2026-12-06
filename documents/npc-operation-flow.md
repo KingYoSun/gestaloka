@@ -244,7 +244,7 @@ flowchart TD
 
 操作の一覧とモデルへ示す引数の形、応答の読み取りは同じ表から作る。どの操作もプレイ操作の形に直し、通常の検証を通す。[操作の表](../packages/server/src/runtime/npc-work.ts#L192)・[応答の読み取り](../packages/server/src/runtime/bot-play.ts#L3066)
 
-**モデルへ示す定義は、検証に使う定義より小さい。** 単独作業の接触候補を示すときは、最初の候補IDの直前までを入力キャッシュの対象にする。 `commandSchema`・`workSchema`・操作の引数・出現個体の選択肢からは、UUIDや日時の書式を表す正規表現を外し、書式の名前だけを残す。`commandSchema` からはサーバーが設定する `requestId` と、成立の条件 `when`、材料の必要数 `requirements`、プロフィールの指定 `profile` も外し（[ADR-144](adr/ADR-144-reserved-commits.md)）。`generate` の `waitMinutes` は示し、60分以上を指定した用意は、プレイヤーと同じく2回振って低い方の出目を使う、外した項目だけが使っていた定義も載せない。応答は元の定義で検証するので、受け付ける形は変わらない。`commandSchema` には、その手番で必ず断られる操作を載せない。受領判断中は受領の返答と一度のコメントだけ、出現個体が同席していなければ `npc-action` なし、単独で用件を進める手番は `say` なし、コメント済みの手番は `comment` なし、出現個体を除く同席者がいなければ `offer-exchange` なしとする。[示す定義](../packages/server/src/runtime/npc-work.ts#L18)・[コマンドの絞り込み](../packages/server/src/runtime/bot-play.ts#L2849)
+**モデルへ示す定義は、検証に使う定義より小さい。** 単独作業の接触候補を示すときは、最初の候補IDの直前までを入力キャッシュの対象にする。 `commandSchema`・`workSchema`・操作の引数・出現個体の選択肢からは、UUIDや日時の書式を表す正規表現を外し、書式の名前だけを残す。`commandSchema` からはサーバーが設定する `requestId` と、成立の条件 `when`、材料の必要数 `requirements`、プロフィールの指定 `profile`、予約を進める指定 `advances` も外し（[ADR-144](adr/ADR-144-reserved-commits.md)）。`generate` の `waitMinutes` は示し、60分以上を指定した用意は、プレイヤーと同じく2回振って低い方の出目を使う、外した項目だけが使っていた定義も載せない。応答は元の定義で検証するので、受け付ける形は変わらない。`commandSchema` には、その手番で必ず断られる操作を載せない。受領判断中は受領の返答と一度のコメントだけ、出現個体が同席していなければ `npc-action` なし、単独で用件を進める手番は `say` なし、コメント済みの手番は `comment` なし、出現個体を除く同席者がいなければ `offer-exchange` なしとする。[示す定義](../packages/server/src/runtime/npc-work.ts#L18)・[コマンドの絞り込み](../packages/server/src/runtime/bot-play.ts#L2849)
 
 `commandSchema` で完全に一致する引数などの定義は、同じスキーマ内の `$defs` に一度だけ載せる。各 `$ref` はその定義を指す。[操作定義の参照](../packages/server/src/runtime/npc-work.ts#L75)
 
