@@ -56,7 +56,7 @@ MCPの `blueprints_create` に `requestId`、`worldId`、`reason`、`template` �
 ## 作者の助けなしで再現できるか試す
 
 1. 隔離した世界に建設地・必要な品・操作する人物を用意する。原案者または指定した試遊者が下書きIDを `blueprint-propose` の `plan.templateId` に渡し、最初の一件を通す。`blueprint-show` で同意と次の操作を確認し、発案者が `blueprint-start` で着工を申請する。
-2. 各段階で、本人が使える品を `blueprint-provide` で提供する。建築を含むなら消費材と道具の行方、開店を含むなら店主が退出した後の第三者の購入と在庫・売上・客の手持ちを照合する。既存の場所を使う場合は、場所のIDと建材も前後で照合する。
+2. 各段階で、本人が使える品を `provide`（`blueprint-show` の `reservationId` を指定）で提供する。建築を含むなら消費材と道具の行方、開店を含むなら店主が退出した後の第三者の購入と在庫・売上・客の手持ちを照合する。既存の場所を使う場合は、場所のIDと建材も前後で照合する。
 3. 隔離環境内でその下書きIDを公開し、別の軽量botに遊びの目標と通常のプレイヤー向けガイドを渡す。botが `blueprint-templates` の一覧から同じ版を選び、具体値を埋め、案内だけで二件目を完了し、事情を知らない別の人物が成果物を使えることを確かめる。作者が途中で操作を補ったら、詰まった箇所を直して再試遊する。
 
 試遊結果には対象の版・進行形式、実際に選んだ操作、確認できた成果と限界を記す。隔離環境の公開と本番公開は別の結果として記録する。プレイヤー操作の入力例と過去の検証条件は [CLI操作ガイド](../../../packages/player-cli/skills/gestaloka-player/references/commands.md) と [試遊レポート](../../../documents/evaluations/blueprint-playtest-2026-11-21.md) にある。

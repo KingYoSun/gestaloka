@@ -27,7 +27,15 @@ export const Premises = z
   .max(8)
   .refine((ids) => new Set(ids).size === ids.length, "同じ前提が重複しています")
   .describe(
-    "waitMinutesかwhenで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで",
+    "waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで",
+  );
+// 予約した確定の材料の必要数。現地にいる誰でも同じ呼称の品を provide で出せ、成立時に消費する（ADR-144）。
+export const MaterialRequirements = z
+  .array(z.strictObject({ label: text, count }))
+  .nonempty()
+  .max(8)
+  .describe(
+    "成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される",
   );
 // 予約した確定の成立の条件。継続条件と同じ式で、成り立った後に状態が成立する（ADR-144）。
 // 式の定義は参照で共有するので、説明は付けない。
@@ -319,6 +327,7 @@ export const WorldApplication = z.xor([
       feature: z.literal("vehicle").optional(),
       waitMinutes: WaitMinutes.optional(),
       when: When.optional(),
+      requirements: MaterialRequirements.optional(),
       premises: Premises.optional(),
     })
     .refine(
@@ -329,14 +338,19 @@ export const WorldApplication = z.xor([
     )
     .refine(
       (value) =>
-        (value.waitMinutes === undefined && !value.when) ||
+        (value.waitMinutes === undefined &&
+          !value.when &&
+          !value.requirements) ||
         !(value.stateId || value.attachedItemId || value.feature),
       "後から成立する状態は、置き換え・付着・乗り物ではない新しい状態に指定してください",
     )
     .refine(
       (value) =>
-        !value.premises || value.waitMinutes !== undefined || !!value.when,
-      "前提はwaitMinutesかwhenと一緒に指定してください",
+        !value.premises ||
+        value.waitMinutes !== undefined ||
+        !!value.when ||
+        !!value.requirements,
+      "前提はwaitMinutes・when・requirementsのどれかと一緒に指定してください",
     ),
   z.strictObject({
     type: z.literal("state"),
@@ -547,11 +561,6 @@ const BlueprintActions = [
       ...request,
       command: z.literal("blueprint-show"),
       questId: id,
-      provision: z
-        .object({ requirement: z.number().int().nonnegative(), itemId: id })
-        .strict()
-        .optional()
-        .describe("呼称で指定された建材・道具について、提供可能数を照会する"),
     })
     .strict(),
   z
@@ -567,20 +576,11 @@ const BlueprintActions = [
   z
     .object({
       ...request,
-      command: z.literal("blueprint-provide"),
-      questId: id,
-      phase: z.enum(["build", "open", "craft"]),
+      command: z.literal("provide"),
+      reservationId: id.describe("材料を集めている予約（設計図の段階か状態）"),
       requirement: z.number().int().nonnegative(),
       itemId: id,
       count,
-    })
-    .strict(),
-  z
-    .object({
-      ...request,
-      command: z.literal("blueprint-withdraw"),
-      questId: id,
-      contributionId: id,
     })
     .strict(),
   z
@@ -814,6 +814,7 @@ export const PlayCommand = z.discriminatedUnion("command", [
         ),
       waitMinutes: WaitMinutes.optional(),
       when: When.optional(),
+      requirements: MaterialRequirements.optional(),
       premises: Premises.optional(),
       dependencies,
     })
@@ -923,8 +924,19 @@ export const PlayCommand = z.discriminatedUnion("command", [
   z.object({ ...request, command: z.literal("comment"), text }).strict(),
   z.object({ ...request, command: z.literal("applications") }).strict(),
   z
-    .object({ ...request, command: z.literal("withdraw"), applicationId: id })
-    .strict(),
+    .object({
+      ...request,
+      command: z.literal("withdraw"),
+      applicationId: id.optional(),
+      contributionId: id
+        .optional()
+        .describe("provideで取り置いた本人の品の取り置きID"),
+    })
+    .strict()
+    .refine(
+      (v) => !v.applicationId !== !v.contributionId,
+      "applicationIdかcontributionIdの一方を指定してください",
+    ),
   ExchangeTerms.extend({ ...request, command: z.literal("offer") }),
   ConversationOffer.extend({
     ...request,
@@ -1025,6 +1037,22 @@ export const PlayQuote = z.strictObject({
     .describe("この申請で消費するSPの上限"),
   chargeWhen: z.enum(["never", "new-roll", "review-saved", "draw-saved"]),
   versionId: id.optional().describe("抽選器の公開版"),
+  provision: z
+    .strictObject({
+      maxCount: z.number().int().nonnegative(),
+      remaining: z.number().int().nonnegative().optional(),
+      totalCount: z.number().int().nonnegative().optional(),
+      reservedCount: z.number().int().nonnegative().optional(),
+      heldBy: id.optional(),
+      reason: z
+        .strictObject({ code: z.string(), message: z.string() })
+        .optional(),
+      completionBlock: z
+        .strictObject({ code: z.string(), message: z.string() })
+        .optional(),
+    })
+    .optional()
+    .describe("provideで、その品から今出せる数と出せない理由"),
 });
 export type PlayQuote = z.infer<typeof PlayQuote>;
 

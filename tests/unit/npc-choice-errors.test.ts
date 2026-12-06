@@ -17,6 +17,7 @@ test("NPCの操作定義を参照から展開すると全コマンドと引数�
     "requestId",
     "expectedSp",
     "when",
+    "requirements",
   ]);
   const { $defs, ...compacted } = compactCommandSchema(original);
   const expand = (value: unknown): unknown => {

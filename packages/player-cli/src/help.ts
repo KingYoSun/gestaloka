@@ -59,6 +59,7 @@ export const playerOptions = {
   allow: { type: "string" },
   ban: { type: "string" },
   application: { type: "string" },
+  contribution: { type: "string" },
   "deferred-until": { type: "string" },
   offer: { type: "string" },
   payment: { type: "string" },
@@ -207,8 +208,8 @@ const commands = {
     "本人が出した・受け取った未決の申請と、公開中の交換条件を読む。手番と通常枠を使わない。",
   ],
   withdraw: [
-    "--application <申請IDまたは交換ID>",
-    "本人が出した未決の申請または公開中の交換条件を取り下げる。",
+    "--application <申請IDまたは交換ID> | --contribution <取り置きID>",
+    "本人が出した未決の申請または公開中の交換条件を取り下げる。--contribution は provide で取り置いた本人の品を取り下げ、品は通常どおり使えるようになる。",
   ],
   exchange: [
     "--offer <交換ID> --payment <物品ID>",
