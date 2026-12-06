@@ -55,6 +55,7 @@ import {
 } from "../../packages/server/src/world/locations.js";
 import { isNonCombatPlace } from "../../packages/server/src/world/noncombat.js";
 import { BotPlay } from "@gestaloka/server/play";
+import { RuntimeControl } from "@gestaloka/server";
 import { createApp } from "../../apps/api/src/app.js";
 import { cliVersionHeader, playerCli } from "../support/player-cli.js";
 import { localTime } from "../../packages/player-cli/src/references.js";
@@ -28294,6 +28295,154 @@ test("材料の必要数を付けた状態は、別々のセッションの提�
         text: expect.stringContaining("材料が7日のうちにそろわなかった"),
       }),
     );
+});
+
+test("予約と取り置きが増えても、照会と確定で読む件数は上限と予約一件分に収まる（ADR-144）", async () => {
+  const f = await fixture();
+  const [actor, helper] = f.actors as [string, string, string];
+  const db = isolated.databases.postgres;
+  const reserve = (count: number, from: number) =>
+    db.query(
+      `INSERT INTO bot_reservation(id,world_id,actor_id,due,text,operations,missing)
+       SELECT gen_random_uuid(),$1,$2,to_timestamp(($3::bigint+n*60000)/1000.0),'布を取り寄せる',$4::jsonb,0
+       FROM generate_series(1,$5::int) n`,
+      [
+        f.world,
+        actor,
+        from,
+        JSON.stringify([
+          { type: "create", label: "布", holder: actor, basis: "取り寄せ" },
+        ]),
+        count,
+      ],
+    );
+  // 本人の照会は、届く物品と成立を待つ状態を合わせて期日の近い20件まで読む。
+  const later = Date.now() + 3600000;
+  await reserve(25, later);
+  const own = await f.send(0, { command: "search", query: { kind: "self" } });
+  expect(
+    (own.arriving as { dueAt: string }[]).map((item) => item.dueAt),
+  ).toEqual(
+    Array.from({ length: 20 }, (_, i) =>
+      new Date(later + (i + 1) * 60000).toISOString(),
+    ),
+  );
+
+  // 一度の巡回は期日の古い順に200件まで読み、残りは次の巡回に回す。
+  await reserve(201, Date.now() - 86400000);
+  const visited = vi
+    .spyOn(RuntimeControl, "runWhenActive")
+    .mockResolvedValue(true);
+  try {
+    await access.botPlay.deliverReservations(f.world);
+    expect(visited).toHaveBeenCalledTimes(200);
+  } finally {
+    visited.mockRestore();
+  }
+  await db.query("DELETE FROM bot_reservation WHERE world_id=$1", [f.world]);
+
+  // 材料の提供で読む取り置きは、提供先の予約一件分だけ。ほかの予約の取り置きは読まない。
+  const other = randomUUID();
+  await db.query(
+    `INSERT INTO bot_reservation(id,world_id,actor_id,due,text,missing) VALUES ($1,$2,$3,now()+interval '1 day','別の支度',30)`,
+    [other, f.world, helper],
+  );
+  await db.query(
+    `INSERT INTO bot_reservation_contribution
+       SELECT gen_random_uuid(),$1,jsonb_build_object('id',gen_random_uuid(),'actor',$2::text,'heldBy',$2::text,'itemId',gen_random_uuid(),'count',1,'requirement',0)
+       FROM generate_series(1,30)`,
+    [other, helper],
+  );
+  const created = await f.apply(
+    [0, 1].map((i) => ({
+      type: "create",
+      label: "炭",
+      holder: f.actors[i],
+      count: 2,
+      basis: "初期設定",
+    })),
+  );
+  const [mine, theirs] = created.changes.nodes
+    .filter((node) => node.kind === "existence")
+    .map(({ id }) => id) as [string, string];
+  const warm = "炉が温まっている。";
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...sure,
+      performed: "炭を集めて炉に火を入れる支度をする。",
+      ops: [{ op: "describe", target: actor, text: warm, minutes: 30 }],
+    }),
+  );
+  const target = randomUUID();
+  await f.send(0, {
+    command: "apply",
+    requestId: target,
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId: actor,
+      text: "炭がそろったら炉を温める",
+      description: warm,
+      requirements: [{ label: "炭", count: 2 }],
+    },
+  });
+  const offer = (itemId: string) => ({
+    command: "provide" as const,
+    requestId: randomUUID(),
+    reservationId: target,
+    requirement: 0,
+    itemId,
+    count: 1,
+  });
+  const lent = offer(theirs);
+  await f.send(1, lent);
+  const client = await db.connect();
+  const proto = Object.getPrototypeOf(client) as {
+    query: (...args: unknown[]) => unknown;
+  };
+  client.release();
+  const original = proto.query;
+  const read: { data: { id: string } }[] = [];
+  const spy = vi.spyOn(proto, "query").mockImplementation(function (
+    this: unknown,
+    ...args: unknown[]
+  ) {
+    const sql = args[0] as string | { text: string };
+    if (
+      !(typeof sql === "string" ? sql : sql.text).includes(
+        "FROM bot_reservation_contribution",
+      )
+    )
+      return original.apply(this, args);
+    const done =
+      typeof args.at(-1) === "function"
+        ? (args.pop() as (error: unknown, result?: unknown) => void)
+        : undefined;
+    const result = (
+      original.apply(this, args) as Promise<{ rows: typeof read }>
+    ).then((value) => {
+      read.push(...value.rows);
+      return value;
+    });
+    if (!done) return result;
+    result.then(
+      (value) => done(null, value),
+      (error: unknown) => done(error),
+    );
+  });
+  const last = offer(mine);
+  try {
+    expect(await f.send(0, last)).toMatchObject({
+      missing: 0,
+      settled: expect.stringContaining("成立しました"),
+    });
+  } finally {
+    spy.mockRestore();
+  }
+  expect(read.length).toBeGreaterThan(0);
+  for (const row of read)
+    expect([lent.requestId, last.requestId]).toContain(row.data.id);
 });
 
 test("到着予定の内容が変わった申請だけを取りやめ、後続の物品を届ける", async () => {

@@ -1228,7 +1228,7 @@ const reservedStates = (changes: Change) =>
   });
 // 成立の条件を待つ予約は、期日から7日で取りやめる（ADR-144）。
 const conditionWaitMs = 7 * 86400000;
-// 現在地と判定資料に出す、時刻に成立を待つ状態の予約の上限。期日の近い順に出す。
+// 本人・現在地・判定資料に出す、届く物品と成立を待つ状態の予約の上限。期日の近い順に出す。
 const pendingStateLimit = 20;
 // 時刻に成立する状態の予約を、照会と判定資料に出す形にする（ADR-144）。
 const pendingStateRows = (
@@ -8256,12 +8256,13 @@ export class BotPlay {
     return { own, people };
   }
   // 時刻を過ぎた予約（届く物品と成立する状態）を確定し、本人あての通知を作る（ADR-144）。
+  // 一度の巡回では期日の古い順に200件まで読み、残りは次の巡回で確定する。
   async deliverReservations(world?: string) {
     if (await RuntimeControl.isPaused(this.pool)) return;
     const due = (
       await this.pool.query<{ id: string }>(
         `SELECT id FROM bot_reservation WHERE ($1::uuid IS NULL OR world_id=$1) AND due<=$2 AND quest_id IS NULL
-           AND (missing=0 AND (condition IS NULL OR id=ANY($3::uuid[])) OR due<=$2::timestamptz-interval '7 days') ORDER BY due,id`,
+           AND (missing=0 AND (condition IS NULL OR id=ANY($3::uuid[])) OR due<=$2::timestamptz-interval '7 days') ORDER BY due,id LIMIT 200`,
         [world ?? null, this.now(), await this.store.readyReservations()],
       )
     ).rows;
@@ -9630,10 +9631,12 @@ export class BotPlay {
   }
   // 本人の予約。届く物品は arriving、時刻に成立する状態は pendingStates に出す（ADR-144）。
   async #arriving(db: Db, world: string, actor: string) {
-    const rows = await this.#reservations(db, "world_id=$1 AND actor_id=$2", [
-      world,
-      actor,
-    ]);
+    const rows = await this.#reservations(
+      db,
+      "world_id=$1 AND actor_id=$2",
+      [world, actor],
+      pendingStateLimit,
+    );
     const arriving = rows.flatMap((row) =>
       row.operations
         ? [
