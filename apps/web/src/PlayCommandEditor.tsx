@@ -12,6 +12,7 @@ import {
 import type { paths } from "@gestaloka/contracts/http";
 import { $api } from "./api.js";
 import { Button } from "./components/ui/button.js";
+import { Input } from "./components/ui/input.js";
 import { Textarea } from "./components/ui/textarea.js";
 import { Notice, Problem } from "./presentation.js";
 import { itemText, type PlayScreen } from "./play-panels.js";
@@ -196,11 +197,13 @@ export function PlayCommandEditor({
               const data = new FormData(event.currentTarget);
               const text = String(data.get("skill")).trim();
               const basis = String(data.get("basis")).trim();
+              const name = String(data.get("skillName")).trim();
               if (cannotAct || !text || !basis) return;
               update(basis, {
                 type: "learn",
                 person: actorId,
                 text,
+                ...(name ? { name } : {}),
                 basis,
                 ...(sources.length
                   ? { consumeSkillIds: sources.map((s) => s.id) }
@@ -209,6 +212,10 @@ export function PlayCommandEditor({
             }}
           >
             <fieldset disabled={cannotAct} className="mt-3 grid gap-3">
+              <label>
+                技能の名前（任意）
+                <Input name="skillName" />
+              </label>
               <label>
                 習得する技能と使える範囲
                 <Textarea name="skill" required />

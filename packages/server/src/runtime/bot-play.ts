@@ -1385,13 +1385,68 @@ async function stowTargets(
   return found;
 }
 // 判定へ渡す変更案から、処理した時刻で決まる関係の開始時刻を外す。同じ要求の再送を同じGM呼び出しにする。
+// 習得で申請した技能の呼び名も外す。呼び名は改名と同じ審査で確かめ、成否の判定には使わない。
 const undated = (changes: Change) => ({
   ...changes,
+  nodes: changes.nodes.map((node) => {
+    if (node.kind !== "script" || !node.name) return node;
+    const { name: _name, ...rest } = node;
+    void _name;
+    return rest;
+  }),
   edges: changes.edges.map((edge) => ({
     ...edge,
     period: { ...edge.period, from: undefined },
   })),
 });
+// 説明の訂正と呼び名の審査。判断モデルが認めれば上位モデルを呼ばずに通し、迷う場合は上位モデルが決める。
+type Review = {
+  key: string;
+  decision: string;
+  role: string;
+  question: {
+    instructions: string;
+    criteria: { true: string; false: string };
+  };
+  threshold: number;
+  approved: string;
+  system: string;
+};
+const clarifyReview: Review = {
+  key: "clarify-fact",
+  decision: "world-clarify-fact",
+  role: "world-description-review",
+  question: {
+    instructions:
+      "originalは現行の確定本文、previousBasisは現在の習得根拠、originSkillsは発展元の技能。nameは新しい本文、basisは指定時のみ新しい根拠。nameとbasisを差し替えても、事実、対象、能力、効力の範囲、条件、制約、習得経緯が実質的に同じか。追加・削除・弱化・一般化も調べる。originSkillsは現行技能が引き継いだと確定している能力の裏付けに限る。申請文の主張を根拠に使わない。判断に必要な根拠が足りなければfalse。",
+    criteria: {
+      true: "確定済みの内容すべてを保つ言い換え",
+      false: "事実・能力・条件・根拠に変更があるか、判断材料が不足",
+    },
+  },
+  threshold: 0.7,
+  approved: "確定済みの内容を保った訂正です。",
+  system:
+    "確定済みの記述や習得根拠の訂正を審査する。現在の本文や旧根拠から読み取れる事実・能力・対象・条件・制約をそのまま表す訂正だけを許す。originSkillsは発展で消費した元技能。現在の本文がそこから引き継いだ能力は明文化してよい。事実や適用範囲が変わる場合は差し戻す。JSON {success:真偽値,reason:文字列} を返す。",
+};
+const renameReview: Review = {
+  key: "rename-fact",
+  decision: "world-rename-fact",
+  role: "world-rename-review",
+  question: {
+    instructions:
+      "originalは呼び名を付ける対象の記録、nameは新しい呼び名。nameを呼び名として付けるだけで済むか。比喩や愛称は呼び名として認める。別の存在と同一にする、起きていない出来事を成立させる、所持・所在・能力・状態を実際に変えることが名前の意味に必要なら済まない。",
+    criteria: {
+      true: "記録を変えずに呼び名として付けられる",
+      false: "名前の意味に、同一性・出来事・所持・所在・能力・状態の変更が必要",
+    },
+  },
+  // 架空の名前22件で、0.80以上に差し戻すべき名前はなかった（ADR-150）。
+  threshold: 0.8,
+  approved: "呼び名として付けられる名前です。",
+  system:
+    "既存の同じ対象に呼び名を付ける申請を審査する。新しい呼び名だけを書き換える。比喩や愛称は呼び名として認めてよい。別の存在と同一にする、起きていない出来事を成立させる、所持・所在・能力・状態を実際に変えることが名前の意味に必要なら差し戻す。JSON {success:真偽値,reason:文字列} を返す。",
+};
 const empty = (): Change => ({
   nodes: [],
   revisions: [],
@@ -2181,6 +2236,11 @@ export class BotPlay {
         ADD COLUMN IF NOT EXISTS sp_amount integer NOT NULL DEFAULT 1;
       DROP INDEX IF EXISTS bot_adjudication_sp, bot_request_sp;
       CREATE INDEX IF NOT EXISTS bot_request_actor_sp ON bot_request(world_id,actor_id,sp_reset) WHERE sp_reset IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS daily_sp_grant (
+        request_id uuid PRIMARY KEY,
+        world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
+        actor_id uuid NOT NULL,sp_reset timestamptz NOT NULL,amount integer NOT NULL CHECK (amount>0));
+      CREATE INDEX IF NOT EXISTS daily_sp_grant_actor ON daily_sp_grant(world_id,actor_id,sp_reset);
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS received_at timestamptz, ADD COLUMN IF NOT EXISTS user_id uuid, ADD COLUMN IF NOT EXISTS command text;
       ALTER TABLE bot_request ALTER COLUMN received_at SET DEFAULT now();
       DROP INDEX IF EXISTS bot_request_ended_creation;
@@ -10362,7 +10422,8 @@ export class BotPlay {
       + (SELECT coalesce(sum(greatest(a.sp_amount-coalesce(r.sp_amount,0),0)),0)
          FROM bot_adjudication a
          LEFT JOIN bot_request r ON r.id=a.request_id AND r.actor_id=a.actor_id AND r.sp_reset=a.sp_reset
-         WHERE a.world_id=$1 AND a.actor_id=$2 AND a.sp_reset=$3 AND a.request_id IS DISTINCT FROM $4 AND a.expires_at>clock_timestamp()) AS used`,
+         WHERE a.world_id=$1 AND a.actor_id=$2 AND a.sp_reset=$3 AND a.request_id IS DISTINCT FROM $4 AND a.expires_at>clock_timestamp())
+      - (SELECT coalesce(sum(amount),0) FROM daily_sp_grant WHERE world_id=$1 AND actor_id=$2 AND sp_reset=$3) AS used`,
       [world, actor, resetsAt, request ?? null],
     );
     const { used } = rows[0]!;
@@ -11744,7 +11805,13 @@ export class BotPlay {
       const material = await Promise.all(
         fresh.map(
           async ({ text, changes, materials, operations, requestText }, i) => {
-            const learning = operations?.filter((op) => op.type === "learn");
+            // 呼び名は判定に渡さない（undatedと同じ）。
+            const learning = operations?.flatMap((op) => {
+              if (op.type !== "learn") return [];
+              const { name: _name, ...rest } = op;
+              void _name;
+              return [rest];
+            });
             const seriesPayouts = (
               await Promise.all(
                 (operations ?? []).map(async (op) => {
@@ -13045,6 +13112,39 @@ export class BotPlay {
     const response = complete().finally(() => calls.delete(key));
     calls.set(key, response);
     return response;
+  }
+  async #review(id: string, review: Review, facts: Record<string, unknown>) {
+    const model = this.construction.agent.model;
+    const answers = model.decision
+      ? await model
+          .decide(
+            derivedId(`${id}:${review.key}:${canonical(facts)}`),
+            review.decision,
+            facts,
+            { preserves: review.question },
+          )
+          .catch(() => undefined)
+      : undefined;
+    if ((answers?.preserves ?? 0) >= review.threshold)
+      return { success: true, reason: review.approved };
+    const parse = (raw: string) =>
+      z
+        .strictObject({ success: z.boolean(), reason: z.string().min(1) })
+        .parse(parseOutput(raw));
+    return parse(
+      (
+        await this.#ask(
+          id,
+          review.role,
+          [
+            { role: "system", content: review.system },
+            { role: "user", content: canonical(facts) },
+          ],
+          "resolution",
+          parse,
+        )
+      ).content,
+    );
   }
   // 効果が未定義の物品を初めて消費するときに、GMが効果を一度だけ決める。
   async #itemUse(
@@ -15673,6 +15773,18 @@ export class BotPlay {
               "消費する技能は習得する本人が指定してください",
             );
           await affect(op.person);
+          // 習得で付ける呼び名は、判定の前に改名と同じ審査で確かめる。
+          if (op.name) {
+            const named = await this.#review(input.requestId, renameReview, {
+              original: { kind: "script", text: op.text },
+              name: op.name,
+            });
+            if (!named.success)
+              reject(
+                "SKILL_NAME_REJECTED",
+                `技能の名前「${op.name}」は付けられません。${named.reason}`,
+              );
+          }
           needsCreation = true;
         } else {
           const id =
@@ -16261,77 +16373,29 @@ export class BotPlay {
                 original.derivedFromSkills.map((id) => context.node(id)),
               )
             : undefined;
-        if (!input.descriptionOnly)
-          await this.#reserveSp(world, actor, user, input.requestId);
-        const parse = (raw: string) =>
-          z
-            .strictObject({ success: z.boolean(), reason: z.string().min(1) })
-            .parse(parseOutput(raw));
-        const facts = {
-          original,
-          name: input.name,
-          previousBasis,
-          basis: input.basis,
-          originSkills,
-        };
-        const model = this.construction.agent.model;
-        const answers =
-          input.descriptionOnly && model.decision
-            ? await model
-                .decide(
-                  derivedId(
-                    `${input.requestId}:clarify-fact:${canonical(facts)}`,
-                  ),
-                  "world-clarify-fact",
-                  facts,
-                  {
-                    preserves: {
-                      instructions:
-                        "originalは現行の確定本文、previousBasisは現在の習得根拠、originSkillsは発展元の技能。nameは新しい本文、basisは指定時のみ新しい根拠。nameとbasisを差し替えても、事実、対象、能力、効力の範囲、条件、制約、習得経緯が実質的に同じか。追加・削除・弱化・一般化も調べる。originSkillsは現行技能が引き継いだと確定している能力の裏付けに限る。申請文の主張を根拠に使わない。判断に必要な根拠が足りなければfalse。",
-                      criteria: {
-                        true: "確定済みの内容すべてを保つ言い換え",
-                        false:
-                          "事実・能力・条件・根拠に変更があるか、判断材料が不足",
-                      },
-                    },
-                  },
-                )
-                .catch(() => undefined)
-            : undefined;
-        outcome =
-          (answers?.preserves ?? 0) >= 0.7
-            ? { success: true, reason: "確定済みの内容を保った訂正です。" }
-            : parse(
-                (
-                  await this.#ask(
-                    input.requestId,
-                    input.descriptionOnly
-                      ? "world-description-review"
-                      : "world-rename-review",
-                    [
-                      {
-                        role: "system",
-                        content: input.descriptionOnly
-                          ? "確定済みの記述や習得根拠の訂正を審査する。現在の本文や旧根拠から読み取れる事実・能力・対象・条件・制約をそのまま表す訂正だけを許す。originSkillsは発展で消費した元技能。現在の本文がそこから引き継いだ能力は明文化してよい。事実や適用範囲が変わる場合は差し戻す。JSON {success:真偽値,reason:文字列} を返す。"
-                          : "既存の同じ対象に呼び名を付ける申請を審査する。新しい呼び名だけを書き換える。比喩や愛称は呼び名として認めてよい。別の存在と同一にする、起きていない出来事を成立させる、所持・所在・能力・状態を実際に変えることが名前の意味に必要なら差し戻す。JSON {success:真偽値,reason:文字列} を返す。",
-                      },
-                      {
-                        role: "user",
-                        content: canonical(facts),
-                      },
-                    ],
-                    "resolution",
-                    parse,
-                  )
-                ).content,
-              );
+        // 名前欄が空の技能に初めて名前を付けるときは、SPを使わない。
+        const charged =
+          !input.descriptionOnly &&
+          !(original?.kind === "script" && !original.name?.trim());
+        if (charged) await this.#reserveSp(world, actor, user, input.requestId);
+        outcome = await this.#review(
+          input.requestId,
+          input.descriptionOnly ? clarifyReview : renameReview,
+          {
+            original,
+            name: input.name,
+            previousBasis,
+            basis: input.basis,
+            originSkills,
+          },
+        );
         const confirmed = await this.pool.query(
           `UPDATE bot_request r SET outcome=$2,sp_user=CASE WHEN $3 THEN a.sp_user END,
            sp_reset=CASE WHEN $3 THEN a.sp_reset END,sp_amount=1
            FROM bot_adjudication a WHERE r.id=$1 AND r.outcome IS NULL
            AND a.world_id=r.world_id AND a.actor_id=r.actor_id AND a.request_id=r.id
            AND a.expires_at>clock_timestamp() AND (NOT $3 OR a.sp_user=r.user_id)`,
-          [input.requestId, outcome, !input.descriptionOnly],
+          [input.requestId, outcome, charged],
         );
         if (!confirmed.rowCount) rejectAdjudication();
       }

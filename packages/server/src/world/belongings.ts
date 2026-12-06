@@ -380,6 +380,7 @@ export async function planBelongings(
             id: node,
             kind: "script",
             text: op.text,
+            ...(op.name ? { name: op.name } : {}),
             ...(op.consumeSkillIds?.length
               ? { derivedFromSkills: op.consumeSkillIds }
               : {}),

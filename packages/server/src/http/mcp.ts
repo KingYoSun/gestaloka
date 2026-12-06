@@ -128,6 +128,7 @@ export class McpAuthorization {
       "worlds.edit",
       "worlds.configure",
       "worlds.disableActorRespawn",
+      "worlds.grantDailySp",
       "worlds.join",
       "worlds.resumeJoin",
       "worldBudgets.read",

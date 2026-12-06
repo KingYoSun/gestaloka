@@ -25,6 +25,7 @@ export const operations = {
       "worlds.command": "世界構築を進行・完了",
       "worlds.configure": "公開・参加受付",
       "worlds.disableActorRespawn": "人物のリスポーンを無効にする",
+      "worlds.grantDailySp": "人物の日次SPを補う",
       "presets.list": "プレイヤー設定一覧",
       "presets.put": "プレイヤー設定を保存",
       "worldBudgets.read": "世界の予算を確認",

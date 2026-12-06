@@ -3923,6 +3923,8 @@ export interface paths {
                                     /** Format: uuid */
                                     person: string;
                                     text: string;
+                                    /** @description 技能の呼び名。成功時に名前欄へ入る。省くと名前欄は空 */
+                                    name?: string;
                                     /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
                                     basis: string;
                                     /** @description 成功時に消費する本人の習得済み技能ID。1件で発展、複数で統合できる */
@@ -3955,6 +3957,8 @@ export interface paths {
                                     /** Format: uuid */
                                     person: string;
                                     text: string;
+                                    /** @description 技能の呼び名。成功時に名前欄へ入る。省くと名前欄は空 */
+                                    name?: string;
                                     /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
                                     basis: string;
                                     /** @description 成功時に消費する本人の習得済み技能ID。1件で発展、複数で統合できる */
@@ -5269,6 +5273,8 @@ export interface paths {
                                     /** Format: uuid */
                                     person: string;
                                     text: string;
+                                    /** @description 技能の呼び名。成功時に名前欄へ入る。省くと名前欄は空 */
+                                    name?: string;
                                     /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
                                     basis: string;
                                     /** @description 成功時に消費する本人の習得済み技能ID。1件で発展、複数で統合できる */
@@ -5301,6 +5307,8 @@ export interface paths {
                                     /** Format: uuid */
                                     person: string;
                                     text: string;
+                                    /** @description 技能の呼び名。成功時に名前欄へ入る。省くと名前欄は空 */
+                                    name?: string;
                                     /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
                                     basis: string;
                                     /** @description 成功時に消費する本人の習得済み技能ID。1件で発展、複数で統合できる */
@@ -11527,6 +11535,16 @@ export interface paths {
                             worldId: string;
                             /** Format: uuid */
                             actorId: string;
+                            reason: string;
+                        } | {
+                            /** @enum {string} */
+                            operation: "worlds.grantDailySp";
+                            /** Format: uuid */
+                            worldId: string;
+                            /** Format: uuid */
+                            actorId: string;
+                            /** @description 補う日次SP。今の回復期間（次の回復時刻まで）の残量に足し、上限を超えてもよい */
+                            amount: number;
                             reason: string;
                         } | {
                             /** @enum {string} */
