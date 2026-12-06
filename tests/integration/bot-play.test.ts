@@ -34173,7 +34173,9 @@ test.each([
     );
     await tick();
     const revised = await orders();
-    expect(revised.filter((o) => o.proof?.label === "留め具")).toHaveLength(1);
+    expect(revised.filter((o) => o.purpose.startsWith("留め具"))).toHaveLength(
+      1,
+    );
     expect(revised[0]).toMatchObject({
       id: fastener!.id,
       state: "ready",
