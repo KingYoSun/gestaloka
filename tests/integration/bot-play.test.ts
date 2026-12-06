@@ -27698,8 +27698,9 @@ test("時間をかける物品の作成は、届く時刻を過ぎてから成�
   expect((await f.status(0)).unreadNotices).toBeUndefined();
   expect((await waiting()).noticeKey).toBeNull();
   // 過ぎた後の定期処理で成立する。繰り返しても物品と通知は増えない。
+  // 手が満杯で保管先もなければ、待たずに本人のいる場所へ届く（ADR-148）。
   const later = new BotPlay(runtime, () => new Date(dueAt + 1));
-  const filler = await f.apply([
+  await f.apply([
     {
       type: "create",
       label: "道具",
@@ -27711,35 +27712,26 @@ test("時間をかける物品の作成は、届く時刻を過ぎてから成�
   await f.store.configureInventory(f.graph, true);
   const claim = vi.spyOn(f.store, "claim"),
     commit = derivedId(first.requestId + ":arrival");
-  await later.deliverReservations(f.world);
-  expect(claim).not.toHaveBeenCalledWith(f.graph, commit);
-  expect(await held()).not.toContainEqual({ label: "ミルク", count: 10 });
-  expect(
-    (
-      await isolated.databases.postgres.query(
-        "SELECT due FROM bot_reservation WHERE id=$1",
-        [first.requestId],
-      )
-    ).rows,
-  ).toMatchObject([{ due: new Date(dueAt) }]);
-  await f.apply([
-    {
-      type: "consume",
-      id: filler.changes.nodes.find((n) => n.kind === "existence")!.id,
-    },
-  ]);
   await Promise.all([
     later.deliverReservations(f.world),
     later.deliverReservations(f.world),
   ]);
   expect(claim.mock.calls.filter(([, id]) => id === commit)).toHaveLength(1);
+  expect(await held()).toHaveLength(2);
   expect(await held()).toEqual(
     expect.arrayContaining([
       { label: "銀貨", count: 3 },
-      { label: "ミルク", count: 10 },
+      { label: "道具", count: 870 },
     ]),
   );
-  expect(await held()).toHaveLength(2);
+  const delivered = derivedId(`${commit}:0:node`);
+  expect((await f.store.context(f.graph).holding(delivered))?.source).toBe(
+    f.place,
+  );
+  expect(await f.store.context(f.graph).node(delivered)).toMatchObject({
+    text: "ミルク",
+    count: 10,
+  });
   expect(
     (await f.store.context(f.graph).node(derivedId(commit + ":experience")))!
       .text,
@@ -27756,7 +27748,7 @@ test("時間をかける物品の作成は、届く時刻を過ぎてから成�
     {
       id: key,
       at: new Date(dueAt + 1).toISOString(),
-      text: expect.stringContaining("ミルク（10個）"),
+      text: expect.stringMatching(/ミルク（10個）.*広場/),
       unread: true,
     },
   ]);
@@ -32839,9 +32831,13 @@ test("サーバー担当NPCは手持ちが持ち枠の3分の2に達すると、
   ]);
 });
 
-test.each([{ full: false }, { full: true }])(
-  "製作注文の受諾と記帳を結び、再訪には現物の製作・受領から答える（手持ちが満杯: $full）",
-  async ({ full }) => {
+test.each([
+  { full: false, late: false },
+  { full: true, late: false },
+  { full: true, late: true },
+])(
+  "製作注文の受諾と記帳を結び、再訪には現物の製作・受領から答える（手持ちが満杯: $full、注文の後で満杯: $late）",
+  async ({ full, late }) => {
     const f = await serverNpcScene(),
       play = access.botPlay,
       db = isolated.databases.postgres;
@@ -32903,7 +32899,7 @@ test.each([{ full: false }, { full: true }])(
     ]);
     const wood = stock.changes.nodes.find((n) => n.text === "木片")!.id;
     // 手持ちが満杯なら、注文の品は今いる場所の自分の保管先に作り、そこから渡す。
-    if (full) {
+    const fill = async () => {
       await f.apply(
         Array.from({ length: 30 }, (_, k) => ({
           type: "create",
@@ -32927,7 +32923,8 @@ test.each([{ full: false }, { full: true }])(
         },
         { players: access.players },
       );
-    }
+    };
+    if (full && !late) await fill();
     await customer("今、頼みごとはできる？");
     // 条件を示しただけの注文は用意を始められず、同じ品の出し直しと受諾は同じ記録を進める。
     for (const price of [4, 3]) {
@@ -33033,6 +33030,8 @@ test.each([{ full: false }, { full: true }])(
         producing.order_record!.production!.requestId,
       ])
     ).rows[0].due;
+    // 手元に届く予定の品も、届く前に手が埋まれば保管先へ届き、用件が再開する（ADR-148）。
+    if (late) await fill();
     await new BotPlay(runtime, () => new Date(+due + 1)).deliverReservations(
       f.world,
     );
