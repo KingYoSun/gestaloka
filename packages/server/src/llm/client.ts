@@ -331,16 +331,20 @@ export class LlmClient {
         .parse(
           environment.LLM_NPC_OPENROUTER_VERTEX_ONLY?.trim() || "false",
         ) === "true";
-    if (
-      this.#npcOpenRouterVertexOnly &&
-      (environment.LLM_NPC_MODEL !== museEmber ||
-        environment.LLM_NPC_BASE_URL ||
-        environment.LLM_NPC_VERTEX_PROJECT ||
-        environment.LLM_NPC_FALLBACK_MODEL)
-    )
-      throw new Error(
-        "LLM_NPC_OPENROUTER_VERTEX_ONLYにはLLM_NPC_MODEL=meta/muse-emberを指定し、LLM_NPC_BASE_URL、LLM_NPC_VERTEX_PROJECT、LLM_NPC_FALLBACK_MODELは空欄にしてください",
-      );
+    if (this.#npcOpenRouterVertexOnly) {
+      const primaryMuse =
+        environment.LLM_NPC_MODEL === museEmber &&
+        !environment.LLM_NPC_BASE_URL &&
+        !environment.LLM_NPC_FALLBACK_MODEL;
+      const fallbackMuse =
+        environment.LLM_NPC_MODEL &&
+        environment.LLM_NPC_MODEL !== museEmber &&
+        environment.LLM_NPC_FALLBACK_MODEL === museEmber;
+      if (environment.LLM_NPC_VERTEX_PROJECT || (!primaryMuse && !fallbackMuse))
+        throw new Error(
+          "LLM_NPC_OPENROUTER_VERTEX_ONLYにはOpenRouterで使うmeta/muse-emberを担当NPCの専用モデルまたは切り替え先に指定し、LLM_NPC_VERTEX_PROJECTは空欄にしてください",
+        );
+    }
     this.#vertexMuse = vertexMuse(environment);
     if (!managed) settings(this.#baseEnvironment);
     const budget = budgetSettings(environment);

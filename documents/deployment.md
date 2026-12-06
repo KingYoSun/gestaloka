@@ -68,7 +68,9 @@ npx wrangler@4.168.0 deploy --config infra/production/api-monitor/wrangler.jsonc
 
 `LLM_NPC_MODEL=meta/muse-ember` と `LLM_NPC_OPENROUTER_VERTEX_ONLY=true` を設定します。認証にはOpenRouterのAPIキーを使います。`LLM_NPC_BASE_URL`、`LLM_NPC_VERTEX_PROJECT`、`LLM_NPC_FALLBACK_MODEL` は空欄にします。
 
-担当NPCの手番と時間差の受領判断、および出現個体の受領判断をOpenRouterの `google-vertex/global` へ送ります。接続先が使えない場合は、OpenRouterからのエラーを受け取ります。
+Haikuを優先する場合は `LLM_NPC_MODEL=claude-haiku-5-5`、`LLM_NPC_FALLBACK_MODEL=meta/muse-ember`、`LLM_NPC_OPENROUTER_VERTEX_ONLY=true` を設定します。`LLM_NPC_BASE_URL` と `LLM_NPC_VERTEX_PROJECT` は空欄にします。Haikuから切り替わったときだけ、Muse EmberをOpenRouterの `google-vertex/global` へ送ります。
+
+この設定は担当NPCの手番と時間差の受領判断、および出現個体の受領判断に適用します。Google Vertexが使えない場合は、OpenRouterからのエラーを受け取ります。
 
 ## 担当NPCのMuse EmberをVertex AIに直接接続する
 
