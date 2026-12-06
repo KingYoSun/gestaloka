@@ -229,7 +229,7 @@ export function addFounder(
       period,
     },
   );
-  recordActionExperience(
+  return recordActionExperience(
     changes,
     key,
     person,
