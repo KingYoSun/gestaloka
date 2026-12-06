@@ -370,6 +370,7 @@ export class NpcOrchestrator {
       CREATE INDEX IF NOT EXISTS npc_memory_book ON npc_memory(world_id,actor_id,book,id) WHERE current;
       CREATE INDEX IF NOT EXISTS npc_memory_refs ON npc_memory USING gin(refs) WHERE current;
       CREATE INDEX IF NOT EXISTS npc_memory_links ON npc_memory USING gin(links) WHERE current;
+      CREATE INDEX IF NOT EXISTS npc_memory_recent ON npc_memory(world_id,actor_id,at DESC) WHERE current;
       ${memorySearchSchema}
       CREATE INDEX IF NOT EXISTS npc_task_open_peer ON npc_task(world_id,actor_id,counterpart_id,id) WHERE state IN ('ready','waiting');`,
     );
@@ -1054,6 +1055,34 @@ export class NpcOrchestrator {
     );
     if (state === "ready" || at)
       await NpcOrchestrator.wake(db, row.world_id, [row.actor_id], at);
+    // 用件の終わりは、本人の記憶帳にも結果と最後の経過を残す（ADR-155）。
+    const closing = state === "completed" || state === "cancelled";
+    if (
+      closing &&
+      !row.recovery &&
+      row.state !== "completed" &&
+      row.state !== "cancelled"
+    ) {
+      const id = derivedId(`npc-task-end:${row.id}`);
+      const note = (evidence as { note?: unknown }).note;
+      await this.#remember(
+        db,
+        row,
+        id,
+        {
+          book: "用件",
+          label: row.purpose,
+          text: `「${row.purpose}」${state === "completed" ? "は完了しました" : "は取り消されました"}。${typeof note === "string" ? note : ""}`,
+          // 本人も参照に入れ、相手のない用件の終わりも判断に渡る（ADR-155）。
+          references: [
+            row.actor_id,
+            row.id,
+            ...(row.counterpart_id ? [row.counterpart_id] : []),
+          ],
+        },
+        { kind: "task", taskId: row.id },
+      );
+    }
   }
 
   async taskCommand(
@@ -1152,7 +1181,10 @@ export class NpcOrchestrator {
          AND ($6::uuid IS NULL OR refs @> ARRAY[$6]::uuid[] OR links @> ARRAY[$6]::uuid[])
          AND ($7::uuid IS NULL OR id>$7)
          AND (cardinality($8::uuid[])=0 OR refs && $8 OR links && $8)
-       ORDER BY id LIMIT $9`,
+       ORDER BY ${
+         // 判断に渡す関係の記憶は新しい順に選ぶ（ADR-155）。照会はIDの順にページを送る。
+         references.length ? "at DESC,id" : "id"
+       } LIMIT $9`,
       [
         scope.world_id,
         scope.actor_id,
