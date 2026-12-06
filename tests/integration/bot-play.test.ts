@@ -33569,7 +33569,7 @@ test("単独作業で進まなかった用件は、相手がいればその相�
   await resume(parent.wait.id);
 });
 
-test("サーバー担当NPCは手持ちが持ち枠の3分の2に達すると、今いる場所の自分の保管先へ預けることを選べる", async () => {
+test("サーバー担当NPCは手が満杯になると所持品を整理する用件を進め、預け・置き・消費して手を空ける", async () => {
   const f = await serverNpcScene();
   const [shelf] = (
     await f.apply([
@@ -33583,14 +33583,38 @@ test("サーバー担当NPCは手持ちが持ち枠の3分の2に達すると、
     count,
     basis: "検証",
   });
-  const seed = (ops: object[]) =>
-    f.apply(ops).then(({ changes }) => changes.nodes);
-  const [stone] = await seed([
+  await f.apply([
     { type: "locate", subjectId: shelf!.id, text: "広場", aboutIds: [f.place] },
     { type: "grant", person: f.npc, storage: shelf!.id, basis: "検証" },
     create("金属を含む石", 13),
-    ...Array.from({ length: 19 }, (_, i) => create(`落ち木${i}`)),
-  ]).then((nodes) => nodes.filter((n) => n.text === "金属を含む石"));
+    ...Array.from({ length: 30 }, () => create("落ち木")),
+  ]);
+  // 道でつながる場所には、だれでも品を置ける。
+  const route = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    {
+      commitId: randomUUID(),
+      at: 0,
+      changes: {
+        nodes: [{ id: route, kind: "script", text: "広場から通りへ出る道" }],
+        revisions: [],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "status",
+            role: "content",
+            text: "route",
+            source: f.place,
+            target: route,
+            period: { from: 0 },
+          },
+        ],
+        endEdges: [],
+      },
+    },
+  );
   await auth.operations.execute(
     (await auth.person()).id,
     randomUUID(),
@@ -33606,21 +33630,58 @@ test("サーバー担当NPCは手持ちが持ち枠の3分の2に達すると、
     },
     { players: access.players },
   );
-  const offered = recordNpcChoices(f, (operations) =>
-    operations.includes("stow_items")
-      ? {
-          operation: "stow_items",
-          args: { storageId: shelf!.id, items: [{ id: stone!.id, count: 10 }] },
-        }
-      : { operation: "pass_turn", args: {} },
-  );
+  const purposes: string[] = [];
+  const offered: string[][] = [];
+  f.calls.mockImplementation(async (id, _role, messages) => {
+    const input = JSON.parse(String(messages[1]!.content));
+    purposes.push(input.tasks?.selected?.purpose);
+    const operations = (input.availableOperations as { name: string }[]).map(
+      (op) => op.name,
+    );
+    offered.push(operations);
+    return answer(
+      id,
+      operations.includes("organize_items")
+        ? {
+            operation: "organize_items",
+            args: {
+              items: [
+                { label: "金属を含む石", count: 10, to: shelf!.id },
+                { label: "落ち木", count: 2, to: f.place },
+                { label: "落ち木", count: 1, to: "consume" },
+              ],
+            },
+          }
+        : { operation: "pass_turn", args: {} },
+    );
+  });
   await access.botPlay.tickNpcs(f.world);
-  expect(offered[0]).toContain("stow_items");
-  const shelfItems = async () =>
-    (await readBelongings(f.store.context(f.graph), f.npc)).storages[0]!.items;
-  expect(await shelfItems()).toEqual([
+  expect(purposes[0]).toBe("手が満杯なので、手元の所持品を整理して空きを作る");
+  expect(offered[0]).toContain("organize_items");
+  const context = f.store.context(f.graph);
+  const own = await readBelongings(context, f.npc);
+  expect(own.storages[0]!.items).toEqual([
     expect.objectContaining({ label: "金属を含む石", count: 10 }),
   ]);
+  expect(own.items.filter((i) => i.label === "落ち木")).toHaveLength(27);
+  expect(own.items).toContainEqual(
+    expect.objectContaining({ label: "金属を含む石", count: 3 }),
+  );
+  expect(
+    (await readBelongings(context, f.place)).items.filter(
+      (i) => i.label === "落ち木",
+    ),
+  ).toHaveLength(2);
+  // 手に空きができれば、整理の用件は終わる。
+  await access.botPlay.tickNpcs(f.world);
+  expect(
+    (
+      await isolated.databases.postgres.query(
+        "SELECT state FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND recovery",
+        [f.world, f.npc],
+      )
+    ).rows,
+  ).toEqual([{ state: "completed" }]);
 });
 
 test.each([
@@ -33690,7 +33751,13 @@ test.each([
       },
     ]);
     const wood = stock.changes.nodes.find((n) => n.text === "木片")!.id;
-    // 手持ちが満杯なら、注文の品は今いる場所の自分の保管先に作り、そこから渡す。
+    // 手持ちが満杯なら、注文より先に所持品を整理する用件を進める（ADR-151）。
+    const organize = async (label: string) => {
+      choose("organize_items", {
+        items: [{ label, count: 1, to: "consume" }],
+      });
+      await tick();
+    };
     const fill = async () => {
       await f.apply(
         Array.from({ length: 30 }, (_, k) => ({
@@ -33795,6 +33862,7 @@ test.each([
       materials: [{ id: wood, count: 1 }],
       waitMinutes: 1,
     };
+    if (full && !late) await organize("道具0");
     // 今いる場所の保管先の材料は、手元へ取り出さずにそのまま使う。
     choose("prepare_item", plan);
     f.calls.mockImplementationOnce(async (id, role) => {
@@ -33832,7 +33900,9 @@ test.each([
       outcome: "accepted",
       itemId: expect.any(String),
     });
-    expect(made.holderId).toBe(full ? f.place : undefined);
+    expect(made.holderId).toBe(late ? f.place : undefined);
+    // 届いた品で手がまた埋まれば、もう一度整理してから渡しに戻る。
+    if (full) await organize("道具1");
     await tick();
     expect((await orders())[0]).toMatchObject({
       state: "waiting",

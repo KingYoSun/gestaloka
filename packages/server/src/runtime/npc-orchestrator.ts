@@ -418,7 +418,7 @@ export class NpcOrchestrator {
       await this.#task(db, work.claim, work.task.id, work.task.version);
   }
 
-  async ready(scope: NpcScope, needs: boolean, away = false) {
+  async ready(scope: NpcScope, needs: boolean, away = false, full = false) {
     const { world_id, actor_id } = scope;
     await this.pool.query(
       `WITH due AS (
@@ -428,10 +428,11 @@ export class NpcOrchestrator {
          FROM due WHERE t.id=due.id AND t.next_at<=$3`,
       [world_id, actor_id, this.now()],
     );
-    // 共有グラフの本人の状態を正本とし、発生した欲求か、ほかに進める用件がない
-    // ままホームを離れていることを、本人の状態を戻す一つの用件にまとめる。
+    // 共有グラフの本人の状態を正本とし、発生した欲求、満杯の手、ほかに進める用件が
+    // ないままホームを離れていることを、本人の状態を戻す一つの用件にまとめる。
     const own =
       needs ||
+      full ||
       (away &&
         !(
           await this.pool.query(
@@ -452,7 +453,12 @@ export class NpcOrchestrator {
           actor_id,
           ...(needs
             ? ["発生中の自分の欲求を満たす", "発生中の欲求がすべて解消する"]
-            : ["ホームへ戻るか、出先で過ごすかを決める", "ホームに戻る"]),
+            : full
+              ? [
+                  "手が満杯なので、手元の所持品を整理して空きを作る",
+                  "手に空きができる",
+                ]
+              : ["ホームへ戻るか、出先で過ごすかを決める", "ホームに戻る"]),
         ],
       );
     else

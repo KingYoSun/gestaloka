@@ -1362,16 +1362,15 @@ function playError(error: unknown) {
     );
   return error;
 }
-// 手持ちが持ち枠の3分の2に達したら、今いる場所にある空きのある自分の保管先を預け先に挙げる。
-async function stowTargets(
+// 品を手放せる先として、今いる場所にある空きのある自分の保管先と今いる場所を挙げる。
+async function organizeTargets(
   context: WorldContext,
   actor: string,
   material: unknown,
 ) {
-  const { capacity, storages } = (
+  const { storages } = (
     material as { belongings: Awaited<ReturnType<typeof readBelongings>> }
   ).belongings;
-  if (!capacity || capacity.usedSlots * 3 < capacity.limitSlots * 2) return [];
   const here = await directPlaces(context, actor);
   const found = [];
   for (const { id, label, capacity: room } of storages)
@@ -1382,7 +1381,11 @@ async function stowTargets(
         (await directPlaces(context, id)).some((p) => here.includes(p)))
     )
       found.push({ id, label });
-  return found;
+  const places = [];
+  for (const id of here)
+    if (!found.some((s) => s.id === id))
+      places.push({ id, label: (await context.node(id))?.text ?? id });
+  return { actorId: actor, storages: found, places };
 }
 // 判定へ渡す変更案から、処理した時刻で決まる関係の開始時刻を外す。同じ要求の再送を同じGM呼び出しにする。
 // 習得で申請した技能の呼び名も外す。呼び名は改名と同じ審査で確かめ、成否の判定には使わない。
@@ -3171,9 +3174,14 @@ export class BotPlay {
       home && !(await directPlaces(context, actor_id)).includes(home.id)
         ? home
         : undefined;
+    // 所持枠のある世界で手が満杯なら、所持品を整理する用件を作る。
+    const inventory = await context.inventorySettings();
+    const handFull =
+      inventory.enabled &&
+      (await context.inventorySlots(actor_id)) >= inventory.limits.carrySlots;
     let selected = current?.data.receiving
       ? undefined
-      : await this.npcWork.ready(claim, needs, !!away);
+      : await this.npcWork.ready(claim, needs, !!away, !needs && handFull);
     const external =
       peers.length &&
       (
@@ -3832,7 +3840,9 @@ export class BotPlay {
                   ),
                 }
               : undefined,
-            await stowTargets(context, actor_id, self.material),
+            handFull
+              ? await organizeTargets(context, actor_id, self.material)
+              : undefined,
           );
           const last = recent[0];
           const observedTask =
