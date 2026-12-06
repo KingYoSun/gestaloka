@@ -288,20 +288,28 @@ const ConditionEdge = z
     target: ConditionNodeRef.optional(),
     role: WorldRole.nullable().optional(),
     text: z.string().optional(),
+    // 接続先（sourceとtargetのうち指定しない側）の呼称・本文に含まれる文字列。まだ記録にない物も指せる。
+    named: z.string().trim().min(1).optional(),
   })
   .refine(
     (edge) => edge.id || (edge.kind && (edge.source || edge.target)),
     "辺のIDか、種類と接続先の少なくとも一方を指定してください",
+  )
+  .refine(
+    (edge) => !edge.named || (!edge.id && !edge.source !== !edge.target),
+    "namedは、種類と、sourceかtargetの一方だけを指定した関係に付けてください",
   );
 export type ConditionExpression =
   | { all: ConditionExpression[] }
   | { any: ConditionExpression[] }
+  | { not: ConditionExpression }
   | { eq: [string, string] }
   | z.infer<typeof ConditionEdge>;
 export const ConditionExpression: z.ZodType<ConditionExpression> = z.lazy(() =>
   z.union([
     z.strictObject({ all: z.array(ConditionExpression).nonempty() }),
     z.strictObject({ any: z.array(ConditionExpression).nonempty() }),
+    z.strictObject({ not: ConditionExpression }),
     z.strictObject({ eq: z.tuple([ConditionOperand, ConditionOperand]) }),
     ConditionEdge,
   ]),

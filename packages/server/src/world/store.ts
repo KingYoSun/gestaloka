@@ -3175,9 +3175,31 @@ export class WorldStore {
       text?: string,
       opposite?: string,
       first = false,
+      named?: string,
     ) => {
       await guard(relationKey(id, kind, direction));
-      const staged = [...added.values()].filter(
+      const other = (edge: WorldEdge) =>
+        direction === "out" ? edge.target : edge.source;
+      // 接続先の呼称・本文は、この確定で作る・改めるノードを先に読む。
+      const isNamed = async (edge: WorldEdge, stored?: string) => {
+        const node =
+          [...changes.revisions, ...changes.nodes].find(
+            (node) => node.id === other(edge),
+          ) ??
+          WorldNode.parse(
+            JSON.parse(
+              stored ??
+                (
+                  await tx.run(
+                    "MATCH (m:WorldNode {worldId:$worldId,id:$id}) RETURN m.data AS data",
+                    { worldId, id: other(edge) },
+                  )
+                ).records[0]!.get("data"),
+            ),
+          );
+        return node.text.includes(named!);
+      };
+      let staged = [...added.values()].filter(
         (edge) =>
           edge.kind === kind &&
           (direction === "out" ? edge.source : edge.target) === id &&
@@ -3187,11 +3209,16 @@ export class WorldStore {
           (text === undefined || edge.text === text) &&
           active(edge),
       );
+      if (named !== undefined) {
+        const kept: WorldEdge[] = [];
+        for (const edge of staged) if (await isNamed(edge)) kept.push(edge);
+        staged = kept;
+      }
       if (first && staged.length) return [staged[0]!];
       const endpoint =
         opposite === undefined
-          ? "()"
-          : "(:WorldNode {worldId:$worldId,id:$opposite})";
+          ? "(m)"
+          : "(m:WorldNode {worldId:$worldId,id:$opposite})";
       const pattern =
         direction === "out"
           ? `(n)-[r:${kind}]->${endpoint}`
@@ -3203,7 +3230,8 @@ export class WorldStore {
            AND NOT r.id IN $ended
            AND ($anyRole OR r.role=$role OR (r.role IS NULL AND $role IS NULL))
            AND ($marker IS NULL OR r.data CONTAINS $marker)
-         RETURN r.data AS data${first ? " LIMIT 1" : ""}`,
+           AND ($named IS NULL OR m.data CONTAINS $named)
+         RETURN r.data AS data, m.data AS other${first && named === undefined ? " LIMIT 1" : ""}`,
         {
           worldId,
           at,
@@ -3213,12 +3241,18 @@ export class WorldStore {
           anyRole: role === undefined,
           role: role ?? null,
           marker: text === undefined ? null : `"text":${JSON.stringify(text)}`,
+          // 保存したJSONの中の文字列として粗く絞り、下で呼称・本文だけを照合する。
+          named:
+            named === undefined ? null : JSON.stringify(named).slice(1, -1),
         },
       );
-      return [
-        ...records.map((row) => WorldEdge.parse(JSON.parse(row.get("data")))),
-        ...staged,
-      ];
+      const stored: WorldEdge[] = [];
+      for (const row of records) {
+        const edge = WorldEdge.parse(JSON.parse(row.get("data")));
+        if (named === undefined || (await isNamed(edge, row.get("other"))))
+          stored.push(edge);
+      }
+      return [...stored, ...staged];
     };
     const instantLocation = async (actor: string) => {
       const edge = await readEdge(instantPlaceEdge(actor));
@@ -3238,9 +3272,20 @@ export class WorldStore {
         role: WorldEdge["role"] | null,
         text: string | undefined,
         opposite: string | undefined,
+        named: string | undefined,
       ) =>
-        (await relations(id, kind, direction, role, text, opposite, true))
-          .length > 0,
+        (
+          await relations(
+            id,
+            kind,
+            direction,
+            role,
+            text,
+            opposite,
+            true,
+            named,
+          )
+        ).length > 0,
       directPlace: async (actor: string) => {
         const instant = await instantLocation(actor);
         if (instant && active(instant)) return instant.target;

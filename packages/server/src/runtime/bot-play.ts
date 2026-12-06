@@ -1216,6 +1216,8 @@ const arrivingItems = (ops: BelongingOp[]) =>
   );
 const instantNpc = (npc: string | { name: string; description?: string }) =>
   typeof npc === "string" ? { name: npc, description: undefined } : npc;
+// 予約の成立の条件。申請者が書いた文と、GMが直した式（ADR-144）。
+type ReservedCondition = { text: string; expression: ConditionExpression };
 // 時刻に成立する予約の状態（status/contentの元と先の本文）。
 const reservedStates = (changes: Change) =>
   changes.edges.flatMap((edge) => {
@@ -1237,7 +1239,7 @@ const pendingStateRows = (
     changes: Change | null;
     premises: string[];
     due: Date;
-    condition: ConditionExpression | null;
+    condition: ReservedCondition | null;
     requirements: object[] | null;
   }[],
 ) =>
@@ -1247,7 +1249,10 @@ const pendingStateRows = (
       ...state,
       dueAt: due.toISOString(),
       ...(premises.length && { premises }),
-      ...(condition && { when: condition }),
+      ...(condition && {
+        when: condition.text,
+        whenCondition: condition.expression,
+      }),
       // 材料は現地にいる人が provide で、要件の番号（index）を指定して出す。
       ...(requirements && {
         requirements: requirements.map((item, index) => ({ ...item, index })),
@@ -1547,6 +1552,8 @@ const DiceSetting = (pool: WorldDice) => {
     ...fields,
     // 成功したときに確定する変更。
     ops: z.array(GmOp).optional(),
+    // 申請者が書いた成立の条件を、記録の関係で照合する式に直したもの（ADR-144）。
+    when: ConditionExpression.optional(),
     fatal: z.array(z.uuid()).optional(),
     // 失敗したときにもう一度振り、出目がthrough以下なら申請者本人に残る状態。
     fumble: z
@@ -1803,6 +1810,7 @@ function addStateCondition(
   const bind = (expression: ConditionExpression): ConditionExpression => {
     if ("all" in expression) return { all: expression.all.map(bind) };
     if ("any" in expression) return { any: expression.any.map(bind) };
+    if ("not" in expression) return { not: bind(expression.not) };
     if ("eq" in expression) {
       const operand = (value: string) => {
         const reference = /^([^.]+)\.directPlaceId$/.exec(value)?.[1];
@@ -2029,6 +2037,24 @@ const WorkDice = (pool: WorldDice) =>
       .optional(),
   });
 const PolicyRefusal = z.strictObject({ reject: z.string().trim().min(1) });
+// 成立の条件を式に直せないときの応答（ADR-144）。
+const WhenRefusal = z.strictObject({
+  unresolvedWhen: z.string().trim().min(1),
+});
+const conditionRelationsPrompt =
+  "関係は{id}または{kind,source,target,role,text}で照合する。role:nullは役割なしの関係に一致する。";
+const conditionPlacesPrompt =
+  "属性とIDの等値比較は{eq:[属性またはID,属性またはID]}で、directPlaceIdの値は直接の所在地の場所IDである。属性は「ノードID.directPlaceId」、対象は$targetを使える。";
+const whenPrompt =
+  "whenは申請者が書いた成立の条件。成功すると、状態はこの条件が成り立った時に成立する。ダイス設定のwhenに、この条件を表す式を必ず返す。式は記録の関係と所在を照合し、本文の意味は判定しない。" +
+  conditionRelationsPrompt +
+  "IDは入力にある存在・関係（relationId）・物品のIDをそのまま使う。申請者は$actor。" +
+  "{all:[条件,...]}はすべての条件、{any:[条件,...]}はいずれかの条件、{not:条件}は条件が成り立たないことを表す。今ある状態や関係が終わるのを待つ条件は{not:{id:その関係のID}}で書く。" +
+  conditionPlacesPrompt +
+  '例えば申請者が指定の場所に着いたら成立する条件は{"eq":["$actor.directPlaceId","場所ID"]}。' +
+  "まだ記録にない物や状態を待つ条件は、IDの代わりに、接続先の呼称・本文に含まれる文字列をnamedで指定する。namedは、kindと、sourceかtargetの一方だけを指定した関係に付ける。" +
+  '例えば申請者が「鍵」と呼べる物を手にしたら成立する条件は{"kind":"has","source":"$actor","role":null,"named":"鍵"}、対象に「燃えている」を含む状態が付いたら成立する条件は{"kind":"status","source":"$target","role":"content","named":"燃えている"}。namedは、助詞や動詞を含めず、相手の呼称や本文にそのまま現れると見込める名詞一語にする（「火が入る」ではなく「火」）。入力にIDのない場所へ着くのを待つ条件は、所在の記述を場所の呼び名で照合する{"kind":"status","source":"$actor","role":"content","text":"location","named":"場所の呼び名"}で書く。' +
+  "条件が指す存在が入力になく、namedでも表せないときは、ダイス設定の代わりに{unresolvedWhen:申請者に伝える理由}だけを返す。条件を別の内容に言い換えない。";
 function instantReductionText({
   kind,
   count,
@@ -8409,7 +8435,7 @@ export class BotPlay {
         premises: string[];
         direct_scope: string | null;
         due: Date;
-        condition: ConditionExpression | null;
+        condition: ReservedCondition | null;
         requirements: { label: string; count: number; usage: "consume" }[];
         missing: number;
       }>(
@@ -9782,7 +9808,7 @@ export class BotPlay {
         changes: Change | null;
         premises: string[];
         due: Date;
-        condition: ConditionExpression | null;
+        condition: ReservedCondition | null;
         requirements: object[] | null;
       }>(
         `SELECT id,text,operations,changes,premises,due,condition,requirements FROM bot_reservation WHERE ${where} ORDER BY due,id${limit ? ` LIMIT ${limit}` : ""}`,
@@ -11477,6 +11503,7 @@ export class BotPlay {
     {
       exploreFrom,
       waitMinutes,
+      when,
       splitMode,
       hasUnrolledChanges = false,
       referenced = [],
@@ -11492,6 +11519,8 @@ export class BotPlay {
       currencyLabels?: string[] | undefined;
       exploreFrom?: string | undefined;
       waitMinutes?: number | undefined;
+      // 申請者が自然文で書いた成立の条件。GMが式に直す（ADR-144）。
+      when?: string | undefined;
       splitMode?: "update" | "create-batch" | undefined;
       hasUnrolledChanges?: boolean;
       referenced?: string[];
@@ -11533,6 +11562,7 @@ export class BotPlay {
             | "ITEM_POLICY_REJECTED"
             | "EXPLORE_POLICY_REJECTED"
             | "STATE_DESCRIPTION_REQUIRED"
+            | "CONDITION_UNRESOLVED"
             | typeof judgmentMaterialLimit;
           message?: string;
           unresolvedMaterialLabels?: string[];
@@ -11805,7 +11835,8 @@ export class BotPlay {
           (factClaim[i] !== undefined ||
             !p.changes.edges.some((edge) => edge.stateOrigin)) &&
           !p.materials?.length &&
-          !waitMinutes,
+          !waitMinutes &&
+          !when,
       );
       // 現在地に備わるものを本人が取り分けて持つだけなら、出目を使わずに成立させられる。
       const [supply] =
@@ -12607,7 +12638,7 @@ export class BotPlay {
               selectedMaterial[position]!.learning ||
               selectedMaterial[position]!.itemGeneration
             ) {
-              const refusal = PolicyRefusal.safeParse(rawValue);
+              const refusal = PolicyRefusal.or(WhenRefusal).safeParse(rawValue);
               if (refusal.success) return refusal.data;
             }
             if (endStateTargets) {
@@ -12634,6 +12665,10 @@ export class BotPlay {
                 ? ApplyStatus.or(Dice).parse(applyChoice(input))
                 : Dice.parse(input);
             const scope = scopeOf(i);
+            if (when && !("when" in value && value.when))
+              throw new SyntaxError(
+                "成立の条件を表す式をダイス設定のwhenに返してください。表せなければ{unresolvedWhen:理由}だけを返してください",
+              );
             if ("apply" in value) {
               const ops = supplied[i]
                 ? scopeOps(value.ops, {
@@ -12760,6 +12795,7 @@ export class BotPlay {
                       (waitMinutes
                         ? waitPrompt(checkStateDescription ? "状態" : "物品")
                         : "") +
+                      (when ? whenPrompt : "") +
                       (storageReference !== undefined
                         ? `storageIds に指定された対象ごとに、標準的な家の${storageReference}枠を基準として、規模と用途に見合う保管枠を決める。対象ごとに、opsへ{op:'revise',id:保管先のID,limitSlots:正の整数}を加える。`
                         : "") +
@@ -12847,6 +12883,7 @@ export class BotPlay {
                             }
                           : {}),
                         ...(waitMinutes ? { waitMinutes } : {}),
+                        ...(when ? { when } : {}),
                         ...(currencyLabels ? { currencyLabels } : {}),
                         ...geography,
                         ...(explore
@@ -12865,6 +12902,31 @@ export class BotPlay {
         for (const [position, v] of parseSettings(response.content).entries()) {
           const i = indexes[position]!;
           const p = fresh[i]!;
+          // GMが直した式が指す関係と存在は、記録にあるものに限る。
+          let unresolvedWhen =
+            "unresolvedWhen" in v ? v.unresolvedWhen : undefined;
+          if ("when" in v && v.when) {
+            const { edgeIds, nodeIds } = conditionAnchors(v.when);
+            for (const ref of [...edgeIds, ...nodeIds])
+              if (
+                ref === "$effect" ||
+                (!ref.startsWith("$") &&
+                  !(edgeIds.includes(ref)
+                    ? await context.edge(ref)
+                    : await context.node(ref)))
+              )
+                unresolvedWhen = "条件が指す記録を特定できませんでした。";
+          }
+          if (unresolvedWhen) {
+            refusals.set(p.index, {
+              success: false,
+              reason: "CONDITION_UNRESOLVED",
+              message:
+                unresolvedWhen +
+                " 成立の条件は、記録にある存在・関係か、相手の呼称に含まれる語で表せるものに限られます。待ち時間（waitMinutes）や材料（requirements）で表せないかも検討してください",
+            });
+            continue;
+          }
           if ("reject" in v) {
             const reason = explore
               ? "EXPLORE_POLICY_REJECTED"
@@ -16678,6 +16740,7 @@ export class BotPlay {
               exploreFrom:
                 input.command === "explore" ? input.fromId : undefined,
               waitMinutes: wait,
+              when,
               recoverable:
                 input.command === "update" &&
                 !wait &&
@@ -16795,7 +16858,7 @@ export class BotPlay {
               : [],
           ),
         );
-        // 成立の条件は申請時にグラフへ置き、関係が変わるたびに評価する。
+        // 成立の条件は、GMが直した式を申請時にグラフへ置き、関係が変わるたびに評価する。
         if (when)
           addStateCondition(
             changes,
@@ -16803,7 +16866,7 @@ export class BotPlay {
               reservationId: input.requestId,
               until: at + (wait ?? 0) * 60000 + conditionWaitMs,
             },
-            when,
+            dice.setting!.when!,
             actor,
             reservedStates(reservedState)[0]?.targetId ?? actor,
           );
@@ -18327,9 +18390,10 @@ export class BotPlay {
               : "") +
             (affected.length || observed
               ? "条件が崩れれば終了する状態を付けるときは、そのdescribeにwhileを必ず返す。状態本文に「〜の間」と書くだけでは自動終了しない。" +
-                '関係は{id}または{kind,source,target,role,text}で照合する。role:nullは役割なしの関係に一致する。materialsのbelongings.itemsは外側のnode.idが所持する物品を表す。ground:trueの品はその場所に置かれている。consumableは行為者の所持品から選んだ消費候補である。両方の一覧の物品IDを条件に使える。例えば対象が指定の物品を所持する間は{"kind":"has","source":"$target","target":"物品ID","role":null}。' +
+                conditionRelationsPrompt +
+                'materialsのbelongings.itemsは外側のnode.idが所持する物品を表す。ground:trueの品はその場所に置かれている。consumableは行為者の所持品から選んだ消費候補である。両方の一覧の物品IDを条件に使える。例えば対象が指定の物品を所持する間は{"kind":"has","source":"$target","target":"物品ID","role":null}。' +
                 "{all:[条件,...]}はすべての条件、{any:[条件,...]}はいずれかの条件で状態が続く。複数の代替のうち一つで足りるなら、IDが確認できる代替をそれぞれanyに含める。付与時に成立が必要なのは式全体で、anyの枝にはその時点で不成立の代替も指定できる。" +
-                "属性とIDの等値比較は{eq:[属性またはID,属性またはID]}で、directPlaceIdの値は直接の所在地の場所IDである。属性は「ノードID.directPlaceId」、対象は$targetを使える。" +
+                conditionPlacesPrompt +
                 (typeof actor === "string"
                   ? '行為者は$actor。例えば同じ直接の所在にいる間は{"eq":["$actor.directPlaceId","$target.directPlaceId"]}。'
                   : "") +
@@ -19343,27 +19407,6 @@ export class BotPlay {
         reject(
           "PREMISE_NOT_FOUND",
           `前提 ${premise} は続いている関係ではありません。状態・所持・所在の関係IDを指定してください`,
-        );
-    }
-    // 成立の条件が指す関係と存在は、申請時に記録にあるものに限る。
-    if (action.when) {
-      const { edgeIds, nodeIds } = conditionAnchors(action.when);
-      for (const ref of [...edgeIds, ...nodeIds].filter(
-        (ref) => !ref.startsWith("$"),
-      ))
-        if (
-          !(edgeIds.includes(ref)
-            ? await context.edge(ref)
-            : await context.node(ref))
-        )
-          reject(
-            "CONDITION_NOT_FOUND",
-            `成立の条件の ${ref} が見つかりません。検索で得た関係・存在のIDか、$actor・$target を指定してください`,
-          );
-      if (edgeIds.includes("$effect"))
-        reject(
-          "CONDITION_NOT_FOUND",
-          "成立の条件に $effect は使えません。関係のIDか、種類と接続先を指定してください",
         );
     }
     await context.validate();
@@ -21724,8 +21767,9 @@ export class BotPlay {
               result = { state: "accepted", ...plan.vehicleResult };
             } else if (
               plan &&
-              (plan.outcome as ProposalOutcome | undefined)?.reason ===
-                "STATE_DESCRIPTION_REQUIRED"
+              ["STATE_DESCRIPTION_REQUIRED", "CONDITION_UNRESOLVED"].includes(
+                (plan.outcome as ProposalOutcome | undefined)?.reason ?? "",
+              )
             ) {
               await plan.context.validate();
               result = { state: "rejected", outcome: plan.outcome };
@@ -22192,7 +22236,13 @@ export class BotPlay {
                             null)
                           : null,
                         [...new Set(targets)],
-                        input.when ? JSON.stringify(input.when) : null,
+                        input.when
+                          ? JSON.stringify({
+                              text: input.when,
+                              expression: (plan.outcome as CreationRoll).setting
+                                .when,
+                            })
+                          : null,
                         needs ? JSON.stringify(needs) : null,
                         needs?.reduce((sum, item) => sum + item.count, 0) ?? 0,
                       ],
@@ -22202,6 +22252,11 @@ export class BotPlay {
                     dueAt: due.toISOString(),
                     ...((input.when || needs) && {
                       expiresAt: new Date(+due + conditionWaitMs).toISOString(),
+                    }),
+                    // 書いた条件をGMがどの式に直したかを、申請者が確かめられるようにする。
+                    ...(input.when && {
+                      whenCondition: (plan.outcome as CreationRoll).setting
+                        .when,
                     }),
                     ...(needs && {
                       requirements: needs.map((item, index) => ({
