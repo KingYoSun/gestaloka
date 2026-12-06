@@ -29185,6 +29185,44 @@ test("同行NPCの持ち主は、離れていても範囲に関係なくNPCの�
   await others(0);
 });
 
+test("同行NPCの持ち主は、NPCの判定の上限の根拠と有利・不利の内訳も読める", async () => {
+  const { f, npc } = await companionFixture();
+  const basis = "広場からは小道の入口が植え込みに隠れて見えにくい。",
+    text = "広場の裏手から小道を探す";
+  f.calls.mockImplementation(async (id, _role, messages) =>
+    answer(id, {
+      thresholdBasis: basis,
+      successThrough: 3,
+      ops: exploredOps(messages),
+    }),
+  );
+  await giveTurn(f, 1);
+  await f.send(1, {
+    command: "explore",
+    text,
+    label: "裏手の小道",
+    fromId: f.place,
+    dependencies: [],
+  });
+  await f.send(1, { command: "end-turn" });
+  // NPCを担当するbotは根拠を公開していないが、持ち主には本人と同じく出る。
+  const entry = async () =>
+    (await f.status(0)).entries
+      .flatMap(({ payload }) => payload.entries ?? [])
+      .find((e: { input: string }) => e.input === text).result;
+  expect(await entry()).toMatchObject({
+    dice: [expect.stringContaining("成功は 3 以下")],
+    thresholdReasons: [expect.stringContaining(basis)],
+    diceReasons: [expect.stringContaining("成功上限 3")],
+  });
+  // 同行を終えると、出目だけに戻る。
+  await f.send(0, { command: "companion-dismiss", targetId: npc });
+  const after = await entry();
+  expect(after.dice).toHaveLength(1);
+  expect(after).not.toHaveProperty("thresholdReasons");
+  expect(after).not.toHaveProperty("diceReasons");
+});
+
 test("CLIのcompanionは操作ごとに対象と場所を送り、一覧を返す", async () => {
   const f = await fixture(),
     db = isolated.databases.postgres,
