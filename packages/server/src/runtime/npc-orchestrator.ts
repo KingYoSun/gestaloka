@@ -212,14 +212,15 @@ function orderResult(
             (i) =>
               i.label === proof.label &&
               (i.count ?? 1) >= (proof.count ?? 1) &&
-              i.holding?.toId ===
-                (stage === "production" ? holder : proof.toId) &&
               (stage === "production"
-                ? i.holding.fromId === null
-                : i.holding.fromId === holder &&
+                ? i.holding?.fromId === null
+                : i.holding?.toId === proof.toId &&
+                  i.holding.fromId === holder &&
                   i.itemId === row.order_record?.production?.itemId),
           )
       : undefined;
+  // 作った品は、届いた先（手元・保管先・その場）から渡す（ADR-148）。
+  if (stage === "production" && item?.holding) holder = item.holding.toId;
   return {
     requestId,
     outcome,

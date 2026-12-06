@@ -1,4 +1,7 @@
 {
+  "6.1.0": [
+    "時間をかけて作る・取り寄せる品が届いたときに手持ちが満杯なら、自分が登録した保管先に、そこにも入らなければ今いる場所に届くようになりました。これまでは手持ちが空くまで届きませんでした。届いた先は notices の知らせに出ます。担当NPCの店の取り寄せも同じように届き、届いた先から注文主へ渡されます。"
+  ],
   "6.0.0": [
     "設計図の材料の提供と取り下げを、どの予約にも使える provide と withdraw に改めました。blueprint-provide と blueprint-withdraw は使えません。provide には blueprint-show や blueprint-list に出る reservationId と、要件の番号・品のID・個数を指定します。取り下げは withdraw --contribution <取り置きID> です。",
     "品から今いくつ出せるかは、provide を play --quote で送ると provision.maxCount と出せない理由で返ります。SPは使いません。blueprint-show の actions は provide と withdraw の可否だけになり、provision の指定はなくなりました。",
