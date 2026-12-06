@@ -1560,6 +1560,35 @@ export class Operations {
           );
         return { worldId, actorId, respawnDisabled: true };
       }
+      case "worlds.grantDailySp": {
+        const { worldId, actorId, amount } = input;
+        if (
+          !(
+            await db.query(
+              `SELECT 1 FROM world_controlled_actor AS actor JOIN world_construction AS world
+               ON actor.world_id=world.world_id WHERE world.id=$1 AND actor.actor_id=$2`,
+              [worldId, actorId],
+            )
+          ).rowCount
+        )
+          throw new AccessError(
+            404,
+            "ACTOR_NOT_FOUND",
+            "指定した世界に登録されている人物が見つかりません",
+          );
+        const { botPlay } = this.#access(context);
+        const { resetsAt } = await botPlay.dailySp(worldId, actorId, db);
+        await db.query(
+          "INSERT INTO daily_sp_grant(request_id,world_id,actor_id,sp_reset,amount) VALUES($1,$2,$3,$4,$5)",
+          [requestId, worldId, actorId, resetsAt, amount],
+        );
+        return {
+          worldId,
+          actorId,
+          amount,
+          dailySp: await botPlay.dailySp(worldId, actorId, db),
+        };
+      }
       case "worlds.configure": {
         const row = (
           await db.query(
