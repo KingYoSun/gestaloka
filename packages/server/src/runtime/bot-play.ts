@@ -9397,7 +9397,37 @@ export class BotPlay {
       { requireVisiblePayment, buying },
     );
     if (!("message" in trade)) {
-      const { context, text, ...plan } = trade;
+      const { context, text, later, ...plan } = trade;
+      if (later) {
+        const deadline = new Date(
+          this.now().getTime() + absentReceiptMs,
+        ).toISOString();
+        await this.applications.send(
+          db,
+          session.world_id,
+          sellerId,
+          request,
+          deadline,
+          [offer.buyerId],
+          {
+            ...plan,
+            text,
+            preview: await receiptPreview({
+              ...plan,
+              context,
+              recipients: [offer.buyerId],
+            }),
+            dependencies: context.dependencies,
+            trade: { terms: offer, requireVisiblePayment, buying },
+          },
+        );
+        return {
+          applicationId: request,
+          state: "pending",
+          deadline,
+          message: `${text}相手があとで受け取れる申し出として送りました`,
+        };
+      }
       await this.#openReceipt(
         db,
         session,
@@ -9429,7 +9459,7 @@ export class BotPlay {
     session: Session,
     request: string,
     sellerId: string,
-    { buyerId, itemLabel, count, paymentLabel, paymentCount }: TradeTerms,
+    terms: TradeTerms,
     {
       requireVisiblePayment = false,
       buying = false,
@@ -9437,6 +9467,7 @@ export class BotPlay {
       requireStock = false,
     } = {},
   ) {
+    const { buyerId } = terms;
     const seller = session.data.members.find((m) => m.actorId === sellerId)!;
     const w = await this.world(session.world_id, db);
     const context = this.store.context(w.id);
@@ -9451,6 +9482,47 @@ export class BotPlay {
       (
         buyer.instant?.places ?? (await this.#places(context, buyerId, db))
       ).some((place) => places.includes(place));
+    const away =
+      present &&
+      typeof (await this.#turnPresence(db, session)).get(buyerId) === "number";
+    // 人物どうしの申し出は、相手が同席していないか離席中なら、相手が後で受け取れる申し出にする（ADR-154）。
+    const later =
+      !demand &&
+      !seller.instant &&
+      buyerId !== sellerId &&
+      (!present || away) &&
+      !!(
+        await db.query(
+          `SELECT 1 FROM world_controlled_actor WHERE world_id=$1 AND actor_id=$3
+           UNION ALL SELECT 1 FROM bot_npc WHERE world_id=$2 AND actor_id=$3 AND controller IS NOT NULL LIMIT 1`,
+          [w.id, session.world_id, buyerId],
+        )
+      ).rowCount;
+    if (!later && (!present || away))
+      return {
+        message: present
+          ? "相手は離席中のため、受領に答えられません。"
+          : `同じ場所に同席している${buying ? "売り手" : terms.paymentLabel === undefined ? "相手" : "買い手"}を指定してください。`,
+      };
+    const plan = await this.#planTrade(w, request, sellerId, terms, {
+      requireVisiblePayment,
+      buying,
+      requireStock,
+    });
+    return "message" in plan
+      ? { message: plan.message as string }
+      : { ...plan, later };
+  }
+
+  // 交換の品と代価を、今の手持ちから決める。後で受け取る申し出は、承認の時点でもう一度ここで決める。
+  async #planTrade(
+    w: { id: string; at: number },
+    request: string,
+    sellerId: string,
+    { buyerId, itemLabel, count, paymentLabel, paymentCount }: TradeTerms,
+    { requireVisiblePayment = false, buying = false, requireStock = false },
+  ) {
+    const context = this.store.context(w.id);
     // 同じ呼称の品を別々に持っていても、どれか一つを取引の対象にする。
     const held = async (holder: string, label: string, units: number) => {
       const [id] = await context.materialIds(holder, label);
@@ -9458,25 +9530,18 @@ export class BotPlay {
       if (node?.kind === "existence" && (node.count ?? 1) >= units) return node;
     };
     const gift = paymentLabel === undefined;
-    const payment =
-      present && !gift
-        ? await held(buyerId, paymentLabel, paymentCount!)
-        : undefined;
+    const payment = gift
+      ? undefined
+      : await held(buyerId, paymentLabel, paymentCount!);
     const stock = await held(sellerId, itemLabel, count);
-    const away =
-      present &&
-      typeof (await this.#turnPresence(db, session)).get(buyerId) === "number";
-    let message = !present
-      ? `同じ場所に同席している${buying ? "売り手" : gift ? "相手" : "買い手"}を指定してください。`
-      : away
-        ? "相手は離席中のため、受領に答えられません。"
-        : (buying || requireStock || gift) && !stock
-          ? `${itemLabel}×${count}の持ち合わせがなく、${gift ? "渡せません" : "買い取りを申し出られません"}でした。`
-          : !gift &&
-              (!payment ||
-                (requireVisiblePayment && !visibleTo(payment, sellerId, true)))
-            ? `${paymentLabel}×${paymentCount}での交換条件を確定できませんでした。代価に使う品を確認してください。`
-            : undefined;
+    let message =
+      (buying || requireStock || gift) && !stock
+        ? `${itemLabel}×${count}の持ち合わせがなく、${gift ? "渡せません" : "買い取りを申し出られません"}でした。`
+        : !gift &&
+            (!payment ||
+              (requireVisiblePayment && !visibleTo(payment, sellerId, true)))
+          ? `${paymentLabel}×${paymentCount}での交換条件を確定できませんでした。代価に使う品を確認してください。`
+          : undefined;
     if (!message) {
       const basis = gift
         ? `${itemLabel}×${count}をお渡しします。`
@@ -20758,7 +20823,26 @@ export class BotPlay {
                   actor,
                   input.applicationId,
                   input.accept,
-                  async ({ sender, text, deadline, recipients, handoff }) => {
+                  async ({
+                    sender,
+                    text,
+                    deadline,
+                    recipients,
+                    handoff,
+                    trade,
+                  }) => {
+                    if (trade) {
+                      const planned = await this.#planTrade(
+                        w,
+                        input.applicationId,
+                        sender,
+                        trade.terms,
+                        trade,
+                      );
+                      if ("message" in planned)
+                        throw new BelongingRejected(planned.message);
+                      return planned;
+                    }
                     const plan = await this.#plan(
                       world,
                       sender,
@@ -20767,11 +20851,11 @@ export class BotPlay {
                         command: "update",
                         requestId: input.applicationId,
                         text,
-                        operations: handoff.operations,
+                        operations: handoff!.operations,
                         deferredUntil: deadline,
                         dependencies: [],
                       },
-                      { db, expectedHandoff: handoff },
+                      { db, expectedHandoff: handoff! },
                     );
                     if (!plan)
                       throw new Error("物品の受け渡しを計画できません");

@@ -66,6 +66,7 @@ type Share = {
   items?: ItemOutcome[];
   handoff?: Handoff;
   handoffScope?: string;
+  trade?: DeferredTrade;
 };
 type Result = {
   applicationId: string;
@@ -87,12 +88,25 @@ type Row = {
   place: string | null;
   result: Result | null;
 };
+// 承認の時点で品と代価を決め直す交換（ADR-154）。
+type DeferredTrade = {
+  terms: {
+    buyerId: string;
+    itemLabel: string;
+    count: number;
+    paymentLabel?: string;
+    paymentCount?: number;
+  };
+  requireVisiblePayment: boolean;
+  buying: boolean;
+};
 type ReplanHandoff = (input: {
   sender: string;
   text: string;
   deadline: string;
   recipients: string[];
-  handoff: Handoff;
+  handoff?: Handoff | undefined;
+  trade?: DeferredTrade | undefined;
 }) => Promise<{
   context: WorldContext;
   changes: Change;
@@ -608,18 +622,21 @@ export class PlayApplications {
     const share = row.share;
     const storedScope = share.directScope ?? directChangeScope(share.changes);
     let items = share.items;
+    // 受け渡しと交換は、承認の時点の状態で計画し直す。
+    const replanned = !!(share.handoff ?? share.trade);
     for (let attempt = 0; ; attempt++) {
       try {
-        if (share.handoff) assertDirectChanges(storedScope, share.changes);
+        if (replanned) assertDirectChanges(storedScope, share.changes);
         if (share.handoffScope)
           assertPlayScope(share.handoffScope, share.handoff ?? null);
-        const plan = share.handoff
+        const plan = replanned
           ? await replan({
               sender: row.sender,
               text: share.text,
               deadline: row.deadline!.toISOString(),
               recipients: row.recipients,
               handoff: share.handoff,
+              trade: share.trade,
             })
           : {
               context: this.store.context(w.id, share.dependencies),
@@ -642,13 +659,13 @@ export class PlayApplications {
               : {}),
             playerAction: true,
           },
-          share.handoff ? directChangeScope(changes) : storedScope,
+          replanned ? directChangeScope(changes) : storedScope,
           true,
         );
         break;
       } catch (error) {
         if (
-          share.handoff &&
+          replanned &&
           error instanceof WorldConflict &&
           !(
             error instanceof FixedPlaceMovement ||
@@ -665,7 +682,7 @@ export class PlayApplications {
         }
         if (!(
           error instanceof WorldConflict ||
-          (share.handoff &&
+          (replanned &&
             (error instanceof BelongingRejected ||
               error instanceof AccessError))
         ))

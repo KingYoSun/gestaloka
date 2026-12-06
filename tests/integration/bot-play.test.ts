@@ -31365,6 +31365,100 @@ test.each(tradeCases)("対面交換 $controller $series", async (variant) => {
     ).toEqual([{ state: "accepted" }]);
 });
 
+test("同席していない相手への交換の申し出は、承認の時点で品と代価を一度に移し、代価が足りなければどちらも移さない", async () => {
+  const f = await fixture(2);
+  const [buyer, npc] = f.actors as [string, string];
+  const price = randomUUID();
+  const setup = randomUUID();
+  const ctx = () => f.store.context(f.graph);
+  await f.store.commit(await f.store.claim(f.graph, setup), ctx(), {
+    commitId: setup,
+    at: 0,
+    changes: {
+      nodes: [{ id: price, kind: "existence", text: "旅の干しパン", count: 5 }],
+      revisions: [],
+      edges: [
+        {
+          id: randomUUID(),
+          kind: "has",
+          source: buyer,
+          target: price,
+          period: { from: 0 },
+        },
+      ],
+      endEdges: [],
+    },
+    management: {
+      editorId: f.admin.id,
+      reason: "交換用の所持品を用意",
+      requestHash: "c".repeat(64),
+    },
+  });
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: npc,
+      controller: "bot",
+      userId: f.people[1]!.id,
+      reason: "架空の売り手を担当",
+    },
+    { players: access.players },
+  );
+  const offer = async (paymentCount: number) =>
+    (await f.send(1, {
+      command: "offer-exchange",
+      buyerId: buyer,
+      itemLabel: "染め布",
+      count: 1,
+      paymentLabel: "旅の干しパン",
+      paymentCount,
+    })) as { applicationId: string; state: string; deadline: string };
+  const small = await offer(2);
+  expect(small).toMatchObject({ state: "pending" });
+  expect(new Date(small.deadline).getTime()).toBeGreaterThan(
+    Date.now() + 6 * 86_400_000,
+  );
+  const large = await offer(4);
+  // 申し出ただけでは何も移らない。
+  expect((await readBelongings(ctx(), npc)).items).toEqual([]);
+  const receive = (applicationId: string) =>
+    f.send(0, { command: "receive", applicationId, accept: true });
+  expect(await receive(large.applicationId)).toMatchObject({
+    state: "accepted",
+  });
+  expect((await readBelongings(ctx(), buyer)).items).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: price, count: 1 }),
+      expect.objectContaining({ label: "染め布", count: 1 }),
+    ]),
+  );
+  expect((await readBelongings(ctx(), npc)).items).toEqual([
+    expect.objectContaining({ label: "旅の干しパン", count: 4 }),
+  ]);
+  // 代価が足りなくなった申し出は成立せず、品も代価も移らない。
+  expect(await receive(small.applicationId)).toMatchObject({
+    state: "changed",
+  });
+  expect(
+    (await readBelongings(ctx(), buyer)).items.map((item) => [
+      item.label,
+      item.count,
+    ]),
+  ).toEqual(
+    expect.arrayContaining([
+      ["旅の干しパン", 1],
+      ["染め布", 1],
+    ]),
+  );
+  expect((await readBelongings(ctx(), npc)).items).toEqual([
+    expect.objectContaining({ label: "旅の干しパン", count: 4 }),
+  ]);
+  expect(f.calls).not.toHaveBeenCalled();
+});
+
 test.each([
   ["90 seconds", "meta/muse-ember"],
   ["5 seconds", "local-test"],
