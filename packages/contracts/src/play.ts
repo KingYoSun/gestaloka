@@ -366,7 +366,7 @@ export const WorldApplication = z.xor([
         .literal(true)
         .optional()
         .describe(
-          "成立した状態を本人のプロフィールの項目として記録する。対象は本人だけで、waitMinutes・when・requirementsのどれかを付けた申請に指定する。stateIdにプロフィールの項目を指定した置き換えは、指定しなくてもプロフィールとして記録する。1人8件まで",
+          "成立した状態を対象の人物のプロフィールの項目として記録する。waitMinutes・when・requirementsのどれかを付けた申請に指定する。他の人物を対象にすると、その人物が受領で承認したときに予約になる。stateIdにプロフィールの項目を指定した置き換えは、指定しなくてもプロフィールとして記録する。1人8件まで",
         ),
     })
     .refine(
@@ -1064,7 +1064,7 @@ export const ApplyCommand = z.strictObject({
     })
     .optional()
     .describe(
-      "この申請を、本人の予約の、行動の回数で数える要件に結び付ける。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。ダイスの判定に成功すると1回と数え、必要な回数に届くと予約が成立する。ダイスで判定する1件の申請（状態、1案の製作・習得）に指定でき、waitMinutes・when・requirementsを付けた申請には指定できない",
+      "この申請を、本人が立てた予約か本人を対象にした予約の、行動の回数で数える要件に結び付ける。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。ダイスの判定に成功すると1回と数え、必要な回数に届くと予約が成立する。ダイスで判定する1件の申請（状態、1案の製作・習得）に指定でき、waitMinutes・when・requirementsを付けた申請には指定できない",
     ),
   expectedSp: z.number().int().nonnegative(),
   dependencies,

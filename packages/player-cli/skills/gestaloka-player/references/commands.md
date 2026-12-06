@@ -108,7 +108,7 @@
 
 ### 物を使って何かを変える
 
-製作・習得は `command` に `apply`、`action.type` に `generate` を指定し、`action.plans` に案を入れます。必要な材料は案の `materials` に物品IDと個数を指定できます。独立した案を同じ申請で送っても、成否とSPは案ごとに扱います。製作時間を指定するときは案を1件にし、`action.waitMinutes` に分数を指定します。指定できるのは360分（6時間）までです。本人の技能の習得案1件には、`action.waitMinutes` のほかに、成立の条件 `action.when`、材料の必要数 `action.requirements`、前提 `action.premises` も指定できます。くわしくは[状態](states.md)の「技能を、時間・条件・材料をかけて身に付ける」を参照してください。
+製作・習得は `command` に `apply`、`action.type` に `generate` を指定し、`action.plans` に案を入れます。必要な材料は案の `materials` に物品IDと個数を指定できます。独立した案を同じ申請で送っても、成否とSPは案ごとに扱います。製作時間を指定するときは案を1件にし、`action.waitMinutes` に分数を指定します。指定できるのは360分（6時間）までです。技能の習得案1件には、`action.waitMinutes` のほかに、成立の条件 `action.when`、材料の必要数 `action.requirements`、前提 `action.premises` も指定できます。同席している登録済みの人物1人の技能も、相手の受領で予約にできます。くわしくは[状態](states.md)の「技能を、時間・条件・材料をかけて身に付ける」と「ほかの人物を育てる」を参照してください。
 
 ```json
 {

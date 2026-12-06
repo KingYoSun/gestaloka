@@ -28620,6 +28620,134 @@ test("行動の回数で数える要件は、本人が結び付けた申請の�
   });
 });
 
+test("他の人物を育てる予約は本人の受領で作られ、育てられる側の行動でも進み、成立を両方に知らせる（ADR-144）", async () => {
+  const f = await fixture(2);
+  const [trainer, trainee] = f.actors as [string, string];
+  await f.send(1, { command: "contact", targetId: trainer });
+  await giveTurn(f, 0);
+  const skill = "木剣の構えを崩さずに受けられる";
+  const teach = (text: string) => ({
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "generate",
+      requirements: [{ label: "受けの稽古", count: 1, by: "action" }],
+      plans: [
+        {
+          text,
+          operation: {
+            type: "learn",
+            person: trainee,
+            text: skill,
+            basis: "受けの稽古",
+          },
+        },
+      ],
+    },
+  });
+  const pendings = async (i: number) =>
+    (await f.send(i, { command: "search", query: { kind: "self" } }))
+      .pendingStates as Record<string, unknown>[] | undefined;
+  const skills = async () =>
+    (await readBelongings(f.store.context(f.graph), trainee)).skills.map(
+      (s) => s.text,
+    );
+  const receive = (applicationId: string, accept: boolean) =>
+    f.send(1, { command: "receive", applicationId, accept });
+  // 本人が断ると、予約は作られない。
+  f.calls.mockImplementation(async (id) => answer(id, sure));
+  const refused = teach("受けの型を手ほどきする");
+  expect(await f.send(0, refused)).toMatchObject({ state: "receiving" });
+  const view = (await f.status(1)).receiving?.preview?.join("\n");
+  expect(view).toContain(`後から成立する予約：${skill}`);
+  expect(view).toContain("行動：受けの稽古 × 1");
+  await receive(refused.requestId, false);
+  expect(await f.send(0, refused)).toMatchObject({ state: "rejected" });
+  expect(await pendings(0)).toBeUndefined();
+  // 承認すると予約になり、育てる側にも育てられる側にも見える。技能はまだ付かない。
+  await giveTurn(f, 0);
+  const offered = teach("受けの型を、打ち込みながら教える");
+  expect(await f.send(0, offered)).toMatchObject({ state: "receiving" });
+  await receive(offered.requestId, true);
+  expect(await f.send(0, offered)).toMatchObject({
+    state: "accepted",
+    receiptResult: {
+      message: expect.stringContaining(`後から成立する予約：${skill}`),
+    },
+  });
+  const pending = {
+    reservationId: offered.requestId,
+    kind: "skill",
+    targetId: trainee,
+    text: skill,
+  };
+  expect(await pendings(0)).toEqual([expect.objectContaining(pending)]);
+  expect(await pendings(1)).toEqual([expect.objectContaining(pending)]);
+  expect(await skills()).toEqual([]);
+  // 育てられる側の行動が要件を進め、届いたところで技能が本人に付く。
+  await giveTurn(f, 1);
+  const practised = await f.send(1, {
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId: trainee,
+      text: "教わった型で打ち込みを受け続ける",
+      description: "稽古で腕が張っている。",
+    },
+    advances: { reservationId: offered.requestId, requirement: 0 },
+  });
+  expect(practised.advanced).toMatchObject({
+    provided: 1,
+    settled: expect.stringContaining(`「${skill}」が成立しました`),
+  });
+  expect(await skills()).toEqual([skill]);
+  expect(
+    (
+      await isolated.databases.postgres.query(
+        "SELECT actor_id FROM player_notice WHERE world_id=$1 AND text LIKE $2 ORDER BY actor_id",
+        [f.world, `%「${skill}」が成立しました%`],
+      )
+    ).rows.map((row) => row.actor_id),
+  ).toEqual([trainer, trainee].sort());
+  // 出現個体は、後から成立する予約の対象にできない。
+  await giveTurn(f, 0);
+  const source = randomUUID();
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "柵に小鳥が降りる。",
+    instantNpcs: ["小鳥"],
+  });
+  await expect(
+    f.send(0, {
+      command: "apply",
+      requestId: randomUUID(),
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "generate",
+        waitMinutes: 60,
+        plans: [
+          {
+            text: "小鳥に芸を仕込む",
+            operation: {
+              type: "learn",
+              person: derivedId(source + ":manual:0"),
+              text: "合図で肩に乗れる",
+              basis: "餌付け",
+            },
+          },
+        ],
+      },
+    }),
+  ).rejects.toMatchObject({ code: "TARGET_NOT_FOUND" });
+});
+
 test("文で書いた成立の条件はGMが式に直し、条件の関係ができた後に一度だけ成立し、7日でそろわなければ取りやめる（ADR-144）", async () => {
   const f = await fixture(2);
   const actor = f.actors[0]!;
