@@ -31503,6 +31503,195 @@ test("サーバー担当NPCが同じ照会を選び続けても、1手番の操�
   ).toHaveLength(callsLimit);
 });
 
+test("会話から選び直した裁定用件の進捗を、手番を渡す際に記帳する", async () => {
+  const f = await serverNpcScene();
+  const play = access.botPlay;
+  const db = isolated.databases.postgres;
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { operation: "pass_turn", args: {} }),
+  );
+  await play.tickNpcs(f.world);
+  expect((await f.status(0)).actorId).toBe(f.peer);
+  const task = randomUUID();
+  await db.query(
+    `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,counterpart_id,wait,demanded_at)
+     VALUES($1,$2,$3,'work','waiting','割れた鏡を冷ます','鏡の引き渡し',$4,$5,now())`,
+    [
+      task,
+      f.world,
+      f.npc,
+      f.peer,
+      { kind: "manual", reason: "依頼者と確認する" },
+    ],
+  );
+  await f.send(0, {
+    command: "say",
+    text: "割れた鏡を冷ます件を確かめたいです。",
+  });
+  await giveTurn(f, 1);
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const input = JSON.parse(String(messages[1]!.content));
+    expect(input.tasks.selected.id).toBe(task);
+    expect(input.sessionLog).toEqual(
+      expect.arrayContaining([expect.objectContaining({ speaker: f.peer })]),
+    );
+    return answer(id, {
+      operation: "pass_turn",
+      args: {},
+      work: {
+        task: {
+          action: "progress",
+          taskId: task,
+          expectedVersion: input.tasks.selected.version,
+          note: "鏡は預けたまま、冷めたか確かめてもらう。",
+          state: "waiting",
+          wait: { kind: "manual", reason: "冷めたかの確認を待つ" },
+        },
+      },
+    });
+  });
+  await play.tickNpcs(f.world);
+  expect((await f.status(0)).actorId).toBe(f.peer);
+  expect(
+    (
+      await db.query(
+        "SELECT version,state,wait,evidence FROM npc_task WHERE id=$1",
+        [task],
+      )
+    ).rows[0],
+  ).toMatchObject({
+    version: 2,
+    state: "waiting",
+    wait: { kind: "manual", reason: "冷めたかの確認を待つ" },
+    evidence: { note: "鏡は預けたまま、冷めたか確かめてもらう。" },
+  });
+});
+
+test("裁定用件と別の注文を同じ一手で別々に記帳し、到着は注文だけを進める", async () => {
+  const f = await serverNpcScene();
+  const play = access.botPlay;
+  const db = isolated.databases.postgres;
+  const task = randomUUID();
+  const order = randomUUID();
+  const wait = { kind: "manual", reason: "修理する現物の確認を待つ" };
+  await db.query("UPDATE world_construction SET state='finished' WHERE id=$1", [
+    f.world,
+  ]);
+  await db.query(
+    `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,counterpart_id,demanded_at)
+     VALUES($1,$2,$3,'work','ready','預かった金具の修理','修理が済む',$4,now())`,
+    [task, f.world, f.npc, f.peer],
+  );
+  await db.query(
+    `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,counterpart_id,proof,order_record)
+     VALUES($1,$2,$3,'work','ready','真鍮の留め具を用意する','本人に渡す',$4,$5,$6)`,
+    [
+      order,
+      f.world,
+      f.npc,
+      f.peer,
+      { kind: "item", label: "真鍮の留め具", toId: f.peer, count: 1 },
+      {
+        request: {
+          ref: "1.1",
+          customerId: f.peer,
+          text: "真鍮の留め具をお願いします。",
+        },
+        acceptedAt: new Date().toISOString(),
+      },
+    ],
+  );
+  let choices = 0;
+  f.calls.mockImplementation(async (id, role, messages) => {
+    if (role !== "world-server-npc") return answer(id, sure);
+    const input = JSON.parse(String(messages[1]!.content));
+    if (choices++) return answer(id, { operation: "pass_turn", args: {} });
+    expect(input.tasks.selected.id).toBe(task);
+    return answer(id, {
+      operation: "prepare_item",
+      args: {
+        orderId: order,
+        method: "炉で真鍮を成形する。",
+        materials: [],
+        waitMinutes: 180,
+      },
+      work: {
+        task: {
+          action: "progress",
+          taskId: task,
+          expectedVersion: input.tasks.selected.version,
+          note: "金具の修理は現物を確認してから行う。",
+          state: "waiting",
+          wait,
+        },
+      },
+    });
+  });
+  await play.tickNpcs(f.world);
+  const read = async (id: string) =>
+    (
+      await db.query(
+        "SELECT state,wait,evidence,order_record FROM npc_task WHERE id=$1",
+        [id],
+      )
+    ).rows[0];
+  const demanded = await read(task);
+  expect(demanded).toMatchObject({
+    state: "waiting",
+    wait,
+    order_record: null,
+  });
+  const made = await read(order);
+  expect(made).toMatchObject({
+    state: "waiting",
+    wait: { kind: "arrival", id: expect.any(String) },
+    order_record: {
+      production: {
+        requestId: expect.any(String),
+        outcome: "pending",
+        method: "炉で真鍮を成形する。",
+      },
+    },
+  });
+  expect(made.wait.id).toBe(made.order_record.production.requestId);
+  if ((await f.status(0)).actorId === f.npc) await play.tickNpcs(f.world);
+  expect((await f.status(0)).actorId).toBe(f.peer);
+
+  const item = (
+    await f.apply([
+      {
+        type: "create",
+        holder: f.npc,
+        label: "真鍮の留め具",
+        basis: "注文した現物",
+      },
+    ])
+  ).changes.nodes[0]!.id;
+  await NpcOrchestrator.event(
+    db,
+    f.world,
+    "arrival",
+    made.wait.id,
+    {
+      outcome: "accepted",
+      items: [
+        {
+          itemId: item,
+          label: "真鍮の留め具",
+          count: 1,
+          holding: { fromId: null, toId: f.npc },
+        },
+      ],
+    },
+    [f.npc],
+  );
+  expect(await read(order)).toMatchObject({
+    state: "ready",
+    order_record: { production: { itemId: item } },
+  });
+  expect(await read(task)).toEqual(demanded);
+});
+
 test("同じ依頼人の複数用件を発言順に選び、製作後に次の用件を選ぶ", async () => {
   const f = await serverNpcScene();
   const db = isolated.databases.postgres;
