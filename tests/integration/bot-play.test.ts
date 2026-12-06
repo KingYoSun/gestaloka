@@ -32298,6 +32298,7 @@ test.each([false, true])(
       );
     });
     await play.tickNpcs(f.world);
+    const calls = f.calls.mock.calls.length;
     const text = materialsMissing
       ? "「小刀」の用意は成立していません。再試行には、使う材料とその物品IDの指定が必要です。"
       : "「小刀」を用意する今回の操作は成立していません。到着を待つ段階には進んでいません。";
@@ -32312,6 +32313,62 @@ test.each([false, true])(
         )
       ).rows,
     ).toEqual([{ outcome: "failed" }]);
+    // 判定で失敗した注文は同じ手番で作り直せず、材料の指定不足なら指定し直せる。
+    let input: {
+      availableOperations: { name: string }[];
+      orders: { id: string; confirmed: string }[];
+    } = { availableOperations: [], orders: [] };
+    let refusal = "";
+    f.calls.mockImplementationOnce(
+      async (id, _role, messages, _target, _effort, _try, validate) => {
+        input = JSON.parse(String(messages[1]!.content));
+        // 汎用の操作で同じ注文を作り直す選択は、理由を添えて選び直しになる。
+        if (!materialsMissing)
+          try {
+            validate!(
+              JSON.stringify({
+                operation: "world_command",
+                args: {
+                  endOnSuccess: false,
+                  action: {
+                    command: "apply",
+                    action: {
+                      type: "generate",
+                      plans: [
+                        {
+                          text: "店先でもう一度小刀を仕上げる。",
+                          materials: [],
+                          operation: {
+                            type: "create",
+                            label: "小刀",
+                            holder: f.npc,
+                            basis: "注文の小刀",
+                          },
+                        },
+                      ],
+                    },
+                    dependencies: [],
+                  },
+                },
+              }),
+            );
+          } catch (error) {
+            refusal = String(error);
+          }
+        return answer(id, { operation: "pass_turn", args: {} });
+      },
+    );
+    await play.tickNpcs(f.world);
+    expect(f.calls).toHaveBeenCalledTimes(calls + 1);
+    expect(
+      input.availableOperations.map((o) => o.name).includes("prepare_item"),
+    ).toBe(materialsMissing);
+    const status = input.orders.find((o) => o.id === order.id)!.confirmed;
+    expect(status).toContain("延期や中止を持ちかける前に");
+    if (!materialsMissing) {
+      expect(status).toContain("作り直しは次の手番で選べます");
+      expect(refusal).toContain("作り直しは次の手番で選べます");
+    }
   },
 );
 
