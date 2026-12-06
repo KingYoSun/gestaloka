@@ -641,6 +641,23 @@ export class NpcOrchestrator {
     );
   }
 
+  // 要求された用件の経過は、担当NPCの進捗でも管理操作でも依頼者に知らせる。
+  static async demandNotice(
+    db: Db,
+    task: NpcTaskRow,
+    id: string,
+    text: string,
+  ) {
+    if (task.demanded_at && task.counterpart_id)
+      await NpcOrchestrator.notice(
+        db,
+        task.world_id,
+        task.counterpart_id,
+        derivedId(id),
+        `要求した「${task.purpose}」${text}`,
+      );
+  }
+
   async reserveTaskTransfer(
     db: Db,
     work: NpcWork,
@@ -1078,6 +1095,13 @@ export class NpcOrchestrator {
           task.id,
           command.note,
         ]);
+        if (command.state === "completed")
+          await NpcOrchestrator.demandNotice(
+            db,
+            task,
+            `${request}:demand-notice`,
+            `が完了しました。${command.note}`,
+          );
       }
     }
     await this.#log(db, scope, request, taskId, { administrator, ...command });
@@ -1703,29 +1727,17 @@ export class NpcOrchestrator {
           }),
         },
       );
-      if (
-        selected.demanded_at &&
-        selected.counterpart_id &&
-        ((condition && !met) || progress.state === "completed")
-      ) {
-        const message =
+      if ((condition && !met) || progress.state === "completed")
+        await NpcOrchestrator.demandNotice(
+          db,
+          selected,
+          separateOrder
+            ? `${requestId}:order-demand-notice`
+            : `${requestId}:demand-notice`,
           condition && !met
-            ? `要求した「${selected.purpose}」は待機中です。${condition.kind === "manual" ? condition.reason : progressNote}`
-            : `要求した「${selected.purpose}」が完了しました。${progressNote}`;
-        await db.query(
-          "INSERT INTO player_notice(id,world_id,actor_id,created_at,text) VALUES($1,$2,$3,now(),$4) ON CONFLICT DO NOTHING",
-          [
-            derivedId(
-              separateOrder
-                ? `${requestId}:order-demand-notice`
-                : `${requestId}:demand-notice`,
-            ),
-            scope.world_id,
-            selected.counterpart_id,
-            message,
-          ],
+            ? `は待機中です。${condition.kind === "manual" ? condition.reason : progressNote}`
+            : `が完了しました。${progressNote}`,
         );
-      }
       if (
         !condition &&
         (progress.state === "completed" || progress.state === "cancelled")
