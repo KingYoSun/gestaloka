@@ -67,6 +67,8 @@ type Share = {
   handoff?: Handoff;
   handoffScope?: string;
   trade?: DeferredTrade;
+  // 本人の現物と相手の系列品の交換。承認の時点で代価を決める。
+  seriesExchange?: unknown;
 };
 type Result = {
   applicationId: string;
@@ -107,6 +109,8 @@ type ReplanHandoff = (input: {
   recipients: string[];
   handoff?: Handoff | undefined;
   trade?: DeferredTrade | undefined;
+  seriesExchange?: unknown;
+  items?: ItemOutcome[] | undefined;
 }) => Promise<{
   context: WorldContext;
   changes: Change;
@@ -623,7 +627,7 @@ export class PlayApplications {
     const storedScope = share.directScope ?? directChangeScope(share.changes);
     let items = share.items;
     // 受け渡しと交換は、承認の時点の状態で計画し直す。
-    const replanned = !!(share.handoff ?? share.trade);
+    const replanned = !!(share.handoff ?? share.trade ?? share.seriesExchange);
     for (let attempt = 0; ; attempt++) {
       try {
         if (replanned) assertDirectChanges(storedScope, share.changes);
@@ -637,6 +641,8 @@ export class PlayApplications {
               recipients: row.recipients,
               handoff: share.handoff,
               trade: share.trade,
+              seriesExchange: share.seriesExchange,
+              items: share.items,
             })
           : {
               context: this.store.context(w.id, share.dependencies),

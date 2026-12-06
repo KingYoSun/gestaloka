@@ -31365,6 +31365,103 @@ test.each(tradeCases)("対面交換 $controller $series", async (variant) => {
     ).toEqual([{ state: "accepted" }]);
 });
 
+test("同席していない相手との系列品の交換は、相手の承認で品と代価が一度に移る", async () => {
+  const f = await fixture(2);
+  const [player, payer] = f.actors as [string, string];
+  const proof = randomUUID(),
+    coins = randomUUID(),
+    seriesId = randomUUID(),
+    setup = randomUUID(),
+    requestId = randomUUID();
+  await f.store.configureInventory(f.graph, true);
+  const context = () => f.store.context(f.graph);
+  await f.store.commit(await f.store.claim(f.graph, setup), context(), {
+    commitId: setup,
+    at: 0,
+    changes: {
+      nodes: [
+        { id: proof, kind: "existence", text: "討伐の証", count: 2 },
+        {
+          id: coins,
+          kind: "existence",
+          text: "銅貨",
+          count: 500,
+          seriesId,
+          unitsPerSlot: "unlimited",
+        },
+      ],
+      edges: [
+        [player, proof],
+        [payer, coins],
+      ].map(([source, target]) => ({
+        id: randomUUID(),
+        kind: "has",
+        source: source!,
+        target: target!,
+        period: { from: 0 },
+      })),
+      revisions: [],
+      endEdges: [],
+    },
+    management: {
+      editorId: f.admin.id,
+      reason: "交換用の所持品を用意",
+      requestHash: "c".repeat(64),
+    },
+  });
+  expect(
+    await f.send(0, {
+      command: "apply",
+      requestId,
+      expectedSp: 0,
+      dependencies: [],
+      action: {
+        type: "direct",
+        text: "討伐の証と報奨を交換したい",
+        operations: [
+          {
+            type: "move",
+            item: proof,
+            from: player,
+            to: payer,
+            count: 2,
+            basis: "討伐の証",
+          },
+        ],
+        payment: {
+          seriesId,
+          label: "銅貨",
+          from: payer,
+          to: player,
+          count: 400,
+          basis: "討伐報奨",
+        },
+      },
+    }),
+  ).toMatchObject({ state: "pending", applicationId: requestId });
+  const held = async (actor: string) =>
+    (await readBelongings(context(), actor)).items.map((item) => [
+      item.label,
+      item.count,
+    ]);
+  expect(await held(player)).toEqual([["討伐の証", 2]]);
+  expect(
+    await f.send(1, {
+      command: "receive",
+      applicationId: requestId,
+      accept: true,
+    }),
+  ).toMatchObject({ state: "accepted" });
+  expect(await held(player)).toEqual([["銅貨", 400]]);
+  expect(await held(payer)).toEqual(
+    expect.arrayContaining([
+      ["銅貨", 100],
+      ["討伐の証", 2],
+    ]),
+  );
+  expect(f.calls).not.toHaveBeenCalled();
+});
+
 test("同席していない相手への交換の申し出は、承認の時点で品と代価を一度に移し、代価が足りなければどちらも移さない", async () => {
   const f = await fixture(2);
   const [buyer, npc] = f.actors as [string, string];

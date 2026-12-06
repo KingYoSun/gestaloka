@@ -14683,26 +14683,28 @@ export class BotPlay {
     };
   }
 
-  async #requireExchangePlace(
+  async #sameExchangePlace(
     db: Db,
     context: WorldContext,
     { from, to }: SeriesPayment,
   ) {
     const places = await this.#places(context, from, db);
-    if (
-      !(await this.#places(context, to, db)).some((id) => places.includes(id))
-    )
-      reject("REMOTE_RECEIVING", "同じ場所にいる相手を指定してください");
+    return (await this.#places(context, to, db)).some((id) =>
+      places.includes(id),
+    );
   }
 
   async #seriesExchangePayment(
     db: Db,
     context: WorldContext,
-    r: Receipt,
+    r: Pick<Receipt, "id" | "seriesExchange" | "items">,
     at: number,
+    // 後で受け取る交換は、相手と離れていても成立する（ADR-154）。
+    remote = false,
   ) {
     const { given, payment } = r.seriesExchange!;
-    await this.#requireExchangePlace(db, context, payment);
+    if (!remote && !(await this.#sameExchangePlace(db, context, payment)))
+      reject("REMOTE_RECEIVING", "同じ場所にいる相手を指定してください");
     if ((await context.node(given.item))?.text !== r.items![0]!.label)
       reject("EXCHANGE_UNAVAILABLE", "申請した品が変わりました");
     const { label, seriesId, ...move } = payment;
@@ -14782,7 +14784,13 @@ export class BotPlay {
       const { given, payment } = input.seriesExchange;
       const w = await this.world(world, db);
       const context = this.store.context(w.id);
-      await this.#requireExchangePlace(db, context, payment);
+      const session = await this.current(world, actor, db);
+      // 相手が同席していないか離席中なら、相手が後で受け取れる交換にする（ADR-154）。
+      const remote =
+        !session?.data.members.some((m) => m.actorId === payment.from) ||
+        !(await this.#sameExchangePlace(db, context, payment)) ||
+        ((await this.#turnPresence(db, session)).get(payment.from) ?? null) !==
+          null;
       const item = await context.node(given.item);
       if (
         item?.kind !== "existence" ||
@@ -14810,6 +14818,13 @@ export class BotPlay {
           },
         ],
         seriesExchange: input.seriesExchange,
+        ...(remote
+          ? {
+              deferredUntil: new Date(
+                this.now().getTime() + absentReceiptMs,
+              ).toISOString(),
+            }
+          : {}),
       };
     }
     if (input.command === "npc-action") {
@@ -20830,7 +20845,21 @@ export class BotPlay {
                     recipients,
                     handoff,
                     trade,
+                    seriesExchange,
+                    items,
                   }) => {
+                    if (seriesExchange)
+                      return this.#seriesExchangePayment(
+                        db,
+                        this.store.context(w.id),
+                        {
+                          id: input.applicationId,
+                          seriesExchange: seriesExchange as SeriesExchange,
+                          items: items ?? [],
+                        },
+                        w.at,
+                        true,
+                      );
                     if (trade) {
                       const planned = await this.#planTrade(
                         w,
@@ -22041,6 +22070,9 @@ export class BotPlay {
                     dependencies: plan.context.dependencies,
                     ...(plan.items?.length ? { items: plan.items } : {}),
                     ...(plan.handoff ? { handoff: plan.handoff } : {}),
+                    ...(plan.seriesExchange
+                      ? { seriesExchange: plan.seriesExchange }
+                      : {}),
                   },
                 );
                 result = {
@@ -22052,7 +22084,7 @@ export class BotPlay {
                     : "受領依頼を送りました",
                 };
                 // 担当NPC宛てのメモは、サーバーが受領として確定する（ADR-154）。
-                if (!plan.handoff)
+                if (!plan.handoff && !plan.seriesExchange)
                   for (const { actor_id } of (
                     await db.query<{ actor_id: string }>(
                       "SELECT actor_id FROM bot_npc WHERE world_id=$1 AND controller='server' AND actor_id=ANY($2::uuid[])",
