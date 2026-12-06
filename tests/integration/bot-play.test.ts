@@ -28368,6 +28368,126 @@ test("時間をかける状態は時刻に成立し、前提が終わってい�
   ).toBeUndefined();
 });
 
+test("本人の技能とプロフィールの項目は予約で成立し、置き換える元は成立の時に終わる（ADR-144）", async () => {
+  const f = await fixture(1);
+  const actor = f.actors[0]!;
+  const read = () => readBelongings(f.store.context(f.graph), actor);
+  await f.apply([
+    { type: "learn", person: actor, text: "手元を照らせる", basis: "練習" },
+  ]);
+  const origin = (await read()).skills[0]!;
+  const send = (action: Record<string, unknown>, requestId = randomUUID()) =>
+    f.send(0, {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action,
+    });
+  const judge = (subject: string, ops?: object[]) =>
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      expect(role).toBe("world-creation-dice");
+      expect(String(messages[0]!.content)).toContain(
+        `成功すると${subject}はその時間の後に成立する`,
+      );
+      return answer(id, { ...sure, ...(ops && { ops }) });
+    });
+  const pendings = async () =>
+    (await f.send(0, { command: "search", query: { kind: "self" } }))
+      .pendingStates as Record<string, unknown>[] | undefined;
+  const arrive = async (placed: { arrival?: unknown }) =>
+    new BotPlay(
+      runtime,
+      () =>
+        new Date(
+          Date.parse((placed.arrival as { dueAt: string }).dueAt) + 60001,
+        ),
+    ).deliverReservations(f.world);
+  // 時間をかけた技能の発展は、判定とSPを申請時に済ませ、元の技能は成立まで残る。
+  const grown = "手元を照らし、灯りの色を変えられる";
+  judge("技能");
+  const learned = await send({
+    type: "generate",
+    waitMinutes: 60,
+    plans: [
+      {
+        text: "灯りの色を変える稽古を続ける",
+        operation: {
+          type: "learn",
+          person: actor,
+          text: grown,
+          basis: "色の稽古",
+          consumeSkillIds: [origin.id],
+        },
+      },
+    ],
+  });
+  // 60分以上かける予約は2回振り、低い方の出目を使う。
+  const dice = learned.outcome as {
+    roll: number;
+    setting: { advantage: number[] };
+  };
+  expect(dice.setting.advantage).toHaveLength(2);
+  expect(dice.roll).toBe(Math.min(...dice.setting.advantage));
+  expect(learned).toMatchObject({ spentSp: 1, outcome: { success: true } });
+  expect((await read()).skills).toEqual([origin]);
+  expect(await pendings()).toEqual([
+    expect.objectContaining({ kind: "skill", targetId: actor, text: grown }),
+  ]);
+  expect((await pendings())![0]!.premises).toHaveLength(1);
+  await arrive(learned);
+  expect((await read()).skills.map((skill) => skill.text)).toEqual([grown]);
+  // プロフィールの項目は、予約で足せる。
+  const own = async () =>
+    (await access.botPlay.screen(f.world, actor, [actor])).own;
+  const scar = "左の頬に古い傷がある。";
+  judge("状態", [{ op: "describe", target: actor, text: scar }]);
+  const first = randomUUID();
+  const added = await send(
+    {
+      type: "state",
+      targetId: actor,
+      text: "頬の傷を隠さずに過ごす",
+      description: scar,
+      waitMinutes: 60,
+      profile: true,
+    },
+    first,
+  );
+  expect(await pendings()).toEqual([
+    expect.objectContaining({ kind: "profile", text: scar }),
+  ]);
+  await arrive(added);
+  expect(await own()).toMatchObject({ profile: [scar], states: [] });
+  const item = (await f.store.receipt(
+    f.graph,
+    derivedId(first + ":arrival"),
+  ))!.changes.edges.find((edge) => edge.role === "content")!;
+  expect(item.stateOrigin).toBeUndefined();
+  // 項目の置き換えは予約でだけ受け付け、成立の時に元の項目を終えてプロフィールのまま残す。
+  const faded = "左の頬の傷は薄くなっている。";
+  const replace = {
+    type: "state",
+    targetId: actor,
+    text: "頬の傷に薬を塗り続ける",
+    description: faded,
+    stateId: item.id,
+  };
+  await expect(send(replace)).rejects.toMatchObject({
+    code: "PROFILE_RESERVATION_REQUIRED",
+  });
+  judge("状態", [{ op: "describe", target: actor, text: faded }]);
+  const replaced = await send({ ...replace, waitMinutes: 60 });
+  expect(await own()).toMatchObject({ profile: [scar] });
+  expect((await pendings())![0]).toMatchObject({
+    kind: "profile",
+    text: faded,
+    premises: [item.id],
+  });
+  await arrive(replaced);
+  expect(await own()).toMatchObject({ profile: [faded], states: [] });
+});
+
 test("文で書いた成立の条件はGMが式に直し、条件の関係ができた後に一度だけ成立し、7日でそろわなければ取りやめる（ADR-144）", async () => {
   const f = await fixture(2);
   const actor = f.actors[0]!;
