@@ -1415,7 +1415,12 @@ export class NpcOrchestrator {
         taskId: string | null;
         input: Record<string, unknown>;
         result: Result | null;
-        outcome: { code?: string; succeeded?: boolean };
+        outcome: {
+          code?: string;
+          reason?: string;
+          offer?: object;
+          succeeded?: boolean;
+        };
         turn: string | null;
         at: Date;
       }>(
@@ -1914,12 +1919,19 @@ export class NpcOrchestrator {
     );
   }
 
-  async discard(claim: NpcClaim, id: string, code: string) {
+  // 断られた手順には、理由と、入力に現れない申し出の内容を残す。
+  async discard(
+    claim: NpcClaim,
+    id: string,
+    code: string,
+    reason?: string,
+    offer?: object,
+  ) {
     await this.pool.query(
       `UPDATE npc_task_step s SET outcome=$2,choice=NULL
        WHERE id=$1 AND outcome IS NULL AND EXISTS(SELECT 1 FROM bot_npc n
          WHERE n.world_id=s.world_id AND n.actor_id=s.actor_id AND n.work_claim=$3)`,
-      [id, { code, succeeded: false }, claim.work_claim],
+      [id, { code, reason, offer, succeeded: false }, claim.work_claim],
     );
   }
 

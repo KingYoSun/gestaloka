@@ -34686,7 +34686,13 @@ test("単独で用件を進めるNPCの操作が断られたら、用件は実�
       )
     ).rows,
   ).toEqual([
-    { outcome: { code: "DEFERRED_NOT_APPLICABLE", succeeded: false } },
+    {
+      outcome: {
+        code: "DEFERRED_NOT_APPLICABLE",
+        reason: expect.stringMatching(/^時間差の受領には/),
+        succeeded: false,
+      },
+    },
   ]);
   // 断られた操作は待機にならず、伝えたとも記帳されない。
   expect(await read()).toMatchObject({
@@ -34699,6 +34705,52 @@ test("単独で用件を進めるNPCの操作が断られたら、用件は実�
       ),
     },
   });
+  // 同じ内容の出し直しは、断られた操作が最近の操作に残っている間は受け付けず、世界に出さない（ADR-161）。
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const { tasks, recentWork } = JSON.parse(String(messages[1]!.content));
+    expect(recentWork).toContainEqual(
+      expect.objectContaining({
+        rejected: "DEFERRED_NOT_APPLICABLE",
+        reason: expect.stringMatching(/^時間差の受領には/),
+      }),
+    );
+    return answer(id, {
+      operation: "world_command",
+      args: {
+        endOnSuccess: true,
+        action: {
+          command: "memo",
+          text: "材料が入荷しました",
+          participants: [],
+          dependencies: [],
+          deferredUntil: "2099-01-01T00:00:00.000Z",
+        },
+      },
+      work: {
+        task: {
+          action: "progress",
+          taskId: task,
+          expectedVersion: tasks.selected.version,
+          note: "材料の入荷をメモで知らせた",
+          state: "ready",
+        },
+      },
+    });
+  });
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  await access.botPlay.tickNpcs(f.world);
+  expect(String(logged.mock.calls.at(-1)?.at(-1)?.message)).toMatch(
+    /同じ内容の操作はDEFERRED_NOT_APPLICABLEで断られています（時間差の受領には/,
+  );
+  logged.mockRestore();
+  expect(
+    (
+      await db.query(
+        "SELECT 1 FROM npc_task_step WHERE world_id=$1 AND actor_id=$2 AND input->>'command'='memo'",
+        [f.world, f.npc],
+      )
+    ).rowCount,
+  ).toBe(1);
   // 断られた理由は次の判断の入力に載る。相手に伝えると、相手が後で受け取れる申請になる。
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
     const { tasks } = JSON.parse(String(messages[1]!.content));

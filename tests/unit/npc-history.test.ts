@@ -2,6 +2,7 @@ import { expect, test, vi } from "vitest";
 import {
   classifyNpcHistory,
   compactNpcTurnInput,
+  repeatedRefusal,
   stringifyNpcInput,
 } from "../../packages/server/src/runtime/npc-history.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
@@ -240,4 +241,34 @@ test("相手の最新の聞き直しは原文で渡し、次の発言が届け�
   );
   expect(next.rows[1]?.payload.entries[0]).toMatchObject({ repeatOf: "1.0" });
   expect(model.decide).toHaveBeenCalledTimes(1);
+});
+
+test("断られた操作と同じ内容は、ほかの操作が成立するまで出し直しと見なす", () => {
+  const offer = { buyerId: "b", itemLabel: "豆", count: 10 };
+  const say = { command: "say", mode: "nonverbal", text: "豆" };
+  const refused = {
+    input: { ...say, requestId: "1" },
+    outcome: { code: "INVENTORY_CAPACITY_EXCEEDED", offer, succeeded: false },
+  };
+  const passed = {
+    input: { command: "end-turn" },
+    outcome: { succeeded: true },
+  };
+  const moved = { input: { command: "apply" }, outcome: { succeeded: true } };
+  const again = { ...say, requestId: "2" };
+  // 新しい順。手番を渡しただけなら、同じ内容は出し直しになる。
+  expect(repeatedRefusal([passed, refused], again, offer)).toBe(refused);
+  // 個数を変えた申し出と、ほかの操作が成立したあとの同じ申し出は受け付ける。
+  expect(
+    repeatedRefusal([passed, refused], again, { ...offer, count: 5 }),
+  ).toBeUndefined();
+  expect(repeatedRefusal([moved, refused], again, offer)).toBeUndefined();
+  // 手番や世界の変化による拒否は、同じ内容で出し直せる。
+  expect(
+    repeatedRefusal(
+      [{ ...refused, outcome: { code: "WORLD_CHANGED", offer } }],
+      again,
+      offer,
+    ),
+  ).toBeUndefined();
 });
