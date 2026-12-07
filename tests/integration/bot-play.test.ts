@@ -30222,7 +30222,8 @@ test("待機をNPC自身が読み、現地で話せるが自分からは出発�
       dependencies,
     });
   });
-  await access.botPlay.tickNpcs(f.world);
+  // 断られた出発は同じ手番で選び直し、3回続けて通らなければ手番を渡す（ADR-162）。
+  for (let i = 0; i < 3; i++) await access.botPlay.tickNpcs(f.world);
   expect(await at(npc)).toEqual([f.place]);
   expect((await f.status(2)).actorId).toBe(f.actors[2]);
   await recorded(f, "ここで待つよ", [1, 2]);
@@ -30921,6 +30922,9 @@ test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉�
     finding: [1],
     judgment: null,
   });
+  // 相手のいない報告は断られる。選び直しても通らなければ手番を渡す（ADR-162）。
+  await access.botPlay.tickNpcs(f.world);
+  await access.botPlay.tickNpcs(f.world);
   expect(await memory()).toMatchObject({
     pending: before.pending,
     completed: before.completed,
@@ -32612,7 +32616,7 @@ test("サーバー担当NPCの形式修正は選んだコマンドの不備だ�
   for (const repair of repairs) expect(repair).not.toContain("invalid_union");
 });
 
-test("サーバー担当NPCは断られた選択を問い直さず、受領判断中は返答と一度のコメントだけを選べる", async () => {
+test("サーバー担当NPCは断られた選択を同じ手番で選び直し、受領判断中は返答と一度のコメントだけを選べる", async () => {
   const f = await fixture();
   const npc = f.actors[1]!;
   await f.send(0, { command: "contact", targetId: npc });
@@ -32644,10 +32648,15 @@ test("サーバー担当NPCは断られた選択を問い直さず、受領判�
         action: choices[offered.length - 1],
       });
     });
-  choose({ command: "vehicle-board", vehicleId: randomUUID() });
+  choose(
+    { command: "vehicle-board", vehicleId: randomUUID() },
+    { command: "end-turn" },
+  );
+  await access.botPlay.tickNpcs(f.world);
+  expect((await f.status(0)).actorId).toBe(npc);
   await access.botPlay.tickNpcs(f.world);
   await access.botPlay.tickNpcs(f.world);
-  expect(offered).toHaveLength(1);
+  expect(offered).toHaveLength(2);
   expect((await f.status(0)).actorId).not.toBe(npc);
 
   await giveTurn(f, 0);
