@@ -1062,6 +1062,52 @@ test("満枠から消費する技能を選び、成功後の使用枠を確か�
   );
 });
 
+test("技能は種類ごとの見出しで並び、種類の端から動かすと種類ごと入れ替える", async () => {
+  view.belongings = {
+    items: [],
+    storages: [],
+    skills: [
+      { id: peer, text: "星位を測る", group: "旅" },
+      { id: user, text: "潮流を読む", group: "旅" },
+      { id: scene, text: "火を起こす" },
+    ],
+  };
+  const arranged: unknown[] = [];
+  server.use(
+    http.post("*/api/worlds/:id/viewers", async ({ request }) => {
+      arranged.push(await request.json());
+      return json({});
+    }),
+  );
+  show();
+  const player = await screen.findByRole("complementary", {
+    name: "プレイヤー情報",
+  });
+  fireEvent.mouseDown(within(player).getByRole("tab", { name: "技能" }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  const headings = await within(player).findAllByRole("heading", {
+    level: 3,
+  });
+  expect(headings.map((h) => h.textContent)).toEqual(["旅", "種類なし"]);
+  // 種類の中では1件ずつ、種類の端から先へは種類ごと動く。
+  const down = within(player).getAllByRole("button", { name: "下へ" });
+  fireEvent.click(down[0]!);
+  await waitFor(() => expect(arranged).toHaveLength(1));
+  fireEvent.click(down[1]!);
+  await waitFor(() => expect(arranged).toHaveLength(2));
+  const group = within(player).getAllByLabelText("種類")[2]!;
+  fireEvent.change(group, { target: { value: "旅" } });
+  fireEvent.blur(group);
+  await waitFor(() => expect(arranged).toHaveLength(3));
+  expect(arranged).toEqual([
+    { requestId: expect.any(String), order: [user, peer, scene] },
+    { requestId: expect.any(String), order: [scene, peer, user] },
+    { requestId: expect.any(String), targetId: scene, group: "旅" },
+  ]);
+});
+
 test("移動前に追従するNPCを確認し、手番外でもその場に残せる", async () => {
   view.departureFollowers = [{ targetId: peer, name: "渡し守" }];
   view.neighbors = [{ id: scene, label: "対岸" }];

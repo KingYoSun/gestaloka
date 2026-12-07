@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowDown,
   ArrowDownToLine,
+  ArrowUp,
   ArrowUpToLine,
   DiagramFlowHorizontal,
   PanelLeft,
@@ -20,6 +22,7 @@ import {
   type PlayerNotices,
 } from "@gestaloka/contracts";
 import { Button } from "./components/ui/button.js";
+import { Input } from "./components/ui/input.js";
 import {
   CharacterAvatar,
   CharacterBadge,
@@ -68,6 +71,7 @@ export const Belongings = z.object({
       id: z.uuid().optional(),
       text: z.string(),
       name: z.string().optional(),
+      group: z.string().optional(),
     }),
   ),
 });
@@ -437,6 +441,104 @@ function TextList({ items, empty }: { items: Entry[]; empty: string }) {
 }
 
 type InventoryViewer = { world: string; actor: string };
+type Skill = z.infer<typeof Belongings>["skills"][number];
+
+// 技能は本人が決めた順で届き、種類を付けた技能はまとまっている。種類ごとに見出しを置き、
+// 種類の中で動かし、端から先へ動かすと種類ごと入れ替える。
+function SkillList({
+  world,
+  actor,
+  skills,
+}: InventoryViewer & { skills: Skill[] }) {
+  const arrange = $api.useMutation("post", "/api/worlds/{id}/viewers");
+  const send = (
+    body: { order: string[] } | { targetId: string; group: string },
+  ) =>
+    arrange.mutate({
+      params: { path: { id: world }, query: { actorId: actor } },
+      body: { requestId: crypto.randomUUID(), ...body },
+    });
+  const runs: Skill[][] = [];
+  for (const skill of skills)
+    if (runs.at(-1)?.[0]?.group === skill.group) runs.at(-1)!.push(skill);
+    else runs.push([skill]);
+  const move = (run: number, index: number, step: number) => {
+    const next = runs.map((row) => [...row]);
+    const row = next[run]!;
+    if (row[index + step]) row.splice(index + step, 0, ...row.splice(index, 1));
+    else if (next[run + step])
+      next.splice(run + step, 0, ...next.splice(run, 1));
+    else return;
+    send({ order: next.flat().map(({ id }) => id!) });
+  };
+  const groups = [...new Set(skills.flatMap(({ group }) => group ?? []))];
+  if (!skills.length) return <p className="muted">技能の記録がありません</p>;
+  return (
+    <>
+      {arrange.error && <Problem error={arrange.error} />}
+      <datalist id="skill-groups">
+        {groups.map((group) => (
+          <option key={group} value={group} />
+        ))}
+      </datalist>
+      {runs.map((row, run) => (
+        <section key={row[0]!.group ?? ""}>
+          {groups.length > 0 && <h3>{row[0]!.group ?? "種類なし"}</h3>}
+          <ul className="play-list">
+            {row.map(({ id, name, text, group }, index) => (
+              <li key={id ?? text}>
+                {name ? (
+                  <details>
+                    <summary>{name}</summary>
+                    <RichText text={text} />
+                  </details>
+                ) : (
+                  <RichText text={text} />
+                )}
+                {id && (
+                  <div className="flex items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label="上へ"
+                      disabled={arrange.isPending}
+                      onClick={() => move(run, index, -1)}
+                    >
+                      <ArrowUp />
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label="下へ"
+                      disabled={arrange.isPending}
+                      onClick={() => move(run, index, 1)}
+                    >
+                      <ArrowDown />
+                    </Button>
+                    <Input
+                      key={group ?? ""}
+                      list="skill-groups"
+                      aria-label="種類"
+                      placeholder="種類"
+                      maxLength={30}
+                      defaultValue={group ?? ""}
+                      disabled={arrange.isPending}
+                      onBlur={(event) => {
+                        const value = event.currentTarget.value.trim();
+                        if (value !== (group ?? ""))
+                          send({ targetId: id, group: value });
+                      }}
+                    />
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </>
+  );
+}
 type ItemActions = (item: z.infer<typeof Item>) => ReactNode;
 
 function Contents({
@@ -1015,12 +1117,10 @@ export function PlayerPanel({
               {belongings.skillCapacity.limitSlots}
             </p>
           )}
-          <TextList
-            items={(belongings?.skills ?? []).map(({ text, name }) => ({
-              summary: name,
-              text,
-            }))}
-            empty="技能の記録がありません"
+          <SkillList
+            world={world}
+            actor={own.actorId}
+            skills={belongings?.skills ?? []}
           />
         </Tabs.Content>
         <Tabs.Content value="past">

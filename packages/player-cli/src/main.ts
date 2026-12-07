@@ -722,7 +722,7 @@ async function run() {
     "fee",
   ] as const)
     if (values[key]) values[key] = references.expand(values[key]!);
-  for (const key of ["participants", "to", "allow", "ban"] as const)
+  for (const key of ["participants", "to", "allow", "ban", "order"] as const)
     if (values[key])
       values[key] = values[key]!.split(",")
         .map((id) => references!.expand(id.trim()))
@@ -1113,8 +1113,6 @@ async function run() {
     );
   }
   if (command === "viewers") {
-    if (!values.target || !values.to)
-      throw new Error("--targetと--toを指定してください");
     const id = randomUUID();
     return submit(
       profile,
@@ -1123,11 +1121,15 @@ async function run() {
         requestId: id,
         targetId: values.target,
         viewers:
-          values.to === "all"
-            ? "all"
-            : values.to === "self"
-              ? []
-              : values.to.split(","),
+          values.to === undefined
+            ? undefined
+            : values.to === "all"
+              ? "all"
+              : values.to === "self"
+                ? []
+                : values.to.split(","),
+        group: values.group,
+        order: values.order?.split(","),
       }),
       true,
       id,
