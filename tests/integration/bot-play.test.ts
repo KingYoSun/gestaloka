@@ -10254,7 +10254,7 @@ test("隠密対抗は非戦闘地域で抽選せず、保護外では確定結�
     expect(views).not.toContain(falseResult);
 });
 
-test("対抗申請で成立した行為を確定し、別の言い方でも同じ対象IDから古い経験を渡す", async () => {
+test("対抗申請で成立した行為を確定し、失敗の叙述も場面に残し、別の言い方でも同じ対象IDから古い経験を渡す", async () => {
   const f = await fixture(2);
   const [actor, target] = f.actors as [string, string];
   await f.send(1, { command: "contact", targetId: actor });
@@ -10263,6 +10263,7 @@ test("対抗申請で成立した行為を確定し、別の言い方でも同�
   const description = "右手を欠損している";
   const performed = "刃で相手の右手の甲をかすめた";
   const failedAction = "刃で相手の右手を深く傷つけた";
+  const missed = "刃を振るったが、相手に半歩退かれて空を切った";
   const renamed = "向かいの戦士の足元を払う";
   const renamedEffect = "体勢を崩している";
   const strike = async (roll: number, state: string) => {
@@ -10281,7 +10282,11 @@ test("対抗申請で成立した行為を確定し、別の言い方でも同�
       async (id, role, messages, _, __, ___, validate) => {
         expect(role).toBe("world-opposition-dice");
         expect(messages[0]!.content).toContain("performed");
+        expect(messages[0]!.content).toContain("failed");
         expect(() => validate!(JSON.stringify(setting))).toThrow();
+        expect(() =>
+          validate!(JSON.stringify({ ...setting, performed })),
+        ).toThrow();
         if (roll === 6)
           expect(JSON.parse(messages[1]!.content).materials).toContainEqual(
             expect.objectContaining({
@@ -10295,10 +10300,11 @@ test("対抗申請で成立した行為を確定し、別の言い方でも同�
         return answer(id, {
           ...setting,
           performed: roll === 1 ? performed : failedAction,
+          failed: missed,
         });
       },
     );
-    const result = await f.send(0, {
+    const apply = {
       command: "apply",
       requestId,
       expectedSp: 1,
@@ -10309,7 +10315,8 @@ test("対抗申請で成立した行為を確定し、別の言い方でも同�
         text: roll === 1 ? proposed : renamed,
         description: roll === 1 ? description : renamedEffect,
       },
-    });
+    };
+    const result = await f.send(0, apply);
     await giveTurn(f, 1);
     const entry = (await f.status(1)).entries
       .flatMap((row) => row.payload.entries ?? [])
@@ -10331,7 +10338,7 @@ test("対抗申請で成立した行為を確定し、別の言い方でも同�
     ]);
     expect(presentation).not.toContain(proposed);
     expect(presentation).not.toContain(description);
-    return { result, entry, presentation, receipt };
+    return { apply, result, entry, presentation, receipt };
   };
 
   const actual = "右手の甲に浅い擦り傷がある";
@@ -10360,6 +10367,7 @@ test("対抗申請で成立した行為を確定し、別の言い方でも同�
       text: expect.stringContaining(performed),
     }),
   );
+  expect(success.presentation).not.toContain(missed);
 
   const at = success.receipt!.at + 1;
   const nodes = Array.from({ length: 10 }, (_, i) => ({
@@ -10414,6 +10422,27 @@ test("対抗申請で成立した行為を確定し、別の言い方でも同�
   });
   expect(failure.presentation).not.toContain(conditional);
   expect(failure.presentation).not.toContain(failedAction);
+  // 失敗しても、GMが書いた失敗の場面を結果文と並べて出来事に残す。
+  expect(
+    failure.receipt?.changes.nodes.filter((node) => node.text.includes(missed)),
+  ).toEqual([
+    expect.objectContaining({
+      kind: "event",
+      text: expect.stringMatching(
+        new RegExp(`^${missed}\n対抗行動の判定は失敗しました`),
+      ),
+    }),
+  ]);
+  // 同じ要求の再送は確定済みの結果を返し、GMを呼び直さず記録も重ねない。
+  expect(await f.send(0, failure.apply)).toEqual(failure.result);
+  expect(
+    (await f.status(1)).entries
+      .flatMap((row) => row.payload.entries ?? [])
+      .filter(
+        (entry: { result?: { commitId?: string } }) =>
+          entry.result?.commitId === failure.apply.requestId,
+      ),
+  ).toHaveLength(1);
   expect(decide).not.toHaveBeenCalled();
   expect(f.calls.mock.calls.map(([, role]) => role)).toEqual([
     "world-opposition-dice",
@@ -11233,6 +11262,7 @@ test("ダイス専用GMの候補を結合し、作用中の移動を止め、相
         : {
             ...sure,
             performed: "相手を帯で留めた。",
+            failed: "帯を回したが、相手に振りほどかれた。",
             learningFactors: [],
             fumbleFactors: [],
             useStateCandidate: "s1",
