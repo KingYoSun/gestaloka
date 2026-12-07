@@ -134,7 +134,7 @@ test("担当NPCのMuse EmberをVertexへ直接送り、キャッシュと長文�
       ],
       text: { format: { type: "json_object" } },
       reasoning: { effort: "low" },
-      max_output_tokens: 4096,
+      max_output_tokens: 8192,
       store: false,
       stream: false,
     });

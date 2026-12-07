@@ -1095,7 +1095,7 @@ export class LlmClient {
               ...settings({
                 LLM_MODEL: museEmber,
                 OPENROUTER_API_KEY: "vertex-adc",
-                LLM_MAX_OUTPUT_TOKENS: "4096",
+                LLM_MAX_OUTPUT_TOKENS: "8192",
               }),
               model: vertexMuseId,
               version: vertexMuseId,
