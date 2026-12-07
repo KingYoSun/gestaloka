@@ -41700,15 +41700,15 @@ test("物品ごとの量だけカウンタを戻し、本人に作用させる�
   f.calls.mockRestore();
 });
 
-test("現在地に置かれた品は、拾わずに本人に作用させて消費できる", async () => {
-  const { f, actor, needId, self, item, endTurn } = await needFixture({
+test("現在地に置かれた品は、拾わずに本人に作用させて消費でき、ほかの場所の保管先の品は消費できない", async () => {
+  const { f, actor, needId, self, item, consume, endTurn } = await needFixture({
     turns: 2,
   });
   const ctx = () => f.store.context(f.graph);
   const use = { satisfies: [needId], restore: { [needId]: 1 } };
-  const placed = await item("干しパン", 2, use, f.place);
+  const placed = await item("干しパン", 3, use, f.place);
   const away = await item("干し肉", 1, use, f.far);
-  // 本人が保管先に登録した場所（自分の工房など）の作業台に置かれた品とする。
+  // 本人が保管先に登録した場所（自分の工房と、離れた倉庫）に置かれた品とする。
   const commitId = randomUUID();
   await f.store.commit(await f.store.claim(f.graph, commitId), ctx(), {
     commitId,
@@ -41717,16 +41717,14 @@ test("現在地に置かれた品は、拾わずに本人に作用させて消�
       nodes: [],
       revisions: [],
       endEdges: [],
-      edges: [
-        {
-          id: randomUUID(),
-          kind: "has",
-          role: "use",
-          source: actor,
-          target: f.place,
-          period: { from: Date.now() },
-        },
-      ],
+      edges: [f.place, f.far].map((target) => ({
+        id: randomUUID(),
+        kind: "has" as const,
+        role: "use",
+        source: actor,
+        target,
+        period: { from: Date.now() },
+      })),
     },
   });
   const eat = (id: string) =>
@@ -41748,10 +41746,18 @@ test("現在地に置かれた品は、拾わずに本人に作用させて消�
     expect.objectContaining({ actorId: actor, change: "satisfied" }),
   );
   expect((await self()).needs![0]).toMatchObject({ active: false });
-  expect(await ctx().node(placed)).toMatchObject({ count: 1 });
+  expect(await ctx().node(placed)).toMatchObject({ count: 2 });
   expect((await ctx().holding(placed))?.source).toBe(f.place);
-  // 今いない場所に置かれた品は、これまでどおり断って減らさない。
-  await expect(eat(away)).rejects.toMatchObject({ code: "ITEM_NO_EFFECT" });
+  // onSelf を付けなくても、置かれた品の効果は手に持つ品と同じく本人に出る。
+  expect((await consume(placed)).stateChanges).toContainEqual(
+    expect.objectContaining({ actorId: actor, change: "satisfied" }),
+  );
+  expect(await ctx().node(placed)).toMatchObject({ count: 1 });
+  // 今いない場所の保管先の品は、onSelf の有無によらず断って減らさない。
+  for (const send of [eat, consume])
+    await expect(send(away)).rejects.toMatchObject({
+      code: "STORAGE_NOT_HERE",
+    });
   expect(await ctx().node(away)).toMatchObject({ count: 1 });
 });
 

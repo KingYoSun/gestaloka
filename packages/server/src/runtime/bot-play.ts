@@ -16462,11 +16462,22 @@ ${input.text}`
                   : "物品・技能を持つ存在が未記録です。operationsのupdateで改められるのは物品と技能です。本人の呼称や状態の本文は、changesのrevisionsで改めてください",
               );
             }
-            // 現在地に置かれた品を本人が食べるときは、拾うときと同じく本人か場所の登録者が判断する。
+            // 保管先にある品を使い切るには、出し入れと同じく本人がその場にいる必要がある。
             const place =
-              op.type === "consume" && op.onSelf
+              op.type === "consume"
                 ? incoming.find((e) => !e.role)?.source
                 : undefined;
+            if (place && (await storage(place)) && !(await here(place))) {
+              if (input.command === "oppose") {
+                impossible = true;
+                break;
+              }
+              reject(
+                "STORAGE_NOT_HERE",
+                `${await named(place)}にある物を消費するには、本人がその場所にいる必要があります。locateで移動してから申請してください`,
+              );
+            }
+            // 現在地に置かれた品を本人が消費するときは、拾うときと同じく本人か場所の登録者が判断する。
             if (place && (await this.#places(context, actor)).includes(place))
               placed.add(op);
             if (placed.has(op) && (await storage(place!))) {
@@ -16492,7 +16503,7 @@ ${input.text}`
         changes = plan.changes;
         changes.endEdges.push(...pickupEdges, ...release);
         at = plan.at;
-        // 本人が手に持つ物品と、onSelf で消費した現在地に置かれた物品だけ、物品の効果を同じ確定に加える。
+        // 本人が手に持つ物品と、現在地に置かれた物品だけ、物品の効果を同じ確定に加える。
         // onSelf の消費は、本人に作用しなければ断り、物品を減らさない。
         const needs =
           input.command === "update" &&
