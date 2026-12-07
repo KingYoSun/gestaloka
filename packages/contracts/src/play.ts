@@ -1302,6 +1302,10 @@ export const WaitingStatus = z.object({
   expiresAt: z.iso.datetime().optional(),
   sessionId: z.uuid().optional(),
   turn: z.number().int().optional(),
+  stalled: z
+    .string()
+    .optional()
+    .describe("同じやり取りの繰り返しが続き、場が進んでいないときの案内"),
   applicationId: z.uuid().optional(),
   deadline: z.iso.datetime().optional(),
   code: z.string().optional(),
