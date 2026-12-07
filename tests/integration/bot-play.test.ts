@@ -167,7 +167,9 @@ test("観察で提示した結果を共有グラフから読み、後の申請�
     targetId: f.place,
     text: "広場の水の流れを目で追う",
   };
-  expect(await access.botPlay.quote(f.world, actor, observe)).toEqual({
+  expect(
+    await access.botPlay.quote(f.world, actor, f.people[0]!.id, observe),
+  ).toEqual({
     expectedSp: 0,
     chargeWhen: "never",
   });
@@ -4851,10 +4853,15 @@ test("クエスト照会で本人の操作可否と、取り置きを引いた�
   });
   const quote = async (actor: number, questId: string, itemId = stock!) =>
     (
-      await access.botPlay.quote(f.world, f.actors[actor]!, {
-        ...offer(questId, 1),
-        itemId,
-      })
+      await access.botPlay.quote(
+        f.world,
+        f.actors[actor]!,
+        f.people[actor]!.id,
+        {
+          ...offer(questId, 1),
+          itemId,
+        },
+      )
     ).provision;
   const provide = (questId: string, count: number) =>
     f.send(1, offer(questId, count));
@@ -28666,6 +28673,7 @@ test("材料の必要数を付けた状態は、別々のセッションの提�
       await access.botPlay.quote(
         f.world,
         f.actors[i]!,
+        f.people[i]!.id,
         offer(reservationId, itemId, 1),
       )
     ).provision;
@@ -28782,6 +28790,133 @@ test("材料の必要数を付けた状態は、別々のセッションの提�
         text: expect.stringContaining("材料が7日のうちにそろわなかった"),
       }),
     );
+});
+
+test("材料の要件に、「AかB」のどちらかの名前の品と、判断モデルが合うと答えた品を出せる（ADR-156）", async () => {
+  const f = await fixture();
+  const actor = f.actors[0]!;
+  const labels = [
+    "流木",
+    "まっすぐな枝",
+    "まっすぐな枝か流木",
+    "釣り針にする金属片",
+    "骨",
+    "樫の枝",
+    "石ころ",
+  ];
+  const created = await f.apply(
+    labels.map((label) => ({
+      type: "create",
+      label,
+      holder: actor,
+      basis: "初期設定",
+    })),
+  );
+  const item = Object.fromEntries(
+    created.changes.nodes.flatMap((node) =>
+      node.kind === "existence" ? [[node.text, node.id]] : [],
+    ),
+  ) as Record<string, string>;
+  const reservationId = randomUUID();
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...sure,
+      performed: "釣り竿を作る支度をする。",
+      ops: [
+        {
+          op: "describe",
+          target: actor,
+          text: "釣り竿を作った。",
+          minutes: 30,
+        },
+      ],
+    }),
+  );
+  await f.send(0, {
+    command: "apply",
+    requestId: reservationId,
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId: actor,
+      text: "材料がそろったら釣り竿を作る",
+      description: "釣り竿を作った。",
+      requirements: [
+        { label: "まっすぐな枝か流木", count: 9 },
+        { label: "釣り針にする金属片か骨", count: 9 },
+      ],
+    },
+  });
+  const model = runtime.agent.model;
+  vi.spyOn(model, "decision", "get").mockReturnValue(
+    decisionSettings({ LLM_DECISION_MODEL: "fixture/decide" }),
+  );
+  const decide = vi
+    .spyOn(model, "decide")
+    .mockImplementation(async (_id, _role, state) => ({
+      fits:
+        JSON.stringify(state) ===
+        JSON.stringify({ requirement: "まっすぐな枝か流木", item: "樫の枝" })
+          ? 0.8
+          : 0.79,
+    }));
+  const offer = (requirement: number, label: string) => ({
+    command: "provide" as const,
+    requestId: randomUUID(),
+    reservationId,
+    requirement,
+    itemId: item[label]!,
+    count: 1,
+  });
+  const quote = async (requirement: number, label: string) =>
+    (
+      await access.botPlay.quote(
+        f.world,
+        actor,
+        f.people[0]!.id,
+        offer(requirement, label),
+      )
+    ).provision;
+  for (const [requirement, label] of [
+    [0, "流木"],
+    [0, "まっすぐな枝"],
+    [0, "まっすぐな枝か流木"],
+    [0, "樫の枝"],
+    [1, "釣り針にする金属片"],
+    [1, "骨"],
+  ] as const) {
+    expect(await quote(requirement, label)).toMatchObject({ maxCount: 1 });
+    await f.send(0, offer(requirement, label));
+  }
+  // 名前の選択肢になく、判断モデルも合うと答えない品は、事前確認でも提供でも出せない。
+  expect(await quote(0, "石ころ")).toMatchObject({
+    maxCount: 0,
+    reason: { code: "ITEM_MISMATCH" },
+  });
+  await expect(f.send(0, offer(0, "石ころ"))).rejects.toThrow("要件に合う品");
+  expect(await quote(1, "樫の枝")).toMatchObject({
+    reason: { code: "ITEM_MISMATCH" },
+  });
+  // 名前で合う品は判断モデルに尋ねない。
+  expect(decide.mock.calls.map(([, , state]) => state)).toEqual([
+    { requirement: "まっすぐな枝か流木", item: "樫の枝" },
+    { requirement: "まっすぐな枝か流木", item: "樫の枝" },
+    { requirement: "まっすぐな枝か流木", item: "石ころ" },
+    { requirement: "まっすぐな枝か流木", item: "石ころ" },
+    { requirement: "釣り針にする金属片か骨", item: "樫の枝" },
+  ]);
+  expect(
+    (await f.send(0, { command: "search", query: { kind: "self" } }))
+      .pendingStates,
+  ).toEqual([
+    expect.objectContaining({
+      requirements: [
+        expect.objectContaining({ provided: 4 }),
+        expect.objectContaining({ provided: 2 }),
+      ],
+    }),
+  ]);
 });
 
 test("予約と取り置きが増えても、照会と確定で読む件数は上限と予約一件分に収まる（ADR-144）", async () => {
