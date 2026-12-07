@@ -1721,7 +1721,7 @@ type FailedCreation = Pick<CreationRoll, "setting" | "roll"> & {
 const judged = "judged";
 const PerformedAction = z.string().trim().min(1).max(240);
 const performedActionPrompt =
-  "ダイス設定を返すときは、成功したとき実際に成立する行為を、対象や使った物が分かる一文（240字以内）でperformedに返す。成功時に認める範囲だけを書く。消費を書く場合は、変更に含まれる消費か、今回消費すると判定した物を記す。申請者が主張する過去や、今回の結果として認めない効果を含めない。";
+  "ダイス設定を返すときは、成功したとき実際に成立する行為をperformedに返す。誰が、何に、どの手段（技能・道具・体の使い方など）で働きかけ、結果どうなったかを一文（240字以内）で書き、結果だけにしない。成功時に認める範囲だけを書く。消費を書く場合は、変更に含まれる消費か、今回消費すると判定した物を記す。申請者が主張する過去や、今回の結果として認めない効果を含めない。";
 const observationPrompt =
   "指定されたobserverIdの人物がtargetIdの対象を、申請文textの方法で調べる。JSON {successThrough:整数,thresholdBasis:根拠の一文,observation:文字列,ops?:[]} を返す。" +
   "この観察の補助を使う本人はobserverId。" +
@@ -1741,6 +1741,16 @@ const newSelfStates = (changes: Change, actor: string) =>
       edge.text !== "operator",
   );
 
+// 行為の経験は、消費した品と作った品のIDからも引けるようにする（ADR-128）。
+const actionReferences = (
+  changes: Change,
+  ops: readonly SavedOp[] | undefined,
+) => [
+  ...consumed(ops).map(({ id }) => id),
+  ...changes.nodes.flatMap((node) =>
+    node.kind === "existence" ? [node.id] : [],
+  ),
+];
 function recordSelfAction(
   changes: Change,
   request: string,
@@ -1749,14 +1759,17 @@ function recordSelfAction(
   performed: string,
 ) {
   const event = recordActionExperience(changes, request, actor, at, performed);
-  changes.edges.push({
-    id: derivedId(`${event}:effect`),
-    kind: "effect",
-    source: event,
-    target: actor,
-    period: { from: at },
-  });
-  for (const { target: state } of newSelfStates(changes, actor))
+  const states = newSelfStates(changes, actor);
+  // 本人に状態が残る行為だけが、本人への作用になる。
+  if (states.length)
+    changes.edges.push({
+      id: derivedId(`${event}:effect`),
+      kind: "effect",
+      source: event,
+      target: actor,
+      period: { from: at },
+    });
+  for (const { target: state } of states)
     changes.edges.push({
       id: derivedId(`${event}:state:${state}`),
       kind: "status",
@@ -8605,28 +8618,8 @@ export class BotPlay {
             throw error;
         }
       }
-      const experienceReferences = await recordItemExperience(
-        this.store.context(w.id),
-        plan.changes,
-        commitId,
-        row.actor_id,
-        plan.at,
-        await this.#itemOutcomes(
-          context,
-          { requestId: commitId, operations: row.operations },
-          plan.changes,
-          destinations,
-        ),
-        new Set([row.actor_id]),
-        await this.#rolled(db, id),
-      );
       const scope = directChangeScope(plan.changes);
-      receipt = await this.#commit(
-        w.id,
-        commitId,
-        { ...plan, context, experienceReferences },
-        scope,
-      );
+      receipt = await this.#commit(w.id, commitId, { ...plan, context }, scope);
     }
     const items = await this.#itemOutcomes(
       context,
@@ -11686,6 +11679,7 @@ export class BotPlay {
       stateTargets,
       recoverable = false,
       currencyLabels,
+      recordAction = false,
     }: {
       // 発言で個体を登場させる申請で、申請者が持つ系列品（通貨など）の呼称。
       currencyLabels?: string[] | undefined;
@@ -11700,6 +11694,8 @@ export class BotPlay {
       checkStateDescription?: true | undefined;
       stateTargets?: string[] | undefined;
       recoverable?: boolean;
+      // 成功した行為を本人の経験に残す呼び出し元。GMにperformedを求める。
+      recordAction?: boolean;
     } = {},
   ) {
     if (recoverable)
@@ -12645,11 +12641,10 @@ export class BotPlay {
         const labels = judgment ? judgmentLabels(selectedNodes) : undefined;
         const selectedMaterial = indexes.map((i) => proposalFor(i, labels));
         const selectedLearners = learnersOf(selectedMaterial);
-        const recordsAction = (i: number) =>
-          stateTargets !== undefined ||
-          (!!fresh[i]!.statusReview &&
-            newSelfStates(fresh[i]!.changes, actor).length > 0);
-        const recordsActions = indexes.some(recordsAction);
+        // 指示文は案によらず同じにしてキャッシュを共有する。習得の成功は技能と経緯に残るので、行為の経験にはしない。
+        const asksAction = recordAction && !compact;
+        const recordsAction = (position: number) =>
+          asksAction && !selectedMaterial[position]!.learning;
         const selectedConsumable = judgment
           ? judgmentConsumables(selectedNodes, consumable)
           : consumable;
@@ -12824,10 +12819,10 @@ export class BotPlay {
                 ],
               };
             }
-            const { performed, ...settings } = recordsActions
+            const { performed, ...settings } = asksAction
               ? z.record(z.string(), z.unknown()).parse(rawValue)
               : {};
-            const input = recordsActions ? settings : rawValue;
+            const input = asksAction ? settings : rawValue;
             const value =
               allowApply[i] || supplied[i]
                 ? ApplyStatus.or(Dice).parse(applyChoice(input))
@@ -12871,7 +12866,7 @@ export class BotPlay {
             return {
               ...value,
               ops: ops.length ? ops : undefined,
-              performed: recordsAction(i)
+              performed: recordsAction(position)
                 ? (requirePerformed
                     ? PerformedAction
                     : PerformedAction.optional()
@@ -12916,13 +12911,12 @@ export class BotPlay {
                           ? selfStatusPrompt + stateEndsPrompt
                           : "") +
                       (directConsumable.length ? consumePrompt : "") +
-                      (recordsActions
+                      (asksAction
                         ? (stateTargets
                             ? "stateTargetは状態を付ける人物のID。changesにある状態文は申請者の案。成功時に実際に起きる変化をperformedに書く。その後も対象に残る状態があれば、経緯を除き、対象だけを調べた人が今の状態を読める文を印のないdescribeで返す。describeにはminutesを加えてよい。" +
                               minutesPrompt +
                               "資料の状態が解消するなら、そのrelationIdをendに返す。部分的に解消するなら元の関係を終え、残る状態をdescribeに書く。その場で完結し、終える既存状態もなければ対象の状態操作は返さない。"
-                            : "本人に新しい状態を付ける案が対象。") +
-                          performedActionPrompt
+                            : "") + performedActionPrompt
                         : "") +
                       (work ? workMaterialPrompt + placeStatePrompt : "") +
                       (supplied.length ? supplyPrompt : "") +
@@ -15500,6 +15494,7 @@ export class BotPlay {
             proposals.every((p) => !p.recipients.length) &&
             proposals.some((p) => skillDevelopment(actor, p.operations)),
           hasUnrolledChanges: rolledPlans.length < proposals.length,
+          recordAction: true,
         },
       );
       let index = 0;
@@ -15517,10 +15512,10 @@ export class BotPlay {
             at,
             performed,
           );
-          const ids =
-            "setting" in result
-              ? consumed(result.setting?.ops).map(({ id }) => id)
-              : [];
+          const ids = actionReferences(
+            p.changes,
+            "setting" in result ? result.setting?.ops : undefined,
+          );
           if (ids.length) experienceReferences.push({ eventId, ids });
         }
         return {
@@ -16966,6 +16961,7 @@ export class BotPlay {
               previousState: stateTargets ? undefined : previousState,
               checkStateDescription: input.checkStateDescription,
               stateTargets,
+              recordAction: input.command !== "explore",
             },
           )
         )[0]
@@ -17113,7 +17109,7 @@ export class BotPlay {
               others,
             )
           : recordSelfAction(changes, input.requestId, actor, at, performed);
-        const ids = consumed(dice.setting?.ops).map(({ id }) => id);
+        const ids = actionReferences(changes, dice.setting?.ops);
         if (ids.length) experienceReferences.push({ eventId, ids });
       }
     }
@@ -18278,7 +18274,6 @@ export class BotPlay {
             plan.at,
             plan.items,
             new Set([actor, ...plan.recipients]),
-            await this.#rolled(db, request),
           )),
         ],
       };
@@ -18301,23 +18296,6 @@ export class BotPlay {
       plan.at,
     );
     return receipt;
-  }
-
-  // 申請の判定が、ダイスの成功で成立したか。
-  async #rolled(db: Db, request: string) {
-    const outcome = (
-      await db.query<{ outcome: ProposalOutcome | null }>(
-        `SELECT COALESCE(outcome->'creationPlan'->'outcome',outcome->'outcome',outcome) AS outcome
-         FROM bot_request WHERE id=$1`,
-        [request],
-      )
-    ).rows[0]?.outcome;
-    return (
-      !!outcome &&
-      individualOutcomes(outcome.proposals ?? [outcome]).some(
-        ({ roll, success }) => roll !== undefined && success,
-      )
-    );
   }
 
   async #commit(

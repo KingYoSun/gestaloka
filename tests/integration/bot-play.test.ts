@@ -1421,7 +1421,12 @@ test.each([false, true])(
           choices: [
             {
               finish_reason: "stop",
-              message: { content: JSON.stringify(sure) },
+              message: {
+                content: JSON.stringify({
+                  ...sure,
+                  performed: "板を小刀で切り出し、木の札を作った。",
+                }),
+              },
             },
           ],
           usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
@@ -17312,7 +17317,7 @@ test("一団の出現時に設定を一度だけ確定し、その手持ちを�
   expect(exchanged.state).toBe("accepted");
   expect(await f.send(0, order)).toEqual(exchanged);
   expect(
-    (await ctx().node(derivedId(order.requestId + ":experience")))!.text,
+    (await ctx().node(derivedId(order.requestId + ":items:experience")))!.text,
   ).toMatch(/に「干し果物×1」を渡した。.*に「木札×2」を渡した。/);
   expect((await readBelongings(ctx(), buyer)).items).toContainEqual(
     expect.objectContaining({ id: offer.itemId, label: "干し果物", count: 1 }),
@@ -21879,25 +21884,36 @@ describe("現場材料", () => {
     const learnedText = "雨よけを作るため、継ぎ目を折り返して縫える。";
     const learnedBasis = "荷覆いの試作で折り返し幅を考えた。";
     let requiredMaterials: { id: string; count: number }[] = [];
-    const transport = vi.fn<typeof fetch>().mockImplementation(async () =>
-      Response.json({
-        id: randomUUID(),
-        model: "gpt-6.1-terra",
-        status: "completed",
-        output: [
-          {
-            type: "message",
-            content: [
-              {
-                type: "output_text",
-                text: JSON.stringify({ ...win, requiredMaterials }),
-              },
-            ],
-          },
-        ],
-        usage: { input_tokens: 6000, output_tokens: 20 },
-      }),
-    );
+    const transport = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async (_url, init) =>
+        Response.json({
+          id: randomUUID(),
+          model: "gpt-6.1-terra",
+          status: "completed",
+          output: [
+            {
+              type: "message",
+              content: [
+                {
+                  type: "output_text",
+                  text: JSON.stringify({
+                    ...win,
+                    requiredMaterials,
+                    ...(String(init?.body).includes(
+                      "行為をperformedに返す",
+                    ) && {
+                      performed:
+                        "麻布の継ぎ目を折り返して縫い、雨よけを作った。",
+                    }),
+                  }),
+                },
+              ],
+            },
+          ],
+          usage: { input_tokens: 6000, output_tokens: 20 },
+        }),
+      );
     const model = createCountedClient(
       isolated.databases.postgres,
       {
@@ -28191,6 +28207,8 @@ test("時間をかける物品の作成は、届く時刻を過ぎてから成�
   expect(f.calls).not.toHaveBeenCalled();
   expect((await f.status(0)).callsUsed).toBe(0);
   // かける時間がGMへ渡る。成功すると代価だけが減り、物品はまだ成立しない。
+  // 行為の経験は判定に成功したときに残る（ADR-128）。
+  const ordered = "銀貨2枚を払い、ミルク10個の取り寄せを商人に頼んだ。";
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-creation-dice");
     expect(String(messages[0]!.content)).toContain("waitMinutes");
@@ -28198,6 +28216,7 @@ test("時間をかける物品の作成は、届く時刻を過ぎてから成�
     return answer(id, {
       ...sure,
       requiredMaterials: [{ id: coins, count: 2 }],
+      performed: ordered,
     });
   });
   const first = order([milk()]),
@@ -28211,6 +28230,11 @@ test("時間をかける物品の作成は、届く時刻を過ぎてから成�
   expect(dueAt).toBeGreaterThan(Date.now() + 89 * 60000);
   expect(await f.send(0, first)).toEqual(placed);
   expect(await held()).toEqual([{ label: "銀貨", count: 3 }]);
+  expect(
+    await f.store
+      .context(f.graph)
+      .node(derivedId(first.requestId + ":experience")),
+  ).toMatchObject({ kind: "event", text: ordered });
   expect(await arriving()).toEqual([
     {
       text: "ミルクを取り寄せる",
@@ -28280,9 +28304,8 @@ test("時間をかける物品の作成は、届く時刻を過ぎてから成�
     count: 10,
   });
   expect(
-    (await f.store.context(f.graph).node(derivedId(commit + ":experience")))!
-      .text,
-  ).toContain("「ミルク×10」を新しく用意した。");
+    await f.store.context(f.graph).node(derivedId(commit + ":experience")),
+  ).toBeUndefined();
   expect(await arriving()).toBeUndefined();
   // 未読は手番の状態と待受の状態に出て、読むと消える。
   expect(await f.status(0)).toMatchObject({
@@ -39368,7 +39391,7 @@ test("受領した実演が申請番号なしで習得・発展・本人の記�
   );
 });
 
-test("確定した販売と判定に成功した作成・探索が、後のシーンの習得・発展の判定資料に本人の経験として届く", async () => {
+test("確定した販売と判定に成功した作成・状態・探索が、後のシーンの習得・発展の判定資料に本人の経験として届く", async () => {
   const f = await fixture(2);
   const [actor, peer] = f.actors as [string, string];
   const seed = await f.apply([
@@ -39405,7 +39428,7 @@ test("確定した販売と判定に成功した作成・探索が、後のシ�
     const found = await context.relevantExperiences(
       person,
       Number.MAX_SAFE_INTEGER,
-      "丸石 銅貨 根菜の煮込み",
+      "丸石 銅貨 根菜の煮込み 粉 手のひら 包み",
     );
     const nodes = await context.nodes(found.map((row) => row.id));
     return [...nodes.values()].map((node) => node.text);
@@ -39456,16 +39479,91 @@ test("確定した販売と判定に成功した作成・探索が、後のシ�
       })),
     },
   });
-  f.calls.mockImplementationOnce(async (call) => answer(call, sure));
+  // 判定に成功した作成は、GMが書いた手段と結果の文で残す。
+  const dish = "かまどの火で根菜を煮込み、根菜の煮込みを2皿こしらえた。";
+  f.calls.mockImplementationOnce(async (call) =>
+    answer(call, { ...sure, performed: dish }),
+  );
   await f.send(0, cook(["根菜の煮込み"]));
   const sale = "に「丸石×1」を渡した。";
-  const dish = "判定に成功し、「根菜の煮込み×2」を新しく用意した。";
   for (const person of [actor, peer])
     expect(
       (await experiences(person)).filter((text) => text.includes(sale)),
     ).toEqual([expect.stringContaining("に「銅貨×4」を渡した。")]);
   expect(await experiences(peer)).toHaveLength(1);
   expect(await experiences(actor)).toHaveLength(2);
+  expect(JSON.stringify(await experiences(actor))).not.toContain("新しく用意");
+  // 場所に状態を付ける稽古も、成功したときだけ手段を含む行為の経験になる。
+  const wind = "手のひらから風を送り、台の粉を隅へ寄せた。";
+  const practice = async (successThrough: number, text: string) => {
+    await giveTurn(f, 0);
+    fixtureResponse = (reply, user) =>
+      user.text === text
+        ? { ...(reply as object), successThrough, performed: wind }
+        : reply;
+    const result = await f.send(0, {
+      command: "apply",
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "state",
+        targetId: f.place,
+        text,
+        description: "台の粉が隅に寄っている",
+      },
+    });
+    fixtureResponse = undefined;
+    return result;
+  };
+  expect(
+    (
+      await practice(
+        sure.successThrough,
+        "手のひらから風を送って台の粉を隅へ寄せる",
+      )
+    ).outcome,
+  ).toMatchObject({ success: true });
+  // 場所の状態の成立と、行為の経験の両方が残る。
+  expect(await experiences(actor)).toEqual(
+    expect.arrayContaining([wind, "台の粉が隅に寄っている"]),
+  );
+  expect(await experiences(actor)).toHaveLength(4);
+  expect(
+    (await practice(3, "両手で風を送って台の粉を隅へ寄せる")).outcome,
+  ).toMatchObject({ success: false });
+  expect(await experiences(actor)).toHaveLength(4);
+  // 作って相手に渡す申請では、作った行為と渡した記録の両方が残る。
+  await giveTurn(f, 0);
+  const wrapped = "根菜を葉でくるみ、根菜の包みを1つ作った。";
+  f.calls.mockImplementationOnce(async (call) =>
+    answer(call, { ...sure, performed: wrapped }),
+  );
+  const gift = await f.send(0, {
+    command: "update",
+    text: "根菜の包みを作って渡す",
+    dependencies: [],
+    operations: [
+      {
+        type: "create",
+        label: "根菜の包み",
+        count: 1,
+        holder: peer,
+        basis: "葉でくるんだ",
+      },
+    ],
+  });
+  expect(gift.state).toBe("receiving");
+  await f.send(1, {
+    command: "receive",
+    applicationId: gift.applicationId,
+    accept: true,
+  });
+  expect(await experiences(actor)).toContainEqual(wrapped);
+  for (const person of [actor, peer])
+    expect(await experiences(person)).toContainEqual(
+      expect.stringContaining("に「根菜の包み×1」を渡した。"),
+    );
+  expect(await experiences(actor)).toHaveLength(6);
   // 探索は成功したときだけ、確定した場所の名前で残す。
   const explore = async (label: string, successThrough: number) => {
     await giveTurn(f, 0);
@@ -39481,7 +39579,7 @@ test("確定した販売と判定に成功した作成・探索が、後のシ�
     });
   };
   await explore("根菜の干し場", 3);
-  expect(await experiences(actor)).toHaveLength(2);
+  expect(await experiences(actor)).toHaveLength(6);
   await explore("根菜の畑", sure.successThrough);
   const found = "場所「根菜の畑」を見つけた。";
   expect(await experiences(actor)).toContainEqual(
@@ -39532,6 +39630,14 @@ test("確定した販売と判定に成功した作成・探索が、後のシ�
       );
     expect(JSON.stringify(packet)).not.toMatch(/見事な(話術|勘)/);
   }
+  // 場所に状態を付けた稽古は、GMが書いた手段と結果の文で届く。
+  await learn("手のひらから風を送る");
+  expect(packets[2]!.nodes).toContainEqual(
+    expect.objectContaining({
+      experiencedBy: actor,
+      node: expect.objectContaining({ text: wind }),
+    }),
+  );
   // 選別モデルが動き、技能だけで質問枠が埋まる設定でも、売買の経験を1件残す。
   await f.apply(
     Array.from({ length: 40 }, (_, i) => ({
@@ -39562,8 +39668,8 @@ test("確定した販売と判定に成功した作成・探索が、後のシ�
     },
   );
   await learn("丸石や根菜の煮込みを売り歩く");
-  expect(JSON.stringify(packets[2])).toContain(sale);
-  expect(JSON.stringify(packets[2])).not.toContain("丸石の技法39。");
+  expect(JSON.stringify(packets[3])).toContain(sale);
+  expect(JSON.stringify(packets[3])).not.toContain("丸石の技法39。");
 });
 
 test("状態を終了した人物にだけ終了経験が残り、成立時の本文と帰属も保つ", async () => {
