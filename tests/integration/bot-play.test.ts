@@ -24537,8 +24537,329 @@ async function fixedTableFixture() {
       return answer(id, { accepted: true, reason: "候補と説明が対応する" });
     });
   await edit();
-  return { ...f, send, edit, change, settings, put, publish, approve };
+  return {
+    ...f,
+    play: f.send,
+    send,
+    edit,
+    change,
+    settings,
+    put,
+    publish,
+    approve,
+  };
 }
+
+test("試みのある候補は当たるたびに生成判定を一度振り、受取先のない代価の品は手元に残る", async () => {
+  const f = await fixedTableFixture();
+  const visitor = f.actors[1]!;
+  const pick = randomUUID(),
+    series = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    {
+      commitId: randomUUID(),
+      at: 0,
+      management: {
+        editorId: (await auth.person()).id,
+        reason: "検証用の道具の系列",
+        requestHash: "c".repeat(64),
+      },
+      changes: {
+        nodes: [
+          {
+            id: pick,
+            kind: "existence",
+            text: "つるはし",
+            seriesId: series,
+            count: 1,
+          },
+        ],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "has",
+            source: visitor,
+            target: pick,
+            period: { from: 0 },
+          },
+        ],
+        revisions: [],
+        endEdges: [],
+      },
+    },
+  );
+  await f.settings("岩壁を叩いて鉱石を探す", {
+    paymentSeriesId: series,
+    paymentLabel: "つるはし",
+    count: 1,
+  });
+  await expect(
+    f.put({ kind: "message", text: "何も出ない" }, { attempt: "砂を払う" }),
+  ).rejects.toMatchObject({ code: "DRAW_TABLE_ATTEMPT_WITHOUT_REWARD" });
+  const attempt = "岩壁から割れ目に沿って割り取る";
+  expect(
+    await f.put({ kind: "item", label: "水晶の原石" }, { attempt }),
+  ).toMatchObject({ spCost: 1, entries: [{ attempt }] });
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-draw-review");
+    expect(
+      JSON.parse(String(messages[1]!.content)).table.entries,
+    ).toMatchObject([{ attempt }]);
+    return answer(id, { accepted: true, reason: "候補と説明が対応する" });
+  });
+  const { versionId } = await f.publish();
+  await expect(f.send("draw", { versionId }, 1)).rejects.toMatchObject({
+    code: "DRAW_PAYMENT_REQUIRED",
+  });
+  const judge = (successThrough: number) =>
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      expect(role).toBe("world-creation-dice");
+      expect(String(messages[1]!.content)).toContain(attempt);
+      return answer(id, { ...sure, successThrough });
+    });
+  const draw = (requestId = randomUUID()) =>
+    f.send("draw", { requestId, versionId, paymentItemId: pick }, 1);
+  judge(sure.successThrough);
+  const requestId = randomUUID();
+  const won = await draw(requestId);
+  expect(won).toMatchObject({
+    spentSp: 1,
+    reward: { kind: "item", label: "水晶の原石" },
+    outcome: { success: true, roll: expect.any(Number) },
+    dice: [expect.stringContaining("成功")],
+  });
+  expect(await draw(requestId)).toEqual(won);
+  // 同じ候補で失敗しても、次に引けば新しく判定する。
+  const dice = () =>
+    f.calls.mock.calls.filter(([, role]) => role === "world-creation-dice")
+      .length;
+  for (const calls of [2, 3]) {
+    judge(3);
+    const lost = await draw();
+    expect(lost).toMatchObject({
+      spentSp: 1,
+      outcome: { success: false },
+      message: expect.stringContaining("得られなかった"),
+    });
+    expect(lost).not.toHaveProperty("reward");
+    expect(lost.outcome).not.toHaveProperty("repeated");
+    expect(dice()).toBe(calls);
+  }
+  const context = f.store.context(f.graph);
+  expect((await context.holding(pick))?.source).toBe(visitor);
+  const { items } = await readBelongings(context, visitor);
+  expect(items.filter(({ label }) => label === "水晶の原石")).toHaveLength(1);
+});
+
+test("試みの判定は題材と景品の種類によらず、技能の習得と在庫の受け渡しにも同じく働く", async () => {
+  const f = await fixedTableFixture();
+  const [manager, visitor] = f.actors as [string, string];
+  const judge = (attempt: string, successThrough: number) =>
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      expect(role).toBe("world-creation-dice");
+      expect(String(messages[1]!.content)).toContain(attempt);
+      return answer(id, { ...sure, successThrough });
+    });
+  // 技能を授かる候補。
+  const reading = "封じ箱の継ぎ目を叩き、音の違いから仕掛けを読み解く";
+  await f.settings("封じ箱の仕掛けを確かめる");
+  const draft = await f.put(
+    { kind: "skill", text: "箱の継ぎ目の音から仕掛けの位置を聞き分けられる" },
+    { attempt: reading },
+  );
+  const entryId = (draft.entries as { entryId: string }[])[0]!.entryId;
+  f.approve();
+  let { versionId } = await f.publish();
+  judge(reading, 3);
+  expect(await f.send("draw", { versionId }, 1)).toMatchObject({
+    spentSp: 1,
+    outcome: { success: false },
+  });
+  judge(reading, sure.successThrough);
+  expect(await f.send("draw", { versionId }, 1)).toMatchObject({
+    reward: { kind: "skill" },
+    outcome: { success: true },
+  });
+  expect(
+    (await readBelongings(f.store.context(f.graph), visitor)).skills,
+  ).toHaveLength(1);
+  // 既にある在庫を受け取る候補。失敗では在庫が保管先に残る。
+  const prize = (
+    await f.apply([
+      {
+        type: "grant",
+        person: manager,
+        storage: f.place,
+        basis: "景品の保管先",
+      },
+      {
+        type: "create",
+        holder: f.place,
+        label: "薬草の束",
+        basis: "棚の在庫",
+      },
+    ])
+  ).changes.nodes[0]!.id;
+  const picking = "棚の奥の束を、葉を落とさずに取り出す";
+  await f.edit(true);
+  const stocked = await f.put(
+    { kind: "stock", storageId: f.place, itemId: prize, count: 1 },
+    { entryId, attempt: picking },
+  );
+  expect(stocked).toMatchObject({ spCost: 1 });
+  f.approve();
+  ({ versionId } = await f.publish());
+  const holder = async () =>
+    (await f.store.context(f.graph).holding(prize))?.source;
+  judge(picking, 3);
+  const lost = await f.send("draw", { versionId }, 1);
+  expect(lost).toMatchObject({
+    spentSp: 1,
+    outcome: { success: false },
+    message: expect.stringContaining("薬草の束"),
+  });
+  expect(lost).not.toHaveProperty("reward");
+  expect(await holder()).toBe(f.place);
+  judge(picking, sure.successThrough);
+  expect(await f.send("draw", { versionId }, 1)).toMatchObject({
+    reward: { kind: "item", label: "薬草の束" },
+    outcome: { success: true },
+  });
+  expect(await holder()).toBe(visitor);
+});
+
+test("製作の完成品に同じ固定表を付け、完成品の名前を固定表から一度だけ引く", async () => {
+  const f = await fixedTableFixture();
+  const [manager, visitor] = f.actors as [string, string];
+  await f.settings("包みを開けて中身を確かめる");
+  await f.put({ kind: "item", label: "赤い布袋" });
+  await f.put({ kind: "item", label: "青い布袋" });
+  f.approve();
+  const { versionId } = await f.publish();
+  const cloth = (
+    await f.apply([
+      {
+        type: "create",
+        label: "布",
+        holder: manager,
+        count: 3,
+        basis: "製作材料",
+      },
+    ])
+  ).changes.nodes[0]!.id;
+  const template = await auth.operations.execute(
+    (await auth.person()).id,
+    randomUUID(),
+    {
+      operation: "blueprints.create",
+      worldId: f.world,
+      reason: "隔離試遊",
+      template: {
+        mode: "craft",
+        name: "布の製作",
+        version: 1,
+        authorId: manager,
+        instructions: "布から包みを作る",
+        materials: [{ label: "布", count: 1, usage: "consume" }],
+        testerIds: [visitor],
+      },
+    },
+    { players: access.players },
+  );
+  const craft = async (product: Record<string, unknown>, by = 0) => {
+    const plan = {
+      templateId: template.id,
+      placeId: f.place,
+      keeperId: f.actors[by],
+      description: "布から包みを作る",
+      product,
+    };
+    const proposed = f.play(by, { command: "blueprint-propose", plan });
+    if (by) return proposed;
+    const { quest } = (await proposed) as { quest: { id: string } };
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      expect(role).toBe("world-blueprint");
+      if (product.labelSourceId)
+        expect(
+          JSON.parse(String(messages[1]!.content)).product.candidates,
+        ).toMatchObject([
+          { label: "赤い布袋" },
+          { label: "青い布袋" },
+          { label: "白い布袋" },
+        ]);
+      return answer(id, { accepted: true, reason: "作れる" });
+    });
+    await f.play(0, { command: "blueprint-start", questId: quest.id });
+    const provide = {
+      command: "provide",
+      requestId: randomUUID(),
+      reservationId: quest.id,
+      requirement: 0,
+      itemId: cloth,
+      count: 1,
+    };
+    const done = (await f.play(0, provide)) as {
+      quest: { productId: string };
+    };
+    expect(await f.play(0, provide)).toEqual(done);
+    return done.quest.productId;
+  };
+  // 固定表を管理していない人物は、その表を完成品に使えない。
+  await expect(
+    craft({ label: "包み", drawSourceId: f.place }, 1),
+  ).rejects.toThrow("自分が管理する公開済みの固定表");
+  const [first, second] = [
+    (await craft({ label: "包み", drawSourceId: f.place })) as string,
+    (await craft({ label: "包み", drawSourceId: f.place })) as string,
+  ];
+  const published = async (targetId: string, actor = 0) =>
+    (await f.send("draw-table-show", { targetId, view: "published" }, actor))
+      .versionId;
+  expect([await published(first), await published(second)]).toEqual([
+    versionId,
+    versionId,
+  ]);
+  // 表を一度編集すると、同じ表を付けた完成品すべてに効く。
+  await f.edit(true);
+  await f.put({ kind: "item", label: "白い布袋" });
+  f.approve();
+  const revised = (await f.publish()).versionId;
+  expect([await published(first), await published(second)]).toEqual([
+    revised,
+    revised,
+  ]);
+  // 完成品を受け取った人は引けるが、共有の表は編集できない。
+  await f.apply([
+    { type: "move", item: first, from: manager, to: visitor, basis: "譲渡" },
+  ]);
+  await expect(
+    f.send("draw-table-edit", { targetId: first }, 1),
+  ).rejects.toMatchObject({ code: "DRAW_TABLE_AUTHORITY" });
+  expect(
+    await f.send("draw", { targetId: first, versionId: revised }, 1),
+  ).toMatchObject({ versionId: revised, reward: { kind: "item" } });
+  // 名前を引く製作は、完成時に候補の一つが名前になり、再送でも変わらない。
+  await f.edit(true);
+  await f.put({ kind: "message", text: "空の包み" });
+  f.approve();
+  await f.publish();
+  await expect(craft({ labelSourceId: f.place })).rejects.toThrow(
+    "候補が物品だけ",
+  );
+  await f.edit(true);
+  const draft = await f.send("draw-table-show", { view: "draft" });
+  await f.change("draw-table-remove", {
+    entryId: (draft.entries as { entryId: string }[]).at(-1)!.entryId,
+  });
+  // 前に承認された内容と同じ表なので、審査は呼ばれない。
+  await f.publish();
+  const named = (await craft({ labelSourceId: f.place })) as string;
+  expect(["赤い布袋", "青い布袋", "白い布袋"]).toContain(
+    (await f.store.context(f.graph).node(named))?.text,
+  );
+});
 
 test("抽選表と説明式の生物景品を召喚石で受け取る", async () => {
   const f = await fixedTableFixture();

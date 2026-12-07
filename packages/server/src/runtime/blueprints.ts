@@ -28,6 +28,7 @@ import { deliverPickups } from "./storage-transfers.js";
 import { InventoryCapacityExceeded } from "../world/inventory.js";
 import { RuntimeControl } from "./control.js";
 import { defineSchema } from "../schema.js";
+import { drawEdge, drawEntry, drawSource } from "./draw.js";
 
 type Db = Pick<pg.Pool, "query">;
 type World = { id: string; at: number };
@@ -799,6 +800,23 @@ export class Blueprints {
         return reject(
           "選んだテンプレートの進行形式に必要な情報を記入してください",
         );
+      const { labelSourceId, drawSourceId } = plan.product ?? {};
+      for (const id of [labelSourceId, drawSourceId]) {
+        if (!id) continue;
+        const table = (await drawSource(context, id))?.drawTable;
+        if (
+          table?.managerId !== actor ||
+          (id === labelSourceId &&
+            (template.installation ||
+              table.price ||
+              table.entries.some(({ result }) => result.kind !== "item")))
+        )
+          return reject(
+            id === labelSourceId
+              ? "完成品の名前には、自分が管理し、候補が物品だけで代価のない公開済みの固定表を指定してください。設置する製作には指定できません"
+              : "完成品に付ける抽選には、自分が管理する公開済みの固定表を指定してください",
+          );
+      }
       if (
         !(
           await db.query(
@@ -1466,10 +1484,22 @@ export class Blueprints {
     ];
     if (phase === "craft") {
       const id = quest.productId!;
+      const { label, labelSourceId, drawSourceId } = quest.plan.product!;
+      // 名前を引く表を指定した製作は、完成時に一度だけ引く。結果は確定の意図と一緒に保存される。
+      const table = labelSourceId
+        ? (await drawSource(context, labelSourceId))?.drawTable
+        : undefined;
+      const drawn = table ? drawEntry(table).result : undefined;
+      const text = label ?? (drawn?.kind === "item" ? drawn.label : undefined);
+      if (!text) return reject("完成品の名前を引く固定表を確認してください");
+      const shared = drawSourceId
+        ? await drawSource(context, drawSourceId)
+        : undefined;
+      if (shared) changes.edges.push(drawEdge(id, shared.id, at));
       changes.nodes.push({
         id,
         kind: "existence",
-        text: quest.plan.product!.label,
+        text,
         ...(quest.template.installation
           ? {
               storageLimitSlots:
