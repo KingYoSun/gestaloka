@@ -34295,6 +34295,9 @@ test("単独作業で進まなかった用件は1時間後に再開し、進展�
       [f.world, f.npc],
     );
     expect(rows[0].work_due).toEqual(rows[0].earliest);
+    await elapse(id);
+  };
+  const elapse = async (id: string) => {
     await db.query(
       "UPDATE npc_task SET next_at=now()-interval '1 minute' WHERE id=$1",
       [id],
@@ -34384,7 +34387,12 @@ test("単独作業で進まなかった用件は1時間後に再開し、進展�
     applicationId: asked.wait.id,
     accept: true,
   });
-  expect((await task(ids[0]!)).state).toBe("ready");
+  // 受け取られたメモでは起きない。再開の時刻を過ぎた状態にする。
+  expect(await task(ids[0]!)).toMatchObject({
+    state: "waiting",
+    wait: { kind: "time" },
+  });
+  await elapse(ids[0]!);
   // 伝えた操作と同じ手番の終わりは、進展のあった手番に数える。
   for (const note of ["返事を待つ", "返事がない", "返事がない"]) {
     choose(ids[0]!, stay(note));
