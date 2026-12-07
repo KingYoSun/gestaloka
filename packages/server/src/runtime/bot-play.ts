@@ -14895,36 +14895,49 @@ export class BotPlay {
   ): Promise<Plan | undefined> {
     if (input.seriesExchange) {
       const { given, payment } = input.seriesExchange;
+      // 品を渡す側と払う側のどちらからも申請でき、もう一方が受領を判断する（ADR-157）。
+      const giver = payment.to;
+      const peer = giver === actor ? payment.from : giver;
       const w = await this.world(world, db);
       const context = this.store.context(w.id);
       const session = await this.current(world, actor, db);
       // 相手が同席していないか離席中なら、相手が後で受け取れる交換にする（ADR-154）。
       const remote =
-        !session?.data.members.some((m) => m.actorId === payment.from) ||
+        !session?.data.members.some((m) => m.actorId === peer) ||
         !(await this.#sameExchangePlace(db, context, payment)) ||
-        ((await this.#turnPresence(db, session)).get(payment.from) ?? null) !==
-          null;
+        ((await this.#turnPresence(db, session)).get(peer) ?? null) !== null;
       const item = await context.node(given.item);
       const from = (await context.holding(given.item))?.source;
-      // 渡す品は、本人の手持ちか、今いる場所にある本人の保管先から出す。
+      // 渡す品は、渡す側の手持ちか、渡す側が今いる場所にあるその人の保管先から出す。
       if (
         item?.kind !== "existence" ||
         from !== given.from ||
-        (from !== actor &&
+        (from !== giver &&
           !(
             (await context.relations(from, "has", "in", w.at)).some(
-              (e) => e.role === "use" && e.source === actor,
+              (e) => e.role === "use" && e.source === giver,
             ) &&
-            ((await this.#nearby(context, actor)).has(from) ||
-              (await locationRecords(context, actor)).some((r) =>
+            ((await this.#nearby(context, giver)).has(from) ||
+              (await locationRecords(context, giver)).some((r) =>
                 r.aboutIds.includes(from),
               ))
           ))
       )
         reject(
           "HOLD_CHANGED",
-          "渡す品には、本人の手持ちか、今いる場所にある本人の保管先の品を指定してください",
+          "渡す品には、渡す側の手持ちか、渡す側が今いる場所にあるその人の保管先の品を指定してください",
         );
+      // 払う側が申請するときは、払う品が手持ちにあることを申請時に確かめる。
+      if (
+        peer === giver &&
+        !(await context.paymentStack(
+          actor,
+          payment.seriesId,
+          payment.label,
+          payment.count,
+        ))
+      )
+        reject("EXCHANGE_UNAVAILABLE", "払う品が手持ちに足りません");
       await context.assertMovable(given.item);
       const count = given.count ?? 1;
       if (
@@ -14936,13 +14949,13 @@ export class BotPlay {
         context,
         changes: empty(),
         at: w.at,
-        recipients: [payment.from],
+        recipients: [peer],
         items: [
           {
             itemId: given.item,
             label: item.text,
             count,
-            holding: { fromId: actor, toId: payment.from },
+            holding: { fromId: giver, toId: payment.from },
           },
         ],
         seriesExchange: input.seriesExchange,
@@ -19294,15 +19307,15 @@ export class BotPlay {
           operations.length !== 1 ||
           given?.type !== "move" ||
           given.to !== payment.from ||
-          payment.to !== actor ||
-          payment.from === actor ||
+          payment.from === payment.to ||
+          ![payment.from, payment.to].includes(actor) ||
           deferredUntil ||
           stealth ||
           departAloneOnTimeout
         )
           reject(
             "INPUT_INVALID",
-            "対面交換では、本人が渡す現物と相手から受け取る系列品を一つずつ指定してください",
+            "対面交換では、渡す現物のmoveを一つと、その品を受け取る側が払う代価を一つ指定してください。申請できるのは、渡す側か払う側の本人です",
           );
         seriesExchange = { given, payment };
       }
