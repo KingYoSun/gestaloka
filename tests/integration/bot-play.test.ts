@@ -34357,12 +34357,10 @@ test("単独作業で進まなかった用件は1時間後に再開し、進展�
     "completed",
     "completed",
   ]);
-  // 進展のない手番が2回続いた後に相手へ伝えると、数え直す。
+  // 最初に手番を渡しただけの手番と合わせて、進展のない手番が2回続いた後に相手へ伝えると、数え直す。
   await resume(ids[0]!);
-  for (const note of ["まだ分からない", "まだ分からない"]) {
-    choose(ids[0]!, stay(note));
-    await resume(ids[0]!);
-  }
+  choose(ids[0]!, stay("まだ分からない"));
+  await resume(ids[0]!);
   choose(
     ids[0]!,
     (selected) => ({ ...done("金額を尋ねた")(selected), state: "ready" }),
@@ -34420,6 +34418,67 @@ test("単独作業で進まなかった用件は1時間後に再開し、進展�
   ).toEqual([
     {
       text: "「預かり金を確かめる」は取り消されました。進展のない手番が3回続いたため取り消しました。返事がないまま",
+    },
+  ]);
+});
+
+test("進捗を記帳せずに手番を渡し続けた用件も、進展のない手番が3回続くと取り消す", async () => {
+  const f = await serverNpcScene();
+  const db = isolated.databases.postgres;
+  await f.send(0, { command: "finish" });
+  await finishServerNpc(f);
+  const id = randomUUID();
+  await auth.operations.execute(
+    f.admin.id,
+    id,
+    {
+      operation: "npcs.tasks.put",
+      worldId: f.world,
+      actorId: f.npc,
+      reason: "隔離試験",
+      command: {
+        action: "instruct",
+        purpose: "預かり金を確かめる",
+        completion: "結果が記録される",
+        counterpartId: f.peer,
+      },
+    },
+    { players: access.players },
+  );
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  f.calls.mockImplementation(async (call) =>
+    answer(call, { operation: "pass_turn", args: {} }),
+  );
+  const state = async () =>
+    (await db.query("SELECT state FROM npc_task WHERE id=$1", [id])).rows[0]
+      .state;
+  for (let turn = 0; turn < 3; turn++) {
+    for (let tick = 0; tick < 6; tick++) await access.botPlay.tickNpcs(f.world);
+    if (turn === 2) break;
+    // 1時間後の再開を待たずに、時刻を過ぎた状態にする。
+    expect(await state()).toBe("waiting");
+    await db.query(
+      "UPDATE npc_task SET next_at=now()-interval '1 minute' WHERE id=$1",
+      [id],
+    );
+    await db.query(
+      "UPDATE bot_npc SET work_due=now()-interval '1 minute' WHERE world_id=$1 AND actor_id=$2",
+      [f.world, f.npc],
+    );
+  }
+  expect(await state()).toBe("cancelled");
+  expect(
+    (
+      await db.query(
+        "SELECT text FROM player_notice WHERE world_id=$1 AND actor_id=$2 AND text LIKE '%取り消されました%'",
+        [f.world, f.peer],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      text: expect.stringMatching(
+        /の用件「預かり金を確かめる」は、進展のない手番が3回続いたため取り消されました。/,
+      ),
     },
   ]);
 });

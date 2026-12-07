@@ -691,15 +691,20 @@ export class NpcOrchestrator {
   }
 
   // 進展のない手番が3回続いた用件は取り消して、最後の経過を相手に知らせる（ADR-154）。
-  // 進捗を記帳した操作を新しい順に読み、3手番ぶんに進展がないことを確かめる。
+  // 手番の中の操作を新しい順に読み、3手番ぶんに進展がないことを確かめる。場面の開始は手番に数えない。
   async #abandon(db: Db, scope: NpcScope, id: string, requestId: string) {
     const task = await this.#task(db, scope, id);
-    if (task.recovery || (task.state !== "ready" && task.state !== "waiting"))
+    // 受領・到着・子の用件を待つ用件は、その結果を待っているので取り消さない。
+    if (
+      task.recovery ||
+      (task.state !== "ready" &&
+        (task.state !== "waiting" || task.wait?.kind !== "time"))
+    )
       return;
     const limit = 33;
     const { rows } = await db.query<{ turn: string | null; advanced: boolean }>(
       `SELECT turn,(outcome->>'advanced')::boolean AS advanced FROM npc_task_step
-       WHERE task_id=$1 AND outcome ? 'advanced' ORDER BY at DESC,id DESC LIMIT $2`,
+       WHERE task_id=$1 AND turn IS NOT NULL AND outcome ? 'advanced' ORDER BY at DESC,id DESC LIMIT $2`,
       [id, limit],
     );
     const turns = new Set<string | null>();
@@ -1792,6 +1797,7 @@ export class NpcOrchestrator {
       if (selected.recovery || (work.solo && succeeded && !work.refused))
         await this.#progress(db, selected, "waiting", wait, evidence);
     }
+    const counted = !!affected && (progressed || work.solo);
     if (memory && (memory.source !== "action" || succeeded))
       await this.#remember(
         db,
@@ -1815,19 +1821,15 @@ export class NpcOrchestrator {
         {
           ...evidence,
           succeeded,
-          // 進展の有無は、NPCがこの用件の進捗を記帳した操作にだけ残す。判断に失敗した手番は数えない。
-          ...(progressed && { advanced }),
+          // 進展の有無は、進捗を記帳した用件と、単独の手番で選んだ用件に残す。進捗の記帳がない会話の手番と、判断に失敗した手番は数えない（ADR-154）。
+          ...(counted && { advanced }),
           ...(note !== undefined && { note }),
         },
         // 終了した場面の全記録は、実行記録に残さない。
         { ...result, result: undefined },
       ],
     );
-    if (
-      affected &&
-      progressed &&
-      (command === "end-turn" || command === "finish")
-    )
+    if (affected && counted && (command === "end-turn" || command === "finish"))
       await this.#abandon(db, scope, affected, requestId);
     await NpcOrchestrator.wake(db, scope.world_id, [scope.actor_id]);
   }
