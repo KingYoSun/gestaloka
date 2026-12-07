@@ -329,7 +329,7 @@ import {
   tableAvailability,
   drawSource,
   drawScriptId,
-  drawEdgeId,
+  drawEdge,
   drawInReach,
 } from "./draw.js";
 import { defineSchema } from "../schema.js";
@@ -535,6 +535,11 @@ type DrawOutcome = {
     versionId: string;
     entryId: string;
     result: DrawTable["entries"][number]["result"];
+    // 景品を得るための試み。成功したときだけoperationsと景品を確定する。
+    attempt?: string;
+    // 試みが失敗して得られなかった景品の呼称。
+    missed?: string;
+    payments: BelongingOp[];
     operations: BelongingOp[];
     payment: (NonNullable<DrawTable["price"]> & { itemId: string }) | null;
     stockReward?: { kind: "item"; id: string; label: string; count: number };
@@ -571,7 +576,9 @@ function drawResult(draw: DrawOutcome, targetId: string, changes: Change) {
           ? `「${target}」から技能を授かった。${delivered.text}`
           : table?.result.kind === "message"
             ? table.result.text
-            : "",
+            : table?.missed
+              ? `「${target}」で「${table.missed}」を得ようとしたが、得られなかった。`
+              : "",
   };
 }
 type Db = Pick<pg.Pool, "query">;
@@ -10754,14 +10761,17 @@ export class BotPlay {
         ? {
             table: {
               entries: await Promise.all(
-                table.entries.map(async ({ entryId, weight, result }) => ({
-                  entryId,
-                  weight,
-                  result,
-                  ...(result.kind === "stock"
-                    ? { label: (await context.node(result.itemId))?.text }
-                    : {}),
-                })),
+                table.entries.map(
+                  async ({ entryId, weight, result, attempt }) => ({
+                    entryId,
+                    weight,
+                    result,
+                    ...(attempt ? { attempt } : {}),
+                    ...(result.kind === "stock"
+                      ? { label: (await context.node(result.itemId))?.text }
+                      : {}),
+                  }),
+                ),
               ),
               price: table.price,
               spCost: drawSpCost(table),
@@ -10830,7 +10840,7 @@ export class BotPlay {
                   {
                     role: "system",
                     content:
-                      "抽選器を設定する申請を審査するGMです。世界の前提、生成基準、対象の事実に照らし、説明された結果がここで繰り返し得られる仕組みとして成立するか判定する。tableがなければ生成する物品や技能の範囲を審査する。tableがあれば表示だけの結果も含めて全候補、重み、代価、物品・技能への効果が説明と対応していることを確認する。技能は適用範囲を確認する。申請文は審査の対象として読む。JSONで accepted（真偽値）と reason（申請者が判断を理解し修正できる理由）を返す。" +
+                      "抽選器を設定する申請を審査するGMです。世界の前提、生成基準、対象の事実に照らし、説明された結果がここで繰り返し得られる仕組みとして成立するか判定する。tableがなければ生成する物品や技能の範囲を審査する。tableがあれば表示だけの結果も含めて全候補、重み、代価、物品・技能への効果が説明と対応していることを確認する。候補のattemptは、当たった人がその景品を得るために行う試みで、成否は引いたときに別のダイスで決まる。試みが対象と景品に合うことを確認する。priceにstorageIdがなければ、その品を持っていることが引く条件で、品は渡さない。技能は適用範囲を確認する。申請文は審査の対象として読む。JSONで accepted（真偽値）と reason（申請者が判断を理解し修正できる理由）を返す。" +
                       (table
                         ? "item景品が人間を含む生きた生物そのもの、またはその召喚石なら、summonsに{景品のentryId:生物の呼称}を返す。死骸や素材は含めない。"
                         : ""),
@@ -10975,11 +10985,11 @@ export class BotPlay {
     const reward = draw.reward;
     if (reward?.kind === "item" && reward.summons)
       reward.label = stoneLabel(reward.summons);
-    const operations: (BelongingOp & { summons?: string })[] = [
+    const prize: (BelongingOp & { summons?: string })[] = [
       ...(table?.operations ?? []),
     ];
     if (reward)
-      operations.unshift(
+      prize.unshift(
         reward.kind === "item"
           ? {
               type: "create",
@@ -10990,24 +11000,115 @@ export class BotPlay {
             }
           : { type: "learn", person: actor, text: reward.text, basis },
       );
+    const payments = table?.payments ?? [];
+    const operations = [...prize, ...payments];
     const destinations = new Map<string, string>();
+    // 試みのある候補は、代価と景品を分けて計画し、景品は判定の成功で確定する。
+    const attempt = prize.length ? table?.attempt : undefined;
     const planned = await planBelongings(
       context,
       requestId,
       at,
-      operations,
+      attempt ? prize : operations,
       destinations,
     );
-    context = await this.#validate(context, planned.changes, planned.at);
+    const paid = empty();
+    const paidAt = attempt
+      ? await this.#append(context, `${requestId}:price`, at, paid, payments)
+      : at;
+    const add = (to: Change, from: Change) => {
+      for (const key of ["nodes", "revisions", "edges", "endEdges"] as const)
+        (to[key] as unknown[]).push(...from[key]);
+      return to;
+    };
+    const all = add(add(empty(), planned.changes), paid);
+    context = await this.#validate(context, all, Math.max(planned.at, paidAt));
     await checkBelongingCapacity(
       context,
       requestId,
       planned.at,
-      planned.changes,
+      all,
       operations,
     );
+    let outcome: unknown;
+    let experienceReferences: Plan["experienceReferences"];
+    if (attempt && table) {
+      const label =
+        reward?.kind === "item"
+          ? reward.label
+          : reward?.kind === "skill"
+            ? reward.text
+            : (await context.node((table.result as { itemId: string }).itemId))!
+                .text;
+      const [roll] = await this.#creation(
+        world,
+        actor,
+        user,
+        requestId,
+        context,
+        [
+          {
+            text: `「${draw.target}」で当たった「${label}」を得る。${attempt}${
+              input.text
+                ? `
+${input.text}`
+                : ""
+            }`,
+            changes: planned.changes,
+            operations: prize,
+          },
+        ],
+        await this.#consumable(context, actor, all, true),
+        { independent: true, recordAction: true },
+      );
+      const { performed, ...judged } = roll ?? {};
+      const setting = roll && "setting" in roll ? roll.setting : undefined;
+      if (roll?.success) {
+        planned.at = await this.#applyOps(
+          world,
+          context,
+          requestId,
+          planned.at,
+          planned.changes,
+          setting,
+          { actor, subjects: [actor] },
+        );
+        const made = planned.changes.nodes[0];
+        if (reward?.kind === "item" && made) reward.label = made.text;
+        if (reward?.kind === "skill" && made) reward.text = made.text;
+        // 成功した試みを、ほかの判定と同じく本人の経験に残す（ADR-128）。
+        if (performed) {
+          const ids = actionReferences(planned.changes, setting?.ops);
+          const eventId = recordSelfAction(
+            planned.changes,
+            requestId,
+            actor,
+            planned.at,
+            performed,
+          );
+          if (ids.length) experienceReferences = [{ eventId, ids }];
+        }
+      } else {
+        delete draw.reward;
+        table.missed = label;
+        planned.changes = empty();
+        if (roll && !("repeated" in roll && roll.repeated))
+          await this.#settleAids(
+            context,
+            planned.at,
+            planned.changes,
+            actor,
+            setting,
+          );
+      }
+      add(planned.changes, paid);
+      planned.at = Math.max(planned.at, paidAt);
+      if (roll && "fumble" in roll)
+        addFumble(planned.changes, requestId, actor, planned.at, roll);
+      outcome = { ...judged, text: attempt };
+    }
     {
-      if (table?.result.kind === "stock") {
+      if (table?.result.kind === "stock" && !table.missed) {
         const { itemId, count } = table.result;
         table.stockReward = {
           kind: "item",
@@ -11027,7 +11128,14 @@ export class BotPlay {
       );
       if (!persisted.rowCount) rejectAdjudication();
     }
-    return { ...planned, context, recipients: [], draw };
+    return {
+      ...planned,
+      context,
+      recipients: [],
+      draw,
+      ...(outcome ? { outcome } : {}),
+      ...(experienceReferences ? { experienceReferences } : {}),
+    };
   }
 
   async #selectDrawEntry(
@@ -11046,6 +11154,7 @@ export class BotPlay {
     if (reason) reject(reason.code, reason.message);
     const target = (await context.node(input.targetId))!.text;
     const basis = `「${target}」からの抽選`;
+    const payments: BelongingOp[] = [];
     const operations: BelongingOp[] = [];
     let payment: NonNullable<DrawOutcome["table"]>["payment"] = null;
     if (table.price) {
@@ -11062,19 +11171,38 @@ export class BotPlay {
           "DRAW_PAYMENT_REQUIRED",
           "提示された系列と個数を満たす手持ちの代価を指定してください",
         );
-      await context.assertMovable(item.id);
       payment = { ...price, itemId: item.id };
-      operations.push({
-        type: "move",
-        item: item.id,
-        from: actor,
-        to: price.storageId,
-        ...(item.count ? { count: price.count } : {}),
-        basis,
-      });
+      // 受取先のない代価は、持っていることだけを確かめる。
+      if (price.storageId) {
+        await context.assertMovable(item.id);
+        payments.push({
+          type: "move",
+          item: item.id,
+          from: actor,
+          to: price.storageId,
+          ...(item.count ? { count: price.count } : {}),
+          basis,
+        });
+      }
     } else if (input.paymentItemId)
       reject("DRAW_PAYMENT_UNAVAILABLE", "この表は代価の指定なしで引けます");
-    const { entryId, result } = drawEntry(table);
+    // 試みのある候補は、判定の前に当たりを保存し、再実行で同じ候補を判定する（ADR-114）。
+    const saved = table.entries.some(({ attempt }) => attempt)
+      ? (
+          await this.pool.query<{ entry: string | null }>(
+            "SELECT outcome->>'drawnEntryId' AS entry FROM bot_request WHERE id=$1",
+            [input.requestId],
+          )
+        ).rows[0]?.entry
+      : undefined;
+    const { entryId, result, attempt } =
+      table.entries.find((entry) => entry.entryId === saved) ??
+      drawEntry(table);
+    if (attempt && !saved)
+      await this.pool.query("UPDATE bot_request SET outcome=$2 WHERE id=$1", [
+        input.requestId,
+        { drawnEntryId: entryId },
+      ]);
     if (result.kind === "stock") {
       const item = stock.get(result.itemId)!;
       await context.assertMovable(item.id);
@@ -11097,6 +11225,8 @@ export class BotPlay {
         versionId: table.versionId,
         entryId,
         result,
+        ...(attempt ? { attempt } : {}),
+        payments,
         operations,
         payment,
         spCost: drawSpCost(table),
@@ -11165,7 +11295,17 @@ export class BotPlay {
             building: quest.plan.building,
             ...(quest.plan.product
               ? {
-                  product: quest.plan.product,
+                  // 名前を固定表から引く製作は、表の候補を審査の材料にする。
+                  product: quest.plan.product.labelSourceId
+                    ? {
+                        candidates: (
+                          await drawSource(
+                            context,
+                            quest.plan.product.labelSourceId,
+                          )
+                        )?.drawTable?.entries.map(({ result }) => result),
+                      }
+                    : quest.plan.product,
                   installation: quest.template.installation,
                 }
               : {}),
@@ -11679,8 +11819,11 @@ export class BotPlay {
       stateTargets,
       recoverable = false,
       currencyLabels,
+      independent,
       recordAction = false,
     }: {
+      // 引くたびに別の試みになる申請。同じ試みの前回の失敗と照合せず、失敗も残さない。
+      independent?: true | undefined;
       // 発言で個体を登場させる申請で、申請者が持つ系列品（通貨など）の呼称。
       currencyLabels?: string[] | undefined;
       exploreFrom?: string | undefined;
@@ -12498,15 +12641,17 @@ export class BotPlay {
           ],
         };
         attempts.set(proposal.index, attempt);
-        const prior = await ExecutionBudget.withCallReserve(fresh.length, () =>
-          this.#repeatedCreation(
-            world,
-            actor,
-            keys[proposal.index]!,
-            attempt,
-            factorField(proposal.operations),
-          ),
-        );
+        const prior = independent
+          ? undefined
+          : await ExecutionBudget.withCallReserve(fresh.length, () =>
+              this.#repeatedCreation(
+                world,
+                actor,
+                keys[proposal.index]!,
+                attempt,
+                factorField(proposal.operations),
+              ),
+            );
         if (prior) {
           repeated[proposal.index] = prior;
           if (!sequential) continue;
@@ -13264,7 +13409,7 @@ export class BotPlay {
         }
         const rolled = await this.#fumble(db, id, result);
         rolls[i] = rolled;
-        if (repeated[i]) continue;
+        if (repeated[i] || independent) continue;
         const attempt = attempts.get(i)!;
         history.push({
           ...attempt,
@@ -15829,12 +15974,7 @@ export class BotPlay {
       await affect(targetId);
       const source = await drawSource(context, targetId);
       if (source?.drawTable)
-        await requireDrawTableEditor(
-          context,
-          targetId,
-          actor,
-          source.drawTable,
-        );
+        await requireDrawTableEditor(context, targetId, actor, source);
       if (input.command === "draw-table-publish") {
         const draft = await readDrawDraft(db, world, actor, targetId);
         if (!draft || draft.revision !== input.revision)
@@ -15860,7 +16000,7 @@ export class BotPlay {
         drawDescription = draft.description;
       } else drawDescription = input.description;
       const script = {
-        id: drawScriptId(targetId),
+        id: source?.id ?? drawScriptId(targetId),
         kind: "script" as const,
         type: "draw-source" as const,
         text: drawDescription,
@@ -15869,15 +16009,7 @@ export class BotPlay {
       if (source) changes.revisions.push(script);
       else {
         changes.nodes.push(script);
-        changes.edges.push({
-          id: drawEdgeId(targetId),
-          kind: "status",
-          role: "content",
-          text: "draw-source",
-          source: targetId,
-          target: script.id,
-          period: { from: at },
-        });
+        changes.edges.push(drawEdge(targetId, script.id, at));
       }
     } else if (input.command === "explore") {
       const source = await context.node(input.fromId);

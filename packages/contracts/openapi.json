@@ -10841,6 +10841,7 @@
                         "type": "object",
                         "properties": {
                           "storageId": {
+                            "description": "代価を受け取る保管先。省くと、持っていれば引ける条件になり、品は渡さない",
                             "type": "string",
                             "format": "uuid",
                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -10862,7 +10863,6 @@
                           }
                         },
                         "required": [
-                          "storageId",
                           "paymentSeriesId",
                           "paymentLabel",
                           "count"
@@ -11013,6 +11013,11 @@
                             "additionalProperties": false
                           }
                         ]
+                      },
+                      "attempt": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す"
                       }
                     },
                     "required": [
@@ -11419,13 +11424,23 @@
                             "type": "object",
                             "properties": {
                               "label": {
+                                "description": "完成品の名前。labelSourceId を指定するときは省く",
                                 "type": "string",
                                 "minLength": 1
+                              },
+                              "labelSourceId": {
+                                "description": "完成時に名前を1件引く固定表を持つ対象。自分が管理し、候補が物品だけで代価のない公開済みの表に限る",
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              "drawSourceId": {
+                                "description": "完成品に同じ抽選を付ける元の対象。自分が管理する公開済みの固定表に限る",
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                               }
                             },
-                            "required": [
-                              "label"
-                            ],
                             "additionalProperties": false
                           },
                           "building": {
@@ -15653,6 +15668,7 @@
                         "type": "object",
                         "properties": {
                           "storageId": {
+                            "description": "代価を受け取る保管先。省くと、持っていれば引ける条件になり、品は渡さない",
                             "type": "string",
                             "format": "uuid",
                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -15674,7 +15690,6 @@
                           }
                         },
                         "required": [
-                          "storageId",
                           "paymentSeriesId",
                           "paymentLabel",
                           "count"
@@ -15825,6 +15840,11 @@
                             "additionalProperties": false
                           }
                         ]
+                      },
+                      "attempt": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す"
                       }
                     },
                     "required": [
@@ -16231,13 +16251,23 @@
                             "type": "object",
                             "properties": {
                               "label": {
+                                "description": "完成品の名前。labelSourceId を指定するときは省く",
                                 "type": "string",
                                 "minLength": 1
+                              },
+                              "labelSourceId": {
+                                "description": "完成時に名前を1件引く固定表を持つ対象。自分が管理し、候補が物品だけで代価のない公開済みの表に限る",
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              "drawSourceId": {
+                                "description": "完成品に同じ抽選を付ける元の対象。自分が管理する公開済みの固定表に限る",
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                               }
                             },
-                            "required": [
-                              "label"
-                            ],
                             "additionalProperties": false
                           },
                           "building": {
@@ -19493,6 +19523,11 @@
                                                           "additionalProperties": false
                                                         }
                                                       ]
+                                                    },
+                                                    "attempt": {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す"
                                                     }
                                                   },
                                                   "required": [
@@ -19516,6 +19551,7 @@
                                                 "type": "object",
                                                 "properties": {
                                                   "storageId": {
+                                                    "description": "代価を受け取る保管先。省くと、持っていれば引ける条件になり、品は渡さない",
                                                     "type": "string",
                                                     "format": "uuid",
                                                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -19537,7 +19573,6 @@
                                                   }
                                                 },
                                                 "required": [
-                                                  "storageId",
                                                   "paymentSeriesId",
                                                   "paymentLabel",
                                                   "count"
@@ -20482,6 +20517,11 @@
                                                           "additionalProperties": false
                                                         }
                                                       ]
+                                                    },
+                                                    "attempt": {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す"
                                                     }
                                                   },
                                                   "required": [
@@ -20505,6 +20545,7 @@
                                                 "type": "object",
                                                 "properties": {
                                                   "storageId": {
+                                                    "description": "代価を受け取る保管先。省くと、持っていれば引ける条件になり、品は渡さない",
                                                     "type": "string",
                                                     "format": "uuid",
                                                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -20526,7 +20567,6 @@
                                                   }
                                                 },
                                                 "required": [
-                                                  "storageId",
                                                   "paymentSeriesId",
                                                   "paymentLabel",
                                                   "count"
@@ -29089,6 +29129,11 @@
                                                         "additionalProperties": false
                                                       }
                                                     ]
+                                                  },
+                                                  "attempt": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す"
                                                   }
                                                 },
                                                 "required": [
@@ -29112,6 +29157,7 @@
                                               "type": "object",
                                               "properties": {
                                                 "storageId": {
+                                                  "description": "代価を受け取る保管先。省くと、持っていれば引ける条件になり、品は渡さない",
                                                   "type": "string",
                                                   "format": "uuid",
                                                   "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -29133,7 +29179,6 @@
                                                 }
                                               },
                                               "required": [
-                                                "storageId",
                                                 "paymentSeriesId",
                                                 "paymentLabel",
                                                 "count"
@@ -30078,6 +30123,11 @@
                                                         "additionalProperties": false
                                                       }
                                                     ]
+                                                  },
+                                                  "attempt": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す"
                                                   }
                                                 },
                                                 "required": [
@@ -30101,6 +30151,7 @@
                                               "type": "object",
                                               "properties": {
                                                 "storageId": {
+                                                  "description": "代価を受け取る保管先。省くと、持っていれば引ける条件になり、品は渡さない",
                                                   "type": "string",
                                                   "format": "uuid",
                                                   "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -30122,7 +30173,6 @@
                                                 }
                                               },
                                               "required": [
-                                                "storageId",
                                                 "paymentSeriesId",
                                                 "paymentLabel",
                                                 "count"

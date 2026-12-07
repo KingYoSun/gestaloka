@@ -17,15 +17,27 @@ export const DrawTableResult = z.discriminatedUnion("kind", [
 ]);
 const DrawPrice = z
   .object({
-    storageId: id,
+    storageId: id
+      .optional()
+      .describe(
+        "代価を受け取る保管先。省くと、持っていれば引ける条件になり、品は渡さない",
+      ),
     paymentSeriesId: id,
     paymentLabel: text,
     count,
   })
   .strict();
 const DrawWeight = count;
+const attempt = text.describe(
+  "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す",
+);
 const DrawEntry = z
-  .object({ entryId: id, weight: DrawWeight, result: DrawTableResult })
+  .object({
+    entryId: id,
+    weight: DrawWeight,
+    result: DrawTableResult,
+    attempt: attempt.optional(),
+  })
   .strict();
 export const drawTableLimit = 32;
 export const DrawTable = z
@@ -75,6 +87,7 @@ export const DrawTableActions = [
       entryId: id.optional(),
       weight: DrawWeight.optional(),
       result: DrawTableResult,
+      attempt: attempt.optional(),
     })
     .strict(),
   z

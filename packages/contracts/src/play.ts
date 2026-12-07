@@ -520,7 +520,28 @@ export const BlueprintProposal = z
     placeId: id,
     keeperId: id,
     description: text,
-    product: z.object({ label: text }).strict().optional(),
+    product: z
+      .object({
+        label: text
+          .optional()
+          .describe("完成品の名前。labelSourceId を指定するときは省く"),
+        labelSourceId: id
+          .optional()
+          .describe(
+            "完成時に名前を1件引く固定表を持つ対象。自分が管理し、候補が物品だけで代価のない公開済みの表に限る",
+          ),
+        drawSourceId: id
+          .optional()
+          .describe(
+            "完成品に同じ抽選を付ける元の対象。自分が管理する公開済みの固定表に限る",
+          ),
+      })
+      .strict()
+      .refine(
+        (product) => !product.label !== !product.labelSourceId,
+        "完成品の名前か、名前を引く固定表のどちらか一方を指定してください",
+      )
+      .optional(),
     building: z
       .object({
         label: text,
