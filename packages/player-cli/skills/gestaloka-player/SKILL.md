@@ -33,7 +33,7 @@ CLIが出力する期限や記録の時刻は、実行環境の現地時刻で�
 
 `status`で本人の人物IDと現在の手番を確かめる。本人からプレイを始める場合、セッションがなければ`start`する。自分の手番では`search --kind self`・`surroundings`・`history`・`subject --target <ID>`から必要な素材を個別に選ぶ。用途別の引数を使い、生のグラフクエリを組み立てない。`self`の`material.belongings`で、本人が手に持つ物（`items`）、利用できる保管先とその中身（`storages`）、技能（`skills`）を読める。個数のある物品には`count`が付く。`surroundings`の`subjects[].held`で、同じ場所にいる相手が手にしている物の名前とIDを読める。保管先の中身と技能は含まない。`subject`で調べられるのは、本人、同じ場所にいる相手や物、持ち物、見たことのある対象、いまいる場所の記録が参照している対象。離れた場所や人物を調べるには、いまいる場所の記録を開く。目的の場所や人物が`about`にあれば、そのIDを`search --kind subject --target <ID>`に指定する。未記録・未観測を不存在と解釈しない。
 
-既知の情報は `search` で読み返す。未知の情報は `observe --target <対象ID> --text <調べ方と知りたいこと>` でその場から確かめる。観察はダイスで判定して結果を記録し、SPは使わない。周囲の出現は `observe --kind surroundings`、隠れている人物の捜索は `observe --kind seek` で確かめる。
+既知の情報は `search` で読み返す。未知の情報は `observe --target <対象ID> --text <調べ方と知りたいこと>` でその場から確かめる。観察はダイスで判定して結果を記録し、SPは使わない。結果は同席者全員に届く。観察で分かった物を使うには、`generate` で取り出しを申請する。周囲の出現は `observe --kind surroundings`、隠れている人物の捜索は `observe --kind seek` で確かめる。
 
 次にどこへ行けるかは、`surroundings`の`material.routes`で読む。現在地と行き来の記述で結ばれた場所の名前（`label`）とIDが並ぶ。気になる場所は`search --kind subject --target <ID>`で調べ、`apply` の `direct.operations` に入れた `locate`で移動する。通行条件がある区間では、その条件を満たす必要がある。一覧に載っていない場所へも、検索結果で受け取ったIDなら移動を申請できる。
 

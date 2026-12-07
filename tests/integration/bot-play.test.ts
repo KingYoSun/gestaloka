@@ -237,6 +237,67 @@ test("観察で提示した結果を共有グラフから読み、後の申請�
   expect(f.calls).toHaveBeenCalledTimes(1);
 });
 
+test("観察の結果をセッションの同席者全員に提示し、受け取った全員の経験に残す", async () => {
+  const f = await fixture();
+  const [observer, companion, stranger] = f.actors as [string, string, string];
+  await f.send(1, { command: "contact", targetId: observer });
+  await giveTurn(f, 0);
+  const finding = "棚の小箱の中に、頭に十字の溝がある銀色のねじが2本ある。";
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...sure,
+      observation: finding,
+      learningFactors: [{ ref: "action", impact: "helped" }],
+    }),
+  );
+  const requestId = randomUUID();
+  const result = await f.send(0, {
+    command: "observe",
+    requestId,
+    dependencies: [],
+    targetId: f.place,
+    text: "棚の小箱を開けて中を見る",
+  });
+  const id = derivedId(`${requestId}:observation`);
+  expect(result).toMatchObject({
+    action: { message: expect.stringContaining("generate で取り出し") },
+    resultAudience: {
+      pendingFor: [expect.objectContaining({ actorId: companion })],
+    },
+  });
+  const context = f.store.context(f.graph);
+  const found = async (actor: string) =>
+    (
+      await context.relevantExperiences(
+        actor,
+        Number.MAX_SAFE_INTEGER,
+        "小箱から銀色のねじを取り出す",
+      )
+    ).map((hit) => hit.id);
+  for (const reader of [observer, companion]) {
+    expect(
+      await context.history(reader, "happen", "out", Number.MAX_SAFE_INTEGER),
+    ).toContainEqual(
+      expect.objectContaining({ target: id, text: "action-experience" }),
+    );
+    expect(await found(reader)).toContain(id);
+  }
+  expect(await found(stranger)).not.toContain(id);
+  const record = (i: number) =>
+    f.send(i, {
+      command: "apply",
+      requestId: randomUUID(),
+      expectedSp: 0,
+      dependencies: [],
+      action: { type: "record-observation", observationId: id },
+    });
+  await expect(record(2)).rejects.toMatchObject({
+    code: "OBSERVATION_NOT_AVAILABLE",
+  });
+  await giveTurn(f, 1);
+  expect((await record(1)).spentSp).toBe(0);
+});
+
 test("現在地が持つ物と、道でつながる隣の場所だけをその場から観察できる", async () => {
   const f = await fixture();
   const [hearth, shed, cellar, commitId] = Array.from({ length: 4 }, () =>
@@ -23072,7 +23133,7 @@ describe("現場材料", () => {
     });
     const { message } = result.action as { message: string };
     expect(message.split("\n")[2]).toMatch(
-      /search --kind self.*search --kind surroundings.*他人の保管先・店の在庫.*持ち主から受け取り.*まだどこにもない物.*command に apply.*action\.type に generate.*action\.plans\[\]\.operation\.type に create.*「船体」には同名の候補が複数.*IDをmaterialsに指定/,
+      /search --kind self.*search --kind surroundings.*他人の保管先・店の在庫.*持ち主から受け取り.*観察や会話で分かっただけの物と、まだどこにもない物.*どこから取り出すか.*command に apply.*action\.type に generate.*action\.plans\[\]\.operation\.type に create.*「船体」には同名の候補が複数.*IDをmaterialsに指定/,
     );
     expect(message.split("\n")).toEqual([
       expect.stringContaining("「交易船」を新しく作りました"),

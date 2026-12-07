@@ -175,7 +175,7 @@ const commands = {
   ],
   observe: [
     "--target <対象ID> --text <調べ方と知りたいこと> [--observer <同席者ID>] | --kind <surroundings|self|subject|seek> [--target <ID>]",
-    "未知の情報を、その場で観察して確かめる。対象と調べ方を指定するとダイスで判定する。--kind surroundings、self、subject では該当する出現条件を確認し、seek では今いる場所に隠れている相手を捜索する。0 SP。既知の情報はsearchで読む。別の同席者への観察依頼には本人の承認が必要。",
+    "未知の情報を、その場で観察して確かめる。対象と調べ方を指定するとダイスで判定する。--kind surroundings、self、subject では該当する出現条件を確認し、seek では今いる場所に隠れている相手を捜索する。0 SP。結果は同席者全員に届き、全員の経験に残る。観察で分かった物を使うにはapplyのgenerateで取り出しを申請する。既知の情報はsearchで読む。別の同席者への観察依頼には本人の承認が必要。",
     "observe --target @12ab34cd --text '窓の外を見て、新しい足跡があるか確かめる'",
   ],
   "draw-configure": [
