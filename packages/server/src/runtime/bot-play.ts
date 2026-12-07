@@ -13178,14 +13178,20 @@ export class BotPlay {
           [context.worldId, world],
         );
         const known = new Set([...touching, ...referenced]);
-        const persons = (
-          await context.named(
-            rows.map((r) => r.actor_id).filter((id) => !known.has(id)),
-            [...named, ...labels],
-          )
-        ).filter(
+        const texts = await context.named(
+          rows.map((r) => r.actor_id).filter((id) => !known.has(id)),
+          [...named, ...labels],
+        );
+        // 呼称に名前を含む人物が2人以上なら、名前は誰とも決まらないので止めない。完全一致は止める。
+        const persons = texts.filter(
           (text) =>
-            labels.includes(text) || named.some((name) => text.includes(name)),
+            labels.includes(text) ||
+            named.some(
+              (name) =>
+                text === name ||
+                (text.includes(name) &&
+                  texts.filter((t) => t.includes(name)).length === 1),
+            ),
         );
         if (persons.length)
           reject(
