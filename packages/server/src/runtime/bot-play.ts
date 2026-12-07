@@ -12497,7 +12497,7 @@ ${input.text}`
           ...changes.edges.flatMap((e) => [e.source, e.target]),
         ]),
       ];
-      const ending = endStateTargets?.[0] ?? (compact ? actor : undefined);
+      const ending = compact ? actor : undefined;
       const participants = [...new Set([actor, ...learners])];
       const judgment =
         !explore && !ending
@@ -12544,10 +12544,6 @@ ${input.text}`
                   const edge = (await context.edge(relationId))!;
                   return {
                     relationId,
-                    // 複数人の状態を終える申請では、誰の状態かを示す。
-                    ...((endStateTargets?.length ?? 0) > 1 && {
-                      targetId: edge.source,
-                    }),
                     since: edge.period.from,
                     text: (await context.node(edge.target))!.text,
                   };
@@ -13150,7 +13146,9 @@ ${input.text}`
             {
               role: "system",
               content: endStateTargets
-                ? "指定された状態を終了する申請の成否を判定する。statesは成功時にすべて終了する。selfがtrueなら申請者本人が対象。申請文（text）、終了対象の状態、本人の補助候補supportingStates、世界の前提（premise）と基準から判断し、{successThrough:整数,thresholdBasis:根拠の一文,ops?:[]}をJSONで返す。世界の基準: " +
+                ? "指定された状態を終了する申請の成否を判定する。changes.endEdgesの関係は成功時にすべて終了する。その本文は、nodesのstatesでrelationIdが同じもの。申請文（text）、確定した材料（nodes）、世界の前提（premise）と基準から判断し、{successThrough:整数,thresholdBasis:根拠の一文,ops?:[]}をJSONで返す。" +
+                  diceStatePrompt +
+                  "世界の基準: " +
                   criteria
                 : observe
                   ? observationPrompt + "世界の基準: " + criteria
@@ -13230,89 +13228,74 @@ ${input.text}`
               [diceStoragePlace]: group.filtered ? undefined : storagePlace,
               ...(group.filtered ? { [diceJudgmentMaterials]: true } : {}),
               content: JSON.stringify(
-                endStateTargets
+                compact
                   ? {
-                      premise,
-                      ...referencesInput(0),
-                      targetId:
-                        endStateTargets.length > 1
-                          ? endStateTargets
-                          : endStateTargets[0],
-                      self: endStateTargets.includes(actor),
+                      actor,
                       text: fresh[0]!.text,
+                      allowApply: true,
+                      ...referencesInput(0),
                       states: nodes[0]!.states,
                       ...(supportingStates.length && { supportingStates }),
+                      confirmed,
                     }
-                  : compact
-                    ? {
-                        actor,
-                        text: fresh[0]!.text,
-                        allowApply: true,
-                        ...referencesInput(0),
-                        states: nodes[0]!.states,
-                        ...(supportingStates.length && { supportingStates }),
-                        confirmed,
-                      }
-                    : {
-                        premise,
-                        actor,
-                        ...(observe && {
-                          observerId: observe.observerId ?? actor,
-                          targetId: observe.targetId,
-                          present: observe.present,
-                          presentMore: observe.presentMore,
-                          conversation: observe.conversation,
-                        }),
-                        ...(stateTargets && {
-                          stateTarget:
-                            stateTargets.length > 1
-                              ? stateTargets
-                              : stateTargets[0],
-                        }),
-                        ...(batch
-                          ? {
-                              proposals: selectedMaterial.map(
-                                (p, position) => ({
-                                  ...p,
-                                  ...referencesInput(position),
-                                }),
-                              ),
-                            }
-                          : { ...selectedMaterial[0], ...referencesInput(0) }),
-                        nodes: selectedNodes,
-                        ...(selectedLearners.length
-                          ? {
-                              skillCriteria: policy.skill,
-                              recentAttempts: recentAttempts(
-                                selectedLearners,
-                                confirmedRequests,
-                              ),
-                            }
-                          : {}),
-                        ...(confirmed ? { confirmed } : {}),
-                        ...(directConsumable.length
-                          ? { consumable: directConsumable }
-                          : {}),
-                        ...(needs.length &&
-                        selectedMaterial.some((p) => p.itemGeneration)
-                          ? {
-                              needs: needs.map(({ id, label, turns }) => ({
-                                id,
-                                label,
-                                turns,
-                              })),
-                            }
-                          : {}),
-                        ...(waitMinutes ? { waitMinutes } : {}),
-                        ...(currencyLabels ? { currencyLabels } : {}),
-                        ...geography,
-                        ...(explore
-                          ? {
-                              placeId: fresh[0]!.changes.nodes[0]!.id,
-                              routeId: derivedId(`${requestId}:route`),
-                            }
-                          : {}),
-                      },
+                  : {
+                      premise,
+                      actor,
+                      ...(observe && {
+                        observerId: observe.observerId ?? actor,
+                        targetId: observe.targetId,
+                        present: observe.present,
+                        presentMore: observe.presentMore,
+                        conversation: observe.conversation,
+                      }),
+                      ...(stateTargets && {
+                        stateTarget:
+                          stateTargets.length > 1
+                            ? stateTargets
+                            : stateTargets[0],
+                      }),
+                      ...(batch
+                        ? {
+                            proposals: selectedMaterial.map((p, position) => ({
+                              ...p,
+                              ...referencesInput(position),
+                            })),
+                          }
+                        : { ...selectedMaterial[0], ...referencesInput(0) }),
+                      nodes: selectedNodes,
+                      ...(selectedLearners.length
+                        ? {
+                            skillCriteria: policy.skill,
+                            recentAttempts: recentAttempts(
+                              selectedLearners,
+                              confirmedRequests,
+                            ),
+                          }
+                        : {}),
+                      ...(confirmed ? { confirmed } : {}),
+                      ...(directConsumable.length
+                        ? { consumable: directConsumable }
+                        : {}),
+                      ...(needs.length &&
+                      selectedMaterial.some((p) => p.itemGeneration)
+                        ? {
+                            needs: needs.map(({ id, label, turns }) => ({
+                              id,
+                              label,
+                              turns,
+                            })),
+                          }
+                        : {}),
+                      ...(waitMinutes ? { waitMinutes } : {}),
+                      ...(currencyLabels ? { currencyLabels } : {}),
+                      ...geography,
+                      ...(explore
+                        ? {
+                            placeId: fresh[0]!.changes.nodes[0]!.id,
+                            routeId: derivedId(`${requestId}:route`),
+                          }
+                        : {}),
+                    },
               ),
             },
           ],

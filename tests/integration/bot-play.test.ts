@@ -1251,14 +1251,18 @@ test("1回の申請で複数人の状態を終え、却下した人の状態は�
   f.calls.mockClear();
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-creation-dice");
-    expect(JSON.parse(messages[1]!.content)).toMatchObject({
-      targetId: targets,
-      self: false,
-      states: wounds.map((relationId, i) => ({
-        relationId,
-        targetId: targets[i],
-      })),
-    });
+    // 終える状態は、それぞれの人物の資料に関係IDつきで入る。
+    const input = JSON.parse(messages[1]!.content);
+    expect(input).toMatchObject({ changes: { endEdges: wounds } });
+    for (const [i, target] of targets.entries())
+      expect(input.nodes).toContainEqual(
+        expect.objectContaining({
+          node: expect.objectContaining({ id: target }),
+          states: expect.arrayContaining([
+            expect.objectContaining({ relationId: wounds[i] }),
+          ]),
+        }),
+      );
     return answer(id, sure);
   });
   const request = {
@@ -14190,26 +14194,36 @@ test("CLIで複数の短縮IDを指定すると、その状態だけを新しい
     f.calls.mockImplementationOnce(async (id, role, messages) => {
       expect(role).toBe("world-creation-dice");
       expect(messages[0]!.content).toContain("JSON");
-      expect(JSON.parse(messages[1]!.content)).toEqual({
+      // 状態を終える判定にも、ほかの判定と同じく本人の技能と持ち物が届く。
+      const input = JSON.parse(messages[1]!.content);
+      expect(input).toMatchObject({
         premise,
-        learningReferences: [
-          "action",
-          ...changes.edges.map((edge) => `state:${edge.id}`),
-        ],
-        targetId: actor,
-        self: true,
+        actor,
         text: `${request.action.text}\n${request.action.description}`,
-        supportingStates: [{ relationId: changes.edges[2]!.id, text: kept }],
-        states: ended.map((text, i) => ({
-          relationId: changes.edges[i]!.id,
-          since: changes.edges[i]!.period.from,
-          text,
-        })),
+        changes: { endEdges: changes.edges.slice(0, 2).map(({ id }) => id) },
       });
+      expect(input.learningReferences).toEqual(
+        expect.arrayContaining([
+          "action",
+          ...changes.edges.map(({ target }) => `state:${target}`),
+        ]),
+      );
+      const self = input.nodes.find(
+        (fact: { node: { id: string } }) => fact.node.id === actor,
+      );
+      expect(self.states).toEqual(
+        expect.arrayContaining(
+          changes.edges.map(({ id }) =>
+            expect.objectContaining({ relationId: id }),
+          ),
+        ),
+      );
+      expect(JSON.stringify(self.belongings)).toContain("布を継ぐ");
+      expect(JSON.stringify(self.belongings)).toContain("手持ちの針");
       return answer(id, {
         ...sure,
         learningFactors: [
-          { ref: `state:${changes.edges[0]!.id}`, impact: "helped" },
+          { ref: `state:${changes.edges[0]!.target}`, impact: "helped" },
         ],
         endEdges: [changes.edges[0]!.id, changes.edges[2]!.id],
       });
@@ -14276,12 +14290,22 @@ test("現在地の現行状態は説明なしで終了でき、異なる対象�
   expect(f.calls).not.toHaveBeenCalled();
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-creation-dice");
-    expect(JSON.parse(messages[1]!.content)).toMatchObject({
-      targetId: f.place,
-      self: false,
+    const input = JSON.parse(messages[1]!.content);
+    expect(input).toMatchObject({
       text: "掲示を外す",
-      states: [{ relationId: current, text: "広場に掲示がある", since: 0 }],
+      changes: { endEdges: [current] },
     });
+    expect(input.nodes).toContainEqual(
+      expect.objectContaining({
+        node: expect.objectContaining({ id: f.place }),
+        states: expect.arrayContaining([
+          expect.objectContaining({
+            relationId: current,
+            node: expect.objectContaining({ text: "広場に掲示がある" }),
+          }),
+        ]),
+      }),
+    );
     return answer(id, sure);
   });
   const result = await apply([current!], requestId);
