@@ -22914,7 +22914,7 @@ describe("現場材料", () => {
     });
     expect(result.action).toMatchObject({
       message: expect.stringMatching(
-        /どの材料を使うのか読み取れません.*申請文に明記.*物品のIDをmaterialsに指定/,
+        /どの材料を使うのか読み取れません.*申請文に明記.*物品のIDをmaterialsに指定.*買う・仕入れる申請では、代価として払う品を申請文に書き、その物品のIDと個数をmaterialsに指定/,
       ),
     });
   });
@@ -30295,9 +30295,20 @@ test("サーバーNPCは実物を観察の申請で確かめ、同じ手番で�
 
 test("サーバーNPCは渡すと約束した自分の品を物品生成の判定で手元に用意し、同じ手番で続きを選ぶ", async () => {
   const f = await serverNpcScene();
+  const coin = (
+    await f.apply([
+      { type: "create", holder: f.npc, label: "銅貨", count: 3, basis: "売上" },
+    ])
+  ).changes.nodes[0]!.id;
   const inputs: string[] = [];
   f.calls.mockImplementation(async (id, role, messages) => {
-    if (role !== "world-server-npc") return answer(id, sure);
+    if (role !== "world-server-npc")
+      return answer(id, {
+        ...sure,
+        ...(role === "world-creation-dice" && {
+          requiredMaterials: [{ id: coin, count: 2 }],
+        }),
+      });
     inputs.push(String(messages[1]!.content));
     return answer(
       id,
@@ -30307,7 +30318,9 @@ test("サーバーNPCは渡すと約束した自分の品を物品生成の判�
             args: {
               itemLabel: "前掛け",
               count: 2,
-              method: "屋台の棚に畳んである前掛けを取ってくる",
+              method: "市で前掛けを銅貨2枚で買ってくる",
+              // 買って手に入れる品には、払う品を材料として渡す（ADR-158）。
+              materials: [{ id: coin, count: 2 }],
             },
           }
         : { operation: "pass_turn", args: {} },
@@ -30321,9 +30334,11 @@ test("サーバーNPCは渡すと約束した自分の品を物品生成の判�
     thisTurn: true,
     input: { action: { type: "generate" } },
   });
-  expect(
-    (await readBelongings(f.store.context(f.graph), f.npc)).items,
-  ).toContainEqual(expect.objectContaining({ label: "前掛け", count: 2 }));
+  const { items } = await readBelongings(f.store.context(f.graph), f.npc);
+  expect(items).toContainEqual(
+    expect.objectContaining({ label: "前掛け", count: 2 }),
+  );
+  expect(items).toContainEqual(expect.objectContaining({ id: coin, count: 1 }));
 });
 
 async function reportMemory(world: string, npc: string, peer: string) {
@@ -34922,13 +34937,15 @@ test.each([
       await giveTurn(f, 1);
     };
     let shown = "";
+    let operations: string[] = [];
     const choose = (operation: string, args: object = {}) =>
       f.calls.mockImplementationOnce(async (id, role, messages) => {
         expect(role).toBe("world-server-npc");
         const data = JSON.parse(String(messages[1]!.content));
-        expect(
-          data.availableOperations.map((o: { name: string }) => o.name),
-        ).toContain(operation);
+        operations = data.availableOperations.map(
+          (o: { name: string }) => o.name,
+        );
+        expect(operations).toContain(operation);
         shown = JSON.stringify(
           data.availableOperations.find(
             (o: { name: string }) => o.name === operation,
@@ -35083,6 +35100,8 @@ test.each([
       });
     });
     await tick();
+    // 注文主が去った後も、未用意の注文があれば、材料にする自分の品を先に用意できる（ADR-158）。
+    expect(operations).toContain("bring_own_item");
     const shelf = async () =>
       (await readBelongings(f.store.context(f.graph), f.npc)).storages[0]!
         .items;
@@ -35153,6 +35172,8 @@ test.each([
     if (full && !late) {
       // 注文主がその場にいなくても、仕上がった品を後で受け取れる受領依頼として差し出す（ADR-154）。
       await handoff(false);
+      // 同席者がおらず、未用意の注文もない手番には、自分の品の用意を示さない（ADR-158）。
+      expect(operations).not.toContain("bring_own_item");
       // 系列の品を持たない売り手には、代価を添える欄を示さない。
       expect(shown).not.toContain("payment");
       // 注文主が受け取りを断った注文は取り消して知らせ、送り直さない（ADR-154）。

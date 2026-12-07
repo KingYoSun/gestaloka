@@ -111,7 +111,7 @@ export function unrolledReasons(outcome: unknown): string[] {
     return [
       labels?.length
         ? `${proposal}は振っていません。材料「${labels.join("」「")}」に使う物品を特定できません。使う物品のIDをmaterialsに指定するか、その材料を使う工程を申請文から外してください。`
-        : `${proposal}は振っていません。申請文からどの材料を使うのか読み取れません。使う材料を申請文に明記し、その物品のIDをmaterialsに指定してください。`,
+        : `${proposal}は振っていません。申請文からどの材料を使うのか読み取れません。使う材料を申請文に明記し、その物品のIDをmaterialsに指定してください。買う・仕入れる申請では、代価として払う品を申請文に書き、その物品のIDと個数をmaterialsに指定してください。`,
     ];
   }
   const shortages = z
