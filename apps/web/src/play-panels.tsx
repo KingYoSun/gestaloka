@@ -459,9 +459,11 @@ function SkillList({
       body: { requestId: crypto.randomUUID(), ...body },
     });
   const runs: Skill[][] = [];
-  for (const skill of skills)
-    if (runs.at(-1)?.[0]?.group === skill.group) runs.at(-1)!.push(skill);
+  for (const skill of skills) {
+    const last = runs.at(-1);
+    if (last && last[0]!.group === skill.group) last.push(skill);
     else runs.push([skill]);
+  }
   const move = (run: number, index: number, step: number) => {
     const next = runs.map((row) => [...row]);
     const row = next[run]!;

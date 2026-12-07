@@ -1067,9 +1067,9 @@ test("技能は種類ごとの見出しで並び、種類の端から動かす�
     items: [],
     storages: [],
     skills: [
+      { id: scene, text: "火を起こす" },
       { id: peer, text: "星位を測る", group: "旅" },
       { id: user, text: "潮流を読む", group: "旅" },
-      { id: scene, text: "火を起こす" },
     ],
   };
   const arranged: unknown[] = [];
@@ -1090,20 +1090,20 @@ test("技能は種類ごとの見出しで並び、種類の端から動かす�
   const headings = await within(player).findAllByRole("heading", {
     level: 3,
   });
-  expect(headings.map((h) => h.textContent)).toEqual(["旅", "種類なし"]);
+  expect(headings.map((h) => h.textContent)).toEqual(["種類なし", "旅"]);
   // 種類の中では1件ずつ、種類の端から先へは種類ごと動く。
   const down = within(player).getAllByRole("button", { name: "下へ" });
   fireEvent.click(down[0]!);
   await waitFor(() => expect(arranged).toHaveLength(1));
   fireEvent.click(down[1]!);
   await waitFor(() => expect(arranged).toHaveLength(2));
-  const group = within(player).getAllByLabelText("種類")[2]!;
+  const group = within(player).getAllByLabelText("種類")[0]!;
   fireEvent.change(group, { target: { value: "旅" } });
   fireEvent.blur(group);
   await waitFor(() => expect(arranged).toHaveLength(3));
   expect(arranged).toEqual([
-    { requestId: expect.any(String), order: [user, peer, scene] },
-    { requestId: expect.any(String), order: [scene, peer, user] },
+    { requestId: expect.any(String), order: [peer, user, scene] },
+    { requestId: expect.any(String), order: [scene, user, peer] },
     { requestId: expect.any(String), targetId: scene, group: "旅" },
   ]);
 });
