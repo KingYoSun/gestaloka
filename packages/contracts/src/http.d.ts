@@ -6386,6 +6386,8 @@ export interface paths {
                             /** Format: uuid */
                             sessionId?: string;
                             turn?: number;
+                            /** @description 同じやり取りの繰り返しが続き、場が進んでいないときの案内 */
+                            stalled?: string;
                             /** Format: uuid */
                             applicationId?: string;
                             /** Format: date-time */
@@ -6530,6 +6532,8 @@ export interface paths {
                             /** Format: uuid */
                             sessionId?: string;
                             turn?: number;
+                            /** @description 同じやり取りの繰り返しが続き、場が進んでいないときの案内 */
+                            stalled?: string;
                             /** Format: uuid */
                             applicationId?: string;
                             /** Format: date-time */
