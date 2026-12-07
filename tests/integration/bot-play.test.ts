@@ -31785,6 +31785,99 @@ test.each([
   } else expect(wallet).toBeUndefined();
 });
 
+test("買い手からも、相手の品と自分の系列品の交換を申請できる（ADR-157）", async () => {
+  const f = await fixture(2);
+  const [buyer, seller] = f.actors as [string, string];
+  const goods = randomUUID(),
+    coins = randomUUID(),
+    seriesId = randomUUID();
+  const setup = randomUUID();
+  const context = () => f.store.context(f.graph);
+  await f.store.commit(await f.store.claim(f.graph, setup), context(), {
+    commitId: setup,
+    at: 0,
+    changes: {
+      nodes: [
+        { id: goods, kind: "existence", text: "青菜の籠" },
+        { id: coins, kind: "existence", text: "銅貨", count: 10, seriesId },
+      ],
+      edges: [
+        [seller, goods],
+        [buyer, coins],
+      ].map(([source, target]) => ({
+        id: randomUUID(),
+        kind: "has",
+        source: source!,
+        target: target!,
+        period: { from: 0 },
+      })),
+      revisions: [],
+      endEdges: [],
+    },
+    management: {
+      editorId: f.admin.id,
+      reason: "交換用の所持品を用意",
+      requestHash: "c".repeat(64),
+    },
+  });
+  await f.send(0, { command: "contact", targetId: seller });
+  await giveTurn(f, 0);
+  const move = {
+    type: "move",
+    item: goods,
+    from: seller,
+    to: buyer,
+    basis: "青菜の籠を買う",
+  };
+  const buy = (count: number, operations = [move]) => ({
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 0,
+    dependencies: [],
+    action: {
+      type: "direct",
+      text: "青菜の籠を銅貨で買いたい",
+      operations,
+      payment: {
+        seriesId,
+        label: "銅貨",
+        from: buyer,
+        to: seller,
+        count,
+        basis: "青菜の籠の代金",
+      },
+    },
+  });
+  // 払う品が足りない申請と、品を二つ並べた申請は受け付けない。
+  await expect(f.send(0, buy(11))).rejects.toMatchObject({
+    code: "EXCHANGE_UNAVAILABLE",
+  });
+  await expect(f.send(0, buy(4, [move, move]))).rejects.toMatchObject({
+    code: "INPUT_INVALID",
+  });
+  const input = buy(4);
+  expect(await f.send(0, input)).toMatchObject({
+    state: "receiving",
+    applicationId: input.requestId,
+  });
+  expect((await f.status(1)).receiving?.preview).toEqual([
+    expect.stringContaining("銅貨 × 4"),
+    expect.stringContaining("青菜の籠"),
+  ]);
+  // 売り手が承認すると、品と代価が同時に移る。
+  await f.send(1, {
+    command: "receive",
+    applicationId: input.requestId,
+    accept: true,
+  });
+  expect((await context().holding(goods))?.source).toBe(buyer);
+  const held = async (actor: string) =>
+    (await readBelongings(context(), actor)).items.find(
+      (item) => item.seriesId === seriesId,
+    )?.count;
+  expect([await held(buyer), await held(seller)]).toEqual([6, 4]);
+});
+
 const tradeCases = [
   { controller: "server", series: true },
   { controller: "server", series: false },
