@@ -1,6 +1,6 @@
 # ADR-068 物・保管先・技能・状態を読める相手を、本人が決める
 
-状態: 採用。2026年11月21日のユーザー判断を記録する。同行NPCの持ち主の読取りは、[ADR-153](ADR-153-companion-owner-reads-npc.md)で改めた。
+状態: 採用。2026年11月21日のユーザー判断を記録する。同行NPCの持ち主の読取りは、[ADR-153](ADR-153-companion-owner-reads-npc.md)で改めた。技能の一覧の並びと種類は、[ADR-167](ADR-167-skill-list-order-and-groups.md)で同じ操作に加えた。
 
 ## 背景
 

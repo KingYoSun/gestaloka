@@ -8311,11 +8311,15 @@ export interface paths {
                         requestId: string;
                         /**
                          * Format: uuid
-                         * @description 本人の物・保管先・技能・状態のID
+                         * @description 本人の物・保管先・技能・状態のID。orderとは一緒に使わない
                          */
-                        targetId: string;
+                        targetId?: string;
                         /** @description 本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ */
-                        viewers: "all" | string[];
+                        viewers?: "all" | string[];
+                        /** @description targetIdの技能の種類。本人の技能の一覧は種類ごとにまとまって並ぶ。空なら種類を外す */
+                        group?: string;
+                        /** @description 本人の技能のIDを、一覧に出したい順に並べたもの。書かなかった技能は後ろに続く */
+                        order?: string[];
                     };
                 };
             };
@@ -8329,11 +8333,15 @@ export interface paths {
                         "application/json": {
                             /**
                              * Format: uuid
-                             * @description 本人の物・保管先・技能・状態のID
+                             * @description 本人の物・保管先・技能・状態のID。orderとは一緒に使わない
                              */
-                            targetId: string;
+                            targetId?: string;
                             /** @description 本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ */
-                            viewers: "all" | string[];
+                            viewers?: "all" | string[];
+                            /** @description targetIdの技能の種類。本人の技能の一覧は種類ごとにまとまって並ぶ。空なら種類を外す */
+                            group?: string;
+                            /** @description 本人の技能のIDを、一覧に出したい順に並べたもの。書かなかった技能は後ろに続く */
+                            order?: string[];
                         };
                     };
                 };

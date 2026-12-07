@@ -347,7 +347,11 @@ test("長い履歴と定型の応答を短くしても次の操作に必要な�
       return { entries, legacy: [], result: { entries, legacy: [] } };
     });
     app.post(`${world}/reports`, async () => ({ sent: 1, available: 0 }));
-    app.post(`${world}/viewers`, async () => ({ viewers: [] }));
+    const viewerBodies: unknown[] = [];
+    app.post(`${world}/viewers`, async (request) => {
+      viewerBodies.push(request.body);
+      return { viewers: [] };
+    });
     app.get(`${world}/npc-promotions`, async () => ({
       items: [
         {
@@ -472,6 +476,15 @@ test("長い履歴と定型の応答を短くしても次の操作に必要な�
     expect(
       await run("viewers", "--target", questId, "--to", "self"),
     ).toMatchObject({ state: "ready", result: { viewers: [] } });
+    // 技能の並びと種類も同じ操作で送る。
+    await run("viewers", "--order", `${actorId},${questId}`);
+    await run("viewers", "--target", questId, "--group", "");
+    const requestId = expect.any(String);
+    expect(viewerBodies).toEqual([
+      { requestId, targetId: questId, viewers: [] },
+      { requestId, order: [actorId, questId] },
+      { requestId, targetId: questId, group: "" },
+    ]);
     expect(sessionReads).toBe(1);
     expect(await run("promotions")).toEqual({
       state: "promotions",

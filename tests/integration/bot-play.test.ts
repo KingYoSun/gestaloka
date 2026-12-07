@@ -15210,6 +15210,90 @@ test("本人が決めた閲覧範囲に従って、ほかの参加者が読め�
   });
 });
 
+test("技能の一覧は本人が決めた順で、種類ごとにまとめて画面とselfに出る", async () => {
+  const f = await fixture();
+  await f.apply(
+    ["火を起こす", "水を探す", "星を読む"].map((text) => ({
+      type: "learn",
+      person: f.actors[0],
+      text,
+      basis: "検証",
+    })),
+  );
+  const [fire, water, star] = (
+    await readBelongings(f.store.context(f.graph), f.actors[0]!)
+  ).skills.map(({ id }) => id);
+  const arrange = (input: Record<string, unknown>, i = 0) =>
+    access.setViewers(
+      f.people[i]!.id,
+      f.world,
+      { requestId: randomUUID(), ...input },
+      f.actors[i],
+    );
+  // 画面とselfは同じ並びを返す。
+  const skills = (belongings: unknown) =>
+    (belongings as { skills: { id: string; group?: string }[] }).skills.map(
+      ({ id, group }) => ({ id, group }),
+    );
+  const listed = async () => {
+    const own = skills(
+      (
+        (await f.send(0, { command: "search", query: { kind: "self" } }))
+          .material as { belongings: unknown }
+      ).belongings,
+    );
+    expect(
+      skills(
+        (await access.botPlay.screen(f.world, f.actors[0]!, [])).belongings,
+      ),
+    ).toEqual(own);
+    return own;
+  };
+  // 保存するまでは習得した順に並ぶ。書かなかった技能は後ろに続く。
+  expect(await listed()).toEqual([{ id: fire }, { id: water }, { id: star }]);
+  expect(await arrange({ order: [star, fire] })).toEqual({
+    order: [star, fire],
+  });
+  expect(await listed()).toEqual([{ id: star }, { id: fire }, { id: water }]);
+  // 種類を付けた技能は、その種類が最初に現れた位置にまとまる。
+  await arrange({ targetId: water, group: "旅" });
+  await arrange({ targetId: star, group: "旅" });
+  expect(await listed()).toEqual([
+    { id: star, group: "旅" },
+    { id: water, group: "旅" },
+    { id: fire },
+  ]);
+  // 新しく習得した技能は後ろに加わり、保存した順と種類は保たれる。
+  await f.apply([
+    { type: "learn", person: f.actors[0], text: "縄を結ぶ", basis: "検証" },
+  ]);
+  const rope = (await listed()).at(-1)!.id;
+  expect(await listed()).toEqual([
+    { id: star, group: "旅" },
+    { id: water, group: "旅" },
+    { id: fire },
+    { id: rope },
+  ]);
+  // 空の種類で外すと、種類のない技能のまとまりに移る。
+  await arrange({ targetId: star, group: "" });
+  expect(await listed()).toEqual([
+    { id: star },
+    { id: fire },
+    { id: rope },
+    { id: water, group: "旅" },
+  ]);
+  // 並びと種類は、他人の技能や重複には付けられない。
+  await expect(arrange({ order: [fire, fire] })).rejects.toMatchObject({
+    code: "SKILL_REQUIRED",
+  });
+  await expect(arrange({ order: [fire] }, 1)).rejects.toMatchObject({
+    code: "SKILL_REQUIRED",
+  });
+  await expect(
+    arrange({ order: [fire], targetId: fire, viewers: "all" }),
+  ).rejects.toMatchObject({ code: "VIEWERS_SETTING_REQUIRED" });
+});
+
 test("周囲の検索は所在地以外の記述が増えてもグラフ照会数を増やさない", async () => {
   const f = await fixture(),
     sessions = vi.spyOn(f.store.driver, "session");

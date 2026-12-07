@@ -1343,6 +1343,28 @@ const adjudicationLease = "interval '30 seconds'";
 function reject(code: string, message: string): never {
   throw new AccessError(409, code, message);
 }
+type SkillPlace = { id: string; group?: string };
+// 本人が保存した順に並べ、保存していない技能は習得した順で後ろに続ける。
+// 種類を付けた技能は、その種類が最初に現れた位置にまとめる(ADR-167)。
+function arrangeSkills<T extends { id: string }>(
+  skills: readonly T[],
+  layout: readonly SkillPlace[],
+) {
+  const saved = new Map(layout.map((place, i) => [place.id, { ...place, i }]));
+  const ordered = skills
+    .map((skill, i) => ({
+      skill,
+      rank: saved.get(skill.id)?.i ?? layout.length + i,
+      group: saved.get(skill.id)?.group,
+    }))
+    .sort((a, b) => a.rank - b.rank);
+  const groups = [...new Set(ordered.map(({ group }) => group))];
+  return ordered
+    .sort((a, b) => groups.indexOf(a.group) - groups.indexOf(b.group))
+    .map(({ skill, group }): T & { group?: string } =>
+      group ? { ...skill, group } : skill,
+    );
+}
 class CommandRestrictionError extends AccessError {
   constructor(
     code: string,
@@ -2339,6 +2361,10 @@ export class BotPlay {
         world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
         actor_id uuid NOT NULL,sp_reset timestamptz NOT NULL,amount integer NOT NULL CHECK (amount>0));
       CREATE INDEX IF NOT EXISTS daily_sp_grant_actor ON daily_sp_grant(world_id,actor_id,sp_reset);
+      CREATE TABLE IF NOT EXISTS skill_layout (
+        world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
+        actor_id uuid NOT NULL, skills jsonb NOT NULL,
+        PRIMARY KEY(world_id,actor_id));
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS received_at timestamptz, ADD COLUMN IF NOT EXISTS user_id uuid, ADD COLUMN IF NOT EXISTS command text;
       ALTER TABLE bot_request ALTER COLUMN received_at SET DEFAULT now();
       DROP INDEX IF EXISTS bot_request_ended_creation;
@@ -8437,7 +8463,7 @@ export class BotPlay {
     );
     const [belongings, place, neighbors, past, applications, offers, trades] =
       await Promise.all([
-        readBelongings(context, actor),
+        this.#ownBelongings(world, context, actor),
         placeId ? context.node(placeId).then((node) => node?.text) : undefined,
         this.#routes(context, places),
         this.pool
@@ -10440,7 +10466,7 @@ export class BotPlay {
         ),
         ...(target === actor
           ? {
-              belongings: await readBelongings(context, actor),
+              belongings: await this.#ownBelongings(world, context, actor),
               ...(await (async () => {
                 const needs = await needStatus(db, context, world, actor);
                 return needs.length ? { needs } : {};
@@ -10707,48 +10733,111 @@ export class BotPlay {
     }
     return states;
   }
-  // 本人の物・保管先・技能・状態について、ほかの参加者が読める範囲を決める。世界内の行動ではなく、判定も手番も使わない。
+  // 本人の技能を、本人が決めた順と種類で並べた持ち物。
+  async #ownBelongings(world: string, context: WorldContext, actor: string) {
+    const belongings = await readBelongings(context, actor);
+    return {
+      ...belongings,
+      skills: arrangeSkills(
+        belongings.skills,
+        await this.#skillLayout(world, actor),
+      ),
+    };
+  }
+  async #skillLayout(world: string, actor: string) {
+    return (
+      (
+        await this.pool.query<{ skills: SkillPlace[] }>(
+          "SELECT skills FROM skill_layout WHERE world_id=$1 AND actor_id=$2",
+          [world, actor],
+        )
+      ).rows[0]?.skills ?? []
+    );
+  }
+  // 本人の物・保管先・技能・状態について、ほかの参加者が読める範囲を決める。
+  // 本人の技能の一覧の並びと種類もここで決める。世界内の行動ではなく、判定も手番も使わない。
   async setViewers(
     world: string,
     actor: string,
-    input: z.infer<typeof ViewersInput>,
+    { requestId, ...input }: z.infer<typeof ViewersInput>,
   ) {
+    if (
+      input.order
+        ? input.targetId || input.viewers || input.group !== undefined
+        : !input.targetId ||
+          (input.viewers === undefined && input.group === undefined)
+    )
+      reject(
+        "VIEWERS_SETTING_REQUIRED",
+        "対象と読める相手か種類、または技能の並びだけを指定してください",
+      );
     const w = await this.world(world),
       context = this.store.context(w.id);
     await this.#requireLivingActor(context, actor);
-    const node = await context.node(input.targetId);
-    if (
-      !node ||
-      node.kind === "event" ||
-      ![
-        ...(await context.relations(actor, "has", "out", latest)),
-        ...(await context.relations(actor, "status", "out", latest)),
-      ].some((e) => e.target === node.id && e.role !== "about")
-    )
-      reject(
-        "VIEW_TARGET_REQUIRED",
-        "本人の物・保管先・技能・状態を指定してください",
+    let layout: SkillPlace[] | undefined;
+    if (input.order || input.group !== undefined) {
+      const skills = arrangeSkills(
+        (await readBelongings(context, actor, latest, undefined, false)).skills,
+        await this.#skillLayout(world, actor),
       );
-    if (input.viewers !== "all")
-      for (const id of input.viewers)
-        if ((await context.node(id))?.kind !== "existence")
-          reject("VIEWER_NOT_FOUND", "読める相手には人物を指定してください");
-    const changes = {
-      ...empty(),
-      revisions: [{ ...node, viewers: input.viewers }],
-    };
-    const scope = directChangeScope(changes);
-    await RuntimeControl.withActiveRuntime(this.pool, () =>
-      this.#commit(
-        w.id,
-        input.requestId,
-        { context, at: w.at, changes },
-        scope,
-      ),
-    ).catch((error) => {
-      throw playError(error);
-    });
-    return { targetId: node.id, viewers: input.viewers };
+      const ids = input.order ?? [input.targetId!];
+      if (
+        new Set(ids).size < ids.length ||
+        ids.some((id) => !skills.some((skill) => skill.id === id))
+      )
+        reject(
+          "SKILL_REQUIRED",
+          "本人が習得している技能を重複なく指定してください",
+        );
+      layout = (
+        input.order
+          ? [
+              ...ids.map((id) => skills.find((skill) => skill.id === id)!),
+              ...skills.filter((skill) => !ids.includes(skill.id)),
+            ]
+          : skills.map((skill) =>
+              skill.id === input.targetId
+                ? { ...skill, group: input.group }
+                : skill,
+            )
+      ).map(({ id, group }) => (group ? { id, group } : { id }));
+    }
+    const viewers = input.viewers;
+    if (viewers !== undefined) {
+      const node = await context.node(input.targetId!);
+      if (
+        !node ||
+        node.kind === "event" ||
+        ![
+          ...(await context.relations(actor, "has", "out", latest)),
+          ...(await context.relations(actor, "status", "out", latest)),
+        ].some((e) => e.target === node.id && e.role !== "about")
+      )
+        reject(
+          "VIEW_TARGET_REQUIRED",
+          "本人の物・保管先・技能・状態を指定してください",
+        );
+      if (viewers !== "all")
+        for (const id of viewers)
+          if ((await context.node(id))?.kind !== "existence")
+            reject("VIEWER_NOT_FOUND", "読める相手には人物を指定してください");
+      const changes = { ...empty(), revisions: [{ ...node, viewers }] };
+      const scope = directChangeScope(changes);
+      await RuntimeControl.withActiveRuntime(this.pool, () =>
+        this.#commit(w.id, requestId, { context, at: w.at, changes }, scope),
+      ).catch((error) => {
+        throw playError(error);
+      });
+    }
+    if (layout)
+      await RuntimeControl.withActiveRuntime(this.pool, (db) =>
+        db.query(
+          `INSERT INTO skill_layout(world_id,actor_id,skills) VALUES($1,$2,$3)
+           ON CONFLICT (world_id,actor_id) DO UPDATE SET skills=excluded.skills`,
+          [world, actor, JSON.stringify(layout)],
+        ),
+      );
+    return input;
   }
   async dailySp(
     world: string,
