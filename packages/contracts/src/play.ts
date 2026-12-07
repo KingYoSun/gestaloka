@@ -223,14 +223,16 @@ const directOperations = BelongingOp.options.filter((op) =>
 );
 const SeriesPayment = z
   .strictObject({
-    seriesId: id.describe("受領者から受け取る代価の系列ID"),
+    seriesId: id.describe("代価の系列ID"),
     label: text.describe("双方に示す代価の呼称"),
-    from: id,
-    to: id,
+    from: id.describe("代価を払う人物。operationsのmoveで品を受け取る側"),
+    to: id.describe("代価を受け取る人物。operationsのmoveで品を渡す側"),
     count,
     basis,
   })
-  .describe("同席の対面交換で、相手の承認後に系列品を受け取る");
+  .describe(
+    "対面交換の代価。品を渡す側と代価を払う側のどちらの本人も申請でき、もう一方の承認後に品と代価が同時に移る",
+  );
 export type SeriesPayment = z.infer<typeof SeriesPayment>;
 
 const GenerationOperation = z.union(
@@ -562,7 +564,28 @@ export const BlueprintProposal = z
     placeId: id,
     keeperId: id,
     description: text,
-    product: z.object({ label: text }).strict().optional(),
+    product: z
+      .object({
+        label: text
+          .optional()
+          .describe("完成品の名前。labelSourceId を指定するときは省く"),
+        labelSourceId: id
+          .optional()
+          .describe(
+            "完成時に名前を1件引く固定表を持つ対象。自分が管理し、候補が物品だけで代価のない公開済みの表に限る",
+          ),
+        drawSourceId: id
+          .optional()
+          .describe(
+            "完成品に同じ抽選を付ける元の対象。自分が管理する公開済みの固定表に限る",
+          ),
+      })
+      .strict()
+      .refine(
+        (product) => !product.label !== !product.labelSourceId,
+        "完成品の名前か、名前を引く固定表のどちらか一方を指定してください",
+      )
+      .optional(),
     building: z
       .object({
         label: text,

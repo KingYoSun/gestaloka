@@ -502,16 +502,19 @@ export function npcOperations(
           o.row.order_record?.production?.requestId ?? "",
         ),
     );
+    const materials = z
+      .array(z.object({ id: z.uuid(), count: z.int().positive().optional() }))
+      .describe(
+        "使う材料と、買う・仕入れるときに払う品。手持ちか、今いる場所にある自分の保管先の品から選ぶ。どちらも要らなければ空にする",
+      );
     if (orders && inventory && unmade.length)
       add(
         "prepare_item",
-        "引き受けた注文の品を自分の手元に用意する。作るなら作り方、仕入れるなら仕入れ方をmethodに書く。用意できたかは判定で決まり、結果を見てから返事や次の操作を選べる。材料を使うなら手持ち・今いる場所にある自分の保管先から選び、使わなければ空にする。手持ちが満杯なら、品は今いる場所の自分の保管先に置かれる。",
+        "引き受けた注文の品を自分の手元に用意する。作るなら作り方、仕入れるなら仕入れ方と払う品をmethodに書く。用意できたかは判定で決まり、結果を見てから返事や次の操作を選べる。methodに書く材料が手持ちにも今いる場所にある自分の保管先にもなければ、先にbring_own_itemで手元へ用意する。手持ちが満杯なら、品は今いる場所の自分の保管先に置かれる。",
         z.object({
           orderId: z.enum(unmade.map((o) => o.row.id)),
           method: message,
-          materials: z.array(
-            z.object({ id: z.uuid(), count: z.int().positive().optional() }),
-          ),
+          materials,
           waitMinutes: WaitMinutes.optional().describe(
             "作る・届くのに時間がかかる場合の分数。360分（6時間）まで",
           ),
@@ -1069,17 +1072,19 @@ ${orderStatus(row)}`,
           };
         },
       );
-    if (peers.length && orders)
+    // 同席者がいなくても、未用意の注文があれば、その材料を先に用意できる。
+    if (orders && (peers.length || unmade.length))
       add(
         "bring_own_item",
-        "自分の暮らしや仕事に当然あるが、手持ちにまだ記録されていない品を、相手に渡す・預ける・見せる前に手元へ用意する。品がどこにあり、どう持ってくるかをmethodに書く。用意できたかは判定で決まり、結果を見てから返事や次の操作を選べる。相手の注文で作る・仕入れる品はaccept_orderで引き受ける。",
+        "自分の暮らしや仕事に当然あるが、手持ちにまだ記録されていない品を、相手に渡す・預ける・見せる前や、注文の品の材料に使う前に、手元へ用意する。品がどこにあり、どう持ってくるかをmethodに書く。買って手に入れるなら、払う品もmethodに書く。用意できたかは判定で決まり、結果を見てから返事や次の操作を選べる。相手の注文で作る・仕入れる品はaccept_orderで引き受ける。",
         z.object({
           itemLabel: message,
           count: z.int().positive().optional(),
           method: message.describe("品がどこにあり、どう手元へ持ってくるか"),
+          materials: materials.optional(),
         }),
-        ({ itemLabel, count, method }) => ({
-          action: make(itemLabel, count, method),
+        ({ itemLabel, count, method, materials }) => ({
+          action: make(itemLabel, count, method, materials),
           endOnSuccess: false,
         }),
       );

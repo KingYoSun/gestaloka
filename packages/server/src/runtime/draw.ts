@@ -35,7 +35,8 @@ function drawReject(code: string, message: string): never {
 
 export const drawSpCost = (table: Pick<DrawTable, "entries">) =>
   table.entries.some(
-    ({ result }) => result.kind === "item" || result.kind === "skill",
+    ({ result, attempt }) =>
+      attempt || result.kind === "item" || result.kind === "skill",
   )
     ? 1
     : 0;
@@ -93,22 +94,22 @@ export async function requireDrawTableEditor(
   context: WorldContext,
   target: string,
   actor: string,
-  table?: DrawTable,
+  source?: Awaited<ReturnType<typeof drawSource>>,
 ) {
+  const table = source?.drawTable;
   const node = await context.node(target);
   if (node?.kind !== "existence" || target === actor)
     drawReject(
       "DRAW_TARGET_REQUIRED",
       "既存の場所または物品を指定してください",
     );
-  if (
-    !table ||
-    table.managerId === actor ||
-    (await managesStorage(context, actor, target))
-  )
-    return;
-  const held = await context.relations(target, "has", "in", latest);
-  if (held.some((edge) => !edge.role && edge.source === actor)) return;
+  if (!table || table.managerId === actor) return;
+  // ほかの対象と共有している固定表は、管理者だけが編集できる。
+  if (source!.id === drawScriptId(target)) {
+    if (await managesStorage(context, actor, target)) return;
+    const held = await context.relations(target, "has", "in", latest);
+    if (held.some((edge) => !edge.role && edge.source === actor)) return;
+  }
   drawReject(
     "DRAW_TABLE_AUTHORITY",
     "この固定表を編集できる人物を指定してください",
@@ -165,7 +166,7 @@ export async function tableAvailability(
       return { reason: unavailable, stock };
     stock.set(item.id, item);
   }
-  if (table.price && !(await usable(table.price.storageId)))
+  if (table.price?.storageId && !(await usable(table.price.storageId)))
     return {
       reason: {
         code: "DRAW_PAYMENT_UNAVAILABLE",
@@ -207,7 +208,7 @@ export async function drawTableCommand(
         "公開済みの固定表を指定してください",
       );
     if (!(await drawInReach(context, actor, targetId)))
-      await requireDrawTableEditor(context, targetId, actor, table);
+      await requireDrawTableEditor(context, targetId, actor, source);
     return {
       targetId,
       view: "published",
@@ -216,7 +217,7 @@ export async function drawTableCommand(
       ...tableView(table),
     };
   }
-  await requireDrawTableEditor(context, targetId, actor, table);
+  await requireDrawTableEditor(context, targetId, actor, source);
   let draft = await readDrawDraft(db, world, actor, targetId);
   let changedEntry: { entryId: string; weight: number } | undefined;
   if (input.command === "draw-table-edit" && (!draft || input.fromPublished)) {
@@ -262,10 +263,16 @@ export async function drawTableCommand(
         );
       if (input.command === "draw-table-remove") draft.entries.splice(index, 1);
       else {
+        if (input.attempt && input.result.kind === "message")
+          drawReject(
+            "DRAW_TABLE_ATTEMPT_WITHOUT_REWARD",
+            "attemptは景品のある候補に指定してください",
+          );
         const entry = {
           entryId,
           weight: input.weight ?? draft.entries[index]?.weight ?? 1,
           result: input.result,
+          ...(input.attempt ? { attempt: input.attempt } : {}),
         };
         changedEntry = { entryId, weight: entry.weight };
         if (index < 0 && draft.entries.length === drawTableLimit)
@@ -303,6 +310,16 @@ export const drawScriptId = (target: string) =>
   derivedId(`${target}:draw-source`);
 export const drawEdgeId = (target: string) =>
   derivedId(`${target}:draw-source:content`);
+// 対象から抽選の内容への関係。複数の対象が同じ内容を指せる。
+export const drawEdge = (target: string, script: string, at: number) => ({
+  id: drawEdgeId(target),
+  kind: "status" as const,
+  role: "content" as const,
+  text: "draw-source",
+  source: target,
+  target: script,
+  period: { from: at },
+});
 
 export async function drawSource(context: WorldContext, target: string) {
   const edge = await context.edge(drawEdgeId(target));
@@ -310,7 +327,6 @@ export async function drawSource(context: WorldContext, target: string) {
     edge?.kind !== "status" ||
     edge.role !== "content" ||
     edge.source !== target ||
-    edge.target !== drawScriptId(target) ||
     edge.period.until !== undefined
   )
     return;

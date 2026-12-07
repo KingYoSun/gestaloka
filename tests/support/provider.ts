@@ -82,8 +82,8 @@ export async function fixtureRuntime(
                 ],
               }
             : {}),
-          ...(input.messages[0]?.content.includes("でperformedに返す") &&
-          proposal.allowApply !== undefined
+          ...(input.messages[0]?.content.includes("行為をperformedに返す") &&
+          typeof user.stateTarget !== "string"
             ? { performed: "申請された本人の行為が成立した。" }
             : {}),
           ...(Array.isArray(proposal.declaredMaterials)

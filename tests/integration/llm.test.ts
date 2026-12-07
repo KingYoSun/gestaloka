@@ -134,7 +134,7 @@ test("担当NPCのMuse EmberをVertexへ直接送り、キャッシュと長文�
       ],
       text: { format: { type: "json_object" } },
       reasoning: { effort: "low" },
-      max_output_tokens: 4096,
+      max_output_tokens: 8192,
       store: false,
       stream: false,
     });
@@ -1405,7 +1405,7 @@ test.each([
   ],
   ["接続先のない専用モデル", "claude-haiku-5-5", "", "meta/muse-ember", 0],
 ])(
-  "担当NPCの%sを、モデル名から決まるプロバイダーへ直接送って精算する",
+  "担当NPCの%sを、モデル名から決まるプロバイダーへ直接送り、出力上限で切れた応答を出し直して精算する",
   async (_, local, baseUrl, fallback, waited) => {
     const config = {
       ...environment(),
@@ -1416,6 +1416,7 @@ test.each([
       ANTHROPIC_API_KEY: "claude-only",
     };
     const frame = (event: unknown) => `data: ${JSON.stringify(event)}\r\n\r\n`;
+    const sent: unknown[] = [];
     const transport = vi.fn<typeof fetch>(async (url, init) => {
       expect(String(url)).toMatch(
         /^https:\/\/api\.anthropic\.com\/v1\/messages/,
@@ -1423,8 +1424,11 @@ test.each([
       expect(new Headers(init!.headers).get("x-api-key")).toBe("claude-only");
       if (String(url).endsWith("/count_tokens"))
         return Response.json({ input_tokens: 10 });
-      const { model, max_tokens } = JSON.parse(String(init!.body));
-      expect(max_tokens).toBe(4096);
+      const { model, max_tokens, messages } = JSON.parse(String(init!.body));
+      expect(max_tokens).toBe(8192);
+      sent.push(messages);
+      // 1回目は推論で上限を使い、本文が途中で切れる。
+      const cut = sent.length === 1;
       return new Response(
         [
           {
@@ -1445,12 +1449,15 @@ test.each([
           {
             type: "content_block_delta",
             index: 0,
-            delta: { type: "text_delta", text: '{"ok":true}' },
+            delta: {
+              type: "text_delta",
+              text: cut ? '```json\n{"ok":' : '{"ok":true}',
+            },
           },
           { type: "content_block_stop", index: 0 },
           {
             type: "message_delta",
-            delta: { stop_reason: "end_turn" },
+            delta: { stop_reason: cut ? "max_tokens" : "end_turn" },
             usage: { output_tokens: 3 },
           },
           { type: "message_stop" },
@@ -1463,17 +1470,30 @@ test.each([
     const client = new LlmClient(databases.postgres, config, transport);
     await client.ledger.setup();
     const reply = await npcWait.run(waited, () =>
-      client.complete(randomUUID(), "world-server-npc", [
-        { role: "user", content: "JSONで答える" },
-      ]),
+      client.complete(
+        randomUUID(),
+        "world-server-npc",
+        [{ role: "user", content: "JSONで答える" }],
+        "default",
+        "default",
+        0,
+        undefined,
+        true,
+      ),
     );
     expect(reply.model).toBe("claude-haiku-5-5");
+    expect(reply.content).toBe('{"ok":true}');
+    // 出し直しは、切れた応答に、途中で切れた理由を添えて送る。
+    expect(sent).toHaveLength(2);
+    expect(JSON.stringify(sent[1])).toContain(
+      "出力上限に達して応答が途中で切れました",
+    );
     const { rows } = await databases.postgres.query(
       "SELECT charged_nano FROM llm_call WHERE budget_id=$1",
       [config.LLM_BUDGET_ID],
     );
-    // Haiku 5.5の単価: 入力10トークン×100 + 出力3トークン×500
-    expect(rows.map((r) => Number(r.charged_nano))).toEqual([2500]);
+    // Haiku 5.5の単価: 入力10トークン×100 + 出力3トークン×500 を2回
+    expect(rows.map((r) => Number(r.charged_nano))).toEqual([2500, 2500]);
   },
 );
 

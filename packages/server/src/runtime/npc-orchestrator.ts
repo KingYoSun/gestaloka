@@ -370,6 +370,7 @@ export class NpcOrchestrator {
       CREATE INDEX IF NOT EXISTS npc_memory_book ON npc_memory(world_id,actor_id,book,id) WHERE current;
       CREATE INDEX IF NOT EXISTS npc_memory_refs ON npc_memory USING gin(refs) WHERE current;
       CREATE INDEX IF NOT EXISTS npc_memory_links ON npc_memory USING gin(links) WHERE current;
+      CREATE INDEX IF NOT EXISTS npc_memory_recent ON npc_memory(world_id,actor_id,at DESC) WHERE current;
       ${memorySearchSchema}
       CREATE INDEX IF NOT EXISTS npc_task_open_peer ON npc_task(world_id,actor_id,counterpart_id,id) WHERE state IN ('ready','waiting');`,
     );
@@ -690,15 +691,20 @@ export class NpcOrchestrator {
   }
 
   // 進展のない手番が3回続いた用件は取り消して、最後の経過を相手に知らせる（ADR-154）。
-  // 進捗を記帳した操作を新しい順に読み、3手番ぶんに進展がないことを確かめる。
+  // 手番の中の操作を新しい順に読み、3手番ぶんに進展がないことを確かめる。場面の開始は手番に数えない。
   async #abandon(db: Db, scope: NpcScope, id: string, requestId: string) {
     const task = await this.#task(db, scope, id);
-    if (task.recovery || (task.state !== "ready" && task.state !== "waiting"))
+    // 受領・到着・子の用件を待つ用件は、その結果を待っているので取り消さない。
+    if (
+      task.recovery ||
+      (task.state !== "ready" &&
+        (task.state !== "waiting" || task.wait?.kind !== "time"))
+    )
       return;
     const limit = 33;
     const { rows } = await db.query<{ turn: string | null; advanced: boolean }>(
       `SELECT turn,(outcome->>'advanced')::boolean AS advanced FROM npc_task_step
-       WHERE task_id=$1 AND outcome ? 'advanced' ORDER BY at DESC,id DESC LIMIT $2`,
+       WHERE task_id=$1 AND turn IS NOT NULL AND outcome ? 'advanced' ORDER BY at DESC,id DESC LIMIT $2`,
       [id, limit],
     );
     const turns = new Set<string | null>();
@@ -792,12 +798,34 @@ export class NpcOrchestrator {
           : "DELETE FROM npc_task_transfer WHERE request_id=$1 AND NOT accepted",
         [id],
       );
+    // 伝えるだけの申請が受け取られても、用件は起こさない。相手の同席か相手からの到達で再開し、どちらもなければ7日後に起きる（ADR-154）。
+    if (
+      kind === "receipt" &&
+      "outcome" in evidence &&
+      evidence.outcome === "accepted"
+    ) {
+      const at = new Date(Date.now() + 7 * 86_400_000).toISOString();
+      const told = await db.query<{ actor_id: string }>(
+        `UPDATE npc_task SET wait=$4,next_at=$5,version=version+1,evidence=$3
+         WHERE world_id=$1 AND state='waiting' AND wait->>'kind'='receipt' AND wait->>'id'=$2
+           AND evidence->>'command'='memo' RETURNING actor_id`,
+        [world, id, { kind, id, ...evidence }, { kind: "time", at }, at],
+      );
+      await this.wake(
+        db,
+        world,
+        told.rows.map((row) => row.actor_id),
+        at,
+      );
+    }
+    // 相手が断った申請を待っていた用件は取り消し、送り直さない（ADR-154）。回復の用件は取り消さない。
     const { rows } = await db.query<NpcTaskRow>(
-      `UPDATE npc_task SET state='ready',version=version+1,wait=NULL,next_at=NULL,evidence=$4
+      `UPDATE npc_task SET state=CASE WHEN $7 AND wait->>'kind'='receipt' AND NOT recovery THEN 'cancelled' ELSE 'ready' END,
+         version=version+1,wait=NULL,next_at=NULL,evidence=$4
        WHERE world_id=$1 AND state='waiting' AND ((wait->>'kind'=$2 AND wait->>'id'=$3)
          OR (wait->>'kind'='time' AND ((recovery AND actor_id=ANY($6::uuid[]))
-           -- 相手とのあいだで受領が決まったら、その相手との時刻待ちの用件を再開する。
-           OR ($2='receipt' AND counterpart_id=ANY($5)))))
+           -- 相手が送った申請の受領が決まったら、その相手との時刻待ちの用件を再開する。自分が送った申請の受領では再開しない。
+           OR ($2='receipt' AND counterpart_id=($5::uuid[])[1]))))
          AND ($5::uuid[] IS NULL OR actor_id=ANY($5))
        RETURNING *`,
       [
@@ -807,6 +835,9 @@ export class NpcOrchestrator {
         { kind, id, ...evidence },
         actors ?? null,
         items.flatMap((item) => (item.holding ? [item.holding.toId] : [])),
+        kind === "receipt" &&
+          "outcome" in evidence &&
+          evidence.outcome === "rejected",
       ],
     );
     if (kind === "arrival" || kind === "receipt") {
@@ -822,6 +853,13 @@ export class NpcOrchestrator {
           "UPDATE npc_task SET order_record=order_record || $2::jsonb, state=CASE WHEN $3 THEN 'completed' ELSE state END WHERE id=$1",
           [row.id, { [stage]: fact }, closed],
         );
+        if (closed)
+          await NpcOrchestrator.ended(
+            db,
+            row,
+            "completed",
+            "注文の品の受け取りが確定しました。",
+          );
         if (kind === "arrival" && row.counterpart_id) {
           const label =
             row.proof?.kind === "item" ? row.proof.label : row.purpose;
@@ -847,6 +885,32 @@ export class NpcOrchestrator {
             [row.actor_id],
           );
       }
+    }
+    for (const row of rows) {
+      if (row.state !== "cancelled") continue;
+      await NpcOrchestrator.ended(
+        db,
+        row,
+        "cancelled",
+        "相手が申請を断ったため取り消しました。",
+      );
+      if (row.counterpart_id)
+        await NpcOrchestrator.notice(
+          db,
+          world,
+          row.counterpart_id,
+          derivedId(`npc-task-refused:${id}:${row.id}`),
+          `「${row.purpose}」の用件は、申請が断られたため取り消されました。`,
+        );
+      if (row.parent_id)
+        await this.event(
+          db,
+          world,
+          "task",
+          row.id,
+          { taskState: "cancelled", requestId: id },
+          [row.actor_id],
+        );
     }
     await this.wake(db, world, [...new Set(rows.map((r) => r.actor_id))]);
   }
@@ -1054,6 +1118,46 @@ export class NpcOrchestrator {
     );
     if (state === "ready" || at)
       await NpcOrchestrator.wake(db, row.world_id, [row.actor_id], at);
+    const note = (evidence as { note?: unknown }).note;
+    if (row.state !== "completed" && row.state !== "cancelled")
+      await NpcOrchestrator.ended(
+        db,
+        row,
+        state,
+        typeof note === "string" ? note : "",
+        this.now(),
+      );
+  }
+
+  // 用件の終わりは、本人の記憶帳にも結果と最後の経過を残す（ADR-155）。
+  // 本人も参照に入れ、相手のない用件の終わりも判断に渡る。
+  static async ended(
+    db: Db,
+    row: NpcTaskRow,
+    state: string,
+    note: string,
+    at?: Date,
+  ) {
+    if (row.recovery || (state !== "completed" && state !== "cancelled"))
+      return;
+    await db.query(
+      `INSERT INTO npc_memory(world_id,actor_id,id,version,book,label,text,refs,links,source,at)
+       VALUES($1,$2,$3,1,'用件',$4,$5,$6,'{}',$7,COALESCE($8,now()))`,
+      [
+        row.world_id,
+        row.actor_id,
+        derivedId(`npc-task-end:${row.id}`),
+        row.purpose,
+        `「${row.purpose}」${state === "completed" ? "は完了しました" : "は取り消されました"}。${note}`,
+        [
+          row.actor_id,
+          row.id,
+          ...(row.counterpart_id ? [row.counterpart_id] : []),
+        ],
+        { kind: "task", taskId: row.id },
+        at ?? null,
+      ],
+    );
   }
 
   async taskCommand(
@@ -1152,7 +1256,10 @@ export class NpcOrchestrator {
          AND ($6::uuid IS NULL OR refs @> ARRAY[$6]::uuid[] OR links @> ARRAY[$6]::uuid[])
          AND ($7::uuid IS NULL OR id>$7)
          AND (cardinality($8::uuid[])=0 OR refs && $8 OR links && $8)
-       ORDER BY id LIMIT $9`,
+       ORDER BY ${
+         // 判断に渡す関係の記憶は新しい順に選ぶ（ADR-155）。照会はIDの順にページを送る。
+         references.length ? "at DESC,id" : "id"
+       } LIMIT $9`,
       [
         scope.world_id,
         scope.actor_id,
@@ -1741,6 +1848,7 @@ export class NpcOrchestrator {
       if (selected.recovery || (work.solo && succeeded && !work.refused))
         await this.#progress(db, selected, "waiting", wait, evidence);
     }
+    const counted = !!affected && (progressed || work.solo);
     if (memory && (memory.source !== "action" || succeeded))
       await this.#remember(
         db,
@@ -1764,19 +1872,15 @@ export class NpcOrchestrator {
         {
           ...evidence,
           succeeded,
-          // 進展の有無は、NPCがこの用件の進捗を記帳した操作にだけ残す。判断に失敗した手番は数えない。
-          ...(progressed && { advanced }),
+          // 進展の有無は、進捗を記帳した用件と、単独の手番で選んだ用件に残す。進捗の記帳がない会話の手番と、判断に失敗した手番は数えない（ADR-154）。
+          ...(counted && { advanced }),
           ...(note !== undefined && { note }),
         },
         // 終了した場面の全記録は、実行記録に残さない。
         { ...result, result: undefined },
       ],
     );
-    if (
-      affected &&
-      progressed &&
-      (command === "end-turn" || command === "finish")
-    )
+    if (affected && counted && (command === "end-turn" || command === "finish"))
       await this.#abandon(db, scope, affected, requestId);
     await NpcOrchestrator.wake(db, scope.world_id, [scope.actor_id]);
   }

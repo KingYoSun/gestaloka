@@ -440,7 +440,7 @@ export class WorldAccess {
       this.pool,
       actorId,
     );
-    return this.botPlay.quote(id, grant.actor_id!, input);
+    return this.botPlay.quote(id, grant.actor_id!, subject, input);
   }
   async friend(
     subject: string,

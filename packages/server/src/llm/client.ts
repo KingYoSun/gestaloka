@@ -759,6 +759,9 @@ export class LlmClient {
     effortTarget: LlmTarget = target,
     formatAttempts = 0,
     validate?: (content: string) => unknown,
+    // 出力上限で途中まで書いた応答を、形式の誤りとして出し直す。
+    // 指定しない呼び出し元は、未完了の応答を受け取って自分で保留する。
+    retryCutOff = false,
   ): Promise<SavedCompletion> {
     if (this.#configuration && configurationScope.getStore() === undefined)
       return this.run(id, () =>
@@ -770,6 +773,7 @@ export class LlmClient {
           effortTarget,
           formatAttempts,
           validate,
+          retryCutOff,
         ),
       );
     let diceAssembly: DiceAssembly | undefined;
@@ -945,6 +949,13 @@ export class LlmClient {
             true,
             "LLM応答に本文がありません",
           );
+        if (retryCutOff && response.finishReason !== "stop")
+          throw new ResponseFormatError(
+            response.content,
+            false,
+            "出力上限に達して応答が途中で切れました",
+            response.content,
+          );
         if (structured && response.finishReason === "stop") {
           try {
             parseOutput(response.content);
@@ -1084,7 +1095,7 @@ export class LlmClient {
               ...settings({
                 LLM_MODEL: museEmber,
                 OPENROUTER_API_KEY: "vertex-adc",
-                LLM_MAX_OUTPUT_TOKENS: "4096",
+                LLM_MAX_OUTPUT_TOKENS: "8192",
               }),
               model: vertexMuseId,
               version: vertexMuseId,
@@ -1099,7 +1110,7 @@ export class LlmClient {
                 LLM_MODEL: fallbackModel,
                 [`${providerFor(fallbackModel).toUpperCase()}_API_KEY`]:
                   await this.apiKey(providerFor(fallbackModel)),
-                LLM_MAX_OUTPUT_TOKENS: "4096",
+                LLM_MAX_OUTPUT_TOKENS: "8192",
               })
             : this.settingsFor(target, diceAssembly?.model),
       model = selected.model,
