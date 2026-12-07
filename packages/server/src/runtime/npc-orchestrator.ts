@@ -823,6 +823,13 @@ export class NpcOrchestrator {
           "UPDATE npc_task SET order_record=order_record || $2::jsonb, state=CASE WHEN $3 THEN 'completed' ELSE state END WHERE id=$1",
           [row.id, { [stage]: fact }, closed],
         );
+        if (closed)
+          await NpcOrchestrator.ended(
+            db,
+            row,
+            "completed",
+            "注文の品の受け取りが確定しました。",
+          );
         if (kind === "arrival" && row.counterpart_id) {
           const label =
             row.proof?.kind === "item" ? row.proof.label : row.purpose;
@@ -1055,34 +1062,46 @@ export class NpcOrchestrator {
     );
     if (state === "ready" || at)
       await NpcOrchestrator.wake(db, row.world_id, [row.actor_id], at);
-    // 用件の終わりは、本人の記憶帳にも結果と最後の経過を残す（ADR-155）。
-    const closing = state === "completed" || state === "cancelled";
-    if (
-      closing &&
-      !row.recovery &&
-      row.state !== "completed" &&
-      row.state !== "cancelled"
-    ) {
-      const id = derivedId(`npc-task-end:${row.id}`);
-      const note = (evidence as { note?: unknown }).note;
-      await this.#remember(
+    const note = (evidence as { note?: unknown }).note;
+    if (row.state !== "completed" && row.state !== "cancelled")
+      await NpcOrchestrator.ended(
         db,
         row,
-        id,
-        {
-          book: "用件",
-          label: row.purpose,
-          text: `「${row.purpose}」${state === "completed" ? "は完了しました" : "は取り消されました"}。${typeof note === "string" ? note : ""}`,
-          // 本人も参照に入れ、相手のない用件の終わりも判断に渡る（ADR-155）。
-          references: [
-            row.actor_id,
-            row.id,
-            ...(row.counterpart_id ? [row.counterpart_id] : []),
-          ],
-        },
-        { kind: "task", taskId: row.id },
+        state,
+        typeof note === "string" ? note : "",
+        this.now(),
       );
-    }
+  }
+
+  // 用件の終わりは、本人の記憶帳にも結果と最後の経過を残す（ADR-155）。
+  // 本人も参照に入れ、相手のない用件の終わりも判断に渡る。
+  static async ended(
+    db: Db,
+    row: NpcTaskRow,
+    state: string,
+    note: string,
+    at?: Date,
+  ) {
+    if (row.recovery || (state !== "completed" && state !== "cancelled"))
+      return;
+    await db.query(
+      `INSERT INTO npc_memory(world_id,actor_id,id,version,book,label,text,refs,links,source,at)
+       VALUES($1,$2,$3,1,'用件',$4,$5,$6,'{}',$7,COALESCE($8,now()))`,
+      [
+        row.world_id,
+        row.actor_id,
+        derivedId(`npc-task-end:${row.id}`),
+        row.purpose,
+        `「${row.purpose}」${state === "completed" ? "は完了しました" : "は取り消されました"}。${note}`,
+        [
+          row.actor_id,
+          row.id,
+          ...(row.counterpart_id ? [row.counterpart_id] : []),
+        ],
+        { kind: "task", taskId: row.id },
+        at ?? null,
+      ],
+    );
   }
 
   async taskCommand(

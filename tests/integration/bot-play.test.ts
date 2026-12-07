@@ -35025,6 +35025,20 @@ test.each([
       state: "completed",
       order_record: { receipt: { outcome: "accepted", itemId: stocked } },
     });
+    // 受け取りで終わった注文も、本人の記憶帳に残る（ADR-155）。
+    expect(
+      (
+        await db.query(
+          "SELECT text,refs FROM npc_memory WHERE world_id=$1 AND actor_id=$2 AND current AND source->>'taskId'=$3",
+          [f.world, f.npc, clasp.id],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        text: `「${clasp.purpose}」は完了しました。注文の品の受け取りが確定しました。`,
+        refs: [f.npc, clasp.id, f.peer],
+      },
+    ]);
     const held = async (actor: string) =>
       (await readBelongings(ctx(), actor)).items.map((i) => [i.label, i.count]);
     expect(await held(f.peer)).toEqual(
