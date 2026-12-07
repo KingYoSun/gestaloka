@@ -1742,6 +1742,9 @@ const judged = "judged";
 const PerformedAction = z.string().trim().min(1).max(240);
 const performedActionPrompt =
   "ダイス設定を返すときは、成功したとき実際に成立する行為をperformedに返す。誰が、何に、どの手段（技能・道具・体の使い方など）で働きかけ、結果どうなったかを一文（240字以内）で書き、結果だけにしない。成功時に認める範囲だけを書く。消費を書く場合は、変更に含まれる消費か、今回消費すると判定した物を記す。申請者が主張する過去や、今回の結果として認めない効果を含めない。";
+// 対抗は出目の前に一度だけ問い合わせるので、失敗の場面も同じ応答で受け取る（ADR-163）。
+const failedActionPrompt =
+  "同じく、失敗したとき実際に起きることをfailedに返す。誰が、何に、どの手段で働きかけ、どう届かなかったかを一文（240字以内）で書く。対象に作用が成立したようには書かない。ファンブルで残る変化はfailedに書かない。";
 const observationPrompt =
   "指定されたobserverIdの人物がtargetIdの対象を、申請文textの方法で調べる。JSON {successThrough:整数,thresholdBasis:根拠の一文,observation:文字列,ops?:[]} を返す。" +
   "この観察の補助を使う本人はobserverId。" +
@@ -5067,6 +5070,8 @@ export class BotPlay {
       [movementText(change), state].filter(Boolean).join(" ") || undefined;
     let effectState: string | null = null;
     let performed: string | undefined;
+    // 出来事の本文に置くGMの叙述。成功なら performed、失敗なら failed。
+    let narrated: string | undefined;
     let effectMinutes: number | undefined;
     let effectRelease: string | undefined;
     let effectRestrictions: CommandRestriction[] | undefined;
@@ -5298,6 +5303,7 @@ export class BotPlay {
           !victim,
           {
             recordAction: !!requester && !npc,
+            narrateFailure: !!requester && !npc,
             ...(person && !npc && !protectedTarget
               ? {
                   locate: { subjects: [effect.targetId], places: destinations },
@@ -5332,6 +5338,7 @@ export class BotPlay {
         if (!outcome.success)
           await this.#settleAids(context, at, changes, actorId, saved.setting);
         if (!npc) addFumble(changes, request, actorId, at, outcome);
+        narrated = outcome.success ? saved.performed : saved.failed;
         if (outcome.success) {
           performed = saved.performed;
           // 対象に残る状態は、作用の出来事と結んで下で確定する。
@@ -5459,8 +5466,8 @@ export class BotPlay {
       {
         id: event,
         text:
-          (performed && resultText
-            ? `${performed}\n${resultText}`
+          (narrated && resultText
+            ? `${narrated}\n${resultText}`
             : resultText) ??
           (concealed
             ? (reductionText ??
@@ -18580,6 +18587,7 @@ ${input.text}`
     effectRef = false,
     {
       recordAction = false,
+      narrateFailure = false,
       drops = [],
       reasonView,
       reasonRecipients = [],
@@ -18588,6 +18596,8 @@ ${input.text}`
       respawns = [],
     }: {
       recordAction?: boolean;
+      // 失敗した行為も場面の出来事に残す経路だけが、失敗の叙述を求める。
+      narrateFailure?: boolean;
       drops?: { id: string; label: string; description: string }[];
       reasonView?: { context: WorldContext; viewer: string; targets: string[] };
       reasonRecipients?: string[];
@@ -18717,13 +18727,17 @@ ${input.text}`
         delete fields.learningFactors;
         delete fields.fumbleFactors;
       }
-      const performed = recordAction
-        ? (requirePerformed
-            ? PerformedAction
-            : PerformedAction.optional()
-          ).parse(fields.performed)
+      const narration = recordAction
+        ? requirePerformed
+          ? PerformedAction
+          : PerformedAction.optional()
+        : undefined;
+      const performed = narration?.parse(fields.performed);
+      const failed = narrateFailure
+        ? narration?.parse(fields.failed)
         : undefined;
       delete fields.performed;
+      delete fields.failed;
       const setting = protect(settingSchema.parse(fields));
       const reduction = setting.instantReduction;
       if (
@@ -18737,6 +18751,7 @@ ${input.text}`
         setting,
         perception: reported,
         performed,
+        failed,
         factors,
         priorRemainsRequired,
       };
@@ -18757,7 +18772,10 @@ ${input.text}`
               : "自律NPCの行動の上限の理由は同席者にも公開する。その場で観察できる行為や条件で説明し、未公開の設定を明かさない。") +
             "受領を経ない対抗行動の確率をダイス設定だけで返す。JSON: {successThrough:整数,thresholdBasis:根拠の一文,ops:[]}。成否、出目、物語は生成しない。" +
             opsPrompt +
-            (recordAction ? performedActionPrompt : "") +
+            (recordAction
+              ? performedActionPrompt +
+                (narrateFailure ? failedActionPrompt : "")
+              : "") +
             (respawns.length
               ? "respawnsは対象IDと直近の死亡から復帰した時刻(at、Unixミリ秒)です。このIDは現在活動している本人を指します。以前の死亡と、その後の復帰を順に扱ってください。通常の出力にpriorRemainsRequiredを必ず加えてください。以前の遺体にだけ成立する申請で、申請が指定したのが復帰した本人のIDならtrue、それ以外はfalseです。現在の本人への新たな行為は通常どおり判定してください。"
               : "") +
@@ -18848,6 +18866,7 @@ ${input.text}`
       setting,
       perception: reported,
       performed,
+      failed,
       factors,
       priorRemainsRequired,
     } = readDecision(response.content);
@@ -18863,7 +18882,7 @@ ${input.text}`
       protect,
       factors,
     );
-    return { ...saved, perception: reported, performed };
+    return { ...saved, perception: reported, performed, failed };
   }
   async #roll(
     id: string,
