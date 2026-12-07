@@ -13330,6 +13330,7 @@ export class BotPlay {
         target,
         0,
         validate,
+        true,
       );
     if (role !== "world-npc-profile" && role !== "world-npc-promotion")
       return complete();
