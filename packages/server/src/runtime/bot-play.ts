@@ -13,6 +13,7 @@ import {
   compactNpcTurnInput,
   stringifyNpcInput,
   type NpcMemory,
+  repeatedRefusal,
 } from "./npc-history.js";
 import {
   NpcOrchestrator,
@@ -1503,6 +1504,18 @@ const omit = (value: Record<string, unknown>, keys: string[]) =>
   Object.fromEntries(
     Object.entries(value).filter(([key]) => !keys.includes(key)),
   );
+// 担当NPCに渡す、操作が断られた理由。持ち枠の超過には、どの持ち主の枠かを添える。
+const refusalReason = (error: AccessError, actor: string) => {
+  const holder = error.inventory?.capacity.holderId;
+  return (
+    error.message +
+    (holder
+      ? holder === actor
+        ? "枠を超えるのは自分の手持ちです。"
+        : `枠を超えるのは${holder}の持ち物です。`
+      : "")
+  );
+};
 // 実行記録の結果から、今の手番の状態と重なる項目を外す。1件は1手番の字数の上限まで。
 const recentResult = (result: Record<string, unknown>, status: object) => {
   const shown = omit(result, Object.keys(status));
@@ -3131,7 +3144,12 @@ export class BotPlay {
         return;
       } catch (error) {
         if (!(error instanceof AccessError)) throw error;
-        await this.npcWork.discard(claim, pending.id, error.code);
+        await this.npcWork.discard(
+          claim,
+          pending.id,
+          error.code,
+          refusalReason(error, claim.actor_id),
+        );
         if (
           ![
             "NPC_WORK_CHANGED",
@@ -3208,7 +3226,12 @@ export class BotPlay {
             return true;
           } catch (error) {
             if (!(error instanceof AccessError)) throw error;
-            await this.npcWork.discard(claim, requestId, error.code);
+            await this.npcWork.discard(
+              claim,
+              requestId,
+              error.code,
+              refusalReason(error, claim.actor_id),
+            );
             return false;
           }
         },
@@ -3380,7 +3403,12 @@ export class BotPlay {
         );
       } catch (error) {
         if (!(error instanceof AccessError)) throw error;
-        await this.npcWork.discard(claim, requestId, error.code);
+        await this.npcWork.discard(
+          claim,
+          requestId,
+          error.code,
+          refusalReason(error, claim.actor_id),
+        );
         await this.npcWork.block(orchestration);
       }
       return;
@@ -4051,6 +4079,19 @@ export class BotPlay {
               self: self.material,
               items: belongings.items,
             });
+            const refusedBefore = repeatedRefusal(
+              recent,
+              action,
+              plan?.offer ?? plan?.menu,
+            );
+            if (refusedBefore)
+              throw new z.ZodError([
+                {
+                  code: "custom",
+                  path: ["args"],
+                  message: `同じ内容の操作は${refusedBefore.outcome.code}で断られています${refusedBefore.outcome.reason ? `（${refusedBefore.outcome.reason}）` : ""}。内容を変えるか、別の操作を選んでください`,
+                },
+              ]);
             if (
               orderAction?.kind === "production" &&
               failed.includes(
@@ -4267,7 +4308,11 @@ export class BotPlay {
                     receipt: receipts.get(String(input.applicationId)),
                     ...(result
                       ? { result: recentResult(result, status) }
-                      : { rejected: outcome.code }),
+                      : {
+                          rejected: outcome.code,
+                          reason: outcome.reason,
+                          offer: outcome.offer,
+                        }),
                   })),
             sessionLog,
             shownHistory.entries,
@@ -4283,10 +4328,10 @@ export class BotPlay {
                 errand?.demanded_at && !solo
                   ? 'tasks.selectedは裁定で引き受けた用件です。本人の知識と性格から、この用件を進める操作をavailableOperationsから選び、JSONのoperationとargsに入れます。必要な発言や報告もできます。work.taskには{action:"progress",taskId,expectedVersion,note,state}を返します。IDと版はtasks.selectedから取り、noteにはこの一手で行う内容を書きます。続けられるならready、完了条件を満たす一手ならcompleted、決めた時刻まで後回しにするならwaitingとwaitにその時刻を返します。'
                   : errand
-                    ? 'あなたは一人の担当人物で、いまは同席者のいない場で、引き受けた用件を進めています。tasks.selectedがこの手番で進める用件です。purposeが用件、termsが条件、completionが完了の基準で、directiveとevidenceにはこれまでの指示と経過が入ります。tasks.selected.heard は相手から受け取った答えです。指示で確認するよう求められた各条件を、heardと照らします。既に具体的に答えが届いている条件を一から聞き直すと、用件は進みません。答えのない部分と仮に決まっている部分を分け、今の条件で着手できる作業を選びます。本人の性格と知っていることから、この用件を実際に進める操作をavailableOperationsから一つ選びます。調べる、作る、移動するなどの操作はworld_commandで行います。用件の相手には、この場にいなくてもtellで伝え、hand_overで渡し、offer_exchangeで交換を申し出られます。相手はあとで受け取れるので、会うのを待ちません。nearbyに載っている人物とはworld_commandのcontactで合流し、載っていないのに見かけた人はcall_outで呼び込んでから話します。予告や心づもりは用件を進めません。他人の意図や世界の裁定を代作しません。選んだ操作でこの用件がどうなるかを、必ずwork.taskに{action:"progress"}で記帳します。taskIdとexpectedVersionにはtasks.selectedのidとversionを入れ、noteには今回実際に行ったことと分かったことを書きます。続きがあるならstateはready。決めた時刻まで後回しにするときだけ、stateをwaitingにしてwaitにその時刻を入れます。完了の基準を満たしたらcompleted、続ける意味がなくなったらcancelled。自分の立場で決められることは自分で決め、決めたことを相手に伝えます。tasks.itemsはほかの未完了の用件で、この手番では進めません。操作の成功後、結果を見て自分で続けるならendOnSuccessはfalse、手番を終えるならtrue。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":引数,"work":{"task":記帳}} のJSONだけ。'
+                    ? 'あなたは一人の担当人物で、いまは同席者のいない場で、引き受けた用件を進めています。tasks.selectedがこの手番で進める用件です。purposeが用件、termsが条件、completionが完了の基準で、directiveとevidenceにはこれまでの指示と経過が入ります。tasks.selected.heard は相手から受け取った答えです。指示で確認するよう求められた各条件を、heardと照らします。既に具体的に答えが届いている条件を一から聞き直すと、用件は進みません。答えのない部分と仮に決まっている部分を分け、今の条件で着手できる作業を選びます。本人の性格と知っていることから、この用件を実際に進める操作をavailableOperationsから一つ選びます。調べる、作る、移動するなどの操作はworld_commandで行います。用件の相手には、この場にいなくてもtellで伝え、hand_overで渡し、offer_exchangeで交換を申し出られます。相手はあとで受け取れるので、会うのを待ちません。nearbyに載っている人物とはworld_commandのcontactで合流し、載っていないのに見かけた人はcall_outで呼び込んでから話します。予告や心づもりは用件を進めません。他人の意図や世界の裁定を代作しません。選んだ操作でこの用件がどうなるかを、必ずwork.taskに{action:"progress"}で記帳します。taskIdとexpectedVersionにはtasks.selectedのidとversionを入れ、noteには今回実際に行ったことと分かったことを書きます。続きがあるならstateはready。決めた時刻まで後回しにするときだけ、stateをwaitingにしてwaitにその時刻を入れます。完了の基準を満たしたらcompleted、続ける意味がなくなったらcancelled。自分の立場で決められることは自分で決め、決めたことを相手に伝えます。tasks.itemsはほかの未完了の用件で、この手番では進めません。操作の成功後、結果を見て自分で続けるならendOnSuccessはfalse、手番を終えるならtrue。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。rejectedのある操作は断られて成立しておらず、reasonがその理由、offerが申し出た内容です。同じ内容のままでは受け付けられないので、理由に合わせて内容を変えるか、別の操作を選びます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":引数,"work":{"task":記帳}} のJSONだけ。'
                     : sessionLog.length && selected && !pending
                       ? '本人の目的・性格と知っていることに沿って、sessionLogの依頼を扱います。tasks.candidatesは発言に対応し得る用件です。tasks.selectedだけがある場合、それは今の話題に対応するとは限りません。注文・進捗・受領を根拠に、今できる操作をavailableOperationsから一つ選びます。できなければ必要な条件を相手に伝えます。依頼人の受領は本人が判断します。commandRestrictionsとcompanionに従い、結果を見て続きを行うならendOnSuccessをfalseにします。出力は {"operation":"操作名","args":{},"work":記帳} のJSONだけ。workは必要なときに添えます。'
-                      : 'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":{}} の形のJSONだけ。記帳が必要ならworkSchemaに沿ってworkを添えます。',
+                      : 'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したらoffer_exchangeを使えます。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。rejectedのある操作は断られて成立しておらず、reasonがその理由、offerが申し出た内容です。同じ内容のままでは受け付けられないので、理由に合わせて内容を変えるか、別の操作を選びます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":{}} の形のJSONだけ。記帳が必要ならworkSchemaに沿ってworkを添えます。',
             },
             {
               role: "user",
@@ -4581,7 +4626,13 @@ export class BotPlay {
             await this.npcWork.discard(claim, requestId, "EXECUTION_LIMIT");
           } else {
             if (rejected)
-              await this.npcWork.discard(claim, requestId, rejected);
+              await this.npcWork.discard(
+                claim,
+                requestId,
+                rejected,
+                refusalReason(error as AccessError, actor_id),
+                choice?.offer ?? choice?.menu,
+              );
             if (retried) {
               // 同じ手番で失敗が3回続いたら、選び直しを打ち切る。
               const key = `${world_id}/${actor_id}`;
@@ -4637,7 +4688,7 @@ export class BotPlay {
                           expectedVersion: kept.expectedVersion,
                         }),
                         state: "ready" as const,
-                        note: `操作は${rejected}で断られ、成立していません：${(error as Error).message}`,
+                        note: `操作は${rejected}で断られ、成立していません：${refusalReason(error as AccessError, actor_id)}`,
                       },
                     },
                   }
