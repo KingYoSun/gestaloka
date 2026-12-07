@@ -37138,6 +37138,11 @@ test("登録済みの人物に起きることを名指しする作成は、本�
   expect(made.outcome).toMatchObject({ success: true });
   expect(JSON.stringify(made.outcome)).not.toContain("individuals");
   expect((await items(actor)).map((i) => i.label)).toEqual(["森の主の牙"]);
+  // 呼称に名前を含む人物が2人以上いれば、名前は誰とも決まらないのでダイスへ進む。
+  named(["人物"]);
+  expect((await f.send(0, create("人物の影"))).outcome).toMatchObject({
+    success: true,
+  });
   const equipmentBasis = "人物2の義手に似せて、工房で別に作った予備の装備";
   for (const label of [arm, "人物2"]) {
     named([], equipmentBasis);
