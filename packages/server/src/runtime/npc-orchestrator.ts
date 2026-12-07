@@ -798,12 +798,34 @@ export class NpcOrchestrator {
           : "DELETE FROM npc_task_transfer WHERE request_id=$1 AND NOT accepted",
         [id],
       );
+    // 伝えるだけの申請が受け取られても、用件は起こさない。相手の同席か相手からの到達で再開し、どちらもなければ7日後に起きる（ADR-154）。
+    if (
+      kind === "receipt" &&
+      "outcome" in evidence &&
+      evidence.outcome === "accepted"
+    ) {
+      const at = new Date(Date.now() + 7 * 86_400_000).toISOString();
+      const told = await db.query<{ actor_id: string }>(
+        `UPDATE npc_task SET wait=$4,next_at=$5,version=version+1,evidence=$3
+         WHERE world_id=$1 AND state='waiting' AND wait->>'kind'='receipt' AND wait->>'id'=$2
+           AND evidence->>'command'='memo' RETURNING actor_id`,
+        [world, id, { kind, id, ...evidence }, { kind: "time", at }, at],
+      );
+      await this.wake(
+        db,
+        world,
+        told.rows.map((row) => row.actor_id),
+        at,
+      );
+    }
+    // 相手が断った申請を待っていた用件は取り消し、送り直さない（ADR-154）。回復の用件は取り消さない。
     const { rows } = await db.query<NpcTaskRow>(
-      `UPDATE npc_task SET state='ready',version=version+1,wait=NULL,next_at=NULL,evidence=$4
+      `UPDATE npc_task SET state=CASE WHEN $7 AND wait->>'kind'='receipt' AND NOT recovery THEN 'cancelled' ELSE 'ready' END,
+         version=version+1,wait=NULL,next_at=NULL,evidence=$4
        WHERE world_id=$1 AND state='waiting' AND ((wait->>'kind'=$2 AND wait->>'id'=$3)
          OR (wait->>'kind'='time' AND ((recovery AND actor_id=ANY($6::uuid[]))
-           -- 相手とのあいだで受領が決まったら、その相手との時刻待ちの用件を再開する。
-           OR ($2='receipt' AND counterpart_id=ANY($5)))))
+           -- 相手が送った申請の受領が決まったら、その相手との時刻待ちの用件を再開する。自分が送った申請の受領では再開しない。
+           OR ($2='receipt' AND counterpart_id=($5::uuid[])[1]))))
          AND ($5::uuid[] IS NULL OR actor_id=ANY($5))
        RETURNING *`,
       [
@@ -813,6 +835,9 @@ export class NpcOrchestrator {
         { kind, id, ...evidence },
         actors ?? null,
         items.flatMap((item) => (item.holding ? [item.holding.toId] : [])),
+        kind === "receipt" &&
+          "outcome" in evidence &&
+          evidence.outcome === "rejected",
       ],
     );
     if (kind === "arrival" || kind === "receipt") {
@@ -860,6 +885,32 @@ export class NpcOrchestrator {
             [row.actor_id],
           );
       }
+    }
+    for (const row of rows) {
+      if (row.state !== "cancelled") continue;
+      await NpcOrchestrator.ended(
+        db,
+        row,
+        "cancelled",
+        "相手が申請を断ったため取り消しました。",
+      );
+      if (row.counterpart_id)
+        await NpcOrchestrator.notice(
+          db,
+          world,
+          row.counterpart_id,
+          derivedId(`npc-task-refused:${id}:${row.id}`),
+          `「${row.purpose}」の用件は、申請が断られたため取り消されました。`,
+        );
+      if (row.parent_id)
+        await this.event(
+          db,
+          world,
+          "task",
+          row.id,
+          { taskState: "cancelled", requestId: id },
+          [row.actor_id],
+        );
     }
     await this.wake(db, world, [...new Set(rows.map((r) => r.actor_id))]);
   }

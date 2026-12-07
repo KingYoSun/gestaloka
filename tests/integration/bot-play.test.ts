@@ -34022,7 +34022,7 @@ test("担当NPC宛てのメモは、不在でも同席中でもサーバーが�
   expect(f.calls).not.toHaveBeenCalled();
 });
 
-test("単独で用件を進めるNPCの操作が断られたら、用件は実行可能のまま理由を次の判断に渡し、伝えた後は相手の受領で再開する", async () => {
+test("単独で用件を進めるNPCの操作が断られたら、用件は実行可能のまま理由を次の判断に渡し、伝えた後は相手の受領では起きず同席で再開する", async () => {
   const f = await serverNpcScene();
   const db = isolated.databases.postgres;
   await f.send(0, { command: "finish" });
@@ -34124,7 +34124,7 @@ test("単独で用件を進めるNPCの操作が断られたら、用件は実�
     state: "waiting",
     wait: { kind: "receipt", id: expect.any(String) },
   });
-  // 相手が受け取ると、用件は実行可能に戻る。
+  // 伝えるだけの申請を相手が受け取っても、用件は起きず、同じことを送り直さない（ADR-154）。
   expect(
     await f.send(0, {
       command: "receive",
@@ -34133,10 +34133,17 @@ test("単独で用件を進めるNPCの操作が断られたら、用件は実�
     }),
   ).toMatchObject({ state: "accepted" });
   expect(await read()).toMatchObject({
-    state: "ready",
-    wait: null,
+    state: "waiting",
+    wait: { kind: "time" },
     evidence: { kind: "receipt", outcome: "accepted" },
   });
+  const judged = f.calls.mock.calls.length;
+  await access.botPlay.tickNpcs(f.world);
+  expect(f.calls.mock.calls).toHaveLength(judged);
+  // 相手が同席すると再開する。
+  await f.send(0, { command: "start" });
+  await f.send(0, { command: "contact", targetId: f.npc });
+  expect(await read()).toMatchObject({ state: "ready", wait: null });
 });
 
 test("単独で用件を進めるNPCの判定が失敗したら、成功を見込んだ記帳文を残さない", async () => {
@@ -34884,17 +34891,44 @@ test.each([
         accept,
       });
     };
-    // 注文主がその場にいなくても、仕上がった品を後で受け取れる受領依頼として差し出す（ADR-154）。
-    await handoff(false);
-    // 系列の品を持たない売り手には、代価を添える欄を示さない。
-    expect(shown).not.toContain("payment");
-    expect((await orders())[0]).toMatchObject({
-      state: "ready",
-      order_record: { production: made, receipt: { outcome: "rejected" } },
-    });
+    if (full && !late) {
+      // 注文主がその場にいなくても、仕上がった品を後で受け取れる受領依頼として差し出す（ADR-154）。
+      await handoff(false);
+      // 系列の品を持たない売り手には、代価を添える欄を示さない。
+      expect(shown).not.toContain("payment");
+      // 注文主が受け取りを断った注文は取り消して知らせ、送り直さない（ADR-154）。
+      const [refused] = await orders();
+      expect(refused).toMatchObject({
+        state: "cancelled",
+        wait: null,
+        order_record: { production: made, receipt: { outcome: "rejected" } },
+      });
+      const cancelled = `「${refused!.purpose}」の用件は、申請が断られたため取り消されました。`;
+      expect(
+        (
+          await db.query(
+            "SELECT 1 FROM player_notice WHERE world_id=$1 AND actor_id=$2 AND text=$3",
+            [f.world, f.peer, cancelled],
+          )
+        ).rowCount,
+      ).toBe(1);
+      expect(
+        (
+          await db.query(
+            "SELECT text FROM npc_memory WHERE world_id=$1 AND actor_id=$2 AND current AND source->>'taskId'=$3",
+            [f.world, f.npc, refused!.id],
+          )
+        ).rows,
+      ).toEqual([
+        {
+          text: `「${refused!.purpose}」は取り消されました。相手が申請を断ったため取り消しました。`,
+        },
+      ]);
+      return;
+    }
     await f.send(0, { command: "start" });
     await f.send(0, { command: "contact", targetId: f.npc });
-    await customer("今度は受け取ります。");
+    await customer("受け取ります。");
     await handoff(true);
     expect((await orders())[0]).toMatchObject({
       state: "completed",
