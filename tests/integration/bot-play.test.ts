@@ -41933,10 +41933,38 @@ test("現在地に置かれた品は、拾わずに本人に作用させて消�
 test("効果が未定義の物品は初回の消費でGMが一度だけ定義し、申請では効果を指定できない", async () => {
   const { f, actor, needId, self, item, consume } = await needFixture();
   const stew = await item("煮込み", 3);
+  // 提案などで確定した物品の説明は、取得の経緯と並べてGMに渡す。
+  const described = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    {
+      commitId: randomUUID(),
+      at: Date.now(),
+      changes: {
+        nodes: [{ id: described, kind: "script", text: "香草で体を温める。" }],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "status",
+            role: "content",
+            source: stew,
+            target: described,
+            period: { from: Date.now() },
+          },
+        ],
+        endEdges: [],
+        revisions: [],
+      },
+    },
+  );
   f.calls.mockImplementation(async (id, role, messages) => {
     expect(role).toBe("world-item-use");
     expect(messages[1]!.content).toContain(needId);
-    expect(messages[1]!.content).toContain("煮込み");
+    expect(JSON.parse(String(messages[1]!.content)).item).toEqual({
+      label: "煮込み",
+      description: "用意した\n香草で体を温める。",
+    });
     return answer(id, {
       satisfies: [needId, randomUUID()],
       buff: { text: "体が温まっている。", turns: 3 },

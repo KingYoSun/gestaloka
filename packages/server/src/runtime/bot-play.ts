@@ -6085,9 +6085,12 @@ export class BotPlay {
         node?.kind === "existence" && needs.length
           ? (node.use ??
             (await this.#itemUse(
+              context,
+              actor,
               derivedId(`use:${node.id}`),
-              { label: node.text },
+              node,
               needs,
+              {},
             )))
           : undefined;
       // 個体の消費は自分に作用させるためのものなので、作用しない品は減らさない。
@@ -13717,12 +13720,30 @@ ${input.text}`
     );
   }
   // 効果が未定義の物品を初めて消費するときに、GMが効果を一度だけ決める。
+  // 説明には、取得の経緯と、本人が読める物品・場所の確定した説明を渡す。
   async #itemUse(
+    context: WorldContext,
+    actor: string,
     id: string,
-    item: { label: string; description?: string | undefined; place?: true },
+    node: { id: string; text: string },
     needs: readonly Need[],
-    text?: string,
+    {
+      basis,
+      place,
+      text,
+    }: { basis?: string | undefined; place?: true; text?: string },
   ) {
+    const description = [
+      basis,
+      ...(await this.#placeStates(context, node.id, actor)).map((s) => s.text),
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const item = {
+      label: node.text,
+      ...(description && { description }),
+      ...(place && { place }),
+    };
     const parse = (raw: string) => {
       const use = ItemUse.parse(parseOutput(raw));
       return {
@@ -13761,7 +13782,7 @@ ${input.text}`
       (_, i) => !access[i]!.registered || access[i]!.allowed,
     );
   }
-  // 本人が読める場所の説明。
+  // 本人が読める場所・物品の説明。
   async #placeStates(context: WorldContext, place: string, actor: string) {
     const edges = await context.relations(
       place,
@@ -16613,25 +16634,22 @@ ${input.text}`
               ? undefined
               : supplied.has(op)
                 ? await this.#itemUse(
+                    context,
+                    actor,
                     derivedId(`use:${input.requestId}:${i}`),
-                    {
-                      label: item.text,
-                      description: (
-                        await this.#placeStates(context, op.id, actor)
-                      )
-                        .map(({ text }) => text)
-                        .join("\n"),
-                      place: true,
-                    },
+                    item,
                     needs,
-                    input.text,
+                    { place: true, text: input.text },
                   )
                 : held && (held.source === actor || placed.has(op))
                   ? (item.use ??
                     (await this.#itemUse(
+                      context,
+                      actor,
                       derivedId(`use:${op.id}`),
-                      { label: item.text, description: held.text },
+                      item,
                       needs,
+                      { basis: held.text },
                     )))
                   : undefined;
           if (op.onSelf && !(use && itemActs(use, needs)))
