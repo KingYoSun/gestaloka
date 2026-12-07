@@ -222,7 +222,12 @@ import {
   type Handoff,
   type Menu,
 } from "./play-applications.js";
-import { Blueprints, consumption, isBlueprint } from "./blueprints.js";
+import {
+  Blueprints,
+  consumption,
+  isBlueprint,
+  type MaterialFit,
+} from "./blueprints.js";
 import {
   isStorageAction,
   storageCommand,
@@ -957,6 +962,7 @@ type Decided = {
   format?: number;
   plan?: StoredPlan;
   blueprint?: BlueprintJudgement;
+  fit?: MaterialFit;
   companion?: CompanionJudgement;
   promotion?: Awaited<ReturnType<BotPlay["preparePromotion"]>>;
   appearing?: {
@@ -1460,6 +1466,15 @@ const renameReview: Review = {
   approved: "呼び名として付けられる名前です。",
   system:
     "既存の同じ対象に呼び名を付ける申請を審査する。新しい呼び名だけを書き換える。比喩や愛称は呼び名として認めてよい。別の存在と同一にする、起きていない出来事を成立させる、所持・所在・能力・状態を実際に変えることが名前の意味に必要なら差し戻す。JSON {success:真偽値,reason:文字列} を返す。",
+};
+// 名前の合わない品を、設計図や状態の予約の材料に充てられるか（ADR-156）。
+const materialFit = {
+  instructions:
+    "requirementは材料の要件の名前、itemは提供する品の名前。itemをrequirementの材料として使えるか。requirementが「AかB」のように候補を並べるときは、どれか一つに当たれば使える。itemがrequirementと同じ種類の物か、requirementが表す種類に含まれる物ならtrue。形・素材・用途が違う物や、名前から当たると言えない物はfalse。",
+  criteria: {
+    true: "itemはrequirementが求める材料に当たる",
+    false: "itemは別の物か、名前から当たると言えない",
+  },
 };
 const empty = (): Change => ({
   nodes: [],
@@ -2176,7 +2191,20 @@ export class BotPlay {
     this.applications = new PlayApplications(this.pool, this.store, () =>
       this.now(),
     );
-    this.blueprints = new Blueprints(this.pool, this.store, this.applications);
+    this.blueprints = new Blueprints(
+      this.pool,
+      this.store,
+      this.applications,
+      async (requestId, fit) =>
+        (
+          await construction.agent.model.decide(
+            derivedId(`${requestId}:material-fit:${canonical(fit)}`),
+            "world-material-fit",
+            fit,
+            { fits: materialFit },
+          )
+        )?.fits,
+    );
     this.npcWork = new NpcOrchestrator(
       this.pool,
       this.now,
@@ -19675,9 +19703,19 @@ export class BotPlay {
   async quote(
     world: string,
     actor: string,
+    user: string,
     input: z.infer<typeof PlayerPlayCommand>,
   ) {
-    if (input.command === "provide")
+    if (input.command === "provide") {
+      const w = await this.world(world);
+      // 提供と同じ判断を、提供とは別の実行として数える。
+      const fit = await ExecutionBudget.run(
+        this.pool,
+        derivedId(`${input.requestId}:quote`),
+        () => this.blueprints.fit(world, w, input),
+        w.id,
+        user,
+      );
       return this.#withWorldReadLock(world, async (db) => ({
         ...playQuote(input),
         provision: await this.blueprints.quote(
@@ -19686,8 +19724,10 @@ export class BotPlay {
           await this.world(world, db),
           actor,
           input,
+          fit,
         ),
       }));
+    }
     if (input.command === "draw")
       return this.#withWorldReadLock(world, async (db) => {
         const context = this.store.context((await this.world(world, db)).id);
@@ -20184,6 +20224,7 @@ export class BotPlay {
     // 申請者が持つ系列品。現れる個体の同じ呼称の品へ、同じ系列を付ける。
     let currencies: Omit<InstantProfile["items"][number], "count">[] = [];
     let blueprintDecision: BlueprintJudgement | undefined;
+    let materialFit: MaterialFit | undefined;
     let companionDecision: CompanionJudgement | undefined;
     let seeking: { context: WorldContext; results: SeekResult[] } | undefined;
     const committed = !!(await this.store.receipt(w.id, input.requestId));
@@ -20201,6 +20242,7 @@ export class BotPlay {
     let preparedPlan: Plan | undefined;
     if (decided) {
       blueprintDecision = decided.blueprint;
+      materialFit = decided.fit;
       companionDecision = decided.companion;
       promotion = decided.promotion;
       appearing = decided.appearing;
@@ -20232,6 +20274,8 @@ export class BotPlay {
                   user,
                   input,
                 );
+              if (input.command === "provide")
+                materialFit = await this.blueprints.fit(world, w, input);
               if (input.command === "promote-npc")
                 promotion = await this.preparePromotion(world, actor, input);
               if (input.command === "companion-request") {
@@ -20346,6 +20390,7 @@ export class BotPlay {
             }
           : {}),
         ...(blueprintDecision ? { blueprint: blueprintDecision } : {}),
+        ...(materialFit ? { fit: materialFit } : {}),
         ...(companionDecision ? { companion: companionDecision } : {}),
         ...(promotion ? { promotion } : {}),
         ...(appearing ? { appearing } : {}),
@@ -20759,6 +20804,7 @@ export class BotPlay {
                     };
                 },
                 blueprintDecision,
+                materialFit,
               )),
           spentSp: saved.spent,
           dailySp: await dailySp(),
