@@ -1701,9 +1701,9 @@ function confirmedObservation(changes: Change, requestId: string) {
       }
     : {};
 }
-// 観察は応答の時点で確定し、品物は届かない。メモ化の手順を結果文に添える。
+// 観察は応答の時点で確定し、品物は届かない。物品にする手順とメモ化の手順を結果文に添える。
 const observationMessage = ({ id, text }: { id: string; text: string }) =>
-  `${text}\n観察結果はこの時点で確定しました。後から届く品物はありません。メモに残すには apply の record-observation で observationId に ${id} を指定します。`;
+  `${text}\n観察結果はこの時点で確定し、同席者にも提示しました。後から届く品物はありません。観察で分かった物は物品として記録されないので、材料や持ち物にするには apply の generate で取り出しを申請します。メモに残すには apply の record-observation で observationId に ${id} を指定します。`;
 const Perception = (pool: WorldDice) =>
   z
     .object({
@@ -15576,21 +15576,36 @@ ${input.text}`
           text: `${observer.text}が「${target.text}」を観察した。\n${observation}`,
           period,
         });
-        changes.edges.push({
-          id: derivedId(`${id}:happen`),
-          kind: "happen",
-          source: observerId,
-          target: id,
-          period,
-        });
-        for (const reader of [actor, ...recipients])
-          changes.edges.push({
-            id: observationReader(id, reader),
-            kind: "see",
-            source: reader,
-            target: id,
-            period,
-          });
+        // 結果はセッションの同席者全員に提示する。受け取った全員の経験に残し、後の判定の資料に届ける。
+        const readers = new Set([
+          observerId,
+          actor,
+          ...recipients,
+          ...(session?.data.members ?? []).flatMap((member) =>
+            member.instant ? [] : [member.actorId],
+          ),
+        ]);
+        for (const reader of readers)
+          changes.edges.push(
+            {
+              id:
+                reader === observerId
+                  ? derivedId(`${id}:happen`)
+                  : derivedId(`${id}:happen:${reader}`),
+              kind: "happen",
+              source: reader,
+              target: id,
+              text: actionExperience,
+              period,
+            },
+            {
+              id: observationReader(id, reader),
+              kind: "see",
+              source: reader,
+              target: id,
+              period,
+            },
+          );
       }
       await db.query("UPDATE bot_request SET outcome=$2 WHERE id=$1", [
         input.requestId,
@@ -22896,7 +22911,6 @@ ${input.text}`
                     ...(plan.items?.length
                       ? { itemWitnesses: d.members.map((m) => m.actorId) }
                       : {}),
-                    ...(input.observe ? { speechWitnesses: [actor] } : {}),
                     ...(input.command === "demand"
                       ? { speechWitnesses: [actor, input.targetId] }
                       : {}),

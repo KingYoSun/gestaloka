@@ -1,6 +1,6 @@
 {
   "name": "@gestaloka/player-cli",
-  "version": "6.9.0",
+  "version": "6.10.0",
   "type": "module",
   "description": "GESTALOKAの世界に参加し、同じ人物でプレイを続けるCLI",
   "license": "UNLICENSED",
