@@ -2616,6 +2616,24 @@ test.each(["同席", "単独", "担当NPCのみ"])(
       ).toEqual([
         { text: `要求した「橋について報告する」が完了しました。${finding}` },
       ]);
+      // 終わった用件は、本人の記憶帳にも結果と最後の経過が残る（ADR-155）。
+      const demandTask = derivedId(`${requestId}:npc-demand`);
+      expect(
+        (
+          await db.query(
+            "SELECT book,label,text,refs,source FROM npc_memory WHERE world_id=$1 AND actor_id=$2 AND current AND source->>'kind'='task'",
+            [f.world, targetId],
+          )
+        ).rows,
+      ).toEqual([
+        {
+          book: "用件",
+          label: "橋について報告する",
+          text: `「橋について報告する」は完了しました。${finding}`,
+          refs: [targetId, demandTask, requester],
+          source: { kind: "task", taskId: demandTask },
+        },
+      ]);
       const [memo] = (
         await db.query<{ id: string }>(
           "SELECT id FROM play_application WHERE sender=$1 AND result IS NULL",
@@ -32764,6 +32782,33 @@ test("要求された用件を管理操作で完了にしても、依頼者に�
       text: "要求した「預かった金具の修理」が完了しました。修理した金具を本人に返した",
     },
   ]);
+  expect(
+    (
+      await db.query(
+        "SELECT text,refs FROM npc_memory WHERE world_id=$1 AND actor_id=$2 AND current AND source->>'kind'='task'",
+        [f.world, f.npc],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      text: "「預かった金具の修理」は完了しました。修理した金具を本人に返した",
+      refs: [f.npc, task, f.peer],
+    },
+  ]);
+  // 本人を参照に含むので、相手の居ない場面の判断にも渡る。
+  expect(
+    (
+      await access.botPlay.npcWork.memory(
+        db,
+        { world_id: f.world, actor_id: f.npc },
+        {},
+        [f.npc],
+        8,
+      )
+    ).items.map((item) => item.text),
+  ).toContain(
+    "「預かった金具の修理」は完了しました。修理した金具を本人に返した",
+  );
 });
 
 test("裁定用件と別の注文を同じ一手で別々に記帳し、到着は注文だけを進める", async () => {
@@ -34365,6 +34410,42 @@ test("単独作業で進まなかった用件は1時間後に再開し、進展�
       ),
     },
   ]);
+  expect(
+    (
+      await db.query(
+        "SELECT text FROM npc_memory WHERE world_id=$1 AND actor_id=$2 AND current AND source->>'taskId'=$3",
+        [f.world, f.npc, ids[0]],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      text: "「預かり金を確かめる」は取り消されました。進展のない手番が3回続いたため取り消しました。返事がないまま",
+    },
+  ]);
+});
+
+test("判断に渡す関係の記憶は、書いた時刻の新しい順に選ぶ", async () => {
+  const f = await serverNpcScene();
+  const db = isolated.databases.postgres;
+  // IDの順と書いた時刻の順を逆にして、新しい記憶が先に選ばれることを確かめる（ADR-155）。
+  const entries = [
+    ["00000000-0000-4000-8000-000000000001", "返事を待っている", "2026-01-01"],
+    ["ffffffff-ffff-4fff-bfff-ffffffffffff", "相手が取り下げた", "2026-02-01"],
+  ];
+  for (const [id, text, at] of entries)
+    await db.query(
+      `INSERT INTO npc_memory(world_id,actor_id,id,version,book,label,text,refs,links,source,at)
+       VALUES($1,$2,$3,1,'用件','見積もりの募集',$4,$5,'{}','{"kind":"initial"}',$6)`,
+      [f.world, f.npc, id, text, [f.peer], at],
+    );
+  const { items } = await access.botPlay.npcWork.memory(
+    db,
+    { world_id: f.world, actor_id: f.npc },
+    {},
+    [f.peer],
+    1,
+  );
+  expect(items.map((entry) => entry.text)).toEqual(["相手が取り下げた"]);
 });
 
 test("サーバー担当NPCは手が満杯になると所持品を整理する用件を進め、預け・置き・消費して手を空ける", async () => {
@@ -34944,6 +35025,20 @@ test.each([
       state: "completed",
       order_record: { receipt: { outcome: "accepted", itemId: stocked } },
     });
+    // 受け取りで終わった注文も、本人の記憶帳に残る（ADR-155）。
+    expect(
+      (
+        await db.query(
+          "SELECT text,refs FROM npc_memory WHERE world_id=$1 AND actor_id=$2 AND current AND source->>'taskId'=$3",
+          [f.world, f.npc, clasp.id],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        text: `「${clasp.purpose}」は完了しました。注文の品の受け取りが確定しました。`,
+        refs: [f.npc, clasp.id, f.peer],
+      },
+    ]);
     const held = async (actor: string) =>
       (await readBelongings(ctx(), actor)).items.map((i) => [i.label, i.count]);
     expect(await held(f.peer)).toEqual(

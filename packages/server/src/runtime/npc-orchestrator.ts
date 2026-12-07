@@ -370,6 +370,7 @@ export class NpcOrchestrator {
       CREATE INDEX IF NOT EXISTS npc_memory_book ON npc_memory(world_id,actor_id,book,id) WHERE current;
       CREATE INDEX IF NOT EXISTS npc_memory_refs ON npc_memory USING gin(refs) WHERE current;
       CREATE INDEX IF NOT EXISTS npc_memory_links ON npc_memory USING gin(links) WHERE current;
+      CREATE INDEX IF NOT EXISTS npc_memory_recent ON npc_memory(world_id,actor_id,at DESC) WHERE current;
       ${memorySearchSchema}
       CREATE INDEX IF NOT EXISTS npc_task_open_peer ON npc_task(world_id,actor_id,counterpart_id,id) WHERE state IN ('ready','waiting');`,
     );
@@ -822,6 +823,13 @@ export class NpcOrchestrator {
           "UPDATE npc_task SET order_record=order_record || $2::jsonb, state=CASE WHEN $3 THEN 'completed' ELSE state END WHERE id=$1",
           [row.id, { [stage]: fact }, closed],
         );
+        if (closed)
+          await NpcOrchestrator.ended(
+            db,
+            row,
+            "completed",
+            "注文の品の受け取りが確定しました。",
+          );
         if (kind === "arrival" && row.counterpart_id) {
           const label =
             row.proof?.kind === "item" ? row.proof.label : row.purpose;
@@ -1054,6 +1062,46 @@ export class NpcOrchestrator {
     );
     if (state === "ready" || at)
       await NpcOrchestrator.wake(db, row.world_id, [row.actor_id], at);
+    const note = (evidence as { note?: unknown }).note;
+    if (row.state !== "completed" && row.state !== "cancelled")
+      await NpcOrchestrator.ended(
+        db,
+        row,
+        state,
+        typeof note === "string" ? note : "",
+        this.now(),
+      );
+  }
+
+  // 用件の終わりは、本人の記憶帳にも結果と最後の経過を残す（ADR-155）。
+  // 本人も参照に入れ、相手のない用件の終わりも判断に渡る。
+  static async ended(
+    db: Db,
+    row: NpcTaskRow,
+    state: string,
+    note: string,
+    at?: Date,
+  ) {
+    if (row.recovery || (state !== "completed" && state !== "cancelled"))
+      return;
+    await db.query(
+      `INSERT INTO npc_memory(world_id,actor_id,id,version,book,label,text,refs,links,source,at)
+       VALUES($1,$2,$3,1,'用件',$4,$5,$6,'{}',$7,COALESCE($8,now()))`,
+      [
+        row.world_id,
+        row.actor_id,
+        derivedId(`npc-task-end:${row.id}`),
+        row.purpose,
+        `「${row.purpose}」${state === "completed" ? "は完了しました" : "は取り消されました"}。${note}`,
+        [
+          row.actor_id,
+          row.id,
+          ...(row.counterpart_id ? [row.counterpart_id] : []),
+        ],
+        { kind: "task", taskId: row.id },
+        at ?? null,
+      ],
+    );
   }
 
   async taskCommand(
@@ -1152,7 +1200,10 @@ export class NpcOrchestrator {
          AND ($6::uuid IS NULL OR refs @> ARRAY[$6]::uuid[] OR links @> ARRAY[$6]::uuid[])
          AND ($7::uuid IS NULL OR id>$7)
          AND (cardinality($8::uuid[])=0 OR refs && $8 OR links && $8)
-       ORDER BY id LIMIT $9`,
+       ORDER BY ${
+         // 判断に渡す関係の記憶は新しい順に選ぶ（ADR-155）。照会はIDの順にページを送る。
+         references.length ? "at DESC,id" : "id"
+       } LIMIT $9`,
       [
         scope.world_id,
         scope.actor_id,
