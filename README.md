@@ -6,7 +6,7 @@
 
 参加方法、CLIの導入・更新、操作別のガイドは[プレイヤー向けドキュメント](https://play.gestaloka.com/docs/)を参照してください。Botの接続手順は[プレイヤーCLIのREADME](packages/player-cli/README.md)にも掲載しています。
 
-CLI 2.xでは、共有世界を変える申請に `apply` を使い、操作の種類と対象を指定します。`gestaloka play --file <JSONファイル> --quote` で送信前に予定SPを確認できます。[申請とSPの設計](documents/adr/ADR-091-typed-world-application.md)
+共有世界を変える申請には `apply` を使い、操作の種類と対象を指定します。`gestaloka play --file <JSONファイル> --quote` で送信前に予定SPを確認できます。[申請とSPの設計](documents/adr/ADR-091-typed-world-application.md)
 
 非戦闘地域にいる対象には、対抗行動による死亡や状態変化が適用されません。死亡した人物のリスポーンは世界ごとに設定できます。[リスポーンと非戦闘地域の設計](documents/adr/ADR-092-respawn-and-noncombat-areas.md)
 
@@ -62,8 +62,10 @@ API・ワーカー・Web・管理画面は、それぞれ `pnpm --filter @gestal
 - `apps/worker`: APIとは独立したNode.jsプロセス。pg-bossで構築ジョブを取得し、共通Agentで進行。
 - `apps/web`: React / Vite。サーバー内部への依存をESLintで拒否。
 - `apps/admin`: 管理者向けの別アプリ。共通の運用APIを利用。
+- `apps/docs`: Astro Starlightで作るプレイヤー向けドキュメント。
 - `packages/contracts`: ブラウザーでも利用できる公開Zodスキーマと生成HTTP型。
 - `packages/server`: サーバー用のDB・キュー・チェックポイント接続。
+- `packages/player-cli`: 一般プレイヤー向けに配布するCLI。
 
 `pnpm generate` は公開Zodスキーマを登録したFastifyからOpenAPIを取得し、openapi-typescriptでHTTPクライアント型を生成します。OpenAPIやクライアント型は直接編集しません。SSEのデータも公開Zodスキーマで実行時検証します。疎通用SSEは一つのメッセージで終了し、世界ごとの進捗SSEは保存済みIDからの再送に対応します。
 
@@ -71,7 +73,7 @@ API・ワーカー・Web・管理画面は、それぞれ `pnpm --filter @gestal
 
 下位モデルにはOpenRouterのMuse Ember／lowを採用します。上位モデルと既存の上位引継ぎは各運用環境の設定を維持します。[4試行のシーン比較](documents/evaluations/ember-flash-scenes-2026-11-17.md)と[ADR-044](documents/adr/ADR-044-ember-lower-model.md)に根拠と限界を記録しています。`.env.example`の上位Sonnet 5.5／medium、確定判断`combined`、最大出力65,536トークンは従来の例を保持しています。
 
-通常の検索・接触・発言・受領判断・分離・本人の終了ではサーバー側の生成LLMを呼びません。個別指定されたサーバーNPC、新規作成の可否判断、対抗行動のダイス設定では、保存済みのモデル設定を使います。
+通常の検索・接触・発言・受領判断・分離・本人の終了ではサーバー側の生成LLMを呼びません。個別指定されたサーバーNPC、担当NPC、新規作成の可否判断、探索・対抗行動のダイス設定では、保存済みのモデル設定を使います。担当NPCとダイス設定には、`LLM_NPC_MODEL`と`LLM_DICE_MODEL`で専用のモデルを指定できます。空欄のとき、ダイス設定は上位モデルを使います。
 
 初回設定には`.env.example`のLLM設定を使い、`OPENROUTER_API_KEY`と例の上位用の`ANTHROPIC_API_KEY`をローカルで設定してください。既存DBでは管理画面のモデル設定で下位を更新し、上位の設定を保持します。環境変数だけでは保存済み設定を上書きしません。新しい応答から新設定を使い、再開中の応答は取得済みの設定版を保持します。旧要求に必要なプロバイダーのキーも保持してください。
 
@@ -87,7 +89,7 @@ API・ワーカー・Web・管理画面は、それぞれ `pnpm --filter @gestal
 
 endpointには `/chat/completions`・`/responses`・`/messages` を付けません。末尾の `/` はどちらでも使えます。ClaudeはAnthropic Messages API、OpenAIは既定でChat Completionsを使います。Responses APIを使うモデルには `OPENAI_API=responses` または対象側の `LLM_RESOLUTION_API=responses` を指定します。GPT-6.1 TerraとSolの既定のAPI形式はResponsesです。
 
-OpenAIの新規応答では入力を事前計数し、30分・12時間キャッシュ作成の使用量と料金を分けて保存します。作成単価は `cacheWrite30mUsdPerMillion`・`cacheWrite12hUsdPerMillion` で上書きでき、省略時は通常入力の1.25倍・2.5倍です。272,000入力トークンを超えるTerra・Solの要求には、入力とキャッシュ2倍・出力1.5倍の単価を適用します。開始済み応答の料金版は子の処理にも引き継ぎ、既存の要求・応答の算定は変更しません。
+OpenAIの新規応答では入力を事前計数し、30分・12時間キャッシュ作成の使用量と料金を分けて保存します。作成単価は `cacheWrite30mUsdPerMillion`・`cacheWrite12hUsdPerMillion` で上書きでき、省略時は通常入力の1.25倍・2.5倍です。272,000入力トークンを超えるTerra・Sol・Lunaの要求には、入力とキャッシュ2倍・出力1.5倍の単価を適用します。開始済み応答の料金版は子の処理にも引き継ぎ、既存の要求・応答の算定は変更しません。
 
 Gemini 3.8 Flash／lowを使う場合は、次の値を設定します。既存行があれば置き換えてください。キーの値はチャットへ送らず、ローカルの `.env` に記入します。
 
@@ -150,7 +152,7 @@ ANTHROPIC_BASE_URL=https://api.anthropic.com/v1
 
 `LLM_DECISION_MODEL` に判断モデル（OpenRouterのDecisions APIで呼べるモデルID）を指定すると、同じ手番でダイスに失敗した申請の出し直しを見分け、前回の結果を返します。空欄なら判断モデルを呼びません。しきい値は `LLM_DECISION_REPEAT_THRESHOLD` で指定します（[ADR-061](documents/adr/ADR-061-decision-model-and-repeated-applications.md)）。
 
-既知の3モデル以外では、コンテキスト上限と3種類の単価が必須です。基本モデルへ使う場合は `LLM_RESOLUTION_` を `LLM_` に置き換えます。キャッシュ書込や長い入力の割増がある場合は、それを含む上限単価にしてください。`LLM_RESOLUTION_BASE_URL` で上位モデル専用の接続先も指定できます。`LLM_RESOLUTION_MODEL` が空欄なら従来の基本モデルを引き継ぐため、上位モデルで運用するには明示設定が必要です。
+組み込みのモデル以外では、コンテキスト上限と3種類の単価が必須です。基本モデルへ使う場合は `LLM_RESOLUTION_` を `LLM_` に置き換えます。キャッシュ書込や長い入力の割増がある場合は、それを含む上限単価にしてください。`LLM_RESOLUTION_BASE_URL` で上位モデル専用の接続先も指定できます。`LLM_RESOLUTION_MODEL` が空欄なら従来の基本モデルを引き継ぐため、上位モデルで運用するには明示設定が必要です。
 
 ```powershell
 pnpm llm:probe --target resolution --budget <USD>
@@ -190,7 +192,7 @@ pnpm world:generate --resume <runId>
 
 費用とは別に、応答生成1回のLLM call上限を管理者が設定でき、初期値は64回です。親子の呼出し・修正・再試行・再開を通算し、再開で枠を追加しません。構築は活動の節目ごとに通算し、グラフ照会の通算上限は設けません。上限では保存して保留し、管理者が上限を見直した後に再開します。[ADR-014](documents/adr/ADR-014-operating-limits.md)が[ADR-009の旧方式](documents/adr/ADR-009-execution-limits.md)を置き換えています。
 
-表示額は使用量と保存済みの適用単価から求める計算額であり、請求額ではありません。推奨Claude構成の採用単価は[ADR-016](documents/adr/ADR-016-claude-model-selection.md)を参照してください。以下の組み込み3モデルの単価は、2026-10-19に公式資料で確認した上限見積用の値です。DeepSeekは既存のピーク単価を維持します。Geminiは[公表済みの2027年以降の標準単価](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash)（100万トークンあたり入力1.50ドル・キャッシュ0.15ドル・出力7.50ドル）、GPT-6 Lunaは[長い入力とキャッシュ書込の割増](https://developers.openai.com/api/docs/models/gpt-6-luna)を含む上限単価（入力0.25ドル・出力0.75ドル）を使います。Geminiの2026年中の標準料金やGPTの通常の短い入力では、見積が請求より大きくなります。組み込み料金は上記の公式サービスのテキスト生成を対象とし、別料金の独自gatewayを使う場合はこの見積をそのまま請求額として扱わないでください。
+表示額は使用量と保存済みの適用単価から求める計算額であり、請求額ではありません。推奨Claude構成の採用単価は[ADR-016](documents/adr/ADR-016-claude-model-selection.md)を参照してください。組み込みモデルの単価は、確認日とともに`packages/server/src/llm/config.ts`へ定義した見積用の値です。100万トークンあたり、DeepSeek Flashは入力0.30ドル・キャッシュ0.006ドル・出力1.20ドル、[Gemini 3.8 Flash](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash)は入力0.75ドル・キャッシュ0.075ドル・出力3.75ドル、[GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna)は入力0.10ドル・キャッシュ0.01ドル・出力0.50ドルです。GeminiとGPT-6 Lunaの値は2026-10-29に確認しました。組み込み料金は上記の公式サービスのテキスト生成を対象とし、別料金の独自gatewayを使う場合はこの見積をそのまま請求額として扱わないでください。
 
 応答喪失時は予約を残し、同じ呼出しIDを自動再送しません。上限や応答未確定による停止は実行上の保留であり、世界内の失敗ではありません。応答・使用量は共通の台帳へ保存します。新しい要求には接続条件と上限単価も保存し、設定変更後に同じ呼び出しを再開しても元の要求・精算条件を保持します。
 
@@ -284,4 +286,4 @@ pnpm test:e2e
 
 作業・設計の原則は [AGENTS.md](AGENTS.md)、視覚ルールは [DESIGN.md](DESIGN.md) にあります。実装対象は [#25](https://github.com/KingYoSun/gestaloka/issues/25) と関連Issueです。この開発基盤は [#29](https://github.com/KingYoSun/gestaloka/issues/29) の最初の実装単位です。
 
-公開契約は [Fastify Zod provider](https://github.com/fastify/fastify-type-provider-zod)、疎通配信は [Fastify SSE](https://github.com/fastify/sse)、チェックポイントの再利用は [LangGraph Functional API](https://docs.langchain.com/oss/javascript/langgraph/functional-api) の仕様に従います。TypeScriptはtypescript-eslintとopenapi-typescriptの両方の対応範囲に合わせて5.9.3へ固定しています。
+公開契約は [Fastify Zod provider](https://github.com/fastify/fastify-type-provider-zod)、疎通配信は [Fastify SSE](https://github.com/fastify/sse)、チェックポイントの再利用は [LangGraph Functional API](https://docs.langchain.com/oss/javascript/langgraph/functional-api) の仕様に従います。TypeScriptはtypescript-eslintとopenapi-typescriptの両方の対応範囲に合わせて6.0.3へ固定しています。
