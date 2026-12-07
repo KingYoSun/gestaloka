@@ -18483,6 +18483,10 @@
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
                     },
+                    "stalled": {
+                      "description": "同じやり取りの繰り返しが続き、場が進んでいないときの案内",
+                      "type": "string"
+                    },
                     "applicationId": {
                       "type": "string",
                       "format": "uuid",
@@ -18816,6 +18820,10 @@
                       "type": "integer",
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
+                    },
+                    "stalled": {
+                      "description": "同じやり取りの繰り返しが続き、場が進んでいないときの案内",
+                      "type": "string"
                     },
                     "applicationId": {
                       "type": "string",

@@ -33,6 +33,11 @@ import {
 import { AccessError, WorldAccess } from "@gestaloka/server/access";
 import { LlmClient } from "@gestaloka/server/llm";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
+import {
+  stalledFact,
+  stalledMessage,
+  stalledReadme,
+} from "../../packages/server/src/runtime/scene-stall.js";
 import { prepareDicePrompt } from "../../packages/server/src/llm/dice-prompt.js";
 import { buildJudgmentExcerpts } from "../../packages/server/src/llm/judgment-excerpts.js";
 import { NpcOrchestrator } from "../../packages/server/src/runtime/npc-orchestrator.js";
@@ -42797,3 +42802,159 @@ test("サーバー担当NPCの手順は、結果の保存後に仕事の状態�
   });
   expect(step!.outcome).not.toHaveProperty("code");
 });
+
+// 判断モデルを差し替え、場の繰り返しの判定だけを数える（ADR-164）。
+function stallModel(score: (instructions: string) => number) {
+  const model = runtime.agent.model;
+  const settings = vi
+    .spyOn(model, "decision", "get")
+    .mockReturnValue(
+      decisionSettings({ LLM_DECISION_MODEL: "fixture/decision" }),
+    );
+  const asked = vi
+    .spyOn(model, "decide")
+    .mockImplementation(async (_id, role, _state, questions) =>
+      Object.fromEntries(
+        Object.entries(questions).map(([key, question]) => [
+          key,
+          role === "world-scene-stall"
+            ? score(String(question.instructions))
+            : 0.25,
+        ]),
+      ),
+    );
+  return {
+    settings,
+    count: () =>
+      asked.mock.calls.filter(([, role]) => role === "world-scene-stall")
+        .length,
+  };
+}
+
+test("同じ手番の繰り返しが4つ続く場を同席者に知らせ、状態の変化と別の手番で解く", async () => {
+  const f = await fixture(3);
+  const same = "もう一度、同じ荷を運んでほしい";
+  const other = "それなら荷車を借りに行こう";
+  let down = false;
+  const model = stallModel((instructions) => {
+    if (down) throw new Error("判断モデルが応答しない");
+    return instructions.includes("後の手番 " + JSON.stringify(other))
+      ? 0.1
+      : 0.9;
+  });
+  const turn = async (i: number, text = same) => {
+    await giveTurn(f, i);
+    await f.send(i, { command: "say", text });
+    await f.send(i, { command: "end-turn" });
+  };
+  const notices = (...people: number[]) =>
+    Promise.all(people.map(async (i) => (await f.status(i)).stalled));
+
+  // 同席者が1人の場では数えず、判断モデルを呼ばない。
+  for (let i = 0; i < 6; i++) await turn(0);
+  expect(await notices(0)).toEqual([undefined]);
+  expect(model.count()).toBe(0);
+
+  await f.send(0, { command: "contact", targetId: f.actors[1]! });
+  for (let i = 0; i < 6; i++) await turn(i % 2);
+  expect(await notices(0, 1)).toEqual([stalledMessage, stalledMessage]);
+  expect(
+    await access.botPlay.waiting(
+      f.world,
+      f.actors[1]!,
+      f.people[1]!.id,
+      "human:" + f.people[1]!.id,
+    ),
+  ).toMatchObject({ stalled: stalledMessage });
+
+  // 判断モデルが未設定でも応答しなくても、手番は確定し、文は載らない。
+  model.settings.mockReturnValue(undefined);
+  expect(await notices(0)).toEqual([undefined]);
+  model.settings.mockReturnValue(
+    decisionSettings({ LLM_DECISION_MODEL: "fixture/decision" }),
+  );
+  down = true;
+  await turn(0);
+  expect(await notices(0)).toEqual([undefined]);
+  down = false;
+  expect(await notices(0)).toEqual([stalledMessage]);
+
+  // 公開行動のない手番、合流、離脱では数が変わらない。
+  await giveTurn(f, 1);
+  await f.send(1, { command: "end-turn" });
+  await f.move(2, f.place);
+  await f.send(2, { command: "contact", targetId: f.actors[0]! });
+  expect(await notices(0, 2)).toEqual([stalledMessage, stalledMessage]);
+  await f.send(2, { command: "leave" });
+  expect(await notices(0, 1)).toEqual([stalledMessage, stalledMessage]);
+
+  // 繰り返しでない手番が出ると消え、直近の4手番がまた繰り返しになると出る。
+  await turn(0, other);
+  expect(await notices(0, 1)).toEqual([undefined, undefined]);
+  for (let i = 0; i < 4; i++) await turn((i + 1) % 2);
+  expect(await notices(0)).toEqual([stalledMessage]);
+
+  // 世界の状態が変わった手番は比べず、数え直す。
+  await giveTurn(f, 1);
+  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  expect(
+    (
+      await f.send(1, {
+        command: "apply",
+        expectedSp: 1,
+        dependencies: [],
+        action: {
+          type: "state",
+          targetId: f.place,
+          text: "荷台に縄を掛ける",
+          description: "荷台に縄が掛かっている",
+        },
+      })
+    ).outcome,
+  ).toMatchObject({ success: true });
+  await f.send(1, { command: "say", text: same });
+  await f.send(1, { command: "end-turn" });
+  const asked = model.count();
+  expect(await notices(0, 1)).toEqual([undefined, undefined]);
+  expect(model.count()).toBe(asked);
+});
+
+test.each([false, true])(
+  "繰り返しが続く場の事実と読み方を、担当NPCの判断に渡す（受領判断中=%s）",
+  async (receiving) => {
+    const f = await serverNpcScene(receiving);
+    stallModel(() => 0.9);
+    const session = (await access.botPlay.current(f.world, f.npc))!;
+    await isolated.databases.postgres.query(
+      "UPDATE bot_session SET data=jsonb_set(data,'{stall}',$2::jsonb) WHERE id=$1",
+      [
+        session.id,
+        JSON.stringify(
+          Array.from({ length: 4 }, () => ({
+            before: "同じ荷を運んでほしい",
+            after: "もう一度、同じ荷を運んでほしい",
+          })),
+        ),
+      ],
+    );
+    const prompts: { content: unknown }[][] = [];
+    f.calls.mockImplementation(async (id, role, messages) => {
+      if (role === "world-server-npc") prompts.push(messages);
+      return answer(
+        id,
+        receiving
+          ? {
+              command: "receive",
+              applicationId: f.application?.applicationId,
+              accept: false,
+            }
+          : { operation: "pass_turn", args: {} },
+      );
+    });
+    await access.botPlay.tickNpcs(f.world);
+    expect(String(prompts[0]![0]!.content)).toContain(stalledReadme);
+    expect(JSON.parse(String(prompts[0]![1]!.content)).stalled).toBe(
+      stalledFact,
+    );
+  },
+);
