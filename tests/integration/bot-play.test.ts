@@ -39406,7 +39406,7 @@ test("確定した販売と判定に成功した作成・状態・探索が、�
     await giveTurn(f, 0);
     fixtureResponse = (reply, user) =>
       user.text === text
-        ? { ...reply, successThrough, performed: wind }
+        ? { ...(reply as object), successThrough, performed: wind }
         : reply;
     const result = await f.send(0, {
       command: "apply",
