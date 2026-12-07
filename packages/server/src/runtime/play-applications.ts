@@ -262,8 +262,9 @@ export function addFounder(
   );
 }
 
-// 人物の間で渡した品と、判定の成功で成立した品を、確定した内容のまま本人の経験に残す。
+// 人物の間で渡した品を、確定した内容のまま当事者の経験に残す。
 // 申請の根拠や売り込みの文は本人の申告なので、文に含めない。
+// 判定に成功した作成は、GMの performed を行為の経験に残す（ADR-128）。
 export async function recordItemExperience(
   context: WorldContext,
   changes: Change,
@@ -272,9 +273,9 @@ export async function recordItemExperience(
   at: number,
   items: readonly ItemOutcome[],
   people: ReadonlySet<string>,
-  judged: boolean,
 ) {
-  const event = derivedId(`${request}:experience`);
+  const key = `${request}:items`;
+  const event = derivedId(`${key}:experience`);
   if (changes.nodes.some((node) => node.id === event)) return [];
   // 正本にノードを持たない出現個体は、相手としてだけ文に現れる。
   const parties = new Set<string>();
@@ -291,16 +292,7 @@ export async function recordItemExperience(
     const { toId } = holding;
     // 会話で合意した売買では、売る品を承認のときに作って相手へ渡す。
     const fromId = created ? actor : holding.fromId;
-    if (created && judged)
-      lines.push(
-        `${await name(actor)}が判定に成功し、${item}を新しく用意した。`,
-      );
-    else if (
-      fromId &&
-      fromId !== toId &&
-      people.has(fromId) &&
-      people.has(toId)
-    )
+    if (fromId && fromId !== toId && people.has(fromId) && people.has(toId))
       lines.push(
         `${await name(fromId)}が${await name(toId)}に${item}を渡した。`,
       );
@@ -308,7 +300,7 @@ export async function recordItemExperience(
   // 申請者が出現個体なら、ノードのある相手の経験に残す。
   const [owner, ...others] = parties;
   if (!lines.length || !owner) return [];
-  recordActionExperience(changes, request, owner, at, lines.join(""));
+  recordActionExperience(changes, key, owner, at, lines.join(""));
   for (const person of others)
     for (const kind of ["happen", "see"] as const)
       changes.edges.push({
@@ -967,7 +959,6 @@ export class PlayApplications {
             },
           ],
           new Set([offer.sellerId, buyer]),
-          false,
         );
         const scope = directChangeScope(plan.changes);
         await commitPlayChange(
