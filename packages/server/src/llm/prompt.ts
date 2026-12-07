@@ -164,9 +164,36 @@ export function outputSchema(
 }
 
 export function parseOutput(content: string): unknown {
-  return JSON.parse(
-    content.trim().replace(/^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```$/, "$1"),
-  );
+  let text = content
+    .trim()
+    .replace(/^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```$/, "$1");
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    // 閉じ括弧の数え違いだけを直す。全体を閉じたあとに項目が続けばその閉じ括弧を外し、
+    // 閉じ括弧だけが残れば捨てる。ほかの文字が前後にある応答は直さない。
+    for (;;) {
+      let depth = 0,
+        quoted = false,
+        escaped = false,
+        end = -1;
+      for (let i = 0; i < text.length && end < 0; i++) {
+        const character = text[i]!;
+        if (quoted) {
+          if (escaped) escaped = false;
+          else if (character === "\\") escaped = true;
+          else if (character === '"') quoted = false;
+        } else if (character === '"') quoted = true;
+        else if ("{[".includes(character)) depth++;
+        else if ("}]".includes(character) && --depth === 0) end = i;
+      }
+      const rest = end < 0 ? "?" : text.slice(end + 1);
+      if (/^\s*,/.test(rest)) text = text.slice(0, end) + rest;
+      else if (/^[\s}\]]*$/.test(rest))
+        return JSON.parse(text.slice(0, end + 1));
+      else throw error;
+    }
+  }
 }
 
 /** Stateful across fragments; only JSON's four layout characters count. */

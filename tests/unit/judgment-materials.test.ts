@@ -363,6 +363,49 @@ test.each([
   },
 );
 
+test("持ち物の長い経緯が質問枠を埋めても、申請と語が重なる場所の説明を尋ねて渡す", async () => {
+  const words = ["灯り", "工房", "炉", "薪", "鉄", "火床", "炭", "鍛造"];
+  const skills = Array.from({ length: 14 }, (_, i) => ({
+    id: "skill" + i,
+    text: `技能${i}: ${words[i % words.length]}を扱う。`,
+    basis: words.map((word) => `${word}を使う稽古を重ねた。`).join(""),
+  }));
+  const hearth = {
+    node: { id: "hearth", text: "工房の奥に火床があり、炉の熱が残っている。" },
+  };
+  const asked: string[] = [];
+  const [selected] = await selectJudgmentMaterials({
+    materials: [
+      material("actor", skills),
+      material("workshop", [], { states: [hearth] }),
+    ],
+    requiredIds: new Set(["actor", "workshop"]),
+    requests: [
+      {
+        text: "工房の火床で炉の炭を起こし、鉄を鍛造する。",
+        subjects: ["actor"],
+      },
+    ],
+    minimumPriority: 3,
+    budget: 6000,
+    directLimit: 0,
+    decide: async (state, questions) => {
+      for (const { evidence } of (state as { candidates: QuestionRow[] })
+        .candidates)
+        asked.push(evidence.id ?? evidence.node?.id ?? "");
+      return Object.fromEntries(Object.keys(questions).map((k) => [k, 0.7]));
+    },
+  });
+
+  expect(asked.indexOf("hearth")).toBeLessThan(asked.indexOf("skill1"));
+  expect(selected).toContainEqual(
+    expect.objectContaining({
+      node: expect.objectContaining({ id: "workshop" }),
+      states: [hearth],
+    }),
+  );
+});
+
 test("型付きの生成対象が一字でも、Jevの低評価でその現況を落とさない", async () => {
   const hen = { id: "hen", label: "庭の鶏" };
   const egg = { node: { id: "egg-present", text: "敷物の上に卵がある。" } };

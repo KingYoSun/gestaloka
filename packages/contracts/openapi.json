@@ -18719,6 +18719,10 @@
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
                     },
+                    "stalled": {
+                      "description": "同じやり取りの繰り返しが続き、場が進んでいないときの案内",
+                      "type": "string"
+                    },
                     "applicationId": {
                       "type": "string",
                       "format": "uuid",
@@ -19052,6 +19056,10 @@
                       "type": "integer",
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
+                    },
+                    "stalled": {
+                      "description": "同じやり取りの繰り返しが続き、場が進んでいないときの案内",
+                      "type": "string"
                     },
                     "applicationId": {
                       "type": "string",
@@ -24059,12 +24067,13 @@
                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                   },
                   "targetId": {
+                    "description": "本人の物・保管先・技能・状態のID。orderとは一緒に使わない",
                     "type": "string",
                     "format": "uuid",
-                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                    "description": "本人の物・保管先・技能・状態のID"
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                   },
                   "viewers": {
+                    "description": "本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ",
                     "anyOf": [
                       {
                         "type": "string",
@@ -24080,14 +24089,26 @@
                           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                         }
                       }
-                    ],
-                    "description": "本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ"
+                    ]
+                  },
+                  "group": {
+                    "description": "targetIdの技能の種類。本人の技能の一覧は種類ごとにまとまって並ぶ。空なら種類を外す",
+                    "type": "string",
+                    "maxLength": 30
+                  },
+                  "order": {
+                    "description": "本人の技能のIDを、一覧に出したい順に並べたもの。書かなかった技能は後ろに続く",
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    }
                   }
                 },
                 "required": [
-                  "requestId",
-                  "targetId",
-                  "viewers"
+                  "requestId"
                 ],
                 "additionalProperties": false
               }
@@ -24125,12 +24146,13 @@
                   "type": "object",
                   "properties": {
                     "targetId": {
+                      "description": "本人の物・保管先・技能・状態のID。orderとは一緒に使わない",
                       "type": "string",
                       "format": "uuid",
-                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                      "description": "本人の物・保管先・技能・状態のID"
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                     },
                     "viewers": {
+                      "description": "本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ",
                       "anyOf": [
                         {
                           "type": "string",
@@ -24146,14 +24168,24 @@
                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                           }
                         }
-                      ],
-                      "description": "本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ"
+                      ]
+                    },
+                    "group": {
+                      "description": "targetIdの技能の種類。本人の技能の一覧は種類ごとにまとまって並ぶ。空なら種類を外す",
+                      "type": "string",
+                      "maxLength": 30
+                    },
+                    "order": {
+                      "description": "本人の技能のIDを、一覧に出したい順に並べたもの。書かなかった技能は後ろに続く",
+                      "minItems": 1,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      }
                     }
                   },
-                  "required": [
-                    "targetId",
-                    "viewers"
-                  ],
                   "additionalProperties": false
                 }
               }

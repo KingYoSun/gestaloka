@@ -1223,11 +1223,29 @@ export const FriendResult = z.object({
 export const ViewersInput = z
   .object({
     ...request,
-    targetId: id.describe("本人の物・保管先・技能・状態のID"),
+    targetId: id
+      .optional()
+      .describe("本人の物・保管先・技能・状態のID。orderとは一緒に使わない"),
     viewers: z
       .union([z.literal("all"), z.array(id)])
+      .optional()
       .describe(
         "本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ",
+      ),
+    group: z
+      .string()
+      .trim()
+      .max(30)
+      .optional()
+      .describe(
+        "targetIdの技能の種類。本人の技能の一覧は種類ごとにまとまって並ぶ。空なら種類を外す",
+      ),
+    order: z
+      .array(id)
+      .min(1)
+      .optional()
+      .describe(
+        "本人の技能のIDを、一覧に出したい順に並べたもの。書かなかった技能は後ろに続く",
       ),
   })
   .strict();
@@ -1355,6 +1373,10 @@ export const WaitingStatus = z.object({
   expiresAt: z.iso.datetime().optional(),
   sessionId: z.uuid().optional(),
   turn: z.number().int().optional(),
+  stalled: z
+    .string()
+    .optional()
+    .describe("同じやり取りの繰り返しが続き、場が進んでいないときの案内"),
   applicationId: z.uuid().optional(),
   deadline: z.iso.datetime().optional(),
   code: z.string().optional(),
