@@ -9483,7 +9483,7 @@
                                     "type": "string",
                                     "format": "uuid",
                                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                                    "description": "受領者から受け取る代価の系列ID"
+                                    "description": "代価の系列ID"
                                   },
                                   "label": {
                                     "type": "string",
@@ -9493,12 +9493,14 @@
                                   "from": {
                                     "type": "string",
                                     "format": "uuid",
-                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                    "description": "代価を払う人物。operationsのmoveで品を受け取る側"
                                   },
                                   "to": {
                                     "type": "string",
                                     "format": "uuid",
-                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                    "description": "代価を受け取る人物。operationsのmoveで品を渡す側"
                                   },
                                   "count": {
                                     "type": "integer",
@@ -9521,7 +9523,7 @@
                                   "basis"
                                 ],
                                 "additionalProperties": false,
-                                "description": "同席の対面交換で、相手の承認後に系列品を受け取る"
+                                "description": "対面交換の代価。品を渡す側と代価を払う側のどちらの本人も申請でき、もう一方の承認後に品と代価が同時に移る"
                               },
                               "deferredUntil": {
                                 "type": "string",
@@ -14293,7 +14295,7 @@
                                     "type": "string",
                                     "format": "uuid",
                                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                                    "description": "受領者から受け取る代価の系列ID"
+                                    "description": "代価の系列ID"
                                   },
                                   "label": {
                                     "type": "string",
@@ -14303,12 +14305,14 @@
                                   "from": {
                                     "type": "string",
                                     "format": "uuid",
-                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                    "description": "代価を払う人物。operationsのmoveで品を受け取る側"
                                   },
                                   "to": {
                                     "type": "string",
                                     "format": "uuid",
-                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                    "description": "代価を受け取る人物。operationsのmoveで品を渡す側"
                                   },
                                   "count": {
                                     "type": "integer",
@@ -14331,7 +14335,7 @@
                                   "basis"
                                 ],
                                 "additionalProperties": false,
-                                "description": "同席の対面交換で、相手の承認後に系列品を受け取る"
+                                "description": "対面交換の代価。品を渡す側と代価を払う側のどちらの本人も申請でき、もう一方の承認後に品と代価が同時に移る"
                               },
                               "deferredUntil": {
                                 "type": "string",
