@@ -30496,6 +30496,7 @@ test("サーバーNPCへ示すコマンドは、この手番で断られる操�
   for (const schema of schemas) {
     expect(schema).toContain('"format":"uuid"');
     expect(schema).not.toContain("requestId");
+    expect(schema).not.toContain("dependencies");
     expect(schema).not.toContain('"pattern"');
   }
   expect((await f.status(0)).actorId).toBe(f.actors[0]);
@@ -34658,11 +34659,11 @@ test("単独で用件を進めるNPCの操作が断られたら、用件は実�
       args: {
         endOnSuccess: true,
         // 受領者のいないメモに受領の期限は付けられず、ゲームの規則で断られる。
+        // 前提にした記録の版はサーバーが埋めるので、応答には書かない（ADR-162）。
         action: {
           command: "memo",
           text: "材料が入荷しました",
           participants: [],
-          dependencies: [],
           deferredUntil: "2099-01-01T00:00:00.000Z",
         },
       },
@@ -34677,6 +34678,7 @@ test("単独で用件を進めるNPCの操作が断られたら、用件は実�
       },
     });
   });
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
   await access.botPlay.tickNpcs(f.world);
   expect(
     (
@@ -34694,17 +34696,8 @@ test("単独で用件を進めるNPCの操作が断られたら、用件は実�
       },
     },
   ]);
-  // 断られた操作は待機にならず、伝えたとも記帳されない。
-  expect(await read()).toMatchObject({
-    state: "ready",
-    wait: null,
-    evidence: {
-      command: "end-turn",
-      note: expect.stringMatching(
-        /^操作はDEFERRED_NOT_APPLICABLEで断られ、成立していません：時間差の受領には/,
-      ),
-    },
-  });
+  // 断られた操作は待機にならず、手番も渡さない。同じ手番で選び直す（ADR-162）。
+  expect(await read()).toMatchObject({ state: "ready", wait: null });
   // 同じ内容の出し直しは、断られた操作が最近の操作に残っている間は受け付けず、世界に出さない（ADR-161）。
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
     const { tasks, recentWork } = JSON.parse(String(messages[1]!.content));
@@ -34737,12 +34730,10 @@ test("単独で用件を進めるNPCの操作が断られたら、用件は実�
       },
     });
   });
-  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
   await access.botPlay.tickNpcs(f.world);
   expect(String(logged.mock.calls.at(-1)?.at(-1)?.message)).toMatch(
     /同じ内容の操作はDEFERRED_NOT_APPLICABLEで断られています（時間差の受領には/,
   );
-  logged.mockRestore();
   expect(
     (
       await db.query(
@@ -34751,6 +34742,43 @@ test("単独で用件を進めるNPCの操作が断られたら、用件は実�
       )
     ).rowCount,
   ).toBe(1);
+  // 同じ手番で3回続けて通らなければ、断られた理由を用件に記して手番を渡す。
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const { tasks } = JSON.parse(String(messages[1]!.content));
+    return answer(id, {
+      operation: "world_command",
+      args: {
+        endOnSuccess: true,
+        action: {
+          command: "memo",
+          text: "材料が届きました",
+          participants: [],
+          deferredUntil: "2099-01-01T00:00:00.000Z",
+        },
+      },
+      work: {
+        task: {
+          action: "progress",
+          taskId: task,
+          expectedVersion: tasks.selected.version,
+          note: "材料の入荷をメモで知らせた",
+          state: "ready",
+        },
+      },
+    });
+  });
+  await access.botPlay.tickNpcs(f.world);
+  logged.mockRestore();
+  expect(await read()).toMatchObject({
+    state: "ready",
+    wait: null,
+    evidence: {
+      command: "end-turn",
+      note: expect.stringMatching(
+        /^操作はDEFERRED_NOT_APPLICABLEで断られ、成立していません：時間差の受領には/,
+      ),
+    },
+  });
   // 断られた理由は次の判断の入力に載る。相手に伝えると、相手が後で受け取れる申請になる。
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
     const { tasks } = JSON.parse(String(messages[1]!.content));

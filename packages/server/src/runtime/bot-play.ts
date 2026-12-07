@@ -4040,9 +4040,11 @@ export class BotPlay {
             const application =
               command === "apply" &&
               WorldApplication.safeParse("action" in input && input.action);
+            // 前提にした記録の版は担当NPCに書かせず、サーバーが空で埋める（ADR-162）。
             const parsed = schema.safeParse({
               ...input,
               requestId,
+              ...("dependencies" in schema.shape && { dependencies: [] }),
               ...(application &&
                 application.success && {
                   expectedSp: applicationSp(application.data),
@@ -4274,6 +4276,7 @@ export class BotPlay {
               promptSchema(commands, [
                 "requestId",
                 "expectedSp",
+                "dependencies",
                 "when",
                 "requirements",
               ]),
@@ -4613,11 +4616,11 @@ export class BotPlay {
           };
           await this.#submitNpc(npc, command, choice);
         } catch (error) {
-          // 上限到達や選択の拒否後は、追加の生成をせず受領を断るか手番を渡す。
+          // 選び直しを打ち切るときは、追加の生成をせず受領を断るか手番を渡す。
           const rejected =
             choice && error instanceof AccessError ? error.code : undefined;
-          // 担当・指針・手番の変化による拒否と判断の失敗は、選び直しの対象にする。
-          const retried =
+          // 担当・指針・手番の変化による拒否と判断の失敗。それ以外の拒否は規則によるもの。
+          const unsettled =
             !rejected ||
             rejected === "NPC_CHOICE_EXPIRED" ||
             rejected === "NPC_CONTROLLER_CHANGED" ||
@@ -4633,7 +4636,8 @@ export class BotPlay {
                 refusalReason(error as AccessError, actor_id),
                 choice?.offer ?? choice?.menu,
               );
-            if (retried) {
+            // 規則で断られた操作も、理由を渡して同じ手番で選び直させる（ADR-162）。受領判断中の規則の拒否は却下にする。
+            if (unsettled || !status.receiving) {
               // 同じ手番で失敗が3回続いたら、選び直しを打ち切る。
               const key = `${world_id}/${actor_id}`;
               const turn = `${current.id}:${status.turn}:${status.receiving?.applicationId}`;
@@ -4641,19 +4645,21 @@ export class BotPlay {
               const count = failed?.turn === turn ? failed.count + 1 : 1;
               this.#npcFailures.set(key, { turn, count });
               if (error instanceof RuntimeStopped || count < 3) throw error;
-              console.error(
-                "サーバー担当NPCの手番を打ち切り",
-                world_id,
-                actor_id,
-                error,
-              );
-              await this.npcWork.discard(claim, requestId, "NPC_TURN_FAILED");
+              if (unsettled) {
+                console.error(
+                  "サーバー担当NPCの手番を打ち切り",
+                  world_id,
+                  actor_id,
+                  error,
+                );
+                await this.npcWork.discard(claim, requestId, "NPC_TURN_FAILED");
+              }
             }
           }
           // 規則で断られた操作は待ちにしない。用件は実行可能のままにし、断られた理由を次の判断に渡す（ADR-154）。
           // 添えた記帳文は成功を見込んで書かれているので、断られた事実に置き換える。
           const refused =
-            retried || status.receiving
+            unsettled || status.receiving
               ? undefined
               : (choice?.orchestration?.task ?? orchestration.task);
           const kept = choice?.orchestration?.updates?.task;
