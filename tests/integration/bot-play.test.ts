@@ -30652,7 +30652,7 @@ test("サーバーNPCは渡すと約束した自分の品を物品生成の判�
               itemLabel: "前掛け",
               count: 2,
               method: "市で前掛けを銅貨2枚で買ってくる",
-              // 買って手に入れる品には、払う品を材料として渡す（ADR-158）。
+              // 買って手に入れる品には、払う品を材料として渡す（ADR-159）。
               materials: [{ id: coin, count: 2 }],
             },
           }
@@ -35433,7 +35433,7 @@ test.each([
       });
     });
     await tick();
-    // 注文主が去った後も、未用意の注文があれば、材料にする自分の品を先に用意できる（ADR-158）。
+    // 注文主が去った後も、未用意の注文があれば、材料にする自分の品を先に用意できる（ADR-159）。
     expect(operations).toContain("bring_own_item");
     const shelf = async () =>
       (await readBelongings(f.store.context(f.graph), f.npc)).storages[0]!
@@ -35505,7 +35505,7 @@ test.each([
     if (full && !late) {
       // 注文主がその場にいなくても、仕上がった品を後で受け取れる受領依頼として差し出す（ADR-154）。
       await handoff(false);
-      // 同席者がおらず、未用意の注文もない手番には、自分の品の用意を示さない（ADR-158）。
+      // 同席者がおらず、未用意の注文もない手番には、自分の品の用意を示さない（ADR-159）。
       expect(operations).not.toContain("bring_own_item");
       // 系列の品を持たない売り手には、代価を添える欄を示さない。
       expect(shown).not.toContain("payment");
