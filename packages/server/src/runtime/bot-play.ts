@@ -11031,6 +11031,7 @@ export class BotPlay {
       operations,
     );
     let outcome: unknown;
+    let experienceReferences: Plan["experienceReferences"];
     if (attempt && table) {
       const label =
         reward?.kind === "item"
@@ -11058,8 +11059,9 @@ ${input.text}`
           },
         ],
         await this.#consumable(context, actor, all, true),
-        { independent: true },
+        { independent: true, recordAction: true },
       );
+      const { performed, ...judged } = roll ?? {};
       const setting = roll && "setting" in roll ? roll.setting : undefined;
       if (roll?.success) {
         planned.at = await this.#applyOps(
@@ -11074,6 +11076,18 @@ ${input.text}`
         const made = planned.changes.nodes[0];
         if (reward?.kind === "item" && made) reward.label = made.text;
         if (reward?.kind === "skill" && made) reward.text = made.text;
+        // 成功した試みを、ほかの判定と同じく本人の経験に残す（ADR-128）。
+        if (performed) {
+          const ids = actionReferences(planned.changes, setting?.ops);
+          const eventId = recordSelfAction(
+            planned.changes,
+            requestId,
+            actor,
+            planned.at,
+            performed,
+          );
+          if (ids.length) experienceReferences = [{ eventId, ids }];
+        }
       } else {
         delete draw.reward;
         table.missed = label;
@@ -11091,7 +11105,7 @@ ${input.text}`
       planned.at = Math.max(planned.at, paidAt);
       if (roll && "fumble" in roll)
         addFumble(planned.changes, requestId, actor, planned.at, roll);
-      outcome = { ...roll, text: attempt };
+      outcome = { ...judged, text: attempt };
     }
     {
       if (table?.result.kind === "stock" && !table.missed) {
@@ -11120,6 +11134,7 @@ ${input.text}`
       recipients: [],
       draw,
       ...(outcome ? { outcome } : {}),
+      ...(experienceReferences ? { experienceReferences } : {}),
     };
   }
 

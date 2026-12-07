@@ -24629,11 +24629,13 @@ test("試みのある候補は当たるたびに生成判定を一度振り、�
   await expect(f.send("draw", { versionId }, 1)).rejects.toMatchObject({
     code: "DRAW_PAYMENT_REQUIRED",
   });
+  const performed =
+    "つるはしで岩壁の割れ目を広げ、水晶の原石を欠かさずに割り取った。";
   const judge = (successThrough: number) =>
     f.calls.mockImplementationOnce(async (id, role, messages) => {
       expect(role).toBe("world-creation-dice");
       expect(String(messages[1]!.content)).toContain(attempt);
-      return answer(id, { ...sure, successThrough });
+      return answer(id, { ...sure, successThrough, performed });
     });
   const draw = (requestId = randomUUID()) =>
     f.send("draw", { requestId, versionId, paymentItemId: pick }, 1);
@@ -24647,13 +24649,23 @@ test("試みのある候補は当たるたびに生成判定を一度振り、�
     dice: [expect.stringContaining("成功")],
   });
   expect(await draw(requestId)).toEqual(won);
+  expect(won.outcome).not.toHaveProperty("performed");
+  // 成功した試みは本人の経験に残り、失敗では残らない。
+  const experience = (request: string) =>
+    f.store.context(f.graph).node(derivedId(`${request}:experience`));
+  expect(await experience(requestId)).toMatchObject({
+    kind: "event",
+    text: performed,
+  });
   // 同じ候補で失敗しても、次に引けば新しく判定する。
   const dice = () =>
     f.calls.mock.calls.filter(([, role]) => role === "world-creation-dice")
       .length;
   for (const calls of [2, 3]) {
     judge(3);
-    const lost = await draw();
+    const failed = randomUUID();
+    const lost = await draw(failed);
+    expect(await experience(failed)).toBeUndefined();
     expect(lost).toMatchObject({
       spentSp: 1,
       outcome: { success: false },
