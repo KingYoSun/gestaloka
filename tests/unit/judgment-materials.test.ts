@@ -1361,6 +1361,8 @@ test("前に付いた修飾を省き、名前の後ろ側だけで指した場�
   expect(namedIn("鉄の縁取りを付けた木の盾", "鉄の盾を構える")).toBe(false);
   expect(namedIn("道具を調整しながら稽古した", "稽古した")).toBe(false);
   expect(namedIn("市街図", "街図を広げる")).toBe(false);
+  expect(namedIn("紙を折って形を作る", "紙札を作る")).toBe(false);
+  expect(namedIn("長槍の石突き", "石突きで突く")).toBe(false);
 });
 
 test("名前の後ろ側だけで当たった手持ちの品は、持ち主ごとに資料の並び順で5件まで本体を残す", async () => {

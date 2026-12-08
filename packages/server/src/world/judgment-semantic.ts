@@ -49,7 +49,7 @@ export const judgmentTailNames = 5;
 // 先頭と末尾の2字が名前の長さ以内に順に並べば指したと見る。「鉄の穂先を付けた長槍」を「鉄の穂先の長槍」
 // と書く言い換えで、手持ちの品が判定資料から落ちないようにする（#1079）。名前の後ろ側（ひらがなの直後から
 // 末尾までの2字以上）だけが申請文にあれば "tail" を返す。「鉄の縁取りを付けた木の盾」を「木の盾」と書くように、
-// 前に付いた修飾を省いて基本名で書く場合（#1089、ADR-173）。「した」のようにひらがなだけの
+// 前に付いた修飾を省いて基本名で書く場合（#1089、ADR-173）。最後の字がひらがなの名前には使わない。「した」のようにひらがなだけの
 // 先頭・末尾は文の語尾にも現れるので、言い換えの手がかりにしない。
 export function namedIn(name: string, text: string): boolean | "tail" {
   if (!name) return false;
@@ -74,9 +74,12 @@ export function namedIn(name: string, text: string): boolean | "tail" {
       if ([...text.slice(at, end + tail.length)].length <= chars.length)
         return true;
     }
+  // 「紙を折って形を作る」のようにひらがなで終わる名前は、後ろ側が「作る」のような語尾になるので使わない。
+  const kana = (char: string) => /\p{sc=Hira}/u.test(char);
+  if (kana(chars.at(-1)!)) return false;
   for (let i = 1; i < chars.length - 1; i++)
     if (
-      hiragana(chars[i - 1]!) &&
+      kana(chars[i - 1]!) &&
       !hiragana(chars[i]!) &&
       text.includes(chars.slice(i).join(""))
     )
