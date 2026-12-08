@@ -458,6 +458,9 @@ importers:
       '@langchain/langgraph-checkpoint-postgres':
         specifier: 1.1.4
         version: 1.1.4(@langchain/core@1.5.1(@opentelemetry/api@1.10.0))(@langchain/langgraph-checkpoint@1.2.3(@langchain/core@1.5.1(@opentelemetry/api@1.10.0)))
+      aws4fetch:
+        specifier: 1.0.20
+        version: 1.0.20
       google-auth-library:
         specifier: 11.3.4
         version: 11.3.4(supports-color@10.2.2)
@@ -2924,6 +2927,9 @@ packages:
 
   avvio@9.3.1:
     resolution: {integrity: sha512-QyTKW61/qlba+cUQBm/sT9X8lri4UdomqSDwCnrnj1IvLVDRRiXRkz4CgBRWB+/cmfC7SK5WQc8T1vSdGvaUcQ==}
+
+  aws4fetch@1.0.20:
+    resolution: {integrity: sha512-/djoAN709iY65ETD6LKCtyyEI04XIBP5xVvfmNxsEP0uJB5tyaGBztSryRr4HqMStr9R06PisQE7m9zDTXKu6g==}
 
   axobject-query@4.1.0:
     resolution: {integrity: sha512-qIj0G9wZbMGNLjLmg1PT6v2mE9AH2zlnADJD/2tC6E00hgmhUOfEB6greHPAfLRSufHqROIUTkw6E+M3lH0PTQ==}
@@ -8048,6 +8054,8 @@ snapshots:
     dependencies:
       '@fastify/error': 4.3.0
       fastq: 1.20.3
+
+  aws4fetch@1.0.20: {}
 
   axobject-query@4.1.0: {}
 

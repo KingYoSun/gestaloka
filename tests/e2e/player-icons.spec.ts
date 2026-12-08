@@ -131,7 +131,7 @@ test("参加時の画像を再読込後に再試行し、Web・共通APIの変�
     ).json()
   ).player;
   expect(own.name).toBe("ミラ");
-  expect(own.icon).toMatch(/^data:image\/webp;base64,/);
+  expect(own.icon).toMatch(/^\/api\/images\/[0-9a-f]{64}$/);
   await page
     .getByRole("link", { name: "この人物で始める →", exact: true })
     .click();

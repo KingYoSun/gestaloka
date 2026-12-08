@@ -24,7 +24,7 @@ type Device = {
   preset_id: string | null;
   preset_version: number | null;
   character: string | null;
-  icon: string | null;
+  icon_key: string | null;
   character_approved: boolean;
   respawn_disabled: boolean;
   revoked: boolean;
@@ -59,7 +59,9 @@ export class PlayerDevices {
     await this.pool
       .query(`ALTER TABLE player_device ADD COLUMN IF NOT EXISTS character text,
       ADD COLUMN IF NOT EXISTS icon text, ADD COLUMN IF NOT EXISTS character_approved boolean NOT NULL DEFAULT false,
-      ADD COLUMN IF NOT EXISTS respawn_disabled boolean NOT NULL DEFAULT false`);
+      ADD COLUMN IF NOT EXISTS respawn_disabled boolean NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS icon_key text;
+      CREATE INDEX IF NOT EXISTS player_device_icon_key ON player_device(icon_key) WHERE icon_key IS NOT NULL`);
   }
 
   async begin(
@@ -81,7 +83,7 @@ export class PlayerDevices {
       : null;
     const row = (
       await this.pool.query<Device>(
-        `INSERT INTO player_device(id,world_id,token_hash,user_code,character,icon)
+        `INSERT INTO player_device(id,world_id,token_hash,user_code,character,icon_key)
        VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO UPDATE SET id=excluded.id RETURNING *`,
         [
           id,
@@ -97,7 +99,7 @@ export class PlayerDevices {
       row.world_id !== worldId ||
       row.token_hash !== hash(secret) ||
       row.character !== settings ||
-      row.icon !== image
+      row.icon_key !== image
     )
       throw denied();
     return {

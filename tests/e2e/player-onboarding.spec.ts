@@ -465,6 +465,8 @@ for (const base of ["", "共通の所属と個別の所有物を持つ新しい�
           method: "DELETE",
         });
       await cli.close();
+      // 画面のアイコンを読んだ後にブラウザが先に開いておく接続は要求を送らず、APIの終了を待たせ続ける。
+      await page.context().close();
       await app.close();
       for (const suffix of [
         "",

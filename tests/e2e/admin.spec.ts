@@ -222,7 +222,7 @@ test("管理者が画面でNPC昇格を許可し、報告の3つの上限を変�
   const uploaded = await uploading;
   expect(uploaded.status()).toBe(200);
   const { image: icon } = await uploaded.json();
-  expect(icon).toMatch(/^data:image\/webp;base64,/);
+  expect(icon).toMatch(/^\/api\/images\/[0-9a-f]{64}$/);
   await expect(page.getByText("アイコンを保存しました。")).toBeVisible();
   expect((await access.botStatus(admin, world, actor)).characters).toEqual(
     expect.arrayContaining([expect.objectContaining({ actorId: npc, icon })]),

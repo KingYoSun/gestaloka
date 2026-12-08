@@ -20581,10 +20581,11 @@ test("CLIは短縮IDを次の操作に使え、本人の未読手だけをアイ
   const profile = join(cli.directory, "incremental.json"),
     run = (...args: string[]) => cli.run(profile, ...args);
   try {
-    const icon = "data:image/png;base64," + "A".repeat(6315);
+    const key = "a".repeat(64),
+      icon = `/api/images/${key}`;
     await isolated.databases.postgres.query(
-      "INSERT INTO world_player_icon(player_id,construction_id,image) SELECT id,construction_id,$3 FROM world_access WHERE construction_id=$1 AND actor_id=$2 AND role='player'",
-      [f.world, f.actors[1], icon],
+      "INSERT INTO world_player_icon(player_id,construction_id,image_key) SELECT id,construction_id,$3 FROM world_access WHERE construction_id=$1 AND actor_id=$2 AND role='player'",
+      [f.world, f.actors[1], key],
     );
     const conn = await run("connect", "--server", cli.base, "--world", f.world);
     await cli.approve(

@@ -5,6 +5,11 @@ import {
   setupStories,
   Stories,
 } from "../../packages/server/src/http/stories.js";
+import {
+  copyLegacyImages,
+  deleteUnusedImages,
+  images,
+} from "../../packages/server/src/runtime/images.js";
 import { isolatedDatabases } from "../support/isolated-db.js";
 
 test("登場人物を作品ごとに設定し、本人と承認済みフレンドが読める作品を探せる", async () => {
@@ -36,7 +41,7 @@ test("登場人物を作品ごとに設定し、本人と承認済みフレン�
     await db.query(`CREATE TABLE world_construction(id uuid,public_title text);
       CREATE TABLE world_access(construction_id uuid,subject_id uuid,role text,actor_id uuid,id uuid DEFAULT gen_random_uuid());
       CREATE TABLE world_subject(id uuid,user_id uuid,active boolean);
-      CREATE TABLE world_player_icon(player_id uuid,image text);
+      CREATE TABLE world_player_icon(player_id uuid,image_key text);
       CREATE TABLE player_friend(world_id uuid,proposer uuid,recipient uuid,accepted boolean);`);
     await db.query("INSERT INTO world_construction VALUES($1,'港'),($2,'山')", [
       world,
@@ -227,7 +232,7 @@ test("作品一覧は続話の公開や既刊の話・作品の編集で並び�
     await db.query(`ALTER TABLE player_story DROP COLUMN updated_at;
       CREATE TABLE world_access(construction_id uuid,subject_id uuid,role text,actor_id uuid,id uuid DEFAULT gen_random_uuid());
       CREATE TABLE world_subject(id uuid,user_id uuid,active boolean);
-      CREATE TABLE world_player_icon(player_id uuid,image text);`);
+      CREATE TABLE world_player_icon(player_id uuid,image_key text);`);
     await db.query("INSERT INTO world_subject VALUES($1,$1,true)", [user]);
     await db.query("INSERT INTO world_access VALUES($1,$2,'player',$3)", [
       world,
@@ -328,7 +333,7 @@ test("旧版で公開した話の再送は修正の前後で同じ結果を返�
     await db.query(`CREATE TABLE world_construction(id uuid,public_title text);
       CREATE TABLE world_access(construction_id uuid,subject_id uuid,role text,actor_id uuid,id uuid DEFAULT gen_random_uuid());
       CREATE TABLE world_subject(id uuid,user_id uuid,active boolean);
-      CREATE TABLE world_player_icon(player_id uuid,image text);`);
+      CREATE TABLE world_player_icon(player_id uuid,image_key text);`);
     await setupStories(db);
     const edit = {
       operation: "edit" as const,
@@ -401,7 +406,7 @@ test("投稿状況は期間内に公開された公開中の話から数え、�
     await setupStories(db);
     await db.query(`CREATE TABLE world_access(construction_id uuid,subject_id uuid,role text,actor_id uuid,id uuid DEFAULT gen_random_uuid());
       CREATE TABLE world_subject(id uuid,user_id uuid,active boolean);
-      CREATE TABLE world_player_icon(player_id uuid,image text);`);
+      CREATE TABLE world_player_icon(player_id uuid,image_key text);`);
     for (const user of [first, second, outsider])
       await db.query("INSERT INTO world_subject VALUES($1,$1,true)", [user]);
     for (const [construction, user] of [
@@ -504,7 +509,7 @@ test("作品一覧に、投稿者の人物アイコンと画像のある最新�
     await db.query(`CREATE TABLE world_construction(id uuid,public_title text);
       CREATE TABLE world_access(construction_id uuid,subject_id uuid,role text,actor_id uuid,id uuid DEFAULT gen_random_uuid());
       CREATE TABLE world_subject(id uuid,user_id uuid,active boolean);
-      CREATE TABLE world_player_icon(player_id uuid,image text);`);
+      CREATE TABLE world_player_icon(player_id uuid,image_key text);`);
     await db.query("INSERT INTO world_construction VALUES($1,'村')", [world]);
     await db.query("INSERT INTO world_subject VALUES($1,$1,true)", [author]);
     await db.query("INSERT INTO world_access VALUES($1,$2,'player',$3,$4)", [
@@ -549,6 +554,15 @@ test("作品一覧に、投稿者の人物アイコンと画像のある最新�
       return [format, width, height];
     };
     expect(await cover()).toEqual(["webp", 320, 240]);
+    const { image } = (
+      await stories.read(author, open, {
+        episode: "3",
+        image: "1",
+      })
+    ).episode;
+    expect(await sharp(Buffer.from(image!, "base64")).metadata()).toMatchObject(
+      { format: "webp", width: 800 },
+    );
     await post({ operation: "delete", storyId: open, episode: 3 });
     expect(await cover()).toEqual(["webp", 320, 160]);
 
@@ -559,7 +573,7 @@ test("作品一覧に、投稿者の人物アイコンと画像のある最新�
       .toBuffer();
     await db.query("INSERT INTO world_player_icon VALUES($1,$2)", [
       access,
-      `data:image/webp;base64,${icon.toString("base64")}`,
+      await images().put(icon),
     ]);
     expect(await flags(null)).toEqual([
       { id: open, hasImage: true, hasIcon: true },
@@ -595,7 +609,7 @@ test("一般公開にした作品だけを、ログインしていない閲覧�
     await db.query(`CREATE TABLE world_construction(id uuid,public_title text);
       CREATE TABLE world_access(construction_id uuid,subject_id uuid,role text,actor_id uuid,id uuid DEFAULT gen_random_uuid());
       CREATE TABLE world_subject(id uuid,user_id uuid,active boolean);
-      CREATE TABLE world_player_icon(player_id uuid,image text);`);
+      CREATE TABLE world_player_icon(player_id uuid,image_key text);`);
     await db.query("INSERT INTO world_construction VALUES($1,'村')", [world]);
     for (const user of [author, outsider])
       await db.query("INSERT INTO world_subject VALUES($1,$1,true)", [user]);
@@ -661,6 +675,66 @@ test("一般公開にした作品だけを、ログインしていない閲覧�
     expect(await stories.read(author, open, {})).toMatchObject({
       story: { public: false, mine: true },
     });
+  } finally {
+    await isolated.close();
+  }
+});
+
+test("旧版がDBに持っていた画像を保存先へ写し、退会では使われなくなった画像だけを消す", async () => {
+  const isolated = isolatedDatabases();
+  await isolated.setup();
+  try {
+    const db = isolated.databases.postgres;
+    await setupStories(db);
+    await db.query(`CREATE TABLE world_player_icon(player_id uuid,image text,image_key text);
+      CREATE TABLE world_npc_icon(image text,image_key text);
+      CREATE TABLE player_device(icon text,icon_key text)`);
+    const picture = await sharp({
+      create: { width: 1000, height: 500, channels: 3, background: "#654" },
+    })
+      .webp()
+      .toBuffer();
+    const legacy = picture.toString("base64");
+    const story = randomUUID();
+    await db.query(
+      "INSERT INTO player_story(id,world_id,world_title,author_id,author,title) VALUES($1,$1,'村',$1,'船主','旅')",
+      [story],
+    );
+    await db.query(
+      "INSERT INTO player_story_episode(story_id,number,request_id,body,image) VALUES($1,1,$1,'本文',$2)",
+      [story, legacy],
+    );
+    await db.query(
+      "INSERT INTO world_player_icon(player_id,image) VALUES($1,$2)",
+      [story, `data:image/webp;base64,${legacy}`],
+    );
+    await db.query("INSERT INTO player_device(icon) VALUES(NULL)");
+    await copyLegacyImages(db);
+    await copyLegacyImages(db);
+    const {
+      rows: [episode],
+    } = await db.query(
+      "SELECT image,image_key,thumbnail_key FROM player_story_episode",
+    );
+    expect(episode.image).toBe(legacy);
+    expect(await images().get(episode.image_key)).toEqual(picture);
+    expect(
+      await sharp((await images().get(episode.thumbnail_key))!).metadata(),
+    ).toMatchObject({ format: "webp", width: 320, height: 160 });
+    expect(
+      (await db.query("SELECT image_key FROM world_player_icon")).rows,
+    ).toEqual([{ image_key: episode.image_key }]);
+    expect((await db.query("SELECT icon_key FROM player_device")).rows).toEqual(
+      [{ icon_key: null }],
+    );
+
+    const keys = [episode.image_key, episode.thumbnail_key];
+    await db.query("DELETE FROM world_player_icon");
+    await deleteUnusedImages(db, keys, images());
+    expect(await images().get(episode.image_key)).toEqual(picture);
+    await db.query("DELETE FROM player_story_episode");
+    await deleteUnusedImages(db, keys, images());
+    for (const key of keys) expect(await images().get(key)).toBeNull();
   } finally {
     await isolated.close();
   }

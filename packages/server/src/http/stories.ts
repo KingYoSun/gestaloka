@@ -1,7 +1,7 @@
 import type pg from "pg";
-import sharp from "sharp";
 import type { z } from "zod";
 import { STORY_IMAGE_MAX_BYTES } from "@gestaloka/contracts";
+import { storeStoryImage, images } from "../runtime/images.js";
 import { staticWebp } from "../runtime/player-icons.js";
 import { AccessError } from "./access.js";
 import type {
@@ -49,11 +49,14 @@ export async function setupStories(pool: pg.Pool) {
     published_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(story_id,number)
   );
   ALTER TABLE player_story_episode ADD COLUMN IF NOT EXISTS image text,
-    ADD COLUMN IF NOT EXISTS deleted_at timestamptz, ADD COLUMN IF NOT EXISTS title text;
+    ADD COLUMN IF NOT EXISTS deleted_at timestamptz, ADD COLUMN IF NOT EXISTS title text,
+    ADD COLUMN IF NOT EXISTS image_key text, ADD COLUMN IF NOT EXISTS thumbnail_key text;
   CREATE INDEX IF NOT EXISTS player_story_episode_active_number ON player_story_episode(story_id,number) WHERE deleted_at IS NULL;
   CREATE INDEX IF NOT EXISTS player_story_episode_active_date ON player_story_episode(story_id,published_at,number) WHERE deleted_at IS NULL;
-  CREATE INDEX IF NOT EXISTS player_story_episode_active_image ON player_story_episode(story_id,number) WHERE deleted_at IS NULL AND image IS NOT NULL;
-  DROP INDEX IF EXISTS player_story_episode_date;
+  CREATE INDEX IF NOT EXISTS player_story_episode_active_image_key ON player_story_episode(story_id,number) WHERE deleted_at IS NULL AND image_key IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS player_story_episode_image_key ON player_story_episode(image_key) WHERE image_key IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS player_story_episode_thumbnail_key ON player_story_episode(thumbnail_key) WHERE thumbnail_key IS NOT NULL;
+  DROP INDEX IF EXISTS player_story_episode_date,player_story_episode_active_image;
   DO $$ BEGIN
     IF NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='player_story'::regclass AND attname='updated_at' AND NOT attisdropped) THEN
       ALTER TABLE player_story ADD COLUMN updated_at timestamptz;
@@ -138,7 +141,7 @@ type StoryRow = Omit<z.infer<typeof StoryRead>["story"], "publishedAt"> & {
 const coverImage = (
   column: string,
 ) => `(SELECT ${column} FROM player_story_episode
-  WHERE story_id=player_story.id AND deleted_at IS NULL AND image IS NOT NULL ORDER BY number DESC LIMIT 1)`;
+  WHERE story_id=player_story.id AND deleted_at IS NULL AND image_key IS NOT NULL ORDER BY number DESC LIMIT 1)`;
 /** 一覧の左端に出す、投稿者がその世界で使う人物のアイコン。 */
 const authorIcon = (column: string) => `(SELECT ${column} FROM world_access a
   JOIN world_subject s ON s.id=a.subject_id JOIN world_player_icon i ON i.player_id=a.id
@@ -274,7 +277,7 @@ export class Stories {
     >(
       `SELECT ${columns},updated_at,(SELECT max(number) FROM player_story_episode
        WHERE story_id=player_story.id AND deleted_at IS NULL) AS "latestEpisode",
-       ${coverImage("true")} IS NOT NULL AS "hasImage",${authorIcon("true")} IS NOT NULL AS "hasIcon"
+       ${coverImage("true")} IS NOT NULL AS "hasImage",${authorIcon("i.image_key")} IS NOT NULL AS "hasIcon"
        FROM player_story WHERE ${filters.join(" AND ")}
        ORDER BY ${order.map((field) => `${field} ${descending ? "DESC" : "ASC"}`).join(",")} LIMIT ${pageSize + 1}`,
       values,
@@ -334,10 +337,10 @@ export class Stories {
         previous: number | null;
         next: number | null;
         has_image: boolean;
-        image: string | null;
+        image_key: string | null;
       }>(
-        `SELECT current.number,title,body,published_at,image IS NOT NULL AS has_image,
-         CASE WHEN $3::boolean THEN image END AS image,
+        `SELECT current.number,title,body,published_at,image_key IS NOT NULL AS has_image,
+         CASE WHEN $3::boolean THEN image_key END AS image_key,
          (SELECT number FROM player_story_episode WHERE story_id=$1 AND deleted_at IS NULL
           AND number<current.number ORDER BY number DESC LIMIT 1) AS previous,
          (SELECT number FROM player_story_episode WHERE story_id=$1 AND deleted_at IS NULL
@@ -349,6 +352,8 @@ export class Stories {
     ]);
     const selected = entry.rows[0];
     if (!selected) throw missing();
+    const image =
+      selected.image_key && (await images().get(selected.image_key));
     const episodes = page.rows.slice(0, pageSize).map((row) => ({
       number: row.number,
       publishedAt: row.published_at.toISOString(),
@@ -363,7 +368,7 @@ export class Stories {
         body: selected.body,
         publishedAt: selected.published_at.toISOString(),
         hasImage: selected.has_image,
-        ...(selected.image === null ? {} : { image: selected.image }),
+        ...(image && { image: image.toString("base64") }),
       },
       hasNextEpisode: selected.next !== null,
       previousEpisode: selected.previous,
@@ -377,18 +382,14 @@ export class Stories {
     const values = user ? [user, id] : [id];
     const {
       rows: [row],
-    } = await this.pool.query<{ image: string | null }>(
-      `SELECT ${kind === "cover" ? coverImage("image") : authorIcon("i.image")} AS image
+    } = await this.pool.query<{ key: string | null }>(
+      `SELECT ${kind === "cover" ? coverImage("thumbnail_key") : authorIcon("i.image_key")} AS key
        FROM player_story WHERE id=$${values.length} AND ${readableStory(user)}`,
       values,
     );
-    if (!row?.image) throw missing();
-    if (kind === "author")
-      return Buffer.from(row.image.slice(row.image.indexOf(",") + 1), "base64");
-    return sharp(Buffer.from(row.image, "base64"))
-      .resize(320, 320, { fit: "inside", withoutEnlargement: true })
-      .webp()
-      .toBuffer();
+    const image = row?.key && (await images().get(row.key));
+    if (!image) throw missing();
+    return image;
   }
 
   /** Counts only stories and episodes that are still published. */
@@ -443,19 +444,21 @@ export class Stories {
     input: z.infer<typeof StoryPost | typeof StoryEdit | typeof StoryDelete>,
   ) {
     const incomingImage = "image" in input ? input.image : undefined;
-    const image =
+    const stored =
       incomingImage == null
         ? null
-        : await staticWebp(incomingImage, STORY_IMAGE_MAX_BYTES, 1600).then(
-            (bytes) => bytes.toString("base64"),
-            () => {
-              throw new AccessError(
-                400,
-                "STORY_IMAGE_INVALID",
-                "JPEG・PNG・WebPの静止画を指定してください（5MiB以下、長辺4096px以下）",
-              );
-            },
+        : await storeStoryImage(
+            await staticWebp(incomingImage, STORY_IMAGE_MAX_BYTES, 1600).catch(
+              () => {
+                throw new AccessError(
+                  400,
+                  "STORY_IMAGE_INVALID",
+                  "JPEG・PNG・WebPの静止画を指定してください（5MiB以下、長辺4096px以下）",
+                );
+              },
+            ),
           );
+    const image = stored?.image ?? null;
     const db = await this.pool.connect();
     const storyId = "storyId" in input ? input.storyId : input.requestId;
     const posting = !("operation" in input);
@@ -564,9 +567,9 @@ export class Stories {
       let deleted: "story" | "episode" | undefined;
       if (posting) {
         const inserted = await db.query<{ number: number }>(
-          `INSERT INTO player_story_episode(story_id,number,request_id,body,image,title)
+          `INSERT INTO player_story_episode(story_id,number,request_id,body,image_key,title,thumbnail_key)
            VALUES($1,coalesce((SELECT number FROM player_story_episode
-             WHERE story_id=$1 ORDER BY number DESC LIMIT 1),0)+1,$2,$3,$4,$5)
+             WHERE story_id=$1 ORDER BY number DESC LIMIT 1),0)+1,$2,$3,$4,$5,$6)
            ON CONFLICT(request_id) DO NOTHING RETURNING number`,
           [
             storyId,
@@ -574,6 +577,7 @@ export class Stories {
             input.body,
             image,
             input.episodeTitle ?? null,
+            stored?.thumbnail ?? null,
           ],
         );
         if (!inserted.rows[0]) return "conflict";
@@ -598,7 +602,8 @@ export class Stories {
         episode = input.episode ?? 1;
         if (input.episode !== undefined) {
           const updated = await db.query(
-            `UPDATE player_story_episode SET body=coalesce($3,body),image=CASE WHEN $4 THEN $5 ELSE image END,
+            `UPDATE player_story_episode SET body=coalesce($3,body),image_key=CASE WHEN $4 THEN $5 ELSE image_key END,
+             thumbnail_key=CASE WHEN $4 THEN $8 ELSE thumbnail_key END,image=CASE WHEN $4 THEN NULL ELSE image END,
              title=CASE WHEN $6 THEN $7 ELSE title END
              WHERE story_id=$1 AND number=$2 AND deleted_at IS NULL`,
             [
@@ -609,6 +614,7 @@ export class Stories {
               image,
               input.episodeTitle !== undefined,
               input.episodeTitle ?? null,
+              stored?.thumbnail ?? null,
             ],
           );
           if (!updated.rowCount) return "missing";
