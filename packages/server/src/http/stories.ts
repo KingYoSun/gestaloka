@@ -1,4 +1,5 @@
 import type pg from "pg";
+import sharp from "sharp";
 import type { z } from "zod";
 import { STORY_IMAGE_MAX_BYTES } from "@gestaloka/contracts";
 import { staticWebp } from "../runtime/player-icons.js";
@@ -51,6 +52,7 @@ export async function setupStories(pool: pg.Pool) {
     ADD COLUMN IF NOT EXISTS deleted_at timestamptz, ADD COLUMN IF NOT EXISTS title text;
   CREATE INDEX IF NOT EXISTS player_story_episode_active_number ON player_story_episode(story_id,number) WHERE deleted_at IS NULL;
   CREATE INDEX IF NOT EXISTS player_story_episode_active_date ON player_story_episode(story_id,published_at,number) WHERE deleted_at IS NULL;
+  CREATE INDEX IF NOT EXISTS player_story_episode_active_image ON player_story_episode(story_id,number) WHERE deleted_at IS NULL AND image IS NOT NULL;
   DROP INDEX IF EXISTS player_story_episode_date;
   DO $$ BEGIN
     IF NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='player_story'::regclass AND attname='updated_at' AND NOT attisdropped) THEN
@@ -132,6 +134,16 @@ const columns = `id,world_id AS "worldId",world_title AS "worldTitle",title,auth
 type StoryRow = Omit<z.infer<typeof StoryRead>["story"], "publishedAt"> & {
   published_at: Date;
 };
+/** 一覧の右端に出す、画像のある最新の話の添付画像。 */
+const coverImage = (
+  column: string,
+) => `(SELECT ${column} FROM player_story_episode
+  WHERE story_id=player_story.id AND deleted_at IS NULL AND image IS NOT NULL ORDER BY number DESC LIMIT 1)`;
+/** 一覧の左端に出す、投稿者がその世界で使う人物のアイコン。 */
+const authorIcon = (column: string) => `(SELECT ${column} FROM world_access a
+  JOIN world_subject s ON s.id=a.subject_id JOIN world_player_icon i ON i.player_id=a.id
+  WHERE s.user_id=player_story.author_id AND s.active AND a.construction_id=player_story.world_id
+  AND a.role='player' ORDER BY a.id LIMIT 1)`;
 const storyView = ({ published_at, ...story }: StoryRow) => ({
   ...story,
   publishedAt: published_at.toISOString(),
@@ -253,10 +265,16 @@ export class Stories {
         `(${order.join(",")})${descending ? "<" : ">"}(SELECT ${order.join(",")} FROM player_story WHERE id=$${values.push(query.before)} AND ${visible(user)})`,
       );
     const { rows } = await this.pool.query<
-      StoryRow & { updated_at: Date; latestEpisode: number }
+      StoryRow & {
+        updated_at: Date;
+        latestEpisode: number;
+        hasImage: boolean;
+        hasIcon: boolean;
+      }
     >(
       `SELECT ${columns},updated_at,(SELECT max(number) FROM player_story_episode
-       WHERE story_id=player_story.id AND deleted_at IS NULL) AS "latestEpisode"
+       WHERE story_id=player_story.id AND deleted_at IS NULL) AS "latestEpisode",
+       ${coverImage("true")} IS NOT NULL AS "hasImage",${authorIcon("true")} IS NOT NULL AS "hasIcon"
        FROM player_story WHERE ${filters.join(" AND ")}
        ORDER BY ${order.map((field) => `${field} ${descending ? "DESC" : "ASC"}`).join(",")} LIMIT ${pageSize + 1}`,
       values,
@@ -352,6 +370,25 @@ export class Stories {
       nextEpisode: selected.next,
       next: page.rows.length > pageSize ? episodes.at(-1)!.number : null,
     };
+  }
+
+  /** 一覧に出す縮小画像。読めない作品と画像の無い作品は見つからない扱いにする。 */
+  async thumbnail(user: string | null, id: string, kind: "cover" | "author") {
+    const values = user ? [user, id] : [id];
+    const {
+      rows: [row],
+    } = await this.pool.query<{ image: string | null }>(
+      `SELECT ${kind === "cover" ? coverImage("image") : authorIcon("i.image")} AS image
+       FROM player_story WHERE id=$${values.length} AND ${readableStory(user)}`,
+      values,
+    );
+    if (!row?.image) throw missing();
+    if (kind === "author")
+      return Buffer.from(row.image.slice(row.image.indexOf(",") + 1), "base64");
+    return sharp(Buffer.from(row.image, "base64"))
+      .resize(320, 320, { fit: "inside", withoutEnlargement: true })
+      .webp()
+      .toBuffer();
   }
 
   /** Counts only stories and episodes that are still published. */

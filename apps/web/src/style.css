@@ -338,6 +338,48 @@ select {
   height: auto;
   margin-block: 1.5rem;
 }
+.world-row.story-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 16px;
+}
+.story-row > div {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.story-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.story-heading > div {
+  min-width: 0;
+}
+.story-heading > .player-avatar {
+  color: var(--muted-foreground);
+  font-weight: 600;
+}
+.story-heading .record-meta {
+  margin: 0;
+}
+.story-row h2 {
+  margin-block: 0 4px;
+}
+.story-cover {
+  flex: none;
+  width: 120px;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+}
+@media (max-width: 640px) {
+  .story-cover {
+    width: 88px;
+  }
+}
 .story-actions {
   display: flex;
   flex-wrap: wrap;

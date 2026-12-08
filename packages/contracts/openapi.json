@@ -1017,6 +1017,12 @@
                             "minimum": 0,
                             "exclusiveMinimum": true,
                             "maximum": 2147483647
+                          },
+                          "hasImage": {
+                            "type": "boolean"
+                          },
+                          "hasIcon": {
+                            "type": "boolean"
                           }
                         },
                         "required": [

@@ -284,18 +284,33 @@ export function Stories({
           )}
           <section aria-label="作品一覧">
             {query.data.items.map((story) => (
-              <article className="world-row" key={story.id}>
+              <article className="world-row story-row" key={story.id}>
                 <div>
-                  <h2>
-                    <Link
-                      to="/stories/$id"
-                      params={{ id: story.id }}
-                      search={{ episode: story.latestEpisode }}
-                    >
-                      {story.title}
-                    </Link>
-                  </h2>
-                  <Byline story={story} />
+                  <div className="story-heading">
+                    <span className="player-avatar" aria-hidden="true">
+                      {story.hasIcon ? (
+                        <img
+                          src={`/api/stories/${story.id}/images/author`}
+                          alt=""
+                          loading="lazy"
+                        />
+                      ) : (
+                        [...story.author][0]
+                      )}
+                    </span>
+                    <div>
+                      <h2>
+                        <Link
+                          to="/stories/$id"
+                          params={{ id: story.id }}
+                          search={{ episode: story.latestEpisode }}
+                        >
+                          {story.title}
+                        </Link>
+                      </h2>
+                      <Byline story={story} />
+                    </div>
+                  </div>
                   {(story.publishedAt || story.updatedAt) && (
                     <p className="record-meta">
                       {story.publishedAt && (
@@ -318,6 +333,14 @@ export function Stories({
                     </p>
                   )}
                 </div>
+                {story.hasImage && (
+                  <img
+                    className="story-cover"
+                    src={`/api/stories/${story.id}/images/cover?v=${story.updatedAt}`}
+                    alt={`${story.title}の添付画像`}
+                    loading="lazy"
+                  />
+                )}
               </article>
             ))}
           </section>
