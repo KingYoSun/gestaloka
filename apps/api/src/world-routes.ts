@@ -1,5 +1,8 @@
 import { z } from "zod";
 import { setTimeout as delay } from "node:timers/promises";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { micromark } from "micromark";
 import cookie from "@fastify/cookie";
 import { requireLegalConsent } from "@gestaloka/server/legal";
 import { accessMessage } from "./legal-routes.js";
@@ -80,7 +83,7 @@ import {
   type WorldAccess,
 } from "@gestaloka/server/access";
 import { IdentityError, type OryIdentity } from "@gestaloka/server/identity";
-import { images } from "@gestaloka/server/images";
+import { images, storyCardImage } from "@gestaloka/server/images";
 import type { Operations } from "@gestaloka/server/operations";
 
 const chatCursor = z
@@ -306,6 +309,103 @@ export async function worldRoutes(
         .send(
           `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${origin}/stories</loc></url>${urls.join("")}</urlset>`,
         );
+    },
+  );
+  // ADR-174: SNSのクローラーはJavaScriptを実行しないので、一般公開の話のOGPを画面のHTMLに入れて返す。
+  app.get(
+    "/stories/:id",
+    {
+      schema: {
+        hide: true,
+        params: ResourceId,
+        querystring: z.object({
+          episode: z.coerce
+            .number()
+            .int()
+            .positive()
+            .optional()
+            .catch(undefined),
+        }),
+      },
+    },
+    async (request, reply) => {
+      const origin = process.env.ORY_APP_URL?.replace(/\/$/, "") ?? "";
+      const [page, card] = await Promise.all([
+        readFile(new URL("../../web/dist/index.html", import.meta.url), "utf8"),
+        service().stories.card(request.params.id, request.query.episode),
+      ]);
+      const html = reply
+        .type("text/html; charset=utf-8")
+        .header("Cache-Control", "no-store");
+      if (!card) return html.send(page);
+      const attr = (value: string) =>
+        value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+      const { body, ...picture } = card;
+      const title = `${card.title} 第${card.number}話${card.episodeTitle ? ` ${card.episodeTitle}` : ""}`;
+      const path = `/stories/${request.params.id}`;
+      const version = createHash("sha256")
+        .update(JSON.stringify(picture))
+        .digest("hex")
+        .slice(0, 16);
+      // 本文はMarkdownなので、記号を除いた文にしてから縮める。
+      const description = micromark(body)
+        .replace(/<[^>]*>/g, "")
+        .replace(
+          /&(amp|lt|gt|quot);/g,
+          (_, name: "amp" | "lt" | "gt" | "quot") =>
+            ({ amp: "&", lt: "<", gt: ">", quot: '"' })[name],
+        )
+        .replace(/\s+/g, " ")
+        .trim();
+      const meta = {
+        "og:type": "article",
+        "og:site_name": "GESTALOKA",
+        "og:title": title,
+        "og:description":
+          [...description].length > 100
+            ? `${[...description].slice(0, 99).join("")}…`
+            : description,
+        "og:url": `${origin}${path}?episode=${card.number}`,
+        "og:image": `${origin}/api${path}/episodes/${card.number}/og.jpg?v=${version}`,
+        "og:image:width": "1200",
+        "og:image:height": "630",
+        "twitter:card": "summary_large_image",
+      };
+      return html.send(
+        page.replace(
+          "<title>GESTALOKA</title>",
+          () =>
+            `<title>${attr(title)} | GESTALOKA</title>${Object.entries(meta)
+              .map(
+                ([key, value]) =>
+                  `<meta ${key.startsWith("og:") ? "property" : "name"}="${key}" content="${attr(value)}" />`,
+              )
+              .join("")}`,
+        ),
+      );
+    },
+  );
+  app.get(
+    "/api/stories/:id/episodes/:number/og.jpg",
+    {
+      schema: {
+        hide: true,
+        params: ResourceId.extend({
+          number: z.coerce.number().int().positive(),
+        }),
+      },
+    },
+    async (request, reply) => {
+      const card = await service().stories.card(
+        request.params.id,
+        request.params.number,
+      );
+      if (!card)
+        throw new AccessError(404, "STORY_NOT_FOUND", "作品が見つかりません");
+      return reply
+        .type("image/jpeg")
+        .header("Cache-Control", "public, max-age=31536000, immutable")
+        .send(await storyCardImage(card));
     },
   );
   app.get(

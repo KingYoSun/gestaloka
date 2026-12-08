@@ -147,6 +147,16 @@ const authorIcon = (column: string) => `(SELECT ${column} FROM world_access a
   JOIN world_subject s ON s.id=a.subject_id JOIN world_player_icon i ON i.player_id=a.id
   WHERE s.user_id=player_story.author_id AND s.active AND a.construction_id=player_story.world_id
   AND a.role='player' ORDER BY a.id LIMIT 1)`;
+export type StoryCard = {
+  title: string;
+  author: string;
+  worldTitle: string;
+  number: number;
+  episodeTitle: string | null;
+  body: string;
+  image: string | null;
+  icon: string | null;
+};
 const storyView = ({ published_at, ...story }: StoryRow) => ({
   ...story,
   publishedAt: published_at.toISOString(),
@@ -192,6 +202,22 @@ export class Stories {
        ORDER BY updated_at DESC,id DESC LIMIT 50000`,
     );
     return rows;
+  }
+
+  /** ADR-174: SNSのカードに出す話。ログインしないクローラーに見せるので、一般公開の作品だけを読む。 */
+  async card(id: string, episode: number | undefined) {
+    const {
+      rows: [card],
+    } = await this.pool.query<StoryCard>(
+      `SELECT player_story.title,author,world_title AS "worldTitle",e.number,e.episode AS "episodeTitle",
+       e.body,e.image_key AS image,${authorIcon("i.image_key")} AS icon
+       FROM player_story CROSS JOIN LATERAL (SELECT number,title AS episode,left(body,400) AS body,image_key
+         FROM player_story_episode WHERE story_id=player_story.id AND deleted_at IS NULL
+         AND ($2::integer IS NULL OR number=$2) ORDER BY number LIMIT 1) e
+       WHERE id=$1 AND ${readableStory(null)}`,
+      [id, episode ?? null],
+    );
+    return card;
   }
 
   async worlds(
