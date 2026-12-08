@@ -22,6 +22,7 @@ import {
   BlueprintDraft,
   DeferredApplication,
   InventoryBundleCommand,
+  ItemOutcome,
   NpcTaskChoice,
   NpcTaskCommand,
   NpcTaskWait,
@@ -43537,8 +43538,8 @@ test("物品ごとの量だけカウンタを戻し、本人に作用させる�
       text: "「空腹」を満たした（+2、残り4/4）。",
     },
   ]);
-  // 最後の1つを消費したときだけ、持つ関係が終わる。
-  expect(eaten.items).toEqual([
+  // 最後の1つを消費したときだけ、持つ関係が終わる。残り0も契約どおりに読める（#1108）。
+  expect(ItemOutcome.array().parse(eaten.items)).toEqual([
     { itemId: bread, label: "パン", count: 1, remaining: 0, consumed: true },
   ]);
   await expect(eat(bread, true)).rejects.toMatchObject({
