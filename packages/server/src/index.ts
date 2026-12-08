@@ -23,6 +23,13 @@ export function connectDatabases(environment: NodeJS.ProcessEnv = process.env) {
     connectionTimeoutMillis: 120_000,
     idle_in_transaction_session_timeout: 120_000,
   });
+  // 切られた接続のエラーを受けないと、プロセスごと止まる。貸し出し中はプールが受けないので、接続にも付ける。
+  postgres.on("connect", (client) =>
+    client.on("error", (error) =>
+      console.error("PostgreSQLの接続が切れました", error),
+    ),
+  );
+  postgres.on("error", () => {});
   const graph = neo4j.driver(
     config.NEO4J_URI,
     neo4j.auth.basic(config.NEO4J_USER, config.NEO4J_PASSWORD),

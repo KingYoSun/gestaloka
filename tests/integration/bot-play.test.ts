@@ -1588,6 +1588,28 @@ async function fixture(playerCount = 3, combatMode: "pve" | "pvp" = "pvp") {
   };
 }
 
+// プールの残りを1本にして実行する。世界のロックを持つ取引が別の接続を取ると、完了しない（ADR-096）。
+async function withOneConnection<T>(work: () => Promise<T>) {
+  const pool = isolated.databases.postgres;
+  const held = await Promise.all(
+    Array.from({ length: pool.options.max - 1 }, () => pool.connect()),
+  );
+  try {
+    return await work();
+  } finally {
+    for (const client of held) client.release();
+  }
+}
+
+test("プールの残りが1本でも、本人検索が完了する", async () => {
+  const f = await fixture(1);
+  await expect(
+    withOneConnection(() =>
+      f.send(0, { command: "search", query: { kind: "self" } }),
+    ),
+  ).resolves.toMatchObject({ material: { belongings: expect.anything() } });
+});
+
 test.each([false, true])(
   "API交換では接続切断後も作成ダイスを精算し申請結果を保存する（途中切断=%s）",
   async (disconnect) => {
@@ -9607,11 +9629,13 @@ test("作った物品は持つ人物の物になり、渡すと受け取った�
   ]);
   expect(given).toMatchObject({ state: "receiving" });
   expect(
-    await f.send(1, {
-      command: "receive",
-      applicationId: given.applicationId,
-      accept: true,
-    }),
+    await withOneConnection(() =>
+      f.send(1, {
+        command: "receive",
+        applicationId: given.applicationId,
+        accept: true,
+      }),
+    ),
   ).toMatchObject({
     items: [{ itemId: bag!.itemId, holding: { fromId: a, toId: b } }],
     action: {
@@ -40586,7 +40610,7 @@ test("環境のプリセットを系統へ適用すると、周囲の確認と�
   });
   await applyTo(admin, [series], name);
   const shown = { series, text: "切り立った谷の底。\n霧が濃い" };
-  expect(await surroundings()).toEqual(shown);
+  expect(await withOneConnection(surroundings)).toEqual(shown);
   // プレイ画面と観戦画面は、現在地・隣接する場所・環境を同じ形で受け取る。
   const screen = await access.botPlay.screen(f.world, actor, []);
   expect(screen).toMatchObject({ place: "谷の広場", environment: shown });

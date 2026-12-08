@@ -7997,7 +7997,7 @@ export class BotPlay {
                 : ""
             }${
               state === "accepted" && items?.length
-                ? `。${await itemOutcomeMessage(this.store.context((await this.world(session.world_id)).id), items)}`
+                ? `。${await itemOutcomeMessage(this.store.context((await this.world(session.world_id, db)).id), items)}`
                 : ""
             }`,
     };
@@ -10332,11 +10332,11 @@ export class BotPlay {
       : places;
   }
   // 人物の現在地の今の環境（ADR-172）。資料なので、確定の前提にしない別の文脈で読む。
-  async #environment(context: WorldContext, actor: string) {
+  async #environment(context: WorldContext, actor: string, db: Db = this.pool) {
     const reader = this.store.context(context.worldId);
-    const [place] = await this.#places(reader, actor);
+    const [place] = await this.#places(reader, actor, db);
     const environment = await placeEnvironment(
-      this.pool,
+      db,
       reader,
       place,
       this.now().getTime(),
@@ -10736,7 +10736,7 @@ export class BotPlay {
             )
           : [],
       );
-      const environment = await this.#environment(context, actor);
+      const environment = await this.#environment(context, actor, db);
       material = {
         locations,
         ...(environment && {
@@ -10894,7 +10894,7 @@ export class BotPlay {
         ),
         ...(target === actor
           ? {
-              belongings: await this.#ownBelongings(world, context, actor),
+              belongings: await this.#ownBelongings(world, context, actor, db),
               ...(await (async () => {
                 const needs = await needStatus(db, context, world, actor);
                 return needs.length ? { needs } : {};
@@ -11162,20 +11162,25 @@ export class BotPlay {
     return states;
   }
   // 本人の技能を、本人が決めた順と種類で並べた持ち物。
-  async #ownBelongings(world: string, context: WorldContext, actor: string) {
+  async #ownBelongings(
+    world: string,
+    context: WorldContext,
+    actor: string,
+    db: Db = this.pool,
+  ) {
     const belongings = await readBelongings(context, actor);
     return {
       ...belongings,
       skills: arrangeSkills(
         belongings.skills,
-        await this.#skillLayout(world, actor),
+        await this.#skillLayout(world, actor, db),
       ),
     };
   }
-  async #skillLayout(world: string, actor: string) {
+  async #skillLayout(world: string, actor: string, db: Db = this.pool) {
     return (
       (
-        await this.pool.query<{ skills: SkillPlace[] }>(
+        await db.query<{ skills: SkillPlace[] }>(
           "SELECT skills FROM skill_layout WHERE world_id=$1 AND actor_id=$2",
           [world, actor],
         )
@@ -23459,6 +23464,7 @@ ${input.text}`
                     const current = (
                       await locationRecords(plan.context, actor)
                     ).map((place) => place.id);
+                    // 滞在は別の接続で先に確定する。グラフの確定後にこの取引が失敗しても、再送までの間に現在地を見せない。
                     await this.pool.query(
                       "DELETE FROM bot_stealth WHERE world_id=$1 AND actor_id=$2 AND NOT (id=ANY($3::uuid[]))",
                       [world, actor, [...current, stay.id]],

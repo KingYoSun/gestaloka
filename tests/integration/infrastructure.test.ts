@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { entrypoint, interrupt, task, Command } from "@langchain/langgraph";
 import { connectDatabases } from "@gestaloka/server";
 
@@ -21,6 +21,25 @@ test("PostgreSQLの接続待ちと取引中の無通信に2分の上限を適用
     "SELECT setting::int AS timeout, unit FROM pg_settings WHERE name='idle_in_transaction_session_timeout'",
   );
   expect(rows).toEqual([{ timeout: 120_000, unit: "ms" }]);
+});
+
+test("取引中に切られた接続は、その接続の問い合わせだけを失敗させる", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const client = await databases.postgres.connect();
+  try {
+    await client.query("BEGIN");
+    const ended = new Promise((resolve) => client.once("end", resolve));
+    await databases.postgres.query("SELECT pg_terminate_backend($1)", [
+      (await client.query("SELECT pg_backend_pid() AS pid")).rows[0].pid,
+    ]);
+    await ended;
+    await expect(client.query("SELECT 1")).rejects.toThrow();
+    expect(logged).toHaveBeenCalled();
+  } finally {
+    client.release();
+    logged.mockRestore();
+  }
+  expect((await databases.postgres.query("SELECT 1")).rowCount).toBe(1);
 });
 
 test("Neo4jに保存した運用テストレコードを接続し直して読める", async () => {
