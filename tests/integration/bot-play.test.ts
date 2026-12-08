@@ -20807,7 +20807,7 @@ test("CLIは短縮IDを次の操作に使え、本人の未読手だけをアイ
     run = (...args: string[]) => cli.run(profile, ...args);
   try {
     const key = "a".repeat(64),
-      icon = `/api/images/${key}`;
+      icon = `/api/images/${key}.webp`;
     await isolated.databases.postgres.query(
       "INSERT INTO world_player_icon(player_id,construction_id,image_key) SELECT id,construction_id,$3 FROM world_access WHERE construction_id=$1 AND actor_id=$2 AND role='player'",
       [f.world, f.actors[1], key],

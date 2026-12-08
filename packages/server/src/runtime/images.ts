@@ -77,7 +77,7 @@ let store: ImageStore | undefined;
 /** 設定が無ければ例外にする。APIは起動時に呼んで設定漏れで止まる。 */
 export const images = () => (store ??= new ImageStore(process.env));
 export const imagePath = (key: string | null) =>
-  key === null ? null : `/api/images/${key}`;
+  key === null ? null : `/api/images/${key}.webp`;
 
 /** 作品の画像と、一覧に出す長辺320pxの縮小画像を保存する。 */
 export async function storeStoryImage(webp: Buffer) {

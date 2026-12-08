@@ -156,6 +156,8 @@ export const StoryList = z.object({
       latestEpisode: episodeNumber.optional(),
       hasImage: z.boolean().optional(),
       hasIcon: z.boolean().optional(),
+      image: z.string().nullable().optional(),
+      icon: z.string().nullable().optional(),
     }),
   ),
   next: z.uuid().nullable(),

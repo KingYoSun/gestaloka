@@ -1,7 +1,7 @@
 import type pg from "pg";
 import type { z } from "zod";
 import { STORY_IMAGE_MAX_BYTES } from "@gestaloka/contracts";
-import { storeStoryImage, images } from "../runtime/images.js";
+import { storeStoryImage, images, imagePath } from "../runtime/images.js";
 import { staticWebp } from "../runtime/player-icons.js";
 import { AccessError } from "./access.js";
 import type {
@@ -297,21 +297,28 @@ export class Stories {
       StoryRow & {
         updated_at: Date;
         latestEpisode: number;
-        hasImage: boolean;
-        hasIcon: boolean;
+        image: string | null;
+        icon: string | null;
       }
     >(
       `SELECT ${columns},updated_at,(SELECT max(number) FROM player_story_episode
        WHERE story_id=player_story.id AND deleted_at IS NULL) AS "latestEpisode",
-       ${coverImage("true")} IS NOT NULL AS "hasImage",${authorIcon("i.image_key")} IS NOT NULL AS "hasIcon"
+       ${coverImage("thumbnail_key")} AS image,${authorIcon("i.image_key")} AS icon
        FROM player_story WHERE ${filters.join(" AND ")}
        ORDER BY ${order.map((field) => `${field} ${descending ? "DESC" : "ASC"}`).join(",")} LIMIT ${pageSize + 1}`,
       values,
     );
-    const items = rows.slice(0, pageSize).map(({ updated_at, ...story }) => ({
-      ...storyView(story),
-      updatedAt: updated_at.toISOString(),
-    }));
+    // 画像は読める人だけに名前を渡し、名前で引く公開の配信でキャッシュさせる(ADR-175)。
+    const items = rows
+      .slice(0, pageSize)
+      .map(({ updated_at, image, icon, ...story }) => ({
+        ...storyView(story),
+        updatedAt: updated_at.toISOString(),
+        hasImage: image !== null,
+        hasIcon: icon !== null,
+        image: imagePath(image),
+        icon: imagePath(icon),
+      }));
     return { items, next: rows.length > pageSize ? items.at(-1)!.id : null };
   }
 
@@ -401,21 +408,6 @@ export class Stories {
       nextEpisode: selected.next,
       next: page.rows.length > pageSize ? episodes.at(-1)!.number : null,
     };
-  }
-
-  /** 一覧に出す縮小画像。読めない作品と画像の無い作品は見つからない扱いにする。 */
-  async thumbnail(user: string | null, id: string, kind: "cover" | "author") {
-    const values = user ? [user, id] : [id];
-    const {
-      rows: [row],
-    } = await this.pool.query<{ key: string | null }>(
-      `SELECT ${kind === "cover" ? coverImage("thumbnail_key") : authorIcon("i.image_key")} AS key
-       FROM player_story WHERE id=$${values.length} AND ${readableStory(user)}`,
-      values,
-    );
-    const image = row?.key && (await images().get(row.key));
-    if (!image) throw missing();
-    return image;
   }
 
   /** Counts only stories and episodes that are still published. */
