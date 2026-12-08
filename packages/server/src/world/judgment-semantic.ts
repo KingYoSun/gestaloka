@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { type Driver } from "neo4j-driver";
 import { z } from "zod";
+import { skillHeading } from "./model.js";
 
 const tables = Array.from({ length: 12 }, (_, i) => "s" + i);
 const dim = 384,
@@ -321,7 +322,7 @@ export async function indexSemanticJudgmentEdge(
     kind === "status"
       ? body.name
       : source.role === "skill"
-        ? (body.name ?? /^([^：:\n]{2,40})[：:]/u.exec(body.text ?? "")?.[1])
+        ? (body.name ?? skillHeading(body.text)?.[1])
         : body.text
   )
     ?.normalize("NFKC")

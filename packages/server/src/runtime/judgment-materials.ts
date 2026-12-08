@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { namedIn } from "../world/judgment-semantic.js";
+import { skillHeading } from "../world/model.js";
 
 type RecordValue = Record<string, unknown>;
 type Question = {
@@ -88,11 +89,8 @@ function materialRows(materials: unknown[], experiences: readonly unknown[][]) {
         string(data.name) ||
         string(data.label) ||
         string(record(data.node).name);
-      // Older skills have the name at the start of their free text.
       const title =
-        kind === "skill"
-          ? /^([^：:\n]{2,40})[：:]/u.exec(string(data.text))?.[1]
-          : "";
+        kind === "skill" ? skillHeading(string(data.text))?.[1] : "";
       const fields: BasisField[] =
         kind === "root"
           ? ["held", "origin"]
