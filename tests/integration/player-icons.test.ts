@@ -668,7 +668,20 @@ test("CLIから参加時の画像を復旧し、Webとの更新・解除と村�
     expect(resumed.state).toBe("ready");
     expect(resumed.welcome.markdown).toContain(secondPlayer.name);
     expect(recovered.result).toEqual({ hasIcon: true });
-    expect(firstPlayer.icon).toMatch(/^data:image\/webp;base64,/);
+    expect(firstPlayer.icon).toMatch(/^\/api\/images\/[0-9a-f]{64}$/);
+    // ADR-173: 名前を知る人だけが読め、中身は変わらないので長く保存させる。
+    const served = await app.inject({ url: firstPlayer.icon });
+    expect(served.statusCode).toBe(200);
+    expect(served.headers).toMatchObject({
+      "content-type": "image/webp",
+      "cache-control": "public, max-age=31536000, immutable",
+    });
+    expect(await sharp(served.rawPayload).metadata()).toMatchObject({
+      format: "webp",
+    });
+    expect(
+      (await app.inject({ url: `/api/images/${"0".repeat(64)}` })).statusCode,
+    ).toBe(404);
     expect(secondPlayer.icon).not.toBe(firstPlayer.icon);
     expect(firstPlayer.actorId).not.toBe(secondPlayer.actorId);
     expect((await run(profiles[0]!, "icon")).player).toEqual(firstPlayer);

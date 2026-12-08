@@ -1,10 +1,16 @@
 import sharp from "sharp";
 import { expect, test } from "vitest";
-import { playerIcon } from "../../packages/server/src/runtime/player-icons.js";
+import {
+  playerIcon,
+  staticWebp,
+} from "../../packages/server/src/runtime/player-icons.js";
 import { PLAYER_ICON_MAX_BYTES } from "@gestaloka/contracts";
 
 const image = (width = 512, height = 256) =>
   sharp({ create: { width, height, channels: 3, background: "#c6922e" } });
+// 保存前の正規化だけを見る。保存先への書き込みは結合試験で確かめる。
+const icon = (bytes: Buffer) =>
+  staticWebp(bytes.toString("base64"), PLAYER_ICON_MAX_BYTES, 256);
 test.each(["jpeg", "png", "webp"] as const)(
   "%sの実画素を検証し、縦横比を維持して付加情報を除去する",
   async (format) => {
@@ -12,11 +18,8 @@ test.each(["jpeg", "png", "webp"] as const)(
       .withMetadata({ exif: { IFD0: { Artist: "not-public" } } })
       .toFormat(format)
       .toBuffer();
-    const output = await playerIcon(bytes.toString("base64"));
-    expect(output).toMatch(/^data:image\/webp;base64,/);
-    const metadata = await sharp(
-      Buffer.from(output.split(",")[1]!, "base64"),
-    ).metadata();
+    const output = await icon(bytes);
+    const metadata = await sharp(output).metadata();
     expect(metadata).toMatchObject({ format: "webp", width: 256, height: 128 });
     expect(metadata.exif).toBeUndefined();
     expect(metadata.icc).toBeUndefined();
@@ -28,10 +31,10 @@ test("小さい画像を引き伸ばさず、EXIFの向きを適用する", asyn
     .withMetadata({ orientation: 6 })
     .jpeg()
     .toBuffer();
-  const output = await playerIcon(bytes.toString("base64"));
-  expect(
-    await sharp(Buffer.from(output.split(",")[1]!, "base64")).metadata(),
-  ).toMatchObject({ width: 16, height: 32 });
+  expect(await sharp(await icon(bytes)).metadata()).toMatchObject({
+    width: 16,
+    height: 32,
+  });
 });
 
 test("形式偽装・破損・容量超過・寸法超過・非対応形式を拒否する", async () => {

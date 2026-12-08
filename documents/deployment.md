@@ -22,7 +22,7 @@
    }
    ```
 
-3. `pnpm production init .deployments/production profile.json`を実行する。生成した`deployment.env`に公開環境専用のGoogle/Xの値を設定する。Googleは`https://api.example.com/self-service/methods/oidc/callback/google`、Xは同じパスの末尾を`twitter`とする。XはOAuth 1.0aのAPI Key/Secretを使う。
+3. `pnpm production init .deployments/production profile.json`を実行する。生成した`deployment.env`に公開環境専用のGoogle/Xの値を設定する。Googleは`https://api.example.com/self-service/methods/oidc/callback/google`、Xは同じパスの末尾を`twitter`とする。XはOAuth 1.0aのAPI Key/Secretを使う。画像の保存先（S3互換）の `OBJECT_STORAGE_ENDPOINT`・`OBJECT_STORAGE_BUCKET`・`OBJECT_STORAGE_ACCESS_KEY_ID`・`OBJECT_STORAGE_SECRET_ACCESS_KEY` も設定する。Cloudflare R2では `OBJECT_STORAGE_REGION` を省略（`auto`）し、トークンはそのバケットの読み書きだけに限る（[ADR-173](adr/ADR-173-object-storage-images.md)）。
 4. `pnpm production build .deployments/production`、`pnpm production up .deployments/production`を実行する。Caddyが証明書を取得する。
 5. `https://api.example.com/auth/login`から本人がログインして利用登録する。最初の1人だけが初代管理者になり、その後は招待制となる。管理者はモデル、単価、上限、世界予算を設定する。開発費100ドルは公開環境の予算に流用しない。
 6. Google/X双方のログイン、ログアウト、管理者の権限、管理画面を確認する。公開するときは`profile.json`の`accessCidrs`を公開対象へ変更し、`pnpm production render .deployments/production`の後に同じ`up`を実行する。
@@ -151,6 +151,8 @@ LLM_DECISION_MATERIAL_THRESHOLD=0.55
 | 停止したNeo4jのデータボリューム     | 共有グラフ、履歴、receipt、内部認証情報                            |
 | 実行用・Caddyのボリュームと必要な鍵 | 実行用ファイル、証明書データ、アプリ・Ory・Neo4jの復号に必要な鍵   |
 | manifest                            | 形式版、取得元、時点、各ファイルのハッシュ、停止前の状態と実行対象 |
+
+画像は画像の保存先にあり、この一組に含めない。DBには画像の名前だけがあり、保存先の画像は消さないので、どの世代へ戻しても読める。
 
 一組を取得できたらサービスを再起動し、設定先へ暗号化して保存する。もとの運用設定が稼働中であれば、停止前に処理中だった対象を保存状態から再開する。未確定のAPI送信は予約額を残し、自動再送しない。
 

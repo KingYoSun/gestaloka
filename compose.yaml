@@ -34,6 +34,26 @@ services:
       timeout: 10s
       retries: 30
       start_period: 15s
+  # ADR-173: 開発と試験で使うS3互換の保存先。本番はCloudflare R2を使う。
+  object-storage:
+    image: adobe/s3mock:latest@sha256:ab01a6946750f451ca215a47e91030695b260e4003b8a5a6201d25029b8fca92
+    environment:
+      COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: gestaloka-images
+    ports:
+      - "127.0.0.1:29090:9090"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "wget",
+          "-q",
+          "-O",
+          "/dev/null",
+          "http://127.0.0.1:9090/gestaloka-images",
+        ]
+      interval: 3s
+      timeout: 5s
+      retries: 30
 volumes:
   postgres-data:
   graph-data:

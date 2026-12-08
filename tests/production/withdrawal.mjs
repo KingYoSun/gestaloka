@@ -49,7 +49,7 @@ try {
       [slot, user, expected.world, actor],
     );
     await pool.query(
-      "INSERT INTO world_player_icon(player_id,construction_id,image) VALUES($1,$2,'架空のアイコン')",
+      "INSERT INTO world_player_icon(player_id,construction_id,image_key) VALUES($1,$2,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')",
       [slot, expected.world],
     );
     await graph.executeQuery(
@@ -73,12 +73,12 @@ try {
         [id, expected.world, user],
       );
       await pool.query(
-        "INSERT INTO player_story_episode(story_id,number,request_id,body,image) VALUES($1,1,$2,'架空の本文','試験画像')",
+        "INSERT INTO player_story_episode(story_id,number,request_id,body,image_key) VALUES($1,1,$2,'架空の本文','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')",
         [id, randomUUID()],
       );
     }
     await pool.query(
-      "INSERT INTO player_device(id,world_id,token_hash,user_code,user_id,character,icon) VALUES($1,$2,$3,$4,$5,'架空の設定','架空のアイコン')",
+      "INSERT INTO player_device(id,world_id,token_hash,user_code,user_id,character,icon_key) VALUES($1,$2,$3,$4,$5,'架空の設定','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')",
       [
         randomUUID(),
         expected.world,

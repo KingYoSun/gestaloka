@@ -7,6 +7,7 @@ import { WorldConstruction } from "@gestaloka/server/construction";
 import { WorldAccess } from "@gestaloka/server/access";
 import { OryIdentity } from "@gestaloka/server/identity";
 import { Operations } from "@gestaloka/server/operations";
+import { copyLegacyImages, images } from "@gestaloka/server/images";
 
 const databases = connectDatabases();
 let app: Awaited<ReturnType<typeof createApp>> | undefined;
@@ -30,6 +31,8 @@ try {
   await operations?.setup();
   let access: WorldAccess | undefined;
   if (operations) {
+    // ADR-173: 画像の保存先の設定が無ければ起動しない。
+    images();
     await databases.queue.start();
     const model = await LlmClient.create(databases.postgres);
     access = new WorldAccess(
@@ -63,6 +66,10 @@ try {
     port: Number(process.env.PORT ?? 3000),
   });
   console.log("API ready");
+  if (access)
+    void copyLegacyImages(databases.postgres).catch((error: unknown) =>
+      console.error("旧版の画像の移行を中断しました", error),
+    );
 } catch (error) {
   await app?.close();
   await databases.queue.stop();
