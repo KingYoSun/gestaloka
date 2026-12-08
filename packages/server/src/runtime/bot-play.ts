@@ -8777,13 +8777,24 @@ export class BotPlay {
         [selected, actor],
       )
     ).rows;
+    const historyState =
+      entries.length || legacy.length ? "available" : "empty";
+    // CLIの取得の応答は変えず、画面の取得にだけ前の記録の位置を付ける。
+    if (page)
+      return {
+        sceneId: selected,
+        result: valid.result,
+        legacy,
+        entries,
+        before,
+        historyState,
+      };
     return {
       sceneId: selected,
       result: valid.result,
       legacy,
       entries,
-      before,
-      historyState: entries.length || legacy.length ? "available" : "empty",
+      historyState,
     };
   }
   async screen(world: string, actor: string, characters: string[]) {
