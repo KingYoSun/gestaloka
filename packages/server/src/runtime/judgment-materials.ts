@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { namedIn } from "../world/judgment-semantic.js";
+import { judgmentTailNames, namedIn } from "../world/judgment-semantic.js";
 import { skillHeading } from "../world/model.js";
 
 type RecordValue = Record<string, unknown>;
@@ -300,6 +300,8 @@ function requiredRows(
       /@[a-f0-9]{8}\b|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\b/gu,
     ),
   );
+  // 名前の後ろ側だけで当たった資料は、持ち主ごとに資料の並び順で上限まで必須にする（ADR-173）。
+  const tails = new Map<string, number>();
   const pinned = withParents(
     candidates.filter(({ ids, name, kind, owner }) => {
       if (
@@ -319,7 +321,10 @@ function requiredRows(
         )
       )
         return true;
-      return namedIn(name, input);
+      const found = namedIn(name, input);
+      if (found !== "tail") return found;
+      tails.set(owner, (tails.get(owner) ?? 0) + 1);
+      return tails.get(owner)! <= judgmentTailNames;
     }),
   );
   for (const candidate of candidates) {

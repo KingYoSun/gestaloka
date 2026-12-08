@@ -14,6 +14,7 @@ import {
   judgmentEdgeFilter,
   judgmentOpenEnd,
   judgmentQueryVectors,
+  judgmentTailNames,
   namedIn,
   scopedSemanticConfig,
   semanticJudgmentEdgeScores,
@@ -988,22 +989,46 @@ export class WorldContext {
       candidates = [...similarities.keys()];
     }
     await this.#readMany(dependencies, async (tx) => {
-      // 名前の先頭2字が申請文に現れる関係を索引で絞り、申請文が名前を指すかは namedIn で決める。
-      const named = (
+      // 名前の先頭2字か末尾2字が申請文に現れる関係を索引で絞り、申請文が名前を指すかは namedIn で決める。
+      // 後ろ側だけで当たり、意味の近さの上位にも無い関係は、起点ごとに新しい順で上限まで読む（ADR-173）。
+      const rows = (
         await tx.run(
-          `UNWIND $anchors AS anchor
-           MATCH ()-[r:${kind}]->()
-           USING RANGE INDEX r:${kind}(worldId,judgmentSemanticAnchor,judgmentSemanticPrefix,judgmentSemanticThrough)
-           WHERE r.worldId=$world AND r.judgmentSemanticAnchor=anchor AND r.judgmentSemanticPrefix IN $prefixes
-             AND r.judgmentSemanticThrough>$at
-           RETURN r.id AS id,r.judgmentSemanticName AS name`,
-          { ...scope, prefixes: [...prefixes] },
+          `CALL () {
+             UNWIND $anchors AS anchor
+             MATCH ()-[r:${kind}]->()
+             USING RANGE INDEX r:${kind}(worldId,judgmentSemanticAnchor,judgmentSemanticPrefix,judgmentSemanticThrough)
+             WHERE r.worldId=$world AND r.judgmentSemanticAnchor=anchor AND r.judgmentSemanticPrefix IN $prefixes
+               AND r.judgmentSemanticThrough>$at
+             RETURN r
+             UNION
+             UNWIND $anchors AS anchor
+             MATCH ()-[r:${kind}]->()
+             USING RANGE INDEX r:${kind}(worldId,judgmentSemanticAnchor,judgmentSemanticSuffix,judgmentSemanticThrough)
+             WHERE r.worldId=$world AND r.judgmentSemanticAnchor=anchor AND r.judgmentSemanticSuffix IN $suffixes
+               AND r.judgmentSemanticThrough>$at
+             RETURN r
+           }
+           RETURN r.id AS id,r.judgmentSemanticName AS name,r.judgmentSemanticAnchor AS anchor
+           ORDER BY r.validFrom DESC`,
+          {
+            ...scope,
+            prefixes: [...prefixes],
+            suffixes: [...prefixes].filter(
+              (part) =>
+                [...part].length === 2 && !/^\p{scx=Hira}+$/u.test(part),
+            ),
+          },
         )
-      ).records.flatMap((row) =>
-        normalized.some((text) => namedIn(row.get("name") as string, text))
-          ? [row.get("id") as string]
-          : [],
-      );
+      ).records.map((row) => row.toObject() as Record<string, string>);
+      const known = new Set(candidates),
+        tails = new Map<string, number>();
+      const named = rows.flatMap(({ id, name, anchor }) => {
+        const found = normalized.map((text) => namedIn(name!, text));
+        if (found.includes(true)) return [id!];
+        if (!found.includes("tail") || known.has(id!)) return [];
+        tails.set(anchor!, (tails.get(anchor!) ?? 0) + 1);
+        return tails.get(anchor!)! <= judgmentTailNames ? [id!] : [];
+      });
       const { records } = await tx.run(
         `CALL () {
            UNWIND $edgeIds AS id
