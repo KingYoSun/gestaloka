@@ -649,6 +649,10 @@ select {
 .session-place {
   margin-top: 8px;
 }
+.session-place-actions {
+  display: flex;
+  gap: 8px;
+}
 .play-overlay {
   position: fixed;
   inset: 0;

@@ -6,6 +6,7 @@ import {
   ArrowDownToLine,
   ArrowUp,
   ArrowUpToLine,
+  CloudSun,
   DiagramFlowHorizontal,
   PanelLeft,
   PanelRight,
@@ -86,6 +87,7 @@ export const PlayScreen = z.object({
   belongings: Belongings.optional(),
   place: z.string().optional(),
   neighbors: z.array(z.object({ id: z.string(), label: z.string() })),
+  environment: z.object({ series: z.string(), text: z.string() }).optional(),
   past: z.array(z.object({ sceneId: z.string(), startedAt: z.string() })),
   applications: z.array(DeferredApplication).default([]),
   exchangeOffers: z.array(ExchangeOffer).default([]),
@@ -1222,31 +1224,60 @@ export function SessionPanel({
         turn={turn}
         turnStartedAt={turnStartedAt}
       />
+      <SessionPlace {...screen} />
+    </>
+  );
+}
+
+// 現在地の名前と、隣接する場所・今の環境を開くボタン。観戦画面でも同じ表示を使う。
+export function SessionPlace({
+  place,
+  neighbors,
+  environment,
+}: Pick<Screen, "place" | "neighbors" | "environment">) {
+  const panels = [
+    place && {
+      title: "隣接する場所",
+      icon: <DiagramFlowHorizontal />,
+      items: neighbors.map(({ label }) => ({ text: label })),
+    },
+    environment && {
+      title: "環境",
+      icon: <CloudSun />,
+      items: [environment.series, ...environment.text.split("\n")].map(
+        (text) => ({ text }),
+      ),
+    },
+  ].filter((panel) => !!panel);
+  return (
+    <>
       <h2>現在地</h2>
       <div className="session-place">
-        <span>{screen.place ?? "現在地は未確定です"}</span>
-        {screen.place && (
-          <Dialog.Root>
-            <Dialog.Trigger asChild>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                className="play-icon"
-                aria-label="隣接する場所"
-                title="隣接する場所"
-              >
-                <DiagramFlowHorizontal />
-              </Button>
-            </Dialog.Trigger>
-            <PanelDialog title="隣接する場所">
-              <TextList
-                items={screen.neighbors.map(({ label }) => ({ text: label }))}
-                empty="隣接する場所の記録がありません"
-              />
-            </PanelDialog>
-          </Dialog.Root>
-        )}
+        <span>{place ?? "現在地は未確定です"}</span>
+        <span className="session-place-actions">
+          {panels.map(({ title, icon, items }) => (
+            <Dialog.Root key={title}>
+              <Dialog.Trigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="play-icon"
+                  aria-label={title}
+                  title={title}
+                >
+                  {icon}
+                </Button>
+              </Dialog.Trigger>
+              <PanelDialog title={title}>
+                <TextList
+                  items={items}
+                  empty="隣接する場所の記録がありません"
+                />
+              </PanelDialog>
+            </Dialog.Root>
+          ))}
+        </span>
       </div>
     </>
   );

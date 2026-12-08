@@ -3645,6 +3645,12 @@ export class WorldStore {
         )
       )
         throw new WorldConflict("場所の系統と所属は探索で記録してください");
+      if (
+        submitted.nodes.some(
+          (node) => node.kind === "script" && node.environment,
+        )
+      )
+        throw new WorldConflict("環境の適用には管理者の確定が必要です");
     }
     if (lease.worldId !== context.worldId)
       throw new Error("異なる世界の文脈は確定できません");
@@ -3752,6 +3758,13 @@ export class WorldStore {
             (node.type !== original.type || node.text !== original.text)
           )
             throw new WorldConflict("場所の系統の同一性を変える改訂です");
+          if (
+            !parsed.management &&
+            original.kind === "script" &&
+            node.kind === "script" &&
+            node.environment !== original.environment
+          )
+            throw new WorldConflict("環境の適用には管理者の確定が必要です");
           if (
             !parsed.management &&
             node.kind === "existence" &&

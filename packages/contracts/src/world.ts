@@ -15,6 +15,66 @@ export const PlaceSeries = z
   .min(1)
   .regex(/^[^\r\n]+$/)
   .describe("この世界の特定の地理的範囲を識別する系統名");
+// 場所の系統に適用する環境（ADR-172）。文は自由文で、今の環境は時刻から選ぶ。
+export const EnvironmentName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(40)
+  .regex(/^[^\r\n]+$/)
+  .describe("環境のプリセットの名前");
+const EnvironmentHour = z.number().int().min(0).max(23);
+export const Environment = z.strictObject({
+  summary: z
+    .string()
+    .trim()
+    .min(1)
+    .max(300)
+    .describe("地形・足場・資源など、変わらないことを書く文"),
+  axes: z
+    .array(
+      z.strictObject({
+        minutes: z
+          .number()
+          .int()
+          .min(10)
+          .max(1440)
+          .describe("パターンを選び直す間隔（分）"),
+        patterns: z
+          .array(
+            z.strictObject({
+              text: z
+                .string()
+                .trim()
+                .min(1)
+                .max(200)
+                .describe("天候・気温・明るさなどを書く文"),
+              weight: z
+                .number()
+                .int()
+                .positive()
+                .safe()
+                .optional()
+                .describe("選ばれやすさ。省くと1"),
+              hours: z
+                .strictObject({ from: EnvironmentHour, until: EnvironmentHour })
+                .refine(
+                  ({ from, until }) => from !== until,
+                  "時刻の範囲は始まりと終わりを別の時刻にしてください",
+                )
+                .optional()
+                .describe(
+                  "このパターンを選べる時刻（Asia/Tokyo）。fromの時からuntilの時の前まで。日付をまたいでよい。省くといつでも選べる",
+                ),
+            }),
+          )
+          .min(1)
+          .max(16),
+      }),
+    )
+    .max(4),
+});
+export type Environment = z.infer<typeof Environment>;
 const Content = { id: z.uuid(), text: z.string() };
 const Observation = z
   .object({
@@ -366,6 +426,9 @@ export const WorldNode = z.discriminatedUnion("kind", [
         .enum(["memo", "draw-source", "place-series", "base-policy"])
         .optional(),
       basePolicy: BasePolicy.optional(),
+      environment: EnvironmentName.optional().describe(
+        "場所の系統に適用した環境のプリセットの名前。管理者だけが変える",
+      ),
       instantProfile: InstantProfile.optional(),
       drawTable: DrawTable.optional(),
       spawn: SpawnRule.optional(),
@@ -388,6 +451,10 @@ export const WorldNode = z.discriminatedUnion("kind", [
     .refine(
       (node) => !node.basePolicy === (node.type !== "base-policy"),
       "拠点の条件は拠点の条件のscriptだけに指定してください",
+    )
+    .refine(
+      (node) => !node.environment || node.type === "place-series",
+      "環境は場所の系統に指定してください",
     ),
   z
     .object({

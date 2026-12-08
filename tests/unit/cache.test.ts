@@ -4,8 +4,10 @@ import {
   stablePrefix,
 } from "../../packages/server/src/llm/prompt.js";
 import {
+  environmentPrompt,
   measureDiceMaterials,
   prepareDicePrompt,
+  prepareStealthPrompt,
 } from "../../packages/server/src/llm/dice-prompt.js";
 import {
   cacheMessages,
@@ -114,23 +116,93 @@ test("技能を追加しても以前の技能の境界を再利用でき、判�
     );
   const contents = (length: number, partition: boolean) =>
     skillInput(length, partition).at(-1)!.content;
-  const first = contents(28, true),
-    appended = contents(29, true);
-  expect(skillInput(28, true)[0]!.content[0]?.cacheBoundary).toBe(true);
-  expect(first.filter(({ cacheBoundary }) => cacheBoundary)).toHaveLength(3);
-  expect(appended.slice(0, 3)).toEqual(first.slice(0, 3));
-  expect(first[2]?.cacheBoundary).toBe(true);
+  const first = contents(4, true),
+    appended = contents(12, true);
+  expect(first.filter(({ cacheBoundary }) => cacheBoundary)).toHaveLength(2);
+  expect(first[0]?.text).not.toContain('"id":"skill-1"');
+  expect(appended.slice(0, 2)).toEqual(first.slice(0, 2));
   expect(appended[2]?.cacheBoundary).toBe(true);
-  expect(appended.filter(({ cacheBoundary }) => cacheBoundary)).toHaveLength(4);
+  expect(appended.filter(({ cacheBoundary }) => cacheBoundary)).toHaveLength(3);
   expect(appended.at(-1)).not.toHaveProperty("cacheBoundary");
   expect(appended[0]?.text).toContain('"name":"あとから付けた呼称"');
   expect(appended.map(({ text }) => text).join("")).toBe(
-    contents(29, false)
+    contents(12, false)
       .map(({ text }) => text)
       .join(""),
   );
-  expect(skillInput(29, true)[0]).toEqual(skillInput(29, false)[0]);
+  expect(skillInput(12, true)[0]!.content[0]?.cacheBoundary).toBe(true);
+  const long = contents(29, true);
+  expect(long.slice(0, 3)).toEqual(contents(28, true).slice(0, 3));
+  expect(long.filter(({ cacheBoundary }) => cacheBoundary)).toHaveLength(4);
 });
+
+test("環境の有無で生成判定の共通指示を変えず、今回の環境を判定に渡す", () => {
+  const environment = { text: "雨", place: { name: "工房" } };
+  const prepare = (present: boolean) =>
+    prepareDicePrompt(
+      [
+        {
+          role: "system",
+          content: (present ? environmentPrompt : "") + "判定する",
+        },
+        {
+          role: "user",
+          content: JSON.stringify({
+            nodes: [],
+            ...(present && { environment }),
+          }),
+        },
+      ],
+      true,
+      true,
+    )!;
+  const withEnvironment = prepare(true),
+    plain = prepare(false);
+  expect(withEnvironment.system).toEqual(plain.system);
+  expect(plain.system[0]?.text).toContain("environmentがあるとき");
+  expect(
+    JSON.parse(String(withEnvironment.messages[0]?.content)).environment,
+  ).toEqual(environment);
+  expect(JSON.parse(String(plain.messages[0]?.content))).not.toHaveProperty(
+    "environment",
+  );
+});
+
+test.each([0, 1, 2, 7, 8, 10])(
+  "隠密資料%d件の送信順と境界を決め、環境と再送用の元入力を保つ",
+  (count) => {
+    const materials = Array.from({ length: count }, (_, i) => ({
+      node: { id: String(count - i).padStart(2, "0") },
+    }));
+    const action = {
+      action: { actor: "a" },
+      places: ["p"],
+      checks: [{ key: "action" }],
+      environment: { text: "雨", place: { name: "工房" } },
+    };
+    const source = JSON.stringify({ ...action, materials });
+    const messages = [{ role: "user" as const, content: source }];
+    const blocks = cacheMessages(prepareStealthPrompt(messages))[0]!.content;
+    const ends = blocks.filter((b) => b.cacheBoundary);
+    expect(ends).toHaveLength(count >= 8 ? 2 : Math.min(1, count));
+    for (const [i] of ends.entries()) {
+      expect(
+        JSON.parse(
+          ends
+            .slice(0, i + 1)
+            .map((b) => b.text)
+            .join("") + "]}",
+        ).materials,
+      ).toHaveLength((i + 1) * (count < 8 ? 1 : 4));
+    }
+    expect(JSON.parse(blocks.map((b) => b.text).join(""))).toEqual({
+      ...action,
+      materials: materials.toReversed(),
+    });
+    expect(blocks.at(-1)?.cacheBoundary).toBeUndefined();
+    expect(messages[0]?.content).toBe(source);
+  },
+);
 
 test("対抗の資料を圧縮しても、技能の正式名・根拠と地面の物品を区別できる", () => {
   const basis = "同じ修練記録に基づいて引き継いだ技能";

@@ -324,5 +324,25 @@ test("OpenAIのChat・Responsesへ明示境界を送信し、旧要求の再利�
     await client.complete(id, "scene-resolve", messages("問い"));
     expect(transport).toHaveBeenCalledTimes(1);
     expect((await client.ledger.summary()).upperCostUsd).toBe(0.0016);
+
+    const stealthId = randomUUID(),
+      user = {
+        role: "user" as const,
+        content: JSON.stringify({
+          action: { actor: "a" },
+          materials: [{ node: { id: "b" } }, { node: { id: "a" } }],
+        }),
+      };
+    const stealth = [{ role: "system" as const, content: "隠密判定" }, user];
+    await client.complete(stealthId, "world-stealth-dice", stealth);
+    await client.complete(stealthId, "world-stealth-dice", stealth);
+    expect(transport).toHaveBeenCalledTimes(2);
+    const body = JSON.parse(String(transport.mock.calls.at(-1)![1]?.body));
+    const blocks = (body.input ?? body.messages)[1].content;
+    expect(
+      blocks.filter(
+        (b: { prompt_cache_breakpoint?: unknown }) => b.prompt_cache_breakpoint,
+      ),
+    ).toHaveLength(api === "responses" ? 1 : 0);
   }
 });

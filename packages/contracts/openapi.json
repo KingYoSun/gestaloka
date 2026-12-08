@@ -8717,6 +8717,44 @@
                           "format": "uuid",
                           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                         },
+                        "place": {
+                          "type": "string"
+                        },
+                        "neighbors": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "label": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "label"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "environment": {
+                          "type": "object",
+                          "properties": {
+                            "series": {
+                              "type": "string"
+                            },
+                            "text": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "series",
+                            "text"
+                          ],
+                          "additionalProperties": false
+                        },
                         "entries": {
                           "type": "array",
                           "items": {
@@ -8815,6 +8853,7 @@
                       },
                       "required": [
                         "id",
+                        "neighbors",
                         "entries",
                         "before",
                         "characters"
@@ -19575,6 +19614,13 @@
                                             ],
                                             "additionalProperties": false
                                           },
+                                          "environment": {
+                                            "description": "場所の系統に適用した環境のプリセットの名前。管理者だけが変える",
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 40,
+                                            "pattern": "^[^\\r\\n]+$"
+                                          },
                                           "instantProfile": {
                                             "type": "object",
                                             "properties": {
@@ -20568,6 +20614,13 @@
                                               "access"
                                             ],
                                             "additionalProperties": false
+                                          },
+                                          "environment": {
+                                            "description": "場所の系統に適用した環境のプリセットの名前。管理者だけが変える",
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 40,
+                                            "pattern": "^[^\\r\\n]+$"
                                           },
                                           "instantProfile": {
                                             "type": "object",
@@ -29205,6 +29258,13 @@
                                           ],
                                           "additionalProperties": false
                                         },
+                                        "environment": {
+                                          "description": "場所の系統に適用した環境のプリセットの名前。管理者だけが変える",
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 40,
+                                          "pattern": "^[^\\r\\n]+$"
+                                        },
                                         "instantProfile": {
                                           "type": "object",
                                           "properties": {
@@ -30198,6 +30258,13 @@
                                             "access"
                                           ],
                                           "additionalProperties": false
+                                        },
+                                        "environment": {
+                                          "description": "場所の系統に適用した環境のプリセットの名前。管理者だけが変える",
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 40,
+                                          "pattern": "^[^\\r\\n]+$"
                                         },
                                         "instantProfile": {
                                           "type": "object",
@@ -34369,6 +34436,196 @@
                         },
                         "required": [
                           "operation"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "operation": {
+                            "type": "string",
+                            "enum": [
+                              "environments.put"
+                            ]
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 40,
+                            "pattern": "^[^\\r\\n]+$",
+                            "description": "環境のプリセットの名前"
+                          },
+                          "environment": {
+                            "type": "object",
+                            "properties": {
+                              "summary": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 300,
+                                "description": "地形・足場・資源など、変わらないことを書く文"
+                              },
+                              "axes": {
+                                "maxItems": 4,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "minutes": {
+                                      "type": "integer",
+                                      "minimum": 10,
+                                      "maximum": 1440,
+                                      "description": "パターンを選び直す間隔（分）"
+                                    },
+                                    "patterns": {
+                                      "minItems": 1,
+                                      "maxItems": 16,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "text": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 200,
+                                            "description": "天候・気温・明るさなどを書く文"
+                                          },
+                                          "weight": {
+                                            "description": "選ばれやすさ。省くと1",
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "exclusiveMinimum": true,
+                                            "maximum": 9007199254740991
+                                          },
+                                          "hours": {
+                                            "description": "このパターンを選べる時刻（Asia/Tokyo）。fromの時からuntilの時の前まで。日付をまたいでよい。省くといつでも選べる",
+                                            "type": "object",
+                                            "properties": {
+                                              "from": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 23
+                                              },
+                                              "until": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 23
+                                              }
+                                            },
+                                            "required": [
+                                              "from",
+                                              "until"
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        },
+                                        "required": [
+                                          "text"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    }
+                                  },
+                                  "required": [
+                                    "minutes",
+                                    "patterns"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              }
+                            },
+                            "required": [
+                              "summary",
+                              "axes"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "expectedVersion": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991,
+                            "description": "新しい名前なら0、直すなら一覧で読んだ版"
+                          },
+                          "reason": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "operation",
+                          "name",
+                          "environment",
+                          "expectedVersion",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "operation": {
+                            "type": "string",
+                            "enum": [
+                              "environments.list"
+                            ]
+                          },
+                          "after": {
+                            "description": "前のページの最後の名前",
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 40,
+                            "pattern": "^[^\\r\\n]+$"
+                          }
+                        },
+                        "required": [
+                          "operation"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "operation": {
+                            "type": "string",
+                            "enum": [
+                              "worlds.environment"
+                            ]
+                          },
+                          "worldId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          },
+                          "series": {
+                            "minItems": 1,
+                            "maxItems": 50,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "^[^\\r\\n]+$",
+                              "description": "この世界の特定の地理的範囲を識別する系統名"
+                            },
+                            "description": "環境を適用する場所の系統の名前"
+                          },
+                          "environment": {
+                            "nullable": true,
+                            "description": "適用する環境のプリセットの名前。nullで解除する",
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 40,
+                            "pattern": "^[^\\r\\n]+$"
+                          },
+                          "reason": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "operation",
+                          "worldId",
+                          "series",
+                          "environment",
+                          "reason"
                         ],
                         "additionalProperties": false
                       },

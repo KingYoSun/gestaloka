@@ -40462,6 +40462,361 @@ test("探索のGMが系統と所属を作り、管理者が指定した系統だ
   ).rejects.toMatchObject({ code: "NON_COMBAT_AREA" });
 });
 
+test("環境のプリセットを系統へ適用すると、周囲の確認と判定の入力に今の環境が入り、プリセットを直すと連動する", async () => {
+  const f = await fixture(2);
+  const [actor, target] = f.actors as [string, string];
+  const admin = (await auth.person()).id;
+  const run = (subject: string, input: object) =>
+    auth.operations.execute(subject, randomUUID(), input as never, {
+      players: access.players,
+    }) as Promise<unknown>;
+  const list = async () =>
+    (
+      (await run(admin, { operation: "environments.list" })) as {
+        items: {
+          name: string;
+          version: number;
+          environment: { summary: string };
+        }[];
+      }
+    ).items;
+  // 判定ごとの役割・指示・入力を控える。
+  const seen: Record<
+    string,
+    {
+      system: string;
+      input: { environment?: { place: { description: string[] } } };
+    }[]
+  > = {};
+  const reply = (content: unknown) =>
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      (seen[role] ??= []).push({
+        system: String(messages[0]!.content),
+        input: JSON.parse(String(messages[1]!.content)),
+      });
+      return answer(
+        id,
+        typeof content === "function" ? content(messages) : content,
+      );
+    });
+  const explore = async (label: string, fromId: string, options: object) => {
+    reply((messages: { content: unknown }[]) => ({
+      thresholdBasis: "敷地の構造から次の区画に進める。",
+      successThrough: 18,
+      ops: exploredOps(messages, options),
+    }));
+    return (
+      await f.send(0, {
+        command: "explore",
+        label,
+        text: label + "を見つける",
+        fromId,
+        dependencies: [],
+      })
+    ).placeId as string;
+  };
+  const surroundings = async () =>
+    (
+      (await f.send(0, { command: "search", query: { kind: "surroundings" } }))
+        .material as { environment?: unknown }
+    ).environment;
+  const series = "霧の谷";
+  const square = await explore("谷の広場", f.place, { placeSeries: series });
+  for (const i of [0, 1]) await f.move(i, square);
+  expect(seen["world-explore-dice"]![0]!.input.environment).toBeUndefined();
+  expect(await surroundings()).toBeUndefined();
+
+  // 既定のプリセットは一覧にあり、運営は自分の環境を保存できる。
+  const listed = await list();
+  expect(listed.map(({ name }) => name)).toEqual(
+    expect.arrayContaining([
+      "居住地区",
+      "雪山・雪原",
+      "火山",
+      "砂漠",
+      "湿地",
+      "海・海岸",
+      "森林",
+      "洞窟・地下",
+    ]),
+  );
+  const name = "試験の谷" + randomUUID().slice(0, 8);
+  const preset = (text: string, summary = "切り立った谷の底。") => ({
+    summary,
+    axes: [{ minutes: 60, patterns: [{ text }] }],
+  });
+  const put = (subject: string, environment: object, expectedVersion: number) =>
+    run(subject, {
+      operation: "environments.put",
+      name,
+      environment,
+      expectedVersion,
+      reason: "谷の環境を用意する",
+    });
+  await expect(
+    put(f.people[0]!.id, preset("霧が濃い"), 0),
+  ).rejects.toMatchObject({ code: "ADMIN_REQUIRED" });
+  await expect(
+    put(admin, preset("霧が濃い", "あ".repeat(301)), 0),
+  ).rejects.toThrow();
+  expect(await put(admin, preset("霧が濃い"), 0)).toEqual({ name, version: 1 });
+  await expect(put(admin, preset("霧が濃い"), 0)).rejects.toMatchObject({
+    code: "ENVIRONMENT_CHANGED",
+  });
+  const applyTo = (
+    subject: string,
+    names: string[],
+    environment: string | null,
+  ) =>
+    run(subject, {
+      operation: "worlds.environment",
+      worldId: f.world,
+      series: names,
+      environment,
+      reason: "谷に環境を適用する",
+    });
+  await expect(applyTo(f.people[0]!.id, [series], name)).rejects.toMatchObject({
+    code: "ADMIN_REQUIRED",
+  });
+  await expect(applyTo(admin, [series], "無い環境")).rejects.toMatchObject({
+    code: "ENVIRONMENT_NOT_FOUND",
+  });
+  await expect(applyTo(admin, ["無い系統"], name)).rejects.toMatchObject({
+    code: "PLACE_SERIES_NOT_FOUND",
+  });
+  await applyTo(admin, [series], name);
+  const shown = { series, text: "切り立った谷の底。\n霧が濃い" };
+  expect(await surroundings()).toEqual(shown);
+  // プレイ画面と観戦画面は、現在地・隣接する場所・環境を同じ形で受け取る。
+  const screen = await access.botPlay.screen(f.world, actor, []);
+  expect(screen).toMatchObject({ place: "谷の広場", environment: shown });
+  expect(await access.botPlay.scenePlace(f.world, actor)).toEqual({
+    place: screen.place,
+    neighbors: screen.neighbors,
+    environment: shown,
+  });
+
+  // 探索の判定にも渡る。系統のない内側の場所では、外側の場所の系統の環境を使う。
+  const shrine = await explore("広場の祠", square, { partOf: true });
+  expect(seen["world-explore-dice"]![1]).toMatchObject({
+    system: expect.stringContaining("environmentは申請者のいる地域の今の環境"),
+    input: {
+      environment: {
+        ...shown,
+        place: {
+          name: "谷の広場",
+          description: expect.arrayContaining([explored.description]),
+        },
+      },
+    },
+  });
+  await f.move(0, shrine);
+  expect(await surroundings()).toEqual(shown);
+  await explore("祠の裏", shrine, {});
+  expect(seen["world-explore-dice"]![2]!.input.environment).toMatchObject({
+    ...shown,
+    place: { name: "広場の祠" },
+  });
+  await f.move(0, square);
+
+  // 観察の失敗は、環境が同じあいだだけ使い回す。プリセットを直すと適用済みの系統へ連動する。
+  await f.send(0, { command: "contact", targetId: target });
+  await giveTurn(f, 1);
+  await f.send(1, { command: "say", text: "水たまりを踏んで歩いてきた" });
+  await giveTurn(f, 0);
+  const observe = (text = "足元の様子を見る") => {
+    reply({
+      ...sure,
+      successThrough: 3,
+      observation: "靴が濡れていた。",
+      learningFactors: [],
+    });
+    return f.send(0, {
+      command: "observe",
+      dependencies: [],
+      targetId: target,
+      text,
+    });
+  };
+  await observe();
+  expect(seen["world-creation-dice"]![0]!.input.environment).toMatchObject(
+    shown,
+  );
+  await expect(observe()).resolves.toMatchObject({
+    outcome: { repeated: true },
+  });
+  expect(seen["world-creation-dice"]).toHaveLength(1);
+  f.calls.mockReset();
+  expect(await put(admin, preset("霧が晴れた"), 1)).toEqual({
+    name,
+    version: 2,
+  });
+  const cleared = { series, text: "切り立った谷の底。\n霧が晴れた" };
+  expect(await surroundings()).toEqual(cleared);
+  await expect(observe()).resolves.not.toMatchObject({
+    outcome: { repeated: true },
+  });
+  expect(seen["world-creation-dice"]![1]!.input.environment).toMatchObject(
+    cleared,
+  );
+
+  // 現在地の説明は、合わせて600字に収まる分だけを添える。
+  const context = f.store.context(f.graph);
+  const notes = [randomUUID(), randomUUID()];
+  await f.store.commit(await f.store.claim(f.graph, randomUUID()), context, {
+    commitId: randomUUID(),
+    at: 0,
+    changes: {
+      nodes: notes.map((id) => ({
+        id,
+        kind: "script" as const,
+        text: "石".repeat(400),
+      })),
+      edges: notes.map((id) => ({
+        id: randomUUID(),
+        kind: "status" as const,
+        role: "content" as const,
+        source: square,
+        target: id,
+        period: { from: 0 },
+      })),
+      revisions: [],
+      endEdges: [],
+    },
+  });
+  await giveTurn(f, 0);
+  reply({ ...sure, performed: "押し返した" });
+  await f.send(0, {
+    command: "apply",
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "oppose",
+      targetId: target,
+      text: "押し返す",
+      description: "よろめいている",
+    },
+  });
+  const opposed = seen["world-opposition-dice"]![0]!;
+  expect(opposed.system).toContain("environmentは申請者のいる地域の今の環境");
+  expect(opposed.input.environment).toMatchObject(cleared);
+  const described = opposed.input.environment!.place.description;
+  expect(described.length).toBeGreaterThan(0);
+  expect(described.join("").length).toBeLessThanOrEqual(600);
+
+  // 隠密と要求の判定にも渡る。
+  await f.apply([
+    { type: "create", holder: target, label: "銀貨", count: 3, basis: "財布" },
+  ]);
+  const coin = (await readBelongings(f.store.context(f.graph), target))
+    .items[0]!.id;
+  await giveTurn(f, 0);
+  reply((messages: { content: unknown }[]) =>
+    Object.fromEntries(
+      (
+        JSON.parse(String(messages[1]!.content)) as {
+          checks: { key: string }[];
+        }
+      ).checks.map(({ key }) => [
+        key,
+        {
+          sides: 6,
+          thresholdBasis: "周囲から手元が見えにくい。",
+          successThrough: 3,
+        },
+      ]),
+    ),
+  );
+  await f.send(0, {
+    command: "apply",
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "seize",
+      text: "財布を抜く",
+      stealth: true,
+      operation: {
+        type: "move",
+        item: coin,
+        from: target,
+        to: actor,
+        count: 1,
+        basis: "財布を抜く",
+      },
+    },
+  });
+  expect(seen["world-stealth-dice"]![0]).toMatchObject({
+    system: expect.stringContaining("environmentは申請者のいる地域の今の環境"),
+    input: { environment: cleared },
+  });
+  await giveTurn(f, 0);
+  reply(sure);
+  await f.send(0, {
+    command: "say",
+    text: "柵の前に犬がいる。",
+    instantNpcs: ["柵の前に座った犬"],
+  });
+  const dog = ((await f.status(0)).characters ?? []).find(
+    (m) => m.actorId !== actor && m.actorId !== target,
+  )!.actorId;
+  reply(sure);
+  await f.send(0, {
+    command: "demand",
+    targetId: dog,
+    text: "通してくれと身振りで示す",
+    terms: { kind: "action", action: "犬は柵の脇に身を寄せて道を空ける。" },
+  });
+  expect(seen["world-demand"]![0]).toMatchObject({
+    system: expect.stringContaining("environmentは申請者のいる地域の今の環境"),
+    input: { environment: cleared },
+  });
+
+  // 系統の環境を変えられるのは管理者の確定だけ。解除すると、どこにも出なくなる。
+  const node = (await context.node(
+    (
+      await context.relations(square, "status", "out", Number.MAX_SAFE_INTEGER)
+    ).find((edge) => edge.text === "place-series")!.target,
+  ))!;
+  expect(node).toMatchObject({ text: series, environment: name });
+  await expect(
+    f.store.commit(await f.store.claim(f.graph, randomUUID()), context, {
+      commitId: randomUUID(),
+      at: 0,
+      changes: {
+        nodes: [],
+        edges: [],
+        revisions: [{ ...node, environment: "森林" }],
+        endEdges: [],
+      },
+    }),
+  ).rejects.toThrow("環境の適用には管理者の確定が必要です");
+  await applyTo(admin, [series], null);
+  expect(
+    (await access.botPlay.scenePlace(f.world, actor)).environment,
+  ).toBeUndefined();
+  await giveTurn(f, 0);
+  f.calls.mockReset();
+  expect(await surroundings()).toBeUndefined();
+  await observe("袖口の様子を見る");
+  const plain = seen["world-creation-dice"]!.at(-1)!;
+  expect(plain.input.environment).toBeUndefined();
+  expect(plain.system).not.toContain("environmentは申請者のいる地域");
+
+  // 運営が直した既定のプリセットは、起動時の登録で元に戻らない。
+  const forest = listed.find((item) => item.name === "森林")!;
+  await run(admin, {
+    operation: "environments.put",
+    name: "森林",
+    environment: { ...forest.environment, summary: "運営が直した森。" },
+    expectedVersion: forest.version,
+    reason: "森の概要を直す",
+  });
+  await access.botPlay.setup();
+  expect(
+    (await list()).find((item) => item.name === "森林")!.environment.summary,
+  ).toBe("運営が直した森。");
+});
+
 test("探索は接続元からつながる既知の場所を判定に渡し、同じ場所なら作らず、つながる場所へは行き来も作る", async () => {
   const f = await fixture(1);
   const explore = (label: string, requestId = randomUUID()) => ({

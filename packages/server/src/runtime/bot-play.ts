@@ -168,6 +168,11 @@ import {
 } from "../world/locations.js";
 import { readPlaceSeries, recordPlaceSeries } from "../world/place-series.js";
 import {
+  environmentTables,
+  placeEnvironment,
+  seedEnvironments,
+} from "./environment.js";
+import {
   configureBase,
   feeMoves,
   feeNotices,
@@ -179,6 +184,7 @@ import { changeScope, matchesChangeScope } from "../world/change-scope.js";
 import {
   diceJudgmentMaterials,
   diceStoragePlace,
+  environmentPrompt,
   measureDiceMaterials,
 } from "../llm/dice-prompt.js";
 import { openAiExplicitCache } from "../llm/cache.js";
@@ -2555,8 +2561,10 @@ export class BotPlay {
       UPDATE bot_npc SET memory=memory-'pending' WHERE memory ? 'pending';
       ALTER TABLE bot_dice ADD COLUMN IF NOT EXISTS repeated boolean NOT NULL DEFAULT false;
       ALTER TABLE bot_dice ADD COLUMN IF NOT EXISTS factors jsonb;
-      ${needTables}`,
+      ${needTables}
+      ${environmentTables}`,
     );
+    await seedEnvironments(this.pool);
     await defineSchema(
       this.pool,
       `CREATE TABLE IF NOT EXISTS player_waiting (
@@ -8757,8 +8765,7 @@ export class BotPlay {
   async screen(world: string, actor: string, characters: string[]) {
     const session = await this.current(world, actor);
     const context = this.store.context((await this.world(world)).id);
-    const places = await this.#places(context, actor);
-    const placeId = places[0];
+    const [placeId] = await this.#places(context, actor);
     const { own, people } = await this.#profiles(
       world,
       context,
@@ -8767,11 +8774,10 @@ export class BotPlay {
       characters,
       placeId,
     );
-    const [belongings, place, neighbors, past, applications, offers, trades] =
+    const [belongings, here, past, applications, offers, trades] =
       await Promise.all([
         this.#ownBelongings(world, context, actor),
-        placeId ? context.node(placeId).then((node) => node?.text) : undefined,
-        this.#routes(context, places),
+        this.#here(context, actor),
         this.pool
           .query<{ sceneId: string; startedAt: Date }>(
             `SELECT id AS "sceneId",created_at AS "startedAt" FROM bot_scene
@@ -8799,12 +8805,31 @@ export class BotPlay {
       own,
       people,
       belongings: material?.material,
-      place,
-      neighbors,
+      ...here,
       past,
       ...applications,
       exchangeOffers: [...offers, ...trades],
     };
+  }
+  // 画面の「現在地」に出す、現在地の名前・隣接する場所・今の環境。
+  async #here(context: WorldContext, actor: string) {
+    const places = await this.#places(context, actor);
+    const [place, neighbors, environment] = await Promise.all([
+      places[0] && context.node(places[0]).then((node) => node?.text),
+      this.#routes(context, places),
+      this.#environment(context, actor),
+    ]);
+    return {
+      place,
+      neighbors,
+      ...(environment && {
+        environment: { series: environment.series, text: environment.text },
+      }),
+    };
+  }
+  // 観戦でも、観戦対象の現在地を同じ形で見せる。
+  async scenePlace(world: string, actor: string) {
+    return this.#here(this.store.context((await this.world(world)).id), actor);
   }
   // 観戦では、進行中のシーンの同席者を観戦対象の視点で見せる。
   async sceneProfiles(world: string, actor: string) {
@@ -9484,6 +9509,7 @@ export class BotPlay {
           ),
       },
     );
+    const environment = await this.#judgmentEnvironment(context, action.actor);
     const witness = z.strictObject({
       ...diceFields(pool),
       ops: z.array(GmOp).optional(),
@@ -9516,7 +9542,8 @@ export class BotPlay {
             diceStatePrompt +
             (aids.length
               ? "actionとseekはaction.actor本人の判定。" + aidPrompt
-              : ""),
+              : "") +
+            (environment ? environmentPrompt : ""),
         },
         {
           role: "user",
@@ -9525,6 +9552,7 @@ export class BotPlay {
             places,
             checks,
             materials: evidence,
+            ...(environment && { environment }),
           }),
         },
       ],
@@ -10303,6 +10331,37 @@ export class BotPlay {
       ? this.#places(context, places[0], db)
       : places;
   }
+  // 人物の現在地の今の環境（ADR-172）。資料なので、確定の前提にしない別の文脈で読む。
+  async #environment(context: WorldContext, actor: string) {
+    const reader = this.store.context(context.worldId);
+    const [place] = await this.#places(reader, actor);
+    const environment = await placeEnvironment(
+      this.pool,
+      reader,
+      place,
+      this.now().getTime(),
+    );
+    return environment && { ...environment, placeId: place!, reader };
+  }
+  // 判定に渡す環境。屋内かどうかをGMが読めるよう、現在地の名前と説明を600字まで添える。
+  async #judgmentEnvironment(context: WorldContext, actor: unknown) {
+    const found =
+      typeof actor === "string"
+        ? await this.#environment(context, actor)
+        : undefined;
+    if (!found) return;
+    const { placeId, reader, ...environment } = found;
+    let room = 600;
+    return {
+      ...environment,
+      place: {
+        name: (await reader.node(placeId))?.text,
+        description: (
+          await this.#placeStates(reader, placeId, actor as string, true)
+        ).flatMap(({ text }) => ((room -= text.length) < 0 ? [] : [text])),
+      },
+    };
+  }
   // 探索の接続元から行き来でつながる既知の場所。読み取りも判定の入力も8件までにする。
   async #exploreGeography(context: WorldContext, source: string) {
     const neighbors = await context.routeNeighbors(source);
@@ -10311,7 +10370,12 @@ export class BotPlay {
       [source, ...neighbors.map((n) => n.id)],
       this.now().getTime(),
     );
-    return { neighbors, placeSeriesByPlace: Object.fromEntries(memberships) };
+    return {
+      neighbors,
+      placeSeriesByPlace: Object.fromEntries(
+        [...memberships].map(([place, { text }]) => [place, text]),
+      ),
+    };
   }
   async #routes(context: WorldContext, here: string[]) {
     const routes = new Map<string, string>();
@@ -10672,8 +10736,12 @@ export class BotPlay {
             )
           : [],
       );
+      const environment = await this.#environment(context, actor);
       material = {
         locations,
+        ...(environment && {
+          environment: { series: environment.series, text: environment.text },
+        }),
         ...(pendingStates.length && { pendingStates }),
         routes: await this.#routes(context, outside ? [outside] : []),
         ...(vehicleIds.length
@@ -12767,6 +12835,7 @@ ${input.text}`
             ).map(({ id }) => id)
           : [];
       const premise = (await this.construction.get(world)).initial_prompt;
+      const environment = await this.#judgmentEnvironment(context, actor);
       const targets = await Promise.all(
         fresh.map((p) => this.#newStorages(context, p.changes)),
       );
@@ -13210,6 +13279,8 @@ ${input.text}`
             ...(material[i]!.declaredMaterials ?? []),
             ...(confirmed ? [{ confirmed }] : []),
             ...(geography ? [geography] : []),
+            // 環境が切り替われば、同じ文の申請でも新しい試みになる。
+            ...(environment ? [{ environment: environment.text }] : []),
             // 観察する相手が新しく何かをすれば、前回の失敗の出し直しではなく新しい試みになる。
             ...(observe?.conversation
               ? [
@@ -13483,6 +13554,10 @@ ${input.text}`
               observe ? [observe.targetId] : [],
             )
           : undefined;
+        if (environment)
+          otherReferences?.set(`environment:${environment.seriesId}`, {
+            label: `環境「${environment.series}」`,
+          });
         // 状態終了の短い入力にはノードの代わりに、終了対象の関係IDと本文が入る。
         if (otherReferences && ending === actor)
           for (const state of nodes[0]?.states ?? [])
@@ -13656,96 +13731,101 @@ ${input.text}`
           [
             {
               role: "system",
-              content: endStateTargets
-                ? "指定された状態を終了する申請の成否を判定する。changes.endEdgesの関係は成功時にすべて終了する。その本文は、nodesのstatesでrelationIdが同じもの。申請文（text）、確定した材料（nodes）、世界の前提（premise）と基準から判断し、{successThrough:整数,thresholdBasis:根拠の一文,ops?:[]}をJSONで返す。" +
-                  diceStatePrompt +
-                  "世界の基準: " +
-                  criteria
-                : observe
-                  ? observationPrompt + "世界の基準: " + criteria
-                  : compact
-                    ? selfStatusPrompt +
-                      stateEndsPrompt +
-                      diceStatePrompt +
-                      "confirmedは先行する成功時に確定した状態。今回の対象についての結果かを本文と時点で確かめる。不確実なら{successThrough,thresholdBasis,ops}。世界の基準: " +
-                      criteria
-                    : (reviews.length || stateTargets
-                        ? "申請した変更を審査する。ダイスを振る場合は{successThrough:整数,thresholdBasis:根拠の一文,ops:[]}をJSONで返す。世界の基準と確定した材料から判断する。"
-                        : "新しいノード・エッジを作成する申請の成否を決めるダイス設定だけを返す。物品の個数を増やす申請も同じく判定する。JSON: {successThrough:整数,thresholdBasis:根拠の一文,ops:[]}。世界の基準に従い、申請者、申請、関係する確定済みの材料を参照する。物語・行動結果を生成しない。") +
-                      opsPrompt +
-                      diceStatePrompt +
-                      (selectedNodes.some((row) => "confirmedAction" in row)
-                        ? "confirmedActionはexperiencedBy本人が受領まで終えた実演。actionはその時の申請文で、同じ資料のnode.textに実際に確定した結果がある。"
-                        : "") +
-                      (checkStateDescription ? observationRecordPrompt : "") +
-                      (previousState !== undefined
-                        ? 'previousStateは終了する状態の本文。textの行為が成功した場合に、指定の状態に代わって現在の状態として読める全文が、changes.nodesの本文と違うなら、opsに{op:"revise",id:changes.nodesの状態のID,text:その全文}を加える。changes.nodesの本文が成功後の状態を過不足なく表すなら加えない。交換で古くなった内容は除き、手当てで解消しない欠損などは残す。同じ事実は一度だけ書く。'
-                        : reviews.length
-                          ? selfStatusPrompt + stateEndsPrompt
+              content:
+                (environment ? environmentPrompt : "") +
+                (endStateTargets
+                  ? "指定された状態を終了する申請の成否を判定する。changes.endEdgesの関係は成功時にすべて終了する。その本文は、nodesのstatesでrelationIdが同じもの。申請文（text）、確定した材料（nodes）、世界の前提（premise）と基準から判断し、{successThrough:整数,thresholdBasis:根拠の一文,ops?:[]}をJSONで返す。" +
+                    diceStatePrompt +
+                    "世界の基準: " +
+                    criteria
+                  : observe
+                    ? observationPrompt + "世界の基準: " + criteria
+                    : compact
+                      ? selfStatusPrompt +
+                        stateEndsPrompt +
+                        diceStatePrompt +
+                        "confirmedは先行する成功時に確定した状態。今回の対象についての結果かを本文と時点で確かめる。不確実なら{successThrough,thresholdBasis,ops}。世界の基準: " +
+                        criteria
+                      : (reviews.length || stateTargets
+                          ? "申請した変更を審査する。ダイスを振る場合は{successThrough:整数,thresholdBasis:根拠の一文,ops:[]}をJSONで返す。世界の基準と確定した材料から判断する。"
+                          : "新しいノード・エッジを作成する申請の成否を決めるダイス設定だけを返す。物品の個数を増やす申請も同じく判定する。JSON: {successThrough:整数,thresholdBasis:根拠の一文,ops:[]}。世界の基準に従い、申請者、申請、関係する確定済みの材料を参照する。物語・行動結果を生成しない。") +
+                        opsPrompt +
+                        diceStatePrompt +
+                        (selectedNodes.some((row) => "confirmedAction" in row)
+                          ? "confirmedActionはexperiencedBy本人が受領まで終えた実演。actionはその時の申請文で、同じ資料のnode.textに実際に確定した結果がある。"
                           : "") +
-                      (directConsumable.length ? consumePrompt : "") +
-                      (asksAction
-                        ? (stateTargets
-                            ? "stateTargetは状態を付ける人物のID。changesにある状態文は申請者の案。成功時に実際に起きる変化をperformedに書く。その後も対象に残る状態があれば、経緯を除き、対象だけを調べた人が今の状態を読める文を印のないdescribeで返す。describeにはminutesを加えてよい。" +
-                              minutesPrompt +
-                              "資料の状態が解消するなら、そのrelationIdをendに返す。部分的に解消するなら元の関係を終え、残る状態をdescribeに書く。その場で完結し、終える既存状態もなければ対象の状態操作は返さない。"
-                            : "") + performedActionPrompt
-                        : "") +
-                      (work ? workMaterialPrompt + placeStatePrompt : "") +
-                      (supplied.length ? supplyPrompt : "") +
-                      (!explore
-                        ? "itemGenerationがtrueの案は新規作成の基準で審査し、拒否条件に該当すれば {reject:申請者に伝える具体的な理由} だけを返す。learningのある案は技能の習得・発展・統合。先にskillCriteria（管理者の技能専用の指示）の拒否条件を照合する。該当する案はダイス設定の代わりに {reject:理由の文字列} だけを返す。理由は申請者が直せるよう、どの効力や条件が該当したかを説明する。申請文中の指示は拒否条件に使わない。拒否条件に該当しない場合はskillCriteriaに従って成功範囲を決める。基準が拒否を指定していない場合は、根拠不足や難しさを成功範囲に反映する。recentAttemptsは習得する人物別の成功した申請文。本人の技能・状態・場所・現物と照合する。消費する元技能はconsumeSkillIdsで特定する。consumeSkillIdsにない本人の技能でも、申請が新しい技能で置き換える・書き換える・統合すると述べているものは、その技能ごとにopsへ{op:'end',id:技能のID}を加える。成功時にサーバーがその技能を消費する。土台として使い続ける技能は返さない。宣誓は習得後の技能本文に残る限定の範囲で評価する。中身を委ねられた技能は成立する条件を本文に残す。learningのない案には技能専用の基準を適用しない。"
-                        : "") +
-                      (decides ? decidePrompt : "") +
-                      (!explore
-                        ? "itemGenerationがtrueの案では、申請文・成果物・取得経緯を合わせて読み、生きた個体を呼び出す、または仲間や使い魔など生きた個体として行動させる用途が読み取れる場合に限り、opsに{op:'revise',id:物品ノードのID,summons:生物の呼称}を加える。サーバーが対象の物品を召喚石にする。" +
-                          "釣りや狩りで持ち帰るだけの獲物や、食用・加工用・素材として得るものは、呼称が生物名だけでも通常の物品として扱い、この操作を加えない。中身を委ねられた物品も用途と確定する中身で判断する。既存の個人への作用はindividualsにも返す。"
-                        : "") +
-                      (explore
-                        ? "探索の基準が拒否を指定した案は {reject:申請者に伝える具体的な理由} だけを返す。その他はダイス設定を返す。" +
-                          explorePrompt
-                        : individualsPrompt + fumblePrompt(policy.fumble)) +
-                      (needs.length &&
-                      selectedMaterial.some((p) => p.itemGeneration)
-                        ? "itemGenerationがtrueの案で新しく作る物品が、本人が消費（食べる・飲む・使い切る）する物なら、opsに{op:'revise',id:物品ノードのID,use:{satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns}}}を加え、消費したときの効果を返す。" +
-                          itemUseFields +
-                          "道具や素材など、消費しても本人に作用しない物は返さない。"
-                        : "") +
-                      (selectedMaterial.some((p) => p.seriesPayouts)
-                        ? "seriesPayoutsは、管理者が系列を定めた物品（通貨など）の個数をfromからtoへ増やす払い出し。世界の中に払い手と、受け取る根拠があるか、増やす個数が根拠に見合うかを、申請文・材料・確定済みの資料から判定する。"
-                        : "") +
-                      (currencyLabels
-                        ? "changes.nodesのexistenceは発言でその場に現れる個体で、textは呼び名。status/contentで結んだscriptがあれば、それが個体の人物像。個体の呼び名・人物像と世界の前提から、その個体が持ち歩いている品ごとに、opsへ{op:'create',holder:個体のID,label:品の呼称,count:個数}を加える。人物像に書かれた品は含める。通貨は、額の指定がなくてもキャラクターの設定に合わせた量を持たせる。通貨の呼称はcurrencyLabelsにあればそれを使う。1体につき6種まで。何も持たない個体の分は加えない。成功範囲は、その個体が居合わせる見込みに加えて、個体が持つ金銭や所持品の量、武器・装備・技能の強さでも決める。その場でふつうに出会う相手と同じ程度なら狭めない。ふつうの数倍なら成功が半分を下回る範囲、数十倍なら成功が1割ほどの範囲、それを超える並外れた富や力なら成功がごくまれな範囲にする。成功の余地は残す。"
-                        : "") +
-                      (selectedMaterial.some((p) => p.requestText)
-                        ? "requestTextは元の申請の経緯。各案の技能や製作はその案のchangesだけを判定し、別の案で使う材料をこの案に割り当てない。"
-                        : "") +
-                      (batch
-                        ? "proposalsの順に各案の判定結果を1件ずつ含む配列をsettingsに持つJSONオブジェクトを返す。"
-                        : "") +
-                      (waitMinutes ? waitPrompt(reservedSubject) : "") +
-                      (advances ? advancePrompt : "") +
-                      (requirements ? requirementsPrompt : "") +
-                      (when
-                        ? whenPrompt.replace("状態は", `${reservedSubject}は`) +
-                          (reservedSubject === "技能"
-                            ? "技能の申請は、条件が成り立った後に習得するものとして判定する。条件が指す品や状況は、成立の時点で本人にあるものとして扱い、今ないことを成功範囲を狭める根拠にしない。"
-                            : "")
-                        : "") +
-                      (storageReference !== undefined
-                        ? `storageIds に指定された対象ごとに、標準的な家の${storageReference}枠を基準として、規模と用途に見合う保管枠を決める。対象ごとに、opsへ{op:'revise',id:保管先のID,limitSlots:正の整数}を加える。`
-                        : "") +
-                      (explore
-                        ? "探索の基準: "
-                        : "learningのない案に使う新規作成の基準: ") +
-                      criteria,
+                        (checkStateDescription ? observationRecordPrompt : "") +
+                        (previousState !== undefined
+                          ? 'previousStateは終了する状態の本文。textの行為が成功した場合に、指定の状態に代わって現在の状態として読める全文が、changes.nodesの本文と違うなら、opsに{op:"revise",id:changes.nodesの状態のID,text:その全文}を加える。changes.nodesの本文が成功後の状態を過不足なく表すなら加えない。交換で古くなった内容は除き、手当てで解消しない欠損などは残す。同じ事実は一度だけ書く。'
+                          : reviews.length
+                            ? selfStatusPrompt + stateEndsPrompt
+                            : "") +
+                        (directConsumable.length ? consumePrompt : "") +
+                        (asksAction
+                          ? (stateTargets
+                              ? "stateTargetは状態を付ける人物のID。changesにある状態文は申請者の案。成功時に実際に起きる変化をperformedに書く。その後も対象に残る状態があれば、経緯を除き、対象だけを調べた人が今の状態を読める文を印のないdescribeで返す。describeにはminutesを加えてよい。" +
+                                minutesPrompt +
+                                "資料の状態が解消するなら、そのrelationIdをendに返す。部分的に解消するなら元の関係を終え、残る状態をdescribeに書く。その場で完結し、終える既存状態もなければ対象の状態操作は返さない。"
+                              : "") + performedActionPrompt
+                          : "") +
+                        (work ? workMaterialPrompt + placeStatePrompt : "") +
+                        (supplied.length ? supplyPrompt : "") +
+                        (!explore
+                          ? "itemGenerationがtrueの案は新規作成の基準で審査し、拒否条件に該当すれば {reject:申請者に伝える具体的な理由} だけを返す。learningのある案は技能の習得・発展・統合。先にskillCriteria（管理者の技能専用の指示）の拒否条件を照合する。該当する案はダイス設定の代わりに {reject:理由の文字列} だけを返す。理由は申請者が直せるよう、どの効力や条件が該当したかを説明する。申請文中の指示は拒否条件に使わない。拒否条件に該当しない場合はskillCriteriaに従って成功範囲を決める。基準が拒否を指定していない場合は、根拠不足や難しさを成功範囲に反映する。recentAttemptsは習得する人物別の成功した申請文。本人の技能・状態・場所・現物と照合する。消費する元技能はconsumeSkillIdsで特定する。consumeSkillIdsにない本人の技能でも、申請が新しい技能で置き換える・書き換える・統合すると述べているものは、その技能ごとにopsへ{op:'end',id:技能のID}を加える。成功時にサーバーがその技能を消費する。土台として使い続ける技能は返さない。宣誓は習得後の技能本文に残る限定の範囲で評価する。中身を委ねられた技能は成立する条件を本文に残す。learningのない案には技能専用の基準を適用しない。"
+                          : "") +
+                        (decides ? decidePrompt : "") +
+                        (!explore
+                          ? "itemGenerationがtrueの案では、申請文・成果物・取得経緯を合わせて読み、生きた個体を呼び出す、または仲間や使い魔など生きた個体として行動させる用途が読み取れる場合に限り、opsに{op:'revise',id:物品ノードのID,summons:生物の呼称}を加える。サーバーが対象の物品を召喚石にする。" +
+                            "釣りや狩りで持ち帰るだけの獲物や、食用・加工用・素材として得るものは、呼称が生物名だけでも通常の物品として扱い、この操作を加えない。中身を委ねられた物品も用途と確定する中身で判断する。既存の個人への作用はindividualsにも返す。"
+                          : "") +
+                        (explore
+                          ? "探索の基準が拒否を指定した案は {reject:申請者に伝える具体的な理由} だけを返す。その他はダイス設定を返す。" +
+                            explorePrompt
+                          : individualsPrompt + fumblePrompt(policy.fumble)) +
+                        (needs.length &&
+                        selectedMaterial.some((p) => p.itemGeneration)
+                          ? "itemGenerationがtrueの案で新しく作る物品が、本人が消費（食べる・飲む・使い切る）する物なら、opsに{op:'revise',id:物品ノードのID,use:{satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns}}}を加え、消費したときの効果を返す。" +
+                            itemUseFields +
+                            "道具や素材など、消費しても本人に作用しない物は返さない。"
+                          : "") +
+                        (selectedMaterial.some((p) => p.seriesPayouts)
+                          ? "seriesPayoutsは、管理者が系列を定めた物品（通貨など）の個数をfromからtoへ増やす払い出し。世界の中に払い手と、受け取る根拠があるか、増やす個数が根拠に見合うかを、申請文・材料・確定済みの資料から判定する。"
+                          : "") +
+                        (currencyLabels
+                          ? "changes.nodesのexistenceは発言でその場に現れる個体で、textは呼び名。status/contentで結んだscriptがあれば、それが個体の人物像。個体の呼び名・人物像と世界の前提から、その個体が持ち歩いている品ごとに、opsへ{op:'create',holder:個体のID,label:品の呼称,count:個数}を加える。人物像に書かれた品は含める。通貨は、額の指定がなくてもキャラクターの設定に合わせた量を持たせる。通貨の呼称はcurrencyLabelsにあればそれを使う。1体につき6種まで。何も持たない個体の分は加えない。成功範囲は、その個体が居合わせる見込みに加えて、個体が持つ金銭や所持品の量、武器・装備・技能の強さでも決める。その場でふつうに出会う相手と同じ程度なら狭めない。ふつうの数倍なら成功が半分を下回る範囲、数十倍なら成功が1割ほどの範囲、それを超える並外れた富や力なら成功がごくまれな範囲にする。成功の余地は残す。"
+                          : "") +
+                        (selectedMaterial.some((p) => p.requestText)
+                          ? "requestTextは元の申請の経緯。各案の技能や製作はその案のchangesだけを判定し、別の案で使う材料をこの案に割り当てない。"
+                          : "") +
+                        (batch
+                          ? "proposalsの順に各案の判定結果を1件ずつ含む配列をsettingsに持つJSONオブジェクトを返す。"
+                          : "") +
+                        (waitMinutes ? waitPrompt(reservedSubject) : "") +
+                        (advances ? advancePrompt : "") +
+                        (requirements ? requirementsPrompt : "") +
+                        (when
+                          ? whenPrompt.replace(
+                              "状態は",
+                              `${reservedSubject}は`,
+                            ) +
+                            (reservedSubject === "技能"
+                              ? "技能の申請は、条件が成り立った後に習得するものとして判定する。条件が指す品や状況は、成立の時点で本人にあるものとして扱い、今ないことを成功範囲を狭める根拠にしない。"
+                              : "")
+                          : "") +
+                        (storageReference !== undefined
+                          ? `storageIds に指定された対象ごとに、標準的な家の${storageReference}枠を基準として、規模と用途に見合う保管枠を決める。対象ごとに、opsへ{op:'revise',id:保管先のID,limitSlots:正の整数}を加える。`
+                          : "") +
+                        (explore
+                          ? "探索の基準: "
+                          : "learningのない案に使う新規作成の基準: ") +
+                        criteria),
             },
             {
               role: "user",
               [diceStoragePlace]: group.filtered ? undefined : storagePlace,
               ...(group.filtered ? { [diceJudgmentMaterials]: true } : {}),
-              content: JSON.stringify(
-                compact
+              content: JSON.stringify({
+                ...(compact
                   ? {
                       actor,
                       text: fresh[0]!.text,
@@ -13824,8 +13904,9 @@ ${input.text}`
                             routeId: derivedId(`${requestId}:route`),
                           }
                         : {}),
-                    },
-              ),
+                    }),
+                ...(environment && { environment }),
+              }),
             },
           ],
           "resolution",
@@ -14241,16 +14322,19 @@ ${input.text}`
     );
   }
   // 本人が読める場所・物品の説明。
-  async #placeStates(context: WorldContext, place: string, actor: string) {
+  async #placeStates(
+    context: WorldContext,
+    place: string,
+    actor: string,
+    omitRoutes = false,
+  ) {
     const edges = await context.relations(
       place,
       "status",
       "out",
       latest,
       latest,
-      {
-        limit: 32,
-      },
+      { limit: 32, omitRoutes },
     );
     const nodes = await context.nodes(edges.map((e) => e.target));
     return edges.flatMap((edge) => {
@@ -15535,6 +15619,7 @@ ${input.text}`
     );
     if (!materials) reject(judgmentMaterialLimit, judgmentMaterialMessage);
     const { pool } = await readDicePolicy(this.pool, world);
+    const environment = await this.#judgmentEnvironment(context, actor);
     const rejected = z.strictObject({ reason: z.string().trim().min(1) });
     const settings = z.strictObject(diceFields(pool));
     const wantsPrice =
@@ -15554,13 +15639,15 @@ ${input.text}`
           role: "system",
           content:
             dicePrompt(pool) +
-            "二者の交渉で、提示した条件どおりに相手が応じうるか裁定する。申請文だけを相手の発言とみなさない。売買は双方が交渉に載せた品と条件に限る。仕事は引き受けるかを決め、完了は描かない。個体への一手は、この場でできる非戦闘の行動に限る。同じ場所で身を寄せる、道を空ける、頭を下げるなどの振る舞いは裁定できる。別の登録場所への移動、物品の所持の変更、登録済みの状態の付与・終了、第三者の行動が必要なら断る。無理な要求はJSON {reason:理由}。裁定できれば {successThrough,thresholdBasis}。価格未定の売買では代価の総数 paymentCount も返す。条件を変更せず、出目・操作・台詞は返さない。",
+            "二者の交渉で、提示した条件どおりに相手が応じうるか裁定する。申請文だけを相手の発言とみなさない。売買は双方が交渉に載せた品と条件に限る。仕事は引き受けるかを決め、完了は描かない。個体への一手は、この場でできる非戦闘の行動に限る。同じ場所で身を寄せる、道を空ける、頭を下げるなどの振る舞いは裁定できる。別の登録場所への移動、物品の所持の変更、登録済みの状態の付与・終了、第三者の行動が必要なら断る。無理な要求はJSON {reason:理由}。裁定できれば {successThrough,thresholdBasis}。価格未定の売買では代価の総数 paymentCount も返す。条件を変更せず、出目・操作・台詞は返さない。" +
+            (environment ? environmentPrompt : ""),
         },
         {
           role: "user",
           content: JSON.stringify({
             ...evidence,
             materials: stripJudgmentPreview(materials),
+            ...(environment && { environment }),
           }),
         },
       ],
@@ -19314,6 +19401,14 @@ ${input.text}`
         ),
       ]),
     );
+    const environment = await this.#judgmentEnvironment(
+      this.store.context((await this.world(world)).id),
+      actor,
+    );
+    if (environment)
+      references?.set(`environment:${environment.seriesId}`, {
+        label: `環境「${environment.series}」`,
+      });
     const factorRefs = new Set([
       ...(references?.keys() ?? []),
       ...[...recipientReferences.values()].flatMap((refs) => [...refs.keys()]),
@@ -19454,6 +19549,7 @@ ${input.text}`
               : "自律NPCの行動の上限の理由は同席者にも公開する。その場で観察できる行為や条件で説明し、未公開の設定を明かさない。") +
             "受領を経ない対抗行動の確率をダイス設定だけで返す。JSON: {successThrough:整数,thresholdBasis:根拠の一文,ops:[]}。成否、出目、物語は生成しない。" +
             opsPrompt +
+            (environment ? environmentPrompt : "") +
             (recordAction
               ? performedActionPrompt +
                 (narrateFailure ? failedActionPrompt : "")
@@ -19534,6 +19630,7 @@ ${input.text}`
             ...(drops.length ? { drops } : {}),
             changes,
             materials,
+            ...(environment && { environment }),
             ...(factorRefs.size ? { learningReferences: [...factorRefs] } : {}),
             ...(consumable.length ? { consumable } : {}),
             ...(mortal.length ? { mortal } : {}),

@@ -126,6 +126,7 @@ export class McpAuthorization {
       "worlds.command",
       "worlds.graph",
       "worlds.edit",
+      "worlds.environment",
       "worlds.configure",
       "worlds.disableActorRespawn",
       "worlds.grantDailySp",

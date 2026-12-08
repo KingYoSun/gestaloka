@@ -1324,11 +1324,20 @@ export const SkillRequestResult = z.object({
     resetsAt: z.iso.datetime().optional(),
   }),
 });
+// 画面の「現在地」に出す、場所の系統の名前と今の環境の文（ADR-172）。
+export const PlaceEnvironment = z.object({
+  series: z.string(),
+  text: z.string(),
+});
 export const SpectatingView = z.object({
   name: z.string(),
   scene: z
     .object({
       id,
+      // 観戦対象の現在地の名前・隣接する場所・今の環境。
+      place: z.string().optional(),
+      neighbors: z.array(z.object({ id: z.string(), label: z.string() })),
+      environment: PlaceEnvironment.optional(),
       entries: z.array(
         z.object({
           id: z.string(),

@@ -1,4 +1,4 @@
-import type { Change } from "@gestaloka/contracts";
+import type { Change, WorldNode } from "@gestaloka/contracts";
 import { derivedId, isPlaceSeriesMembership } from "./model.js";
 import { WorldConflict, type WorldContext } from "./store.js";
 
@@ -20,14 +20,17 @@ export async function readPlaceSeries(
       at < (edge.period.until ?? Infinity),
   );
   const groups = await context.nodes(active.map((edge) => edge.target));
-  const names = new Map<string, string>();
+  const series = new Map<string, WorldNode & { kind: "script" }>();
   for (const { source, target } of active) {
     const group = groups.get(target);
     if (group?.kind === "script" && group.type === "place-series")
-      names.set(source, group.text);
+      series.set(source, group);
   }
-  return names;
+  return series;
 }
+
+export const placeSeriesId = (worldId: string, name: string) =>
+  derivedId(worldId + ":place-series:" + name);
 
 export async function recordPlaceSeries(
   context: WorldContext,
@@ -36,7 +39,7 @@ export async function recordPlaceSeries(
   name: string,
   at: number,
 ) {
-  const id = derivedId(context.worldId + ":place-series:" + name);
+  const id = placeSeriesId(context.worldId, name);
   const existing = await context.node(id);
   if (!existing)
     changes.nodes.push({

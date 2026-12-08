@@ -923,6 +923,20 @@ export class Operations {
           input,
         );
       }
+      case "worlds.environment": {
+        await RuntimeControl.check(db, {}, true, "worlds.edit");
+        await db.query(
+          "SELECT pg_advisory_xact_lock(hashtextextended($1,225))",
+          [input.worldId],
+        );
+        return new WorldManagement(this.#access(context).players).environment(
+          db,
+          actor!,
+          input.worldId,
+          requestId,
+          input,
+        );
+      }
       case "stories.list":
         return new Stories(this.pool).list(actor!, input);
       case "stories.read":
@@ -1717,6 +1731,53 @@ export class Operations {
         return {
           items: rows.slice(0, 50),
           next: rows.length > 50 ? rows[49]!.id : null,
+        };
+      }
+      case "environments.put": {
+        const row =
+          (
+            await db.query(
+              `INSERT INTO environment_preset(name,environment,updated_by)
+          SELECT $1,$2,$3 WHERE $4::int=0
+          ON CONFLICT(name) DO NOTHING RETURNING name,version`,
+              [
+                input.name,
+                JSON.stringify(input.environment),
+                actor,
+                input.expectedVersion,
+              ],
+            )
+          ).rows[0] ??
+          (
+            await db.query(
+              `UPDATE environment_preset SET environment=$2,updated_by=$3,updated_at=now(),version=version+1
+            WHERE name=$1 AND version=$4 AND $4>0 RETURNING name,version`,
+              [
+                input.name,
+                JSON.stringify(input.environment),
+                actor,
+                input.expectedVersion,
+              ],
+            )
+          ).rows[0];
+        if (!row)
+          throw new AccessError(
+            409,
+            "ENVIRONMENT_CHANGED",
+            "環境のプリセットが変わりました。一覧を読み直してください",
+          );
+        return row;
+      }
+      case "environments.list": {
+        const rows = (
+          await db.query(
+            "SELECT name,environment,version,updated_by,updated_at FROM environment_preset WHERE ($1::text IS NULL OR name>$1) ORDER BY name LIMIT 51",
+            [input.after ?? null],
+          )
+        ).rows;
+        return {
+          items: rows.slice(0, 50),
+          next: rows.length > 50 ? rows[49]!.name : null,
         };
       }
       case "account.claim": {
