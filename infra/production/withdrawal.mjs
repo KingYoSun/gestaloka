@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import { ImageStore, deleteUnusedImages } from "@gestaloka/server/images";
 import { redact, reviewRule } from "./withdrawal-review.mjs";
 
 const require = createRequire(
@@ -139,12 +140,21 @@ export class Withdrawals {
       db.release();
     }
   }
+  images() {
+    return (this.store ??= new ImageStore(this.engine.env));
+  }
   async hide(db, user, keep) {
-    await db.query(
+    const icons = await db.query(
       `DELETE FROM world_player_icon WHERE player_id IN (
         SELECT a.id FROM world_access a JOIN world_subject s ON s.id=a.subject_id WHERE s.user_id=$1
-        UNION SELECT id FROM world_join WHERE subject_id=$1)`,
+        UNION SELECT id FROM world_join WHERE subject_id=$1) RETURNING image_key`,
       [user],
+    );
+    // ADR-173: 退会した人の画像は保存先からも消す。同じ画像を残る行が使っていれば残す。
+    await deleteUnusedImages(
+      db,
+      icons.rows.map((r) => r.image_key),
+      this.images(),
     );
     await db.query(
       "UPDATE app_user SET banned=true,public_spectating=false WHERE id=$1",
@@ -340,6 +350,14 @@ export class Withdrawals {
           WHERE s.author_id=$1))`,
         [user],
       );
+      const images = (
+        await db.query(
+          `SELECT unnest(ARRAY[e.image_key,e.thumbnail_key]) AS key FROM player_story_episode e
+          JOIN player_story s ON s.id=e.story_id WHERE s.author_id=$1 AND NOT (s.id=ANY($2::uuid[]))
+          UNION ALL SELECT icon_key FROM player_device WHERE user_id=$1`,
+          [user, keep],
+        )
+      ).rows.map((r) => r.key);
       await db.query(
         "DELETE FROM player_story WHERE author_id=$1 AND NOT (id=ANY($2::uuid[]))",
         [user, keep],
@@ -474,6 +492,7 @@ export class Withdrawals {
           await driver.close();
         }
       }
+      await deleteUnusedImages(db, images, this.images());
       // Kratos owns password hashes, OIDC links and browser sessions. A 404
       // also occurs when replaying against a snapshot from before registration.
       const result = await fetch(

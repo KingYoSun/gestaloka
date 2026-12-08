@@ -1738,24 +1738,29 @@ export const defaultSkillCriteria =
   "この世界の外部との接続を成立させる技能は拒否する。現実の人物・サービスや別の世界と通信する、情報や物を取り寄せる、外部に作用する能力が該当する。接続先が世界設定の中にある領域や装置なら通常どおり判定する。比喩や呼び名だけで拒否しない。" +
   "本人に記録された経験と習得済みの技能から、今回新しくできるようになることを見極め、世界のダイスの成功範囲を決める。発展・統合では元技能から引き継げる範囲を確かめる。現在地や周囲の状態、手元で使える道具、成功時に消費する品が、習得にどう役立つかを照合する。習得に不可欠な経験や道具が申請文にしか現れず、それを補う根拠もなければ、成功上限を出目の最小値に近づける。裏付けられた経験から遠く、求める効力が広いほど難しくする。制約や宣誓は、対象・場所・回数・代価によって使い道が実際に狭まる分だけ考慮する。限定を約束しても、稽古の実績や道具を得たことにはならない。" +
   "発展・統合は今回の増分と、習得後に元技能や所持品と組み合わせてできることの両方を審査する。過去に許された効果や申請を小分けにした実績だけで、別の対象・桁違いの規模・無制限の回数へ広げない。何でも生成・取得・切断・無効化できる、結果や相手の意思を確定する、距離・防御・死・代価を常に無視できるなど、後の選択や対抗が成立しなくなる技能は拒否する。名前だけの制約、容易に回収できる代価、自作の品との循環は限定に数えない。強力でも対象・使用条件・代価・対抗手段によって実効範囲が限られる能力は通常のダイスで扱う。";
-const DiceSetting = (pool: WorldDice) => {
+const [endOp, ...otherGmOps] = GmOp.options;
+const CreationOps = z.array(
+  z.discriminatedUnion("op", [
+    endOp.strip(),
+    ...otherGmOps.map((op) => op.strip()),
+  ]),
+);
+const DiceSetting = (pool: WorldDice, creation = false) => {
   const fields = diceFields(pool);
+  const fumble = z.object({
+    through: fields.successThrough,
+    thresholdBasis: fields.thresholdBasis,
+    ...StateText,
+  });
   return z.strictObject({
     ...fields,
     // 成功したときに確定する変更。
-    ops: z.array(GmOp).optional(),
+    ops: (creation ? CreationOps : z.array(GmOp)).optional(),
     // 申請者が書いた成立の条件を、記録の関係で照合する式に直したもの（ADR-144）。
     when: ConditionExpression.optional(),
     fatal: z.array(z.uuid()).optional(),
     // 失敗したときにもう一度振り、出目がthrough以下なら申請者本人に残る状態。
-    fumble: z
-      .object({
-        through: fields.successThrough,
-        thresholdBasis: fields.thresholdBasis,
-        ...StateText,
-      })
-      .strict()
-      .optional(),
+    fumble: (creation ? fumble : fumble.strict()).optional(),
     instantReduction: z
       .union([InstantReduction, z.array(InstantReduction)])
       .optional(),
@@ -2068,9 +2073,10 @@ function addFumble(
   if (roll.fumble?.success && !roll.repeated)
     addState(changes, `${key}:fumble`, actor, at, roll.setting!.fumble!);
 }
-const ApplyStatus = z
-  .object({ apply: z.literal(true), ops: z.array(GmOp) })
-  .strict();
+const ApplyStatus = z.strictObject({
+  apply: z.literal(true),
+  ops: CreationOps,
+});
 // 状態変更の確定には、同じ指示にある他の出力の空配列が付くことがある。それらは読まない。
 // ダイス設定を伴う応答は、不確実な変化としてダイスで判定する。
 function applyChoice(raw: unknown) {
@@ -2233,22 +2239,20 @@ function creationGroups(input: Input) {
 type Consumable = { id: string; label: string; count?: number };
 type Material = { id: string; count?: number | undefined };
 const WorkDice = (pool: WorldDice) =>
-  DiceSetting(pool).extend({
+  DiceSetting(pool, true).extend({
     requiredMaterials: z
       .array(
         z.union([
-          z
-            .object({
-              id: z.uuid(),
-              count: z.number().int().positive().safe().optional(),
-            })
-            .strict(),
-          z
-            .object({
-              label: z.string().trim().min(1),
-              count: z.number().int().positive().safe().optional(),
-            })
-            .strict(),
+          z.object({
+            id: z.uuid(),
+            label: z.never().optional(),
+            count: z.number().int().positive().safe().optional(),
+          }),
+          z.object({
+            label: z.string().trim().min(1),
+            id: z.never().optional(),
+            count: z.number().int().positive().safe().optional(),
+          }),
         ]),
       )
       .nullable()
@@ -13386,7 +13390,7 @@ ${input.text}`
         "\n" +
         learningFactorsPrompt;
       const fields = diceFields(pool, !!explore);
-      const creationDice = work ? WorkDice(pool) : DiceSetting(pool);
+      const creationDice = work ? WorkDice(pool) : DiceSetting(pool, !explore);
       const Dice = observe
         ? creationDice.safeExtend({
             observation: z.string().trim().min(1).max(1200),
@@ -13579,6 +13583,17 @@ ${input.text}`
           const item = stock.get(id);
           if (item) stock.set(id, { ...item, label });
         }
+        // 別の判定形式で読む項目も残し、形式が混在した場合は各スキーマで検証する。
+        const responseFields = new Set([
+          ...Object.keys(Dice.shape),
+          ...Object.keys(ApplyStatus.shape),
+          ...Object.keys(PolicyRefusal.shape),
+          ...Object.keys(WhenRefusal.shape),
+          ...(asksAction ? ["performed"] : []),
+        ]);
+        // 死亡と個体数・召喚は作成判定の結果に使わない。
+        for (const field of ["fatal", "instantReduction", "summons"])
+          responseFields.delete(field);
         const parseSettings = (raw: string, requirePerformed = false) => {
           const values = batch
             ? z
@@ -13612,6 +13627,17 @@ ${input.text}`
               rawValue = fields;
             }
             if (
+              !explore &&
+              rawValue &&
+              typeof rawValue === "object" &&
+              !Array.isArray(rawValue)
+            )
+              rawValue = Object.fromEntries(
+                Object.entries(rawValue).filter(([key]) =>
+                  responseFields.has(key),
+                ),
+              );
+            if (
               explore ||
               checkStateDescription ||
               selectedMaterial[position]!.learning ||
@@ -13622,7 +13648,7 @@ ${input.text}`
             }
             if (endStateTargets) {
               const { ops, ...setting } = z
-                .object({ ...fields, ops: z.array(GmOp).optional() })
+                .object({ ...fields, ops: CreationOps.optional() })
                 .parse(rawValue);
               return {
                 ...setting,
@@ -13947,15 +13973,11 @@ ${input.text}`
           if (performed) performedActions.set(p.index, performed);
           for (const { name } of individuals ?? []) named.push(name);
           if (sameAs && neighbors.some((n) => n.id === sameAs)) same = sameAs;
-          // 作成の判定は、死亡と一団の個体数を決めない。
-          delete setting.fatal;
-          delete setting.instantReduction;
-          delete setting.summons;
           const unresolvedLabels = new Map<string, number>();
           const required = new Map<string, number>();
           for (const m of requiredMaterials ?? []) {
             let id: string;
-            if ("id" in m) id = m.id;
+            if (m.label === undefined) id = m.id;
             else {
               const ids = (p.materials ?? [])
                 .filter((item) => stock.get(item.id)?.label === m.label)

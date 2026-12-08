@@ -6,6 +6,7 @@ import { Operations } from "@gestaloka/server/operations";
 import { Stories } from "../../packages/server/dist/http/stories.js";
 import { PlayerDevices } from "../../packages/server/dist/http/player-devices.js";
 import { createApp } from "../../apps/api/dist/app.js";
+import { images } from "../../packages/server/dist/runtime/images.js";
 
 const require = createRequire(
   new URL("../../packages/server/package.json", import.meta.url),
@@ -36,6 +37,12 @@ try {
       device = "1".repeat(64),
       actor = randomUUID(),
       slot = randomUUID();
+    // 退会で消える画像と、残す作品が同じ画像を使うので残る画像（ADR-173）。
+    const [icon, image, shared, deviceIcon] = await Promise.all(
+      ["icon", "image", "shared", "device"].map((name) =>
+        images().put(Buffer.from(`退会の試験画像:${name}:${user}`)),
+      ),
+    );
     await pool.query("INSERT INTO app_identity(id,ory_id) VALUES($1,$2)", [
       user,
       identity,
@@ -49,8 +56,8 @@ try {
       [slot, user, expected.world, actor],
     );
     await pool.query(
-      "INSERT INTO world_player_icon(player_id,construction_id,image) VALUES($1,$2,'架空のアイコン')",
-      [slot, expected.world],
+      "INSERT INTO world_player_icon(player_id,construction_id,image_key) VALUES($1,$2,$3)",
+      [slot, expected.world, icon],
     );
     await graph.executeQuery(
       "CREATE (:WorldNode {worldId:$world,id:$actor,kind:'existence',data:$data,knownFrom:0})",
@@ -73,22 +80,32 @@ try {
         [id, expected.world, user],
       );
       await pool.query(
-        "INSERT INTO player_story_episode(story_id,number,request_id,body,image) VALUES($1,1,$2,'架空の本文','試験画像')",
-        [id, randomUUID()],
+        "INSERT INTO player_story_episode(story_id,number,request_id,body,image_key,thumbnail_key) VALUES($1,1,$2,'架空の本文',$3,$4)",
+        [id, randomUUID(), id === story ? image : shared, shared],
       );
     }
     await pool.query(
-      "INSERT INTO player_device(id,world_id,token_hash,user_code,user_id,character,icon) VALUES($1,$2,$3,$4,$5,'架空の設定','架空のアイコン')",
+      "INSERT INTO player_device(id,world_id,token_hash,user_code,user_id,character,icon_key) VALUES($1,$2,$3,$4,$5,'架空の設定',$6)",
       [
         randomUUID(),
         expected.world,
         createHash("sha256").update(device).digest("hex"),
         randomUUID(),
         user,
+        deviceIcon,
       ],
     );
     console.log(
-      JSON.stringify({ user, identity, story, keep, device, actor, slot }),
+      JSON.stringify({
+        user,
+        identity,
+        story,
+        keep,
+        device,
+        actor,
+        slot,
+        images: { removed: [icon, image, deviceIcon], kept: shared },
+      }),
     );
     await pool.query(
       "INSERT INTO inspection_manifest(id,world_id,actor_id,data,measurement) VALUES($1,$2,$3,$4,'{}')",
@@ -170,6 +187,9 @@ try {
           ? "解説：架空の私信。続き"
           : "解説：［削除済み］。続き",
       );
+      for (const key of input.images.removed)
+        assert.equal(await images().get(key), null);
+      assert.notEqual(await images().get(input.images.kept), null);
       assert.equal(
         (await fetch("http://kratos:4434/admin/identities/" + input.identity))
           .status,

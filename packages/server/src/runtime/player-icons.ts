@@ -1,6 +1,7 @@
 import sharp from "sharp";
 import { PLAYER_ICON_MAX_BYTES } from "@gestaloka/contracts";
 import { AccessError } from "../http/access.js";
+import { images } from "./images.js";
 
 export async function staticWebp(
   image: string,
@@ -43,15 +44,16 @@ export async function staticWebp(
     .toBuffer();
 }
 
+/** 検証・縮小したアイコンを保存し、その名前を返す。 */
 export async function playerIcon(image: string) {
-  try {
-    const output = await staticWebp(image, PLAYER_ICON_MAX_BYTES, 256);
-    return `data:image/webp;base64,${output.toString("base64")}`;
-  } catch {
-    throw new AccessError(
-      400,
-      "ICON_INVALID",
-      "JPEG・PNG・WebPの静止画を指定してください（5MiB以下、長辺4096px以下）",
-    );
-  }
+  const output = await staticWebp(image, PLAYER_ICON_MAX_BYTES, 256).catch(
+    () => {
+      throw new AccessError(
+        400,
+        "ICON_INVALID",
+        "JPEG・PNG・WebPの静止画を指定してください（5MiB以下、長辺4096px以下）",
+      );
+    },
+  );
+  return images().put(output);
 }

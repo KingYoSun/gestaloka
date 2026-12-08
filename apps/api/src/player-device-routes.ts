@@ -13,6 +13,7 @@ import {
 import { AccessError, type WorldAccess } from "@gestaloka/server/access";
 import { IdentityError, type OryIdentity } from "@gestaloka/server/identity";
 import type { Operations } from "@gestaloka/server/operations";
+import { imagePath } from "@gestaloka/server/images";
 import { authPage, escapeHtml as escape } from "./auth-page.js";
 
 export async function playerDeviceRoutes(
@@ -242,7 +243,7 @@ export async function playerDeviceRoutes(
             : "";
       if (proposed)
         choices.unshift(
-          `<section><h2>AIが用意した人物</h2>${device.icon ? `<img src="${escape(device.icon)}" width="96" alt="AIが用意した人物のアイコン">` : ""}<p>${escape(device.character!).replaceAll("\n", "<br>")}</p><input type="hidden" name="choice" value="character"></section>`,
+          `<section><h2>AIが用意した人物</h2>${device.icon_key ? `<img src="${imagePath(device.icon_key)}" width="96" alt="AIが用意した人物のアイコン">` : ""}<p>${escape(device.character!).replaceAll("\n", "<br>")}</p><input type="hidden" name="choice" value="character"></section>`,
         );
       if (!device.character && world.playerSettings && world.canJoin)
         choices.unshift(

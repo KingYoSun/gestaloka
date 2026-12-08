@@ -80,6 +80,7 @@ import {
   type WorldAccess,
 } from "@gestaloka/server/access";
 import { IdentityError, type OryIdentity } from "@gestaloka/server/identity";
+import { images } from "@gestaloka/server/images";
 import type { Operations } from "@gestaloka/server/operations";
 
 const chatCursor = z
@@ -379,6 +380,25 @@ export async function worldRoutes(
       return reply
         .type("image/webp")
         .header("Cache-Control", "private, max-age=300")
+        .send(image);
+    },
+  );
+  // ADR-173: 名前は画像の内容のsha256なので、名前を知る人だけが読め、中身は変わらない。
+  app.get(
+    "/api/images/:key",
+    {
+      schema: {
+        hide: true,
+        params: z.object({ key: z.string().regex(/^[0-9a-f]{64}$/) }),
+      },
+    },
+    async (request, reply) => {
+      const image = await images().get(request.params.key);
+      if (!image)
+        throw new AccessError(404, "IMAGE_NOT_FOUND", "画像が見つかりません");
+      return reply
+        .type("image/webp")
+        .header("Cache-Control", "public, max-age=31536000, immutable")
         .send(image);
     },
   );

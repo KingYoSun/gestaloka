@@ -6,6 +6,7 @@ import { WorldStore } from "@gestaloka/server/world";
 import { isolatedDatabases } from "../support/isolated-db.js";
 import { modelEnvironment } from "../support/model.js";
 import { startPlayLoop } from "../../apps/worker/src/play-loop.js";
+import { setupSemantic } from "../../packages/server/src/world/judgment-semantic.js";
 
 const isolated = isolatedDatabases();
 const world = randomUUID();
@@ -560,6 +561,103 @@ test("所持が20件を超えても、申請文が言い換えて指した品は
     const read = result?.edges.get(actor)?.map(({ id }) => id);
     expect(read).toContain(links[0]!.id);
     expect(read).not.toContain(links[1]!.id);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});
+
+test("所持が20件を超えても、前の修飾を省いて基本名で指した品を資料に読み、後ろ側だけの一致は起点ごとに新しい順で5件まで読む", async () => {
+  vi.stubEnv("JUDGMENT_EMBEDDING_URL", "http://127.0.0.1:1234/embed");
+  vi.stubEnv("JUDGMENT_EMBEDDING_REVISION", "named-fixture");
+  // 申請文と同じ向きの品を多く置き、基本名で指した品は近傍の探索に入らない向きにする。
+  const encode = vi.fn<typeof fetch>().mockImplementation(async (_url, opt) => {
+    const { inputs } = JSON.parse(String(opt?.body)) as { inputs: string[] };
+    return Response.json(
+      inputs.map((input) =>
+        Array.from({ length: 384 }, (_, i) =>
+          Number(
+            i ===
+              (input.startsWith("passage: ") && /盾|干物/u.test(input) ? 0 : 1),
+          ),
+        ),
+      ),
+    );
+  });
+  vi.stubGlobal("fetch", encode);
+  try {
+    await store.setup();
+    const actor = randomUUID(),
+      at = Date.now();
+    const items = [
+      "鉄の縁取りを付けた木の盾",
+      "木の盾",
+      ...Array.from({ length: 7 }, (_, i) => `${i}日目に干した川魚の干物`),
+      ...Array.from({ length: 36 }, (_, i) => `構えるための品 ${i}`),
+    ].map((text) => ({ id: randomUUID(), kind: "existence" as const, text }));
+    // 近傍の探索は、関係のIDと申請文から作る塩の大小で隣を読む。固定のIDと申請文で、申請文の塩の上下に
+    // 向きの合う品が8件以上ずつ並び、基本名で指した品が近傍に入らない配置にする。
+    const links = items.map((item, i) => ({
+      id: `00000000-0000-4000-8001-${String(i).padStart(12, "0")}`,
+      kind: "has" as const,
+      source: actor,
+      target: item.id,
+      period: { from: at - i },
+    }));
+    const commitId = randomUUID();
+    await store.commit(
+      await store.claim(world, commitId),
+      store.context(world),
+      {
+        commitId,
+        at,
+        changes: {
+          nodes: [{ id: actor, kind: "existence", text: "盾持ち" }, ...items],
+          edges: links,
+          revisions: [],
+          endEdges: [],
+        },
+      },
+    );
+    const query = () =>
+      store
+        .context(world)
+        .scopedJudgmentEdges(
+          [actor],
+          "has",
+          ["手持ちの木の盾を2枚重ねて構えて、干物をかじる"],
+          at,
+          [],
+        );
+    let result = await query();
+    for (let i = 0; !result && i < 4 * links.length; i++) {
+      await store.indexScopedJudgmentEdges(world);
+      result = await query();
+    }
+    // 索引済みの関係から末尾2字を消し、起動時の書き込みで戻ることも確かめる。
+    await isolated.databases.graph.executeQuery(
+      `MATCH ()-[r:has {worldId:$world}]->() REMOVE r.judgmentSemanticSuffix
+       WITH count(r) AS _ MATCH (c:WorldJudgmentExcerptCursor {kind:'name-suffix'}) DELETE c`,
+      { world },
+    );
+    await setupSemantic(isolated.databases.graph);
+    result = await query();
+    expect(result?.ranked).toBe(true);
+    for (const link of links.slice(0, 9))
+      expect(result?.similarities?.has(link.id)).toBe(false);
+    const read = new Set(result?.edges.get(actor)?.map(({ id }) => id));
+    expect(read.has(links[0]!.id)).toBe(true);
+    expect(read.has(links[1]!.id)).toBe(true);
+    // 後ろ側だけで当たるのは盾と干物7件の8件。新しい順の5件は、盾と干物の4件になる。
+    expect(links.slice(2, 9).map(({ id }) => read.has(id))).toEqual([
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+    ]);
   } finally {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
