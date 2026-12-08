@@ -1,5 +1,14 @@
 import { z } from "zod";
 
+// 現物を減らす操作には、呼称と減る個数が付く。
+const ConsumingOps = z
+  .array(
+    z.object({
+      label: z.string().optional(),
+      used: z.number().optional(),
+    }),
+  )
+  .optional();
 const DiceOutcome = z.object({
   success: z.boolean().optional(),
   roll: z.number().int(),
@@ -8,15 +17,7 @@ const DiceOutcome = z.object({
     sides: z.number().int(),
     successThrough: z.number().int(),
     fumble: z.object({ through: z.number().int() }).optional(),
-    // 現物を減らす操作には、呼称と減る個数が付く。
-    ops: z
-      .array(
-        z.object({
-          label: z.string().optional(),
-          used: z.number().optional(),
-        }),
-      )
-      .optional(),
+    ops: ConsumingOps,
   }),
   text: z.string().optional(),
   opponentId: z.string().optional(),
@@ -60,13 +61,26 @@ export function playDiceMessages(outcome: unknown): string[] {
   });
 }
 
+const AppliedOutcome = z.object({
+  success: z.literal(true),
+  ops: ConsumingOps,
+});
+
 // 成功した判定で減った品。誰かへの支払いと読めないよう、使い切ったことだけを示す。
+// 出目なしで成立した案も、同じ文で伝える（#1097）。
 export function consumedMessage(outcome: unknown) {
-  return playedDice(outcome)
-    .filter(
-      ({ roll, setting, success }) => success ?? roll <= setting.successThrough,
-    )
-    .flatMap(({ setting }) => setting.ops ?? [])
+  const { proposals } = (outcome ?? {}) as { proposals?: unknown };
+  return [
+    ...playedDice(outcome)
+      .filter(
+        ({ roll, setting, success }) =>
+          success ?? roll <= setting.successThrough,
+      )
+      .flatMap(({ setting }) => setting.ops ?? []),
+    ...(Array.isArray(proposals) ? proposals : [outcome]).flatMap(
+      (p) => AppliedOutcome.safeParse(p).data?.ops ?? [],
+    ),
+  ]
     .flatMap(({ label, used }) =>
       label === undefined
         ? []

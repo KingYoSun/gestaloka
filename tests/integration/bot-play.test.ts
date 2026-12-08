@@ -43507,6 +43507,64 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
   expect(await ctx().node(derivedId(drawn + ":experience"))).toBeUndefined();
   expect(await balance()).toBe(before);
 
+  // 取り分けた物を入れる手持ちの容器は、出目なしの成立でも案ごとに一度だけ減り、足りない案は断る（#1097）。
+  // GMが材料を省いた成立は、何も減らさずに成立させる。
+  const { changes: held } = await f.apply([
+    {
+      type: "create",
+      label: "空の水袋",
+      count: 2,
+      holder: actor,
+      basis: "買った",
+    },
+  ]);
+  const bag = held.nodes.find((n) => n.text === "空の水袋")!.id;
+  for (let i = 0; i < 4; i++)
+    f.calls.mockImplementationOnce(async (id, _role, messages) => {
+      expect(messages[0]!.content).toContain("requiredMaterials:[]}だけを返し");
+      const fill = { apply: true, ops: [], requiredMaterials: [{ id: bag }] };
+      return answer(id, {
+        settings: [i < 3 ? fill : { apply: true, ops: [] }],
+      });
+    });
+  const filled = await f.send(0, {
+    command: "apply",
+    expectedSp: 4,
+    dependencies: [],
+    action: {
+      type: "generate",
+      plans: Array.from({ length: 4 }, (_, i) => ({
+        text: `泉の水を空の水袋にくむ（${i + 1}つ目）`,
+        materials: [{ id: bag, count: 1 }],
+        operation: {
+          type: "create",
+          label: "水の入った水袋",
+          holder: actor,
+          basis: "広場の泉からくんだ",
+        },
+      })),
+    },
+  });
+  expect(filled).toMatchObject({
+    outcome: {
+      proposals: [
+        { success: true },
+        { success: true },
+        { success: false, reason: "MATERIAL_SHORTAGE" },
+        { success: true },
+      ],
+    },
+    action: {
+      message: expect.stringContaining("「空の水袋×1」を使い切りました。"),
+    },
+  });
+  const { items } = await readBelongings(ctx(), actor);
+  expect(items.filter((item) => item.label === "水の入った水袋")).toHaveLength(
+    3,
+  );
+  expect(await ctx().holding(bag)).toBeUndefined();
+  expect(await balance()).toBe(before);
+
   // 場所のIDは、材料に挙がっても不足にならず、場所は減らない。
   const cooked = randomUUID();
   f.calls.mockImplementationOnce(async (id) =>

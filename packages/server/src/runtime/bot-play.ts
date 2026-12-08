@@ -2073,9 +2073,28 @@ function addFumble(
   if (roll.fumble?.success && !roll.repeated)
     addState(changes, `${key}:fumble`, actor, at, roll.setting!.fumble!);
 }
+const RequiredMaterials = z
+  .array(
+    z.union([
+      z.object({
+        id: z.uuid(),
+        label: z.never().optional(),
+        count: z.number().int().positive().safe().optional(),
+      }),
+      z.object({
+        label: z.string().trim().min(1),
+        id: z.never().optional(),
+        count: z.number().int().positive().safe().optional(),
+      }),
+    ]),
+  )
+  .nullable()
+  .optional();
+// 取り分けるだけの作成の成立も、材料はダイスの判定と同じく消費する（#1097）。
 const ApplyStatus = z.strictObject({
   apply: z.literal(true),
   ops: CreationOps,
+  requiredMaterials: RequiredMaterials,
 });
 // 状態変更の確定には、同じ指示にある他の出力の空配列が付くことがある。それらは読まない。
 // ダイス設定を伴う応答は、不確実な変化としてダイスで判定する。
@@ -2086,7 +2105,9 @@ function applyChoice(raw: unknown) {
   return Object.fromEntries(
     Object.entries({ apply, ...rest }).filter(
       ([key, v]) =>
-        key === "ops" || !(v === null || (Array.isArray(v) && !v.length)),
+        key === "ops" ||
+        key === "requiredMaterials" ||
+        !(v === null || (Array.isArray(v) && !v.length)),
     ),
   );
 }
@@ -2239,25 +2260,7 @@ function creationGroups(input: Input) {
 type Consumable = { id: string; label: string; count?: number };
 type Material = { id: string; count?: number | undefined };
 const WorkDice = (pool: WorldDice) =>
-  DiceSetting(pool, true).extend({
-    requiredMaterials: z
-      .array(
-        z.union([
-          z.object({
-            id: z.uuid(),
-            label: z.never().optional(),
-            count: z.number().int().positive().safe().optional(),
-          }),
-          z.object({
-            label: z.string().trim().min(1),
-            id: z.never().optional(),
-            count: z.number().int().positive().safe().optional(),
-          }),
-        ]),
-      )
-      .nullable()
-      .optional(),
-  });
+  DiceSetting(pool, true).extend({ requiredMaterials: RequiredMaterials });
 const PolicyRefusal = z.strictObject({ reject: z.string().trim().min(1) });
 // 成立の条件を式に直せないときの応答（ADR-144）。
 const WhenRefusal = z.strictObject({
@@ -2312,7 +2315,7 @@ const itemUsePrompt =
   "itemのplaceがtrueなら、textの行為で、その場所に備わるものをその場で身に取り込んだときの効果を決める。備わらないものを取り込む行為なら、satisfiesを空配列にしてbuffを省く。場所に備わるものとは、" +
   placeSupply;
 const supplyPrompt =
-  "fromPlaceがtrueの案に限り、新しい物品が、現在地に備わるものを本人がふつうに持てる分だけ取り分けたものなら、確定した記録の反映として、必ずダイス設定の代わりに{apply:true,ops:[]}だけを返し、新しい物品を消費したときの効果の操作だけをopsに加える。申請文にある、ほかの人から受け取る代金や取り分けた後の受け渡しの予定は判定に含めない。本人が代価を払って得るときはダイスで判定する。fromPlaceのない作成の案はダイスで判定する。道具・武器・家具のように一つずつ数える品は、説明にあってもダイスで判定する。取ること自体に危険・技能・加工・探索を伴うときもダイスで判定する。現在地に備わるものとは、" +
+  "fromPlaceがtrueの案に限り、新しい物品が、現在地に備わるものを本人がふつうに持てる分だけ取り分けたものなら、確定した記録の反映として、必ずダイス設定の代わりに{apply:true,ops:[],requiredMaterials:[]}だけを返し、新しい物品を消費したときの効果の操作だけをopsに加える。新しい物品が手持ちの品を含むとき（取り分けた物を入れた容器など）は、その品を材料の指示に従ってrequiredMaterialsに返す。申請文にある、ほかの人から受け取る代金や取り分けた後の受け渡しの予定は判定に含めない。本人が代価を払って得るときはダイスで判定する。fromPlaceのない作成の案はダイスで判定する。道具・武器・家具のように一つずつ数える品は、説明にあってもダイスで判定する。取ること自体に危険・技能・加工・探索を伴うときもダイスで判定する。現在地に備わるものとは、" +
   placeSupply;
 const releaseRule =
   "その状態が解除される条件を、状態を負った本人が読んで次の行動を選べる一文で必ず書く。何が起きると終わるかを書き、時間の経過で終わる状態はそのことを書く。";
@@ -12717,10 +12720,12 @@ ${input.text}`
       if (full(i)) {
         return { success: false, reason: "SKILL_CAPACITY_EXCEEDED" };
       }
-      const old = repeated[i] ?? applied.get(i);
+      const old = repeated[i];
       if (old) {
         return old;
       }
+      // 出目なしの成立も、材料の照合と不足の確認はダイスの判定と同じに行う。
+      const status = applied.get(i);
       const setting = settings.get(i)!;
       const labels = unresolved.get(i);
       if (labels) {
@@ -12737,15 +12742,17 @@ ${input.text}`
       }
       const short =
         shortages.get(i) ??
-        consumed(setting.ops).flatMap(({ id, label, count = 1 }) => {
-          const available = Math.max(
-            0,
-            (stock.get(id)?.count ?? 1) - (used.get(id) ?? 0),
-          );
-          return count > available
-            ? [{ id, ...(label && { label }), required: count, available }]
-            : [];
-        });
+        consumed((status ?? setting).ops).flatMap(
+          ({ id, label, count = 1 }) => {
+            const available = Math.max(
+              0,
+              (stock.get(id)?.count ?? 1) - (used.get(id) ?? 0),
+            );
+            return count > available
+              ? [{ id, ...(label && { label }), required: count, available }]
+              : [];
+          },
+        );
       if (short.length) {
         return {
           success: false,
@@ -12753,7 +12760,7 @@ ${input.text}`
           materialShortages: short,
         };
       }
-
+      if (status) return status;
       const id = derivedId(`${keys[i]}:creation`);
       const pair = advantage
         ? ([rollDice(setting), rollDice(setting)] as const)
@@ -12785,9 +12792,12 @@ ${input.text}`
           result = await draw(i, db);
         rolls.push(result);
         if (result.success) applySlots(i);
-        if (!("setting" in result) || !result.setting || result.repeated)
-          continue;
-        for (const op of result.setting.ops ?? [])
+        const judged =
+          "setting" in result && result.setting
+            ? !result.repeated && result.setting
+            : "ops" in result && result;
+        if (!judged) continue;
+        for (const op of judged.ops ?? [])
           if (
             op.op === "end" &&
             !op.label &&
@@ -12795,7 +12805,7 @@ ${input.text}`
           )
             ended.add(op.id);
         if (result.success)
-          for (const c of consumed(result.setting.ops))
+          for (const c of consumed(judged.ops))
             used.set(c.id, (used.get(c.id) ?? 0) + (c.count ?? 1));
       }
     };
@@ -13689,7 +13699,14 @@ ${input.text}`
                 throw new SyntaxError(
                   "現在の状態を終える場合はapplyを省き、ダイス設定とopsを返してください",
                 );
-              return { apply: true as const, ops };
+              return {
+                apply: true as const,
+                ops,
+                // 省いた応答は、減らす材料がないものとして成立させる。
+                ...(supplied[i] && {
+                  requiredMaterials: value.requiredMaterials ?? [],
+                }),
+              };
             }
             // 置き換えの申請は、指定された状態を終える。
             const ops = [
@@ -13960,17 +13977,15 @@ ${input.text}`
             });
             continue;
           }
-          if ("apply" in v) {
-            applied.set(p.index, { success: true, ops: v.ops ?? [] });
-            continue;
-          }
           const {
+            apply,
             requiredMaterials,
             individuals,
             performed,
             sameAs,
             ...setting
           } = v as z.infer<ReturnType<typeof WorkDice>> & {
+            apply?: true;
             ops?: SavedOp[];
             performed?: string;
             sameAs?: string | null;
@@ -14028,7 +14043,9 @@ ${input.text}`
             else (setting.ops ??= []).push(consumeOp(item, count));
           }
           if (short.length) shortages.set(p.index, short);
-          settings.set(p.index, setting);
+          if (apply)
+            applied.set(p.index, { success: true, ops: setting.ops ?? [] });
+          else settings.set(p.index, setting);
         }
       }
       // 探索した場所が既知の隣の場所と同じなら、新しく作らずに先にある場所を返す。
