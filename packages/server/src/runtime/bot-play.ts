@@ -20842,6 +20842,23 @@ ${input.text}`
             )
           ).rows[0]
         : undefined;
+    // 判定中の同じ申請の再送は、その確定を待って保存済みの結果を返す。
+    // 受付の照合を、先の実行が確定させた版でやり直さない。
+    while (
+      submitted.command === "apply" &&
+      replay &&
+      !replay.result &&
+      (await this.#activeAdjudication(this.pool, world, actor))?.request_id ===
+        submitted.requestId
+    ) {
+      await delay(100);
+      replay.result = (
+        await this.pool.query<{ result: Record<string, unknown> | null }>(
+          "SELECT result FROM bot_request WHERE id=$1",
+          [submitted.requestId],
+        )
+      ).rows[0]!.result;
+    }
     if (replay?.result) {
       if (
         replay.actor_id !== actor ||
