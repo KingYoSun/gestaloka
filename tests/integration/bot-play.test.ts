@@ -29151,19 +29151,36 @@ test("時間をかける物品の作成は、届く時刻を過ぎてから成�
   // かける時間がGMへ渡る。成功すると代価だけが減り、物品はまだ成立しない。
   // 行為の経験は判定に成功したときに残る（ADR-128）。
   const ordered = "銀貨2枚を払い、ミルク10個の取り寄せを商人に頼んだ。";
-  f.calls.mockImplementationOnce(async (id, role, messages) => {
-    expect(role).toBe("world-creation-dice");
+  fixtureResponse = (_content, user, messages) => {
+    if (user.waitMinutes !== 90) return;
     expect(String(messages[0]!.content)).toContain("waitMinutes");
-    expect(JSON.parse(String(messages[1]!.content)).waitMinutes).toBe(90);
-    return answer(id, {
+    return {
       ...sure,
-      requiredMaterials: [{ id: coins, count: 2 }],
+      waitMinutes: 1,
+      extraNote: "未使用の注記",
+      fatal: "判定で使わない値",
+      ops: [{ op: "end", id: randomUUID(), extraNote: "操作の注記" }],
+      fumble: {
+        through: 3,
+        thresholdBasis: "取り寄せ先への連絡が行き違う。",
+        text: "取り寄せ先への連絡を待っている。",
+        extraNote: "ファンブルの注記",
+      },
+      requiredMaterials: [{ id: coins, count: 2, extraNote: "材料の注記" }],
       performed: ordered,
-    });
-  });
+    };
+  };
   const first = order([milk()]),
     placed = await f.send(0, first),
     arrival = placed.arrival as { dueAt: string };
+  expect(
+    (
+      await isolated.databases.postgres.query(
+        "SELECT id FROM llm_call WHERE response_id=$1 AND request->>'role'='world-creation-dice'",
+        [first.requestId],
+      )
+    ).rowCount,
+  ).toBe(1);
   expect(placed.outcome).toMatchObject({
     success: true,
     setting: { ops: [{ op: "revise", id: coins, count: 3, used: 2 }] },
@@ -29303,6 +29320,37 @@ test("旧版の届く予定は、起動時に予約した確定へ移して届�
   expect(
     (await readBelongings(f.store.context(f.graph), f.actors[0]!)).items,
   ).toContainEqual(expect.objectContaining({ label: "干し草", count: 2 }));
+});
+
+test("生成判定で使う成功上限の型が誤っていれば、余分な項目があっても出し直す", async () => {
+  const f = await fixture(1);
+  let attempts = 0;
+  fixtureResponse = (_content, user) => {
+    if (user.waitMinutes !== 60) return;
+    return {
+      ...sure,
+      successThrough: ++attempts === 1 ? "17" : sure.successThrough,
+      extraNote: "未使用の注記",
+      performed: "店で木の札の製作を頼んだ。",
+    };
+  };
+  const result = await f.send(0, {
+    command: "update",
+    text: "木の札を取り寄せる",
+    operations: [
+      {
+        type: "create",
+        label: "木の札",
+        count: 1,
+        holder: f.actors[0],
+        basis: "製作を依頼する",
+      },
+    ],
+    waitMinutes: 60,
+    dependencies: [],
+  });
+  expect(result.outcome).toMatchObject({ success: true });
+  expect(attempts).toBe(2);
 });
 
 test("時間をかける状態は時刻に成立し、前提が終わっていれば成立しない（ADR-144）", async () => {
