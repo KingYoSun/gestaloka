@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { acceptWorldInvite, test, expect, worldInvite } from "./fixtures.js";
 import { cliVersionHeader } from "../support/player-cli.js";
 import { connectDatabases } from "@gestaloka/server";
-import { WorldStore } from "@gestaloka/server/world";
+import { derivedId, WorldStore } from "@gestaloka/server/world";
 import type { Page } from "@playwright/test";
 import { fixtureAuth } from "../support/auth.js";
 
@@ -115,10 +115,7 @@ test("アカウントの公開設定と共有URLで観戦し、非公開に戻�
   const actor = actors[0]!;
   const play = `/worlds/${world}/play?actorId=${actor}`;
   const watch = new URL(`/worlds/${world}/watch/${actor}`, baseURL);
-  const send = async (
-    command:
-      { command: "start" | "end-turn" } | { command: "say"; text: string },
-  ) => {
+  const send = async (command: object) => {
     const response = await page.request.post(
       `/api/worlds/${world}/session?actorId=${actor}`,
       { headers, data: { requestId: randomUUID(), ...command } },
@@ -142,6 +139,81 @@ test("アカウントの公開設定と共有URLで観戦し、非公開に戻�
     await watcher.addCookies([
       { name: "test_ory", value: id, url: watch.origin, httpOnly: true },
     ]);
+    // 現在地を場所の系統に入れる。環境を適用するまで、環境のボタンは出ない。
+    const row = (
+      await db.postgres.query(
+        "SELECT world_id,root_ids FROM world_construction WHERE id=$1",
+        [world],
+      )
+    ).rows[0];
+    const place = row.root_ids[0] as string,
+      series = derivedId(row.world_id + ":place-series:鐘の村"),
+      store = new WorldStore(db.graph);
+    await send({
+      command: "apply",
+      expectedSp: 0,
+      action: {
+        type: "direct",
+        text: "鐘の広場へ移動する",
+        operations: [
+          {
+            type: "locate",
+            subjectId: actor,
+            text: "鐘の広場",
+            aboutIds: [place],
+          },
+        ],
+      },
+      dependencies: [],
+    });
+    await store.commit(
+      await store.claim(row.world_id, randomUUID()),
+      store.context(row.world_id),
+      {
+        commitId: randomUUID(),
+        at: 0,
+        management: {
+          editorId: id,
+          reason: "E2E",
+          requestHash: "0".repeat(64),
+        },
+        changes: {
+          nodes: [
+            {
+              id: series,
+              kind: "script",
+              type: "place-series",
+              text: "鐘の村",
+            },
+          ],
+          edges: [
+            {
+              id: derivedId("place-series:member:" + place),
+              kind: "status",
+              role: "content",
+              text: "place-series",
+              source: place,
+              target: series,
+              period: { from: 0 },
+            },
+          ],
+          revisions: [],
+          endEdges: [],
+        },
+      },
+    );
+    const sceneOf = (view: Page) =>
+      view.getByRole("complementary", { name: "セッション情報" });
+    const environment = async (view: Page) => {
+      await expect(
+        sceneOf(view).getByRole("button", { name: "隣接する場所" }),
+      ).toBeVisible();
+      await sceneOf(view).getByRole("button", { name: "環境" }).click();
+      const shown = view.getByRole("dialog", { name: "環境" });
+      await expect(shown.getByText("鐘の村", { exact: true })).toBeVisible();
+      await expect(shown.getByText(/^木々が茂り/)).toBeVisible();
+      await view.keyboard.press("Escape");
+    };
     const observer = await watcher.newPage();
     const log = observer.getByLabel("セッションのチャット");
     const denied = observer
@@ -155,6 +227,27 @@ test("アカウントの公開設定と共有URLで観戦し、非公開に戻�
     const copy = page.getByRole("button", { name: "観戦URLをコピー" });
     await expect(page.getByLabel("セッションのチャット")).toBeVisible();
     await expect(copy).toBeHidden();
+    await expect(
+      sceneOf(page).getByRole("button", { name: "隣接する場所" }),
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "環境" })).toHaveCount(0);
+    expect(
+      (
+        await page.request.post("/api/operations", {
+          headers,
+          data: {
+            requestId: randomUUID(),
+            command: {
+              operation: "worlds.environment",
+              worldId: world,
+              series: ["鐘の村"],
+              environment: "森林",
+              reason: "E2E",
+            },
+          },
+        })
+      ).ok(),
+    ).toBe(true);
     await page.getByRole("link", { name: "アカウント設定" }).click();
     const visibility = page.getByRole("checkbox", {
       name: "他のユーザーからの観戦を許可する",
@@ -174,6 +267,7 @@ test("アカウントの公開設定と共有URLで観戦し、非公開に戻�
     await expect(page.getByText("観戦URLをコピーしました。")).toBeVisible();
     const sharedUrl = await page.evaluate(() => navigator.clipboard.readText());
     expect(sharedUrl).toBe(watch.href);
+    await environment(page);
 
     const unauthenticated = await anonymous.newPage();
     await unauthenticated.goto(sharedUrl);
@@ -191,6 +285,8 @@ test("アカウントの公開設定と共有URLで観戦し、非公開に戻�
     await observer.goto(sharedUrl);
     await observer.bringToFront();
     await expect(log).toContainText("広場から鐘の音が聞こえる");
+    // 観戦画面でも、現在地・隣接する場所・環境を同じ形で見せる。
+    await environment(observer);
     await expect(
       observer.getByRole("button", { name: "発言する" }),
     ).toBeHidden();

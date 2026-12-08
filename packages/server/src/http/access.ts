@@ -675,6 +675,7 @@ export class WorldAccess {
       name,
       scene: {
         id: first.scene_id,
+        ...(await this.botPlay.scenePlace(id, actorId)),
         entries,
         before: beforePage,
         characters: characters.map((c) => ({

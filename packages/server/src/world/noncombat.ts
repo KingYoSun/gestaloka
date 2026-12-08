@@ -21,8 +21,8 @@ export async function isNonCombatPlace(
   if (combat_mode === "pve") return false;
   if (series.length) {
     const memberships = await readPlaceSeries(context, places, at);
-    for (const name of memberships.values())
-      if (series.includes(name)) return true;
+    for (const { text } of memberships.values())
+      if (series.includes(text)) return true;
   }
   if (!areas.length) return false;
   const protectedPlaces = new Set(

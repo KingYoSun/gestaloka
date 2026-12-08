@@ -1,6 +1,8 @@
 import { z } from "zod";
 import {
   Change,
+  Environment,
+  EnvironmentName,
   Need,
   PlaceSeries,
   RelationKind,
@@ -88,6 +90,8 @@ export {
 } from "./play.js";
 export {
   BasePolicy,
+  Environment,
+  EnvironmentName,
   PlaceSeries,
   Change,
   Appearance,
@@ -1835,6 +1839,41 @@ export const Operation = z.discriminatedUnion("operation", [
     })
     .strict(),
   z.object({ operation: z.literal("presets.list"), ...operationPage }).strict(),
+  z
+    .object({
+      operation: z.literal("environments.put"),
+      name: EnvironmentName,
+      environment: Environment,
+      expectedVersion: z
+        .number()
+        .int()
+        .nonnegative()
+        .safe()
+        .describe("新しい名前なら0、直すなら一覧で読んだ版"),
+      reason: operationReason,
+    })
+    .strict(),
+  z
+    .object({
+      operation: z.literal("environments.list"),
+      after: EnvironmentName.optional().describe("前のページの最後の名前"),
+    })
+    .strict(),
+  z
+    .object({
+      operation: z.literal("worlds.environment"),
+      worldId: z.uuid(),
+      series: z
+        .array(PlaceSeries)
+        .min(1)
+        .max(50)
+        .describe("環境を適用する場所の系統の名前"),
+      environment: EnvironmentName.nullable().describe(
+        "適用する環境のプリセットの名前。nullで解除する",
+      ),
+      reason: operationReason,
+    })
+    .strict(),
   z
     .object({
       operation: z.literal("account.claim"),

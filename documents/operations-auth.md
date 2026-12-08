@@ -147,6 +147,8 @@ pnpm ops:recover-admin <app-user-id> "復旧理由"
 
 管理者の`presets.put`は、名称・公開用説明・生成用の設定本文を保存する。作成時の`expectedVersion`は0、編集時は取得した版を指定する。`presets.list`は管理者向け、`GET /api/catalog/presets`は登録済みの利用者向けで、後者に設定本文は含めない。既存の人物へプリセットの変更を遡及しない。
 
+管理者の`environments.put`は、環境のプリセットを名前で保存する。作成時の`expectedVersion`は0、編集時は`environments.list`で取得した版を指定する。プリセットはサーバー全体で共有し、消す操作はない。`worlds.environment`は、世界の場所の系統（1回に50件まで）に保存済みのプリセットを名前で適用する。`environment`に`null`を渡すと解除する。プリセットを編集すると、それを適用したすべての系統の環境が変わる。世界のバックアップには系統が持つプリセットの名前だけが入り、プリセットの中身は入らない（[ADR-172](adr/ADR-172-place-series-environment.md)）。
+
 `GET /api/catalog/worlds`は公開世界と本人が参加済みの世界を返す。`worlds.join`は`worldId`・`presetId`・`presetVersion`を受け取り、公開・受付状態と構築完了を確認して参加生成を開始する。同じ要求IDの再送では新たな人物を作らない。
 
 参加状況と本人の操作対象は`GET /api/worlds/:id/players`で取得する。生成を保留した場合は`worlds.resumeJoin`へ元の`joinId`を渡し、保存状態から再開する。生成に適用するプリセットは参加受付時に保存し、途中で設定が編集されても差し替えない。グラフ確定後の再開も同じ操作対象へ対応付ける。

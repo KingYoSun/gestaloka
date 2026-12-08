@@ -4,6 +4,7 @@ import {
   PlayLogRows,
   PlayLogSoundButton,
   SessionPeople,
+  SessionPlace,
 } from "./play-panels.js";
 import { BotSession } from "./BotSession.js";
 import { useEffect, useRef, useState } from "react";
@@ -152,7 +153,12 @@ export function Watch({ id, actorId }: { id: string; actorId: string }) {
     return (
       <main className="page play-page">
         <PlayLayout
-          right={<SessionPeople people={query.data.scene.characters} />}
+          right={
+            <>
+              <SessionPeople people={query.data.scene.characters} />
+              <SessionPlace {...query.data.scene} />
+            </>
+          }
           actions={[]}
           unreadNotices={0}
         >

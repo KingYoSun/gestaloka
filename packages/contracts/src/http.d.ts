@@ -3532,6 +3532,15 @@ export interface paths {
                             scene: {
                                 /** Format: uuid */
                                 id: string;
+                                place?: string;
+                                neighbors: {
+                                    id: string;
+                                    label: string;
+                                }[];
+                                environment?: {
+                                    series: string;
+                                    text: string;
+                                };
                                 entries: {
                                     id: string;
                                     /** Format: date-time */
@@ -6707,6 +6716,8 @@ export interface paths {
                                                 /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる */
                                                 pickup?: ("public" | "addressed")[];
                                             };
+                                            /** @description 場所の系統に適用した環境のプリセットの名前。管理者だけが変える */
+                                            environment?: string;
                                             instantProfile?: {
                                                 items: {
                                                     label: string;
@@ -6945,6 +6956,8 @@ export interface paths {
                                                 /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる */
                                                 pickup?: ("public" | "addressed")[];
                                             };
+                                            /** @description 場所の系統に適用した環境のプリセットの名前。管理者だけが変える */
+                                            environment?: string;
                                             instantProfile?: {
                                                 items: {
                                                     label: string;
@@ -10491,6 +10504,8 @@ export interface paths {
                                         /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる */
                                         pickup?: ("public" | "addressed")[];
                                     };
+                                    /** @description 場所の系統に適用した環境のプリセットの名前。管理者だけが変える */
+                                    environment?: string;
                                     instantProfile?: {
                                         items: {
                                             label: string;
@@ -10729,6 +10744,8 @@ export interface paths {
                                         /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる */
                                         pickup?: ("public" | "addressed")[];
                                     };
+                                    /** @description 場所の系統に適用した環境のプリセットの名前。管理者だけが変える */
+                                    environment?: string;
                                     instantProfile?: {
                                         items: {
                                             label: string;
@@ -11741,6 +11758,48 @@ export interface paths {
                             operation: "presets.list";
                             /** Format: uuid */
                             before?: string;
+                        } | {
+                            /** @enum {string} */
+                            operation: "environments.put";
+                            /** @description 環境のプリセットの名前 */
+                            name: string;
+                            environment: {
+                                /** @description 地形・足場・資源など、変わらないことを書く文 */
+                                summary: string;
+                                axes: {
+                                    /** @description パターンを選び直す間隔（分） */
+                                    minutes: number;
+                                    patterns: {
+                                        /** @description 天候・気温・明るさなどを書く文 */
+                                        text: string;
+                                        /** @description 選ばれやすさ。省くと1 */
+                                        weight?: number;
+                                        /** @description このパターンを選べる時刻（Asia/Tokyo）。fromの時からuntilの時の前まで。日付をまたいでよい。省くといつでも選べる */
+                                        hours?: {
+                                            from: number;
+                                            until: number;
+                                        };
+                                    }[];
+                                }[];
+                            };
+                            /** @description 新しい名前なら0、直すなら一覧で読んだ版 */
+                            expectedVersion: number;
+                            reason: string;
+                        } | {
+                            /** @enum {string} */
+                            operation: "environments.list";
+                            /** @description 前のページの最後の名前 */
+                            after?: string;
+                        } | {
+                            /** @enum {string} */
+                            operation: "worlds.environment";
+                            /** Format: uuid */
+                            worldId: string;
+                            /** @description 環境を適用する場所の系統の名前 */
+                            series: string[];
+                            /** @description 適用する環境のプリセットの名前。nullで解除する */
+                            environment: string | null;
+                            reason: string;
                         } | {
                             /** @enum {string} */
                             operation: "account.claim";

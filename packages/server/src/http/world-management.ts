@@ -5,6 +5,7 @@ import { WorldGraphQuery, Change } from "@gestaloka/contracts";
 import { WorldStore, WorldConflict } from "../world/store.js";
 import { inventoryAudit, SkillCapacityExceeded } from "../world/inventory.js";
 import { atTime, inGeneration, worldNow } from "../world/model.js";
+import { placeSeriesId } from "../world/place-series.js";
 import { AccessError } from "./access.js";
 import type { WorldPlayers } from "../runtime/players.js";
 export class WorldManagement {
@@ -132,6 +133,50 @@ export class WorldManagement {
             : { from: items[49]!.period.from, id: items[49]!.id }
           : null,
     };
+  }
+  /** 系統に環境のプリセットを適用し、nullで解除する（ADR-172）。 */
+  async environment(
+    db: pg.PoolClient,
+    actor: string,
+    id: string,
+    requestId: string,
+    input: { series: string[]; environment: string | null; reason: string },
+  ) {
+    const world = await this.world(db, id),
+      context = this.store.context(world.id);
+    if (
+      input.environment !== null &&
+      !(
+        await db.query("SELECT 1 FROM environment_preset WHERE name=$1", [
+          input.environment,
+        ])
+      ).rows[0]
+    )
+      throw new AccessError(
+        404,
+        "ENVIRONMENT_NOT_FOUND",
+        "その名前の環境のプリセットがありません",
+      );
+    const revisions = [];
+    for (const name of new Set(input.series)) {
+      const node = await context.node(placeSeriesId(world.id, name));
+      if (node?.kind !== "script" || node.type !== "place-series")
+        throw new AccessError(
+          404,
+          "PLACE_SERIES_NOT_FOUND",
+          `場所の系統「${name}」がありません`,
+        );
+      const series = { ...node };
+      if (input.environment) series.environment = input.environment;
+      else delete series.environment;
+      revisions.push(series);
+    }
+    return this.edit(db, actor, id, requestId, {
+      at: world.at,
+      dependencies: context.dependencies,
+      changes: { nodes: [], revisions, edges: [], endEdges: [] },
+      reason: input.reason,
+    });
   }
   async edit(
     db: pg.PoolClient,
