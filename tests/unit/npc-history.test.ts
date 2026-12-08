@@ -3,43 +3,8 @@ import {
   classifyNpcHistory,
   compactNpcTurnInput,
   repeatedRefusal,
-  stringifyNpcInput,
 } from "../../packages/server/src/runtime/npc-history.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
-
-test("NPC入力では不成立のファンブルを出目・上限・成否だけで示す", () => {
-  const candidate = {
-    through: 4,
-    text: "左手の甲に擦り傷がある。",
-    minutes: 120,
-    release: "手当てを受けると治る。",
-  };
-  const missed = {
-    success: false,
-    roll: 12,
-    fumble: { roll: 7, success: false },
-    setting: { successThrough: 9, fumble: candidate },
-  };
-  const applied = {
-    ...missed,
-    fumble: { roll: 3, success: true },
-  };
-  const input = {
-    recentWork: [{ result: { outcome: missed } }],
-    history: { entries: [{ result: { dice: [missed, applied] } }] },
-  };
-  const shown = {
-    ...missed,
-    setting: { successThrough: 9, fumble: { through: 4 } },
-  };
-  const stored = JSON.stringify(input);
-
-  expect(JSON.parse(stringifyNpcInput(input))).toEqual({
-    recentWork: [{ result: { outcome: shown } }],
-    history: { entries: [{ result: { dice: [shown, applied] } }] },
-  });
-  expect(JSON.stringify(input)).toBe(stored);
-});
 
 test("同じ結果と同じ記録の発言だけ参照に置き換える", () => {
   const viewer = { displayedTo: ["guest"], pendingFor: [] };

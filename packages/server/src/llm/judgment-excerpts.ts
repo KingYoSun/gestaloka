@@ -1,3 +1,5 @@
+import { skillHeading } from "../world/model.js";
+
 type Question = {
   instructions: string;
   criteria: { true: string; false: string };
@@ -83,8 +85,8 @@ function excerpt(
     if (last && part.start <= last.end) last.end = Math.max(last.end, part.end);
     else selected.push({ start: part.start, end: part.end });
   }
-  // 旧形式の技能は本文の先頭の呼称を、申請で技能を指定するときに使う。
-  const heading = /^[^：:\n]{2,40}[：:]/u.exec(text)?.[0];
+  // 技能は本文の先頭の呼称を、申請で技能を指定するときに使う。
+  const heading = skillHeading(text)?.[0];
   if (heading && selected.length && selected[0]!.start > 0) {
     if (selected[0]!.start <= heading.length) selected[0]!.start = 0;
     else selected.unshift({ start: 0, end: heading.length });
