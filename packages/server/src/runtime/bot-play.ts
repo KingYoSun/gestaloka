@@ -1217,6 +1217,8 @@ function receiptView(r: Receipt, viewer: string, senderName?: string) {
   };
 }
 
+// 観戦画面と同じく、プレイ画面のログは1回に50件まで読む。
+const screenPage = 50;
 function turnOwner(data: Session["data"], viewer?: string) {
   return data.receiving ? receiptOwner(data.receiving, viewer) : data.turn;
 }
@@ -8686,6 +8688,8 @@ export class BotPlay {
     after?: string,
     withClock = false,
     npcWindow?: { checkpoint?: string | undefined },
+    // 画面は記録の件数によらず、指定位置より前の一定件数だけを読む。
+    page?: { before?: string | undefined },
   ) {
     const selected =
       scene ??
@@ -8722,12 +8726,21 @@ export class BotPlay {
            ORDER BY chat_id DESC OFFSET ${historyLimit} LIMIT 1),0))`
            : ""
        }
-       ORDER BY r.chat_id`,
-        npcWindow
-          ? [selected, actor, after ?? "0", npcWindow.checkpoint ?? null]
+       ${page ? `AND r.chat_id < coalesce($4::bigint,9223372036854775807) ORDER BY r.chat_id DESC LIMIT ${screenPage + 1}` : "ORDER BY r.chat_id"}`,
+        npcWindow || page
+          ? [
+              selected,
+              actor,
+              after ?? "0",
+              npcWindow?.checkpoint ?? page?.before ?? null,
+            ]
           : [selected, actor, after ?? "0"],
       )
     ).rows;
+    const before =
+      page && (entries.length > screenPage ? entries[screenPage - 1].id : null);
+    if (page) entries.splice(screenPage);
+    if (page) entries.reverse();
     for (const { payload } of entries) {
       if (!payload.decisionHolderId && !payload.pendingRecipientIds) continue;
       if (
@@ -8759,7 +8772,8 @@ export class BotPlay {
       };
     const legacy = (
       await db.query(
-        "SELECT kind,id,payload FROM world_scene_record WHERE session_id=$1 AND actor_id=$2 ORDER BY kind,position",
+        // 画面は引き継いだ履歴の有無だけを使い、本文は別の取得で読む。
+        `SELECT kind,id,payload FROM world_scene_record WHERE session_id=$1 AND actor_id=$2 ORDER BY kind,position${page ? " LIMIT 1" : ""}`,
         [selected, actor],
       )
     ).rows;
@@ -8768,6 +8782,7 @@ export class BotPlay {
       result: valid.result,
       legacy,
       entries,
+      before,
       historyState: entries.length || legacy.length ? "available" : "empty",
     };
   }

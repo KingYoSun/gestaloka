@@ -437,6 +437,46 @@ test("観戦画面で進行中のセッションの記録を前後に移動し�
   expect(ownerReads).not.toHaveBeenCalled();
 });
 
+test("プレイ画面は最新の記録だけを読み、前の記録へ移っても操作すると最新へ戻る", async () => {
+  const row = (id: string, input: string) => ({
+    id,
+    payload: { entries: [{ actorId: actor, input, result: {} }] },
+  });
+  const reads: (string | null)[] = [];
+  server.use(
+    http.get("*/api/worlds/:id/session", ({ request }) => {
+      const before = new URL(request.url).searchParams.get("before");
+      reads.push(before);
+      return json({
+        ...view,
+        entries: [before ? row("1", "以前の行動") : row("2", "最近の行動")],
+        before: before ? null : "2",
+        screen: {
+          own: { actorId: actor, name: "観測者", profile: [], states: [] },
+          people: [],
+          neighbors: [],
+          past: [],
+        },
+      });
+    }),
+  );
+  show();
+  await screen.findByText("最近の行動");
+  await open("前の記録を表示");
+  await screen.findByText("以前の行動");
+  expect(screen.queryByText("最近の行動")).toBeNull();
+  expect(screen.queryByRole("button", { name: "前の記録を表示" })).toBeNull();
+  await open("最新の記録へ戻る");
+  await screen.findByText("最近の行動");
+  await open("前の記録を表示");
+  await screen.findByText("以前の行動");
+  await open("操作");
+  await open("手番を終える");
+  await screen.findByText("最近の行動");
+  expect(posted.map(({ command }) => command)).toEqual(["end-turn"]);
+  expect(reads).toContain("2");
+});
+
 test("非公開の観戦URLを開いてもログイン状態を保持する", async () => {
   server.use(
     http.get("*/api/worlds/:id/spectate", () =>

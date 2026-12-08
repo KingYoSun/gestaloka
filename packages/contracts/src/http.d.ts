@@ -3683,6 +3683,7 @@ export interface paths {
                     sceneId?: string;
                     view?: "wait" | "joins" | "screen";
                     after?: string;
+                    before?: string;
                 };
                 header?: never;
                 path: {

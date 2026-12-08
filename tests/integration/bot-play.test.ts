@@ -29159,6 +29159,58 @@ test("観戦画面の読み取り中に人物が移動すると、新しい現�
   }
 });
 
+test("プレイ画面は記録の件数によらず最新の50件を返し、前の記録は位置を指定して読む", async () => {
+  const f = await fixture(1);
+  await isolated.databases.postgres.query(
+    `WITH scene AS (
+       SELECT id,session_id FROM bot_scene WHERE world_id=$1 AND actor_id=$2 AND NOT closed
+     ), chat AS (
+       INSERT INTO bot_chat(session_id,payload,recorded_at)
+       SELECT session_id,jsonb_build_object('comment','発言'||n),now() FROM scene CROSS JOIN generate_series(1,60) n
+       RETURNING id
+     )
+     INSERT INTO bot_record(scene_id,actor_id,chat_id)
+     SELECT scene.id,$2,chat.id FROM scene CROSS JOIN chat`,
+    [f.world, f.actors[0]],
+  );
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const read = async (query = "") => {
+    const response = await app.inject({
+      method: "GET",
+      url: `/api/worlds/${f.world}/session?view=screen&actorId=${f.actors[0]}${query}`,
+      headers: { cookie: f.people[0]!.cookie },
+    });
+    expect(response.statusCode).toBe(200);
+    return response.json() as {
+      before: string | null;
+      entries: { id: string; payload: { comment?: string } }[];
+    };
+  };
+  try {
+    const latest = await read();
+    const comments = (page: typeof latest) =>
+      page.entries.map((row) => row.payload.comment).filter(Boolean);
+    expect(latest.entries).toHaveLength(50);
+    expect(comments(latest).at(-1)).toBe("発言60");
+    expect(latest.before).toBe(latest.entries[0]!.id);
+    const older = await read(`&before=${latest.before}`);
+    expect(older.before).toBeNull();
+    expect(comments(older).at(-1)).toBe(`発言${60 - comments(latest).length}`);
+    expect([...older.entries, ...latest.entries].map((row) => row.id)).toEqual(
+      [...older.entries, ...latest.entries]
+        .map((row) => row.id)
+        .sort((a, b) => Number(a) - Number(b)),
+    );
+  } finally {
+    await app.close();
+  }
+});
+
 test("観戦は公開した人物の進行中の記録だけを本人の視点で読める", async () => {
   const f = await fixture(2);
   const [owner, participant] = f.people;
