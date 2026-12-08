@@ -13,6 +13,7 @@ import {
   expect,
   test,
   vi,
+  type MockInstance,
 } from "vitest";
 import {
   type ConditionExpression,
@@ -1184,6 +1185,139 @@ test("期限のある状態は、期限のない出来事の参照が付いて�
   const context = f.store.context(f.graph);
   for (const id of [wound, about])
     expect((await context.edge(id))?.period.until).toBeLessThan(9e12);
+});
+
+test("状態の確定後・結果の保存前に同じ申請を再送しても、確定した結果を受け取る", async () => {
+  const f = await fixture(1);
+  const [actor] = f.actors as [string];
+  const db = isolated.databases.postgres;
+  const wound = randomUUID();
+  const text = derivedId(`${wound}:text`);
+  const setup = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, setup),
+    f.store.context(f.graph),
+    {
+      commitId: setup,
+      at: 0,
+      changes: {
+        nodes: [{ id: text, kind: "script", text: "腕に浅い傷がある。" }],
+        edges: [
+          {
+            id: wound,
+            kind: "status",
+            role: "content",
+            source: actor,
+            target: text,
+            period: { from: 0 },
+          },
+        ],
+        revisions: [],
+        endEdges: [],
+      },
+    },
+  );
+  // 申請者が検索で得た版。先の実行の確定で、終える状態の版が上がる。
+  const searched = f.store.context(f.graph);
+  await searched.edge(wound);
+  const request = {
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: searched.dependencies,
+    action: {
+      type: "state",
+      operation: "end",
+      targetId: actor,
+      text: "傷がふさがった",
+      endStateIds: [wound],
+    },
+  };
+  f.calls.mockImplementation(async (id) => answer(id, sure));
+  // 先の実行を、状態をグラフに確定した後、結果を保存する前で止める。
+  let reached!: () => void, release!: () => void;
+  const holding = new Promise<void>((resolve) => {
+      reached = resolve;
+    }),
+    gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+  const connect = db.connect.bind(db) as (...args: unknown[]) => unknown;
+  const clients: object[] = [];
+  const hold = async () => {
+    const client = (await connect()) as {
+      query: (...args: unknown[]) => Promise<unknown>;
+    };
+    const query = client.query.bind(client);
+    clients.push(client);
+    client.query = async (...args: unknown[]) => {
+      if (
+        args[0] === "UPDATE bot_request SET result=$2 WHERE id=$1" &&
+        (args[1] as unknown[])[0] === request.requestId
+      ) {
+        reached();
+        await gate;
+      }
+      return query(...args);
+    };
+    return client;
+  };
+  // pool.query はコールバック付きで接続するので、そのまま通す。
+  const connecting = vi
+    .spyOn(db, "connect")
+    .mockImplementation(((...args: unknown[]) =>
+      args.length ? connect(...args) : hold()) as never);
+  const first = f.send(0, request);
+  void first.catch(() => {});
+  let retry: typeof first | undefined;
+  let query: MockInstance | undefined;
+  try {
+    await holding;
+    expect(await f.store.receipt(f.graph, request.requestId)).toBeTruthy();
+    const current = f.store.context(f.graph);
+    await current.edge(wound);
+    expect(current.dependencies).not.toEqual(request.dependencies);
+    query = vi.spyOn(db, "query");
+    let settled = false;
+    retry = f.send(0, request);
+    void retry.then(
+      () => (settled = true),
+      () => (settled = true),
+    );
+    // 再送が受付で失敗するか、先の実行の確定を待ち始めるまで止めておく。
+    await vi.waitFor(
+      () =>
+        expect(
+          settled ||
+            query!.mock.calls.some(([sql]) =>
+              String(sql).startsWith(
+                "SELECT request_id,owner FROM bot_adjudication",
+              ),
+            ),
+        ).toBe(true),
+      { timeout: 5000 },
+    );
+  } finally {
+    release();
+    await Promise.allSettled([first, retry]);
+    connecting.mockRestore();
+    query?.mockRestore();
+    for (const client of clients) delete (client as { query?: unknown }).query;
+  }
+  const result = await first;
+  expect(result).toMatchObject({ state: "accepted", spentSp: 1 });
+  expect(await retry).toMatchObject({
+    state: "accepted",
+    commitId: result.commitId,
+    outcome: result.outcome,
+  });
+  expect(f.calls).toHaveBeenCalledTimes(1);
+  expect(await access.botPlay.dailySp(f.world, actor)).toMatchObject({
+    remaining: 99,
+  });
+  expect(
+    (await f.store.context(f.graph).edge(wound))?.period.until,
+  ).toBeDefined();
 });
 
 test("1回の申請で複数人の状態を終え、却下した人の状態は残す", async () => {
