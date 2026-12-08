@@ -1182,7 +1182,9 @@ async function receiptPreview(plan: {
           `${item.label}${item.count ? ` × ${item.count}` : ""}`,
           item.holding
             ? `${await name(item.holding.fromId)} → ${await name(item.holding.toId)}`
-            : "",
+            : item.consumed
+              ? "消費"
+              : "",
         ]
           .filter(Boolean)
           .join(" / "),
@@ -15234,6 +15236,29 @@ ${input.text}`
           });
         continue;
       }
+      // 消費で減った・なくなった品は、残りの個数とともに本人へ返す（#1099）。
+      if (op.type === "consume") {
+        const node = await context.node(op.id),
+          rest = changes.revisions.find((n) => n.id === op.id),
+          held = await context.holding(op.id);
+        if (
+          node?.kind !== "existence" ||
+          !(rest || (held && changes.endEdges.includes(held.id)))
+        )
+          continue;
+        items.set(`${op.id}:consume`, {
+          itemId: op.id,
+          label: node.text,
+          ...(node.count
+            ? {
+                count: op.count ?? node.count,
+                remaining: rest?.kind === "existence" ? (rest.count ?? 0) : 0,
+              }
+            : {}),
+          consumed: true,
+        });
+        continue;
+      }
       if (op.type !== "move") continue;
       const key = `${op.item}:${op.count ?? ""}`,
         item = items.get(key) ?? {
@@ -17126,6 +17151,18 @@ ${input.text}`
             await affect(op.person);
           } else {
             const node = await context.node(id);
+            // 個数の省略を全部と読むと、1つのつもりの消費が束ごと消える（#1099）。
+            if (
+              input.command === "update" &&
+              op.type === "consume" &&
+              op.count === undefined &&
+              node?.kind === "existence" &&
+              (node.count ?? 0) > 1
+            )
+              reject(
+                "UPDATE_REJECTED",
+                `個数のある物品はcountを指定してください。全部なら${node.count}です`,
+              );
             if (op.type === "update" && node?.kind === "existence") {
               externalEffect = true;
               // 個数を増やす・新しく付ける更新は、新しい物を得る申請としてダイスで判定する。
