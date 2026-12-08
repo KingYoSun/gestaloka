@@ -23464,18 +23464,17 @@ ${input.text}`
                     const current = (
                       await locationRecords(plan.context, actor)
                     ).map((place) => place.id);
-                    await db.query(
+                    // 滞在は別の接続で先に確定する。グラフの確定後にこの取引が失敗しても、再送までの間に現在地を見せない。
+                    await this.pool.query(
                       "DELETE FROM bot_stealth WHERE world_id=$1 AND actor_id=$2 AND NOT (id=ANY($3::uuid[]))",
                       [world, actor, [...current, stay.id]],
                     );
+                    await this.pool.query(
+                      "INSERT INTO bot_stealth(world_id,actor_id,id,place_id,discovered) VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO NOTHING",
+                      [world, actor, stay.id, stay.placeId, stay.discovered],
+                    );
                   }
                 }
-                // グラフの確定後に取引が失敗した申請の再送でも、滞在を同じ取引で記録する。
-                if (stay)
-                  await db.query(
-                    "INSERT INTO bot_stealth(world_id,actor_id,id,place_id,discovered) VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO NOTHING",
-                    [world, actor, stay.id, stay.placeId, stay.discovered],
-                  );
                 const summoned = input.summonItemId
                   ? derivedId(input.requestId + ":summon")
                   : undefined;

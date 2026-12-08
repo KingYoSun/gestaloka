@@ -10133,23 +10133,16 @@ test("隠密中の対抗行動は所持・負傷・死亡を確定し、行為�
     ["arrival:" + witness]: 6,
   });
   expect(
-    await withOneConnection(() =>
-      f.send(0, {
-        requestId: arrival,
-        command: "update",
-        stealth: true,
-        text: "隠密で広場へ行く",
-        operations: [
-          {
-            type: "locate",
-            subjectId: actor,
-            text: "広場",
-            aboutIds: [f.place],
-          },
-        ],
-        dependencies: [],
-      }),
-    ),
+    await f.send(0, {
+      requestId: arrival,
+      command: "update",
+      stealth: true,
+      text: "隠密で広場へ行く",
+      operations: [
+        { type: "locate", subjectId: actor, text: "広場", aboutIds: [f.place] },
+      ],
+      dependencies: [],
+    }),
   ).toMatchObject({ stealth: { placeId: f.place } });
   expect(JSON.stringify((await f.status(1)).entries)).toContain(
     "人物0が広場に着いた",
