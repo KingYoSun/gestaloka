@@ -73,7 +73,13 @@ export const ItemOutcome = z.object({
     .literal(true)
     .optional()
     .describe("この申請で消費した物品。countは消費した個数"),
-  remaining: count.optional().describe("消費した後に残る個数"),
+  remaining: z
+    .number()
+    .int()
+    .nonnegative()
+    .safe()
+    .optional()
+    .describe("消費した後に残る個数。全部を消費したときは0"),
 });
 export const ExchangeTerms = z
   .object({
