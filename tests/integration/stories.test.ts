@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import sharp from "sharp";
 import { expect, test } from "vitest";
 import {
   setupStories,
@@ -33,8 +34,9 @@ test("登場人物を作品ごとに設定し、本人と承認済みフレン�
     ];
     await setupStories(db);
     await db.query(`CREATE TABLE world_construction(id uuid,public_title text);
-      CREATE TABLE world_access(construction_id uuid,subject_id uuid,role text,actor_id uuid);
+      CREATE TABLE world_access(construction_id uuid,subject_id uuid,role text,actor_id uuid,id uuid DEFAULT gen_random_uuid());
       CREATE TABLE world_subject(id uuid,user_id uuid,active boolean);
+      CREATE TABLE world_player_icon(player_id uuid,image text);
       CREATE TABLE player_friend(world_id uuid,proposer uuid,recipient uuid,accepted boolean);`);
     await db.query("INSERT INTO world_construction VALUES($1,'港'),($2,'山')", [
       world,
@@ -223,8 +225,9 @@ test("作品一覧は続話の公開や既刊の話・作品の編集で並び�
     const actor = randomUUID();
     await setupStories(db);
     await db.query(`ALTER TABLE player_story DROP COLUMN updated_at;
-      CREATE TABLE world_access(construction_id uuid,subject_id uuid,role text,actor_id uuid);
-      CREATE TABLE world_subject(id uuid,user_id uuid,active boolean);`);
+      CREATE TABLE world_access(construction_id uuid,subject_id uuid,role text,actor_id uuid,id uuid DEFAULT gen_random_uuid());
+      CREATE TABLE world_subject(id uuid,user_id uuid,active boolean);
+      CREATE TABLE world_player_icon(player_id uuid,image text);`);
     await db.query("INSERT INTO world_subject VALUES($1,$1,true)", [user]);
     await db.query("INSERT INTO world_access VALUES($1,$2,'player',$3)", [
       world,
@@ -323,8 +326,9 @@ test("旧版で公開した話の再送は修正の前後で同じ結果を返�
     );
     // A first-post replay can reach the old INSERT path without an active grant.
     await db.query(`CREATE TABLE world_construction(id uuid,public_title text);
-      CREATE TABLE world_access(construction_id uuid,subject_id uuid,role text,actor_id uuid);
-      CREATE TABLE world_subject(id uuid,user_id uuid,active boolean);`);
+      CREATE TABLE world_access(construction_id uuid,subject_id uuid,role text,actor_id uuid,id uuid DEFAULT gen_random_uuid());
+      CREATE TABLE world_subject(id uuid,user_id uuid,active boolean);
+      CREATE TABLE world_player_icon(player_id uuid,image text);`);
     await setupStories(db);
     const edit = {
       operation: "edit" as const,
@@ -395,8 +399,9 @@ test("投稿状況は期間内に公開された公開中の話から数え、�
       id(),
     ];
     await setupStories(db);
-    await db.query(`CREATE TABLE world_access(construction_id uuid,subject_id uuid,role text,actor_id uuid);
-      CREATE TABLE world_subject(id uuid,user_id uuid,active boolean);`);
+    await db.query(`CREATE TABLE world_access(construction_id uuid,subject_id uuid,role text,actor_id uuid,id uuid DEFAULT gen_random_uuid());
+      CREATE TABLE world_subject(id uuid,user_id uuid,active boolean);
+      CREATE TABLE world_player_icon(player_id uuid,image text);`);
     for (const user of [first, second, outsider])
       await db.query("INSERT INTO world_subject VALUES($1,$1,true)", [user]);
     for (const [construction, user] of [
@@ -487,6 +492,91 @@ test("投稿状況は期間内に公開された公開中の話から数え、�
   }
 });
 
+test("作品一覧に、投稿者の人物アイコンと画像のある最新の話の縮小画像を出す", async () => {
+  const isolated = isolatedDatabases();
+  await isolated.setup();
+  try {
+    const db = isolated.databases.postgres;
+    const stories = new Stories(db);
+    const id = () => randomUUID() as string;
+    const [world, author, access, open, plain] = [id(), id(), id(), id(), id()];
+    await setupStories(db);
+    await db.query(`CREATE TABLE world_construction(id uuid,public_title text);
+      CREATE TABLE world_access(construction_id uuid,subject_id uuid,role text,actor_id uuid,id uuid DEFAULT gen_random_uuid());
+      CREATE TABLE world_subject(id uuid,user_id uuid,active boolean);
+      CREATE TABLE world_player_icon(player_id uuid,image text);`);
+    await db.query("INSERT INTO world_construction VALUES($1,'村')", [world]);
+    await db.query("INSERT INTO world_subject VALUES($1,$1,true)", [author]);
+    await db.query("INSERT INTO world_access VALUES($1,$2,'player',$3,$4)", [
+      world,
+      author,
+      id(),
+      access,
+    ]);
+    const picture = (width: number) =>
+      sharp({
+        create: { width, height: 600, channels: 3, background: "#456" },
+      })
+        .png()
+        .toBuffer()
+        .then((bytes) => bytes.toString("base64"));
+    const post = (input: Record<string, unknown>) =>
+      stories.post(author, world, {
+        requestId: id(),
+        body: "本文",
+        ...input,
+      } as Parameters<Stories["post"]>[2]);
+    await post({ requestId: open, title: "旅", author: "船主", public: true });
+    await post({ storyId: open, image: await picture(1200) });
+    await post({ storyId: open, image: await picture(800) });
+    await post({ storyId: open });
+    await post({ requestId: plain, title: "無地", author: "船主" });
+    const flags = async (user: string | null) =>
+      (await stories.list(user, {})).items.map(({ id, hasImage, hasIcon }) => ({
+        id,
+        hasImage,
+        hasIcon,
+      }));
+    expect(await flags(author)).toEqual([
+      { id: plain, hasImage: false, hasIcon: false },
+      { id: open, hasImage: true, hasIcon: false },
+    ]);
+
+    const cover = async () => {
+      const { format, width, height } = await sharp(
+        await stories.thumbnail(null, open, "cover"),
+      ).metadata();
+      return [format, width, height];
+    };
+    expect(await cover()).toEqual(["webp", 320, 240]);
+    await post({ operation: "delete", storyId: open, episode: 3 });
+    expect(await cover()).toEqual(["webp", 320, 160]);
+
+    const icon = await sharp({
+      create: { width: 8, height: 8, channels: 3, background: "#123" },
+    })
+      .webp()
+      .toBuffer();
+    await db.query("INSERT INTO world_player_icon VALUES($1,$2)", [
+      access,
+      `data:image/webp;base64,${icon.toString("base64")}`,
+    ]);
+    expect(await flags(null)).toEqual([
+      { id: open, hasImage: true, hasIcon: true },
+    ]);
+    expect(await stories.thumbnail(null, open, "author")).toEqual(icon);
+    for (const [user, story, kind] of [
+      [null, plain, "author"],
+      [author, plain, "cover"],
+    ] as const)
+      await expect(stories.thumbnail(user, story, kind)).rejects.toMatchObject({
+        code: "STORY_NOT_FOUND",
+      });
+  } finally {
+    await isolated.close();
+  }
+});
+
 test("一般公開にした作品だけを、ログインしていない閲覧者と世界の外のアカウントが読める", async () => {
   const isolated = isolatedDatabases();
   await isolated.setup();
@@ -503,8 +593,9 @@ test("一般公開にした作品だけを、ログインしていない閲覧�
     ];
     await setupStories(db);
     await db.query(`CREATE TABLE world_construction(id uuid,public_title text);
-      CREATE TABLE world_access(construction_id uuid,subject_id uuid,role text,actor_id uuid);
-      CREATE TABLE world_subject(id uuid,user_id uuid,active boolean);`);
+      CREATE TABLE world_access(construction_id uuid,subject_id uuid,role text,actor_id uuid,id uuid DEFAULT gen_random_uuid());
+      CREATE TABLE world_subject(id uuid,user_id uuid,active boolean);
+      CREATE TABLE world_player_icon(player_id uuid,image text);`);
     await db.query("INSERT INTO world_construction VALUES($1,'村')", [world]);
     for (const user of [author, outsider])
       await db.query("INSERT INTO world_subject VALUES($1,$1,true)", [user]);

@@ -154,6 +154,8 @@ export const StoryList = z.object({
     Story.extend({
       updatedAt: z.iso.datetime().optional(),
       latestEpisode: episodeNumber.optional(),
+      hasImage: z.boolean().optional(),
+      hasIcon: z.boolean().optional(),
     }),
   ),
   next: z.uuid().nullable(),
