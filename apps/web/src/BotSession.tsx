@@ -1,6 +1,7 @@
 import { memo, useState, useRef } from "react";
 import { Check, Copy, Inbox, PenLine } from "lucide-react";
 import { z } from "zod";
+import { keepPreviousData } from "@tanstack/react-query";
 import {
   ItemOutcome,
   PlayerPlayCommand,
@@ -97,6 +98,7 @@ const View = z.object({
   unreadNotices: z.number().optional(),
   commentUsed: z.boolean().optional(),
   result: z.unknown().optional(),
+  before: z.string().nullish(),
   members: z
     .array(z.object({ actorId: z.string(), sceneId: z.string() }))
     .default([]),
@@ -424,7 +426,8 @@ export function BotSession({
 }) {
   const [text, setText] = useState(""),
     [passTo, setPassTo] = useState(""),
-    [searchResult, setSearchResult] = useState<unknown>();
+    [searchResult, setSearchResult] = useState<unknown>(),
+    [before, setBefore] = useState<string>();
   const history = useRef<HistoryHandle>(null);
   const editorRequest = useRef<string>(null);
   const [pending, save] = usePending(
@@ -441,10 +444,15 @@ export function BotSession({
           view: "screen",
           ...(actorId ? { actorId } : {}),
           ...(sceneId ? { sceneId } : {}),
+          ...(before ? { before } : {}),
         },
       },
     },
-    { refetchInterval: 1000, select: parseView },
+    {
+      refetchInterval: 1000,
+      select: parseView,
+      placeholderData: keepPreviousData,
+    },
   );
   const mutation = $api.useMutation("post", "/api/worlds/{id}/session"),
     view = query.data;
@@ -481,7 +489,9 @@ export function BotSession({
         (body.command === "say" || body.command === "comment")
       )
         setText((current) => (current === body.text ? "" : current));
-      await query.refetch();
+      // 前の記録を見ていても、操作の結果が載る最新の記録へ戻す。
+      if (before) setBefore(undefined);
+      else await query.refetch();
       history.current?.updated();
       return true;
     } catch (error) {
@@ -1061,6 +1071,7 @@ export function BotSession({
         )}
       </div>
       <PlayLog
+        key={before ?? "latest"}
         toolbar={
           <>
             <h1>
@@ -1082,15 +1093,37 @@ export function BotSession({
           </>
         }
         footer={
-          archive && (
-            <Link
-              to="/worlds/$id/play"
-              params={{ id }}
-              search={{ actorId: view.viewerId }}
-              className="text-link"
-            >
-              現在のセッションを開く
-            </Link>
+          (archive || view.before || before) && (
+            <div className="flex flex-wrap items-center gap-3">
+              {view.before && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setBefore(view.before!)}
+                >
+                  前の記録を表示
+                </Button>
+              )}
+              {before && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setBefore(undefined)}
+                >
+                  最新の記録へ戻る
+                </Button>
+              )}
+              {archive && (
+                <Link
+                  to="/worlds/$id/play"
+                  params={{ id }}
+                  search={{ actorId: view.viewerId }}
+                  className="text-link"
+                >
+                  現在のセッションを開く
+                </Link>
+              )}
+            </div>
           )
         }
       >
@@ -1113,7 +1146,7 @@ export function BotSession({
         {(!query.error || view.entries.length > 0) && (
           <PlayLogRows
             entries={view.entries}
-            liveScene={archive ? undefined : view.sceneId}
+            liveScene={archive || before ? undefined : view.sceneId}
             timestamp={(row) => row.recordedAt ?? row.payload.transition?.at}
           >
             {(row) => <LogRow row={row} characters={view.characters} />}

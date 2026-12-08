@@ -716,6 +716,7 @@ export class WorldAccess {
     connectionId?: string,
     after?: string,
     screen = false,
+    before?: string,
   ) {
     const viewerId = await this.botStatusActor(
       subject,
@@ -734,6 +735,7 @@ export class WorldAccess {
           sceneId,
           connectionId,
           after,
+          before,
         );
       } catch (error) {
         if (!screen || !(error instanceof WorldConflict) || attempt >= 3)
@@ -915,6 +917,7 @@ export class WorldAccess {
     sceneId?: string,
     connectionId?: string,
     after?: string,
+    before?: string,
   ) {
     const status = await this.botPlay.status(id, viewerId, this.pool, screen);
     const history = await this.botPlay.history(
@@ -924,6 +927,8 @@ export class WorldAccess {
       this.pool,
       after,
       screen,
+      undefined,
+      screen && after === undefined ? { before } : undefined,
     );
     await this.#explainDice(
       id,

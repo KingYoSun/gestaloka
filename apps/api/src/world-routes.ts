@@ -792,13 +792,14 @@ export async function worldRoutes(
         querystring: SceneViewQuery.extend({
           view: z.enum(["wait", "joins", "screen"]).optional(),
           after: chatCursor.optional(),
+          before: chatCursor.optional(),
         }),
         response: { 200: PlayResponse, ...errors },
       },
     },
     async (request) => {
       const user = await subject(request);
-      const { actorId, sceneId, view, after } = request.query;
+      const { actorId, sceneId, view, after, before } = request.query;
       const connection = deviceIds.get(request);
       if (view === "wait" || view === "joins") {
         if (sceneId)
@@ -824,6 +825,7 @@ export async function worldRoutes(
         connection,
         after,
         view === "screen",
+        before,
       );
     },
   );
