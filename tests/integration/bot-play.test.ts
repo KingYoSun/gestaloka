@@ -21490,8 +21490,9 @@ test("1回の対抗で複数の相手と同じ相手への複数回を一度に�
   // 同じ相手に2回働きかけても、残る状態は相手ごとに1件。
   expect(await judged(f.actors[1]!)).toBe(1);
   expect(await judged(f.actors[2]!)).toBe(2);
-  expect(result.action.message).toContain("人物1：");
-  expect(result.action.message).toContain("人物2：");
+  const { message } = result.action as { message: string };
+  expect(message).toContain("人物1：");
+  expect(message).toContain("人物2：");
   // 次の手番は、名指しした順で最初の相手に回る。
   expect((await f.status(0)).actorId).toBe(f.actors[1]);
   await giveTurn(f, 0);
