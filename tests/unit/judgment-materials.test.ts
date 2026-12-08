@@ -651,6 +651,11 @@ test("明示した根拠とJevの重要資料を保護し、修正量だけに�
     text: "細い隙間に指が届く。",
   };
   const legacy = { id: "old-skill", text: "遠見：離れた場所の形を見る。" };
+  // 名前欄が空で「名前。説明」と書いた技能も、本文先頭の呼称で照合する。
+  const sentence = {
+    id: "sentence-skill",
+    text: "結び解き。固い結び目を解く。",
+  };
   const identified = {
     id: "4465db6b-1fcd-448c-8849-e24e19cc16e9",
     text: "装飾を見つける。",
@@ -682,15 +687,23 @@ test("明示した根拠とJevの重要資料を保護し、修正量だけに�
     node: { id: "old-state", text: "机に向かっている。" },
   };
   const materials = [
-    material("actor", [named, legacy, identified, short, vital, modifier], {
-      states: [oldRestriction, editable],
-      items: [optionalItem],
-    }),
+    material(
+      "actor",
+      [named, legacy, sentence, identified, short, vital, modifier],
+      {
+        states: [oldRestriction, editable],
+        items: [optionalItem],
+      },
+    ),
   ];
   const wanted = [
-    material("actor", [named, legacy, identified, short, vital, modifier], {
-      states: [oldRestriction, editable],
-    }),
+    material(
+      "actor",
+      [named, legacy, sentence, identified, short, vital, modifier],
+      {
+        states: [oldRestriction, editable],
+      },
+    ),
   ];
   const reviewed = new Set<string>();
   const decide = vi.fn(
@@ -712,7 +725,7 @@ test("明示した根拠とJevの重要資料を保護し、修正量だけに�
       requiredIds: new Set(["edit-me"]),
       requests: [
         {
-          text: `暗夜の指先と遠見を使う ${identified.id} ${shortId}`,
+          text: `暗夜の指先と遠見と結び解きを使う ${identified.id} ${shortId}`,
           subjects: ["actor"],
         },
       ],
@@ -996,7 +1009,8 @@ test("回答が不足した案には予算内の元資料を使い、元資料�
   const args = {
     materials,
     requiredIds: new Set<string>(),
-    requests: [{ text: "糸を巻く" }],
+    // 技能の呼称（本文の先頭の文）とは一致させず、選別を通す。
+    requests: [{ text: "糸を扱う" }],
     decide: async () => ({ r0c1a: 0.8 }),
     directLimit: 0,
   };
