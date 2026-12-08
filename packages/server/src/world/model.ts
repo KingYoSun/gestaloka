@@ -19,6 +19,9 @@ export const isPlaceSeriesMembership = (edge: WorldEdge) =>
   edge.role === "content" &&
   edge.text === "place-series";
 
+// 名前欄が空の技能を申請文の呼称と照合するための見出し。本文先頭の「名前：」「名前。」か、40字以下の本文全体。
+export const skillHeading = (text = "") =>
+  /^([^：:。\n]{2,40})(?:[：:。]|$)/u.exec(text);
 export const respawnHome = "respawn-home";
 export const actionExperience = "action-experience";
 export const isRespawnHome = (edge: WorldEdge) =>

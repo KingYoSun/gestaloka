@@ -11,7 +11,6 @@ import { conditionAnchors, instantPlaceEdge } from "../world/conditions.js";
 import {
   classifyNpcHistory,
   compactNpcTurnInput,
-  stringifyNpcInput,
   type NpcMemory,
   repeatedRefusal,
 } from "./npc-history.js";
@@ -1783,11 +1782,17 @@ type SavedDice = Omit<
     | undefined;
 };
 
-function publicDice(setting: SavedDice): SavedDice {
+// ファンブルの状態の内容は、ファンブルが起きたときだけ返す。起きなければ上限だけを残す。
+function publicDice(
+  setting: SavedDice,
+  fumble?: { success: boolean },
+): SavedDice {
   const shared = { ...setting };
   delete shared.thresholdBasis;
   if (setting.fumble) {
-    shared.fumble = { ...setting.fumble };
+    shared.fumble = fumble?.success
+      ? { ...setting.fumble }
+      : ({ through: setting.fumble.through } as typeof setting.fumble);
     delete shared.fumble.thresholdBasis;
   }
   return shared;
@@ -4554,7 +4559,7 @@ export class BotPlay {
               role: "user",
               [stablePrefix]:
                 contactOffset < 0 ? fixedText.length - 1 : contactOffset,
-              content: stringifyNpcInput({
+              content: JSON.stringify({
                 ...fixed,
                 premise: (await this.construction.get(npc.world_id))
                   .initial_prompt,
@@ -5935,7 +5940,7 @@ export class BotPlay {
                 },
                 {
                   role: "user",
-                  content: stringifyNpcInput({
+                  content: JSON.stringify({
                     npc: {
                       ...npc,
                       id: actor,
@@ -6164,7 +6169,7 @@ export class BotPlay {
         },
         {
           role: "user",
-          content: stringifyNpcInput({
+          content: JSON.stringify({
             npc: {
               ...npc,
               offers: undefined,
@@ -12400,7 +12405,13 @@ ${input.text}`
     const publicRolls = (rolls: Result[]) =>
       rolls.map((roll) => {
         if (!("setting" in roll) || !roll.setting) return roll;
-        const result = { ...roll, setting: publicDice(roll.setting) };
+        const result = {
+          ...roll,
+          setting: publicDice(
+            roll.setting,
+            "fumble" in roll ? roll.fumble : undefined,
+          ),
+        };
         if ("learningFactors" in result) delete result.learningFactors;
         if ("diceFactors" in result) delete result.diceFactors;
         return result;
@@ -14326,7 +14337,7 @@ ${input.text}`
       basis.push(
         `${heading}成功上限 ${die.setting.successThrough} の根拠：${contest?.basis ?? creation?.setting.thresholdBasis ?? unrecorded}`,
       );
-      if (die.fumble && die.setting.fumble)
+      if (die.fumble?.success && die.setting.fumble)
         basis.push(
           `${heading}ファンブル上限 ${die.setting.fumble.through} の根拠：${contest?.fumble_basis ?? creation?.setting.fumble?.thresholdBasis ?? unrecorded}`,
         );
@@ -14337,7 +14348,7 @@ ${input.text}`
       messages.push(
         ...factorMessages(label, factors, die.roll, die.setting.successThrough),
       );
-      if (die.fumble && die.setting.fumble)
+      if (die.fumble?.success && die.setting.fumble)
         messages.push(
           ...factorMessages(
             label,
@@ -19437,7 +19448,7 @@ ${input.text}`
           rejectAdjudication();
       }
       await db.query("COMMIT");
-      return { ...die, setting: publicDice(die.setting) };
+      return { ...die, setting: publicDice(die.setting, die.fumble) };
     } catch (error) {
       await db.query("ROLLBACK");
       throw error;
