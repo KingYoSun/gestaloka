@@ -8,7 +8,7 @@ import { defineSchema } from "../schema.js";
 export const NANO_USD = 1_000_000_000;
 export class BudgetUnavailable extends Error {}
 export class ModelCallInProgress extends BudgetUnavailable {}
-export class LocalNpcUnavailable extends Error {}
+export class PrimaryModelUnavailable extends Error {}
 export class UncertainResponse extends Error {
   constructor(
     readonly diagnostic: unknown,
@@ -195,8 +195,11 @@ export class BudgetLedger {
         }
         const saved = prior.rows[0].response;
         if ("error" in saved) {
-          if (saved.rejection === "local-npc-unavailable")
-            throw new LocalNpcUnavailable(saved.error);
+          if (
+            saved.rejection === "local-npc-unavailable" ||
+            saved.rejection === "primary-model-unavailable"
+          )
+            throw new PrimaryModelUnavailable(saved.error);
           throw new Error(saved.error);
         }
         await client.query("COMMIT");

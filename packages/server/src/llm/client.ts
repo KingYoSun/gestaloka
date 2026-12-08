@@ -7,7 +7,7 @@ import type pg from "pg";
 import { z } from "zod";
 import {
   BudgetLedger,
-  LocalNpcUnavailable,
+  PrimaryModelUnavailable,
   NANO_USD,
   UncertainResponse,
   ResponseFormatError,
@@ -863,10 +863,21 @@ export class LlmClient {
     // 出現個体の行動選択（world-instant-npc）は下位モデルのままにする。
     // 専用モデルは、接続先があればローカルのサーバー、なければモデル名から決まるAPIへ送る。
     const env = this.#baseEnvironment;
+    const npcPrimary =
+      (role === "world-server-npc" && env.LLM_NPC_PRIMARY_MODEL) || undefined;
     const npcModel =
-      (role === "world-server-npc" && env.LLM_NPC_MODEL) || undefined;
-    const localNpc = !!npcModel && !!env.LLM_NPC_BASE_URL;
-    const fallbackModel = npcModel ? env.LLM_NPC_FALLBACK_MODEL : undefined;
+      npcPrimary ||
+      (role === "world-server-npc" && env.LLM_NPC_MODEL) ||
+      undefined;
+    const creationModel =
+      (role === "world-creation-dice" && env.LLM_CREATION_DICE_MODEL) ||
+      undefined;
+    const localNpc = !npcPrimary && !!npcModel && !!env.LLM_NPC_BASE_URL;
+    const fallbackModel = npcPrimary
+      ? env.LLM_NPC_MODEL
+      : npcModel
+        ? env.LLM_NPC_FALLBACK_MODEL
+        : undefined;
     // 順番待ちが上限を超えた判断は、専用モデルを待たずに切り替え先へ送る。
     const maxWait = Number(env.LLM_NPC_MAX_WAIT_SECONDS);
     let usingFallback =
@@ -908,21 +919,29 @@ export class LlmClient {
             ? await this.ledger.savedInput(call)
             : undefined;
         // A repair written by an older worker retains its exact saved request.
-        const generate = (fallback?: string) =>
+        const generate = (fallback = false) =>
           this.#complete(
-            fallback ? derivedId(`${call}:npc-fallback`) : call,
+            fallback
+              ? derivedId(
+                  `${call}:${creationModel ? "creation" : "npc"}-fallback`,
+                )
+              : call,
             role,
             input,
             diceAssembly ? "dice" : upper ? "resolution" : target,
             diceAssembly ? "dice" : upper ? "resolution" : effortTarget,
             diceAssembly,
             localNpc && !fallback,
-            fallback ?? (localNpc ? undefined : npcModel),
+            fallback
+              ? fallbackModel
+              : localNpc
+                ? undefined
+                : (npcModel ?? creationModel),
           );
         let response: SavedCompletion;
         try {
           response = usingFallback
-            ? await generate(fallbackModel)
+            ? await generate(true)
             : frozen
               ? (await this.ledger.reserve(
                   call,
@@ -932,10 +951,13 @@ export class LlmClient {
                 ))!
               : await generate();
         } catch (error) {
-          if (!fallbackModel || !(error instanceof LocalNpcUnavailable))
+          if (
+            (!fallbackModel && !creationModel && !npcPrimary) ||
+            !(error instanceof PrimaryModelUnavailable)
+          )
             throw error;
           usingFallback = true;
-          response = await generate(fallbackModel);
+          response = await generate(true);
         }
         if (response.formatError)
           throw new ResponseFormatError(
@@ -1028,7 +1050,7 @@ export class LlmClient {
     effortTarget: LlmTarget = target,
     diceAssembly?: DiceAssembly,
     localNpc = false,
-    fallbackModel?: string,
+    modelOverride?: string,
   ): Promise<SavedCompletion> {
     z.uuid().parse(id);
     const cachedInput = await this.ledger.savedInput(id);
@@ -1058,14 +1080,28 @@ export class LlmClient {
     }
     const env = this.#baseEnvironment;
     const vertex =
-      role === "world-server-npc" && !localNpc && fallbackModel === museEmber
+      role === "world-server-npc" && !localNpc && modelOverride === museEmber
         ? this.#vertexMuse
         : undefined;
-    // 専用モデルの失敗は、ローカルでもAPIでも切り替え先へ回す。
-    const canFailOver =
+    const creationPrimary =
+      role === "world-creation-dice" &&
+      !!modelOverride &&
+      modelOverride === env.LLM_CREATION_DICE_MODEL;
+    const npcPrimary =
       role === "world-server-npc" &&
-      !!env.LLM_NPC_FALLBACK_MODEL &&
-      (localNpc || fallbackModel === env.LLM_NPC_MODEL);
+      !!modelOverride &&
+      modelOverride === env.LLM_NPC_PRIMARY_MODEL;
+    // 専用モデルへの接続失敗は、同じ判断を切り替え先へ送る。
+    const canFailOver =
+      creationPrimary ||
+      npcPrimary ||
+      (role === "world-server-npc" &&
+        !env.LLM_NPC_PRIMARY_MODEL &&
+        !!env.LLM_NPC_FALLBACK_MODEL &&
+        (localNpc || modelOverride === env.LLM_NPC_MODEL));
+    const primaryLabel = creationPrimary
+      ? "生成判定のモデル"
+      : "NPCの判断モデル";
     const npcModel = localNpc
       ? z.string().min(1).parse(env.LLM_NPC_MODEL)
       : undefined;
@@ -1104,14 +1140,21 @@ export class LlmClient {
               api: "responses" as const,
               pricingDate: "2026-12-06",
             }
-          : fallbackModel
-            ? // 切り替え先は、モデル名から決まるプロバイダーへ直接送る。
-              // 推論も出力上限に含まれるので、本文が途中で切れない上限にする。
+          : modelOverride
+            ? // 専用モデルはモデル名から決まるプロバイダーへ直接送る。
               settings({
-                LLM_MODEL: fallbackModel,
-                [`${providerFor(fallbackModel).toUpperCase()}_API_KEY`]:
-                  await this.apiKey(providerFor(fallbackModel)),
-                LLM_MAX_OUTPUT_TOKENS: "8192",
+                LLM_MODEL: modelOverride,
+                [`${providerFor(modelOverride).toUpperCase()}_API_KEY`]:
+                  await this.apiKey(providerFor(modelOverride)),
+                ...(creationPrimary
+                  ? {
+                      LLM_REASONING_EFFORT:
+                        env.LLM_DICE_REASONING_EFFORT || "max",
+                      LLM_MAX_OUTPUT_TOKENS: String(
+                        this.settingsFor(target, diceAssembly?.model).maxOutput,
+                      ),
+                    }
+                  : { LLM_MAX_OUTPUT_TOKENS: "8192" }),
               })
             : this.settingsFor(target, diceAssembly?.model),
       model = selected.model,
@@ -1130,8 +1173,9 @@ export class LlmClient {
           : selected.effort
         : role === "initial-generation"
           ? selected.initialEffort
-          : // 担当NPCの判断は、ローカルのサーバー以外ではどのモデルでも同じ指定の推論量を使う。
+          : // 担当NPCの従来経路は、設定済みの推論量で送る。
             role === "world-server-npc" &&
+              !npcPrimary &&
               !npcModel &&
               env.LLM_NPC_REASONING_EFFORT
             ? env.LLM_NPC_REASONING_EFFORT
@@ -1500,8 +1544,8 @@ export class LlmClient {
               signal: deadline.signal,
             }).catch((error: unknown) => {
               if (canFailOver)
-                throw new LocalNpcUnavailable(
-                  "NPCの判断モデルへの接続に失敗しました",
+                throw new PrimaryModelUnavailable(
+                  `${primaryLabel}への接続に失敗しました`,
                   { cause: error },
                 );
               throw error;
@@ -1536,10 +1580,10 @@ export class LlmClient {
               }
               if (canFailOver || contextRejection) {
                 await response.body?.cancel().catch(() => {});
-                throw new LocalNpcUnavailable(
+                throw new PrimaryModelUnavailable(
                   contextRejection
                     ? "NPCの判断モデルの入力がコンテキスト上限を超えました"
-                    : `NPCの判断モデルがHTTP ${response.status}を返しました`,
+                    : `${primaryLabel}がHTTP ${response.status}を返しました`,
                 );
               }
               const rejection = await this.ledger.reject(
@@ -1603,8 +1647,8 @@ export class LlmClient {
             ).catch((error: unknown) => {
               if (error instanceof ResponseFormatError) throw error;
               if (canFailOver)
-                throw new LocalNpcUnavailable(
-                  "NPCの判断モデルの応答を受信できませんでした",
+                throw new PrimaryModelUnavailable(
+                  `${primaryLabel}の応答を受信できませんでした`,
                   { cause: error },
                 );
               if (error instanceof Error && error.message.includes("予約枠"))
@@ -1774,13 +1818,15 @@ export class LlmClient {
             );
             return completion;
           } catch (error) {
-            if (error instanceof LocalNpcUnavailable) {
+            if (error instanceof PrimaryModelUnavailable) {
               await this.ledger.settle(
                 id,
                 0,
                 {
                   error: error.message,
-                  rejection: "local-npc-unavailable",
+                  rejection: creationPrimary
+                    ? "primary-model-unavailable"
+                    : "local-npc-unavailable",
                   ...(contextRejection && {
                     httpStatus: contextRejection.httpStatus,
                     diagnostic: contextRejection,

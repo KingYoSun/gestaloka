@@ -31857,7 +31857,8 @@
                                   "gemini",
                                   "openai",
                                   "anthropic",
-                                  "openrouter"
+                                  "openrouter",
+                                  "meta"
                                 ]
                               },
                               "model": {
@@ -32031,7 +32032,8 @@
                                       "gemini",
                                       "openai",
                                       "anthropic",
-                                      "openrouter"
+                                      "openrouter",
+                                      "meta"
                                     ]
                                   },
                                   "model": {
@@ -32150,7 +32152,8 @@
                                       "gemini",
                                       "openai",
                                       "anthropic",
-                                      "openrouter"
+                                      "openrouter",
+                                      "meta"
                                     ]
                                   },
                                   "model": {
@@ -32308,7 +32311,8 @@
                               "gemini",
                               "openai",
                               "anthropic",
-                              "openrouter"
+                              "openrouter",
+                              "meta"
                             ]
                           },
                           "value": {
@@ -33967,7 +33971,7 @@
                           },
                           "name": {
                             "type": "string",
-                            "pattern": "^(deepseek|gemini|openai|anthropic|openrouter):.+$"
+                            "pattern": "^(deepseek|gemini|openai|anthropic|openrouter|meta):.+$"
                           }
                         },
                         "required": [
@@ -33987,7 +33991,7 @@
                           },
                           "name": {
                             "type": "string",
-                            "pattern": "^(deepseek|gemini|openai|anthropic|openrouter):.+$"
+                            "pattern": "^(deepseek|gemini|openai|anthropic|openrouter|meta):.+$"
                           },
                           "limits": {
                             "nullable": true,

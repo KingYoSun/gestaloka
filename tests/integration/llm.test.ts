@@ -1345,6 +1345,145 @@ test.each([false, true])(
   },
 );
 
+test.each([
+  ["world-server-npc", "low", "claude-haiku-5-5"],
+  ["world-creation-dice", "medium", "gpt-6.1-terra"],
+] as const)(
+  "Meta直結の%sは推論量%sで呼び、HTTP 429なら%sへ一度切り替える",
+  async (role, effort, fallback) => {
+    const config = {
+      ...environment(),
+      LLM_CREATION_DICE_MODEL: "muse-ember-1.1",
+      LLM_DICE_MODEL: "gpt-6.1-terra",
+      LLM_RESOLUTION_MODEL: "gpt-6.1-terra",
+      LLM_DICE_REASONING_EFFORT: "medium",
+      LLM_NPC_PRIMARY_MODEL: "muse-ember-1.1",
+      LLM_NPC_MODEL: "claude-haiku-5-5",
+      LLM_NPC_REASONING_EFFORT: "medium",
+      LLM_NPC_FALLBACK_MODEL: "meta/muse-ember",
+      LLM_NPC_OPENROUTER_VERTEX_ONLY: "true",
+      META_API_KEY: "meta-fixture",
+      OPENAI_API_KEY: "openai-fixture",
+      ANTHROPIC_API_KEY: "anthropic-fixture",
+    };
+    let unavailable = false;
+    const requested: string[] = [];
+    const transport = vi.fn<typeof fetch>(async (url, init) => {
+      const endpoint = String(url);
+      const headers = new Headers(init?.headers);
+      const body = JSON.parse(String(init?.body));
+      if (endpoint.endsWith("/count_tokens"))
+        return Response.json({ input_tokens: 10 });
+      if (endpoint.endsWith("/input_tokens"))
+        return Response.json({ input_tokens: 10 });
+      requested.push(body.model);
+      if (endpoint === "https://api.meta.ai/v1/chat/completions") {
+        expect(headers.get("authorization")).toBe("Bearer meta-fixture");
+        expect(body.reasoning_effort).toBe(effort);
+        if (unavailable) return new Response(null, { status: 429 });
+        return Response.json({
+          id: randomUUID(),
+          model: body.model,
+          choices: [
+            { finish_reason: "stop", message: { content: '{"ok":true}' } },
+          ],
+          usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
+        });
+      }
+      expect(body.model).toBe(fallback);
+      if (role === "world-server-npc") {
+        expect(endpoint).toBe("https://api.anthropic.com/v1/messages");
+        expect(headers.get("x-api-key")).toBe("anthropic-fixture");
+        expect(body.output_config.effort).toBe("medium");
+        const events = [
+          {
+            type: "message_start",
+            message: {
+              id: "msg",
+              model: body.model,
+              content: [],
+              stop_reason: null,
+              usage: { input_tokens: 10, output_tokens: 1 },
+            },
+          },
+          {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "text", text: "" },
+          },
+          {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text: '{"ok":true}' },
+          },
+          { type: "content_block_stop", index: 0 },
+          {
+            type: "message_delta",
+            delta: { stop_reason: "end_turn" },
+            usage: { output_tokens: 3 },
+          },
+          { type: "message_stop" },
+        ];
+        return new Response(
+          events
+            .map(
+              (event) =>
+                `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`,
+            )
+            .join(""),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      }
+      expect(endpoint).toBe("https://api.openai.com/v1/responses");
+      expect(headers.get("authorization")).toBe("Bearer openai-fixture");
+      expect(body.reasoning.effort).toBe("medium");
+      return Response.json({
+        id: randomUUID(),
+        model: body.model,
+        status: "completed",
+        output: [
+          {
+            type: "message",
+            content: [{ type: "output_text", text: '{"ok":true}' }],
+          },
+        ],
+        usage: { input_tokens: 10, output_tokens: 3 },
+      });
+    });
+    const client = createCountedClient(databases.postgres, config, transport);
+    await client.ledger.setup();
+    const run = (id: string) =>
+      client.complete(
+        id,
+        role,
+        [
+          { role: "system", content: "JSONで答える" },
+          { role: "user", content: '{"text":"木片を加工する"}' },
+        ],
+        role === "world-creation-dice" ? "resolution" : "default",
+      );
+    expect((await run(randomUUID())).model).toBe("muse-ember-1.1");
+    unavailable = true;
+    const id = randomUUID();
+    const reply = await run(id);
+    expect(reply.model).toBe(fallback);
+    expect(await run(id)).toEqual(reply);
+    expect(requested).toEqual(["muse-ember-1.1", "muse-ember-1.1", fallback]);
+    if (role === "world-creation-dice") {
+      await client.complete(
+        randomUUID(),
+        "world-explore-dice",
+        [
+          { role: "system", content: "JSONで答える" },
+          { role: "user", content: '{"text":"地形を調べる"}' },
+        ],
+        "dice",
+      );
+      expect(requested.at(-1)).toBe("gpt-6.1-terra");
+    }
+  },
+);
+
 test("担当NPCの順番待ちが上限を超えた判断は、専用モデルを待たずに切り替え先へ送る", async () => {
   const config = {
     ...environment(),

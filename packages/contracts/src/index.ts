@@ -856,13 +856,14 @@ export const ModelLimit = z
   .refine((value) => Object.keys(value).length > 0);
 export const ModelLimitName = z
   .string()
-  .regex(/^(deepseek|gemini|openai|anthropic|openrouter):.+$/);
+  .regex(/^(deepseek|gemini|openai|anthropic|openrouter|meta):.+$/);
 export const ModelProvider = z.enum([
   "deepseek",
   "gemini",
   "openai",
   "anthropic",
   "openrouter",
+  "meta",
 ]);
 export const ModelSetting = z
   .object({
