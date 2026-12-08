@@ -355,6 +355,11 @@ export function npcOperations(
     storages: { id: string; label: string }[];
     places: { id: string; label: string }[];
   },
+  // 本人が立てたか本人を対象にした予約のうち、行動の回数が残っている要件（ADR-144）。
+  growth?: {
+    actorId: string;
+    open: { reservationId: string; requirement: number; label: string }[];
+  },
   // 同席者がいないか、相手がこの場にいない用件の手番。reach は、この場にいなくても届けられる用件の相手（ADR-154）。
   errand?: { reach: string[] },
 ) {
@@ -978,6 +983,94 @@ ${orderStatus(row)}`,
           action: { command: "observe", ...v, dependencies: [] },
           endOnSuccess: false,
         }),
+      );
+    if (growth && peers.length)
+      add(
+        "start_growth",
+        "教える、鍛える、手当てを続ける、習慣を重ねるなど、何度も行動を重ねてから身に付く技能や変わっていく状態を、後から成立する予約として記録する。口で引き受けるだけでは何も残らず、相手の技能も状態も変わらない。同席者を対象にすると、相手が承認したときに予約になる。予約できるかは判定で決まる。予約ができたら、continue_growthで行動を重ねる。",
+        z.object({
+          targetId: z
+            .enum([growth.actorId, ...peers])
+            .describe("技能が身に付く人物、状態が変わる人物のID。自分でもよい"),
+          kind: z
+            .enum(["skill", "state"])
+            .describe("身に付くのが技能ならskill、状態ならstate"),
+          text: message.describe("何をどう重ねていくか。結果は書かない。"),
+          result: message.describe(
+            "成立したときに身に付く技能、または残る状態の文",
+          ),
+          actionLabel: message.describe(
+            "重ねる行動の呼び名（例：素振り、看病、写本）",
+          ),
+          count: z.int().min(1).max(20).describe("成立までに重ねる回数"),
+        }),
+        ({ targetId, kind, text, result, actionLabel, count }) => {
+          const requirements = [
+            { label: actionLabel, count, by: "action" as const },
+          ];
+          return {
+            action: apply(
+              kind === "skill"
+                ? {
+                    type: "generate",
+                    requirements,
+                    plans: [
+                      {
+                        text,
+                        materials: [],
+                        operation: {
+                          type: "learn",
+                          person: targetId,
+                          text: result,
+                          basis: actionLabel,
+                        },
+                      },
+                    ],
+                  }
+                : {
+                    type: "state",
+                    targetId,
+                    text,
+                    description: result,
+                    requirements,
+                  },
+            ),
+            endOnSuccess: false,
+          };
+        },
+      );
+    if (growth?.open.length)
+      add(
+        "continue_growth",
+        `予約に向けた行動を1回行う。${growth.open
+          .map(({ label }, index) => `${index + 1}: ${label}。`)
+          .join(
+            "",
+          )}行動が判定に成功すると1回と数え、必要な回数に届くと予約が成立する。言葉で稽古や世話を約束するだけでは回数は進まない。`,
+        z.object({
+          growth: z
+            .int()
+            .min(1)
+            .max(growth.open.length)
+            .describe("進める予約の番号"),
+          text: message.describe("今回、実際に行う行動"),
+          trace: message.describe("行動のあと、自分に残る様子"),
+        }),
+        ({ growth: number, text, trace }) => {
+          const { reservationId, requirement } = growth.open[number - 1]!;
+          return {
+            action: {
+              ...apply({
+                type: "state",
+                targetId: growth.actorId,
+                text,
+                description: trace,
+              }),
+              advances: { reservationId, requirement },
+            },
+            endOnSuccess: false,
+          };
+        },
       );
     // 同席者がいなくても、未用意の注文があれば、その材料を先に用意できる。
     if (orders && (peers.length || unmade.length))

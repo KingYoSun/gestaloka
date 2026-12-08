@@ -47,7 +47,8 @@ type StoredTemplate = { data: Template; published: boolean; testers: string[] };
 type Requirement = {
   label: string;
   count: number;
-  usage: "consume" | "tool" | "stock";
+  // action は品ではなく、本人が結び付けた申請の成功で数える行動の回数（ADR-144）。
+  usage: "consume" | "tool" | "stock" | "action";
   itemId?: string;
 };
 // 予約の材料の要件と提供済みの数（ADR-144）。
@@ -1285,6 +1286,14 @@ export class Blueprints {
         reason: reason(
           "REQUIREMENT_REQUIRED",
           "requirements にある要件の番号を指定してください",
+        ),
+      };
+    if (requirement.usage === "action")
+      return {
+        maxCount: 0,
+        reason: reason(
+          "ACTION_REQUIREMENT",
+          "行動の回数で数える要件は品では満たせません。予約した本人が、apply に advances を付けた申請で数えます",
         ),
       };
     const remaining = requirement.count - requirement.provided;

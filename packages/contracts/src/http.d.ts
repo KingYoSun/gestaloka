@@ -3971,8 +3971,19 @@ export interface paths {
                                     consumeSkillIds?: string[];
                                 })[];
                             }[];
-                            /** @description 物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する */
+                            /** @description 物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って良い方を使う */
                             waitMinutes?: number;
+                            /** @description 成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる */
+                            when?: string;
+                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、本人が apply の advances で結び付けた申請の判定に成功するたびに1回と数える */
+                            requirements?: {
+                                label: string;
+                                count: number;
+                                /** @enum {string} */
+                                by?: "action";
+                            }[];
+                            /** @description waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
+                            premises?: string[];
                         } | {
                             /** @enum {string} */
                             type: "generate";
@@ -4033,6 +4044,11 @@ export interface paths {
                             }[];
                         } | {
                             /** @enum {string} */
+                            type: "attach";
+                            /** Format: uuid */
+                            itemId: string;
+                        } | {
+                            /** @enum {string} */
                             type: "detach";
                             /** Format: uuid */
                             stateId: string;
@@ -4068,16 +4084,24 @@ export interface paths {
                             commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
                             /** @enum {string} */
                             feature?: "vehicle";
-                            /** @description 物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する */
+                            /** @description 物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って良い方を使う */
                             waitMinutes?: number;
-                            when?: components["schemas"]["WorldConditionExpressionInput"];
-                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される */
+                            /** @description 成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる */
+                            when?: string;
+                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、本人が apply の advances で結び付けた申請の判定に成功するたびに1回と数える */
                             requirements?: {
                                 label: string;
                                 count: number;
+                                /** @enum {string} */
+                                by?: "action";
                             }[];
                             /** @description waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
                             premises?: string[];
+                            /**
+                             * @description 成立した状態を対象の人物のプロフィールの項目として記録する。waitMinutes・when・requirementsのどれかを付けた申請に指定する。他の人物を対象にすると、その人物が受領で承認したときに予約になる。stateIdにプロフィールの項目を指定した置き換えは、指定しなくてもプロフィールとして記録する。1人8件まで
+                             * @enum {boolean}
+                             */
+                            profile?: true;
                         } | {
                             /** @enum {string} */
                             type: "state";
@@ -4140,6 +4164,12 @@ export interface paths {
                                 basis: string;
                             };
                             stealth?: boolean;
+                        };
+                        /** @description この申請を、本人が立てた予約か本人を対象にした予約の、行動の回数で数える要件に結び付ける。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。ダイスの判定に成功すると1回と数え、必要な回数に届くと予約が成立する。ダイスで判定する1件の申請（状態、1案の製作・習得）に指定でき、waitMinutes・when・requirementsを付けた申請には指定できない */
+                        advances?: {
+                            /** Format: uuid */
+                            reservationId: string;
+                            requirement: number;
                         };
                         expectedSp: number;
                         dependencies: {
@@ -5348,8 +5378,19 @@ export interface paths {
                                     consumeSkillIds?: string[];
                                 })[];
                             }[];
-                            /** @description 物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する */
+                            /** @description 物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って良い方を使う */
                             waitMinutes?: number;
+                            /** @description 成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる */
+                            when?: string;
+                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、本人が apply の advances で結び付けた申請の判定に成功するたびに1回と数える */
+                            requirements?: {
+                                label: string;
+                                count: number;
+                                /** @enum {string} */
+                                by?: "action";
+                            }[];
+                            /** @description waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
+                            premises?: string[];
                         } | {
                             /** @enum {string} */
                             type: "generate";
@@ -5410,6 +5451,11 @@ export interface paths {
                             }[];
                         } | {
                             /** @enum {string} */
+                            type: "attach";
+                            /** Format: uuid */
+                            itemId: string;
+                        } | {
+                            /** @enum {string} */
                             type: "detach";
                             /** Format: uuid */
                             stateId: string;
@@ -5445,16 +5491,24 @@ export interface paths {
                             commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
                             /** @enum {string} */
                             feature?: "vehicle";
-                            /** @description 物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する */
+                            /** @description 物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って良い方を使う */
                             waitMinutes?: number;
-                            when?: components["schemas"]["WorldConditionExpressionInput"];
-                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される */
+                            /** @description 成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる */
+                            when?: string;
+                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、本人が apply の advances で結び付けた申請の判定に成功するたびに1回と数える */
                             requirements?: {
                                 label: string;
                                 count: number;
+                                /** @enum {string} */
+                                by?: "action";
                             }[];
                             /** @description waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
                             premises?: string[];
+                            /**
+                             * @description 成立した状態を対象の人物のプロフィールの項目として記録する。waitMinutes・when・requirementsのどれかを付けた申請に指定する。他の人物を対象にすると、その人物が受領で承認したときに予約になる。stateIdにプロフィールの項目を指定した置き換えは、指定しなくてもプロフィールとして記録する。1人8件まで
+                             * @enum {boolean}
+                             */
+                            profile?: true;
                         } | {
                             /** @enum {string} */
                             type: "state";
@@ -5517,6 +5571,12 @@ export interface paths {
                                 basis: string;
                             };
                             stealth?: boolean;
+                        };
+                        /** @description この申請を、本人が立てた予約か本人を対象にした予約の、行動の回数で数える要件に結び付ける。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。ダイスの判定に成功すると1回と数え、必要な回数に届くと予約が成立する。ダイスで判定する1件の申請（状態、1案の製作・習得）に指定でき、waitMinutes・when・requirementsを付けた申請には指定できない */
+                        advances?: {
+                            /** Format: uuid */
+                            reservationId: string;
+                            requirement: number;
                         };
                         expectedSp: number;
                         dependencies: {
@@ -13462,6 +13522,8 @@ export interface components {
         } | {
             any: components["schemas"]["WorldConditionExpressionInput"][];
         } | {
+            not: components["schemas"]["WorldConditionExpressionInput"];
+        } | {
             eq: ((string) | (string))[];
         } | {
             id?: string | "$effect";
@@ -13472,12 +13534,15 @@ export interface components {
             /** @enum {string|null} */
             role?: "content" | "about" | "use" | "skill" | "summary" | null;
             text?: string;
+            named?: string;
         };
         WorldConditionExpression: {
             all: components["schemas"]["WorldConditionExpression"][];
         } | {
             any: components["schemas"]["WorldConditionExpression"][];
         } | {
+            not: components["schemas"]["WorldConditionExpression"];
+        } | {
             eq: ((string) | (string))[];
         } | {
             id?: string | "$effect";
@@ -13488,6 +13553,7 @@ export interface components {
             /** @enum {string|null} */
             role?: "content" | "about" | "use" | "skill" | "summary" | null;
             text?: string;
+            named?: string;
         };
     };
     responses: never;

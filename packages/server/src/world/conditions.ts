@@ -13,6 +13,7 @@ export type ConditionReader = {
     role: WorldEdge["role"] | null,
     text: string | undefined,
     opposite: string | undefined,
+    named: string | undefined,
   ): Promise<boolean>;
   directPlace(nodeId: string): Promise<string | undefined | null>;
 };
@@ -37,6 +38,10 @@ export async function evaluateCondition(
     }
     return unknown ? undefined : all;
   }
+  if ("not" in expression) {
+    const result = await evaluateCondition(expression.not, reader);
+    return result === undefined ? undefined : !result;
+  }
   if ("eq" in expression) {
     const [left, right] = await Promise.all(
       expression.eq.map((operand) => {
@@ -51,7 +56,7 @@ export async function evaluateCondition(
       : left === right;
   }
 
-  const { id, kind, source, target, role, text } = expression;
+  const { id, kind, source, target, role, text, named } = expression;
   const matches = (edge: WorldEdge) =>
     (kind === undefined || edge.kind === kind) &&
     (source === undefined || edge.source === source) &&
@@ -71,6 +76,7 @@ export async function evaluateCondition(
     role,
     text,
     source ? target : undefined,
+    named,
   );
 }
 
@@ -81,6 +87,8 @@ export function conditionAnchors(expression: ConditionExpression) {
     if ("all" in child || "any" in child) {
       for (const entry of "all" in child ? child.all : child.any)
         collect(entry);
+    } else if ("not" in child) {
+      collect(child.not);
     } else if ("eq" in child) {
       for (const operand of child.eq) {
         const nodeId = directPlaceSubject(operand);

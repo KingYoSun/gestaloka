@@ -1,10 +1,5 @@
 import { z } from "zod";
-import {
-  Change,
-  CommandRestrictions,
-  ConditionExpression,
-  PickupKinds,
-} from "./world.js";
+import { Change, CommandRestrictions, PickupKinds } from "./world.js";
 import { DrawTableActions } from "./draw.js";
 import { NpcTaskProof } from "./npc-work.js";
 
@@ -23,7 +18,7 @@ const instantNpcName = text.max(
 export const WaitMinutes = count
   .max(360, "時間指定は360分（6時間）までです")
   .describe(
-    "物品のcreateだけの申請か状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品や状態はこの時間の後に成立する",
+    "物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って良い方を使う",
   );
 // 予約した確定の前提。確定する時点で続いている必要のある関係（状態・所持・所在）のID（ADR-144）。
 export const Premises = z
@@ -35,16 +30,29 @@ export const Premises = z
     "waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで",
   );
 // 予約した確定の材料の必要数。現地にいる誰でも同じ呼称の品を provide で出せ、成立時に消費する（ADR-144）。
+// by が action の要件は品ではなく行動の回数で、本人が advances で結び付けた申請の成功で数える。
 export const MaterialRequirements = z
-  .array(z.strictObject({ label: text, count }))
+  .array(
+    z
+      .strictObject({
+        label: text,
+        count,
+        by: z.literal("action").optional(),
+      })
+      .refine(
+        (item) => !item.by || item.count <= 20,
+        "行動の回数は20回までです",
+      ),
+  )
   .nonempty()
   .max(8)
   .describe(
-    "成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される",
+    '成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、本人が apply の advances で結び付けた申請の判定に成功するたびに1回と数える',
   );
-// 予約した確定の成立の条件。継続条件と同じ式で、成り立った後に状態が成立する（ADR-144）。
-// 式の定義は参照で共有するので、説明は付けない。
-export const When = ConditionExpression;
+// 予約した確定の成立の条件。申請者は文で書き、GMが継続条件と同じ式に直す。成り立った後に状態が成立する（ADR-144）。
+export const When = text.describe(
+  "成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる",
+);
 const materials = z
   .array(z.object({ id, count: count.optional() }).strict())
   .refine(
@@ -282,14 +290,28 @@ export const WorldApplication = z.xor([
       type: z.literal("generate"),
       plans: z.array(Generation).nonempty().max(5),
       waitMinutes: WaitMinutes.optional(),
+      when: When.optional(),
+      requirements: MaterialRequirements.optional(),
+      premises: Premises.optional(),
     })
-    .refine(
-      (value) =>
-        value.waitMinutes === undefined ||
+    .refine((value) => {
+      const kinds = new Set(
+        value.plans.flatMap(planOperations).map((op) => op.type),
+      );
+      const reserved =
+        value.waitMinutes !== undefined || !!value.when || !!value.requirements;
+      // 後から成立させられるのは、物品の製作（時間だけ）か、技能の習得・発展（時間・条件・材料）の1案。
+      return (
+        (!reserved && !value.premises) ||
         (value.plans.length === 1 &&
-          planOperations(value.plans[0]!).every((op) => op.type === "create")),
-      "時間指定には物品の製作案を1件指定してください",
-    ),
+          kinds.size === 1 &&
+          (kinds.has("learn") ||
+            (kinds.has("create") &&
+              !value.when &&
+              !value.requirements &&
+              !value.premises)))
+      );
+    }, "waitMinutesは物品の製作か技能の習得の1案に、when・requirements・premisesは技能の習得の1案に指定してください"),
   z.strictObject({
     type: z.literal("generate"),
     placeItem: PlaceItemReference,
@@ -315,6 +337,9 @@ export const WorldApplication = z.xor([
     text,
     materials,
   }),
+  z
+    .strictObject({ type: z.literal("attach"), itemId: id })
+    .describe("本人が手に持つ着脱可能な物を、本人に身に付ける"),
   z.strictObject({ type: z.literal("detach"), stateId: id }),
   z.strictObject({
     type: z.literal("share-storage"),
@@ -339,6 +364,12 @@ export const WorldApplication = z.xor([
       when: When.optional(),
       requirements: MaterialRequirements.optional(),
       premises: Premises.optional(),
+      profile: z
+        .literal(true)
+        .optional()
+        .describe(
+          "成立した状態を対象の人物のプロフィールの項目として記録する。waitMinutes・when・requirementsのどれかを付けた申請に指定する。他の人物を対象にすると、その人物が受領で承認したときに予約になる。stateIdにプロフィールの項目を指定した置き換えは、指定しなくてもプロフィールとして記録する。1人8件まで",
+        ),
     })
     .refine(
       (value) =>
@@ -351,8 +382,20 @@ export const WorldApplication = z.xor([
         (value.waitMinutes === undefined &&
           !value.when &&
           !value.requirements) ||
-        !(value.stateId || value.attachedItemId || value.feature),
-      "後から成立する状態は、置き換え・付着・乗り物ではない新しい状態に指定してください",
+        !(value.attachedItemId || value.feature),
+      "後から成立する状態は、付着・乗り物ではない状態に指定してください",
+    )
+    .refine(
+      (value) =>
+        !value.profile ||
+        ((value.waitMinutes !== undefined ||
+          !!value.when ||
+          !!value.requirements) &&
+          typeof value.targetId === "string" &&
+          !value.minutes &&
+          !value.affectsMovement &&
+          !value.commandRestrictions),
+      "プロフィールの項目は、本人を対象に、waitMinutes・when・requirementsのどれかを付けて申請してください。minutes・affectsMovement・commandRestrictionsは指定できません",
     )
     .refine(
       (value) =>
@@ -410,6 +453,7 @@ export function applicationSp(action: WorldApplication): number {
   if (
     action.type === "direct" ||
     action.type === "summon" ||
+    action.type === "attach" ||
     action.type === "detach" ||
     action.type === "share-storage" ||
     action.type === "remove-place-item" ||
@@ -1036,6 +1080,15 @@ export const ApplyCommand = z.strictObject({
   ...request,
   command: z.literal("apply"),
   action: WorldApplication,
+  advances: z
+    .strictObject({
+      reservationId: id,
+      requirement: z.number().int().nonnegative(),
+    })
+    .optional()
+    .describe(
+      "この申請を、本人が立てた予約か本人を対象にした予約の、行動の回数で数える要件に結び付ける。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。ダイスの判定に成功すると1回と数え、必要な回数に届くと予約が成立する。ダイスで判定する1件の申請（状態、1案の製作・習得）に指定でき、waitMinutes・when・requirementsを付けた申請には指定できない",
+    ),
   expectedSp: z.number().int().nonnegative(),
   dependencies,
 });
