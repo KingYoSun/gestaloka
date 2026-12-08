@@ -168,7 +168,6 @@ import {
 } from "../world/locations.js";
 import { readPlaceSeries, recordPlaceSeries } from "../world/place-series.js";
 import {
-  environmentPrompt,
   environmentTables,
   placeEnvironment,
   seedEnvironments,
@@ -185,6 +184,7 @@ import { changeScope, matchesChangeScope } from "../world/change-scope.js";
 import {
   diceJudgmentMaterials,
   diceStoragePlace,
+  environmentPrompt,
   measureDiceMaterials,
 } from "../llm/dice-prompt.js";
 import { openAiExplicitCache } from "../llm/cache.js";
