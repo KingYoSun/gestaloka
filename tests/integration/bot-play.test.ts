@@ -29684,6 +29684,75 @@ test("本人の技能とプロフィールの項目は予約で成立し、置�
   expect(await own()).toMatchObject({ profile: [faded], states: [] });
 });
 
+test("場所の説明は予約で置き換えられ、成立の時に元の説明が終わる（#1104、ADR-144）", async () => {
+  const f = await fixture(1);
+  const script = randomUUID(),
+    described = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    {
+      commitId: randomUUID(),
+      at: 0,
+      changes: {
+        nodes: [{ id: script, kind: "script", text: "静かな部屋。" }],
+        revisions: [],
+        edges: [
+          {
+            id: described,
+            kind: "status",
+            role: "content",
+            source: f.place,
+            target: script,
+            period: { from: 0 },
+          },
+        ],
+        endEdges: [],
+      },
+    },
+  );
+  const text = "静かな部屋。施術者の支えとなるしつらえがある。";
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { ...sure, ops: [] }),
+  );
+  const replaced = await f.send(0, {
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId: f.place,
+      text: "部屋のしつらえを施術に合わせて整える",
+      description: text,
+      stateId: described,
+      waitMinutes: 1,
+    },
+  });
+  expect(replaced).toMatchObject({
+    spentSp: 1,
+    outcome: { success: true },
+    arrival: { dueAt: expect.any(String) },
+  });
+  const context = () => f.store.context(f.graph);
+  expect((await context().edge(described))?.period.until).toBeUndefined();
+  await new BotPlay(
+    runtime,
+    () =>
+      new Date(
+        Date.parse((replaced.arrival as { dueAt: string }).dueAt) + 60001,
+      ),
+  ).deliverReservations(f.world);
+  expect((await context().edge(described))?.period.until).toBeDefined();
+  const current = (
+    await context().relations(f.place, "status", "out", Number.MAX_SAFE_INTEGER)
+  ).filter((e) => e.role === "content" && e.period.until === undefined);
+  expect(current).toEqual([
+    expect.not.objectContaining({ text: expect.anything() }),
+  ]);
+  expect((await context().node(current[0]!.target))?.text).toBe(text);
+});
+
 test("行動の回数で数える要件は、本人が結び付けた申請の成功で数え、必要な回数に届くと予約が成立する（ADR-144）", async () => {
   const f = await fixture(1);
   const actor = f.actors[0]!;

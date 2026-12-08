@@ -17976,9 +17976,10 @@ ${input.text}`
         judged,
         {
           actor,
+          // 予約で置き換える場所・物品の状態も、その持ち主を終えてよい相手に含める（#1104）。
           subjects: stateTargets
             ? [actor, ...stateTargets]
-            : [actor, ...(!wait ? (selfStatus?.subjects ?? []) : [])],
+            : [actor, ...(selfStatus?.subjects ?? [])],
           ...(!wait && selfStatus ? { review: selfStatus } : {}),
         },
       );
