@@ -310,4 +310,4 @@ export async function placeEnvironment(
 }
 
 export const environmentPrompt =
-  "environmentは申請者のいる地域の今の環境。seriesは地域の名前、textは変わらない地勢と今の天候・明るさ、placeは申請者の現在地の名前と説明。行動の成否や残る状態を判断する資料として使う。placeから、現在地が屋内や覆いのある場所だと読み取れるときは、そこまで届かない天候などを判定に使わない。物音、明るさ、冷えや暑さのように届くものは弱めて使う。";
+  "environmentは申請者のいる地域の今の環境。seriesは地域の名前、textは変わらない地勢と今の天候・明るさ、placeは申請者の現在地の名前と説明。行動の成否や残る状態を判断する資料として使う。";
