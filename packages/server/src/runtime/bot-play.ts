@@ -1182,7 +1182,9 @@ async function receiptPreview(plan: {
           `${item.label}${item.count ? ` × ${item.count}` : ""}`,
           item.holding
             ? `${await name(item.holding.fromId)} → ${await name(item.holding.toId)}`
-            : "",
+            : item.consumed
+              ? "消費"
+              : "",
         ]
           .filter(Boolean)
           .join(" / "),

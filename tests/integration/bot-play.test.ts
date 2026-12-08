@@ -18285,7 +18285,7 @@ test("発言で現れた売り手と会話で合意した交換は、買い手�
   expect(receiving).toMatchObject({
     awaitingYou: true,
     text: "乾かした梨×1を木札×2でお譲りします。",
-    preview: [expect.stringContaining("乾かした梨")],
+    preview: [expect.stringContaining("乾かした梨"), "木札 × 2 / 消費"],
   });
   expect((await f.status(1)).receiving?.awaitingYou).toBe(false);
   expect(
