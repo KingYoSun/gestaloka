@@ -6,6 +6,7 @@ import {
   selectJudgmentMaterials,
 } from "../../packages/server/src/runtime/judgment-materials.js";
 import { stripJudgmentPreview } from "../../packages/server/src/runtime/judgment-records.js";
+import { namedIn } from "../../packages/server/src/world/judgment-semantic.js";
 
 const bytes = (data: unknown) => Buffer.byteLength(JSON.stringify(data));
 const material = (
@@ -1322,4 +1323,51 @@ test("追加する取得経緯が正本復元後の予算に収まらなけれ�
   ).toEqual([withoutBasis]);
   expect(hydrate).toHaveBeenCalledWith(materials, 0);
   expect(decide).toHaveBeenCalledTimes(1);
+});
+
+test("名前は全文のほか、先頭と末尾の2字が名前の長さ以内に順に並ぶ言い換えでも指したと見る", () => {
+  expect(namedIn("鉄の穂先を付けた長槍", "鉄の穂先の長槍で突く")).toBe(true);
+  expect(namedIn("鉄の穂先を付けた長槍", "長槍の鉄の穂先を外す")).toBe(false);
+  expect(namedIn("長槍の石突き", "長槍を構えて、石突きで突く")).toBe(false);
+  expect(namedIn("革の手袋", "革の厚い手袋")).toBe(false);
+  expect(namedIn("革の手袋", "革の手袋を着ける")).toBe(true);
+  expect(namedIn("灯", "灯をともす")).toBe(false);
+  expect(namedIn("rope", "use the rope")).toBe(true);
+  expect(namedIn("rope", "use the ropeway")).toBe(false);
+});
+
+test("申請文が言い換えて指した手持ちの品は、Jevの評価なしに本体を判定資料に残す", async () => {
+  const held = (id: string, label: string) => ({
+    id,
+    label,
+    basis: "自室の作業台で作った。".repeat(40),
+  });
+  const materials = [
+    material("actor", [], {
+      items: [
+        held("spear", "鉄の穂先を付けた長槍"),
+        held("shavings", "鉄の穂先の研ぎかす"),
+      ],
+    }),
+  ];
+  const asked: { id: string | undefined; basis: boolean }[] = [];
+  await selectJudgmentMaterials({
+    materials,
+    requiredIds: new Set(),
+    requests: [{ text: "鉄の穂先の長槍で突く", subjects: ["actor"] }],
+    decide: async (state, questions) => {
+      const rows = scoredRows(state);
+      asked.push(
+        ...rows
+          .filter(({ key }) => `r0${key}a` in questions)
+          .map(({ id, basis }) => ({ id, basis })),
+      );
+      return Object.fromEntries(Object.keys(questions).map((key) => [key, 0]));
+    },
+    directLimit: 0,
+    budget: bytes(materials),
+  });
+  expect(asked).toContainEqual({ id: "shavings", basis: false });
+  expect(asked).toContainEqual({ id: "spear", basis: true });
+  expect(asked).not.toContainEqual({ id: "spear", basis: false });
 });

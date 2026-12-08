@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { namedIn } from "../world/judgment-semantic.js";
 
 type RecordValue = Record<string, unknown>;
 type Question = {
@@ -320,13 +321,7 @@ function requiredRows(
         )
       )
         return true;
-      if (!name) return false;
-      if (!/^[\x20-\x7e]+$/u.test(name))
-        return name.length > 1 && input.includes(name);
-      const escaped = name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-      return new RegExp(`(?<![a-z0-9_])${escaped}(?![a-z0-9_])`, "u").test(
-        input,
-      );
+      return namedIn(name, input);
     }),
   );
   for (const candidate of candidates) {
