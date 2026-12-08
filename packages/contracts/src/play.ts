@@ -257,15 +257,18 @@ const PlaceItemReference = z.strictObject({
   text: text.describe("描写のどの物を何に使いたいか"),
   itemId: id.optional().describe("対応する現物がすでに分かる場合の物品ID"),
 });
-const stateTargetId = z
-  .union([id, z.array(id).min(1).max(5)])
-  .describe(
-    "状態を付ける・終える対象。同じ場所の複数人に一度に作用するときは配列に並べる。判定は1回で、成功すると承認した人それぞれに反映する",
-  );
+const targetIds = z.union([id, z.array(id).min(1).max(5)]);
+const stateTargetId = targetIds.describe(
+  "状態を付ける・終える対象。同じ場所の複数人に一度に作用するときは配列に並べる。判定は1回で、成功すると承認した人それぞれに反映する",
+);
 // 状態の申請の対象を配列で読む。1件の指定と配列の指定を同じに扱う。
 export const stateTargets = (action: { targetId: string | string[] }) => [
   ...new Set([action.targetId].flat()),
 ];
+// 対抗の相手。同じIDを並べた数が、その相手へ働きかける回数になる（ADR-171）。
+const opposeTargetId = targetIds.describe(
+  "対抗の相手。1回の行動で複数の相手に、または同じ相手に続けて働きかけるときは配列に並べる（合計5件まで）。同じIDを並べた数が、その相手へ働きかける回数になる。判定は1回で、並べた数が多いほど厳しくなる",
+);
 const observation = {
   targetId: id,
   observerId: id.optional(),
@@ -419,13 +422,18 @@ export const WorldApplication = z.xor([
     observationId: id,
     participants: z.array(id).optional(),
   }),
-  z.strictObject({
-    type: z.literal("oppose"),
-    text,
-    targetId: id,
-    description: text,
-    replacesStateId: id.optional(),
-  }),
+  z
+    .strictObject({
+      type: z.literal("oppose"),
+      text,
+      targetId: opposeTargetId,
+      description: text,
+      replacesStateId: id.optional(),
+    })
+    .refine(
+      (value) => typeof value.targetId === "string" || !value.replacesStateId,
+      "状態の置き換えは対象を1つだけ指定してください",
+    ),
   z.strictObject({
     type: z.literal("remove-place-item"),
     text,
@@ -539,7 +547,9 @@ const dependencies = z.array(
 );
 const Effect = z
   .object({
-    targetId: id.describe("その場の存在、または同席している出現個体のID"),
+    targetId: targetIds.describe(
+      "その場の存在、または同席している出現個体のID。複数に働きかけるときは配列",
+    ),
     state: text.describe("後から対象を調べて観察できる状態"),
     replacesStateId: id
       .optional()

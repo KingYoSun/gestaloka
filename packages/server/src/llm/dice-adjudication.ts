@@ -79,7 +79,7 @@ type Fact = {
   belongings?: { items?: { id: string; label: string; count?: number }[] };
 };
 type Changes = {
-  targetId?: string;
+  targetId?: string | string[];
   state?: string;
   nodes?: NodeText[];
   edges?: { kind: string; source: string; target: string; text?: string }[];
@@ -239,7 +239,9 @@ export async function prepareDiceAdjudication(
     ];
   const opposition = role === "world-opposition-dice",
     explore = role === "world-explore-dice";
-  const targetId = data.changes?.targetId,
+  // 状態候補の分解は、相手が1人の対抗でだけ行う（ADR-171）。
+  const target = data.changes?.targetId,
+    targetId = typeof target === "string" ? target : undefined,
     proposedState = data.changes?.state;
   const effect = system.includes('id:"$effect"'),
     samePlace = system.includes("$actor.directPlaceId");

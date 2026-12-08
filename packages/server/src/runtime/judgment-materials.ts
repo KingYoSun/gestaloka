@@ -752,7 +752,9 @@ function shortlist(
       const matches = words.filter((word) => text.includes(word)).length;
       const shared = array(record(row.evidence).sharedReferences);
       const targetState =
-        row.kind === "state" && !!row.owner && row.owner === effect.targetId;
+        row.kind === "state" &&
+        !!row.owner &&
+        [effect.targetId].flat().includes(row.owner);
       const observerExperience =
         !!effect.observerId &&
         record(row.evidence).experiencedBy === effect.observerId &&

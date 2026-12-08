@@ -92,7 +92,6 @@ import {
   type FriendCommand,
   FriendResult,
   ViewersInput,
-  type CommandRestriction,
   ConditionExpression,
   type BlockingState,
   type WorldEdge,
@@ -873,6 +872,8 @@ export type Session = {
     stealthUsed?: number;
     nextRegular?: string;
     instantsLeft?: number;
+    // 対抗を受け、まだ応じていない出現個体。
+    responders?: string[];
     lastInstant?: string;
     instantDemand?: { targetId: string; text: string; requesterId: string };
     wakeRevision?: number;
@@ -954,7 +955,8 @@ type Plan = {
   stealth?: StealthAction;
   instantMembers?: string;
   effectState?: string;
-  instantReduction?: z.infer<typeof InstantReductionResult>;
+  // 一団が1つなら1件、複数なら並び（ADR-171）。
+  instantReduction?: OneOrMore<z.infer<typeof InstantReductionResult>>;
   combatPolicy?: CombatPolicy | CombatPolicy["combat_mode"];
   // ダイスの設定で死亡とされ、成功で確定した対象。
   fatal?: string[];
@@ -1748,7 +1750,9 @@ const DiceSetting = (pool: WorldDice) => {
       })
       .strict()
       .optional(),
-    instantReduction: InstantReduction.optional(),
+    instantReduction: z
+      .union([InstantReduction, z.array(InstantReduction)])
+      .optional(),
     // 死亡時のドロップのうち、生きた生物そのものか、それを呼ぶ召喚石。
     summons: z
       .array(z.object({ id: z.uuid(), name: z.string().trim().min(1) }))
@@ -2263,6 +2267,9 @@ const whenPrompt =
   "まだ記録にない物や状態を待つ条件は、IDの代わりに、接続先の呼称・本文に含まれる文字列をnamedで指定する。namedは、kindと、sourceかtargetの一方だけを指定した関係に付ける。" +
   '例えば申請者が「鍵」と呼べる物を手にしたら成立する条件は{"kind":"has","source":"$actor","role":null,"named":"鍵"}、対象に「燃えている」を含む状態が付いたら成立する条件は{"kind":"status","source":"$target","role":"content","named":"燃えている"}。namedは、助詞や動詞を含めず、相手の呼称や本文にそのまま現れると見込める名詞一語にする（「火が入る」ではなく「火」）。入力にIDのない場所へ着くのを待つ条件は、所在の記述を場所の呼び名で照合する{"kind":"status","source":"$actor","role":"content","text":"location","named":"場所の呼び名"}で書く。' +
   "条件が指す存在が入力になく、namedでも表せないときは、ダイス設定の代わりに{unresolvedWhen:申請者に伝える理由}だけを返す。条件を別の内容に言い換えない。";
+type OneOrMore<T> = T | T[];
+const many = <T>(value: OneOrMore<T> | undefined) =>
+  value === undefined ? [] : ([value].flat() as T[]);
 function instantReductionText({
   kind,
   count,
@@ -5223,23 +5230,23 @@ export class BotPlay {
     request: string,
     plan: Plan,
   ) {
-    const result = plan.instantReduction;
-    if (!result) return;
-    const target = session.data.members.find(
-      (m) => m.actorId === result.targetId,
-    )?.instant;
-    if (!target || target.count !== result.remaining + result.count)
-      reject("WORLD_CHANGED", "出現した一団の個体数が変わりました");
-    if (result.remaining) target.count = result.remaining;
-    else await this.#removeInstants(db, session, [result.targetId]);
-    if (result.separatedId)
-      await this.#addInstants(
-        db,
-        session,
-        plan.appearances!.filter((a) => a.id === result.separatedId),
-        derivedId(request + ":action"),
-        actor,
-      );
+    for (const result of many(plan.instantReduction)) {
+      const target = session.data.members.find(
+        (m) => m.actorId === result.targetId,
+      )?.instant;
+      if (!target || target.count !== result.remaining + result.count)
+        reject("WORLD_CHANGED", "出現した一団の個体数が変わりました");
+      if (result.remaining) target.count = result.remaining;
+      else await this.#removeInstants(db, session, [result.targetId]);
+      if (result.separatedId)
+        await this.#addInstants(
+          db,
+          session,
+          plan.appearances!.filter((a) => a.id === result.separatedId),
+          derivedId(request + ":action"),
+          actor,
+        );
+    }
   }
 
   // 出現個体の行動と、同席者から出現個体への対抗行動を一つの出来事として確定する。
@@ -5270,63 +5277,85 @@ export class BotPlay {
     let outcome: Partial<CreationRoll> & { success: boolean; reason?: string } =
       { success: true };
     const effect = action.effect;
-    const movementText = (change: Change) => {
+    // 同じIDを並べた数が、その対象へ働きかける回数になる（ADR-171）。
+    const strikes = effect ? [effect.targetId].flat() : [],
+      targets = [...new Set(strikes)];
+    type Hit = {
+      id: string;
+      // 2件目からの対象は、派生するIDに自分のIDを足して区別する。
+      key: string;
+      victim?: NonNullable<Member["instant"]>;
+      state?: ReturnType<typeof stateOps>[number] | undefined;
+      reduction?: z.infer<typeof InstantReductionResult>;
+      remains?: Appearance;
+      drops: Awaited<ReturnType<typeof deathDropRules>>;
+      effectEdge?: WorldEdge | undefined;
+    };
+    const hits = targets.map((id, index): Hit => {
+      const target = instant(id);
+      return {
+        id,
+        key: index ? request + ":" + id : request,
+        drops: [],
+        ...(target?.places.some((p) => places.includes(p)) && id !== actorId
+          ? { victim: target }
+          : {}),
+      };
+    });
+    const others = hits.filter((hit) => !hit.victim);
+    const summarize = (change: Change, hit: Hit) => {
       const location = change.edges.find(
         (edge) =>
           edge.kind === "status" &&
           edge.role === "content" &&
           edge.text === "location" &&
-          edge.source === effect?.targetId,
+          edge.source === hit.id,
       );
       const name = change.nodes.find(
         (node) => node.id === location?.target,
       )?.text;
-      return name ? `対象は「${name}」へ移されました。` : undefined;
+      return (
+        [name && `対象は「${name}」へ移されました。`, hit.state?.text]
+          .filter(Boolean)
+          .join(" ") || undefined
+      );
     };
-    const summarize = (change: Change, state?: string | null) =>
-      [movementText(change), state].filter(Boolean).join(" ") || undefined;
-    let effectState: string | null = null;
     let performed: string | undefined;
     // 出来事の本文に置くGMの叙述。成功なら performed、失敗なら failed。
     let narrated: string | undefined;
-    let effectMinutes: number | undefined;
-    let effectRelease: string | undefined;
-    let effectRestrictions: CommandRestriction[] | undefined;
-    let effectCondition: ConditionExpression | undefined;
-    const target = effect && instant(effect.targetId),
-      victim =
-        target?.places.some((p) => places.includes(p)) &&
-        effect!.targetId !== actorId
-          ? target
-          : undefined;
-    let fatal: string[] = [],
-      appearances: Appearance[] = [];
-    let remains: Appearance | undefined;
+    let fatal: string[] = [];
+    const appearances: Appearance[] = [];
     let stealth: StealthAction | undefined = concealed
       ? { observations: [] }
       : undefined;
-    let instantReduction: Plan["instantReduction"];
     let combatPolicy: CombatPolicy | undefined;
-    let protectedTarget = false;
+    let shielded = new Set<string>();
     let endedState = false;
     let stateEnd: Plan["stateEnd"];
     if (effect) {
       const preview = !!requester && !npc;
-      const otherParticipant = session.data.members.some(
-        (member) =>
-          member.actorId === effect.targetId && member.actorId !== actorId,
-      );
+      const replacesStateId = effect.replacesStateId;
+      if (replacesStateId && targets.length > 1)
+        reject(
+          "STATE_TARGET_CHANGED",
+          "状態の置き換えは対象を1つだけ指定してください",
+        );
       const nearby =
-        !victim && (npc || otherParticipant)
+        others.length &&
+        (npc ||
+          others.every(({ id }) =>
+            session.data.members.some(
+              (member) => member.actorId === id && id !== actorId,
+            ),
+          ))
           ? await this.#atPlaces(context, places)
           : undefined;
-      const replacesStateId = effect.replacesStateId;
       const priorStates =
         nearby && replacesStateId
           ? (
               await this.#physicalStates(
                 context,
-                effect.targetId,
+                targets[0]!,
                 false,
                 undefined,
                 preview,
@@ -5336,49 +5365,69 @@ export class BotPlay {
       const previous =
         priorStates.find((state) => state.relationId === replacesStateId) ??
         priorStates.find((state) => state.id === replacesStateId);
-
+      const existing = preview
+        ? await context.nodes(
+            others.map(({ id }) => id),
+            true,
+          )
+        : new Map(
+            await Promise.all(
+              others.map(
+                async ({ id }) => [id, await context.node(id)] as const,
+              ),
+            ),
+          );
       if (
-        !victim &&
-        (!nearby?.has(effect.targetId) ||
-          (effect.replacesStateId && !previous) ||
-          (preview
-            ? (await context.nodes([effect.targetId], true)).get(
-                effect.targetId,
-              )
-            : await context.node(effect.targetId)
-          )?.kind !== "existence")
+        others.some(
+          ({ id }) =>
+            !nearby?.has(id) ||
+            (replacesStateId && !previous) ||
+            existing.get(id)?.kind !== "existence",
+        )
       )
         outcome = unreachable;
       else {
-        const person =
-          !victim &&
-          (
-            await this.pool.query(
-              `SELECT 1 FROM world_controlled_actor WHERE world_id=$1 AND actor_id=$2
-           UNION ALL SELECT 1 FROM bot_npc WHERE world_id=$3 AND actor_id=$2 LIMIT 1`,
-              [context.worldId, effect.targetId, session.world_id],
-            )
-          ).rowCount;
+        const persons = new Set(
+          others.length
+            ? (
+                await this.pool.query<{ actor_id: string }>(
+                  `SELECT actor_id FROM world_controlled_actor WHERE world_id=$1 AND actor_id=ANY($2::uuid[])
+           UNION ALL SELECT actor_id FROM bot_npc WHERE world_id=$3 AND actor_id=ANY($2::uuid[])`,
+                  [
+                    context.worldId,
+                    others.map(({ id }) => id),
+                    session.world_id,
+                  ],
+                )
+              ).rows.map((row) => row.actor_id)
+            : [],
+        );
+        const people = others.flatMap(({ id }) =>
+          persons.has(id) ? [id] : [],
+        );
         const policy = await this.#oppositionPolicy(
           this.pool,
           session.world_id,
           context,
           actorId,
-          [effect.targetId],
+          targets,
           session,
         );
         combatPolicy = policy.combat;
-        protectedTarget = policy.protectedActors.has(effect.targetId);
-        if (requester && !npc && protectedTarget)
+        shielded = new Set(
+          targets.filter((id) => policy.protectedActors.has(id)),
+        );
+        if (requester && !npc && shielded.size)
           reject(
             "NON_COMBAT_AREA",
             "相手は非戦闘地域にいるため、対抗行動はできません",
           );
         const protectedActor = policy.protectedActors.has(actorId);
         // 同席している出現個体にも、人物と同じく状態を残す。
-        const subjects =
-          (person || victim) && !protectedTarget ? [effect.targetId] : [];
-        const participants = [actorId, effect.targetId];
+        const subjects = hits.flatMap(({ id, victim }) =>
+          (persons.has(id) || victim) && !shielded.has(id) ? [id] : [],
+        );
+        const participants = [actorId, ...targets];
         const judgment = preview
           ? {
               actor: actorId,
@@ -5388,9 +5437,13 @@ export class BotPlay {
               scoped: false,
               places: [
                 ...(await directPlaces(context, actorId)),
-                ...(victim
-                  ? victim.places
-                  : await directPlaces(context, effect.targetId)),
+                ...(
+                  await Promise.all(
+                    hits.map(({ id, victim }) =>
+                      victim ? victim.places : directPlaces(context, id),
+                    ),
+                  )
+                ).flat(),
               ],
             }
           : undefined;
@@ -5402,30 +5455,36 @@ export class BotPlay {
               previous ? [previous.id] : [],
               judgment,
             )
-          : victim
-            ? npc
-              ? []
-              : await this.#facts(context, [actorId], [actorId])
-            : await this.#facts(
+          : others.length
+            ? await this.#facts(
                 context,
-                [actorId, effect.targetId],
+                [actorId, ...others.map(({ id }) => id)],
                 [actorId, ...subjects],
                 previous ? [previous.id] : [],
-              );
-        const materials = victim
-          ? [
-              {
-                id: effect.targetId,
-                name: victim.name,
-                description: victim.description,
-                count: victim.count,
-                ...(judgment
-                  ? {}
-                  : await this.#instantMaterials(context, effect.targetId)),
-              },
-              ...facts,
-            ]
-          : facts;
+              )
+            : npc
+              ? []
+              : await this.#facts(context, [actorId], [actorId]);
+        const materials = [
+          ...(await Promise.all(
+            hits.flatMap(({ id, victim }) =>
+              victim
+                ? [
+                    (async () => ({
+                      id,
+                      name: victim.name,
+                      description: victim.description,
+                      count: victim.count,
+                      ...(judgment
+                        ? {}
+                        : await this.#instantMaterials(context, id)),
+                    }))(),
+                  ]
+                : [],
+            ),
+          )),
+          ...facts,
+        ];
         const consumable = npc
           ? []
           : await this.#consumable(context, actorId, changes, !!judgment);
@@ -5455,21 +5514,28 @@ export class BotPlay {
         );
         if (!selected)
           return reject(judgmentMaterialLimit, judgmentMaterialMessage);
+        const movable = npc ? [] : people.filter((id) => !shielded.has(id));
         const destinations = new Map<string, string>();
-        if (person && !npc && !protectedTarget)
+        if (movable.length)
           for (const place of new Set(judgment?.places ?? places)) {
             const node = await context.node(place);
             if (node?.kind === "existence") destinations.set(place, node.text);
             for (const { id, label } of await context.routeNeighbors(place))
               destinations.set(id, label);
           }
-        const respawns = person
-          ? await latestRespawns(context, [effect.targetId])
+        const respawns = people.length
+          ? await latestRespawns(context, people)
           : [];
-        const drops =
-          victim?.places.length && !protectedTarget
-            ? await deathDropRules(context, victim.ruleId)
-            : [];
+        for (const hit of hits)
+          if (hit.victim?.places.length && !shielded.has(hit.id))
+            hit.drops = await deathDropRules(context, hit.victim.ruleId);
+        const [mortal, deathCriteria] = others.length
+          ? this.#mortal(
+              session,
+              others.map(({ id }) => id),
+              policy,
+            )
+          : [[], ""];
         const saved = await this.#oppositionRoll(
           session.world_id,
           request,
@@ -5486,20 +5552,23 @@ export class BotPlay {
           effect,
           selected,
           judgment ? judgmentConsumables(selected, consumable) : consumable,
-          subjects.length || protectedTarget || effect.state === undefined
+          targets.length > 1 || subjects.length || shielded.size
             ? undefined
-            : { target: effect.targetId, source: effect.state },
-          ...(victim
-            ? ([
-                victim.count === undefined && !protectedTarget
-                  ? [effect.targetId]
-                  : [],
-                "",
-              ] satisfies [string[], string])
-            : this.#mortal(session, [effect.targetId], policy)),
-          victim?.count === undefined || protectedTarget
-            ? undefined
-            : { count: victim.count, allowSeparation: !npc },
+            : { target: targets[0]!, source: effect.state },
+          [
+            ...hits.flatMap(({ id, victim }) =>
+              victim && victim.count === undefined && !shielded.has(id)
+                ? [id]
+                : [],
+            ),
+            ...mortal,
+          ],
+          deathCriteria,
+          hits.flatMap(({ id, victim }) =>
+            victim?.count === undefined || shielded.has(id)
+              ? []
+              : [{ id, count: victim.count, allowSeparation: !npc }],
+          ),
           undefined,
           concealed
             ? await this.#oppositionPerception(
@@ -5515,20 +5584,22 @@ export class BotPlay {
             subjects,
           ),
           !npc && !protectedActor,
-          requester && (person || victim) ? request : undefined,
-          { actor: protectedActor, target: protectedTarget },
-          !victim,
+          requester && (people.length || others.length < hits.length)
+            ? request
+            : undefined,
+          { actor: protectedActor, target: shielded.size > 0 },
+          others.length === hits.length,
           {
             recordAction: !!requester && !npc,
             narrateFailure: !!requester && !npc,
-            ...(person && !npc && !protectedTarget
-              ? {
-                  locate: { subjects: [effect.targetId], places: destinations },
-                }
+            ...(movable.length
+              ? { locate: { subjects: movable, places: destinations } }
               : {}),
             respawns,
-            reasonRecipients: person ? [effect.targetId] : [],
-            drops: drops
+            reasonRecipients: people,
+            strikes,
+            drops: hits
+              .flatMap(({ drops }) => drops)
               .filter((d) => d.rule.kind === "existence")
               .map(({ id, rule }) => ({
                 id,
@@ -5536,13 +5607,7 @@ export class BotPlay {
                 description: rule.description,
               })),
             ...(requester
-              ? {
-                  reasonView: {
-                    context,
-                    viewer: requester,
-                    targets: [effect.targetId],
-                  },
-                }
+              ? { reasonView: { context, viewer: requester, targets } }
               : {}),
           },
         );
@@ -5559,14 +5624,10 @@ export class BotPlay {
         if (outcome.success) {
           performed = saved.performed;
           // 対象に残る状態は、作用の出来事と結んで下で確定する。
-          const state = stateOps(saved.setting.ops).find(
-            (op) => op.target === effect.targetId,
-          );
-          effectState = state?.text ?? null;
-          effectMinutes = state?.minutes;
-          effectRelease = state?.release;
-          effectRestrictions = state?.commandRestrictions;
-          effectCondition = state?.while;
+          for (const hit of hits)
+            hit.state = stateOps(saved.setting.ops).find(
+              (op) => op.target === hit.id,
+            );
           if (saved.perception)
             stealth = await this.#oppositionObservations(
               request,
@@ -5584,7 +5645,7 @@ export class BotPlay {
               actor: actorId,
               subjects: [actorId, ...subjects],
               skip: (op) =>
-                op.target === effect.targetId &&
+                targets.includes(op.target) &&
                 (op.mark === undefined || fatal.includes(op.target)),
             },
           );
@@ -5592,78 +5653,121 @@ export class BotPlay {
             (op) => op.op === "end" && !op.when && op.label === undefined,
           );
         }
-        if (subjects.length && outcome.success) {
-          // 人物と出現個体の状態は、GMが返した操作でだけ終える。
-        } else if (effectState && previous)
-          changes.endEdges.push(previous.relationId);
-        else if (effectState && nearby)
-          // 同じ個体が同じ対象へ繰り返した作用は、前回の状態を置き換えて積み上げない。
-          for (const { relation, about } of await this.#states(
-            context,
-            effect.targetId,
-          ))
-            for (const e of about) {
-              const node = await context.node(e.target);
-              if (node?.kind === "event" && node.instantActor?.id === actorId) {
-                changes.endEdges.push(relation.id);
-                break;
+        // 人物と出現個体の状態は、GMが返した操作でだけ終える。
+        for (const hit of hits) {
+          if (!hit.state || subjects.includes(hit.id)) continue;
+          if (previous) changes.endEdges.push(previous.relationId);
+          else if (nearby)
+            // 同じ個体が同じ対象へ繰り返した作用は、前回の状態を置き換えて積み上げない。
+            for (const { relation, about } of await this.#states(
+              context,
+              hit.id,
+            ))
+              for (const e of about) {
+                const node = await context.node(e.target);
+                if (
+                  node?.kind === "event" &&
+                  node.instantActor?.id === actorId
+                ) {
+                  changes.endEdges.push(relation.id);
+                  break;
+                }
               }
-            }
+        }
         if (previous && changes.endEdges.includes(previous.relationId))
           stateEnd = { actorId, ids: [previous.relationId] };
-        const reduction = outcome.success
-          ? saved.setting.instantReduction
-          : undefined;
-        if (victim?.count !== undefined && reduction) {
-          if (reduction.count > victim.count)
+        const groups = hits.filter(
+          ({ id, victim }) => victim?.count !== undefined && !shielded.has(id),
+        );
+        for (const reduction of outcome.success
+          ? [saved.setting.instantReduction ?? []].flat()
+          : []) {
+          const hit =
+            groups.find(({ id }) => id === reduction.targetId) ??
+            (groups.length === 1 ? groups[0] : undefined);
+          const count = hit?.victim?.count;
+          if (!hit || count === undefined || hit.reduction) continue;
+          if (reduction.count > count)
             reject("WORLD_CHANGED", "出現した一団の個体数が変わりました");
-          instantReduction = {
-            targetId: effect.targetId,
+          hit.reduction = {
+            targetId: hit.id,
             kind: reduction.kind,
             count: reduction.count,
-            remaining: victim.count - reduction.count,
+            remaining: count - reduction.count,
           };
           if (reduction.kind === "separation" && reduction.stays) {
-            instantReduction.separatedId = derivedId(request + ":separation");
+            hit.reduction.separatedId = derivedId(hit.key + ":separation");
             appearances.push({
-              id: instantReduction.separatedId,
+              id: hit.reduction.separatedId,
               kind: "instant-npc",
-              species: victim.name,
-              description: victim.description,
+              species: hit.victim!.name,
+              description: hit.victim!.description,
               count: reduction.count,
-              ...(victim.ruleId ? { ruleId: victim.ruleId } : {}),
+              ...(hit.victim!.ruleId ? { ruleId: hit.victim!.ruleId } : {}),
             });
           }
         }
-        const deaths =
-          reduction?.kind === "death" ? reduction.count : fatal.length;
-        if (victim && deaths) {
-          remains = corpse(
-            request,
-            victim.name,
-            victim.description,
+        for (const hit of hits) {
+          const deaths =
+            hit.reduction?.kind === "death"
+              ? hit.reduction.count
+              : +fatal.includes(hit.id);
+          if (!hit.victim || !deaths) continue;
+          hit.remains = corpse(
+            hit.key,
+            hit.victim.name,
+            hit.victim.description,
             deaths,
             at,
           );
-          appearances = [
-            ...deathDrops(request, drops, deaths, saved.setting.summons),
-            remains,
-          ];
+          appearances.push(
+            ...deathDrops(hit.key, hit.drops, deaths, saved.setting.summons),
+            hit.remains,
+          );
         }
       }
     }
-    const effectSummary = summarize(changes, effectState);
-    const reductionText =
-      instantReduction && instantReductionText(instantReduction);
-    const died = reductionText ?? (fatal.length ? "対象が死亡しました。" : "");
+    const reductions = hits.flatMap(({ reduction }) => reduction ?? []);
+    const summaries = new Map(
+      hits.map((hit) => [
+        hit,
+        hit.reduction
+          ? instantReductionText(hit.reduction)
+          : summarize(changes, hit),
+      ]),
+    );
+    const effectSummary =
+      [...summaries.values()].filter(Boolean).join(" ") || undefined;
+    const applied = (hit: Hit) => {
+      const died = hit.reduction
+        ? instantReductionText(hit.reduction)
+        : fatal.includes(hit.id)
+          ? "対象が死亡しました。"
+          : "";
+      return (
+        (hit.remains
+          ? `${died.replace(/。$/, "")}。その場に「${hit.remains.species}」が${hit.remains.count}個残りました。${corpseHours}時間後に消えます。拾った物は消えません。`
+          : died || summaries.get(hit)) ??
+        (endedState && hits.length === 1
+          ? "対象の既存の状態が終了しました。"
+          : undefined) ??
+        (shielded.has(hit.id)
+          ? "非戦闘地域のため、対象の状態は変わりませんでした。"
+          : "対象に新しい状態は付きませんでした。")
+      );
+    };
+    // 対象が複数のときは、対象ごとの結果を呼び名を付けて並べる。
     const appliedEffect =
-      (remains
-        ? `${died.replace(/。$/, "")}。その場に「${remains.species}」が${remains.count}個残りました。${corpseHours}時間後に消えます。拾った物は消えません。`
-        : died || effectSummary) ??
-      (endedState ? "対象の既存の状態が終了しました。" : undefined) ??
-      (protectedTarget
-        ? "非戦闘地域のため、対象の状態は変わりませんでした。"
-        : "対象に新しい状態は付きませんでした。");
+      hits.length === 1
+        ? applied(hits[0]!)
+        : (
+            await Promise.all(
+              hits.map(
+                async (hit) =>
+                  `${hit.victim?.name ?? (await context.node(hit.id))?.text ?? hit.id}：${applied(hit)}`,
+              ),
+            )
+          ).join(" ");
     const fumbleState = outcome.fumble?.success
       ? (outcome.setting?.fumble?.text ?? "")
       : "";
@@ -5676,6 +5780,11 @@ export class BotPlay {
     if (resultText && stealth)
       for (const observation of stealth.observations)
         observation.text = resultText;
+    const reductionText =
+      reductions.map(instantReductionText).join(" ") || undefined;
+    const victims = hits.flatMap(({ id, victim }) =>
+      victim ? [{ id, victim }] : [],
+    );
     const link = await recordAppearances(
       context,
       changes,
@@ -5692,22 +5801,22 @@ export class BotPlay {
             : effect
               ? action.text +
                 (outcome.success
-                  ? "。結果：" +
-                    (reductionText ?? effectSummary ?? "作用が成立した")
+                  ? "。結果：" + (effectSummary ?? "作用が成立した")
                   : "。作用は成立しなかった")
               : action.text),
         ...(cause ? { instantActor: cause } : {}),
-        ...(instantReduction ? { instantReduction } : {}),
-        ...(victim
+        // 出来事の記録は、最初の一団と最初の個体だけを持つ。全員の結果は本文と応答にある。
+        ...(reductions[0] ? { instantReduction: reductions[0] } : {}),
+        ...(victims[0]
           ? {
               instantTarget: {
-                id: effect!.targetId,
-                sourceEventId: victim.sourceEventId,
+                id: victims[0].id,
+                sourceEventId: victims[0].victim.sourceEventId,
               },
             }
           : {}),
       },
-      victim?.places ?? [],
+      [...new Set(victims.flatMap(({ victim }) => victim.places))],
       at,
       appearances,
     );
@@ -5721,45 +5830,46 @@ export class BotPlay {
     for (const member of session.data.members)
       if (!member.instant && (!concealed || member.actorId === actorId))
         link({ kind: "see", source: member.actorId, target: event });
-    let effectEdge: WorldEdge | undefined;
-    if (effect && outcome.success && !victim) {
-      link({ kind: "effect", source: event, target: effect.targetId });
-      effectEdge = changes.edges.at(-1);
-    }
-    if (effect && effectState) {
-      const state = derivedId(request + ":state");
+    if (outcome.success)
+      for (const hit of others) {
+        link({ kind: "effect", source: event, target: hit.id });
+        hit.effectEdge = changes.edges.at(-1);
+      }
+    for (const hit of hits) {
+      if (!hit.state) continue;
+      const state = derivedId(hit.key + ":state");
       // 設定を持たない出現個体には、状態を残すときに存在ノードを作る。
-      if (victim && !(await context.node(effect.targetId)))
+      if (hit.victim && !(await context.node(hit.id)))
         changes.nodes.push({
-          id: effect.targetId,
+          id: hit.id,
           kind: "existence",
-          text: victim.name,
+          text: hit.victim.name,
         });
-      changes.nodes.push({ id: state, kind: "script", text: effectState });
+      changes.nodes.push({ id: state, kind: "script", text: hit.state.text });
       link(
         {
           kind: "status",
-          source: effect.targetId,
+          source: hit.id,
           target: state,
           role: "content",
           text: judged,
           stateOrigin: { requestId: request, actorId },
-          ...(effectRestrictions === undefined
+          ...(hit.state.commandRestrictions === undefined
             ? {}
-            : { commandRestrictions: effectRestrictions }),
-          ...(effectRelease ? { release: effectRelease } : {}),
+            : { commandRestrictions: hit.state.commandRestrictions }),
+          ...(hit.state.release ? { release: hit.state.release } : {}),
         },
-        effectMinutes ? stateUntil(at, effectMinutes) : undefined,
+        hit.state.minutes ? stateUntil(at, hit.state.minutes) : undefined,
       );
-      if (effectCondition) {
+      if (hit.state.while) {
         const subjects = new Set<string>();
         addStateCondition(
           changes,
           changes.edges.at(-1)!.id,
-          effectCondition,
+          hit.state.while,
           actorId,
-          effect.targetId,
-          effectEdge,
+          hit.id,
+          hit.effectEdge,
           subjects,
         );
         for (const id of subjects) {
@@ -5810,14 +5920,13 @@ export class BotPlay {
         : {}),
       instantMembers: JSON.stringify(session.data.members),
       ...(combatPolicy ? { combatPolicy } : {}),
-      ...(instantReduction
+      ...(reductions.length
         ? {
-            instantReduction,
-            effectState: instantReductionText(instantReduction),
+            instantReduction:
+              reductions.length > 1 ? reductions : reductions[0],
           }
-        : effectSummary
-          ? { effectState: effectSummary }
-          : {}),
+        : {}),
+      ...(effectSummary ? { effectState: effectSummary } : {}),
       ...(fatal.length ? { fatal } : {}),
       ...(appearances.length ? { appearances } : {}),
     };
@@ -6833,13 +6942,20 @@ export class BotPlay {
     reason?: "absence" | "idle" | "limit" | "contact" | "team" | "companion",
     departingActors: string[] = [],
     // 手番を終える人物が、次に手番を回す相手として指定した同席者。出現個体は対抗の相手のときだけ渡る。
-    to?: string,
+    // 対抗の相手が複数なら、名指しした順に並べる（ADR-171）。
+    to: string | string[] = [],
   ) {
     const skipped =
       reason === "absence" || reason === "idle" || reason === "limit";
     const d = session.data;
-    const passedTo =
-      to !== d.turn && d.members.some((m) => m.actorId === to) ? to : undefined;
+    const present = [to]
+      .flat()
+      .flatMap((id) => d.members.find((m) => m.actorId === id) ?? [])
+      .filter((m) => m.actorId !== d.turn);
+    // 通常の同席者は最初の一人に回し、対抗を受けた出現個体は全員が順に一手ずつ応じる。
+    const passedTo = (present.find((m) => !m.instant) ?? present[0])?.actorId;
+    if (present.length)
+      d.responders = present.flatMap((m) => (m.instant ? [m.actorId] : []));
     if (d.instantDemand?.targetId === d.turn) {
       d.entries.push({
         actorId: d.turn,
@@ -7008,7 +7124,12 @@ export class BotPlay {
           ? Math.min(instant.length, regular.length)
           : 0;
       // 対抗を受けた出現個体は、続けて一手応じる。一巡の手番が来ていれば、その1回に数える。
-      const opposed = instant.find((m) => m.actorId === passedTo);
+      let opposed: Member | undefined;
+      while (!opposed && d.responders?.length) {
+        const id = d.responders.shift();
+        opposed = instant.find((m) => m.actorId === id);
+      }
+      if (!d.responders?.length) delete d.responders;
       if (opposed || (instant.length && left)) {
         d.nextRegular = next;
         d.instantsLeft = Math.max(left - 1, 0);
@@ -14729,7 +14850,10 @@ ${input.text}`
           practiceWorld,
         }) => {
           const change = effect as
-            | (Partial<Change> & { state?: string; targetId?: string })
+            | (Partial<Change> & {
+                state?: string;
+                targetId?: string | string[];
+              })
             | undefined;
           const search = [
             text,
@@ -14761,7 +14885,7 @@ ${input.text}`
             [
               ...subjects,
               ...(references ?? []),
-              ...(change?.targetId ? [change.targetId] : []),
+              ...[change?.targetId ?? []].flat(),
               ...(change?.edges ?? []).flatMap(({ source, target }) => [
                 source,
                 target,
@@ -19102,7 +19226,7 @@ ${input.text}`
     observed?: NonNullable<OpScope["excerpt"]>,
     mortal: string[] = [],
     deathCriteria = "",
-    group?: { count: number; allowSeparation: boolean },
+    groups: { id: string; count: number; allowSeparation: boolean }[] = [],
     opponentId?: string,
     perception?: OppositionPerception,
     affected: string[] = [],
@@ -19120,6 +19244,7 @@ ${input.text}`
       locate,
       texts = [],
       respawns = [],
+      strikes = [],
     }: {
       recordAction?: boolean;
       // 失敗した行為も場面の出来事に残す経路だけが、失敗の叙述を求める。
@@ -19131,6 +19256,8 @@ ${input.text}`
       // 改訂してよい場所の説明。
       texts?: string[];
       respawns?: Awaited<ReturnType<typeof latestRespawns>>;
+      // 1回の行動で働きかける相手の並び。同じIDを並べた数が、その相手への回数になる（ADR-171）。
+      strikes?: string[];
     } = {},
   ) {
     const { pool, fumble } = await readDicePolicy(this.pool, world);
@@ -19204,7 +19331,7 @@ ${input.text}`
       else delete current.ops;
       if (fatal?.length) current.fatal = fatal;
       else delete current.fatal;
-      if (!group) delete current.instantReduction;
+      if (!groups.length) delete current.instantReduction;
       if (protection?.actor) delete current.fumble;
       return current;
     }
@@ -19265,14 +19392,21 @@ ${input.text}`
       delete fields.performed;
       delete fields.failed;
       const setting = protect(settingSchema.parse(fields));
-      const reduction = setting.instantReduction;
-      if (
-        group &&
-        reduction &&
-        (reduction.count > group.count ||
-          (reduction.kind === "separation" && !group.allowSeparation))
-      )
-        throw new Error("一団の個体数と許可された変更の範囲で判定してください");
+      const reduced = new Set<unknown>();
+      for (const reduction of many(setting.instantReduction)) {
+        const group =
+          groups.find(({ id }) => id === reduction.targetId) ??
+          (groups.length === 1 && !reduction.targetId ? groups[0] : undefined);
+        if (
+          !group ||
+          reduced.size === reduced.add(group).size ||
+          reduction.count > group.count ||
+          (reduction.kind === "separation" && !group.allowSeparation)
+        )
+          throw new Error(
+            "一団の個体数と許可された変更の範囲で判定してください",
+          );
+      }
       return {
         setting,
         perception: reported,
@@ -19350,12 +19484,18 @@ ${input.text}`
                 "原因が終わっても残る負傷などには、その原因を継続条件として指定しない。"
               : "") +
             (allowFumble ? fumblePrompt(fumble) : "") +
-            (group
+            (strikes.length > 1
+              ? "strikesは、この1回の行動で働きかける相手のIDを働きかける順に並べたもので、同じIDが並ぶ数がその相手へ働きかける回数。一度に複数へ、または同じ相手に続けて働きかける行動は、1回だけ働きかける行動より成功範囲を必ず狭くし、strikesの件数が多いほど狭くする。まず1回だけ働きかける場合のsuccessThroughを決め、そこからstrikesが1件増えるごとに3以上下げる。それを可能にする技能・装備・状態が資料にあるときも、その裏付けが及ぶ件数までは1件増えるごとに2以上、裏付けを超えた件数は3以上下げる。成功は並べた全員に働きかけが届くことを表す。同じ相手への複数回の働きかけも、残る変化は対象ごとに一件にまとめる。"
+              : "") +
+            (groups.length
               ? "対象が一団の場合、行動が成功したときに減る個体がいればinstantReductionを返す。死亡なら{kind:'death',count:死亡数}。" +
-                (group.allowSeparation
+                (groups.some(({ allowSeparation }) => allowSeparation)
                   ? "分離なら{kind:'separation',count:分離数,stays:分離した個体がその場に残るか}。申請の文章と状況から、分かれる数と、その場に残るかを判定する。"
                   : "") +
-                "countは一団の個体数以下の正の整数。数が減らなければ省く。"
+                "countは一団の個体数以下の正の整数。数が減らなければ省く。" +
+                (groups.length > 1
+                  ? "groupsに一団が複数あるときは、減る一団ごとにtargetIdへその一団のIDを加え、instantReductionを配列で返す。"
+                  : "")
               : "") +
             (consumable.length ? consumePrompt : "") +
             (texts.length ? placeStatePrompt : "") +
@@ -19381,7 +19521,17 @@ ${input.text}`
             ...(locate
               ? { destinations: Object.fromEntries(locate.places) }
               : {}),
-            ...(group ? { group } : {}),
+            ...(strikes.length > 1 ? { strikes } : {}),
+            ...(groups.length === 1
+              ? {
+                  group: {
+                    count: groups[0]!.count,
+                    allowSeparation: groups[0]!.allowSeparation,
+                  },
+                }
+              : groups.length
+                ? { groups }
+                : {}),
             ...(perception ? { perception } : {}),
           }),
         },
@@ -20174,9 +20324,10 @@ ${input.text}`
     if (action.type === "oppose") {
       const session = await this.current(worldId, actor);
       if (
-        action.targetId === actor ||
-        !session?.data.members.some(
-          (member) => member.actorId === action.targetId,
+        stateTargets(action).some(
+          (target) =>
+            target === actor ||
+            !session?.data.members.some((member) => member.actorId === target),
         )
       )
         reject(
@@ -23284,7 +23435,9 @@ ${input.text}`
                   ...(plan.instantReduction
                     ? {
                         instantReduction: plan.instantReduction,
-                        ...(plan.instantReduction.separatedId
+                        ...(many(plan.instantReduction).some(
+                          (reduction) => reduction.separatedId,
+                        )
                           ? {
                               instantNpcs: plan.appearances!.map(
                                 (a) => a.species,
@@ -23486,7 +23639,7 @@ ${input.text}`
                   : input.command === "oppose" &&
                       input.effect &&
                       result.state === "accepted"
-                    ? input.effect.targetId
+                    ? stateTargets(input.effect)
                     : undefined;
               if (
                 (input.command === "demand" && opponent) ||

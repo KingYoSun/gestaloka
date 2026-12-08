@@ -21410,6 +21410,227 @@ test("判定で確定した対抗は成否によらず手番を終えて相手�
   );
 });
 
+// ADR-171: 1回の対抗で複数の相手と、同じ相手への複数回を一度に判定する。
+test("1回の対抗で複数の相手と同じ相手への複数回を一度に判定し、名指しした順に手番を回す", async () => {
+  const f = await fixture(),
+    source = randomUUID();
+  await f.move(2, f.place);
+  await f.send(1, { command: "contact", targetId: f.actors[0] });
+  await f.send(2, { command: "contact", targetId: f.actors[0] });
+  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "鳥たちが降りてきた",
+    instantNpcs: ["鳥", "鴨"],
+  });
+  const [bird, duck] = [0, 1].map((i) => derivedId(`${source}:manual:${i}`));
+  const inputs: { system: string; user: Record<string, unknown> }[] = [];
+  const oppose = (targetId: string | string[], replacesStateId?: string) => {
+    const targets = [...new Set([targetId].flat())];
+    f.calls.mockImplementationOnce(async (id, role, messages) => {
+      expect(role).toBe("world-opposition-dice");
+      inputs.push({
+        system: String(messages[0]!.content),
+        user: JSON.parse(String(messages[1]!.content)),
+      });
+      return answer(id, {
+        ...sure,
+        performed: "続けて石を投げ、相手に当てた。",
+        failed: "続けて石を投げたが、どれも外れた。",
+        ops: targets.map((target) => ({
+          op: "describe",
+          target,
+          text: "石が当たって腕が腫れている",
+        })),
+      });
+    });
+    return f.send(0, {
+      command: "apply",
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "oppose",
+        targetId,
+        text: "続けて石を投げる",
+        description: "石が当たった",
+        ...(replacesStateId ? { replacesStateId } : {}),
+      },
+    });
+  };
+  const judged = async (id: string) =>
+    (await f.store.context(f.graph).marked(id, "status", "judged")).length;
+  // 状態の置き換えは、相手が1人のときだけ受け付ける。
+  expect(() => oppose([f.actors[1]!, f.actors[2]!], randomUUID())).toThrow();
+  f.calls.mockReset();
+
+  // 相手が1人なら、回数の資料も指示も足さない。
+  await oppose(f.actors[2]!);
+  expect(inputs[0]!.user).not.toHaveProperty("strikes");
+  expect(inputs[0]!.system).not.toContain("strikesは");
+  expect(await judged(f.actors[2]!)).toBe(1);
+  await giveTurn(f, 0);
+
+  // 人物1へ2回、人物2へ1回。判定は1回で、SPは1だけ使う。
+  const sp = (await f.status(0)).dailySp.remaining;
+  const calls = f.calls.mock.calls.length;
+  const strikes = [f.actors[1]!, f.actors[2]!, f.actors[1]!];
+  const result = await oppose(strikes);
+  expect(result).toMatchObject({
+    outcome: { success: true, roll: expect.any(Number) },
+    action: { endedTurn: { reason: "oppose" } },
+  });
+  expect(f.calls.mock.calls.length).toBe(calls + 1);
+  expect((await f.status(0)).dailySp.remaining).toBe(sp - 1);
+  expect(inputs[1]!.user).toMatchObject({
+    strikes,
+    affected: [f.actors[1], f.actors[2]],
+  });
+  expect(inputs[1]!.system).toContain("成功範囲を必ず狭く");
+  // 同じ相手に2回働きかけても、残る状態は相手ごとに1件。
+  expect(await judged(f.actors[1]!)).toBe(1);
+  expect(await judged(f.actors[2]!)).toBe(2);
+  const { message } = result.action as { message: string };
+  expect(message).toContain("人物1：");
+  expect(message).toContain("人物2：");
+  // 次の手番は、名指しした順で最初の相手に回る。
+  expect((await f.status(0)).actorId).toBe(f.actors[1]);
+  await giveTurn(f, 0);
+
+  // 対抗を受けた出現個体は、全員が順に一手ずつ応じてから通常の順へ戻る。
+  await oppose([duck!, bird!]);
+  expect(await judged(bird!)).toBe(1);
+  expect(await judged(duck!)).toBe(1);
+  for (const responder of [duck, bird]) {
+    expect((await f.status(0)).actorId).toBe(responder);
+    f.calls.mockImplementationOnce(async (id) =>
+      answer(id, { command: "end-turn" }),
+    );
+    await access.botPlay.tickNpcs(f.world);
+  }
+  expect((await f.status(0)).actorId).toBe(f.actors[1]);
+});
+
+test("1回の対抗が複数の一団を相手にすると、一団ごとの減少と死体を確定する", async () => {
+  const f = await fixture(),
+    id = randomUUID(),
+    rules = [
+      { id: randomUUID(), species: "鳥", count: 3 },
+      { id: randomUUID(), species: "鼠", count: 2 },
+    ];
+  await f.store.commit(
+    await f.store.claim(f.graph, id),
+    f.store.context(f.graph),
+    {
+      at: 0,
+      commitId: id,
+      changes: {
+        nodes: rules.map(({ id, species, count }) => ({
+          id,
+          kind: "script" as const,
+          text: `広場の${species}`,
+          spawn: {
+            kind: "instant-npc" as const,
+            species,
+            description: "地面を動き回る",
+            count,
+            probability: 1,
+          },
+        })),
+        revisions: [],
+        endEdges: [],
+        edges: rules.flatMap(({ id }) => [
+          {
+            id: randomUUID(),
+            kind: "status" as const,
+            role: "content" as const,
+            source: f.place,
+            target: id,
+            period: { from: 0 },
+          },
+          {
+            id: randomUUID(),
+            kind: "status" as const,
+            role: "about" as const,
+            text: "spawn-hit",
+            source: id,
+            target: f.place,
+            period: { from: 0 },
+          },
+        ]),
+      },
+    },
+  );
+  await f.send(1, { command: "contact", targetId: f.actors[0] });
+  const found = (
+    await f.send(0, {
+      command: "observe",
+      dependencies: [],
+      query: { kind: "subject", targetId: f.place },
+    })
+  ).appearances as { id: string; species: string }[];
+  const [birds, mice] = rules.map(
+    ({ species }) => found.find((a) => a.species === species)!.id,
+  );
+  const reductions = [
+    { kind: "death", count: 1, targetId: birds },
+    { kind: "death", count: 2, targetId: mice },
+  ];
+  f.calls.mockImplementationOnce(
+    async (id, _role, messages, _target, _effort, _try, validate) => {
+      expect(JSON.parse(String(messages[1]!.content))).toMatchObject({
+        groups: [
+          { id: birds, count: 3 },
+          { id: mice, count: 2 },
+        ],
+      });
+      // 一団が複数あるときは、どの一団かを示さない減少を受け取らない。
+      expect(() =>
+        validate!(
+          JSON.stringify({
+            ...sure,
+            performed: "石を投げた。",
+            failed: "石は外れた。",
+            instantReduction: { kind: "death", count: 1 },
+          }),
+        ),
+      ).toThrow();
+      return answer(id, {
+        ...sure,
+        performed: "続けて石を投げ、鳥と鼠に当てた。",
+        failed: "続けて石を投げたが、どれも外れた。",
+        instantReduction: reductions,
+      });
+    },
+  );
+  const killed = await f.send(0, {
+    command: "apply",
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "oppose",
+      targetId: [birds, mice],
+      text: "鳥と鼠に続けて石を投げる",
+      description: "石が当たった",
+    },
+  });
+  expect(killed.instantReduction).toEqual([
+    { targetId: birds, kind: "death", count: 1, remaining: 2 },
+    { targetId: mice, kind: "death", count: 2, remaining: 0 },
+  ]);
+  const bodies = (
+    killed.appearances as { id: string; species: string; count: number }[]
+  ).filter(({ species }) => species.endsWith("の死体"));
+  expect(bodies).toMatchObject([
+    { species: "鳥の死体", count: 1 },
+    { species: "鼠の死体", count: 2 },
+  ]);
+  expect(new Set(bodies.map(({ id }) => id)).size).toBe(2);
+  const present = (await f.status(1)).characters!;
+  expect(present.find(({ actorId }) => actorId === birds)?.count).toBe(2);
+  expect(present.some(({ actorId }) => actorId === mice)).toBe(false);
+});
+
 test("同席者に手番終了と退出を残し、離席の時点によって即時スキップと600秒待機を分ける", async () => {
   const f = await fixture();
   await f.move(2, f.place);
