@@ -308,6 +308,3 @@ export async function placeEnvironment(
       seen.add(parent);
   }
 }
-
-export const environmentPrompt =
-  "environmentは申請者のいる地域の今の環境。seriesは地域の名前、textは変わらない地勢と今の天候・明るさ、placeは申請者の現在地の名前と説明。行動の成否や残る状態を判断する資料として使う。";

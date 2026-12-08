@@ -1,9 +1,13 @@
 import { createHash } from "node:crypto";
 import type { readBelongings } from "../world/belongings.js";
 import type { ChatMessage } from "./client.js";
-import type { PreparedPrompt } from "./prompt.js";
+import { preparePrompt, type PreparedPrompt } from "./prompt.js";
 
 type Belongings = Awaited<ReturnType<typeof readBelongings>>;
+const environmentFields =
+  "environmentは申請者のいる地域の今の環境。seriesは地域の名前、textは変わらない地勢と今の天候・明るさ、placeは申請者の現在地の名前と説明。";
+const useEnvironment = "行動の成否や残る状態を判断する資料として使う。";
+export const environmentPrompt = environmentFields + useEnvironment;
 type Item = Belongings["items"][number] & { ground?: boolean };
 type Skill = Belongings["skills"][number];
 export const diceStoragePlace = Symbol.for("gestaloka.diceStoragePlace");
@@ -207,6 +211,48 @@ export function measureDiceMaterials(input: ChatMessage, cacheSkills = false) {
   );
 }
 
+function cachedRows(header: string, rows: unknown[], ends: number[]) {
+  let start = 0;
+  return ends.map((end) => {
+    const text =
+      (start ? "," : header) +
+      JSON.stringify(rows.slice(start, end)).slice(1, -1);
+    start = end;
+    return { type: "text" as const, text, cacheBoundary: true as const };
+  });
+}
+
+export function prepareStealthPrompt(messages: ChatMessage[]) {
+  const prompt = preparePrompt(messages, false);
+  const index = prompt.messages.findIndex((m) => m.role === "user");
+  const user = prompt.messages[index];
+  if (typeof user?.content !== "string") return prompt;
+  const { materials, ...action } = JSON.parse(user.content) as {
+    materials?: MaterialFact[];
+    [field: string]: unknown;
+  };
+  if (!materials?.length) return prompt;
+  const sorted = materials.sort((a, b) =>
+    (a.node?.id ?? "").localeCompare(b.node?.id ?? ""),
+  );
+  const ends = sorted.length >= 8 ? [4, 8] : [1];
+  const tail = sorted.slice(ends.at(-1)!);
+  prompt.messages[index] = {
+    ...user,
+    content: [
+      ...cachedRows('{"materials":[', sorted, ends),
+      {
+        type: "text",
+        text:
+          (tail.length ? "," + JSON.stringify(tail).slice(1, -1) : "") +
+          "]," +
+          JSON.stringify(action).slice(1),
+      },
+    ],
+  };
+  return prompt;
+}
+
 export function prepareDicePrompt(
   messages: ChatMessage[],
   cacheSkills: boolean,
@@ -226,6 +272,17 @@ export function prepareDicePrompt(
     groundItems,
     observation,
   } = packed;
+  let system = messages
+    .filter(({ role }) => role === "system")
+    .map(({ content }) => content)
+    .join("\n\n");
+  if (cacheSkills) {
+    // 元の指示を再送照合に残し、送信時だけ環境の有無で先頭が変わらないようにする。
+    if (system.startsWith(environmentPrompt))
+      system = system.slice(environmentPrompt.length);
+    system =
+      environmentFields + "environmentがあるとき、" + useEnvironment + system;
+  }
   const instructions =
     (observation ? "観察のobserverIdが省略されていればactor本人。" : "") +
     "itemsの列は[id,表示名,basis,成立時点,個数(任意)]、storagesは[id,表示名,物品行]、skillsは[id,説明,basis,成立時点,名称(任意)]。basisが整数ならbasisDictionaryの0始まりの添字。文字列なら取得経緯の原文。物品のbasisがnullなら、取得経緯が未記録か、申請が指さない物品なので省いた。nodesの物品のheldは現在それを持つ存在(by,label)と取得経緯、originはその物品が最初に成立したときの経緯。" +
@@ -238,7 +295,7 @@ export function prepareDicePrompt(
     (split
       ? "最初のJSONは世界設定・申請者・申請者の技能(actorSkills)。次のJSONは今回の申請と他の材料。両方を合わせて判定する。"
       : "");
-  const skillBlocks = [
+  let skillBlocks = [
     { type: "text" as const, text: prefix, cacheBoundary: true as const },
   ];
   let suffix = "\n" + current;
@@ -248,33 +305,18 @@ export function prepareDicePrompt(
       0,
       -2,
     );
-    skillBlocks.length = 0;
-    let start = 0;
-    for (const size of [4, 8, 16, actorSkills.length]) {
-      if (start === actorSkills.length) break;
-      const end = Math.min(start + size, actorSkills.length);
-      skillBlocks.push({
-        type: "text",
-        text:
-          (start ? "," : header) +
-          JSON.stringify(actorSkills.slice(start, end)).slice(1, -1),
-        cacheBoundary: true,
-      });
-      start = end;
-    }
+    const boundaries = actorSkills.length <= 12 ? [1, 4] : [4, 12, 28];
+    skillBlocks = cachedRows(header, actorSkills, [
+      ...boundaries.filter((end) => end < actorSkills.length),
+      actorSkills.length,
+    ]);
     suffix = "]}" + suffix;
   }
   return {
     system: [
       {
         type: "text",
-        text:
-          messages
-            .filter(({ role }) => role === "system")
-            .map(({ content }) => content)
-            .join("\n\n") +
-          "\n" +
-          instructions,
+        text: system + "\n" + instructions,
         ...(!split || observation || (partitionSkills && skillBlocks.length < 4)
           ? { cacheBoundary: true as const }
           : {}),
