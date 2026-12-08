@@ -1343,6 +1343,9 @@ test("名前は全文のほか、先頭と末尾の2字が名前の長さ以内�
   expect(namedIn("鉄の穂先を付けた長槍", "鉄の穂先の長槍で突く")).toBe(true);
   expect(namedIn("鉄の穂先を付けた長槍", "長槍の鉄の穂先を外す")).toBe(false);
   expect(namedIn("長槍の石突き", "長槍を構えて、石突きで突く")).toBe(false);
+  expect(namedIn("道具を調整しながら稽古した", "道具を使って稽古した")).toBe(
+    false,
+  );
   expect(namedIn("革の手袋", "革の厚い手袋")).toBe(false);
   expect(namedIn("革の手袋", "革の手袋を着ける")).toBe(true);
   expect(namedIn("灯", "灯をともす")).toBe(false);

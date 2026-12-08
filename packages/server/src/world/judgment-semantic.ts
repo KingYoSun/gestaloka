@@ -43,8 +43,9 @@ export function scopedSemanticConfig() {
   return config && { ...config, revision: config.revision + ":scoped-v2" };
 }
 // 申請文が名前で指しているか。名前と申請文は正規化済みで渡す。全文のほか、5字以上の名前は
-// 先頭と末尾の2字が名前の長さ以内に順に並べば指したと見る。「鉄の穂先を付けた長槍」を
-// 「鉄の穂先の長槍」と書く言い換えで、手持ちの品が判定資料から落ちないようにする（#1079）。
+// 先頭と末尾の2字が名前の長さ以内に順に並べば指したと見る。「鉄の穂先を付けた長槍」を「鉄の穂先の長槍」
+// と書く言い換えで、手持ちの品が判定資料から落ちないようにする（#1079）。「した」のようにひらがなだけの
+// 先頭・末尾は文の語尾にも現れるので、言い換えの手がかりにしない。
 export function namedIn(name: string, text: string) {
   if (!name) return false;
   if (/^[\x20-\x7e]+$/u.test(name)) {
@@ -54,9 +55,14 @@ export function namedIn(name: string, text: string) {
   const chars = [...name];
   if (chars.length < 2) return false;
   if (text.includes(name)) return true;
-  if (chars.length < 5) return false;
   const head = chars.slice(0, 2).join(""),
     tail = chars.slice(-2).join("");
+  if (
+    chars.length < 5 ||
+    /^\p{scx=Hira}+$/u.test(head) ||
+    /^\p{scx=Hira}+$/u.test(tail)
+  )
+    return false;
   for (let at = text.indexOf(head); at >= 0; at = text.indexOf(head, at + 1)) {
     const end = text.indexOf(tail, at + head.length);
     if (end < 0) return false;
