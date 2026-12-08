@@ -14,6 +14,7 @@ import {
   judgmentEdgeFilter,
   judgmentOpenEnd,
   judgmentQueryVectors,
+  namedIn,
   scopedSemanticConfig,
   semanticJudgmentEdgeScores,
   semanticExperiences,
@@ -987,6 +988,22 @@ export class WorldContext {
       candidates = [...similarities.keys()];
     }
     await this.#readMany(dependencies, async (tx) => {
+      // 名前の先頭2字が申請文に現れる関係を索引で絞り、申請文が名前を指すかは namedIn で決める。
+      const named = (
+        await tx.run(
+          `UNWIND $anchors AS anchor
+           MATCH ()-[r:${kind}]->()
+           USING RANGE INDEX r:${kind}(worldId,judgmentSemanticAnchor,judgmentSemanticPrefix,judgmentSemanticThrough)
+           WHERE r.worldId=$world AND r.judgmentSemanticAnchor=anchor AND r.judgmentSemanticPrefix IN $prefixes
+             AND r.judgmentSemanticThrough>$at
+           RETURN r.id AS id,r.judgmentSemanticName AS name`,
+          { ...scope, prefixes: [...prefixes] },
+        )
+      ).records.flatMap((row) =>
+        normalized.some((text) => namedIn(row.get("name") as string, text))
+          ? [row.get("id") as string]
+          : [],
+      );
       const { records } = await tx.run(
         `CALL () {
            UNWIND $edgeIds AS id
@@ -1015,14 +1032,6 @@ export class WorldContext {
            WHERE r.worldId=$world AND r.judgmentSemanticAnchor=anchor AND r.judgmentSemanticShortNode IN $short
              AND r.judgmentSemanticThrough>$at
            RETURN r
-           UNION
-           UNWIND $anchors AS anchor
-           MATCH ()-[r:${kind}]->()
-           USING RANGE INDEX r:${kind}(worldId,judgmentSemanticAnchor,judgmentSemanticPrefix,judgmentSemanticThrough)
-           WHERE r.worldId=$world AND r.judgmentSemanticAnchor=anchor AND r.judgmentSemanticPrefix IN $prefixes
-             AND r.judgmentSemanticThrough>$at
-             AND any(text IN $texts WHERE text CONTAINS r.judgmentSemanticName)
-           RETURN r
          }
          MATCH (s:WorldNode)-[r]->()
          WHERE s.id IN $anchors AND r.worldId=$world AND ${judgmentEdgeFilter(kind, "r")}
@@ -1035,11 +1044,9 @@ export class WorldContext {
          }`,
         {
           ...scope,
-          edgeIds: [...new Set([...candidates, ...exact])],
+          edgeIds: [...new Set([...candidates, ...exact, ...named])],
           exact,
           short: exact.filter((id) => id.startsWith("@")),
-          prefixes: [...prefixes],
-          texts: normalized,
           textKey: judgmentTextKey,
         },
       );

@@ -493,3 +493,75 @@ test("判定資料を起点の現行関係に絞り、旧い状態と索引待�
     vi.unstubAllEnvs();
   }
 });
+
+test("所持が20件を超えても、申請文が言い換えて指した品は埋め込みの近傍に入らなくても資料に読む", async () => {
+  vi.stubEnv("JUDGMENT_EMBEDDING_URL", "http://127.0.0.1:1234/embed");
+  vi.stubEnv("JUDGMENT_EMBEDDING_REVISION", "named-fixture");
+  // 申請文と同じ向きの品を多く置き、名前で指した品は近傍の探索に入らない向きにする。
+  const encode = vi.fn<typeof fetch>().mockImplementation(async (_url, opt) => {
+    const { inputs } = JSON.parse(String(opt?.body)) as { inputs: string[] };
+    return Response.json(
+      inputs.map((input) =>
+        Array.from({ length: 384 }, (_, i) =>
+          Number(
+            i ===
+              (input.startsWith("passage: ") && /長槍|研ぎかす/u.test(input)
+                ? 0
+                : 1),
+          ),
+        ),
+      ),
+    );
+  });
+  vi.stubGlobal("fetch", encode);
+  try {
+    await store.setup();
+    const actor = randomUUID(),
+      at = Date.now();
+    const items = [
+      "鉄の穂先を付けた長槍",
+      "鉄の穂先の研ぎかす",
+      ...Array.from({ length: 60 }, (_, i) => `突くための品 ${i}`),
+    ].map((text) => ({ id: randomUUID(), kind: "existence" as const, text }));
+    // 近傍の探索の結果は関係のIDで決まる。固定のIDで、名前で指した品が近傍に入らない配置にする。
+    const links = items.map((item, i) => ({
+      id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+      kind: "has" as const,
+      source: actor,
+      target: item.id,
+      period: { from: at },
+    }));
+    const commitId = randomUUID();
+    await store.commit(
+      await store.claim(world, commitId),
+      store.context(world),
+      {
+        commitId,
+        at,
+        changes: {
+          nodes: [{ id: actor, kind: "existence", text: "槍使い" }, ...items],
+          edges: links,
+          revisions: [],
+          endEdges: [],
+        },
+      },
+    );
+    const query = () =>
+      store
+        .context(world)
+        .scopedJudgmentEdges([actor], "has", ["鉄の穂先の長槍で突く"], at, []);
+    let result = await query();
+    for (let i = 0; !result && i < 4 * links.length; i++) {
+      await store.indexScopedJudgmentEdges(world);
+      result = await query();
+    }
+    expect(result?.ranked).toBe(true);
+    expect(result?.similarities?.has(links[0]!.id)).toBe(false);
+    const read = result?.edges.get(actor)?.map(({ id }) => id);
+    expect(read).toContain(links[0]!.id);
+    expect(read).not.toContain(links[1]!.id);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});
