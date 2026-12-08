@@ -9515,7 +9515,7 @@
                                     "type": "string",
                                     "format": "uuid",
                                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                                    "description": "受領者から受け取る代価の系列ID"
+                                    "description": "代価の系列ID"
                                   },
                                   "label": {
                                     "type": "string",
@@ -9525,12 +9525,14 @@
                                   "from": {
                                     "type": "string",
                                     "format": "uuid",
-                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                    "description": "代価を払う人物。operationsのmoveで品を受け取る側"
                                   },
                                   "to": {
                                     "type": "string",
                                     "format": "uuid",
-                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                    "description": "代価を受け取る人物。operationsのmoveで品を渡す側"
                                   },
                                   "count": {
                                     "type": "integer",
@@ -9553,7 +9555,7 @@
                                   "basis"
                                 ],
                                 "additionalProperties": false,
-                                "description": "同席の対面交換で、相手の承認後に系列品を受け取る"
+                                "description": "対面交換の代価。品を渡す側と代価を払う側のどちらの本人も申請でき、もう一方の承認後に品と代価が同時に移る"
                               },
                               "deferredUntil": {
                                 "type": "string",
@@ -10973,6 +10975,7 @@
                         "type": "object",
                         "properties": {
                           "storageId": {
+                            "description": "代価を受け取る保管先。省くと、持っていれば引ける条件になり、品は渡さない",
                             "type": "string",
                             "format": "uuid",
                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -10994,7 +10997,6 @@
                           }
                         },
                         "required": [
-                          "storageId",
                           "paymentSeriesId",
                           "paymentLabel",
                           "count"
@@ -11145,6 +11147,11 @@
                             "additionalProperties": false
                           }
                         ]
+                      },
+                      "attempt": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す"
                       }
                     },
                     "required": [
@@ -11551,13 +11558,23 @@
                             "type": "object",
                             "properties": {
                               "label": {
+                                "description": "完成品の名前。labelSourceId を指定するときは省く",
                                 "type": "string",
                                 "minLength": 1
+                              },
+                              "labelSourceId": {
+                                "description": "完成時に名前を1件引く固定表を持つ対象。自分が管理し、候補が物品だけで代価のない公開済みの表に限る",
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              "drawSourceId": {
+                                "description": "完成品に同じ抽選を付ける元の対象。自分が管理する公開済みの固定表に限る",
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                               }
                             },
-                            "required": [
-                              "label"
-                            ],
                             "additionalProperties": false
                           },
                           "building": {
@@ -14427,7 +14444,7 @@
                                     "type": "string",
                                     "format": "uuid",
                                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                                    "description": "受領者から受け取る代価の系列ID"
+                                    "description": "代価の系列ID"
                                   },
                                   "label": {
                                     "type": "string",
@@ -14437,12 +14454,14 @@
                                   "from": {
                                     "type": "string",
                                     "format": "uuid",
-                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                    "description": "代価を払う人物。operationsのmoveで品を受け取る側"
                                   },
                                   "to": {
                                     "type": "string",
                                     "format": "uuid",
-                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                    "description": "代価を受け取る人物。operationsのmoveで品を渡す側"
                                   },
                                   "count": {
                                     "type": "integer",
@@ -14465,7 +14484,7 @@
                                   "basis"
                                 ],
                                 "additionalProperties": false,
-                                "description": "同席の対面交換で、相手の承認後に系列品を受け取る"
+                                "description": "対面交換の代価。品を渡す側と代価を払う側のどちらの本人も申請でき、もう一方の承認後に品と代価が同時に移る"
                               },
                               "deferredUntil": {
                                 "type": "string",
@@ -15885,6 +15904,7 @@
                         "type": "object",
                         "properties": {
                           "storageId": {
+                            "description": "代価を受け取る保管先。省くと、持っていれば引ける条件になり、品は渡さない",
                             "type": "string",
                             "format": "uuid",
                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -15906,7 +15926,6 @@
                           }
                         },
                         "required": [
-                          "storageId",
                           "paymentSeriesId",
                           "paymentLabel",
                           "count"
@@ -16057,6 +16076,11 @@
                             "additionalProperties": false
                           }
                         ]
+                      },
+                      "attempt": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す"
                       }
                     },
                     "required": [
@@ -16463,13 +16487,23 @@
                             "type": "object",
                             "properties": {
                               "label": {
+                                "description": "完成品の名前。labelSourceId を指定するときは省く",
                                 "type": "string",
                                 "minLength": 1
+                              },
+                              "labelSourceId": {
+                                "description": "完成時に名前を1件引く固定表を持つ対象。自分が管理し、候補が物品だけで代価のない公開済みの表に限る",
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              "drawSourceId": {
+                                "description": "完成品に同じ抽選を付ける元の対象。自分が管理する公開済みの固定表に限る",
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                               }
                             },
-                            "required": [
-                              "label"
-                            ],
                             "additionalProperties": false
                           },
                           "building": {
@@ -18685,6 +18719,10 @@
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
                     },
+                    "stalled": {
+                      "description": "同じやり取りの繰り返しが続き、場が進んでいないときの案内",
+                      "type": "string"
+                    },
                     "applicationId": {
                       "type": "string",
                       "format": "uuid",
@@ -19018,6 +19056,10 @@
                       "type": "integer",
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
+                    },
+                    "stalled": {
+                      "description": "同じやり取りの繰り返しが続き、場が進んでいないときの案内",
+                      "type": "string"
                     },
                     "applicationId": {
                       "type": "string",
@@ -19725,6 +19767,11 @@
                                                           "additionalProperties": false
                                                         }
                                                       ]
+                                                    },
+                                                    "attempt": {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す"
                                                     }
                                                   },
                                                   "required": [
@@ -19748,6 +19795,7 @@
                                                 "type": "object",
                                                 "properties": {
                                                   "storageId": {
+                                                    "description": "代価を受け取る保管先。省くと、持っていれば引ける条件になり、品は渡さない",
                                                     "type": "string",
                                                     "format": "uuid",
                                                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -19769,7 +19817,6 @@
                                                   }
                                                 },
                                                 "required": [
-                                                  "storageId",
                                                   "paymentSeriesId",
                                                   "paymentLabel",
                                                   "count"
@@ -20714,6 +20761,11 @@
                                                           "additionalProperties": false
                                                         }
                                                       ]
+                                                    },
+                                                    "attempt": {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す"
                                                     }
                                                   },
                                                   "required": [
@@ -20737,6 +20789,7 @@
                                                 "type": "object",
                                                 "properties": {
                                                   "storageId": {
+                                                    "description": "代価を受け取る保管先。省くと、持っていれば引ける条件になり、品は渡さない",
                                                     "type": "string",
                                                     "format": "uuid",
                                                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -20758,7 +20811,6 @@
                                                   }
                                                 },
                                                 "required": [
-                                                  "storageId",
                                                   "paymentSeriesId",
                                                   "paymentLabel",
                                                   "count"
@@ -24015,12 +24067,13 @@
                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                   },
                   "targetId": {
+                    "description": "本人の物・保管先・技能・状態のID。orderとは一緒に使わない",
                     "type": "string",
                     "format": "uuid",
-                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                    "description": "本人の物・保管先・技能・状態のID"
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                   },
                   "viewers": {
+                    "description": "本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ",
                     "anyOf": [
                       {
                         "type": "string",
@@ -24036,14 +24089,26 @@
                           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                         }
                       }
-                    ],
-                    "description": "本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ"
+                    ]
+                  },
+                  "group": {
+                    "description": "targetIdの技能の種類。本人の技能の一覧は種類ごとにまとまって並ぶ。空なら種類を外す",
+                    "type": "string",
+                    "maxLength": 30
+                  },
+                  "order": {
+                    "description": "本人の技能のIDを、一覧に出したい順に並べたもの。書かなかった技能は後ろに続く",
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    }
                   }
                 },
                 "required": [
-                  "requestId",
-                  "targetId",
-                  "viewers"
+                  "requestId"
                 ],
                 "additionalProperties": false
               }
@@ -24081,12 +24146,13 @@
                   "type": "object",
                   "properties": {
                     "targetId": {
+                      "description": "本人の物・保管先・技能・状態のID。orderとは一緒に使わない",
                       "type": "string",
                       "format": "uuid",
-                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                      "description": "本人の物・保管先・技能・状態のID"
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                     },
                     "viewers": {
+                      "description": "本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ",
                       "anyOf": [
                         {
                           "type": "string",
@@ -24102,14 +24168,24 @@
                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                           }
                         }
-                      ],
-                      "description": "本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ"
+                      ]
+                    },
+                    "group": {
+                      "description": "targetIdの技能の種類。本人の技能の一覧は種類ごとにまとまって並ぶ。空なら種類を外す",
+                      "type": "string",
+                      "maxLength": 30
+                    },
+                    "order": {
+                      "description": "本人の技能のIDを、一覧に出したい順に並べたもの。書かなかった技能は後ろに続く",
+                      "minItems": 1,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      }
                     }
                   },
-                  "required": [
-                    "targetId",
-                    "viewers"
-                  ],
                   "additionalProperties": false
                 }
               }
@@ -29321,6 +29397,11 @@
                                                         "additionalProperties": false
                                                       }
                                                     ]
+                                                  },
+                                                  "attempt": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す"
                                                   }
                                                 },
                                                 "required": [
@@ -29344,6 +29425,7 @@
                                               "type": "object",
                                               "properties": {
                                                 "storageId": {
+                                                  "description": "代価を受け取る保管先。省くと、持っていれば引ける条件になり、品は渡さない",
                                                   "type": "string",
                                                   "format": "uuid",
                                                   "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -29365,7 +29447,6 @@
                                                 }
                                               },
                                               "required": [
-                                                "storageId",
                                                 "paymentSeriesId",
                                                 "paymentLabel",
                                                 "count"
@@ -30310,6 +30391,11 @@
                                                         "additionalProperties": false
                                                       }
                                                     ]
+                                                  },
+                                                  "attempt": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す"
                                                   }
                                                 },
                                                 "required": [
@@ -30333,6 +30419,7 @@
                                               "type": "object",
                                               "properties": {
                                                 "storageId": {
+                                                  "description": "代価を受け取る保管先。省くと、持っていれば引ける条件になり、品は渡さない",
                                                   "type": "string",
                                                   "format": "uuid",
                                                   "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -30354,7 +30441,6 @@
                                                 }
                                               },
                                               "required": [
-                                                "storageId",
                                                 "paymentSeriesId",
                                                 "paymentLabel",
                                                 "count"
@@ -32887,13 +32973,6 @@
                               "cancelled"
                             ]
                           },
-                          "humanDecisionPending": {
-                            "description": "人間の運営者の決定を待つ相談だけを返す",
-                            "type": "boolean",
-                            "enum": [
-                              true
-                            ]
-                          },
                           "after": {
                             "type": "string",
                             "format": "uuid",
@@ -33036,112 +33115,26 @@
                                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                   },
                                   "wait": {
-                                    "oneOf": [
-                                      {
-                                        "type": "object",
-                                        "properties": {
-                                          "kind": {
-                                            "type": "string",
-                                            "enum": [
-                                              "time"
-                                            ]
-                                          },
-                                          "at": {
-                                            "type": "string",
-                                            "format": "date-time",
-                                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
-                                          }
-                                        },
-                                        "required": [
-                                          "kind",
-                                          "at"
-                                        ],
-                                        "additionalProperties": false
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "enum": [
+                                          "time"
+                                        ]
                                       },
-                                      {
-                                        "type": "object",
-                                        "properties": {
-                                          "kind": {
-                                            "type": "string",
-                                            "enum": [
-                                              "contact"
-                                            ]
-                                          },
-                                          "id": {
-                                            "type": "string",
-                                            "format": "uuid",
-                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                          }
-                                        },
-                                        "required": [
-                                          "kind",
-                                          "id"
-                                        ],
-                                        "additionalProperties": false
-                                      },
-                                      {
-                                        "type": "object",
-                                        "properties": {
-                                          "kind": {
-                                            "type": "string",
-                                            "enum": [
-                                              "receipt"
-                                            ]
-                                          },
-                                          "id": {
-                                            "type": "string",
-                                            "format": "uuid",
-                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                          }
-                                        },
-                                        "required": [
-                                          "kind",
-                                          "id"
-                                        ],
-                                        "additionalProperties": false
-                                      },
-                                      {
-                                        "type": "object",
-                                        "properties": {
-                                          "kind": {
-                                            "type": "string",
-                                            "enum": [
-                                              "arrival"
-                                            ]
-                                          },
-                                          "id": {
-                                            "type": "string",
-                                            "format": "uuid",
-                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                          }
-                                        },
-                                        "required": [
-                                          "kind",
-                                          "id"
-                                        ],
-                                        "additionalProperties": false
-                                      },
-                                      {
-                                        "type": "object",
-                                        "properties": {
-                                          "kind": {
-                                            "type": "string",
-                                            "enum": [
-                                              "manual"
-                                            ]
-                                          },
-                                          "reason": {
-                                            "type": "string",
-                                            "minLength": 1
-                                          }
-                                        },
-                                        "required": [
-                                          "kind",
-                                          "reason"
-                                        ],
-                                        "additionalProperties": false
+                                      "at": {
+                                        "type": "string",
+                                        "format": "date-time",
+                                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
                                       }
-                                    ]
+                                    },
+                                    "required": [
+                                      "kind",
+                                      "at"
+                                    ],
+                                    "additionalProperties": false,
+                                    "description": "決めた時刻まで後回しにするときだけ指定する。相手に会うのを待つためには使わない。"
                                   }
                                 },
                                 "required": [
@@ -33184,112 +33177,26 @@
                                     ]
                                   },
                                   "wait": {
-                                    "oneOf": [
-                                      {
-                                        "type": "object",
-                                        "properties": {
-                                          "kind": {
-                                            "type": "string",
-                                            "enum": [
-                                              "time"
-                                            ]
-                                          },
-                                          "at": {
-                                            "type": "string",
-                                            "format": "date-time",
-                                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
-                                          }
-                                        },
-                                        "required": [
-                                          "kind",
-                                          "at"
-                                        ],
-                                        "additionalProperties": false
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "enum": [
+                                          "time"
+                                        ]
                                       },
-                                      {
-                                        "type": "object",
-                                        "properties": {
-                                          "kind": {
-                                            "type": "string",
-                                            "enum": [
-                                              "contact"
-                                            ]
-                                          },
-                                          "id": {
-                                            "type": "string",
-                                            "format": "uuid",
-                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                          }
-                                        },
-                                        "required": [
-                                          "kind",
-                                          "id"
-                                        ],
-                                        "additionalProperties": false
-                                      },
-                                      {
-                                        "type": "object",
-                                        "properties": {
-                                          "kind": {
-                                            "type": "string",
-                                            "enum": [
-                                              "receipt"
-                                            ]
-                                          },
-                                          "id": {
-                                            "type": "string",
-                                            "format": "uuid",
-                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                          }
-                                        },
-                                        "required": [
-                                          "kind",
-                                          "id"
-                                        ],
-                                        "additionalProperties": false
-                                      },
-                                      {
-                                        "type": "object",
-                                        "properties": {
-                                          "kind": {
-                                            "type": "string",
-                                            "enum": [
-                                              "arrival"
-                                            ]
-                                          },
-                                          "id": {
-                                            "type": "string",
-                                            "format": "uuid",
-                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                          }
-                                        },
-                                        "required": [
-                                          "kind",
-                                          "id"
-                                        ],
-                                        "additionalProperties": false
-                                      },
-                                      {
-                                        "type": "object",
-                                        "properties": {
-                                          "kind": {
-                                            "type": "string",
-                                            "enum": [
-                                              "manual"
-                                            ]
-                                          },
-                                          "reason": {
-                                            "type": "string",
-                                            "minLength": 1
-                                          }
-                                        },
-                                        "required": [
-                                          "kind",
-                                          "reason"
-                                        ],
-                                        "additionalProperties": false
+                                      "at": {
+                                        "type": "string",
+                                        "format": "date-time",
+                                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
                                       }
-                                    ]
+                                    },
+                                    "required": [
+                                      "kind",
+                                      "at"
+                                    ],
+                                    "additionalProperties": false,
+                                    "description": "決めた時刻まで後回しにするときだけ指定する。相手に会うのを待つためには使わない。"
                                   },
                                   "managementRequestId": {
                                     "type": "string",
@@ -33303,82 +33210,6 @@
                                   "expectedVersion",
                                   "note",
                                   "state"
-                                ],
-                                "additionalProperties": false
-                              },
-                              {
-                                "type": "object",
-                                "properties": {
-                                  "action": {
-                                    "type": "string",
-                                    "enum": [
-                                      "escalate"
-                                    ]
-                                  },
-                                  "taskId": {
-                                    "type": "string",
-                                    "format": "uuid",
-                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                  },
-                                  "expectedVersion": {
-                                    "type": "integer",
-                                    "minimum": 0,
-                                    "maximum": 9007199254740991
-                                  },
-                                  "question": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "description": "人間の運営者に判断してほしい事項"
-                                  }
-                                },
-                                "required": [
-                                  "action",
-                                  "taskId",
-                                  "expectedVersion",
-                                  "question"
-                                ],
-                                "additionalProperties": false
-                              },
-                              {
-                                "type": "object",
-                                "properties": {
-                                  "action": {
-                                    "type": "string",
-                                    "enum": [
-                                      "answer"
-                                    ]
-                                  },
-                                  "taskId": {
-                                    "type": "string",
-                                    "format": "uuid",
-                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                  },
-                                  "expectedVersion": {
-                                    "type": "integer",
-                                    "minimum": 0,
-                                    "maximum": 9007199254740991
-                                  },
-                                  "answer": {
-                                    "type": "string",
-                                    "minLength": 1
-                                  },
-                                  "decisionId": {
-                                    "description": "人間の判断待ちの相談では、決定を確認してその記録IDを指定する",
-                                    "type": "string",
-                                    "format": "uuid",
-                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                  },
-                                  "managementRequestId": {
-                                    "type": "string",
-                                    "format": "uuid",
-                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                  }
-                                },
-                                "required": [
-                                  "action",
-                                  "taskId",
-                                  "expectedVersion",
-                                  "answer"
                                 ],
                                 "additionalProperties": false
                               }

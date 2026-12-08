@@ -161,6 +161,7 @@ const View = z.object({
           comment: z.string().optional(),
           observation: z.string().optional(),
           reason: z.string().optional(),
+          receiptResult: z.object({ message: z.string() }).optional(),
           state: z.string().optional(),
           transition: z
             .object({ at: z.string(), message: z.string() })
@@ -168,7 +169,18 @@ const View = z.object({
         }),
       }),
     )
-    .default([]),
+    .default([])
+    // 同席者から見えない行動の写しなど、表示文のない記録は行にしない。
+    .transform((rows) =>
+      rows.filter(
+        ({ payload: p }) =>
+          p.entries?.length ||
+          p.comment ||
+          p.reason ||
+          p.receiptResult ||
+          p.transition,
+      ),
+    ),
 });
 type Session = z.infer<typeof View>;
 const parseView = (data: unknown) => View.parse(data);
@@ -252,6 +264,9 @@ const LogRow = memo(function LogRow({
       ))}
       {row.payload.comment && <p>ターンコメント：{row.payload.comment}</p>}
       {row.payload.reason && <p>{row.payload.reason}</p>}
+      {row.payload.receiptResult && (
+        <RichText text={row.payload.receiptResult.message} />
+      )}
       {row.payload.transition && (
         <p className="record-meta">{row.payload.transition.message}</p>
       )}

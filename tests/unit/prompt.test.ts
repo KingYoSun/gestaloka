@@ -405,6 +405,29 @@ test("応答全体が単一のJSONコードフェンスの場合だけ正規化�
     expect(() => parseOutput(text)).toThrow();
 });
 
+test("閉じ括弧の数え違いだけを直し、ほかの壊れ方は直さない", () => {
+  const expected = {
+    operation: "a",
+    args: { text: "x}" },
+    work: { state: "ready" },
+  };
+  for (const text of [
+    // 全体を閉じたあとに項目を続けた応答
+    '{"operation":"a","args":{"text":"x}"}},"work":{"state":"ready"}}',
+    // 末尾の閉じ括弧が多い応答
+    '{"operation":"a","args":{"text":"x}"},"work":{"state":"ready"}}}',
+    '```json\n{"operation":"a","args":{"text":"x}"}},"work":{"state":"ready"}}}\n```',
+  ])
+    expect(parseOutput(text)).toEqual(expected);
+  for (const text of [
+    '説明\n{"a":1}',
+    '{"a":1}\n説明',
+    '{"a":1,"b":2',
+    '{"a":[1}],"b":2}',
+  ])
+    expect(() => parseOutput(text)).toThrow();
+});
+
 test("背景・追記履歴を可変の入力より前に置き、本人以外の知識を加えず同じprefixを再利用する", () => {
   const schema = z.toJSONSchema(z.object({ text: z.string() }).strict());
   const messages = (history: unknown[], at: number) => [

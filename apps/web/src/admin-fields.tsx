@@ -15,7 +15,6 @@ export const object = (v: unknown): Values =>
 export const labels: Record<string, string> = {
   reportId: "報告ID",
   handled: "対応済み",
-  humanDecisionPending: "人間の判断待ちのみ",
   issueNumber: "GitHub Issue番号",
   decision: "運営者の決定",
   decisionId: "運営者の意思決定記録ID",

@@ -16,7 +16,6 @@ import {
 import { z } from "zod";
 import { AccessError } from "../http/access.js";
 import { derivedId } from "../world/model.js";
-import { operatorDecision } from "./operator-decision.js";
 import { indexNpcMemory, memorySearchSchema } from "./npc-memory-search.js";
 import {
   matchConversationTasks,
@@ -31,7 +30,8 @@ import { defineSchema } from "../schema.js";
 type Db = Pick<pg.Pool, "query">;
 type MemoryChange = z.infer<typeof NpcMemoryChoice>;
 type Wait =
-  z.infer<typeof NpcTaskWait> | { kind: "consultation" | "task"; id: string };
+  | z.infer<typeof NpcTaskWait>
+  | { kind: "receipt" | "arrival" | "task"; id: string };
 type State = z.infer<typeof NpcTaskState>;
 type Kind = z.infer<typeof NpcTaskKind>;
 type OrderResult = {
@@ -142,6 +142,8 @@ export type NpcWork = {
   task?: { id: string; version: number };
   taskRef?: string;
   solo: boolean;
+  // 規則で断られた操作のあとに手番を渡している。待ちにせず、理由だけを記帳する。
+  refused?: true;
   revision?: number;
   updates?: z.infer<typeof npcUpdates>;
   taskMemory?: { id: string; statements: TaskMemorySource[] };
@@ -157,7 +159,6 @@ type TaskFilter = {
   taskId?: string | undefined;
   kind?: Kind | undefined;
   state?: State | undefined;
-  humanDecisionPending?: true | undefined;
   after?: string | undefined;
   stepsBefore?: { at: string; id: string } | undefined;
 };
@@ -212,11 +213,10 @@ function orderResult(
             (i) =>
               i.label === proof.label &&
               (i.count ?? 1) >= (proof.count ?? 1) &&
+              // 受領は、注文主に渡った同じ呼称の品で確かめる。用意の記録は求めない（ADR-154）。
               (stage === "production"
                 ? i.holding?.fromId === null
-                : i.holding?.toId === proof.toId &&
-                  i.holding.fromId === holder &&
-                  i.itemId === row.order_record?.production?.itemId),
+                : i.holding?.toId === proof.toId),
           )
       : undefined;
   // 作った品は、届いた先（手元・保管先・その場）から渡す（ADR-148）。
@@ -229,17 +229,28 @@ function orderResult(
   };
 }
 
+const needsItem = (task: NpcTaskRow) =>
+  !!task.order_record ||
+  task.proof?.kind === "item" ||
+  task.kind === "procurement";
+
 export class NpcOrchestrator {
   constructor(
     readonly pool: pg.Pool,
     readonly now: () => Date,
+    // 通知に載せる担当NPCの名前。
+    readonly name: (
+      world: string,
+      actor: string,
+    ) => Promise<string | undefined> = async () => undefined,
   ) {}
 
-  // 進められなかった用件は、相手がいればその相手に会うまで、いなければ1時間待つ。
-  #stalled(counterpart?: string | null): Wait {
-    return counterpart
-      ? { kind: "contact", id: counterpart }
-      : { kind: "time", at: new Date(+this.now() + 3_600_000).toISOString() };
+  // 進まなかった手番の用件は、1時間後に選び直す。
+  #stalled(): Wait {
+    return {
+      kind: "time",
+      at: new Date(+this.now() + 3_600_000).toISOString(),
+    };
   }
 
   async setup() {
@@ -264,8 +275,7 @@ export class NpcOrchestrator {
       CREATE INDEX IF NOT EXISTS npc_task_owner ON npc_task(world_id,actor_id,id);
       ALTER TABLE npc_task ADD COLUMN IF NOT EXISTS order_record jsonb;
       ALTER TABLE npc_task ADD COLUMN IF NOT EXISTS decision_id uuid REFERENCES operator_decision(id);
-      CREATE INDEX IF NOT EXISTS npc_task_human_pending ON npc_task(world_id,id)
-        WHERE state='waiting' AND decision_id IS NOT NULL;
+      DROP INDEX IF EXISTS npc_task_human_pending;
       CREATE INDEX IF NOT EXISTS npc_order_recent ON npc_task(world_id,actor_id,counterpart_id,(coalesce(order_record->>'acceptedAt',order_record->>'quotedAt')) DESC,id)
         WHERE order_record IS NOT NULL;
       DROP INDEX IF EXISTS npc_order_customer;
@@ -286,8 +296,25 @@ export class NpcOrchestrator {
       CREATE INDEX IF NOT EXISTS npc_task_open ON npc_task(world_id,actor_id,id) WHERE state IN ('ready','waiting');
       CREATE INDEX IF NOT EXISTS npc_task_time ON npc_task(world_id,actor_id,next_at) WHERE next_at IS NOT NULL;
       CREATE INDEX IF NOT EXISTS npc_task_wait ON npc_task(world_id,(wait->>'kind'),(wait->>'id'),actor_id) WHERE state='waiting';
-      CREATE INDEX IF NOT EXISTS npc_task_operator_notice ON npc_task(notice_at,id)
-        WHERE kind='consultation' AND state='waiting' AND notice_at IS NOT NULL;
+      DROP INDEX IF EXISTS npc_task_operator_notice;
+      -- 廃止した相談の用件は取り消し、接触・手動・相談を待つ用件は今の時刻の時刻待ちに移して一度ずつ実行させる（ADR-154）。
+      UPDATE npc_task SET state='cancelled',wait=NULL,next_at=NULL,version=version+1
+        WHERE kind='consultation' AND state IN ('ready','waiting');
+      WITH moved AS (
+        UPDATE npc_task SET wait=jsonb_build_object('kind','time','at',
+            to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),next_at=now(),version=version+1
+          WHERE state='waiting' AND wait->>'kind' IN ('contact','manual','consultation')
+          RETURNING world_id,actor_id
+      ) UPDATE bot_npc n SET work_due='-infinity' FROM moved m
+          WHERE n.world_id=m.world_id AND n.actor_id=m.actor_id;
+      -- 待機中の用件は、再開の時刻か、受領・到着・子の用件のどれかに結び付く（ADR-154）。以前の行は検査しない。
+      DO $$ BEGIN
+        IF NOT EXISTS (SELECT FROM pg_constraint WHERE conname='npc_task_wait' AND conrelid='npc_task'::regclass) THEN
+          ALTER TABLE npc_task ADD CONSTRAINT npc_task_wait CHECK (state<>'waiting'
+            OR (wait->>'kind' IN ('receipt','arrival','task') AND wait ? 'id')
+            OR (wait->>'kind'='time' AND next_at IS NOT NULL)) NOT VALID;
+        END IF;
+      END $$;
       CREATE TABLE IF NOT EXISTS npc_task_step (
         id uuid PRIMARY KEY, world_id uuid NOT NULL, actor_id uuid NOT NULL,
         FOREIGN KEY(world_id,actor_id) REFERENCES bot_npc(world_id,actor_id) ON DELETE CASCADE,
@@ -343,6 +370,7 @@ export class NpcOrchestrator {
       CREATE INDEX IF NOT EXISTS npc_memory_book ON npc_memory(world_id,actor_id,book,id) WHERE current;
       CREATE INDEX IF NOT EXISTS npc_memory_refs ON npc_memory USING gin(refs) WHERE current;
       CREATE INDEX IF NOT EXISTS npc_memory_links ON npc_memory USING gin(links) WHERE current;
+      CREATE INDEX IF NOT EXISTS npc_memory_recent ON npc_memory(world_id,actor_id,at DESC) WHERE current;
       ${memorySearchSchema}
       CREATE INDEX IF NOT EXISTS npc_task_open_peer ON npc_task(world_id,actor_id,counterpart_id,id) WHERE state IN ('ready','waiting');`,
     );
@@ -641,6 +669,73 @@ export class NpcOrchestrator {
     );
   }
 
+  // 相手のいる用件の完了と取消は、担当NPCの進捗でも管理操作でも相手に知らせる。
+  // 要求された用件は、待機も依頼者に知らせる。
+  async #taskNotice(
+    db: Db,
+    task: NpcTaskRow,
+    id: string,
+    text: string,
+    closed: boolean,
+  ) {
+    if (task.counterpart_id && (closed || task.demanded_at))
+      await NpcOrchestrator.notice(
+        db,
+        task.world_id,
+        task.counterpart_id,
+        derivedId(id),
+        task.demanded_at
+          ? `要求した「${task.purpose}」${text}`
+          : `${(await this.name(task.world_id, task.actor_id)) ?? "担当の人物"}の用件「${task.purpose}」${text}`,
+      );
+  }
+
+  // 進展のない手番が3回続いた用件は取り消して、最後の経過を相手に知らせる（ADR-154）。
+  // 手番の中の操作を新しい順に読み、3手番ぶんに進展がないことを確かめる。場面の開始は手番に数えない。
+  async #abandon(db: Db, scope: NpcScope, id: string, requestId: string) {
+    const task = await this.#task(db, scope, id);
+    // 受領・到着・子の用件を待つ用件は、その結果を待っているので取り消さない。
+    if (
+      task.recovery ||
+      (task.state !== "ready" &&
+        (task.state !== "waiting" || task.wait?.kind !== "time"))
+    )
+      return;
+    const limit = 33;
+    const { rows } = await db.query<{ turn: string | null; advanced: boolean }>(
+      `SELECT turn,(outcome->>'advanced')::boolean AS advanced FROM npc_task_step
+       WHERE task_id=$1 AND turn IS NOT NULL AND outcome ? 'advanced' ORDER BY at DESC,id DESC LIMIT $2`,
+      [id, limit],
+    );
+    const turns = new Set<string | null>();
+    for (const row of rows) {
+      if (turns.add(row.turn).size > 3) break;
+      if (row.advanced) return;
+    }
+    // 3手番ぶんを読み切れなかったときは取り消さない。
+    if (turns.size < 3 || (turns.size === 3 && rows.length === limit)) return;
+    const note = (task.evidence as { note?: string } | null)?.note ?? "";
+    await this.#progress(db, task, "cancelled", undefined, {
+      requestId,
+      note: `進展のない手番が3回続いたため取り消しました。${note}`,
+    });
+    await this.#taskNotice(
+      db,
+      task,
+      `${requestId}:abandoned`,
+      `は、進展のない手番が3回続いたため取り消されました。${note}`,
+      true,
+    );
+    await NpcOrchestrator.event(
+      db,
+      scope.world_id,
+      "task",
+      task.id,
+      { taskState: "cancelled", requestId },
+      [scope.actor_id],
+    );
+  }
+
   async reserveTaskTransfer(
     db: Db,
     work: NpcWork,
@@ -688,7 +783,7 @@ export class NpcOrchestrator {
   static async event(
     db: Db,
     world: string,
-    kind: "receipt" | "arrival" | "contact" | "consultation" | "task",
+    kind: "receipt" | "arrival" | "task",
     id: string,
     evidence: object,
     actors?: string[],
@@ -703,10 +798,34 @@ export class NpcOrchestrator {
           : "DELETE FROM npc_task_transfer WHERE request_id=$1 AND NOT accepted",
         [id],
       );
+    // 伝えるだけの申請が受け取られても、用件は起こさない。相手の同席か相手からの到達で再開し、どちらもなければ7日後に起きる（ADR-154）。
+    if (
+      kind === "receipt" &&
+      "outcome" in evidence &&
+      evidence.outcome === "accepted"
+    ) {
+      const at = new Date(Date.now() + 7 * 86_400_000).toISOString();
+      const told = await db.query<{ actor_id: string }>(
+        `UPDATE npc_task SET wait=$4,next_at=$5,version=version+1,evidence=$3
+         WHERE world_id=$1 AND state='waiting' AND wait->>'kind'='receipt' AND wait->>'id'=$2
+           AND evidence->>'command'='memo' RETURNING actor_id`,
+        [world, id, { kind, id, ...evidence }, { kind: "time", at }, at],
+      );
+      await this.wake(
+        db,
+        world,
+        told.rows.map((row) => row.actor_id),
+        at,
+      );
+    }
+    // 相手が断った申請を待っていた用件は取り消し、送り直さない（ADR-154）。回復の用件は取り消さない。
     const { rows } = await db.query<NpcTaskRow>(
-      `UPDATE npc_task SET state='ready',version=version+1,wait=NULL,next_at=NULL,evidence=$4
+      `UPDATE npc_task SET state=CASE WHEN $7 AND wait->>'kind'='receipt' AND NOT recovery THEN 'cancelled' ELSE 'ready' END,
+         version=version+1,wait=NULL,next_at=NULL,evidence=$4
        WHERE world_id=$1 AND state='waiting' AND ((wait->>'kind'=$2 AND wait->>'id'=$3)
-         OR (recovery AND wait->>'kind' IN ('manual','time') AND actor_id=ANY($6::uuid[])))
+         OR (wait->>'kind'='time' AND ((recovery AND actor_id=ANY($6::uuid[]))
+           -- 相手が送った申請の受領が決まったら、その相手との時刻待ちの用件を再開する。自分が送った申請の受領では再開しない。
+           OR ($2='receipt' AND counterpart_id=($5::uuid[])[1]))))
          AND ($5::uuid[] IS NULL OR actor_id=ANY($5))
        RETURNING *`,
       [
@@ -716,6 +835,9 @@ export class NpcOrchestrator {
         { kind, id, ...evidence },
         actors ?? null,
         items.flatMap((item) => (item.holding ? [item.holding.toId] : [])),
+        kind === "receipt" &&
+          "outcome" in evidence &&
+          evidence.outcome === "rejected",
       ],
     );
     if (kind === "arrival" || kind === "receipt") {
@@ -731,6 +853,13 @@ export class NpcOrchestrator {
           "UPDATE npc_task SET order_record=order_record || $2::jsonb, state=CASE WHEN $3 THEN 'completed' ELSE state END WHERE id=$1",
           [row.id, { [stage]: fact }, closed],
         );
+        if (closed)
+          await NpcOrchestrator.ended(
+            db,
+            row,
+            "completed",
+            "注文の品の受け取りが確定しました。",
+          );
         if (kind === "arrival" && row.counterpart_id) {
           const label =
             row.proof?.kind === "item" ? row.proof.label : row.purpose;
@@ -757,18 +886,43 @@ export class NpcOrchestrator {
           );
       }
     }
+    for (const row of rows) {
+      if (row.state !== "cancelled") continue;
+      await NpcOrchestrator.ended(
+        db,
+        row,
+        "cancelled",
+        "相手が申請を断ったため取り消しました。",
+      );
+      if (row.counterpart_id)
+        await NpcOrchestrator.notice(
+          db,
+          world,
+          row.counterpart_id,
+          derivedId(`npc-task-refused:${id}:${row.id}`),
+          `「${row.purpose}」の用件は、申請が断られたため取り消されました。`,
+        );
+      if (row.parent_id)
+        await this.event(
+          db,
+          world,
+          "task",
+          row.id,
+          { taskState: "cancelled", requestId: id },
+          [row.actor_id],
+        );
+    }
     await this.wake(db, world, [...new Set(rows.map((r) => r.actor_id))]);
   }
 
   async met(db: Db, world: string, sessionId: string, actors: string[]) {
     const { rows } = await db.query<{ actor_id: string }>(
       `UPDATE npc_task SET state='ready',version=version+1,wait=NULL,next_at=NULL,
-         evidence=jsonb_build_object('kind','contact','id',wait->>'id','sessionId',$3::text)
-           || CASE WHEN wait->>'kind'='contact' AND evidence->>'note' IS NOT NULL
+         evidence=jsonb_build_object('kind','contact','id',counterpart_id,'sessionId',$3::text)
+           || CASE WHEN evidence->>'note' IS NOT NULL
                    THEN jsonb_build_object('note',evidence->>'note') ELSE '{}'::jsonb END
-       WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND state='waiting'
-         AND ((wait->>'kind'='contact' AND wait->>'id'=ANY(($2::uuid[])::text[]))
-           OR (recovery AND wait->>'kind' IN ('manual','time'))) RETURNING actor_id`,
+       WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND state='waiting' AND wait->>'kind'='time'
+         AND (recovery OR counterpart_id=ANY($2::uuid[])) RETURNING actor_id`,
       [world, actors, sessionId],
     );
     await NpcOrchestrator.wake(db, world, [
@@ -777,11 +931,11 @@ export class NpcOrchestrator {
   }
 
   async list(db: Db, q: TaskFilter) {
-    const { rows } = await db.query<NpcTaskRow & { decision: unknown }>(
-      `SELECT t.*, ${operatorDecision} AS decision FROM npc_task t WHERE world_id=$1 AND ($2::uuid IS NULL OR actor_id=$2)
+    const { rows } = await db.query<NpcTaskRow>(
+      `SELECT * FROM npc_task WHERE world_id=$1 AND ($2::uuid IS NULL OR actor_id=$2)
        AND ($3::uuid IS NULL OR id=$3) AND ($4::text IS NULL OR kind=$4)
        AND ($5::text IS NULL OR state=$5) AND ($6::uuid IS NULL OR id>$6)
-       ${q.humanDecisionPending ? "AND state='waiting' AND decision_id IS NOT NULL" : ""} ORDER BY id LIMIT 51`,
+       ORDER BY id LIMIT 51`,
       [
         q.worldId,
         q.actorId ?? null,
@@ -803,9 +957,7 @@ export class NpcOrchestrator {
           ).rows
         : undefined;
     return {
-      items: rows
-        .slice(0, 50)
-        .map((row) => ({ ...taskView(row), decision: row.decision })),
+      items: rows.slice(0, 50).map(taskView),
       next: rows[50] ? rows[49]!.id : null,
       ...(steps && {
         steps: steps.slice(0, 50),
@@ -917,12 +1069,12 @@ export class NpcOrchestrator {
     const state =
       order && !order.acceptedAt
         ? "completed"
-        : contents.wait || contents.kind === "consultation"
+        : contents.wait
           ? "waiting"
           : "ready";
     await db.query(
-      `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,terms,completion,counterpart_id,parent_id,wait,next_at,proof,notice_at,order_record)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,CASE WHEN $4='consultation' THEN now() END,$14)
+      `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,terms,completion,counterpart_id,parent_id,wait,next_at,proof,order_record)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
        ON CONFLICT(id) DO UPDATE SET state=excluded.state,version=npc_task.version+1,purpose=excluded.purpose,terms=excluded.terms,
          completion=excluded.completion,proof=excluded.proof,order_record=npc_task.order_record || excluded.order_record
          WHERE NOT npc_task.order_record ? 'acceptedAt'`,
@@ -959,19 +1111,53 @@ export class NpcOrchestrator {
     wait: Wait | undefined,
     evidence: object,
   ) {
-    // 回復の用件は、相手を待つ間も1時間後に選び直す。
-    const at =
-      wait?.kind === "time"
-        ? wait.at
-        : row.recovery && wait?.kind === "contact"
-          ? new Date(+this.now() + 3_600_000).toISOString()
-          : undefined;
+    const at = wait?.kind === "time" ? wait.at : undefined;
     await db.query(
       "UPDATE npc_task SET state=$2,wait=$3,next_at=$4,evidence=$5,version=version+1 WHERE id=$1",
       [row.id, state, wait ?? null, at ?? null, evidence],
     );
     if (state === "ready" || at)
       await NpcOrchestrator.wake(db, row.world_id, [row.actor_id], at);
+    const note = (evidence as { note?: unknown }).note;
+    if (row.state !== "completed" && row.state !== "cancelled")
+      await NpcOrchestrator.ended(
+        db,
+        row,
+        state,
+        typeof note === "string" ? note : "",
+        this.now(),
+      );
+  }
+
+  // 用件の終わりは、本人の記憶帳にも結果と最後の経過を残す（ADR-155）。
+  // 本人も参照に入れ、相手のない用件の終わりも判断に渡る。
+  static async ended(
+    db: Db,
+    row: NpcTaskRow,
+    state: string,
+    note: string,
+    at?: Date,
+  ) {
+    if (row.recovery || (state !== "completed" && state !== "cancelled"))
+      return;
+    await db.query(
+      `INSERT INTO npc_memory(world_id,actor_id,id,version,book,label,text,refs,links,source,at)
+       VALUES($1,$2,$3,1,'用件',$4,$5,$6,'{}',$7,COALESCE($8,now()))`,
+      [
+        row.world_id,
+        row.actor_id,
+        derivedId(`npc-task-end:${row.id}`),
+        row.purpose,
+        `「${row.purpose}」${state === "completed" ? "は完了しました" : "は取り消されました"}。${note}`,
+        [
+          row.actor_id,
+          row.id,
+          ...(row.counterpart_id ? [row.counterpart_id] : []),
+        ],
+        { kind: "task", taskId: row.id },
+        at ?? null,
+      ],
+    );
   }
 
   async taskCommand(
@@ -1015,70 +1201,25 @@ export class NpcOrchestrator {
         ).rowCount
       )
         conflict("この世界で確定した管理修正の要求IDを指定してください");
-      if (command.action === "escalate") {
-        if (
-          task.kind !== "consultation" ||
-          task.state !== "waiting" ||
-          task.decision_id
-        )
-          conflict("人間にまだ回していない未回答の相談を指定してください");
-        await db.query(
-          "INSERT INTO operator_decision(id,requested_by,question) VALUES($1,$2,$3)",
-          [request, administrator, command.question],
-        );
-        await db.query(
-          "UPDATE npc_task SET decision_id=$2,version=version+1,notice_at=NULL WHERE id=$1",
-          [task.id, request],
-        );
-      } else if (command.action === "answer") {
-        if (task.kind !== "consultation")
-          conflict("未回答の相談を指定してください");
-        if ((command.decisionId ?? null) !== task.decision_id)
-          conflict(
-            "人間の判断待ちの相談は、決定を確認して対応する記録IDを指定してください",
-          );
-        if (task.decision_id)
-          await db.query(
-            "UPDATE operator_decision SET answer=$2,decided_by=$3,decided_at=now() WHERE id=$1",
-            [task.decision_id, command.answer, administrator],
-          );
-        const evidence = {
-          answer: command.answer,
-          requestId: request,
-          managementRequestId: edit,
-        };
-        await this.#progress(db, task, "completed", undefined, evidence);
-        await db.query(
-          `UPDATE npc_task SET directive=$2 WHERE id=$1 AND world_id=$3 AND actor_id=$4
-           AND state='waiting' AND wait->>'kind'='consultation' AND wait->>'id'=$5`,
-          [task.parent_id, command.answer, world, actor, taskId],
-        );
-        await NpcOrchestrator.event(
+      if ((command.state === "waiting") !== !!command.wait)
+        conflict("状態に対応する待ち条件を指定してください");
+      await this.#progress(db, task, command.state, command.wait, {
+        note: command.note,
+        requestId: request,
+        managementRequestId: edit,
+      });
+      await db.query("UPDATE npc_task SET directive=$2 WHERE id=$1", [
+        task.id,
+        command.note,
+      ]);
+      if (command.state === "completed" || command.state === "cancelled")
+        await this.#taskNotice(
           db,
-          world,
-          "consultation",
-          taskId,
-          evidence,
-          [actor],
+          task,
+          `${request}:demand-notice`,
+          `${command.state === "completed" ? "が完了しました" : "は取り消されました"}。${command.note}`,
+          true,
         );
-      } else {
-        if (
-          task.kind === "consultation" ||
-          (command.state === "waiting") !== !!command.wait
-        )
-          conflict(
-            "相談への回答、または状態に対応する待ち条件を指定してください",
-          );
-        await this.#progress(db, task, command.state, command.wait, {
-          note: command.note,
-          requestId: request,
-          managementRequestId: edit,
-        });
-        await db.query("UPDATE npc_task SET directive=$2 WHERE id=$1", [
-          task.id,
-          command.note,
-        ]);
-      }
     }
     await this.#log(db, scope, request, taskId, { administrator, ...command });
     const task = await this.#task(db, scope, taskId);
@@ -1115,7 +1256,10 @@ export class NpcOrchestrator {
          AND ($6::uuid IS NULL OR refs @> ARRAY[$6]::uuid[] OR links @> ARRAY[$6]::uuid[])
          AND ($7::uuid IS NULL OR id>$7)
          AND (cardinality($8::uuid[])=0 OR refs && $8 OR links && $8)
-       ORDER BY id LIMIT $9`,
+       ORDER BY ${
+         // 判断に渡す関係の記憶は新しい順に選ぶ（ADR-155）。照会はIDの順にページを送る。
+         references.length ? "at DESC,id" : "id"
+       } LIMIT $9`,
       [
         scope.world_id,
         scope.actor_id,
@@ -1271,7 +1415,12 @@ export class NpcOrchestrator {
         taskId: string | null;
         input: Record<string, unknown>;
         result: Result | null;
-        outcome: { code?: string; succeeded?: boolean };
+        outcome: {
+          code?: string;
+          reason?: string;
+          offer?: object;
+          succeeded?: boolean;
+        };
         turn: string | null;
         at: Date;
       }>(
@@ -1360,7 +1509,6 @@ export class NpcOrchestrator {
         if (
           row.state === "completed" ||
           row.state === "cancelled" ||
-          row.kind === "consultation" ||
           (change === work.orderProgress && !row.order_record)
         )
           conflict("進行中の仕事を指定してください");
@@ -1370,19 +1518,14 @@ export class NpcOrchestrator {
           change.state === "cancelled"
         )
           conflict(
-            "裁定で引き受けた仕事を進められない場合は、理由を待機として記録してください",
+            "裁定で引き受けた仕事は取り消せません。進め方を自分で決めて、相手に伝えてください",
           );
       }
       if (
         change.action === "progress" &&
         (change.state === "waiting") !== !!change.wait
       )
-        conflict("待機する場合は待ち条件を指定してください");
-      if (
-        change.action === "consult" &&
-        !!change.taskId !== (change.expectedVersion !== undefined)
-      )
-        conflict("相談する仕事の版を指定してください");
+        conflict("後回しにする場合は、再開する時刻を指定してください");
     }
     const memory = work.updates?.remember;
     if (memory) {
@@ -1434,7 +1577,7 @@ export class NpcOrchestrator {
     display?: (recipient: string, text: string) => Promise<boolean>,
   ) {
     const { claim: scope, updates, task } = work;
-    let memory = updates?.remember;
+    const memory = updates?.remember;
     const change = updates?.task;
     const receiptId =
       result.applicationId ??
@@ -1466,6 +1609,15 @@ export class NpcOrchestrator {
     let progressed = false;
     const audience = result.resultAudience as
       { displayedTo: { actorId: string }[] } | undefined;
+    // 進展は、相手に何かが届いたか、世界の変更が確定したこと。受領を待つ申請は相手に届いている。
+    const advanced =
+      pending ||
+      !!arrival ||
+      (succeeded &&
+        (typeof result.commitId === "string" ||
+          !!audience?.displayedTo.some(
+            (person) => person.actorId !== scope.actor_id,
+          )));
     const order = work.orderAction;
     if (order && "orders" in order && succeeded)
       for (const { request, itemLabel, count, terms } of order.orders) {
@@ -1484,6 +1636,15 @@ export class NpcOrchestrator {
         );
         const at = this.now().toISOString();
         const accepted = order.kind === "accept";
+        // 引き受け済みの注文を受け直したときは、伝えた条件だけを書き換える。
+        if (same?.order_record?.acceptedAt) {
+          if (accepted && same.terms !== terms)
+            await db.query(
+              "UPDATE npc_task SET terms=$2,version=version+1 WHERE id=$1",
+              [same.id, terms],
+            );
+          continue;
+        }
         await this.#create(
           db,
           scope,
@@ -1517,13 +1678,7 @@ export class NpcOrchestrator {
       }
     if (change?.action === "create" && (command !== "say" || succeeded)) {
       const created = derivedId(requestId + ":task");
-      await this.#create(db, scope, created, {
-        ...change,
-        wait:
-          change.wait?.kind === "manual" && !change.counterpartId
-            ? this.#stalled()
-            : change.wait,
-      });
+      await this.#create(db, scope, created, change);
       if (change.parentId) {
         const parent = await this.#task(db, scope, change.parentId);
         if (parent.state === "ready") {
@@ -1537,35 +1692,21 @@ export class NpcOrchestrator {
           progressed = task?.id === parent.id;
         }
       }
-    } else if (change?.action === "consult") {
-      affected = derivedId(requestId + ":consultation");
-      await this.#create(db, scope, affected, {
-        kind: "consultation",
-        purpose: change.question,
-        completion: "運営からの回答を受け取る",
-        parentId: change.taskId,
-      });
-      if (change.taskId) {
-        const selected = await this.#task(db, scope, change.taskId);
-        await this.#progress(
-          db,
-          selected,
-          "waiting",
-          { kind: "consultation", id: affected },
-          { question: change.question },
-        );
-        progressed = task?.id === selected.id;
-      }
     }
     for (const progress of [change, work.orderProgress]) {
       if (progress?.action !== "progress") continue;
       const selected = await this.#task(db, scope, progress.taskId);
       const separateOrder = progress === work.orderProgress;
       const usesOperationResult = !work.orderProgress || separateOrder;
-      const progressNote = recordedNote(
-        progress.note,
-        usesOperationResult && pending,
-      );
+      // 品を渡すことが条件でない用件の完了は、相手の受領を待たない。申請はサーバーが相手に届ける。
+      const told =
+        progress.state === "completed" &&
+        usesOperationResult &&
+        pending &&
+        !needsItem(selected);
+      const progressNote = told
+        ? progress.note
+        : recordedNote(progress.note, usesOperationResult && pending);
       if (
         usesOperationResult &&
         selected.order_record &&
@@ -1635,107 +1776,62 @@ export class NpcOrchestrator {
         }
       }
       if (!separateOrder) affected = selected.id;
-      const wait: Wait | undefined =
-        usesOperationResult && pending
+      const wait: Wait | undefined = told
+        ? undefined
+        : usesOperationResult && pending
           ? { kind: "receipt", id: requestId }
           : usesOperationResult && arrival
             ? { kind: "arrival", id: requestId }
-            : // 注文と相手のいない用件は、待機に理由だけを添えても再開できるようにする。
-              progress.wait?.kind === "manual" &&
-                (selected.order_record || !selected.counterpart_id)
-              ? this.#stalled(selected.counterpart_id)
-              : progress.wait;
-      const unverified =
-        progress.state === "completed" &&
-        (!succeeded ||
-          !(await this.#proven(
-            db,
-            selected,
-            command,
-            usesOperationResult ? result : {},
-          )));
+            : progress.wait;
+      // 操作が成立しなかった完了と、品が渡っていない完了は、完了にしない。
+      const delivered =
+        progress.state !== "completed" ||
+        (await this.#delivered(selected, usesOperationResult ? result : {}));
+      const held =
+        progress.state === "completed" && !((succeeded || told) && delivered);
+      const state = held ? "ready" : progress.state;
+      // 進まなかった手番の用件は、1時間後に選び直す。断られた操作と品が渡っていない完了は、
+      // 実行可能のまま理由を次の判断に渡す。回復の用件は取り消さないので、どちらも1時間後にする。
       const idle =
-        progress.state === "ready" &&
+        state === "ready" &&
         (command === "finish" || command === "end-turn"
-          ? work.solo || selected.recovery
-          : work.solo && !succeeded);
-      const condition =
-        wait ??
-        (unverified && selected.counterpart_id
-          ? { kind: "manual" as const, reason: "完了の根拠を確認してください" }
-          : unverified || idle
-            ? this.#stalled(selected.counterpart_id)
-            : undefined);
-      // 待つ相手がこの操作の後に同席していれば、会えたものとして続ける。
-      const met =
-        condition?.kind === "contact" &&
-        (result.members as { actorId: string }[] | undefined)?.some(
-          (member) => member.actorId === condition.id,
-        );
-      // 用件の進捗とは別に、報告に使う見立てを本人の記憶帳に残す。
-      if (
-        work.solo &&
-        succeeded &&
-        command === "end-turn" &&
-        selected.proof?.kind === "report" &&
-        wait?.kind === "contact" &&
-        wait.id === selected.proof.toId
-      )
-        memory ??= {
-          book: "用件",
-          label: selected.purpose,
-          text: progress.note,
-          source: "inferred",
-          references: [selected.id, wait.id],
-        };
+          ? selected.recovery || (work.solo && !work.refused)
+          : selected.recovery && (held || (work.solo && !succeeded)));
+      const condition = wait ?? (idle ? this.#stalled() : undefined);
+      const closed =
+        !condition && (state === "completed" || state === "cancelled");
       await this.#progress(
         db,
         selected,
-        met ? "ready" : condition ? "waiting" : progress.state,
-        met ? undefined : condition,
+        condition ? "waiting" : state,
+        condition,
         {
           ...evidence,
-          note: progressNote,
-          ...(met && {
-            kind: "contact",
-            id: condition.id,
-            sessionId: result.sessionId,
-          }),
+          note:
+            delivered || wait
+              ? progressNote
+              : `完了にできません。完了の条件の品が相手に渡った記録がありません。${progressNote}`,
         },
       );
-      if (
-        selected.demanded_at &&
-        selected.counterpart_id &&
-        ((condition && !met) || progress.state === "completed")
-      ) {
-        const message =
-          condition && !met
-            ? `要求した「${selected.purpose}」は待機中です。${condition.kind === "manual" ? condition.reason : progressNote}`
-            : `要求した「${selected.purpose}」が完了しました。${progressNote}`;
-        await db.query(
-          "INSERT INTO player_notice(id,world_id,actor_id,created_at,text) VALUES($1,$2,$3,now(),$4) ON CONFLICT DO NOTHING",
-          [
-            derivedId(
-              separateOrder
-                ? `${requestId}:order-demand-notice`
-                : `${requestId}:demand-notice`,
-            ),
-            scope.world_id,
-            selected.counterpart_id,
-            message,
-          ],
+      if (condition || closed)
+        await this.#taskNotice(
+          db,
+          selected,
+          separateOrder
+            ? `${requestId}:order-demand-notice`
+            : `${requestId}:demand-notice`,
+          condition
+            ? `は待機中です。${progressNote}`
+            : `${state === "completed" ? "が完了しました" : "は取り消されました"}。${progressNote}`,
+          closed,
         );
-      }
-      if (
-        !condition &&
-        (progress.state === "completed" || progress.state === "cancelled")
-      )
+      if (closed)
         await NpcOrchestrator.event(
           db,
           scope.world_id,
           "task",
           selected.id,
-          { taskState: progress.state, ...evidence },
+          { taskState: state, ...evidence },
           [scope.actor_id],
         );
       progressed ||= task?.id === selected.id;
@@ -1752,10 +1848,12 @@ export class NpcOrchestrator {
         ? { kind: "receipt", id: requestId }
         : arrival
           ? { kind: "arrival", id: requestId }
-          : this.#stalled(selected.counterpart_id);
-      if (work.solo || selected.recovery)
+          : this.#stalled();
+      // 断られた操作は待ちにせず、実行可能のままにする。
+      if (selected.recovery || (work.solo && succeeded && !work.refused))
         await this.#progress(db, selected, "waiting", wait, evidence);
     }
+    const counted = !!affected && (progressed || work.solo);
     if (memory && (memory.source !== "action" || succeeded))
       await this.#remember(
         db,
@@ -1779,17 +1877,24 @@ export class NpcOrchestrator {
         {
           ...evidence,
           succeeded,
+          // 進展の有無は、進捗を記帳した用件と、単独の手番で選んだ用件に残す。進捗の記帳がない会話の手番と、判断に失敗した手番は数えない（ADR-154）。
+          ...(counted && { advanced }),
           ...(note !== undefined && { note }),
         },
         // 終了した場面の全記録は、実行記録に残さない。
         { ...result, result: undefined },
       ],
     );
+    if (affected && counted && (command === "end-turn" || command === "finish"))
+      await this.#abandon(db, scope, affected, requestId);
     await NpcOrchestrator.wake(db, scope.world_id, [scope.actor_id]);
   }
 
-  async #proven(db: Db, task: NpcTaskRow, command: string, result: Result) {
+  // 品を渡すことが完了の条件の用件で、品が渡ったか。ほかの用件は検査しない。
+  async #delivered(task: NpcTaskRow, result: Result) {
     if (task.order_record) return !!task.order_record.receipt?.itemId;
+    const proof = task.proof;
+    if (!needsItem(task)) return true;
     const prior = task.evidence as {
       kind?: string;
       outcome?: string;
@@ -1798,100 +1903,40 @@ export class NpcOrchestrator {
     const settled =
       (prior?.kind === "arrival" || prior?.kind === "receipt") &&
       prior.outcome === "accepted";
-    const proof = task.proof;
-    if (proof?.kind === "item" || task.kind === "procurement") {
-      const items =
-        z.array(ItemOutcome).safeParse(settled ? prior.items : result.items)
-          .data ?? [];
-      const to = proof?.kind === "item" ? proof.toId : task.actor_id;
-      const label = proof?.kind === "item" ? proof.label : undefined;
-      return (
-        items
-          .filter(
-            (item) =>
-              item.holding?.toId === to && (!label || item.label === label),
-          )
-          .reduce((count, item) => count + (item.count ?? 1), 0) >=
-        (proof?.kind === "item" ? (proof.count ?? 1) : 1)
-      );
-    }
-    if (proof?.kind === "report" || command === "say") {
-      const to = proof?.kind === "report" ? proof.toId : task.counterpart_id;
-      const audience = result.resultAudience as
-        { displayedTo: { actorId: string }[] } | undefined;
-      return (
-        command === "say" &&
-        !!to &&
-        !!audience?.displayedTo.some((person) => person.actorId === to)
-      );
-    }
+    const items =
+      z.array(ItemOutcome).safeParse(settled ? prior.items : result.items)
+        .data ?? [];
+    const to = proof?.kind === "item" ? proof.toId : task.actor_id;
+    const label = proof?.kind === "item" ? proof.label : undefined;
     return (
-      settled ||
-      typeof result.commitId === "string" ||
-      !!(
-        await db.query(
-          "SELECT 1 FROM npc_task_transfer WHERE task_id=$1 AND accepted LIMIT 1",
-          [task.id],
+      items
+        .filter(
+          (item) =>
+            item.holding?.toId === to && (!label || item.label === label),
         )
-      ).rowCount
+        .reduce((count, item) => count + (item.count ?? 1), 0) >=
+      (proof?.kind === "item" ? (proof.count ?? 1) : 1)
     );
   }
 
-  async discard(claim: NpcClaim, id: string, code: string) {
+  // 断られた手順には、理由と、入力に現れない申し出の内容を残す。
+  async discard(
+    claim: NpcClaim,
+    id: string,
+    code: string,
+    reason?: string,
+    offer?: object,
+  ) {
     await this.pool.query(
       `UPDATE npc_task_step s SET outcome=$2,choice=NULL
        WHERE id=$1 AND outcome IS NULL AND EXISTS(SELECT 1 FROM bot_npc n
          WHERE n.world_id=s.world_id AND n.actor_id=s.actor_id AND n.work_claim=$3)`,
-      [id, { code, succeeded: false }, claim.work_claim],
+      [id, { code, reason, offer, succeeded: false }, claim.work_claim],
     );
-  }
-
-  async notifyOperator(
-    url: URL,
-    token: string,
-    transport: typeof fetch = fetch,
-  ) {
-    const { rows } = await this.pool.query<{ id: string; world_id: string }>(
-      `WITH due AS (
-         SELECT id FROM npc_task WHERE kind='consultation' AND state='waiting' AND notice_at<=now()
-         ORDER BY notice_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
-       ) UPDATE npc_task t SET notice_at=now()+interval '60 seconds' FROM due
-         WHERE t.id=due.id RETURNING t.id,t.world_id`,
-    );
-    const task = rows[0];
-    if (!task) return;
-    const response = await transport(url, {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.timeout(10000),
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        event: "gestaloka.npc.consultation",
-        eventId: task.id,
-        worldId: task.world_id,
-      }),
-    }).catch(() => undefined);
-    await response?.body?.cancel();
-    if (response?.ok)
-      await this.pool.query("UPDATE npc_task SET notice_at=NULL WHERE id=$1", [
-        task.id,
-      ]);
   }
 
   async block(work: NpcWork) {
-    const task =
-      work.solo &&
-      work.task &&
-      (
-        await this.pool.query<Pick<NpcTaskRow, "counterpart_id">>(
-          "SELECT counterpart_id FROM npc_task WHERE id=$1",
-          [work.task.id],
-        )
-      ).rows[0];
-    if (work.task && task) {
+    if (work.solo && work.task) {
       await this.pool.query(
         `UPDATE npc_task t SET state='waiting',wait=$4,next_at=($4::jsonb->>'at')::timestamptz,version=version+1
          WHERE t.id=$1 AND t.version=$2 AND t.state='ready' AND
@@ -1901,7 +1946,7 @@ export class NpcOrchestrator {
           work.task.id,
           work.task.version,
           work.claim.work_claim,
-          this.#stalled(task.counterpart_id),
+          this.#stalled(),
           work.claim.assignment_id,
         ],
       );

@@ -1,4 +1,5 @@
 import type { LlmClient } from "../llm/client.js";
+import { canonical } from "../llm/prompt.js";
 import { derivedId } from "../world/model.js";
 import type { OrderRequest } from "./npc-orchestrator.js";
 import type { NpcReport } from "./npc-work.js";
@@ -291,4 +292,40 @@ export async function classifyNpcHistory<T extends Row>(
     },
   }));
   return { rows: classified, comparisons };
+}
+
+// 担当・指針・手番・世界の変化による拒否は、同じ内容で出し直すと通ることがある。
+const retryableRefusals = [
+  "NPC_CHOICE_EXPIRED",
+  "NPC_CONTROLLER_CHANGED",
+  "NPC_WORK_CHANGED",
+  "NPC_TURN_FAILED",
+  "EXECUTION_LIMIT",
+  "WORLD_CHANGED",
+];
+const sameInput = (input: Record<string, unknown>, offer?: object) =>
+  canonical([{ ...input, requestId: undefined }, offer]);
+// 新しい順の実行記録から、同じ内容で断られた操作を返す。断られたあとに本人のほかの操作が
+// 成立していれば、状況が変わり得るので返さない。手番を渡す操作は数えない（ADR-161）。
+export function repeatedRefusal<
+  Step extends {
+    input: Record<string, unknown>;
+    outcome: { code?: string; offer?: object; succeeded?: boolean };
+  },
+>(recent: Step[], input: Record<string, unknown>, offer?: object) {
+  const at = recent.findIndex(
+    (step) =>
+      step.outcome.code &&
+      !retryableRefusals.includes(step.outcome.code) &&
+      sameInput(step.input, step.outcome.offer) === sameInput(input, offer),
+  );
+  return recent
+    .slice(0, Math.max(at, 0))
+    .every(
+      (step) =>
+        !step.outcome.succeeded ||
+        ["end-turn", "finish"].includes(String(step.input.command)),
+    )
+    ? recent[at]
+    : undefined;
 }

@@ -18,7 +18,7 @@ import {
   type WorldStore,
 } from "../world/store.js";
 import { canonical } from "../llm/prompt.js";
-import type { PlayApplications } from "./play-applications.js";
+import { addFounder, type PlayApplications } from "./play-applications.js";
 import {
   commitPlayChange,
   directChangeScope,
@@ -28,6 +28,7 @@ import { deliverPickups } from "./storage-transfers.js";
 import { InventoryCapacityExceeded } from "../world/inventory.js";
 import { RuntimeControl } from "./control.js";
 import { defineSchema } from "../schema.js";
+import { drawEdge, drawEntry, drawSource } from "./draw.js";
 
 type Db = Pick<pg.Pool, "query">;
 type World = { id: string; at: number };
@@ -92,6 +93,9 @@ type Withdrawal = {
   contributionId: string;
 };
 type Reason = { code: string; message: string };
+type Provide = Extract<BlueprintAction, { command: "provide" }>;
+// 判断モデルが、品を要件の材料に充てられると答えた名前の組（ADR-156）。
+export type MaterialFit = { requirement: string; item: string };
 type ProvisionCheck = {
   maxCount: number;
   remaining?: number;
@@ -152,6 +156,9 @@ const startRestriction = (quest: Quest, actor: string) => {
       `${keeperTitle(quest.template)}の同意を待ってください`,
     );
 };
+// 「AかB」と書いた要件には、全文のほか、どちらかの名前の品も合う。
+const named = (label: string, text: string) =>
+  label === text || label.split("か").some((part) => part.trim() === text);
 const missing = (items: Needed[]) =>
   items.reduce((sum, item) => sum + item.count - item.provided, 0);
 const needed = (items: Requirement[] = []) =>
@@ -212,6 +219,10 @@ export class Blueprints {
     private readonly pool: pg.Pool,
     private readonly store: WorldStore,
     private readonly applications: PlayApplications,
+    private readonly decide: (
+      requestId: string,
+      fit: MaterialFit,
+    ) => Promise<number | undefined>,
   ) {}
 
   async setup() {
@@ -695,6 +706,7 @@ export class Blueprints {
       storageLimitSlots?: number | undefined;
       dependencies: Dependency[];
     },
+    fit?: MaterialFit,
   ) {
     if (input.command === "blueprint-templates") {
       const { rows } = await db.query<{ data: Template }>(
@@ -789,6 +801,23 @@ export class Blueprints {
         return reject(
           "選んだテンプレートの進行形式に必要な情報を記入してください",
         );
+      const { labelSourceId, drawSourceId } = plan.product ?? {};
+      for (const id of [labelSourceId, drawSourceId]) {
+        if (!id) continue;
+        const table = (await drawSource(context, id))?.drawTable;
+        if (
+          table?.managerId !== actor ||
+          (id === labelSourceId &&
+            (template.installation ||
+              table.price ||
+              table.entries.some(({ result }) => result.kind !== "item")))
+        )
+          return reject(
+            id === labelSourceId
+              ? "完成品の名前には、自分が管理し、候補が物品だけで代価のない公開済みの固定表を指定してください。設置する製作には指定できません"
+              : "完成品に付ける抽選には、自分が管理する公開済みの固定表を指定してください",
+          );
+      }
       if (
         !(
           await db.query(
@@ -890,6 +919,7 @@ export class Blueprints {
             local(target, here) ? here : undefined,
             actor,
             input,
+            fit,
           ),
         },
       );
@@ -1017,7 +1047,8 @@ export class Blueprints {
     world: string,
     w: World,
     actor: string,
-    input: Extract<BlueprintAction, { command: "provide" }>,
+    input: Provide,
+    fit?: MaterialFit,
   ) {
     const target =
       (await this.materials(db, world, input.reservationId)) ??
@@ -1029,9 +1060,27 @@ export class Blueprints {
       target,
       actor,
       local(target, here) ? here : undefined,
-      input.requirement,
-      input.itemId,
+      input,
+      fit,
     );
+  }
+
+  // 名前の合わない品は、ロックを取る前に、要件の材料に充てられるかを判断モデルへ尋ねる（ADR-156）。
+  async fit(world: string, w: World, input: Provide) {
+    const requirement = (
+      await this.materials(this.pool, world, input.reservationId)
+    )?.requirements[input.requirement];
+    const item = await this.store.context(w.id).node(input.itemId);
+    if (
+      !requirement ||
+      requirement.itemId ||
+      item?.kind !== "existence" ||
+      named(requirement.label, item.text)
+    )
+      return;
+    const fit = { requirement: requirement.label, item: item.text };
+    const score = await this.decide(input.requestId, fit).catch(() => 0);
+    return (score ?? 0) >= 0.8 ? fit : undefined;
   }
 
   // 取り置きの追加・取り下げと、クエストの段階の完成・中止を、意図を保存してから確定する。
@@ -1217,8 +1266,8 @@ export class Blueprints {
     target: Materials,
     actor: string,
     here: string | undefined,
-    index: number,
-    itemId: string,
+    { requirement: index, itemId }: Provide,
+    fit?: MaterialFit,
   ): Promise<ProvisionCheck> {
     const requirement = target.requirements[index];
     if (!here)
@@ -1289,7 +1338,13 @@ export class Blueprints {
       };
 
     const item = await context.node(itemId);
-    if (item?.kind !== "existence" || item.text !== requirement.label)
+    if (
+      item?.kind !== "existence" ||
+      !(
+        named(requirement.label, item.text) ||
+        (fit?.requirement === requirement.label && fit.item === item.text)
+      )
+    )
       return { maxCount: 0, remaining, reason: mismatch };
     const totalCount = item.count ?? 1;
     const reservedCount = await context.reserved(itemId);
@@ -1335,15 +1390,16 @@ export class Blueprints {
     target: Materials,
     here: string | undefined,
     actor: string,
-    input: Extract<BlueprintAction, { command: "provide" }>,
+    input: Provide,
+    fit?: MaterialFit,
   ): Promise<Contribution> {
     const check = await this.inspectProvision(
       context,
       target,
       actor,
       here,
-      input.requirement,
-      input.itemId,
+      input,
+      fit,
     );
     if (input.count > check.maxCount || !check.heldBy)
       return reject(
@@ -1437,10 +1493,22 @@ export class Blueprints {
     ];
     if (phase === "craft") {
       const id = quest.productId!;
+      const { label, labelSourceId, drawSourceId } = quest.plan.product!;
+      // 名前を引く表を指定した製作は、完成時に一度だけ引く。結果は確定の意図と一緒に保存される。
+      const table = labelSourceId
+        ? (await drawSource(context, labelSourceId))?.drawTable
+        : undefined;
+      const drawn = table ? drawEntry(table).result : undefined;
+      const text = label ?? (drawn?.kind === "item" ? drawn.label : undefined);
+      if (!text) return reject("完成品の名前を引く固定表を確認してください");
+      const shared = drawSourceId
+        ? await drawSource(context, drawSourceId)
+        : undefined;
+      if (shared) changes.edges.push(drawEdge(id, shared.id, at));
       changes.nodes.push({
         id,
         kind: "existence",
-        text: quest.plan.product!.label,
+        text,
         ...(quest.template.installation
           ? {
               storageLimitSlots:
@@ -1485,6 +1553,14 @@ export class Blueprints {
         text: basis,
         period: { from: at },
       });
+      addFounder(
+        changes,
+        `blueprint:${quest.id}:build`,
+        at,
+        { id, text: building.label },
+        quest.author,
+        "builder",
+      );
       quest.buildingId = id;
     } else {
       for (const { stockCount, ...item } of quest.plan.shop!.stock) {

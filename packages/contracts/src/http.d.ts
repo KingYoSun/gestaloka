@@ -3862,18 +3862,24 @@ export interface paths {
                                 /** @description 食べる・飲むなど、消費した物品を本人に作用させる。作用しない物品なら申請を断り、物品は減らない */
                                 onSelf?: boolean;
                             })[];
-                            /** @description 同席の対面交換で、相手の承認後に系列品を受け取る */
+                            /** @description 対面交換の代価。品を渡す側と代価を払う側のどちらの本人も申請でき、もう一方の承認後に品と代価が同時に移る */
                             payment?: {
                                 /**
                                  * Format: uuid
-                                 * @description 受領者から受け取る代価の系列ID
+                                 * @description 代価の系列ID
                                  */
                                 seriesId: string;
                                 /** @description 双方に示す代価の呼称 */
                                 label: string;
-                                /** Format: uuid */
+                                /**
+                                 * Format: uuid
+                                 * @description 代価を払う人物。operationsのmoveで品を受け取る側
+                                 */
                                 from: string;
-                                /** Format: uuid */
+                                /**
+                                 * Format: uuid
+                                 * @description 代価を受け取る人物。operationsのmoveで品を渡す側
+                                 */
                                 to: string;
                                 count: number;
                                 /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
@@ -4230,8 +4236,11 @@ export interface paths {
                         command: "draw-table-settings";
                         description: string;
                         price: {
-                            /** Format: uuid */
-                            storageId: string;
+                            /**
+                             * Format: uuid
+                             * @description 代価を受け取る保管先。省くと、持っていれば引ける条件になり、品は渡さない
+                             */
+                            storageId?: string;
                             /** Format: uuid */
                             paymentSeriesId: string;
                             paymentLabel: string;
@@ -4269,6 +4278,8 @@ export interface paths {
                             itemId: string;
                             count: number;
                         };
+                        /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す */
+                        attempt?: string;
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -4378,7 +4389,18 @@ export interface paths {
                             keeperId: string;
                             description: string;
                             product?: {
-                                label: string;
+                                /** @description 完成品の名前。labelSourceId を指定するときは省く */
+                                label?: string;
+                                /**
+                                 * Format: uuid
+                                 * @description 完成時に名前を1件引く固定表を持つ対象。自分が管理し、候補が物品だけで代価のない公開済みの表に限る
+                                 */
+                                labelSourceId?: string;
+                                /**
+                                 * Format: uuid
+                                 * @description 完成品に同じ抽選を付ける元の対象。自分が管理する公開済みの固定表に限る
+                                 */
+                                drawSourceId?: string;
                             };
                             building?: {
                                 label: string;
@@ -5247,18 +5269,24 @@ export interface paths {
                                 /** @description 食べる・飲むなど、消費した物品を本人に作用させる。作用しない物品なら申請を断り、物品は減らない */
                                 onSelf?: boolean;
                             })[];
-                            /** @description 同席の対面交換で、相手の承認後に系列品を受け取る */
+                            /** @description 対面交換の代価。品を渡す側と代価を払う側のどちらの本人も申請でき、もう一方の承認後に品と代価が同時に移る */
                             payment?: {
                                 /**
                                  * Format: uuid
-                                 * @description 受領者から受け取る代価の系列ID
+                                 * @description 代価の系列ID
                                  */
                                 seriesId: string;
                                 /** @description 双方に示す代価の呼称 */
                                 label: string;
-                                /** Format: uuid */
+                                /**
+                                 * Format: uuid
+                                 * @description 代価を払う人物。operationsのmoveで品を受け取る側
+                                 */
                                 from: string;
-                                /** Format: uuid */
+                                /**
+                                 * Format: uuid
+                                 * @description 代価を受け取る人物。operationsのmoveで品を渡す側
+                                 */
                                 to: string;
                                 count: number;
                                 /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
@@ -5615,8 +5643,11 @@ export interface paths {
                         command: "draw-table-settings";
                         description: string;
                         price: {
-                            /** Format: uuid */
-                            storageId: string;
+                            /**
+                             * Format: uuid
+                             * @description 代価を受け取る保管先。省くと、持っていれば引ける条件になり、品は渡さない
+                             */
+                            storageId?: string;
                             /** Format: uuid */
                             paymentSeriesId: string;
                             paymentLabel: string;
@@ -5654,6 +5685,8 @@ export interface paths {
                             itemId: string;
                             count: number;
                         };
+                        /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す */
+                        attempt?: string;
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -5763,7 +5796,18 @@ export interface paths {
                             keeperId: string;
                             description: string;
                             product?: {
-                                label: string;
+                                /** @description 完成品の名前。labelSourceId を指定するときは省く */
+                                label?: string;
+                                /**
+                                 * Format: uuid
+                                 * @description 完成時に名前を1件引く固定表を持つ対象。自分が管理し、候補が物品だけで代価のない公開済みの表に限る
+                                 */
+                                labelSourceId?: string;
+                                /**
+                                 * Format: uuid
+                                 * @description 完成品に同じ抽選を付ける元の対象。自分が管理する公開済みの固定表に限る
+                                 */
+                                drawSourceId?: string;
                             };
                             building?: {
                                 label: string;
@@ -6402,6 +6446,8 @@ export interface paths {
                             /** Format: uuid */
                             sessionId?: string;
                             turn?: number;
+                            /** @description 同じやり取りの繰り返しが続き、場が進んでいないときの案内 */
+                            stalled?: string;
                             /** Format: uuid */
                             applicationId?: string;
                             /** Format: date-time */
@@ -6546,6 +6592,8 @@ export interface paths {
                             /** Format: uuid */
                             sessionId?: string;
                             turn?: number;
+                            /** @description 同じやり取りの繰り返しが続き、場が進んでいないときの案内 */
+                            stalled?: string;
                             /** Format: uuid */
                             applicationId?: string;
                             /** Format: date-time */
@@ -6719,14 +6767,19 @@ export interface paths {
                                                         itemId: string;
                                                         count: number;
                                                     };
+                                                    /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す */
+                                                    attempt?: string;
                                                 }[];
                                                 /** @description 公開時に判定した景品ごとの召喚先 */
                                                 summons?: {
                                                     [key: string]: string;
                                                 };
                                                 price: {
-                                                    /** Format: uuid */
-                                                    storageId: string;
+                                                    /**
+                                                     * Format: uuid
+                                                     * @description 代価を受け取る保管先。省くと、持っていれば引ける条件になり、品は渡さない
+                                                     */
+                                                    storageId?: string;
                                                     /** Format: uuid */
                                                     paymentSeriesId: string;
                                                     paymentLabel: string;
@@ -6952,14 +7005,19 @@ export interface paths {
                                                         itemId: string;
                                                         count: number;
                                                     };
+                                                    /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す */
+                                                    attempt?: string;
                                                 }[];
                                                 /** @description 公開時に判定した景品ごとの召喚先 */
                                                 summons?: {
                                                     [key: string]: string;
                                                 };
                                                 price: {
-                                                    /** Format: uuid */
-                                                    storageId: string;
+                                                    /**
+                                                     * Format: uuid
+                                                     * @description 代価を受け取る保管先。省くと、持っていれば引ける条件になり、品は渡さない
+                                                     */
+                                                    storageId?: string;
                                                     /** Format: uuid */
                                                     paymentSeriesId: string;
                                                     paymentLabel: string;
@@ -8313,11 +8371,15 @@ export interface paths {
                         requestId: string;
                         /**
                          * Format: uuid
-                         * @description 本人の物・保管先・技能・状態のID
+                         * @description 本人の物・保管先・技能・状態のID。orderとは一緒に使わない
                          */
-                        targetId: string;
+                        targetId?: string;
                         /** @description 本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ */
-                        viewers: "all" | string[];
+                        viewers?: "all" | string[];
+                        /** @description targetIdの技能の種類。本人の技能の一覧は種類ごとにまとまって並ぶ。空なら種類を外す */
+                        group?: string;
+                        /** @description 本人の技能のIDを、一覧に出したい順に並べたもの。書かなかった技能は後ろに続く */
+                        order?: string[];
                     };
                 };
             };
@@ -8331,11 +8393,15 @@ export interface paths {
                         "application/json": {
                             /**
                              * Format: uuid
-                             * @description 本人の物・保管先・技能・状態のID
+                             * @description 本人の物・保管先・技能・状態のID。orderとは一緒に使わない
                              */
-                            targetId: string;
+                            targetId?: string;
                             /** @description 本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ */
-                            viewers: "all" | string[];
+                            viewers?: "all" | string[];
+                            /** @description targetIdの技能の種類。本人の技能の一覧は種類ごとにまとまって並ぶ。空なら種類を外す */
+                            group?: string;
+                            /** @description 本人の技能のIDを、一覧に出したい順に並べたもの。書かなかった技能は後ろに続く */
+                            order?: string[];
                         };
                     };
                 };
@@ -10485,14 +10551,19 @@ export interface paths {
                                                 itemId: string;
                                                 count: number;
                                             };
+                                            /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す */
+                                            attempt?: string;
                                         }[];
                                         /** @description 公開時に判定した景品ごとの召喚先 */
                                         summons?: {
                                             [key: string]: string;
                                         };
                                         price: {
-                                            /** Format: uuid */
-                                            storageId: string;
+                                            /**
+                                             * Format: uuid
+                                             * @description 代価を受け取る保管先。省くと、持っていれば引ける条件になり、品は渡さない
+                                             */
+                                            storageId?: string;
                                             /** Format: uuid */
                                             paymentSeriesId: string;
                                             paymentLabel: string;
@@ -10718,14 +10789,19 @@ export interface paths {
                                                 itemId: string;
                                                 count: number;
                                             };
+                                            /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す */
+                                            attempt?: string;
                                         }[];
                                         /** @description 公開時に判定した景品ごとの召喚先 */
                                         summons?: {
                                             [key: string]: string;
                                         };
                                         price: {
-                                            /** Format: uuid */
-                                            storageId: string;
+                                            /**
+                                             * Format: uuid
+                                             * @description 代価を受け取る保管先。省くと、持っていれば引ける条件になり、品は渡さない
+                                             */
+                                            storageId?: string;
                                             /** Format: uuid */
                                             paymentSeriesId: string;
                                             paymentLabel: string;
@@ -11320,11 +11396,6 @@ export interface paths {
                             kind?: "work" | "procurement" | "consultation" | "instruction";
                             /** @enum {string} */
                             state?: "ready" | "waiting" | "completed" | "cancelled";
-                            /**
-                             * @description 人間の運営者の決定を待つ相談だけを返す
-                             * @enum {boolean}
-                             */
-                            humanDecisionPending?: true;
                             /** Format: uuid */
                             after?: string;
                             stepsBefore?: {
@@ -11363,30 +11434,12 @@ export interface paths {
                                 counterpartId?: string;
                                 /** Format: uuid */
                                 parentId?: string;
+                                /** @description 決めた時刻まで後回しにするときだけ指定する。相手に会うのを待つためには使わない。 */
                                 wait?: {
                                     /** @enum {string} */
                                     kind: "time";
                                     /** Format: date-time */
                                     at: string;
-                                } | {
-                                    /** @enum {string} */
-                                    kind: "contact";
-                                    /** Format: uuid */
-                                    id: string;
-                                } | {
-                                    /** @enum {string} */
-                                    kind: "receipt";
-                                    /** Format: uuid */
-                                    id: string;
-                                } | {
-                                    /** @enum {string} */
-                                    kind: "arrival";
-                                    /** Format: uuid */
-                                    id: string;
-                                } | {
-                                    /** @enum {string} */
-                                    kind: "manual";
-                                    reason: string;
                                 };
                             } | {
                                 /** @enum {string} */
@@ -11397,53 +11450,13 @@ export interface paths {
                                 note: string;
                                 /** @enum {string} */
                                 state: "ready" | "waiting" | "completed" | "cancelled";
+                                /** @description 決めた時刻まで後回しにするときだけ指定する。相手に会うのを待つためには使わない。 */
                                 wait?: {
                                     /** @enum {string} */
                                     kind: "time";
                                     /** Format: date-time */
                                     at: string;
-                                } | {
-                                    /** @enum {string} */
-                                    kind: "contact";
-                                    /** Format: uuid */
-                                    id: string;
-                                } | {
-                                    /** @enum {string} */
-                                    kind: "receipt";
-                                    /** Format: uuid */
-                                    id: string;
-                                } | {
-                                    /** @enum {string} */
-                                    kind: "arrival";
-                                    /** Format: uuid */
-                                    id: string;
-                                } | {
-                                    /** @enum {string} */
-                                    kind: "manual";
-                                    reason: string;
                                 };
-                                /** Format: uuid */
-                                managementRequestId?: string;
-                            } | {
-                                /** @enum {string} */
-                                action: "escalate";
-                                /** Format: uuid */
-                                taskId: string;
-                                expectedVersion: number;
-                                /** @description 人間の運営者に判断してほしい事項 */
-                                question: string;
-                            } | {
-                                /** @enum {string} */
-                                action: "answer";
-                                /** Format: uuid */
-                                taskId: string;
-                                expectedVersion: number;
-                                answer: string;
-                                /**
-                                 * Format: uuid
-                                 * @description 人間の判断待ちの相談では、決定を確認してその記録IDを指定する
-                                 */
-                                decisionId?: string;
                                 /** Format: uuid */
                                 managementRequestId?: string;
                             };

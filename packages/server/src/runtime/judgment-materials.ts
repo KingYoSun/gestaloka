@@ -792,8 +792,11 @@ function shortlist(
               : matches || similarity > 0
                 ? 0.5
                 : 0,
+        // 申請と語が重なる現在の状態は、場所の説明のように短くても、持ち物の長い経緯より先に尋ねる。
         facts:
-          targetState || observerExperience
+          targetState ||
+          observerExperience ||
+          (candidate.kind === "state" && matches > 0)
             ? 1.5
             : candidate.kind === "basis" || candidate.requestIndex !== undefined
               ? 0.5

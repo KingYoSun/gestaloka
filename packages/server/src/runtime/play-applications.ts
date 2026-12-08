@@ -44,7 +44,11 @@ import { defineSchema } from "../schema.js";
 
 type Db = Pick<pg.Pool, "query">;
 type World = { id: string; at: number };
-type Offer = z.infer<typeof StockExchangeOffer>;
+type Offer = z.infer<typeof ExchangeOffer>;
+type Stock = z.infer<typeof StockExchangeOffer>;
+// 実物を指定しない品書き。受領のたびに品を作り、代価は売り手へ移る（ADR-154）。
+export type Menu = Exclude<Offer, Stock>;
+const menuLimit = 24;
 type HandoffOperation = Extract<BelongingOp, { type: "move" }>;
 type HandoffItem = {
   itemId: string;
@@ -66,6 +70,9 @@ type Share = {
   items?: ItemOutcome[];
   handoff?: Handoff;
   handoffScope?: string;
+  trade?: DeferredTrade;
+  // 本人の現物と相手の系列品の交換。承認の時点で代価を決める。
+  seriesExchange?: unknown;
 };
 type Result = {
   applicationId: string;
@@ -87,12 +94,27 @@ type Row = {
   place: string | null;
   result: Result | null;
 };
+// 承認の時点で品と代価を決め直す交換（ADR-154）。
+type DeferredTrade = {
+  terms: {
+    buyerId: string;
+    itemLabel: string;
+    count: number;
+    paymentLabel?: string;
+    paymentCount?: number;
+  };
+  requireVisiblePayment: boolean;
+  buying: boolean;
+};
 type ReplanHandoff = (input: {
   sender: string;
   text: string;
   deadline: string;
   recipients: string[];
-  handoff: Handoff;
+  handoff?: Handoff | undefined;
+  trade?: DeferredTrade | undefined;
+  seriesExchange?: unknown;
+  items?: ItemOutcome[] | undefined;
 }) => Promise<{
   context: WorldContext;
   changes: Change;
@@ -191,8 +213,58 @@ export function recordActionExperience(
   return event;
 }
 
-// 人物の間で渡した品と、判定の成功で成立した品を、確定した内容のまま本人の経験に残す。
+// 探索で見つけた場所と設計図で建てた場所に、見つけた人・建てた人を記述で残し、本人の経験にもする（ADR-152）。
+export function addFounder(
+  changes: Change,
+  key: string,
+  at: number,
+  place: { id: string; text: string },
+  person: string,
+  role: "discoverer" | "builder",
+) {
+  const script = derivedId(`${key}:${role}`);
+  const period = { from: at };
+  changes.nodes.push({
+    id: script,
+    kind: "script",
+    text:
+      role === "discoverer"
+        ? "この場所を最初に見つけた人物"
+        : "この場所を建てた人物",
+  });
+  changes.edges.push(
+    {
+      id: derivedId(`${script}:content`),
+      kind: "status",
+      role: "content",
+      source: place.id,
+      target: script,
+      period,
+    },
+    {
+      id: derivedId(`${script}:about`),
+      kind: "status",
+      role: "about",
+      text: role,
+      source: script,
+      target: person,
+      period,
+    },
+  );
+  return recordActionExperience(
+    changes,
+    key,
+    person,
+    at,
+    role === "discoverer"
+      ? `場所「${place.text}」を見つけた。`
+      : `設計図で場所「${place.text}」を建てた。`,
+  );
+}
+
+// 人物の間で渡した品を、確定した内容のまま当事者の経験に残す。
 // 申請の根拠や売り込みの文は本人の申告なので、文に含めない。
+// 判定に成功した作成は、GMの performed を行為の経験に残す（ADR-128）。
 export async function recordItemExperience(
   context: WorldContext,
   changes: Change,
@@ -201,9 +273,9 @@ export async function recordItemExperience(
   at: number,
   items: readonly ItemOutcome[],
   people: ReadonlySet<string>,
-  judged: boolean,
 ) {
-  const event = derivedId(`${request}:experience`);
+  const key = `${request}:items`;
+  const event = derivedId(`${key}:experience`);
   if (changes.nodes.some((node) => node.id === event)) return [];
   // 正本にノードを持たない出現個体は、相手としてだけ文に現れる。
   const parties = new Set<string>();
@@ -220,16 +292,7 @@ export async function recordItemExperience(
     const { toId } = holding;
     // 会話で合意した売買では、売る品を承認のときに作って相手へ渡す。
     const fromId = created ? actor : holding.fromId;
-    if (created && judged)
-      lines.push(
-        `${await name(actor)}が判定に成功し、${item}を新しく用意した。`,
-      );
-    else if (
-      fromId &&
-      fromId !== toId &&
-      people.has(fromId) &&
-      people.has(toId)
-    )
+    if (fromId && fromId !== toId && people.has(fromId) && people.has(toId))
       lines.push(
         `${await name(fromId)}が${await name(toId)}に${item}を渡した。`,
       );
@@ -237,7 +300,7 @@ export async function recordItemExperience(
   // 申請者が出現個体なら、ノードのある相手の経験に残す。
   const [owner, ...others] = parties;
   if (!lines.length || !owner) return [];
-  recordActionExperience(changes, request, owner, at, lines.join(""));
+  recordActionExperience(changes, key, owner, at, lines.join(""));
   for (const person of others)
     for (const kind of ["happen", "see"] as const)
       changes.edges.push({
@@ -294,6 +357,7 @@ export class PlayApplications {
       approved uuid[] NOT NULL DEFAULT '{}',
       deadline timestamptz, share jsonb, offer jsonb, place uuid, result jsonb
     );
+    ALTER TABLE play_application ADD COLUMN IF NOT EXISTS at timestamptz NOT NULL DEFAULT now();
     CREATE INDEX IF NOT EXISTS play_application_sender ON play_application(world_id,sender) WHERE result IS NULL;
     CREATE INDEX IF NOT EXISTS play_application_recipients ON play_application USING gin(recipients) WHERE result IS NULL;
     CREATE INDEX IF NOT EXISTS play_application_place ON play_application(world_id,place) WHERE result IS NULL;
@@ -559,18 +623,23 @@ export class PlayApplications {
     const share = row.share;
     const storedScope = share.directScope ?? directChangeScope(share.changes);
     let items = share.items;
+    // 受け渡しと交換は、承認の時点の状態で計画し直す。
+    const replanned = !!(share.handoff ?? share.trade ?? share.seriesExchange);
     for (let attempt = 0; ; attempt++) {
       try {
-        if (share.handoff) assertDirectChanges(storedScope, share.changes);
+        if (replanned) assertDirectChanges(storedScope, share.changes);
         if (share.handoffScope)
           assertPlayScope(share.handoffScope, share.handoff ?? null);
-        const plan = share.handoff
+        const plan = replanned
           ? await replan({
               sender: row.sender,
               text: share.text,
               deadline: row.deadline!.toISOString(),
               recipients: row.recipients,
               handoff: share.handoff,
+              trade: share.trade,
+              seriesExchange: share.seriesExchange,
+              items: share.items,
             })
           : {
               context: this.store.context(w.id, share.dependencies),
@@ -593,13 +662,13 @@ export class PlayApplications {
               : {}),
             playerAction: true,
           },
-          share.handoff ? directChangeScope(changes) : storedScope,
+          replanned ? directChangeScope(changes) : storedScope,
           true,
         );
         break;
       } catch (error) {
         if (
-          share.handoff &&
+          replanned &&
           error instanceof WorldConflict &&
           !(
             error instanceof FixedPlaceMovement ||
@@ -616,7 +685,7 @@ export class PlayApplications {
         }
         if (!(
           error instanceof WorldConflict ||
-          (share.handoff &&
+          (replanned &&
             (error instanceof BelongingRejected ||
               error instanceof AccessError))
         ))
@@ -692,7 +761,7 @@ export class PlayApplications {
   }
 
   // 売り手が登録した保管先で、その場所にあるもの。品物は保管先が持つ物。
-  async #stock(context: WorldContext, offer: Offer, place: string) {
+  async #stock(context: WorldContext, offer: Stock, place: string) {
     const storage = await context.relations(
       offer.storageId,
       "has",
@@ -716,7 +785,7 @@ export class PlayApplications {
     terms: z.infer<typeof ExchangeTerms>,
   ) {
     const place = (await directPlaces(context, sellerId))[0],
-      offer = { ...terms, id, sellerId, itemLabel: "" },
+      offer: Stock = { ...terms, id, sellerId, itemLabel: "" },
       item = place && (await this.#stock(context, offer, place));
     if (!place || !item || !item.text.trim())
       return reject(
@@ -736,6 +805,28 @@ export class PlayApplications {
     );
   }
 
+  // 品書きに載せる。同じ呼称は新しい条件に置き換え、売り手1人の上限では載せた時刻が最も古いものを外す。
+  async listMenu(db: Db, world: string, context: WorldContext, menu: Menu) {
+    const [place] = await directPlaces(context, menu.sellerId);
+    if (!place) return;
+    await db.query(
+      `UPDATE play_application a SET result=jsonb_build_object('applicationId',a.id,'state','withdrawn','message','品書きを載せ替えました')
+       FROM (SELECT id,offer->>'itemLabel'=$3 AS same,row_number() OVER (PARTITION BY offer->>'itemLabel'=$3 ORDER BY at DESC,id) AS n
+         FROM play_application WHERE world_id=$1 AND sender=$2 AND result IS NULL AND offer ? 'createsItem') m
+       WHERE a.id=m.id AND (m.same OR m.n>=$4)`,
+      [world, menu.sellerId, menu.itemLabel, menuLimit],
+    );
+    await this.publishOffer(db, world, place, menu);
+    return menu;
+  }
+
+  // 在庫の交換は保管先に実物がある間、品書きは売り手がその場所にいる間だけ受けられる。
+  async #open(context: WorldContext, offer: Offer, place: string) {
+    return "itemId" in offer
+      ? (await this.#stock(context, offer, place))?.text === offer.itemLabel
+      : (await directPlaces(context, offer.sellerId))[0] === place;
+  }
+
   async offers(db: Db, world: string, context: WorldContext, actor: string) {
     const [place] = await directPlaces(context, actor);
     if (!place) return [];
@@ -744,10 +835,8 @@ export class PlayApplications {
       [world, place],
     );
     const visible: Offer[] = [];
-    for (const { offer } of rows) {
-      const item = await this.#stock(context, offer, place);
-      if (item?.text === offer.itemLabel) visible.push(offer);
-    }
+    for (const { offer } of rows)
+      if (await this.#open(context, offer, place)) visible.push(offer);
     return visible;
   }
 
@@ -779,13 +868,23 @@ export class PlayApplications {
           "EXCHANGE_NOT_AVAILABLE",
           "交換条件を公開している場所で受領してください",
         );
-      const item = row?.offer
-        ? await this.#stock(context, row.offer, row.place!)
-        : "itemId" in offer
-          ? await this.#held(context, offer.itemId, offer.sellerId, offer.count)
+      const item =
+        "itemId" in offer
+          ? await (row
+              ? this.#stock(context, offer, row.place!)
+              : this.#held(context, offer.itemId, offer.sellerId, offer.count))
           : undefined;
       if ("itemId" in offer && item?.text !== offer.itemLabel)
         return reject("EXCHANGE_STOCK", "売り手の在庫が変わりました");
+      if (
+        row &&
+        !("itemId" in offer) &&
+        !(await this.#open(context, offer, row.place!))
+      )
+        return reject(
+          "EXCHANGE_NOT_AVAILABLE",
+          "売り手がこの場所にいる間だけ受領できます",
+        );
       const payment = await this.#held(
         context,
         paymentItemId,
@@ -816,7 +915,8 @@ export class PlayApplications {
               holder: buyer,
               basis,
             },
-        item
+        // 記録を持たない出現個体は品を持てないので、受け取った代価はなくなる。
+        item || row
           ? {
               type: "move",
               item: payment.id,
@@ -859,7 +959,6 @@ export class PlayApplications {
             },
           ],
           new Set([offer.sellerId, buyer]),
-          false,
         );
         const scope = directChangeScope(plan.changes);
         await commitPlayChange(

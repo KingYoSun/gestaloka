@@ -7,6 +7,8 @@ export const playerOptions = {
   instance: { type: "string" },
   participants: { type: "string" },
   to: { type: "string" },
+  group: { type: "string" },
+  order: { type: "string" },
   from: { type: "string" },
   label: { type: "string" },
   source: { type: "string" },
@@ -158,22 +160,22 @@ const commands = {
   ],
   notices: [
     "",
-    "本人あての通知を、未読を先に新しい順で20件まで読む。読んだ通知は既読になる。通常枠は使わない。時間をかけた申請の物品が届いたときに通知される。未読があると、statusとプレイ操作の応答にunreadNoticesとnoticeMessageが出る。",
+    "本人あての通知を、未読を先に新しい順で20件まで読む。読んだ通知は既読になる。通常枠は使わない。時間をかけた申請の物品が届いたときに通知される。未読があると、statusとプレイ操作の応答にunreadNoticesとnoticeMessageが出る。同席者のいる場で同じやり取りの繰り返しが続くと、status・プレイ操作・listenの応答にstalledが出る。",
   ],
   viewers: [
-    "--target <ID> --to <all|self|人物ID,...>",
-    "本人の物・保管先・技能・状態を、ほかの参加者の誰が読めるかを決める。allはその場の全員、selfは本人だけ、人物IDは指定した相手だけ。設定しない物は、手にしている物と状態が全員、技能と保管先の中身が本人だけ。保管先を読めるようにすると中身の呼称と個数が、技能は本文が、相手のsearch --kind subjectのbelongingsに出る。読めなくした物はsurroundingsのheldに、状態はsubjectのstatesに出なくなる。設定した範囲はselfのbelongingsとstatesのviewersに出る。GMの判定は範囲に関係なく読む。世界内の行動ではなく、手番も通常枠も使わない。",
+    "--target <ID> [--to <all|self|人物ID,...>] [--group <種類>] | --order <技能ID,...>",
+    "本人の物・保管先・技能・状態を、ほかの参加者の誰が読めるかを決める。allはその場の全員、selfは本人だけ、人物IDは指定した相手だけ。設定しない物は、手にしている物と状態が全員、技能と保管先の中身が本人だけ。保管先を読めるようにすると中身の呼称と個数が、技能は本文が、相手のsearch --kind subjectのbelongingsに出る。読めなくした物はsurroundingsのheldに、状態はsubjectのstatesに出なくなる。設定した範囲はselfのbelongingsとstatesのviewersに出る。GMの判定は範囲に関係なく読む。本人の技能の一覧の並びもここで決める。--orderは技能を出したい順に並べ、書かなかった技能は後ろに続く。--groupは--targetの技能に好きな種類を付け、空の文字列で外す。種類を付けた技能は、その種類が最初に現れた位置にまとまって並ぶ。並びと種類は画面とselfのbelongings.skillsに同じ順で出て、種類はgroupに出る。新しく習得した技能は後ろに加わる。どれも世界内の行動ではなく、手番も通常枠も使わない。",
     "viewers --target @12ab34cd --to self",
   ],
   start: ["", "本人の通常手番を単独で開始。"],
   search: [
     "--kind <surroundings|self|history|subject|memos> [--target <ID>] [--after <説明の続き>] [--before <ID>] [--vehicle-after <ID>] [--passenger-after <ID>] [--view compact]",
-    "本人に読める既知の情報を検索する。selfだけは手番外やセッションの外でも読め、手番の回数を使わない。手番外のselfではrecentSpeechは返らない。subjectには対象IDを指定し、historyには必要に応じて相手を指定。historyは新しい順に12件をitemsに返し、続きがあればnextを--beforeに渡すと、それより古い観測を読める。手持ちの品をsubjectで調べると、material.descriptionに説明が出る。品の文面を読めるのは、その品を今持っている本人だけ。持っていない品をsubjectで調べると、名前と存在に加えて、読めない理由がmaterial.descriptionUnavailableに出る。他の人に文面を読ませるには、品をmoveで渡す（受け取った人がsubjectで読める）か、memo --text <本文> --participants <人物ID,…> で共有する（参加者はsearch --kind memosで読める）。元の品から引き継いだ説明はinheritedに入る。description.nextがあれば、同じsubjectと対象IDに--afterで渡すと、手番を使わず続きだけ読める。selfのbelongingsに本人の持ち物・保管先の中身・技能が、乗車中はrideに乗り物と現在地が出る。surroundingsのsubjects[].heldには同じ場所の相手が手にしている物が出る。routesには現在地からの経路が出る。乗車中は乗り物の現在地から調べる。vehiclesとpassengersに続きがあれば、それぞれのnextを--vehicle-afterまたは--passenger-afterに渡す。",
+    "本人に読める既知の情報を検索する。selfだけは手番外やセッションの外でも読め、手番の回数を使わない。手番外のselfではrecentSpeechは返らない。subjectには対象IDを指定し、historyには必要に応じて相手を指定。historyは新しい順に12件をitemsに返し、続きがあればnextを--beforeに渡すと、それより古い観測を読める。手持ちの品をsubjectで調べると、material.descriptionに説明が出る。品の文面を読めるのは、その品を今持っている本人だけ。持っていない品をsubjectで調べると、名前と存在に加えて、読めない理由がmaterial.descriptionUnavailableに出る。他の人に文面を読ませるには、品をmoveで渡す（受け取った人がsubjectで読める）か、memo --text <本文> --participants <人物ID,…> で共有する（参加者はsearch --kind memosで読める）。元の品から引き継いだ説明はinheritedに入る。description.nextがあれば、同じsubjectと対象IDに--afterで渡すと、手番を使わず続きだけ読める。selfのbelongingsに本人の持ち物・保管先の中身・技能が、乗車中はrideに乗り物と現在地が出る。自分の同行NPCをsubjectで調べると、離れていても、そのNPCのstatesとbelongings（持ち物・保管先の中身・技能・使用枠）がselfと同じ形で出る。NPCが閲覧範囲を絞った記録も出る。surroundingsのsubjects[].heldには同じ場所の相手が手にしている物が出る。routesには現在地からの経路が出る。乗車中は乗り物の現在地から調べる。vehiclesとpassengersに続きがあれば、それぞれのnextを--vehicle-afterまたは--passenger-afterに渡す。",
     "search --kind subject --target @12ab34cd",
   ],
   observe: [
     "--target <対象ID> --text <調べ方と知りたいこと> [--observer <同席者ID>] | --kind <surroundings|self|subject|seek> [--target <ID>]",
-    "未知の情報を、その場で観察して確かめる。対象と調べ方を指定するとダイスで判定する。--kind surroundings、self、subject では該当する出現条件を確認し、seek では今いる場所に隠れている相手を捜索する。0 SP。既知の情報はsearchで読む。別の同席者への観察依頼には本人の承認が必要。",
+    "未知の情報を、その場で観察して確かめる。対象と調べ方を指定するとダイスで判定する。--kind surroundings、self、subject では該当する出現条件を確認し、seek では今いる場所に隠れている相手を捜索する。0 SP。結果は同席者全員に届き、全員の経験に残る。観察で分かった物を使うにはapplyのgenerateで取り出しを申請する。既知の情報はsearchで読む。別の同席者への観察依頼には本人の承認が必要。",
     "observe --target @12ab34cd --text '窓の外を見て、新しい足跡があるか確かめる'",
   ],
   "draw-configure": [

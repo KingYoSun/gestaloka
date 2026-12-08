@@ -100,7 +100,7 @@ export function unrolledReasons(outcome: unknown): string[] {
       const guidance = [];
       if (missing.length)
         guidance.push(
-          `材料「${missing.join("」「")}」の候補が見つかりません。この案では、行動の前に用意しておく物品として判定しました。野の魚や草のように今回の行動でその場で得る物なら、どうやって得るかを申請文に書いてください。手持ち（search --kind self）の物や、現在地（search --kind surroundings）に置かれた物・発見物を使うなら、そのIDをmaterialsに指定してください。発見物は拾わずに指定できます。${OTHERS_MATERIAL}まだどこにもない物なら、取得を申請してから加工を申請してください。取得の申請では command に apply、action.type に generate、action.plans[].operation.type に create を指定してください。`,
+          `材料「${missing.join("」「")}」の候補が見つかりません。この案では、行動の前に用意しておく物品として判定しました。野の魚や草のように今回の行動でその場で得る物なら、どうやって得るかを申請文に書いてください。手持ち（search --kind self）の物や、現在地（search --kind surroundings）に置かれた物・発見物を使うなら、そのIDをmaterialsに指定してください。発見物は拾わずに指定できます。${OTHERS_MATERIAL}観察や会話で分かっただけの物と、まだどこにもない物は、物品として記録されていません。取得を申請してから加工を申請してください。観察で確かめた物なら、どこから取り出すかを取得の申請文に書きます。取得の申請では command に apply、action.type に generate、action.plans[].operation.type に create を指定してください。`,
         );
       if (ambiguous.length)
         guidance.push(
@@ -111,7 +111,7 @@ export function unrolledReasons(outcome: unknown): string[] {
     return [
       labels?.length
         ? `${proposal}は振っていません。材料「${labels.join("」「")}」に使う物品を特定できません。使う物品のIDをmaterialsに指定するか、その材料を使う工程を申請文から外してください。`
-        : `${proposal}は振っていません。申請文からどの材料を使うのか読み取れません。使う材料を申請文に明記し、その物品のIDをmaterialsに指定してください。`,
+        : `${proposal}は振っていません。申請文からどの材料を使うのか読み取れません。使う材料を申請文に明記し、その物品のIDをmaterialsに指定してください。買う・仕入れる申請では、代価として払う品を申請文に書き、その物品のIDと個数をmaterialsに指定してください。`,
     ];
   }
   const shortages = z
