@@ -3348,7 +3348,7 @@ export class WorldStore {
           );
           places.add(direct.length === 1 ? direct[0]!.target : undefined);
         }
-        if (instant && !places.size && latest < 0) return null;
+        if (instant && !places.size) return null;
         return places.size === 1 ? [...places][0] : undefined;
       },
     };

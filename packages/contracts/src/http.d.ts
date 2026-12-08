@@ -11390,6 +11390,42 @@ export interface paths {
                             /** Format: uuid */
                             promotionId: string;
                             approve: boolean;
+                            /**
+                             * Format: uuid
+                             * @description 昇格後の所在。省くと承認時の所在。今の同席者と別の場所なら、セッションを分ける
+                             */
+                            placeId?: string;
+                            /**
+                             * Format: uuid
+                             * @description 昇格後のホーム。省くと昇格後の所在
+                             */
+                            homeId?: string;
+                            reason: string;
+                        } | {
+                            /** @enum {string} */
+                            operation: "npcs.requestPromotion";
+                            /** Format: uuid */
+                            worldId: string;
+                            /**
+                             * Format: uuid
+                             * @description 出現個体が現れた申請のID。npcs.promotions と同じ
+                             */
+                            sourceRequestId: string;
+                            npcIndex: number;
+                            description: string;
+                            reason: string;
+                        } | {
+                            /** @enum {string} */
+                            operation: "npcs.moveInstant";
+                            /** Format: uuid */
+                            worldId: string;
+                            /**
+                             * Format: uuid
+                             * @description 場面にいる出現個体
+                             */
+                            actorId: string;
+                            /** Format: uuid */
+                            placeId: string;
                             reason: string;
                         } | {
                             /** @enum {string} */

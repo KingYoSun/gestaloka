@@ -1,11 +1,7 @@
 import { canonical } from "../llm/prompt.js";
 import type pg from "pg";
 import type { z } from "zod";
-import type {
-  BelongingOp,
-  PlayCommand,
-  PlayerReportInput,
-} from "@gestaloka/contracts";
+import type { BelongingOp, PlayerReportInput } from "@gestaloka/contracts";
 import { AccessError } from "../http/access.js";
 import type { WorldConstruction } from "./construction.js";
 import { derivedId, worldNow, type Change } from "../world/model.js";
@@ -16,7 +12,12 @@ import { WorldConflict } from "../world/store.js";
 import type { Session } from "./bot-play.js";
 import type { Appearance } from "@gestaloka/contracts";
 import { commitPlayChange, directChangeScope } from "./play-change-scope.js";
-import { homeApprovers, homeChange, requestHome } from "./death-policy.js";
+import {
+  homeApprovers,
+  homeChange,
+  homeRecords,
+  requestHome,
+} from "./death-policy.js";
 import { PlayApplications } from "./play-applications.js";
 import { operatorDecision } from "./operator-decision.js";
 import { instantProfile } from "./search-appearances.js";
@@ -71,6 +72,8 @@ export class PlayerTools {
       source_request_id uuid NOT NULL,npc_index integer NOT NULL,label text NOT NULL,description text NOT NULL,source_text text NOT NULL,
       state text NOT NULL DEFAULT 'pending',npc_id uuid,created_at timestamptz NOT NULL,decided_by uuid);
       ALTER TABLE npc_promotion ADD COLUMN IF NOT EXISTS auto_review jsonb, ADD COLUMN IF NOT EXISTS profile_chat_id bigint;
+      -- 管理者が作った申請には申請者の人物がいない（#1105）。
+      ALTER TABLE npc_promotion ALTER COLUMN actor_id DROP NOT NULL;
       CREATE TABLE IF NOT EXISTS npc_promotion_policy(world_id uuid PRIMARY KEY,condition text NOT NULL,version uuid NOT NULL,admin uuid NOT NULL);
       CREATE TABLE IF NOT EXISTS creation_policy(world_id uuid PRIMARY KEY,criteria text NOT NULL,version uuid NOT NULL,admin uuid NOT NULL);
       ALTER TABLE creation_policy ADD COLUMN IF NOT EXISTS shown boolean NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS fumble_criteria text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS skill_criteria text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS explore_criteria text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS dice jsonb;
@@ -82,13 +85,15 @@ export class PlayerTools {
   #day(now = this.now()) {
     return new Date(now.getTime() + 9 * 3600000).toISOString().slice(0, 10);
   }
+  // 宛先が無いのは管理者が作った昇格申請で、通知を送らない。
   async playerNotice(
     db: Db,
     world: string,
-    actor: string,
+    actor: string | null,
     id: string,
     text: string,
   ) {
+    if (!actor) return;
     await db.query(
       `WITH inserted AS (
          INSERT INTO player_notice(id,world_id,actor_id,created_at,text)
@@ -271,11 +276,12 @@ export class PlayerTools {
       next: rows.length > 50 ? rows[49].id : null,
     };
   }
+  // actor を省くのは管理者の申請で、本人の受容を問わない。
   async promotionSource(
     db: Db,
     world: string,
-    actor: string,
-    input: Extract<z.infer<typeof PlayCommand>, { command: "promote-npc" }>,
+    actor: string | null,
+    input: { sourceRequestId: string; npcIndex: number },
   ) {
     const w = await this.construction.get(world),
       store = this.construction.agent.store;
@@ -291,11 +297,12 @@ export class PlayerTools {
     const event = receipt?.changes.nodes.find((n) => n.kind === "event");
     const seen =
       event &&
-      (
-        await store
-          .context(w.world_id!)
-          .history(actor, "see", "out", Number.MAX_SAFE_INTEGER)
-      ).some((e) => e.target === event.id);
+      (!actor ||
+        (
+          await store
+            .context(w.world_id!)
+            .history(actor, "see", "out", Number.MAX_SAFE_INTEGER)
+        ).some((e) => e.target === event.id));
     if (!seen)
       reject(
         "PROMOTION_SOURCE_NOT_AVAILABLE",
@@ -339,8 +346,13 @@ export class PlayerTools {
     db: Db,
     world: string,
     user: string,
-    actor: string,
-    input: Extract<z.infer<typeof PlayCommand>, { command: "promote-npc" }>,
+    actor: string | null,
+    input: {
+      requestId: string;
+      sourceRequestId: string;
+      npcIndex: number;
+      description: string;
+    },
     source: Awaited<ReturnType<PlayerTools["promotionSource"]>>,
   ) {
     const { label, eventText } = source;
@@ -402,6 +414,7 @@ export class PlayerTools {
     approve: boolean,
     profile?: PromotionProfile,
     playingSession?: Session,
+    target: { placeId?: string | undefined; homeId?: string | undefined } = {},
   ) {
     await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,225))", [
       world,
@@ -462,7 +475,21 @@ export class PlayerTools {
       const receipt = await store.receipt(w.world_id!, commitId);
       const context = store.context(w.world_id!);
       const presence = await context.edge(instantPlaceEdge(npc));
-      let [place] = await directPlaces(context, npc, receipt?.at);
+      const named = async (id?: string) => {
+        if (!id) return;
+        const node = await context.node(id);
+        if (node?.kind !== "existence" || id === npc)
+          reject("PLACE_NOT_FOUND", "指定した場所のIDを確認してください");
+        return node!;
+      };
+      const [chosen, homePlace] = [
+        await named(target.placeId),
+        await named(target.homeId),
+      ];
+      let [place] =
+        chosen && !receipt
+          ? [chosen.id]
+          : await directPlaces(context, npc, receipt?.at);
       if (!receipt) {
         place ??= instant?.places[0] ?? presence?.target;
         if (!place) {
@@ -593,16 +620,20 @@ export class PlayerTools {
           at,
           operations,
         );
-        // 承認時の所在をホームにする。一人になったときの帰り先になる（#803）。
+        // 指定が無ければ承認時の所在をホームにする。一人になったときの帰り先になる（#803）。
         // 他者が保管先に登録した場所なら、昇格後に登録者へホームの申請を送る（ADR-134）。
+        // 先に設定してあったホームは終え、ホームを一つにする（#1105）。
         const homeId = derivedId(`${commitId}:home`);
+        const homeAt = homePlace ?? { id: place, text: placeName };
         const home = {
-          ...homeChange(homeId, npc, { id: place, text: placeName }, at),
+          ...homeChange(homeId, npc, homeAt, at),
           revisions: [],
-          endEdges: [],
+          endEdges: (await homeRecords(context, npc)).flatMap(
+            ({ edge, about }) => [edge.id, ...about.map((r) => r.id)],
+          ),
         };
         const shared = (
-          await homeApprovers(store.context(w.world_id!), npc, place)
+          await homeApprovers(store.context(w.world_id!), npc, homeAt.id)
         ).length;
         changes.nodes.push(
           ...belongings.changes.nodes,
@@ -612,6 +643,7 @@ export class PlayerTools {
           ...belongings.changes.edges,
           ...(shared ? [] : home.edges),
         );
+        if (!shared) changes.endEdges.push(...home.endEdges);
         const scope = directChangeScope(changes);
         try {
           await commitPlayChange(
@@ -635,7 +667,7 @@ export class PlayerTools {
             store,
             w.world_id!,
             npc,
-            { placeId: place, name: placeName },
+            { placeId: homeAt.id, name: homeAt.text },
             home,
             at,
             new PlayApplications(

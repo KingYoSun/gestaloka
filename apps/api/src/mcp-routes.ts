@@ -18,7 +18,11 @@ const descriptions: Record<string, string> = {
   "npcs.promotions":
     "インスタントNPCの昇格申請と出現時の情報を読む。承認までは永続NPCを作らない。",
   "npcs.decidePromotion":
-    "管理者がNPC昇格を明示的に承認・却下する。承認後の操作担当は個体別に指定する。",
+    "管理者がNPC昇格を明示的に承認・却下する。承認後の操作担当は個体別に指定する。placeIdで昇格後の所在、homeIdでホームを指定でき、既存のホームは終える。",
+  "npcs.requestPromotion":
+    "管理者が出現個体を指定して審査待ちの昇格申請を作る。プレイヤーの受容は問わず、申請者への通知は送らない。承認はnpcs.decidePromotionで行う。",
+  "npcs.moveInstant":
+    "管理者が場面にいる出現個体の所在を別の場所へ移す。退場にはせず、移動先に同席者がいなければ一人で60分だけ再接触を待つ。",
   "reports.list":
     "プレイヤーから運営へ届いた報告・感想を読む。本文はプレイヤーの申告として扱う。",
   "activity.read":

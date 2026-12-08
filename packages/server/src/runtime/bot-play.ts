@@ -5161,6 +5161,10 @@ export class BotPlay {
     const changes = empty();
     for (const edge of places.values())
       if (edge.period.until === undefined) changes.endEdges.push(edge.id);
+    // 管理者が移した個体は、所在の記録も終える（#1105）。
+    for (const actor of actors)
+      for (const edge of (await context.locations(actor)).active)
+        changes.endEdges.push(edge.id);
     if (changes.endEdges.length) {
       const request = derivedId(
         "instant-depart:" + changes.endEdges.sort().join(":"),
@@ -9350,6 +9354,76 @@ export class BotPlay {
       locked = true;
     });
     return before !== turnState(session).key;
+  }
+  // 管理者が所在を変えた人物を、移動先の同席者とだけ同席させる（#1105）。placeId を渡すと
+  // 出現個体の出現場所を移す。退場にはせず、一人になれば移動先で再接触を待つ。
+  async relocate(
+    db: Db,
+    world: string,
+    actor: string,
+    request: string,
+    placeId?: string,
+  ) {
+    await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,225))", [
+      world,
+    ]);
+    const session = await this.current(world, actor, db);
+    const member = session?.data.members.find((m) => m.actorId === actor);
+    if (placeId) {
+      if (!member?.instant)
+        reject("INSTANT_NPC_NOT_FOUND", "場面にいる出現個体を指定してください");
+      const w = await this.world(world, db),
+        context = this.store.context(w.id),
+        place = await context.node(placeId);
+      if (place?.kind !== "existence" || placeId === actor)
+        reject("PLACE_NOT_FOUND", "指定した場所のIDを確認してください");
+      // 出現場所の関係は向き先を変えられないため終え、所在の記録で移動先を示す。
+      const { at, changes } = await planBelongings(
+        context,
+        request,
+        Math.max(w.at, (await context.latestTime(actor)) ?? 0),
+        [
+          {
+            type: "locate",
+            subjectId: actor,
+            text: place.text,
+            aboutIds: [placeId],
+          },
+        ],
+      );
+      if (!(await context.node(actor)))
+        changes.nodes.push({
+          id: actor,
+          kind: "existence",
+          text: member.instant.name,
+        });
+      const presence = await context.edge(instantPlaceEdge(actor));
+      if (presence && presence.period.until === undefined)
+        changes.endEdges.push(presence.id);
+      await this.#commit(
+        w.id,
+        request,
+        { context, at, changes },
+        directChangeScope(changes),
+      );
+      member.instant.places = [placeId];
+      await db.query(
+        "UPDATE bot_scene SET instant_place_id=$2 WHERE id=$1 AND actor_id=$1",
+        [member.sceneId, placeId],
+      );
+    }
+    if (!session) return;
+    if (!session.data.members.some((m) => !m.instant)) {
+      await db.query("UPDATE bot_session SET data=$2 WHERE id=$1", [
+        session.id,
+        session.data,
+      ]);
+      return;
+    }
+    const before = turnState(session);
+    if (member?.instant) await this.#removeUnoccupiedInstants(db, session);
+    else await this.#separate(db, session, actor);
+    await this.#save(db, session, before);
   }
   async sessions(world: string, db: Db = this.pool, id?: string) {
     const sessions = (

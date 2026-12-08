@@ -1548,9 +1548,36 @@ export const Operation = z.discriminatedUnion("operation", [
       worldId: z.uuid(),
       promotionId: z.uuid(),
       approve: z.boolean(),
+      placeId: z
+        .uuid()
+        .optional()
+        .describe(
+          "昇格後の所在。省くと承認時の所在。今の同席者と別の場所なら、セッションを分ける",
+        ),
+      homeId: z
+        .uuid()
+        .optional()
+        .describe("昇格後のホーム。省くと昇格後の所在"),
       reason: operationReason,
     })
     .strict(),
+  z.strictObject({
+    operation: z.literal("npcs.requestPromotion"),
+    worldId: z.uuid(),
+    sourceRequestId: z
+      .uuid()
+      .describe("出現個体が現れた申請のID。npcs.promotions と同じ"),
+    npcIndex: z.number().int().nonnegative(),
+    description: z.string().trim().min(1),
+    reason: operationReason,
+  }),
+  z.strictObject({
+    operation: z.literal("npcs.moveInstant"),
+    worldId: z.uuid(),
+    actorId: z.uuid().describe("場面にいる出現個体"),
+    placeId: z.uuid(),
+    reason: operationReason,
+  }),
   z.object({ operation: z.literal("npcs.read"), worldId: z.uuid() }).strict(),
   z.strictObject({
     operation: z.literal("npcs.tasks.list"),
