@@ -58,6 +58,7 @@ export {
   WorldApplication,
   WaitMinutes,
   applicationSp,
+  locatedIssues,
   planOperations,
   stateTargets,
   NpcAction,

@@ -115,6 +115,27 @@ test("簡潔な終了・検索応答でも確定履歴と本人の依存版を�
       state: "error",
     });
     expect(applied).toBe(1);
+    // 申請の形式エラーは、合う種別の欄だけを場所つきで示す。
+    await writeFile(
+      actionFile,
+      JSON.stringify({
+        command: "apply",
+        expectedSp: 0,
+        action: {
+          type: "direct",
+          text: "品を置く",
+          operations: [
+            { type: "move", item: actorId, from: actorId, to: sceneId },
+          ],
+        },
+      }),
+    );
+    const invalid = await run("play", "--file", actionFile);
+    expect(invalid).toMatchObject({ state: "error", code: "CLI_ERROR" });
+    expect(JSON.parse(invalid.message)).toEqual([
+      expect.objectContaining({ path: ["operations", 0, "basis"] }),
+    ]);
+    expect(applied).toBe(1);
   } finally {
     await cli.close();
     await app.close();

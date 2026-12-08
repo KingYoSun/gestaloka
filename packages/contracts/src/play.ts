@@ -457,6 +457,41 @@ export const WorldApplication = z.xor([
 ]);
 export type WorldApplication = z.infer<typeof WorldApplication>;
 
+// 選択肢のどれにも合わない入力は、種別の合う選択肢の指摘に置き換え、入力の中の場所を示す。
+// どの種別にも合わなければ、選べる種別を並べる。
+export function locatedIssues(
+  issues: readonly z.core.$ZodIssue[],
+  prefix: PropertyKey[] = [],
+): z.core.$ZodIssue[] {
+  return issues.flatMap((issue): z.core.$ZodIssue[] => {
+    const path = [...prefix, ...issue.path];
+    if (issue.code !== "invalid_union" || !issue.errors.length)
+      return [{ ...issue, path }];
+    const kinds = (i: z.core.$ZodIssue): unknown[] =>
+      i.path.length !== path.length + 1
+        ? []
+        : i.code === "invalid_value"
+          ? i.values
+          : i.code === "custom"
+            ? (i.params?.kinds ?? [])
+            : [];
+    const options = issue.errors.map((option) => locatedIssues(option, path));
+    const matched = options.filter((o) => !o.some((i) => kinds(i).length));
+    if (matched.length)
+      return matched.reduce((x, y) => (y.length < x.length ? y : x));
+    const mismatches = options.flat().filter((i) => kinds(i).length);
+    const values = [...new Set(mismatches.flatMap(kinds))];
+    return [
+      {
+        code: "custom",
+        path: mismatches[0]!.path,
+        message: "次のどれかを指定してください: " + values.join(", "),
+        params: { kinds: values },
+      },
+    ];
+  });
+}
+
 export function applicationSp(action: WorldApplication): number {
   if (
     action.type === "direct" ||
