@@ -60,7 +60,8 @@ export class PlayerDevices {
       .query(`ALTER TABLE player_device ADD COLUMN IF NOT EXISTS character text,
       ADD COLUMN IF NOT EXISTS icon text, ADD COLUMN IF NOT EXISTS character_approved boolean NOT NULL DEFAULT false,
       ADD COLUMN IF NOT EXISTS respawn_disabled boolean NOT NULL DEFAULT false,
-      ADD COLUMN IF NOT EXISTS icon_key text`);
+      ADD COLUMN IF NOT EXISTS icon_key text;
+      CREATE INDEX IF NOT EXISTS player_device_icon_key ON player_device(icon_key) WHERE icon_key IS NOT NULL`);
   }
 
   async begin(

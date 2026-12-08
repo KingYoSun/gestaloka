@@ -67,6 +67,8 @@ export class WorldPlayers {
         ADD COLUMN IF NOT EXISTS respawn_disabled boolean NOT NULL DEFAULT false;
       ALTER TABLE world_player_icon ADD COLUMN IF NOT EXISTS image_key text, ALTER COLUMN image DROP NOT NULL;
       ALTER TABLE world_npc_icon ADD COLUMN IF NOT EXISTS image_key text, ALTER COLUMN image DROP NOT NULL;
+      CREATE INDEX IF NOT EXISTS world_player_icon_image_key ON world_player_icon(image_key) WHERE image_key IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS world_npc_icon_image_key ON world_npc_icon(image_key) WHERE image_key IS NOT NULL;
       CREATE INDEX IF NOT EXISTS world_join_respawn_disabled ON world_join(construction_id, actor_id)
         WHERE respawn_disabled;
       CREATE INDEX IF NOT EXISTS world_join_pending_player ON world_join(subject_id,construction_id)

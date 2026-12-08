@@ -7,6 +7,7 @@ import {
 } from "../../packages/server/src/http/stories.js";
 import {
   copyLegacyImages,
+  deleteUnusedImages,
   images,
 } from "../../packages/server/src/runtime/images.js";
 import { isolatedDatabases } from "../support/isolated-db.js";
@@ -679,7 +680,7 @@ test("一般公開にした作品だけを、ログインしていない閲覧�
   }
 });
 
-test("旧版がDBに持っていた画像を保存先へ写し、作品の縮小画像も作る", async () => {
+test("旧版がDBに持っていた画像を保存先へ写し、退会では使われなくなった画像だけを消す", async () => {
   const isolated = isolatedDatabases();
   await isolated.setup();
   try {
@@ -726,6 +727,14 @@ test("旧版がDBに持っていた画像を保存先へ写し、作品の縮小
     expect((await db.query("SELECT icon_key FROM player_device")).rows).toEqual(
       [{ icon_key: null }],
     );
+
+    const keys = [episode.image_key, episode.thumbnail_key];
+    await db.query("DELETE FROM world_player_icon");
+    await deleteUnusedImages(db, keys, images());
+    expect(await images().get(episode.image_key)).toEqual(picture);
+    await db.query("DELETE FROM player_story_episode");
+    await deleteUnusedImages(db, keys, images());
+    for (const key of keys) expect(await images().get(key)).toBeNull();
   } finally {
     await isolated.close();
   }

@@ -54,6 +54,8 @@ export async function setupStories(pool: pg.Pool) {
   CREATE INDEX IF NOT EXISTS player_story_episode_active_number ON player_story_episode(story_id,number) WHERE deleted_at IS NULL;
   CREATE INDEX IF NOT EXISTS player_story_episode_active_date ON player_story_episode(story_id,published_at,number) WHERE deleted_at IS NULL;
   CREATE INDEX IF NOT EXISTS player_story_episode_active_image_key ON player_story_episode(story_id,number) WHERE deleted_at IS NULL AND image_key IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS player_story_episode_image_key ON player_story_episode(image_key) WHERE image_key IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS player_story_episode_thumbnail_key ON player_story_episode(thumbnail_key) WHERE thumbnail_key IS NOT NULL;
   DROP INDEX IF EXISTS player_story_episode_date,player_story_episode_active_image;
   DO $$ BEGIN
     IF NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='player_story'::regclass AND attname='updated_at' AND NOT attisdropped) THEN

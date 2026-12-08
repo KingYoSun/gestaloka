@@ -12,8 +12,8 @@ const Environment = z.object({
   OBJECT_STORAGE_SECRET_ACCESS_KEY: z.string().min(1),
 });
 
-/** ADR-173: 画像はWebPの内容のsha256を名前にしてS3互換のオブジェクトストレージへ置く。上書き・削除はしない。 */
-class ImageStore {
+/** ADR-173: 画像はWebPの内容のsha256を名前にしてS3互換のオブジェクトストレージへ置く。消すのは退会のときだけ。 */
+export class ImageStore {
   readonly #client: AwsClient;
   readonly #base: string;
   constructor(environment: NodeJS.ProcessEnv) {
@@ -44,6 +44,33 @@ class ImageStore {
       throw new Error(`画像を読み込めませんでした: HTTP ${response.status}`);
     return Buffer.from(await response.arrayBuffer());
   }
+  async delete(key: string) {
+    const response = await this.#client.fetch(`${this.#base}${key}.webp`, {
+      method: "DELETE",
+    });
+    if (!response.ok && response.status !== 404)
+      throw new Error(`画像を消せませんでした: HTTP ${response.status}`);
+  }
+}
+
+/**
+ * 退会で消した行が指していた画像のうち、残った行がどれも使っていないものを保存先から消す。
+ * 行を消した取引の中で呼び、消せなければ取引ごと戻してやり直させる。
+ */
+export async function deleteUnusedImages(
+  db: Pick<pg.Pool, "query">,
+  keys: (string | null)[],
+  store: ImageStore,
+) {
+  const { rows } = await db.query<{ k: string }>(
+    `SELECT DISTINCT k FROM unnest($1::text[]) k WHERE k IS NOT NULL
+     AND NOT EXISTS(SELECT 1 FROM player_story_episode WHERE image_key=k OR thumbnail_key=k)
+     AND NOT EXISTS(SELECT 1 FROM world_player_icon WHERE image_key=k)
+     AND NOT EXISTS(SELECT 1 FROM world_npc_icon WHERE image_key=k)
+     AND NOT EXISTS(SELECT 1 FROM player_device WHERE icon_key=k)`,
+    [keys],
+  );
+  for (const { k } of rows) await store.delete(k);
 }
 
 let store: ImageStore | undefined;

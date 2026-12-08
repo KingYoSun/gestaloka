@@ -380,9 +380,13 @@ try {
       join(d.root, "deployment.env"),
       `\nWITHDRAWAL_LEDGER_DATABASE_URL=postgres://postgres:${ledgerPassword}@original-ledger:5432/postgres\n`,
     );
+    // 画像の保存先は、バックアップ先と同じ隔離したS3互換サーバーに置く。
     await appendFile(
       join(d.root, "deployment.env"),
-      await readFile("tests/support/operator.env"),
+      (await readFile("tests/support/operator.env", "utf8")).replace(
+        /^OBJECT_STORAGE_ENDPOINT=.*$/m,
+        "OBJECT_STORAGE_ENDPOINT=http://storage:5000",
+      ),
     );
     await cli("build", d);
     for (const role of ["api", "worker", "controller"]) {
@@ -511,7 +515,7 @@ try {
     try {
       await runNode(
         `${source.config.name}-controller-1`,
-        "const r=await fetch('http://storage:5000/backups',{method:'PUT'});if(!r.ok)throw Error('S3 not ready');",
+        "for(const b of ['backups','gestaloka-images']){const r=await fetch('http://storage:5000/'+b,{method:'PUT'});if(!r.ok)throw Error('S3 not ready');}",
       );
       break;
     } catch (error) {
