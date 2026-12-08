@@ -113,6 +113,10 @@ ${frontend(
       TXT 200
   }
   @api_page path /docs/ /sitemap.xml
+  @story_page path_regexp ^/stories/[0-9a-f-]{36}$
+  handle @story_page {
+    reverse_proxy {app_api}:3000
+  }
   handle @api_page {
     reverse_proxy {app_api}:3000
   }

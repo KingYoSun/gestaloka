@@ -369,6 +369,83 @@ test("2ユーザーの画像を参加要求に結び付け、同じ持ち主の�
   expect((await knowledge(one, c.actor)).statusCode).toBe(404);
 });
 
+test("一般公開の話だけ、画面のHTMLにOGPを入れて人物アイコン・作品名・添付画像のカードを返す", async () => {
+  const post = async (payload: Record<string, unknown>) =>
+    (
+      await app.inject({
+        method: "POST",
+        url: `/api/worlds/${world}/stories`,
+        headers: { cookie: two.cookie, "x-gestaloka-request": "1" },
+        payload: { requestId: randomUUID(), body: "本文", ...payload },
+      })
+    ).json().storyId as string;
+  const open = await post({
+    title: '港の"夜"<と>朝',
+    author: "語り手",
+    public: true,
+    body: `**港**に&着いた。\n\n${"長い航海の果てに。".repeat(20)}`,
+    image: await picture("navy"),
+    episodeTitle: "到着",
+  });
+  await post({ storyId: open, episodeTitle: "出航" });
+  const closed = await post({ title: "内緒の話", author: "語り手" });
+  const page = await app.inject(`/stories/${open}`);
+  expect(page.statusCode).toBe(200);
+  const meta = Object.fromEntries(
+    [
+      ...page.body.matchAll(
+        /<meta (?:property|name)="([^"]+)" content="([^"]*)"/g,
+      ),
+    ].map(([, key, value]) => [key, value]),
+  );
+  expect(meta).toMatchObject({
+    "og:title": "港の&#34;夜&#34;&#60;と&#62;朝 第1話 到着",
+    "og:url": expect.stringMatching(
+      new RegExp(`/stories/${open}\\?episode=1$`),
+    ),
+    "og:image": expect.stringMatching(
+      new RegExp(`/api/stories/${open}/episodes/1/og\\.jpg\\?v=[0-9a-f]{16}$`),
+    ),
+    "twitter:card": "summary_large_image",
+  });
+  expect(meta["og:description"]).toMatch(
+    /^港に&#38;着いた。 長い航海の果てに。/,
+  );
+  expect([...meta["og:description"]!.replaceAll("&#38;", "&")]).toHaveLength(
+    100,
+  );
+  expect(page.body).toContain('<div id="root"></div>');
+  const second = await app.inject(`/stories/${open}?episode=2`);
+  expect(second.body).toContain(
+    'content="港の&#34;夜&#34;&#60;と&#62;朝 第2話 出航"',
+  );
+  expect(second.body).not.toContain(meta["og:image"]);
+  const card = await app.inject(
+    meta["og:image"]!.replace(/^https?:\/\/[^/]+/, ""),
+  );
+  expect(card.statusCode).toBe(200);
+  expect(card.headers["content-type"]).toBe("image/jpeg");
+  expect(await sharp(card.rawPayload).metadata()).toMatchObject({
+    format: "jpeg",
+    width: 1200,
+    height: 630,
+  });
+  const plain = await app.inject(`/api/stories/${open}/episodes/2/og.jpg`);
+  expect(plain.statusCode).toBe(200);
+  for (const hidden of [closed, randomUUID()]) {
+    const html = await app.inject(`/stories/${hidden}`);
+    expect(html.statusCode).toBe(200);
+    expect(html.body).not.toContain("og:");
+    expect(html.body).not.toContain("内緒");
+    expect(
+      (await app.inject(`/api/stories/${hidden}/episodes/1/og.jpg`)).statusCode,
+    ).toBe(404);
+  }
+  expect(
+    (await app.inject(`/api/stories/${open}/episodes/3/og.jpg`)).statusCode,
+  ).toBe(404);
+});
+
 test("名前を識別できる観測だけに顔を添え、未知・匿名・未観測の情報を返さない", async () => {
   expect(JSON.stringify((await knowledge(one, a.actor)).json())).not.toContain(
     c.icon,

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { AwsClient } from "aws4fetch";
 import type pg from "pg";
-import sharp from "sharp";
+import sharp, { type OverlayOptions } from "sharp";
 import { z } from "zod";
 
 const Environment = z.object({
@@ -90,6 +90,137 @@ export async function storeStoryImage(webp: Buffer) {
     images().put(thumbnail),
   ]);
   return { image, thumbnail: small };
+}
+
+const cream = "#f2eadf";
+/** 文字列を幅で折り返して画像にする。lines行に収まらなければ末尾を「…」にして縮める。 */
+async function textLayer(
+  text: string,
+  size: number,
+  color: string,
+  width: number,
+  lines: number,
+) {
+  const limit = size * 1.45 * (lines + 0.5);
+  let chars = Array.from(text);
+  for (let value = text; ; value = `${chars.join("")}…`) {
+    const escaped = value.replace(
+      /[&<>]/g,
+      (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]!,
+    );
+    const { data, info } = await sharp({
+      text: {
+        text: `<span foreground="${color}">${escaped}</span>`,
+        font: `Noto Sans CJK JP Bold ${size}`,
+        width,
+        wrap: "word-char",
+        rgba: true,
+      },
+    })
+      .png()
+      .toBuffer({ resolveWithObject: true });
+    if (info.height <= limit || chars.length <= 1)
+      return { input: data, height: info.height };
+    chars = chars.slice(
+      0,
+      Math.min(
+        chars.length - 1,
+        Math.floor((chars.length * limit) / info.height),
+      ),
+    );
+  }
+}
+
+/** ADR-174: 投稿者の人物アイコン・作品名・話・添付画像を1200×630のJPEGにまとめる。 */
+export async function storyCardImage(card: {
+  title: string;
+  author: string;
+  worldTitle: string;
+  number: number;
+  episodeTitle: string | null;
+  image: string | null;
+  icon: string | null;
+}) {
+  const [width, height, pad, side, iconSize] = [1200, 630, 64, 520, 104];
+  const [icon, image] = await Promise.all(
+    [card.icon, card.image].map((key) => key && images().get(key)),
+  );
+  const layers: OverlayOptions[] = [];
+  if (image)
+    layers.push({
+      input: await sharp(image).resize(side, height).toBuffer(),
+      left: width - side,
+      top: 0,
+    });
+  const textWidth = (image ? width - side : width) - pad * 2;
+  if (icon)
+    layers.push({
+      input: await sharp(icon)
+        .resize(iconSize, iconSize)
+        .composite([
+          {
+            input: Buffer.from(
+              `<svg width="${iconSize}" height="${iconSize}"><circle cx="${iconSize / 2}" cy="${iconSize / 2}" r="${iconSize / 2}"/></svg>`,
+            ),
+            blend: "dest-in",
+          },
+        ])
+        .png()
+        .toBuffer(),
+      left: pad,
+      top: pad,
+    });
+  const author = await textLayer(
+    card.author,
+    28,
+    "#65785f",
+    textWidth - (icon ? iconSize + 24 : 0),
+    1,
+  );
+  layers.push({
+    ...author,
+    left: pad + (icon ? iconSize + 24 : 0),
+    top: pad + Math.round((iconSize - author.height) / 2),
+  });
+  let top = pad + iconSize + 28;
+  for (const [text, size, color, lines] of [
+    [card.title, 52, "#0b2034", 3],
+    [
+      `第${card.number}話${card.episodeTitle ? `\u3000${card.episodeTitle}` : ""}`,
+      30,
+      "#65785f",
+      1,
+    ],
+  ] as const) {
+    const layer = await textLayer(text, size, color, textWidth, lines);
+    layers.push({ ...layer, left: pad, top });
+    top += layer.height + 16;
+  }
+  const footer = await textLayer(
+    `GESTALOKA ｜ ${card.worldTitle}`,
+    24,
+    "#0b2034",
+    textWidth,
+    1,
+  );
+  layers.push(
+    {
+      input: await sharp({
+        create: { width: 64, height: 4, channels: 3, background: "#c6922e" },
+      })
+        .png()
+        .toBuffer(),
+      left: pad,
+      top: height - pad - footer.height - 16,
+    },
+    { ...footer, left: pad, top: height - pad - footer.height },
+  );
+  return sharp({
+    create: { width, height, channels: 3, background: cream },
+  })
+    .composite(layers)
+    .jpeg({ quality: 85 })
+    .toBuffer();
 }
 
 /**
