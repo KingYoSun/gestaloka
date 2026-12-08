@@ -69,6 +69,11 @@ export const ItemOutcome = z.object({
   count: count.optional(),
   holding: z.object({ fromId: id.nullable(), toId: id }).optional(),
   created: z.literal(true).optional().describe("この申請で新しく作った物品"),
+  consumed: z
+    .literal(true)
+    .optional()
+    .describe("この申請で消費した物品。countは消費した個数"),
+  remaining: count.optional().describe("消費した後に残る個数"),
 });
 export const ExchangeTerms = z
   .object({
@@ -205,7 +210,11 @@ export const BelongingOp = z.discriminatedUnion("type", [
       id: id.describe(
         "物品または技能のID。onSelfなら現在地のIDも指定でき、泉や水瓶の水など、そこに備わるものをその場で飲み食いする。場所は減らない",
       ),
-      count: count.optional().describe("減らす個数。省くと全部"),
+      count: count
+        .optional()
+        .describe(
+          "減らす個数。2個以上ある物品では省けず、全部なら今の個数を書く",
+        ),
       onSelf: z
         .boolean()
         .optional()

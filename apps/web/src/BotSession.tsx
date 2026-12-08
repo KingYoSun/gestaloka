@@ -250,6 +250,14 @@ const LogRow = memo(function LogRow({
                 {item.label}
                 {item.count ? ` ×${item.count}` : ""}〈{item.itemId}〉
               </span>
+              {item.consumed && (
+                <p>
+                  消費
+                  {item.remaining !== undefined
+                    ? `（残り ×${item.remaining}）`
+                    : ""}
+                </p>
+              )}
               {item.holding && (
                 <p>
                   {item.holding.fromId

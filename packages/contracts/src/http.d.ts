@@ -3868,7 +3868,7 @@ export interface paths {
                                  * @description 物品または技能のID。onSelfなら現在地のIDも指定でき、泉や水瓶の水など、そこに備わるものをその場で飲み食いする。場所は減らない
                                  */
                                 id: string;
-                                /** @description 減らす個数。省くと全部 */
+                                /** @description 減らす個数。2個以上ある物品では省けず、全部なら今の個数を書く */
                                 count?: number;
                                 /** @description 食べる・飲むなど、消費した物品を本人に作用させる。作用しない物品なら申請を断り、物品は減らない */
                                 onSelf?: boolean;
@@ -5272,7 +5272,7 @@ export interface paths {
                                  * @description 物品または技能のID。onSelfなら現在地のIDも指定でき、泉や水瓶の水など、そこに備わるものをその場で飲み食いする。場所は減らない
                                  */
                                 id: string;
-                                /** @description 減らす個数。省くと全部 */
+                                /** @description 減らす個数。2個以上ある物品では省けず、全部なら今の個数を書く */
                                 count?: number;
                                 /** @description 食べる・飲むなど、消費した物品を本人に作用させる。作用しない物品なら申請を断り、物品は減らない */
                                 onSelf?: boolean;

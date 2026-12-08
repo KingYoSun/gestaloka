@@ -43194,11 +43194,35 @@ test("物品ごとの量だけカウンタを戻し、本人に作用させる�
   const bread = await item("パン", 1, { satisfies: [needId] });
   const stone = await item("石", 2, { satisfies: [] });
   const wood = await item("薪", 2);
+  // 2個以上ある品は、個数を省くと1つのつもりでも束ごと消えるので断る（#1099）。
+  await expect(
+    f.send(0, {
+      requestId: randomUUID(),
+      command: "update",
+      text: "スープを1杯飲む",
+      operations: [{ type: "consume", id: soup, onSelf: true }],
+      dependencies: [],
+    }),
+  ).rejects.toMatchObject({
+    code: "UPDATE_REJECTED",
+    message: "個数のある物品はcountを指定してください。全部なら3です",
+  });
+  expect(await count(soup)).toBe(3);
   for (let i = 0; i < 4; i++) await endTurn();
   expect(await need()).toMatchObject({ remaining: 0, active: true });
 
   // 戻す量の決まった品は、その量だけ戻し、発生中の状態を終える。
   const sipped = await eat(soup, true);
+  // 消費した品と残りの個数は本人への結果に出し、残りは持ち続ける。
+  expect(sipped.items).toEqual([
+    {
+      itemId: soup,
+      label: "薄いスープ",
+      count: 1,
+      remaining: 2,
+      consumed: true,
+    },
+  ]);
   expect(sipped.stateChanges).toEqual([
     { actorId: f.actors[0], change: "ended", text: "空腹で力が入らない。" },
     {
@@ -43212,12 +43236,17 @@ test("物品ごとの量だけカウンタを戻し、本人に作用させる�
   await eat(soup, true);
   expect(await need()).toMatchObject({ remaining: 2, active: false });
   // 量の決まっていない品は最大値まで戻す。最大値を超えては戻さない。
-  expect((await eat(bread, true)).stateChanges).toEqual([
+  const eaten = await eat(bread, true);
+  expect(eaten.stateChanges).toEqual([
     {
       actorId: f.actors[0],
       change: "satisfied",
       text: "「空腹」を満たした（+2、残り4/4）。",
     },
+  ]);
+  // 最後の1つを消費したときだけ、持つ関係が終わる。
+  expect(eaten.items).toEqual([
+    { itemId: bread, label: "パン", count: 1, remaining: 0, consumed: true },
   ]);
   await expect(eat(bread, true)).rejects.toMatchObject({
     code: "BELONGING_NOT_RECORDED",
