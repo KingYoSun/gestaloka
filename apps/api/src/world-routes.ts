@@ -362,6 +362,26 @@ export async function worldRoutes(
         request.query,
       ),
   );
+  app.get(
+    "/api/stories/:id/images/:kind",
+    {
+      schema: {
+        hide: true,
+        params: ResourceId.extend({ kind: z.enum(["cover", "author"]) }),
+      },
+    },
+    async (request, reply) => {
+      const image = await service().stories.thumbnail(
+        await reader(request),
+        request.params.id,
+        request.params.kind,
+      );
+      return reply
+        .type("image/webp")
+        .header("Cache-Control", "private, max-age=300")
+        .send(image);
+    },
+  );
   app.post(
     "/api/stories/:id/bookmark",
     {

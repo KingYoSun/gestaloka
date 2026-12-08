@@ -164,6 +164,14 @@ test("STORIES を一行から公開し、同じ世界にプレイヤーを持つ
       page.getByRole("link", { name: "川の村", exact: true }),
     ).toHaveAttribute("href", new RegExp(world));
     await page.goto("/stories");
+    // 一覧の右端に、画像のある最新の話の縮小画像を読み込む。
+    await expect
+      .poll(() =>
+        page
+          .getByRole("img", { name: "初航海の添付画像" })
+          .evaluate((image: HTMLImageElement) => image.naturalWidth),
+      )
+      .toBeGreaterThan(0);
     await page.getByRole("link", { name: "自分が登場", exact: true }).click();
     await page.getByRole("link", { name: "初航海", exact: true }).click();
 

@@ -332,6 +332,8 @@ export interface paths {
                                 /** Format: date-time */
                                 updatedAt?: string;
                                 latestEpisode?: number;
+                                hasImage?: boolean;
+                                hasIcon?: boolean;
                             }[];
                             /** Format: uuid */
                             next: string | null;
