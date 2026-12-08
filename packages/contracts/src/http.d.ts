@@ -4130,8 +4130,8 @@ export interface paths {
                             /** @enum {string} */
                             type: "oppose";
                             text: string;
-                            /** Format: uuid */
-                            targetId: string;
+                            /** @description 対抗の相手。1回の行動で複数の相手に、または同じ相手に続けて働きかけるときは配列に並べる（合計5件まで）。同じIDを並べた数が、その相手へ働きかける回数になる。判定は1回で、並べた数が多いほど厳しくなる */
+                            targetId: string | string[];
                             description: string;
                             /** Format: uuid */
                             replacesStateId?: string;
@@ -4547,11 +4547,8 @@ export interface paths {
                     } | {
                         text: string;
                         effect?: {
-                            /**
-                             * Format: uuid
-                             * @description その場の存在、または同席している出現個体のID
-                             */
-                            targetId: string;
+                            /** @description その場の存在、または同席している出現個体のID。複数に働きかけるときは配列 */
+                            targetId: string | string[];
                             /** @description 後から対象を調べて観察できる状態 */
                             state: string;
                             /**
@@ -5537,8 +5534,8 @@ export interface paths {
                             /** @enum {string} */
                             type: "oppose";
                             text: string;
-                            /** Format: uuid */
-                            targetId: string;
+                            /** @description 対抗の相手。1回の行動で複数の相手に、または同じ相手に続けて働きかけるときは配列に並べる（合計5件まで）。同じIDを並べた数が、その相手へ働きかける回数になる。判定は1回で、並べた数が多いほど厳しくなる */
+                            targetId: string | string[];
                             description: string;
                             /** Format: uuid */
                             replacesStateId?: string;
@@ -5954,11 +5951,8 @@ export interface paths {
                     } | {
                         text: string;
                         effect?: {
-                            /**
-                             * Format: uuid
-                             * @description その場の存在、または同席している出現個体のID
-                             */
-                            targetId: string;
+                            /** @description その場の存在、または同席している出現個体のID。複数に働きかけるときは配列 */
+                            targetId: string | string[];
                             /** @description 後から対象を調べて観察できる状態 */
                             state: string;
                             /**

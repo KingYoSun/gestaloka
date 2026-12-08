@@ -161,13 +161,21 @@ const viewers = z
     "本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ",
   );
 const InstantRef = z.object({ id: z.uuid(), sourceEventId: z.uuid() }).strict();
+// targetIdは、1回の対抗が複数の一団を相手にしたときに、どの一団かを示す。
 export const InstantReduction = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("death"), count: spawnCount }).strict(),
+  z
+    .object({
+      kind: z.literal("death"),
+      count: spawnCount,
+      targetId: z.uuid().optional(),
+    })
+    .strict(),
   z
     .object({
       kind: z.literal("separation"),
       count: spawnCount,
       stays: z.boolean(),
+      targetId: z.uuid().optional(),
     })
     .strict(),
 ]);
