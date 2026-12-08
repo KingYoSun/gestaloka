@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "vitest";
 import { z } from "zod";
 import {
+  locatedIssues,
   NpcAction,
   PlayerPlayCommand,
 } from "../../packages/contracts/src/index.js";
 import {
   compactCommandSchema,
-  locatedIssues,
   promptSchema,
   visibleMaterialChanges,
 } from "../../packages/server/src/runtime/npc-work.js";

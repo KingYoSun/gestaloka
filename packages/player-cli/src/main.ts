@@ -19,6 +19,7 @@ import {
   PlayRequestResult,
   WorldApplication,
   applicationSp,
+  locatedIssues,
   PlayerDeviceStatus,
   SceneRecordPage,
   JoinWorld,
@@ -1541,7 +1542,13 @@ try {
   const causes = z
     .array(BlockingState)
     .safeParse((error as { blockingStates?: unknown }).blockingStates).data;
-  const message = error instanceof Error ? error.message : String(error);
+  // 申請の形式エラーは、全種別の不一致ではなく、種別の合う欄の指摘だけを示す。
+  const message =
+    error instanceof z.ZodError
+      ? new z.ZodError(locatedIssues(error.issues)).message
+      : error instanceof Error
+        ? error.message
+        : String(error);
   const causeText = describeBlockingStates(causes);
   const base =
     causeText && message.endsWith(causeText)
