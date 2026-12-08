@@ -194,13 +194,8 @@ export function factorMessages(
     );
   if (messages.length) return messages;
   const within = roll <= through;
-  const outcome = fumble
-    ? within
-      ? "ファンブル"
-      : "ファンブルなし"
-    : within
-      ? "成功"
-      : "失敗";
+  // ファンブル判定の理由は、ファンブルが起きたときだけ作る。
+  const outcome = fumble ? "ファンブル" : within ? "成功" : "失敗";
   return [
     `${label}：出目 ${roll} が${fumble ? "ファンブル" : "成功"}上限 ${through} ${within ? "以下だった" : "を超えた"}ため、${outcome}です。`,
   ];

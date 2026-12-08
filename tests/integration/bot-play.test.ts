@@ -38524,13 +38524,20 @@ test("失敗した判定はファンブルを一度だけ振り、本人に残�
       { sides: 100, successThrough: 30 },
     ],
   );
-  expect(await f.send(0, missed)).toMatchObject({
+  const spared = await f.send(0, missed);
+  expect(spared).toMatchObject({
     outcome: { success: false, roll: 50, fumble: { roll: 31, success: false } },
     dice: [
       "判定 出目 50 / 100、成功は 10 以下（失敗）",
       "ファンブル判定 出目 31 / 100、ファンブルは 30 以下（ファンブルなし）",
     ],
   });
+  // 起きなかったファンブルは上限だけを返し、状態の内容・上限の根拠・有利不利の理由を出さない。
+  expect(spared).toMatchObject({
+    outcome: { setting: { fumble: { through: 30 } } },
+  });
+  expect(JSON.stringify(spared)).not.toContain(cut.text);
+  expect(JSON.stringify(spared)).not.toMatch(/ファンブル(上限|判定で)/);
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, {
       ...sure,
