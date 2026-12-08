@@ -459,6 +459,28 @@ test("未認証では匿名セッションを作らずログインへ案内す�
   expect(screen.queryByRole("heading", { name: "世界を始める" })).toBeNull();
 });
 
+test("運営が招待URLを設定したときだけヘッダーにDiscordのボタンを出す", async () => {
+  const name = "Discordのコミュニティに参加する";
+  const page = () =>
+    render(
+      <App
+        navigation={createAppRouter(
+          createMemoryHistory({ initialEntries: ["/"] }),
+        )}
+      />,
+    );
+  page();
+  await screen.findByRole("button", { name: /モードに切り替える/ });
+  expect(screen.queryByRole("link", { name })).toBeNull();
+  cleanup();
+  vi.stubEnv("VITE_DISCORD_INVITE_URL", "https://discord.gg/example");
+  page();
+  expect((await screen.findByRole("link", { name })).getAttribute("href")).toBe(
+    "https://discord.gg/example",
+  );
+  vi.unstubAllEnvs();
+});
+
 test("同意を保留中もログインした人物の通知をWebで読める", async () => {
   server.use(
     http.get("*/api/account", () =>
