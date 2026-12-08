@@ -51,6 +51,7 @@ import {
   diceJudgmentMaterials,
   diceStoragePlace,
   prepareDicePrompt,
+  prepareStealthPrompt,
 } from "./dice-prompt.js";
 import {
   settings,
@@ -1155,19 +1156,22 @@ export class LlmClient {
         return { ...message, content: compactJsonWhitespace(message.content) };
       return message;
     });
+    const explicitDiceCache =
+      provider === "openai" &&
+      api === "responses" &&
+      openAiExplicitCache(model);
     const dice =
       role === "world-creation-dice" ||
       role === "world-explore-dice" ||
       role === "world-opposition-dice"
         ? prepareDicePrompt(
             wire,
-            role !== "world-opposition-dice" &&
-              provider === "openai" &&
-              api === "responses" &&
-              openAiExplicitCache(model),
+            role !== "world-opposition-dice" && explicitDiceCache,
             role === "world-creation-dice",
           )
-        : undefined;
+        : role === "world-stealth-dice" && explicitDiceCache
+          ? prepareStealthPrompt(wire)
+          : undefined;
     const prompt =
       dice ??
       (!localNpc && provider !== "deepseek"
