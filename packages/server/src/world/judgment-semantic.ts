@@ -42,11 +42,16 @@ export function scopedSemanticConfig() {
   const config = semanticConfig();
   return config && { ...config, revision: config.revision + ":scoped-v2" };
 }
+const hiragana = (text: string) => /^\p{scx=Hira}+$/u.test(text);
+// 起点ごと・持ち主ごとに、名前の後ろ側だけで当たった物を資料へ入れる数（ADR-173）。
+export const judgmentTailNames = 5;
 // 申請文が名前で指しているか。名前と申請文は正規化済みで渡す。全文のほか、5字以上の名前は
 // 先頭と末尾の2字が名前の長さ以内に順に並べば指したと見る。「鉄の穂先を付けた長槍」を「鉄の穂先の長槍」
-// と書く言い換えで、手持ちの品が判定資料から落ちないようにする（#1079）。「した」のようにひらがなだけの
+// と書く言い換えで、手持ちの品が判定資料から落ちないようにする（#1079）。名前の後ろ側（ひらがなの直後から
+// 末尾までの2字以上）だけが申請文にあれば "tail" を返す。「鉄の縁取りを付けた木の盾」を「木の盾」と書くように、
+// 前に付いた修飾を省いて基本名で書く場合（#1089、ADR-173）。「した」のようにひらがなだけの
 // 先頭・末尾は文の語尾にも現れるので、言い換えの手がかりにしない。
-export function namedIn(name: string, text: string) {
+export function namedIn(name: string, text: string): boolean | "tail" {
   if (!name) return false;
   if (/^[\x20-\x7e]+$/u.test(name)) {
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
@@ -57,18 +62,25 @@ export function namedIn(name: string, text: string) {
   if (text.includes(name)) return true;
   const head = chars.slice(0, 2).join(""),
     tail = chars.slice(-2).join("");
-  if (
-    chars.length < 5 ||
-    /^\p{scx=Hira}+$/u.test(head) ||
-    /^\p{scx=Hira}+$/u.test(tail)
-  )
-    return false;
-  for (let at = text.indexOf(head); at >= 0; at = text.indexOf(head, at + 1)) {
-    const end = text.indexOf(tail, at + head.length);
-    if (end < 0) return false;
-    if ([...text.slice(at, end + tail.length)].length <= chars.length)
-      return true;
-  }
+  if (hiragana(tail)) return false;
+  if (chars.length >= 5 && !hiragana(head))
+    for (
+      let at = text.indexOf(head);
+      at >= 0;
+      at = text.indexOf(head, at + 1)
+    ) {
+      const end = text.indexOf(tail, at + head.length);
+      if (end < 0) break;
+      if ([...text.slice(at, end + tail.length)].length <= chars.length)
+        return true;
+    }
+  for (let i = 1; i < chars.length - 1; i++)
+    if (
+      hiragana(chars[i - 1]!) &&
+      !hiragana(chars[i]!) &&
+      text.includes(chars.slice(i).join(""))
+    )
+      return "tail";
   return false;
 }
 export const judgmentOpenEnd = Number.MAX_SAFE_INTEGER + 1;
@@ -109,6 +121,7 @@ export async function setupSemantic(driver: Driver) {
       ...[
         "judgmentSemanticFixed",
         "judgmentSemanticPrefix",
+        "judgmentSemanticSuffix",
         "judgmentSemanticShortEdge",
         "judgmentSemanticShortNode",
       ].map(
@@ -133,6 +146,21 @@ export async function setupSemantic(driver: Driver) {
     await driver.executeQuery(
       `CREATE INDEX IF NOT EXISTS FOR (p:WorldJudgmentPassage) ON (${fields})`,
     );
+  // ADR-173: 名前の末尾2字は、索引済みの名前から一度だけ書き込む（埋め込みは作り直さない）。
+  const suffix = "name-suffix";
+  const { records } = await driver.executeQuery(
+    "MATCH (c:WorldJudgmentExcerptCursor {kind:$suffix}) RETURN c LIMIT 1",
+    { suffix },
+  );
+  if (records.length) return;
+  await driver.executeQuery(
+    `MATCH ()-[r:has|status]->() WHERE r.judgmentSemanticName IS NOT NULL
+     SET r.judgmentSemanticSuffix=right(r.judgmentSemanticName,2)`,
+  );
+  await driver.executeQuery(
+    "MERGE (:WorldJudgmentExcerptCursor {kind:$suffix})",
+    { suffix },
+  );
 }
 
 async function passageRows(config: Config, text: string, edgeId: string) {
@@ -359,7 +387,7 @@ export async function indexSemanticJudgmentEdge(
      WITH s,r,n WHERE r.judgmentSemanticClaim=$claim AND r.data=$edgeData AND n.data=$nodeData
      CALL (r) { MATCH (old:WorldJudgmentPassage {worldId:r.worldId,edge:r.id}) DELETE old }
      SET r.judgmentSemanticRevision=$revision,r.judgmentSemanticName=$name,
-         r.judgmentSemanticPrefix=$prefix,
+         r.judgmentSemanticPrefix=$prefix,r.judgmentSemanticSuffix=right($name,2),
          r.judgmentSemanticShortEdge=$shortEdge,r.judgmentSemanticShortNode=$shortNode,
          r.judgmentSemanticFixed=$fixed,r.judgmentSemanticAnchor=s.id,
          r.judgmentSemanticThrough=coalesce(r.validTo,${judgmentOpenEnd})

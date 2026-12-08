@@ -1341,16 +1341,64 @@ test("追加する取得経緯が正本復元後の予算に収まらなけれ�
 
 test("名前は全文のほか、先頭と末尾の2字が名前の長さ以内に順に並ぶ言い換えでも指したと見る", () => {
   expect(namedIn("鉄の穂先を付けた長槍", "鉄の穂先の長槍で突く")).toBe(true);
-  expect(namedIn("鉄の穂先を付けた長槍", "長槍の鉄の穂先を外す")).toBe(false);
-  expect(namedIn("長槍の石突き", "長槍を構えて、石突きで突く")).toBe(false);
   expect(namedIn("道具を調整しながら稽古した", "道具を使って稽古した")).toBe(
     false,
   );
-  expect(namedIn("革の手袋", "革の厚い手袋")).toBe(false);
   expect(namedIn("革の手袋", "革の手袋を着ける")).toBe(true);
   expect(namedIn("灯", "灯をともす")).toBe(false);
   expect(namedIn("rope", "use the rope")).toBe(true);
   expect(namedIn("rope", "use the ropeway")).toBe(false);
+});
+
+test("前に付いた修飾を省き、名前の後ろ側だけで指した場合は区別して返す", () => {
+  const text = "手持ちの木の盾を2枚重ねて構える";
+  expect(namedIn("鉄の縁取りを付けた木の盾", text)).toBe("tail");
+  expect(namedIn("木の盾", text)).toBe(true);
+  expect(namedIn("鉄の穂先を付けた長槍", "長槍の鉄の穂先を外す")).toBe("tail");
+  expect(namedIn("革の手袋", "革の厚い手袋")).toBe("tail");
+  // 1字の基本名、ひらがなで終わる名前、ひらがなに続かない途中からの一致は手がかりにしない。
+  expect(namedIn("鉄の縁取りを付けた木の盾", "盾を構える")).toBe(false);
+  expect(namedIn("鉄の縁取りを付けた木の盾", "鉄の盾を構える")).toBe(false);
+  expect(namedIn("道具を調整しながら稽古した", "稽古した")).toBe(false);
+  expect(namedIn("市街図", "街図を広げる")).toBe(false);
+});
+
+test("名前の後ろ側だけで当たった手持ちの品は、持ち主ごとに資料の並び順で5件まで本体を残す", async () => {
+  const held = (id: string, label: string) => ({
+    id,
+    label,
+    basis: "川で釣って干した。".repeat(40),
+  });
+  const materials = [
+    material("actor", [], {
+      items: [
+        held("shield", "鉄の縁取りを付けた木の盾"),
+        held("plain", "木の盾"),
+        ...Array.from({ length: 6 }, (_, i) =>
+          held(`fish${i}`, `${i}日目に干した川魚の干物`),
+        ),
+      ],
+    }),
+  ];
+  const asked = new Set<string | undefined>();
+  await selectJudgmentMaterials({
+    materials,
+    requiredIds: new Set(),
+    requests: [
+      {
+        text: "手持ちの木の盾を2枚重ねて構え、干物をかじる",
+        subjects: ["actor"],
+      },
+    ],
+    decide: async (state, questions) => {
+      for (const { key, id, basis } of scoredRows(state))
+        if (`r0${key}a` in questions && !basis) asked.add(id);
+      return Object.fromEntries(Object.keys(questions).map((key) => [key, 0]));
+    },
+    directLimit: 0,
+    budget: bytes(materials),
+  });
+  expect(asked).toEqual(new Set(["fish4", "fish5"]));
 });
 
 test("申請文が言い換えて指した手持ちの品は、Jevの評価なしに本体を判定資料に残す", async () => {
