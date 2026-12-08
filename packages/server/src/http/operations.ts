@@ -1084,16 +1084,44 @@ export class Operations {
           undefined,
           input.before,
         );
-      case "npcs.decidePromotion":
+      case "npcs.decidePromotion": {
         await RuntimeControl.check(db, {}, true);
-        return this.#access(context).botPlay.tools.decidePromotion(
+        const play = this.#access(context).botPlay;
+        const result = await play.tools.decidePromotion(
           db,
           actor!,
           input.worldId,
           input.promotionId,
           input.approve,
           profile,
+          undefined,
+          input,
         );
+        if (input.placeId && result.npcId)
+          await play.relocate(db, input.worldId, result.npcId, requestId);
+        return result;
+      }
+      case "npcs.requestPromotion": {
+        const tools = this.#access(context).botPlay.tools;
+        return tools.requestPromotion(
+          db,
+          input.worldId,
+          actor!,
+          null,
+          { ...input, requestId },
+          await tools.promotionSource(db, input.worldId, null, input),
+        );
+      }
+      case "npcs.moveInstant":
+        await RuntimeControl.check(db, {}, true);
+        await this.#access(context).botPlay.relocate(
+          db,
+          input.worldId,
+          input.actorId,
+          requestId,
+          input.placeId,
+        );
+        return { actorId: input.actorId, placeId: input.placeId };
       case "npcs.read":
         return {
           items: (

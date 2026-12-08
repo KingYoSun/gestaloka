@@ -63,7 +63,7 @@ export async function recordRespawn(
 // pending は、登録者の承認を待つ受領依頼の申請ID。
 export type RespawnHome = { placeId: string; name: string; pending?: string };
 
-async function homeRecords(context: WorldContext, actor: string) {
+export async function homeRecords(context: WorldContext, actor: string) {
   return Promise.all(
     (await context.marked(actor, "status", respawnHome)).map(async (edge) => ({
       edge,

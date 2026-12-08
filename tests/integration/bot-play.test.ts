@@ -63,6 +63,12 @@ import {
   locationRecords,
 } from "../../packages/server/src/world/locations.js";
 import { isNonCombatPlace } from "../../packages/server/src/world/noncombat.js";
+import { instantPlaceEdge } from "../../packages/server/src/world/conditions.js";
+import {
+  homeChange,
+  homeRecords,
+  respawnHomePlace,
+} from "../../packages/server/dist/runtime/death-policy.js";
 import { BotPlay } from "@gestaloka/server/play";
 import { RuntimeControl } from "@gestaloka/server";
 import { createApp } from "../../apps/api/src/app.js";
@@ -8640,6 +8646,200 @@ test.each(["出現場所あり", "旧記録", "所在不明"])(
     expect((await f.status(0)).actorId).toBe(f.actors[0]);
   },
 );
+
+test("管理者が出現個体の昇格を申請し、所在とホームを指定して昇格させる（#1105）", async () => {
+  const f = await fixture(1),
+    source = randomUUID();
+  const npc = derivedId(source + ":manual:0");
+  const run = (input: z.infer<typeof Operation>) =>
+    auth.operations.execute(f.admin.id, randomUUID(), input, {
+      players: access.players,
+    });
+  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "広場で織物を並べる人に声をかけた",
+    instantNpcs: ["織り手"],
+  });
+  // 先に設定してあったホームは、昇格で終わる。
+  const old = homeChange(randomUUID(), npc, { id: f.place, text: "広場" }, 0);
+  const setup = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, setup),
+    f.store.context(f.graph),
+    {
+      commitId: setup,
+      at: 0,
+      management: {
+        editorId: f.admin.id,
+        reason: "先にホームを設定",
+        requestHash: "f".repeat(64),
+      },
+      changes: {
+        nodes: [{ id: npc, kind: "existence", text: "織り手" }, ...old.nodes],
+        edges: old.edges,
+        revisions: [],
+        endEdges: [],
+      },
+    },
+  );
+  const request = {
+    operation: "npcs.requestPromotion" as const,
+    worldId: f.world,
+    sourceRequestId: source,
+    npcIndex: 0,
+    description: "広場の織り手",
+    reason: "運営が再訪できる人物にする",
+  };
+  const pending = await run(request);
+  expect(pending).toMatchObject({ state: "pending" });
+  await expect(run(request)).rejects.toMatchObject({
+    code: "PROMOTION_EXISTS",
+  });
+  expect(
+    (
+      await access.botPlay.tools.promotions(
+        isolated.databases.postgres,
+        f.world,
+      )
+    ).items[0],
+  ).toMatchObject({ id: pending.promotionId, actorId: null });
+  await expect(
+    run({
+      operation: "npcs.decidePromotion",
+      worldId: f.world,
+      promotionId: String(pending.promotionId),
+      approve: true,
+      placeId: randomUUID(),
+      reason: "存在しない場所",
+    }),
+  ).rejects.toMatchObject({ code: "PLACE_NOT_FOUND" });
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { description: "広場で布を売る人", memory: "" }),
+  );
+  expect(
+    await run({
+      operation: "npcs.decidePromotion",
+      worldId: f.world,
+      promotionId: String(pending.promotionId),
+      approve: true,
+      placeId: f.far,
+      homeId: f.place,
+      reason: "離れた場所に住まわせる",
+    }),
+  ).toMatchObject({ state: "approved", npcId: npc });
+  const context = f.store.context(f.graph);
+  expect(await directPlaces(context, npc)).toEqual([f.far]);
+  const homes = await homeRecords(context, npc);
+  expect(homes).toHaveLength(1);
+  expect(homes[0]!.edge.target).not.toBe(old.nodes[0]!.id);
+  expect((await respawnHomePlace(context, npc))?.id).toBe(f.place);
+  // 別の場所へ移った人物は、申請者のいた場面から分かれる。
+  for (const actor of [npc, f.actors[0]!])
+    expect(
+      (await access.botPlay.current(f.world, actor))?.data.members.map(
+        (m) => m.actorId,
+      ),
+    ).toEqual([actor]);
+  // 申請者の人物がいないので、昇格の通知はどの人物にも送らない。
+  expect(
+    (await access.notices(f.people[0]!.id, f.world, f.actors[0])).notices,
+  ).toEqual([]);
+});
+
+test("管理者が移した出現個体は退場せず、移動先で再接触を待つ（#1105）", async () => {
+  const f = await fixture(1),
+    source = randomUUID();
+  const npc = derivedId(source + ":manual:0");
+  const move = (actorId: string, placeId: string) =>
+    auth.operations.execute(
+      f.admin.id,
+      randomUUID(),
+      {
+        operation: "npcs.moveInstant",
+        worldId: f.world,
+        actorId,
+        placeId,
+        reason: "離れた場所へ移す",
+      },
+      { players: access.players },
+    );
+  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "広場で荷を運ぶ人に声をかけた",
+    instantNpcs: ["荷運び"],
+  });
+  await expect(move(f.actors[0]!, f.far)).rejects.toMatchObject({
+    code: "INSTANT_NPC_NOT_FOUND",
+  });
+  await expect(move(npc, randomUUID())).rejects.toMatchObject({
+    code: "PLACE_NOT_FOUND",
+  });
+  // 状態の条件が参照した個体は、出現場所の関係を持つ。
+  const presence = {
+    id: instantPlaceEdge(npc),
+    kind: "effect" as const,
+    text: "instant-place",
+    source: (await access.botPlay.current(f.world, npc))!.data.members.find(
+      (m) => m.actorId === npc,
+    )!.instant!.sourceEventId,
+    target: f.place,
+    period: { from: 0 },
+  };
+  const setup = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, setup),
+    f.store.context(f.graph),
+    {
+      commitId: setup,
+      at: 0,
+      management: {
+        editorId: f.admin.id,
+        reason: "出現場所の関係",
+        requestHash: "f".repeat(64),
+      },
+      changes: { nodes: [], edges: [presence], revisions: [], endEdges: [] },
+    },
+  );
+  await move(npc, f.far);
+  const context = f.store.context(f.graph);
+  expect(await directPlaces(context, npc)).toEqual([f.far]);
+  expect((await context.edge(presence.id))?.period.until).toBeDefined();
+  const moved = (await access.botPlay.current(f.world, npc))!;
+  expect(moved.data.members.map((m) => m.actorId)).toEqual([npc]);
+  expect(moved.data.members[0]).toMatchObject({
+    instant: { name: "荷運び", places: [f.far] },
+    instantDepartureDeadline: expect.any(String),
+  });
+  await expect(
+    f.send(0, { command: "contact", targetId: npc }),
+  ).rejects.toMatchObject({ code: "CONTACT_MISMATCH" });
+  await f.move(0, f.far, Date.now());
+  expect(await f.send(0, { command: "contact", targetId: npc })).toMatchObject({
+    contact: "joined",
+    targetId: npc,
+  });
+  // 再接触が無いまま期限を過ぎて退場すると、移した所在の記録も終わる。
+  await f.move(0, f.place, Date.now());
+  await f.send(0, { command: "end-turn" });
+  const alone = (await access.botPlay.current(f.world, npc))!;
+  await isolated.databases.postgres.query(
+    `UPDATE bot_session SET data=jsonb_set(data,'{members,0,instantDepartureDeadline}','"2000-01-01T00:00:00.000Z"') WHERE id=$1`,
+    [alone.id],
+  );
+  expect(
+    await access.botPlay.advance(
+      isolated.databases.postgres,
+      f.world,
+      alone.id,
+    ),
+  ).toBe(true);
+  expect(await access.botPlay.current(f.world, npc)).toBeUndefined();
+  expect((await f.store.context(f.graph).locations(npc)).active).toEqual([]);
+});
 
 test("出現個体を昇格させても売却済みの品と手持ちの品は再生成されない", async () => {
   const f = await fixture(1);

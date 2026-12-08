@@ -51,6 +51,8 @@ export const operations = {
       "creationPolicy.read": "世界のダイスと判定基準",
       "creationPolicy.put": "世界のダイスと判定基準を設定",
       "npcs.decidePromotion": "NPCの昇格を承認・却下",
+      "npcs.requestPromotion": "出現個体の昇格申請を作る",
+      "npcs.moveInstant": "出現個体の所在を移す",
     },
   ],
   users: [
