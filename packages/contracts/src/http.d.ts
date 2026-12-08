@@ -11117,7 +11117,7 @@ export interface paths {
                                 /** Format: date-time */
                                 to: string;
                                 /** @enum {string|null} */
-                                provider?: "deepseek" | "gemini" | "openai" | "anthropic" | "openrouter" | null;
+                                provider?: "deepseek" | "gemini" | "openai" | "anthropic" | "openrouter" | "meta" | null;
                                 model?: string;
                                 /** Format: uuid */
                                 worldId?: string | null;
@@ -11164,7 +11164,7 @@ export interface paths {
                             configuration: {
                                 default: {
                                     /** @enum {string} */
-                                    provider: "deepseek" | "gemini" | "openai" | "anthropic" | "openrouter";
+                                    provider: "deepseek" | "gemini" | "openai" | "anthropic" | "openrouter" | "meta";
                                     model: string;
                                     /** Format: uri */
                                     baseUrl: string;
@@ -11189,7 +11189,7 @@ export interface paths {
                                 };
                                 resolution: {
                                     /** @enum {string} */
-                                    provider: "deepseek" | "gemini" | "openai" | "anthropic" | "openrouter";
+                                    provider: "deepseek" | "gemini" | "openai" | "anthropic" | "openrouter" | "meta";
                                     model: string;
                                     /** Format: uri */
                                     baseUrl: string;
@@ -11221,7 +11221,7 @@ export interface paths {
                             /** @enum {string} */
                             operation: "credentials.put";
                             /** @enum {string} */
-                            provider: "deepseek" | "gemini" | "openai" | "anthropic" | "openrouter";
+                            provider: "deepseek" | "gemini" | "openai" | "anthropic" | "openrouter" | "meta";
                             value: string;
                             expectedVersion: number;
                             reason: string;

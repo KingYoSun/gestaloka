@@ -12,6 +12,7 @@ const endpoints: Record<Provider, string> = {
   openai: "https://api.openai.com/v1",
   anthropic: "https://api.anthropic.com/v1",
   openrouter: "https://openrouter.ai/api/v1",
+  meta: "https://api.meta.ai/v1",
 };
 export const profiles: Record<
   string,
@@ -25,10 +26,22 @@ export const profiles: Record<
     output: number;
     api?: Api;
     pricingDate?: string;
+    freeUntil?: number;
     longContext?: { threshold: number; input: number; output: number };
     cacheStorage?: number;
   }
 > = {
+  "muse-ember-1.1": {
+    provider: "meta",
+    version: "muse-ember-1.1",
+    context: 1048576,
+    maxOutput: 524288,
+    inputMiss: 70,
+    inputHit: 2,
+    output: 350,
+    pricingDate: "2026-12-08",
+    freeUntil: Date.UTC(2026, 11, 16),
+  },
   "meta/muse-ember": {
     provider: "openrouter",
     version: "meta/muse-ember-20261109",
@@ -173,6 +186,7 @@ export function settings(
     prefix = provider.toUpperCase();
   const known =
     profiles[model]?.provider === provider ? profiles[model] : undefined;
+  const free = Date.now() < (known?.freeUntil ?? 0);
   const rate = (name: string, fallback?: number) => {
     const value = get(`${name}_USD_PER_MILLION`);
     if (value === undefined && fallback === undefined)
@@ -180,7 +194,9 @@ export function settings(
         `${model}の料金が未設定です: ${target === "default" ? "LLM" : "LLM_" + target.toUpperCase()}_${name}_USD_PER_MILLION`,
       );
     return value === undefined
-      ? fallback!
+      ? free
+        ? 0
+        : fallback!
       : (["INPUT", "OUTPUT"].includes(name) ? price.positive() : price).parse(
           value,
         ) * 1000;
