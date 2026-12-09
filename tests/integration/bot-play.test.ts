@@ -24246,6 +24246,10 @@ test.each([
     f.calls.mockImplementationOnce(async (id, role, messages) => {
       expect(role).toBe("world-creation-dice");
       expect(messages[0]!.content).toContain("釣りや狩りで持ち帰るだけの獲物");
+      // 蘇生・呼び寄せのように生きた個体が現れることが成果なら、用途を問わず召喚石にする（#1162）。
+      expect(messages[0]!.content).toContain(
+        "成立すると人間を含む生きた個体が現れる（蘇生する、呼び寄せる、生きたまま連れてくるなど）場合",
+      );
       return answer(id, {
         ...sure,
         requiredMaterials: materials,
