@@ -179,6 +179,8 @@ type Decision = {
     Partial<z.infer<typeof ConversationOffer>> & {
       personal?: boolean | undefined;
     };
+  // 買い取りは、出現個体の buy と同じく、代価を品として相手の品と入れ替える申し出にする（ADR-182）。
+  buying?: true;
   // 品書きに載せる品と代価（ADR-154）。
   menu?: Omit<z.infer<typeof ConversationOffer>, "buyerId">;
   recipient?: string;
@@ -759,7 +761,7 @@ ${orderStatus(row)}`,
     if (partners.length) {
       add(
         "offer_exchange",
-        "買い手と合意した品と代価の交換を申し出る。売るかどうかと値段は売り手の自分が決める。記録や控えで確かめられないことは、決める前に待つ理由にならない。棚や奥から取り出して渡す品も、取り出す前に申し出てよい。paymentLabelには買い手の手持ちの品の呼称を指定する。買い手に受領判断が届き、承認されると品が買い手へ、代価が自分へ移る。買い手がこの場にいなくても申し出られ、買い手があとで承認すると移る。手持ちにない品はそのとき用意し、売れた条件は品書きに載って、ほかの人も会話なしで同じ条件で買える。店に並べる在庫には保管先を指定する通常のofferを使う。",
+        "自分が売り手として、買い手と合意した品と代価の交換を申し出る。自分が買う側ならbuy_exchangeを使う。売るかどうかと値段は売り手の自分が決める。記録や控えで確かめられないことは、決める前に待つ理由にならない。棚や奥から取り出して渡す品も、取り出す前に申し出てよい。paymentLabelには買い手の手持ちの品の呼称を指定する。買い手に受領判断が届き、承認されると品が買い手へ、代価が自分へ移る。買い手がこの場にいなくても申し出られ、買い手があとで承認すると移る。手持ちにない品はそのとき用意し、売れた条件は品書きに載って、ほかの人も会話なしで同じ条件で買える。店に並べる在庫には保管先を指定する通常のofferを使う。",
         ConversationOffer.extend({
           buyerId: z.enum(partners),
           personal: z
@@ -770,6 +772,25 @@ ${orderStatus(row)}`,
         (offer) => ({
           offer,
           action: { command: "say", text: offer.itemLabel, mode: "nonverbal" },
+          endOnSuccess: true,
+        }),
+      );
+      add(
+        "buy_exchange",
+        "相手が手持ちに持っている品を、代価を払って買い取ると申し出る。paymentLabelには自分の手持ちの品の呼称を指定する。相手に受領判断が届き、承認されると品が自分へ、代価が相手へ移る。相手がまだ持っていない品（これから作る料理、棚や奥から出す品など）は買い取れないので、communicateで売ってほしいと頼み、相手からの申し出を待つ。",
+        ConversationOffer.omit({ buyerId: true }).extend({
+          sellerId: z.enum(partners),
+        }),
+        ({ sellerId, itemLabel, count, paymentLabel, paymentCount }) => ({
+          offer: {
+            buyerId: sellerId,
+            itemLabel: paymentLabel,
+            count: paymentCount,
+            paymentLabel: itemLabel,
+            paymentCount: count,
+          },
+          buying: true,
+          action: { command: "say", text: itemLabel, mode: "nonverbal" },
           endOnSuccess: true,
         }),
       );
