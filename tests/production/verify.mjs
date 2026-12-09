@@ -555,7 +555,12 @@ try {
           action,
           JSON.stringify(input),
         ])
-      ).toString(),
+      )
+        .toString()
+        // 時間のかかった要求の記録が先に出ることがあるので、結果の行だけを読む。
+        .trim()
+        .split("\n")
+        .at(-1),
     );
     assert(
       !output.failure,
