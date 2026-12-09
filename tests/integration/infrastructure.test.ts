@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { entrypoint, interrupt, task, Command } from "@langchain/langgraph";
 import { connectDatabases } from "@gestaloka/server";
+import { worldLockConnection } from "../../packages/server/src/runtime/world-lock.js";
 
 const databases = connectDatabases();
 beforeAll(async () => {
@@ -21,6 +22,40 @@ test("PostgreSQLの接続待ちと取引中の無通信に2分の上限を適用
     "SELECT setting::int AS timeout, unit FROM pg_settings WHERE name='idle_in_transaction_session_timeout'",
   );
   expect(rows).toEqual([{ timeout: 120_000, unit: "ms" }]);
+});
+
+test("世界ロックの保持時間を解放時に記録する", async () => {
+  const lines: string[] = [];
+  const info = vi.spyOn(console, "info").mockImplementation((value) => {
+    lines.push(String(value));
+  });
+  const { db, lock, settle, release } = await worldLockConnection(
+    databases.postgres,
+    "test-command",
+  );
+  try {
+    await db.query("BEGIN");
+    await lock(randomUUID());
+    await db.query("SELECT pg_sleep(1.05)");
+  } finally {
+    try {
+      await settle("ROLLBACK");
+    } finally {
+      release();
+      info.mockRestore();
+    }
+  }
+  const event = JSON.parse(
+    lines.find((line) => line.includes('"event":"world-lock-timing"'))!,
+  );
+  expect(event).toMatchObject({
+    operation: "test-command",
+    mode: "write",
+    checkoutMs: expect.any(Number),
+    waitMs: expect.any(Number),
+    holdMs: expect.any(Number),
+  });
+  expect(event.holdMs).toBeGreaterThanOrEqual(1000);
 });
 
 test("取引中に切られた接続は、その接続の問い合わせだけを失敗させる", async () => {
