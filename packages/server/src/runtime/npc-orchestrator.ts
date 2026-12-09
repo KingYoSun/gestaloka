@@ -137,6 +137,28 @@ export const NpcUpdatesWithoutTaskSpeech = npcUpdates.extend({
 export const NpcUpdates = NpcUpdatesWithoutTaskSpeech.extend({
   remember: z.union([NpcMemoryChoice, TaskMemoryChoice]).optional(),
 });
+// 単独・裁定用件の進捗は判断開始時に対象と版が決まっている。子用件の作成には明示した親を使う。
+export const ErrandTaskChoice = z.discriminatedUnion("action", [
+  NpcTaskChoice.options[0],
+  NpcTaskChoice.options[1].omit({ taskId: true, expectedVersion: true }),
+]);
+export function npcTurnUpdates(errand?: Pick<NpcTaskRow, "id" | "version">) {
+  if (!errand) return NpcUpdates;
+  return NpcUpdates.extend({
+    task: z
+      .preprocess(
+        (task) =>
+          task &&
+          typeof task === "object" &&
+          "action" in task &&
+          task.action === "progress"
+            ? { ...task, taskId: errand.id, expectedVersion: errand.version }
+            : task,
+        NpcTaskChoice,
+      )
+      .optional(),
+  });
+}
 export type NpcWork = {
   claim: Omit<NpcClaim, "guidelines">;
   task?: { id: string; version: number };

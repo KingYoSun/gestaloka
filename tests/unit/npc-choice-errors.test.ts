@@ -8,9 +8,51 @@ import {
 } from "../../packages/contracts/src/index.js";
 import {
   compactCommandSchema,
+  npcOperations,
   promptSchema,
   visibleMaterialChanges,
 } from "../../packages/server/src/runtime/npc-work.js";
+import {
+  ErrandTaskChoice,
+  npcTurnUpdates,
+} from "../../packages/server/src/runtime/npc-orchestrator.js";
+
+test("進捗のIDと版を省けるのは記帳先が確定した手番だけ", () => {
+  const selected = { id: randomUUID(), version: 7 };
+  const task = {
+    action: "progress",
+    note: "見積もりを受け取った",
+    state: "ready",
+  };
+  expect(ErrandTaskChoice.safeParse(task).success).toBe(true);
+  expect(npcTurnUpdates(selected).parse({ task }).task).toEqual({
+    ...task,
+    taskId: selected.id,
+    expectedVersion: 7,
+  });
+  expect(npcTurnUpdates().safeParse({ task }).success).toBe(false);
+  expect(
+    npcTurnUpdates(selected).safeParse({ task: { action: "progress" } })
+      .success,
+  ).toBe(false);
+});
+
+test("発言で指定した宛先だけが候補外なら、発言を受理し手番は通常順に戻す", () => {
+  const peer = randomUUID();
+  const operations = npcOperations([peer], false);
+  const speak = (passTurnTo: string, text = "確認しました") =>
+    operations.read({
+      operation: "communicate",
+      args: { text, mode: "voice", endOnSuccess: true, passTurnTo },
+    });
+  expect(speak(peer)?.passTo).toBe(peer);
+  expect(speak(randomUUID())).toMatchObject({
+    action: { command: "say", text: "確認しました" },
+    endOnSuccess: true,
+    passTo: undefined,
+  });
+  expect(() => speak(randomUUID(), "")).toThrow();
+});
 
 test("NPCの操作定義を参照から展開すると全コマンドと引数条件が元の定義に戻る", () => {
   const original = promptSchema(z.union(PlayerPlayCommand.options), [
