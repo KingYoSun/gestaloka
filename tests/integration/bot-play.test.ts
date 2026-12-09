@@ -23703,14 +23703,22 @@ describe("現場材料", () => {
       spentSp: 0,
       outcome: { reason: "MATERIAL_SHORTAGE" },
     });
+    // 同じ場所の相手が手に持つ材料は、持ち主の名前を示す。
+    const holder = (await f.store.context(f.graph).node(f.actors[1]!))!.text;
     expect(result.outcome).toHaveProperty("materialShortages", [
       { id: ids[0], label: "船体", required: 1, available: 0 },
-      { id: cloth, label: "帆布", required: 1, available: 0 },
+      {
+        id: cloth,
+        label: "帆布",
+        holder,
+        required: 1,
+        available: 0,
+      },
       { id: coin, required: 1, available: 0 },
     ]);
     expect(result.diceReasons).toEqual([
       expect.stringContaining(
-        `材料「船体」は1個必要ですが、使えるのは0個です。材料「帆布」は1個必要ですが、使えるのは0個です。材料（ID: ${coin}）は、使える物の中にありません。その材料を申請文とmaterialsから外すか、使える物を用意してそのIDを指定してください。`,
+        `材料「船体」は1個必要ですが、使えるのは0個です。材料「帆布」は${holder}が持っていて、受け取るまで使えません。材料（ID: ${coin}）は、使える物の中にありません。その材料を申請文とmaterialsから外すか、使える物を用意してそのIDを指定してください。`,
       ),
     ]);
     expect(await inventory()).toMatchObject({ ships: 1 });
