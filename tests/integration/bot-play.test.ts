@@ -31260,10 +31260,18 @@ test("外部botが担当するNPCへの同行申請は本人の受領で決ま�
   expect(await owned()).toMatchObject([{ targetId: npc, mode: "follow" }]);
   expect(await ctx().marked(npc, "status", "companion")).toHaveLength(1);
   expect(f.calls).not.toHaveBeenCalled();
-  // NPC本人が関係を終えると、一覧とグラフから消える。
+  // NPC本人が関係を終えると、一覧とグラフから消え、先導者に知らせる（ADR-176）。
   await leave();
   expect(await owned()).toEqual([]);
   expect(await ctx().marked(npc, "status", "companion")).toEqual([]);
+  expect(
+    (
+      await isolated.databases.postgres.query(
+        "SELECT text FROM player_notice WHERE world_id=$1 AND actor_id=$2",
+        [f.world, player],
+      )
+    ).rows,
+  ).toEqual([{ text: `${(await ctx().node(npc))!.text}が同行を終えました。` }]);
 });
 
 test("同行NPCの持ち主は、離れていても範囲に関係なくNPCの状態・持ち物・保管先・技能を読める", async () => {
@@ -31760,7 +31768,7 @@ test.each(["普通の乗り物", "乗り物のNPC", "乗客が残るNPC"])(
 test("追従中のNPCが単独で移動・接触すると、相手の現在地を添えて断る", async () => {
   const { f, owner, npc, friend, at } = await companionFixture();
   const context = f.store.context(f.graph);
-  const message = `同行相手の${(await context.node(owner))!.text}は今「${(await context.node(f.place))!.text}」（${f.place}）にいます。あなたも同じ場所にいます。相手が移動すれば自動で一緒に移ります。単独で動くには、先に companion dismiss --target ${npc} で同行を終えてください`;
+  const message = `同行相手の${(await context.node(owner))!.text}は今「${(await context.node(f.place))!.text}」（${f.place}）にいます。あなたも同じ場所にいます。相手が移動すれば自動で一緒に移ります。単独で動くには、先に companion dismiss --target ${npc} で同行を終えてください。終えたことは相手に知らされます`;
   await f.move(2, f.place);
   await giveTurn(f, 1);
   for (const alone of [
@@ -31801,8 +31809,11 @@ test("待機をNPC自身が読み、現地で話せるが自分からは出発�
     companion: { ownerId: owner, mode: "wait" },
   });
   await heard(f, 1, "ここで待つよ", [1, 2]);
+  // 断る理由に、同行相手の居場所と自分で同行を終える手段を示す（ADR-176）。
+  const context = f.store.context(f.graph);
   await expect(f.send(1, locate(npc, f.far))).rejects.toMatchObject({
     code: "COMPANION_WAITING",
+    message: `同行相手の${(await context.node(owner))!.text}は今「${(await context.node(f.far))!.text}」（${f.far}）にいます。待機を頼まれている間は、自分から出発できません。単独で動くには、先に companion dismiss --target ${npc} で同行を終えてください。終えたことは相手に知らされます`,
   });
   await auth.operations.execute(
     (await auth.person()).id,
@@ -31834,6 +31845,84 @@ test("待機をNPC自身が読み、現地で話せるが自分からは出発�
   expect(await at(npc)).toEqual([f.place]);
   expect((await f.status(2)).actorId).toBe(f.actors[2]);
   await recorded(f, "ここで待つよ", [1, 2]);
+});
+
+test("待機の期限を過ぎたサーバー担当NPCは、先導者が同席していれば待ち続け、いなければ同行を終えて先導者に知らせる", async () => {
+  const { f, owner, npc, at, mode, status } = await companionFixture();
+  const db = isolated.databases.postgres;
+  const control = async (controller: "server" | "bot") =>
+    auth.operations.execute(
+      (await auth.person()).id,
+      randomUUID(),
+      {
+        operation: "npcs.put",
+        worldId: f.world,
+        actorId: npc,
+        controller,
+        ...(controller === "bot" ? { userId: f.people[1]!.id } : {}),
+        reason: "隔離試験の担当を切り替える",
+      },
+      { players: access.players },
+    );
+  const waiting = async () =>
+    (
+      await db.query<{ wait_until: Date; work_due: Date }>(
+        `SELECT c.wait_until,n.work_due FROM bot_companion c
+         JOIN bot_npc n ON n.world_id=c.world_id AND n.actor_id=c.npc_id
+         WHERE c.world_id=$1 AND c.npc_id=$2`,
+        [f.world, npc],
+      )
+    ).rows[0]!;
+  const expire = () =>
+    db.query(
+      `WITH c AS (
+        UPDATE bot_companion SET wait_until=now()-interval '1 minute'
+        WHERE world_id=$1 AND npc_id=$2 RETURNING wait_until
+      ) UPDATE bot_npc n SET work_due=c.wait_until FROM c WHERE n.world_id=$1 AND n.actor_id=$2`,
+      [f.world, npc],
+    );
+  await giveTurn(f, 0);
+  await control("server");
+  // 待機は6時間の期限を持ち、担当NPCは期限までに起きる。
+  await mode("wait");
+  const first = await waiting();
+  expect(+first.wait_until - Date.now()).toBeGreaterThan(5.9 * 3_600_000);
+  expect(+first.work_due).toBeLessThanOrEqual(+first.wait_until);
+  f.calls.mockImplementation(async (id) => answer(id, { command: "end-turn" }));
+  // 先導者が同席していれば、期限を延ばして待ち続ける。
+  await expire();
+  await access.botPlay.tickNpcs(f.world);
+  expect(+(await waiting()).wait_until - Date.now()).toBeGreaterThan(
+    5.9 * 3_600_000,
+  );
+  expect(await status()).toMatchObject({
+    companions: [{ targetId: npc, mode: "wait" }],
+  });
+  // 先導者が離れたまま期限を過ぎると、NPC本人が同行を終え、先導者に知らせる。
+  await giveTurn(f, 0);
+  await f.send(0, locate(owner, f.far));
+  await expire();
+  await access.botPlay.tickNpcs(f.world);
+  expect((await status()).companions).toEqual([]);
+  const context = f.store.context(f.graph);
+  expect(await context.marked(npc, "status", "companion")).toEqual([]);
+  expect(
+    (
+      await db.query(
+        "SELECT text FROM player_notice WHERE world_id=$1 AND actor_id=$2",
+        [f.world, owner],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      text: `待機していた${(await context.node(npc))!.text}は、6時間会えなかったため、同行を終えました。`,
+    },
+  ]);
+  // 同行を終えたNPCは、単独で移動できる。
+  await control("bot");
+  await giveTurn(f, 1);
+  await f.send(1, locate(npc, f.far));
+  expect(await at(npc)).toEqual([f.far]);
 });
 
 test.each(["本人の移動", "同席者の提案を承認"])(

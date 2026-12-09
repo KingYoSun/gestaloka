@@ -1347,11 +1347,16 @@ test.each([false, true])(
 );
 
 test.each([
-  ["world-server-npc", "low", "claude-haiku-5-5"],
-  ["world-creation-dice", "medium", "gpt-6.1-terra"],
+  ["world-server-npc", "low", "claude-haiku-5-5", "gestaloka-world-server-npc"],
+  [
+    "world-creation-dice",
+    "medium",
+    "gpt-6.1-terra",
+    "gestaloka-world-creation-dice",
+  ],
 ] as const)(
   "Meta直結の%sは推論量%sで呼び、HTTP 429なら%sへ一度切り替える",
-  async (role, effort, fallback) => {
+  async (role, effort, fallback, cacheKey) => {
     const config = {
       ...environment(),
       LLM_CREATION_DICE_MODEL: "muse-ember-1.1",
@@ -1415,6 +1420,7 @@ test.each([
           expect(body.response_format.json_schema.strict).toBe(true);
           checkSchema(body.response_format.json_schema.schema);
         }
+        expect(body.prompt_cache_key).toBe(cacheKey);
         if (unavailable) return new Response(null, { status: 429 });
         return Response.json({
           id: randomUUID(),
@@ -1434,6 +1440,7 @@ test.each([
         });
       }
       expect(body.model).toBe(fallback);
+      expect(body.prompt_cache_key).toBeUndefined();
       if (role === "world-server-npc") {
         expect(endpoint).toBe("https://api.anthropic.com/v1/messages");
         expect(headers.get("x-api-key")).toBe("anthropic-fixture");
@@ -1507,7 +1514,13 @@ test.each([
         [{ role: "system", content: "JSONで答える" }, turnInput],
         role === "world-creation-dice" ? "resolution" : "default",
       );
-    expect((await run(randomUUID())).model).toBe("muse-ember-1.1");
+    const firstId = randomUUID();
+    expect((await run(firstId)).model).toBe("muse-ember-1.1");
+    const { rows } = await databases.postgres.query(
+      "SELECT request #>> '{request,prompt_cache_key}' AS key FROM llm_call WHERE id=$1",
+      [firstId],
+    );
+    expect(rows).toEqual([{ key: cacheKey }]);
     unavailable = true;
     const id = randomUUID();
     const reply = await run(id);

@@ -1394,6 +1394,12 @@ export class LlmClient {
                 : {}),
               ...(provider === "openai" ? { service_tier: "default" } : {}),
             };
+    // Cache routing belongs to the sent request, outside the replay identity.
+    const sentRequest =
+      provider === "meta" &&
+      (role === "world-server-npc" || role === "world-creation-dice")
+        ? { ...request, prompt_cache_key: `gestaloka-${role}` }
+        : request;
     const connection: Connection = {
       baseUrl: selected.baseUrl,
       context: selected.context,
@@ -1532,7 +1538,7 @@ export class LlmClient {
               maxOutput * connection.output) *
               (connection.longContext?.multiplier ?? 1),
           ),
-          stored,
+          { ...stored, request: sentRequest },
           inputTokens,
           provider === "openai"
             ? "openai-input-tokens"
@@ -1569,7 +1575,7 @@ export class LlmClient {
                   : await this.headers(provider, quota.key)),
                 "Content-Type": "application/json",
               },
-              body: JSON.stringify(request),
+              body: JSON.stringify(sentRequest),
               signal: deadline.signal,
             }).catch((error: unknown) => {
               if (canFailOver)
