@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "vitest";
 import { z } from "zod";
+import { recipientDecisions } from "../../packages/server/src/runtime/npc-recipient.js";
 import {
   locatedIssues,
   NpcAction,
@@ -16,6 +17,174 @@ import {
   ErrandTaskChoice,
   npcTurnUpdates,
 } from "../../packages/server/src/runtime/npc-orchestrator.js";
+
+test("担当NPCの5操作では、提示した相手だけが初回の出力文法に存在する", () => {
+  const [next, other, remote] = [
+    randomUUID(),
+    randomUUID(),
+    randomUUID(),
+  ] as const;
+  const ops = npcOperations(
+    [next, other],
+    false,
+    undefined,
+    undefined,
+    undefined,
+    [],
+    false,
+    [next, other],
+    undefined,
+    [],
+    false,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { reach: [remote] },
+  );
+  const spec = recipientDecisions({
+    availableOperations: ops.availableOperations,
+    normalPassTo: next,
+    status: {
+      characters: [
+        { actorId: next, name: "ベル" },
+        { actorId: other, name: "ベル" },
+      ],
+    },
+    tasks: {
+      names: [{ id: remote, name: "依頼人" }],
+      selected: { counterpartId: remote },
+    },
+  })!;
+  const grammar = z.fromJSONSchema(spec.schema);
+  const ref = (id: string) =>
+    spec.input.recipients.find((p) => p.id === id)!.ref;
+  const examples = [
+    [
+      "communicate",
+      "passTurnTo",
+      [other],
+      { text: "確認します", mode: "voice" },
+    ],
+    ["hand_over", "to", [next, other, remote], { itemLabel: "札", count: 1 }],
+    ["tell", "to", [remote], { text: "確認します" }],
+    [
+      "offer_exchange",
+      "buyerId",
+      [next, other, remote],
+      {
+        count: 1,
+        paymentLabel: "銀貨",
+        paymentCount: 2,
+        itemLabel: "札",
+        personal: null,
+      },
+    ],
+    [
+      "oppose_person",
+      "targetId",
+      [next, other],
+      { text: "道をふさぐ", description: "立ち止まる", replacesStateId: null },
+    ],
+  ] as const;
+  for (const [name, field, ids, args] of examples) {
+    const entry = spec.input.availableOperations.find((o) => o.name === name)!;
+    if (!("choices" in entry)) throw Error("宛先の選択肢がない");
+    const choices = entry.choices.map((c) => c.choice);
+    const bound = ids.map((id) =>
+      ids.length === 1 && name !== "communicate" ? name : name + ":" + ref(id),
+    );
+    expect(choices).toEqual(
+      name === "communicate"
+        ? ["communicate:continue", "communicate:next", ...bound]
+        : bound,
+    );
+    for (const [index, choice] of bound.entries()) {
+      const value = { decision: { choice, args }, workJson: null };
+      expect(grammar.safeParse(value).success).toBe(true);
+      expect(JSON.parse(spec.decode(JSON.stringify(value))).args[field]).toBe(
+        ids[index],
+      );
+      expect(
+        grammar.safeParse({
+          ...value,
+          decision: { choice, args: { ...args, [field]: randomUUID() } },
+        }).success,
+      ).toBe(false);
+      expect(
+        grammar.safeParse({
+          ...value,
+          decision: { choice: name + ":p999", args },
+        }).success,
+      ).toBe(false);
+    }
+  }
+  for (const [choice, endOnSuccess] of [
+    ["communicate:next", true],
+    ["communicate:continue", false],
+  ] as const) {
+    const value = {
+      decision: { choice, args: { text: "確認します", mode: "voice" } },
+      workJson: null,
+    };
+    expect(grammar.safeParse(value).success).toBe(true);
+    expect(JSON.parse(spec.decode(JSON.stringify(value))).args).toEqual({
+      ...value.decision.args,
+      endOnSuccess,
+    });
+  }
+  const work = {
+    task: { action: "progress", note: "確認した", state: "ready" },
+  };
+  const command = { action: { command: "end-turn" }, endOnSuccess: true };
+  expect(
+    JSON.parse(
+      spec.decode(
+        JSON.stringify({
+          decision: {
+            choice: "world_command",
+            argsJson: JSON.stringify(command),
+          },
+          workJson: JSON.stringify(work),
+        }),
+      ),
+    ),
+  ).toEqual({ operation: "world_command", args: command, work });
+});
+
+test("宛先候補が空なら人物を指定する操作は文法にも載らない", () => {
+  const spec = recipientDecisions({
+    availableOperations: npcOperations([], false).availableOperations,
+  })!;
+  const grammar = z.fromJSONSchema(spec.schema);
+  for (const choice of [
+    "hand_over",
+    "tell",
+    "oppose_person",
+    "offer_exchange",
+    "communicate:p1",
+  ]) {
+    expect(
+      grammar.safeParse({
+        decision: { choice, argsJson: "{}" },
+        workJson: null,
+      }).success,
+    ).toBe(false);
+    expect(
+      grammar.safeParse({ decision: { choice, args: {} }, workJson: null })
+        .success,
+    ).toBe(false);
+  }
+  expect(
+    grammar.safeParse({
+      decision: {
+        choice: "communicate:next",
+        args: { text: "わかりました", mode: "voice" },
+      },
+      workJson: null,
+    }).success,
+  ).toBe(true);
+});
 
 test("進捗のIDと版を省けるのは記帳先が確定した手番だけ", () => {
   const selected = { id: randomUUID(), version: 7 };

@@ -1,5 +1,7 @@
 import { stablePrefix } from "../llm/prompt.js";
 import type { ChatMessage } from "../llm/client.js";
+import { recipientDecisions } from "./npc-recipient.js";
+import type { z } from "zod";
 
 type Value = null | boolean | number | string | Value[] | Fields;
 type Fields = { [key: string]: Value };
@@ -10,20 +12,34 @@ const encode = JSON.stringify;
 const instructions =
   '同じ入力内で {"$v":番号,"=":値} は値を登録し、{"$r":番号} はその値を指す。$cols は列名、$rows は列順に並べた各行。~u番号~ は末尾の inputIds の0始まりの番号。操作の参照には元のUUIDか対応する ~u番号~ を使う。';
 
-export function prepareNpcTurn(message: ChatMessage) {
+export function prepareNpcTurn(
+  message: ChatMessage,
+  constrainRecipients = false,
+): {
+  message: ChatMessage;
+  recipientSchema: z.core.JSONSchema.JSONSchema | undefined;
+  resolve: (raw: string) => string;
+} {
   const offset = message[stablePrefix]!;
   const firstContact = /^"([0-9a-f-]{36})"/i.exec(
     message.content.slice(offset),
   )?.[1];
-  const { premise, workRules, workSchema, commandSchema, ...turn } = JSON.parse(
-    message.content,
-  ) as Fields;
+  const input = JSON.parse(message.content);
+  const { premise, workRules, workSchema, commandSchema, ...turn } =
+    input as Fields;
   const common = { premise, workRules, workSchema, commandSchema };
-  return npcTurnPrompt(
-    { ...common, ...turn },
+  const decisions = constrainRecipients ? recipientDecisions(input) : undefined;
+  const packed = npcTurnPrompt(
+    { ...common, ...turn, ...decisions?.input },
     Object.keys(common),
     firstContact,
   );
+  return {
+    message: packed.message,
+    recipientSchema: decisions?.schema,
+    resolve: (raw: string) =>
+      decisions ? decisions.decode(packed.resolve(raw)) : packed.resolve(raw),
+  };
 }
 
 function shareValues(fields: Fields, nextReference: () => number): Fields {

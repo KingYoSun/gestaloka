@@ -1,3 +1,4 @@
+import { npcOperations } from "../../packages/server/src/runtime/npc-work.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -1371,6 +1372,35 @@ test.each([
       OPENAI_API_KEY: "openai-fixture",
       ANTHROPIC_API_KEY: "anthropic-fixture",
     };
+    const peer = randomUUID();
+    const npcInput = JSON.stringify({
+      availableOperations: npcOperations(
+        [peer],
+        false,
+        undefined,
+        undefined,
+        undefined,
+        [],
+        false,
+        [peer],
+      ).availableOperations,
+      status: { characters: [{ actorId: peer, name: "ベル" }] },
+      normalPassTo: peer,
+    });
+    const decision = {
+      decision: { choice: "hand_over", args: { itemLabel: "札", count: 1 } },
+      workJson: null,
+    };
+    const checkSchema = (schema: z.core.JSONSchema.JSONSchema) => {
+      const grammar = z.fromJSONSchema(schema);
+      expect(grammar.safeParse(decision).success).toBe(true);
+      expect(
+        grammar.safeParse({
+          ...decision,
+          decision: { ...decision.decision, choice: "hand_over:p999" },
+        }).success,
+      ).toBe(false);
+    };
     let unavailable = false;
     const requested: string[] = [];
     const transport = vi.fn<typeof fetch>(async (url, init) => {
@@ -1385,13 +1415,26 @@ test.each([
       if (endpoint === "https://api.meta.ai/v1/chat/completions") {
         expect(headers.get("authorization")).toBe("Bearer meta-fixture");
         expect(body.reasoning_effort).toBe(effort);
+        if (role === "world-server-npc") {
+          expect(body.response_format.type).toBe("json_schema");
+          expect(body.response_format.json_schema.strict).toBe(true);
+          checkSchema(body.response_format.json_schema.schema);
+        }
         expect(body.prompt_cache_key).toBe(cacheKey);
         if (unavailable) return new Response(null, { status: 429 });
         return Response.json({
           id: randomUUID(),
           model: body.model,
           choices: [
-            { finish_reason: "stop", message: { content: '{"ok":true}' } },
+            {
+              finish_reason: "stop",
+              message: {
+                content:
+                  role === "world-server-npc"
+                    ? JSON.stringify(decision)
+                    : '{"ok":true}',
+              },
+            },
           ],
           usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
         });
@@ -1402,6 +1445,7 @@ test.each([
         expect(endpoint).toBe("https://api.anthropic.com/v1/messages");
         expect(headers.get("x-api-key")).toBe("anthropic-fixture");
         expect(body.output_config.effort).toBe("medium");
+        checkSchema(body.output_config.format.schema);
         const events = [
           {
             type: "message_start",
@@ -1421,7 +1465,7 @@ test.each([
           {
             type: "content_block_delta",
             index: 0,
-            delta: { type: "text_delta", text: '{"ok":true}' },
+            delta: { type: "text_delta", text: JSON.stringify(decision) },
           },
           { type: "content_block_stop", index: 0 },
           {
@@ -1459,14 +1503,15 @@ test.each([
     });
     const client = createCountedClient(databases.postgres, config, transport);
     await client.ledger.setup();
+    const turnInput =
+      role === "world-server-npc"
+        ? { role: "user" as const, content: npcInput, [stablePrefix]: 0 }
+        : { role: "user" as const, content: '{"text":"木片を加工する"}' };
     const run = (id: string) =>
       client.complete(
         id,
         role,
-        [
-          { role: "system", content: "JSONで答える" },
-          { role: "user", content: '{"text":"木片を加工する"}' },
-        ],
+        [{ role: "system", content: "JSONで答える" }, turnInput],
         role === "world-creation-dice" ? "resolution" : "default",
       );
     const firstId = randomUUID();
@@ -1480,6 +1525,11 @@ test.each([
     const id = randomUUID();
     const reply = await run(id);
     expect(reply.model).toBe(fallback);
+    if (role === "world-server-npc")
+      expect(JSON.parse(reply.content)).toEqual({
+        operation: "hand_over",
+        args: { to: peer, itemLabel: "札", count: 1 },
+      });
     expect(await run(id)).toEqual(reply);
     expect(requested).toEqual(["muse-ember-1.1", "muse-ember-1.1", fallback]);
     if (role === "world-creation-dice") {
