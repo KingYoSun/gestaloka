@@ -36084,7 +36084,7 @@ test("単独で用件を進めるNPCは、選ばれた用件の進捗を添え�
   const pass = { command: "end-turn" };
   await access.botPlay.tickNpcs(f.world);
   vi.spyOn(console, "error").mockImplementation(() => {});
-  // 進捗のない選択と、選ばれていない用件を進める選択は確定しない。
+  // 進捗がなく、操作からも記帳できない場合や、別の親を指定した子用件は確定しない。
   choose(() => pass);
   await access.botPlay.tickNpcs(f.world);
   const first = inputs[0]!.tasks.selected;
@@ -36093,11 +36093,11 @@ test("単独で用件を進めるNPCは、選ばれた用件の進捗を添え�
     ...pass,
     work: {
       task: {
-        action: "progress",
-        taskId: other,
-        expectedVersion: 1,
-        note: "別の用件を済ませた",
-        state: "completed",
+        action: "create",
+        kind: "work",
+        parentId: other,
+        purpose: "確認を頼む",
+        completion: "報告を受け取る",
       },
     },
   }));
@@ -36124,13 +36124,13 @@ test("単独で用件を進めるNPCは、選ばれた用件の進捗を添え�
   );
   // 必要SPはサーバーが決めるので、NPCには書かせない。
   expect(JSON.stringify(inputs[0]!.commandSchema)).not.toContain("expectedSp");
-  choose(({ tasks }) => ({
+  choose(() => ({
     ...pass,
     work: {
       task: {
         action: "progress",
-        taskId: tasks.selected.id,
-        expectedVersion: tasks.selected.version,
+        taskId: other,
+        expectedVersion: 99,
         note: "道を見たが、知らせる相手がいない",
         state: "waiting",
         wait: { kind: "time", at: "2099-01-01T00:00:00.000Z" },
@@ -36157,13 +36157,11 @@ test("単独で用件を進めるNPCは、選ばれた用件の進捗を添え�
     ).rows[0],
   ).toEqual({ goal: "会話で決めた目的" });
   // 次の判断は残った用件を選び、用件の相手が同席すれば、時刻の前でも先の用件が再開する。
-  choose(({ tasks }) => ({
+  choose(() => ({
     ...pass,
     work: {
       task: {
         action: "progress",
-        taskId: tasks.selected.id,
-        expectedVersion: tasks.selected.version,
         note: "棚を数えた",
         state: "completed",
       },
