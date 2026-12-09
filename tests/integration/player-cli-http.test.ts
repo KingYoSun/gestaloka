@@ -682,7 +682,9 @@ test("品の説明は、持ち主・文面のない品・持っていない品�
         node,
         descriptionUnavailable: {
           code: "ITEM_NOT_HELD",
-          message: expect.stringMatching(/持っていない.*渡してもらう.*memo/u),
+          message: expect.stringMatching(
+            /持っておらず.*場所へ行く.*渡してもらう.*memo/u,
+          ),
         },
       });
     }

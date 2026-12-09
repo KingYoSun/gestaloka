@@ -11188,6 +11188,7 @@ export class BotPlay {
             await this.#lifetimes(this.pool, world, context, [edge], actor)
           ).get(edge.id),
         }),
+      await this.#heldItemInReach(context, actor, item),
     );
   }
   async inventoryContents(

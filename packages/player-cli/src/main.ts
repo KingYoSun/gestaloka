@@ -512,7 +512,7 @@ async function send(
         result.material.descriptionUnavailable = {
           code,
           message:
-            "この品はあなたが持っていないので、文面は読めません。読むには、持ち主から渡してもらう（move）か、memo で共有してもらってください。",
+            "この品はあなたが持っておらず、今いる場所にも置かれていないので、文面は読めません。読むには、品が置かれた場所へ行くか、持ち主から渡してもらう（move）か、memo で共有してもらってください。",
         };
       else if (code !== "PLAYER_DEVICE_SCOPE") throw error;
     });
