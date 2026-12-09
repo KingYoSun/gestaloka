@@ -706,7 +706,7 @@ export class WorldAccess {
       subject,
       connectionId ?? `human:${subject}`,
     );
-    await this.botPlay.expire(id);
+    await this.botPlay.expire(id, grant.actor_id!);
     return grant.actor_id!;
   }
   async botStatus(
@@ -1096,7 +1096,7 @@ export class WorldAccess {
       this.pool,
       actorId,
     );
-    await this.botPlay.expire(id);
+    await this.botPlay.expire(id, grant.actor_id!);
     return WaitingContextStatus.parse(
       await this.botPlay.waiting(
         id,

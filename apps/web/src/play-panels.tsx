@@ -42,6 +42,7 @@ const Item = z.object({
   slots: z.number().optional(),
   totalSlots: z.number().optional(),
   states: z.array(z.string()).optional(),
+  attached: z.literal(true).optional(),
 });
 const Capacity = z.object({ usedSlots: z.number(), limitSlots: z.number() });
 const Storage = z.object({
@@ -96,7 +97,8 @@ export const PlayScreen = z.object({
 type Screen = z.infer<typeof PlayScreen>;
 type Character = z.infer<typeof PlayerCharacter>;
 export const itemText = (item: z.infer<typeof Item>) =>
-  item.count ? `${item.label} ×${item.count}` : item.label;
+  (item.count ? `${item.label} ×${item.count}` : item.label) +
+  (item.attached ? "（装備中）" : "");
 function inventoryItemUsage(item: z.infer<typeof Item>) {
   if (item.slots === undefined) return "";
   const total = item.totalSlots ?? item.slots;
