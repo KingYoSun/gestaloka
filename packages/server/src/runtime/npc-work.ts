@@ -847,7 +847,8 @@ ${orderStatus(row)}`,
               .describe(
                 "特定の同席者一人に向けた質問または回答で手番を終え、次にその相手の手番にしたいときの相手のID。endOnSuccessがtrueのときに働き、間の同席者の手番は飛ぶ。省略すれば手番順のまま進む。",
               )
-              .optional(),
+              .optional()
+              .catch(undefined),
           }),
         }),
         (v) => ({
