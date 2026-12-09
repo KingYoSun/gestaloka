@@ -4260,6 +4260,8 @@ export interface paths {
                             paymentLabel: string;
                             count: number;
                         } | null;
+                        /** @description 在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない */
+                        lowStock?: number;
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -5666,6 +5668,8 @@ export interface paths {
                             paymentLabel: string;
                             count: number;
                         } | null;
+                        /** @description 在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない */
+                        lowStock?: number;
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -6803,6 +6807,8 @@ export interface paths {
                                                     paymentLabel: string;
                                                     count: number;
                                                 } | null;
+                                                /** @description 在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない */
+                                                lowStock?: number;
                                             };
                                             spawn?: {
                                                 /** @enum {string} */
@@ -7047,6 +7053,8 @@ export interface paths {
                                                     paymentLabel: string;
                                                     count: number;
                                                 } | null;
+                                                /** @description 在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない */
+                                                lowStock?: number;
                                             };
                                             spawn?: {
                                                 /** @enum {string} */
@@ -10599,6 +10607,8 @@ export interface paths {
                                             paymentLabel: string;
                                             count: number;
                                         } | null;
+                                        /** @description 在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない */
+                                        lowStock?: number;
                                     };
                                     spawn?: {
                                         /** @enum {string} */
@@ -10843,6 +10853,8 @@ export interface paths {
                                             paymentLabel: string;
                                             count: number;
                                         } | null;
+                                        /** @description 在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない */
+                                        lowStock?: number;
                                     };
                                     spawn?: {
                                         /** @enum {string} */
