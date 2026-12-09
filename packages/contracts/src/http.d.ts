@@ -6322,6 +6322,14 @@ export interface paths {
                                     message: string;
                                 };
                             };
+                            /** @description stateで付く状態の期限の目安 */
+                            stateDuration?: {
+                                /** @description 指定した分数。この長さが期限になる */
+                                minutes?: number;
+                                /** @description GMが続く時間を決めるときの期限の上限（分） */
+                                maxMinutes?: number;
+                                message: string;
+                            };
                         };
                     };
                 };

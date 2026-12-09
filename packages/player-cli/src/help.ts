@@ -295,7 +295,7 @@ const common = [
   "--instance <View ID> は人物ごとの認可・接続先・要求記録を分離する。GESTALOKA_INSTANCEでも指定できる。",
   "--profile <ファイル> は本人の保存先を明示する。--instanceとは併用できない。",
   "--full-ids は完全なUUIDを出力する。短縮IDはそのView内で再利用できる。",
-  "--quote は探索・抽選などのプレイ操作を実行せず、消費SPの上限（expectedSp）と条件（chargeWhen）を返す。条件は消費なし（never）、新規抽選時（new-roll）、審査結果の保存時（review-saved）、抽選結果の保存時（draw-saved）。",
+  "--quote は探索・抽選などのプレイ操作を実行せず、消費SPの上限（expectedSp）と条件（chargeWhen）を返す。条件は消費なし（never）、新規抽選時（new-roll）、審査結果の保存時（review-saved）、抽選結果の保存時（draw-saved）。apply の state では、付く状態の期限の目安（stateDuration）も返す。",
   "--expected-sp <SP> は見積もりで確認した上限をプレイ操作の送信時に指定する。",
   "--help は使い方を表示する。helpと同じく接続・認可を必要としない。",
 ];
