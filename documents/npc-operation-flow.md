@@ -93,6 +93,8 @@ flowchart TD
     met["用件の相手との同席、相手が送った申請の受領の決着"] --> note["その相手との時刻待ちの用件を再開し、直前の進捗メモを残す"] --> ready
     ready --> wake
     time["タスクの指定時刻"] --> release["実行権を返すときに次の予定へ入れる"]
+    companion["同行の待機の期限（6時間）"] --> release
+    companion --> wake
     wake --> due["巡回が期限の来た人物を最大32人読む"]
     release --> due
     due --> claim["5分の実行権を取る"]
@@ -112,6 +114,7 @@ flowchart TD
 | 担当の切り替え・指針の改訂   | 担当を `server` にした人物と、行動指針を改訂した人物を起こす。[担当](../packages/server/src/http/operations.ts#L1183)・[指針](../packages/server/src/runtime/npc-orchestrator.ts#L784)                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | タスクの確定・単独作業の待機 | タスクの変更を確定した人物と、再送を断られて単独作業のタスクが待機に移った人物を起こす。[確定後](../packages/server/src/runtime/npc-orchestrator.ts#L1249)・[待機](../packages/server/src/runtime/npc-orchestrator.ts#L1554)                                                                                                                                                                                                                                                                                                                                                                                                                |
 | タスクの指定時刻             | NPCが決めた時刻と、進まなかった手番の1時間後、帰る用件で出先に残ると決めた1時間後が対象。実行権を返すとき、本人のタスクの最も早い指定時刻を次の実行予定に入れる。実行の冒頭で、時刻の来たタスクを実行可能にする。[実行権の返却](../packages/server/src/runtime/npc-orchestrator.ts)・[時刻の来たタスク](../packages/server/src/runtime/npc-orchestrator.ts)                                                                                                                                                                                                                                                                                 |
+| 同行の待機の期限             | 同行の待機に入るか、待機を延ばすと、期限（6時間後、`bot_companion.wait_until`）を実行予定に入れる。実行権を返すときも、待機の期限を次の実行予定の候補に入れる。起きた後の扱いは§3の2.にある（[ADR-176](adr/ADR-176-companion-wait-deadline.md)）。[待機の期限](../packages/server/src/runtime/play-companions.ts)・[実行権の返却](../packages/server/src/runtime/npc-orchestrator.ts)                                                                                                                                                                                                                                                       |
 | シーンの保留                 | 接続している人がいなくなってシーンが保留になると、残っている担当NPCを起こす。保留中のシーンは巡回で手番が進まないので、担当NPCは退出して一人で用件を続ける。同行者でも、保留中の持ち主のシーンへは持ち主が戻るまで合流しない。担当NPCが保留中のシーンにいる人へ接触すると、相手はいま応じられないとして断られる。                                                                                                                                                                                                                                                                                                                           |
 | 実行の失敗・停止             | 実行が例外で終わったとき、または配備の受付停止中に終わったときは、実行予定を今に戻して次の巡回でやり直す。[巡回側の扱い](../packages/server/src/runtime/bot-play.ts#L2445)                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
@@ -124,8 +127,11 @@ flowchart TD
     saved -->|ない| receipt{"時間差の受領依頼があるか"}
     receipt -->|ある| accept["承認か却下を判断して確定"]
     accept -->|確定した| stop["終了"]
-    accept -->|拒否された| work
-    receipt -->|ない| work["受領判断中を除き、本人の欲求を照合して実行可能な用件を選ぶ"]
+    accept -->|拒否された| expire
+    receipt -->|ない| expire{"同行の待機の期限を過ぎたか"}
+    expire -->|過ぎた・先導者が同席| extend["期限を6時間後に延ばす"] --> work
+    expire -->|過ぎた・先導者がいない| dismiss["本人の companion-dismiss で同行を終え、先導者に知らせる"] --> work
+    expire -->|過ぎていない| work["受領判断中を除き、本人の欲求を照合して実行可能な用件を選ぶ"]
     work --> log["通常の対面手番では、本人に届いた発言ごとに用件候補を探す"]
     log --> session{"セッションに参加しているか"}
     session -->|いない・実行可能なタスクなし| stop
@@ -146,7 +152,7 @@ flowchart TD
 ```
 
 1. **保存済みの操作を先に片付ける。** 要求IDと操作は送信前に実行記録（`npc_task_step`）へ保存する。未確定の記録が残っていれば、判断をやり直さずに同じ操作を再送する。担当・行動指針・手番が変わって受け付けられなければ記録を破棄して通常の実行に進み、それ以外の拒否なら、単独作業のタスクを1時間後の時刻待ちにして終える。[再送](../packages/server/src/runtime/bot-play.ts#L2729)・[保存](../packages/server/src/runtime/npc-orchestrator.ts#L864)
-2. **時間差の受領は手番によらず判断する。** 受領判断中でなければ、本人宛ての期限内の依頼を1件読み、申請文、本人の説明、行動指針、送り主に関わる新しい記憶から承認か却下を選ぶ。確定が拒否された場合は、同じ実行で本人の手番の処理に進む。[受領](../packages/server/src/runtime/bot-play.ts#L2570)
+2. **時間差の受領は手番によらず判断する。** 受領判断中でなければ、本人宛ての期限内の依頼を1件読み、申請文、本人の説明、行動指針、送り主に関わる新しい記憶から承認か却下を選ぶ。確定が拒否された場合は、同じ実行で本人の手番の処理に進む。続けて、同行の待機の期限を過ぎていれば、先導者が同じセッションにいるときは期限を6時間後に延ばし、いなければ本人の `companion-dismiss` で同行を終える。NPC本人が同行を終えると、期限によるときも本人の判断によるときも先導者にお知らせが届く。同行を終えた人物は、この後の帰る用件の対象になる（[ADR-176](adr/ADR-176-companion-wait-deadline.md)）。[受領](../packages/server/src/runtime/bot-play.ts#L2570)・[待機の期限](../packages/server/src/runtime/bot-play.ts)
 3. **単独かどうかを決める。** 出現個体を除く同席者がいなければ単独とする。同席者が全員サーバー担当NPCなら、だれかに要求か回復の用件があるときだけ、各人物が自分の手番で行動する。用件のない担当NPCも、話しかけられれば判断して応じ、前回の手番から何も届いていなければ6.で判断を求めずに手番を渡す。本人にも同席者にも、欲求も実行可能な要求・回復の用件もなく、受領判断中でもなければ、起きた担当NPCは4.で退出する。回復の用件は本人の実行で作られるので、同席者については共有グラフの欲求も照合する（ADR-138）。単独で、欲求がなく、ほかに実行可能なタスクがなく、ホームが設定されていて今の所在がホームと違えば、回復の用件を帰る用件（「ホームへ戻るか、出先で過ごすかを決める」）として実行可能にする。同行中の人物と受領判断中の人物は除く。この条件から外れれば、帰る用件は次の実行で完了になる（#803、ADR-133）。所持枠のある世界で、欲求がなく、受領判断中でもなく、手持ちの使用枠が持ち枠の上限に達していれば、回復の用件を整理の用件（「手が満杯なので、手元の所持品を整理して空きを作る」）として実行可能にする。回復の用件なので、注文を含むほかの用件と帰る用件より先に選ばれる。手に空きができれば次の実行で完了になる（ADR-151）。[満杯の判定](../packages/server/src/runtime/bot-play.ts#L3177)・[回復の用件](../packages/server/src/runtime/npc-orchestrator.ts#L420)[同席者の判定](../packages/server/src/runtime/bot-play.ts#L2921)・[帰る判断](../packages/server/src/runtime/bot-play.ts#L2907)
 4. **単独作業のセッションを開閉する。** セッションに参加しておらず実行可能なタスクがあれば `start` で開く。単独作業のセッションで実行可能なタスクが尽き、受領判断中でもなければ `finish` で閉じる。接続している人がいなくなって保留になったシーンと、3.で用件の尽きた担当NPCだけの場からも、担当NPCは `finish` で退出し、実行可能なタスクがあれば次の実行で単独のセッションを開く。どれも判断を求めない。[開閉](../packages/server/src/runtime/bot-play.ts#L3027)
 5. **本人の手番でだけ判断する。** 外部の同席者がいる手番、単独で実行可能なタスクがある手番、担当NPCだけの場でだれかに要求か回復の用件がある手番、受領判断中の手番で、手番が本人に回っているときに判断へ進む。要求IDは本人の最新の実行記録から作るので、どの操作が確定しても次の判断は別の要求になる。[手番の確認](../packages/server/src/runtime/bot-play.ts#L3061)
@@ -324,6 +330,7 @@ flowchart TD
 - 推論中はDBトランザクションを持たない。確定時に、判断した手番、同席が変わった回数（`wakeRevision`）、担当の割り当て、実行権、行動指針の版、選んだタスクの版を照合する。合わなければ `NPC_CHOICE_EXPIRED`・`NPC_CONTROLLER_CHANGED`・`NPC_WORK_CHANGED` で拒否する。[手番と版の照合](../packages/server/src/runtime/bot-play.ts#L16550)・[担当・指針・タスクの照合](../packages/server/src/runtime/npc-orchestrator.ts#L952)
 - 手番の上限時間（サーバー担当NPCと出現個体は5分）を過ぎ、在席中のプレイヤーか外部botが待っていれば、期限処理が手番を次へ渡す。判断の途中だった操作は、確定時の手番の照合で `NPC_CHOICE_EXPIRED` になり、確定しない。巡回は期限処理をNPCの実行と別に呼ぶので、判断が終わっていなくても上限時間は働く。NPCが一人のあいだは働かず、人物が合流した時刻から数える（[ADR-112](adr/ADR-112-turn-limit.md)）。[期限の判定](../packages/server/src/runtime/bot-play.ts#L6357)・[期限の記録](../packages/server/src/runtime/bot-play.ts#L4881)・[巡回](../apps/worker/src/play-loop.ts#L76)
 - 所持、移動、SP、承認の制約は、プレイヤーの操作と同じ検証で確かめる。NPC専用の確定経路はない。
+- 同行中の単独の移動は、追従中なら `COMPANION_FOLLOWING`、待機中なら `COMPANION_WAITING` で断る。どちらの理由にも、同行相手の現在地と、本人が `companion-dismiss` で同行を終える手段を載せる。断られた理由は `recentWork` に入る（[ADR-176](adr/ADR-176-companion-wait-deadline.md)）。
 - 拠点の条件のある場所へ外から入る移動（`return_home`・`seek_need_place`・本人の `locate`・乗り物の運行）は、プレイヤーと同じく出禁・参加権・人数上限・入場料で断られることがあり、ほかの拒否と同じく失敗時の扱いに進む。入場料は本人の手持ちの系列品から引く。同行中のNPCが自動で付いていくときに条件を満たせなければ、付いていかずにその場に残る（[ADR-143](adr/ADR-143-place-base-policy.md)）。[入る前の確認](../packages/server/src/runtime/base-policy.ts)
 - 系列で代価を指定した対面交換は、品を渡す側と代価を払う側のどちらの本人も申請でき、もう一方が受領を判断する（[ADR-157](adr/ADR-157-buyer-initiated-series-exchange.md)）。受領判断に双方が渡す品と数量を表示する。渡す品には、渡す側の手持ちか、渡す側が今いる場所にあるその人の保管先の品を指定する。払う側が申請するときは、払う品が手持ちにあることを申請時に確かめる。承認時に支払元を特定し、同席・所持・数量・空き枠を照合する。支払元の物品IDと残高は受領の結果に載せない。却下と期限切れでは品は動かない。
 - 仕事の状態（注文、タスクの版、記憶帳）の検証は、確定の前に行う。確定記録か結果がある手順は、途中で止まった後の再配信と回収で、今の状態を検証し直さずに記帳する。手番の照合は再配信でも行う（[ADR-114](adr/ADR-114-decide-once-and-four-operations.md)）。[確定前の検証](../packages/server/src/runtime/bot-play.ts#L16766)・[回収](../packages/server/src/runtime/npc-orchestrator.ts#L924)

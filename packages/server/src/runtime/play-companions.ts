@@ -6,6 +6,7 @@ import { directPlaces } from "../world/locations.js";
 import { derivedId, type Change } from "../world/model.js";
 import type { WorldContext } from "../world/store.js";
 import { defineSchema } from "../schema.js";
+import { NpcOrchestrator } from "./npc-orchestrator.js";
 
 type Db = Pick<pg.Pool, "query">;
 export type CompanionCommand = Extract<
@@ -16,10 +17,13 @@ type Companion = {
   npc_id: string;
   actor_id: string;
   mode: "follow" | "wait";
+  wait_until: Date | null;
 };
 
 const latest = Number.MAX_SAFE_INTEGER,
-  limit = 3;
+  limit = 3,
+  // 待機の期限（ADR-176）。
+  waitHours = 6;
 const fail = (code: string, message: string): never => {
   throw new AccessError(409, code, message);
 };
@@ -75,7 +79,10 @@ export class PlayCompanions {
       npc_id uuid NOT NULL, actor_id uuid NOT NULL,
       mode text NOT NULL DEFAULT 'follow' CHECK(mode IN ('follow','wait')),
       PRIMARY KEY(world_id,npc_id));
-      CREATE INDEX IF NOT EXISTS bot_companion_actor ON bot_companion(world_id,actor_id);`,
+      CREATE INDEX IF NOT EXISTS bot_companion_actor ON bot_companion(world_id,actor_id);
+      ALTER TABLE bot_companion ADD COLUMN IF NOT EXISTS wait_until timestamptz;
+      -- 期限を持たない以前の待機は、配備の時刻から数える（ADR-176）。
+      UPDATE bot_companion SET wait_until=now()+interval '${waitHours} hours' WHERE mode='wait' AND wait_until IS NULL;`,
     );
   }
 
@@ -108,9 +115,15 @@ export class PlayCompanions {
     ).rows;
   }
 
+  // 待機は期限を持ち、サーバー担当NPCは期限に起きる（ADR-176）。
   async setMode(db: Db, world: string, npc: string, mode: Companion["mode"]) {
     await db.query(
-      "UPDATE bot_companion SET mode=$3 WHERE world_id=$1 AND npc_id=$2",
+      `WITH c AS (
+        UPDATE bot_companion SET mode=$3::text,
+          wait_until=CASE WHEN $3::text='wait' THEN now()+interval '${waitHours} hours' END
+        WHERE world_id=$1 AND npc_id=$2 RETURNING wait_until
+      ) UPDATE bot_npc n SET work_due=least(n.work_due,c.wait_until) FROM c
+        WHERE n.world_id=$1 AND n.actor_id=$2 AND n.controller='server' AND c.wait_until IS NOT NULL`,
       [world, npc, mode],
     );
   }
@@ -227,11 +240,13 @@ export class PlayCompanions {
     const npc = "targetId" in input ? input.targetId : undefined;
     let message = "companionの状態を取得しました";
     // 同行しているNPC本人は、自分から関係を終えられる。
-    if (input.command === "companion-dismiss" && npc === actor) {
-      if (!(await this.of(db, world, actor)))
-        fail("COMPANION_REQUIRED", "同行している相手がいません");
-    } else if (npc && input.command !== "companion-request")
-      await this.mine(db, world, actor, npc);
+    const self = input.command === "companion-dismiss" && npc === actor;
+    const row = self
+      ? await this.of(db, world, actor)
+      : npc && input.command !== "companion-request"
+        ? await this.mine(db, world, actor, npc)
+        : undefined;
+    if (self && !row) fail("COMPANION_REQUIRED", "同行している相手がいません");
     switch (input.command) {
       case "companion-follow":
       case "companion-wait": {
@@ -289,6 +304,19 @@ export class PlayCompanions {
           "DELETE FROM bot_companion WHERE world_id=$1 AND npc_id=$2",
           [world, npc],
         );
+        // NPC本人が終えたら、先導者に知らせる（ADR-176）。
+        if (self) {
+          const name = (await context.node(actor))?.text ?? "同行の人物";
+          await NpcOrchestrator.notice(
+            db,
+            world,
+            row!.actor_id,
+            derivedId(`companion-dismiss:${world}:${actor}:${at}`),
+            row!.wait_until && +row!.wait_until <= Date.now()
+              ? `待機していた${name}は、${waitHours}時間会えなかったため、同行を終えました。`
+              : `${name}が同行を終えました。`,
+          );
+        }
         message = "同行の関係を終えました";
         break;
       }
