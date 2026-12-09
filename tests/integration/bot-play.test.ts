@@ -17043,6 +17043,24 @@ test("依存版の不一致と運用停止を理由付きエラーにし、失�
       dependencies: basis.dependencies,
     }),
   ).rejects.toMatchObject({ code: "WORLD_CHANGED" });
+  // apply は受付で依存版を読む。古い版は受付前に理由付きで断り、同じ要求IDの再送も同じ理由を返す（#1117）。
+  const stale = {
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: basis.dependencies,
+    action: {
+      type: "state",
+      targetId: f.actors[0],
+      text: "息を整える",
+      description: "歩き通しの息を整える。",
+    },
+  };
+  for (let i = 0; i < 2; i++)
+    await expect(f.send(0, stale)).rejects.toMatchObject({
+      code: "WORLD_CHANGED",
+      message: expect.stringContaining("search で対象を確かめ直し"),
+    });
   await db.query(
     "UPDATE runtime_control SET configuration=jsonb_set(configuration,'{paused}','true') WHERE singleton",
   );

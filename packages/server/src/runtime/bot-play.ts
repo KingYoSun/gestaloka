@@ -1533,7 +1533,11 @@ function playError(error: unknown) {
   if (error instanceof RuntimeStopped)
     return new AccessError(409, error.code, error.message);
   if (error instanceof WorldConflict)
-    return new AccessError(409, "WORLD_CHANGED", error.message);
+    return new AccessError(
+      409,
+      "WORLD_CHANGED",
+      `申請時の前提が変わりました（${error.message}）。search で対象を確かめ直し、新しい dependencies と要求IDで申請し直してください`,
+    );
   if (error instanceof BelongingRejected)
     return new AccessError(409, "UPDATE_REJECTED", error.message);
   if (error instanceof z.ZodError)
@@ -21168,7 +21172,9 @@ ${input.text}`
       requireSpQuote(expectedSp, playQuote(submitted).expectedSp);
     let input: Input =
       submitted.command === "apply" || submitted.command === "observe"
-        ? await this.#application(world, actor, submitted)
+        ? await this.#application(world, actor, submitted).catch((error) => {
+            throw playError(error);
+          })
         : submitted;
     if (submitted.command === "apply" && submitted.advances)
       input = {
