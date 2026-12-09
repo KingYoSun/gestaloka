@@ -1408,8 +1408,7 @@ export class LlmClient {
             };
     // Cache routing belongs to the sent request, outside the replay identity.
     const sentRequest =
-      provider === "meta" &&
-      (role === "world-server-npc" || role === "world-creation-dice")
+      provider === "meta" && (role === "world-server-npc" || isDiceRole(role))
         ? { ...request, prompt_cache_key: `gestaloka-${role}` }
         : request;
     const connection: Connection = {

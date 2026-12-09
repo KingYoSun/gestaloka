@@ -1354,8 +1354,18 @@ test.each([
     "gpt-6.1-terra",
     "gestaloka-world-creation-dice",
   ],
-  ["world-explore-dice", "medium", "gpt-6.1-terra", undefined],
-  ["world-opposition-dice", "medium", "gpt-6.1-terra", undefined],
+  [
+    "world-explore-dice",
+    "medium",
+    "gpt-6.1-terra",
+    "gestaloka-world-explore-dice",
+  ],
+  [
+    "world-opposition-dice",
+    "medium",
+    "gpt-6.1-terra",
+    "gestaloka-world-opposition-dice",
+  ],
 ] as const)(
   "Meta直結の%sは推論量%sで呼び、HTTP 429なら%sへ一度切り替える",
   async (role, effort, fallback, cacheKey) => {
@@ -1526,7 +1536,7 @@ test.each([
       "SELECT request #>> '{request,prompt_cache_key}' AS key FROM llm_call WHERE id=$1",
       [firstId],
     );
-    expect(rows).toEqual([{ key: cacheKey ?? null }]);
+    expect(rows).toEqual([{ key: cacheKey }]);
     unavailable = true;
     const id = randomUUID();
     const reply = await run(id);
