@@ -43818,6 +43818,52 @@ test("現在地に置かれた品は、拾わずに本人に作用させて消�
   expect(await ctx().node(away)).toMatchObject({ count: 1 });
 });
 
+test("今いる場所に置かれた品の文面は、その場にいる人が読み、離れた人と保管先の中の品は読めない", async () => {
+  // 人物0と1は広場に、人物2は離れた場所にいる。
+  const f = await fixture();
+  const [maker, reader, away] = f.actors as [string, string, string];
+  const ctx = () => f.store.context(f.graph);
+  const { changes } = await f.apply([
+    {
+      type: "create",
+      label: "貼り紙",
+      holder: f.place,
+      basis: "井戸の修理は明朝から始める。",
+    },
+  ]);
+  const paper = changes.nodes.find((n) => n.text === "貼り紙")!.id;
+  const read = (actor: string) =>
+    access.botPlay.inventoryDescription(f.world, actor, paper);
+  // 手に取らずに、その場の誰でも読める（ADR-178）。
+  for (const actor of [maker, reader])
+    expect(await read(actor)).toMatchObject({
+      origin: "井戸の修理は明朝から始める。",
+    });
+  expect(await read(away)).toBeUndefined();
+  // 登録された保管先の中の品は、その場にいても読めない。
+  const commitId = randomUUID();
+  await f.store.commit(await f.store.claim(f.graph, commitId), ctx(), {
+    commitId,
+    at: Date.now(),
+    changes: {
+      nodes: [],
+      revisions: [],
+      endEdges: [],
+      edges: [
+        {
+          id: randomUUID(),
+          kind: "has",
+          role: "use",
+          source: maker,
+          target: f.place,
+          period: { from: Date.now() },
+        },
+      ],
+    },
+  });
+  expect(await read(reader)).toBeUndefined();
+});
+
 test("中身だけを消費する品は所持が続いたまま呼称が改まり、中身の無い入れ物の消費は断る", async () => {
   const { f, actor, needId, self, item, consume } = await needFixture();
   const ctx = () => f.store.context(f.graph);

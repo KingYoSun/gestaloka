@@ -149,7 +149,9 @@ export const BelongingOp = z.discriminatedUnion("type", [
       label: text,
       count: count.optional().describe("個数。数えないまとまりなら省く"),
       holder: id.describe("物品を持つ存在。持つ存在の物になる"),
-      basis,
+      basis: basis.describe(
+        "この物品が成立した根拠。初期設定、または成立した出来事の内容。手紙・掲示・帳面など文字を書いた物品では、書いた本文そのものを書く。この文が物品の文面になり、持つ人と、物品が置かれた場所にいる人が読める",
+      ),
     })
     .strict()
     .describe("新しい物品を持つ存在のもとに成立させる"),
