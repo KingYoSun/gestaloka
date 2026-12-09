@@ -1617,6 +1617,39 @@ test("プールの残りが1本でも、本人検索が完了する", async () =
   ).resolves.toMatchObject({ material: { belongings: expect.anything() } });
 });
 
+test("検索の読み取りは、世界のロックを待つ前に済ませる", async () => {
+  const f = await fixture(1);
+  const lines: string[] = [];
+  const info = vi.spyOn(console, "info").mockImplementation((value) => {
+    lines.push(String(value));
+  });
+  const holder = await isolated.databases.postgres.connect();
+  try {
+    await holder.query("BEGIN");
+    await holder.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended($1,225))",
+      [f.world],
+    );
+    const search = f.send(0, { command: "search", query: { kind: "self" } });
+    await delay(1100);
+    await holder.query("ROLLBACK");
+    await expect(search).resolves.toMatchObject({
+      material: { belongings: expect.anything() },
+    });
+  } finally {
+    holder.release();
+    info.mockRestore();
+  }
+  const event = lines
+    .filter((line) => line.includes('"event":"world-lock-timing"'))
+    .map((line) => JSON.parse(line))
+    .find(({ operation }) => operation === "search:self");
+  const stages = Object.keys(event.stages);
+  expect(stages).toContain("belongings");
+  expect(stages.indexOf("validate")).toBeLessThan(stages.indexOf("lockWait"));
+  expect(stages.at(-1)).toBe("lockWait");
+});
+
 test.each([false, true])(
   "API交換では接続切断後も作成ダイスを精算し申請結果を保存する（途中切断=%s）",
   async (disconnect) => {

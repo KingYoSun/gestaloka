@@ -21900,6 +21900,14 @@ ${input.text}`
       ).rowCount;
       if (!granted && !assignment)
         reject("ACTOR_REQUIRED", "本人が操作できる人物を指定してください");
+      // 検索の読み取りは世界のロックの前に済ませ、ロックは手番と結果の記録の間だけ持つ。
+      // 読み取りが断られたか、途中で世界が変わったときは、ロックの中で読み直す。
+      const searched =
+        input.command === "search" && input.query.kind !== "belongings"
+          ? await this.#search(world, actor, input.query, [], db).catch(
+              () => undefined,
+            )
+          : undefined;
       // Membership changes share a short lock, never held across a model call.
       await lock(world);
       const saved = (
@@ -22567,7 +22575,9 @@ ${input.text}`
         (session?.data.turn !== actor || session.data.receiving)
       )
         return await finish({
-          ...(await this.#search(world, actor, input.query, [], db)).visible,
+          ...(
+            searched ?? (await this.#search(world, actor, input.query, [], db))
+          ).visible,
           ...(await this.#arriving(db, world, actor)),
         });
       if (
@@ -23015,13 +23025,9 @@ ${input.text}`
                   "SEARCH_KIND_MOVED",
                   "持ち物・保管先・技能は本人検索（search --kind self）のbelongingsに含まれます",
                 );
-              const queried = await this.#search(
-                world,
-                actor,
-                input.query,
-                [],
-                db,
-              );
+              const queried =
+                searched ??
+                (await this.#search(world, actor, input.query, [], db));
               result = queried.visible;
               if (input.command === "observe") {
                 const members = d.members
