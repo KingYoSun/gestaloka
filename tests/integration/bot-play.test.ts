@@ -34972,6 +34972,63 @@ test("サーバー担当NPCは自分でホームを設定し、一人になっ�
   expect(f.calls.mock.calls.length).toBe(calls);
 });
 
+test("プレイヤーと同席していても、その相手との用件もほかに進める用件もなくホームを離れていれば、帰ることを選べる", async () => {
+  const f = await serverNpcScene();
+  const db = isolated.databases.postgres;
+  let homeSet = false;
+  const offered = recordNpcChoices(f, (operations) => {
+    if (operations.includes("return_home"))
+      return { operation: "return_home", args: {} };
+    if (!homeSet) {
+      homeSet = true;
+      return {
+        operation: "world_command",
+        args: { action: { command: "home-set" }, endOnSuccess: true },
+      };
+    }
+    return { operation: "pass_turn", args: {} };
+  });
+  await access.botPlay.tickNpcs(f.world);
+  await f.move(0, f.far);
+  await f.move(1, f.far);
+  // 同席しているプレイヤーを相手にした用件があれば、待機中でも帰る判断を求めない。
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.tasks.put",
+      worldId: f.world,
+      actorId: f.npc,
+      reason: "隔離試験",
+      command: {
+        action: "instruct",
+        purpose: "注文の品を渡す",
+        completion: "品を渡し終える",
+        counterpartId: f.peer,
+        wait: { kind: "time", at: "2099-01-01T00:00:00.000Z" },
+      },
+    },
+    { players: access.players },
+  );
+  await giveTurn(f, 0);
+  await f.send(0, { command: "end-turn" });
+  for (let i = 0; i < 2; i++) await access.botPlay.tickNpcs(f.world);
+  expect(offered.length).toBeGreaterThan(1);
+  expect(offered.some((ops) => ops.includes("return_home"))).toBe(false);
+  // 相手との用件がなくなれば、プレイヤーが残っていても帰るかを判断し、帰ることを選べる。
+  await db.query(
+    "UPDATE npc_task SET state='completed',wait=NULL,next_at=NULL WHERE world_id=$1 AND actor_id=$2 AND NOT recovery",
+    [f.world, f.npc],
+  );
+  await giveTurn(f, 0);
+  await f.send(0, { command: "end-turn" });
+  for (let i = 0; i < 3; i++) await access.botPlay.tickNpcs(f.world);
+  expect(offered.at(-1)).toContain("return_home");
+  const context = f.store.context(f.graph);
+  expect(await directPlaces(context, f.npc)).toEqual([f.place]);
+  expect(await directPlaces(context, f.peer)).toEqual([f.far]);
+});
+
 test("管理編集でホームを設定したNPCは、同行中やホームがないときは一人でも判断せず、残ると決めたら1時間は判断を求め直さない", async () => {
   const f = await serverNpcScene();
   const offered = recordNpcChoices(f, () => ({

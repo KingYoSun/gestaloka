@@ -473,7 +473,13 @@ export class NpcOrchestrator {
       await this.#task(db, work.claim, work.task.id, work.task.version);
   }
 
-  async ready(scope: NpcScope, needs: boolean, away = false, full = false) {
+  async ready(
+    scope: NpcScope,
+    needs: boolean,
+    away = false,
+    full = false,
+    peers: string[] = [],
+  ) {
     const { world_id, actor_id } = scope;
     await this.pool.query(
       `WITH due AS (
@@ -485,14 +491,16 @@ export class NpcOrchestrator {
     );
     // 共有グラフの本人の状態を正本とし、発生した欲求、満杯の手、ほかに進める用件が
     // ないままホームを離れていることを、本人の状態を戻す一つの用件にまとめる。
+    // 同席者を相手にした用件は、待機中でもその場で進められるので、進める用件に数える。
     const own =
       needs ||
       full ||
       (away &&
         !(
           await this.pool.query(
-            "SELECT 1 FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND state='ready' AND NOT recovery LIMIT 1",
-            [world_id, actor_id],
+            `SELECT 1 FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND NOT recovery
+              AND (state='ready' OR (state='waiting' AND counterpart_id=ANY($3::uuid[]))) LIMIT 1`,
+            [world_id, actor_id, peers],
           )
         ).rowCount);
     if (own)

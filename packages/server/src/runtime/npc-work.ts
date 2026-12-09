@@ -996,7 +996,7 @@ ${orderStatus(row)}`,
     if (home)
       add(
         "return_home",
-        `一人でホームを離れている。自分のホーム（status.home、${home.name}）へ戻る。出先で過ごすなら、ほかの操作かpass_turnを選ぶ。`,
+        `ほかに進める用件がないままホームを離れている。自分のホーム（status.home、${home.name}）へ戻る。出先で過ごすなら、ほかの操作かpass_turnを選ぶ。`,
         z.object({}),
         () => goTo(home.actorId, home.placeId, home.name, `${home.name}へ戻る`),
       );

@@ -3532,10 +3532,22 @@ export class BotPlay {
     const needs =
       !current?.data.receiving &&
       (await hasActiveNeed(this.pool, context, world_id, actor_id));
-    // 一人でホームを離れていれば、帰るかを判断する用件を作る（#803、ADR-133）。
-    // 同行中の人物は同行の持ち主の指示に従うので除く。
+    const external =
+      peers.length &&
+      (
+        await this.pool.query(
+          `SELECT 1 FROM unnest($2::uuid[]) AS m(id)
+         LEFT JOIN bot_npc n ON n.world_id=$1 AND n.actor_id=m.id WHERE n.controller IS DISTINCT FROM 'server' LIMIT 1`,
+          [world_id, peers.map((m) => m.actorId)],
+        )
+      ).rowCount;
+    // 一人か、プレイヤー・外部botと同席していてホームを離れていれば、帰るかを判断する用件を作る（#803、ADR-133）。
+    // 担当NPCだけの場は退出してから判断する。同行中の人物は同行の持ち主の指示に従うので除く。
     const home =
-      !peers.length && !needs && !current?.data.receiving && !companion
+      (!peers.length || external) &&
+      !needs &&
+      !current?.data.receiving &&
+      !companion
         ? await respawnHomePlace(context, actor_id)
         : undefined;
     const away =
@@ -3549,16 +3561,13 @@ export class BotPlay {
       (await context.inventorySlots(actor_id)) >= inventory.limits.carrySlots;
     let selected = current?.data.receiving
       ? undefined
-      : await this.npcWork.ready(claim, needs, !!away, !needs && handFull);
-    const external =
-      peers.length &&
-      (
-        await this.pool.query(
-          `SELECT 1 FROM unnest($2::uuid[]) AS m(id)
-         LEFT JOIN bot_npc n ON n.world_id=$1 AND n.actor_id=m.id WHERE n.controller IS DISTINCT FROM 'server' LIMIT 1`,
-          [world_id, peers.map((m) => m.actorId)],
-        )
-      ).rowCount;
+      : await this.npcWork.ready(
+          claim,
+          needs,
+          !!away,
+          !needs && handFull,
+          peers.map((m) => m.actorId),
+        );
     const member = current?.data.members.find((m) => m.actorId === actor_id);
     const conversation =
       external && member && !current?.data.receiving && !selected?.demanded_at
