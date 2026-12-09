@@ -7,6 +7,11 @@ import { visibleTo } from "../world/belongings.js";
 import type { WorldContext } from "../world/store.js";
 
 const latest = Number.MAX_SAFE_INTEGER;
+
+// 記録の時刻を、読む人やモデルが時差を取り違えないよう、日本時間と明記した文にする。
+export const japanTime = (at: string | number) =>
+  new Date(at).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" }) +
+  "（日本時間）";
 type Reader = {
   node: (id: string) => Promise<WorldNode | undefined>;
   edge: (id: string) => Promise<WorldEdge | undefined>;
@@ -82,9 +87,7 @@ async function lifetime(
   return [
     edge.period.until === undefined
       ? ""
-      : new Date(edge.period.until).toLocaleString("ja-JP", {
-          timeZone: "Asia/Tokyo",
-        }) + "（日本時間）まで続く",
+      : japanTime(edge.period.until) + "まで続く",
     turns ? "本人の手番であと" + turns + "回続く" : "",
     condition ? (await conditionText(condition, reader)) + "間だけ続く" : "",
   ]
