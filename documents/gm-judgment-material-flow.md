@@ -174,22 +174,24 @@ flowchart TD
     format -->|作成| creationWire["選んだ技能の件数に合わせて区切り、空いた境界を共通指示に使う"]
     format -->|隠密・捜索の明示キャッシュ| stealthWire["資料をID順に並べ、件数に応じて先頭をキャッシュ"]
     stealthWire --> gm
-    creationWire --> creationRoute{"world-creation-dice に主モデルを設定しているか"}
-    creationRoute -->|はい| creationPrimary["主モデルへ送信"]
-    creationPrimary -->|応答を受信| gm
-    creationPrimary -->|接続失敗・HTTPエラー・受信断| diceModel["従来のダイス判定モデルへ送信"]
-    creationRoute -->|いいえ| diceModel
+    creationWire --> diceRoute{"生成・探索・対抗に主モデルを設定しているか"}
+    format -->|探索・対抗| diceRoute
+    diceRoute -->|はい| dicePrimary["主モデルへ送信"]
+    dicePrimary -->|応答を受信| gm
+    dicePrimary -->|接続失敗・HTTPエラー・受信断| diceModel["従来のダイス判定モデルへ送信"]
+    diceRoute -->|いいえ| diceModel
     diceModel --> gm
     format -->|ほかの判定| gm["主GMの応答を検証し、判定で使った根拠を解決"]
-    observeWire --> creationRoute
+    observeWire --> diceRoute
     gm -->|対抗判定の内訳| diceLog["行為者と対象者ごとに、ログで読める根拠を記録"]
     gm -->|本人が現在地に備わるものを取り分けるだけの作成に apply。材料はダイスと同じく照合して減らす| apply
 ```
 
-| 主GMへの送信条件                                          | 送り先                                                                                                                          |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `world-creation-dice` で `LLM_CREATION_DICE_MODEL` を設定 | 設定した主モデルを `LLM_DICE_REASONING_EFFORT` で呼ぶ。接続失敗・HTTPエラー・受信断では同じ資料を従来のダイス判定モデルへ送る。 |
-| 主モデルの設定が空欄、または探索・対抗                    | 従来のダイス判定モデルを呼ぶ。                                                                                                  |
+| 主GMへの送信条件                                   | 送り先                                                                                                            |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| 生成・探索・対抗で `LLM_DICE_PRIMARY_MODEL` を設定 | 主モデルを `LLM_DICE_REASONING_EFFORT` で呼ぶ。接続失敗・HTTPエラー・受信断では `LLM_DICE_MODEL` のモデルへ送る。 |
+| 生成で `LLM_CREATION_DICE_MODEL` を設定            | 共通の主モデルの設定より優先する。障害時は同じ切り替え手順を使う。                                                |
+| 対象の主モデルの設定が空欄                         | 従来のダイス判定モデルを呼ぶ。                                                                                    |
 
 - 主GMが返す成功時の変更は、4種類の操作（関係を終える、存在に記述を付ける、存在を作る、ノードを改訂する）の並び `ops` で受け取る（[ADR-114](adr/ADR-114-decide-once-and-four-operations.md)）。作成、対抗、出現個体、乗り物、現物の特定のどの判定も、触れてよい対象を渡した資料と申請の変更案のIDから決め、同じ検証を通す。対象でない操作は捨て、書式の誤りは出し直しを求める。成功した判定の操作は、同じ変換で確定の差分に加える。製作の材料の指定（`requiredMaterials`）、死亡（`fatal`）、一団の個体数（`instantReduction`）、出来事と観測の記録は、操作の外の答えとして受け取る。場面で申請した対抗では、成功した行為の文（`performed`）と並べて失敗した場面の文（`failed`）も同じ応答で受け取り、失敗した出来事の本文に結果文と並べて残す。失敗の文は本人の経験にしない（[ADR-163](adr/ADR-163-opposition-failure-narration.md)）。[応答の定義と検証](../packages/server/src/runtime/gm-ops.ts#L108)・[差分への変換](../packages/server/src/runtime/bot-play.ts#L14664)
 - 根拠としてGMが引用できる参照は資料の用意後に作る。本人の技能判定・通常のダイス・対抗で対象者や見せる種類が異なる。人物への対抗では、選ばれた資料から対象者自身の技能・所持品・状態の参照も加える。GMが挙げた根拠だけを、読める当事者ごとに記録する。対象者のログでは、本人にとって有利か不利かを表示する。応答時は既知の参照だけを解決し、同じ成功の経験と試行を二重表示しない。[参照解決](../packages/server/src/runtime/learning-factors.ts#L134)

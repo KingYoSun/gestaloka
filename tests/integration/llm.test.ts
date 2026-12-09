@@ -1354,14 +1354,20 @@ test.each([
     "gpt-6.1-terra",
     "gestaloka-world-creation-dice",
   ],
+  ["world-explore-dice", "medium", "gpt-6.1-terra", undefined],
+  ["world-opposition-dice", "medium", "gpt-6.1-terra", undefined],
 ] as const)(
   "Meta直結の%sは推論量%sで呼び、HTTP 429なら%sへ一度切り替える",
   async (role, effort, fallback, cacheKey) => {
     const config = {
       ...environment(),
       LLM_CREATION_DICE_MODEL: "muse-ember-1.1",
+      ...(role === "world-explore-dice" || role === "world-opposition-dice"
+        ? { LLM_DICE_PRIMARY_MODEL: "muse-ember-1.1" }
+        : {}),
       LLM_DICE_MODEL: "gpt-6.1-terra",
-      LLM_RESOLUTION_MODEL: "gpt-6.1-terra",
+      LLM_RESOLUTION_MODEL:
+        role === "world-creation-dice" ? "gpt-6.1-terra" : "gpt-6.1-sol",
       LLM_DICE_REASONING_EFFORT: "medium",
       LLM_NPC_PRIMARY_MODEL: "muse-ember-1.1",
       LLM_NPC_MODEL: "claude-haiku-5-5",
@@ -1512,7 +1518,7 @@ test.each([
         id,
         role,
         [{ role: "system", content: "JSONで答える" }, turnInput],
-        role === "world-creation-dice" ? "resolution" : "default",
+        role === "world-server-npc" ? "default" : "resolution",
       );
     const firstId = randomUUID();
     expect((await run(firstId)).model).toBe("muse-ember-1.1");
@@ -1520,7 +1526,7 @@ test.each([
       "SELECT request #>> '{request,prompt_cache_key}' AS key FROM llm_call WHERE id=$1",
       [firstId],
     );
-    expect(rows).toEqual([{ key: cacheKey }]);
+    expect(rows).toEqual([{ key: cacheKey ?? null }]);
     unavailable = true;
     const id = randomUUID();
     const reply = await run(id);
@@ -1543,6 +1549,16 @@ test.each([
         "dice",
       );
       expect(requested.at(-1)).toBe("gpt-6.1-terra");
+    }
+    if (role === "world-explore-dice") {
+      unavailable = false;
+      const result = await client.complete(
+        randomUUID(),
+        "world-stealth-dice",
+        [{ role: "user", content: '{"text":"気づかれずに移動する"}' }],
+        "dice",
+      );
+      expect(result.model).toBe("gpt-6.1-terra");
     }
   },
 );
