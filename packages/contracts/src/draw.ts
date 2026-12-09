@@ -39,6 +39,9 @@ const DrawEntry = z
     attempt: attempt.optional(),
   })
   .strict();
+const lowStock = count.describe(
+  "在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない",
+);
 export const drawTableLimit = 32;
 export const DrawTable = z
   .object({
@@ -50,6 +53,7 @@ export const DrawTable = z
       .optional()
       .describe("公開時に判定した景品ごとの召喚先"),
     price: DrawPrice.nullable(),
+    lowStock: lowStock.optional(),
   })
   .strict();
 export type DrawTable = z.infer<typeof DrawTable>;
@@ -78,6 +82,7 @@ export const DrawTableActions = [
       command: z.literal("draw-table-settings"),
       description: text,
       price: DrawPrice.nullable(),
+      lowStock: lowStock.optional(),
     })
     .strict(),
   z
