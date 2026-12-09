@@ -258,6 +258,7 @@ const LogRow = memo(function LogRow({
                   {item.remaining !== undefined
                     ? `（残り ×${item.remaining}）`
                     : ""}
+                  {item.leaves ? `（${item.leaves}が残った）` : ""}
                 </p>
               )}
               {item.holding && (

@@ -228,3 +228,36 @@ test("探索の操作は新しい場所にだけ付き、道は既知の隣の�
     link(yard, "戸を抜ける"),
   ]);
 });
+
+test("手持ちの品への呼称つきの改訂は、使って残る品の呼称として読む", () => {
+  const [flask, bottles, kept] = ids() as [string, string, string];
+  const items = [
+    { id: flask, label: "水の入った革袋" },
+    { id: bottles, label: "水の入った瓶", count: 3 },
+    { id: kept, label: "油の入った壺", count: 2 },
+  ];
+  const ops = scopeOps(
+    [
+      { op: "revise", id: flask, text: "空の革袋" },
+      { op: "revise", id: bottles, count: 2, text: "空の瓶" },
+      // 個数のある品は、残る個数がなければ読まない。
+      { op: "revise", id: kept, text: "空の壺" },
+    ],
+    { items },
+  );
+  expect(ops).toEqual([
+    { op: "end", id: flask, label: "水の入った革袋", leaves: "空の革袋" },
+    {
+      op: "revise",
+      id: bottles,
+      count: 2,
+      used: 1,
+      label: "水の入った瓶",
+      leaves: "空の瓶",
+    },
+  ]);
+  expect(consumed(ops)).toEqual([
+    { id: flask, label: "水の入った革袋", leaves: "空の革袋" },
+    { id: bottles, label: "水の入った瓶", count: 1, leaves: "空の瓶" },
+  ]);
+});

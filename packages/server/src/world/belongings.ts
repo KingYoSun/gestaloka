@@ -222,7 +222,8 @@ export async function planBelongings(
   context: WorldContext,
   commitId: string,
   requestedAt: number,
-  ops: readonly (BelongingOp & { summons?: string })[],
+  // leaves は、消費しても手元に残る品の呼称（ADR-176）。
+  ops: readonly (BelongingOp & { summons?: string; leaves?: string })[],
   destinations?: Map<string, string>,
   privateSource?: string,
 ) {
@@ -452,15 +453,43 @@ export async function planBelongings(
           has(`${index}:${edge.source}`, edge.source, op.id, "skill", op.basis);
         break;
       }
-      case "consume":
+      case "consume": {
+        const node = await current(op.id);
+        const whole = await take(op.id, op.count);
+        // 消費しても残る品は、所持を終えずに呼称を改める。効果は次の消費で判定し直す。
+        // 一部だけを消費したときは、残る品を同じ持ち主に新しく作る。
+        if (op.leaves && node?.kind === "existence") {
+          if (whole) {
+            const rest = { ...node, text: op.leaves };
+            delete rest.use;
+            await revise(rest);
+          } else {
+            const left = derivedId(`${commitId}:${op.id}:leaves`);
+            const made = change.nodes.find((made) => made.id === left);
+            const held = (await incoming(op.id)).find((edge) => !edge.role);
+            if (made?.kind === "existence")
+              made.count = (made.count ?? 0) + op.count!;
+            else {
+              change.nodes.push({
+                id: left,
+                kind: "existence",
+                text: op.leaves,
+                count: op.count!,
+              });
+              if (held)
+                has(`${op.id}:leaves`, held.source, left, undefined, held.text);
+            }
+          }
+        }
         // 使い切った物は、持つ関係と、発見物として場所に残す関係を終える。
-        if (await take(op.id, op.count))
+        else if (whole)
           end([
             ...(await incoming(op.id)),
             ...(
               await context.relations(op.id, "status", "in", Date.now(), LATEST)
             ).filter((e) => e.role === "about" && e.text === "ground-item"),
           ]);
+      }
     }
   }
   const moving = new Set(parts.map((part) => part.item));

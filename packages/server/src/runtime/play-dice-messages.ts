@@ -6,6 +6,7 @@ const ConsumingOps = z
     z.object({
       label: z.string().optional(),
       used: z.number().optional(),
+      leaves: z.string().optional(),
     }),
   )
   .optional();
@@ -67,7 +68,7 @@ const AppliedOutcome = z.object({
 });
 
 // 成功した判定で減った品。誰かへの支払いと読めないよう、使い切ったことだけを示す。
-// 出目なしで成立した案も、同じ文で伝える（#1097）。
+// 出目なしで成立した案も、同じ文で伝える（#1097）。使っても残った品は、その呼称を伝える（ADR-176）。
 export function consumedMessage(outcome: unknown) {
   const { proposals } = (outcome ?? {}) as { proposals?: unknown };
   return [
@@ -81,10 +82,12 @@ export function consumedMessage(outcome: unknown) {
       (p) => AppliedOutcome.safeParse(p).data?.ops ?? [],
     ),
   ]
-    .flatMap(({ label, used }) =>
+    .flatMap(({ label, used, leaves }) =>
       label === undefined
         ? []
-        : [`「${label}${used ? `×${used}` : ""}」を使い切りました。`],
+        : [
+            `「${label}${used ? `×${used}` : ""}」を使い${leaves ? `、「${leaves}」が残りました。` : "切りました。"}`,
+          ],
     )
     .join("");
 }

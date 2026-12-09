@@ -2083,6 +2083,8 @@ function addFumble(
   if (roll.fumble?.success && !roll.repeated)
     addState(changes, `${key}:fumble`, actor, at, roll.setting!.fumble!);
 }
+// 材料に使っても手元に残る品の呼称（ADR-176）。
+const MaterialLeaves = z.string().trim().min(1).max(400).optional();
 const RequiredMaterials = z
   .array(
     z.union([
@@ -2090,11 +2092,13 @@ const RequiredMaterials = z
         id: z.uuid(),
         label: z.never().optional(),
         count: z.number().int().positive().safe().optional(),
+        leaves: MaterialLeaves,
       }),
       z.object({
         label: z.string().trim().min(1),
         id: z.never().optional(),
         count: z.number().int().positive().safe().optional(),
+        leaves: MaterialLeaves,
       }),
     ]),
   )
@@ -2317,15 +2321,16 @@ const placeStatePrompt =
 const deathStatePrompt =
   "人物の死亡や、人物として動くこと・話すことが戻らない機能の停止は状態に含めない。死亡はfatalでだけ表す。";
 const itemUseFields =
-  "satisfiesには、その物品を消費して満たされる欲求のidをneedsから選んで返す。満たすものがなければ空配列。restoreには、satisfiesの欲求ごとに、消費した本人のカウンタを戻す手番数を{欲求のid:手番数}で返す。手番数は1以上、needsのturns（その欲求のカウンタの最大値）以下で、物品の量と質に見合う数にする。ひと口や軽食は最大値の一部、十分な一食分は最大値に近い数にする。本人が身に取り込む・身に受ける物品には、その物品の質と量に見合う一時的な変化を、buff:{text,turns}で必ず加える。textは消費した後の本人の状態を、後から本人だけを調べた人が読める一文で書き、何がしやすくなるか・しにくくなるかが分かるようにする。turnsはその状態が続く本人の手番数で、1以上の整数。buffを省くのは、消費しても本人に作用しない物だけ。物品の呼称と説明から読み取れる範囲で決める。";
+  "satisfiesには、その物品を消費して満たされる欲求のidをneedsから選んで返す。満たすものがなければ空配列。restoreには、satisfiesの欲求ごとに、消費した本人のカウンタを戻す手番数を{欲求のid:手番数}で返す。手番数は1以上、needsのturns（その欲求のカウンタの最大値）以下で、物品の量と質に見合う数にする。ひと口や軽食は最大値の一部、十分な一食分は最大値に近い数にする。本人が身に取り込む・身に受ける物品には、その物品の質と量に見合う一時的な変化を、buff:{text,turns}で必ず加える。textは消費した後の本人の状態を、後から本人だけを調べた人が読める一文で書き、何がしやすくなるか・しにくくなるかが分かるようにする。turnsはその状態が続く本人の手番数で、1以上の整数。buffを省くのは、消費しても本人に作用しない物だけ。中身だけを消費し、入れ物などが手元に残る物品では、消費した後に手元に残る物の呼称をleavesに返す。中身がまだ残るなら残りの量が分かる呼称に、尽きるなら空であることが分かる呼称にする。消費すると全部が無くなる物品ではleavesを省く。物品の呼称と説明から読み取れる範囲で決める。";
 const itemUsePrompt =
-  "物品を本人が消費（食べる・飲む・使い切る）したときの効果を決めるGMです。JSON {satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns}} を返す。" +
+  "物品を本人が消費（食べる・飲む・使い切る）したときの効果を決めるGMです。JSON {satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns},leaves:残る物の呼称} を返す。" +
   itemUseFields +
   "道具や素材など、消費しても本人に作用しない物は、satisfiesを空配列にしてbuffを省く。" +
+  "呼称と説明から中身が入っていると読めない入れ物と、中身がもう残っていない入れ物は、satisfiesを空配列にしてbuffを省き、leavesに今の呼称をそのまま返す。" +
   "itemのplaceがtrueなら、textの行為で、その場所に備わるものをその場で身に取り込んだときの効果を決める。備わらないものを取り込む行為なら、satisfiesを空配列にしてbuffを省く。場所に備わるものとは、" +
   placeSupply;
 const supplyPrompt =
-  "fromPlaceがtrueの案に限り、新しい物品が、現在地に備わるものを本人がふつうに持てる分だけ取り分けたものなら、確定した記録の反映として、必ずダイス設定の代わりに{apply:true,ops:[],requiredMaterials:[]}だけを返し、新しい物品を消費したときの効果の操作だけをopsに加える。新しい物品が手持ちの品を含むとき（取り分けた物を入れた容器など）は、その品を材料の指示に従ってrequiredMaterialsに返す。申請文にある、ほかの人から受け取る代金や取り分けた後の受け渡しの予定は判定に含めない。本人が代価を払って得るときはダイスで判定する。fromPlaceのない作成の案はダイスで判定する。道具・武器・家具のように一つずつ数える品は、説明にあってもダイスで判定する。取ること自体に危険・技能・加工・探索を伴うときもダイスで判定する。現在地に備わるものとは、" +
+  "fromPlaceがtrueの案に限り、新しい物品が、現在地に備わるものを本人がふつうに持てる分だけ取り分けたものなら、確定した記録の反映として、必ずダイス設定の代わりに{apply:true,ops:[],requiredMaterials:[]}だけを返し、新しい物品を消費したときの効果の操作だけをopsに加える。新しい物品が手持ちの品を含むとき（取り分けた物を入れた容器など）は、その品を材料の指示に従ってrequiredMaterialsに返し、leavesは付けない。申請文にある、ほかの人から受け取る代金や取り分けた後の受け渡しの予定は判定に含めない。本人が代価を払って得るときはダイスで判定する。fromPlaceのない作成の案はダイスで判定する。道具・武器・家具のように一つずつ数える品は、説明にあってもダイスで判定する。取ること自体に危険・技能・加工・探索を伴うときもダイスで判定する。現在地に備わるものとは、" +
   placeSupply;
 const releaseRule =
   "その状態が解除される条件を、状態を負った本人が読んで次の行動を選べる一文で必ず書く。何が起きると終わるかを書き、時間の経過で終わる状態はそのことを書く。";
@@ -2399,7 +2404,7 @@ function stateRelations(
     );
 }
 const consumePrompt =
-  'consumableは申請者が手に持つ物品である。この行動が成功したときに使い切る物品は{op:"end",id:物品のID}、個数が減る物品は{op:"revise",id:物品のID,count:減った後に残る個数}をopsに加える。個数のない物品やまるごと失う物品はendを使う。行動がその物品を減らさないなら加えない。';
+  'consumableは申請者が手に持つ物品である。この行動が成功したときに使い切る物品は{op:"end",id:物品のID}、個数が減る物品は{op:"revise",id:物品のID,count:減った後に残る個数}をopsに加える。個数のない物品やまるごと失う物品はendを使う。中身だけを使い、入れ物などが手元に残る物品は、使った分のうち手元に残る物の呼称をtextに添え、個数のない物品は{op:"revise",id:物品のID,text:残る物の呼称}、個数のある物品は{op:"revise",id:物品のID,count:減った後に残る個数,text:残る物の呼称}を使う。行動がその物品を減らさないなら加えない。';
 const requirementsPrompt =
   "requirementsは、成功した後、成立までにそろえると申請者が約束したもの。byがactionの要件は申請者本人が別の申請で重ねる行動の呼び名と回数、それ以外は集めて消費する品の呼称と個数。そろうまで成立しない。手間や品をかけるほど成立しやすい申請では、その量に応じて成功範囲を広げる。回数や個数が多いほど広げる。";
 const advancePrompt =
@@ -6411,15 +6416,28 @@ export class BotPlay {
             )))
           : undefined;
       // 個体の消費は自分に作用させるためのものなので、作用しない品は減らさない。
-      if (node?.kind === "existence" && use && itemActs(use, needs)) {
+      if (
+        node?.kind === "existence" &&
+        use &&
+        itemActs(use, needs) &&
+        use.leaves !== node.text
+      ) {
         const consumed = await planBelongings(
           context,
           derivedId(request + ":consume"),
           plan.at,
-          [{ type: "consume", id: node.id, ...(node.count && { count: 1 }) }],
+          [
+            {
+              type: "consume",
+              id: node.id,
+              ...(node.count && { count: 1 }),
+              ...(use.leaves && { leaves: use.leaves }),
+            },
+          ],
         );
         const rest = consumed.changes.revisions.find((n) => n.id === node.id);
-        if (rest?.kind === "existence") rest.use = use;
+        if (rest?.kind === "existence" && rest.text !== use.leaves)
+          rest.use = use;
         for (const key of ["nodes", "revisions", "edges", "endEdges"] as const)
           (plan.changes[key] as unknown[]).push(...consumed.changes[key]);
         await applyItemUse(
@@ -13920,7 +13938,7 @@ ${input.text}`
                           : individualsPrompt + fumblePrompt(policy.fumble)) +
                         (needs.length &&
                         selectedMaterial.some((p) => p.itemGeneration)
-                          ? "itemGenerationがtrueの案で新しく作る物品が、本人が消費（食べる・飲む・使い切る）する物なら、opsに{op:'revise',id:物品ノードのID,use:{satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns}}}を加え、消費したときの効果を返す。" +
+                          ? "itemGenerationがtrueの案で新しく作る物品が、本人が消費（食べる・飲む・使い切る）する物なら、opsに{op:'revise',id:物品ノードのID,use:{satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns},leaves:残る物の呼称}}を加え、消費したときの効果を返す。" +
                             itemUseFields +
                             "道具や素材など、消費しても本人に作用しない物は返さない。"
                           : "") +
@@ -14109,6 +14127,7 @@ ${input.text}`
           if (sameAs && neighbors.some((n) => n.id === sameAs)) same = sameAs;
           const unresolvedLabels = new Map<string, number>();
           const required = new Map<string, number>();
+          const leaves = new Map<string, string>();
           for (const m of requiredMaterials ?? []) {
             let id: string;
             if (m.label === undefined) id = m.id;
@@ -14132,6 +14151,7 @@ ${input.text}`
               id = ids[0]!;
             }
             required.set(id, Math.max(required.get(id) ?? 0, m.count ?? 1));
+            if (m.leaves) leaves.set(id, m.leaves);
           }
           if (
             requiredMaterials === null ||
@@ -14154,7 +14174,8 @@ ${input.text}`
                 required: count,
                 available,
               });
-            else (setting.ops ??= []).push(consumeOp(item, count));
+            else
+              (setting.ops ??= []).push(consumeOp(item, count, leaves.get(id)));
           }
           if (short.length) shortages.set(p.index, short);
           if (apply)
@@ -15358,16 +15379,27 @@ ${input.text}`
           !(rest || (held && changes.endEdges.includes(held.id)))
         )
           continue;
+        // 消費しても残った品は、呼称が改まった元の品か、同じ持ち主に作った品（ADR-176）。
+        const left =
+          rest && rest.text !== node.text
+            ? rest
+            : changes.nodes.find(
+                (n) => n.id === derivedId(`${input.requestId}:${op.id}:leaves`),
+              );
         items.set(`${op.id}:consume`, {
           itemId: op.id,
           label: node.text,
           ...(node.count
             ? {
                 count: op.count ?? node.count,
-                remaining: rest?.kind === "existence" ? (rest.count ?? 0) : 0,
+                remaining:
+                  rest?.kind === "existence" && rest !== left
+                    ? (rest.count ?? 0)
+                    : 0,
               }
             : {}),
           consumed: true,
+          ...(left ? { leaves: left.text } : {}),
         });
         continue;
       }
@@ -16617,6 +16649,7 @@ ${input.text}`
       // 案ごとの操作は、その案の変更に適用する。現物の消費は案をまたいで合算し、一度だけ確定する。
       let finalAt = at;
       const amounts = new Map<string, number | undefined>();
+      const left = new Map<string, string>();
       for (const [i, roll] of rolls.entries()) {
         if (!roll.success) continue;
         const proposal = rolledPlans[i]!,
@@ -16636,13 +16669,15 @@ ${input.text}`
           { actor, subjects: [actor, ...(review?.subjects ?? [])], review },
         );
         if (judged.ops) judged.ops = [...rest.ops, ...uses];
-        for (const c of consumed(uses))
+        for (const c of consumed(uses)) {
           amounts.set(
             c.id,
             c.count === undefined
               ? undefined
               : (amounts.get(c.id) ?? 0) + c.count,
           );
+          if (c.leaves) left.set(c.id, c.leaves);
+        }
       }
       const changes = combine(successful);
       for (const [i, roll] of rolls.entries()) {
@@ -16660,6 +16695,7 @@ ${input.text}`
           type: "consume",
           id,
           ...(count === undefined ? {} : { count }),
+          ...(left.has(id) ? { leaves: left.get(id)! } : {}),
         })),
       );
       const items = successful.flatMap((p) => p.items ?? []);
@@ -17320,22 +17356,9 @@ ${input.text}`
         plannedOps.push(op);
       }
       if (!impossible) {
-        const plan = await planBelongings(
-          context,
-          input.requestId,
-          at,
-          [
-            ...deployments.values(),
-            ...plannedOps.filter((op) => !supplied.has(op)),
-            ...feeMoves(baseFees),
-          ],
-          moveDestinations,
-        );
-        changes = plan.changes;
-        changes.endEdges.push(...pickupEdges, ...release);
-        at = plan.at;
         // 本人が手に持つ物品と、現在地に置かれた物品だけ、物品の効果を同じ確定に加える。
         // onSelf の消費は、本人に作用しなければ断り、物品を減らさない。
+        const uses = new Map<BelongingOp, ItemUse>();
         const needs =
           input.command === "update" &&
           plannedOps.some((op) => op.type === "consume")
@@ -17380,9 +17403,45 @@ ${input.text}`
               "ITEM_NO_EFFECT",
               `${item?.kind === "existence" ? item.text : "その物品"}は本人に作用しないので、消費しませんでした。保管先や他の人が持つ物は、手に取るか今いる場所に置いてから消費してください`,
             );
-          if (!use) continue;
+          // 中身の無い入れ物は、今の呼称のまま残ると判定される。何も変えずに断る（ADR-176）。
+          if (
+            use?.leaves &&
+            !supplied.has(op) &&
+            item?.kind === "existence" &&
+            use.leaves === item.text
+          )
+            reject(
+              "ITEM_NO_EFFECT",
+              `${item.text}には消費できる中身が残っていないので、何も変えませんでした。手放すときは move で今いる場所に置いてください`,
+            );
+          if (use) uses.set(op, use);
+        }
+        const plan = await planBelongings(
+          context,
+          input.requestId,
+          at,
+          [
+            ...deployments.values(),
+            ...plannedOps
+              .filter((op) => !supplied.has(op))
+              .map((op) => {
+                const leaves = uses.get(op)?.leaves;
+                return leaves ? { ...op, leaves } : op;
+              }),
+            ...feeMoves(baseFees),
+          ],
+          moveDestinations,
+        );
+        changes = plan.changes;
+        changes.endEdges.push(...pickupEdges, ...release);
+        at = plan.at;
+        for (const [i, op] of plannedOps.entries()) {
+          const use = uses.get(op);
+          if (!use || op.type !== "consume") continue;
+          // 残った同じ品にだけ効果を保存する。呼称が改まった品は次の消費で判定し直す。
           const rest = changes.revisions.find((node) => node.id === op.id);
-          if (rest?.kind === "existence") rest.use = use;
+          if (rest?.kind === "existence" && rest.text !== use.leaves)
+            rest.use = use;
           await applyItemUse(
             context,
             changes,
@@ -19002,7 +19061,7 @@ ${input.text}`
     key: string,
     at: number,
     changes: Change,
-    ops: BelongingOp[],
+    ops: (BelongingOp & { leaves?: string })[],
   ) {
     if (!ops.length) return at;
     const added = await planBelongings(context, derivedId(key), at, ops);
@@ -19054,7 +19113,7 @@ ${input.text}`
     const proposed = (id: string) => changes.nodes.find((n) => n.id === id);
     const learned = changes.edges.filter((e) => e.role === "skill");
     const ends: string[] = [];
-    const removes: BelongingOp[] = [];
+    const removes: (BelongingOp & { leaves?: string })[] = [];
     const dropped = new Set<SavedOp>();
     for (const op of ops) {
       if (op.label !== undefined && op.op !== "describe" && op.op !== "create")
@@ -19062,6 +19121,7 @@ ${input.text}`
           type: "consume",
           id: op.id,
           ...(op.used === undefined ? {} : { count: op.used }),
+          ...(op.leaves ? { leaves: op.leaves } : {}),
         });
       else if (op.op === "end") {
         if (await context.edge(op.id)) {
