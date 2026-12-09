@@ -1214,8 +1214,66 @@ export const PlayQuote = z.strictObject({
     })
     .optional()
     .describe("provideで、その品から今出せる数と出せない理由"),
+  stateDuration: z
+    .strictObject({
+      minutes: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe("指定した分数。この長さが期限になる"),
+      maxMinutes: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe("GMが続く時間を決めるときの期限の上限（分）"),
+      message: z.string(),
+    })
+    .optional()
+    .describe("stateで付く状態の期限の目安"),
 });
 export type PlayQuote = z.infer<typeof PlayQuote>;
+
+// GMが見込んだ続く時間を、長さの順を保って6時間までの期限へ縮める（ADR-147）。
+export const gmStateMinutes = (minutes: number) =>
+  Math.ceil((360 * minutes) / (minutes + 360));
+export const durationText = (minutes: number) =>
+  [
+    [Math.floor(minutes / 1440), "日"],
+    [Math.floor((minutes % 1440) / 60), "時間"],
+    [minutes % 60, "分"],
+  ]
+    .flatMap(([value, unit]) => (value ? [`${value}${unit}`] : []))
+    .join("") || "0分";
+
+// 状態の申請で付く期限の目安。人物か場所かは申請からは分からないので、両方を書く（#1131）。
+export function stateDuration(
+  action: Extract<z.infer<typeof WorldApplication>, { type: "state" }>,
+): Pick<PlayQuote, "stateDuration"> {
+  if ("operation" in action || action.profile) return {};
+  const treated = action.stateId
+    ? "人物の状態の手当てでは、手当て前の状態に期限があれば、その残り時間の半分までになる。"
+    : "";
+  return {
+    stateDuration: action.minutes
+      ? {
+          minutes: action.minutes,
+          message: `指定した${durationText(action.minutes)}が期限になる。${treated}`,
+        }
+      : {
+          maxMinutes: gmStateMinutes(5256000),
+          message:
+            "人物に付く状態の期限はGMが決める。GMが見込んだ続く時間を、長さの順を保って6時間までに縮める（例: " +
+            [60, 1440, 4320]
+              .map(
+                (m) => `${durationText(m)}→${durationText(gmStateMinutes(m))}`,
+              )
+              .join("、") +
+            `）。${treated}技能の文面などの長さどおりにするには minutes を指定する。自然には終わらない状態と、場所や物の状態には期限が付かない。`,
+        },
+  };
+}
 
 export function playQuote(
   input: z.infer<typeof PlayerPlayCommand>,
@@ -1241,6 +1299,7 @@ export function playQuote(
                     .some((op) => op.type === "learn" || op.type === "create"))
               ? "review-saved"
               : "new-roll",
+        ...(input.action.type === "state" && stateDuration(input.action)),
       };
     }
     case "draw": {

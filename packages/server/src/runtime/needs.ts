@@ -1,5 +1,6 @@
 import {
   buffMark,
+  durationText,
   needMark,
   satisfiedMark,
   stateNote,
@@ -188,14 +189,27 @@ export type StateEffect = {
   turns?: number;
   lifetime?: string;
 };
+// 判定の結果でGMが状態の本文に添えた、続く時間の見込み（分）。
+function estimatedMinutes(value: unknown, found = new Map<string, number>()) {
+  if (Array.isArray(value)) for (const v of value) estimatedMinutes(v, found);
+  else if (value && typeof value === "object") {
+    const { text, minutes } = value as Record<string, unknown>;
+    if (typeof text === "string" && typeof minutes === "number")
+      found.set(text, minutes);
+    for (const v of Object.values(value)) estimatedMinutes(v, found);
+  }
+  return found;
+}
 // 確定した差分のうち、同席する人物の状態の発生と終了。本人と同席者へ伝える。
-// 読める範囲を狭めた状態は載せない。
+// 読める範囲を狭めた状態は載せない。期限がGMの見込みより短い状態には、見込みを添える（#1131）。
 export async function stateEffects(
   context: WorldContext,
   changes: Change,
   persons: readonly string[],
+  outcome?: unknown,
 ) {
   const effects: StateEffect[] = [];
+  const estimates = estimatedMinutes(outcome);
   const text = async (edge: WorldEdge) => {
     const node =
       changes.nodes.find((node) => node.id === edge.target) ??
@@ -227,7 +241,19 @@ export async function stateEffects(
     }
     const started = await text(edge as WorldEdge);
     if (started) {
-      const lifetime = await startedLifetime(context, changes, edge);
+      const estimate = estimates.get(started);
+      const length =
+        edge.period.until === undefined
+          ? undefined
+          : Math.round((edge.period.until - edge.period.from) / 60000);
+      const lifetime = [
+        await startedLifetime(context, changes, edge),
+        estimate && length !== undefined && length < estimate
+          ? `GMの見込みは${durationText(estimate)}、期限までは${durationText(length)}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("。");
       effects.push({
         actorId: edge.source,
         change: "started",
