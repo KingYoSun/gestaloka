@@ -13770,6 +13770,19 @@ test("本人が持つ物の着脱はSPと判定を使わず、他人への付着
     actorId: person,
     attachedItemId: item,
   });
+  // 身に付けた品は、CLIの本人検索と画面の持ち物の両方で attached の印が付く。
+  const worn = async () => {
+    const self = await f.send(0, {
+      command: "search",
+      query: { kind: "self" },
+    });
+    const screen = await access.botPlay.screen(f.world, person, []);
+    type Items = { items: { id: string; attached?: true }[] };
+    return [
+      (self.material as { belongings: Items }).belongings,
+      screen.belongings as Items,
+    ].map(({ items }) => items.find(({ id }) => id === item)?.attached);
+  };
   await expect(
     f.send(0, { command: "search", query: { kind: "self" } }),
   ).resolves.toMatchObject({
@@ -13781,10 +13794,12 @@ test("本人が持つ物の着脱はSPと判定を使わず、他人への付着
       ]),
     },
   });
+  expect(await worn()).toEqual([true, true]);
   await expect(act({ type: "detach", stateId: own }, 0)).resolves.toMatchObject(
     { spentSp: 0 },
   );
   expect((await context().edge(own))?.period.until).toBeDefined();
+  expect(await worn()).toEqual([undefined, undefined]);
   expect(f.calls).not.toHaveBeenCalled();
   await expect(
     act({ type: "attach", itemId: others }, 0),
@@ -45339,3 +45354,21 @@ test.each([false, true])(
     );
   },
 );
+
+test("人物を指定した期限処理は、その人物がいるセッションだけを進める", async () => {
+  const f = await fixture();
+  // 保留中のセッションは、期限に関係なく期限処理の対象になる。
+  await isolated.databases.postgres.query(
+    `UPDATE bot_session SET data=data||'{"parked":true}' WHERE world_id=$1`,
+    [f.world],
+  );
+  const advance = vi.spyOn(access.botPlay, "advance");
+  try {
+    await access.botPlay.expire(f.world, randomUUID());
+    expect(advance).not.toHaveBeenCalled();
+    await access.botPlay.expire(f.world, f.actors[0]);
+    expect(advance).toHaveBeenCalledTimes(1);
+  } finally {
+    advance.mockRestore();
+  }
+});
