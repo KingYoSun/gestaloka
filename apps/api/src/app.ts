@@ -29,14 +29,14 @@ export async function createApp(
 ) {
   const app = Fastify({ trustProxy }).withTypeProvider<ZodTypeProvider>();
   registerPlayerCliVersion(app);
-  // 1秒以上かかった要求を、経路の定義と所要時間で記録する。
+  // 1秒以上かかった要求を標準エラーに記録し、運用CLIのJSON出力と混ぜない。
   app.addHook("onResponse", async (request, reply) => {
     const elapsedMs = Math.round(reply.elapsedTime);
     if (
       elapsedMs >= 1000 &&
       !String(reply.getHeader("content-type")).startsWith("text/event-stream")
     )
-      console.info(
+      console.warn(
         JSON.stringify({
           event: "slow-request",
           method: request.method,

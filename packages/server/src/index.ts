@@ -4,6 +4,10 @@ import pg from "pg";
 import { PgBoss } from "pg-boss";
 import { z } from "zod";
 import { closeStealthPool } from "./runtime/world-lock.js";
+import {
+  traceGraphWaits,
+  tracePoolCheckout,
+} from "./runtime/world-lock-trace.js";
 export { ExecutionBudget, ExecutionLimit } from "./execution-budget.js";
 export { defineSchema } from "./schema.js";
 export { WorldBudget } from "./llm/world-budget.js";
@@ -31,10 +35,12 @@ export function connectDatabases(environment: NodeJS.ProcessEnv = process.env) {
     ),
   );
   postgres.on("error", () => {});
+  tracePoolCheckout(postgres);
   const graph = neo4j.driver(
     config.NEO4J_URI,
     neo4j.auth.basic(config.NEO4J_USER, config.NEO4J_PASSWORD),
   );
+  traceGraphWaits(graph);
   return {
     postgres,
     graph,

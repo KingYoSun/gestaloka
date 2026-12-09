@@ -63,6 +63,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { attributeConversationAction } from "./npc-task-attribution.js";
 import { recallNpcMemory } from "./npc-memory-search.js";
 import type pg from "pg";
+import { traceWorldCommand, worldLockPhase } from "./world-lock-trace.js";
 import {
   acquireWorldLock,
   stealthPool,
@@ -8167,6 +8168,7 @@ export class BotPlay {
     rejectingActor?: string,
     beforeWrite?: () => Promise<void>,
   ) {
+    worldLockPhase("validate-receipt");
     const r = session.data.receiving!;
     const world = session.world_id;
     const w = await this.world(world, db);
@@ -8263,6 +8265,7 @@ export class BotPlay {
           });
         // 操作の種類による制限は申請時に確かめた。ここでは今の状態との整合だけを見る。
         if (!plan) await this.#validate(context, kept, r.at, true);
+        worldLockPhase("commit-receipt-changes");
         receipt = await this.#commitMoves(
           db,
           world,
@@ -8324,6 +8327,7 @@ export class BotPlay {
         };
       }
     }
+    worldLockPhase("record-receipt-outcome");
     await beforeWrite?.();
     if (r.companion)
       await this.companions.index(db, world, r.companion, r.sender);
@@ -21410,16 +21414,18 @@ ${input.text}`
     const execute = async (owner?: string) => {
       npcJudgmentTiming.getStore()?.("claimAdjudication");
       const run = () =>
-        this.#executeCommand(
-          world,
-          actor,
-          input,
-          user,
-          expectedAssignment,
-          connectionId,
-          owner,
-          expectedSp,
-          choice,
+        traceWorldCommand(input.command, () =>
+          this.#executeCommand(
+            world,
+            actor,
+            input,
+            user,
+            expectedAssignment,
+            connectionId,
+            owner,
+            expectedSp,
+            choice,
+          ),
         );
       try {
         return await run();
@@ -21993,6 +21999,7 @@ ${input.text}`
           displayed.set(member.actorId, member.instant?.name);
       });
       const finish = async (result: Record<string, unknown>) => {
+        worldLockPhase("assemble-response");
         const succeeded = operationSucceeded(result);
         if (succeeded && choice?.endOnSuccess) {
           const active = await this.current(world, actor, db);
@@ -22094,6 +22101,7 @@ ${input.text}`
           const action = result.action as { message: string };
           action.message += "。ほかの人物には届いていません";
         }
+        worldLockPhase("persist-response");
         await db.query("UPDATE bot_request SET result=$2 WHERE id=$1", [
           input.requestId,
           result,
@@ -22520,6 +22528,7 @@ ${input.text}`
         };
         return await finish(result);
       }
+      worldLockPhase("resolve-session");
       let session = await this.current(world, actor, db);
       // 旧版の会話で取り残されていた人を、次の発言・接触の聞き手を決める前に照合する。
       if (session && (input.command === "contact" || input.command === "say")) {
@@ -22759,6 +22768,7 @@ ${input.text}`
             reject("COMMENT_USED", "この手番のコメントは投稿済みです");
           receiving.comments[actor] = input.text;
         } else if (input.command === "receive") {
+          worldLockPhase("check-receipt-turn");
           if (
             !receiving ||
             receiving.id !== input.applicationId ||
@@ -22807,6 +22817,7 @@ ${input.text}`
               together = completion.together;
             }
           }
+          worldLockPhase("record-receipt-decision");
           result.decision = {
             applicationId: receiving.id,
             choice: input.accept ? "approve" : "reject",
@@ -23524,6 +23535,7 @@ ${input.text}`
               await plan.context.validate();
               result = { state: "rejected", outcome: plan.outcome };
             } else if (plan) {
+              worldLockPhase("apply-update-plan");
               const deadline = plan.deferredUntil ?? deferred(input);
               const reviewedSource = plan.drawReview?.versionId
                 ? (plan.changes.nodes[0] ?? plan.changes.revisions[0])
@@ -23842,6 +23854,7 @@ ${input.text}`
                     [w.id, summoned],
                   );
                 }
+                worldLockPhase("commit-update-changes");
                 const receipt = await this.#commitMoves(
                   db,
                   world,
@@ -24155,7 +24168,9 @@ ${input.text}`
           d.receiving.sender === actor
         )
           d.receiving.passAfterRefusal = true;
+        worldLockPhase("save-turn");
         await this.#save(db, session, before);
+        worldLockPhase("apply-move-effects");
         const context = this.store.context(w.id);
         const { movedActors, affected, ended } = await this.#afterMoves(
           db,
@@ -24211,6 +24226,7 @@ ${input.text}`
             { joinWaiting: affected.size > 0 || input.command === "contact" },
           );
       }
+      worldLockPhase("read-result-status");
       const status = await this.status(world, actor, db);
       result = {
         ...result,
