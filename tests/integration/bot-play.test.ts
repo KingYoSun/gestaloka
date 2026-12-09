@@ -26192,6 +26192,90 @@ test("固定表の有料福引は払出しと代価を一度だけ確定し、�
   expect(f.calls).toHaveBeenCalledTimes(2);
 });
 
+test("在庫の景品の残りが目安になった抽選で、管理者へ一度だけ知らせ、補充後にまた知らせる", async () => {
+  const f = await fixedTableFixture();
+  const [manager, visitor] = f.actors as [string, string];
+  const created = await f.apply([
+    { type: "grant", person: manager, storage: f.place, basis: "景品の保管先" },
+    {
+      type: "create",
+      holder: f.place,
+      label: "木彫りの札",
+      count: 5,
+      basis: "福引の在庫",
+    },
+  ]);
+  const prize = created.changes.nodes[0]!.id;
+  const db = isolated.databases.postgres;
+  const notices = async () =>
+    (
+      await db.query<{ actor_id: string; text: string }>(
+        "SELECT actor_id,text FROM player_notice WHERE world_id=$1 AND text LIKE '%木彫りの札%' ORDER BY created_at",
+        [f.world],
+      )
+    ).rows;
+  // 目安を省いた表は知らせない。
+  await f.settings("札を引く");
+  await f.put({ kind: "stock", storageId: f.place, itemId: prize, count: 2 });
+  f.approve();
+  let { versionId } = await f.publish();
+  expect(await f.send("draw", { versionId }, 1)).toMatchObject({
+    reward: { label: "木彫りの札" },
+  });
+  expect(await notices()).toEqual([]);
+  await f.edit(true);
+  expect(
+    await f.change("draw-table-settings", {
+      description: "札を引く",
+      price: null,
+      lowStock: 2,
+    }),
+  ).toMatchObject({ lowStock: 2 });
+  f.approve();
+  ({ versionId } = await f.publish());
+  const refill = async (count: number) => {
+    const node = await f.store.context(f.graph).node(prize);
+    await f.store.commit(
+      await f.store.claim(f.graph, randomUUID()),
+      f.store.context(f.graph),
+      {
+        commitId: randomUUID(),
+        at: 0,
+        management: {
+          editorId: (await auth.person()).id,
+          reason: "景品の補充",
+          requestHash: "d".repeat(64),
+        },
+        changes: {
+          nodes: [],
+          edges: [],
+          endEdges: [],
+          revisions: [{ ...node!, count }],
+        },
+      },
+    );
+  };
+  // 6個・1回に2個 = 残り3回分。1回目で残り2回分になり、目安に達する。
+  await refill(6);
+  const requestId = randomUUID();
+  await f.send("draw", { requestId, versionId }, 1);
+  expect(await notices()).toEqual([
+    {
+      actor_id: manager,
+      text: expect.stringMatching(/「木彫りの札」が残り2回分/u),
+    },
+  ]);
+  expect((await notices())[0]!.text).not.toContain(visitor);
+  // 同じ要求の送り直しと、目安を下回ったあとの抽選では重ならない。
+  await f.send("draw", { requestId, versionId }, 1);
+  await f.send("draw", { versionId }, 1);
+  expect(await notices()).toHaveLength(1);
+  // 補充して目安を上回れば、また目安まで減ったときに知らせる。
+  await refill(6);
+  await f.send("draw", { versionId }, 1);
+  expect(await notices()).toHaveLength(2);
+});
+
 test.each(["update", "create-batch"])(
   "技能枠が足りない %s では、先の判定結果を使って次に振れる技能を決める",
   async (commandName) => {
