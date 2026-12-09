@@ -43818,6 +43818,129 @@ test("現在地に置かれた品は、拾わずに本人に作用させて消�
   expect(await ctx().node(away)).toMatchObject({ count: 1 });
 });
 
+test("中身だけを消費する品は所持が続いたまま呼称が改まり、中身の無い入れ物の消費は断る", async () => {
+  const { f, actor, needId, self, item, consume } = await needFixture();
+  const ctx = () => f.store.context(f.graph);
+  const drink = { satisfies: [needId], restore: { [needId]: 1 } };
+  const flask = await item("水の入った革袋", 1, {
+    ...drink,
+    leaves: "空の革袋",
+  });
+  const bottles = await item("水の入った瓶", 3, { ...drink, leaves: "空の瓶" });
+
+  // 残る品のある消費は、品のIDと所持を保ち、呼称を改めて効果を外す（ADR-177）。
+  const drunk = await consume(flask);
+  expect(ItemOutcome.array().parse(drunk.items)).toEqual([
+    {
+      itemId: flask,
+      label: "水の入った革袋",
+      count: 1,
+      remaining: 0,
+      consumed: true,
+      leaves: "空の革袋",
+    },
+  ]);
+  expect(drunk.stateChanges).toContainEqual(
+    expect.objectContaining({ actorId: actor, change: "satisfied" }),
+  );
+  const emptied = await ctx().node(flask);
+  expect(emptied).toMatchObject({ text: "空の革袋", count: 1 });
+  expect(emptied).not.toHaveProperty("use");
+  expect((await ctx().holding(flask))?.source).toBe(actor);
+
+  // 今の呼称と同じ品が残ると判定された入れ物は、onSelf の有無によらず断り、何も変えない。
+  f.calls.mockImplementation(async (id, role) => {
+    expect(role).toBe("world-item-use");
+    return answer(id, { satisfies: [], leaves: "空の革袋" });
+  });
+  await expect(consume(flask)).rejects.toMatchObject({
+    code: "ITEM_NO_EFFECT",
+  });
+  f.calls.mockRestore();
+  expect(await ctx().node(flask)).toMatchObject({ text: "空の革袋" });
+  expect((await ctx().holding(flask))?.source).toBe(actor);
+
+  // 個数のある品は元の品が1つ減り、残る品が同じ持ち主に1つできる。元の品の効果は保つ。
+  const one = await consume(bottles);
+  expect(one.items).toEqual([
+    {
+      itemId: bottles,
+      label: "水の入った瓶",
+      count: 1,
+      remaining: 2,
+      consumed: true,
+      leaves: "空の瓶",
+    },
+  ]);
+  expect(await ctx().node(bottles)).toMatchObject({
+    text: "水の入った瓶",
+    count: 2,
+    use: { leaves: "空の瓶" },
+  });
+  expect(
+    (await readBelongings(ctx(), actor)).items.map(({ label, count }) => ({
+      label,
+      count,
+    })),
+  ).toEqual(
+    expect.arrayContaining([
+      { label: "水の入った瓶", count: 2 },
+      { label: "空の瓶", count: 1 },
+      { label: "空の革袋", count: 1 },
+    ]),
+  );
+  expect((await self()).belongings.items).toHaveLength(3);
+});
+
+test("材料に使っても残る品は、成立時に呼称が改まり所持が続く", async () => {
+  const f = await fixture();
+  const actor = f.actors[0]!;
+  const seeded = await f.apply([
+    { type: "create", label: "水の入った桶", holder: actor, basis: "検証" },
+  ]);
+  const pail = seeded.changes.nodes.find((n) => n.text === "水の入った桶")!.id;
+  f.calls.mockImplementation(async (id, role) => {
+    expect(role).toBe("world-creation-dice");
+    return answer(id, {
+      ...sure,
+      requiredMaterials: [{ id: pail, leaves: "空の桶" }],
+    });
+  });
+  await expect(
+    f.send(0, {
+      command: "apply",
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "generate",
+        plans: [
+          {
+            text: "桶の水で粘土をこねて器を作る",
+            materials: [{ id: pail }],
+            operation: {
+              type: "create",
+              label: "粘土の器",
+              holder: actor,
+              basis: "製作",
+            },
+          },
+        ],
+      },
+    }),
+  ).resolves.toMatchObject({
+    outcome: { success: true },
+    action: {
+      message: expect.stringContaining(
+        "「水の入った桶」を使い、「空の桶」が残りました。",
+      ),
+    },
+  });
+  f.calls.mockRestore();
+  const ctx = f.store.context(f.graph);
+  expect(await ctx.node(pail)).toMatchObject({ text: "空の桶" });
+  expect((await ctx.holding(pail))?.source).toBe(actor);
+});
+
 test("効果が未定義の物品は初回の消費でGMが一度だけ定義し、申請では効果を指定できない", async () => {
   const { f, actor, needId, self, item, consume } = await needFixture();
   const stew = await item("煮込み", 3);
@@ -44254,7 +44377,7 @@ test("新しく作る物品の効果はGMが作成の判定で決め、死亡は
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-creation-dice");
     expect(messages[0]!.content).toContain(
-      "use:{satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns}}",
+      "use:{satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns},leaves:残る物の呼称}",
     );
     expect(JSON.parse(String(messages[1]!.content)).needs).toEqual([
       { id: needId, label: "空腹", turns: 2 },

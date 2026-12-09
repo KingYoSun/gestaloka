@@ -50,7 +50,8 @@ export const GmOp = z.discriminatedUnion("op", [
 ]);
 export type GmOp = z.infer<typeof GmOp>;
 // 保存する操作。現物を減らす操作には、呼称と減る個数をサーバーが添える。
-export type SavedOp = GmOp & { label?: string; used?: number };
+// 消費しても手元に残る品があれば、その呼称（leaves）も添える（ADR-177）。
+export type SavedOp = GmOp & { label?: string; used?: number; leaves?: string };
 type Describe = Extract<SavedOp, { op: "describe" }>;
 
 export const opsPrompt =
@@ -86,21 +87,24 @@ export type OpScope = {
 };
 
 // 現物を使い切る操作と、個数を減らす操作。個数のある現物は、使い切るときも減る個数を添える。
-export function consumeOp(item: Item, used?: number): SavedOp {
-  return item.count === undefined || used === undefined || used >= item.count
-    ? {
-        op: "end",
-        id: item.id,
-        label: item.label,
-        ...(item.count === undefined ? {} : { used: item.count }),
-      }
-    : {
-        op: "revise",
-        id: item.id,
-        count: item.count - used,
-        used,
-        label: item.label,
-      };
+export function consumeOp(item: Item, used?: number, leaves?: string): SavedOp {
+  return {
+    ...(item.count === undefined || used === undefined || used >= item.count
+      ? {
+          op: "end",
+          id: item.id,
+          label: item.label,
+          ...(item.count === undefined ? {} : { used: item.count }),
+        }
+      : {
+          op: "revise",
+          id: item.id,
+          count: item.count - used,
+          used,
+          label: item.label,
+        }),
+    ...(leaves ? { leaves } : {}),
+  };
 }
 // 操作のうち現物を減らすものを、物品と減る個数の一覧にする。
 export function consumed(ops: readonly SavedOp[] | undefined) {
@@ -112,6 +116,7 @@ export function consumed(ops: readonly SavedOp[] | undefined) {
             id: op.id,
             label: op.label,
             ...(op.used === undefined ? {} : { count: op.used }),
+            ...(op.leaves ? { leaves: op.leaves } : {}),
           },
         ],
   );
@@ -162,13 +167,18 @@ export function scopeOps(
     } else if (op.op === "revise") {
       const item = items.get(op.id);
       if (item) {
-        if (
-          op.count !== undefined &&
+        // 個数のない品への呼称だけの改訂は、使って残った品の呼称として読む（ADR-177）。
+        const used =
           item.count !== undefined &&
-          op.count < item.count &&
+          op.count !== undefined &&
+          op.count < item.count
+            ? item.count - op.count
+            : undefined;
+        if (
+          (used !== undefined || (item.count === undefined && op.text)) &&
           once("item:" + op.id)
         )
-          result.push(consumeOp(item, item.count - op.count));
+          result.push(consumeOp(item, used, op.text));
         continue;
       }
       const revised = {

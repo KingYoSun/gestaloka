@@ -6694,6 +6694,8 @@ export interface paths {
                                                     /** @description 状態が続く手番数 */
                                                     turns: number;
                                                 };
+                                                /** @description 消費した後に手元に残る品の呼称。全部が無くなる品では省く */
+                                                leaves?: string;
                                             };
                                             /** @description 本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ */
                                             viewers?: "all" | string[];
@@ -6936,6 +6938,8 @@ export interface paths {
                                                     /** @description 状態が続く手番数 */
                                                     turns: number;
                                                 };
+                                                /** @description 消費した後に手元に残る品の呼称。全部が無くなる品では省く */
+                                                leaves?: string;
                                             };
                                             /** @description 本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ */
                                             viewers?: "all" | string[];
@@ -10486,6 +10490,8 @@ export interface paths {
                                             /** @description 状態が続く手番数 */
                                             turns: number;
                                         };
+                                        /** @description 消費した後に手元に残る品の呼称。全部が無くなる品では省く */
+                                        leaves?: string;
                                     };
                                     /** @description 本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ */
                                     viewers?: "all" | string[];
@@ -10728,6 +10734,8 @@ export interface paths {
                                             /** @description 状態が続く手番数 */
                                             turns: number;
                                         };
+                                        /** @description 消費した後に手元に残る品の呼称。全部が無くなる品では省く */
+                                        leaves?: string;
                                     };
                                     /** @description 本人以外で読める参加者。allはその場の全員、配列は指定した人物だけで、空なら本人だけ。省くと、手にしている物と状態は全員、技能と保管先の中身は本人だけ */
                                     viewers?: "all" | string[];

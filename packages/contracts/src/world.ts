@@ -326,6 +326,13 @@ export const ItemUse = z.strictObject({
         .describe("状態が続く手番数"),
     })
     .optional(),
+  leaves: z
+    .string()
+    .trim()
+    .min(1)
+    .max(400)
+    .optional()
+    .describe("消費した後に手元に残る品の呼称。全部が無くなる品では省く"),
 });
 export type ItemUse = z.infer<typeof ItemUse>;
 const ConditionRelationKind = z.enum([
