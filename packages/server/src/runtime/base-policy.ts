@@ -54,11 +54,15 @@ const policyText = (
 ) =>
   [
     `「${name}」の拠点の条件。`,
-    access === "invited" ? "許可された人物だけが入れる。" : "誰でも入れる。",
+    access === "invited"
+      ? "許可された人物だけが入れる。"
+      : fee?.keep
+        ? ""
+        : "誰でも入れる。",
     capacity ? `定員${capacity}人。` : "",
     fee
       ? fee.keep
-        ? `入るには「${fee.label}×${fee.count}」を持っている必要がある。`
+        ? `「${fee.label}×${fee.count}」を持つ人物だけが入れる。`
         : `入場料は「${fee.label}×${fee.count}」。`
       : "",
     pickup?.length
