@@ -3457,6 +3457,29 @@ export class BotPlay {
       // 受領が拒否されても、本人の手番は続けて処理する。
       if (received) return;
     }
+    // 待機の期限を過ぎた同行は、先導者が同席していれば期限を延ばし、いなければ本人が終える（ADR-176）。
+    let companion = await this.companions.of(this.pool, world_id, actor_id);
+    if (companion?.wait_until && +companion.wait_until <= +this.now()) {
+      const owner = companion.actor_id;
+      if (current?.data.members.some((m) => m.actorId === owner))
+        await this.companions.setMode(this.pool, world_id, actor_id, "wait");
+      else {
+        await this.submit(
+          world_id,
+          actor_id,
+          {
+            command: "companion-dismiss",
+            targetId: actor_id,
+            requestId: derivedId(
+              `companion-expired:${world_id}:${actor_id}:${+companion.wait_until}`,
+            ),
+          },
+          npc.user_id,
+          claim.assignment_id,
+        );
+        companion = undefined;
+      }
+    }
     const context = this.store.context(world.id);
     const peers =
       current?.data.members.filter(
@@ -3468,10 +3491,7 @@ export class BotPlay {
     // 一人でホームを離れていれば、帰るかを判断する用件を作る（#803、ADR-133）。
     // 同行中の人物は同行の持ち主の指示に従うので除く。
     const home =
-      !peers.length &&
-      !needs &&
-      !current?.data.receiving &&
-      !(await this.companions.of(this.pool, world_id, actor_id))
+      !peers.length && !needs && !current?.data.receiving && !companion
         ? await respawnHomePlace(context, actor_id)
         : undefined;
     const away =
@@ -19245,10 +19265,7 @@ ${input.text}`
       const [from] = await directPlaces(context, move.subjectId);
       if (to && to === from) continue;
       if (companion.mode === "wait")
-        reject(
-          "COMPANION_WAITING",
-          "待機中は自分から出発できません。その場で行動してください",
-        );
+        await this.#rejectCompanion(context, actor, companion.actor_id, true);
       const [ownerPlace] = await directPlaces(context, companion.actor_id);
       if (
         ownerPlace !== move.subjectId &&
@@ -19258,20 +19275,27 @@ ${input.text}`
             op.subjectId === companion.actor_id && destinationOf(op) === to,
         )
       )
-        await this.#rejectFollowing(context, actor, companion.actor_id);
+        await this.#rejectCompanion(context, actor, companion.actor_id, false);
     }
   }
 
-  // 追従中の単独行動を断る。相手の現在地を示し、待つか同行を終えるかを本人が選べるようにする。
-  async #rejectFollowing(context: WorldContext, actor: string, owner: string) {
+  // 同行中の単独行動を断る。相手の現在地を示し、待つか同行を終えるかを本人が選べるようにする（ADR-176）。
+  async #rejectCompanion(
+    context: WorldContext,
+    actor: string,
+    owner: string,
+    waiting: boolean,
+  ) {
     const [here] = await directPlaces(context, actor);
     const [place] = await directPlaces(context, owner);
     const where = place
       ? `は今「${(await context.node(place))?.text ?? "場所"}」（${place}）にいます${place === here ? "。あなたも同じ場所にいます" : ""}`
-      : "に追従中です";
+      : waiting
+        ? "の居場所は分かりません"
+        : "に追従中です";
     reject(
-      "COMPANION_FOLLOWING",
-      `同行相手の${(await context.node(owner))?.text ?? "人物"}${where}。相手が移動すれば自動で一緒に移ります。単独で動くには、先に companion dismiss --target ${actor} で同行を終えてください`,
+      waiting ? "COMPANION_WAITING" : "COMPANION_FOLLOWING",
+      `同行相手の${(await context.node(owner))?.text ?? "人物"}${where}。${waiting ? "待機を頼まれている間は、自分から出発できません" : "相手が移動すれば自動で一緒に移ります"}。単独で動くには、先に companion dismiss --target ${actor} で同行を終えてください。終えたことは相手に知らされます`,
     );
   }
 
@@ -23158,10 +23182,11 @@ ${input.text}`
                 if (other.id !== session.id) {
                   const companion = await this.companions.of(db, world, actor);
                   if (companion?.mode === "follow")
-                    await this.#rejectFollowing(
+                    await this.#rejectCompanion(
                       context,
                       actor,
                       companion.actor_id,
+                      false,
                     );
                   await context.validate();
                   d.used++;
