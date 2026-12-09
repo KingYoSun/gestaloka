@@ -19,7 +19,7 @@ const quote = (action: Record<string, unknown>) =>
     }),
   ).stateDuration;
 
-// 状態の申請の見積りで、付く期限の目安を返す（#1131、ADR-180）。
+// 状態の申請の見積りで、付く期限の目安を返す（#1131、ADR-181）。
 test("指定した分数はそのまま期限の目安になる", () => {
   expect(quote({ minutes: 1440 })).toEqual({
     minutes: 1440,
