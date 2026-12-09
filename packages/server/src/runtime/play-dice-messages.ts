@@ -136,6 +136,7 @@ export function unrolledReasons(outcome: unknown): string[] {
       z.object({
         id: z.string(),
         label: z.string().optional(),
+        holder: z.string().optional(),
         required: z.number(),
         available: z.number(),
       }),
@@ -143,9 +144,11 @@ export function unrolledReasons(outcome: unknown): string[] {
     .safeParse(p.materialShortages).data;
   if (p.reason === "MATERIAL_SHORTAGE" && shortages?.length) {
     const lines = shortages.map((m) =>
-      m.label !== undefined
-        ? `材料「${m.label}」は${m.required}個必要ですが、使えるのは${m.available}個です。`
-        : `材料（ID: ${m.id}）は、使える物の中にありません。`,
+      m.label === undefined
+        ? `材料（ID: ${m.id}）は、使える物の中にありません。`
+        : m.holder !== undefined
+          ? `材料「${m.label}」は${m.holder}が持っていて、受け取るまで使えません。`
+          : `材料「${m.label}」は${m.required}個必要ですが、使えるのは${m.available}個です。`,
     );
     return [
       `${proposal}は振っていません。${lines.join("")}${shortages.some((m) => m.label === undefined) ? "その材料を申請文とmaterialsから外すか、使える物を用意してそのIDを指定してください。" : "申請文の個数を手元の数に合わせるか、足りない分を用意してから申請してください。"}`,

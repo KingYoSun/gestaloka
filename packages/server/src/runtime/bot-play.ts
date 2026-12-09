@@ -12715,6 +12715,7 @@ ${input.text}`
     type MaterialShortage = {
       id: string;
       label?: string;
+      holder?: string;
       required: number;
       available: number;
     };
@@ -12747,6 +12748,8 @@ ${input.text}`
         !(p.statusReview?.onlyStateCreation && !p.materials.length),
     );
     const stock = new Map(consumable.map((item) => [item.id, item]));
+    // 同じ場所にいる人物が手に持つため使えない材料の持ち主。不足の案内に名前を出す。
+    const holders = new Map<string, string>();
     const touched = await this.#touchedItems(
       context,
       proposals.map((p) => p.changes),
@@ -12768,17 +12771,25 @@ ${input.text}`
       } else {
         const access = await context.storageAccess(held.source, actor);
         if (access.registered && !access.allowed) return;
+        const near = async () =>
+          (await directPlaces(context, held.source)).some((p) =>
+            here.includes(p),
+          );
         // 本人が使える保管先は、今いる場所にあれば中身を取り出さずに材料にできる。
         if (
           !here.includes(held.source) &&
-          !(
-            access.allowed &&
-            (await directPlaces(context, held.source)).some((p) =>
-              here.includes(p),
+          !(access.allowed && (await near()))
+        ) {
+          // 同じ場所にいる人物が手に持つ物は、不足の案内で持ち主を示す。
+          if (
+            (await near()) &&
+            (await context.inventoryActors(context.worldId, [held.source])).has(
+              held.source,
             )
           )
-        )
+            holders.set(id, held.source);
           return;
+        }
         if (
           (await context.inventoryActors(context.worldId, [held.source, id]))
             .size
@@ -14242,10 +14253,12 @@ ${input.text}`
             const item = await readMaterial(id);
             const available = item ? (item.count ?? 1) : 0;
             const label = item?.label ?? (await shownLabel(id));
+            const holder = !item && label !== undefined && holders.get(id);
             if (!item || count > available)
               short.push({
                 id,
                 ...(label !== undefined && { label }),
+                ...(holder && { holder: (await context.node(holder))!.text }),
                 required: count,
                 available,
               });
