@@ -4595,7 +4595,7 @@ export class BotPlay {
               (taskStatements.length
                 ? "選択中の用件の次の作業に必要な条件や訂正を今回聞いたら、答える場合も調べる場合も、同じ応答の work.remember.heard に [{ref, text}] を添える。ref は taskStatements から選び、text には相手が示した条件を具体的に書く。引き継ぐ tasks.selected.heard の項目は表示順の番号（1から）を keep に入れ、訂正された項目は外す。挨拶、別件、既知の内容の復唱では追記しない。"
                 : ""),
-            // 成立の条件（when）、材料（requirements）、プロフィール、予約を進める指定は担当NPCには渡さない。予約は start_growth・continue_growth で扱う（ADR-144）。
+            // 成立の条件（when）、材料（requirements）、プロフィール、予約を進める指定は担当NPCには渡さない。予約は start_growth・continue_growth と、用意の操作の growth で扱う（ADR-144）。
             commandSchema: compactCommandSchema(
               promptSchema(commands, [
                 "requestId",
@@ -20624,15 +20624,11 @@ ${input.text}`
     input: Input,
     advances: { reservationId: string; requirement: number },
   ): Promise<Advance> {
-    if (
-      input.command !== "update" ||
-      input.waitMinutes ||
-      input.when ||
-      input.requirements
-    )
+    // 時間をかける申請も判定は申請した時に1回なので、そこで数える（#1129）。
+    if (input.command !== "update" || input.when || input.requirements)
       reject(
         "ADVANCE_NOT_APPLICABLE",
-        "advances は、ダイスで判定する1件の申請（状態、1案の製作・習得）に指定してください。waitMinutes・when・requirements を付けた申請には指定できません",
+        "advances は、ダイスで判定する1件の申請（状態、1案の製作・習得・取り寄せ）に指定してください。when・requirements を付けた申請には指定できません",
       );
     const row = (
       await this.pool.query<{
@@ -24074,37 +24070,46 @@ ${input.text}`
                   );
                 }
                 // 予約に結び付けた申請は、ダイスの判定に成功したときだけ要件の回数を進める。届けば、その場で成立させる（ADR-144）。
-                const judged = plan.outcome as
-                  Partial<CreationRoll> | undefined;
-                if (
-                  input.advances &&
-                  judged?.success &&
-                  judged.roll !== undefined
-                ) {
-                  const { reservationId, requirement } = input.advances;
-                  const counted = (
-                    await db.query<{
-                      requirements: { count: number; provided: number }[];
-                      missing: number;
-                    }>(
-                      "UPDATE bot_reservation SET requirements=jsonb_set(requirements,ARRAY[$2::text,'provided'],to_jsonb((requirements->$3::int->>'provided')::int+1)),missing=missing-1 WHERE id=$1 AND (requirements->$3::int->>'provided')::int<(requirements->$3::int->>'count')::int RETURNING requirements,missing",
-                      [reservationId, String(requirement), requirement],
-                    )
-                  ).rows[0];
-                  if (counted) {
-                    const { count, provided } =
-                      counted.requirements[requirement]!;
-                    const settled = counted.missing
-                      ? undefined
-                      : await this.#deliverReservation(db, reservationId);
-                    result.advanced = {
-                      reservationId,
-                      requirement,
-                      count,
-                      provided,
-                      ...(settled && { settled }),
-                    };
-                  }
+                // 数えなかったときも、進んだかどうかと理由を応答と記録に残す（#1129）。
+                if (input.advances) {
+                  const judged = plan.outcome as
+                    Partial<CreationRoll> | undefined;
+                  const { reservationId, requirement, label } = input.advances;
+                  const counted =
+                    judged?.success && judged.roll !== undefined
+                      ? (
+                          await db.query<{
+                            requirements: { count: number; provided: number }[];
+                            missing: number;
+                          }>(
+                            "UPDATE bot_reservation SET requirements=jsonb_set(requirements,ARRAY[$2::text,'provided'],to_jsonb((requirements->$3::int->>'provided')::int+1)),missing=missing-1 WHERE id=$1 AND (requirements->$3::int->>'provided')::int<(requirements->$3::int->>'count')::int RETURNING requirements,missing",
+                            [reservationId, String(requirement), requirement],
+                          )
+                        ).rows[0]
+                      : undefined;
+                  const { count, provided } =
+                    counted?.requirements[requirement] ?? input.advances;
+                  const settled =
+                    counted && !counted.missing
+                      ? await this.#deliverReservation(db, reservationId)
+                      : undefined;
+                  result.advanced = {
+                    reservationId,
+                    requirement,
+                    count,
+                    provided,
+                    counted: !!counted,
+                    message: counted
+                      ? `予約の要件「${label}」を1回と数えました（${provided}/${count}回）。${settled ?? ""}`
+                      : `予約の要件「${label}」は数えていません（${provided}/${count}回）。${
+                          judged?.roll === undefined
+                            ? "ダイスで判定しなかった申請は数えません。"
+                            : !judged.success
+                              ? "判定に失敗しました。"
+                              : "予約がすでに成立したか取りやめになったか、回数が必要数に届いていました。"
+                        }`,
+                    ...(settled && { settled }),
+                  };
                 }
                 if (plan.stealth) {
                   const { observations } = plan.stealth;

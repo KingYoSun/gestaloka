@@ -470,6 +470,35 @@ export function npcOperations(
       expectedSp: applicationSp(action),
       dependencies: [],
     });
+    // 予約に向けた行動は、その行動を行う操作で回数を進める。同じ行動を数えるためだけに重ねて申請しない（ADR-144、#1129）。
+    const growthList = growth?.open
+      .map(({ label }, index) => `${index + 1}: ${label}。`)
+      .join("");
+    const growthNumber = growth?.open.length
+      ? {
+          growth: z
+            .int()
+            .min(1)
+            .max(growth.open.length)
+            .optional()
+            .describe(
+              `この行動が予約に向けた行動なら、進める予約の番号。${growthList}判定に成功すると1回と数える。予約と結び付かない行動には付けない`,
+            ),
+        }
+      : {};
+    const advancing = (command: ReturnType<typeof apply>, args: object) => {
+      const number = (args as { growth?: number }).growth;
+      const open = number && growth?.open[number - 1];
+      return open
+        ? {
+            ...command,
+            advances: {
+              reservationId: open.reservationId,
+              requirement: open.requirement,
+            },
+          }
+        : command;
+    };
     // 注文の品と記録にない自分の品は、同じ物品生成として申請する。
     const make = (
       label: string,
@@ -520,6 +549,7 @@ export function npcOperations(
           waitMinutes: WaitMinutes.optional().describe(
             "作る・届くのに時間がかかる場合の分数。360分（6時間）まで",
           ),
+          ...growthNumber,
         }),
         (v) => {
           const { label, count } = unmade.find(
@@ -527,14 +557,17 @@ export function npcOperations(
           )!.proof;
           return {
             endOnSuccess: false,
-            action: make(
-              label,
-              count,
-              v.method,
-              v.materials,
-              v.waitMinutes,
-              // 手持ちが満杯なら、今いる場所の自分の保管先に作る。
-              organize?.storages[0]?.id,
+            action: advancing(
+              make(
+                label,
+                count,
+                v.method,
+                v.materials,
+                v.waitMinutes,
+                // 手持ちが満杯なら、今いる場所の自分の保管先に作る。
+                organize?.storages[0]?.id,
+              ),
+              v,
             ),
           };
         },
@@ -1064,11 +1097,7 @@ ${orderStatus(row)}`,
     if (growth?.open.length)
       add(
         "continue_growth",
-        `予約に向けた行動を1回行う。${growth.open
-          .map(({ label }, index) => `${index + 1}: ${label}。`)
-          .join(
-            "",
-          )}行動が判定に成功すると1回と数え、必要な回数に届くと予約が成立する。言葉で稽古や世話を約束するだけでは回数は進まない。`,
+        `予約に向けた行動を1回行う。${growthList}行動が判定に成功すると1回と数え、必要な回数に届くと予約が成立する。言葉で稽古や世話を約束するだけでは回数は進まない。注文の品や手元の品を用意する行動なら、prepare_item・bring_own_itemのgrowthに番号を付けてその操作で行い、同じ行動をここで重ねて申請しない。`,
         z.object({
           growth: z
             .int()
@@ -1078,21 +1107,18 @@ ${orderStatus(row)}`,
           text: message.describe("今回、実際に行う行動"),
           trace: message.describe("行動のあと、自分に残る様子"),
         }),
-        ({ growth: number, text, trace }) => {
-          const { reservationId, requirement } = growth.open[number - 1]!;
-          return {
-            action: {
-              ...apply({
-                type: "state",
-                targetId: growth.actorId,
-                text,
-                description: trace,
-              }),
-              advances: { reservationId, requirement },
-            },
-            endOnSuccess: false,
-          };
-        },
+        (v) => ({
+          action: advancing(
+            apply({
+              type: "state",
+              targetId: growth.actorId,
+              text: v.text,
+              description: v.trace,
+            }),
+            v,
+          ),
+          endOnSuccess: false,
+        }),
       );
     // 同席者がいなくても、未用意の注文があれば、その材料を先に用意できる。
     if (orders && (peers.length || unmade.length))
@@ -1104,9 +1130,13 @@ ${orderStatus(row)}`,
           count: z.int().positive().optional(),
           method: message.describe("品がどこにあり、どう手元へ持ってくるか"),
           materials: materials.optional(),
+          ...growthNumber,
         }),
-        ({ itemLabel, count, method, materials }) => ({
-          action: make(itemLabel, count, method, materials),
+        (v) => ({
+          action: advancing(
+            make(v.itemLabel, v.count, v.method, v.materials),
+            v,
+          ),
           endOnSuccess: false,
         }),
       );

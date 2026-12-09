@@ -30246,6 +30246,7 @@ test("行動の回数で数える要件は、本人が結び付けた申請の�
     requestId = randomUUID(),
     requirement = 0,
     text = "片手で斧を振り、薪を割る",
+    extra: Record<string, unknown> = {},
   ) =>
     send(
       {
@@ -30253,6 +30254,7 @@ test("行動の回数で数える要件は、本人が結び付けた申請の�
         targetId: actor,
         text,
         description: "薪割りで腕が張っている。",
+        ...extra,
       },
       requestId,
       { reservationId, requirement },
@@ -30265,19 +30267,9 @@ test("行動の回数で数える要件は、本人が結び付けた申請の�
   await expect(practise(randomUUID(), 1)).rejects.toMatchObject({
     code: "ADVANCE_NOT_FOUND",
   });
-  // 後から成立する申請は、ほかの予約を進められない。
+  // 条件や要件で後から成立する申請は、ほかの予約を進められない。
   await expect(
-    send(
-      {
-        type: "state",
-        targetId: actor,
-        text: "薪を割り続ける",
-        description: "薪割りで腕が張っている。",
-        waitMinutes: 30,
-      },
-      randomUUID(),
-      { reservationId, requirement: 0 },
-    ),
+    practise(randomUUID(), 0, "薪を割り続ける", { when: "斧を研いだら" }),
   ).rejects.toMatchObject({ code: "ADVANCE_NOT_APPLICABLE" });
   // 予約の文と要件がGMへ渡る。失敗した行動は数えない。
   const judge = (successThrough: number) =>
@@ -30291,10 +30283,19 @@ test("行動の回数で数える要件は、本人が結び付けた申請の�
       });
       return answer(id, { ...sure, successThrough, ops: [] });
     });
+  // 失敗した行動は数えず、数えなかったことと理由を応答と記録に残す（#1129）。
   judge(3);
   const failed = await practise(randomUUID(), 0, "目を閉じて薪を割る");
   expect(failed).toMatchObject({ outcome: { success: false } });
-  expect(failed.advanced).toBeUndefined();
+  expect(failed.advanced).toEqual({
+    reservationId,
+    requirement: 0,
+    count: 2,
+    provided: 0,
+    counted: false,
+    message:
+      "予約の要件「薪割りの稽古」は数えていません（0/2回）。判定に失敗しました。",
+  });
   expect(await provided()).toBe(0);
   // 成功した行動は1回と数え、同じ要求の再送では増えない。
   judge(17);
@@ -30305,6 +30306,8 @@ test("行動の回数で数える要件は、本人が結び付けた申請の�
     requirement: 0,
     count: 2,
     provided: 1,
+    counted: true,
+    message: "予約の要件「薪割りの稽古」を1回と数えました（1/2回）。",
   });
   expect(await practise(first)).toEqual(counted);
   expect(await provided()).toBe(1);
@@ -30313,6 +30316,8 @@ test("行動の回数で数える要件は、本人が結び付けた申請の�
   const last = await practise();
   expect(last.advanced).toMatchObject({
     provided: 2,
+    counted: true,
+    message: expect.stringContaining(`「${skill}」が成立しました`),
     settled: expect.stringContaining(`「${skill}」が成立しました`),
   });
   expect(
@@ -30322,7 +30327,17 @@ test("行動の回数で数える要件は、本人が結び付けた申請の�
   ).toEqual([skill]);
   await expect(practise()).rejects.toMatchObject({
     code: "ADVANCE_NOT_FOUND",
-  });
+  }); // 手番の記録にも同じ結果が残り、Webのプレイログが読む（#1129）。
+  await f.send(0, { command: "end-turn" });
+  expect(
+    (
+      await isolated.databases.postgres.query(
+        `SELECT e->'result'->'advanced' AS advanced FROM bot_chat c JOIN bot_session s ON s.id=c.session_id,
+         jsonb_array_elements(c.payload->'entries') e WHERE s.world_id=$1 AND e->'result' ? 'advanced'`,
+        [f.world],
+      )
+    ).rows.map((row) => row.advanced),
+  ).toEqual([failed.advanced, counted.advanced, last.advanced]);
 });
 
 test("他の人物を育てる予約は本人の受領で作られ、育てられる側の行動でも進み、成立を両方に知らせる（ADR-144）", async () => {
@@ -30453,18 +30468,45 @@ test("他の人物を育てる予約は本人の受領で作られ、育てら�
   ).rejects.toMatchObject({ code: "TARGET_NOT_FOUND" });
 });
 
-test("担当NPCは同席者を育てる予約を立て、自分の行動で要件を進められる（ADR-144）", async () => {
+test("担当NPCは同席者を育てる予約を立て、品の用意と自分の行動で要件を進められる（ADR-144、#1129）", async () => {
   const f = await serverNpcScene();
   const skill = "火床の色で鉄の温度を見分けられる";
-  const offered: string[][] = [];
+  const db = isolated.databases.postgres;
+  const order = randomUUID();
+  await db.query("UPDATE world_construction SET state='finished' WHERE id=$1", [
+    f.world,
+  ]);
+  await db.query(
+    `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,counterpart_id,proof,order_record)
+     VALUES($1,$2,$3,'work','ready','鉄の火箸を用意する','本人に渡す',$4,$5,$6)`,
+    [
+      order,
+      f.world,
+      f.npc,
+      f.peer,
+      { kind: "item", label: "鉄の火箸", toId: f.peer, count: 1 },
+      {
+        request: {
+          ref: "1.1",
+          customerId: f.peer,
+          text: "火箸をお願いします。",
+        },
+        acceptedAt: new Date().toISOString(),
+      },
+    ],
+  );
+  const offered: {
+    name: string;
+    description: string;
+    parameters: unknown;
+  }[][] = [];
+  const done: string[] = [];
   f.calls.mockImplementation(async (id, role, messages) => {
     if (role !== "world-server-npc") return answer(id, sure);
     const input = JSON.parse(String(messages[1]!.content));
-    const operations = input.availableOperations as {
-      name: string;
-      description: string;
-    }[];
-    offered.push(operations.map((op) => op.name));
+    const operations = input.availableOperations as (typeof offered)[number];
+    offered.push(operations);
+    const find = (name: string) => operations.find((op) => op.name === name);
     // 予約があれば、いる場所によらず本人の入力に載り、進める操作の説明に出る。
     const pending = input.self.pendingStates?.[0];
     if (!pending)
@@ -30476,25 +30518,50 @@ test("担当NPCは同席者を育てる予約を立て、自分の行動で要�
           text: "火床の色の見方を、鉄を焼きながら教える",
           result: skill,
           actionLabel: "火床の番",
-          count: 1,
+          count: 2,
         },
       });
-    expect(
-      operations.find((op) => op.name === "continue_growth")!.description,
-    ).toContain(`1: ${skill}（火床の番 0/1回）`);
-    return answer(id, {
-      operation: "continue_growth",
-      args: {
-        growth: 1,
-        text: "弟子の横で火床を起こし、色の変わり目を示す",
-        trace: "火床の熱で額に汗がにじんでいる。",
-      },
-    });
+    if (!done.includes("prepare_item")) {
+      done.push("prepare_item");
+      // 品を用意する操作にも予約の番号が示され、用意の判定で1回進む（#1129）。
+      expect(JSON.stringify(find("prepare_item")!.parameters)).toContain(
+        `1: ${skill}（火床の番 0/2回）`,
+      );
+      return answer(id, {
+        operation: "prepare_item",
+        args: {
+          orderId: order,
+          method: "火床で鉄を焼き、色を見ながら火箸に打ち延ばす",
+          materials: [],
+          waitMinutes: 30,
+          growth: 1,
+        },
+      });
+    }
+    if (!done.includes("continue_growth")) {
+      done.push("continue_growth");
+      expect(find("continue_growth")!.description).toContain(
+        `1: ${skill}（火床の番 1/2回）`,
+      );
+      return answer(id, {
+        operation: "continue_growth",
+        args: {
+          growth: 1,
+          text: "弟子の横で火床を起こし、色の変わり目を示す",
+          trace: "火床の熱で額に汗がにじんでいる。",
+        },
+      });
+    }
+    return answer(id, { operation: "pass_turn", args: {} });
   });
   await access.botPlay.tickNpcs(f.world);
-  // 予約のないうちは、進める操作を示さない。
-  expect(offered[0]).toContain("start_growth");
-  expect(offered[0]).not.toContain("continue_growth");
+  // 予約のないうちは、進める操作も、用意の操作の予約の番号も示さない。
+  const names = offered[0]!.map((op) => op.name);
+  expect(names).toContain("start_growth");
+  expect(names).not.toContain("continue_growth");
+  expect(
+    JSON.stringify(offered[0]!.find((op) => op.name === "prepare_item")),
+  ).not.toContain("growth");
   const receiving = (await f.status(0)).receiving!;
   expect(receiving.preview?.join("\n")).toContain(
     `後から成立する予約：${skill}`,
@@ -30509,8 +30576,22 @@ test("担当NPCは同席者を育てる予約を立て、自分の行動で要�
       (s) => s.text,
     );
   expect(await skills()).toEqual([]);
-  // 担当NPCの行動が判定に成功すると、弟子の技能が成立する。
+  // 品の用意と担当NPCの行動が判定に成功するたびに1回と数え、届くと弟子の技能が成立する。
+  // 用意は時間をかける申請なので、手番はそこで閉じ、次の手番で稽古を続ける。
   await access.botPlay.tickNpcs(f.world);
+  await access.botPlay.tickNpcs(f.world);
+  expect(done).toEqual(["prepare_item", "continue_growth"]);
+  expect(
+    (
+      await db.query(
+        "SELECT result->'advanced' AS advanced FROM bot_request WHERE actor_id=$1 AND result ? 'advanced' ORDER BY received_at",
+        [f.npc],
+      )
+    ).rows.map((row) => [row.advanced.counted, row.advanced.provided]),
+  ).toEqual([
+    [true, 1],
+    [true, 2],
+  ]);
   expect(await skills()).toEqual([skill]);
 });
 
