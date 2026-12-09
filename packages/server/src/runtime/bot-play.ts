@@ -2714,7 +2714,7 @@ export class BotPlay {
           await this.#setPresence(locked, world, actor, user, connection, true);
         });
       else await this.#setPresence(db, world, actor, user, connection, false);
-      await this.expire(world);
+      await this.expire(world, actor);
     } else if (renew) await this.keepAlive(world, actor, user, connection, db);
     const presence = (
       await db.query(
@@ -9374,7 +9374,9 @@ export class BotPlay {
     );
     return page;
   }
-  async expire(world?: string) {
+  // actor を渡すと、その人物がいるセッションだけを進める。画面や待機の取得はこの形で呼び、
+  // ほかのセッションの分まで世界のロックを取らない。全体はワーカーが毎秒進める。
+  async expire(world?: string, actor?: string) {
     if (await RuntimeControl.isPaused(this.pool)) return;
     await this.blueprints.recover(world);
     await this.applications.expire(world);
@@ -9386,7 +9388,7 @@ export class BotPlay {
          JOIN bot_scene a ON a.session_id=s.id AND a.actor_id=(s.data->>'turn')::uuid AND NOT a.closed AND a.instant_departure_at IS NULL
          CROSS JOIN LATERAL (SELECT NOT (s.data ? 'nextRegular') AND NOT EXISTS (
            SELECT 1 FROM bot_npc n WHERE n.world_id=s.world_id AND n.actor_id=a.actor_id AND n.controller='server') AS attends) h
-         WHERE ($1::uuid IS NULL OR s.world_id=$1) AND (
+         WHERE ($1::uuid IS NULL OR s.world_id=$1) AND ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM bot_scene o WHERE o.session_id=s.id AND o.actor_id=$5 AND NOT o.closed)) AND (
            (s.data->'receiving'->>'deadline')::timestamptz <= $2 OR s.data ? 'awayUntil' OR s.data ? 'parked' OR
            (NOT (s.data ? 'receiving') AND (
              NOT (s.data ? 'turnDeadline') OR
@@ -9400,13 +9402,14 @@ export class BotPlay {
          UNION ALL
          (SELECT s.* FROM bot_scene a JOIN bot_session s ON s.id=a.session_id
           WHERE NOT a.closed AND a.instant_departure_at <= $2
-            AND ($1::uuid IS NULL OR a.world_id=$1)
+            AND ($1::uuid IS NULL OR a.world_id=$1) AND ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM bot_scene o WHERE o.session_id=s.id AND o.actor_id=$5 AND NOT o.closed))
           ORDER BY a.instant_departure_at,a.session_id LIMIT 30)`,
         [
           world ?? null,
           now,
           new Date(now.getTime() - waitLeaseMs),
           new Date(now.getTime() - turnIdleMs),
+          actor ?? null,
         ],
       )
     ).rows;
@@ -11369,7 +11372,7 @@ export class BotPlay {
     }
     return states;
   }
-  // 本人の技能を、本人が決めた順と種類で並べた持ち物。
+  // 本人の技能を、本人が決めた順と種類で並べた持ち物。本人に身に付けている品には attached を付ける。
   async #ownBelongings(
     world: string,
     context: WorldContext,
@@ -11377,13 +11380,25 @@ export class BotPlay {
     db: Db = this.pool,
   ) {
     markLockStage(db, "states");
-    const belongings = await readBelongings(context, actor);
+    const [belongings, states] = await Promise.all([
+      readBelongings(context, actor),
+      context.relations(actor, "status", "out", this.now().getTime(), latest),
+    ]);
+    const attached = new Set(
+      states.map((edge) => edge.stateOrigin?.attachedItemId),
+    );
     const skills = arrangeSkills(
       belongings.skills,
       await this.#skillLayout(world, actor, db),
     );
     markLockStage(db, "belongings");
-    return { ...belongings, skills };
+    return {
+      ...belongings,
+      items: belongings.items.map((item) =>
+        attached.has(item.id) ? { ...item, attached: true as const } : item,
+      ),
+      skills,
+    };
   }
   async #skillLayout(world: string, actor: string, db: Db = this.pool) {
     return (
