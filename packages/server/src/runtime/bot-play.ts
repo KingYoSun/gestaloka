@@ -11367,7 +11367,7 @@ export class BotPlay {
     }
     return states;
   }
-  // 本人の技能を、本人が決めた順と種類で並べた持ち物。
+  // 本人の技能を、本人が決めた順と種類で並べた持ち物。本人に身に付けている品には attached を付ける。
   async #ownBelongings(
     world: string,
     context: WorldContext,
@@ -11375,13 +11375,25 @@ export class BotPlay {
     db: Db = this.pool,
   ) {
     markLockStage(db, "states");
-    const belongings = await readBelongings(context, actor);
+    const [belongings, states] = await Promise.all([
+      readBelongings(context, actor),
+      context.relations(actor, "status", "out", this.now().getTime(), latest),
+    ]);
+    const attached = new Set(
+      states.map((edge) => edge.stateOrigin?.attachedItemId),
+    );
     const skills = arrangeSkills(
       belongings.skills,
       await this.#skillLayout(world, actor, db),
     );
     markLockStage(db, "belongings");
-    return { ...belongings, skills };
+    return {
+      ...belongings,
+      items: belongings.items.map((item) =>
+        attached.has(item.id) ? { ...item, attached: true as const } : item,
+      ),
+      skills,
+    };
   }
   async #skillLayout(world: string, actor: string, db: Db = this.pool) {
     return (
