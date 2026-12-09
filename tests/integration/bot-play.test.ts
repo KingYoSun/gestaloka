@@ -1620,7 +1620,7 @@ test("プールの残りが1本でも、本人検索が完了する", async () =
 test("検索の読み取りは、世界のロックを待つ前に済ませる", async () => {
   const f = await fixture(1);
   const lines: string[] = [];
-  const info = vi.spyOn(console, "info").mockImplementation((value) => {
+  const warning = vi.spyOn(console, "warn").mockImplementation((value) => {
     lines.push(String(value));
   });
   const holder = await isolated.databases.postgres.connect();
@@ -1638,7 +1638,7 @@ test("検索の読み取りは、世界のロックを待つ前に済ませる",
     });
   } finally {
     holder.release();
-    info.mockRestore();
+    warning.mockRestore();
   }
   const event = lines
     .filter((line) => line.includes('"event":"world-lock-timing"'))
