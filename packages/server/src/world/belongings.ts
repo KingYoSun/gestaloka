@@ -1076,10 +1076,21 @@ export async function readBelongings(
       .sort(
         (x, y) => x.period.from - y.period.from || x.id.localeCompare(y.id),
       );
+  // 現在の読み取りでは、関係の先を1回でまとめて読む。件数ぶんの往復をしない。
+  const targets = async (edges: WorldEdge[]) => {
+    const nodes =
+      at === LATEST
+        ? await context.nodes(edges.map(({ target }) => target))
+        : undefined;
+    return async (id: string) =>
+      nodes ? nodes.get(id) : await context.node(id, at);
+  };
   const contents = async (holder: string, storage = false) => {
     const held = [];
-    for (const edge of await facts(holder, undefined, storage && !!limits)) {
-      const node = await context.node(edge.target, at);
+    const edges = await facts(holder, undefined, storage && !!limits);
+    const target = await targets(edges);
+    for (const edge of edges) {
+      const node = await target(edge.target);
       if (
         node?.kind !== "existence" ||
         (viewer && !visibleTo(node, viewer, true))
@@ -1108,8 +1119,9 @@ export async function readBelongings(
   const uses = await facts(subject, "use");
   const places =
     limits && uses.length ? await directPlaces(context, subject) : [];
+  const used = await targets(uses);
   for (const edge of uses) {
-    const node = await context.node(edge.target, at);
+    const node = await used(edge.target);
     if (viewer && !visibleTo(node, viewer, false)) continue;
     const { items, usedSlots } = await contents(edge.target, true);
     storages.push({
@@ -1134,8 +1146,10 @@ export async function readBelongings(
     });
   }
   const skills = [];
-  for (const edge of await facts(subject, "skill")) {
-    const node = await context.node(edge.target, at);
+  const learned = await facts(subject, "skill");
+  const skill = await targets(learned);
+  for (const edge of learned) {
+    const node = await skill(edge.target);
     if (viewer && !visibleTo(node, viewer, false)) continue;
     skills.push(skillFact(edge, node));
   }
