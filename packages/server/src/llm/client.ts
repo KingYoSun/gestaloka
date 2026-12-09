@@ -1190,9 +1190,21 @@ export class LlmClient {
               message.role === "user" && message[stablePrefix] !== undefined,
           )
         : undefined;
-    const npc = npcInput && prepareNpcTurn(npcInput);
+    const npc =
+      npcInput &&
+      prepareNpcTurn(
+        npcInput,
+        !localNpc && (provider === "meta" || provider === "anthropic"),
+      );
     const wire = messages.map((message) => {
       if (npc && message === npcInput) return npc.message;
+      if (npc?.recipientSchema && message.role === "system")
+        return {
+          ...message,
+          content:
+            message.content +
+            "\n送信形式は decision と workJson。decision.choice は availableOperations の choices から選ぶ。宛先は選択肢に結び付いている。choices のある操作は残りの引数を args に入れ、任意項目は不要なら null。ほかの操作は操作名を choice に、引数のJSONを文字列 argsJson に入れる。記憶の照会は choice が recall、argsJson が照会条件。記帳は work のJSONを文字列 workJson に入れ、記帳しない場合は null。",
+        };
       if (
         message.role === "assistant" &&
         message.content.trimStart().startsWith("{")
@@ -1297,7 +1309,16 @@ export class LlmClient {
             thinking: { type: effort === "none" ? "disabled" : "adaptive" },
             output_config: {
               ...(effort === "none" ? {} : { effort }),
-              ...(prompt?.format ? { format: prompt.format } : {}),
+              ...(npc?.recipientSchema
+                ? {
+                    format: {
+                      type: "json_schema",
+                      schema: npc.recipientSchema,
+                    },
+                  }
+                : prompt?.format
+                  ? { format: prompt.format }
+                  : {}),
             },
             stream: true,
           }
@@ -1322,10 +1343,18 @@ export class LlmClient {
                     extra_body: { google: { cached_content: cacheName } },
                   }
                 : {}),
-              response_format:
-                target !== "dice" &&
-                (provider === "gemini" || provider === "openrouter") &&
-                prompt?.format
+              response_format: npc?.recipientSchema
+                ? {
+                    type: "json_schema",
+                    json_schema: {
+                      name: "npc_decision",
+                      strict: true,
+                      schema: npc.recipientSchema,
+                    },
+                  }
+                : target !== "dice" &&
+                    (provider === "gemini" || provider === "openrouter") &&
+                    prompt?.format
                   ? {
                       type: "json_schema",
                       json_schema: {
@@ -1778,7 +1807,13 @@ export class LlmClient {
                 },
               };
             }
-            if (npc) completion.content = npc.resolve(completion.content);
+            if (npc && completion.finishReason === "stop") {
+              try {
+                completion.content = npc.resolve(completion.content);
+              } catch (error) {
+                completion.formatError = `担当NPCの選択を復元できません: ${error instanceof Error ? error.message : String(error)}`;
+              }
+            }
             const usage = completion.usage;
             if (interrupted) {
               completion.formatError = JSON_WHITESPACE_ERROR;

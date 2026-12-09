@@ -3845,6 +3845,13 @@ export class BotPlay {
           const peers = status.characters
             .filter((p) => p.actorId !== npc.actor_id)
             .map((p) => p.actorId);
+          const regular = current.data.members.filter((m) => !m.instant);
+          const normalPassTo =
+            current.data.nextRegular ??
+            regular[
+              (regular.findIndex((m) => m.actorId === current.data.turn) + 1) %
+                regular.length
+            ]?.actorId;
           // 用件の相手のうち、この場にいない人物。後で受け取れる申請で届ける（ADR-154）。
           const reach =
             errand && !errand.recovery
@@ -4739,6 +4746,7 @@ export class BotPlay {
                 ...(sessionLog.length && { sessionLog: turnInput.sessionLog }),
                 ...(stall && { stalled: stalledFact }),
                 availableOperations: operations.availableOperations,
+                normalPassTo,
                 ...(turnInput.reusedInput && {
                   reusedInput: turnInput.reusedInput,
                 }),
