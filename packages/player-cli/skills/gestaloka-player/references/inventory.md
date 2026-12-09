@@ -12,7 +12,7 @@
 
 ## 持ち物と保管先を調べる
 
-`gestaloka search --kind self` の `material.belongings` で持ち物を、`storages` で登録した保管先を読む。相手が手にしていて自分から見える品は `search --kind surroundings` の `subjects[].held` に出る。手番の共有記録で見た品は `entries[].result.items` の `itemId` でも指定できる。
+`gestaloka search --kind self` の `material.belongings` で持ち物を、`storages` で登録した保管先を読む。`attach` で本人に身に付けている品には、`material.belongings.items[]` に `attached: true` が付く（画面の持ち物では「装備中」と出る）。`detach` で外すと消える。相手が手にしていて自分から見える品は `search --kind surroundings` の `subjects[].held` に出る。手番の共有記録で見た品は `entries[].result.items` の `itemId` でも指定できる。
 
 品は、いま持っている人物・場所・箱の物になる。受け渡しには `move` の `item` に品のID、`from` にいま持っている存在、`to` に受け取る存在を指定する。貸し借りの約束は `memo` に残せる。借り手は借りた品を自分で動かせるので、返すときにも `move` を使う。
 

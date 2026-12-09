@@ -310,6 +310,14 @@ const ResponsesResponse = z.object({
   }),
 });
 const configurationScope = new AsyncLocalStorage<SettingsSnapshot | null>();
+function primaryDiceModel(env: NodeJS.ProcessEnv, role: string) {
+  if (!isDiceRole(role)) return undefined;
+  return (
+    (role === "world-creation-dice" && env.LLM_CREATION_DICE_MODEL) ||
+    env.LLM_DICE_PRIMARY_MODEL ||
+    undefined
+  );
+}
 // 担当NPCが実行予定から順番を待った秒数。
 export const npcWait = new AsyncLocalStorage<number>();
 export class LlmClient {
@@ -869,9 +877,17 @@ export class LlmClient {
       npcPrimary ||
       (role === "world-server-npc" && env.LLM_NPC_MODEL) ||
       undefined;
-    const creationModel =
-      (role === "world-creation-dice" && env.LLM_CREATION_DICE_MODEL) ||
-      undefined;
+    const dicePrimary = primaryDiceModel(env, role);
+    const diceTarget =
+      diceAssembly ||
+      (role !== "world-creation-dice" &&
+        dicePrimary &&
+        this.environment.LLM_DICE_MODEL);
+    const fallbackRoute = dicePrimary
+      ? role === "world-creation-dice"
+        ? "creation"
+        : "dice"
+      : "npc";
     const localNpc = !npcPrimary && !!npcModel && !!env.LLM_NPC_BASE_URL;
     const fallbackModel = npcPrimary
       ? env.LLM_NPC_MODEL
@@ -921,22 +937,18 @@ export class LlmClient {
         // A repair written by an older worker retains its exact saved request.
         const generate = (fallback = false) =>
           this.#complete(
-            fallback
-              ? derivedId(
-                  `${call}:${creationModel ? "creation" : "npc"}-fallback`,
-                )
-              : call,
+            fallback ? derivedId(`${call}:${fallbackRoute}-fallback`) : call,
             role,
             input,
-            diceAssembly ? "dice" : upper ? "resolution" : target,
-            diceAssembly ? "dice" : upper ? "resolution" : effortTarget,
+            diceTarget ? "dice" : upper ? "resolution" : target,
+            diceTarget ? "dice" : upper ? "resolution" : effortTarget,
             diceAssembly,
             localNpc && !fallback,
             fallback
               ? fallbackModel
               : localNpc
                 ? undefined
-                : (npcModel ?? creationModel),
+                : (npcModel ?? dicePrimary),
           );
         let response: SavedCompletion;
         try {
@@ -952,7 +964,7 @@ export class LlmClient {
               : await generate();
         } catch (error) {
           if (
-            (!fallbackModel && !creationModel && !npcPrimary) ||
+            (!fallbackModel && !dicePrimary && !npcPrimary) ||
             !(error instanceof PrimaryModelUnavailable)
           )
             throw error;
@@ -1083,24 +1095,24 @@ export class LlmClient {
       role === "world-server-npc" && !localNpc && modelOverride === museEmber
         ? this.#vertexMuse
         : undefined;
-    const creationPrimary =
-      role === "world-creation-dice" &&
-      !!modelOverride &&
-      modelOverride === env.LLM_CREATION_DICE_MODEL;
+    const dicePrimary =
+      !!modelOverride && modelOverride === primaryDiceModel(env, role);
     const npcPrimary =
       role === "world-server-npc" &&
       !!modelOverride &&
       modelOverride === env.LLM_NPC_PRIMARY_MODEL;
     // 専用モデルへの接続失敗は、同じ判断を切り替え先へ送る。
     const canFailOver =
-      creationPrimary ||
+      dicePrimary ||
       npcPrimary ||
       (role === "world-server-npc" &&
         !env.LLM_NPC_PRIMARY_MODEL &&
         !!env.LLM_NPC_FALLBACK_MODEL &&
         (localNpc || modelOverride === env.LLM_NPC_MODEL));
-    const primaryLabel = creationPrimary
-      ? "生成判定のモデル"
+    const primaryLabel = dicePrimary
+      ? role === "world-creation-dice"
+        ? "生成判定のモデル"
+        : "ダイス判定のモデル"
       : "NPCの判断モデル";
     const npcModel = localNpc
       ? z.string().min(1).parse(env.LLM_NPC_MODEL)
@@ -1146,7 +1158,7 @@ export class LlmClient {
                 LLM_MODEL: modelOverride,
                 [`${providerFor(modelOverride).toUpperCase()}_API_KEY`]:
                   await this.apiKey(providerFor(modelOverride)),
-                ...(creationPrimary
+                ...(dicePrimary
                   ? {
                       LLM_REASONING_EFFORT:
                         env.LLM_DICE_REASONING_EFFORT || "max",
@@ -1865,7 +1877,7 @@ export class LlmClient {
                 0,
                 {
                   error: error.message,
-                  rejection: creationPrimary
+                  rejection: dicePrimary
                     ? "primary-model-unavailable"
                     : "local-npc-unavailable",
                   ...(contextRejection && {
