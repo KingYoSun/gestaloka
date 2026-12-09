@@ -50,7 +50,7 @@ export const GmOp = z.discriminatedUnion("op", [
 ]);
 export type GmOp = z.infer<typeof GmOp>;
 // 保存する操作。現物を減らす操作には、呼称と減る個数をサーバーが添える。
-// 消費しても手元に残る品があれば、その呼称（leaves）も添える（ADR-176）。
+// 消費しても手元に残る品があれば、その呼称（leaves）も添える（ADR-177）。
 export type SavedOp = GmOp & { label?: string; used?: number; leaves?: string };
 type Describe = Extract<SavedOp, { op: "describe" }>;
 
@@ -167,7 +167,7 @@ export function scopeOps(
     } else if (op.op === "revise") {
       const item = items.get(op.id);
       if (item) {
-        // 個数のない品への呼称だけの改訂は、使って残った品の呼称として読む（ADR-176）。
+        // 個数のない品への呼称だけの改訂は、使って残った品の呼称として読む（ADR-177）。
         const used =
           item.count !== undefined &&
           op.count !== undefined &&

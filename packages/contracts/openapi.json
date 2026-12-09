@@ -19504,6 +19504,12 @@
                                                   "turns"
                                                 ],
                                                 "additionalProperties": false
+                                              },
+                                              "leaves": {
+                                                "description": "消費した後に手元に残る品の呼称。全部が無くなる品では省く",
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 400
                                               }
                                             },
                                             "required": [
@@ -20509,6 +20515,12 @@
                                                   "turns"
                                                 ],
                                                 "additionalProperties": false
+                                              },
+                                              "leaves": {
+                                                "description": "消費した後に手元に残る品の呼称。全部が無くなる品では省く",
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 400
                                               }
                                             },
                                             "required": [
@@ -29156,6 +29168,12 @@
                                                 "turns"
                                               ],
                                               "additionalProperties": false
+                                            },
+                                            "leaves": {
+                                              "description": "消費した後に手元に残る品の呼称。全部が無くなる品では省く",
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 400
                                             }
                                           },
                                           "required": [
@@ -30161,6 +30179,12 @@
                                                 "turns"
                                               ],
                                               "additionalProperties": false
+                                            },
+                                            "leaves": {
+                                              "description": "消費した後に手元に残る品の呼称。全部が無くなる品では省く",
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 400
                                             }
                                           },
                                           "required": [

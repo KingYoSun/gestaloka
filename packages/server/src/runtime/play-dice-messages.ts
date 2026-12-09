@@ -68,7 +68,7 @@ const AppliedOutcome = z.object({
 });
 
 // 成功した判定で減った品。誰かへの支払いと読めないよう、使い切ったことだけを示す。
-// 出目なしで成立した案も、同じ文で伝える（#1097）。使っても残った品は、その呼称を伝える（ADR-176）。
+// 出目なしで成立した案も、同じ文で伝える（#1097）。使っても残った品は、その呼称を伝える（ADR-177）。
 export function consumedMessage(outcome: unknown) {
   const { proposals } = (outcome ?? {}) as { proposals?: unknown };
   return [

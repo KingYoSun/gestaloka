@@ -438,7 +438,8 @@ export class NpcOrchestrator {
     await this.pool.query(
       `UPDATE bot_npc n SET work_claim=NULL,work_until=NULL,work_due=least(
         work_due,$4::timestamptz,
-        (SELECT min(next_at) FROM npc_task t WHERE t.world_id=n.world_id AND t.actor_id=n.actor_id AND next_at IS NOT NULL)
+        (SELECT min(next_at) FROM npc_task t WHERE t.world_id=n.world_id AND t.actor_id=n.actor_id AND next_at IS NOT NULL),
+        (SELECT wait_until FROM bot_companion c WHERE c.world_id=n.world_id AND c.npc_id=n.actor_id)
       ) WHERE world_id=$1 AND actor_id=$2 AND work_claim=$3`,
       [
         claim.world_id,

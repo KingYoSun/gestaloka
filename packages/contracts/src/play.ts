@@ -83,7 +83,7 @@ export const ItemOutcome = z.object({
   leaves: z
     .string()
     .optional()
-    .describe("消費した後に手元に残った品の呼称（ADR-176）"),
+    .describe("消費した後に手元に残った品の呼称（ADR-177）"),
 });
 export const ExchangeTerms = z
   .object({

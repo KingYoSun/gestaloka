@@ -222,7 +222,7 @@ export async function planBelongings(
   context: WorldContext,
   commitId: string,
   requestedAt: number,
-  // leaves は、消費しても手元に残る品の呼称（ADR-176）。
+  // leaves は、消費しても手元に残る品の呼称（ADR-177）。
   ops: readonly (BelongingOp & { summons?: string; leaves?: string })[],
   destinations?: Map<string, string>,
   privateSource?: string,
