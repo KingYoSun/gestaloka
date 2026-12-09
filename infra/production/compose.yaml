@@ -7,6 +7,11 @@ x-app: &app
     context: ../..
     dockerfile: infra/production/Dockerfile
     target: server
+    # ADR-174: APIは作品ページで画面のindex.htmlを返すので、配信する画面と同じ値でビルドし、参照するJSの名前をそろえる。
+    args: &web-args
+      VITE_USER_APP_URL: ${ORY_APP_URL}
+      VITE_ADMIN_APP_URL: ${ORY_ADMIN_APP_URL}
+      VITE_DISCORD_INVITE_URL: ${DISCORD_INVITE_URL:-}
     labels:
       org.opencontainers.image.revision: ${GESTALOKA_SOURCE_REVISION:-}
   environment: &app-env
@@ -75,10 +80,7 @@ services:
       context: ../..
       dockerfile: infra/production/Dockerfile
       target: web
-      args:
-        VITE_USER_APP_URL: ${ORY_APP_URL}
-        VITE_ADMIN_APP_URL: ${ORY_ADMIN_APP_URL}
-        VITE_DISCORD_INVITE_URL: ${DISCORD_INVITE_URL:-}
+      args: *web-args
     ports:
       - "${BIND_ADDRESS:-0.0.0.0}:${HTTP_PORT:-80}:80"
       - "${BIND_ADDRESS:-0.0.0.0}:${HTTPS_PORT:-443}:443"
