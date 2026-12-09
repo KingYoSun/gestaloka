@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 import {
   currentEnvironment,
   defaultEnvironments,
-  environmentLabel,
+  environmentReferences,
 } from "../../packages/server/src/runtime/environment.js";
 
 const series = "8f0c1d0e-2b6a-4a57-9d55-0b6f0f1c2a11";
@@ -103,9 +103,10 @@ test("既定のプリセットは8種あり、上限に収まり、数値で量�
   }
 });
 
-test("判定の要因の名前には今の天候・明るさを出し、無ければ地域の名前を出す", () => {
-  expect(environmentLabel({ series: "街", text: "概要\n晴れ\n夜" })).toBe(
-    "環境「晴れ／夜」",
-  );
-  expect(environmentLabel({ series: "街", text: "概要" })).toBe("環境「街」");
+test("判定の根拠の参照は、環境の文の行ごとに分かれる", () => {
+  expect(environmentReferences("概要\n晴れ\n夜")).toEqual([
+    ["environment:0", { label: "環境「概要」" }],
+    ["environment:1", { label: "環境「晴れ」" }],
+    ["environment:2", { label: "環境「夜」" }],
+  ]);
 });

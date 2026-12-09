@@ -178,7 +178,7 @@ import {
 } from "../world/locations.js";
 import { readPlaceSeries, recordPlaceSeries } from "../world/place-series.js";
 import {
-  environmentLabel,
+  environmentReferences,
   environmentTables,
   placeEnvironment,
   seedEnvironments,
@@ -13836,9 +13836,8 @@ ${input.text}`
             )
           : undefined;
         if (environment)
-          otherReferences?.set(`environment:${environment.seriesId}`, {
-            label: environmentLabel(environment),
-          });
+          for (const [ref, value] of environmentReferences(environment.text))
+            otherReferences?.set(ref, value);
         // 状態終了の短い入力にはノードの代わりに、終了対象の関係IDと本文が入る。
         if (otherReferences && ending === actor)
           for (const state of nodes[0]?.states ?? [])
@@ -19798,9 +19797,8 @@ ${input.text}`
       actor,
     );
     if (environment)
-      references?.set(`environment:${environment.seriesId}`, {
-        label: environmentLabel(environment),
-      });
+      for (const [ref, value] of environmentReferences(environment.text))
+        references?.set(ref, value);
     const factorRefs = new Set([
       ...(references?.keys() ?? []),
       ...[...recipientReferences.values()].flatMap((refs) => [...refs.keys()]),
