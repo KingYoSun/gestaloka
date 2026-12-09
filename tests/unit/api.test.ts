@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { Health, HealthEvent } from "@gestaloka/contracts";
 import { createApp } from "../../apps/api/src/app.js";
 
@@ -39,4 +39,35 @@ test("SSEを受け付けないクライアントには明示的に406を返す",
     headers: { accept: "application/json" },
   });
   expect(response.statusCode).toBe(406);
+});
+
+test("1秒以上かかった要求を経路と所要時間つきで記録する", async () => {
+  const app = await createApp();
+  apps.push(app);
+  const lines: string[] = [];
+  const info = vi.spyOn(console, "info").mockImplementation((value) => {
+    lines.push(String(value));
+  });
+  await app.inject("/api/health");
+  expect(lines).toEqual([]);
+  let time = 0;
+  const now = vi
+    .spyOn(performance, "now")
+    .mockImplementation(() => (time += 1500));
+  try {
+    await app.inject("/api/health?view=screen");
+  } finally {
+    now.mockRestore();
+    info.mockRestore();
+  }
+  expect(lines.map((line) => JSON.parse(line))).toEqual([
+    {
+      event: "slow-request",
+      method: "GET",
+      route: "/api/health",
+      view: "screen",
+      status: 200,
+      elapsedMs: expect.any(Number),
+    },
+  ]);
 });
