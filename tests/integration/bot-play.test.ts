@@ -34031,6 +34031,116 @@ test.each(tradeCases)("対面交換 $controller $series", async (variant) => {
   expect(await menus()).toHaveLength(24);
 });
 
+test("担当NPCは相手の手持ちの品を買い取ると申し出られ、相手が持たない品は申し出られない（ADR-182）", async () => {
+  const f = await fixture(2);
+  const [seller, npc] = f.actors as [string, string];
+  const goods = randomUUID(),
+    coins = randomUUID();
+  const setup = randomUUID();
+  const ctx = () => f.store.context(f.graph);
+  await f.store.commit(await f.store.claim(f.graph, setup), ctx(), {
+    commitId: setup,
+    at: 0,
+    changes: {
+      nodes: [
+        { id: goods, kind: "existence", text: "染め布" },
+        { id: coins, kind: "existence", text: "木札", count: 9 },
+      ],
+      edges: [
+        [seller, goods],
+        [npc, coins],
+      ].map(([source, target]) => ({
+        id: randomUUID(),
+        kind: "has",
+        source: source!,
+        target: target!,
+        period: { from: 0 },
+      })),
+      revisions: [],
+      endEdges: [],
+    },
+    management: {
+      editorId: f.admin.id,
+      reason: "買い取り用の所持品を用意",
+      requestHash: "c".repeat(64),
+    },
+  });
+  await f.send(0, { command: "contact", targetId: npc });
+  await giveTurn(f, 1);
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: npc,
+      controller: "server",
+      reason: "架空の買い手を担当",
+    },
+    { players: access.players },
+  );
+  f.calls.mockImplementation(async (id) =>
+    answer(id, { operation: "pass_turn", args: {} }),
+  );
+  const buy = async (itemLabel: string) => {
+    f.calls.mockImplementationOnce(async (id, _role, messages) => {
+      const context = JSON.parse(String(messages[1]!.content));
+      expect(context.availableOperations).toContainEqual(
+        expect.objectContaining({ name: "buy_exchange" }),
+      );
+      return answer(id, {
+        operation: "buy_exchange",
+        args: {
+          sellerId: seller,
+          itemLabel,
+          count: 1,
+          paymentLabel: "木札",
+          paymentCount: 2,
+        },
+      });
+    });
+    await access.botPlay.tickNpcs(f.world);
+  };
+  // 相手がまだ持っていない品は、作って買い取る申し出にしない。
+  await buy("煮込み定食");
+  expect((await f.status(0)).receiving).toBeNull();
+  expect(
+    (
+      await isolated.databases.postgres.query(
+        "SELECT result->>'message' AS message FROM npc_task_step WHERE world_id=$1 AND actor_id=$2 AND result->>'state'='failed'",
+        [f.world, npc],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      message: expect.stringContaining(
+        "相手の手持ちに煮込み定食×1がないため、買い取りを申し出られませんでした。",
+      ),
+    },
+  ]);
+  if ((await f.status(0)).actorId !== npc) await giveTurn(f, 1);
+  await buy("染め布");
+  const { receiving } = await f.status(0);
+  expect(receiving).toMatchObject({
+    senderId: npc,
+    awaitingYou: true,
+    text: "染め布×1を木札×2で買い取ります。",
+  });
+  await f.send(0, {
+    command: "receive",
+    applicationId: receiving!.applicationId,
+    accept: true,
+  });
+  // 承認すると、品が買い手のNPCへ、代価が売り手へ移る。
+  expect((await ctx().holding(goods))?.source).toBe(npc);
+  expect((await readBelongings(ctx(), seller)).items).toContainEqual(
+    expect.objectContaining({ label: "木札", count: 2 }),
+  );
+  expect((await readBelongings(ctx(), npc)).items).toContainEqual(
+    expect.objectContaining({ label: "木札", count: 7 }),
+  );
+});
+
 test("同席していない相手との系列品の交換は、相手の承認で品と代価が一度に移る", async () => {
   const f = await fixture(2);
   const [player, payer] = f.actors as [string, string];
@@ -36205,6 +36315,7 @@ test("単独で用件を進めるNPCは、選ばれた用件の進捗を添え�
   );
   // 相手がこの場にいない用件の手番には、届ける操作があり、手番を渡すだけの操作がない。
   expect(inputs[0]!.availableOperations.map((o) => o.name).sort()).toEqual([
+    "buy_exchange",
     "call_out",
     "hand_over",
     "offer_exchange",

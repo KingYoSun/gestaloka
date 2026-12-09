@@ -17,6 +17,7 @@ const fields: Record<string, string> = {
   hand_over: "to",
   tell: "to",
   offer_exchange: "buyerId",
+  buy_exchange: "sellerId",
   oppose_person: "targetId",
 };
 const object = (properties: Record<string, Schema>): Schema => ({
