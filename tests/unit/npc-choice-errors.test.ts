@@ -18,7 +18,7 @@ import {
   npcTurnUpdates,
 } from "../../packages/server/src/runtime/npc-orchestrator.js";
 
-test("担当NPCの5操作では、提示した相手だけが初回の出力文法に存在する", () => {
+test("担当NPCの6操作では、提示した相手だけが初回の出力文法に存在する", () => {
   const [next, other, remote] = [
     randomUUID(),
     randomUUID(),
@@ -79,6 +79,12 @@ test("担当NPCの5操作では、提示した相手だけが初回の出力文�
         itemLabel: "札",
         personal: null,
       },
+    ],
+    [
+      "buy_exchange",
+      "sellerId",
+      [next, other, remote],
+      { count: 1, paymentLabel: "銀貨", paymentCount: 2, itemLabel: "札" },
     ],
     [
       "oppose_person",
@@ -162,6 +168,7 @@ test("宛先候補が空なら人物を指定する操作は文法にも載ら�
     "tell",
     "oppose_person",
     "offer_exchange",
+    "buy_exchange",
     "communicate:p1",
   ]) {
     expect(
