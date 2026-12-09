@@ -1,4 +1,5 @@
 import pg from "pg";
+import { startWorldLockTrace, stopWorldLockTrace } from "./world-lock-trace.js";
 
 const stealthPools = new WeakMap<pg.Pool, pg.Pool>();
 
@@ -44,6 +45,7 @@ export async function worldLockConnection(
   const started = performance.now();
   const db = await pool.connect();
   const checkoutMs = Math.round(performance.now() - started);
+  const traced = operation === "update" || operation === "receive";
   let mode: "read" | "write" | undefined;
   let waiting: number | undefined;
   let acquired: number | undefined;
@@ -55,15 +57,18 @@ export async function worldLockConnection(
       waiting = performance.now();
       await acquireWorldLock(db, world, kind);
       acquired = performance.now();
+      if (traced) startWorldLockTrace(db);
     },
     async settle(sql: "COMMIT" | "ROLLBACK") {
       try {
         await db.query(sql);
       } finally {
+        if (traced) stopWorldLockTrace();
         settled ??= performance.now();
       }
     },
     release() {
+      if (traced) stopWorldLockTrace();
       db.release();
       if (waiting === undefined) return;
       const end = settled ?? performance.now();
