@@ -2329,7 +2329,7 @@ const placeStatePrompt =
 const deathStatePrompt =
   "人物の死亡や、人物として動くこと・話すことが戻らない機能の停止は状態に含めない。死亡はfatalでだけ表す。";
 const itemUseFields =
-  "satisfiesには、その物品を消費して満たされる欲求のidをneedsから選んで返す。満たすものがなければ空配列。restoreには、satisfiesの欲求ごとに、消費した本人のカウンタを戻す手番数を{欲求のid:手番数}で返す。手番数は1以上、needsのturns（その欲求のカウンタの最大値）以下で、物品の量と質に見合う数にする。ひと口や軽食は最大値の一部、十分な一食分は最大値に近い数にする。本人が身に取り込む・身に受ける物品には、その物品の質と量に見合う一時的な変化を、buff:{text,turns}で必ず加える。textは消費した後の本人の状態を、後から本人だけを調べた人が読める一文で書き、何がしやすくなるか・しにくくなるかが分かるようにする。turnsはその状態が続く本人の手番数で、1以上の整数。buffを省くのは、消費しても本人に作用しない物だけ。中身だけを消費し、入れ物などが手元に残る物品では、消費した後に手元に残る物の呼称をleavesに返す。中身がまだ残るなら残りの量が分かる呼称に、尽きるなら空であることが分かる呼称にする。消費すると全部が無くなる物品ではleavesを省く。物品の呼称と説明から読み取れる範囲で決める。";
+  "satisfiesには、その物品を消費して満たされる欲求のidをneedsから選んで返す。満たすものがなければ空配列。restoreには、satisfiesの欲求ごとに、消費した本人のカウンタを戻す手番数を{欲求のid:手番数}で返す。手番数は1以上、needsのturns（その欲求のカウンタの最大値）以下で、物品の量と質に見合う数にする。ひと口や軽食は最大値の一部、十分な一食分は最大値に近い数にする。本人が身に取り込む・身に受ける物品には、その物品の質と量に見合う一時的な変化を、buff:{text,turns}で必ず加える。textは消費した後の本人の状態を、後から本人だけを調べた人が読める一文で書き、何がしやすくなるか・しにくくなるかが分かるようにする。turnsはその状態が続く本人の手番数で、1以上の整数。buffを省くのは、消費しても本人に作用しない物だけ。中身だけを消費し、入れ物などが手元に残る物品では、消費した後に手元に残る物の呼称をleavesに返す。中身がまだ残るなら残りの量が分かる呼称に、尽きるなら空であることが分かる呼称にする。消費すると全部が無くなる物品ではleavesを省く。骨・殻・皮・芯のような食べた後の残りかすは、手元に残る物に含めない。物品の呼称と説明から読み取れる範囲で決める。";
 const itemUsePrompt =
   "物品を本人が消費（食べる・飲む・使い切る）したときの効果を決めるGMです。JSON {satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns},leaves:残る物の呼称} を返す。" +
   itemUseFields +
@@ -15465,12 +15465,16 @@ ${input.text}`
           !(rest || (held && changes.endEdges.includes(held.id)))
         )
           continue;
-        // 消費しても残った品は、呼称が改まった元の品か、同じ持ち主に作った品（ADR-177）。
+        // 消費しても残った品は、呼称が改まった元の品か、同じ持ち主に作った品か、
+        // 持ち主の同じ品の束（ADR-177、#1138）。
+        const leftId =
+          destinations?.get(`${op.id}:leaves`) ??
+          derivedId(`${input.requestId}:${op.id}:leaves`);
         const left =
           rest && rest.text !== node.text
             ? rest
-            : changes.nodes.find(
-                (n) => n.id === derivedId(`${input.requestId}:${op.id}:leaves`),
+            : [...changes.nodes, ...changes.revisions].find(
+                (n) => n.id === leftId,
               );
         items.set(`${op.id}:consume`, {
           itemId: op.id,

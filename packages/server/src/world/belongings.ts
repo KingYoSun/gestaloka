@@ -280,6 +280,61 @@ export async function planBelongings(
     await revise({ ...node, count: node.count - count });
     return false;
   };
+  let stackSize: number | undefined;
+  // holderが持つ、itemと呼称と系列が同じ個数つきの物品。あれば、そこへ足して物品を増やさない。
+  const stackFor = async (
+    item: WorldNode,
+    holder: string,
+    skip: ReadonlySet<string>,
+  ) => {
+    if (item.kind !== "existence" || !item.count) return;
+    const standard = (stackSize ??= (await context.inventoryLimits())
+      .unitsPerSlot);
+    const key = inventoryStackKey(item, standard, holder);
+    const same = (
+      node: WorldNode,
+    ): node is Extract<WorldNode, { kind: "existence" }> =>
+      node.kind === "existence" &&
+      !skip.has(node.id) &&
+      inventoryStackKey(node, standard, holder) === key;
+    const pending = change.nodes.find(
+      (node): node is Extract<WorldNode, { kind: "existence" }> =>
+        same(node) &&
+        change.edges.some(
+          (edge) =>
+            !edge.role && edge.target === node.id && edge.source === holder,
+        ),
+    );
+    if (pending) return pending;
+    const match = await context.mergeCandidate(holder, key!, [
+      ...skip,
+      ...released,
+      ...revised.keys(),
+    ]);
+    const found = match && (await current(match));
+    if (found) return same(found) ? found : undefined;
+    for (const node of revised.values())
+      if (
+        same(node) &&
+        !released.has(node.id) &&
+        !(await context.isBundled(node.id, holder)) &&
+        (await incoming(node.id)).some(
+          (edge) => !edge.role && edge.source === holder,
+        )
+      )
+        return node;
+  };
+  // 束に個数を足す。同じ確定で作る物品なら、作る内容を差し替える。
+  const grow = async (
+    node: Extract<WorldNode, { kind: "existence" }>,
+    count: number,
+  ) => {
+    const grown = { ...node, count: node.count! + count };
+    const added = change.nodes.findIndex((made) => made.id === node.id);
+    if (added >= 0) change.nodes[added] = grown;
+    else await revise(grown);
+    return grown.id;
+  };
   // 移す物品の取り分。最後に差分へ変える。
   const parts: {
     key: string;
@@ -460,31 +515,43 @@ export async function planBelongings(
         const whole = await take(op.id, op.count);
         // 消費しても残る品は、所持を終えずに呼称を改める。効果は次の消費で判定し直す。
         // 一部だけを消費したときは、残る品を同じ持ち主に新しく作る。
+        // 持ち主が同じ呼称の個数つきの品を持っていれば、そこへ足す（#1138）。
+        let kept = false;
         if (op.leaves && node?.kind === "existence") {
-          if (whole) {
-            const rest = { ...node, text: op.leaves };
-            delete rest.use;
-            await revise(rest);
-          } else {
-            const left = derivedId(`${commitId}:${op.id}:leaves`);
-            const made = change.nodes.find((made) => made.id === left);
-            const held = (await incoming(op.id)).find((edge) => !edge.role);
-            if (made?.kind === "existence")
-              made.count = (made.count ?? 0) + op.count!;
-            else {
-              change.nodes.push({
-                id: left,
+          const rest: WorldNode = whole
+            ? { ...node, text: op.leaves }
+            : {
+                id: derivedId(`${commitId}:${op.id}:leaves`),
                 kind: "existence",
                 text: op.leaves,
                 count: op.count!,
-              });
-              if (held)
-                has(`${op.id}:leaves`, held.source, left, undefined, held.text);
-            }
+              };
+          delete rest.use;
+          const held = (await incoming(op.id)).find((edge) => !edge.role);
+          const stack =
+            held && (await stackFor(rest, held.source, new Set([op.id])));
+          if (stack)
+            destinations?.set(
+              `${op.id}:leaves`,
+              await grow(stack, rest.count!),
+            );
+          else if (whole) {
+            await revise(rest);
+            kept = true;
+          } else {
+            change.nodes.push(rest);
+            if (held)
+              has(
+                `${op.id}:leaves`,
+                held.source,
+                rest.id,
+                undefined,
+                held.text,
+              );
           }
         }
         // 使い切った物は、持つ関係と、発見物として場所に残す関係を終える。
-        else if (whole)
+        if (whole && !kept)
           end([
             ...(await incoming(op.id)),
             ...(
@@ -495,7 +562,6 @@ export async function planBelongings(
     }
   }
   const moving = new Set(parts.map((part) => part.item));
-  let stackSize: number | undefined;
   for (const part of parts) {
     const privatePayment = part.item === privateSource;
     const source = (await current(part.item))!,
@@ -503,64 +569,17 @@ export async function planBelongings(
       count =
         part.count ?? (source.kind === "existence" ? source.count : undefined);
     // 移った先に、呼称と系列が同じ個数つきの物品があれば、そこへ足して物品を増やさない。
-    let merged: WorldNode | undefined;
-    if (
-      count &&
-      source.kind === "existence" &&
-      !(await context.isBundled(part.item, held[0]?.source))
-    ) {
-      const standard = (stackSize ??= (await context.inventoryLimits())
-        .unitsPerSlot);
-      const key = inventoryStackKey(source, standard, part.to)!;
-      const pending = change.nodes.find(
-        (node) =>
-          node.kind === "existence" &&
-          inventoryStackKey(node, standard, part.to) === key &&
-          change.edges.some(
-            (edge) =>
-              !edge.role && edge.target === node.id && edge.source === part.to,
-          ),
-      );
-      const match =
-        pending?.id ??
-        (await context.mergeCandidate(part.to, key, [
-          ...moving,
-          ...released,
-          ...revised.keys(),
-        ]));
-      let candidate = pending ?? (match ? await current(match) : undefined);
-      if (!candidate)
-        for (const node of revised.values()) {
-          if (
-            node.kind !== "existence" ||
-            moving.has(node.id) ||
-            released.has(node.id) ||
-            inventoryStackKey(node, standard, part.to) !== key ||
-            (await context.isBundled(node.id, part.to))
+    const stack =
+      count && !(await context.isBundled(part.item, held[0]?.source))
+        ? await stackFor(
+            { ...source, count } as WorldNode,
+            part.to,
+            new Set([...moving, ...released]),
           )
-            continue;
-          if (
-            (await incoming(node.id)).some(
-              (edge) => !edge.role && edge.source === part.to,
-            )
-          ) {
-            candidate = node;
-            break;
-          }
-        }
-      if (
-        candidate?.kind === "existence" &&
-        candidate.count &&
-        inventoryStackKey(candidate, standard, part.to) === key
-      )
-        merged = { ...candidate, count: candidate.count + count };
-    }
-    if (merged) {
-      destinations?.set(part.item, merged.id);
-      const mergedId = merged.id;
-      const added = change.nodes.findIndex((node) => node.id === mergedId);
-      if (added >= 0) change.nodes[added] = merged;
-      else await revise(merged);
+        : undefined;
+    if (stack) {
+      const mergedId = await grow(stack, count!);
+      destinations?.set(part.item, mergedId);
       if (!part.count) end(await incoming(part.item));
     } else if (part.count || privatePayment) {
       // 非公開の支払元と受け取り側の物品は、全数が移るときも別のIDにする。
