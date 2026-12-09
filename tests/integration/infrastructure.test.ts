@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { entrypoint, interrupt, task, Command } from "@langchain/langgraph";
 import { connectDatabases } from "@gestaloka/server";
-import { worldLockConnection } from "../../packages/server/src/runtime/world-lock.js";
+import {
+  markLockStage,
+  worldLockConnection,
+} from "../../packages/server/src/runtime/world-lock.js";
 
 const databases = connectDatabases();
 beforeAll(async () => {
@@ -37,6 +40,7 @@ test("世界ロックの保持時間を解放時に記録する", async () => {
     await db.query("BEGIN");
     await lock(randomUUID());
     await db.query("SELECT pg_sleep(1.05)");
+    markLockStage(db, "sleep");
   } finally {
     try {
       await settle("ROLLBACK");
@@ -54,7 +58,9 @@ test("世界ロックの保持時間を解放時に記録する", async () => {
     checkoutMs: expect.any(Number),
     waitMs: expect.any(Number),
     holdMs: expect.any(Number),
+    stages: { sleep: expect.any(Number) },
   });
+  expect(event.stages.sleep).toBeGreaterThanOrEqual(1000);
   expect(event.holdMs).toBeGreaterThanOrEqual(1000);
 });
 

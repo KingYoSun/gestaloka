@@ -36,6 +36,13 @@ export async function acquireWorldLock(
   );
 }
 
+const stageMarks = new WeakMap<object, (stage: string) => void>();
+
+// ロックを持つ接続で、直前の区切りからの時間を工程の名前で記録する。ロックの外の接続では何もしない。
+export function markLockStage(db: object, stage: string) {
+  stageMarks.get(db)?.(stage);
+}
+
 export async function worldLockConnection(
   pool: pg.Pool,
   operation: string,
@@ -48,13 +55,20 @@ export async function worldLockConnection(
   let waiting: number | undefined;
   let acquired: number | undefined;
   let settled: number | undefined;
+  let marked = 0;
+  const stages: Record<string, number> = {};
   return {
     db,
     async lock(world: string, kind: "read" | "write" = "write") {
       mode = kind;
       waiting = performance.now();
       await acquireWorldLock(db, world, kind);
-      acquired = performance.now();
+      acquired = marked = performance.now();
+      stageMarks.set(db, (stage) => {
+        const now = performance.now();
+        stages[stage] = (stages[stage] ?? 0) + Math.round(now - marked);
+        marked = now;
+      });
     },
     async settle(sql: "COMMIT" | "ROLLBACK") {
       try {
@@ -64,6 +78,7 @@ export async function worldLockConnection(
       }
     },
     release() {
+      stageMarks.delete(db);
       db.release();
       if (waiting === undefined) return;
       const end = settled ?? performance.now();
@@ -82,6 +97,7 @@ export async function worldLockConnection(
             stealthCheckoutMs,
             waitMs,
             holdMs,
+            ...(Object.keys(stages).length ? { stages } : {}),
           }),
         );
     },

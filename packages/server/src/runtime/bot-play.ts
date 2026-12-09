@@ -66,6 +66,7 @@ import type pg from "pg";
 import {
   acquireWorldLock,
   stealthPool,
+  markLockStage,
   worldLockConnection,
 } from "./world-lock.js";
 import { z } from "zod";
@@ -10760,6 +10761,7 @@ export class BotPlay {
     dependencies: Dependency[] = [],
     db: Db = this.pool,
   ) {
+    markLockStage(db, "beforeSearch");
     const w = await this.world(world, db),
       context = this.store.context(w.id, dependencies);
     const at = latest;
@@ -11067,6 +11069,7 @@ export class BotPlay {
           "MATERIAL_NOT_AVAILABLE",
           "本人へ提供されている対象を指定してください",
         );
+      markLockStage(db, "access");
       material = {
         node: await context.node(target),
         ...draw,
@@ -11151,6 +11154,7 @@ export class BotPlay {
               )),
       };
     }
+    markLockStage(db, "material");
     const visible = await playerMaterial(
       context,
       material,
@@ -11160,12 +11164,14 @@ export class BotPlay {
         ? { id: query.targetId, kind: query.kind }
         : undefined,
     );
+    markLockStage(db, "visible");
     if (!visible)
       reject(
         "MATERIAL_NOT_AVAILABLE",
         "本人へ提供されている対象を指定してください",
       );
     await context.validate();
+    markLockStage(db, "validate");
     return { visible, context };
   }
   async inventoryDescription(
@@ -11371,14 +11377,14 @@ export class BotPlay {
     actor: string,
     db: Db = this.pool,
   ) {
+    markLockStage(db, "states");
     const belongings = await readBelongings(context, actor);
-    return {
-      ...belongings,
-      skills: arrangeSkills(
-        belongings.skills,
-        await this.#skillLayout(world, actor, db),
-      ),
-    };
+    const skills = arrangeSkills(
+      belongings.skills,
+      await this.#skillLayout(world, actor, db),
+    );
+    markLockStage(db, "belongings");
+    return { ...belongings, skills };
   }
   async #skillLayout(world: string, actor: string, db: Db = this.pool) {
     return (
@@ -21842,7 +21848,9 @@ ${input.text}`
       : undefined;
     const { db, lock, settle, release } = await worldLockConnection(
       this.pool,
-      input.command,
+      "query" in input && input.query
+        ? `${input.command}:${input.query.kind}`
+        : input.command,
       stealth
         ? Math.round(performance.now() - stealthCheckoutStarted)
         : undefined,
