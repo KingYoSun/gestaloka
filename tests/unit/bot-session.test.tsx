@@ -973,6 +973,53 @@ test("同席者の判定の出目と成功範囲をプレイログで読める",
   expect(screen.queryByText(/不成立でした/)).toBeNull();
 });
 
+test("予約の要件が進んだかどうかと理由をプレイログで読め、文のない旧い記録でも壊れない（#1129）", async () => {
+  const counted = "予約の要件「火床の番」を1回と数えました（1/2回）。";
+  const skipped =
+    "予約の要件「火床の番」は数えていません（1/2回）。判定に失敗しました。";
+  view.characters = [
+    { actorId: actor, name: "観測者", icon: null },
+    { actorId: peer, name: "同席者", icon: null },
+  ];
+  view.entries = [
+    {
+      id: "13",
+      payload: {
+        entries: [
+          {
+            actorId: peer,
+            input: "火床で鉄を焼く",
+            result: {
+              outcome: { success: true },
+              advanced: { message: counted },
+            },
+          },
+          {
+            actorId: peer,
+            input: "目を閉じて鉄を打つ",
+            result: {
+              outcome: { success: false },
+              advanced: { message: skipped },
+            },
+          },
+          {
+            actorId: peer,
+            input: "火床の番をする",
+            result: {
+              outcome: { success: true },
+              advanced: { count: 2, provided: 1 },
+            },
+          },
+        ],
+      },
+    },
+  ];
+  show();
+  await screen.findByText("火床の番をする");
+  expect(screen.getByText(counted)).toBeTruthy();
+  expect(screen.getByText(skipped)).toBeTruthy();
+});
+
 test("判定直後に出目と根拠を応答データを開かずに読める", async () => {
   const dice = "判定 出目 12（3d6）、成功は 8 以下（失敗）";
   const reason = "成功上限 8 の根拠：霧が深く見通せる距離が短い。";

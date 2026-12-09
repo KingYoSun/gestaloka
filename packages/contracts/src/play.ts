@@ -1157,7 +1157,7 @@ export const ApplyCommand = z.strictObject({
     })
     .optional()
     .describe(
-      "この申請を、本人が立てた予約か本人を対象にした予約の、行動の回数で数える要件に結び付ける。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。ダイスの判定に成功すると1回と数え、必要な回数に届くと予約が成立する。ダイスで判定する1件の申請（状態、1案の製作・習得）に指定でき、waitMinutes・when・requirementsを付けた申請には指定できない",
+      "この申請を、本人が立てた予約か本人を対象にした予約の、行動の回数で数える要件に結び付ける。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。ダイスの判定に成功すると1回と数え、必要な回数に届くと予約が成立する。数えたかどうかと数えなかった理由は、応答のadvancedのmessageに出る。ダイスで判定する1件の申請（状態、1案の製作・習得・取り寄せ）に指定でき、waitMinutesを付けた申請も申請した時の判定で数える。when・requirementsを付けた申請には指定できない",
     ),
   expectedSp: z.number().int().nonnegative(),
   dependencies,

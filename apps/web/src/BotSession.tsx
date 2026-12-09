@@ -35,6 +35,8 @@ import {
 
 const TextNode = z.object({ text: z.string() });
 const DiceMessages = z.array(z.string());
+// 予約に結び付けた申請で、要件が進んだかどうかと理由（#1129）。文のない旧い記録は表示しない。
+const Advanced = z.object({ message: z.string() }).optional().catch(undefined);
 const PendingCommand = PlayerPlayCommand.or(
   z.object({
     body: PlayerPlayCommand,
@@ -152,6 +154,7 @@ const View = z.object({
                     items: z.array(ItemOutcome).optional(),
                     outcome: z.object({ success: z.boolean() }).optional(),
                     dice: DiceMessages.optional(),
+                    advanced: Advanced,
                     thresholdReasons: DiceMessages.optional(),
                     diceReasons: DiceMessages.optional(),
                     learningReasons: DiceMessages.optional(),
@@ -221,6 +224,9 @@ const LogRow = memo(function LogRow({
               {message}
             </p>
           ))}
+          {entry.result.advanced && (
+            <p className="muted">{entry.result.advanced.message}</p>
+          )}
           <JudgmentReasons
             messages={[
               ...(entry.result.thresholdReasons ?? []),
@@ -607,6 +613,7 @@ export function BotSession({
       message: z.string(),
     })
     .safeParse(mutation.data?.sessionsHere).data;
+  const advanced = Advanced.parse(mutation.data?.advanced);
   const feedback = (
     <>
       {mutation.error && <Problem error={mutation.error} />}
@@ -645,6 +652,7 @@ export function BotSession({
       {DiceMessages.safeParse(mutation.data?.dice).data?.map((message, i) => (
         <Notice key={i}>{message}</Notice>
       ))}
+      {advanced && <Notice>{advanced.message}</Notice>}
       <JudgmentReasons
         messages={[
           ...(DiceMessages.safeParse(mutation.data?.thresholdReasons).data ??
