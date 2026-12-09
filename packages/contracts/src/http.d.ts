@@ -3926,7 +3926,7 @@ export interface paths {
                                      * @description 物品を持つ存在。持つ存在の物になる
                                      */
                                     holder: string;
-                                    /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
+                                    /** @description この物品が成立した根拠。初期設定、または成立した出来事の内容。手紙・掲示・帳面など文字を書いた物品では、書いた本文そのものを書く。この文が物品の文面になり、持つ人と、物品が置かれた場所にいる人が読める */
                                     basis: string;
                                 } | {
                                     /** @enum {string} */
@@ -3960,7 +3960,7 @@ export interface paths {
                                      * @description 物品を持つ存在。持つ存在の物になる
                                      */
                                     holder: string;
-                                    /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
+                                    /** @description この物品が成立した根拠。初期設定、または成立した出来事の内容。手紙・掲示・帳面など文字を書いた物品では、書いた本文そのものを書く。この文が物品の文面になり、持つ人と、物品が置かれた場所にいる人が読める */
                                     basis: string;
                                 } | {
                                     /** @enum {string} */
@@ -5332,7 +5332,7 @@ export interface paths {
                                      * @description 物品を持つ存在。持つ存在の物になる
                                      */
                                     holder: string;
-                                    /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
+                                    /** @description この物品が成立した根拠。初期設定、または成立した出来事の内容。手紙・掲示・帳面など文字を書いた物品では、書いた本文そのものを書く。この文が物品の文面になり、持つ人と、物品が置かれた場所にいる人が読める */
                                     basis: string;
                                 } | {
                                     /** @enum {string} */
@@ -5366,7 +5366,7 @@ export interface paths {
                                      * @description 物品を持つ存在。持つ存在の物になる
                                      */
                                     holder: string;
-                                    /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
+                                    /** @description この物品が成立した根拠。初期設定、または成立した出来事の内容。手紙・掲示・帳面など文字を書いた物品では、書いた本文そのものを書く。この文が物品の文面になり、持つ人と、物品が置かれた場所にいる人が読める */
                                     basis: string;
                                 } | {
                                     /** @enum {string} */

@@ -76,9 +76,11 @@ export async function readItemDescription(
   now: number,
   cursor?: DescriptionCursor,
   note?: (edge: WorldEdge) => Promise<string>,
+  // 本人がいる場所に置かれ、手が届く品（ADR-178）。持ち主でなくても読める。
+  inReach = false,
 ) {
   if (
-    (await context.holding(item))?.source !== actor ||
+    (!inReach && (await context.holding(item))?.source !== actor) ||
     (await context.node(item))?.kind !== "existence"
   )
     return;
