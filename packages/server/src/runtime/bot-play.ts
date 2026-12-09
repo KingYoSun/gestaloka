@@ -178,6 +178,7 @@ import {
 } from "../world/locations.js";
 import { readPlaceSeries, recordPlaceSeries } from "../world/place-series.js";
 import {
+  environmentLabel,
   environmentTables,
   placeEnvironment,
   seedEnvironments,
@@ -13836,7 +13837,7 @@ ${input.text}`
           : undefined;
         if (environment)
           otherReferences?.set(`environment:${environment.seriesId}`, {
-            label: `環境「${environment.series}」`,
+            label: environmentLabel(environment),
           });
         // 状態終了の短い入力にはノードの代わりに、終了対象の関係IDと本文が入る。
         if (otherReferences && ending === actor)
@@ -19798,7 +19799,7 @@ ${input.text}`
     );
     if (environment)
       references?.set(`environment:${environment.seriesId}`, {
-        label: `環境「${environment.series}」`,
+        label: environmentLabel(environment),
       });
     const factorRefs = new Set([
       ...(references?.keys() ?? []),

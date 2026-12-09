@@ -276,6 +276,15 @@ export function currentEnvironment(
   ].join("\n");
 }
 
+// 判定の要因として本人に見せる名前。今の天候・明るさの文を出し、無ければ地域の名前にする。
+export const environmentLabel = ({
+  series,
+  text,
+}: {
+  series: string;
+  text: string;
+}) => `環境「${text.split("\n").slice(1).join("／") || series}」`;
+
 /** 現在地の系統に適用された今の環境。系統がなければ part-of を外側へたどる。 */
 export async function placeEnvironment(
   db: Db,
