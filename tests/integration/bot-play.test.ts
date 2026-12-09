@@ -28517,6 +28517,21 @@ test("拠点の条件は登録者だけがbase-configureで決め、外から木
   await enter(f.far);
   expect(await at()).toEqual([f.far]);
   expect(await coins(guest)).toBe(3);
+
+  // 持っていれば入れる品は、足りなければ断り、足りていれば引かずに通す。
+  await f.move(1, f.place);
+  await configure({ ban: [], fee: { itemId: sample, count: 4, keep: true } });
+  await expect(enter(f.far)).rejects.toMatchObject({
+    code: "BASE_FEE_SHORT",
+    message: expect.stringContaining("銅貨×4"),
+  });
+  expect(
+    await configure({ fee: { itemId: sample, count: 3, keep: true } }),
+  ).toMatchObject({ base: { fee: { label: "銅貨", count: 3, keep: true } } });
+  await enter(f.far);
+  expect(await at()).toEqual([f.far]);
+  expect(await coins(guest)).toBe(3);
+  expect(await coins(f.far)).toBe(2);
 });
 
 test("他者が保管先に登録した場所で昇格したNPCは、登録者の承認後にその場所をホームにする", async () => {
