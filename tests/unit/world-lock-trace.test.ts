@@ -11,7 +11,8 @@ import {
 test("ロック保持中に別接続の取得と取引の問い合わせを区別して記録する", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
   const info = vi.spyOn(console, "info").mockImplementation(() => {});
-  const query = vi.fn(() => Promise.withResolvers().promise);
+  const pending = new Promise<never>(() => {});
+  const query = vi.fn(() => pending);
   const client = { query, processID: 42 } as unknown as pg.PoolClient;
   const pool = {
     connect: vi.fn(),
