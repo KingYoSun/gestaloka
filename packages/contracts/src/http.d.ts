@@ -4518,6 +4518,8 @@ export interface paths {
                              */
                             itemId: string;
                             count: number;
+                            /** @description trueなら、持っていれば入れて、品は引かない */
+                            keep?: boolean;
                         } | null;
                         /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる。空にすると預けられない */
                         pickup?: ("public" | "addressed")[];
@@ -5922,6 +5924,8 @@ export interface paths {
                              */
                             itemId: string;
                             count: number;
+                            /** @description trueなら、持っていれば入れて、品は引かない */
+                            keep?: boolean;
                         } | null;
                         /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる。空にすると預けられない */
                         pickup?: ("public" | "addressed")[];
@@ -6717,6 +6721,8 @@ export interface paths {
                                                     seriesId: string;
                                                     label: string;
                                                     count: number;
+                                                    /** @description trueなら、持っていれば入れて、品は引かない */
+                                                    keep?: boolean;
                                                 };
                                                 /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる */
                                                 pickup?: ("public" | "addressed")[];
@@ -6957,6 +6963,8 @@ export interface paths {
                                                     seriesId: string;
                                                     label: string;
                                                     count: number;
+                                                    /** @description trueなら、持っていれば入れて、品は引かない */
+                                                    keep?: boolean;
                                                 };
                                                 /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる */
                                                 pickup?: ("public" | "addressed")[];
@@ -10505,6 +10513,8 @@ export interface paths {
                                             seriesId: string;
                                             label: string;
                                             count: number;
+                                            /** @description trueなら、持っていれば入れて、品は引かない */
+                                            keep?: boolean;
                                         };
                                         /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる */
                                         pickup?: ("public" | "addressed")[];
@@ -10745,6 +10755,8 @@ export interface paths {
                                             seriesId: string;
                                             label: string;
                                             count: number;
+                                            /** @description trueなら、持っていれば入れて、品は引かない */
+                                            keep?: boolean;
                                         };
                                         /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる */
                                         pickup?: ("public" | "addressed")[];

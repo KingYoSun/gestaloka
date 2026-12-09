@@ -1455,6 +1455,7 @@ async function run() {
                       : {
                           itemId: values.fee,
                           count: Number(values["fee-count"]),
+                          ...(values["fee-keep"] && { keep: true }),
                         },
                 }),
                 ...Object.fromEntries(

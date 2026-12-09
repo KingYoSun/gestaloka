@@ -121,9 +121,14 @@ export const BasePolicy = z
       .max(100)
       .optional()
       .describe("この場所に直接いるプレイヤーとユニークNPCの上限"),
-    fee: TradePrice.optional().describe(
-      "外から入るたびに手持ちから引き、この場所に置く系列品",
-    ),
+    fee: TradePrice.extend({
+      keep: z
+        .boolean()
+        .optional()
+        .describe("trueなら、持っていれば入れて、品は引かない"),
+    })
+      .optional()
+      .describe("外から入るたびに手持ちから引き、この場所に置く系列品"),
     pickup: PickupKinds.optional().describe(
       "登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる",
     ),
