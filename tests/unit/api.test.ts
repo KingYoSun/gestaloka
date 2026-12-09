@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { Health, HealthEvent } from "@gestaloka/contracts";
 import { createApp } from "../../apps/api/src/app.js";
+import { requestStages } from "@gestaloka/server/access";
 
 const apps: Awaited<ReturnType<typeof createApp>>[] = [];
 afterEach(async () => {
@@ -56,6 +57,18 @@ test("1秒以上かかった要求を経路と所要時間つきで記録する"
     .mockImplementation(() => (time += 1500));
   try {
     await app.inject("/api/health?view=screen");
+    // 要求の処理の中で記録した段階が、同じ要求の記録に載る。
+    const parse = vi.spyOn(Health, "parse").mockImplementationOnce((value) => {
+      requestStages.getStore()!.work = 7;
+      return value as never;
+    });
+    await app.inject("/api/health");
+    parse.mockRestore();
+    await app.inject({
+      method: "POST",
+      url: "/api/health",
+      payload: { command: "say" },
+    });
   } finally {
     now.mockRestore();
     warning.mockRestore();
@@ -69,5 +82,7 @@ test("1秒以上かかった要求を経路と所要時間つきで記録する"
       status: 200,
       elapsedMs: expect.any(Number),
     },
+    expect.objectContaining({ route: "/api/health", stages: { work: 7 } }),
+    expect.objectContaining({ method: "POST", command: "say", status: 404 }),
   ]);
 });

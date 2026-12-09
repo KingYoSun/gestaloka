@@ -10,7 +10,7 @@ import {
   type ZodTypeProvider,
 } from "@fastify/type-provider-zod";
 import { Health, HealthEvent } from "@gestaloka/contracts";
-import type { WorldAccess } from "@gestaloka/server/access";
+import { requestStages, type WorldAccess } from "@gestaloka/server/access";
 import { worldRoutes } from "./world-routes.js";
 import type { OryIdentity } from "@gestaloka/server/identity";
 import { authRoutes } from "./auth-routes.js";
@@ -29,9 +29,16 @@ export async function createApp(
 ) {
   const app = Fastify({ trustProxy }).withTypeProvider<ZodTypeProvider>();
   registerPlayerCliVersion(app);
+  const stages = new WeakMap<object, Record<string, number>>();
+  app.addHook("onRequest", (request, _reply, done) => {
+    const record = {};
+    stages.set(request, record);
+    requestStages.run(record, done);
+  });
   // 1秒以上かかった要求を標準エラーに記録し、運用CLIのJSON出力と混ぜない。
   app.addHook("onResponse", async (request, reply) => {
     const elapsedMs = Math.round(reply.elapsedTime);
+    const record = stages.get(request) ?? {};
     if (
       elapsedMs >= 1000 &&
       !String(reply.getHeader("content-type")).startsWith("text/event-stream")
@@ -42,8 +49,10 @@ export async function createApp(
           method: request.method,
           route: request.routeOptions.url,
           view: (request.query as { view?: unknown } | null)?.view,
+          command: (request.body as { command?: unknown } | null)?.command,
           status: reply.statusCode,
           elapsedMs,
+          stages: Object.keys(record).length ? record : undefined,
         }),
       );
   });
