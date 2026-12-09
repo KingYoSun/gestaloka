@@ -31899,9 +31899,16 @@ test("待機の期限を過ぎたサーバー担当NPCは、先導者が同席�
     companions: [{ targetId: npc, mode: "wait" }],
   });
   // 先導者が離れたまま期限を過ぎると、NPC本人が同行を終え、先導者に知らせる。
+  // 起きる予定のない担当NPCも、起動時に待機の期限を予定に入れる。
   await giveTurn(f, 0);
   await f.send(0, locate(owner, f.far));
   await expire();
+  await db.query(
+    "UPDATE bot_npc SET work_due=NULL WHERE world_id=$1 AND actor_id=$2",
+    [f.world, npc],
+  );
+  await access.botPlay.npcWork.setup();
+  expect((await waiting()).work_due).toEqual((await waiting()).wait_until);
   await access.botPlay.tickNpcs(f.world);
   expect((await status()).companions).toEqual([]);
   const context = f.store.context(f.graph);
