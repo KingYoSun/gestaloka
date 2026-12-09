@@ -58,6 +58,7 @@ export function startWorldLockTrace(client: pg.PoolClient) {
   if (!trace) return;
   const started = performance.now();
   trace.lockedAt = trace.phaseStarted = started;
+  const queryProperty = Object.getOwnPropertyDescriptor(client, "query");
   const query = client.query;
   client.query = ((...args: unknown[]) => {
     const done = pendingWait("postgres-transaction-query");
@@ -76,7 +77,8 @@ export function startWorldLockTrace(client: pg.PoolClient) {
     }
   }) as pg.PoolClient["query"];
   trace.restoreQuery = () => {
-    client.query = query;
+    if (queryProperty) Object.defineProperty(client, "query", queryProperty);
+    else Reflect.deleteProperty(client, "query");
   };
   const pid = "processID" in client ? client.processID : undefined;
   trace.timer = setInterval(() => {

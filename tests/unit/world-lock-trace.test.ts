@@ -13,7 +13,9 @@ test("ロック保持中に別接続の取得と取引の問い合わせを区�
   const info = vi.spyOn(console, "info").mockImplementation(() => {});
   const pending = new Promise<never>(() => {});
   const query = vi.fn(() => pending);
-  const client = { query, processID: 42 } as unknown as pg.PoolClient;
+  const client = Object.assign(Object.create({ query }), {
+    processID: 42,
+  }) as pg.PoolClient;
   const pool = {
     connect: vi.fn(),
     totalCount: 30,
@@ -43,6 +45,7 @@ test("ロック保持中に別接続の取得と取引の問い合わせを区�
       expect(line).not.toContain("private test value");
       stopWorldLockTrace();
       expect(client.query).toBe(query);
+      expect(Object.hasOwn(client, "query")).toBe(false);
       await vi.advanceTimersByTimeAsync(10_000);
       expect(info).toHaveBeenCalledTimes(1);
     });
