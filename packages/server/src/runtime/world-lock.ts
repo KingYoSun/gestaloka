@@ -36,6 +36,13 @@ export async function acquireWorldLock(
   );
 }
 
+const stageMarks = new WeakMap<object, (stage: string) => void>();
+
+// ロックに使う接続で、直前の区切りからの時間を工程の名前で記録する。ほかの接続では何もしない。
+export function markLockStage(db: object, stage: string) {
+  stageMarks.get(db)?.(stage);
+}
+
 export async function worldLockConnection(
   pool: pg.Pool,
   operation: string,
@@ -48,6 +55,14 @@ export async function worldLockConnection(
   let waiting: number | undefined;
   let acquired: number | undefined;
   let settled: number | undefined;
+  let marked = performance.now();
+  const stages: Record<string, number> = {};
+  const mark = (stage: string) => {
+    const now = performance.now();
+    stages[stage] = (stages[stage] ?? 0) + Math.round(now - marked);
+    marked = now;
+  };
+  stageMarks.set(db, mark);
   return {
     db,
     async lock(world: string, kind: "read" | "write" = "write") {
@@ -55,6 +70,8 @@ export async function worldLockConnection(
       waiting = performance.now();
       await acquireWorldLock(db, world, kind);
       acquired = performance.now();
+      // ロックの前に済ませた工程と後の工程を、記録の順で見分ける。
+      mark("lockWait");
     },
     async settle(sql: "COMMIT" | "ROLLBACK") {
       try {
@@ -64,14 +81,18 @@ export async function worldLockConnection(
       }
     },
     release() {
+      stageMarks.delete(db);
       db.release();
       if (waiting === undefined) return;
       const end = settled ?? performance.now();
       const waitMs = Math.round((acquired ?? end) - waiting);
       const holdMs = acquired === undefined ? null : Math.round(end - acquired);
       if (
-        Math.max(checkoutMs, waitMs, holdMs ?? 0, stealthCheckoutMs ?? 0) >=
-        1000
+        Math.max(
+          checkoutMs,
+          stealthCheckoutMs ?? 0,
+          Math.round(end - started) - checkoutMs,
+        ) >= 1000
       )
         console.info(
           JSON.stringify({
@@ -82,6 +103,7 @@ export async function worldLockConnection(
             stealthCheckoutMs,
             waitMs,
             holdMs,
+            stages,
           }),
         );
     },

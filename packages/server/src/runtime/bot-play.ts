@@ -66,6 +66,7 @@ import type pg from "pg";
 import {
   acquireWorldLock,
   stealthPool,
+  markLockStage,
   worldLockConnection,
 } from "./world-lock.js";
 import { z } from "zod";
@@ -10760,6 +10761,7 @@ export class BotPlay {
     dependencies: Dependency[] = [],
     db: Db = this.pool,
   ) {
+    markLockStage(db, "beforeSearch");
     const w = await this.world(world, db),
       context = this.store.context(w.id, dependencies);
     const at = latest;
@@ -11067,6 +11069,7 @@ export class BotPlay {
           "MATERIAL_NOT_AVAILABLE",
           "本人へ提供されている対象を指定してください",
         );
+      markLockStage(db, "access");
       material = {
         node: await context.node(target),
         ...draw,
@@ -11151,6 +11154,7 @@ export class BotPlay {
               )),
       };
     }
+    markLockStage(db, "material");
     const visible = await playerMaterial(
       context,
       material,
@@ -11160,12 +11164,14 @@ export class BotPlay {
         ? { id: query.targetId, kind: query.kind }
         : undefined,
     );
+    markLockStage(db, "visible");
     if (!visible)
       reject(
         "MATERIAL_NOT_AVAILABLE",
         "本人へ提供されている対象を指定してください",
       );
     await context.validate();
+    markLockStage(db, "validate");
     return { visible, context };
   }
   async inventoryDescription(
@@ -11371,14 +11377,14 @@ export class BotPlay {
     actor: string,
     db: Db = this.pool,
   ) {
+    markLockStage(db, "states");
     const belongings = await readBelongings(context, actor);
-    return {
-      ...belongings,
-      skills: arrangeSkills(
-        belongings.skills,
-        await this.#skillLayout(world, actor, db),
-      ),
-    };
+    const skills = arrangeSkills(
+      belongings.skills,
+      await this.#skillLayout(world, actor, db),
+    );
+    markLockStage(db, "belongings");
+    return { ...belongings, skills };
   }
   async #skillLayout(world: string, actor: string, db: Db = this.pool) {
     return (
@@ -21842,7 +21848,9 @@ ${input.text}`
       : undefined;
     const { db, lock, settle, release } = await worldLockConnection(
       this.pool,
-      input.command,
+      "query" in input && input.query
+        ? `${input.command}:${input.query.kind}`
+        : input.command,
       stealth
         ? Math.round(performance.now() - stealthCheckoutStarted)
         : undefined,
@@ -21892,6 +21900,14 @@ ${input.text}`
       ).rowCount;
       if (!granted && !assignment)
         reject("ACTOR_REQUIRED", "本人が操作できる人物を指定してください");
+      // 検索の読み取りは世界のロックの前に済ませ、ロックは手番と結果の記録の間だけ持つ。
+      // 読み取りが断られたか、途中で世界が変わったときは、ロックの中で読み直す。
+      const searched =
+        input.command === "search" && input.query.kind !== "belongings"
+          ? await this.#search(world, actor, input.query, [], db).catch(
+              () => undefined,
+            )
+          : undefined;
       // Membership changes share a short lock, never held across a model call.
       await lock(world);
       const saved = (
@@ -22559,7 +22575,9 @@ ${input.text}`
         (session?.data.turn !== actor || session.data.receiving)
       )
         return await finish({
-          ...(await this.#search(world, actor, input.query, [], db)).visible,
+          ...(
+            searched ?? (await this.#search(world, actor, input.query, [], db))
+          ).visible,
           ...(await this.#arriving(db, world, actor)),
         });
       if (
@@ -23007,13 +23025,9 @@ ${input.text}`
                   "SEARCH_KIND_MOVED",
                   "持ち物・保管先・技能は本人検索（search --kind self）のbelongingsに含まれます",
                 );
-              const queried = await this.#search(
-                world,
-                actor,
-                input.query,
-                [],
-                db,
-              );
+              const queried =
+                searched ??
+                (await this.#search(world, actor, input.query, [], db));
               result = queried.visible;
               if (input.command === "observe") {
                 const members = d.members
