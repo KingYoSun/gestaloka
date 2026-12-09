@@ -3875,6 +3875,8 @@ export interface paths {
                                 count?: number;
                                 /** @description 食べる・飲むなど、消費した物品を本人に作用させる。作用しない物品なら申請を断り、物品は減らない */
                                 onSelf?: boolean;
+                                /** @description 使わずに捨てる。効果も残る品も出さずに無くす。手に持つ品と、今いる自分の保管先の品が対象。onSelfとは併用できない */
+                                discard?: boolean;
                             })[];
                             /** @description 対面交換の代価。品を渡す側と代価を払う側のどちらの本人も申請でき、もう一方の承認後に品と代価が同時に移る */
                             payment?: {
@@ -5281,6 +5283,8 @@ export interface paths {
                                 count?: number;
                                 /** @description 食べる・飲むなど、消費した物品を本人に作用させる。作用しない物品なら申請を断り、物品は減らない */
                                 onSelf?: boolean;
+                                /** @description 使わずに捨てる。効果も残る品も出さずに無くす。手に持つ品と、今いる自分の保管先の品が対象。onSelfとは併用できない */
+                                discard?: boolean;
                             })[];
                             /** @description 対面交換の代価。品を渡す側と代価を払う側のどちらの本人も申請でき、もう一方の承認後に品と代価が同時に移る */
                             payment?: {
