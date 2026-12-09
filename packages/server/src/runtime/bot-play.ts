@@ -11340,11 +11340,10 @@ export class BotPlay {
     const states = [];
     // 期限のある状態は、期限の前だけ現在の状態として読む。
     const at = this.now().getTime();
-    const relations = preview
-      ? ((
-          await context.outgoingRelations([target], "status", at, latest, true)
-        ).get(target) ?? [])
-      : await context.relations(target, "status", "out", at, latest);
+    const relations =
+      (
+        await context.outgoingRelations([target], "status", at, latest, preview)
+      ).get(target) ?? [];
     const active = relations.filter(
       (edge) =>
         edge.role === "content" &&
@@ -11354,23 +11353,16 @@ export class BotPlay {
         (showLocation || edge.text !== "location"),
     );
     const ids = active.map((edge) => edge.target);
-    const [nodes, about] = preview
-      ? await Promise.all([
-          context.nodes(ids, true),
-          context.outgoingRelations(ids, "status", latest, latest, true),
-        ])
-      : [];
+    // 状態の文と、その文が指す先は、件数ぶんの往復をせず1回ずつでまとめて読む。
+    const [nodes, about] = await Promise.all([
+      context.nodes(ids, preview),
+      context.outgoingRelations(ids, "status", latest, latest, preview),
+    ]);
     for (const e of active) {
-      const node = nodes ? nodes.get(e.target) : await context.node(e.target);
+      const node = nodes.get(e.target);
       if (viewer && viewer !== target && !visibleTo(node, viewer, true))
         continue;
-      states.push({
-        relation: e,
-        node,
-        about: about
-          ? (about.get(e.target) ?? [])
-          : await context.relations(e.target, "status", "out", latest),
-      });
+      states.push({ relation: e, node, about: about.get(e.target) ?? [] });
     }
     return states;
   }
