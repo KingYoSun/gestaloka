@@ -12034,6 +12034,10 @@
                             "minimum": 0,
                             "exclusiveMinimum": true,
                             "maximum": 9007199254740991
+                          },
+                          "keep": {
+                            "description": "trueなら、持っていれば入れて、品は引かない",
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -16992,6 +16996,10 @@
                             "minimum": 0,
                             "exclusiveMinimum": true,
                             "maximum": 9007199254740991
+                          },
+                          "keep": {
+                            "description": "trueなら、持っていれば入れて、品は引かない",
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -19604,6 +19612,10 @@
                                                     "minimum": 0,
                                                     "exclusiveMinimum": true,
                                                     "maximum": 9007199254740991
+                                                  },
+                                                  "keep": {
+                                                    "description": "trueなら、持っていれば入れて、品は引かない",
+                                                    "type": "boolean"
                                                   }
                                                 },
                                                 "required": [
@@ -20605,6 +20617,10 @@
                                                     "minimum": 0,
                                                     "exclusiveMinimum": true,
                                                     "maximum": 9007199254740991
+                                                  },
+                                                  "keep": {
+                                                    "description": "trueなら、持っていれば入れて、品は引かない",
+                                                    "type": "boolean"
                                                   }
                                                 },
                                                 "required": [
@@ -29248,6 +29264,10 @@
                                                   "minimum": 0,
                                                   "exclusiveMinimum": true,
                                                   "maximum": 9007199254740991
+                                                },
+                                                "keep": {
+                                                  "description": "trueなら、持っていれば入れて、品は引かない",
+                                                  "type": "boolean"
                                                 }
                                               },
                                               "required": [
@@ -30249,6 +30269,10 @@
                                                   "minimum": 0,
                                                   "exclusiveMinimum": true,
                                                   "maximum": 9007199254740991
+                                                },
+                                                "keep": {
+                                                  "description": "trueなら、持っていれば入れて、品は引かない",
+                                                  "type": "boolean"
                                                 }
                                               },
                                               "required": [

@@ -54,9 +54,17 @@ const policyText = (
 ) =>
   [
     `「${name}」の拠点の条件。`,
-    access === "invited" ? "許可された人物だけが入れる。" : "誰でも入れる。",
+    access === "invited"
+      ? "許可された人物だけが入れる。"
+      : fee?.keep
+        ? ""
+        : "誰でも入れる。",
     capacity ? `定員${capacity}人。` : "",
-    fee ? `入場料は「${fee.label}×${fee.count}」。` : "",
+    fee
+      ? fee.keep
+        ? `「${fee.label}×${fee.count}」を持つ人物だけが入れる。`
+        : `入場料は「${fee.label}×${fee.count}」。`
+      : "",
     pickup?.length
       ? `登録者以外も、${pickup.map((kind) => (kind === "public" ? "誰でも受け取れる形" : "受取人を決めた形")).join("か")}で品を預けられる。`
       : "",
@@ -154,8 +162,10 @@ export async function checkBaseEntry(
     if (!itemId)
       reject(
         "BASE_FEE_SHORT",
-        `「${name}」へ入るには、入場料として手持ちの「${fee.label}×${fee.count}」が要ります`,
+        `「${name}」へ入るには、${fee.keep ? "" : "入場料として"}手持ちの「${fee.label}×${fee.count}」が要ります`,
       );
+    // 持っていれば入れる品は引かない。
+    if (fee.keep) continue;
     fees.push({
       payer: mover,
       placeId: place,
@@ -266,6 +276,7 @@ export async function configureBase(
         seriesId: item.seriesId,
         label: item.text,
         count: input.fee.count,
+        ...(input.fee.keep && { keep: true }),
       };
     }
     const capacity =

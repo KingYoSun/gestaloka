@@ -58,6 +58,7 @@ export const playerOptions = {
   capacity: { type: "string" },
   fee: { type: "string" },
   "fee-count": { type: "string" },
+  "fee-keep": { type: "boolean" },
   allow: { type: "string" },
   ban: { type: "string" },
   pickup: { type: "string" },
@@ -128,8 +129,8 @@ const commands = {
     "現在地をリスポーン先のHomeに設定。設定したHomeはstatusのhomeで確認できる。手番や通常枠、SPを使わない。ほかの人物が保管先に登録した場所では、登録者への申請になり（期限7日）、承認されるとHomeが切り替わる。",
   ],
   "base-configure": [
-    "--place <場所・家具のID> [--access <open|invited>] [--capacity <人数|none>] [--fee <系列品のID|none> --fee-count <個数>] [--allow <人物ID,...>] [--ban <人物ID,...>] [--pickup <public,addressed>]",
-    "本人が保管先に登録した場所か設置した家具に、利用の条件を設定する。場所では、その内側の場所への立ち入りにも効く。--accessのinvitedは--allowの人物と登録者だけが入れて、預けられる。--banの人物は入れず、預けられない。--capacityはその場所に直接いられるプレイヤーとユニークNPCの数。--feeは外から入るたびに手持ちから引く系列品で、その場所に置かれる。--capacityと--feeは場所だけに決められる。--pickupは登録者以外が手元の品を預けられる宛先で、publicは誰でも、addressedは指定した人物だけが受け取れる。--allow・--ban・--pickupは指定した一覧に置き換わり、空文字で空になる。登録者は条件を受けない。現地にいなくても設定でき、手番や通常枠、SPを使わない。変更する項目を省くと今の条件のまま。",
+    "--place <場所・家具のID> [--access <open|invited>] [--capacity <人数|none>] [--fee <系列品のID|none> --fee-count <個数> [--fee-keep]] [--allow <人物ID,...>] [--ban <人物ID,...>] [--pickup <public,addressed>]",
+    "本人が保管先に登録した場所か設置した家具に、利用の条件を設定する。場所では、その内側の場所への立ち入りにも効く。--accessのinvitedは--allowの人物と登録者だけが入れて、預けられる。--banの人物は入れず、預けられない。--capacityはその場所に直接いられるプレイヤーとユニークNPCの数。--feeは外から入るたびに手持ちから引く系列品で、その場所に置かれる。--fee-keepを付けると、その品を持っている人だけが入れて、品は引かない（許可証や会員証）。--capacityと--feeは場所だけに決められる。--pickupは登録者以外が手元の品を預けられる宛先で、publicは誰でも、addressedは指定した人物だけが受け取れる。--allow・--ban・--pickupは指定した一覧に置き換わり、空文字で空になる。登録者は条件を受けない。現地にいなくても設定でき、手番や通常枠、SPを使わない。変更する項目を省くと今の条件のまま。",
     "base-configure --place @12ab34cd --access invited --allow @56ef78ab",
   ],
   result: [

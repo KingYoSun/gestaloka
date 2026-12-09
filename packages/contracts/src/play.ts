@@ -801,6 +801,10 @@ export const PlayCommand = z.discriminatedUnion("command", [
         .strictObject({
           itemId: id.describe("入場料にする系列品。本人の手持ちから選ぶ"),
           count,
+          keep: z
+            .boolean()
+            .optional()
+            .describe("trueなら、持っていれば入れて、品は引かない"),
         })
         .nullable()
         .optional()
