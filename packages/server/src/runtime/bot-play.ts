@@ -15454,12 +15454,16 @@ ${input.text}`
           !(rest || (held && changes.endEdges.includes(held.id)))
         )
           continue;
-        // 消費しても残った品は、呼称が改まった元の品か、同じ持ち主に作った品（ADR-177）。
+        // 消費しても残った品は、呼称が改まった元の品か、同じ持ち主に作った品か、
+        // 持ち主の同じ品の束（ADR-177、#1138）。
+        const leftId =
+          destinations?.get(`${op.id}:leaves`) ??
+          derivedId(`${input.requestId}:${op.id}:leaves`);
         const left =
           rest && rest.text !== node.text
             ? rest
-            : changes.nodes.find(
-                (n) => n.id === derivedId(`${input.requestId}:${op.id}:leaves`),
+            : [...changes.nodes, ...changes.revisions].find(
+                (n) => n.id === leftId,
               );
         items.set(`${op.id}:consume`, {
           itemId: op.id,

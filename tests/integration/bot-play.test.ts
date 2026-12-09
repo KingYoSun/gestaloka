@@ -43894,6 +43894,22 @@ test("中身だけを消費する品は所持が続いたまま呼称が改ま�
     ]),
   );
   expect((await self()).belongings.items).toHaveLength(3);
+
+  // 持ち主が同じ呼称の残る品を持っていれば、別の品を作らずにその束へ足す（#1138）。
+  // 一部を消費したときも、全部を消費したときも同じ。
+  const left = (await readBelongings(ctx(), actor)).items.find(
+    (i) => i.label === "空の瓶",
+  )!.id;
+  expect((await consume(bottles)).items).toEqual([
+    expect.objectContaining({ remaining: 1, leaves: "空の瓶" }),
+  ]);
+  const single = await item("水を汲んだ瓶", 1, { ...drink, leaves: "空の瓶" });
+  expect((await consume(single)).items).toEqual([
+    expect.objectContaining({ itemId: single, remaining: 0, leaves: "空の瓶" }),
+  ]);
+  expect(await ctx().holding(single)).toBeUndefined();
+  expect(await ctx().node(left)).toMatchObject({ text: "空の瓶", count: 3 });
+  expect((await self()).belongings.items).toHaveLength(3);
 });
 
 test("材料に使っても残る品は、成立時に呼称が改まり所持が続く", async () => {
