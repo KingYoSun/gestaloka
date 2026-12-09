@@ -1,4 +1,5 @@
 import type { NpcTaskRow } from "./npc-orchestrator.js";
+import { japanTime } from "./state-lifetime.js";
 
 export type OrderProductionEvidence = {
   dueAt?: string;
@@ -25,8 +26,7 @@ export function orderProductionStatus(
   if (production.outcome === "pending") {
     if (!evidence?.dueAt)
       return `「${label}」はまだ届けられません。到着時刻の確定記録はありません。`;
-    const at = new Date(evidence.dueAt);
-    return `「${label}」は手配済みで、到着を待っています。到着予約は ${at.toISOString()} です。`;
+    return `「${label}」は手配済みで、到着を待っています。到着予約は${japanTime(evidence.dueAt)}です。`;
   }
   if (production.outcome === "failed")
     return failureReason(evidence?.result) === "MATERIAL_ID_REQUIRED"
