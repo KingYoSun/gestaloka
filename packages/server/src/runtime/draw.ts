@@ -24,7 +24,7 @@ export const DrawReview = z
   })
   .strict();
 type Db = Pick<pg.Pool, "query">;
-type Draft = Pick<DrawTable, "entries" | "price"> & {
+type Draft = Pick<DrawTable, "entries" | "price" | "lowStock"> & {
   description: string;
   revision: number;
   baseVersionId: string | null;
@@ -63,11 +63,12 @@ export function drawEntry(table: DrawTable) {
   return table.entries.find(({ weight }) => (offset -= BigInt(weight)) < 0n)!;
 }
 
-function tableView(table: Pick<Draft, "entries" | "price">) {
-  const { entries, price } = table;
+function tableView(table: Pick<Draft, "entries" | "price" | "lowStock">) {
+  const { entries, price, lowStock } = table;
   const total = totalWeight(entries);
   return {
     price,
+    ...(lowStock ? { lowStock } : {}),
     totalWeight:
       total <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(total) : String(total),
     spCost: drawSpCost(table),
@@ -227,6 +228,7 @@ export async function drawTableCommand(
       description: source?.text ?? "",
       entries: table?.entries ?? [],
       price: table?.price ?? null,
+      ...(table?.lowStock ? { lowStock: table.lowStock } : {}),
     };
   } else {
     if (!draft)
@@ -251,6 +253,7 @@ export async function drawTableCommand(
     if (input.command === "draw-table-settings") {
       draft.description = input.description;
       draft.price = input.price;
+      draft.lowStock = input.lowStock;
     } else {
       const entryId = input.entryId ?? input.requestId;
       const index = draft.entries.findIndex(

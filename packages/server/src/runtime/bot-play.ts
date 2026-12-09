@@ -572,6 +572,8 @@ type DrawOutcome = {
     operations: BelongingOp[];
     payment: (NonNullable<DrawTable["price"]> & { itemId: string }) | null;
     stockReward?: { kind: "item"; id: string; label: string; count: number };
+    // この抽選で景品の残りが表の目安以下になったとき、管理者へ知らせる内容。
+    lowStock?: { managerId: string; label: string; remaining: number };
     spCost: 0 | 1;
   };
   target: string;
@@ -12004,6 +12006,7 @@ ${input.text}`
     const payments: BelongingOp[] = [];
     const operations: BelongingOp[] = [];
     let payment: NonNullable<DrawOutcome["table"]>["payment"] = null;
+    let lowStock: NonNullable<DrawOutcome["table"]>["lowStock"];
     if (table.price) {
       const price = table.price;
       const item =
@@ -12061,6 +12064,14 @@ ${input.text}`
         ...(item.count ? { count: result.count } : {}),
         basis,
       });
+      // 残りの回数が目安を上回る状態から目安以下になった1回だけ知らせる。
+      const remaining =
+        Math.floor(
+          ((item.count ?? 1) - (await context.reserved(item.id))) /
+            result.count,
+        ) - 1;
+      if (table.lowStock && remaining === table.lowStock)
+        lowStock = { managerId: table.managerId, label: item.text, remaining };
     }
     return {
       target,
@@ -12076,6 +12087,7 @@ ${input.text}`
         payments,
         operations,
         payment,
+        ...(lowStock ? { lowStock } : {}),
         spCost: drawSpCost(table),
       },
     };
@@ -17051,6 +17063,7 @@ ${input.text}`
           managerId: actor,
           entries: draft.entries,
           price: draft.price,
+          ...(draft.lowStock ? { lowStock: draft.lowStock } : {}),
         };
         const { reason } = await tableAvailability(context, drawTable);
         if (reason) reject(reason.code, reason.message);
@@ -23979,11 +23992,22 @@ ${input.text}`
                       : {}),
                     ...(plan.drawReview?.repeated ? { repeated: true } : {}),
                   };
-                if (input.command === "draw" && plan.draw)
+                if (input.command === "draw" && plan.draw) {
                   result = {
                     ...result,
                     ...drawResult(plan.draw, input.targetId, receipt.changes),
                   };
+                  const low =
+                    !plan.draw.table?.missed && plan.draw.table?.lowStock;
+                  if (low)
+                    await this.applications.notice(
+                      db,
+                      world,
+                      input.requestId + ":low-stock",
+                      [low.managerId],
+                      `抽選器「${plan.draw.target}」の景品「${low.label}」が残り${low.remaining}回分になりました（対象 ${input.targetId}）。在庫が尽きると、補充するまで表全体の抽選が止まります`,
+                    );
+                }
                 if (
                   input.command === "update" &&
                   (input.waitMinutes || input.when || input.requirements) &&

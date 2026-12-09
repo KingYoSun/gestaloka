@@ -11079,6 +11079,13 @@
                           "count"
                         ],
                         "additionalProperties": false
+                      },
+                      "lowStock": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "exclusiveMinimum": true,
+                        "maximum": 9007199254740991,
+                        "description": "在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない"
                       }
                     },
                     "required": [
@@ -16041,6 +16048,13 @@
                           "count"
                         ],
                         "additionalProperties": false
+                      },
+                      "lowStock": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "exclusiveMinimum": true,
+                        "maximum": 9007199254740991,
+                        "description": "在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない"
                       }
                     },
                     "required": [
@@ -19967,6 +19981,13 @@
                                                   "count"
                                                 ],
                                                 "additionalProperties": false
+                                              },
+                                              "lowStock": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "exclusiveMinimum": true,
+                                                "maximum": 9007199254740991,
+                                                "description": "在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない"
                                               }
                                             },
                                             "required": [
@@ -20978,6 +20999,13 @@
                                                   "count"
                                                 ],
                                                 "additionalProperties": false
+                                              },
+                                              "lowStock": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "exclusiveMinimum": true,
+                                                "maximum": 9007199254740991,
+                                                "description": "在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない"
                                               }
                                             },
                                             "required": [
@@ -29631,6 +29659,13 @@
                                                 "count"
                                               ],
                                               "additionalProperties": false
+                                            },
+                                            "lowStock": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "exclusiveMinimum": true,
+                                              "maximum": 9007199254740991,
+                                              "description": "在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない"
                                             }
                                           },
                                           "required": [
@@ -30642,6 +30677,13 @@
                                                 "count"
                                               ],
                                               "additionalProperties": false
+                                            },
+                                            "lowStock": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "exclusiveMinimum": true,
+                                              "maximum": 9007199254740991,
+                                              "description": "在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない"
                                             }
                                           },
                                           "required": [
