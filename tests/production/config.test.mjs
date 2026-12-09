@@ -121,6 +121,20 @@ test("本番Neo4jのトランザクションに2分の上限を設定する", as
   assert.match(neo4j[0], /^ {6}NEO4J_db_transaction_timeout: 2m\r?$/m);
 });
 
+test("APIが返す作品ページのHTMLと配信する画面を同じビルド引数で作る", async () => {
+  // 引数が違うとJSの名前が変わり、作品ページを直接開くと画面が起動しない(#1115)。
+  const compose = await readFile(
+    new URL("../../infra/production/compose.yaml", import.meta.url),
+    "utf8",
+  );
+  const block = (header, indent) =>
+    compose.match(
+      new RegExp(`^${header}:.*\\n(?: {${indent},}.+\\n|\\r?\\n)*`, "m"),
+    )?.[0];
+  assert.match(block("x-app", 2), /^ {4}args: &web-args\r?$/m);
+  assert.match(block(" {2}caddy", 4), /^ {6}args: \*web-args\r?$/m);
+});
+
 test("環境ごとに鍵を生成し、再描画では保持し、公開面と内部接続を分離する", async () => {
   const root = await mkdtemp(join(tmpdir(), "gestaloka-deploy-"));
   try {
