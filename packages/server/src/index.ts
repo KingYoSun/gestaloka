@@ -3,6 +3,7 @@ import neo4j from "neo4j-driver";
 import pg from "pg";
 import { PgBoss } from "pg-boss";
 import { z } from "zod";
+import { closeStealthPool } from "./runtime/world-lock.js";
 export { ExecutionBudget, ExecutionLimit } from "./execution-budget.js";
 export { defineSchema } from "./schema.js";
 export { WorldBudget } from "./llm/world-budget.js";
@@ -46,7 +47,11 @@ export function connectDatabases(environment: NodeJS.ProcessEnv = process.env) {
       ]);
     },
     async close() {
-      await Promise.all([postgres.end(), graph.close()]);
+      await Promise.all([
+        postgres.end(),
+        closeStealthPool(postgres),
+        graph.close(),
+      ]);
     },
   };
 }

@@ -11151,7 +11151,9 @@ test("隠密移動の現在地は今回の滞在を発見した相手だけが�
       await commit(...args);
       throw new Error("世界の確定直後に応答が途切れた");
     });
-  await expect(firstMove()).rejects.toThrow("世界の確定直後に応答が途切れた");
+  await expect(withOneConnection(firstMove)).rejects.toThrow(
+    "世界の確定直後に応答が途切れた",
+  );
   interrupted.mockRestore();
   expect(await listed(c)).toMatchObject({
     name: "人物0",
@@ -11159,7 +11161,9 @@ test("隠密移動の現在地は今回の滞在を発見した相手だけが�
     place: null,
   });
   expect(await listed(b)).toBeUndefined();
-  expect(await firstMove()).toMatchObject({ stealth: { placeId: f.far } });
+  expect(await withOneConnection(firstMove)).toMatchObject({
+    stealth: { placeId: f.far },
+  });
   expect((await f.status(0)).stealth).toMatchObject({ placeId: f.far });
   const departure = JSON.stringify((await f.status(1)).entries);
   expect(departure).toContain("人物0が広場を出た");
@@ -11176,7 +11180,7 @@ test("隠密移動の現在地は今回の滞在を発見した相手だけが�
     f.send(2, { command: "search", query: { kind: "surroundings" } });
   const contact = () => f.send(2, { command: "contact", targetId: a });
   expect(JSON.stringify(await surroundings())).not.toContain(a);
-  const hiddenMaterial = (await subject()).material;
+  const hiddenMaterial = (await withOneConnection(subject)).material;
   expect(hiddenMaterial).toMatchObject({ locations: [] });
   expect(JSON.stringify(hiddenMaterial)).not.toContain(f.far);
   await expect(contact()).rejects.toMatchObject({ code: "CONTACT_MISMATCH" });

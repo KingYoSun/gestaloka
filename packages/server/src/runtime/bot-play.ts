@@ -63,6 +63,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { attributeConversationAction } from "./npc-task-attribution.js";
 import { recallNpcMemory } from "./npc-memory-search.js";
 import type pg from "pg";
+import {
+  acquireWorldLock,
+  stealthPool,
+  worldLockConnection,
+} from "./world-lock.js";
 import { z } from "zod";
 import {
   defaultDice,
@@ -3117,6 +3122,7 @@ export class BotPlay {
         async (db) =>
           (await this.#search(world, actor, report.query, [], db)).visible
             .material,
+        "npc-recheck",
       );
       if (
         createHash("sha256").update(canonical(material)).digest("hex") ===
@@ -6177,13 +6183,13 @@ export class BotPlay {
               error,
             );
           }
-        const db = await this.pool.connect();
+        const { db, lock, settle, release } = await worldLockConnection(
+          this.pool,
+          "instant-receipt",
+        );
         try {
           await db.query("BEGIN");
-          await db.query(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1,225))",
-            [session.world_id],
-          );
+          await lock(session.world_id);
           const current = await this.current(session.world_id, actor, db);
           const receiving = current?.data.receiving;
           if (
@@ -6242,12 +6248,12 @@ export class BotPlay {
             await this.#save(db, current, before);
           }
           await db.query("DELETE FROM bot_plan WHERE id=$1", [request]);
-          await db.query("COMMIT");
+          await settle("COMMIT");
         } catch (error) {
-          await db.query("ROLLBACK");
+          await settle("ROLLBACK");
           throw error;
         } finally {
-          db.release();
+          release();
         }
       },
       w.id,
@@ -6510,12 +6516,13 @@ export class BotPlay {
     choice: InstantChoice | Error,
   ) {
     const actor = session.data.turn;
-    const db = await this.pool.connect();
+    const { db, lock, settle, release } = await worldLockConnection(
+      this.pool,
+      "instant-turn",
+    );
     try {
       await db.query("BEGIN");
-      await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,225))", [
-        session.world_id,
-      ]);
+      await lock(session.world_id);
       const current = await this.current(session.world_id, actor, db);
       if (
         current &&
@@ -6637,13 +6644,13 @@ export class BotPlay {
       }
       // 手番が進んだか、手番が変わっていて続けられない計画は残さない。
       await db.query("DELETE FROM bot_plan WHERE id=$1", [request]);
-      await db.query("COMMIT");
+      await settle("COMMIT");
     } catch (error) {
-      await db.query("ROLLBACK");
+      await settle("ROLLBACK");
       await this.#discardRejected(db, graph, request, error);
       throw error;
     } finally {
-      db.release();
+      release();
     }
   }
   async #listApplications(
@@ -9396,13 +9403,16 @@ export class BotPlay {
       )
     ).rows;
     for (const initial of sessions) {
-      const db = await this.pool.connect();
+      const { db, lock, settle, release } = await worldLockConnection(
+        this.pool,
+        "expire-turn",
+      );
       try {
         await db.query("BEGIN");
-        await this.advance(db, initial.world_id, initial.id);
-        await db.query("COMMIT");
+        await this.advance(db, initial.world_id, initial.id, lock);
+        await settle("COMMIT");
       } catch (error) {
-        await db.query("ROLLBACK");
+        await settle("ROLLBACK");
         if (error instanceof RuntimeStopped && error.code === "MAINTENANCE")
           return;
         console.error(
@@ -9412,7 +9422,7 @@ export class BotPlay {
           error,
         );
       } finally {
-        db.release();
+        release();
       }
     }
     const ended = (
@@ -9428,11 +9438,14 @@ export class BotPlay {
       );
   }
   // 自動の期限処理で手番が進む場合に、管理用操作からも進められる。
-  async advance(db: Db, world: string, id: string) {
+  async advance(
+    db: Db,
+    world: string,
+    id: string,
+    lock = (key: string) => acquireWorldLock(db, key),
+  ) {
     await RuntimeControl.check(db);
-    await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,225))", [
-      world,
-    ]);
+    await lock(world);
     const session = (
       await db.query<Session>(
         "SELECT * FROM bot_session WHERE id=$1 AND world_id=$2",
@@ -9583,22 +9596,26 @@ export class BotPlay {
     }
     return items;
   }
-  async #withWorldReadLock<T>(world: string, work: (db: Db) => Promise<T>) {
-    const db = await this.pool.connect();
+  async #withWorldReadLock<T>(
+    world: string,
+    work: (db: Db) => Promise<T>,
+    operation = "world-read",
+  ) {
+    const { db, lock, settle, release } = await worldLockConnection(
+      this.pool,
+      operation,
+    );
     try {
       await db.query("BEGIN");
-      await db.query(
-        "SELECT pg_advisory_xact_lock_shared(hashtextextended($1,225))",
-        [world],
-      );
+      await lock(world, "read");
       const result = await work(db);
-      await db.query("COMMIT");
+      await settle("COMMIT");
       return result;
     } catch (error) {
-      await db.query("ROLLBACK");
+      await settle("ROLLBACK");
       throw error;
     } finally {
-      db.release();
+      release();
     }
   }
   async #stealthDice(
@@ -10733,6 +10750,7 @@ export class BotPlay {
       world,
       async (db) =>
         (await this.#search(world, actor, query, dependencies, db)).visible,
+      "search",
     );
   }
   async #search(
@@ -12572,13 +12590,14 @@ ${input.text}`
   }
 
   async #resumeCreation(world: string, actor: string, request: string) {
-    const db = await this.pool.connect();
+    const { db, lock, settle, release } = await worldLockConnection(
+      this.pool,
+      "resume-creation",
+    );
     try {
       await db.query("BEGIN");
       await RuntimeControl.check(db, {}, true);
-      await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,225))", [
-        world,
-      ]);
+      await lock(world);
       const row = (
         await db.query<
           PendingCreationRequest & { result: Record<string, unknown> | null }
@@ -12605,13 +12624,13 @@ ${input.text}`
           ended,
         );
       }
-      await db.query("COMMIT");
+      await settle("COMMIT");
       return result;
     } catch (error) {
-      await db.query("ROLLBACK");
+      await settle("ROLLBACK");
       throw error;
     } finally {
-      db.release();
+      release();
     }
   }
 
@@ -14296,14 +14315,13 @@ ${input.text}`
         await reserve([...reserved, ...charged]);
     }
     const previewed = rolls.length;
-    const db = await this.pool.connect();
+    const { db, lock, settle, release } = await worldLockConnection(
+      this.pool,
+      "save-creation-rolls",
+    );
     try {
       await db.query("BEGIN");
-      if (recoverable)
-        await db.query(
-          "SELECT pg_advisory_xact_lock_shared(hashtextextended($1,225))",
-          [world],
-        );
+      if (recoverable) await lock(world, "read");
       if (fresh.length)
         await db.query(
           "SELECT pg_advisory_xact_lock(hashtextextended($1,309))",
@@ -14390,13 +14408,13 @@ ${input.text}`
         "UPDATE bot_adjudication SET sp_amount=$2 WHERE request_id=$1 AND world_id=$3 AND actor_id=$4",
         [requestId, spent, world, actor],
       );
-      await db.query("COMMIT");
+      await settle("COMMIT");
       return publicRolls(rolls);
     } catch (error) {
-      await db.query("ROLLBACK");
+      await settle("ROLLBACK");
       throw error;
     } finally {
-      db.release();
+      release();
     }
   }
   #ask(
@@ -21579,26 +21597,30 @@ ${input.text}`
       if (!turnKey) rejectRegularTurn(prepared?.data, actor);
       // 受付。手番へ結び付け、実行中の申請として登録する。手番終了の処理と順序をそろえる。
       npcJudgmentTiming.getStore()?.("checkTurn");
-      await this.#withWorldReadLock(world, async (db) => {
-        npcJudgmentTiming.getStore()?.("acquireWorldReadLock");
-        const bound = await db.query(
-          `UPDATE bot_request SET prepared_turn=$2 WHERE id=$1
+      await this.#withWorldReadLock(
+        world,
+        async (db) => {
+          npcJudgmentTiming.getStore()?.("acquireWorldReadLock");
+          const bound = await db.query(
+            `UPDATE bot_request SET prepared_turn=$2 WHERE id=$1
            AND (prepared_turn IS NULL OR prepared_turn=$2)`,
-          [input.requestId, turnKey],
-        );
-        const now = await this.current(world, actor, db);
-        if (
-          !bound.rowCount ||
-          !now ||
-          now.data.turn !== actor ||
-          creationTurn(now) !== turnKey
-        )
-          reject("TURN_REQUIRED", "申請した手番は終了しました");
-        await db.query(
-          "INSERT INTO bot_plan(id) VALUES($1) ON CONFLICT DO NOTHING",
-          [input.requestId],
-        );
-      });
+            [input.requestId, turnKey],
+          );
+          const now = await this.current(world, actor, db);
+          if (
+            !bound.rowCount ||
+            !now ||
+            now.data.turn !== actor ||
+            creationTurn(now) !== turnKey
+          )
+            reject("TURN_REQUIRED", "申請した手番は終了しました");
+          await db.query(
+            "INSERT INTO bot_plan(id) VALUES($1) ON CONFLICT DO NOTHING",
+            [input.requestId],
+          );
+        },
+        "bind-adjudication",
+      );
       npcJudgmentTiming.getStore()?.("bindRequestToTurn");
     }
     // Semantic work precedes all session locks; its graph dependencies are validated at commit.
@@ -21813,7 +21835,20 @@ ${input.text}`
         : {}),
       directScope: directChangeScope(preparedPlan.changes),
     };
-    const db = await this.pool.connect();
+    const stealthCheckoutStarted = performance.now();
+    let stealth = plan?.stealth?.stay
+      ? await stealthPool(this.pool).connect()
+      : undefined;
+    const { db, lock, settle, release } = await worldLockConnection(
+      this.pool,
+      input.command,
+      stealth
+        ? Math.round(performance.now() - stealthCheckoutStarted)
+        : undefined,
+    ).catch((error: unknown) => {
+      stealth?.release();
+      throw error;
+    });
     let committedRejection: AccessError | undefined;
     try {
       await db.query("BEGIN");
@@ -21857,9 +21892,7 @@ ${input.text}`
       if (!granted && !assignment)
         reject("ACTOR_REQUIRED", "本人が操作できる人物を指定してください");
       // Membership changes share a short lock, never held across a model call.
-      await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,225))", [
-        world,
-      ]);
+      await lock(world);
       const saved = (
         await db.query<{
           result: Record<string, unknown> | null;
@@ -21872,7 +21905,7 @@ ${input.text}`
         )
       ).rows[0]!;
       if (saved.result) {
-        await db.query("COMMIT");
+        await settle("COMMIT");
         return this.#replay(world, actor, input, saved.result);
       }
       await this.#requireLivingActor(this.store.context(w.id), actor);
@@ -22082,7 +22115,7 @@ ${input.text}`
               return true;
             },
           );
-        await db.query("COMMIT");
+        await settle("COMMIT");
         return result;
       };
       if (input.command === "base-configure") {
@@ -23763,14 +23796,16 @@ ${input.text}`
                       await locationRecords(plan.context, actor)
                     ).map((place) => place.id);
                     // 滞在は別の接続で先に確定する。グラフの確定後にこの取引が失敗しても、再送までの間に現在地を見せない。
-                    await this.pool.query(
+                    await stealth!.query(
                       "DELETE FROM bot_stealth WHERE world_id=$1 AND actor_id=$2 AND NOT (id=ANY($3::uuid[]))",
                       [world, actor, [...current, stay.id]],
                     );
-                    await this.pool.query(
+                    await stealth!.query(
                       "INSERT INTO bot_stealth(world_id,actor_id,id,place_id,discovered) VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO NOTHING",
                       [world, actor, stay.id, stay.placeId, stay.discovered],
                     );
+                    stealth!.release();
+                    stealth = undefined;
                   }
                 }
                 const summoned = input.summonItemId
@@ -24268,7 +24303,7 @@ ${input.text}`
       return await finish({ ...result, ...reasons });
     } catch (error) {
       // Persist a deadline processed by the request that it invalidated.
-      await db.query(
+      await settle(
         committedRejection && error === committedRejection
           ? "COMMIT"
           : "ROLLBACK",
@@ -24288,7 +24323,8 @@ ${input.text}`
       throw playError(error);
     } finally {
       this.#resultAudience.delete(db);
-      db.release();
+      release();
+      stealth?.release();
     }
   }
 }
