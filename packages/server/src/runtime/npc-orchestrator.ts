@@ -329,6 +329,10 @@ export class NpcOrchestrator {
           RETURNING world_id,actor_id
       ) UPDATE bot_npc n SET work_due='-infinity' FROM moved m
           WHERE n.world_id=m.world_id AND n.actor_id=m.actor_id;
+      -- 同行の待機の期限までに起きる予定を持たせる（ADR-176）。
+      UPDATE bot_npc n SET work_due=c.wait_until FROM bot_companion c
+        WHERE c.world_id=n.world_id AND c.npc_id=n.actor_id AND n.controller='server'
+          AND (n.work_due IS NULL OR n.work_due>c.wait_until);
       -- 待機中の用件は、再開の時刻か、受領・到着・子の用件のどれかに結び付く（ADR-154）。以前の行は検査しない。
       DO $$ BEGIN
         IF NOT EXISTS (SELECT FROM pg_constraint WHERE conname='npc_task_wait' AND conrelid='npc_task'::regclass) THEN
