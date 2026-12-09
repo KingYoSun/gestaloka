@@ -997,8 +997,18 @@ ${orderStatus(row)}`,
       add(
         "return_home",
         `ほかに進める用件がないままホームを離れている。自分のホーム（status.home、${home.name}）へ戻る。出先で過ごすなら、ほかの操作かpass_turnを選ぶ。`,
-        z.object({}),
-        () => goTo(home.actorId, home.placeId, home.name, `${home.name}へ戻る`),
+        z.object({
+          text: message
+            .describe("同席者がいれば、立ち去る前にかける言葉。")
+            .nullish(),
+        }),
+        ({ text }) =>
+          goTo(
+            home.actorId,
+            home.placeId,
+            home.name,
+            `${text ? `「${text}」と声をかけ、` : ""}${home.name}へ戻る`,
+          ),
       );
     const needPlaces = new Map(
       recovery?.needs.flatMap(({ places }) =>

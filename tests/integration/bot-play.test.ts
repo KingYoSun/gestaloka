@@ -34978,7 +34978,10 @@ test("プレイヤーと同席していても、その相手との用件もほ�
   let homeSet = false;
   const offered = recordNpcChoices(f, (operations) => {
     if (operations.includes("return_home"))
-      return { operation: "return_home", args: {} };
+      return {
+        operation: "return_home",
+        args: { text: "ごちそうさま、また来ます" },
+      };
     if (!homeSet) {
       homeSet = true;
       return {
@@ -35027,6 +35030,14 @@ test("プレイヤーと同席していても、その相手との用件もほ�
   const context = f.store.context(f.graph);
   expect(await directPlaces(context, f.npc)).toEqual([f.place]);
   expect(await directPlaces(context, f.peer)).toEqual([f.far]);
+  // 立ち去る前の言葉は、帰る行動と一緒に同席者へ届く。
+  expect(
+    (
+      await db.query("SELECT 1 FROM bot_chat WHERE payload::text LIKE $1", [
+        "%「ごちそうさま、また来ます」と声をかけ、%へ戻る%",
+      ])
+    ).rowCount,
+  ).toBeGreaterThan(0);
 });
 
 test("管理編集でホームを設定したNPCは、同行中やホームがないときは一人でも判断せず、残ると決めたら1時間は判断を求め直さない", async () => {
