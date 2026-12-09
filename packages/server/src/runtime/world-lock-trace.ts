@@ -83,7 +83,7 @@ export function startWorldLockTrace(client: pg.PoolClient) {
   const pid = "processID" in client ? client.processID : undefined;
   trace.timer = setInterval(() => {
     const now = performance.now();
-    console.info(
+    console.warn(
       JSON.stringify({
         event: "world-lock-pending",
         operation: trace.operation,

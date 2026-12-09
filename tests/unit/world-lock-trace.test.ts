@@ -10,7 +10,7 @@ import {
 
 test("ロック保持中に別接続の取得と取引の問い合わせを区別して記録する", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
-  const info = vi.spyOn(console, "info").mockImplementation(() => {});
+  const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
   const pending = new Promise<never>(() => {});
   const query = vi.fn(() => pending);
   const client = Object.assign(Object.create({ query }), {
@@ -31,7 +31,7 @@ test("ロック保持中に別接続の取得と取引の問い合わせを区�
       pool.connect(() => {});
       void client.query("SELECT 'private test value'");
       await vi.advanceTimersByTimeAsync(10_000);
-      const line = String(info.mock.calls[0]?.[0]);
+      const line = String(warning.mock.calls[0]?.[0]);
       expect(JSON.parse(line)).toMatchObject({
         event: "world-lock-pending",
         operation: "receive",
@@ -47,10 +47,10 @@ test("ロック保持中に別接続の取得と取引の問い合わせを区�
       expect(client.query).toBe(query);
       expect(Object.hasOwn(client, "query")).toBe(false);
       await vi.advanceTimersByTimeAsync(10_000);
-      expect(info).toHaveBeenCalledTimes(1);
+      expect(warning).toHaveBeenCalledTimes(1);
     });
   } finally {
-    info.mockRestore();
+    warning.mockRestore();
     vi.useRealTimers();
   }
 });

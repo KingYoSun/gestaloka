@@ -45,7 +45,7 @@ test("1秒以上かかった要求を経路と所要時間つきで記録する"
   const app = await createApp();
   apps.push(app);
   const lines: string[] = [];
-  const info = vi.spyOn(console, "info").mockImplementation((value) => {
+  const warning = vi.spyOn(console, "warn").mockImplementation((value) => {
     lines.push(String(value));
   });
   await app.inject("/api/health");
@@ -58,7 +58,7 @@ test("1秒以上かかった要求を経路と所要時間つきで記録する"
     await app.inject("/api/health?view=screen");
   } finally {
     now.mockRestore();
-    info.mockRestore();
+    warning.mockRestore();
   }
   expect(lines.map((line) => JSON.parse(line))).toEqual([
     {

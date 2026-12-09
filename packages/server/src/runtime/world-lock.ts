@@ -99,7 +99,7 @@ export async function worldLockConnection(
           Math.round(end - started) - checkoutMs,
         ) >= 1000
       )
-        console.info(
+        console.warn(
           JSON.stringify({
             event: "world-lock-timing",
             operation,

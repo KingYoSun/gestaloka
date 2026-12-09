@@ -29,7 +29,7 @@ test("PostgreSQLの接続待ちと取引中の無通信に2分の上限を適用
 
 test("世界ロックの保持時間を解放時に記録する", async () => {
   const lines: string[] = [];
-  const info = vi.spyOn(console, "info").mockImplementation((value) => {
+  const warning = vi.spyOn(console, "warn").mockImplementation((value) => {
     lines.push(String(value));
   });
   const { db, lock, settle, release } = await worldLockConnection(
@@ -46,7 +46,7 @@ test("世界ロックの保持時間を解放時に記録する", async () => {
       await settle("ROLLBACK");
     } finally {
       release();
-      info.mockRestore();
+      warning.mockRestore();
     }
   }
   const event = JSON.parse(
