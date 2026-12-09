@@ -14322,6 +14322,16 @@ test.each([false, true])(
     });
     await expect(apply(action, treatment)).resolves.toMatchObject({
       spentSp: 1,
+      // 期限がGMの見込みより短くなったことを、結果で本人に伝える（#1131、ADR-181）。
+      stateChanges: expect.arrayContaining([
+        expect.objectContaining({
+          change: "started",
+          text: replacementState.text,
+          lifetime: expect.stringContaining(
+            "GMの見込みは3日、期限までは5時間33分",
+          ),
+        }),
+      ]),
     });
     // 試験の世界は時刻0から始まり、期限付きの状態は検索に出ないので、確定記録で確かめる。
     const receipt = await f.store.receipt(f.graph, treatment);

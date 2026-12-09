@@ -18579,6 +18579,33 @@
                         "maxCount"
                       ],
                       "additionalProperties": false
+                    },
+                    "stateDuration": {
+                      "description": "stateで付く状態の期限の目安",
+                      "type": "object",
+                      "properties": {
+                        "minutes": {
+                          "description": "指定した分数。この長さが期限になる",
+                          "type": "integer",
+                          "minimum": 0,
+                          "exclusiveMinimum": true,
+                          "maximum": 9007199254740991
+                        },
+                        "maxMinutes": {
+                          "description": "GMが続く時間を決めるときの期限の上限（分）",
+                          "type": "integer",
+                          "minimum": 0,
+                          "exclusiveMinimum": true,
+                          "maximum": 9007199254740991
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "message"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [

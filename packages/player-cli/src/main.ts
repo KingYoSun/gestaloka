@@ -19,6 +19,7 @@ import {
   PlayRequestResult,
   WorldApplication,
   applicationSp,
+  stateDuration,
   locatedIssues,
   PlayerDeviceStatus,
   SceneRecordPage,
@@ -1345,7 +1346,11 @@ async function run() {
     }
     if (action.type === "seize" && values.stealth) action.stealth = true;
     fileInput.action = action;
-    if (values.quote) return { expectedSp: applicationSp(action) };
+    if (values.quote)
+      return {
+        expectedSp: applicationSp(action),
+        ...(action.type === "state" && stateDuration(action)),
+      };
     if (fileInput.dependencyRequestId !== undefined) {
       const source = z.uuid().parse(fileInput.dependencyRequestId);
       if (

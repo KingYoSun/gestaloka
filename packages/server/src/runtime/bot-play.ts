@@ -1147,6 +1147,7 @@ async function receiptPreview(plan: {
   seriesExchange?: SeriesExchange;
   reservation?: ReservationSeed;
   context: WorldContext;
+  outcome?: unknown;
 }) {
   const name = async (id: string | null) =>
     id ? ((await plan.context.node(id))?.text ?? id) : "置かれている場所";
@@ -1157,7 +1158,12 @@ async function receiptPreview(plan: {
           action,
           ...(await Promise.all(
             (
-              await stateEffects(plan.context, plan.changes, plan.recipients)
+              await stateEffects(
+                plan.context,
+                plan.changes,
+                plan.recipients,
+                plan.outcome,
+              )
             ).map(async (effect) =>
               stateEffectText(effect, await name(effect.actorId)),
             ),
@@ -6630,6 +6636,7 @@ export class BotPlay {
                   this.store.context(graph),
                   receipt.changes,
                   session.data.members.map((m) => m.actorId),
+                  plan.outcome,
                 );
                 return stateChanges.length ? { stateChanges } : {};
               })()),
@@ -23966,6 +23973,7 @@ ${input.text}`
                       this.store.context(w.id),
                       receipt.changes,
                       session.data.members.map((m) => m.actorId),
+                      plan.outcome,
                     );
                     return stateChanges.length ? { stateChanges } : {};
                   })()),

@@ -392,6 +392,7 @@ export function PlayCommandEditor({
             <p aria-live="polite">
               {price.expectedSp ? "最大 " : ""}
               {price.expectedSp} SP。{chargeConditions[price.chargeWhen]}
+              {price.stateDuration?.message}
             </p>
           )}
           <div className="flex flex-wrap gap-3">
