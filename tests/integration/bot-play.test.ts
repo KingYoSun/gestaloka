@@ -45329,3 +45329,21 @@ test.each([false, true])(
     );
   },
 );
+
+test("人物を指定した期限処理は、その人物がいるセッションだけを進める", async () => {
+  const f = await fixture();
+  // 保留中のセッションは、期限に関係なく期限処理の対象になる。
+  await isolated.databases.postgres.query(
+    `UPDATE bot_session SET data=data||'{"parked":true}' WHERE world_id=$1`,
+    [f.world],
+  );
+  const advance = vi.spyOn(access.botPlay, "advance");
+  try {
+    await access.botPlay.expire(f.world, randomUUID());
+    expect(advance).not.toHaveBeenCalled();
+    await access.botPlay.expire(f.world, f.actors[0]);
+    expect(advance).toHaveBeenCalledTimes(1);
+  } finally {
+    advance.mockRestore();
+  }
+});
