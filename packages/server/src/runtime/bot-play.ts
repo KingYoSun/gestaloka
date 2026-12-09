@@ -1013,6 +1013,7 @@ type Decided = {
 };
 // 「決める」段階が、どの申請のために出目を振っているか。
 const decidingRequest = new AsyncLocalStorage<string>();
+const npcJudgmentTiming = new AsyncLocalStorage<(stage: string) => void>();
 type PendingCreationRequest = {
   id: string;
   prepared_turn: string;
@@ -3305,13 +3306,33 @@ export class BotPlay {
     command: z.infer<typeof PlayerPlayCommand>,
     choice: NpcChoice,
   ) {
-    const result = await this.submit(
-      npc.world_id,
-      npc.actor_id,
-      command,
-      npc.user_id,
-      choice,
-    );
+    const submit = () =>
+      this.submit(npc.world_id, npc.actor_id, command, npc.user_id, choice);
+    let result: Awaited<ReturnType<typeof submit>>;
+    if (command.command === "apply" || command.command === "observe") {
+      const started = performance.now();
+      let previous = started;
+      let reported = false;
+      const stages: Record<string, number> = {};
+      result = await npcJudgmentTiming.run((stage) => {
+        if (reported) return;
+        const now = performance.now();
+        stages[stage] = (stages[stage] ?? 0) + Math.round(now - previous);
+        previous = now;
+        if (stage !== "prepareMaterialRanking") return;
+        reported = true;
+        const elapsedMs = Math.round(now - started);
+        if (elapsedMs >= 1000)
+          console.info(
+            JSON.stringify({
+              event: "npc-judgment-preparation",
+              command: command.command,
+              elapsedMs,
+              stages,
+            }),
+          );
+      }, submit);
+    } else result = await submit();
     await this.npcWork.recover(
       choice.orchestration!,
       command.requestId,
@@ -12638,6 +12659,7 @@ ${input.text}`
       recordAction?: boolean;
     } = {},
   ) {
+    npcJudgmentTiming.getStore()?.("buildChangePlan");
     if (recoverable)
       await this.pool.query(
         "UPDATE bot_request SET skill_request=true WHERE id=$1 AND skill_request=false",
@@ -13238,6 +13260,7 @@ ${input.text}`
               ).flat(),
             }
           : undefined;
+      npcJudgmentTiming.getStore()?.("prepareCreationMaterials");
       const nodes = ending
         ? [
             {
@@ -13324,6 +13347,7 @@ ${input.text}`
           : proposal;
       };
       const filtered = new Set<number>();
+      npcJudgmentTiming.getStore()?.("readCurrentFacts");
       const packets =
         judgment || exploreFrom
           ? await this.#selectJudgment<(typeof nodes)[number]>(
@@ -15045,6 +15069,7 @@ ${input.text}`
       onFiltered?: (index: number) => void;
     },
   ) {
+    npcJudgmentTiming.getStore()?.("enterExperienceSearch");
     const model = this.construction.agent.model;
     const {
       provider,
@@ -15095,19 +15120,20 @@ ${input.text}`
       ...(model.decision
         ? { threshold: model.decision.materialThreshold }
         : {}),
-      decide: async (state, questions, batch) =>
-        decideMaterials
-          ? model.decide(
-              derivedId(
-                `${requestId}:judgment-materials:${batch}:${createHash("sha256")
-                  .update(canonical([state, questions]))
-                  .digest("hex")}`,
-              ),
-              "world-judgment-materials",
-              state,
-              questions,
-            )
-          : undefined,
+      decide: async (state, questions, batch) => {
+        if (!decideMaterials) return undefined;
+        npcJudgmentTiming.getStore()?.("prepareMaterialRanking");
+        return model.decide(
+          derivedId(
+            `${requestId}:judgment-materials:${batch}:${createHash("sha256")
+              .update(canonical([state, questions]))
+              .digest("hex")}`,
+          ),
+          "world-judgment-materials",
+          state,
+          questions,
+        );
+      },
     };
     const through = this.now().getTime();
     const matches = await Promise.all(
@@ -15173,6 +15199,7 @@ ${input.text}`
         },
       ),
     );
+    npcJudgmentTiming.getStore()?.("searchRecordedExperiences");
     const semantic = await context.supplementalExperiences(
       frame.actor,
       through,
@@ -15181,6 +15208,7 @@ ${input.text}`
         text + "\n" + JSON.stringify(effect ?? ""),
       ]),
     );
+    npcJudgmentTiming.getStore()?.("searchSemanticExperiences");
     const ranks = new Map(frame.ranks);
     const evidence = matches.map((rows, index) => {
       const unique = new Map(
@@ -15251,6 +15279,7 @@ ${input.text}`
           : [];
       }),
     );
+    npcJudgmentTiming.getStore()?.("assembleExperienceRecords");
     const selected = (await ExecutionBudget.withCallReserve(
       requests.length,
       () =>
@@ -21228,6 +21257,7 @@ ${input.text}`
       "INSERT INTO bot_request(id,actor_id,world_id,hash,user_id,command,skill_request) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
       [input.requestId, actor, world, hash, user, input.command, skillRequest],
     );
+    npcJudgmentTiming.getStore()?.("registerRequest");
     const saved = (
       await this.pool.query<{
         actor_id: string;
@@ -21293,6 +21323,7 @@ ${input.text}`
     )
       reject("NPC_CONTROLLER_CHANGED", "NPCの操作担当が変わりました");
     const execute = async (owner?: string) => {
+      npcJudgmentTiming.getStore()?.("claimAdjudication");
       const run = () =>
         this.#executeCommand(
           world,
@@ -21346,6 +21377,7 @@ ${input.text}`
       (input.command === "observe" && input.query.kind === "seek");
     const owner = randomUUID(),
       key = [world, actor, owner];
+    npcJudgmentTiming.getStore()?.("checkRequestAndAssignment");
     for (;;) {
       if (active) {
         if (active.request_id !== input.requestId || drawCommand)
@@ -21486,7 +21518,9 @@ ${input.text}`
           : null;
       if (!turnKey) rejectRegularTurn(prepared?.data, actor);
       // 受付。手番へ結び付け、実行中の申請として登録する。手番終了の処理と順序をそろえる。
+      npcJudgmentTiming.getStore()?.("checkTurn");
       await this.#withWorldReadLock(world, async (db) => {
+        npcJudgmentTiming.getStore()?.("acquireWorldReadLock");
         const bound = await db.query(
           `UPDATE bot_request SET prepared_turn=$2 WHERE id=$1
            AND (prepared_turn IS NULL OR prepared_turn=$2)`,
@@ -21505,6 +21539,7 @@ ${input.text}`
           [input.requestId],
         );
       });
+      npcJudgmentTiming.getStore()?.("bindRequestToTurn");
     }
     // Semantic work precedes all session locks; its graph dependencies are validated at commit.
     const voice = input.command === "say" && input.mode !== "nonverbal";
@@ -21560,6 +21595,7 @@ ${input.text}`
             this.pool,
             input.requestId,
             async () => {
+              npcJudgmentTiming.getStore()?.("loadPlanningState");
               if (input.command === "blueprint-start")
                 blueprintDecision = await this.#judgeBlueprint(
                   world,
