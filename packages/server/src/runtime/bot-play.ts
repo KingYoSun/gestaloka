@@ -64,6 +64,7 @@ import { attributeConversationAction } from "./npc-task-attribution.js";
 import { recallNpcMemory } from "./npc-memory-search.js";
 import type pg from "pg";
 import { traceWorldCommand, worldLockPhase } from "./world-lock-trace.js";
+import { stage } from "./request-stages.js";
 import {
   acquireWorldLock,
   stealthPool,
@@ -8892,41 +8893,41 @@ export class BotPlay {
     const session = await this.current(world, actor);
     const context = this.store.context((await this.world(world)).id);
     const [placeId] = await this.#places(context, actor);
-    const { own, people } = await this.#profiles(
-      world,
-      context,
-      actor,
-      session,
-      characters,
-      placeId,
+    const { own, people } = await stage("screen.profiles", () =>
+      this.#profiles(world, context, actor, session, characters, placeId),
     );
     const [belongings, here, past, applications, offers, trades] =
       await Promise.all([
-        this.#ownBelongings(world, context, actor),
-        this.#here(context, actor),
-        this.pool
-          .query<{ sceneId: string; startedAt: Date }>(
-            `SELECT id AS "sceneId",created_at AS "startedAt" FROM bot_scene
+        stage("screen.belongings", () =>
+          this.#ownBelongings(world, context, actor),
+        ),
+        stage("screen.here", () => this.#here(context, actor)),
+        stage("screen.past", () =>
+          this.pool
+            .query<{ sceneId: string; startedAt: Date }>(
+              `SELECT id AS "sceneId",created_at AS "startedAt" FROM bot_scene
          WHERE world_id=$1 AND actor_id=$2 AND closed
          UNION ALL
          SELECT s.id,w.created_at FROM world_scene_session s JOIN world_scene w ON w.id=s.id
          WHERE s.world_id=$1 AND s.actor_id=$2 AND s.closed
            AND NOT EXISTS(SELECT 1 FROM bot_scene p WHERE p.id=s.id AND p.actor_id=s.actor_id)
          ORDER BY "startedAt" DESC,"sceneId" DESC`,
-            [world, actor],
-          )
-          .then(({ rows }) => rows),
-        this.applications.list(this.pool, world, context, actor),
-        this.applications.offers(this.pool, world, context, actor),
-        this.#trades(context, session, actor),
+              [world, actor],
+            )
+            .then(({ rows }) => rows),
+        ),
+        stage("screen.applications", () =>
+          this.applications.list(this.pool, world, context, actor),
+        ),
+        stage("screen.offers", () =>
+          this.applications.offers(this.pool, world, context, actor),
+        ),
+        stage("screen.trades", () => this.#trades(context, session, actor)),
       ]);
-    const material = await playerMaterial(
-      context,
-      belongings,
-      context.dependencies,
-      actor,
+    const material = await stage("screen.material", () =>
+      playerMaterial(context, belongings, context.dependencies, actor),
     );
-    await context.validate();
+    await stage("screen.validate", () => context.validate());
     return {
       own,
       people,

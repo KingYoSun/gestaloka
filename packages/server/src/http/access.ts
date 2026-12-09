@@ -3,6 +3,7 @@ export { AccessError } from "./access-error.js";
 import { AccessError } from "./access-error.js";
 import { npcReport } from "../runtime/npc-mode.js";
 import { BotPlay } from "../runtime/bot-play.js";
+import { requestStages, stage } from "../runtime/request-stages.js";
 import {
   playDiceMessages,
   unrolledReasons,
@@ -919,32 +920,38 @@ export class WorldAccess {
     after?: string,
     before?: string,
   ) {
-    const status = await this.botPlay.status(id, viewerId, this.pool, screen);
-    const history = await this.botPlay.history(
-      id,
-      viewerId,
-      sceneId,
-      this.pool,
-      after,
-      screen,
-      undefined,
-      screen && after === undefined ? { before } : undefined,
+    const status = await stage("status", () =>
+      this.botPlay.status(id, viewerId, this.pool, screen),
     );
-    await this.#explainDice(
-      id,
-      viewerId,
-      [
-        ...diceEntries(history.entries),
-        ...diceEntries(history.result?.entries),
-      ],
-      subject,
+    const history = await stage("history", () =>
+      this.botPlay.history(
+        id,
+        viewerId,
+        sceneId,
+        this.pool,
+        after,
+        screen,
+        undefined,
+        screen && after === undefined ? { before } : undefined,
+      ),
+    );
+    await stage("dice", () =>
+      this.#explainDice(
+        id,
+        viewerId,
+        [
+          ...diceEntries(history.entries),
+          ...diceEntries(history.result?.entries),
+        ],
+        subject,
+      ),
     );
     const result = {
       viewerId,
       ...status,
-      dailySp: await this.botPlay.dailySp(id, viewerId),
+      dailySp: await stage("dailySp", () => this.botPlay.dailySp(id, viewerId)),
       ...history,
-      ...(await this.botPlay.unread(id, viewerId)),
+      ...(await stage("unread", () => this.botPlay.unread(id, viewerId))),
     };
     if (!screen) return this.playCharacters(id, result, connectionId);
     const characters = new Map<
@@ -973,9 +980,9 @@ export class WorldAccess {
       for (const character of status.characters ?? [])
         characters.set(character.actorId, character);
     }
-    const details = await this.botPlay.screen(id, viewerId, [
-      ...characters.keys(),
-    ]);
+    const details = await stage("screen", () =>
+      this.botPlay.screen(id, viewerId, [...characters.keys()]),
+    );
     if (!characters.has(viewerId)) characters.set(viewerId, details.own);
     const { aiControlled } = (
       await this.pool.query<{ aiControlled: boolean }>(
@@ -991,15 +998,17 @@ export class WorldAccess {
         [id, subject, viewerId],
       )
     ).rows[0]!;
-    return this.playCharacters(
-      id,
-      {
-        ...result,
-        aiControlled,
-        characters: [...characters.values()],
-        screen: details,
-      },
-      connectionId,
+    return stage("characters", () =>
+      this.playCharacters(
+        id,
+        {
+          ...result,
+          aiControlled,
+          characters: [...characters.values()],
+          screen: details,
+        },
+        connectionId,
+      ),
     );
   }
   async botStatusView(
@@ -2191,3 +2200,4 @@ export class WorldAccess {
     };
   }
 }
+export { requestStages, stage };
