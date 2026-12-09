@@ -288,12 +288,8 @@ export function Stories({
                 <div>
                   <div className="story-heading">
                     <span className="player-avatar" aria-hidden="true">
-                      {story.hasIcon ? (
-                        <img
-                          src={`/api/stories/${story.id}/images/author`}
-                          alt=""
-                          loading="lazy"
-                        />
+                      {story.icon ? (
+                        <img src={story.icon} alt="" loading="lazy" />
                       ) : (
                         [...story.author][0]
                       )}
@@ -333,10 +329,10 @@ export function Stories({
                     </p>
                   )}
                 </div>
-                {story.hasImage && (
+                {story.image && (
                   <img
                     className="story-cover"
-                    src={`/api/stories/${story.id}/images/cover?v=${story.updatedAt}`}
+                    src={story.image}
                     alt={`${story.title}の添付画像`}
                     loading="lazy"
                   />

@@ -1023,6 +1023,14 @@
                           },
                           "hasIcon": {
                             "type": "boolean"
+                          },
+                          "image": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "icon": {
+                            "nullable": true,
+                            "type": "string"
                           }
                         },
                         "required": [

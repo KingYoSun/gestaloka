@@ -463,42 +463,24 @@ export async function worldRoutes(
         request.query,
       ),
   );
-  app.get(
-    "/api/stories/:id/images/:kind",
-    {
-      schema: {
-        hide: true,
-        params: ResourceId.extend({ kind: z.enum(["cover", "author"]) }),
-      },
-    },
-    async (request, reply) => {
-      const image = await service().stories.thumbnail(
-        await reader(request),
-        request.params.id,
-        request.params.kind,
-      );
-      return reply
-        .type("image/webp")
-        .header("Cache-Control", "private, max-age=300")
-        .send(image);
-    },
-  );
   // ADR-173: 名前は画像の内容のsha256なので、名前を知る人だけが読め、中身は変わらない。
+  // ADR-175: 拡張子を付けてCloudflareの端にも置き、消した画像が端に残るのは1日までにする。
   app.get(
     "/api/images/:key",
     {
       schema: {
         hide: true,
-        params: z.object({ key: z.string().regex(/^[0-9a-f]{64}$/) }),
+        params: z.object({ key: z.string().regex(/^[0-9a-f]{64}\.webp$/) }),
       },
     },
     async (request, reply) => {
-      const image = await images().get(request.params.key);
+      const image = await images().get(request.params.key.slice(0, 64));
       if (!image)
         throw new AccessError(404, "IMAGE_NOT_FOUND", "画像が見つかりません");
       return reply
         .type("image/webp")
         .header("Cache-Control", "public, max-age=31536000, immutable")
+        .header("CDN-Cache-Control", "public, max-age=86400")
         .send(image);
     },
   );

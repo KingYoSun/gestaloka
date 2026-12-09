@@ -546,10 +546,19 @@ test("作品一覧に、投稿者の人物アイコンと画像のある最新�
       { id: plain, hasImage: false, hasIcon: false },
       { id: open, hasImage: true, hasIcon: false },
     ]);
+    // 一覧は読める作品の画像だけを、名前で引く公開の配信の場所として渡す。
+    const served = async (user: string | null, kind: "image" | "icon") => {
+      const item = (await stories.list(user, {})).items.find(
+        (story) => story.id === open,
+      )!;
+      const path = item[kind]!;
+      expect(path).toMatch(/^\/api\/images\/[0-9a-f]{64}\.webp$/);
+      return (await images().get(path.slice(12, 76)))!;
+    };
 
     const cover = async () => {
       const { format, width, height } = await sharp(
-        await stories.thumbnail(null, open, "cover"),
+        await served(null, "image"),
       ).metadata();
       return [format, width, height];
     };
@@ -578,14 +587,10 @@ test("作品一覧に、投稿者の人物アイコンと画像のある最新�
     expect(await flags(null)).toEqual([
       { id: open, hasImage: true, hasIcon: true },
     ]);
-    expect(await stories.thumbnail(null, open, "author")).toEqual(icon);
-    for (const [user, story, kind] of [
-      [null, plain, "author"],
-      [author, plain, "cover"],
-    ] as const)
-      await expect(stories.thumbnail(user, story, kind)).rejects.toMatchObject({
-        code: "STORY_NOT_FOUND",
-      });
+    expect(await served(null, "icon")).toEqual(icon);
+    expect(
+      (await stories.list(author, {})).items.find(({ id }) => id === plain),
+    ).toMatchObject({ image: null, hasImage: false });
   } finally {
     await isolated.close();
   }
