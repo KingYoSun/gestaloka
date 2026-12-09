@@ -17459,6 +17459,16 @@ ${input.text}`
                 `${await named(place)}にある物を消費するには、本人がその場所にいる必要があります。locateで移動してから申請してください`,
               );
             }
+            // 捨てられるのは本人の物だけ。置かれた品は拾ってから捨てる（ADR-180）。
+            if (
+              op.type === "consume" &&
+              op.discard &&
+              !(await owners(id)).includes(actor)
+            )
+              reject(
+                "DISCARD_NOT_HELD",
+                `${await named(id)}は本人の物ではないので、捨てられません。手に持つ品と、今いる自分の保管先の品だけを捨てられます。置かれた品は拾ってから捨ててください`,
+              );
             // 現在地に置かれた品を本人が消費するときは、拾うときと同じく本人か場所の登録者が判断する。
             if (place && (await this.#places(context, actor)).includes(place))
               placed.add(op);
@@ -17487,7 +17497,8 @@ ${input.text}`
         for (const [i, op] of input.command === "update"
           ? plannedOps.entries()
           : []) {
-          if (op.type !== "consume") continue;
+          // 捨てる品は使わないので、効果を判定せず、残る品も出さない。
+          if (op.type !== "consume" || op.discard) continue;
           const item = await context.node(op.id);
           const held = await context.holding(op.id);
           const use =
@@ -17527,7 +17538,7 @@ ${input.text}`
           )
             reject(
               "ITEM_NO_EFFECT",
-              `${item.text}には消費できる中身が残っていないので、何も変えませんでした。手放すときは move で今いる場所に置いてください`,
+              `${item.text}には消費できる中身が残っていないので、何も変えませんでした。要らなければ discard: true を付けて捨ててください`,
             );
           if (use) uses.set(op, use);
         }

@@ -44282,6 +44282,83 @@ test("中身だけを消費する品は所持が続いたまま呼称が改ま�
   expect((await self()).belongings.items).toHaveLength(3);
 });
 
+test("捨てる品は効果も残る品も出さずに無くなり、本人の物でない品と離れた保管先の品は捨てられない", async () => {
+  const { f, actor, needId, self, item, endTurn } = await needFixture({
+    turns: 2,
+  });
+  const ctx = () => f.store.context(f.graph);
+  const drink = { satisfies: [needId], restore: { [needId]: 1 } };
+  const empty = await item("空の革袋", 1, {
+    satisfies: [],
+    leaves: "空の革袋",
+  });
+  const bread = await item("干しパン", 3, drink);
+  const placed = await item("干し肉", 1, drink, f.place);
+  const away = await item("古い桶", 1, undefined, f.far);
+  const commitId = randomUUID();
+  await f.store.commit(await f.store.claim(f.graph, commitId), ctx(), {
+    commitId,
+    at: Date.now(),
+    changes: {
+      nodes: [],
+      revisions: [],
+      endEdges: [],
+      edges: [
+        {
+          id: randomUUID(),
+          kind: "has",
+          role: "use",
+          source: actor,
+          target: f.far,
+          period: { from: Date.now() },
+        },
+      ],
+    },
+  });
+  const discard = (id: string, extra: object = {}) =>
+    f.send(0, {
+      command: "update",
+      text: "要らない品を捨てる",
+      operations: [{ type: "consume", id, count: 1, discard: true, ...extra }],
+      dependencies: [],
+    });
+  await endTurn();
+  await endTurn();
+  expect((await self()).needs![0]).toMatchObject({ active: true });
+  // 捨てる品は効果を判定しない。
+  f.calls.mockImplementation(async () => {
+    throw new Error("捨てる品の効果を判定した");
+  });
+  f.calls.mockClear();
+
+  // 中身の無い入れ物も、使わずに捨てられる（ADR-180）。
+  expect((await discard(empty)).items).toEqual([
+    expect.objectContaining({ itemId: empty, consumed: true, remaining: 0 }),
+  ]);
+  expect(await ctx().holding(empty)).toBeUndefined();
+  // 効果のある品を捨てても、本人には何も起きない。
+  const thrown = await discard(bread);
+  expect(thrown.stateChanges ?? []).toEqual([]);
+  expect((await self()).needs![0]).toMatchObject({ active: true });
+  expect(await ctx().node(bread)).toMatchObject({ count: 2 });
+  // 置かれた品は拾ってから捨てる。離れた保管先の品は、出し入れと同じく断る。
+  await expect(discard(placed)).rejects.toMatchObject({
+    code: "DISCARD_NOT_HELD",
+  });
+  expect((await ctx().holding(placed))?.source).toBe(f.place);
+  await expect(discard(away)).rejects.toMatchObject({
+    code: "STORAGE_NOT_HERE",
+  });
+  expect((await ctx().holding(away))?.source).toBe(f.far);
+  // 本人に作用させる指定とは併用できない。
+  expect(() => discard(bread, { onSelf: true })).toThrow(
+    "onSelfとdiscardは併用できません",
+  );
+  expect(await ctx().node(bread)).toMatchObject({ count: 2 });
+  expect(f.calls).not.toHaveBeenCalled();
+  f.calls.mockRestore();
+});
+
 test("材料に使っても残る品は、成立時に呼称が改まり所持が続く", async () => {
   const f = await fixture();
   const actor = f.actors[0]!;
