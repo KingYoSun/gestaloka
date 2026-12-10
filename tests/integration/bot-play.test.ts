@@ -41917,6 +41917,7 @@ test("環境のプリセットを系統へ適用すると、周囲の確認と�
   expect(screen).toMatchObject({ place: "谷の広場", environment: shown });
   expect(await access.botPlay.scenePlace(f.world, actor)).toEqual({
     place: screen.place,
+    placeId: screen.placeId,
     neighbors: screen.neighbors,
     environment: shown,
   });

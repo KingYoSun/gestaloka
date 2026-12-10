@@ -1037,7 +1037,11 @@ test("手動プレイでドロワーと同じ候補から物品を手渡して�
         .getByRole("dialog", { name: "隣接する場所" })
         .getByText("星を観測する丘", { exact: true }),
     ).toBeVisible();
-    await page.keyboard.press("Escape");
+    // Escapeではドロワーごと閉じることがあるので、内側の一覧だけを閉じる。
+    await page
+      .getByRole("dialog", { name: "隣接する場所" })
+      .getByRole("button", { name: "閉じる" })
+      .click();
     // 現在地に付いた状態は、付いた時刻とともに一覧で開け、道の記述は出ない（#1197）。
     await sceneDrawer.getByRole("button", { name: "場所の状態" }).click();
     const placeStates = page.getByRole("dialog", { name: "場所の状態" });
