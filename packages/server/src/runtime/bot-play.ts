@@ -4228,6 +4228,11 @@ export class BotPlay {
             ),
             records: row.order_record,
           }));
+          const [hereId] = await directPlaces(context, actor_id);
+          const here =
+            hereId && hereId !== status.home?.placeId
+              ? await context.node(hereId)
+              : undefined;
           const operations = npcOperations(
             peers,
             !!status.receiving,
@@ -4298,6 +4303,9 @@ export class BotPlay {
               ),
             },
             reach && (reach.length || !peers.length) ? { reach } : undefined,
+            here?.kind === "existence"
+              ? { place: here.text, home: status.home?.name }
+              : undefined,
           );
           const last = recent[0];
           const observedTask =
