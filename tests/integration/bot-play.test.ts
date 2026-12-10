@@ -34948,18 +34948,21 @@ test.each([
 
 test("サーバー担当NPCは自分でホームを設定し、一人になってホームを離れていれば帰ることを選べる", async () => {
   const f = await serverNpcScene();
-  const offered = recordNpcChoices(f, (operations) =>
-    operations.includes("return_home")
-      ? { operation: "return_home", args: {} }
-      : {
-          operation: "world_command",
-          args: { action: { command: "home-set" }, endOnSuccess: true },
-        },
-  );
+  const offered = recordNpcChoices(f, (operations) => ({
+    operation:
+      ["return_home", "set_home"].find((name) => operations.includes(name)) ??
+      "pass_turn",
+    args: {},
+  }));
   await access.botPlay.tickNpcs(f.world);
+  expect(offered[0]).toContain("set_home");
   expect(await access.botPlay.status(f.world, f.npc)).toMatchObject({
     home: { placeId: f.place },
   });
+  // 手番は終わらず、続きの判断ではホームにする操作を示さない。
+  await access.botPlay.tickNpcs(f.world);
+  expect(offered).toHaveLength(2);
+  expect(offered[1]).not.toContain("set_home");
   // 二人で離れた場所へ移ったあと、相手だけがセッションを抜ける。
   await f.move(0, f.far);
   await f.move(1, f.far);

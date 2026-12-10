@@ -364,6 +364,8 @@ export function npcOperations(
   },
   // 同席者がいないか、相手がこの場にいない用件の手番。reach は、この場にいなくても届けられる用件の相手（ADR-154）。
   errand?: { reach: string[] },
+  // 今いる場所がホームと違うとき、その場所と今のホームの名前。
+  settle?: { place: string; home?: string | undefined },
 ) {
   // 伝える・渡す・交換を申し出る相手。同席していない用件の相手にも、後で受け取れる申請として届く。
   const partners = [...new Set([...buyers, ...(errand?.reach ?? [])])];
@@ -1239,6 +1241,14 @@ ${orderStatus(row)}`,
         },
       );
     }
+    // 会話で住むと決まった場所を、本人のホームにする（#1182）。
+    if (settle)
+      add(
+        "set_home",
+        `今いる場所（${settle.place}）を自分のホーム（status.home、今は${settle.home ?? "未登録"}）にする。住み込みや転居、部屋を借りるなどで、これからここで暮らすと決めたときに選ぶ。選んだ後も同じ手番で相手に話せる。泊まる・訪ねる・休む・物を置くだけなら選ばない。この場所を保管先に登録している人がいれば、その人の承認を経てホームが切り替わる。`,
+        z.object({}),
+        () => ({ action: { command: "home-set" }, endOnSuccess: false }),
+      );
     // 同席者がいないか、相手がこの場にいない用件の手番では、手番を渡すだけの選択肢を示さない。
     if (!errand) {
       add(

@@ -355,3 +355,42 @@ test("時間をかける製作は360分まで受け付け、超えると上限�
     "時間指定は360分（6時間）までです\n  → at args.action.waitMinutes",
   );
 });
+
+test("ホームと違う場所にいるときだけ、そこをホームにする操作を選べる", () => {
+  const settle = { place: "食堂の二階", home: "書店" };
+  const operations = (receiving: boolean, place?: typeof settle) =>
+    npcOperations(
+      [randomUUID()],
+      receiving,
+      undefined,
+      undefined,
+      undefined,
+      [],
+      false,
+      [],
+      undefined,
+      [],
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      place,
+    );
+  const offered = operations(false, settle);
+  expect(
+    offered.availableOperations.find((op) => op.name === "set_home")
+      ?.description,
+  ).toContain(
+    "今いる場所（食堂の二階）を自分のホーム（status.home、今は書店）",
+  );
+  expect(offered.read({ operation: "set_home", args: {} })).toEqual({
+    action: { command: "home-set" },
+    endOnSuccess: false,
+  });
+  for (const ops of [operations(false), operations(true, settle)])
+    expect(ops.availableOperations.map((op) => op.name)).not.toContain(
+      "set_home",
+    );
+});
