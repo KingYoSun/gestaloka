@@ -6678,6 +6678,40 @@ test("個別検索を同報せず、成功した8回だけで手番を進め、�
   f.calls.mockRestore();
 });
 
+test("合流と退出のコメントを手番を待たずに同席者へ届け、手番の順は変えない", async () => {
+  const f = await fixture();
+  const [first, second, third] = f.actors as [string, string, string];
+  await f.move(2, f.place);
+  await f.send(1, { command: "contact", targetId: first });
+  await f.send(2, {
+    command: "contact",
+    targetId: first,
+    text: "ねえねえ、何してるの？",
+  });
+  const record = (type: string, comment: string) =>
+    expect.objectContaining({
+      payload: expect.objectContaining({
+        comment,
+        transition: expect.objectContaining({ type, actorId: third }),
+      }),
+    });
+  const joined = await f.status(1);
+  expect(joined.actorId).toBe(first);
+  expect(joined.entries).toContainEqual(
+    record("session-joined", "ねえねえ、何してるの？"),
+  );
+  await f.send(2, { command: "leave", text: "またね" });
+  const left = await f.status(0);
+  expect(left.actorId).toBe(first);
+  expect(left.entries).toContainEqual(record("session-left", "またね"));
+  await f.send(0, { command: "end-turn" });
+  expect((await f.status(0)).actorId).toBe(second);
+  // 移らない接触には、合流のコメントを付けられない。
+  await expect(
+    f.send(1, { command: "contact", targetId: first, text: "もう一度" }),
+  ).rejects.toMatchObject({ code: "CONTACT_COMMENT_UNUSED" });
+});
+
 test("接触の不一致から移動・再申請でき、本人のシーンを保って分離・終了する", async () => {
   const f = await fixture(),
     before = await f.status(2);

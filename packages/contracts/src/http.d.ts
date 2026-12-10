@@ -4657,6 +4657,8 @@ export interface paths {
                         command: "contact";
                         /** Format: uuid */
                         targetId: string;
+                        /** @description 合流先の同席者へ、合流と同時に届けるコメント */
+                        text?: string;
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -4880,6 +4882,8 @@ export interface paths {
                         requestId: string;
                         /** @enum {string} */
                         command: "leave" | "finish";
+                        /** @description 残る同席者へ、退出と同時に届けるコメント */
+                        text?: string;
                     };
                 };
             };
@@ -6072,6 +6076,8 @@ export interface paths {
                         command: "contact";
                         /** Format: uuid */
                         targetId: string;
+                        /** @description 合流先の同席者へ、合流と同時に届けるコメント */
+                        text?: string;
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -6295,6 +6301,8 @@ export interface paths {
                         requestId: string;
                         /** @enum {string} */
                         command: "leave" | "finish";
+                        /** @description 残る同席者へ、退出と同時に届けるコメント */
+                        text?: string;
                     };
                 };
             };

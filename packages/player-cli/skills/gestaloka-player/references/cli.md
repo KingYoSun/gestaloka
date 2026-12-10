@@ -248,13 +248,13 @@ gestaloka draw --target <対象ID> [--text <行動>] [--table-version <公開版
 
 ## contact
 
-同じ具体的な場所にいる相手と合流を申請。返答のactionableとactionMessageで、接触後に本人の操作が必要かを確認。
+同じ具体的な場所にいる相手と合流を申請。--textのコメントは、手番を待たずに合流と同時に合流先の同席者へ届く（相手のセッションへ移るときだけ付けられる）。返答のactionableとactionMessageで、接触後に本人の操作が必要かを確認。
 
 ```text
-gestaloka contact --target <人物ID>
+gestaloka contact --target <人物ID> [--text <コメント> | --file <本文ファイル>]
 ```
 
-実行例 `gestaloka contact --target @12ab34cd`
+実行例 `gestaloka contact --target @12ab34cd --text 'ねえねえ、何してるの？'`
 
 ## say
 
@@ -322,18 +322,18 @@ gestaloka end-turn [--to <人物ID>]
 
 ## leave
 
-今の同席者と別れ、自分のセッションでプレイを続ける。
+今の同席者と別れ、自分のセッションでプレイを続ける。--textのコメントは、手番でなくても退出と同時に残る同席者へ届く。
 
 ```text
-gestaloka leave
+gestaloka leave [--text <コメント> | --file <本文ファイル>]
 ```
 
 ## finish
 
-本人のプレイを終える。compactでは履歴本文を省く。全文は result --scene <ID> で読める。
+本人のプレイを終える。--textのコメントは、手番でなくても退出と同時に残る同席者へ届く。compactでは履歴本文を省く。全文は result --scene <ID> で読める。
 
 ```text
-gestaloka finish [--view compact]
+gestaloka finish [--view compact] [--text <コメント> | --file <本文ファイル>]
 ```
 
 ## play
