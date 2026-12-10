@@ -1423,7 +1423,16 @@ async function run() {
           ...(command === "companion" && ["move", "home"].includes(action!)
             ? { placeId: values.place }
             : {}),
-          ...(["say", "comment", "memo", "explore", "draw"].includes(command) ||
+          ...([
+            "say",
+            "comment",
+            "memo",
+            "explore",
+            "draw",
+            "contact",
+            "leave",
+            "finish",
+          ].includes(command) ||
           command === "observe" ||
           (command === "companion" && action === "request")
             ? {

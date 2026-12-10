@@ -189,9 +189,9 @@ const commands = {
     "本人の通常手番に、現在地・現地に置かれた物品・手持ちの抽選器から一件引く。searchで説明・利用条件・消費SP・代価を確認する。有料の固定表では公開版IDと代価の物品IDを指定する。--quoteで返ったversionIdは--table-versionに使える。固定表の管理手順はdraw.mdを参照。",
   ],
   contact: [
-    "--target <人物ID>",
-    "同じ具体的な場所にいる相手と合流を申請。返答のactionableとactionMessageで、接触後に本人の操作が必要かを確認。",
-    "contact --target @12ab34cd",
+    "--target <人物ID> [--text <コメント> | --file <本文ファイル>]",
+    "同じ具体的な場所にいる相手と合流を申請。--textのコメントは、手番を待たずに合流と同時に合流先の同席者へ届く（相手のセッションへ移るときだけ付けられる）。返答のactionableとactionMessageで、接触後に本人の操作が必要かを確認。",
+    "contact --target @12ab34cd --text 'ねえねえ、何してるの？'",
   ],
   say: [
     "(--text <本文> | --file <本文ファイル>) [--nonverbal] [--npc <呼び名> [--npc-profile <人物像>]]...",
@@ -225,10 +225,13 @@ const commands = {
     "本人の通常手番を終え、同席者に操作結果を共有。別の場所へ移っていれば、その場所の同席者とともに別のセッションに分かれる。--toで同席者を指定すると、次の手番がその人物になり、手番順はその人物の次から続く。間にいた同席者の手番はその周では回らない。指定できるのは同じセッションの本人以外の同席者で、statusのcharactersでinstantがtrueの出現個体は指定できない。",
     "end-turn --to @12ab34cd",
   ],
-  leave: ["", "今の同席者と別れ、自分のセッションでプレイを続ける。"],
+  leave: [
+    "[--text <コメント> | --file <本文ファイル>]",
+    "今の同席者と別れ、自分のセッションでプレイを続ける。--textのコメントは、手番でなくても退出と同時に残る同席者へ届く。",
+  ],
   finish: [
-    "[--view compact]",
-    "本人のプレイを終える。compactでは履歴本文を省く。全文は result --scene <ID> で読める。",
+    "[--view compact] [--text <コメント> | --file <本文ファイル>]",
+    "本人のプレイを終える。--textのコメントは、手番でなくても退出と同時に残る同席者へ届く。compactでは履歴本文を省く。全文は result --scene <ID> で読める。",
   ],
   play: [
     "--file <JSONファイル> [--quote] [--stealth] [--depart-alone-on-timeout]",
