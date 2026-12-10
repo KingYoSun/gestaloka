@@ -17996,8 +17996,14 @@ test("一団の出現時に設定を一度だけ確定し、その手持ちを�
     appeared.exchangeOffers as { id: string; itemId: string }[]
   )[0]!;
   expect(offer).not.toHaveProperty("createsItem");
-  // 対抗で手番が終わり、行商の手番になっている。
+  // 対抗で手番が終わり、行商の手番になっている。応じる一手にだけ、対抗への指示を添える（ADR-183）。
   expect((await f.status(0)).actorId).toBe(group);
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    expect(String(messages[0]!.content)).toContain("対抗行動を取りました");
+    return answer(id, { command: "end-turn" });
+  });
+  await access.botPlay.tickNpcs(f.world);
+  expect(f.calls).toHaveBeenCalledOnce();
   await giveTurn(f, 0);
   f.calls.mockClear();
   const order = {
@@ -18023,6 +18029,7 @@ test("一団の出現時に設定を一度だけ確定し、その手持ちを�
   );
   await f.send(0, { command: "end-turn" });
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    expect(String(messages[0]!.content)).not.toContain("対抗行動を取りました");
     const { npc } = JSON.parse(String(messages[1]!.content));
     expect(npc.states).toContain("家の果物を完売したい。");
     expect(npc.belongings.skills).toMatchObject([
