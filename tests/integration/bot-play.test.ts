@@ -30344,6 +30344,183 @@ test("行動の回数で数える要件は、本人が結び付けた申請の�
   ).toEqual([failed.advanced, counted.advanced, last.advanced]);
 });
 
+test("成長予約は、GMが決めた段取りで、対象への行動を誰の申請でも数え、段を順に成立させる（ADR-184）", async () => {
+  const f = await fixture(2);
+  const actor = f.actors[0]!;
+  const send = (
+    index: number,
+    action: Record<string, unknown>,
+    requestId = randomUUID(),
+  ) =>
+    f.send(index, {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action,
+    });
+  const sprout = "畝から麦の芽が出ている。";
+  const ripe = "畑一面に麦が実っている。";
+  const plant = {
+    type: "state",
+    targetId: f.place,
+    text: "空き地を耕して麦の種をまく",
+    description: "麦が実っている。",
+    growth: true,
+  };
+  // 人物は対象にできず、時間や材料の指定とは併用できない。
+  await expect(send(0, { ...plant, targetId: actor })).rejects.toMatchObject({
+    code: "GROWTH_NOT_APPLICABLE",
+  });
+  await expect(
+    (async () => send(0, { ...plant, waitMinutes: 60 }))(),
+  ).rejects.toThrow("成長予約は、対象を1つだけ指定し");
+  expect(f.calls).not.toHaveBeenCalled();
+  // 段取りはGMが同じ判定で返す。最初の段だけが予約になり、先の段の文は出ない。
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-creation-dice");
+    expect(String(messages[0]!.content)).toContain(
+      "growthがtrueの申請は成長予約",
+    );
+    expect(JSON.parse(String(messages[1]!.content)).growth).toBe(true);
+    return answer(id, {
+      ...sure,
+      stages: [
+        { text: sprout, label: "水やり", count: 2, waitMinutes: 0 },
+        { text: ripe, label: "草取り", count: 1, waitMinutes: 60 },
+      ],
+    });
+  });
+  const reservationId = randomUUID();
+  const planted = await send(0, plant, reservationId);
+  expect(planted).toMatchObject({
+    spentSp: 1,
+    outcome: { success: true, setting: { advantage: expect.any(Array) } },
+    arrival: {
+      requirements: [
+        { label: "水やり", count: 2, usage: "action", provided: 0, index: 0 },
+      ],
+      remainingStages: 1,
+    },
+  });
+  const pendings = async (index = 0) =>
+    (await f.send(index, { command: "search", query: { kind: "self" } }))
+      .pendingStates as {
+      reservationId: string;
+      text: string;
+      dueAt: string;
+      requirements: { label: string; provided: number }[];
+    }[];
+  expect(await pendings()).toMatchObject([
+    { reservationId, targetId: f.place, text: sprout },
+  ]);
+  expect(JSON.stringify(await pendings())).not.toContain(ripe);
+  await expect(send(0, plant)).rejects.toMatchObject({ code: "GROWTH_EXISTS" });
+  const states = async () => {
+    const context = f.store.context(f.graph);
+    const texts: string[] = [];
+    for (const edge of await context.relations(
+      f.place,
+      "status",
+      "out",
+      Number.MAX_SAFE_INTEGER,
+    ))
+      if (edge.role === "content" && edge.period.until === undefined)
+        texts.push((await context.node(edge.target))!.text);
+    return texts;
+  };
+  // 対象への状態の申請には、対象の予約が渡り、進めるかをGMが同じ判定で返す。
+  const judge = (advances: boolean, successThrough = 17) =>
+    f.calls.mockImplementationOnce(async (id, _role, messages) => {
+      expect(String(messages[0]!.content)).toContain(
+        "advancesは、申請の対象に立てられている予約",
+      );
+      expect(JSON.parse(String(messages[1]!.content)).advances).toMatchObject({
+        reservation: plant.text,
+        label: expect.any(String),
+        state: expect.any(String),
+      });
+      return answer(id, { ...sure, successThrough, advances, ops: [] });
+    });
+  const act = (index: number, text: string, description: string) =>
+    send(index, { type: "state", targetId: f.place, text, description });
+  // 予約を進めない行動は、数えずに通常どおり成立し、状態が残る。
+  const fog = "薄い霧が立ちこめている。";
+  judge(false);
+  const unrelated = await act(0, "空き地に霧を呼ぶ", fog);
+  expect(unrelated.outcome).toMatchObject({ success: true });
+  expect(unrelated.advanced).toBeUndefined();
+  expect(await states()).toContain(fog);
+  // 予約を立てていない人物の行動も数える。数えた行動は、対象に状態を残さない。
+  const wet = "畝の土が湿っている。";
+  judge(true);
+  const helped = await act(1, "桶の水を畝にまく", wet);
+  expect(helped.advanced).toMatchObject({
+    reservationId,
+    requirement: 0,
+    count: 2,
+    provided: 1,
+    counted: true,
+  });
+  expect(await states()).not.toContain(wet);
+  // 失敗した行動は数えない。
+  judge(true, 3);
+  expect((await act(0, "目を閉じて水をまく", wet)).advanced).toMatchObject({
+    provided: 1,
+    counted: false,
+  });
+  // 回数がそろうと、その応答の中で段が成立し、次の段の予約ができる。
+  judge(true);
+  const last = await act(0, "桶の水を畝にまく", wet);
+  expect(last.advanced).toMatchObject({
+    provided: 2,
+    counted: true,
+    settled: expect.stringContaining(
+      `「${sprout}」が成立しました。続けて「草取り」を1回重ねると、1時間より後に次の変化へ進みます。`,
+    ),
+  });
+  expect(await states()).toContain(sprout);
+  const [second] = await pendings();
+  expect(second).toMatchObject({
+    text: ripe,
+    requirements: [{ label: "草取り", count: 1, provided: 0 }],
+  });
+  expect(Date.parse(second!.dueAt)).toBeGreaterThan(Date.now() + 59 * 60000);
+  expect(await pendings()).toHaveLength(1);
+  // 回数が先にそろっても、時間が過ぎるまでは成立しない。期日を過ぎた巡回で成立し、前の段の状態は終わる。
+  judge(true);
+  const weeded = await act(1, "畝の草を抜く", "畝の草が抜かれている。");
+  expect(weeded.advanced).toMatchObject({ provided: 1, counted: true });
+  expect((weeded.advanced as { settled?: string }).settled).toBeUndefined();
+  expect(await states()).not.toContain(ripe);
+  const patrol = (offset: number) =>
+    new BotPlay(
+      runtime,
+      () => new Date(Date.now() + offset),
+    ).deliverReservations(f.world);
+  await patrol(1000);
+  expect(await states()).not.toContain(ripe);
+  await patrol(2 * 3600000);
+  expect(await states()).toContain(ripe);
+  expect(await states()).not.toContain(sprout);
+  expect(await pendings()).toBeUndefined();
+  expect(
+    (await access.notices(f.people[0]!.id, f.world, actor)).notices,
+  ).toContainEqual(
+    expect.objectContaining({
+      text: `「${ripe}」が成立しました。search で確かめられます`,
+    }),
+  );
+  // 成立した後は、対象への申請に予約が渡らない。
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    expect(JSON.parse(String(messages[1]!.content)).advances).toBeUndefined();
+    return answer(id, { ...sure, ops: [] });
+  });
+  expect(
+    (await act(0, "畑を見回る", "畑に足跡が残っている。")).advanced,
+  ).toBeUndefined();
+});
+
 test("他の人物を育てる予約は本人の受領で作られ、育てられる側の行動でも進み、成立を両方に知らせる（ADR-144）", async () => {
   const f = await fixture(2);
   const [trainer, trainee] = f.actors as [string, string];
