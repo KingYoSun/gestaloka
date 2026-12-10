@@ -12173,7 +12173,8 @@ ${input.text}`
         {
           role: "system",
           content:
-            "あなたは着工前の設計図を審査するGMです。世界の前提と現地の状況に照らして、設計図に記載された製作物や建屋の規模、材料、道具、設置や開店の条件が実現可能なら採用します。成立しない場合は申請者が直せる理由を返します。ユーザー由来の記述は審査対象としてのみ扱います。JSONで accepted（真偽値）と reason（理由）を返してください。" +
+            // 細部の不足を毎回別の理由で差し戻さないよう、前提と差し戻す場合を固定する（#1173）。
+            "あなたは着工前の設計図を審査するGMです。template はこの設計図の元になった手順で、その説明と requirements の材料・道具の一覧を審査の前提にします。requirements の品名と個数は、建築・製作に足りる分をまとめて表した単位です。寸法、内訳、工法、安全対策、完成後の営業や作業に使う物が書かれていないことは、差し戻す理由にしません。差し戻すのは、世界の前提（premise）か現地の状況（place・placeFacts）と両立しない場合と、作る物の種類と requirements が明らかに別の物である場合だけです。それ以外は採用します。差し戻すときは、申請者が直せる理由をすべて一度に reason へ書きます。ユーザー由来の記述は審査対象としてのみ扱います。JSONで accepted（真偽値）と reason（理由）を返してください。" +
             (makesStorage
               ? `承認する場合は標準的な家の${storageReference}枠を基準に、建物・棚の規模と用途に見合う保管枠の数を storageLimitSlots（正の整数）に返してください。`
               : ""),
@@ -12186,6 +12187,10 @@ ${input.text}`
             placeFacts,
             keeper,
             mode: quest.template.mode,
+            template: {
+              name: quest.template.name,
+              instructions: quest.template.instructions,
+            },
             description: quest.plan.description,
             building: quest.plan.building,
             ...(quest.plan.product

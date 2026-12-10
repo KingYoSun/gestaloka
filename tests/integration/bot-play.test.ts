@@ -25736,6 +25736,11 @@ test("製作の完成品に同じ固定表を付け、完成品の名前を固�
     const { quest } = (await proposed) as { quest: { id: string } };
     f.calls.mockImplementationOnce(async (id, role, messages) => {
       expect(role).toBe("world-blueprint");
+      // テンプレートの説明は審査の前提としてGMへ渡る（#1173）。
+      expect(JSON.parse(String(messages[1]!.content)).template).toEqual({
+        name: "布の製作",
+        instructions: "布から包みを作る",
+      });
       if (product.labelSourceId)
         expect(
           JSON.parse(String(messages[1]!.content)).product.candidates,
