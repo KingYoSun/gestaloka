@@ -8593,12 +8593,12 @@ export class BotPlay {
     ).rows[0];
     const r = session.data.receiving;
     const characters = await this.#characters(session, db);
-    const following = await this.companions.following(db, world, [actor]);
+    const following = await this.#followers(db, world, [actor]);
     const departureFollowers: NonNullable<SessionStatus["departureFollowers"]> =
       [];
     if (following.length) {
       const origin = await directPlaces(context, actor);
-      for (const { npc_id: targetId } of following) {
+      for (const { follower: targetId } of following) {
         if (
           !(await directPlaces(context, targetId)).some((id) =>
             origin.includes(id),
@@ -19494,6 +19494,27 @@ ${input.text}`
     );
   }
 
+  #presence() {
+    const at = this.now().getTime();
+    return {
+      online: new Date(at - waitLeaseMs),
+      reachable: new Date(at - contactLeaseMs),
+    };
+  }
+  // 移動に付いてくる人物。NPCの同行（ADR-076）とチームの追従（ADR-183）を同じ形で返す。
+  async #followers(db: Db, world: string, leaders: string[]) {
+    return [
+      ...(await this.companions.following(db, world, leaders)).map((c) => ({
+        follower: c.npc_id,
+        leader: c.actor_id,
+        player: false,
+      })),
+      ...(await this.teams.followers(db, world, leaders, this.#presence())).map(
+        (c) => ({ ...c, player: true }),
+      ),
+    ];
+  }
+
   async #commitMoves(
     db: Db,
     world: string,
@@ -19521,6 +19542,9 @@ ${input.text}`
   ) {
     let scope = plan.directScope;
     const fees = [...(plan.baseFees ?? [])];
+    // 追従したプレイヤーと、追従できずに残ったプレイヤー（ADR-183）。
+    const followed: { follower: string; leader: string; reason?: string }[] =
+      [];
     if (ops.length) {
       const prior = await this.store.receipt(graph, request);
       if (prior) return prior;
@@ -19534,64 +19558,76 @@ ${input.text}`
         ...moves.values(),
       ]);
       const follows: Locate[] = [];
-      for (const c of await this.companions.following(db, world, [
-        ...moves.keys(),
-      ])) {
-        const move = moves.get(c.actor_id);
-        if (
-          !move ||
-          moves.has(c.npc_id) ||
-          staying.includes(c.npc_id) ||
-          destinationOf(move) === c.npc_id
-        )
-          continue;
-        const origin = await directPlaces(plan.context, c.actor_id);
-        if (
-          !(await directPlaces(plan.context, c.npc_id)).some((p) =>
-            origin.includes(p),
+      // 追従者を追従している人物も、同じ確定で移す。同じ人物は一度だけ移す。
+      for (let leaders = [...moves.keys()]; leaders.length;) {
+        const pairs = await this.#followers(db, world, leaders);
+        leaders = [];
+        for (const c of pairs) {
+          const move = moves.get(c.leader);
+          if (
+            !move ||
+            moves.has(c.follower) ||
+            staying.includes(c.follower) ||
+            destinationOf(move) === c.follower
           )
-        )
-          continue;
-        const next = { ...move, subjectId: c.npc_id };
-        if (
-          await plan.context.commandRestriction(
-            c.npc_id,
-            "move",
-            this.now().getTime(),
-          )
-        )
-          continue;
-        await plan.context.assertMovable(c.npc_id);
-        let location;
-        try {
-          location = await checkLocation(
-            db,
-            world,
-            plan.context,
-            c.actor_id,
-            next,
-          );
-        } catch (error) {
-          // 拠点の条件を満たせない同行者は追従せず、その場に残る（ADR-143）。
-          if (error instanceof AccessError && error.code.startsWith("BASE_"))
             continue;
-          throw error;
-        }
-        const { travel } = location;
-        // 損傷で動けない乗り物は追従せず、その場に残る。
-        if (
-          travel &&
-          !(
-            await this.#vehicleMovable(
-              plan.context,
-              travel.vehicleId,
-              c.actor_id,
+          const origin = await directPlaces(plan.context, c.leader);
+          if (
+            !(await directPlaces(plan.context, c.follower)).some((p) =>
+              origin.includes(p),
             )
-          ).movable
-        )
-          continue;
-        follows.push(next);
-        fees.push(...(location.fees ?? []));
+          )
+            continue;
+          const next = { ...move, subjectId: c.follower };
+          let reason: string | undefined;
+          let location;
+          if (
+            await plan.context.commandRestriction(
+              c.follower,
+              "move",
+              this.now().getTime(),
+            )
+          )
+            reason = "移動を制限されている";
+          else {
+            await plan.context.assertMovable(c.follower);
+            try {
+              location = await checkLocation(
+                db,
+                world,
+                plan.context,
+                c.leader,
+                next,
+              );
+            } catch (error) {
+              // 拠点の条件を満たせない同行者は追従せず、その場に残る（ADR-143）。
+              if (
+                !(error instanceof AccessError) ||
+                !error.code.startsWith("BASE_")
+              )
+                throw error;
+              reason = error.message;
+            }
+            // 損傷で動けない乗り物は追従せず、その場に残る。
+            if (
+              location?.travel &&
+              !(
+                await this.#vehicleMovable(
+                  plan.context,
+                  location.travel.vehicleId,
+                  c.leader,
+                )
+              ).movable
+            )
+              reason = "乗り物が動けない";
+          }
+          if (c.player) followed.push({ ...c, ...(reason && { reason }) });
+          if (reason || !location) continue;
+          moves.set(c.follower, next);
+          leaders.push(c.follower);
+          follows.push(next);
+          fees.push(...(location.fees ?? []));
+        }
       }
       plan.at = await this.#append(
         plan.context,
@@ -19632,6 +19668,21 @@ ${input.text}`
       scope = directChangeScope(changes);
     }
     const receipt = await this.#commit(graph, request, plan, scope, fixed);
+    const name = async (id: string) =>
+      (await plan.context.node(id))?.text ?? "人物";
+    for (const { follower, leader, reason } of followed) {
+      const text = reason
+        ? `${await name(follower)}は${await name(leader)}の移動に追従できず、その場に残りました（理由: ${reason}）`
+        : `${await name(leader)}の移動に追従して、同じ行き先へ移りました`;
+      for (const to of reason ? [follower, leader] : [follower])
+        await this.tools.playerNotice(
+          db,
+          world,
+          to,
+          derivedId(`${request}:follow:${follower}:${to}`),
+          text,
+        );
+    }
     for (const notice of await feeNotices(plan.context, request, fees))
       await this.tools.playerNotice(
         db,
@@ -22449,17 +22500,17 @@ ${input.text}`
       }
       if (isTeamCommand(input)) {
         const context = this.store.context(w.id);
-        const [place = null] =
-          input.command === "team-invite" || input.command === "team-join"
-            ? await this.#places(context, actor)
-            : [];
+        const placeOf = async (id: string) =>
+          (await this.#places(context, id, db))[0] ?? null;
         const team = await this.teams.command(
           db,
           world,
           context,
           actor,
           input,
-          place,
+          await placeOf(actor),
+          placeOf,
+          this.#presence(),
         );
         const arrival =
           input.command === "team-join"

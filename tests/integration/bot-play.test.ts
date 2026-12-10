@@ -19712,6 +19712,128 @@ test("同じ地点でチームが別々のセッションにいたら先着側�
   expect((await f.status(1)).sessionId).toBe(first.sessionId);
 });
 
+test("チームの仲間を追従にすると相手の移動に受領なしで移り、集合状況を一覧で読める", async () => {
+  const f = await fixture();
+  const db = isolated.databases.postgres;
+  const [leader, follower, chained] = f.actors as [string, string, string];
+  const at = async (id: string) =>
+    (await directPlaces(f.store.context(f.graph), id))[0];
+  const move = (to: string) =>
+    f.send(0, {
+      command: "update",
+      text: "仲間を連れて移る",
+      dependencies: [],
+      operations: [
+        { type: "locate", subjectId: leader, text: "移る", aboutIds: [to] },
+      ],
+    });
+  for (const i of f.people.keys())
+    await access.waiting(
+      f.people[i]!.id,
+      f.world,
+      f.actors[i],
+      undefined,
+      true,
+    );
+  // 手番を先頭の人物へ戻す。
+  const toLeader = async () => {
+    for (let holder; (holder = (await f.status(0)).actorId) !== leader;)
+      await f.send(f.actors.indexOf(holder as (typeof f.actors)[number]), {
+        command: "end-turn",
+      });
+  };
+  const teamId = randomUUID();
+  await f.send(0, {
+    command: "team-invite",
+    targetId: follower,
+    requestId: teamId,
+  });
+  await expect(
+    f.send(1, { command: "team-follow", targetId: leader }),
+  ).rejects.toMatchObject({ code: "TEAM_FOLLOW_TARGET" });
+  await f.send(1, { command: "team-join", teamId });
+  await f.send(0, { command: "team-invite", targetId: chained });
+  expect((await f.send(1, { command: "team-status" })).team).toMatchObject({
+    pendingInvites: [{ actorId: chained, inviter: { actorId: leader } }],
+  });
+  await f.send(2, { command: "team-join", teamId });
+  await expect(
+    f.send(1, { command: "team-follow", targetId: follower }),
+  ).rejects.toMatchObject({ code: "TEAM_FOLLOW_TARGET" });
+  await f.send(1, { command: "team-follow", targetId: leader });
+  await f.send(2, { command: "team-follow", targetId: follower });
+  const roll = await f.send(0, { command: "team-status" });
+  expect(roll.team).toMatchObject({
+    pendingInvites: [],
+    members: [
+      { actorId: leader, samePlace: true, sameSession: true },
+      {
+        actorId: follower,
+        samePlace: true,
+        sameSession: true,
+        followingId: leader,
+      },
+      {
+        actorId: chained,
+        samePlace: false,
+        sameSession: false,
+        followingId: follower,
+      },
+    ],
+  });
+  expect(
+    (roll.team as { members: { presence: string }[] }).members.every((m) =>
+      ["online", "away"].includes(m.presence),
+    ),
+  ).toBe(true);
+  // 別の場所にいる追従者は移らない。
+  await toLeader();
+  await move(f.far);
+  expect(await at(follower)).toBe(f.far);
+  expect((await f.status(1)).sessionId).toBe((await f.status(0)).sessionId);
+  const { rows: notices } = await db.query(
+    "SELECT text FROM player_notice WHERE world_id=$1 AND actor_id=$2",
+    [f.world, follower],
+  );
+  expect(notices.map((n) => n.text).join()).toContain("追従して");
+  // 追従者を追従している仲間も同じ確定で移る。
+  await toLeader();
+  await move(f.place);
+  expect([await at(follower), await at(chained)]).toEqual([f.place, f.place]);
+  // 切断した追従者と、追従をやめた人は移らない。
+  await access.waiting(f.people[2]!.id, f.world, chained, undefined, false);
+  await toLeader();
+  await move(f.far);
+  expect([await at(follower), await at(chained)]).toEqual([f.far, f.place]);
+  await f.send(1, { command: "team-stay" });
+  await toLeader();
+  await move(f.place);
+  expect(await at(follower)).toBe(f.far);
+  // 追従先がチームを抜けると、その人への追従も終わる。
+  await f.send(1, { command: "team-follow", targetId: leader });
+  await f.send(0, { command: "team-leave" });
+  expect(
+    (
+      await db.query(
+        "SELECT follows FROM bot_team_member WHERE world_id=$1 AND actor_id=$2",
+        [f.world, follower],
+      )
+    ).rows[0].follows,
+  ).toBeNull();
+  // 未回答の招待とメンバーを合わせて20人に達したら招待を断る。
+  for (let i = 0; i < 18; i++)
+    await db.query("INSERT INTO bot_team_invite VALUES($1,$2,$3,$4)", [
+      f.world,
+      randomUUID(),
+      teamId,
+      follower,
+    ]);
+  await expect(
+    f.send(1, { command: "team-invite", targetId: leader }),
+  ).rejects.toMatchObject({ code: "TEAM_FULL" });
+  expect(f.calls).not.toHaveBeenCalled();
+});
+
 test("CLIは招待を受けた本人が短縮IDでチームに加入し、離脱できる", async () => {
   const f = await fixture();
   const app = await createApp(
