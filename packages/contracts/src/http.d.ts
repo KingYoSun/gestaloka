@@ -4114,7 +4114,7 @@ export interface paths {
                             /** @description waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
                             premises?: string[];
                             /**
-                             * @description 成長予約（ADR-184）。物か場所を1つ対象にし、textに始める行為、descriptionに育った先の望みを書く。段取り（2〜4段の状態の文、重ねる行動の呼び名と回数、かかる時間）はGMが決める。対象への状態の申請が成功すると、誰の申請でも1回と数え、そろうと次の段へ進む。waitMinutes・when・requirements・premises・stateId・profile・minutes・付着・乗り物とは一緒に指定できない。一つの対象に1件まで
+                             * @description 成長予約（ADR-185）。物か場所を1つ対象にし、textに始める行為、descriptionに育った先の望みを書く。段取り（2〜4段の状態の文、重ねる行動の呼び名と回数、かかる時間）はGMが決める。対象への状態の申請が成功すると、誰の申請でも1回と数え、そろうと次の段へ進む。waitMinutes・when・requirements・premises・stateId・profile・minutes・付着・乗り物とは一緒に指定できない。一つの対象に1件まで
                              * @enum {boolean}
                              */
                             growth?: true;
@@ -5529,7 +5529,7 @@ export interface paths {
                             /** @description waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
                             premises?: string[];
                             /**
-                             * @description 成長予約（ADR-184）。物か場所を1つ対象にし、textに始める行為、descriptionに育った先の望みを書く。段取り（2〜4段の状態の文、重ねる行動の呼び名と回数、かかる時間）はGMが決める。対象への状態の申請が成功すると、誰の申請でも1回と数え、そろうと次の段へ進む。waitMinutes・when・requirements・premises・stateId・profile・minutes・付着・乗り物とは一緒に指定できない。一つの対象に1件まで
+                             * @description 成長予約（ADR-185）。物か場所を1つ対象にし、textに始める行為、descriptionに育った先の望みを書く。段取り（2〜4段の状態の文、重ねる行動の呼び名と回数、かかる時間）はGMが決める。対象への状態の申請が成功すると、誰の申請でも1回と数え、そろうと次の段へ進む。waitMinutes・when・requirements・premises・stateId・profile・minutes・付着・乗り物とは一緒に指定できない。一つの対象に1件まで
                              * @enum {boolean}
                              */
                             growth?: true;

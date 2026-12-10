@@ -17996,8 +17996,14 @@ test("一団の出現時に設定を一度だけ確定し、その手持ちを�
     appeared.exchangeOffers as { id: string; itemId: string }[]
   )[0]!;
   expect(offer).not.toHaveProperty("createsItem");
-  // 対抗で手番が終わり、行商の手番になっている。
+  // 対抗で手番が終わり、行商の手番になっている。応じる一手にだけ、対抗への指示を添える（ADR-183）。
   expect((await f.status(0)).actorId).toBe(group);
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    expect(String(messages[0]!.content)).toContain("対抗行動を取りました");
+    return answer(id, { command: "end-turn" });
+  });
+  await access.botPlay.tickNpcs(f.world);
+  expect(f.calls).toHaveBeenCalledOnce();
   await giveTurn(f, 0);
   f.calls.mockClear();
   const order = {
@@ -18023,6 +18029,7 @@ test("一団の出現時に設定を一度だけ確定し、その手持ちを�
   );
   await f.send(0, { command: "end-turn" });
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    expect(String(messages[0]!.content)).not.toContain("対抗行動を取りました");
     const { npc } = JSON.parse(String(messages[1]!.content));
     expect(npc.states).toContain("家の果物を完売したい。");
     expect(npc.belongings.skills).toMatchObject([
@@ -25736,6 +25743,11 @@ test("製作の完成品に同じ固定表を付け、完成品の名前を固�
     const { quest } = (await proposed) as { quest: { id: string } };
     f.calls.mockImplementationOnce(async (id, role, messages) => {
       expect(role).toBe("world-blueprint");
+      // テンプレートの説明は審査の前提としてGMへ渡る（#1173）。
+      expect(JSON.parse(String(messages[1]!.content)).template).toEqual({
+        name: "布の製作",
+        instructions: "布から包みを作る",
+      });
       if (product.labelSourceId)
         expect(
           JSON.parse(String(messages[1]!.content)).product.candidates,
@@ -30344,7 +30356,7 @@ test("行動の回数で数える要件は、本人が結び付けた申請の�
   ).toEqual([failed.advanced, counted.advanced, last.advanced]);
 });
 
-test("成長予約は、GMが決めた段取りで、対象への行動を誰の申請でも数え、段を順に成立させる（ADR-184）", async () => {
+test("成長予約は、GMが決めた段取りで、対象への行動を誰の申請でも数え、段を順に成立させる（ADR-185）", async () => {
   const f = await fixture(2);
   const actor = f.actors[0]!;
   const send = (
