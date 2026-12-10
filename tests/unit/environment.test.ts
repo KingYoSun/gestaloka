@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import {
   currentEnvironment,
   defaultEnvironments,
+  environmentReferences,
 } from "../../packages/server/src/runtime/environment.js";
 
 const series = "8f0c1d0e-2b6a-4a57-9d55-0b6f0f1c2a11";
@@ -100,4 +101,12 @@ test("既定のプリセットは8種あり、上限に収まり、数値で量�
         /[0-9０-９]|[一二三四五六七八九十百千]+(度|歩|倍)/,
       );
   }
+});
+
+test("判定の根拠の参照は、環境の文の行ごとに分かれる", () => {
+  expect(environmentReferences("概要\n晴れ\n夜")).toEqual([
+    ["environment:0", { label: "環境「概要」" }],
+    ["environment:1", { label: "環境「晴れ」" }],
+    ["environment:2", { label: "環境「夜」" }],
+  ]);
 });

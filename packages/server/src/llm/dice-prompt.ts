@@ -5,7 +5,7 @@ import { preparePrompt, type PreparedPrompt } from "./prompt.js";
 
 type Belongings = Awaited<ReturnType<typeof readBelongings>>;
 const environmentFields =
-  "environmentは申請者のいる地域の今の環境。seriesは地域の名前、textは変わらない地勢と今の天候・明るさ、placeは申請者の現在地の名前と説明。";
+  "environmentは申請者のいる地域の今の環境。seriesは地域の名前、textは変わらない地勢と今の天候・明るさを1行ずつ、placeは申請者の現在地の名前と説明。";
 const useEnvironment = "行動の成否や残る状態を判断する資料として使う。";
 export const environmentPrompt = environmentFields + useEnvironment;
 type Item = Belongings["items"][number] & { ground?: boolean };
