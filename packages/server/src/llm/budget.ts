@@ -107,6 +107,8 @@ export class BudgetLedger {
       CREATE INDEX IF NOT EXISTS llm_call_material_selection ON llm_call(response_id)
         WHERE request->>'role'='world-judgment-materials';
       CREATE INDEX IF NOT EXISTS llm_call_world ON llm_call(world_id,created_at);
+      CREATE INDEX IF NOT EXISTS llm_call_decision ON llm_call(hash,created_at)
+        WHERE request->'connection'->>'api'='decisions';
       CREATE INDEX IF NOT EXISTS llm_call_pending ON llm_call(created_at) WHERE state='pending';`,
     );
     await this.pool.query(`CREATE TABLE IF NOT EXISTS llm_prompt_cache(
@@ -401,6 +403,21 @@ export class BudgetLedger {
     } finally {
       client.release();
     }
+  }
+
+  // 同じ世界で同じ判断の要求に、指定した分のうちに返った回答。失敗した呼び出しは含めない。
+  async recentDecision(hash: string, minutes: number) {
+    const worldId = ExecutionBudget.worldId;
+    if (!worldId) return;
+    return (
+      await this.pool.query<{ content: string }>(
+        `SELECT response->>'content' AS content FROM llm_call
+         WHERE hash=$1 AND request->'connection'->>'api'='decisions' AND world_id=$2
+           AND state='complete' AND response ? 'content' AND created_at>now()-make_interval(mins=>$3)
+         ORDER BY created_at DESC LIMIT 1`,
+        [hash, worldId, minutes],
+      )
+    ).rows[0]?.content;
   }
 
   async track<T>(id: string, work: () => Promise<T>): Promise<T> {

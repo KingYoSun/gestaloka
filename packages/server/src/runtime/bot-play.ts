@@ -2510,6 +2510,7 @@ export class BotPlay {
             "world-material-fit",
             fit,
             { fits: materialFit },
+            30,
           )
         )?.fits,
     );

@@ -31434,6 +31434,7 @@ test("材料の要件に、「AかB」のどちらかの名前の品と、判断
     "釣り針にする金属片",
     "骨",
     "樫の枝",
+    "樫の枝",
     "石ころ",
   ];
   const created = await f.apply(
@@ -31449,6 +31450,9 @@ test("材料の要件に、「AかB」のどちらかの名前の品と、判断
       node.kind === "existence" ? [[node.text, node.id]] : [],
     ),
   ) as Record<string, string>;
+  const [spareOak] = created.changes.nodes.filter(
+    (node) => node.text === "樫の枝" && node.id !== item["樫の枝"],
+  );
   const reservationId = randomUUID();
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, {
@@ -31475,24 +31479,47 @@ test("材料の要件に、「AかB」のどちらかの名前の品と、判断
       text: "材料がそろったら釣り竿を作る",
       description: "釣り竿を作った。",
       requirements: [
-        { label: "まっすぐな枝か流木", count: 9 },
+        { label: "まっすぐな枝か流木", count: 5 },
         { label: "釣り針にする金属片か骨", count: 9 },
       ],
     },
   });
   const model = runtime.agent.model;
-  vi.spyOn(model, "decision", "get").mockReturnValue(
-    decisionSettings({ LLM_DECISION_MODEL: "fixture/decide" }),
-  );
+  const decision = vi
+    .spyOn(model, "decision", "get")
+    .mockReturnValue(
+      decisionSettings({ LLM_DECISION_MODEL: "fixture/decide" }),
+    );
+  vi.spyOn(model, "apiKey").mockResolvedValue("unused");
+  let reply: "answer" | "missing" | "failure" = "answer";
   const decide = vi
-    .spyOn(model, "decide")
-    .mockImplementation(async (_id, _role, state) => ({
-      fits:
-        JSON.stringify(state) ===
-        JSON.stringify({ requirement: "まっすぐな枝か流木", item: "樫の枝" })
-          ? 0.8
-          : 0.79,
-    }));
+    .spyOn(model, "transport")
+    .mockImplementation(async (_url, options) => {
+      const { model, state } = JSON.parse(String(options?.body));
+      return Response.json(
+        {
+          id: "decision",
+          model,
+          answers:
+            reply === "missing"
+              ? {}
+              : {
+                  fits: {
+                    noul:
+                      JSON.stringify(state) ===
+                      JSON.stringify({
+                        requirement: "まっすぐな枝か流木",
+                        item: "樫の枝",
+                      })
+                        ? 0.8
+                        : 0.79,
+                  },
+                },
+          usage: { input_tokens: 100, output_tokens: 1, cost: 0.00002 },
+        },
+        { status: reply === "failure" ? 500 : 200 },
+      );
+    });
   const offer = (requirement: number, label: string) => ({
     command: "provide" as const,
     requestId: randomUUID(),
@@ -31530,13 +31557,41 @@ test("材料の要件に、「AかB」のどちらかの名前の品と、判断
   expect(await quote(1, "樫の枝")).toMatchObject({
     reason: { code: "ITEM_MISMATCH" },
   });
+  // 30分のうちに同じ組を尋ね直さない（Issue #1200）。再利用しても、出した品と満ちた要件は出せない。
+  expect(await quote(0, "樫の枝")).toMatchObject({
+    reason: { code: "ITEM_RESERVED" },
+  });
+  await f.send(0, { ...offer(0, "樫の枝"), itemId: spareOak!.id });
+  expect(await quote(0, "樫の枝")).toMatchObject({
+    reason: { code: "REQUIREMENT_FILLED" },
+  });
   // 名前で合う品は判断モデルに尋ねない。
-  expect(decide.mock.calls.map(([, , state]) => state)).toEqual([
+  const asked = () =>
+    decide.mock.calls.map(([, i]) => JSON.parse(String(i?.body)).state);
+  expect(asked()).toEqual([
     { requirement: "まっすぐな枝か流木", item: "樫の枝" },
-    { requirement: "まっすぐな枝か流木", item: "樫の枝" },
-    { requirement: "まっすぐな枝か流木", item: "石ころ" },
     { requirement: "まっすぐな枝か流木", item: "石ころ" },
     { requirement: "釣り針にする金属片か骨", item: "樫の枝" },
+  ]);
+  // 期限切れ、モデルの変更、失敗と回答の欠損の後は尋ね直す。
+  await isolated.databases.postgres.query(
+    "UPDATE llm_call SET created_at=created_at-interval '31 minutes'",
+  );
+  await quote(1, "樫の枝");
+  decision.mockReturnValue(
+    decisionSettings({ LLM_DECISION_MODEL: "fixture/decide-next" }),
+  );
+  await quote(1, "樫の枝");
+  for (const next of ["failure", "missing", "answer", "answer"] as const) {
+    reply = next;
+    await quote(1, "石ころ");
+  }
+  expect(asked().slice(3)).toEqual([
+    { requirement: "釣り針にする金属片か骨", item: "樫の枝" },
+    { requirement: "釣り針にする金属片か骨", item: "樫の枝" },
+    { requirement: "釣り針にする金属片か骨", item: "石ころ" },
+    { requirement: "釣り針にする金属片か骨", item: "石ころ" },
+    { requirement: "釣り針にする金属片か骨", item: "石ころ" },
   ]);
   expect(
     (await f.send(0, { command: "search", query: { kind: "self" } }))
@@ -31544,7 +31599,7 @@ test("材料の要件に、「AかB」のどちらかの名前の品と、判断
   ).toEqual([
     expect.objectContaining({
       requirements: [
-        expect.objectContaining({ provided: 4 }),
+        expect.objectContaining({ provided: 5 }),
         expect.objectContaining({ provided: 2 }),
       ],
     }),
