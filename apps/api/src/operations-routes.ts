@@ -474,6 +474,18 @@ export async function operationsRoutes(
       .parse(request.method === "POST" ? request.body : request.query);
     const userId = await actor(request);
     const state = await service().state(userId);
+    // 手で入力したトークンは入れ直せるよう、URLから受け取った招待だけを先に確かめる。
+    const suppliedInvite = invitation && (player || request.method === "GET");
+    const problem =
+      suppliedInvite &&
+      !state.member &&
+      (await service().invitationProblem(invitation));
+    if (problem)
+      return authPage(
+        reply,
+        "利用登録",
+        `<p role="alert">${escapeHtml(problem)}</p>`,
+      );
     if (state.legalConsentRequired && !state.member) {
       const next = new URLSearchParams();
       if (player) next.set("player", player);
@@ -510,7 +522,6 @@ export async function operationsRoutes(
         `<p>利用登録済みです。</p><a href="${escapeHtml(url.href)}">ゲームへ戻る</a>`,
       );
     }
-    const suppliedInvite = invitation && (player || request.method === "GET");
     const status = state.member
       ? "<p>利用が停止されています。</p>"
       : `${state.bootstrapAvailable ? "<p>最初に利用登録した1人が管理者になります。その後は招待制になります。</p>" : state.inviteRequired ? (suppliedInvite ? "<p>招待を受け取っています。下の「利用登録する」を押してください。</p>" : "<p>利用登録には招待トークンが必要です。</p>") : "<p>利用登録できます。</p>"}<form method="post">${fields(request, reply, "/auth/register")}${player ? `<input type="hidden" name="player" value="${player}">` : ""}${return_to ? `<input type="hidden" name="return_to" value="${escapeHtml(return_to)}">` : ""}${suppliedInvite ? `<input type="hidden" name="invitation" value="${escapeHtml(invitation)}">` : state.bootstrapAvailable || !state.inviteRequired ? "" : '<label>招待トークン <input name="invitation" autocomplete="off" required></label>'}<button>利用登録する</button></form>`;
@@ -609,13 +620,7 @@ export async function operationsRoutes(
         );
       } catch (error) {
         if (error instanceof AccessError)
-          return render(
-            request,
-            reply.code(error.status),
-            request.body.player && error.code === "INVITATION_REQUIRED"
-              ? "この招待では登録できませんでした。招待を送った人に確認してください。"
-              : error.message,
-          );
+          return render(request, reply.code(error.status), error.message);
         throw error;
       }
       const query = new URLSearchParams();

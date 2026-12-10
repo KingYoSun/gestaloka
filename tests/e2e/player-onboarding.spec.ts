@@ -180,7 +180,7 @@ for (const base of ["", "共通の所属と個別の所有物を持つ新しい�
       } else {
         const username = `招待-${randomUUID()}`;
         const password = randomUUID();
-        const begin = async (invitation: string) => {
+        const open = async (invitation: string) => {
           await page
             .context()
             .clearCookies({ name: "gestaloka_registration_consent" });
@@ -192,16 +192,19 @@ for (const base of ["", "共通の所属と個別の所有物を持つ新しい�
           await page
             .getByRole("link", { name: "招待コードで新しいIDを作る" })
             .click();
+        };
+        const begin = async (invitation: string) => {
+          await open(invitation);
           await page.getByRole("checkbox", { name: /利用規約/ }).check();
           await page.getByRole("button", { name: "同意して進む" }).click();
           await page.getByLabel("ログインID").fill(username);
           await page.getByLabel("パスワード").fill(password);
           await page.getByRole("button", { name: "IDを作成する" }).click();
         };
-        await begin("invalid-invitation");
+        await open("invalid-invitation");
         await expect(
           page.getByText(
-            "この招待では登録できません。招待を送った人に確認してください。",
+            "この招待URLは使えません。招待を送った人に確認してください。",
           ),
         ).toBeVisible();
         await begin(token);
