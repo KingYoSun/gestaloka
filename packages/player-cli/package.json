@@ -22,6 +22,6 @@
   "devDependencies": {
     "@types/semver": "^7.8.0",
     "semver": "7.8.6",
-    "tar": "^8.0.2"
+    "tar": "^8.1.5"
   }
 }
