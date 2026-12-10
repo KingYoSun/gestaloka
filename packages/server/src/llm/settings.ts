@@ -10,6 +10,7 @@ import { settings, llmApiKey } from "./config.js";
 import { defineSchema } from "../schema.js";
 
 type Configuration = z.infer<typeof ModelConfiguration>;
+type Model = z.infer<typeof ModelSetting>;
 type Provider = z.infer<typeof ModelProvider>;
 type Database = Pick<pg.Pool, "query">;
 const snapshot = (row: SettingsSnapshot | undefined) =>
@@ -88,6 +89,17 @@ export class ModelSettings {
       }
     }
     return env;
+  }
+  static fallback(model: Model) {
+    return settings(
+      ModelSettings.environment({
+        default: model,
+        resolution: model,
+        judgment: "separate",
+      }),
+      "default",
+      true,
+    );
   }
   async #credential(provider: Provider, db: Database = this.pool) {
     const row = (
@@ -169,7 +181,16 @@ export class ModelSettings {
     for (const role of ["default", "resolution"] as const) settings(env, role);
     const checked = new Set<string>();
     const credentials = new Map<Provider, { value: string; version: number }>();
-    for (const m of [configuration.default, configuration.resolution]) {
+    const fallbacks = [
+      ...(configuration.fallbacks?.npcFallbacks ?? []),
+      ...(configuration.fallbacks?.diceFallbacks ?? []),
+    ];
+    for (const model of fallbacks) ModelSettings.fallback(model);
+    for (const m of [
+      configuration.default,
+      configuration.resolution,
+      ...fallbacks,
+    ]) {
       if (replacement && replacement.provider !== m.provider) continue;
       const name = `${m.provider}:${m.baseUrl}:${m.model}`;
       if (checked.has(name)) continue;

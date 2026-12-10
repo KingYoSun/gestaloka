@@ -893,11 +893,31 @@ export const ModelSetting = z
     pricingDate: z.iso.date(),
   })
   .strict();
+const FallbackModelSetting = ModelSetting.extend({
+  inputUsdPerMillion: z.number().nonnegative().finite(),
+  outputUsdPerMillion: z.number().nonnegative().finite(),
+});
 export const ModelConfiguration = z
   .object({
     default: ModelSetting,
     resolution: ModelSetting,
     judgment: z.enum(["separate", "combined"]),
+    fallbacks: z
+      .object({
+        npcFallbacks: z.array(FallbackModelSetting).min(1).optional(),
+        diceFallbacks: z.array(FallbackModelSetting).min(1).optional(),
+        monthlyCreditsUsd: z
+          .partialRecord(
+            ModelProvider,
+            z
+              .number()
+              .positive()
+              .max(Number.MAX_SAFE_INTEGER / 1_000_000_000),
+          )
+          .optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 export const CostQuery = z

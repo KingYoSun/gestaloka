@@ -32487,6 +32487,265 @@
                                   "separate",
                                   "combined"
                                 ]
+                              },
+                              "fallbacks": {
+                                "type": "object",
+                                "properties": {
+                                  "npcFallbacks": {
+                                    "minItems": 1,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "provider": {
+                                          "type": "string",
+                                          "enum": [
+                                            "deepseek",
+                                            "gemini",
+                                            "openai",
+                                            "anthropic",
+                                            "openrouter",
+                                            "meta"
+                                          ]
+                                        },
+                                        "model": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        },
+                                        "baseUrl": {
+                                          "type": "string",
+                                          "format": "uri"
+                                        },
+                                        "api": {
+                                          "type": "string",
+                                          "enum": [
+                                            "chat-completions",
+                                            "responses",
+                                            "messages"
+                                          ]
+                                        },
+                                        "effort": {
+                                          "type": "string",
+                                          "enum": [
+                                            "none",
+                                            "low",
+                                            "medium",
+                                            "high",
+                                            "xhigh",
+                                            "max"
+                                          ]
+                                        },
+                                        "initialEffort": {
+                                          "type": "string",
+                                          "enum": [
+                                            "none",
+                                            "low",
+                                            "medium",
+                                            "high",
+                                            "xhigh",
+                                            "max"
+                                          ]
+                                        },
+                                        "contextTokens": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "exclusiveMinimum": true,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "maxOutputTokens": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "exclusiveMinimum": true,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "inputUsdPerMillion": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "cachedInputUsdPerMillion": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "cacheWrite5mUsdPerMillion": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "cacheWrite1hUsdPerMillion": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "cacheWrite30mUsdPerMillion": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "cacheWrite12hUsdPerMillion": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "cacheStorageUsdPerMillionTokenHour": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "outputUsdPerMillion": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "pricingDate": {
+                                          "type": "string",
+                                          "format": "date",
+                                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                                        }
+                                      },
+                                      "required": [
+                                        "provider",
+                                        "model",
+                                        "baseUrl",
+                                        "api",
+                                        "effort",
+                                        "initialEffort",
+                                        "contextTokens",
+                                        "maxOutputTokens",
+                                        "inputUsdPerMillion",
+                                        "cachedInputUsdPerMillion",
+                                        "outputUsdPerMillion",
+                                        "pricingDate"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "diceFallbacks": {
+                                    "minItems": 1,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "provider": {
+                                          "type": "string",
+                                          "enum": [
+                                            "deepseek",
+                                            "gemini",
+                                            "openai",
+                                            "anthropic",
+                                            "openrouter",
+                                            "meta"
+                                          ]
+                                        },
+                                        "model": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        },
+                                        "baseUrl": {
+                                          "type": "string",
+                                          "format": "uri"
+                                        },
+                                        "api": {
+                                          "type": "string",
+                                          "enum": [
+                                            "chat-completions",
+                                            "responses",
+                                            "messages"
+                                          ]
+                                        },
+                                        "effort": {
+                                          "type": "string",
+                                          "enum": [
+                                            "none",
+                                            "low",
+                                            "medium",
+                                            "high",
+                                            "xhigh",
+                                            "max"
+                                          ]
+                                        },
+                                        "initialEffort": {
+                                          "type": "string",
+                                          "enum": [
+                                            "none",
+                                            "low",
+                                            "medium",
+                                            "high",
+                                            "xhigh",
+                                            "max"
+                                          ]
+                                        },
+                                        "contextTokens": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "exclusiveMinimum": true,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "maxOutputTokens": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "exclusiveMinimum": true,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "inputUsdPerMillion": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "cachedInputUsdPerMillion": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "cacheWrite5mUsdPerMillion": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "cacheWrite1hUsdPerMillion": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "cacheWrite30mUsdPerMillion": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "cacheWrite12hUsdPerMillion": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "cacheStorageUsdPerMillionTokenHour": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "outputUsdPerMillion": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "pricingDate": {
+                                          "type": "string",
+                                          "format": "date",
+                                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                                        }
+                                      },
+                                      "required": [
+                                        "provider",
+                                        "model",
+                                        "baseUrl",
+                                        "api",
+                                        "effort",
+                                        "initialEffort",
+                                        "contextTokens",
+                                        "maxOutputTokens",
+                                        "inputUsdPerMillion",
+                                        "cachedInputUsdPerMillion",
+                                        "outputUsdPerMillion",
+                                        "pricingDate"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "monthlyCreditsUsd": {
+                                    "type": "object",
+                                    "additionalProperties": {
+                                      "type": "number",
+                                      "minimum": 0,
+                                      "exclusiveMinimum": true,
+                                      "maximum": 9007199.25474099
+                                    }
+                                  }
+                                },
+                                "additionalProperties": false
                               }
                             },
                             "required": [

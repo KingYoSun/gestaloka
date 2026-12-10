@@ -104,6 +104,12 @@ type StoredRequest = {
   output_config?: { effort?: string };
   thinking?: { type: string };
 };
+type FallbackModel = Parameters<typeof ModelSettings.fallback>[0];
+type ModelRoute = {
+  modelOverride?: string | undefined;
+  localNpc?: boolean;
+  configuredModel?: FallbackModel;
+};
 type StoredInput = {
   diceAssembly?: DiceAssembly;
   sourceMessages?: ChatMessage[];
@@ -886,10 +892,27 @@ export class LlmClient {
       : npcModel
         ? env.LLM_NPC_FALLBACK_MODEL
         : undefined;
+    const fallbacks = configurationScope.getStore()?.configuration.fallbacks;
+    const configured = dicePrimary
+      ? fallbacks?.diceFallbacks
+      : npcModel
+        ? fallbacks?.npcFallbacks
+        : undefined;
+    const routes: ModelRoute[] = [
+      { modelOverride: npcModel ?? dicePrimary, localNpc },
+      ...(configured
+        ? configured.map((configuredModel) => ({ configuredModel }))
+        : fallbackModel || dicePrimary || npcPrimary
+          ? [{ modelOverride: fallbackModel }]
+          : []),
+    ];
     // 順番待ちが上限を超えた判断は、専用モデルを待たずに切り替え先へ送る。
     const maxWait = Number(env.LLM_NPC_MAX_WAIT_SECONDS);
-    let usingFallback =
-      !!fallbackModel && maxWait > 0 && (npcWait.getStore() ?? 0) > maxWait;
+    const waiting =
+      (configured ? !!npcModel : !!fallbackModel) &&
+      maxWait > 0 &&
+      (npcWait.getStore() ?? 0) > maxWait;
+    let routeIndex = waiting && !configured ? 1 : 0;
     for (let attempt = formatAttempts; attempt < 4; attempt++) {
       const repair = attempt === 3;
       if (repair || previous?.missingBody) upper = true;
@@ -927,41 +950,41 @@ export class LlmClient {
             ? await this.ledger.savedInput(call)
             : undefined;
         // A repair written by an older worker retains its exact saved request.
-        const generate = (fallback = false) =>
-          this.#complete(
-            fallback ? derivedId(`${call}:${fallbackRoute}-fallback`) : call,
-            role,
-            input,
-            diceTarget ? "dice" : upper ? "resolution" : target,
-            diceTarget ? "dice" : upper ? "resolution" : effortTarget,
-            diceAssembly,
-            localNpc && !fallback,
-            fallback
-              ? fallbackModel
-              : localNpc
-                ? undefined
-                : (npcModel ?? dicePrimary),
-          );
         let response: SavedCompletion;
-        try {
-          response = usingFallback
-            ? await generate(true)
-            : frozen
-              ? (await this.ledger.reserve(
-                  call,
-                  frozen.hash,
-                  0,
-                  frozen.request,
-                ))!
-              : await generate();
-        } catch (error) {
-          if (
-            (!fallbackModel && !dicePrimary && !npcPrimary) ||
-            !(error instanceof PrimaryModelUnavailable)
-          )
-            throw error;
-          usingFallback = true;
-          response = await generate(true);
+        for (;;) {
+          const canFailOver = routeIndex + 1 < routes.length;
+          try {
+            response =
+              routeIndex === 0 && frozen
+                ? (await this.ledger.reserve(
+                    call,
+                    frozen.hash,
+                    0,
+                    frozen.request,
+                  ))!
+                : await this.#complete(
+                    routeIndex === 0
+                      ? call
+                      : derivedId(
+                          `${call}:${fallbackRoute}-fallback${routeIndex === 1 ? "" : `:${routeIndex}`}`,
+                        ),
+                    role,
+                    input,
+                    diceTarget ? "dice" : upper ? "resolution" : target,
+                    diceTarget ? "dice" : upper ? "resolution" : effortTarget,
+                    diceAssembly,
+                    {
+                      ...routes[routeIndex],
+                      canFailOver,
+                      skipForWait: !!configured && waiting && routeIndex === 0,
+                    },
+                  );
+            break;
+          } catch (error) {
+            if (!canFailOver || !(error instanceof PrimaryModelUnavailable))
+              throw error;
+            routeIndex++;
+          }
         }
         if (response.formatError)
           throw new ResponseFormatError(
@@ -1053,8 +1076,13 @@ export class LlmClient {
     target: LlmTarget = "default",
     effortTarget: LlmTarget = target,
     diceAssembly?: DiceAssembly,
-    localNpc = false,
-    modelOverride?: string,
+    {
+      localNpc = false,
+      modelOverride,
+      configuredModel,
+      canFailOver = false,
+      skipForWait = false,
+    }: ModelRoute & { canFailOver?: boolean; skipForWait?: boolean } = {},
   ): Promise<SavedCompletion> {
     z.uuid().parse(id);
     const cachedInput = await this.ledger.savedInput(id);
@@ -1093,15 +1121,7 @@ export class LlmClient {
       role === "world-server-npc" &&
       !!modelOverride &&
       modelOverride === env.LLM_NPC_PRIMARY_MODEL;
-    // 専用モデルへの接続失敗は、同じ判断を切り替え先へ送る。
-    const canFailOver =
-      dicePrimary ||
-      npcPrimary ||
-      (role === "world-server-npc" &&
-        !env.LLM_NPC_PRIMARY_MODEL &&
-        !!env.LLM_NPC_FALLBACK_MODEL &&
-        (localNpc || modelOverride === env.LLM_NPC_MODEL));
-    const primaryLabel = dicePrimary
+    const primaryLabel = isDiceRole(role)
       ? role === "world-creation-dice"
         ? "生成判定のモデル"
         : "ダイス判定のモデル"
@@ -1144,23 +1164,26 @@ export class LlmClient {
               api: "responses" as const,
               pricingDate: "2026-12-06",
             }
-          : modelOverride
-            ? // 専用モデルはモデル名から決まるプロバイダーへ直接送る。
-              settings({
-                LLM_MODEL: modelOverride,
-                [`${providerFor(modelOverride).toUpperCase()}_API_KEY`]:
-                  await this.apiKey(providerFor(modelOverride)),
-                ...(dicePrimary
-                  ? {
-                      LLM_REASONING_EFFORT:
-                        env.LLM_DICE_REASONING_EFFORT || "max",
-                      LLM_MAX_OUTPUT_TOKENS: String(
-                        this.settingsFor(target, diceAssembly?.model).maxOutput,
-                      ),
-                    }
-                  : { LLM_MAX_OUTPUT_TOKENS: "8192" }),
-              })
-            : this.settingsFor(target, diceAssembly?.model),
+          : configuredModel
+            ? ModelSettings.fallback(configuredModel)
+            : modelOverride
+              ? // 専用モデルはモデル名から決まるプロバイダーへ直接送る。
+                settings({
+                  LLM_MODEL: modelOverride,
+                  [`${providerFor(modelOverride).toUpperCase()}_API_KEY`]:
+                    await this.apiKey(providerFor(modelOverride)),
+                  ...(dicePrimary
+                    ? {
+                        LLM_REASONING_EFFORT:
+                          env.LLM_DICE_REASONING_EFFORT || "max",
+                        LLM_MAX_OUTPUT_TOKENS: String(
+                          this.settingsFor(target, diceAssembly?.model)
+                            .maxOutput,
+                        ),
+                      }
+                    : { LLM_MAX_OUTPUT_TOKENS: "8192" }),
+                })
+              : this.settingsFor(target, diceAssembly?.model),
       model = selected.model,
       provider = selected.provider,
       api = selected.api,
@@ -1181,9 +1204,10 @@ export class LlmClient {
             role === "world-server-npc" &&
               !npcPrimary &&
               !npcModel &&
-              env.LLM_NPC_REASONING_EFFORT
+              env.LLM_NPC_REASONING_EFFORT &&
+              !configuredModel
             ? env.LLM_NPC_REASONING_EFFORT
-            : effortTarget !== target
+            : !configuredModel && effortTarget !== target
               ? this.settingsFor(effortTarget).effort
               : selected.effort;
     // 送信時だけ短縮し、再送照合に使う元の入力と保存する応答は従来の形にする。
@@ -1458,6 +1482,17 @@ export class LlmClient {
       createHash("sha256")
         .update(prompt ? canonical(stored) : JSON.stringify(stored))
         .digest("hex");
+    const skip = async (unavailable: string) =>
+      (await this.ledger.reserve(
+        id,
+        requestHash(),
+        0,
+        { ...stored, request: sentRequest },
+        undefined,
+        undefined,
+        { unavailable },
+      ))!;
+    if (skipForWait) return skip("NPCの判断モデルの待ち時間が上限を超えました");
     return this.limits.run(
       {
         name: `${provider}:${vertex ? museEmber : model}`,
@@ -1471,26 +1506,26 @@ export class LlmClient {
         cached: false,
       },
       async (quota) => {
-        let inputTokens: number | undefined;
-        if (gemini)
-          inputTokens = await cache.countGemini(selected, quota.key, {
-            ...gemini.full,
-            ...(prompt?.format
-              ? {
-                  generationConfig: {
-                    responseMimeType: "application/json",
-                    responseJsonSchema: prompt.format.schema,
-                  },
-                }
-              : {}),
-          });
         const countedApi =
           provider === "anthropic" && api === "messages"
             ? "messages/count_tokens"
             : provider === "openai" && api === "responses"
               ? "responses/input_tokens"
               : null;
-        if (countedApi) {
+        const countInput = async () => {
+          if (gemini)
+            return cache.countGemini(selected, quota.key, {
+              ...gemini.full,
+              ...(prompt?.format
+                ? {
+                    generationConfig: {
+                      responseMimeType: "application/json",
+                      responseJsonSchema: prompt.format.schema,
+                    },
+                  }
+                : {}),
+            });
+          if (!countedApi) return undefined;
           const input = Object.fromEntries(
             Object.entries(request).filter(
               ([key]) =>
@@ -1521,9 +1556,15 @@ export class LlmClient {
             throw new Error(
               `入力トークン数を確認できません: HTTP ${counted.status}。生成は送信していません`,
             );
-          inputTokens = z
-            .object({ input_tokens: count })
-            .parse(await counted.json()).input_tokens;
+          return z.object({ input_tokens: count }).parse(await counted.json())
+            .input_tokens;
+        };
+        let inputTokens: number | undefined;
+        try {
+          inputTokens = await countInput();
+        } catch (error) {
+          if (!configuredModel || !canFailOver) throw error;
+          return skip("切り替え先の入力トークン数を確認できません");
         }
         if (
           inputTokens !== undefined &&
@@ -1543,6 +1584,10 @@ export class LlmClient {
           connection.output *= selected.longContext.output;
         }
         const hash = requestHash();
+        const credit = configuredModel
+          ? configurationScope.getStore()?.configuration.fallbacks
+              ?.monthlyCreditsUsd?.[provider]
+          : undefined;
         const cached = await this.ledger.reserve(
           id,
           hash,
@@ -1566,6 +1611,9 @@ export class LlmClient {
             : provider === "gemini"
               ? "gemini-count-tokens"
               : "anthropic-count-tokens",
+          credit === undefined
+            ? undefined
+            : { provider, limitNano: Math.round(credit * NANO_USD) },
         );
         if (cached) return cached;
         return this.ledger.track(id, async () => {

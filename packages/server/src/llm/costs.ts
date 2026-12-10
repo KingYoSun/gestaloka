@@ -38,6 +38,7 @@ export async function readCosts(
     conditions = [
       "c.created_at >= $1::timestamptz",
       "c.created_at < $2::timestamptz",
+      "c.delivery <> 'skipped'",
     ];
   for (const [key, expression] of [
     ["provider", "c.request->'connection'->>'provider'"],
