@@ -921,7 +921,15 @@ export const PlayCommand = z.discriminatedUnion("command", [
     })
     .strict(),
   z
-    .object({ ...request, command: z.literal("contact"), targetId: z.uuid() })
+    .object({
+      ...request,
+      command: z.literal("contact"),
+      targetId: z.uuid(),
+      // 手番を待たずに声をかけられるよう、合流の記録と一緒に届ける（ADR-188）。
+      text: text
+        .optional()
+        .describe("合流先の同席者へ、合流と同時に届けるコメント"),
+    })
     .strict(),
   z
     .object({
@@ -1182,7 +1190,15 @@ export const PlayCommand = z.discriminatedUnion("command", [
       to: id.optional(),
     })
     .strict(),
-  z.object({ ...request, command: z.enum(["leave", "finish"]) }).strict(),
+  z
+    .object({
+      ...request,
+      command: z.enum(["leave", "finish"]),
+      text: text
+        .optional()
+        .describe("残る同席者へ、退出と同時に届けるコメント"),
+    })
+    .strict(),
 ]);
 export const ApplyCommand = z.strictObject({
   ...request,

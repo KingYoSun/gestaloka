@@ -7591,7 +7591,13 @@ export class BotPlay {
     d.members = d.members.filter((m) => !moving.includes(m));
   }
 
-  async #enter(db: Db, session: Session, member: Member, team = false) {
+  async #enter(
+    db: Db,
+    session: Session,
+    member: Member,
+    team = false,
+    comment?: string,
+  ) {
     member.joinedAfterEntries = session.data.entries.length;
     member.joinedAfterComment = !!session.data.comment;
     session.data.members.push(member);
@@ -7609,7 +7615,10 @@ export class BotPlay {
       ...arrival,
       message: `${arrival.name}が${team ? "チームの" : ""}セッションに合流しました`,
     };
-    await this.#record(db, session, { transition });
+    await this.#record(db, session, {
+      transition,
+      ...(comment ? { comment } : {}),
+    });
     return transition;
   }
   async #party(db: Db, session: Session, actor: string) {
@@ -7625,6 +7634,8 @@ export class BotPlay {
     target: Session,
     moving: Member[],
     reason: "contact" | "team" | "companion",
+    // 合流を申請した本人のコメントは、合流先の記録にだけ載せる（ADR-188）。
+    comment?: { actorId: string; text: string },
   ) {
     const before = turnState(source);
     const ids = moving.map((m) => m.actorId);
@@ -7649,7 +7660,13 @@ export class BotPlay {
       });
       joins.set(
         member.actorId,
-        await this.#enter(db, target, member, reason === "team"),
+        await this.#enter(
+          db,
+          target,
+          member,
+          reason === "team",
+          comment?.actorId === member.actorId ? comment.text : undefined,
+        ),
       );
     }
     await this.#save(db, source, before);
@@ -23080,6 +23097,7 @@ ${input.text}`
                   ? `${departure.name}がセッションを離れました（単独プレイへ）`
                   : `${departure.name}がプレイを終了しました`,
             },
+            ...(input.text ? { comment: input.text } : {}),
           });
           const member = d.members.find((m) => m.actorId === actor)!;
           await this.#depart(db, session, [member]);
@@ -23636,7 +23654,13 @@ ${input.text}`
                 await this.#places(context, actor, db),
                 input.targetId,
               );
+              const commentUnused = () =>
+                reject(
+                  "CONTACT_COMMENT_UNUSED",
+                  "合流のコメントは、相手のセッションへ移るときだけ付けられます",
+                );
               if (returning) {
+                if (input.text) commentUnused();
                 const source = (await this.current(world, input.targetId, db))!;
                 const member = source.data.members[0]!;
                 const previous = turnState(source);
@@ -23671,6 +23695,7 @@ ${input.text}`
                     "接触先に待機中の操作担当を確認できません",
                   );
                 const current = await this.current(world, input.targetId, db);
+                if (input.text && current?.id === session.id) commentUnused();
                 // 担当NPCは、接続している人がいない保留中のシーンへ入らない。
                 if (assignment?.controller === "server" && current?.data.parked)
                   reject("PARTNER_NOT_AVAILABLE", "接触先はいま応じられません");
@@ -23717,6 +23742,9 @@ ${input.text}`
                     other,
                     await this.#party(db, session, actor),
                     "contact",
+                    input.text
+                      ? { actorId: actor, text: input.text }
+                      : undefined,
                   );
                   result.previousTurn = transfer.ended;
                   result.joined = transfer.joins.get(actor);
