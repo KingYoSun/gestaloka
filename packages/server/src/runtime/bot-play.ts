@@ -1032,6 +1032,11 @@ type Decided = {
 // 「決める」段階が、どの申請のために出目を振っているか。
 const decidingRequest = new AsyncLocalStorage<string>();
 const npcJudgmentTiming = new AsyncLocalStorage<(stage: string) => void>();
+const rankedSubmission = new AsyncLocalStorage<{
+  graphId?: string;
+  requestId: string;
+}>();
+
 type PendingCreationRequest = {
   id: string;
   prepared_turn: string;
@@ -15338,7 +15343,46 @@ ${input.text}`
       api === "responses" &&
       openAiExplicitCache(modelId);
     const decideMaterials = frame.decideMaterials !== false;
+    const rankingId = (batch: number, state: unknown, questions: unknown) =>
+      derivedId(
+        `${requestId}:judgment-materials:${batch}:${createHash("sha256")
+          .update(canonical([state, questions]))
+          .digest("hex")}`,
+      );
+    const monitored =
+      model.environment.LLM_JUDGMENT_MERGE_GRAPH_ID === context.worldId &&
+      !!model.decision &&
+      decideMaterials;
+    const submission = rankedSubmission.getStore();
+    if (monitored && submission) submission.graphId = context.worldId;
+    const started = performance.now();
     const options: Parameters<typeof selectJudgmentMaterials>[0] = {
+      ...(monitored && {
+        mergeModel: model.decision!.model,
+        useMerged: async (first, merged) => {
+          // An in-flight retry keeps the request layout already reserved before a configuration change.
+          const enabled =
+            model.environment.LLM_JUDGMENT_MERGE_ENABLED !== "false";
+          const other = enabled ? first : merged;
+          const saved = await model.ledger.state(
+            rankingId(0, other.state, other.questions),
+          );
+          return saved ? !enabled : enabled;
+        },
+        report: (metrics) =>
+          console.info(
+            JSON.stringify({
+              event: "judgment-material-ranking",
+              submissionId: submission?.requestId,
+              operationId: ExecutionBudget.attribution.operationId,
+              requestId,
+              responseId: ExecutionBudget.id,
+              graphId: context.worldId,
+              elapsedMs: Math.round(performance.now() - started),
+              ...metrics,
+            }),
+          ),
+      }),
       materials: frame.supplementOnly ? [] : materials,
       requiredIds: new Set(requiredIds),
       requests,
@@ -15377,11 +15421,7 @@ ${input.text}`
         if (!decideMaterials) return undefined;
         npcJudgmentTiming.getStore()?.("prepareMaterialRanking");
         return model.decide(
-          derivedId(
-            `${requestId}:judgment-materials:${batch}:${createHash("sha256")
-              .update(canonical([state, questions]))
-              .digest("hex")}`,
-          ),
+          rankingId(batch, state, questions),
           "world-judgment-materials",
           state,
           questions,
@@ -21606,6 +21646,49 @@ ${input.text}`
   }
 
   async submit(
+    world: string,
+    actor: string,
+    submitted: z.infer<typeof PlayerPlayCommand>,
+    user: string,
+    assignment?: string | NpcChoice,
+    connectionId = `human:${user}`,
+    expectedSp?: number,
+  ) {
+    const work = () =>
+      this.#submit(
+        world,
+        actor,
+        submitted,
+        user,
+        assignment,
+        connectionId,
+        expectedSp,
+      );
+    if (!this.construction.agent.model.environment.LLM_JUDGMENT_MERGE_GRAPH_ID)
+      return work();
+    const scope: { graphId?: string; requestId: string } = {
+      requestId: submitted.requestId,
+    };
+    const start = performance.now();
+    let outcome = "error";
+    try {
+      const result = await rankedSubmission.run(scope, work);
+      outcome = "returned";
+      return result;
+    } finally {
+      if (scope.graphId)
+        console.info(
+          JSON.stringify({
+            event: "judgment-material-result",
+            ...scope,
+            command: submitted.command,
+            outcome,
+            elapsedMs: Math.round(performance.now() - start),
+          }),
+        );
+    }
+  }
+  async #submit(
     world: string,
     actor: string,
     submitted: z.infer<typeof PlayerPlayCommand>,

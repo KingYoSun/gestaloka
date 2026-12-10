@@ -1438,3 +1438,110 @@ test("申請文が言い換えて指した手持ちの品は、Jevの評価な�
   expect(asked).toContainEqual({ id: "spear", basis: true });
   expect(asked).not.toContainEqual({ id: "spear", basis: false });
 });
+
+test("統合は同一の全候補と採点基準を送り、不足した質問だけ再取得する", async () => {
+  const materials = [
+    material(
+      "actor",
+      Array.from({ length: 24 }, (_, i) => ({
+        id: "s" + i,
+        text: "技能" + i,
+        basis: "習得の根拠" + i,
+      })),
+    ),
+  ];
+  const base = {
+    materials,
+    requests: [{ text: "技能を使う" }],
+    requiredIds: new Set(["actor"]),
+    directLimit: 0,
+  };
+  const fullQuestions: Record<
+    string,
+    { instructions: string; criteria: { true: string; false: string } }
+  > = {};
+  const originalCandidates: unknown[] = [];
+  const legacy = await selectJudgmentMaterials({
+    ...base,
+    decide: async (state, questions) => {
+      Object.assign(fullQuestions, questions);
+      originalCandidates.push(
+        ...(state as { candidates: unknown[] }).candidates,
+      );
+      return Object.fromEntries(Object.keys(questions).map((k) => [k, 0.9]));
+    },
+  });
+  const report = vi.fn();
+  let omitted = "";
+  const selected = await selectJudgmentMaterials({
+    ...base,
+    mergeModel: "test/decision",
+    report,
+    decide: async (state, questions, batch) => {
+      const input = state as {
+        rules: (typeof fullQuestions)[string][];
+        candidates: unknown[];
+      };
+      expect(input.candidates).toEqual(originalCandidates);
+      if (batch === 0) {
+        expect(Object.keys(questions).sort()).toEqual(
+          Object.keys(fullQuestions).sort(),
+        );
+        for (const [k, q] of Object.entries(questions)) {
+          const [index, candidate, rule] = q.instructions.split("/");
+          const i = Number(rule);
+          expect(q.criteria).toEqual({ true: "+", false: "-" });
+          expect(input.rules[i]!.criteria).toEqual(fullQuestions[k]!.criteria);
+          expect(fullQuestions[k]!.instructions).toBe(
+            "participants と requests[" +
+              index +
+              "] と candidates の " +
+              candidate +
+              " を参照する。" +
+              input.rules[i]!.instructions,
+          );
+        }
+        omitted = Object.keys(questions)[0]!;
+        return Object.fromEntries(
+          Object.keys(questions)
+            .filter((k) => k !== omitted)
+            .map((k) => [k, 0.9]),
+        );
+      }
+      expect(Object.keys(questions)).toEqual([omitted]);
+      return { [omitted]: 0.9 };
+    },
+  });
+  expect(report).toHaveBeenCalledWith(
+    expect.objectContaining({
+      legacyCalls: 2,
+      mode: "merged",
+      attempts: 2,
+      retryCalls: 1,
+      unresolvedAnswers: 0,
+      missingRequired: 0,
+    }),
+  );
+  expect(selected).toEqual(legacy);
+  for (const [model, mode] of [
+    ["test/decision", "split"],
+    ["x".repeat(30720), "over-limit"],
+  ] as const) {
+    const control = vi.fn(
+      async (_state: unknown, questions: Record<string, unknown>) =>
+        Object.fromEntries(Object.keys(questions).map((k) => [k, 0.9])),
+    );
+    const result = await selectJudgmentMaterials({
+      ...base,
+      mergeModel: model,
+      useMerged: async () => false,
+      report,
+      decide: control,
+    });
+    expect(result).toEqual(legacy);
+    expect(control).toHaveBeenCalledTimes(2);
+    expect(report).toHaveBeenLastCalledWith(
+      expect.objectContaining({ mode, legacyCalls: 2, retryCalls: 0 }),
+    );
+  }
+});

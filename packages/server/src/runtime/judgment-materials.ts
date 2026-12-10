@@ -1,12 +1,12 @@
+import {
+  decisionRequest,
+  type DecisionQuestion as Question,
+} from "../llm/decision-request.js";
 import { createHash } from "node:crypto";
 import { judgmentTailNames, namedIn } from "../world/judgment-semantic.js";
 import { skillHeading } from "../world/model.js";
 
 type RecordValue = Record<string, unknown>;
-type Question = {
-  instructions: string;
-  criteria: { true: string; false: string };
-};
 type Request = {
   text: string;
   effect?: unknown;
@@ -338,6 +338,70 @@ function requiredRows(
   return withParents(pinned);
 }
 
+type RankingInput = {
+  state: {
+    requests: unknown[];
+    participants: unknown[];
+    candidates: unknown[];
+    holdingPathsRule?: string;
+  };
+  questions: Record<string, Question>;
+};
+
+// Only combine two parts from the same generator (same proposals and participants).
+export function mergeJudgmentQuestions(
+  model: string,
+  first: RankingInput,
+  second: RankingInput,
+) {
+  const questions: Record<string, Question> = {};
+  const rules: Question[] = [];
+  for (const batch of [first, second]) {
+    for (const [key, question] of Object.entries(batch.questions)) {
+      if (Object.hasOwn(questions, key)) return;
+      const ref =
+        /^(participants と requests\[(\d+)\] と candidates の (c\d+) を参照する。)([\s\S]*)$/.exec(
+          question.instructions,
+        );
+      if (!ref) return;
+      const [, , index, candidate, instructions] = ref;
+      const { criteria } = question;
+      let i = rules.findIndex(
+        (r) =>
+          r.instructions === instructions &&
+          r.criteria.true === criteria.true &&
+          r.criteria.false === criteria.false,
+      );
+      if (i < 0) i = rules.push({ instructions: instructions!, criteria }) - 1;
+      questions[key] = {
+        instructions: `${index}/${candidate}/${i}`,
+        criteria: { true: "+", false: "-" },
+      };
+    }
+  }
+  const state = {
+    ...first.state,
+    ...second.state,
+    candidates: [...first.state.candidates, ...second.state.candidates],
+    rules,
+    readme:
+      "各質問のinstructionsは「案の番号/候補キー/規則番号」。participants と requests[案の番号] と candidates の候補キーの行を参照し、rules[規則番号].instructions に従う。+ は同じ規則の criteria.true、- は criteria.false を指す。",
+  };
+  if (bytes(decisionRequest(model, state, questions)) > 30 * 1024) return;
+  return { state, questions };
+}
+
+type RankingMetrics = {
+  legacyCalls: number;
+  attempts: number;
+  retryCalls: number;
+  missingAnswers: number;
+  unresolvedAnswers: number;
+  mode: "direct" | "split" | "separate-proposals" | "over-limit" | "merged";
+  selected: Record<string, number>;
+  missingRequired: number;
+};
+
 function* questionBatches(
   candidates: Candidate[],
   requests: readonly Request[],
@@ -581,6 +645,7 @@ async function fit(
   groups: ReadonlyMap<Candidate, HoldingGroup>,
   rated: Rated[],
   practiced: boolean,
+  metrics: RankingMetrics,
 ) {
   // An explicitly retained item or skill must carry its grounds when Jev
   // confirms that those grounds can change what happens.
@@ -693,8 +758,11 @@ async function fit(
     if (possible) uncertain.add(candidate.owner);
     if (holdingNote) includedHoldingNote = true;
   }
-  if ([...essential].every((row) => selected.has(row)))
+  const missing = [...essential].filter((row) => !selected.has(row)).length;
+  metrics.missingRequired += missing;
+  if (!missing) {
     return result ?? (await finalize(pack(selected)));
+  }
 }
 
 const searchWords = new Intl.Segmenter("ja", { granularity: "word" });
@@ -826,8 +894,14 @@ export async function selectJudgmentMaterials({
   onFiltered,
   hydrate,
   previewComplete = !hydrate,
+  mergeModel,
+  useMerged,
+  report,
 }: {
   materials: unknown[];
+  mergeModel?: string;
+  useMerged?: (first: RankingInput, merged: RankingInput) => Promise<boolean>;
+  report?: (metrics: RankingMetrics) => void;
   ranks?: ReadonlyMap<string, number>;
   wholeFiltered?: boolean;
   requiredIds: ReadonlySet<string>;
@@ -893,7 +967,30 @@ export async function selectJudgmentMaterials({
         : undefined,
     ),
   );
-  if (direct.every((packet) => packet !== undefined)) return direct;
+  const metrics: RankingMetrics = {
+    legacyCalls: 0,
+    attempts: 0,
+    retryCalls: 0,
+    missingAnswers: 0,
+    unresolvedAnswers: 0,
+    mode: "direct",
+    selected: {},
+    missingRequired: 0,
+  };
+  const finish = (packets: (unknown[] | undefined)[]) => {
+    if (report) {
+      for (const packet of packets) {
+        if (!packet) continue;
+        for (const { kind } of materialRows(packet, []).candidates)
+          metrics.selected[kind] = (metrics.selected[kind] ?? 0) + 1;
+      }
+      report(metrics);
+    }
+    return packets;
+  };
+  if (direct.every((packet) => packet !== undefined)) {
+    return finish(direct);
+  }
 
   const { candidates, pack } = materialRows(materials, experiences);
   const groups = sameHoldings(candidates);
@@ -971,7 +1068,8 @@ export async function selectJudgmentMaterials({
       ),
     ];
     const limit = split ? batch + 1 : 2;
-    for (const { state, questions, asked } of questionBatches(
+    const planned = [];
+    for (const part of questionBatches(
       offered,
       requests,
       required,
@@ -980,13 +1078,58 @@ export async function selectJudgmentMaterials({
       active,
       truncate,
     )) {
-      if (batch >= limit) {
+      if (batch + planned.length >= limit) {
         truncate();
         break;
       }
-      const answers = await decide(state, questions, batch++).catch(
+      planned.push(part);
+    }
+    metrics.legacyCalls += planned.length;
+    const combined =
+      mergeModel && planned.length === 2
+        ? mergeJudgmentQuestions(mergeModel, planned[0]!, planned[1]!)
+        : undefined;
+    const merged =
+      combined && (!useMerged || (await useMerged(planned[0]!, combined)))
+        ? combined
+        : undefined;
+    if (planned.length)
+      metrics.mode = merged
+        ? "merged"
+        : split
+          ? "separate-proposals"
+          : !combined && mergeModel && planned.length === 2
+            ? "over-limit"
+            : "split";
+    const calls = merged
+      ? [{ ...merged, asked: planned.flatMap((p) => p.asked) }]
+      : planned;
+    for (const { state, questions, asked } of calls) {
+      metrics.attempts++;
+      let answers = await decide(state, questions, batch++).catch(
         () => undefined,
       );
+      const missing = Object.keys(questions).filter(
+        (k) => !probability(answers?.[k]),
+      );
+      metrics.missingAnswers += missing.length;
+      if (merged && missing.length) {
+        metrics.retryCalls++;
+        metrics.attempts++;
+        const retry = await decide(
+          state,
+          Object.fromEntries(missing.map((k) => [k, questions[k]!])),
+          batch++,
+        ).catch(() => undefined);
+        answers = { ...answers };
+        for (const key of missing)
+          if (probability(retry?.[key])) answers[key] = retry![key]!;
+      }
+      const unresolved = missing.filter(
+        (k) => !probability(answers?.[k]),
+      ).length;
+      metrics.unresolvedAnswers += unresolved;
+      if (merged && unresolved) answers = undefined;
       for (const row of asked) {
         const applicable = answers?.[row.applicable],
           effect = answers?.[row.effect];
@@ -1000,7 +1143,7 @@ export async function selectJudgmentMaterials({
       }
     }
   }
-  return Promise.all(
+  const packets = await Promise.all(
     requests.map(async ({ subjects }, i) => {
       if (direct[i]) return direct[i];
       const incomplete = failed.has(i);
@@ -1028,9 +1171,11 @@ export async function selectJudgmentMaterials({
         groups,
         extra.get(i)!,
         !!requests[i]!.practiceWorld,
+        metrics,
       );
       if (packet) onFiltered?.(i);
       return packet;
     }),
   );
+  return finish(packets);
 }
