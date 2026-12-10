@@ -102,6 +102,14 @@ LLM_DECISION_MATERIAL_THRESHOLD=0.55
 
 `LLM_DECISION_MATERIAL_THRESHOLD` は、対抗・生成で判定資料を選ぶ際に使うしきい値です。行動への適用と、成立可否や結果への影響の両方がこの値以上なら、主GMに渡す資料として優先します。出し直し判定のしきい値は別に設定します。
 
+### 判定資料を1回にまとめる設定と観測
+
+対象世界の `world_build.world_id`（グラフID）を `LLM_JUDGMENT_MERGE_GRAPH_ID` に設定してAPIとワーカーへ反映する。空欄では無効。同じグラフIDのまま `LLM_JUDGMENT_MERGE_ENABLED=false` にして再配備すると、新規申請は元の分割に戻り、計測は続く。冒険都市の公開世界IDからは `SELECT world_id FROM world_build WHERE run_id = ...` で解決する。
+
+- 切替開始前と完了後を境に各3時間・6時間、前日の同時刻にも同じ [読取専用の集計SQL](../scripts/judgment-material-window.sql) を実行する。選別した応答100件あたりの全LLM費用は台帳計上額。申請種別の完了・未完了は受付時刻で集計し、境界をまたぐ処理は後から確定する。材料消費・状態変化・学習要因の違いは同じ申請種別の保存済みGM応答・確定記録と照合する。
+- APIとワーカーのJSONログで `judgment-material-ranking` を集め、`legacyCalls=2` の件数、`mode=merged` の件数、試行差 `legacyCalls-attempts` の合計を比較する。実課金・実呼び出し数はSQLを使う。ログは再送して保存済み回答を使った試行も含む。`over-limit` は容量等で従来分割、`separate-proposals` は申請群が異なる分割。`missingAnswers`・`retryCalls`・`unresolvedAnswers` は最初の不足・再試行・回復後も不足した質問を区別する。`selected` は選別器が返した資料内の状態・技能・物品・経緯等の件数で、補足資料だけを選ぶ経路では補足分を表す。`missingRequired` は容量内に収まらずパケットを返せなかった必須件数。
+- `judgment-material-result` の `requestId` と選別ログの `submissionId` を照合する。`command` 別に、`elapsedMs` の中央値・p95、`outcome=error` の件数を確認する。計時は申請処理の入口からサーバーでの返却または例外まで。旧版のログにこの値がなければ、旧期間の選別API所要時間はSQLで比較し、申請全体の過去値は欠測とする。未回復の回答不足・必須資料の欠落を検出したら該当申請を照合し、プレイ進行への影響を確認した場合は設定で戻す。
+
 判定資料の本文、取得・習得経緯はそれぞれ400文字以上で抜粋の対象になります。ワーカーは保存された資料と既存資料を順に処理し、評価する文をJevの質問に引用して、採用した原文の断片を保存します。準備中の資料は判定に残し、抜粋で選別した資料とあわせて正本を読みます。
 
 一括申請の資料選別は、再送を含む応答全体で最大2回です。主GM用に案の数だけ呼び出し枠を残します。各案の資料枠は24 KiBです。

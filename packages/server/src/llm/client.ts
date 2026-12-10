@@ -1,3 +1,4 @@
+import { decisionRequest } from "./decision-request.js";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Authority } from "../runtime/control.js";
@@ -562,16 +563,7 @@ export class LlmClient {
   ): Promise<Record<string, number> | undefined> {
     const model = this.decision?.model;
     if (!model) return undefined;
-    const request = {
-      model,
-      state,
-      questions: Object.fromEntries(
-        Object.entries(questions).map(([key, q]) => [
-          key,
-          { type: "noul", ...q },
-        ]),
-      ),
-    };
+    const request = decisionRequest(model, state, questions);
     if (
       (role === "world-judgment-materials" || role === "world-dice-fields") &&
       Buffer.byteLength(JSON.stringify(request)) > 30 * 1024
