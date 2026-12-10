@@ -144,10 +144,15 @@ export function describeBlockingStates(states: readonly BlockingState[] = []) {
 }
 // 状態の本文に添える、自動で終わる条件と解除の条件。
 export function stateNote(state: {
+  since?: string | undefined;
   lifetime?: string | undefined;
   release?: string | undefined;
 }) {
-  const note = [state.lifetime, state.release && "解除の条件: " + state.release]
+  const note = [
+    state.since && "付いた時刻: " + state.since,
+    state.lifetime,
+    state.release && "解除の条件: " + state.release,
+  ]
     .filter(Boolean)
     .join("。");
   return note && "（" + note + "）";

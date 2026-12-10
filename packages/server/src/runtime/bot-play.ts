@@ -238,7 +238,7 @@ import {
   rollAppearanceNeeds,
   worldNeeds,
 } from "./needs.js";
-import { stateLifetimes } from "./state-lifetime.js";
+import { japanTime, stateLifetimes } from "./state-lifetime.js";
 import {
   addFounder,
   isHandoffOperation,
@@ -9064,6 +9064,7 @@ export class BotPlay {
     ]);
     return {
       place,
+      ...(places[0] && { placeId: places[0] }),
       neighbors,
       ...(environment && {
         environment: { series: environment.series, text: environment.text },
@@ -11350,11 +11351,15 @@ export class BotPlay {
       async (edge) =>
         stateNote({
           ...edge,
+          since: japanTime(edge.period.from),
           lifetime: (
             await this.#lifetimes(this.pool, world, context, [edge], actor)
           ).get(edge.id),
         }),
-      await this.#heldItemInReach(context, actor, item),
+      // 本人が登録した保管先と、画面の現在地（乗車中は乗り物の現在地）も、付いた状態を一覧で読める（#1197）。
+      (await this.#heldItemInReach(context, actor, item)) ||
+        (await context.storageAccess(item, actor)).allowed ||
+        (await this.#places(context, actor)).includes(item),
     );
   }
   async inventoryContents(

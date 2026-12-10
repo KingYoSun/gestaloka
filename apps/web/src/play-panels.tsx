@@ -6,6 +6,7 @@ import {
   ArrowDownToLine,
   ArrowUp,
   ArrowUpToLine,
+  ClipboardList,
   CloudSun,
   DiagramFlowHorizontal,
   PanelLeft,
@@ -87,6 +88,7 @@ export const PlayScreen = z.object({
   people: z.array(Profile.extend({ canReceive: z.boolean().optional() })),
   belongings: Belongings.optional(),
   place: z.string().optional(),
+  placeId: z.uuid().optional(),
   neighbors: z.array(z.object({ id: z.string(), label: z.string() })),
   environment: z.object({ series: z.string(), text: z.string() }).optional(),
   past: z.array(z.object({ sceneId: z.string(), startedAt: z.string() })),
@@ -604,7 +606,8 @@ function ItemDescription({
   world,
   actor,
   item,
-}: InventoryViewer & { item: string }) {
+  empty = "説明は記録されていません。",
+}: InventoryViewer & { item: string; empty?: string }) {
   const query = useInfiniteQuery({
     queryKey: ["inventory-description", world, actor, item],
     initialPageParam: undefined as string | undefined,
@@ -651,7 +654,7 @@ function ItemDescription({
         </>
       )}
       {!origin && !states.length && !inherited.length && !query.hasNextPage && (
-        <p className="muted">説明は記録されていません。</p>
+        <p className="muted">{empty}</p>
       )}
       {query.hasNextPage && (
         <Button
@@ -806,6 +809,7 @@ function StorageInventory({
   const [selected, select] = useState<string[]>([]);
   const [label, name] = useState("");
   const [target, setTarget] = useState("");
+  const [statesOpen, setStatesOpen] = useState(false);
   const client = useQueryClient();
   const refresh = async () => {
     await play.refresh();
@@ -852,6 +856,19 @@ function StorageInventory({
         <p className="muted">
           使用枠 {storage.capacity.usedSlots}/{storage.capacity.limitSlots}
         </p>
+      )}
+      {storage.id && (
+        <details onToggle={(event) => setStatesOpen(event.currentTarget.open)}>
+          <summary>状態を見る</summary>
+          {statesOpen && (
+            <ItemDescription
+              world={world}
+              actor={actor}
+              item={storage.id}
+              empty="状態は記録されていません。"
+            />
+          )}
+        </details>
       )}
       {edit.error && <Problem error={edit.error} />}
       {storage.organizeHere && !!play.error && <Problem error={play.error} />}
@@ -1202,11 +1219,13 @@ function TurnClock({ since }: { since: string }) {
 }
 
 export function SessionPanel({
+  world,
   people,
   screen,
   turn,
   turnStartedAt,
 }: {
+  world: string;
   people: Character[];
   screen: Screen;
   turn?: string | null | undefined;
@@ -1226,28 +1245,52 @@ export function SessionPanel({
         turn={turn}
         turnStartedAt={turnStartedAt}
       />
-      <SessionPlace {...screen} />
+      <SessionPlace {...screen} world={world} actor={screen.own.actorId} />
     </>
   );
 }
 
 // 現在地の名前と、隣接する場所・今の環境を開くボタン。観戦画面でも同じ表示を使う。
+// プレイ画面では、現在地に付いた状態の一覧も開ける（#1197）。
 export function SessionPlace({
   place,
+  placeId,
   neighbors,
   environment,
-}: Pick<Screen, "place" | "neighbors" | "environment">) {
+  world,
+  actor,
+}: Pick<Screen, "place" | "placeId" | "neighbors" | "environment"> &
+  Partial<InventoryViewer>) {
+  const list = (items: { text: string }[]) => (
+    <TextList items={items} empty="隣接する場所の記録がありません" />
+  );
   const panels = [
     place && {
       title: "隣接する場所",
       icon: <DiagramFlowHorizontal />,
-      items: neighbors.map(({ label }) => ({ text: label })),
+      content: list(neighbors.map(({ label }) => ({ text: label }))),
     },
+    placeId &&
+      world &&
+      actor && {
+        title: "場所の状態",
+        icon: <ClipboardList />,
+        content: (
+          <ItemDescription
+            world={world}
+            actor={actor}
+            item={placeId}
+            empty="状態は記録されていません。"
+          />
+        ),
+      },
     environment && {
       title: "環境",
       icon: <CloudSun />,
-      items: [environment.series, ...environment.text.split("\n")].map(
-        (text) => ({ text }),
+      content: list(
+        [environment.series, ...environment.text.split("\n")].map((text) => ({
+          text,
+        })),
       ),
     },
   ].filter((panel) => !!panel);
@@ -1257,7 +1300,7 @@ export function SessionPlace({
       <div className="session-place">
         <span>{place ?? "現在地は未確定です"}</span>
         <span className="session-place-actions">
-          {panels.map(({ title, icon, items }) => (
+          {panels.map(({ title, icon, content }) => (
             <Dialog.Root key={title}>
               <Dialog.Trigger asChild>
                 <Button
@@ -1271,12 +1314,7 @@ export function SessionPlace({
                   {icon}
                 </Button>
               </Dialog.Trigger>
-              <PanelDialog title={title}>
-                <TextList
-                  items={items}
-                  empty="隣接する場所の記録がありません"
-                />
-              </PanelDialog>
+              <PanelDialog title={title}>{content}</PanelDialog>
             </Dialog.Root>
           ))}
         </span>
