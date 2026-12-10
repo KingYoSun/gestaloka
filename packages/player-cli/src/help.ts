@@ -105,8 +105,8 @@ const commands = {
   ],
   resume: ["", "中断した人物の参加準備を再開。待機の再開は standby --resume。"],
   team: [
-    "invite --target <人物ID> | join --team <チームID> | status | leave",
-    "プレイヤー同士でチームを組む。招待を承諾した仲間は同じ地点で再合流できる。team leaveの後もその場の会話は続く。[セッション・手番・受領とチーム](sessions.md)",
+    "invite --target <人物ID> | join --team <チームID> | follow --target <仲間のID> | stay | status | leave",
+    "プレイヤー同士でチームを組む。招待を承諾した仲間は同じ地点で再合流できる。followで仲間を追従にすると、相手の移動に受領なしで一緒に移る。statusで仲間ごとの同じ場所か・在席と未回答の招待を確かめる。team leaveの後もその場の会話は続く。[セッション・手番・受領とチーム](sessions.md)",
     "team status",
   ],
   companion: [
