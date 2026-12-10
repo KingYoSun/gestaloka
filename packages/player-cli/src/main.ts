@@ -1311,7 +1311,7 @@ async function run() {
     grouped &&
     !(
       command === "team"
-        ? ["invite", "join", "status", "leave"]
+        ? ["invite", "join", "status", "leave", "follow", "stay"]
         : command === "vehicle"
           ? ["board", "leave", "request-control", "travel"]
           : [
@@ -1414,7 +1414,7 @@ async function run() {
             : {}),
           ...(["contact", "draw", "draw-configure"].includes(command) ||
           (command === "observe" && !values.kind) ||
-          (command === "team" && action === "invite") ||
+          (command === "team" && ["invite", "follow"].includes(action!)) ||
           (command === "companion" && action !== "status")
             ? { targetId: values.target }
             : {}),

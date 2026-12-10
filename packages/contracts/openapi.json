@@ -12583,7 +12583,8 @@
                       "command": {
                         "type": "string",
                         "enum": [
-                          "team-invite"
+                          "team-invite",
+                          "team-follow"
                         ]
                       },
                       "targetId": {
@@ -12638,7 +12639,8 @@
                         "type": "string",
                         "enum": [
                           "team-status",
-                          "team-leave"
+                          "team-leave",
+                          "team-stay"
                         ]
                       }
                     },
@@ -17563,7 +17565,8 @@
                       "command": {
                         "type": "string",
                         "enum": [
-                          "team-invite"
+                          "team-invite",
+                          "team-follow"
                         ]
                       },
                       "targetId": {
@@ -17618,7 +17621,8 @@
                         "type": "string",
                         "enum": [
                           "team-status",
-                          "team-leave"
+                          "team-leave",
+                          "team-stay"
                         ]
                       }
                     },

@@ -4661,7 +4661,7 @@ export interface paths {
                         /** Format: uuid */
                         requestId: string;
                         /** @enum {string} */
-                        command: "team-invite";
+                        command: "team-invite" | "team-follow";
                         /** Format: uuid */
                         targetId: string;
                     } | {
@@ -4675,7 +4675,7 @@ export interface paths {
                         /** Format: uuid */
                         requestId: string;
                         /** @enum {string} */
-                        command: "team-status" | "team-leave";
+                        command: "team-status" | "team-leave" | "team-stay";
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -6076,7 +6076,7 @@ export interface paths {
                         /** Format: uuid */
                         requestId: string;
                         /** @enum {string} */
-                        command: "team-invite";
+                        command: "team-invite" | "team-follow";
                         /** Format: uuid */
                         targetId: string;
                     } | {
@@ -6090,7 +6090,7 @@ export interface paths {
                         /** Format: uuid */
                         requestId: string;
                         /** @enum {string} */
-                        command: "team-status" | "team-leave";
+                        command: "team-status" | "team-leave" | "team-stay";
                     } | {
                         /** Format: uuid */
                         requestId: string;

@@ -924,13 +924,20 @@ export const PlayCommand = z.discriminatedUnion("command", [
     .object({ ...request, command: z.literal("contact"), targetId: z.uuid() })
     .strict(),
   z
-    .object({ ...request, command: z.literal("team-invite"), targetId: id })
+    .object({
+      ...request,
+      command: z.enum(["team-invite", "team-follow"]),
+      targetId: id,
+    })
     .strict(),
   z
     .object({ ...request, command: z.literal("team-join"), teamId: id })
     .strict(),
   z
-    .object({ ...request, command: z.enum(["team-status", "team-leave"]) })
+    .object({
+      ...request,
+      command: z.enum(["team-status", "team-leave", "team-stay"]),
+    })
     .strict(),
   z
     .object({
