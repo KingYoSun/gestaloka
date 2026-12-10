@@ -378,13 +378,13 @@ gestaloka promote-npc --source <出現元の要求ID> --index <番号> --text <N
 
 ## friend
 
-同じ世界のプレイヤーにフレンド登録を提案する。相手には notices で提案者の名前と提案ID（通知のid）が届く。相手が accept すると成立する。相手から先に提案が届いていた場合、propose はその提案IDを返すので、accept で受領する。decline は辞退、withdraw は提案の撤回、remove は成立後の解除。手番と通常枠は使わない。
+同じ世界のプレイヤーにフレンド登録を提案する。相手には notices で提案者の名前と提案ID（通知のid）が届く。相手が accept すると成立する。相手から先に提案が届いていた場合、propose はその提案IDを返すので、accept で受領する。decline は辞退、withdraw は提案の撤回、remove は成立後の解除。message は、同じ場所にいるフレンドへ、今の場を離れずに500字までの伝言を notices で届ける。別のセッションにいて発言が届かない相手にも届き、どちらのセッションも変わらない。--join を付けると合流の申し出になり、相手が応じるなら contact で送り手のセッションへ移る。手番と通常枠は使わない。
 
 ```text
-gestaloka friend propose|remove --target <人物ID> | accept|decline|withdraw --offer <提案ID>
+gestaloka friend propose|remove --target <人物ID> | accept|decline|withdraw --offer <提案ID> | message --target <人物ID> --text <本文> [--join]
 ```
 
-実行例 `gestaloka friend propose --target @12ab34cd`
+実行例 `gestaloka friend message --target @12ab34cd --text 'こちらの卓に来ませんか' --join`
 
 ## players
 

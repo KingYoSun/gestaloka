@@ -1380,12 +1380,32 @@ export const FriendCommand = z.union([
       offerId: id,
     })
     .strict(),
+  // 同じ場所の別セッションにいるフレンドへ、場を離れずに通知で届ける（ADR-186）。
+  z
+    .object({
+      ...request,
+      action: z.literal("message"),
+      targetId: id,
+      text: z.string().trim().min(1).max(500),
+      join: z
+        .boolean()
+        .optional()
+        .describe("合流の申し出として、応じ方の案内を添える"),
+    })
+    .strict(),
 ]);
 export const FriendResult = z.object({
-  offerId: id,
+  offerId: id.describe("提案ID。伝言では相手に届いた通知のID"),
   proposerId: id,
   recipientId: id,
-  state: z.enum(["pending", "accepted", "declined", "withdrawn", "removed"]),
+  state: z.enum([
+    "pending",
+    "accepted",
+    "declined",
+    "withdrawn",
+    "removed",
+    "sent",
+  ]),
 });
 export const ViewersInput = z
   .object({

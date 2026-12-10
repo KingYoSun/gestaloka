@@ -1188,6 +1188,8 @@ async function run() {
       action: positionals[1],
       ...(values.target && { targetId: values.target }),
       ...(values.offer && { offerId: values.offer }),
+      ...(values.text !== undefined && { text: values.text }),
+      ...(values.join && { join: true }),
     });
     return submit(
       profile,

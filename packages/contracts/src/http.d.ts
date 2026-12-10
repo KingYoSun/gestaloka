@@ -8277,6 +8277,16 @@ export interface paths {
                         action: "accept" | "decline" | "withdraw";
                         /** Format: uuid */
                         offerId: string;
+                    } | {
+                        /** Format: uuid */
+                        requestId: string;
+                        /** @enum {string} */
+                        action: "message";
+                        /** Format: uuid */
+                        targetId: string;
+                        text: string;
+                        /** @description 合流の申し出として、応じ方の案内を添える */
+                        join?: boolean;
                     };
                 };
             };
@@ -8288,14 +8298,17 @@ export interface paths {
                     };
                     content: {
                         "application/json": {
-                            /** Format: uuid */
+                            /**
+                             * Format: uuid
+                             * @description 提案ID。伝言では相手に届いた通知のID
+                             */
                             offerId: string;
                             /** Format: uuid */
                             proposerId: string;
                             /** Format: uuid */
                             recipientId: string;
                             /** @enum {string} */
-                            state: "pending" | "accepted" | "declined" | "withdrawn" | "removed";
+                            state: "pending" | "accepted" | "declined" | "withdrawn" | "removed" | "sent";
                         };
                     };
                 };

@@ -7709,6 +7709,91 @@ test("プレイヤーの一覧は、待機中で接触を受けられるフレ�
   expect(f.calls).not.toHaveBeenCalled();
 });
 
+test("同じ場所の別セッションにいるフレンドへ、場を離れずに伝言と合流の申し出を届ける", async () => {
+  // 人物0・1・3は広場で別々のセッションにいる。人物2は離れた場所にいる。
+  const f = await fixture(4);
+  const [sender, receiver, far, stranger] = f.actors as [
+    string,
+    string,
+    string,
+    string,
+  ];
+  const message = (i: number, targetId: string, join?: boolean) =>
+    f.friend(i, {
+      requestId: randomUUID(),
+      action: "message",
+      targetId,
+      text: "こちらの卓に来ませんか",
+      ...(join && { join }),
+    });
+  const notices = async (i: number) =>
+    (await access.notices(f.people[i]!.id, f.world, f.actors[i])).notices;
+  const befriend = async (i: number, targetId: string) => {
+    const offer = await f.friend(0, {
+      requestId: randomUUID(),
+      action: "propose",
+      targetId,
+    });
+    await f.friend(i, {
+      requestId: randomUUID(),
+      action: "accept",
+      offerId: offer.offerId,
+    });
+  };
+  await expect(message(0, receiver)).rejects.toMatchObject({
+    code: "FRIEND_NOT_AVAILABLE",
+  });
+  await befriend(1, receiver);
+  await befriend(2, far);
+  // 送り手のセッションには、フレンドでない人物3が同席している。
+  await f.send(3, { command: "contact", targetId: sender });
+  const sessions = async () =>
+    Promise.all([0, 1, 3].map(async (i) => (await f.status(i)).sessionId));
+  const before = await sessions();
+  expect(before[0]).toBe(before[2]);
+  expect(before[1]).not.toBe(before[0]);
+  const received = (await notices(1)).length;
+  // フレンドでない相手と、離れた場所のフレンドには送れない。
+  await expect(message(0, stranger)).rejects.toMatchObject({
+    code: "FRIEND_NOT_AVAILABLE",
+  });
+  await expect(message(0, far)).rejects.toMatchObject({
+    code: "CONTACT_MISMATCH",
+  });
+  expect((await notices(3)).some((n) => n.text.includes("こちらの卓"))).toBe(
+    false,
+  );
+  expect((await notices(2)).some((n) => n.text.includes("こちらの卓"))).toBe(
+    false,
+  );
+  // 伝言には応じ方の案内が付かず、合流の申し出には付く。
+  const note = await message(0, receiver);
+  expect(note).toMatchObject({
+    proposerId: sender,
+    recipientId: receiver,
+    state: "sent",
+  });
+  const offer = await message(0, receiver, true);
+  const delivered = await notices(1);
+  expect(delivered).toHaveLength(received + 2);
+  expect(delivered.find((n) => n.id === note.offerId)).toMatchObject({
+    text: expect.stringContaining("人物0"),
+    unread: true,
+  });
+  expect(delivered.find((n) => n.id === note.offerId)!.text).not.toContain(
+    "contact --target",
+  );
+  expect(delivered.find((n) => n.id === offer.offerId)).toMatchObject({
+    text: expect.stringContaining(`contact --target ${sender}`),
+  });
+  // 送っても、どちらのセッションも同席者も変わらない。
+  expect(await sessions()).toEqual(before);
+  // 受け手が contact で応じると送り手のセッションへ移り、送り手の場はそのまま続く。
+  await f.send(1, { command: "contact", targetId: sender });
+  expect(await sessions()).toEqual([before[0], before[0], before[0]]);
+  expect(f.calls).not.toHaveBeenCalled();
+});
+
 test("インスタントNPCは公開行動なしで手番を終え、その後も行動できる", async () => {
   const f = await fixture(1);
   const source = randomUUID();
