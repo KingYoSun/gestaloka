@@ -96,6 +96,52 @@ test("外部ログインの新規登録では本人が同意した版を一つ�
   );
   expect((await hook(flow, receipt)).statusCode).toBe(403);
 });
+test("使えない招待URLは、IDの作成と利用登録の前に、枠が埋まったかどうかを分けて伝える", async () => {
+  const admin = await founder();
+  const created = await run(admin.id, {
+    operation: "invites.create",
+    maxUses: 1,
+    expiresAt: new Date(Date.now() + 60000).toISOString(),
+    reason: "test",
+  });
+  const token = created.token as string;
+  const page = (url: string, cookie = "") =>
+    app.inject({ url, headers: { cookie } });
+  expect(
+    (await page(`/auth/registration?invitation=${token}`)).headers.location,
+  ).toMatch(/^\/auth\/legal/);
+  await run((await person()).id, {
+    operation: "account.register",
+    invitation: token,
+  });
+  const full =
+    "この招待URLは招待枠が埋まったため使えません。招待を送った人に確認してください。";
+  const unusable =
+    "この招待URLは使えません。招待を送った人に確認してください。";
+  const back = `http://app.invalid/auth/player?${new URLSearchParams({ code: "ABCDEF0123", invitation: token })}`;
+  for (const [url, text, cookie] of [
+    [`/auth/registration?invitation=${token}`, full],
+    [`/auth/registration?${new URLSearchParams({ return_to: back })}`, full],
+    ["/auth/registration?invitation=unknown", unusable],
+    [`/auth/register?invitation=${token}`, full, (await person()).cookie],
+  ]) {
+    const response = await page(url!, cookie);
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toContain(text);
+    expect(response.body).not.toContain("<form");
+  }
+  const hook = await app.inject({
+    method: "POST",
+    url: "/internal/auth/invitation?method=password",
+    payload: {
+      flow: randomUUID(),
+      receipt: await beginRegistrationConsent(db.postgres),
+      requestUrl: `http://ory.invalid/self-service/registration?${new URLSearchParams({ return_to: back })}`,
+    },
+  });
+  expect(hook.statusCode).toBe(403);
+  expect(hook.json().messages[0].messages[0].text).toBe(full);
+});
 async function founder() {
   const actor = await person();
   await run(actor.id, { operation: "account.register" });

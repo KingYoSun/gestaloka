@@ -59,14 +59,6 @@ const member = (row: UserRow) =>
 const hash = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 type Database = Pick<pg.Pool, "query">;
-async function availableInvite(db: Database, token: string) {
-  return (
-    await db.query<{ id: string }>(
-      "SELECT id FROM app_invite WHERE token_hash=$1 AND NOT revoked AND expires_at>now() AND uses<max_uses",
-      [hash(token)],
-    )
-  ).rows[0];
-}
 async function useInvite(
   db: Database,
   token: string,
@@ -203,8 +195,16 @@ export class Operations {
       id uuid PRIMARY KEY,title text NOT NULL,description text NOT NULL,settings text NOT NULL,
       version integer NOT NULL DEFAULT 1,updated_by uuid NOT NULL REFERENCES app_identity(id),updated_at timestamptz NOT NULL DEFAULT now());`);
   }
-  async hasInvitation(token: string) {
-    return !!(await availableInvite(this.pool, token));
+  /** 使えない招待なら、登録の手続きに入る前に本人へ見せる理由を返す。 */
+  async invitationProblem(token: string) {
+    const invite = (
+      await this.pool.query<{ open: boolean; free: boolean }>(
+        "SELECT NOT revoked AND expires_at>now() AS open,uses<max_uses AS free FROM app_invite WHERE token_hash=$1",
+        [hash(token)],
+      )
+    ).rows[0];
+    if (invite?.open && invite.free) return;
+    return `この招待URLは${invite?.open ? "招待枠が埋まったため" : ""}使えません。招待を送った人に確認してください。`;
   }
   async invitationWorld(token: string) {
     return (

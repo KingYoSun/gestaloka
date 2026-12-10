@@ -474,6 +474,16 @@ export async function operationsRoutes(
       .parse(request.method === "POST" ? request.body : request.query);
     const userId = await actor(request);
     const state = await service().state(userId);
+    const problem =
+      invitation &&
+      !state.member &&
+      (await service().invitationProblem(invitation));
+    if (problem)
+      return authPage(
+        reply,
+        "利用登録",
+        `<p role="alert">${escapeHtml(problem)}</p>`,
+      );
     if (state.legalConsentRequired && !state.member) {
       const next = new URLSearchParams();
       if (player) next.set("player", player);
@@ -609,13 +619,7 @@ export async function operationsRoutes(
         );
       } catch (error) {
         if (error instanceof AccessError)
-          return render(
-            request,
-            reply.code(error.status),
-            request.body.player && error.code === "INVITATION_REQUIRED"
-              ? "この招待では登録できませんでした。招待を送った人に確認してください。"
-              : error.message,
-          );
+          return render(request, reply.code(error.status), error.message);
         throw error;
       }
       const query = new URLSearchParams();

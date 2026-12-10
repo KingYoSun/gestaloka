@@ -95,12 +95,12 @@ export async function authRoutes(
       const password = (request.query as { method?: string }).method !== "oidc";
       const target = URL.parse(requestUrl ?? "")?.searchParams.get("return_to");
       const token = URL.parse(target ?? "")?.searchParams.get("invitation");
-      const validInvite =
-        !password || (token && (await operations?.hasInvitation(token)));
+      const problem =
+        password && (await operations?.invitationProblem(token ?? ""));
       const accepted =
         operations &&
         z.uuid().safeParse(flow).success &&
-        validInvite &&
+        !problem &&
         (await registrationConsent(operations.pool, receipt, flow, true));
       if (accepted)
         return reply.send({
@@ -114,9 +114,9 @@ export async function authRoutes(
               {
                 id: 1,
                 type: "error",
-                text: validInvite
-                  ? "登録前に利用規約とプライバシーポリシーへの同意が必要です。"
-                  : "この招待では登録できません。招待を送った人に確認してください。",
+                text:
+                  problem ||
+                  "登録前に利用規約とプライバシーポリシーへの同意が必要です。",
               },
             ],
           },
@@ -152,6 +152,19 @@ export async function authRoutes(
     }>(`/auth/${kind}`, async (request, reply) => {
       const { flow, return_to } = request.query;
       const base = identity.publicUrl.replace(/\/$/, "");
+      const invitation =
+        request.query.invitation ||
+        URL.parse(return_to ?? "")?.searchParams.get("invitation");
+      const problem =
+        kind === "registration" &&
+        invitation &&
+        (await operations?.invitationProblem(invitation));
+      if (problem)
+        return authPage(
+          reply,
+          "招待コードで登録",
+          `<p role="alert">${escape(problem)}</p>`,
+        );
       if (
         kind === "registration" &&
         (!operations ||
