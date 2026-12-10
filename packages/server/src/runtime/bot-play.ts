@@ -232,6 +232,7 @@ import {
   recordNeedPlaces,
   needTables,
   dispositions,
+  opposedInstruction,
   rollAppearanceDisposition,
   rollAppearanceNeeds,
   worldNeeds,
@@ -894,6 +895,8 @@ export type Session = {
     instantsLeft?: number;
     // 対抗を受け、まだ応じていない出現個体。
     responders?: string[];
+    // 今の手番は、対抗を受けた出現個体が応じる一手である（ADR-183）。
+    responding?: true;
     lastInstant?: string;
     instantDemand?: { targetId: string; text: string; requesterId: string };
     wakeRevision?: number;
@@ -6392,7 +6395,8 @@ export class BotPlay {
             (needs.length
               ? 'npc.belongingsにある品を自分で消費する（食べる・飲む・使い切る）なら、command:"consume"にtext（行動）と品のitemLabelを指定します。'
               : "") +
-            stance,
+            stance +
+            (session.data.responding ? opposedInstruction : ""),
         },
         {
           role: "user",
@@ -7237,6 +7241,7 @@ export class BotPlay {
       d.members.some((m) => m.actorId === d.turn)
         ? d.members.filter((m) => m.instant)
         : [];
+    delete d.responding;
     if (!regular.length) delete d.nextRegular;
     else {
       const position = (id?: string) =>
@@ -7263,6 +7268,7 @@ export class BotPlay {
         opposed = instant.find((m) => m.actorId === id);
       }
       if (!d.responders?.length) delete d.responders;
+      if (opposed) d.responding = true;
       if (opposed || (instant.length && left)) {
         d.nextRegular = next;
         d.instantsLeft = Math.max(left - 1, 0);
