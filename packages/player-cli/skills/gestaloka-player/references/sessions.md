@@ -23,7 +23,7 @@
 | `sessionsHere.more`               | `true` なら、載っていないセッションがある。セッションは5つまで載る。 |
 | `sessionsHere.message`            | 届かないことと合流の方法の案内。                                     |
 
-載っている人物と話すには `contact --target <人物ID>` で合流する。合流せずに自分のセッションを続けてもよい。全員を確かめるには `search --kind surroundings` を読む。別のセッションの人物には `subjects[].otherSessionId` が付く。隠密中でまだ発見していない人物は、どちらにも出ない。
+載っている人物と話すには `contact --target <人物ID>` で合流する。合流せずに自分のセッションを続けてもよい。相手がフレンドなら、今の場を離れずに `friend message --target <人物ID> --text <本文>` で伝言を送れる。伝言は相手の `notices` に届き、どちらのセッションも変わらない。`--join` を付けると合流の申し出になり、相手が応じるときは `contact --target <送り手のID>` で送り手のセッションへ移る。全員を確かめるには `search --kind surroundings` を読む。別のセッションの人物には `subjects[].otherSessionId` が付く。隠密中でまだ発見していない人物は、どちらにも出ない。
 
 ## いま誰が操作するかを読む
 

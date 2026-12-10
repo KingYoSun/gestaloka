@@ -2941,6 +2941,45 @@ export class BotPlay {
           `${name}からフレンド登録の提案が届きました。この通知のidを --offer に指定し、friend accept で受領、friend decline で辞退できます。`,
         );
       }
+    } else if (input.action === "message") {
+      // 場を離れずに届ける。合流は受け手が contact で選ぶ（ADR-186）。
+      const context = this.store.context((await this.world(world, db)).id);
+      if (
+        !(
+          await db.query(
+            `SELECT 1 FROM player_friend WHERE world_id=$1 AND accepted
+            AND least(proposer,recipient)=least($2::uuid,$3::uuid)
+            AND greatest(proposer,recipient)=greatest($2::uuid,$3::uuid)`,
+            [world, actor, input.targetId],
+          )
+        ).rowCount
+      )
+        reject(
+          "FRIEND_NOT_AVAILABLE",
+          "伝言を送れるのは承認済みのフレンドだけです",
+        );
+      const contact = await this.contact(
+        context,
+        actor,
+        input.targetId,
+        world,
+        db,
+      );
+      if (!contact.allowed) reject("CONTACT_MISMATCH", contact.reason);
+      const name = (await context.node(actor))?.text ?? "人物";
+      row = {
+        offerId: derivedId(`${input.requestId}:friend-message`),
+        proposerId: actor,
+        recipientId: input.targetId,
+      };
+      state = "sent";
+      await this.tools.playerNotice(
+        db,
+        world,
+        input.targetId,
+        row.offerId,
+        `同じ場所にいる${name}（${actor}）から${input.join ? "合流の申し出" : "伝言"}が届きました。「${input.text}」${input.join ? `応じるなら contact --target ${actor} で${name}のセッションへ移ります。応じない場合は何もしなくてかまいません。` : ""}返事は friend message --target ${actor} で送れます。`,
+      );
     } else {
       const params = [
         world,
