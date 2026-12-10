@@ -31,7 +31,7 @@ import {
   strictOutput,
   stablePrefix,
 } from "./prompt.js";
-import { prepareNpcTurn } from "../runtime/npc-input.js";
+import { npcMemosFirst, prepareNpcTurn } from "../runtime/npc-input.js";
 import { derivedId } from "../world/model.js";
 import {
   assembleDiceResult,
@@ -1407,9 +1407,27 @@ export class LlmClient {
               ...(provider === "openai" ? { service_tier: "default" } : {}),
             };
     // Cache routing belongs to the sent request, outside the replay identity.
+    const memoFirst =
+      provider === "meta" && npc
+        ? npcMemosFirst(npc.message.content)
+        : undefined;
+    const inputField = api === "responses" ? "input" : "messages";
+    const renderedMessages =
+      rendered && ("input" in rendered ? rendered.input : rendered.messages);
     const sentRequest =
       provider === "meta" && (role === "world-server-npc" || isDiceRole(role))
-        ? { ...request, prompt_cache_key: `gestaloka-${role}` }
+        ? {
+            ...request,
+            ...(memoFirst !== undefined &&
+              renderedMessages && {
+                [inputField]: renderedMessages.map((m) =>
+                  m.role === "user" && m.content === npc?.message.content
+                    ? { ...m, content: memoFirst }
+                    : m,
+                ),
+              }),
+            prompt_cache_key: `gestaloka-${role}`,
+          }
         : request;
     const connection: Connection = {
       baseUrl: selected.baseUrl,
