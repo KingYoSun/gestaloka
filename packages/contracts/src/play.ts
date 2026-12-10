@@ -398,6 +398,12 @@ export const WorldApplication = z.xor([
       when: When.optional(),
       requirements: MaterialRequirements.optional(),
       premises: Premises.optional(),
+      growth: z
+        .literal(true)
+        .optional()
+        .describe(
+          "成長予約（ADR-185）。物か場所を1つ対象にし、textに始める行為、descriptionに育った先の望みを書く。段取り（2〜4段の状態の文、重ねる行動の呼び名と回数、かかる時間）はGMが決める。対象への状態の申請が成功すると、誰の申請でも1回と数え、そろうと次の段へ進む。waitMinutes・when・requirements・premises・stateId・profile・minutes・付着・乗り物とは一緒に指定できない。一つの対象に1件まで",
+        ),
       profile: z
         .literal(true)
         .optional()
@@ -438,6 +444,21 @@ export const WorldApplication = z.xor([
         !!value.when ||
         !!value.requirements,
       "前提はwaitMinutes・when・requirementsのどれかと一緒に指定してください",
+    )
+    .refine(
+      (value) =>
+        !value.growth ||
+        (typeof value.targetId === "string" &&
+          value.waitMinutes === undefined &&
+          !value.when &&
+          !value.requirements &&
+          !value.premises &&
+          !value.stateId &&
+          !value.profile &&
+          !value.minutes &&
+          !value.attachedItemId &&
+          !value.feature),
+      "成長予約は、対象を1つだけ指定し、waitMinutes・when・requirements・premises・stateId・profile・minutes・付着・乗り物を付けずに申請してください",
     ),
   z.strictObject({
     type: z.literal("state"),
@@ -1268,7 +1289,7 @@ export const durationText = (minutes: number) =>
 export function stateDuration(
   action: Extract<z.infer<typeof WorldApplication>, { type: "state" }>,
 ): Pick<PlayQuote, "stateDuration"> {
-  if ("operation" in action || action.profile) return {};
+  if ("operation" in action || action.profile || action.growth) return {};
   const treated = action.stateId
     ? "人物の状態の手当てでは、手当て前の状態に期限があれば、その残り時間の半分までになる。"
     : "";
