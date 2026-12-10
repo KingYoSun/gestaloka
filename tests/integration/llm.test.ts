@@ -1389,7 +1389,12 @@ test.each([
       ANTHROPIC_API_KEY: "anthropic-fixture",
     };
     const peer = randomUUID();
+    const memoText = "受け渡した品の控えは受付に置いてある。".repeat(12);
     const npcInput = JSON.stringify({
+      premise: "街",
+      actorId: randomUUID(),
+      history: [{ text: memoText, source: peer }],
+      memos: [{ text: memoText, source: peer }],
       availableOperations: npcOperations(
         [peer],
         false,
@@ -1435,6 +1440,15 @@ test.each([
           expect(body.response_format.type).toBe("json_schema");
           expect(body.response_format.json_schema.strict).toBe(true);
           checkSchema(body.response_format.json_schema.schema);
+          expect(
+            Object.keys(JSON.parse(body.messages[1].content)).slice(0, 5),
+          ).toEqual([
+            "premise",
+            "inputEncoding",
+            "actorId",
+            "memos",
+            "history",
+          ]);
         }
         expect(body.prompt_cache_key).toBe(cacheKey);
         if (unavailable) return new Response(null, { status: 429 });

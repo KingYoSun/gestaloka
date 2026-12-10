@@ -12,6 +12,40 @@ const encode = JSON.stringify;
 const instructions =
   '同じ入力内で {"$v":番号,"=":値} は値を登録し、{"$r":番号} はその値を指す。$cols は列名、$rows は列順に並べた各行。~u番号~ は末尾の inputIds の0始まりの番号。操作の参照には元のUUIDか対応する ~u番号~ を使う。';
 
+export function npcMemosFirst(content: string) {
+  const fields = JSON.parse(content) as Fields;
+  if (fields.inputEncoding !== instructions || fields.memos === undefined)
+    return undefined;
+  const keys = Object.keys(fields);
+  keys.splice(keys.indexOf("memos"), 1);
+  const anchor = Object.hasOwn(fields, "actorId") ? "actorId" : "inputEncoding";
+  keys.splice(keys.indexOf(anchor) + 1, 0, "memos");
+
+  const definitions = new Map<number, Value>();
+  const collect = (value: Value) => {
+    if (!value || typeof value !== "object") return;
+    if (!Array.isArray(value) && typeof value.$v === "number")
+      definitions.set(value.$v, value["="]!);
+    Object.values(value).forEach(collect);
+  };
+  collect(fields);
+  // メモを動かすと、参照先の登録が後ろへ回る場合がある。最初の出現に登録を置く。
+  const seen = new Set<number>();
+  const order = (value: Value): Value => {
+    if (!value || typeof value !== "object") return value;
+    if (Array.isArray(value)) return value.map(order);
+    const id = value.$v ?? value.$r;
+    if (typeof id !== "number")
+      return Object.fromEntries(
+        Object.entries(value).map(([k, v]) => [k, order(v)]),
+      );
+    if (seen.has(id)) return { $r: id };
+    seen.add(id);
+    return { $v: id, "=": order(definitions.get(id)!) };
+  };
+  return encode(Object.fromEntries(keys.map((k) => [k, order(fields[k]!)])));
+}
+
 export function prepareNpcTurn(
   message: ChatMessage,
   constrainRecipients = false,

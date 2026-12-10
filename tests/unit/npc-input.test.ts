@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+  npcMemosFirst,
   npcTurnPrompt,
   prepareNpcTurn,
 } from "../../packages/server/src/runtime/npc-input.js";
@@ -33,7 +34,7 @@ describe("担当NPCの判断入力の短縮", () => {
     expect(prefix).not.toContain("00000000");
     expect(prefix).not.toContain("発言");
   });
-  test("同名の別の品、数量、配列順を復元し、返答の参照を元の品に戻す", () => {
+  test("メモを前に移しても本文・出典・履歴の順序と返答の参照を保つ", () => {
     const first = "00000000-0000-4000-8000-000000000001";
     const second = "00000000-0000-4000-8000-000000000002";
     const note = "薄い青色の布に包んで棚に置いてある。".repeat(18);
@@ -44,8 +45,15 @@ describe("担当NPCの判断入力の短縮", () => {
     const details = { note, items };
     const input = {
       premise: "街",
+      actorId: first,
       current: details,
       previous: details,
+      history: [
+        { text: note, actor: first, at: 1 },
+        { text: "あとから品を数えた", actor: second, at: 2 },
+      ],
+      memos: [{ text: note, source: second }],
+      privateMemory: { text: note, source: first },
       line: `${first} と ${second}`,
     };
     const { message, resolve } = npcTurnPrompt(input, ["premise"]);
@@ -60,7 +68,10 @@ describe("担当NPCの判断入力の短縮", () => {
       if (Array.isArray(value)) return value.map(restore);
       if (!value || typeof value !== "object") return value;
       const row = value as Record<string, unknown>;
-      if ("$r" in row) return refs.get(row.$r);
+      if ("$r" in row) {
+        expect(refs.has(row.$r)).toBe(true);
+        return refs.get(row.$r);
+      }
       if ("$v" in row) {
         const restored = restore(row["="]);
         refs.set(row.$v, restored);
@@ -83,6 +94,24 @@ describe("担当NPCの判断入力の短縮", () => {
       );
     }
     expect(restore(fields)).toEqual(input);
+    refs.clear();
+    const moved = npcMemosFirst(message.content);
+    expect(moved).toBeDefined();
+    const {
+      inputEncoding: movedEncoding,
+      inputIds: movedIds,
+      ...movedFields
+    } = JSON.parse(moved!);
+    expect(Object.keys(movedFields).slice(0, 4)).toEqual([
+      "premise",
+      "actorId",
+      "memos",
+      "current",
+    ]);
+    expect(movedEncoding).toBe(inputEncoding);
+    expect(movedIds).toEqual(inputIds);
+    expect(Buffer.byteLength(moved!)).toBe(Buffer.byteLength(message.content));
+    expect(restore(movedFields)).toEqual(input);
     expect(JSON.parse(resolve('{"args":{"itemId":"~u1~"}}'))).toEqual({
       args: { itemId: second },
     });
@@ -92,6 +121,7 @@ describe("担当NPCの判断入力の短縮", () => {
     const input = { premise: "街", speech: "この札には ~u0~ と書いてある" };
     const { message, resolve } = npcTurnPrompt(input, ["premise"]);
     expect(JSON.parse(message.content)).toEqual(input);
+    expect(npcMemosFirst(message.content)).toBeUndefined();
     expect(resolve(input.speech)).toBe(input.speech);
   });
 });
