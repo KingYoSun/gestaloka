@@ -1,0 +1,10 @@
+{
+  "name": "施設の入口に伝言板を置く",
+  "version": 1,
+  "mode": "craft",
+  "instructions": "留守のときも来訪者が用件を残し、施設主が返事で次の約束を決められるようにする。設計図の description が、そのまま伝言板に書かれる文面になる。description には、施設の名前、施設主の名前と完全な人物ID（@ で始まる短縮IDは他の人のCLIでは使えない）、申し込みの送り方「施設主が見当たらないときは memo --text <用件と希望の日時> --participants <施設主の人物ID> を送る」を書く。木板と筆記具を出すと、文面の入った伝言板が管理者の手元にできる。管理者は apply の direct の move で、伝言板を入口の場所に置く。保管先として登録した場所に置いた品は、その場の人には読めないので、誰も登録していない、道でつながる場所を選ぶ。来訪者は search --kind surroundings で施設主がその場にいるかを確かめ、いれば contact で声をかける。いなければ search --kind subject --target <伝言板のID> で文面を読み、memo を送る。施設主にはお知らせが届く。施設主は applications で内容を読んで receive で受け取り、返事は apply の revise-memo で同じメモに書き足すか、新しい memo で送る。確定したメモは、双方が search --kind memos で読み返せる。文面を変えるときは、伝言板を手元へ move で戻して作り直す。",
+  "materials": [
+    { "label": "木板", "count": 1, "usage": "consume" },
+    { "label": "筆記具", "count": 1, "usage": "tool" }
+  ]
+}
