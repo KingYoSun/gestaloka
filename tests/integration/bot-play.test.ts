@@ -35676,6 +35676,62 @@ test("サーバー担当NPCは確定が実行担当の不一致で3回続けて�
   }
 });
 
+test("サーバー担当NPCは判断せずに手番を渡すときは発言を比べず、判断するときは比べた履歴を渡す", async () => {
+  const f = await serverNpcScene();
+  const model = runtime.agent.model;
+  vi.spyOn(model, "decision", "get").mockReturnValue(
+    decisionSettings({ LLM_DECISION_MODEL: "fixture/decide" }),
+  );
+  const decide = vi
+    .spyOn(model, "decide")
+    .mockImplementation(async (_id, _role, _state, questions) =>
+      Object.fromEntries(Object.keys(questions).map((key) => [key, 0.99])),
+    );
+  const compared = () =>
+    decide.mock.calls.filter(([, role]) => role === "world-npc-history").length;
+  const judged = () =>
+    f.calls.mock.calls.filter(([, role]) => role === "world-server-npc").length;
+  const prompts: { history: unknown; sinceLastTurn: unknown }[] = [];
+  const says = ["橋は直った", "橋はもう渡れる"];
+  f.calls.mockImplementation(async (id, _role, messages) => {
+    prompts.push(JSON.parse(String(messages[1]!.content)));
+    return answer(id, {
+      operation: "communicate",
+      args: { mode: "voice", text: says.shift(), endOnSuccess: true },
+    });
+  });
+  // 本人の発言は、言った後の比較を待たずに次の手番を迎える。
+  await access.botPlay.tickNpcs(f.world);
+  await f.send(0, { command: "say", text: "橋はどうなった？" });
+  await f.send(0, { command: "end-turn" });
+  await access.botPlay.tickNpcs(f.world);
+  expect(judged()).toBe(2);
+  expect(compared()).toBe(0);
+  // 何も届かない手番は、比べずに渡す。
+  await f.send(0, { command: "end-turn" });
+  await access.botPlay.tickNpcs(f.world);
+  expect((await f.status(0)).actorId).toBe(f.peer);
+  expect(judged()).toBe(2);
+  expect(compared()).toBe(0);
+  // 発言が届けば比べ、言い換えを参照に置き換えた履歴と原文の新着を渡す。
+  await f.send(0, { command: "say", text: "では渡ろう" });
+  await f.send(0, { command: "end-turn" });
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    prompts.push(JSON.parse(String(messages[1]!.content)));
+    return answer(id, { operation: "pass_turn", args: {} });
+  });
+  await access.botPlay.tickNpcs(f.world);
+  expect(judged()).toBe(3);
+  expect(compared()).toBe(1);
+  const prompt = JSON.stringify(prompts.at(-1)!.history);
+  expect(prompt).toContain("橋は直った");
+  expect(prompt).toContain('"repeatOf"');
+  expect(prompt).not.toContain("橋はもう渡れる");
+  expect(prompts.at(-1)!.sinceLastTurn).toMatchObject({
+    observed: [{ entries: [{ input: "では渡ろう" }] }],
+  });
+});
+
 test("セッションの異なるサーバー担当NPCは同時に2体まで判断し、手番ごとに変わらない項目と世界の前提を入力の先頭に置く", async () => {
   const scenes = [
     await serverNpcScene(),
