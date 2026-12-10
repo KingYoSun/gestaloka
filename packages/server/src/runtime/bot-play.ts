@@ -19507,7 +19507,7 @@ ${input.text}`
       reachable: new Date(at - contactLeaseMs),
     };
   }
-  // 移動に付いてくる人物。NPCの同行（ADR-076）とチームの追従（ADR-183）を同じ形で返す。
+  // 移動に付いてくる人物。NPCの同行（ADR-076）とチームの追従（ADR-184）を同じ形で返す。
   async #followers(db: Db, world: string, leaders: string[]) {
     return [
       ...(await this.companions.following(db, world, leaders)).map((c) => ({
@@ -19548,7 +19548,7 @@ ${input.text}`
   ) {
     let scope = plan.directScope;
     const fees = [...(plan.baseFees ?? [])];
-    // 追従したプレイヤーと、追従できずに残ったプレイヤー（ADR-183）。
+    // 追従したプレイヤーと、追従できずに残ったプレイヤー（ADR-184）。
     const followed: { follower: string; leader: string; reason?: string }[] =
       [];
     if (ops.length) {

@@ -20,7 +20,7 @@ type TeamMember = {
 };
 // 在席の境目。待受の在席期限と、接触を受ける1日（ADR-071）。
 export type Presence = { online: Date; reachable: Date };
-// 一覧の読み取りを人数に比例させすぎないための上限（ADR-183）。
+// 一覧の読み取りを人数に比例させすぎないための上限（ADR-184）。
 const teamLimit = 20;
 
 export class PlayTeams {
@@ -62,7 +62,7 @@ export class PlayTeams {
     ).rows;
   }
 
-  // 指定した人物を追従している、切断していない仲間（ADR-183）。
+  // 指定した人物を追従している、切断していない仲間（ADR-184）。
   async followers(db: Db, world: string, leaders: string[], since: Presence) {
     if (!leaders.length) return [];
     return (
@@ -239,7 +239,7 @@ export class PlayTeams {
     ).rows;
     const members = teamId ? await this.team(db, world, teamId) : [];
     const own = members.find((m) => m.actor_id === actor);
-    // 集合状況。場所の名前は出さず、本人と同じ場所かだけを返す（ADR-183）。
+    // 集合状況。場所の名前は出さず、本人と同じ場所かだけを返す（ADR-184）。
     const presence = new Map(
       (
         await db.query<{ actor_id: string; online: boolean; away: boolean }>(
