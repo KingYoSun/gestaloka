@@ -17,7 +17,10 @@ WITH m AS (
  SELECT m.*,q.text AS inquiry_text,coalesce(m.source->>'caseTaskId',step.task_id::text,first_step.task_id::text) AS task,
  coalesce(m.source->>'originalApplication',q.source->>'originalApplication',first.source->>'originalApplication') AS intake,
  coalesce(ref.chat,split_part(ref.task_ref,'.',1)) AS chat,
- CASE WHEN ref.chat IS NULL THEN split_part(ref.task_ref,'.',2) END AS entry_no
+ CASE WHEN ref.chat IS NULL THEN split_part(ref.task_ref,'.',2)
+ WHEN ref.chat=m.source->>'confirmedChat' THEN m.source->>'confirmedEntry'
+ WHEN ref.chat=q.source->>'confirmedChat' THEN q.source->>'confirmedEntry'
+ WHEN ref.chat=first.source->>'confirmedChat' THEN first.source->>'confirmedEntry' END AS entry_no
  FROM m LEFT JOIN npc_memory q ON (q.world_id,q.actor_id,q.id,q.version)=
  (m.world_id,m.actor_id,m.id,coalesce((m.source->>'caseVersion')::integer,m.version))
  JOIN npc_memory first ON (first.world_id,first.actor_id,first.id,first.version)=(m.world_id,m.actor_id,m.id,1)
