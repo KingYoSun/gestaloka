@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { z } from "zod";
 import { ModelConfiguration } from "@gestaloka/contracts";
 import { ExecutionBudget } from "@gestaloka/server";
-import { LlmClient } from "@gestaloka/server/llm";
+import { BudgetLedger, LlmClient, npcWait } from "@gestaloka/server/llm";
 import { Operations } from "@gestaloka/server/operations";
 import { WorldAgent } from "@gestaloka/server/agent";
 import { ModelSettings } from "../../packages/server/src/llm/settings.js";
@@ -44,6 +44,8 @@ let requests: { model: string; path: string; key: string | null }[],
   probes: number;
 let generationGate: Promise<void> | undefined;
 let malformedProbe = false;
+let unavailableModels: Set<string>;
+let countUnavailable: boolean;
 let env: NodeJS.ProcessEnv;
 const transport: typeof fetch = async (url, init) => {
   const path = new URL(String(url)).pathname,
@@ -52,7 +54,9 @@ const transport: typeof fetch = async (url, init) => {
     path.endsWith("/messages/count_tokens") ||
     path.endsWith("/responses/input_tokens")
   )
-    return Response.json({ input_tokens: 1 });
+    return countUnavailable
+      ? new Response(null, { status: 503 })
+      : Response.json({ input_tokens: 1 });
   if (path.endsWith("/models")) {
     probes++;
     await probeGate;
@@ -71,6 +75,8 @@ const transport: typeof fetch = async (url, init) => {
     key: headers.get("authorization") ?? headers.get("x-api-key"),
   });
   if (requests.length === 1) await generationGate;
+  if (unavailableModels.has(body.model))
+    return new Response(null, { status: 503 });
   if (path.endsWith("/responses"))
     return Response.json({
       id: randomUUID(),
@@ -105,6 +111,8 @@ beforeEach(async () => {
   probes = 0;
   generationGate = undefined;
   malformedProbe = false;
+  unavailableModels = new Set();
+  countUnavailable = false;
   const pool = isolated.databases.postgres;
   auth = await fixtureAuth(pool);
   admin = (await auth.person()).id;
@@ -124,6 +132,157 @@ const execute = (
   command: Parameters<Operations["execute"]>[2],
   requestId = randomUUID(),
 ) => ops.execute(admin, requestId, command);
+
+test("別々の予算から同じプロバイダーの月次枠を並行予約できるのは残額まで", async () => {
+  const other = new BudgetLedger(
+    isolated.databases.postgres,
+    randomUUID(),
+    null,
+  );
+  await other.setup();
+  const request = { connection: { provider: "anthropic" } };
+  const credit = { provider: "anthropic", limitNano: 100 };
+  const reserve = (ledger: BudgetLedger, id: string) =>
+    ledger.reserve(id, id, 80, request, undefined, undefined, credit);
+  const reservations = await Promise.allSettled([
+    reserve(model.ledger, randomUUID()),
+    reserve(other, randomUUID()),
+  ]);
+  expect(reservations.map((entry) => entry.status).sort()).toEqual([
+    "fulfilled",
+    "rejected",
+  ]);
+});
+
+test.each(["world-server-npc", "world-explore-dice"])(
+  "%sの候補は接続失敗と月次枠で順に切り替わり、再送で同じ経路を使う",
+  async (role) => {
+    const pool = isolated.databases.postgres;
+    model = await LlmClient.create(
+      pool,
+      {
+        ...env,
+        META_API_KEY: "meta-test",
+        LLM_NPC_PRIMARY_MODEL: "muse-ember-1.1",
+        LLM_NPC_MAX_WAIT_SECONDS: "30",
+        LLM_DICE_PRIMARY_MODEL: "muse-ember-1.1",
+      },
+      transport,
+    );
+    await execute({
+      operation: "credentials.put",
+      provider: "openrouter",
+      value: "router-test",
+      expectedVersion: 0,
+      reason: "候補の接続",
+    });
+    const router = {
+      ...base,
+      model: "changed-model",
+      provider: "openrouter" as const,
+      inputUsdPerMillion: 0,
+      outputUsdPerMillion: 0,
+    };
+    const candidates = [{ ...base, api: "responses" as const }, router];
+    await execute({
+      operation: "models.put",
+      expectedVersion: 1,
+      reason: "月次クレジットと候補順",
+      configuration: {
+        ...configuration,
+        fallbacks: {
+          npcFallbacks: candidates,
+          diceFallbacks: candidates,
+          monthlyCreditsUsd: { openai: 0.0005 },
+        },
+      },
+    });
+    unavailableModels.add("muse-ember-1.1");
+    unavailableModels.add("base-model");
+    const complete = (id: string) =>
+      model.complete(id, role, [{ role: "user", content: "{}" }]);
+    await expect(complete(randomUUID())).resolves.toMatchObject({
+      model: router.model,
+    });
+    expect(requests.map((r) => r.model)).toEqual([
+      "muse-ember-1.1",
+      base.model,
+      router.model,
+    ]);
+    unavailableModels.delete("base-model");
+
+    // A prior month's settled spend must not consume the current credit.
+    await pool.query(
+      `INSERT INTO llm_call
+      (id,budget_id,hash,request,reserved_nano,charged_nano,state,created_at)
+      VALUES($1,$2,'old',$3,500000,500000,'complete',
+        (date_trunc('month',now() AT TIME ZONE 'Asia/Tokyo') - interval '1 second') AT TIME ZONE 'Asia/Tokyo')`,
+      [
+        randomUUID(),
+        model.ledger.budgetId,
+        { connection: { provider: "openai" } },
+      ],
+    );
+    await expect(complete(randomUUID())).resolves.toMatchObject({
+      model: base.model,
+    });
+
+    // This reservation belongs to another route but still uses the same provider credit.
+    const pending = randomUUID();
+    await model.ledger.reserve(pending, "pending", 500000, {
+      connection: { provider: "openai" },
+    });
+    requests = [];
+    const skipped = randomUUID();
+    await expect(complete(skipped)).resolves.toMatchObject({
+      model: router.model,
+    });
+    expect(requests.map((r) => r.model)).toEqual([
+      "muse-ember-1.1",
+      router.model,
+    ]);
+    await model.ledger.settle(pending, 0, { error: "mock settlement" }, 0);
+    requests = [];
+    await expect(complete(skipped)).resolves.toMatchObject({
+      model: router.model,
+    });
+    expect(requests).toHaveLength(0);
+    await expect(complete(randomUUID())).resolves.toMatchObject({
+      model: base.model,
+    });
+    requests = [];
+    countUnavailable = true;
+    const countFailed = randomUUID();
+    await expect(complete(countFailed)).resolves.toMatchObject({
+      model: router.model,
+    });
+    expect(requests.map((r) => r.model)).toEqual([
+      "muse-ember-1.1",
+      router.model,
+    ]);
+    requests = [];
+    countUnavailable = false;
+    await expect(complete(countFailed)).resolves.toMatchObject({
+      model: router.model,
+    });
+    expect(requests).toHaveLength(0);
+    if (role === "world-server-npc") {
+      unavailableModels.delete("muse-ember-1.1");
+      const delayed = randomUUID();
+      await expect(
+        npcWait.run(31, () => complete(delayed)),
+      ).resolves.toMatchObject({
+        model: base.model,
+      });
+      expect(requests.map((r) => r.model)).toEqual([base.model]);
+      requests = [];
+      await expect(complete(delayed)).resolves.toMatchObject({
+        model: base.model,
+      });
+      expect(requests).toHaveLength(0);
+    }
+  },
+);
 
 test("APIキーを差し替えても共有枠を戻さず、待機中の要求は取得時の新しいキーを使う", async () => {
   await execute({

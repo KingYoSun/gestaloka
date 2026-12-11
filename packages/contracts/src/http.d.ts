@@ -11292,6 +11292,61 @@ export interface paths {
                                 };
                                 /** @enum {string} */
                                 judgment: "separate" | "combined";
+                                fallbacks?: {
+                                    npcFallbacks?: {
+                                        /** @enum {string} */
+                                        provider: "deepseek" | "gemini" | "openai" | "anthropic" | "openrouter" | "meta";
+                                        model: string;
+                                        /** Format: uri */
+                                        baseUrl: string;
+                                        /** @enum {string} */
+                                        api: "chat-completions" | "responses" | "messages";
+                                        /** @enum {string} */
+                                        effort: "none" | "low" | "medium" | "high" | "xhigh" | "max";
+                                        /** @enum {string} */
+                                        initialEffort: "none" | "low" | "medium" | "high" | "xhigh" | "max";
+                                        contextTokens: number;
+                                        maxOutputTokens: number;
+                                        inputUsdPerMillion: number;
+                                        cachedInputUsdPerMillion: number;
+                                        cacheWrite5mUsdPerMillion?: number;
+                                        cacheWrite1hUsdPerMillion?: number;
+                                        cacheWrite30mUsdPerMillion?: number;
+                                        cacheWrite12hUsdPerMillion?: number;
+                                        cacheStorageUsdPerMillionTokenHour?: number;
+                                        outputUsdPerMillion: number;
+                                        /** Format: date */
+                                        pricingDate: string;
+                                    }[];
+                                    diceFallbacks?: {
+                                        /** @enum {string} */
+                                        provider: "deepseek" | "gemini" | "openai" | "anthropic" | "openrouter" | "meta";
+                                        model: string;
+                                        /** Format: uri */
+                                        baseUrl: string;
+                                        /** @enum {string} */
+                                        api: "chat-completions" | "responses" | "messages";
+                                        /** @enum {string} */
+                                        effort: "none" | "low" | "medium" | "high" | "xhigh" | "max";
+                                        /** @enum {string} */
+                                        initialEffort: "none" | "low" | "medium" | "high" | "xhigh" | "max";
+                                        contextTokens: number;
+                                        maxOutputTokens: number;
+                                        inputUsdPerMillion: number;
+                                        cachedInputUsdPerMillion: number;
+                                        cacheWrite5mUsdPerMillion?: number;
+                                        cacheWrite1hUsdPerMillion?: number;
+                                        cacheWrite30mUsdPerMillion?: number;
+                                        cacheWrite12hUsdPerMillion?: number;
+                                        cacheStorageUsdPerMillionTokenHour?: number;
+                                        outputUsdPerMillion: number;
+                                        /** Format: date */
+                                        pricingDate: string;
+                                    }[];
+                                    monthlyCreditsUsd?: {
+                                        [key: string]: number;
+                                    };
+                                };
                             };
                             expectedVersion: number;
                             reason: string;

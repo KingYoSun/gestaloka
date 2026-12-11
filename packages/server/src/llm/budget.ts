@@ -9,6 +9,7 @@ export const NANO_USD = 1_000_000_000;
 export class BudgetUnavailable extends Error {}
 export class ModelCallInProgress extends BudgetUnavailable {}
 export class PrimaryModelUnavailable extends Error {}
+class SkippedModel extends PrimaryModelUnavailable {}
 export class UncertainResponse extends Error {
   constructor(
     readonly diagnostic: unknown,
@@ -111,6 +112,47 @@ export class BudgetLedger {
         WHERE request->'connection'->>'api'='decisions';
       CREATE INDEX IF NOT EXISTS llm_call_pending ON llm_call(created_at) WHERE state='pending';`,
     );
+    await defineSchema(
+      this.pool,
+      `SELECT pg_advisory_xact_lock(hashtextextended(current_schema()||':llm_provider_month',0));
+      CREATE TABLE IF NOT EXISTS llm_provider_month (
+        provider text NOT NULL, month date NOT NULL, used_nano bigint NOT NULL,
+        PRIMARY KEY(provider,month));
+      DO $$ BEGIN
+        IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='llm_call'::regclass
+          AND tgname='llm_provider_month_cost') THEN
+          LOCK TABLE llm_call IN SHARE ROW EXCLUSIVE MODE;
+          INSERT INTO llm_provider_month(provider,month,used_nano)
+            SELECT request#>>'{connection,provider}',
+              date_trunc('month',created_at AT TIME ZONE 'Asia/Tokyo')::date,
+              sum(CASE WHEN state='complete' THEN coalesce(charged_nano,0) ELSE reserved_nano END)
+            FROM llm_call WHERE request#>>'{connection,provider}' IS NOT NULL
+            GROUP BY 1,2;
+          CREATE FUNCTION llm_provider_month_cost() RETURNS trigger LANGUAGE plpgsql AS $fn$
+          DECLARE entry llm_call := CASE WHEN TG_OP='DELETE' THEN OLD ELSE NEW END;
+            service text := entry.request#>>'{connection,provider}';
+            delta bigint := 0;
+          BEGIN
+            IF TG_OP<>'DELETE' THEN
+              delta := CASE WHEN NEW.state='complete' THEN coalesce(NEW.charged_nano,0) ELSE NEW.reserved_nano END;
+            END IF;
+            IF TG_OP<>'INSERT' THEN
+              delta := delta - CASE WHEN OLD.state='complete' THEN coalesce(OLD.charged_nano,0) ELSE OLD.reserved_nano END;
+            END IF;
+            IF service IS NOT NULL AND delta <> 0 THEN
+              INSERT INTO llm_provider_month(provider,month,used_nano)
+                VALUES(service,date_trunc('month',entry.created_at AT TIME ZONE 'Asia/Tokyo')::date,delta)
+                ON CONFLICT(provider,month) DO UPDATE
+                SET used_nano=llm_provider_month.used_nano+excluded.used_nano;
+            END IF;
+            RETURN NULL;
+          END $fn$;
+          CREATE TRIGGER llm_provider_month_cost
+            AFTER INSERT OR DELETE OR UPDATE OF state,charged_nano,reserved_nano ON llm_call
+            FOR EACH ROW EXECUTE FUNCTION llm_provider_month_cost();
+        END IF;
+      END $$;`,
+    );
     await this.pool.query(`CREATE TABLE IF NOT EXISTS llm_prompt_cache(
       key text PRIMARY KEY,call_id uuid NOT NULL,name text,expires_at timestamptz,
       tokens integer);`);
@@ -137,6 +179,8 @@ export class BudgetLedger {
     request: unknown,
     inputTokens?: number,
     countSource = "anthropic-count-tokens",
+    eligibility?:
+      { provider: string; limitNano: number } | { unavailable: string },
   ): Promise<SavedCompletion | undefined> {
     const client = await this.pool.connect();
     try {
@@ -199,13 +243,63 @@ export class BudgetLedger {
         if ("error" in saved) {
           if (
             saved.rejection === "local-npc-unavailable" ||
-            saved.rejection === "primary-model-unavailable"
+            saved.rejection === "primary-model-unavailable" ||
+            saved.rejection === "monthly-credit"
           )
             throw new PrimaryModelUnavailable(saved.error);
           throw new Error(saved.error);
         }
         await client.query("COMMIT");
         return saved;
+      }
+      let skipped =
+        eligibility && "unavailable" in eligibility
+          ? {
+              error: eligibility.unavailable,
+              rejection: "primary-model-unavailable",
+            }
+          : undefined;
+      if (eligibility && "limitNano" in eligibility) {
+        const { provider, limitNano } = eligibility;
+        const month =
+          "date_trunc('month',now() AT TIME ZONE 'Asia/Tokyo')::date";
+        await client.query(
+          `INSERT INTO llm_provider_month VALUES($1,${month},0) ON CONFLICT DO NOTHING`,
+          [provider],
+        );
+        const { rows } = await client.query<{ used_nano: string }>(
+          `SELECT used_nano FROM llm_provider_month WHERE provider=$1 AND month=${month} FOR UPDATE`,
+          [provider],
+        );
+        if (
+          BigInt(rows[0]!.used_nano) + BigInt(reservation) >
+          BigInt(limitNano)
+        )
+          skipped = {
+            error: `${provider}の月次クレジット残額でモデルの呼び出しを予約できません`,
+            rejection: "monthly-credit",
+          };
+      }
+      if (skipped) {
+        // A replay must follow the same route even after a settlement or month change.
+        await client.query(
+          `INSERT INTO llm_call(id,budget_id,hash,reserved_nano,charged_nano,
+           request,response,world_id,user_id,response_id,operation_id,state,delivery)
+           VALUES($1,$2,$3,0,0,$4,$5,$6,$7,$8,$9,'complete','skipped')`,
+          [
+            id,
+            this.budgetId,
+            hash,
+            JSON.stringify(request),
+            JSON.stringify(skipped),
+            ExecutionBudget.worldId ?? null,
+            ExecutionBudget.attribution.userId,
+            ExecutionBudget.attribution.responseId,
+            ExecutionBudget.attribution.operationId,
+          ],
+        );
+        await client.query("COMMIT");
+        throw new SkippedModel(skipped.error);
       }
       if (
         !budget.rows[0] ||
@@ -277,7 +371,7 @@ export class BudgetLedger {
       await client.query("COMMIT");
       return undefined;
     } catch (error) {
-      await client.query("ROLLBACK");
+      if (!(error instanceof SkippedModel)) await client.query("ROLLBACK");
       throw error;
     } finally {
       client.release();
