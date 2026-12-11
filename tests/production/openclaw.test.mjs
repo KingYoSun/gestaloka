@@ -8,11 +8,43 @@ import { Readable } from "node:stream";
 import { registerAssessment } from "../../infra/production/openclaw/assessment.mjs";
 import { complete } from "../../infra/production/openclaw/completion.mjs";
 import { recordIndex } from "../../infra/production/openclaw/operations.mjs";
+import { registerOperations } from "../../infra/production/openclaw/operations.mjs";
 import plugin from "../../infra/production/openclaw/index.mjs";
 import {
   queueOperations,
   drain,
 } from "../../infra/production/monitor/openclaw.mjs";
+
+test("定期処理は台帳を使い、別チャットは起床しない", () => {
+  let before;
+  registerOperations(
+    {
+      registerHttpRoute() {},
+      registerTool() {},
+      on(name, handler) {
+        assert.equal(name, "before_tool_call");
+        before = handler;
+      },
+    },
+    { operationsAgent: "main" },
+    () => {},
+  );
+  const send = { toolName: "sessions_send", params: { agentId: "karune" } };
+  const scheduled = { sessionKey: "agent:main:cron:gestaloka:case" };
+  assert.equal(before(send, scheduled).block, true);
+  assert.equal(before(send, { trigger: "cron" }).block, true);
+  assert.equal(
+    before(
+      {
+        toolName: "gestaloka_operations",
+        params: { operation: "npcs.memory.put" },
+      },
+      scheduled,
+    ),
+    undefined,
+  );
+  assert.equal(before(send, { sessionKey: "agent:main:main" }), undefined);
+});
 
 test("推論先の制限時だけ同じ入力を代替モデルへ渡す", async () => {
   const selection = { primary: "first/model", fallbacks: ["second/model"] };
