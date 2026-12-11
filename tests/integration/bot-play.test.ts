@@ -29791,6 +29791,10 @@ test("観戦は公開した人物の進行中の記録だけを本人の視点�
     expect(response.headers["x-gestaloka-subject"]).toBe(viewer.id);
     const { name, scene } = SpectatingView.parse(response.json());
     expect(name).toBe("人物0");
+    expect(scene).toMatchObject({
+      turnActorId: actor,
+      turnStartedAt: expect.any(String),
+    });
     expect(scene?.characters).toEqual([
       expect.objectContaining({
         actorId: actor,

@@ -667,7 +667,10 @@ export class WorldAccess {
         const at = row.recorded_at?.toISOString() ?? row.payload.transition?.at;
         return [{ id: row.chat_id, ...(at ? { at } : {}), lines }];
       });
-    const characters = await this.botPlay.sceneProfiles(id, actorId);
+    const { characters, ...turn } = await this.botPlay.sceneProfiles(
+      id,
+      actorId,
+    );
     const icons = await this.players.characterIcons(
       id,
       characters.map((c) => c.actorId),
@@ -679,6 +682,7 @@ export class WorldAccess {
         ...(await this.botPlay.scenePlace(id, actorId)),
         entries,
         before: beforePage,
+        ...turn,
         characters: characters.map((c) => ({
           ...c,
           icon: icons.get(c.actorId) ?? null,

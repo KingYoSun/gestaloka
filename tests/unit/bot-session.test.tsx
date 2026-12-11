@@ -383,6 +383,8 @@ test("観戦画面で進行中のセッションの記録を前後に移動し�
               : [{ id: "3", lines: [{ text: "船が岸に着いた" }] }]),
           ],
           before: earlier ? null : "2",
+          turnActorId: actor,
+          turnStartedAt: new Date(Date.now() - 65_000).toISOString(),
           characters: [
             {
               actorId: actor,
@@ -404,6 +406,8 @@ test("観戦画面で進行中のセッションの記録を前後に移動し�
     }),
   );
   show(watchPath);
+  await screen.findByRole("button", { name: "観測者のプロフィール（手番中）" });
+  screen.getByLabelText(/^手番の経過時間 01:0\d$/);
   await open("渡し守のプロフィール");
   const profile = screen.getByRole("dialog");
   within(profile).getByText("川を渡す船頭");
