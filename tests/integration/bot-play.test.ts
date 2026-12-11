@@ -31274,6 +31274,178 @@ test("他の人物を対象にした多段の予約は本人の受領で作ら�
   expect(texts).toEqual(expect.arrayContaining([steady, title]));
 });
 
+test("依頼は報酬を取り置き、その場にいる人の数えた行動と納めた品に払い、取り下げで払わなかった分を解く（ADR-190）", async () => {
+  const f = await fixture(2);
+  const [issuer, helper] = [f.actors[0]!, f.actors[1]!];
+  const created = async (label: string, holder: string, count: number) =>
+    (
+      await f.apply([
+        { type: "create", label, holder, count, basis: "初期設定" },
+      ])
+    ).changes.nodes.find((node) => node.kind === "existence")!.id;
+  const coin = await created("銀貨", issuer, 10);
+  const wood = await created("薪", helper, 3);
+  const send = (
+    index: number,
+    action: Record<string, unknown>,
+    requestId = randomUUID(),
+  ) =>
+    f.send(index, {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action,
+    });
+  const context = () => f.store.context(f.graph);
+  const count = async (actor: string, label: string) =>
+    (await readBelongings(context(), actor)).items.find(
+      (item) => item.label === label,
+    )?.count ?? 0;
+  const order = {
+    type: "state",
+    targetId: f.place,
+    text: "店の裏に薪を運び込む手伝いを頼む",
+    description: "店の裏に薪が積まれている。",
+    growth: true,
+    reward: { itemId: coin, count: 2 },
+  };
+  // 報酬は多段の予約にだけ付けられ、他の人物を対象にできず、1回分に足りない品では受け付けない。
+  await expect(
+    (async () => send(0, { ...order, growth: undefined }))(),
+  ).rejects.toThrow("rewardはgrowthと一緒に指定してください");
+  await expect(send(0, { ...order, targetId: helper })).rejects.toMatchObject({
+    code: "REWARD_NOT_APPLICABLE",
+  });
+  await expect(
+    send(0, { ...order, reward: { itemId: coin, count: 11 } }),
+  ).rejects.toMatchObject({ code: "REWARD_SHORT" });
+  await expect(
+    send(1, { ...order, reward: { itemId: coin, count: 1 } }),
+  ).rejects.toMatchObject({ code: "ITEM_ACCESS_REQUIRED" });
+  expect(f.calls).not.toHaveBeenCalled();
+  // GMには取り置ける回数が渡る。段取りの合計が超えれば、SPを使わずに断る。
+  const stages = (carry: number) => [
+    {
+      outcome: { kind: "state", text: "店の裏に薪が少し積まれている。" },
+      needs: [{ label: "薪の運搬", count: carry, by: "action" }],
+    },
+    {
+      outcome: { kind: "state", text: order.description },
+      needs: [{ label: "薪", count: 2 }],
+    },
+  ];
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    expect(String(messages[0]!.content)).toContain(
+      "growth.rewardUnitsのある申請は依頼",
+    );
+    expect(JSON.parse(String(messages[1]!.content)).growth).toEqual({
+      wanted: "state",
+      personTarget: false,
+      rewardUnits: 5,
+    });
+    return answer(id, { ...sure, stages: stages(4) });
+  });
+  expect(await send(0, order)).toMatchObject({
+    spentSp: 0,
+    outcome: { success: false, reason: "REWARD_SHORT" },
+  });
+  // 合計4回分（銀貨8枚）を、予約と同時に取り置く。
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { ...sure, stages: stages(2) }),
+  );
+  const reservationId = randomUUID();
+  expect(await send(0, order, reservationId)).toMatchObject({
+    spentSp: 1,
+    arrival: {
+      reservationId,
+      reward: { itemId: coin, label: "銀貨", count: 2, remaining: 8 },
+    },
+  });
+  expect(await context().reserved(coin)).toBe(8);
+  // その場にいる人の申請には、対象が何であっても依頼が候補に渡る。数えると、その場で1回分を払う。
+  const carry = (index: number, actor: string) => {
+    f.calls.mockImplementationOnce(async (id, _role, messages) => {
+      expect(JSON.parse(String(messages[1]!.content)).advances).toMatchObject([
+        { n: 1, reservation: order.text, label: "薪の運搬" },
+      ]);
+      return answer(id, {
+        ...sure,
+        advances: 1,
+        advancesBasis: "薪を運ぶ手伝いです。",
+        ops: [],
+      });
+    });
+    return send(index, {
+      type: "state",
+      targetId: actor,
+      text: "薪の束を担いで店の裏へ運ぶ",
+      description: "肩に木くずが付いている。",
+    });
+  };
+  expect((await carry(1, helper)).advanced).toMatchObject({
+    reservationId,
+    counted: true,
+    message: expect.stringContaining("報酬の「銀貨」を2個受け取りました。"),
+  });
+  expect(await count(helper, "銀貨")).toBe(2);
+  expect(await count(issuer, "銀貨")).toBe(8);
+  expect(await context().reserved(coin)).toBe(6);
+  // 依頼主本人の行動は数えるが、払わない。段が進んでも取り置きは引き継がれる。
+  const own = await carry(0, issuer);
+  expect(own.advanced).toMatchObject({
+    counted: true,
+    settled: expect.any(String),
+  });
+  expect((own.advanced as { message: string }).message).not.toContain("報酬");
+  const [next] = (
+    await f.send(0, { command: "search", query: { kind: "self" } })
+  ).pendingStates as { reservationId: string }[];
+  expect(next).toMatchObject({
+    reward: { itemId: coin, count: 2, remaining: 6 },
+    requirements: [{ label: "薪", count: 2, provided: 0, index: 0 }],
+  });
+  expect(await context().reserved(coin)).toBe(6);
+  // 納めた品は報酬を取り置いた依頼主へ渡り、その場で報酬が払われる。取り置きは残らない。
+  expect(
+    await f.send(1, {
+      command: "provide",
+      requestId: randomUUID(),
+      reservationId: next!.reservationId,
+      requirement: 0,
+      itemId: wood,
+      count: 1,
+    }),
+  ).toMatchObject({
+    missing: 1,
+    paid: "報酬の「銀貨」を2個受け取りました。",
+  });
+  expect(await count(helper, "銀貨")).toBe(4);
+  expect(await count(helper, "薪")).toBe(2);
+  expect(await count(issuer, "薪")).toBe(1);
+  expect(await context().reserved(coin)).toBe(4);
+  expect(await context().reserved(wood)).toBe(0);
+  // 取り下げると、払わなかった分の取り置きが解ける。
+  expect(
+    await f.send(0, {
+      command: "withdraw",
+      requestId: randomUUID(),
+      reservationId: next!.reservationId,
+    }),
+  ).toMatchObject({ state: "withdrawn" });
+  expect(await context().reserved(coin)).toBe(0);
+  expect(await count(issuer, "銀貨")).toBe(6);
+  expect(
+    (await access.notices(f.people[0]!.id, f.world, issuer)).notices,
+  ).toContainEqual(
+    expect.objectContaining({
+      text: expect.stringContaining(
+        "払わなかった報酬の「銀貨」4個の取り置きを解きました。",
+      ),
+    }),
+  );
+});
+
 test("反映の前に立てた成長予約の段は、起動時に多段の予約の形へ直り、次の段へ進む（ADR-190）", async () => {
   const f = await fixture(1);
   const moss = "石垣に苔が広がっている。";
@@ -31586,6 +31758,12 @@ test("担当NPCは同席者を育てる予約を立て、品の用意と自分�
   const names = offered[0]!.map((op) => op.name);
   expect(names).toContain("start_growth");
   expect(names).not.toContain("continue_growth");
+  // 自分か今いる場所を対象に、報酬を付けて依頼を出せる（ADR-190）。
+  const start = offered[0]!.find((op) => op.name === "start_growth")!;
+  expect(start.description).toContain("rewardを付けると依頼になり");
+  expect(
+    (start.parameters as { properties: Record<string, unknown> }).properties,
+  ).toHaveProperty("reward");
   expect(
     JSON.stringify(offered[0]!.find((op) => op.name === "prepare_item")),
   ).not.toContain("growth");

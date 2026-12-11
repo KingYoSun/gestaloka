@@ -251,7 +251,16 @@ import {
   type MaterialFit,
   type Menu,
 } from "./play-applications.js";
-import { Blueprints, consumption, isBlueprint } from "./blueprints.js";
+import {
+  Blueprints,
+  consumption,
+  deliveryPlan,
+  isBlueprint,
+  itemInReach,
+  rewardMessage,
+  rewardPayment,
+  type Reward,
+} from "./blueprints.js";
 import {
   isStorageAction,
   storageCommand,
@@ -501,6 +510,8 @@ type Input = (
   advances?: Advance[];
   // 多段の予約。GMが段取りを決める（ADR-190）。
   growth?: true;
+  // 依頼の報酬。行動1回・品1個あたりの品と個数（ADR-190）。
+  reward?: { itemId: string; count: number };
   placeItem?: PlaceItemInput;
   seriesExchange?: SeriesExchange;
 };
@@ -969,6 +980,8 @@ type Plan = {
   reservedState?: Change;
   // 多段の予約の対象（ADR-190）。
   growthTarget?: string;
+  // 依頼で取り置く報酬。予約と同時に取り置く（ADR-190）。
+  reward?: Reward;
   context: WorldContext;
   changes: Change;
   at: number;
@@ -1584,6 +1597,13 @@ const reservedStates = (changes: Change) =>
 const conditionWaitMs = 7 * 86400000;
 // 本人・現在地・判定資料に出す、届く物品と成立を待つ状態の予約の上限。期日の近い順に出す。
 const pendingStateLimit = 20;
+// 依頼の報酬を、照会と応答に出す形にする。count は1回・1個あたり、remaining は払っていない個数（ADR-190）。
+const rewardView = ({ itemId, label, count, remaining }: Reward) => ({
+  itemId,
+  label,
+  count,
+  remaining,
+});
 // 時刻に成立する状態の予約を、照会と判定資料に出す形にする（ADR-144）。
 const pendingStateRows = (
   rows: readonly {
@@ -1596,10 +1616,11 @@ const pendingStateRows = (
     requirements: object[] | null;
     stages: Stage[] | null;
     target_ids: string[];
+    reward?: Reward | null;
   }[],
 ) =>
   rows.flatMap(
-    ({ id, changes, premises, due, condition, requirements, ...row }) =>
+    ({ id, changes, premises, due, condition, requirements, reward, ...row }) =>
       (changes
         ? reservedStates(changes)
         : // 多段の予約の物品の段。届く時刻だけを待つ物品は arriving に出す。
@@ -1616,6 +1637,7 @@ const pendingStateRows = (
         dueAt: due.toISOString(),
         // 多段の予約で、この段の後に続く段の数。先の段の中身は出さない（ADR-190）。
         ...(row.stages && { remainingStages: row.stages.length }),
+        ...(reward && { reward: rewardView(reward) }),
         ...(premises.length && { premises }),
         ...(condition && {
           when: condition.text,
@@ -2653,6 +2675,8 @@ const growthPrompt =
   '例えば申請者が「鍵」と呼べる物を手にしたら成立する条件は{"kind":"has","source":"$actor","role":null,"named":"鍵"}、対象に「燃えている」を含む状態が付いたら成立する条件は{"kind":"status","source":"$target","role":"content","named":"燃えている"}。namedは、助詞や動詞を含めず、相手の呼称や本文にそのまま現れると見込める名詞一語にする（「火が入る」ではなく「火」）。' +
   "申請文にある条件が指す存在が入力になく、namedでも表せないときは、ダイス設定の代わりに{unresolvedWhen:申請者に伝える理由}だけを返す。条件を別の内容に言い換えない。" +
   "各段は、needs・waitMinutes・whenの少なくとも1つを持ち、書いたものがすべてそろうと成立する。始める行為はこの申請で済むので、段に含めない。最初の段は、始めた後に最初に現れる変化にする。段の数・回数・個数・時間は、対象と行為に見合う手間から決め、申請文にない成果を足さない。成功範囲は、始める行為が今の対象と状況で成り立つかだけで決める。育った先の案に今の時点で届くかどうか、その難しさ、今は足りない経験・技能は、成功範囲を狭める根拠にしない。届くまでの手間は、段の数・回数・品・時間で表す。";
+const rewardPrompt =
+  "growth.rewardUnitsのある申請は依頼で、居合わせた人が行動を1回重ねるたび、品を1個納めるたびに、申請者が報酬を払う。全段のneedsの回数と個数の合計を、growth.rewardUnits以下にする。";
 const waitPrompt = (subject: "物品" | "状態" | "技能") =>
   `waitMinutesは申請者がこの作成にかける実時間（分）で、成功すると${subject}はその時間の後に成立する。その場にない物の取り寄せや手間のかかる製作のように、時間をかけるほど成立しやすい申請では、かける時間に応じて成功範囲を広げる。`;
 /** Bots select their own material; only completed public actions enter the chat. */
@@ -2853,7 +2877,9 @@ export class BotPlay {
         ADD COLUMN IF NOT EXISTS requirements jsonb,ADD COLUMN IF NOT EXISTS missing integer NOT NULL DEFAULT 0,
         ADD COLUMN IF NOT EXISTS quest_id uuid,DROP CONSTRAINT IF EXISTS bot_reservation_check,
         -- 多段の予約の、まだ予約にしていない先の段（ADR-190）。多段の予約でない行は NULL。
-        ADD COLUMN IF NOT EXISTS stages jsonb;
+        ADD COLUMN IF NOT EXISTS stages jsonb,
+        -- 依頼の報酬の取り置きと、払っていない個数（ADR-190）。依頼でない行は NULL。
+        ADD COLUMN IF NOT EXISTS reward jsonb;
       -- 成長予約（ADR-185）の段を、多段の予約の形へ直す。
       UPDATE bot_reservation SET stages=(
         SELECT jsonb_agg(jsonb_build_object(
@@ -4536,6 +4562,7 @@ export class BotPlay {
               : undefined,
             {
               actorId: actor_id,
+              placeId: hereId,
               open: (reserved.pendingStates ?? []).flatMap((state) =>
                 (
                   (state.requirements ?? []) as {
@@ -9433,43 +9460,6 @@ export class BotPlay {
     }
   }
   // 届く物品の計画。手に収まらなければ本人が登録した保管先へ、そこにも入らなければ本人のいる場所へ届ける（ADR-148）。
-  async #arrivalPlan(
-    context: WorldContext,
-    commitId: string,
-    at: number,
-    actor: string,
-    operations: BelongingOp[],
-    destinations: Map<string, string>,
-  ) {
-    const holders = [
-      actor,
-      ...(await context.relations(actor, "has", "out", latest))
-        .filter((edge) => edge.role === "use")
-        .map((edge) => edge.target),
-      ...(await directPlaces(context, actor)),
-    ];
-    for (const holder of holders) {
-      destinations.clear();
-      const plan = await planBelongings(
-        context,
-        commitId,
-        at,
-        operations.map((op) => (op.type === "create" ? { ...op, holder } : op)),
-        destinations,
-      );
-      try {
-        await context.checkInventory(plan.changes, { readOnly: true });
-        return plan;
-      } catch (error) {
-        if (
-          !(error instanceof InventoryCapacityExceeded) ||
-          holder === holders.at(-1)
-        )
-          throw error;
-      }
-    }
-    throw new Error("届け先がありません");
-  }
   // 予約を成立させるか取りやめ、知らせの文を返す。withdrawn は、取り下げによる取りやめ（ADR-190）。
   async #deliverReservation(db: Db, id: string, withdrawn = false) {
     const row = (
@@ -9488,8 +9478,9 @@ export class BotPlay {
         text: string;
         place_id: string | null;
         stages: Stage[] | null;
+        reward: Reward | null;
       }>(
-        "SELECT world_id,actor_id,operations,changes,premises,direct_scope,due,condition,requirements,missing,target_ids,text,place_id,stages FROM bot_reservation WHERE id=$1 FOR UPDATE SKIP LOCKED",
+        "SELECT world_id,actor_id,operations,changes,premises,direct_scope,due,condition,requirements,missing,target_ids,text,place_id,stages,reward FROM bot_reservation WHERE id=$1 FOR UPDATE SKIP LOCKED",
         [id],
       )
     ).rows[0];
@@ -9516,7 +9507,6 @@ export class BotPlay {
       const held = row.requirements
         ? await this.blueprints.contributions(db, id)
         : [];
-      const release = { release: held.map((item) => item.id) };
       let reason = withdrawn ? "取り下げられた" : undefined;
       const ready =
         !row.missing &&
@@ -9553,12 +9543,20 @@ export class BotPlay {
           row.stages!,
           live,
         );
+      // 依頼の報酬は次の段へ引き継ぎ、最後の段の成立か取りやめで、払っていない分の取り置きを解く（ADR-190）。
+      const unpaid = !next || reason ? row.reward?.remaining : 0;
+      const release = {
+        release: [
+          ...held.map((item) => item.id),
+          ...(unpaid ? [row.reward!.escrowId] : []),
+        ],
+      };
       if (!receipt && !reason)
         try {
           const reserved = row.changes
             ? atTime(row.changes, w.at, true)
             : (
-                await this.#arrivalPlan(
+                await deliveryPlan(
                   context,
                   commitId,
                   w.at,
@@ -9603,7 +9601,7 @@ export class BotPlay {
           if (!(error instanceof WorldConflict)) throw error;
           reason = `対象の記録が変わっていた（${error.message}）`;
         }
-      if (reason && held.length)
+      if (reason && release.release.length)
         await this.#commit(
           w.id,
           derivedId(id + ":release"),
@@ -9614,7 +9612,14 @@ export class BotPlay {
           release,
         );
       if (next && !reason)
-        await this.#reserve(db, row.world_id, row.actor_id, nextId, next);
+        await this.#reserve(
+          db,
+          row.world_id,
+          row.actor_id,
+          nextId,
+          next,
+          row.reward ?? undefined,
+        );
       const items =
         !reason && receipt && row.operations
           ? await this.#itemOutcomes(
@@ -9624,9 +9629,12 @@ export class BotPlay {
               destinations,
             )
           : undefined;
+      const settled = unpaid
+        ? `払わなかった報酬の「${row.reward!.label}」${unpaid}個の取り置きを解きました。`
+        : "";
       const text = reason
-        ? `${reason}ため、${names}は成立しませんでした。${held.length ? "取り置いた品は解かれました。" : ""}`
-        : `${names}が${row.changes ? "成立しました" : "届きました"}。${items ? await itemOutcomeMessage(context, items, row.actor_id) : ""}${held.length ? "提供された品は消費されました。" : ""}${next ? `続けて、${stageNeedsText(stage!)}と、次の変化へ進みます。` : ""}search で確かめられます`;
+        ? `${reason}ため、${names}は成立しませんでした。${held.length ? "取り置いた品は解かれました。" : ""}${settled}`
+        : `${names}が${row.changes ? "成立しました" : "届きました"}。${items ? await itemOutcomeMessage(context, items, row.actor_id) : ""}${held.length ? "提供された品は消費されました。" : ""}${next ? `続けて、${stageNeedsText(stage!)}と、次の変化へ進みます。` : ""}${settled}search で確かめられます`;
       await this.applications.notice(
         db,
         row.world_id,
@@ -9667,7 +9675,7 @@ export class BotPlay {
         );
         return;
       }
-      const plan = await this.#arrivalPlan(
+      const plan = await deliveryPlan(
         context,
         commitId,
         w.at,
@@ -9698,6 +9706,111 @@ export class BotPlay {
     );
   }
 
+  async #escrow(world: string, request: string, reward: Reward) {
+    const w = await this.world(world),
+      commitId = derivedId(request + ":escrow-commit");
+    if (!(await this.store.receipt(w.id, commitId)))
+      await this.#commit(
+        w.id,
+        commitId,
+        { context: this.store.context(w.id), at: w.at, changes: empty() },
+        directChangeScope(empty()),
+        undefined,
+        false,
+        {
+          release: [],
+          add: {
+            id: reward.escrowId,
+            itemId: reward.itemId,
+            count: reward.remaining,
+          },
+        },
+      );
+    return reward;
+  }
+  // 依頼は、本人か物・場所を対象にし、報酬の品が1回分あるときに受け付ける（ADR-190）。
+  async #rewardCheck(
+    worldId: string,
+    actor: string,
+    person: string | undefined,
+    reward: { itemId: string; count: number },
+  ) {
+    if (person && person !== actor)
+      reject(
+        "REWARD_NOT_APPLICABLE",
+        "報酬は、物、場所、本人を対象にした多段の予約に付けてください。他の人物を対象にした予約には付けられません",
+      );
+    const world = await this.world(worldId);
+    await this.#rewardSource(this.store.context(world.id), actor, reward);
+  }
+  // 依頼の報酬の品が、本人の出せる所にあり、何回分を取り置けるか（ADR-190）。
+  async #rewardSource(
+    context: WorldContext,
+    actor: string,
+    { itemId, count }: { itemId: string; count: number },
+  ) {
+    const [here] = await directPlaces(context, actor);
+    const reach = await itemInReach(context, actor, here, itemId);
+    if ("code" in reach) reject(reach.code, reach.message);
+    const item = await context.node(itemId);
+    const units =
+      item?.kind === "existence"
+        ? Math.floor(
+            ((item.count ?? 1) - (await context.reserved(itemId))) / count,
+          )
+        : 0;
+    if (units < 1)
+      reject(
+        "REWARD_SHORT",
+        "報酬の品が1回分に足りません。取り置かれていない分が、1回あたりの個数以上ある品を指定してください",
+      );
+    return {
+      itemId,
+      count,
+      label: item!.text,
+      heldBy: (reach as { heldBy: string }).heldBy,
+      units,
+    };
+  }
+  // 依頼の報酬を1回分、行動した人へ払い、残りを取り置き直す。届け先は手、保管先、いる場所の順（ADR-190）。
+  async #payReward(
+    db: Db,
+    world: string,
+    id: string,
+    reward: Reward,
+    to: string,
+    request: string,
+  ) {
+    const w = await this.world(world, db),
+      context = this.store.context(w.id),
+      commitId = derivedId(request + ":reward");
+    const plan = await rewardPayment(context, commitId, w.at, reward, 1, to);
+    if (!plan.amount) return "";
+    try {
+      if (!(await this.store.receipt(w.id, commitId)))
+        await this.#commit(
+          w.id,
+          commitId,
+          { context, at: plan.at, changes: plan.changes },
+          directChangeScope(plan.changes),
+          undefined,
+          false,
+          plan.reservations,
+        );
+    } catch (error) {
+      if (!(
+        error instanceof WorldConflict ||
+        error instanceof InventoryCapacityExceeded
+      ))
+        throw error;
+      return `報酬は払われませんでした（${error.message}）。`;
+    }
+    await db.query("UPDATE bot_reservation SET reward=$2 WHERE id=$1", [
+      id,
+      JSON.stringify(plan.reward),
+    ]);
+    return rewardMessage(reward, plan.amount);
+  }
   // 立てた本人か対象の人物が、予約を取り下げる。取り置き中の品は戻り、成立済みの段は残る（ADR-190）。
   async #withdrawReservation(db: Db, world: string, actor: string, id: string) {
     if (
@@ -9722,10 +9835,11 @@ export class BotPlay {
     actor: string,
     id: string,
     { reserved, operations, condition, needs, ...seed }: ReservationSeed,
+    reward?: Reward,
   ) {
     const due = new Date(this.now().getTime() + seed.waitMinutes * 60000);
     await db.query(
-      "INSERT INTO bot_reservation(id,world_id,actor_id,due,text,operations,changes,direct_scope,premises,place_id,target_ids,condition,requirements,missing,stages) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
+      "INSERT INTO bot_reservation(id,world_id,actor_id,due,text,operations,changes,direct_scope,premises,place_id,target_ids,condition,requirements,missing,stages,reward) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
       [
         id,
         world,
@@ -9746,10 +9860,12 @@ export class BotPlay {
         needs ? JSON.stringify(needs) : null,
         needs?.reduce((sum, item) => sum + item.count, 0) ?? 0,
         seed.stages ? JSON.stringify(seed.stages) : null,
+        reward ? JSON.stringify(reward) : null,
       ],
     );
     return {
       dueAt: due.toISOString(),
+      ...(reward && { reward: rewardView(reward) }),
       ...((condition || needs) && {
         expiresAt: new Date(+due + conditionWaitMs).toISOString(),
       }),
@@ -11227,7 +11343,7 @@ export class BotPlay {
         stages: Stage[] | null;
         target_ids: string[];
       }>(
-        `SELECT id,text,operations,changes,premises,due,condition,requirements,stages,target_ids FROM bot_reservation WHERE ${where} ORDER BY due,id${limit ? ` LIMIT ${limit}` : ""}`,
+        `SELECT id,text,operations,changes,premises,due,condition,requirements,stages,target_ids,reward FROM bot_reservation WHERE ${where} ORDER BY due,id${limit ? ` LIMIT ${limit}` : ""}`,
         params,
       )
     ).rows;
@@ -13202,7 +13318,13 @@ ${input.text}`
       when?: string | undefined;
       // 多段の予約で、申請者の望みの種類と、対象が人物か。GMが段取りを返す（ADR-190）。
       growth?:
-        { wanted: Stage["outcome"]["kind"]; person: boolean } | undefined;
+        | {
+            wanted: Stage["outcome"]["kind"];
+            person: boolean;
+            // 依頼で、取り置ける報酬の回数（ADR-190）。
+            rewardUnits?: number | undefined;
+          }
+        | undefined;
       // 材料か60分以上の時間をかける予約は、2回振って低い方の出目を使う（ADR-144）。
       advantage?: boolean;
       advances?: Advance[] | undefined;
@@ -14598,6 +14720,7 @@ ${input.text}`
                             : advancePrompt
                           : "") +
                         (growth ? growthPrompt : "") +
+                        (growth?.rewardUnits ? rewardPrompt : "") +
                         (requirements ? requirementsPrompt : "") +
                         (when
                           ? whenPrompt.replace(
@@ -14686,6 +14809,9 @@ ${input.text}`
                             growth: {
                               wanted: growth.wanted,
                               personTarget: growth.person,
+                              ...(growth.rewardUnits && {
+                                rewardUnits: growth.rewardUnits,
+                              }),
                             },
                           }
                         : {}),
@@ -18649,9 +18775,16 @@ ${input.text}`
                 wanted !== "state" ||
                 target === actor ||
                 recipients.includes(target),
+              rewardUnits: undefined as number | undefined,
             };
           })()
         : undefined;
+    // 依頼の報酬の取り置き元と、今取り置ける回数。GMは段の回数と個数をこの回数に収める（ADR-190）。
+    const reward =
+      growth && input.command === "update" && input.reward
+        ? await this.#rewardSource(context, actor, input.reward)
+        : undefined;
+    if (growth && reward) growth.rewardUnits = reward.units;
     // 時間・条件・材料を待って成立する状態と技能は、予約として確定する（ADR-144）。
     const waitState =
       !!(wait || when || needs || growth) &&
@@ -18889,6 +19022,7 @@ ${input.text}`
     let outcome: unknown = roll && reported;
     const experienceReferences: NonNullable<Plan["experienceReferences"]> = [];
     let reservedState: Change | undefined;
+    let escrow: Reward | undefined;
     if (outcome) {
       const dice = outcome as Partial<CreationRoll> & {
         success: boolean;
@@ -18913,6 +19047,32 @@ ${input.text}`
           recipients: [],
           outcome,
           ...(stealth ? { stealth } : {}),
+        };
+      }
+      // 依頼の報酬は、GMが決めた全段の回数と個数の分を取り置く。足りなければSPを使わずに断る（ADR-190）。
+      if (reward) {
+        const units = dice
+          .setting!.stages!.flatMap((stage) => stage.needs)
+          .reduce((sum, need) => sum + need.count, 0);
+        if (units > reward.units) {
+          outcome = {
+            success: false,
+            reason: "REWARD_SHORT",
+            message: `段取りに${units}回分の報酬が要りますが、報酬の品は${reward.units}回分しか取り置けません。報酬の品を増やすか、1回あたりの個数を減らして申請してください`,
+          };
+          await this.pool.query(
+            "UPDATE bot_request SET outcome=$2,sp_user=NULL,sp_reset=NULL WHERE id=$1 AND result IS NULL",
+            [input.requestId, outcome],
+          );
+          return { context, changes: empty(), at, recipients: [], outcome };
+        }
+        escrow = {
+          itemId: reward.itemId,
+          count: reward.count,
+          label: reward.label,
+          heldBy: reward.heldBy,
+          escrowId: derivedId(input.requestId + ":escrow"),
+          remaining: units * reward.count,
         };
       }
       // 時間をかける申請の物品は届く時刻に成立させる。ここでは消費だけを確定する。
@@ -19329,6 +19489,7 @@ ${input.text}`
       ...(fatal.length ? { fatal } : {}),
       ...(reservedState && { reservedState }),
       ...(growth && { growthTarget: growth.target }),
+      ...(escrow && { reward: escrow }),
       spUseProhibitionGrants,
       ...(policy && { combatPolicy: policy.combat }),
     };
@@ -21305,7 +21466,17 @@ ${input.text}`
     thing: boolean,
   ): Promise<Advance[] | undefined> {
     const found: Advance[] = [];
-    for (const id of new Set([target ?? actor, actor])) {
+    // 対象と本人に立つ予約に加え、本人が今いる場所に出された依頼も候補にする（ADR-190）。
+    const [here] = await directPlaces(
+      this.store.context((await this.world(world)).id),
+      actor,
+    );
+    const scopes: { id?: string; where: string; key: unknown }[] = [
+      ...new Set([target ?? actor, actor]),
+    ].map((id) => ({ id, where: "target_ids && $2::uuid[]", key: [id] }));
+    if (here)
+      scopes.push({ where: "place_id=$2 AND reward IS NOT NULL", key: here });
+    for (const { id, where, key } of scopes) {
       const { rows } = await this.pool.query<{
         id: string;
         text: string;
@@ -21318,11 +21489,12 @@ ${input.text}`
           provided: number;
         }[];
       }>(
-        "SELECT id,text,changes,operations,requirements FROM bot_reservation WHERE world_id=$1 AND target_ids && $2::uuid[] AND quest_id IS NULL AND missing>0 ORDER BY due,id LIMIT $3",
-        [world, [id], pendingStateLimit],
+        `SELECT id,text,changes,operations,requirements FROM bot_reservation WHERE world_id=$1 AND ${where} AND quest_id IS NULL AND missing>0 ORDER BY due,id LIMIT $3`,
+        [world, key, pendingStateLimit],
       );
       found.push(
         ...rows
+          .filter((row) => !found.some((f) => f.reservationId === row.id))
           .flatMap((row): Advance[] => {
             const requirement = row.requirements.findIndex(
               (need) => need.usage === "action" && need.provided < need.count,
@@ -21341,7 +21513,9 @@ ${input.text}`
                     count: need.count,
                     provided: need.provided,
                     auto: true,
-                    ...(thing && id !== actor && { thing: true as const }),
+                    ...(thing &&
+                      id &&
+                      id !== actor && { thing: true as const }),
                     ...(state && { state }),
                   },
                 ]
@@ -21544,6 +21718,8 @@ ${input.text}`
           op.type === "learn" ? [op.person] : [],
         )[0];
         if (action.growth) await this.#growthLimit(worldId, learner ?? actor);
+        if (action.reward)
+          await this.#rewardCheck(worldId, actor, learner, action.reward);
         const advances =
           action.growth ||
           action.waitMinutes !== undefined ||
@@ -21560,6 +21736,7 @@ ${input.text}`
           requirements: action.requirements,
           premises: action.premises,
           ...(action.growth && { growth: true as const }),
+          ...(action.reward && { reward: action.reward }),
           ...(advances && { advances }),
         };
       }
@@ -21879,6 +22056,13 @@ ${input.text}`
           "多段の予約の対象には、物、場所、本人、他の登録済みの人物のどれか1つを指定してください",
         );
       await this.#growthLimit(worldId, targets[0]!);
+      if (action.reward)
+        await this.#rewardCheck(
+          worldId,
+          actor,
+          thing ? undefined : targets[0],
+          action.reward,
+        );
     }
     // 行動の回数が残る予約を候補として引く。どれを進めるかはGMが決める（ADR-190）。
     const advances =
@@ -21913,6 +22097,7 @@ ${input.text}`
       }),
       ...(action.stateId && { treatmentTargetId: targets[0] }),
       ...(action.growth && { growth: true as const }),
+      ...(action.reward && { reward: action.reward }),
       ...(advances && { advances }),
       ...(profile && { profile: true as const }),
       ...(!action.stateId && !item && { checkStateDescription: true as const }),
@@ -24956,12 +25141,25 @@ ${input.text}`
                     input.growth) &&
                   (plan.outcome as { success?: boolean } | undefined)?.success
                 ) {
+                  // 依頼は、予約と同時に報酬を取り置く。取り置けなければ報酬のない予約にする（ADR-190）。
+                  const escrowed =
+                    plan.reward &&
+                    (await this.#escrow(
+                      world,
+                      input.requestId,
+                      plan.reward,
+                    ).catch((error: unknown) => {
+                      if (!(error instanceof WorldConflict)) throw error;
+                      result.rewardMessage = `報酬は取り置けませんでした（${error.message}）。報酬のない予約になりました`;
+                      return undefined;
+                    }));
                   result.arrival = await this.#reserve(
                     db,
                     world,
                     actor,
                     input.requestId,
                     await reservationSeed(input, plan, actor),
+                    escrowed,
                   );
                 }
                 // 予約の候補がある申請は、ダイスの判定に成功し、進める予約が決まったときだけ要件の回数を進める。届けば、その場で成立させる（ADR-144）。
@@ -24994,14 +25192,28 @@ ${input.text}`
                                 provided: number;
                               }[];
                               missing: number;
+                              reward: Reward | null;
+                              actor_id: string;
                             }>(
-                              "UPDATE bot_reservation SET requirements=jsonb_set(requirements,ARRAY[$2::text,'provided'],to_jsonb((requirements->$3::int->>'provided')::int+1)),missing=missing-1 WHERE id=$1 AND (requirements->$3::int->>'provided')::int<(requirements->$3::int->>'count')::int RETURNING requirements,missing",
+                              "UPDATE bot_reservation SET requirements=jsonb_set(requirements,ARRAY[$2::text,'provided'],to_jsonb((requirements->$3::int->>'provided')::int+1)),missing=missing-1 WHERE id=$1 AND (requirements->$3::int->>'provided')::int<(requirements->$3::int->>'count')::int RETURNING requirements,missing,reward,actor_id",
                               [reservationId, String(requirement), requirement],
                             )
                           ).rows[0]
                         : undefined;
                     const { count, provided } =
                       counted?.requirements[requirement] ?? chosen;
+                    // 依頼主以外の行動には、成立や取りやめで取り置きを解く前に、1回分の報酬を払う（ADR-190）。
+                    const paid =
+                      counted?.reward && counted.actor_id !== actor
+                        ? await this.#payReward(
+                            db,
+                            world,
+                            reservationId,
+                            counted.reward,
+                            actor,
+                            input.requestId,
+                          )
+                        : "";
                     const settled =
                       counted && !counted.missing
                         ? await this.#deliverReservation(db, reservationId)
@@ -25013,7 +25225,7 @@ ${input.text}`
                       provided,
                       counted: !!counted,
                       message: counted
-                        ? `予約「${chosen.reservation}」の要件「${label}」を1回と数えました（${provided}/${count}回）。${why}${settled ?? ""}`
+                        ? `予約「${chosen.reservation}」の要件「${label}」を1回と数えました（${provided}/${count}回）。${paid}${why}${settled ?? ""}`
                         : `予約「${chosen.reservation}」の要件「${label}」は数えていません（${provided}/${count}回）。${
                             unrolled ||
                             (!judged?.success
