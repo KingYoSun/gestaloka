@@ -175,6 +175,7 @@ const effort = z.enum(["none", "low", "medium", "high", "xhigh", "max"]);
 export function settings(
   env: NodeJS.ProcessEnv,
   target: LlmTarget = "default",
+  allowFree = false,
 ) {
   const model = selectedModel(env, target),
     baseModel = selectedModel(env, "default");
@@ -197,9 +198,10 @@ export function settings(
       ? free
         ? 0
         : fallback!
-      : (["INPUT", "OUTPUT"].includes(name) ? price.positive() : price).parse(
-          value,
-        ) * 1000;
+      : (!allowFree && ["INPUT", "OUTPUT"].includes(name)
+          ? price.positive()
+          : price
+        ).parse(value) * 1000;
   };
   const context = get("CONTEXT_TOKENS") ?? known?.context;
   if (context === undefined)

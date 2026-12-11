@@ -22,7 +22,13 @@ flowchart LR
     pack --> model["world-server-npc の判断"]
     model --> preferred{"主モデルの設定があるか"}
     preferred -->|muse-ember-1.1| metaNpc["冒頭の共通指示と人物の参照に続けてメモを送り、Meta Model APIで判断"]
-    metaNpc -->|接続失敗・HTTPエラー・受信断・順番待ちの超過| existingNpc["従来の専用モデルへ送信"]
+    metaNpc -->|接続失敗・HTTPエラー・受信断・順番待ちの超過| npcNext["運用設定の次の候補を選ぶ"]
+    npcNext -->|月次枠で予約できる、または枠なし| npcSend["候補へ送信"]
+    npcNext -->|月次枠で予約できない| npcNext
+    npcSend -->|接続失敗・HTTPエラー・受信断。後続候補あり| npcNext
+    npcSend -->|応答を受信| npcResult["判断結果を返す"]
+    npcNext -->|候補を使い切る| npcError
+    npcNext -->|運用設定なし、主モデルを使用| existingNpc["従来の専用モデルへ送信"]
     preferred -->|空欄| local{"専用モデルの設定があるか"}
     local -->|ある| where{"専用モデルの接続設定"}
     where -->|ローカルのURL| npcModel["ローカルの専用モデル"]
@@ -30,11 +36,12 @@ flowchart LR
     where -->|OpenRouterのGoogle Vertex固定を有効にしたMuse Ember| routedVertex["OpenRouterのgoogle-vertex/global"]
     routedVertex -->|接続先が利用できない| npcError["判断エラーを処理する"]
     where -->|モデル名のみ| apiModel["モデル名から決まるAPIの専用モデル"]
-    vertex -->|切り替え先の設定があり専用モデルへの接続失敗・HTTPエラー・受信断| fallback
-    apiModel -->|接続失敗・HTTPエラー・受信断・順番待ちの超過| fallback
+    vertex -->|切り替え先の設定があり専用モデルへの接続失敗・HTTPエラー・受信断| npcNext
+    apiModel -->|接続失敗・HTTPエラー・受信断・順番待ちの超過| npcNext
+    npcNext -->|運用設定なし、従来の切り替え先を使用| fallback["従来の切り替え先のモデル"]
     fallback -->|切り替え先がMuse EmberでGoogle Vertex固定を有効化| routedVertex
     local -->|ない| lower["下位モデル"]
-    npcModel -->|接続失敗・HTTPエラー・受信断・入力長超過| fallback["切り替え先のモデル"]
+    npcModel -->|接続失敗・HTTPエラー・受信断・入力長超過| npcNext
     run --> submit["BotPlay.submit で確定"]
     submit --> aid["本人の判定で使い切った補助を同時に終了"]
     instantModel --> instantChoice{"作用先の指定は候補に合うか"}
@@ -62,6 +69,8 @@ flowchart LR
 | Meta Model APIへの直接接続    | `LLM_NPC_PRIMARY_MODEL=muse-ember-1.1` と `META_API_KEY` を使用し、推論量は `low`。手番の入力では共通指示と人物の参照の直後にメモを置き、共有値は最初の出現で登録する。切り替え先は `LLM_NPC_MODEL` と `LLM_NPC_REASONING_EFFORT` に従う | `world-server-npc` の受領判断にも同じモデルの設定が適用される                                                            |
 | OpenRouterのGoogle Vertex固定 | `LLM_NPC_OPENROUTER_VERTEX_ONLY=true` のとき、専用モデルまたは切り替え先として選ばれたMuse Emberに適用                                                                                                                                   | `world-server-npc` の受領判断にも同じ設定が適用される                                                                    |
 
+担当NPCの運用設定に `npcFallbacks` があれば、候補ごとの推論量・単価を使い、候補を上から試す。プロバイダーの月次枠がある候補は、費用台帳の確定額と未確定の予約額を使って送信前に照合する。出現個体の行動選択にはこの設定を使わない。
+
 | 出現個体の退場条件                             | 確定すること                                                                             |
 | ---------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | 立ち去るか、通常の同席者がその場からいなくなる | 実時間の60分後を退場期限にし、現在地に単独セッションを作る。単独の間は手番を実行しない。 |
@@ -73,7 +82,7 @@ flowchart LR
 
 巡回は、実行予定が来た担当NPCを進行中のセッションごとに分ける。同じセッションの担当NPCは順に実行し、セッションの異なる担当NPCは同時に2体まで実行する。セッションにいない担当NPCは1体ずつ別の組として扱う。出現個体の手番は、これまでどおり担当NPCの前に1体ずつ処理する。判断の背景は [ADR-101](adr/ADR-101-parallel-npc-decisions.md) にある。[組分けと同時実行](../packages/server/src/runtime/bot-play.ts#L2425)
 
-モデルの振り分けは呼び出し名だけで決まる。`LLM_NPC_MODEL` があれば `world-server-npc` の呼び出し（担当NPCの判断と出現個体の受領判断）はすべて専用モデルへ送り、人物ごとの指定はない。出現個体の行動選択（`world-instant-npc`）は専用モデルへ送らず、下位モデルで選ぶ。思考なしの専用モデルは履歴にある自分の行動を写し、同席者の新しい発言に応じなかったためである（[ADR-104](adr/ADR-104-instant-npc-action-model.md)）。専用モデルは、接続先（`LLM_NPC_BASE_URL`）があればそのサーバーへ、なければ切り替え先と同じくモデル名から決まるプロバイダーのAPIへ送る。APIの専用モデルも、接続失敗・HTTPエラー・受信断のときは切り替え先へ送る。切り替え先（`LLM_NPC_FALLBACK_MODEL`）へ送るのは、専用モデルへの接続失敗、HTTPエラー、受信断、入力長超過のときだけで、同じ判断には一度だけ使う。切り替え先のプロバイダーはモデル名から決まり（料金を登録したモデルはその登録、それ以外は `claude-`・`gpt-` などの接頭辞）、そのプロバイダーのAPIキーで直接送る。推論も出力上限に含まれるので、切り替え先の出力上限は4,096トークンとする。担当NPCの判断の推論量は `LLM_NPC_REASONING_EFFORT` で指定でき、専用モデルでも切り替え先でも同じ値を使う。未設定ならモデルの設定に従い、接続先を指定したサーバーには使わない。[推論量の指定](../packages/server/src/llm/client.ts#L1073)[切り替え先の設定](../packages/server/src/llm/client.ts#L1047)専用モデルの失敗は0で精算して保存するので、同じ要求の再送でも切り替え先の結果を返す。担当NPCの判断は、順番待ちでも切り替える。同時に処理する担当NPCの数には上限があるので、実行予定から実行までの秒数が `LLM_NPC_MAX_WAIT_SECONDS` を超えた人物の判断は、専用モデルを待たずに切り替え先へ送る。未設定なら待つ。一度も動いていない人物と出現個体の手番は、待ちに数えない。[順番待ちの計測](../packages/server/src/runtime/bot-play.ts#L2453)・[順番待ちでの切り替え](../packages/server/src/llm/client.ts#L834)NPCの再依頼判定（`world-npc-recheck-request`）と発言の比較（`world-npc-history`）も別の呼び出し名で、専用モデルを使わない。[切り替え](../packages/server/src/llm/client.ts#L898)・[専用モデルの設定](../packages/server/src/llm/client.ts#L1021)・[失敗の判定](../packages/server/src/llm/client.ts#L1408)
+モデルの振り分けは呼び出し名だけで決まる。`LLM_NPC_MODEL` があれば `world-server-npc` の呼び出し（担当NPCの判断と出現個体の受領判断）はすべて専用モデルへ送り、人物ごとの指定はない。出現個体の行動選択（`world-instant-npc`）は専用モデルへ送らず、下位モデルで選ぶ。思考なしの専用モデルは履歴にある自分の行動を写し、同席者の新しい発言に応じなかったためである（[ADR-104](adr/ADR-104-instant-npc-action-model.md)）。専用モデルは、接続先（`LLM_NPC_BASE_URL`）があればそのサーバーへ、なければ切り替え先と同じくモデル名から決まるプロバイダーのAPIへ送る。APIの専用モデルも、接続失敗・HTTPエラー・受信断のときは切り替え先へ送る。運用設定に候補がない場合は、専用モデルへの接続失敗、HTTPエラー、受信断、入力長超過の際に、環境変数で指定した切り替え先を1回使う。切り替え先のプロバイダーはモデル名から決まり（料金を登録したモデルはその登録、それ以外は `claude-`・`gpt-` などの接頭辞）、そのプロバイダーのAPIキーで直接送る。推論も出力上限に含まれるので、切り替え先の出力上限は4,096トークンとする。担当NPCの判断の推論量は `LLM_NPC_REASONING_EFFORT` で指定でき、専用モデルでも切り替え先でも同じ値を使う。未設定ならモデルの設定に従い、接続先を指定したサーバーには使わない。[推論量の指定](../packages/server/src/llm/client.ts#L1073)[切り替え先の設定](../packages/server/src/llm/client.ts#L1047)専用モデルの失敗は0で精算して保存するので、同じ要求の再送でも切り替え先の結果を返す。担当NPCの判断は、順番待ちでも切り替える。同時に処理する担当NPCの数には上限があるので、実行予定から実行までの秒数が `LLM_NPC_MAX_WAIT_SECONDS` を超えた人物の判断は、専用モデルを待たずに切り替え先へ送る。未設定なら待つ。一度も動いていない人物と出現個体の手番は、待ちに数えない。[順番待ちの計測](../packages/server/src/runtime/bot-play.ts#L2453)・[順番待ちでの切り替え](../packages/server/src/llm/client.ts#L834)NPCの再依頼判定（`world-npc-recheck-request`）と発言の比較（`world-npc-history`）も別の呼び出し名で、専用モデルを使わない。[切り替え](../packages/server/src/llm/client.ts#L898)・[専用モデルの設定](../packages/server/src/llm/client.ts#L1021)・[失敗の判定](../packages/server/src/llm/client.ts#L1408)
 
 ## 2. 担当NPCが起こされるまで
 

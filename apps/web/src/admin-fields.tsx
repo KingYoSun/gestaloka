@@ -6,6 +6,7 @@ import {
   type NonCombatAreas,
 } from "@gestaloka/contracts";
 import { Input } from "./components/ui/input.js";
+import { Button } from "./components/ui/button.js";
 import { Textarea } from "./components/ui/textarea.js";
 import { Label } from "./components/ui/label.js";
 
@@ -73,6 +74,11 @@ export const labels: Record<string, string> = {
   outputUsdPerMillion: "出力単価（USD / 100万トークン）",
   pricingDate: "単価の基準日",
   judgment: "提案と確定の呼び出し方式",
+  fallbacks: "モデルの切り替えと月次クレジット",
+  npcFallbacks: "担当NPCの切り替え先（上から順に使用）",
+  diceFallbacks: "生成・探索・対抗の切り替え先（上から順に使用）",
+  monthlyCreditsUsd:
+    "プロバイダー別の月次クレジット（USD、日本時間の月初に更新）",
   reason: "操作の理由",
   expectedVersion: "変更前の設定版",
   version: "設定版",
@@ -480,6 +486,62 @@ export function Fields({
       </div>
     );
   if (shape.type === "array") {
+    if ((name === "npcFallbacks" || name === "diceFallbacks") && shape.items) {
+      const item = shape.items;
+      const entries: unknown[] = Array.isArray(value) ? value : [];
+      const move = (from: number, to: number) => {
+        const next = [...entries];
+        [next[from], next[to]] = [next[to], next[from]];
+        onChange(next);
+      };
+      return (
+        <fieldset className="admin-field">
+          <legend>{label(name)}</legend>
+          {entries.map((entry, index) => (
+            <fieldset key={index}>
+              <legend>候補 {index + 1}</legend>
+              <Fields
+                shape={item}
+                value={entry}
+                onChange={(next) =>
+                  onChange(entries.map((v, i) => (i === index ? next : v)))
+                }
+              />
+              <Button
+                type="button"
+                variant="outline"
+                disabled={index === 0}
+                onClick={() => move(index, index - 1)}
+              >
+                上へ
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={index === entries.length - 1}
+                onClick={() => move(index, index + 1)}
+              >
+                下へ
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => onChange(entries.filter((_, i) => i !== index))}
+              >
+                削除
+              </Button>
+            </fieldset>
+          ))}
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => onChange([...entries, initial(item)])}
+          >
+            候補を追加
+          </Button>
+        </fieldset>
+      );
+    }
     const values = Array.isArray(value) ? value.map(String) : [];
     const scopes =
       name === "scopes"
