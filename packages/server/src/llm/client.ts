@@ -560,6 +560,7 @@ export class LlmClient {
       string,
       { instructions: string; criteria: { true: string; false: string } }
     >,
+    reuseMinutes?: number,
   ): Promise<Record<string, number> | undefined> {
     const model = this.decision?.model;
     if (!model) return undefined;
@@ -574,6 +575,15 @@ export class LlmClient {
       request,
       connection: { provider: "openrouter", api: "decisions" },
     };
+    const hash = createHash("sha256").update(canonical(stored)).digest("hex");
+    // 同じ世界の同じ質問に、指定した分のうちに全問の回答があれば、送らずにそれを使う。
+    if (reuseMinutes) {
+      const content = await this.ledger.recentDecision(hash, reuseMinutes);
+      const answers =
+        content && (JSON.parse(content) as Record<string, number>);
+      if (answers && Object.keys(questions).every((key) => key in answers))
+        return answers;
+    }
     return this.limits.run(
       {
         name: `openrouter:${model}`,
@@ -583,12 +593,7 @@ export class LlmClient {
         cached: false,
       },
       async (quota) => {
-        const saved = await this.ledger.reserve(
-          id,
-          createHash("sha256").update(canonical(stored)).digest("hex"),
-          0,
-          stored,
-        );
+        const saved = await this.ledger.reserve(id, hash, 0, stored);
         if (saved) return JSON.parse(saved.content) as Record<string, number>;
         const result = await this.ledger.track(id, async () => {
           const started = performance.now(),
