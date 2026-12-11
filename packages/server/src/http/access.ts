@@ -34,6 +34,7 @@ import {
   type WorldCommand,
   PlayerStatus,
   PlayRun,
+  type PlacePeoplePage,
   type SpectatingView,
   type ReceiptResult,
   SceneStatus,
@@ -59,6 +60,18 @@ import {
 } from "../inspection/record.js";
 import { defineSchema } from "../schema.js";
 
+// 観戦できる条件。$1 は世界、$2 は観戦対象の人物、$3 は観戦する利用者。
+const spectatable = `c.id=$1 AND c.world_id IS NOT NULL
+  AND EXISTS (
+    SELECT 1 FROM world_access a
+    JOIN world_subject owner ON owner.id=a.subject_id AND owner.active
+    JOIN app_user u ON u.id=owner.user_id AND u.public_spectating AND NOT u.banned
+    WHERE a.construction_id=c.id AND a.role='player' AND a.actor_id=$2
+  )
+  AND (c.published OR EXISTS (
+    SELECT 1 FROM world_subject viewer JOIN world_access a ON a.subject_id=viewer.id
+    WHERE viewer.user_id=$3 AND viewer.active AND a.construction_id=c.id AND a.role='player'
+  ))`;
 const digest = (text: string) =>
   createHash("sha256").update(text).digest("hex");
 const sequence = (value: string) =>
@@ -614,17 +627,7 @@ export class WorldAccess {
          ORDER BY chat_id DESC LIMIT $5
        ) r ON true
        LEFT JOIN bot_chat b ON b.id=r.chat_id
-       WHERE c.id=$1 AND c.world_id IS NOT NULL
-         AND EXISTS (
-           SELECT 1 FROM world_access a
-           JOIN world_subject owner ON owner.id=a.subject_id AND owner.active
-           JOIN app_user u ON u.id=owner.user_id AND u.public_spectating AND NOT u.banned
-           WHERE a.construction_id=c.id AND a.role='player' AND a.actor_id=$2
-         )
-         AND (c.published OR EXISTS (
-           SELECT 1 FROM world_subject viewer JOIN world_access a ON a.subject_id=viewer.id
-           WHERE viewer.user_id=$3 AND viewer.active AND a.construction_id=c.id AND a.role='player'
-         ))
+       WHERE ${spectatable}
        ORDER BY r.chat_id DESC`,
       [id, actorId, subject, before ?? null, pageSize + 1],
     );
@@ -688,6 +691,57 @@ export class WorldAccess {
           icon: icons.get(c.actorId) ?? null,
         })),
       },
+    };
+  }
+
+  // 同じ場所にいる別のセッションの人物。観戦では観戦対象の視点で読む。
+  async placePeople(
+    subject: string,
+    id: string,
+    query: {
+      actorId?: string | undefined;
+      after?: string | undefined;
+      view?: "spectate" | undefined;
+    },
+  ): Promise<z.infer<typeof PlacePeoplePage>> {
+    const actor =
+      query.view === "spectate"
+        ? query.actorId
+        : (
+            await this.authorize(
+              subject,
+              id,
+              "player",
+              this.pool,
+              query.actorId,
+            )
+          ).actor_id!;
+    if (
+      query.view === "spectate" &&
+      !(
+        await this.pool.query(
+          `SELECT 1 FROM world_construction c WHERE ${spectatable}`,
+          [id, actor ?? null, subject],
+        )
+      ).rowCount
+    )
+      throw new AccessError(
+        404,
+        "SPECTATING_UNAVAILABLE",
+        "このプレイは観戦できません",
+      );
+    const { people, next } = await this.botPlay.placePeople(
+      id,
+      actor!,
+      query.after,
+    );
+    const icons = await this.players.characterIcons(
+      id,
+      people.map((p) => p.actorId),
+    );
+    return {
+      people: people.map((p) => ({ ...p, icon: icons.get(p.actorId) ?? null })),
+      next,
     };
   }
 

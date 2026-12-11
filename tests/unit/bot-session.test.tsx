@@ -354,7 +354,26 @@ test("初期表示の再生を省き、最新ログが進むと選んだ音色�
 
 test("観戦画面で進行中のセッションの記録を前後に移動し、同席者のプロフィールと状態を開ける", async () => {
   const ownerReads = vi.fn();
+  const traveler = "00000000-0000-4000-8000-000000000006",
+    angler = "00000000-0000-4000-8000-000000000007";
+  const person = (actorId: string, name: string) => ({
+    actorId,
+    name,
+    icon: null,
+    profile: [],
+    states: [],
+  });
   server.use(
+    http.get("*/api/worlds/:id/place/people", ({ request }) => {
+      const query = new URL(request.url).searchParams;
+      expect(query.get("view")).toBe("spectate");
+      expect(query.get("actorId")).toBe(actor);
+      return json(
+        query.get("after") === traveler
+          ? { people: [person(angler, "釣り人")], next: null }
+          : { people: [person(traveler, "旅人")], next: traveler },
+      );
+    }),
     http.get("*/api/worlds/:id/session", () => {
       ownerReads();
       return json(view);
@@ -368,6 +387,8 @@ test("観戦画面で進行中のセッションの記録を前後に移動し�
         name: "観測者",
         scene: {
           id: scene,
+          place: "渡し場",
+          neighbors: [],
           entries: [
             {
               id: earlier ? "1" : "2",
@@ -421,6 +442,19 @@ test("観戦画面で進行中のセッションの記録を前後に移動し�
   expect(folded.open).toBe(false);
   within(folded).getByText("解除の条件: 外見が変わったときに終わる。");
   within(profile).getByText("櫂を握っている");
+  await open("閉じる");
+  // 同じ場所にいる別のセッションの人物は、モーダルで前後のページへ移りながら見る。
+  await open("同じ場所にいる別セッションの人物");
+  const others = screen.getByRole("dialog");
+  await within(others).findByRole("button", { name: "旅人のプロフィール" });
+  const page = (name: string) =>
+    within(others).getByRole<HTMLButtonElement>("button", { name });
+  expect(page("前へ").disabled).toBe(true);
+  fireEvent.click(page("次へ"));
+  await within(others).findByRole("button", { name: "釣り人のプロフィール" });
+  expect(page("次へ").disabled).toBe(true);
+  fireEvent.click(page("前へ"));
+  await within(others).findByRole("button", { name: "旅人のプロフィール" });
   await open("閉じる");
   await screen.findByRole("heading", { name: "「観測者」の観戦" });
   await screen.findByText("渡し船が戻った");

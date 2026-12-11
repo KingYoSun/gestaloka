@@ -72,6 +72,7 @@ export {
   PlayResponse,
   SkillRequestResult,
   PlayRequestResult,
+  PlacePeoplePage,
   SpectatingView,
   BelongingOp,
   type SeriesPayment,
