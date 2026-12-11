@@ -22005,6 +22005,27 @@ test("手番を終えるときに指定した同席者へ手番が回り、順�
   });
 });
 
+test("手番を持つ人物が別の場所へ分かれても別のセッションへ移っても、抜ける前の並びで次の席の人物に手番が回る", async () => {
+  const f = await fixture(4);
+  const [first, second, third, fourth] = f.actors as [
+    string,
+    string,
+    string,
+    string,
+  ];
+  await f.move(2, f.place);
+  for (const i of [1, 2, 3])
+    await f.send(i, { command: "contact", targetId: first });
+  expect((await f.send(0, { command: "end-turn" })).actorId).toBe(second);
+  await f.move(1, f.far);
+  await f.send(1, { command: "end-turn" });
+  expect((await f.status(0)).actorId).toBe(third);
+  await f.move(2, f.far);
+  await f.send(2, { command: "contact", targetId: second });
+  expect((await f.status(2)).sessionId).toBe((await f.status(1)).sessionId);
+  expect((await f.status(0)).actorId).toBe(fourth);
+});
+
 test("判定で確定した対抗は成否によらず手番を終えて相手に回し、出現個体は一手応じてから順へ戻す", async () => {
   const f = await fixture(),
     source = randomUUID();

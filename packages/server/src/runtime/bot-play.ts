@@ -1254,6 +1254,11 @@ const screenPage = 50;
 function turnOwner(data: Session["data"], viewer?: string) {
   return data.receiving ? receiptOwner(data.receiving, viewer) : data.turn;
 }
+// 抜けた人物の元の席の次から、残っている同席者を選ぶ（#1208）。
+function seatAfter(seats: Member[], id: string, remaining: Member[]) {
+  const at = seats.findIndex((m) => m.actorId === id);
+  return [...seats.slice(at + 1), ...seats].find((m) => remaining.includes(m));
+}
 // 受領判断の間は通常の申請を断る。判断者には未決の申請と次の操作を示す。
 function rejectRegularTurn(
   data: Session["data"] | undefined,
@@ -7339,6 +7344,8 @@ export class BotPlay {
     if (publicActivity) delete d.quiet;
     // 離席・無操作・上限時間で飛ばされた本人は、戻ったときに起こす。
     else if (!skipped) d.quiet = [...new Set([...(d.quiet ?? []), d.turn])];
+    // 別の場所へ分かれる・移る保持者も、抜ける前の席で次の人を数える。
+    const seats = [...d.members];
     if (
       (!reason || reason === "idle" || reason === "limit") &&
       !departingActors.length
@@ -7358,20 +7365,17 @@ export class BotPlay {
     if (!regular.length) delete d.nextRegular;
     else {
       const position = (id?: string) =>
-        regular.findIndex((m) => m.actorId === id);
-      const at = position(d.turn);
+        seats.findIndex((m) => m.actorId === id);
       const next =
         d.nextRegular ??
-        regular[
-          position(passedTo) < 0
-            ? (at + 1) % regular.length
-            : position(passedTo)
-        ]!.actorId;
+        (regular.some((m) => m.actorId === passedTo)
+          ? passedTo!
+          : seatAfter(seats, d.turn, regular)!.actorId);
       // 出現個体は通常の同席者の順が先頭へ戻るごとに、同席者の人数までを前回の続きから順に動く。
       // 手番を回す相手の指定で順が飛んだときは、手前の同席者へ戻った時点を一巡とする。
       const left = d.nextRegular
         ? (d.instantsLeft ?? 0)
-        : position(next) <= Math.max(at, 0)
+        : position(next) <= Math.max(position(d.turn), 0)
           ? Math.min(instant.length, regular.length)
           : 0;
       // 対抗を受けた出現個体は、続けて一手応じる。一巡の手番が来ていれば、その1回に数える。
@@ -7446,7 +7450,8 @@ export class BotPlay {
   // 死亡した人物をセッションから外す。所在の移動は、死亡を確定した差分に含めている。
   async #expel(db: Db, session: Session, ids: string[], request: string) {
     if (!ids.length) return;
-    const d = session.data;
+    const d = session.data,
+      seats = [...d.members];
     const w = await this.world(session.world_id, db);
     const context = this.store.context(w.id);
     for (const pair of await this.companions.following(
@@ -7506,7 +7511,7 @@ export class BotPlay {
       );
     }
     if (d.members.length && !d.members.some((m) => m.actorId === d.turn))
-      d.turn = d.members[0]!.actorId;
+      d.turn = seatAfter(seats, d.turn, d.members)!.actorId;
   }
   async #closeScene(db: Db, world: string, actor: string, sceneId: string) {
     const { legacy, entries } = await this.history(world, actor, sceneId, db);
