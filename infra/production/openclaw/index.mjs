@@ -457,7 +457,7 @@ export default {
             agentId,
             systemPrompt:
               systemPrompt +
-              "\n不足・矛盾・新制度で運営裁定が要るときは、可能な操作と依頼者への途中回答を進め、記帳が可能な判断ならwork.rememberで「運用AI照会」帳に質問・判断材料・返答先・期限を記す。同じ案件は既存の照会を参照する。通常の仕事は自分で決める。運用AIの回答は「運用AI裁定」帳で参照できる。",
+              "\n不足・矛盾・新制度で運営裁定が要るときは、可能な操作と依頼者への途中回答を進め、記帳が可能な判断なら実際に照会する操作に添えたwork.remember（source=action）で「運用AI照会」帳に質問・判断材料・返答先・期限を記す。同じ案件は既存の照会を参照する。通常の仕事は自分で決める。運用AIの回答は「運用AI裁定」帳で参照できる。",
             messages,
             purpose: "gestaloka.npc",
             maxTokens: body.max_tokens,

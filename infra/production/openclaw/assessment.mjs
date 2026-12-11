@@ -202,15 +202,20 @@ export function registerAssessment(api, cfg, call) {
               },
               reason: "元の用件へ運用AIの回答を反映する",
             });
-        } else if (source.fields?.recordOnly !== "true") {
-          // The full operator handles only the remaining delivery work, without repeating the decision.
-          const next = {
-            mode: "action",
-            answer:
-              "裁定は元の記憶に記帳済み。判断を繰り返さず、本人の該当用件への反映と必要な相手への連絡だけを確認する。裁定：" +
-              answer.answer,
-          };
-          return send(200, next);
+        } else if (p.stepId && source.fields?.recordOnly !== "true") {
+          // A confirmed NPC step raised this case without an existing task. Deliver its answer only once.
+          await call("npcs.tasks.put", {
+            ...scope,
+            requestId: requestId(key + "/delivery"),
+            command: {
+              action: "instruct",
+              purpose: "運用AIの回答を元の相手へ伝える：" + source.label,
+              terms: answer.answer,
+              completion:
+                "必要な相手へ結果を伝え、既に届いた回答は重ねて送らない。",
+            },
+            reason: "対応する用件が無い照会に裁定を届ける",
+          });
         }
         db.prepare("UPDATE assessment SET done=1 WHERE key=?").run(key);
         return send(200, { mode: "decided" });
