@@ -360,6 +360,8 @@ export function npcOperations(
   // 本人が立てたか本人を対象にした予約のうち、行動の回数が残っている要件（ADR-144）。
   growth?: {
     actorId: string;
+    // 今いる場所。依頼は場所を対象に出せる（ADR-190）。
+    placeId?: string | undefined;
     open: { reservationId: string; requirement: number; label: string }[];
   },
   // 同席者がいないか、相手がこの場にいない用件の手番。reach は、この場にいなくても届けられる用件の相手（ADR-154）。
@@ -1054,11 +1056,17 @@ ${orderStatus(row)}`,
     if (growth && peers.length)
       add(
         "start_growth",
-        "教える、鍛える、手当てを続ける、習慣を重ねるなど、何度も行動を重ねてから身に付く技能や変わっていく状態を、後から成立する予約として記録する。口で引き受けるだけでは何も残らず、相手の技能も状態も変わらない。同席者を対象にすると、相手が承認したときに予約になる。予約できるかは判定で決まり、成立までに重ねる行動と回数、段取りはGMが決める。予約ができたら、continue_growthで行動を重ねる。",
+        "教える、鍛える、手当てを続ける、習慣を重ねるなど、何度も行動を重ねてから身に付く技能や変わっていく状態を、後から成立する予約として記録する。口で引き受けるだけでは何も残らず、相手の技能も状態も変わらない。同席者を対象にすると、相手が承認したときに予約になる。予約できるかは判定で決まり、成立までに重ねる行動と回数、段取りはGMが決める。予約ができたら、continue_growthで行動を重ねる。店や工房で、運搬・配達・買い出し・手伝いを頼みたいときは、自分か今いる場所を対象にrewardを付けると依頼になり、居合わせた人が行動を重ねるたび、品を納めるたびに、手持ちか保管先の品から報酬を払う。",
         z.object({
           targetId: z
-            .enum([growth.actorId, ...peers])
-            .describe("技能が身に付く人物、状態が変わる人物のID。自分でもよい"),
+            .enum([
+              growth.actorId,
+              ...peers,
+              ...(growth.placeId ? [growth.placeId] : []),
+            ])
+            .describe(
+              "技能が身に付く人物、状態が変わる人物か場所のID。自分でもよい",
+            ),
           kind: z
             .enum(["skill", "state"])
             .describe("身に付くのが技能ならskill、状態ならstate"),
@@ -1066,13 +1074,29 @@ ${orderStatus(row)}`,
           result: message.describe(
             "育った先で身に付く技能、または残る状態の文",
           ),
+          reward: z
+            .object({
+              itemId: z
+                .uuid()
+                .describe("報酬に出す、手持ちか今いる場所の保管先にある品のID"),
+              count: z
+                .number()
+                .int()
+                .positive()
+                .describe("行動1回・品1個あたりに払う個数"),
+            })
+            .optional()
+            .describe(
+              "依頼の報酬。自分か今いる場所を対象にしたときだけ付けられる",
+            ),
         }),
-        ({ targetId, kind, text, result }) => ({
+        ({ targetId, kind, text, result, reward }) => ({
           action: apply(
             kind === "skill"
               ? {
                   type: "generate",
                   growth: true,
+                  ...(reward && { reward }),
                   plans: [
                     {
                       text,
@@ -1092,6 +1116,7 @@ ${orderStatus(row)}`,
                   text,
                   description: result,
                   growth: true,
+                  ...(reward && { reward }),
                 },
           ),
           endOnSuccess: false,

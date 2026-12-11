@@ -10029,6 +10029,28 @@
                                 },
                                 "description": "waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで"
                               },
+                              "reward": {
+                                "type": "object",
+                                "properties": {
+                                  "itemId": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  },
+                                  "count": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "exclusiveMinimum": true,
+                                    "maximum": 999
+                                  }
+                                },
+                                "required": [
+                                  "itemId",
+                                  "count"
+                                ],
+                                "additionalProperties": false,
+                                "description": "依頼の報酬（ADR-190）。growthと一緒に指定する。itemIdは本人の手持ちか、今いる場所の本人の保管先にある品、countは行動1回・品1個あたりに払う個数。予約が立つと、1回あたりの個数×全段の要件の合計が取り置かれる。依頼主以外の人の行動が数えられるたび、品が納められるたびに、その人へ払う。納められた品は報酬を取り置いた所に入り、消費されない。依頼を出した場所にいる人の申請では、対象が何であっても候補に載る。払わなかった分は、成立・取りやめ・取り下げで取り置きが解ける。他の人物を対象にした申請には付けられない"
+                              },
                               "growth": {
                                 "description": "多段の予約（ADR-190）。技能の習得か物品の製作の1案に付ける。案のtextに始める行為、操作に身に付く技能かできあがる品を書く。段取りはGMが決め、行動や品を重ねると段が進み、最後に技能か品が成立する。物を育てて品を得るときは、その物を対象にしたstateのgrowthを使う。waitMinutes・when・requirements・premisesとは一緒に指定できない",
                                 "type": "boolean",
@@ -10487,6 +10509,28 @@
                                   "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                 },
                                 "description": "waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで"
+                              },
+                              "reward": {
+                                "type": "object",
+                                "properties": {
+                                  "itemId": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  },
+                                  "count": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "exclusiveMinimum": true,
+                                    "maximum": 999
+                                  }
+                                },
+                                "required": [
+                                  "itemId",
+                                  "count"
+                                ],
+                                "additionalProperties": false,
+                                "description": "依頼の報酬（ADR-190）。growthと一緒に指定する。itemIdは本人の手持ちか、今いる場所の本人の保管先にある品、countは行動1回・品1個あたりに払う個数。予約が立つと、1回あたりの個数×全段の要件の合計が取り置かれる。依頼主以外の人の行動が数えられるたび、品が納められるたびに、その人へ払う。納められた品は報酬を取り置いた所に入り、消費されない。依頼を出した場所にいる人の申請では、対象が何であっても候補に載る。払わなかった分は、成立・取りやめ・取り下げで取り置きが解ける。他の人物を対象にした申請には付けられない"
                               },
                               "growth": {
                                 "description": "多段の予約（ADR-190）。対象を1つ（物、場所、本人、他の登録済みの人物）指定し、textに始める行為、descriptionに育った先の望みを書く。段取り（2〜4段。各段で成立する状態・技能・プロフィールの項目・物品、重ねる行動の呼び名と回数、納める品、かかる時間、成立の条件）はGMが決める。行動は、判定に成功した申請をGMが見分けて数え、誰の申請でも数える。そろうと次の段へ進む。profileを付けると、望みをプロフィールの項目として育てる。他の人物を対象にすると、その人物が受領で承認したときに予約になる。1つの対象に3件まで。waitMinutes・when・requirements・premises・stateId・minutes・付着・乗り物とは一緒に指定できない",
@@ -15040,6 +15084,28 @@
                                 },
                                 "description": "waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで"
                               },
+                              "reward": {
+                                "type": "object",
+                                "properties": {
+                                  "itemId": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  },
+                                  "count": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "exclusiveMinimum": true,
+                                    "maximum": 999
+                                  }
+                                },
+                                "required": [
+                                  "itemId",
+                                  "count"
+                                ],
+                                "additionalProperties": false,
+                                "description": "依頼の報酬（ADR-190）。growthと一緒に指定する。itemIdは本人の手持ちか、今いる場所の本人の保管先にある品、countは行動1回・品1個あたりに払う個数。予約が立つと、1回あたりの個数×全段の要件の合計が取り置かれる。依頼主以外の人の行動が数えられるたび、品が納められるたびに、その人へ払う。納められた品は報酬を取り置いた所に入り、消費されない。依頼を出した場所にいる人の申請では、対象が何であっても候補に載る。払わなかった分は、成立・取りやめ・取り下げで取り置きが解ける。他の人物を対象にした申請には付けられない"
+                              },
                               "growth": {
                                 "description": "多段の予約（ADR-190）。技能の習得か物品の製作の1案に付ける。案のtextに始める行為、操作に身に付く技能かできあがる品を書く。段取りはGMが決め、行動や品を重ねると段が進み、最後に技能か品が成立する。物を育てて品を得るときは、その物を対象にしたstateのgrowthを使う。waitMinutes・when・requirements・premisesとは一緒に指定できない",
                                 "type": "boolean",
@@ -15498,6 +15564,28 @@
                                   "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                                 },
                                 "description": "waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで"
+                              },
+                              "reward": {
+                                "type": "object",
+                                "properties": {
+                                  "itemId": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  },
+                                  "count": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "exclusiveMinimum": true,
+                                    "maximum": 999
+                                  }
+                                },
+                                "required": [
+                                  "itemId",
+                                  "count"
+                                ],
+                                "additionalProperties": false,
+                                "description": "依頼の報酬（ADR-190）。growthと一緒に指定する。itemIdは本人の手持ちか、今いる場所の本人の保管先にある品、countは行動1回・品1個あたりに払う個数。予約が立つと、1回あたりの個数×全段の要件の合計が取り置かれる。依頼主以外の人の行動が数えられるたび、品が納められるたびに、その人へ払う。納められた品は報酬を取り置いた所に入り、消費されない。依頼を出した場所にいる人の申請では、対象が何であっても候補に載る。払わなかった分は、成立・取りやめ・取り下げで取り置きが解ける。他の人物を対象にした申請には付けられない"
                               },
                               "growth": {
                                 "description": "多段の予約（ADR-190）。対象を1つ（物、場所、本人、他の登録済みの人物）指定し、textに始める行為、descriptionに育った先の望みを書く。段取り（2〜4段。各段で成立する状態・技能・プロフィールの項目・物品、重ねる行動の呼び名と回数、納める品、かかる時間、成立の条件）はGMが決める。行動は、判定に成功した申請をGMが見分けて数え、誰の申請でも数える。そろうと次の段へ進む。profileを付けると、望みをプロフィールの項目として育てる。他の人物を対象にすると、その人物が受領で承認したときに予約になる。1つの対象に3件まで。waitMinutes・when・requirements・premises・stateId・minutes・付着・乗り物とは一緒に指定できない",
