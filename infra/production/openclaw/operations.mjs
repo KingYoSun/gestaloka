@@ -67,17 +67,6 @@ export function recordIndex(operation, args, data) {
 
 export function registerOperations(api, cfg, call) {
   registerAssessment(api, cfg, call);
-  api.on("before_tool_call", (event, ctx) => {
-    if (
-      event.toolName === "sessions_send" &&
-      (ctx.trigger === "cron" || ctx.sessionKey?.includes(":cron:gestaloka:"))
-    )
-      return {
-        block: true,
-        blockReason:
-          "GESTALOKAの定期処理では別チャットを起床しません。裁定と次の作業を元の用件・記憶に記録し、確定版を読み戻してください。",
-      };
-  });
   // Only the operator UI and the separately authenticated monitoring hook can start the operations agent.
   // Neither game decisions nor the two resident agents receive these tools.
   function tool(name, description, parameters, fn) {

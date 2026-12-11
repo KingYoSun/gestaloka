@@ -139,7 +139,7 @@ export async function dispatchOperations(cfg, body, call = gatewayCall) {
       review: decision.answer,
       verifiedRecords: decision.verifiedRecords,
       instruction:
-        "根拠を照合し、必要な追加作業を行い、元の照会ID・期待版に裁定を記録して読み戻す。本人への次の作業は元のGESTALOKA用件に記録する。別チャットでの受領確認・起床は不要。自分宛ての照会を裁定待ちのまま処理済みにしない。判断材料が不足する場合は確認済み事項・未決事項・次の担当を明記する。",
+        "根拠を照合し、必要な追加作業を行い、元の照会ID・期待版に裁定を記録して読み戻す。本人への次の作業は元のGESTALOKA用件に記録する。台帳への記帳・読戻しや確定情報の確認で足りる場合は別チャットを起こさない。照合しても裁定に必要な情報が足りず、カルーネまたはエルヴィラ本人の返答が必要な場合は、確認したい点だけを sessions_send で本人に1回尋ねる。受付済み・返信待ちの連絡は再送しない。自分宛ての照会を裁定待ちのまま処理済みにしない。判断材料が不足する場合は確認済み事項・未決事項・次の担当を明記する。",
     });
   }
   const sessionKey = "cron:gestaloka:" + hash(key);

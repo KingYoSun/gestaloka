@@ -8,42 +8,50 @@ import { Readable } from "node:stream";
 import { registerAssessment } from "../../infra/production/openclaw/assessment.mjs";
 import { complete } from "../../infra/production/openclaw/completion.mjs";
 import { recordIndex } from "../../infra/production/openclaw/operations.mjs";
-import { registerOperations } from "../../infra/production/openclaw/operations.mjs";
 import plugin from "../../infra/production/openclaw/index.mjs";
 import {
   queueOperations,
   drain,
+  dispatchOperations,
 } from "../../infra/production/monitor/openclaw.mjs";
 
-test("定期処理は台帳を使い、別チャットは起床しない", () => {
-  let before;
-  registerOperations(
-    {
-      registerHttpRoute() {},
-      registerTool() {},
-      on(name, handler) {
-        assert.equal(name, "before_tool_call");
-        before = handler;
-      },
-    },
-    { operationsAgent: "main" },
-    () => {},
-  );
-  const send = { toolName: "sessions_send", params: { agentId: "karune" } };
-  const scheduled = { sessionKey: "agent:main:cron:gestaloka:case" };
-  assert.equal(before(send, scheduled).block, true);
-  assert.equal(before(send, { trigger: "cron" }).block, true);
+test("台帳に裁定済みならチャットを起動せず、追加作業は運用AIに届く", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "gestaloka-review-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const hookKeyFile = join(dir, "key");
+  await writeFile(hookKeyFile, "test");
+  const cfg = {
+    hookKeyFile,
+    hookUrl: "http://test/hooks/agent",
+    operationsAgent: "main",
+  };
+  const body = {
+    kind: "npc-review",
+    caseKey: "case",
+    details: { id: "case", version: 1 },
+  };
+  const requests = [];
+  let mode = "decided";
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    requests.push(String(url));
+    if (String(url).endsWith("/assessment"))
+      return Response.json({ mode, answer: "本人に追加確認する" });
+    assert.match(JSON.parse(init.body).message, /本人の返答が必要な場合は/);
+    return Response.json({
+      ok: true,
+      runId: "run",
+      completion: { status: "ok", replyDisposition: "silent" },
+    });
+  });
+  const noChat = () => assert.fail("chat RPC");
   assert.equal(
-    before(
-      {
-        toolName: "gestaloka_operations",
-        params: { operation: "npcs.memory.put" },
-      },
-      scheduled,
-    ),
-    undefined,
+    (await dispatchOperations(cfg, body, noChat)).completion.status,
+    "ok",
   );
-  assert.equal(before(send, { sessionKey: "agent:main:main" }), undefined);
+  assert.deepEqual(requests, ["http://test/gestaloka/operations/assessment"]);
+  mode = "action";
+  await dispatchOperations(cfg, body, noChat);
+  assert.equal(requests.at(-1), cfg.hookUrl);
 });
 
 test("推論先の制限時だけ同じ入力を代替モデルへ渡す", async () => {
