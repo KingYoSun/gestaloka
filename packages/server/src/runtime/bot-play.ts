@@ -4487,10 +4487,15 @@ export class BotPlay {
               command === "apply" &&
               WorldApplication.safeParse("action" in input && input.action);
             // 前提にした記録の版は担当NPCに書かせず、サーバーが空で埋める（ADR-162）。
+            // 受領判断の対象は未決の1件だけなので、申請IDもサーバーが埋める。
             const parsed = schema.safeParse({
               ...input,
               requestId,
               ...("dependencies" in schema.shape && { dependencies: [] }),
+              ...(command === "receive" &&
+                status.receiving && {
+                  applicationId: status.receiving.applicationId,
+                }),
               ...(application &&
                 application.success && {
                   expectedSp: applicationSp(application.data),

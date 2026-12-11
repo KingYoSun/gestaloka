@@ -34230,15 +34230,25 @@ test.each([
   } else {
     f.calls.mockImplementationOnce(async (id, role, messages) => {
       expect(role).toBe("world-server-npc");
-      const { status } = JSON.parse(String(messages[1]!.content));
+      const { status, availableOperations } = JSON.parse(
+        String(messages[1]!.content),
+      );
       expect(status.receiving.preview).toContainEqual(
         expect.stringContaining("銅貨 × 400"),
       );
+      // 承認で確定するのは申請の内容（preview）で、申請文は申請者の言い分として読む。
+      expect(availableOperations).toContainEqual(
+        expect.objectContaining({
+          name: "world_command",
+          description: expect.stringContaining("receiving.preview"),
+        }),
+      );
+      // 申請IDを取り違えても、未決の受領への判断として扱う。
       return answer(id, {
         endOnSuccess: false,
         action: {
           command: "receive",
-          applicationId: requestId,
+          applicationId: randomUUID(),
           accept: !scenario.decline,
         },
       });

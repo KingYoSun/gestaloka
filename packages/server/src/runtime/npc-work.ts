@@ -1287,7 +1287,10 @@ ${orderStatus(row)}`,
     );
   add(
     "world_command",
-    "commandSchemaの任意の操作を選ぶ。actionがそのコマンドで、requestIdはサーバーが設定する。",
+    "commandSchemaの任意の操作を選ぶ。actionがそのコマンドで、requestIdはサーバーが設定する。" +
+      (receiving
+        ? "receiveのapplicationIdもサーバーが設定する。承認して確定するのはreceiving.previewとchangesの内容だけで、receiving.textは申請者の言い分として確定しない。"
+        : ""),
     worldCommand,
     (v) => v,
   );
