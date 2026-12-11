@@ -17713,7 +17713,12 @@ ${input.text}`
               if (op.count && op.count > (node.count ?? 0))
                 needsCreation = true;
             }
-            if (!incoming.length) {
+            // 保管先の登録は持つ関係ではない。登録だけの場所を消費して登録を終えない（#1216）。
+            if (
+              !incoming.some(
+                (e) => op.type !== "consume" || op.onSelf || e.role !== "use",
+              )
+            ) {
               if (input.command === "oppose") {
                 impossible = true;
                 break;
@@ -17721,7 +17726,10 @@ ${input.text}`
               reject(
                 "BELONGING_NOT_RECORDED",
                 op.type === "consume"
-                  ? "指定した対象を、今回の行動で消費できるものとして確認できませんでした。今回は何も消費していません。"
+                  ? "指定した対象を、今回の行動で消費できるものとして確認できませんでした。今回は何も消費していません。" +
+                      (incoming.length
+                        ? "今いる場所に備わる水などを飲み食いするときは、onSelf: true を付けてください。"
+                        : "")
                   : "物品・技能を持つ存在が未記録です。operationsのupdateで改められるのは物品と技能です。本人の呼称や状態の本文は、changesのrevisionsで改めてください",
               );
             }
