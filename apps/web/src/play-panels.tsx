@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useInfiniteQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   ArrowDown,
   ArrowDownToLine,
@@ -11,6 +15,7 @@ import {
   DiagramFlowHorizontal,
   PanelLeft,
   PanelRight,
+  UserGroup,
   Volume2,
   X,
 } from "lucide-react";
@@ -1242,6 +1247,7 @@ export function SessionPanel({
   );
   return (
     <>
+      <h2>登場人物</h2>
       <SessionPeople
         people={people.map((person) => ({
           ...person,
@@ -1256,8 +1262,63 @@ export function SessionPanel({
   );
 }
 
-// 現在地の名前と、隣接する場所・今の環境を開くボタン。観戦画面でも同じ表示を使う。
-// プレイ画面では、現在地に付いた状態の一覧も開ける（#1197）。
+// 同じ場所にいる別のセッションの人物を20人ずつ、前後のページへ移りながら見せる。
+function PlacePeople({
+  world,
+  actor,
+  spectate,
+}: InventoryViewer & { spectate?: boolean | undefined }) {
+  const [pages, setPages] = useState<string[]>([]);
+  const after = pages.at(-1);
+  const query = $api.useQuery(
+    "get",
+    "/api/worlds/{id}/place/people",
+    {
+      params: {
+        path: { id: world },
+        query: {
+          actorId: actor,
+          ...(after && { after }),
+          ...(spectate && { view: "spectate" as const }),
+        },
+      },
+    },
+    { placeholderData: keepPreviousData },
+  );
+  if (query.error) return <Problem error={query.error} />;
+  if (!query.data) return <p role="status">人物を読み込み中…</p>;
+  const { people, next } = query.data;
+  return (
+    <>
+      {people.length ? (
+        <SessionPeople people={people} />
+      ) : (
+        <p className="muted">別のセッションにいる人物は見当たりません</p>
+      )}
+      <div className="flex justify-between">
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={!pages.length || query.isFetching}
+          onClick={() => setPages(pages.slice(0, -1))}
+        >
+          前へ
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={!next || query.isFetching}
+          onClick={() => setPages([...pages, next!])}
+        >
+          次へ
+        </Button>
+      </div>
+    </>
+  );
+}
+
+// 現在地の名前と、隣接する場所・今の環境・同じ場所の別のセッションの人物を開くボタン。
+// 観戦画面でも同じ表示を使う。プレイ画面では、現在地に付いた状態の一覧も開ける（#1197）。
 export function SessionPlace({
   place,
   placeId,
@@ -1265,8 +1326,9 @@ export function SessionPlace({
   environment,
   world,
   actor,
+  spectate,
 }: Pick<Screen, "place" | "placeId" | "neighbors" | "environment"> &
-  Partial<InventoryViewer>) {
+  Partial<InventoryViewer> & { spectate?: boolean }) {
   const list = (items: { text: string }[]) => (
     <TextList items={items} empty="隣接する場所の記録がありません" />
   );
@@ -1276,6 +1338,15 @@ export function SessionPlace({
       icon: <DiagramFlowHorizontal />,
       content: list(neighbors.map(({ label }) => ({ text: label }))),
     },
+    place &&
+      world &&
+      actor && {
+        title: "同じ場所にいる別セッションの人物",
+        icon: <UserGroup />,
+        content: (
+          <PlacePeople world={world} actor={actor} spectate={spectate} />
+        ),
+      },
     placeId &&
       world &&
       actor && {
@@ -1341,7 +1412,6 @@ export function SessionPeople({
 }) {
   return (
     <>
-      <h2>登場人物</h2>
       <Tooltip.Provider>
         <ol className="session-people">
           {people.map((person) => {

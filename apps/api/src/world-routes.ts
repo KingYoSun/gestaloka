@@ -16,6 +16,7 @@ import {
   PlayQuote,
   PlayResponse,
   PlayRequestResult,
+  PlacePeoplePage,
   SpectatingView,
   InventoryContents,
   InventoryContentsQuery,
@@ -764,6 +765,26 @@ export async function worldRoutes(
         request.params.id,
         request.query.actorId,
         request.query.before,
+      ),
+  );
+  app.get(
+    "/api/worlds/:id/place/people",
+    {
+      schema: {
+        params: ResourceId,
+        querystring: z.object({
+          actorId: z.uuid().optional(),
+          after: z.uuid().optional(),
+          view: z.enum(["spectate"]).optional(),
+        }),
+        response: { 200: PlacePeoplePage, ...errors },
+      },
+    },
+    async (request) =>
+      service().placePeople(
+        await subject(request),
+        request.params.id,
+        request.query,
       ),
   );
   app.get(
