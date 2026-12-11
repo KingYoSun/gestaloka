@@ -39172,6 +39172,119 @@ test("単独作業で進まなかった用件は1時間後に再開し、進展�
   ]);
 });
 
+test("1241 担当NPCは名前で指した人物を相手に子の用件を作り、その用件の手番でその人物に伝える", async () => {
+  const f = await serverNpcScene(false, 3);
+  const db = isolated.databases.postgres;
+  const third = f.actors[2]!;
+  await f.send(0, { command: "finish" });
+  await finishServerNpc(f);
+  // 名前を含む存在がいても、プレイヤーの人物と担当NPCでなければ結ばない。
+  await f.apply([
+    {
+      type: "create",
+      holder: f.far,
+      label: "人物2",
+      basis: "同じ名前の通行人",
+    },
+  ]);
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.tasks.put",
+      worldId: f.world,
+      actorId: f.npc,
+      reason: "隔離試験",
+      command: {
+        action: "instruct",
+        purpose: "人物2に鍋の値段を聞いて伝える",
+        completion: "聞いた値段を伝える",
+        counterpartId: f.peer,
+        proof: { kind: "report", toId: f.peer },
+      },
+    },
+    { players: access.players },
+  );
+  const { id: parent } = (
+    await db.query<{ id: string }>(
+      "SELECT id FROM npc_task WHERE world_id=$1 AND actor_id=$2",
+      [f.world, f.npc],
+    )
+  ).rows[0]!;
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const child = (counterpartName: string) =>
+    f.calls.mockImplementationOnce(async (id, _role, messages) => {
+      const { selected } = JSON.parse(String(messages[1]!.content)).tasks;
+      expect(selected.id).toBe(parent);
+      return answer(id, {
+        command: "end-turn",
+        work: {
+          task: {
+            action: "create",
+            kind: "work",
+            purpose: "人物2に鍋の値段を聞く",
+            completion: "値段を聞く",
+            parentId: parent,
+            counterpartName,
+          },
+        },
+      });
+    });
+  // 「人物」は人物0と人物2のどちらとも決まらない。「物2」は人物2だけが含む。
+  child("人物");
+  child("物2");
+  f.calls.mockImplementation(async (id, _role, messages) => {
+    const { tasks, availableOperations } = JSON.parse(
+      String(messages[1]!.content),
+    );
+    // 子の用件の相手は名前で結んだ人物で、この場にいなくても届けられる。
+    expect(tasks.selected.counterpartId).toBe(third);
+    expect(tasks.names).toContainEqual({ id: third, name: "人物2" });
+    expect(
+      availableOperations.map((operation: { name: string }) => operation.name),
+    ).toContain("tell");
+    return answer(id, {
+      operation: "tell",
+      args: { to: third, text: "鍋の値段を教えてください。" },
+      work: {
+        task: {
+          action: "progress",
+          taskId: tasks.selected.id,
+          expectedVersion: tasks.selected.version,
+          note: "値段を尋ねた",
+          state: "ready",
+        },
+      },
+    });
+  });
+  for (let tick = 0; tick < 8; tick++) await access.botPlay.tickNpcs(f.world);
+  // 1人に決まらない名前は、用件を作らずに理由を残して選び直させる。名前の一部でも1人に決まれば結ぶ。
+  expect(
+    (
+      await db.query(
+        "SELECT outcome->>'reason' AS reason FROM npc_task_step WHERE world_id=$1 AND actor_id=$2 AND outcome->>'code'='NPC_PERSON_UNKNOWN'",
+        [f.world, f.npc],
+      )
+    ).rows,
+  ).toEqual([{ reason: expect.stringContaining("「人物」") }]);
+  expect(
+    (
+      await db.query(
+        "SELECT counterpart_id,state,wait->>'kind' AS wait FROM npc_task WHERE parent_id=$1",
+        [parent],
+      )
+    ).rows,
+  ).toEqual([{ counterpart_id: third, state: "waiting", wait: "receipt" }]);
+  expect(
+    (
+      await db.query(
+        "SELECT state,wait->>'kind' AS wait FROM npc_task WHERE id=$1",
+        [parent],
+      )
+    ).rows,
+  ).toEqual([{ state: "waiting", wait: "task" }]);
+});
+
 test("進捗を記帳せずに手番を渡し続けた用件も、進展のない手番が3回続くと取り消す", async () => {
   const f = await serverNpcScene();
   const db = isolated.databases.postgres;

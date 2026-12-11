@@ -1284,6 +1284,26 @@ export class WorldContext {
       ?.get("id") as string | undefined;
   }
 
+  // 呼称に名前を含む存在のIDと呼称。上限を超えて見つかれば、読み切れないので undefined を返す。依存版には含めない。
+  async namedExistences(name: string, limit: number) {
+    // 呼称の一致はTEXT索引で引き、世界中の存在を走査しない。
+    const result = await this.driver.executeQuery(
+      `MATCH (n:WorldNode) USING TEXT INDEX n:WorldNode(data)
+       WHERE n.data CONTAINS $name AND n.worldId=$world AND n.kind='existence'
+       RETURN n.id AS id,n.data AS data LIMIT $limit`,
+      {
+        world: this.worldId,
+        name: JSON.stringify(name).slice(1, -1),
+        limit: int(limit + 1),
+      },
+    );
+    if (result.records.length > limit) return;
+    return result.records.flatMap((r) => {
+      const { text } = JSON.parse(r.get("data")) as { text: string };
+      return text.includes(name) ? [{ id: r.get("id") as string, text }] : [];
+    });
+  }
+
   // 保持者が直接持つ、呼称が同じ系列品のID。申請の可否の確認に使い、依存版には含めない。
   async heldSeriesItem(holder: string, label: string) {
     // 呼称の一致はTEXT索引で引き、保持者の持ち物を走査しない。
