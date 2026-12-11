@@ -326,12 +326,12 @@ export async function planBelongings(
       )
         return node;
   };
-  // 束に個数を足す。同じ確定で作る物品なら、作る内容を差し替える。
+  // 束に個数を足す。個数のない品は1個と数える。同じ確定で作る物品なら、作る内容を差し替える。
   const grow = async (
     node: Extract<WorldNode, { kind: "existence" }>,
     count: number,
   ) => {
-    const grown = { ...node, count: node.count! + count };
+    const grown = { ...node, count: (node.count ?? 1) + count };
     const added = change.nodes.findIndex((made) => made.id === node.id);
     if (added >= 0) change.nodes[added] = grown;
     else await revise(grown);
@@ -343,6 +343,7 @@ export async function planBelongings(
     item: string;
     count?: number;
     to: string;
+    into?: string;
     basis: string;
   }[] = [];
   for (const [index, op] of ops.entries()) {
@@ -474,11 +475,53 @@ export async function planBelongings(
           throw new BelongingRejected(
             `個数のある物品はcountを指定してください。全部なら${stack.count}です`,
           );
+        // 同じ持ち主のもとにある、呼称と中身が同じ品へ重ねる（#1206、ADR-189）。
+        if (op.into) {
+          const standard = (stackSize ??= (await context.inventoryLimits())
+            .unitsPerSlot);
+          // 中に物を入れた品と、バンドルに入った品は重ねない。
+          const contents = async (node: WorldNode | undefined) => {
+            if (
+              node?.kind !== "existence" ||
+              (await context.isBundled(node.id, op.to)) ||
+              (await context.relations(node.id, "has", "out", LATEST)).some(
+                (edge) => !edge.role,
+              )
+            )
+              return;
+            const states = await context.relations(
+              node.id,
+              "status",
+              "out",
+              LATEST,
+            );
+            const texts = await context.nodes(states.map((e) => e.target));
+            return JSON.stringify([
+              inventoryStackKey({ ...node, count: 1 }, standard, op.to),
+              states
+                .map((e) => [e.role, e.text, texts.get(e.target)?.text])
+                .sort(),
+            ]);
+          };
+          const holder = (await incoming(op.into)).find(
+            (edge) => !edge.role,
+          )?.source;
+          const same =
+            op.from === op.to &&
+            holder === op.to &&
+            op.item !== op.into &&
+            (await contents(stack));
+          if (!same || same !== (await contents(await current(op.into))))
+            throw new BelongingRejected(
+              "まとめられるのは、同じ持ち主のもとにある、呼称と中身（状態・効果）が同じ品だけです。中に物を入れた品はまとめられません。保管先のバンドルに入った品は、外してからまとめてください",
+            );
+        }
         parts.push({
           key: `${index}:${op.item}`,
           item: op.item,
           ...((await take(op.item, op.count)) ? {} : { count: op.count! }),
           to: op.to,
+          ...(op.into ? { into: op.into } : {}),
           basis: op.basis,
         });
         break;
@@ -570,6 +613,15 @@ export async function planBelongings(
       held = (await incoming(part.item)).filter((edge) => !edge.role),
       count =
         part.count ?? (source.kind === "existence" ? source.count : undefined);
+    if (part.into) {
+      const into = (await current(part.into)) as Extract<
+        WorldNode,
+        { kind: "existence" }
+      >;
+      destinations?.set(part.item, await grow(into, count ?? 1));
+      if (!part.count) end(held);
+      continue;
+    }
     // 移った先に、呼称と系列が同じ個数つきの物品があれば、そこへ足して物品を増やさない。
     const stack =
       count && !(await context.isBundled(part.item, held[0]?.source))
