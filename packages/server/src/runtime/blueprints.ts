@@ -85,12 +85,147 @@ export type Contribution = {
   count: number;
   requirement: number;
 };
+// 依頼の報酬の取り置き（ADR-190）。count は1回・1個あたりの個数、heldBy は取り置いた所、
+// escrowId は今の取り置きのID、remaining は払っていない個数。
+export type Reward = {
+  itemId: string;
+  count: number;
+  label: string;
+  heldBy: string;
+  escrowId: string;
+  remaining: number;
+};
+const usesStorage = async (context: Context, place: string, actor: string) =>
+  (await context.relations(place, "has", "in", latest)).some(
+    (edge) => edge.role === "use" && edge.source === actor,
+  );
+// 本人が今出せる品か。本人の手持ちか、本人が登録した保管先で今いる場所にあるもの。heldBy はその持ち主。
+export async function itemInReach(
+  context: Context,
+  actor: string,
+  here: string | undefined,
+  itemId: string,
+) {
+  const holding = (await context.relations(itemId, "has", "in", latest)).find(
+    (edge) => !edge.role,
+  );
+  if (
+    !holding ||
+    (holding.source !== actor &&
+      !(await usesStorage(context, holding.source, actor)))
+  )
+    return reason(
+      "ITEM_ACCESS_REQUIRED",
+      "本人の手持ち品か登録済みの保管先から品を選んでください",
+    );
+  if (
+    holding.source !== actor &&
+    holding.source !== here &&
+    !(here && (await directPlaces(context, holding.source)).includes(here))
+  )
+    return reason(
+      "ITEM_STORAGE_NOT_HERE",
+      "この品を出せる保管先に移動してから提供してください",
+    );
+  return { heldBy: holding.source };
+}
+// 本人へ届く品（create と本人への move）を、手、本人が登録した保管先、本人のいる場所の順に、入る所へ届ける。
+export async function deliveryPlan(
+  context: Context,
+  commitId: string,
+  at: number,
+  actor: string,
+  operations: BelongingOp[],
+  destinations = new Map<string, string>(),
+) {
+  const holders = [
+    actor,
+    ...(await context.relations(actor, "has", "out", latest))
+      .filter((edge) => edge.role === "use")
+      .map((edge) => edge.target),
+    ...(await directPlaces(context, actor)),
+  ];
+  for (const holder of holders) {
+    destinations.clear();
+    const plan = await planBelongings(
+      context,
+      commitId,
+      at,
+      operations.map((op) =>
+        op.type === "create"
+          ? { ...op, holder }
+          : op.type === "move" && op.to === actor
+            ? { ...op, to: holder }
+            : op,
+      ),
+      destinations,
+    );
+    try {
+      await context.checkInventory(plan.changes, { readOnly: true });
+      return plan;
+    } catch (error) {
+      if (
+        !(error instanceof InventoryCapacityExceeded) ||
+        holder === holders.at(-1)
+      )
+        throw error;
+    }
+  }
+  throw new Error("届け先がありません");
+}
+// 報酬を払う確定の計画。払った後の取り置きを、新しいIDで残りの個数だけ置き直す。ops は同じ確定で行う品の移動。
+export async function rewardPayment(
+  context: Context,
+  commitId: string,
+  at: number,
+  reward: Reward,
+  units: number,
+  to: string,
+  ops: BelongingOp[] = [],
+) {
+  const amount = Math.min(units * reward.count, reward.remaining);
+  const escrowId = derivedId(`${reward.escrowId}:${commitId}`);
+  const rest = reward.remaining - amount;
+  const plan = await deliveryPlan(context, commitId, at, to, [
+    ...ops,
+    ...(amount
+      ? [
+          {
+            type: "move" as const,
+            item: reward.itemId,
+            from: reward.heldBy,
+            to,
+            count: amount,
+            basis: "依頼の報酬",
+          },
+        ]
+      : []),
+  ]);
+  return {
+    amount,
+    changes: plan.changes,
+    at: plan.at,
+    reservations: {
+      release: amount ? [reward.escrowId] : [],
+      ...(amount &&
+        rest && {
+          add: { id: escrowId, itemId: reward.itemId, count: rest },
+        }),
+    },
+    reward: amount ? { ...reward, escrowId, remaining: rest } : reward,
+  };
+}
+export const rewardMessage = (reward: Reward, amount: number) =>
+  amount ? `報酬の「${reward.label}」を${amount}個受け取りました。` : "";
 // 材料を集めている予約。設計図の段階はクエストのIDを予約のIDにし、状態の予約は申請した場所で受け付ける。
+// 依頼（reward のある予約）は、納めた品を依頼主へ渡し、その場で報酬を払う（ADR-190）。
 type Materials = {
   id: string;
   requirements: Needed[];
   place: string | null;
   quest?: Quest;
+  reward?: Reward;
+  issuer?: string;
 };
 type Withdrawal = {
   requestId: string;
@@ -111,7 +246,12 @@ type ProvisionCheck = {
 };
 type Result =
   | { state: "conflict"; reason: string }
-  | { reservation: string; quest?: Quest; requirements: Needed[] | null };
+  | {
+      reservation: string;
+      quest?: Quest;
+      requirements: Needed[] | null;
+      paid?: string;
+    };
 type Mutation = {
   reservation: string;
   quest?: Quest;
@@ -127,6 +267,9 @@ type Mutation = {
   released: string[];
   offers: Offer[];
   notice?: { id: string; actors: string[]; text: string };
+  // 依頼への納品で払った後の報酬の取り置きと、提供者への知らせ（ADR-190）。
+  reward?: Reward;
+  paid?: string;
 };
 
 const latest = Number.MAX_SAFE_INTEGER;
@@ -414,8 +557,10 @@ export class Blueprints {
         requirements: Needed[];
         place_id: string | null;
         quest: Quest | null;
+        reward: Reward | null;
+        actor_id: string;
       }>(
-        `SELECT r.requirements,r.place_id,q.data AS quest FROM bot_reservation r
+        `SELECT r.requirements,r.place_id,q.data AS quest,r.reward,r.actor_id FROM bot_reservation r
         LEFT JOIN blueprint_quest q ON q.id=r.quest_id
         WHERE r.id=$1 AND r.world_id=$2 AND r.requirements IS NOT NULL`,
         [id, world],
@@ -427,6 +572,7 @@ export class Blueprints {
         requirements: row.requirements,
         place: row.place_id,
         ...(row.quest && { quest: row.quest }),
+        ...(row.reward && { reward: row.reward, issuer: row.actor_id }),
       }
     );
   }
@@ -478,6 +624,7 @@ export class Blueprints {
             index,
           })),
           missing: missing(requirements),
+          ...(result.paid && { paid: result.paid }),
         };
   }
 
@@ -492,12 +639,6 @@ export class Blueprints {
     );
     if (site.issue) return reject(site.issue.message);
     return { context, place: site.place };
-  }
-
-  private async usesStorage(context: Context, place: string, actor: string) {
-    return (await context.relations(place, "has", "in", latest)).some(
-      (edge) => edge.role === "use" && edge.source === actor,
-    );
   }
 
   private async inspectSite(
@@ -519,7 +660,7 @@ export class Blueprints {
       };
     if (
       phase === "open" &&
-      !(await this.usesStorage(context, id, quest.plan.keeperId))
+      !(await usesStorage(context, id, quest.plan.keeperId))
     )
       return { issue: shopStorage };
     if (
@@ -571,7 +712,12 @@ export class Blueprints {
       offers,
       notice,
     } = mutation;
-    let result: Result = { reservation, ...(quest && { quest }), requirements };
+    let result: Result = {
+      reservation,
+      ...(quest && { quest }),
+      requirements,
+      ...(mutation.paid && { paid: mutation.paid }),
+    };
     try {
       if (!(await this.store.receipt(w.id, commit)))
         await commitPlayChange(
@@ -635,8 +781,13 @@ export class Blueprints {
         );
       await (requirements
         ? db.query(
-            "UPDATE bot_reservation SET requirements=$2,missing=$3 WHERE id=$1",
-            [reservation, JSON.stringify(requirements), missing(requirements)],
+            "UPDATE bot_reservation SET requirements=$2,missing=$3,reward=COALESCE($4,reward) WHERE id=$1",
+            [
+              reservation,
+              JSON.stringify(requirements),
+              missing(requirements),
+              mutation.reward ? JSON.stringify(mutation.reward) : null,
+            ],
           )
         : db.query("DELETE FROM bot_reservation WHERE id=$1", [reservation]));
       for (const offer of offers) {
@@ -1120,16 +1271,42 @@ export class Blueprints {
     const commit = complete
       ? derivedId(`blueprint:${quest!.id}:${phase}`)
       : request;
-    const plan = complete
-      ? await this.planStage(context, w, quest!, phase, commit, [
-          ...released,
-          ...(added ? [added] : []),
-        ])
-      : {
-          changes: { nodes: [], revisions: [], edges: [], endEdges: [] },
-          at: w.at,
-          offers: [],
-        };
+    // 依頼に納めた品は報酬を取り置いた所へ移し、その場で報酬を払う。取り置きは残さない（ADR-190）。
+    const paid =
+      added && target.reward
+        ? await rewardPayment(
+            context,
+            commit,
+            w.at,
+            target.reward,
+            actor === target.issuer ? 0 : added.count,
+            actor,
+            added.heldBy === target.reward.heldBy
+              ? []
+              : [
+                  {
+                    type: "move",
+                    item: added.itemId,
+                    from: added.heldBy,
+                    to: target.reward.heldBy,
+                    count: added.count,
+                    basis: "依頼に納めた品",
+                  },
+                ],
+          )
+        : undefined;
+    const plan = paid
+      ? { changes: paid.changes, at: paid.at, offers: [] }
+      : complete
+        ? await this.planStage(context, w, quest!, phase, commit, [
+            ...released,
+            ...(added ? [added] : []),
+          ])
+        : {
+            changes: { nodes: [], revisions: [], edges: [], endEdges: [] },
+            at: w.at,
+            offers: [],
+          };
     await context.checkInventory(plan.changes);
     const mutation: Mutation = {
       ...plan,
@@ -1145,17 +1322,29 @@ export class Blueprints {
       commit,
       dependencies: context.dependencies,
       directScope: directChangeScope(plan.changes),
-      reservations: {
-        release: released.map((item) => item.id),
-        ...(added && !complete
-          ? { add: { id: added.id, itemId: added.itemId, count: added.count } }
-          : {}),
-      },
+      reservations: paid
+        ? paid.reservations
+        : {
+            release: released.map((item) => item.id),
+            ...(added && !complete
+              ? {
+                  add: {
+                    id: added.id,
+                    itemId: added.itemId,
+                    count: added.count,
+                  },
+                }
+              : {}),
+          },
       released: [
         ...released.map((item) => item.id),
-        ...(complete && added ? [added.id] : []),
+        ...((complete || paid) && added ? [added.id] : []),
       ],
       ...(added ? { added } : {}),
+      ...(paid && {
+        reward: paid.reward,
+        paid: rewardMessage(target.reward!, paid.amount),
+      }),
     };
     await db.query(
       "INSERT INTO reservation_mutation(request,world,reservation,mutation) VALUES($1,$2,$3,$4)",
@@ -1315,35 +1504,8 @@ export class Blueprints {
     const mismatch = reason("ITEM_MISMATCH", "要件に合う品を指定してください");
     if (requirement.itemId && requirement.itemId !== itemId)
       return { maxCount: 0, remaining, reason: mismatch };
-    const holding = (await context.relations(itemId, "has", "in", latest)).find(
-      (edge) => !edge.role,
-    );
-    if (
-      !holding ||
-      (holding.source !== actor &&
-        !(await this.usesStorage(context, holding.source, actor)))
-    )
-      return {
-        maxCount: 0,
-        remaining,
-        reason: reason(
-          "ITEM_ACCESS_REQUIRED",
-          "本人の手持ち品か登録済みの保管先から品を選んでください",
-        ),
-      };
-    if (
-      holding.source !== actor &&
-      holding.source !== here &&
-      !(await directPlaces(context, holding.source)).includes(here)
-    )
-      return {
-        maxCount: 0,
-        remaining,
-        reason: reason(
-          "ITEM_STORAGE_NOT_HERE",
-          "この品を出せる保管先に移動してから提供してください",
-        ),
-      };
+    const holding = await itemInReach(context, actor, here, itemId);
+    if ("code" in holding) return { maxCount: 0, remaining, reason: holding };
 
     const item = await context.node(itemId);
     if (
@@ -1387,7 +1549,7 @@ export class Blueprints {
       totalCount,
       reservedCount,
       maxCount,
-      heldBy: holding.source,
+      heldBy: holding.heldBy,
       ...(issue ? { reason: issue } : {}),
       ...(completionBlock ? { completionBlock } : {}),
     };

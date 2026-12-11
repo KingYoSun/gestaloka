@@ -49,6 +49,12 @@ export const MaterialRequirements = z
   .describe(
     '成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、判定に成功した申請を、GMが行動の中身から見分けて1回と数える',
   );
+// 依頼の報酬。数えた1回・納めた1個ごとに払う品と個数（ADR-190）。
+export const Reward = z
+  .strictObject({ itemId: id, count: count.max(999) })
+  .describe(
+    "依頼の報酬（ADR-190）。growthと一緒に指定する。itemIdは本人の手持ちか、今いる場所の本人の保管先にある品、countは行動1回・品1個あたりに払う個数。予約が立つと、1回あたりの個数×全段の要件の合計が取り置かれる。依頼主以外の人の行動が数えられるたび、品が納められるたびに、その人へ払う。納められた品は報酬を取り置いた所に入り、消費されない。依頼を出した場所にいる人の申請では、対象が何であっても候補に載る。払わなかった分は、成立・取りやめ・取り下げで取り置きが解ける。他の人物を対象にした申請には付けられない",
+  );
 // 予約した確定の成立の条件。申請者は文で書き、GMが継続条件と同じ式に直す。成り立った後に状態が成立する（ADR-144）。
 export const When = text.describe(
   "成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる",
@@ -336,6 +342,7 @@ export const WorldApplication = z.xor([
       when: When.optional(),
       requirements: MaterialRequirements.optional(),
       premises: Premises.optional(),
+      reward: Reward.optional(),
       growth: z
         .literal(true)
         .optional()
@@ -353,6 +360,7 @@ export const WorldApplication = z.xor([
         value.plans.length === 1 &&
         kinds.size === 1 &&
         (kinds.has("learn") || kinds.has("create"));
+      if (value.reward && !value.growth) return false;
       // 多段の予約は、操作が1つだけの技能の習得か物品の製作の1案。
       if (value.growth)
         return (
@@ -368,7 +376,7 @@ export const WorldApplication = z.xor([
           (kinds.has("learn") ||
             (!value.when && !value.requirements && !value.premises)))
       );
-    }, "waitMinutesは物品の製作か技能の習得の1案に、when・requirements・premisesは技能の習得の1案に指定してください。growthは、操作が1つの技能の習得か物品の製作の1案に、ほかの予約の項目を付けずに指定してください"),
+    }, "waitMinutesは物品の製作か技能の習得の1案に、when・requirements・premisesは技能の習得の1案に指定してください。growthは、操作が1つの技能の習得か物品の製作の1案に、ほかの予約の項目を付けずに指定してください。rewardはgrowthと一緒に指定してください"),
   z.strictObject({
     type: z.literal("generate"),
     placeItem: PlaceItemReference,
@@ -421,6 +429,7 @@ export const WorldApplication = z.xor([
       when: When.optional(),
       requirements: MaterialRequirements.optional(),
       premises: Premises.optional(),
+      reward: Reward.optional(),
       growth: z
         .literal(true)
         .optional()
@@ -482,6 +491,10 @@ export const WorldApplication = z.xor([
           !value.attachedItemId &&
           !value.feature),
       "多段の予約は、対象を1つだけ指定し、waitMinutes・when・requirements・premises・stateId・minutes・付着・乗り物を付けずに申請してください",
+    )
+    .refine(
+      (value) => !value.reward || !!value.growth,
+      "rewardはgrowthと一緒に指定してください",
     ),
   z.strictObject({
     type: z.literal("state"),
