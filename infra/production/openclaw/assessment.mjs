@@ -97,7 +97,26 @@ export function registerAssessment(api, cfg, call) {
         if (source.book === "運用AI照会" && source.version !== p.version)
           return send(200, { mode: "superseded" });
         let answer = prior?.answer ? JSON.parse(prior.answer) : null;
+        const taskId = source.source?.caseTaskId ?? p.taskId;
         if (!answer) {
+          const previous = source.source?.previousVersion
+            ? (
+                await call("npcs.memory.read", {
+                  ...scope,
+                  requestId: randomUUID(),
+                  query: { id: p.id, version: source.source.previousVersion },
+                })
+              ).items[0]
+            : null;
+          const task = taskId
+            ? (
+                await call("npcs.tasks.list", {
+                  ...scope,
+                  requestId: randomUUID(),
+                  taskId,
+                })
+              ).items[0]
+            : null;
           const policyFile = join(
             cfg.operationsDirectory,
             "standing-policy.md",
@@ -131,7 +150,19 @@ export function registerAssessment(api, cfg, call) {
                 content: JSON.stringify({
                   label: source.label,
                   question: source.text,
+                  previous: previous && {
+                    id: previous.id,
+                    version: previous.version,
+                    book: previous.book,
+                    text: previous.text,
+                  },
                   fields: source.fields,
+                  task: task && {
+                    id: task.id,
+                    state: task.state,
+                    purpose: task.purpose,
+                    evidence: task.evidence,
+                  },
                   standingPolicy,
                 }),
               },
@@ -184,12 +215,12 @@ export function registerAssessment(api, cfg, call) {
             reason: "裁定の読戻しが一致しない",
           });
         // The source step supplies the real task id. Never infer a task from a name or an unrelated session.
-        if (p.taskId) {
+        if (taskId) {
           const task = (
             await call("npcs.tasks.list", {
               ...scope,
               requestId: randomUUID(),
-              taskId: p.taskId,
+              taskId,
             })
           ).items[0];
           if (

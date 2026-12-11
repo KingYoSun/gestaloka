@@ -275,7 +275,7 @@ export async function reviewWork(cfg, sql, sh) {
     for (const actorId of Object.values(cfg.actors)) {
       // The current-book index makes even an empty scan independent of historical memory size.
       const questions = sql(
-        "SELECT m.id,m.version,m.label,m.text,m.fields,m.refs,s.id AS \"stepId\",s.task_id AS \"taskId\" FROM npc_memory m LEFT JOIN npc_task_step s ON s.world_id=m.world_id AND s.actor_id=m.actor_id AND s.id=nullif(m.source->>'requestId','')::uuid WHERE m.world_id=:'world'::uuid AND m.actor_id=:'actor'::uuid AND m.current AND m.book='運用AI照会' AND m.id>:'after'::uuid ORDER BY m.id LIMIT 50",
+        "SELECT m.id,m.version,m.label,m.text,m.fields,m.refs,s.id AS \"stepId\",COALESCE((m.source->>'caseTaskId')::uuid,s.task_id) AS \"taskId\" FROM npc_memory m LEFT JOIN npc_task_step s ON s.world_id=m.world_id AND s.actor_id=m.actor_id AND s.id=nullif(m.source->>'requestId','')::uuid WHERE m.world_id=:'world'::uuid AND m.actor_id=:'actor'::uuid AND m.current AND m.book='運用AI照会' AND m.id>:'after'::uuid ORDER BY m.id LIMIT 50",
         "-v",
         "world=" + cfg.worldId,
         "-v",

@@ -397,6 +397,8 @@ export class NpcOrchestrator {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS npc_memory_current ON npc_memory(world_id,actor_id,id) WHERE current;
       CREATE INDEX IF NOT EXISTS npc_memory_book ON npc_memory(world_id,actor_id,book,id) WHERE current;
+      CREATE UNIQUE INDEX IF NOT EXISTS npc_memory_case_task ON npc_memory(world_id,actor_id,(source->>'caseTaskId')) WHERE current AND source ? 'caseTaskId';
+      CREATE INDEX IF NOT EXISTS npc_memory_recent_case ON npc_memory(world_id,actor_id,at DESC,id) WHERE current AND source ? 'caseTaskId';
       CREATE INDEX IF NOT EXISTS npc_memory_refs ON npc_memory USING gin(refs) WHERE current;
       CREATE INDEX IF NOT EXISTS npc_memory_links ON npc_memory USING gin(links) WHERE current;
       CREATE INDEX IF NOT EXISTS npc_memory_recent ON npc_memory(world_id,actor_id,at DESC) WHERE current;
@@ -609,7 +611,14 @@ export class NpcOrchestrator {
        AND id IS DISTINCT FROM $3 ORDER BY id LIMIT 8`,
       [scope.world_id, scope.actor_id, selected?.id ?? null],
     );
+    const cases = await this.pool.query(
+      `SELECT source->>'caseTaskId' AS "taskId",id,version,book,label FROM npc_memory
+       WHERE world_id=$1 AND actor_id=$2 AND current AND source ? 'caseTaskId'
+       ORDER BY at DESC,id LIMIT 8`,
+      [scope.world_id, scope.actor_id],
+    );
     return {
+      ...(cases.rows.length && { cases: cases.rows }),
       selected: selected && {
         ...taskView(selected),
         settledTransfers: (
@@ -735,13 +744,14 @@ export class NpcOrchestrator {
     // 受領・到着・子の用件を待つ用件は、その結果を待っているので取り消さない。
     if (
       task.recovery ||
+      (task.wait?.kind === "time" && task.wait.scheduled) ||
       (task.state !== "ready" &&
         (task.state !== "waiting" || task.wait?.kind !== "time"))
     )
       return;
     const limit = 33;
     const { rows } = await db.query<{ turn: string | null; advanced: boolean }>(
-      `SELECT turn,(outcome->>'advanced')::boolean AS advanced FROM npc_task_step
+      `SELECT turn,((outcome->>'advanced')::boolean OR outcome ? 'scheduled') AS advanced FROM npc_task_step
        WHERE task_id=$1 AND turn IS NOT NULL AND outcome ? 'advanced' ORDER BY at DESC,id DESC LIMIT $2`,
       [id, limit],
     );
@@ -861,7 +871,7 @@ export class NpcOrchestrator {
       `UPDATE npc_task SET state=CASE WHEN $7 AND wait->>'kind'='receipt' AND NOT recovery THEN 'cancelled' ELSE 'ready' END,
          version=version+1,wait=NULL,next_at=NULL,evidence=$4
        WHERE world_id=$1 AND state='waiting' AND ((wait->>'kind'=$2 AND wait->>'id'=$3)
-         OR (wait->>'kind'='time' AND ((recovery AND actor_id=ANY($6::uuid[]))
+         OR (wait->>'kind'='time' AND NOT wait ? 'scheduled' AND ((recovery AND actor_id=ANY($6::uuid[]))
            -- 相手が送った申請の受領が決まったら、その相手との時刻待ちの用件を再開する。自分が送った申請の受領では再開しない。
            OR ($2='receipt' AND counterpart_id=($5::uuid[])[1]))))
          AND ($5::uuid[] IS NULL OR actor_id=ANY($5))
@@ -960,6 +970,7 @@ export class NpcOrchestrator {
            || CASE WHEN evidence->>'note' IS NOT NULL
                    THEN jsonb_build_object('note',evidence->>'note') ELSE '{}'::jsonb END
        WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND state='waiting' AND wait->>'kind' IN ('time','visit')
+         AND NOT wait ? 'scheduled'
          AND (recovery OR counterpart_id=ANY($2::uuid[])) RETURNING actor_id`,
       [world, actors, sessionId],
     );
@@ -1436,11 +1447,20 @@ export class NpcOrchestrator {
     entry: z.infer<typeof NpcMemoryChange>,
     source: object,
   ) {
-    if (entry.id)
-      await db.query(
-        "UPDATE npc_memory SET current=false WHERE world_id=$1 AND actor_id=$2 AND id=$3 AND current",
-        [scope.world_id, scope.actor_id, entry.id],
+    if (entry.id) {
+      const prior = await db.query(
+        "UPDATE npc_memory SET current=false WHERE world_id=$1 AND actor_id=$2 AND id=$3 AND current AND version=$4 RETURNING source",
+        [scope.world_id, scope.actor_id, entry.id, entry.expectedVersion],
       );
+      if (!prior.rowCount) conflict("本人の記憶と現在の版を指定してください");
+      const previous = prior.rows[0].source;
+      if (previous?.caseTaskId)
+        source = {
+          caseTaskId: previous.caseTaskId,
+          caseVersion: previous.caseVersion,
+          ...source,
+        };
+    }
     const version = (entry.expectedVersion ?? 0) + 1;
     await db.query(
       `INSERT INTO npc_memory(world_id,actor_id,id,version,book,label,text,fields,refs,links,source,at)
@@ -1629,6 +1649,12 @@ export class NpcOrchestrator {
         )
           conflict("進行中の仕事を指定してください");
         if (
+          row.wait?.kind === "time" &&
+          row.wait.scheduled &&
+          Date.parse(row.wait.at) > +this.now()
+        )
+          conflict("予定した再開時刻を待ってください");
+        if (
           row.demanded_at &&
           change.action === "progress" &&
           change.state === "cancelled"
@@ -1645,6 +1671,22 @@ export class NpcOrchestrator {
     }
     const memory = work.updates?.remember;
     if (memory) {
+      if (
+        memory.appendToTask &&
+        (memory.id ||
+          memory.expectedVersion !== undefined ||
+          memory.source !== "action")
+      )
+        conflict(
+          "用件への追記は成立した操作に添え、元の用件IDで指定してください",
+        );
+      if (
+        memory.appendToTask === "created" &&
+        work.updates?.task?.action !== "create"
+      )
+        conflict("今回作る用件を指定してください");
+      if (memory.appendToTask && memory.appendToTask !== "created")
+        await this.#task(db, work.claim, memory.appendToTask);
       await this.#memoryChange(db, work.claim, memory);
       if (work.taskMemory && !memory.id) {
         const current = await this.memory(db, work.claim, {
@@ -1966,17 +2008,55 @@ export class NpcOrchestrator {
           ? { kind: "arrival", id: requestId }
           : this.#stalled();
       // 断られた操作は待ちにせず、実行可能のままにする。
-      if (selected.recovery || (work.solo && succeeded && !work.refused))
+      if (
+        !(selected.wait?.kind === "time" && selected.wait.scheduled) &&
+        (selected.recovery || (work.solo && succeeded && !work.refused))
+      )
         await this.#progress(db, selected, "waiting", wait, evidence);
     }
     const counted = !!affected && (progressed || work.solo);
-    if (memory && (memory.source !== "action" || succeeded))
+    if (memory && (memory.source !== "action" || succeeded)) {
+      const caseTaskId =
+        memory.appendToTask === "created"
+          ? derivedId(requestId + ":task")
+          : memory.appendToTask;
+      let entry: z.infer<typeof NpcMemoryChange> = memory;
+      let previousVersion: number | undefined;
+      if (caseTaskId) {
+        await this.#task(db, scope, caseTaskId);
+        const prior = (
+          await db.query(
+            `SELECT c.id,c.version,c.label,c.fields,c.refs,c.links,q.text FROM npc_memory c JOIN npc_memory q
+           ON (q.world_id,q.actor_id,q.id,q.version)=(c.world_id,c.actor_id,c.id,1)
+           WHERE c.world_id=$1 AND c.actor_id=$2 AND c.current AND c.source ? 'caseTaskId' AND c.source->>'caseTaskId'=$3`,
+            [scope.world_id, scope.actor_id, caseTaskId],
+          )
+        ).rows[0];
+        if (prior) {
+          previousVersion = prior.version;
+          entry = {
+            ...memory,
+            id: prior.id,
+            expectedVersion: prior.version,
+            label: prior.label,
+            text: prior.text + "\n" + memory.text,
+            fields: { ...prior.fields, ...memory.fields },
+            references: memory.references ?? prior.refs,
+            links: memory.links ?? prior.links,
+          };
+        }
+      }
       await this.#remember(
         db,
         scope,
         work.taskMemory?.id ?? derivedId(requestId + ":memory"),
-        memory,
+        entry,
         {
+          ...(caseTaskId && {
+            caseTaskId,
+            previousVersion,
+            caseVersion: (entry.expectedVersion ?? 0) + 1,
+          }),
           kind: memory.source,
           recordId: memory.recordId,
           ...(work.taskMemory && { statements: work.taskMemory.statements }),
@@ -1985,6 +2065,7 @@ export class NpcOrchestrator {
             : {}),
         },
       );
+    }
     await db.query(
       "UPDATE npc_task_step SET task_id=$2,outcome=$3,result=$4,choice=NULL WHERE id=$1 AND outcome IS NULL",
       [
@@ -1995,6 +2076,8 @@ export class NpcOrchestrator {
           succeeded,
           // 進展の有無は、進捗を記帳した用件と、単独の手番で選んだ用件に残す。進捗の記帳がない会話の手番と、判断に失敗した手番は数えない（ADR-154）。
           ...(counted && { advanced }),
+          ...(change?.action === "progress" &&
+            change.wait?.scheduled && { scheduled: change.wait.at }),
           ...(note !== undefined && { note }),
         },
         // 終了した場面の全記録は、実行記録に残さない。
