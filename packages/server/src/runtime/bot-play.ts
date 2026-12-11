@@ -2986,6 +2986,14 @@ export class BotPlay {
         row.offerId,
         `同じ場所にいる${name}（${actor}）から${input.join ? "合流の申し出" : "伝言"}が届きました。「${input.text}」${input.join ? `応じるなら contact --target ${actor} で${name}のセッションへ移ります。応じない場合は何もしなくてかまいません。` : ""}返事は friend message --target ${actor} で送れます。`,
       );
+      await NpcOrchestrator.event(
+        db,
+        world,
+        "reply",
+        actor,
+        { requestId: input.requestId },
+        [input.targetId],
+      );
     } else {
       const params = [
         world,
@@ -8302,6 +8310,15 @@ export class BotPlay {
         );
     }
     delete session.data.receiving;
+    if (memo && outcome === "accepted")
+      await NpcOrchestrator.event(
+        db,
+        session.world_id,
+        "reply",
+        r.sender,
+        { requestId: r.id },
+        r.recipients,
+      );
     await NpcOrchestrator.event(
       db,
       session.world_id,
@@ -23978,6 +23995,15 @@ ${input.text}`
                 listeners,
               );
               if (animals.length) result.appearances = animals;
+              if (listeners.length)
+                await NpcOrchestrator.event(
+                  db,
+                  world,
+                  "reply",
+                  actor,
+                  { requestId: input.requestId },
+                  listeners,
+                );
               d.entries.push({
                 actorId: actor,
                 requestId: input.requestId,

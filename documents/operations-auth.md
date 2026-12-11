@@ -273,3 +273,7 @@ Webhookへは異常／回復、指標名・値・閾値、設定版、現実の�
 どちらかが未設定の間は文書を閲覧できるが、同意ページは受付準備中となり、新しい同意を記録しない。登録済みの利用者は接続と通知の読み取りを続けられる。
 
 条文と適用開始日は `packages/server/src/http/legal.ts` で管理する。版番号には適用開始日と、運営者名・窓口を含む両文書の本文から算出したハッシュが入る。改定時は条文と適用開始日を更新する。PostgreSQLの `app_legal_edition` に版ごとの本文を、`app_legal_consent` にアカウントごとの版と同意日時を保存する。再同意しても以前の記録を保持する。
+
+### 外部Bot担当の用件を引き継ぐ
+
+担当をサーバーに切り替える前に `npcs.tasks.put` の `command.action=restore` を使える。目的と完了条件に加え、`wait.kind` と `wait.id` で来訪（`visit`）、返信（`reply`）、未決の受領申請（`receipt`）、本人の先行用件（`task`）を指定する。来訪・返信のIDは `counterpartId` に一致させる。受領は申請IDと受領相手、先行用件は用件IDを照合する。[NPCの起床と再開条件](npc-operation-flow.md)を参照。

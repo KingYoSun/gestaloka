@@ -196,7 +196,7 @@ export async function reviewWork(cfg, sql, sh) {
         );
       advance(actorId, questions);
     }
-    for (const worldId of cfg.worldIds) {
+    for (const worldId of cfg.active ? cfg.worldIds : []) {
       const pending = sql(
         "SELECT id,actor_id,version,purpose,wait FROM npc_task WHERE world_id=:'world'::uuid AND state='waiting' AND (kind='consultation' OR wait->>'kind'='manual') AND id>:'after'::uuid ORDER BY id LIMIT 50",
         "-v",
@@ -283,5 +283,9 @@ if (
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   const cfg = JSON.parse(readFileSync(process.argv[2], "utf8"));
-  if (cfg.active) while (await drain(cfg)) {}
+  if (cfg.active || cfg.npcActive) {
+    while (await drain(cfg)) {
+      // Each settled row releases the queue for the next due event.
+    }
+  }
 }

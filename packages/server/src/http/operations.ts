@@ -1157,7 +1157,26 @@ export class Operations {
         );
         const work = this.#access(context).botPlay.npcWork;
         const scope = { world_id: input.worldId, actor_id: input.actorId };
-        if (input.operation === "npcs.tasks.put")
+        if (input.operation === "npcs.tasks.put") {
+          if (
+            input.command.action === "restore" &&
+            input.command.counterpartId
+          ) {
+            const play = this.#access(context).botPlay;
+            const world = await play.world(input.worldId, db);
+            if (
+              (
+                await play.store
+                  .context(world.id)
+                  .node(input.command.counterpartId)
+              )?.kind !== "existence"
+            )
+              throw new AccessError(
+                409,
+                "ACTOR_NOT_FOUND",
+                "この世界の相手の人物IDを指定してください",
+              );
+          }
           return work.taskCommand(
             db,
             input.worldId,
@@ -1166,6 +1185,7 @@ export class Operations {
             requestId,
             input.command,
           );
+        }
         if (input.operation === "npcs.memory.put")
           return work.seedMemory(db, scope, actor!, requestId, input.entry);
         return work.setGuidelines(

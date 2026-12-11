@@ -663,10 +663,15 @@ try {
   else if (mode === "hourly") await hourly();
   else throw new Error("mode must be critical, play or hourly");
   const operations = read("openclaw.json", null);
-  if (!dry && operations?.active && mode !== "critical") {
+  if (
+    !dry &&
+    (operations?.active || operations?.npcActive) &&
+    mode !== "critical"
+  ) {
     const relay = await import("./openclaw.mjs");
     if (mode === "play") await relay.reviewWork(operations, sql, sh);
-    if (mode === "hourly") await relay.reviewProject(operations);
+    if (mode === "hourly" && operations.active)
+      await relay.reviewProject(operations);
   }
 } catch (e) {
   log("ERROR", e.message);
