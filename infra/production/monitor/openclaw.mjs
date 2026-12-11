@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
@@ -80,7 +81,27 @@ export function queueOperations(cfg, body, state = "pending") {
   }
   return key;
 }
-export async function dispatchOperations(cfg, body) {
+function gatewayCall(cfg, method, params) {
+  return JSON.parse(
+    execFileSync(
+      "docker",
+      [
+        "exec",
+        cfg.container,
+        "node",
+        "dist/index.js",
+        "gateway",
+        "call",
+        method,
+        "--json",
+        "--params",
+        JSON.stringify(params),
+      ],
+      { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 },
+    ),
+  );
+}
+export async function dispatchOperations(cfg, body, call = gatewayCall) {
   let data = JSON.stringify(body);
   const key = body.caseKey ?? hash(data);
   if (body.kind === "npc-review") {
@@ -118,6 +139,7 @@ export async function dispatchOperations(cfg, body) {
         "既に示された根拠は再検索せず、指定された追加の作業だけを行う。",
     });
   }
+  const sessionKey = "cron:gestaloka:" + hash(key);
   const response = await fetch(cfg.hookUrl, {
     method: "POST",
     signal: AbortSignal.timeout(240_000),
@@ -134,7 +156,11 @@ export async function dispatchOperations(cfg, body) {
         key +
         "\n" +
         data,
-      deliver: true,
+      sessionKey,
+      sessionMode: "persistent",
+      thinking: "low",
+      deliver: false,
+      wakeMode: "next-heartbeat",
       waitForCompletion: true,
     }),
   });
@@ -142,11 +168,46 @@ export async function dispatchOperations(cfg, body) {
   const receipt = await response.json();
   if (!receipt.ok || !receipt.runId)
     throw Error("運用AIの受付記録がありません");
+  const agentId = cfg.operationsAgent;
+  const ownerSession = "agent:" + agentId + ":main";
+  const mark = "GESTALOKA-運営-" + receipt.runId;
+  const ok = receipt.completion?.status === "ok";
+  if (ok && receipt.completion.replyDisposition === "silent") return receipt;
+  const history = (session) =>
+    call(cfg, "chat.history", { sessionKey: session, limit: 12 }).messages ??
+    [];
+  if (!JSON.stringify(history(ownerSession)).includes(mark)) {
+    const last = ok
+      ? history("agent:" + agentId + ":" + sessionKey).findLast(
+          (m) => m.role === "assistant",
+        )
+      : null;
+    const content =
+      typeof last?.content === "string"
+        ? last.content
+        : last?.content
+            ?.filter((p) => p.type === "text")
+            .map((p) => p.text)
+            .join("\n");
+    const message =
+      content?.trim() ||
+      (ok
+        ? "処理の終了を確認しました。"
+        : "運用AIの処理結果を確認してください。") +
+        "\n" +
+        body.summary;
+    call(cfg, "chat.inject", {
+      sessionKey: ownerSession,
+      agentId,
+      message: message + "\n" + mark,
+      label: "GESTALOKA 運営",
+    });
+  }
   return receipt;
 }
 
 // Run under one service-owner lock, separately from health and recovery probes.
-export async function drain(cfg) {
+export async function drain(cfg, call = gatewayCall) {
   const db = openQueue(cfg);
   try {
     const row = db
@@ -156,7 +217,7 @@ export async function drain(cfg) {
       .get(Date.now());
     if (!row) return false;
     try {
-      const r = await dispatchOperations(cfg, JSON.parse(row.body));
+      const r = await dispatchOperations(cfg, JSON.parse(row.body), call);
       const ok = r.completion?.status === "ok" && !r.completion.deliveryError;
       db.prepare(
         "UPDATE notification SET state=?,run=?,error=? WHERE key=?",

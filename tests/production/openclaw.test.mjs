@@ -222,9 +222,31 @@ test("変化通知は再送をまとめ、受付後の終端結果を確認す�
   };
   queueOperations(cfg, event);
   queueOperations(cfg, event);
-  assert.equal(await drain(cfg), true);
+  const shown = [];
+  const gateway = (_cfg, method, p) => {
+    if (method === "chat.inject") {
+      shown.push(p);
+      return {};
+    }
+    assert.equal(method, "chat.history");
+    return {
+      messages: p.sessionKey.endsWith(":main")
+        ? []
+        : [
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "確認済み" }],
+            },
+          ],
+    };
+  };
+  assert.equal(await drain(cfg, gateway), true);
   assert.equal(await drain(cfg), false);
   assert.equal(observed.length, 1);
   assert.equal(observed[0][0], "one");
   assert.equal(observed[0][1].waitForCompletion, true);
+  assert.equal(observed[0][1].wakeMode, "next-heartbeat");
+  assert.equal(observed[0][1].deliver, false);
+  assert.equal(shown.length, 1);
+  assert.match(shown[0].message, /確認済み/);
 });
