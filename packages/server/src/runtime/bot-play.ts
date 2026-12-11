@@ -3969,37 +3969,16 @@ export class BotPlay {
                   : option;
               }),
           );
-          const classified = await classifyNpcHistory(
-            history.entries.slice(-historyLimit),
-            npc.actor_id,
-            npc.memory?.comparisons,
-            this.construction.agent.model,
-            requestId,
-          );
-          const rows = [
-            ...history.entries.slice(0, -historyLimit),
-            ...classified.rows,
-          ];
-          const sinceLastTurn =
-            !status.receiving && !status.callsUsed && !status.commentUsed
-              ? this.#sinceLastTurn(member, rows, status.characters ?? [])
-              : undefined;
-          // 確認の報告でも、何を約束し誰が何を持つかを会話から読めるようにする。
-          const shownHistory = recentEntries(
-            {
-              ...history,
-              entries: rows.map((row) =>
-                // The delta carries these witnessed actions in full.
-                sinceLastTurn?.recordIds.has(row.id)
-                  ? {
-                      ...row,
-                      payload: omit(row.payload, ["entries", "comment"]),
-                    }
-                  : row,
-              ),
-            },
-            true,
-          );
+          const firstCall =
+            !status.receiving && !status.callsUsed && !status.commentUsed;
+          // 届いたかどうかは記録ID・件数・コメント・状態で決まり、発言の比較を待たずに分かる。
+          const arrived = firstCall
+            ? this.#sinceLastTurn(
+                member,
+                history.entries,
+                status.characters ?? [],
+              )
+            : undefined;
           const peers = status.characters
             .filter((p) => p.actorId !== npc.actor_id)
             .map((p) => p.actorId);
@@ -4064,10 +4043,10 @@ export class BotPlay {
           // 前回の手番から何も届かず、進める用件もなければ、判断を求めずに手番を渡す。
           if (
             member.lastServerTurn &&
-            sinceLastTurn &&
-            !sinceLastTurn.observed.length &&
-            !sinceLastTurn.membership?.joined.length &&
-            !sinceLastTurn.membership?.left.length &&
+            arrived &&
+            !arrived.observed.length &&
+            !arrived.membership?.joined.length &&
+            !arrived.membership?.left.length &&
             !selected &&
             !read &&
             priorResult !== "visible-result-changed" &&
@@ -4080,6 +4059,36 @@ export class BotPlay {
             );
             return;
           }
+          const classified = await classifyNpcHistory(
+            history.entries.slice(-historyLimit),
+            npc.actor_id,
+            npc.memory?.comparisons,
+            this.construction.agent.model,
+            requestId,
+          );
+          const rows = [
+            ...history.entries.slice(0, -historyLimit),
+            ...classified.rows,
+          ];
+          const sinceLastTurn = firstCall
+            ? this.#sinceLastTurn(member, rows, status.characters ?? [])
+            : undefined;
+          // 確認の報告でも、何を約束し誰が何を持つかを会話から読めるようにする。
+          const shownHistory = recentEntries(
+            {
+              ...history,
+              entries: rows.map((row) =>
+                // The delta carries these witnessed actions in full.
+                sinceLastTurn?.recordIds.has(row.id)
+                  ? {
+                      ...row,
+                      payload: omit(row.payload, ["entries", "comment"]),
+                    }
+                  : row,
+              ),
+            },
+            true,
+          );
           const historyCheck =
             checked?.query.kind === "history" &&
             (!checked.query.targetId ||
