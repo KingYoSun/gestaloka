@@ -43,6 +43,7 @@ import {
 import { prepareDicePrompt } from "../../packages/server/src/llm/dice-prompt.js";
 import { buildJudgmentExcerpts } from "../../packages/server/src/llm/judgment-excerpts.js";
 import { NpcOrchestrator } from "../../packages/server/src/runtime/npc-orchestrator.js";
+import { orderStatus } from "../../packages/server/src/runtime/npc-work.js";
 import { unrolledReasons } from "../../packages/server/src/runtime/play-dice-messages.js";
 import { readPlayUsage } from "../../packages/server/src/runtime/play-usage.js";
 import { backfillNeedPlaces } from "../../packages/server/dist/runtime/needs.js";
@@ -39793,11 +39794,22 @@ test.each([
       applicationId: offered.order_record!.receipt!.requestId,
       accept: true,
     });
-    expect((await orders())[0]).toMatchObject({
+    // 受け渡しで受け取った代価は注文の記録に残り、注文の状況に出る（#1238）。
+    const settled = (await orders())[0]!;
+    expect(settled).toMatchObject({
       id: clasp.id,
       state: "completed",
-      order_record: { receipt: { outcome: "accepted", itemId: stocked } },
+      order_record: {
+        receipt: {
+          outcome: "accepted",
+          itemId: stocked,
+          paid: { label: "ゲスタ", count: 1 },
+        },
+      },
     });
+    expect(orderStatus(settled)).toBe(
+      "「留め具」は用意を終え、注文主が受け取りました。引き換えに代価の「ゲスタ」×1も受け取り済みです。",
+    );
     // 受け取りで終わった注文も、本人の記憶帳に残る（ADR-155）。
     expect(
       (

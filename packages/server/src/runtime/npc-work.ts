@@ -217,7 +217,7 @@ export function orderStatus(
   if (book.receipt?.confirmation)
     return `「${label}」の注文は、注文主が持つ「${book.receipt.label}」を充てて済んでいます。`;
   if (book.receipt?.itemId)
-    return `「${label}」は用意を終え、注文主が受け取りました。`;
+    return `「${label}」は用意を終え、注文主が受け取りました。${book.receipt.paid ? `引き換えに代価の「${book.receipt.paid.label}」×${book.receipt.paid.count}も受け取り済みです。` : ""}`;
   if (row.state === "cancelled")
     return `「${label}」の注文は取り消されています。`;
   if (book.receipt?.outcome === "pending")
@@ -601,13 +601,13 @@ export function npcOperations(
       const handoff = z.object({
         orderId: z.enum(finished.map((o) => o.row.id)),
         text: message.describe(
-          "相手へ品を差し出す本人の言葉・身振り。受領は相手が決める。",
+          "相手へ品を差し出す本人の言葉・身振り。受領は相手が決める。承認で移る代価は、この操作で添えた代価だけ。代金に触れるときは、添えた代価と食い違わせない。",
         ),
         payment: z
           .object({ label: message, count: z.int().positive() })
           .optional()
           .describe(
-            "受け渡しと引き換えに受け取る代価。注文主が承認すると、品と代価が一度に移る。代価を受け取り済みのとき、後で受け取るときは省く。labelには自分の手持ちにある系列の品の呼称を指定する。",
+            "受け渡しと引き換えに受け取る代価。注文主が承認すると、品と代価が一度に移り、この代価の分は支払い済みになる。代価を受け取り済みのとき、後で受け取るときは省く。labelには自分の手持ちにある系列の品の呼称を指定する。",
           ),
       });
       add(
