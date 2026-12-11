@@ -2,6 +2,8 @@
 
 import datetime
 import json
+import re
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -44,7 +46,7 @@ WITH m AS (
  first.source->>'recordId',q.source->>'recordId') AS chat,coalesce(first_step.outcome->>'taskRef',step.outcome->>'taskRef',citation.ref) AS task_ref) ref
 )
 SELECT jsonb_build_object('worldId',s.world_id,'caseId',s.id,'version',s.version,'book',s.book,'label',s.label,
- 'caseExcerpt',left(s.text,700),'graph',w.world_id,'actorId',s.actor_id,
+ 'caseExcerpt',left(s.text,700),'caseAt',s.at,'graph',w.world_id,'actorId',s.actor_id,
  'placeMentioned',CASE WHEN :'place'<>'' THEN position(:'place' in concat_ws(' ',s.text,s.inquiry_text,s.fields::text,s.refs::text,t.terms,t.evidence::text))>0 END,
  'taskId',t.id,'counterpartId',t.counterpart_id,'taskState',t.state,
  'originalSubmission',(SELECT jsonb_build_object('id',a.id,'sender',a.sender,'state',coalesce(a.result->>'state','pending'))
@@ -56,7 +58,7 @@ SELECT jsonb_build_object('worldId',s.world_id,'caseId',s.id,'version',s.version
  WHERE br.actor_id=s.actor_id AND br.chat_id=CASE WHEN s.chat ~ '^[0-9]{1,18}$' THEN s.chat::bigint END
  AND (nullif(s.entry_no,'') IS NULL OR number::text=s.entry_no)
  AND e->>'actorId'<>s.actor_id::text AND e->>'input' IS NOT NULL),
- 'memo',(SELECT jsonb_build_object('id',a.id,'recipients',a.recipients,'state',coalesce(a.result->>'state','pending'),'excerpt',left(a.share->>'text',450))
+ 'memo',(SELECT jsonb_build_object('id',a.id,'sentAt',a.at,'recipients',a.recipients,'state',coalesce(a.result->>'state','pending'),'excerpt',left(a.share->>'text',450))
  FROM npc_task_step step JOIN play_application a ON a.id=step.id AND a.world_id=s.world_id AND a.sender=s.actor_id
  WHERE step.world_id=s.world_id AND step.actor_id=s.actor_id AND step.task_id=t.id
  AND step.outcome->>'command'='memo' AND (:'memo'='' OR step.id=nullif(:'memo','')::uuid)
@@ -100,6 +102,56 @@ def run(args, data=None):
     return subprocess.run(
         args, input=data, text=True, capture_output=True, check=True, timeout=8
     ).stdout.strip()
+
+
+def decision_sources(label, term):
+    # Trigram MATCH uses the archive index; an empty result cannot disprove a rule.
+    words = re.findall(r"[^\W_]+", (term or "") + " " + label[:100])
+    tokens = list(
+        dict.fromkeys(word[i : i + 3] for word in words for i in range(len(word) - 2))
+    )[:80]
+    path = ROOT / "openclaw/control/handover.sqlite"
+    if not tokens or not path.is_file():
+        return {"status": "not_searched", "candidates": []}
+    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        hits = db.execute(
+            "SELECT rowid,file,part,substr(text,1,1300) FROM archive WHERE archive MATCH ? AND agent='main' "
+            "AND file IN ('owner-decisions.md','owner-decisions-delta.md','standing-instructions-and-memory.md') "
+            "ORDER BY bm25(archive),rowid LIMIT 3",
+            (" OR ".join('"' + t + '"' for t in tokens),),
+        ).fetchall()
+        if hits:
+            row, source, part, first = hits[0]
+            section = re.search(r"Q-[0-9]+", first.split("\n", 1)[0])
+            if section:
+                # A decision and its amendments can span several indexed parts.
+                # Return the next parts as source excerpts, never as standalone rules.
+                following = db.execute(
+                    "SELECT rowid,file,part,substr(text,1,1300) FROM archive "
+                    "WHERE rowid BETWEEN ? AND ? AND agent='main' AND file=? ORDER BY rowid",
+                    (row + 1, row + 3, source),
+                )
+                continuation = []
+                for rid, name, number, excerpt in following:
+                    if number != part + len(continuation) + 1:
+                        break
+                    title = excerpt.lstrip().split("\n", 1)[0]
+                    if title.startswith("## ") and not re.search(
+                        r"\b" + section[0] + r"(?![0-9])", title
+                    ):
+                        break
+                    continuation.append((rid, name, number, excerpt))
+                hits = list(dict.fromkeys([hits[0], *continuation, *hits[1:]]))
+        return {
+            "status": "candidate_search",
+            "candidates": [
+                {"rowId": row, "file": f, "part": part, "excerpt": body}
+                for row, f, part, body in hits
+            ],
+        }
+    finally:
+        db.close()
 
 
 def check(p):
@@ -244,6 +296,7 @@ def check(p):
             if lines
             else "no_general_authority_in_checked_policy",
         }
+    out["archivedPrecedents"] = decision_sources(out["label"], term)
     out["checkedAt"] = datetime.datetime.now(datetime.UTC).isoformat()
     return out
 
