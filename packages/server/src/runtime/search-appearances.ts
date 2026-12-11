@@ -420,6 +420,8 @@ export async function observationAppearances(
     drawn: DrawnAppearance | null | undefined;
     save: (drawn: DrawnAppearance | null) => Promise<void>;
   },
+  // 掲示板の依頼が開いている行き先で、依頼に結んだ発生用ノード（ADR-193）。
+  commissionRules: (places: string[]) => Promise<string[]> = async () => [],
 ) {
   const prior = await store.receipt(ctx.worldId, request);
   if (prior) {
@@ -437,13 +439,18 @@ export async function observationAppearances(
     for (const edge of await ctx.relations(hit, "status", "in", latest))
       if (about(edge, "spawn-hit")) rules.add(edge.source);
   }
+  const places = await directPlaces(ctx, actor);
+  // 行き先の場所そのものを観察したときだけ、依頼に結んだ個体を確率1で抽選する。
+  const commissioned = new Set(
+    await commissionRules(places.filter((place) => hits.has(place))),
+  );
+  for (const rule of commissioned) rules.add(rule);
   if (!rules.size && !decision.drawn) return;
   const held = new Set(
     (await ctx.relations(actor, "has", "out", latest))
       .filter((e) => !e.role)
       .map((e) => e.target),
   );
-  const places = await directPlaces(ctx, actor);
   let drawn = decision.drawn;
   if (drawn === undefined) {
     drawn = await drawAppearances();
@@ -494,7 +501,9 @@ export async function observationAppearances(
       const rule = node.spawn;
       if (rule.kind === "existence") continue;
       const conditions = await ctx.relations(ruleId, "status", "out", latest);
+      const forced = commissioned.has(ruleId);
       if (
+        !forced &&
         !conditions.every((edge) => {
           if (about(edge, "spawn-hold")) return held.has(edge.target);
           if (about(edge, "spawn-at")) return places.includes(edge.target);
@@ -523,7 +532,7 @@ export async function observationAppearances(
       const spawned = appear(
         request + ":" + ruleId,
         rule,
-        draw(rule, limit - staying),
+        draw(forced ? { ...rule, probability: 1 } : rule, limit - staying),
       );
       if (!spawned.length) continue;
       if (rule.kind === "instant-npc") {

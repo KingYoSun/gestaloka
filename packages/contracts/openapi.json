@@ -19804,7 +19804,8 @@
                                               "memo",
                                               "draw-source",
                                               "place-series",
-                                              "base-policy"
+                                              "base-policy",
+                                              "commission"
                                             ]
                                           },
                                           "basePolicy": {
@@ -19871,6 +19872,80 @@
                                             },
                                             "required": [
                                               "access"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          "commission": {
+                                            "type": "object",
+                                            "properties": {
+                                              "item": {
+                                                "type": "object",
+                                                "properties": {
+                                                  "label": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 400
+                                                  },
+                                                  "count": {
+                                                    "type": "integer",
+                                                    "minimum": 1,
+                                                    "maximum": 20
+                                                  }
+                                                },
+                                                "required": [
+                                                  "label",
+                                                  "count"
+                                                ],
+                                                "additionalProperties": false,
+                                                "description": "掲示板で納める品の呼称と個数"
+                                              },
+                                              "reward": {
+                                                "type": "object",
+                                                "properties": {
+                                                  "label": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 400
+                                                  },
+                                                  "count": {
+                                                    "type": "integer",
+                                                    "minimum": 0,
+                                                    "exclusiveMinimum": true,
+                                                    "maximum": 9007199254740991
+                                                  },
+                                                  "seriesId": {
+                                                    "type": "string",
+                                                    "format": "uuid",
+                                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                  },
+                                                  "unitsPerSlot": {
+                                                    "anyOf": [
+                                                      {
+                                                        "type": "integer",
+                                                        "minimum": 0,
+                                                        "exclusiveMinimum": true,
+                                                        "maximum": 9007199254740991
+                                                      },
+                                                      {
+                                                        "type": "string",
+                                                        "enum": [
+                                                          "unlimited"
+                                                        ]
+                                                      }
+                                                    ]
+                                                  }
+                                                },
+                                                "required": [
+                                                  "label",
+                                                  "count"
+                                                ],
+                                                "additionalProperties": false,
+                                                "description": "1個納めるごとに払う報酬。払うときに生まれる。系列品ならseriesIdとunitsPerSlotを書く"
+                                              }
+                                            },
+                                            "required": [
+                                              "item",
+                                              "reward"
                                             ],
                                             "additionalProperties": false
                                           },
@@ -20822,7 +20897,8 @@
                                               "memo",
                                               "draw-source",
                                               "place-series",
-                                              "base-policy"
+                                              "base-policy",
+                                              "commission"
                                             ]
                                           },
                                           "basePolicy": {
@@ -20889,6 +20965,80 @@
                                             },
                                             "required": [
                                               "access"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          "commission": {
+                                            "type": "object",
+                                            "properties": {
+                                              "item": {
+                                                "type": "object",
+                                                "properties": {
+                                                  "label": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 400
+                                                  },
+                                                  "count": {
+                                                    "type": "integer",
+                                                    "minimum": 1,
+                                                    "maximum": 20
+                                                  }
+                                                },
+                                                "required": [
+                                                  "label",
+                                                  "count"
+                                                ],
+                                                "additionalProperties": false,
+                                                "description": "掲示板で納める品の呼称と個数"
+                                              },
+                                              "reward": {
+                                                "type": "object",
+                                                "properties": {
+                                                  "label": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 400
+                                                  },
+                                                  "count": {
+                                                    "type": "integer",
+                                                    "minimum": 0,
+                                                    "exclusiveMinimum": true,
+                                                    "maximum": 9007199254740991
+                                                  },
+                                                  "seriesId": {
+                                                    "type": "string",
+                                                    "format": "uuid",
+                                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                  },
+                                                  "unitsPerSlot": {
+                                                    "anyOf": [
+                                                      {
+                                                        "type": "integer",
+                                                        "minimum": 0,
+                                                        "exclusiveMinimum": true,
+                                                        "maximum": 9007199254740991
+                                                      },
+                                                      {
+                                                        "type": "string",
+                                                        "enum": [
+                                                          "unlimited"
+                                                        ]
+                                                      }
+                                                    ]
+                                                  }
+                                                },
+                                                "required": [
+                                                  "label",
+                                                  "count"
+                                                ],
+                                                "additionalProperties": false,
+                                                "description": "1個納めるごとに払う報酬。払うときに生まれる。系列品ならseriesIdとunitsPerSlotを書く"
+                                              }
+                                            },
+                                            "required": [
+                                              "item",
+                                              "reward"
                                             ],
                                             "additionalProperties": false
                                           },
@@ -29521,7 +29671,8 @@
                                             "memo",
                                             "draw-source",
                                             "place-series",
-                                            "base-policy"
+                                            "base-policy",
+                                            "commission"
                                           ]
                                         },
                                         "basePolicy": {
@@ -29588,6 +29739,80 @@
                                           },
                                           "required": [
                                             "access"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "commission": {
+                                          "type": "object",
+                                          "properties": {
+                                            "item": {
+                                              "type": "object",
+                                              "properties": {
+                                                "label": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 400
+                                                },
+                                                "count": {
+                                                  "type": "integer",
+                                                  "minimum": 1,
+                                                  "maximum": 20
+                                                }
+                                              },
+                                              "required": [
+                                                "label",
+                                                "count"
+                                              ],
+                                              "additionalProperties": false,
+                                              "description": "掲示板で納める品の呼称と個数"
+                                            },
+                                            "reward": {
+                                              "type": "object",
+                                              "properties": {
+                                                "label": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 400
+                                                },
+                                                "count": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "exclusiveMinimum": true,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "seriesId": {
+                                                  "type": "string",
+                                                  "format": "uuid",
+                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                },
+                                                "unitsPerSlot": {
+                                                  "anyOf": [
+                                                    {
+                                                      "type": "integer",
+                                                      "minimum": 0,
+                                                      "exclusiveMinimum": true,
+                                                      "maximum": 9007199254740991
+                                                    },
+                                                    {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "unlimited"
+                                                      ]
+                                                    }
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "label",
+                                                "count"
+                                              ],
+                                              "additionalProperties": false,
+                                              "description": "1個納めるごとに払う報酬。払うときに生まれる。系列品ならseriesIdとunitsPerSlotを書く"
+                                            }
+                                          },
+                                          "required": [
+                                            "item",
+                                            "reward"
                                           ],
                                           "additionalProperties": false
                                         },
@@ -30539,7 +30764,8 @@
                                             "memo",
                                             "draw-source",
                                             "place-series",
-                                            "base-policy"
+                                            "base-policy",
+                                            "commission"
                                           ]
                                         },
                                         "basePolicy": {
@@ -30606,6 +30832,80 @@
                                           },
                                           "required": [
                                             "access"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "commission": {
+                                          "type": "object",
+                                          "properties": {
+                                            "item": {
+                                              "type": "object",
+                                              "properties": {
+                                                "label": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 400
+                                                },
+                                                "count": {
+                                                  "type": "integer",
+                                                  "minimum": 1,
+                                                  "maximum": 20
+                                                }
+                                              },
+                                              "required": [
+                                                "label",
+                                                "count"
+                                              ],
+                                              "additionalProperties": false,
+                                              "description": "掲示板で納める品の呼称と個数"
+                                            },
+                                            "reward": {
+                                              "type": "object",
+                                              "properties": {
+                                                "label": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 400
+                                                },
+                                                "count": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "exclusiveMinimum": true,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "seriesId": {
+                                                  "type": "string",
+                                                  "format": "uuid",
+                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                },
+                                                "unitsPerSlot": {
+                                                  "anyOf": [
+                                                    {
+                                                      "type": "integer",
+                                                      "minimum": 0,
+                                                      "exclusiveMinimum": true,
+                                                      "maximum": 9007199254740991
+                                                    },
+                                                    {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "unlimited"
+                                                      ]
+                                                    }
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "label",
+                                                "count"
+                                              ],
+                                              "additionalProperties": false,
+                                              "description": "1個納めるごとに払う報酬。払うときに生まれる。系列品ならseriesIdとunitsPerSlotを書く"
+                                            }
+                                          },
+                                          "required": [
+                                            "item",
+                                            "reward"
                                           ],
                                           "additionalProperties": false
                                         },

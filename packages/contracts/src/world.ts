@@ -136,22 +136,31 @@ export const BasePolicy = z
   .strict();
 export type BasePolicy = z.infer<typeof BasePolicy>;
 const ProfileText = z.string().trim().min(1).max(400);
+const ProfileItem = z
+  .object({
+    label: ProfileText,
+    count: spawnCount,
+    seriesId: z.uuid().optional(),
+    unitsPerSlot: z.union([spawnCount, z.literal("unlimited")]).optional(),
+  })
+  .strict();
+// 掲示板の依頼の型（ADR-193）。本文が依頼文で、掲示板・行き先・現れる個体は status/about で結ぶ。
+export const Commission = z
+  .object({
+    item: z
+      .object({ label: ProfileText, count: z.number().int().min(1).max(20) })
+      .strict()
+      .describe("掲示板で納める品の呼称と個数"),
+    reward: ProfileItem.describe(
+      "1個納めるごとに払う報酬。払うときに生まれる。系列品ならseriesIdとunitsPerSlotを書く",
+    ),
+  })
+  .strict();
+export type Commission = z.infer<typeof Commission>;
 export const InstantProfile = z
   .object({
     items: z
-      .array(
-        z
-          .object({
-            label: ProfileText,
-            count: spawnCount,
-            seriesId: z.uuid().optional(),
-            unitsPerSlot: z
-              .union([spawnCount, z.literal("unlimited")])
-              .optional(),
-            price: TradePrice.optional(),
-          })
-          .strict(),
-      )
+      .array(ProfileItem.extend({ price: TradePrice.optional() }).strict())
       .max(6),
     skills: z
       .array(
@@ -435,9 +444,16 @@ export const WorldNode = z.discriminatedUnion("kind", [
       name: z.string().trim().min(1).optional(),
       derivedFromSkills: z.array(z.uuid()).optional(),
       type: z
-        .enum(["memo", "draw-source", "place-series", "base-policy"])
+        .enum([
+          "memo",
+          "draw-source",
+          "place-series",
+          "base-policy",
+          "commission",
+        ])
         .optional(),
       basePolicy: BasePolicy.optional(),
+      commission: Commission.optional(),
       environment: EnvironmentName.optional().describe(
         "場所の系統に適用した環境のプリセットの名前。管理者だけが変える",
       ),
@@ -463,6 +479,10 @@ export const WorldNode = z.discriminatedUnion("kind", [
     .refine(
       (node) => !node.basePolicy === (node.type !== "base-policy"),
       "拠点の条件は拠点の条件のscriptだけに指定してください",
+    )
+    .refine(
+      (node) => !node.commission === (node.type !== "commission"),
+      "依頼の内容は依頼の型のscriptだけに指定してください",
     )
     .refine(
       (node) => !node.environment || node.type === "place-series",

@@ -31,6 +31,7 @@ import {
   playQuote,
   SpectatingView,
   WaitingEvent,
+  WorldNode as WorldNodeSchema,
 } from "@gestaloka/contracts";
 import { AccessError, WorldAccess } from "@gestaloka/server/access";
 import { LlmClient } from "@gestaloka/server/llm";
@@ -31513,6 +31514,272 @@ test("依頼は報酬を取り置き、その場にいる人の数えた行動�
       ),
     }),
   );
+});
+
+test("掲示板は依頼の型から組ごとに依頼を貼り、行き先で個体を現し、納めた品を除いて報酬を生む（ADR-193）", async () => {
+  const f = await fixture(2, "pve");
+  const [first, second] = f.actors as [string, string];
+  const series = randomUUID(),
+    pattern = randomUUID(),
+    wolf = randomUUID(),
+    stack = randomUUID(),
+    hall = randomUUID(),
+    crowd = randomUUID();
+  const sections = Array.from({ length: 21 }, () => randomUUID());
+  const commission = {
+    item: { label: "灰色狼の牙", count: 2 },
+    reward: {
+      label: "銀貨",
+      count: 3,
+      seriesId: series,
+      unitsPerSlot: "unlimited" as const,
+    },
+  };
+  // 依頼の内容は、依頼の型のscriptにだけ書ける。
+  expect(
+    WorldNodeSchema.safeParse({
+      id: pattern,
+      kind: "script",
+      text: "x",
+      commission,
+    }).success,
+  ).toBe(false);
+  expect(
+    WorldNodeSchema.safeParse({
+      id: pattern,
+      kind: "script",
+      text: "x",
+      type: "commission",
+      commission: { ...commission, item: { label: "牙", count: 21 } },
+    }).success,
+  ).toBe(false);
+  const about = (source: string, target: string, text: string) => ({
+    id: randomUUID(),
+    kind: "status" as const,
+    role: "about" as const,
+    text,
+    source,
+    target,
+    period: { from: 0 },
+  });
+  const content = (source: string, target: string) => ({
+    id: randomUUID(),
+    kind: "status" as const,
+    role: "content" as const,
+    source,
+    target,
+    period: { from: 0 },
+  });
+  const setup = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, setup),
+    f.store.context(f.graph),
+    {
+      commitId: setup,
+      at: 0,
+      management: {
+        editorId: f.admin.id,
+        reason: "掲示板の依頼の型",
+        requestHash: "0".repeat(64),
+      },
+      changes: {
+        nodes: [
+          {
+            id: pattern,
+            kind: "script",
+            type: "commission",
+            text: "灰色狼を追い払い、牙を持ち帰ってほしい",
+            commission,
+          },
+          {
+            id: wolf,
+            kind: "script",
+            text: "灰色狼",
+            spawn: {
+              kind: "instant-npc",
+              species: "灰色狼",
+              description: "痩せた狼",
+              count: 1,
+              probability: 0,
+            },
+          },
+          {
+            id: stack,
+            kind: "existence",
+            text: "銀貨",
+            count: 5,
+            seriesId: series,
+            unitsPerSlot: "unlimited",
+          },
+          { id: hall, kind: "existence", text: "集会所" },
+          {
+            id: crowd,
+            kind: "script",
+            type: "commission",
+            text: "区画の見回りの証を持ってきてほしい",
+            commission: {
+              item: { label: "見回りの札", count: 1 },
+              reward: { label: "木札", count: 1 },
+            },
+          },
+          ...sections.map((id, i) => ({
+            id,
+            kind: "existence" as const,
+            text: `区画${i}`,
+          })),
+        ],
+        revisions: [],
+        endEdges: [],
+        edges: [
+          content(f.place, pattern),
+          about(pattern, f.far, "commission-at"),
+          about(pattern, wolf, "commission-spawn"),
+          content(f.far, wolf),
+          content(hall, crowd),
+          ...sections.map((id) => about(crowd, id, "commission-at")),
+          {
+            id: randomUUID(),
+            kind: "has",
+            source: second,
+            target: stack,
+            period: { from: 0 },
+          },
+        ],
+      },
+    },
+  );
+  const board = async (i: number) =>
+    (
+      (await f.send(i, { command: "search", query: { kind: "surroundings" } }))
+        .material as { pendingStates?: Record<string, unknown>[] }
+    ).pendingStates ?? [];
+  // 掲示板で周囲を読むと、型と行き先の組ごとに1件が貼られる。読み直しても増えない。
+  const [posted] = await board(0);
+  expect(posted).toMatchObject({
+    kind: "commission",
+    targetId: f.far,
+    text: "灰色狼を追い払い、牙を持ち帰ってほしい（行き先：離れた場所）",
+    reward: { label: "銀貨", count: 3, remaining: 6 },
+    requirements: [{ label: "灰色狼の牙", count: 2, provided: 0, index: 0 }],
+    expiresAt: expect.any(String),
+  });
+  expect(posted).not.toHaveProperty("dueAt");
+  expect(Date.parse(posted!.expiresAt as string) - Date.now()).toBeGreaterThan(
+    23 * 3600000,
+  );
+  expect(await board(1)).toEqual([posted]);
+  // 組が20を超える掲示板には、20件だけ、行き先の重ならない依頼が貼られる。
+  await f.move(1, hall);
+  const crowded = await board(1);
+  expect(crowded).toHaveLength(20);
+  expect(new Set(crowded.map((row) => row.targetId)).size).toBe(20);
+  await f.move(1, f.place);
+  // 依頼が開いている間は、行き先を観察すると確率0の個体も現れる。上限の数がいれば増えない。
+  await f.move(0, f.far);
+  const observe = () =>
+    f.send(0, {
+      command: "observe",
+      dependencies: [],
+      query: { kind: "subject", targetId: f.far },
+    });
+  expect((await observe()).appearances).toMatchObject([
+    { kind: "instant-npc", species: "灰色狼", count: 1 },
+  ]);
+  expect((await observe()).appearances).toMatchObject([{ species: "灰色狼" }]);
+  expect((await observe()).appearances).toBeUndefined();
+  // 掲示板で納めると、品は世界から消え、1個あたりの報酬が納めた人に生まれる。
+  const fang = async (holder: string) =>
+    (
+      await f.apply([
+        {
+          type: "create",
+          label: "灰色狼の牙",
+          holder,
+          count: 1,
+          basis: "倒した狼から抜いた",
+        },
+      ])
+    ).changes.nodes.find((node) => node.kind === "existence")!.id;
+  const fangs = [await fang(first), await fang(second)];
+  await f.move(0, f.place);
+  const provide = (i: number, itemId: string) =>
+    f.send(i, {
+      command: "provide",
+      requestId: randomUUID(),
+      reservationId: posted!.reservationId,
+      requirement: 0,
+      itemId,
+      count: 1,
+    });
+  expect(await provide(0, fangs[0]!)).toMatchObject({
+    missing: 1,
+    paid: "報酬の「銀貨」を3個受け取りました。",
+  });
+  const context = () => f.store.context(f.graph);
+  const coins = async (actor: string) =>
+    (await readBelongings(context(), actor)).items.filter(
+      (item) => item.label === "銀貨",
+    );
+  const [minted] = await coins(first);
+  expect(minted).toMatchObject({ count: 3 });
+  expect(await context().node(minted!.id)).toMatchObject({
+    seriesId: series,
+    unitsPerSlot: "unlimited",
+  });
+  // 同じ系列の束を持つ人には、その束を増やす。品がそろうと依頼は一覧から消え、組が空いて貼り直される。
+  expect(await provide(1, fangs[1]!)).toMatchObject({
+    missing: 0,
+    paid: expect.any(String),
+  });
+  expect(await coins(second)).toMatchObject([{ id: stack, count: 8 }]);
+  for (const id of fangs) expect(await context().holding(id)).toBeUndefined();
+  // 完了した依頼は、場所に状態を残さない。
+  for (const place of [f.place, f.far])
+    expect(
+      (
+        await context().relations(
+          place,
+          "status",
+          "out",
+          Number.MAX_SAFE_INTEGER,
+        )
+      ).filter((edge) => edge.period.from > 0),
+    ).toEqual([]);
+  const [reposted] = await board(0);
+  expect(reposted).toMatchObject({ kind: "commission", targetId: f.far });
+  expect(reposted!.reservationId).not.toBe(posted!.reservationId);
+  // 期日を過ぎた依頼は、次の検索で消えて貼り直される。
+  const db = isolated.databases.postgres;
+  await db.query(
+    "UPDATE bot_reservation SET due=now()-interval '1 minute' WHERE id=$1",
+    [reposted!.reservationId],
+  );
+  const [renewed] = await board(0);
+  expect(renewed!.reservationId).not.toBe(reposted!.reservationId);
+  // 巡回でも消える。依頼が消えた行き先では、個体は現れない。
+  await db.query(
+    "UPDATE bot_reservation SET due=now()-interval '1 minute' WHERE id=$1",
+    [renewed!.reservationId],
+  );
+  await new BotPlay(runtime).deliverReservations(f.world);
+  expect(
+    (
+      await db.query(
+        "SELECT 1 FROM bot_reservation WHERE world_id=$1 AND place_id=$2",
+        [f.world, f.place],
+      )
+    ).rowCount,
+  ).toBe(0);
+  await f.move(1, f.far);
+  expect(
+    (
+      await f.send(1, {
+        command: "observe",
+        dependencies: [],
+        query: { kind: "subject", targetId: f.far },
+      })
+    ).appearances,
+  ).toBeUndefined();
 });
 
 test("反映の前に立てた成長予約の段は、起動時に多段の予約の形へ直り、次の段へ進む（ADR-190）", async () => {

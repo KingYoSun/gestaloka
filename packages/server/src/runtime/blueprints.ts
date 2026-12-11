@@ -85,16 +85,17 @@ export type Contribution = {
   count: number;
   requirement: number;
 };
-// 依頼の報酬の取り置き（ADR-190）。count は1回・1個あたりの個数、heldBy は取り置いた所、
-// escrowId は今の取り置きのID、remaining は払っていない個数。
-export type Reward = {
-  itemId: string;
-  count: number;
-  label: string;
-  heldBy: string;
-  escrowId: string;
-  remaining: number;
-};
+// 依頼の報酬（ADR-190）。count は1回・1個あたりの個数、remaining は払っていない個数。
+// 人物の依頼は依頼主の品を取り置く。heldBy は取り置いた所、escrowId は今の取り置きのID。
+// 掲示板の依頼は取り置かず、払うときに生む（ADR-193）。
+export type Reward = { count: number; label: string; remaining: number } & (
+  | { itemId: string; heldBy: string; escrowId: string }
+  | {
+      minted: true;
+      seriesId?: string;
+      unitsPerSlot?: number | "unlimited";
+    }
+);
 const usesStorage = async (context: Context, place: string, actor: string) =>
   (await context.relations(place, "has", "in", latest)).some(
     (edge) => edge.role === "use" && edge.source === actor,
@@ -129,6 +130,7 @@ export async function itemInReach(
     );
   return { heldBy: holding.source };
 }
+export type EscrowedReward = Extract<Reward, { escrowId: string }>;
 // 本人へ届く品（create と本人への move）を、手、本人が登録した保管先、本人のいる場所の順に、入る所へ届ける。
 export async function deliveryPlan(
   context: Context,
@@ -184,8 +186,56 @@ export async function rewardPayment(
   ops: BelongingOp[] = [],
 ) {
   const amount = Math.min(units * reward.count, reward.remaining);
-  const escrowId = derivedId(`${reward.escrowId}:${commitId}`);
   const rest = reward.remaining - amount;
+  if ("minted" in reward) {
+    // 系列品は、本人の手にある同じ系列・呼称の束を増やす。なければ新しく作る（ADR-193）。
+    const stack =
+      amount && reward.seriesId
+        ? await context.paymentStack(to, reward.seriesId, reward.label, 1)
+        : undefined;
+    const held = stack ? await context.node(stack) : undefined;
+    const plan = await deliveryPlan(context, commitId, at, to, [
+      ...ops,
+      ...(!amount
+        ? []
+        : held?.kind === "existence"
+          ? [
+              {
+                type: "update" as const,
+                id: held.id,
+                count: (held.count ?? 1) + amount,
+              },
+            ]
+          : [
+              {
+                type: "create" as const,
+                label: reward.label,
+                count: amount,
+                holder: to,
+                basis: "依頼の報酬",
+              },
+            ]),
+    ]);
+    const created = derivedId(`${commitId}:${ops.length}:node`);
+    const { seriesId, unitsPerSlot } = reward;
+    plan.changes.nodes = plan.changes.nodes.map((node) =>
+      node.id === created && node.kind === "existence"
+        ? {
+            ...node,
+            ...(seriesId && { seriesId }),
+            ...(unitsPerSlot !== undefined && { unitsPerSlot }),
+          }
+        : node,
+    );
+    return {
+      amount,
+      changes: plan.changes,
+      at: plan.at,
+      reservations: { release: [] },
+      reward: { ...reward, remaining: rest },
+    };
+  }
+  const escrowId = derivedId(`${reward.escrowId}:${commitId}`);
   const plan = await deliveryPlan(context, commitId, at, to, [
     ...ops,
     ...(amount
@@ -226,6 +276,8 @@ type Materials = {
   quest?: Quest;
   reward?: Reward;
   issuer?: string;
+  // 成果を持たない依頼（掲示板の依頼、ADR-193）。品がそろうと予約を消す。
+  bare?: boolean;
 };
 type Withdrawal = {
   requestId: string;
@@ -559,8 +611,10 @@ export class Blueprints {
         quest: Quest | null;
         reward: Reward | null;
         actor_id: string;
+        bare: boolean;
       }>(
-        `SELECT r.requirements,r.place_id,q.data AS quest,r.reward,r.actor_id FROM bot_reservation r
+        `SELECT r.requirements,r.place_id,q.data AS quest,r.reward,r.actor_id,
+          (r.quest_id IS NULL AND r.changes IS NULL AND r.operations IS NULL AND r.stages IS NULL) AS bare FROM bot_reservation r
         LEFT JOIN blueprint_quest q ON q.id=r.quest_id
         WHERE r.id=$1 AND r.world_id=$2 AND r.requirements IS NOT NULL`,
         [id, world],
@@ -573,6 +627,7 @@ export class Blueprints {
         place: row.place_id,
         ...(row.quest && { quest: row.quest }),
         ...(row.reward && { reward: row.reward, issuer: row.actor_id }),
+        ...(row.bare && { bare: true }),
       }
     );
   }
@@ -1281,18 +1336,21 @@ export class Blueprints {
             target.reward,
             actor === target.issuer ? 0 : added.count,
             actor,
-            added.heldBy === target.reward.heldBy
-              ? []
-              : [
-                  {
-                    type: "move",
-                    item: added.itemId,
-                    from: added.heldBy,
-                    to: target.reward.heldBy,
-                    count: added.count,
-                    basis: "依頼に納めた品",
-                  },
-                ],
+            // 払うときに生む報酬の依頼は、納めた品を世界から除く（ADR-193）。
+            "minted" in target.reward
+              ? [{ type: "consume", id: added.itemId, count: added.count }]
+              : added.heldBy === target.reward.heldBy
+                ? []
+                : [
+                    {
+                      type: "move",
+                      item: added.itemId,
+                      from: added.heldBy,
+                      to: target.reward.heldBy,
+                      count: added.count,
+                      basis: "依頼に納めた品",
+                    },
+                  ],
           )
         : undefined;
     const plan = paid
@@ -1312,13 +1370,14 @@ export class Blueprints {
       ...plan,
       reservation: target.id,
       ...(quest && { quest }),
-      requirements: cancelled
-        ? null
-        : !complete
-          ? requirements
-          : quest!.phase === "open"
-            ? needed(quest!.requirements.open)
-            : null,
+      requirements:
+        cancelled || (target.bare && !missing(requirements))
+          ? null
+          : !complete
+            ? requirements
+            : quest!.phase === "open"
+              ? needed(quest!.requirements.open)
+              : null,
       commit,
       dependencies: context.dependencies,
       directScope: directChangeScope(plan.changes),
