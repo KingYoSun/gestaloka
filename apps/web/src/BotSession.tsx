@@ -717,6 +717,7 @@ export function BotSession({
       right={
         <>
           <SessionPanel
+            world={id}
             people={view.characters}
             screen={view.screen}
             turn={archive ? null : view.actorId}

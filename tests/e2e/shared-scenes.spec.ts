@@ -854,6 +854,7 @@ test("手動プレイでドロワーと同じ候補から物品を手渡して�
     })),
     place = randomUUID(),
     route = randomUUID(),
+    repair = randomUUID(),
     before = await f.count();
   try {
     await store.commit(
@@ -881,6 +882,7 @@ test("手動プレイでドロワーと同じ候補から物品を手渡して�
             },
             { id: place, kind: "existence", text: "星を観測する丘" },
             { id: route, kind: "script", text: "合流場所から丘へ続く道" },
+            { id: repair, kind: "script", text: "合流場所の柵は直してある" },
           ],
           edges: [
             {
@@ -916,6 +918,15 @@ test("手動プレイでドロワーと同じ候補から物品を手渡して�
               text: "route",
               source: f.place,
               target: route,
+              period: { from: 0 },
+            },
+            {
+              id: randomUUID(),
+              kind: "status",
+              role: "content",
+              source: f.place,
+              target: repair,
+              stateOrigin: { requestId: randomUUID(), actorId: sender },
               period: { from: 0 },
             },
             {
@@ -989,7 +1000,10 @@ test("手動プレイでドロワーと同じ候補から物品を手渡して�
     await playerDrawer
       .getByRole("button", { name: "説明の続きを見る" })
       .click();
-    await expect(playerDrawer.getByText(/^観測印 \d+$/)).toHaveCount(50);
+    // 状態の各文には、付いた時刻が添えられる（#1197）。
+    await expect(
+      playerDrawer.getByText(/^観測印 \d+（付いた時刻: .+（日本時間））$/),
+    ).toHaveCount(50);
     await expect(playerDrawer.getByText("北極星に銀の印がある")).toBeVisible();
     await expect(playerDrawer.getByText("裏面の暗号")).toHaveCount(0);
     expect(
@@ -1023,6 +1037,20 @@ test("手動プレイでドロワーと同じ候補から物品を手渡して�
         .getByRole("dialog", { name: "隣接する場所" })
         .getByText("星を観測する丘", { exact: true }),
     ).toBeVisible();
+    // Escapeではドロワーごと閉じることがあるので、内側の一覧だけを閉じる。
+    await page
+      .getByRole("dialog", { name: "隣接する場所" })
+      .getByRole("button", { name: "閉じる" })
+      .click();
+    // 現在地に付いた状態は、付いた時刻とともに一覧で開け、道の記述は出ない（#1197）。
+    await sceneDrawer.getByRole("button", { name: "場所の状態" }).click();
+    const placeStates = page.getByRole("dialog", { name: "場所の状態" });
+    await expect(
+      placeStates.getByText(/^合流場所の柵は直してある（付いた時刻: /),
+    ).toBeVisible();
+    await expect(placeStates.getByText("合流場所から丘へ続く道")).toHaveCount(
+      0,
+    );
     await page.keyboard.press("Escape");
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "操作", exact: true }).click();

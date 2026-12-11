@@ -76,11 +76,11 @@ export async function readItemDescription(
   now: number,
   cursor?: DescriptionCursor,
   note?: (edge: WorldEdge) => Promise<string>,
-  // 本人がいる場所に置かれ、手が届く品（ADR-178）。持ち主でなくても読める。
-  inReach = false,
+  // 本人がいる場所に置かれ、手が届く品（ADR-178）と、登録した保管先・今いる場所。持ち主でなくても読める。
+  readable = false,
 ) {
   if (
-    (!inReach && (await context.holding(item))?.source !== actor) ||
+    (!readable && (await context.holding(item))?.source !== actor) ||
     (await context.node(item))?.kind !== "existence"
   )
     return;
@@ -92,9 +92,11 @@ export async function readItemDescription(
   // 状態の少ない束でも、1ページで調べる分割元は一定数にする。
   for (let depth = 0; next && remaining && depth < 4; depth++) {
     const { source, at, after }: DescriptionCursor = next;
+    // 場所の行き来の記述は、場所に付いた状態ではないので読まない。
     const edges = await context.relations(source, "status", "out", at, at, {
       after,
       limit: remaining + 1,
+      omitRoutes: true,
     });
     const page = edges.slice(0, remaining);
     for (const edge of page) {

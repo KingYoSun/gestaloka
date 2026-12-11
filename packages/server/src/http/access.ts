@@ -533,7 +533,7 @@ export class WorldAccess {
       throw new AccessError(
         404,
         "ITEM_NOT_HELD",
-        "手持ちの品か、今いる場所に置かれた品を指定してください",
+        "手持ちの品、今いる場所に置かれた品、登録した保管先、今いる場所のどれかを指定してください",
       );
     return {
       ...description,

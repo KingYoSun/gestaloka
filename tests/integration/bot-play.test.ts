@@ -7284,10 +7284,11 @@ test("CLIの対象検索で手持ちの品の説明を読み、手番を使わ�
       states: [],
       next: expect.any(String),
     });
+    // 今いる場所には品の文面がなく、付いた状態の一覧だけが出る（#1197）。
     expect(
       (await run("search", "--kind", "subject", "--target", f.place)).result
-        .material,
-    ).not.toHaveProperty("description");
+        .material.description,
+    ).toEqual({ origin: null, states: [], inherited: [], next: null });
     await f.send(0, { command: "finish" });
     const second = (await run(...search, "--after", description.next))
       .description;
@@ -41916,6 +41917,7 @@ test("環境のプリセットを系統へ適用すると、周囲の確認と�
   expect(screen).toMatchObject({ place: "谷の広場", environment: shown });
   expect(await access.botPlay.scenePlace(f.world, actor)).toEqual({
     place: screen.place,
+    placeId: screen.placeId,
     neighbors: screen.neighbors,
     environment: shown,
   });
@@ -44713,6 +44715,78 @@ test("今いる場所に置かれた品の文面は、その場にいる人が�
     },
   });
   expect(await read(reader)).toBeUndefined();
+});
+
+test("登録した保管先と今いる場所に付いた状態は付いた時刻とともに読め、道の記述と終わった状態は出ない", async () => {
+  // 人物0と1は広場に、人物2は離れた場所にいて、広場を保管先に登録している（#1197）。
+  const f = await fixture();
+  const [here, other, owner] = f.actors as [string, string, string];
+  const ctx = () => f.store.context(f.graph);
+  const now = Date.now();
+  const node = (text: string) => ({
+    id: randomUUID(),
+    kind: "script" as const,
+    text,
+  });
+  const fixed = node("屋根の雨漏りは直してある"),
+    damaged = node("北の壁にひびが残っている"),
+    ended = node("入口の扉が壊れている"),
+    route = node("広場から北へ続く道");
+  const status = (
+    target: string,
+    extra: { text?: string; until?: number } = {},
+  ) => ({
+    id: randomUUID(),
+    kind: "status" as const,
+    role: "content" as const,
+    source: f.place,
+    target,
+    ...(extra.text ? { text: extra.text } : {}),
+    stateOrigin: { requestId: randomUUID(), actorId: here },
+    period: { from: now - 2000, ...(extra.until && { until: extra.until }) },
+  });
+  const commitId = randomUUID();
+  await f.store.commit(await f.store.claim(f.graph, commitId), ctx(), {
+    commitId,
+    at: now,
+    changes: {
+      nodes: [fixed, damaged, ended, route],
+      revisions: [],
+      endEdges: [],
+      edges: [
+        status(fixed.id),
+        status(damaged.id),
+        status(ended.id, { until: now - 1000 }),
+        status(route.id, { text: "route" }),
+        {
+          id: randomUUID(),
+          kind: "has",
+          role: "use",
+          source: owner,
+          target: f.place,
+          period: { from: now },
+        },
+      ],
+    },
+  });
+  const read = (actor: string, place = f.place) =>
+    access.botPlay.inventoryDescription(f.world, actor, place);
+  for (const actor of [here, other, owner]) {
+    const { states, origin } = (await read(actor))!;
+    expect(origin).toBeNull();
+    expect(states).toHaveLength(2);
+    expect(states).toEqual(
+      expect.arrayContaining(
+        [fixed, damaged].map(({ text }) =>
+          expect.stringMatching(
+            new RegExp(`^${text}（付いた時刻: .+（日本時間）`),
+          ),
+        ),
+      ),
+    );
+  }
+  // 登録していない、今いない場所は読めない。
+  expect(await read(here, f.far)).toBeUndefined();
 });
 
 test("中身だけを消費する品は所持が続いたまま呼称が改まり、中身の無い入れ物の消費は断る", async () => {
