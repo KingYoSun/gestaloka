@@ -57,6 +57,8 @@
 
 期限を自分で決めるときは、同じ申請に、Zか `+09:00` のようなUTCとの差を付けたISO日時で期限（`deferredUntil`）を付ける。新しいメモは `memo --text <本文> --participants <人物ID> --deferred-until <期限>` で送る。メモの改訂は `apply` の `revise-memo`、品を渡すときは `apply` の `direct` を使い、`action.deferredUntil` に期限を入れる。受け手は別のセッションで遊んでいる間も、プレイを終えた後も `applications` から内容を読み、`receive` で判断する。申請者は `withdraw --application <申請ID>` で取り下げられる。照会・受領・取り下げに通常枠は使わず、結果は `notices` で読める。[持ち物・保管・取引](inventory.md)
 
+受け手に届く受領依頼の `notices` には、受領期限が日本時間で書かれる。期限の24時間前になっても決着していなければ、申請者と、まだ答えていない受け手の `notices` に、期限を知らせ直す通知が一度だけ届く。申請から期限までが48時間に満たない申請では、期限までの中間で届く。承認を済ませた受け手には届かない。
+
 ## いま一緒に移動する
 
 市場から宿へミオ、レン、ハルの3人で移るなら、ミオの通常手番で、本人と同行者それぞれの `locate` を`apply` の `direct.operations` にまとめる。次の例のIDを検索した値に置き換え、検索で得た依存版を `dependencies` に入れて `play --file action.json` で送る。

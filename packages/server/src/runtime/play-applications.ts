@@ -11,6 +11,7 @@ import { AccessError } from "../http/access.js";
 import { RuntimeControl } from "./control.js";
 import { homeApprovalMs, type HomeRequest } from "./death-policy.js";
 import { NpcOrchestrator } from "./npc-orchestrator.js";
+import { japanTime } from "./state-lifetime.js";
 import { changeScope } from "../world/change-scope.js";
 import {
   assertDirectChanges,
@@ -363,6 +364,7 @@ export class PlayApplications {
       deadline timestamptz, share jsonb, offer jsonb, place uuid, result jsonb
     );
     ALTER TABLE play_application ADD COLUMN IF NOT EXISTS at timestamptz NOT NULL DEFAULT now();
+    ALTER TABLE play_application ADD COLUMN IF NOT EXISTS reminded boolean NOT NULL DEFAULT false;
     CREATE INDEX IF NOT EXISTS play_application_sender ON play_application(world_id,sender) WHERE result IS NULL;
     CREATE INDEX IF NOT EXISTS play_application_recipients ON play_application USING gin(recipients) WHERE result IS NULL;
     CREATE INDEX IF NOT EXISTS play_application_place ON play_application(world_id,place) WHERE result IS NULL;
@@ -406,7 +408,7 @@ export class PlayApplications {
       reject("APPLICATION_DEADLINE", "受領期限は未来の日時を指定してください");
     assertDirectChanges(share.directScope, share.changes);
     await db.query(
-      "INSERT INTO play_application(id,world_id,sender,deadline,recipients,share) VALUES($1,$2,$3,$4,$5,$6)",
+      "INSERT INTO play_application(id,world_id,sender,deadline,recipients,share,at) VALUES($1,$2,$3,$4,$5,$6,$7)",
       [
         id,
         world,
@@ -419,6 +421,7 @@ export class PlayApplications {
             ? { handoffScope: changeScope(share.handoff) }
             : {}),
         },
+        this.now(),
       ],
     );
     await this.notice(
@@ -426,7 +429,7 @@ export class PlayApplications {
       world,
       `${id}:opened`,
       recipients,
-      `受領依頼「${share.text}」（申請ID ${id}）があります。未決の申請を確認してください`,
+      `受領依頼「${share.text}」（申請ID ${id}）があります。受領期限は${japanTime(deadline)}です。未決の申請を確認してください`,
     );
     await NpcOrchestrator.wake(db, world, recipients);
   }
@@ -740,6 +743,7 @@ export class PlayApplications {
   }
 
   async expire(world?: string) {
+    await this.#remind(world);
     const { rows } = await this.pool.query<{
       id: string;
       world_id: string;
@@ -760,6 +764,39 @@ export class PlayApplications {
       )
         return;
     }
+  }
+
+  // 期限の24時間前（申請から期限まで48時間未満なら中間）に、申請者と未回答の受領者へ一度だけ知らせ直す（ADR-192）。
+  async #remind(world?: string) {
+    await RuntimeControl.runWhenActive(this.pool, async (db) => {
+      const { rows } = await db.query<Row>(
+        `UPDATE play_application SET reminded=true WHERE id IN (
+           SELECT id FROM play_application WHERE result IS NULL AND share IS NOT NULL AND NOT reminded
+           AND deadline>$1 AND deadline<=$1::timestamptz+interval '24 hours'
+           AND deadline-LEAST(interval '24 hours',(deadline-at)/2)<=$1
+           AND ($2::uuid IS NULL OR world_id=$2)
+           ORDER BY deadline,id LIMIT 100 FOR UPDATE SKIP LOCKED
+         ) RETURNING *`,
+        [this.now(), world ?? null],
+      );
+      for (const row of rows) {
+        const until = `「${row.share!.text}」（申請ID ${row.id}）の受領期限は${japanTime(row.deadline!.toISOString())}です。`;
+        await this.notice(
+          db,
+          row.world_id,
+          `${row.id}:remind`,
+          [row.sender],
+          `${until}それまでに受け取られなければ不成立になります。待たないときは申請を取り下げられます`,
+        );
+        await this.notice(
+          db,
+          row.world_id,
+          `${row.id}:remind`,
+          row.recipients.filter((actor) => !row.approved.includes(actor)),
+          `${until}それまでに未決の申請から受け取るか断ってください`,
+        );
+      }
+    });
   }
 
   async #held(

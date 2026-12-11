@@ -5661,6 +5661,74 @@ test("時間差の申請は関係者にだけ届き、競合や期限切れや�
   ).toHaveLength(1);
 });
 
+test("時間差の申請は期限を知らせ、期限の前に未回答の当事者へ一度だけ知らせ直す", async () => {
+  const f = await fixture();
+  const hour = 3_600_000;
+  const memo = (text: string, ms: number) =>
+    f.send(0, {
+      command: "memo",
+      text,
+      participants: f.actors.slice(1),
+      deferredUntil: new Date(Date.now() + ms).toISOString(),
+      dependencies: [],
+    });
+  const long = await memo("三日待つメモ", 72 * hour),
+    short = await memo("一分待つメモ", 60_000),
+    withdrawn = await memo("取り下げるメモ", 72 * hour);
+  await f.send(2, {
+    command: "receive",
+    applicationId: long.applicationId,
+    accept: true,
+  });
+  await f.send(0, {
+    command: "withdraw",
+    applicationId: withdrawn.applicationId,
+  });
+  const read = async (i: number) =>
+    (await access.notices(f.people[i]!.id, f.world, f.actors[i])).notices;
+  const reminders = (notices: { text: string }[], id: unknown) =>
+    notices.filter((n) => n.text.includes(`（申請ID ${id}）の受領期限は`));
+  expect(
+    (await read(1)).filter((n) =>
+      n.text.includes(`（申請ID ${long.applicationId}）があります。受領期限は`),
+    ),
+  ).toHaveLength(1);
+  // 短い期限は中間を過ぎると届き、長い期限は24時間前を過ぎるまで届かない。
+  await new BotPlay(runtime, () => new Date(Date.now() + 40_000)).expire(
+    f.world,
+  );
+  const sender = await read(0),
+    pending = await read(1),
+    approved = await read(2);
+  expect(reminders(sender, long.applicationId)).toHaveLength(0);
+  expect(reminders(sender, short.applicationId)).toHaveLength(1);
+  expect(reminders(pending, short.applicationId)).toHaveLength(1);
+  const later = new BotPlay(runtime, () => new Date(Date.now() + 49 * hour));
+  await later.expire(f.world);
+  await later.expire(f.world);
+  const [senderLater, pendingLater, approvedLater] = [
+    await read(0),
+    await read(1),
+    await read(2),
+  ];
+  expect(reminders(senderLater, long.applicationId)).toEqual([
+    expect.objectContaining({
+      text: expect.stringContaining("取り下げられます"),
+    }),
+  ]);
+  expect(reminders(pendingLater, long.applicationId)).toEqual([
+    expect.objectContaining({
+      text: expect.stringContaining("受け取るか断って"),
+    }),
+  ]);
+  expect(
+    reminders([...approved, ...approvedLater], long.applicationId),
+  ).toHaveLength(0);
+  expect(
+    reminders([...senderLater, ...pendingLater], withdrawn.applicationId),
+  ).toHaveLength(0);
+});
+
 test("従来形式で保存した時間差の物品受け渡しも受領後に確定する", async () => {
   const f = await fixture(),
     seller = f.actors[0]!,
