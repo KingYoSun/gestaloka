@@ -1,0 +1,10 @@
+[Unit]
+Description=Read one GESTALOKA operations case
+
+[Service]
+ExecStart=/usr/bin/python3 %h/gestaloka-local2/monitor/record-check.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+NoNewPrivileges=yes
+RuntimeMaxSec=20

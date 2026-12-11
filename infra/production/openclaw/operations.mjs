@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { registerAssessment } from "./assessment.mjs";
+import { checkRecords } from "./record-check.mjs";
 
 const operations = [
   "worlds.read",
@@ -93,6 +94,26 @@ export function registerOperations(api, cfg, call) {
       { name },
     );
   }
+  if (cfg.recordCheck)
+    tool(
+      "gestaloka_check_records",
+      "回答前に個別照会IDから発言者・元用件・送付先・受領を読み戻す。placeIdで本人のホーム・利用登録、ruleTermで運営方針の該当箇所も照合する。不明や不一致を確定事項として案内しない。",
+      object(
+        {
+          worldId: str,
+          actorId: str,
+          caseId: str,
+          version: integer,
+          memoId: str,
+          receiptId: str,
+          proposedRecipientId: str,
+          placeId: str,
+          ruleTerm: str,
+        },
+        ["worldId", "actorId", "caseId"],
+      ),
+      (p) => checkRecords(cfg, p),
+    );
   tool(
     "gestaloka_operations",
     "運営担当の2世界で管理MCPの操作を行う。事実・根拠・版を照合し、記録した同じ変更の再送には同じrequestIdを使う。",

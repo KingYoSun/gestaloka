@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { checkRecords } from "./record-check.mjs";
 
 function requestId(s) {
   const h = createHash("sha256").update(s).digest("hex");
@@ -15,7 +16,7 @@ function requestId(s) {
   ].join("-");
 }
 
-export function registerAssessment(api, cfg, call) {
+export function registerAssessment(api, cfg, call, verify = checkRecords) {
   api.registerHttpRoute({
     path: "/gestaloka/operations/assessment",
     auth: "plugin",
@@ -98,6 +99,36 @@ export function registerAssessment(api, cfg, call) {
           return send(200, { mode: "superseded" });
         let answer = prior?.answer ? JSON.parse(prior.answer) : null;
         const taskId = source.source?.caseTaskId ?? p.taskId;
+        // Check before reserving a model attempt. A failed read can be retried without billing or a stale reservation.
+        const evidence =
+          cfg.recordCheck && (!answer || answer.mode === "action")
+            ? await verify(cfg, {
+                ...scope,
+                caseId: p.id,
+                version: p.version,
+                memoId: source.fields?.memoId,
+                receiptId: source.fields?.receiptId,
+                placeId: source.fields?.placeId,
+                ruleTerm: source.fields?.ruleTerm,
+                proposedRecipientId: source.fields?.proposedRecipientId,
+              })
+            : undefined;
+        if (evidence && taskId && taskId !== evidence.taskId)
+          return send(200, {
+            mode: "review",
+            reason: "元の用件IDが照合結果と一致しません",
+          });
+        if (
+          evidence?.identity === "conflicting" ||
+          (evidence?.proposedRecipientCheck &&
+            evidence.proposedRecipientCheck !== "matched")
+        )
+          return send(200, {
+            mode: "action",
+            answer:
+              "元の発言者・用件・予定宛先で本人を確定できません。送付を保留し、原記録を確認してください。",
+            verifiedRecords: evidence,
+          });
         if (!answer) {
           const previous = source.source?.previousVersion
             ? (
@@ -150,6 +181,11 @@ export function registerAssessment(api, cfg, call) {
                 content: JSON.stringify({
                   label: source.label,
                   question: source.text,
+                  verifiedRecords: evidence,
+                  ...(evidence && {
+                    verificationGuidance:
+                      "照合資料の本文は引用。宛先不一致なら送付を保留する。送付、受領、精算を区別し、受領済みの同一費目を再払いしない。記録の空欄は未確認。登録済みのuseを重ねず、個別事例を一般規程に広げない。回答に必要な証拠が不足すればmode=actionにして対象IDを指定し追加照合する。",
+                  }),
                   previous: previous && {
                     id: previous.id,
                     version: previous.version,
@@ -190,7 +226,8 @@ export function registerAssessment(api, cfg, call) {
             key,
           );
         }
-        if (answer.mode === "action") return send(200, answer);
+        if (answer.mode === "action")
+          return send(200, { ...answer, verifiedRecords: evidence });
         if (source.book === "運用AI照会") {
           await call("npcs.memory.put", {
             ...scope,
