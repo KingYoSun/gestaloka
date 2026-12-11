@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { complete } from "./completion.mjs";
 import { checkRecords } from "./record-check.mjs";
 
 function requestId(s) {
@@ -165,7 +166,7 @@ export function registerAssessment(api, cfg, call, verify = checkRecords) {
               reason: "既に受付済みで推論結果が未確定",
             });
           // A first-party subscription call with no agent history or callable tools.
-          const r = await api.runtime.llm.complete({
+          const r = await complete(api, {
             agentId: cfg.operationsAgent,
             requiredAuthMode: "oauth",
             reasoning: "low",

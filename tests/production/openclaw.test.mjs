@@ -6,12 +6,61 @@ import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import { registerAssessment } from "../../infra/production/openclaw/assessment.mjs";
+import { complete } from "../../infra/production/openclaw/completion.mjs";
 import { recordIndex } from "../../infra/production/openclaw/operations.mjs";
 import plugin from "../../infra/production/openclaw/index.mjs";
 import {
   queueOperations,
   drain,
 } from "../../infra/production/monitor/openclaw.mjs";
+
+test("推論先の制限時だけ同じ入力を代替モデルへ渡す", async () => {
+  const selection = { primary: "first/model", fallbacks: ["second/model"] };
+  const config = { agents: { defaults: { model: selection } } };
+  const input = {
+    agentId: "npc",
+    messages: [],
+    requiredAuthMode: "oauth",
+    responseFormat: { type: "json_object" },
+  };
+  for (const failure of [
+    null,
+    { stopReason: "error" },
+    Object.assign(new Error("quota"), { status: 429 }),
+    Object.assign(new Error("denied"), {
+      code: "LLM_COMPLETION_NOT_AUTHORIZED",
+    }),
+  ]) {
+    const calls = [];
+    const api = {
+      config,
+      runtime: {
+        llm: {
+          async complete(req) {
+            calls.push(req);
+            if (!req.model && failure instanceof Error) throw failure;
+            return !req.model && failure ? failure : { text: "ok" };
+          },
+        },
+      },
+    };
+    if (failure?.code) {
+      await assert.rejects(complete(api, input), failure);
+      assert.equal(calls.length, 1);
+      continue;
+    }
+    assert.equal((await complete(api, input)).text, "ok");
+    assert.deepEqual(
+      calls,
+      failure
+        ? [
+            input,
+            { ...input, model: "second/model", requiredAuthMode: undefined },
+          ]
+        : [input],
+    );
+  }
+});
 
 test("照会資料で決められるときは一度の裁定を保存し、再送で推論を繰り返さない", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "gestaloka-assessment-"));
