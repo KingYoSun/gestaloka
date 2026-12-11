@@ -57,6 +57,36 @@ callbackは接続するクライアントが指定する値に合わせる。ク
 
 これは管理者が提出する修正であり、人物の行動を代行する処理ではない。内部の指示・読取・推論を世界内の`see`・`interpret`へ自動保存しない。編集者、理由、差分、確定ID、要求のハッシュをreceiptと監査に残す。グラフ確定後に通信が切れても、同じ要求IDと内容で再送すれば保存済みの確定を使う。
 
+### 掲示板の依頼の型
+
+掲示板に依頼を貼り続けるには、`worlds.edit` で依頼の型を足す（[ADR-193](adr/ADR-193-commission-board.md)）。型は `type: "commission"` の script で、本文が依頼文になる。`commission.item` に納める品の呼称と個数（1〜20）、`commission.reward` に1個あたりの報酬を書く。報酬が通貨なら `seriesId` と `unitsPerSlot` も書く。
+
+```json
+{
+  "id": "新しいUUID",
+  "kind": "script",
+  "type": "commission",
+  "text": "西の街道の灰色狼を退治し、牙を持ち帰ってほしい",
+  "commission": {
+    "item": { "label": "灰色狼の牙", "count": 2 },
+    "reward": {
+      "label": "ゲスタ",
+      "count": 30,
+      "seriesId": "通貨の系列ID",
+      "unitsPerSlot": "unlimited"
+    }
+  }
+}
+```
+
+同じ差分で、次の関係を足す。
+
+- 掲示板の場所から型へ `status/content`。
+- 型から行き先の場所へ `status/about`、`text` は `commission-at`。行き先は複数置ける。
+- 型から、行き先で必ず現れる個体の発生用ノードへ `status/about`、`text` は `commission-spawn`。発生用ノードは確率0でもよい。品はその個体の死亡ドロップ（`spawn-death`）や取引（`spawn-trade`）で手に入るようにし、呼称を型の品とそろえる。死亡ドロップの品は「呼称：説明」の名前で現れ、「：」より前の呼称が型の品の呼称と同じなら納められる。死亡ドロップで品を得る依頼は、本文に「退治」のように倒すことを書く。「追い払う」と書くと、GMは攻撃を傷を負わせる行動と判定し、個体が死なないことがある。
+
+掲示板で誰かが周囲を検索すると、型と行き先の組のうち、依頼が開いていない組から20件まで貼られる。型を外すときは掲示板からの `status/content` を終える。貼られている依頼は24時間で消える。
+
 ## 失効と再開
 
 MCP要求ごとにHydraのトークンの有効性、対象リソース、クライアント、本人、scopeを確認する。接続後のBAN・降格・クライアント無効化・scope縮小・許可取消を反映する。`mcp.grants.list`で本人の同意による許可を確認し、`mcp.grants.revoke`で取り消す。クライアント全体を止める場合は`mcp.clients.put`の`enabled`を`false`にする。

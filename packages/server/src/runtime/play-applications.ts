@@ -51,9 +51,11 @@ type Stock = z.infer<typeof StockExchangeOffer>;
 export type Menu = Exclude<Offer, Stock>;
 // 要件の名前と、判断モデルが合うと答えた品の名前の組（ADR-156）。
 export type MaterialFit = { requirement: string; item: string };
-// 「AかB」と書いた要件には、全文のほか、どちらかの名前の品も合う。
+// 「AかB」と書いた要件には、全文のほか、どちらかの名前の品も合う。「名前：説明」の品は名前の部分でも照らす（ADR-193）。
 export const named = (label: string, text: string) =>
-  label === text || label.split("か").some((part) => part.trim() === text);
+  [label, ...label.split("か").map((part) => part.trim())].some(
+    (part) => part === text || part === text.split("：")[0],
+  );
 const menuLimit = 24;
 type HandoffOperation = Extract<BelongingOp, { type: "move" }>;
 type HandoffItem = {

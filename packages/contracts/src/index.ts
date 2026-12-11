@@ -99,6 +99,7 @@ export {
   PlaceSeries,
   Change,
   Appearance,
+  Commission,
   InstantProfile,
   InstantReduction,
   InstantReductionResult,
