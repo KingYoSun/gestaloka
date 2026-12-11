@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 export async function reviewProject(cfg, baseline = false) {
@@ -103,25 +103,36 @@ function gatewayCall(cfg, method, params) {
 }
 export async function dispatchOperations(cfg, body, call = gatewayCall) {
   let data = JSON.stringify(body);
-  let reviewedCase;
+  let assess;
   const key = body.caseKey ?? hash(data);
   if (body.kind === "npc-review") {
     const { worldId, actorId, id, version, taskId, stepId } = body.details;
-    const probe = await fetch(
-      new URL("/gestaloka/operations/assessment", cfg.hookUrl),
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization:
-            "Bearer " + readFileSync(cfg.hookKeyFile, "utf8").trim(),
+    assess = async (finalize = false) => {
+      const probe = await fetch(
+        new URL("/gestaloka/operations/assessment", cfg.hookUrl),
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization:
+              "Bearer " + readFileSync(cfg.hookKeyFile, "utf8").trim(),
+          },
+          body: JSON.stringify({
+            worldId,
+            actorId,
+            id,
+            version,
+            taskId,
+            stepId,
+            finalize,
+          }),
+          signal: AbortSignal.timeout(180000),
         },
-        body: JSON.stringify({ worldId, actorId, id, version, taskId, stepId }),
-        signal: AbortSignal.timeout(180000),
-      },
-    );
-    if (!probe.ok) throw Error("運用AI裁定 HTTP " + probe.status);
-    const decision = await probe.json();
+      );
+      if (!probe.ok) throw Error("運用AI裁定 HTTP " + probe.status);
+      return probe.json();
+    };
+    const decision = await assess();
     if (decision.mode !== "action")
       return {
         ok: true,
@@ -133,7 +144,6 @@ export async function dispatchOperations(cfg, body, call = gatewayCall) {
           error: decision.reason,
         },
       };
-    reviewedCase = decision.verifiedRecords;
     data = JSON.stringify({
       ...body,
       review: decision.answer,
@@ -171,34 +181,10 @@ export async function dispatchOperations(cfg, body, call = gatewayCall) {
   const receipt = await response.json();
   if (!receipt.ok || !receipt.runId)
     throw Error("運用AIの受付記録がありません");
-  if (reviewedCase && receipt.completion?.status === "ok") {
-    const { worldId, actorId, id: caseId, version } = body.details;
-    try {
-      const current = JSON.parse(
-        execFileSync(
-          "python3",
-          [fileURLToPath(new URL("record-check.py", import.meta.url))],
-          {
-            input: JSON.stringify({ worldId, actorId, caseId }),
-            encoding: "utf8",
-            timeout: 20000,
-          },
-        ),
-      );
-      if (
-        current.book !== "運用AI裁定" ||
-        current.version <= version ||
-        current.caseId !== caseId ||
-        current.taskId !== reviewedCase.taskId
-      )
-        throw Error("元の照会に有効な裁定を確認できません");
-    } catch {
-      receipt.completion = {
-        status: "review",
-        error:
-          "照会の裁定を読み戻せません。処理済みにせず元の案件を確認してください。",
-      };
-    }
+  if (assess && receipt.completion?.status === "ok") {
+    const applied = await assess(true);
+    if (applied.mode !== "decided")
+      receipt.completion = { status: "review", error: applied.reason };
   }
   const agentId = cfg.operationsAgent;
   const ownerSession = "agent:" + agentId + ":main";

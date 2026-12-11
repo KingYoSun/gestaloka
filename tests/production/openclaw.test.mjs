@@ -35,7 +35,10 @@ test("台帳に裁定済みならチャットを起動せず、追加作業は�
   t.mock.method(globalThis, "fetch", async (url, init) => {
     requests.push(String(url));
     if (String(url).endsWith("/assessment"))
-      return Response.json({ mode, answer: "本人に追加確認する" });
+      return Response.json({
+        mode: JSON.parse(init.body).finalize ? "decided" : mode,
+        answer: "本人に追加確認する",
+      });
     assert.match(JSON.parse(init.body).message, /本人の返答が必要な場合は/);
     return Response.json({
       ok: true,
@@ -51,7 +54,11 @@ test("台帳に裁定済みならチャットを起動せず、追加作業は�
   assert.deepEqual(requests, ["http://test/gestaloka/operations/assessment"]);
   mode = "action";
   await dispatchOperations(cfg, body, noChat);
-  assert.equal(requests.at(-1), cfg.hookUrl);
+  assert.deepEqual(requests.slice(1), [
+    "http://test/gestaloka/operations/assessment",
+    cfg.hookUrl,
+    "http://test/gestaloka/operations/assessment",
+  ]);
 });
 
 test("推論先の制限時だけ同じ入力を代替モデルへ渡す", async () => {
@@ -119,6 +126,13 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
     runs = 0,
     writes = 0,
     taskUpdates = 0;
+  let task = {
+    id: "task",
+    state: "waiting",
+    version: 3,
+    wait: { kind: "time", at: "2026-12-19T01:00:00Z" },
+    evidence: { kind: "receipt", id: "memo", outcome: "accepted" },
+  };
   let memory = {
     id: "case",
     version: 2,
@@ -168,15 +182,38 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
     async (op, args) => {
       if (op === "npcs.memory.read") return { items: [memory] };
       if (op === "npcs.tasks.list")
-        return { items: [{ id: "task", state: "ready", version: 3 }] };
+        return {
+          items: [task],
+          steps: [
+            {
+              id: "memo",
+              at: "2026-12-12T01:00:00Z",
+              outcome: { command: "memo", state: "pending" },
+            },
+          ],
+        };
       if (op === "npcs.tasks.put") {
         taskUpdates++;
+        assert.equal(args.command.expectedVersion, 3);
+        assert.equal(args.command.state, "ready");
+        task = {
+          ...task,
+          state: "ready",
+          directive: args.command.note,
+          version: 4,
+          wait: null,
+        };
         return { taskId: "task" };
       }
       assert.equal(op, "npcs.memory.put");
       assert.equal(args.entry.fields, undefined);
       writes++;
-      memory = { ...args.entry, version: 3 };
+      memory = {
+        ...args.entry,
+        version: 3,
+        at: "2026-12-12T01:10:00Z",
+        source: { caseTaskId: "task" },
+      };
       return { id: "case", version: 3 };
     },
     async (_cfg, q) => {
@@ -187,8 +224,8 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
       return { caseId: q.caseId, taskId: "task", identity: "unverified" };
     },
   );
-  for (let i = 0; i < 2; i++) {
-    const req = Readable.from([Buffer.from(JSON.stringify(request))]);
+  async function invoke(params) {
+    const req = Readable.from([Buffer.from(JSON.stringify(params))]);
     req.method = "POST";
     req.headers = { authorization: "Bearer test" };
     let status, body;
@@ -201,8 +238,22 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
       },
     });
     assert.equal(status, 200);
-    assert.equal(body.mode, "decided");
+    return body.mode;
   }
+  assert.equal(await invoke(request), "decided");
+  assert.equal(await invoke(request), "decided");
+  assert.deepEqual([runs, writes, taskUpdates], [1, 1, 1]);
+  memory = { ...memory, version: 5, text: "予定が決まっている" };
+  task = {
+    ...task,
+    state: "waiting",
+    wait: { kind: "time", scheduled: true },
+    directive: null,
+  };
+  assert.equal(
+    await invoke({ ...request, version: 4, finalize: true }),
+    "review",
+  );
   assert.deepEqual([runs, writes, taskUpdates], [1, 1, 1]);
   const row = {
     id: "case",

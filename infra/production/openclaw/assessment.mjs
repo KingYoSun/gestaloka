@@ -86,19 +86,27 @@ export function registerAssessment(api, cfg, call, verify = checkRecords) {
           .get(key);
         if (prior?.done) return send(200, { mode: "decided" });
         const source = await read();
+        const finalized =
+          source?.book === "運用AI裁定" && source.version === p.version + 1;
+        if (p.finalize === true && !finalized)
+          return send(200, {
+            mode: "review",
+            reason: "元の照会の次の版に裁定を確認できません",
+          });
         if (
           !source ||
           (source.book !== "運用AI照会" &&
-            !(
-              prior?.answer &&
-              source.book === "運用AI裁定" &&
-              source.version === p.version + 1
-            ))
+            !((prior?.answer || p.finalize === true) && finalized))
         )
           return send(200, { mode: "superseded" });
         if (source.book === "運用AI照会" && source.version !== p.version)
           return send(200, { mode: "superseded" });
-        let answer = prior?.answer ? JSON.parse(prior.answer) : null;
+        let answer =
+          p.finalize === true
+            ? { mode: "decision", answer: source.text }
+            : prior?.answer
+              ? JSON.parse(prior.answer)
+              : null;
         const taskId = source.source?.caseTaskId ?? p.taskId;
         // Check before reserving a model attempt. A failed read can be retried without billing or a stale reservation.
         const evidence =
@@ -253,24 +261,41 @@ export function registerAssessment(api, cfg, call, verify = checkRecords) {
             reason: "裁定の読戻しが一致しない",
           });
         // The source step supplies the real task id. Never infer a task from a name or an unrelated session.
-        if (taskId) {
-          const task = (
-            await call("npcs.tasks.list", {
+        if (taskId && source.fields?.recordOnly !== "true") {
+          const readTask = () =>
+            call("npcs.tasks.list", {
               ...scope,
               requestId: randomUUID(),
               taskId,
-            })
-          ).items[0];
+            });
+          const {
+            items: [task],
+            steps,
+          } = await readTask();
+          const memoBeforeVerdict =
+            task?.wait?.kind === "time" &&
+            !task.wait.scheduled &&
+            task.evidence?.kind === "receipt" &&
+            task.evidence.outcome === "accepted" &&
+            steps?.some(
+              (step) =>
+                step.id === task.evidence.id &&
+                step.outcome?.command === "memo" &&
+                step.outcome.state === "pending" &&
+                Date.parse(step.at) < Date.parse(verified.at),
+            );
           if (
             task &&
+            task.directive !== answer.answer &&
             (task.state === "ready" ||
               (task.wait?.kind === "time" &&
-                source.fields?.waitReason === "運営照会")) &&
-            task.directive !== answer.answer
-          )
+                !task.wait.scheduled &&
+                (source.fields?.waitReason === "運営照会" ||
+                  memoBeforeVerdict)))
+          ) {
             await call("npcs.tasks.put", {
               ...scope,
-              requestId: requestId(key + "/task"),
+              requestId: requestId(key + "/task/" + task.version),
               command: {
                 action: "progress",
                 taskId: task.id,
@@ -280,6 +305,28 @@ export function registerAssessment(api, cfg, call, verify = checkRecords) {
               },
               reason: "元の用件へ運用AIの回答を反映する",
             });
+          }
+          const linked = (await readTask()).items[0];
+          if (
+            !linked ||
+            !(
+              linked.directive === answer.answer ||
+              linked.state === "completed" ||
+              linked.state === "cancelled"
+            )
+          )
+            return send(200, {
+              mode: "review",
+              reason: "裁定は保存済みですが、元の用件への反映を確認できません",
+            });
+        } else if (
+          p.finalize === true &&
+          source.fields?.recordOnly !== "true"
+        ) {
+          return send(200, {
+            mode: "review",
+            reason: "裁定は保存済みですが、反映する元の用件を確認できません",
+          });
         } else if (p.stepId && source.fields?.recordOnly !== "true") {
           // A confirmed NPC step raised this case without an existing task. Deliver its answer only once.
           await call("npcs.tasks.put", {
