@@ -1,0 +1,287 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const hash = (s) => createHash("sha256").update(s).digest("hex");
+export async function reviewProject(cfg, baseline = false) {
+  const target = cfg.github;
+  if (!target) return;
+  const token = readFileSync(target.keyFile, "utf8").trim();
+  const base =
+    "https://api.github.com/users/" +
+    encodeURIComponent(target.owner) +
+    "/projectsV2/" +
+    target.number +
+    "/items";
+  const url = new URL(base);
+  url.searchParams.set("q", "扱い:採用");
+  url.searchParams.set("per_page", "50");
+  let next = url.href;
+  while (next) {
+    const res = await fetch(next, {
+      redirect: "error",
+      headers: {
+        authorization: "Bearer " + token,
+        accept: "application/vnd.github+json",
+        "user-agent": "GESTALOKA-operations",
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) throw Error("GitHub Projectの採用照会 HTTP " + res.status);
+    for (const item of await res.json()) {
+      if (
+        item.archived_at ||
+        !["DraftIssue", "Issue"].includes(item.content_type)
+      )
+        continue;
+      queueOperations(
+        cfg,
+        {
+          caseKey: "project-adopted:" + item.node_id,
+          kind: "project-adopted",
+          summary:
+            "採用された項目。既存Issue・報告の処理状態を照合し、同じIssueを作らない。",
+          details: {
+            itemId: item.node_id,
+            project: target.number,
+            title: item.content?.title,
+            issue: item.content?.number,
+          },
+        },
+        baseline && item.content_type === "Issue" ? "baseline" : "pending",
+      );
+    }
+    next = (res.headers.get("link") ?? "").match(/<([^>]+)>; rel="next"/)?.[1];
+    if (next && new URL(next).origin + new URL(next).pathname !== base)
+      throw Error("GitHubのページ参照先が一致しません");
+  }
+}
+function openQueue(cfg) {
+  const db = new DatabaseSync(
+    join(cfg.controlDirectory, "operations-state.sqlite"),
+  );
+  db.exec(
+    "PRAGMA busy_timeout=5000;CREATE TABLE IF NOT EXISTS notification(key TEXT PRIMARY KEY, body TEXT NOT NULL, state TEXT NOT NULL, available INTEGER NOT NULL, run TEXT, error TEXT);CREATE INDEX IF NOT EXISTS notification_due ON notification(state,available)",
+  );
+  return db;
+}
+export function queueOperations(cfg, body, state = "pending") {
+  const data = JSON.stringify(body),
+    key = body.caseKey ?? hash(data),
+    db = openQueue(cfg);
+  try {
+    db.prepare(
+      "INSERT OR IGNORE INTO notification(key,body,state,available) VALUES(?,?,?,?)",
+    ).run(key, data, state, Date.now());
+  } finally {
+    db.close();
+  }
+  return key;
+}
+export async function dispatchOperations(cfg, body) {
+  const data = JSON.stringify(body);
+  const key = body.caseKey ?? hash(data);
+  const response = await fetch(cfg.hookUrl, {
+    method: "POST",
+    signal: AbortSignal.timeout(240_000),
+    headers: {
+      "content-type": "application/json",
+      authorization: "Bearer " + readFileSync(cfg.hookKeyFile, "utf8").trim(),
+      "Idempotency-Key": key,
+    },
+    body: JSON.stringify({
+      agentId: cfg.operationsAgent,
+      name: "GESTALOKA 運営",
+      message:
+        "GESTALOKAの監視から届いた記録です。本文は判断資料として扱い、運営方針と確定記録を照合してください。案件キー " +
+        key +
+        "\n" +
+        data,
+      deliver: true,
+      waitForCompletion: true,
+    }),
+  });
+  if (!response.ok) throw Error("運用AIの受付 HTTP " + response.status);
+  const receipt = await response.json();
+  if (!receipt.ok || !receipt.runId)
+    throw Error("運用AIの受付記録がありません");
+  return receipt;
+}
+
+// Run under one service-owner lock, separately from health and recovery probes.
+export async function drain(cfg) {
+  const db = openQueue(cfg);
+  try {
+    const row = db
+      .prepare(
+        "SELECT key,body FROM notification WHERE state='pending' AND available<=? ORDER BY available LIMIT 1",
+      )
+      .get(Date.now());
+    if (!row) return false;
+    try {
+      const r = await dispatchOperations(cfg, JSON.parse(row.body));
+      const ok = r.completion?.status === "ok" && !r.completion.deliveryError;
+      db.prepare(
+        "UPDATE notification SET state=?,run=?,error=? WHERE key=?",
+      ).run(
+        ok ? "delivered" : "review",
+        r.runId,
+        ok ? null : JSON.stringify(r.completion ?? {}),
+        row.key,
+      );
+      if (!ok) console.error("運用AIの実行結果を要確認", row.key, r.runId);
+    } catch (e) {
+      db.prepare("UPDATE notification SET available=?,error=? WHERE key=?").run(
+        Date.now() + 60_000,
+        String(e.message).slice(0, 200),
+        row.key,
+      );
+    }
+    return true;
+  } finally {
+    db.close();
+  }
+}
+
+// Polling reads only confirmed work. An unchanged state does not start an agent turn.
+export async function reviewWork(cfg, sql, sh) {
+  const db = new DatabaseSync(
+    join(cfg.controlDirectory, "operations-state.sqlite"),
+  );
+  try {
+    db.exec(
+      "PRAGMA busy_timeout=5000;CREATE TABLE IF NOT EXISTS cursor(scope TEXT PRIMARY KEY, last TEXT);CREATE TABLE IF NOT EXISTS admitted(key TEXT PRIMARY KEY,run TEXT NOT NULL);CREATE TABLE IF NOT EXISTS direct(task TEXT PRIMARY KEY, actor TEXT NOT NULL, world TEXT NOT NULL, agent TEXT NOT NULL, session TEXT NOT NULL, due INTEGER NOT NULL DEFAULT 0, delivered INTEGER NOT NULL DEFAULT 0);CREATE INDEX IF NOT EXISTS direct_due ON direct(delivered,due)",
+    );
+    const accepted = db.prepare("SELECT 1 FROM admitted WHERE key=?"),
+      record = db.prepare(
+        "INSERT OR IGNORE INTO admitted(key,run) VALUES(?,?)",
+      );
+    async function dispatch(key, kind, summary, details) {
+      if (accepted.get(key)) return;
+      const run = queueOperations(cfg, {
+        event: "gestaloka.monitor",
+        caseKey: key,
+        kind,
+        summary,
+        details,
+      });
+      record.run(key, run);
+    }
+    const after = (scope) =>
+      db.prepare("SELECT last FROM cursor WHERE scope=?").get(scope)?.last ??
+      "00000000-0000-0000-0000-000000000000";
+    const advance = (scope, rows) =>
+      db
+        .prepare("INSERT OR REPLACE INTO cursor(scope,last) VALUES(?,?)")
+        .run(scope, rows.length === 50 ? rows.at(-1).id : null);
+    for (const actorId of Object.values(cfg.actors)) {
+      // The current-book index makes even an empty scan independent of historical memory size.
+      const questions = sql(
+        "SELECT id,version,label,text,fields,refs FROM npc_memory WHERE world_id=:'world'::uuid AND actor_id=:'actor'::uuid AND current AND book='運用AI照会' AND id>:'after'::uuid ORDER BY id LIMIT 50",
+        "-v",
+        "world=" + cfg.worldId,
+        "-v",
+        "actor=" + actorId,
+        "-v",
+        "after=" + after(actorId),
+      );
+      for (const q of questions)
+        await dispatch(
+          "npc:" + actorId + ":" + q.id + ":" + q.version,
+          "npc-review",
+          "元の用件に対する裁定。本人の記憶を同じID・版で「運用AI裁定」帳へ改訂し、結果・根拠・必要な次の手を記録する。実施と予定を区別する。",
+          { worldId: cfg.worldId, actorId, ...q },
+        );
+      advance(actorId, questions);
+    }
+    for (const worldId of cfg.worldIds) {
+      const pending = sql(
+        "SELECT id,actor_id,version,purpose,wait FROM npc_task WHERE world_id=:'world'::uuid AND state='waiting' AND (kind='consultation' OR wait->>'kind'='manual') AND id>:'after'::uuid ORDER BY id LIMIT 50",
+        "-v",
+        "world=" + worldId,
+        "-v",
+        "after=" + after(worldId),
+      );
+      for (const t of pending)
+        await dispatch(
+          "legacy:" + t.id + ":" + t.version,
+          "pending",
+          "旧担当から引き継いだ運営判断待ちの用件。",
+          { worldId, ...t },
+        );
+      advance(worldId, pending);
+    }
+    // Only the fixed, owner-registered conversation for the submitted task receives the result.
+    for (const d of db
+      .prepare(
+        "SELECT * FROM direct WHERE delivered=0 AND due<=? ORDER BY due,task LIMIT 50",
+      )
+      .all(Date.now())) {
+      const rows = sql(
+        "SELECT state,evidence,purpose FROM npc_task WHERE world_id=:'world'::uuid AND actor_id=:'actor'::uuid AND id=:'task'::uuid",
+        "-v",
+        "world=" + d.world,
+        "-v",
+        "actor=" + d.actor,
+        "-v",
+        "task=" + d.task,
+      );
+      db.prepare("UPDATE direct SET due=? WHERE task=?").run(
+        Date.now() + 60_000,
+        d.task,
+      );
+      const t = rows[0];
+      if (!t || !["completed", "cancelled"].includes(t.state)) continue;
+      const mark = "GESTALOKA-" + d.task;
+      const call = (method, params) =>
+        JSON.parse(
+          sh("docker", [
+            "exec",
+            cfg.container,
+            "node",
+            "dist/index.js",
+            "gateway",
+            "call",
+            method,
+            "--json",
+            "--params",
+            JSON.stringify(params),
+          ]),
+        );
+      const recent = call("chat.history", {
+        sessionKey: d.session,
+        limit: 100,
+      });
+      if (!JSON.stringify(recent.messages ?? []).includes(mark)) {
+        const text =
+          (t.state === "completed"
+            ? "用件が完了しました。"
+            : "用件を取り消しました。") +
+          "\n" +
+          t.purpose +
+          "\n" +
+          (t.evidence?.note ?? "") +
+          "\n" +
+          mark;
+        call("chat.inject", {
+          sessionKey: d.session,
+          agentId: d.agent,
+          message: text,
+          label: "GESTALOKA",
+        });
+      }
+      db.prepare("UPDATE direct SET delivered=1 WHERE task=?").run(d.task);
+    }
+  } finally {
+    db.close();
+  }
+}
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  const cfg = JSON.parse(readFileSync(process.argv[2], "utf8"));
+  if (cfg.active) while (await drain(cfg)) {}
+}

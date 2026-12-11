@@ -1,0 +1,50 @@
+{
+  "id": "gestaloka",
+  "name": "GESTALOKA",
+  "description": "担当人物の判断と持ち主からの用件をGESTALOKAにつなぐ",
+  "categories": ["other"],
+  "activation": { "onStartup": true },
+  "contracts": {
+    "tools": [
+      "gestaloka_records",
+      "gestaloka_instruction",
+      "gestaloka_guidelines",
+      "gestaloka_operations",
+      "gestaloka_github",
+      "gestaloka_archive"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "worldId": { "type": "string" },
+      "actors": {
+        "type": "object",
+        "additionalProperties": { "type": "string" }
+      },
+      "operationsAgent": { "type": "string" },
+      "api": { "type": "string" },
+      "controlDirectory": { "type": "string" },
+      "operationsDirectory": { "type": "string" },
+      "worldIds": { "type": "array", "items": { "type": "string" } },
+      "github": {
+        "type": "object",
+        "required": ["owner", "repository", "project"],
+        "properties": {
+          "owner": { "type": "string" },
+          "repository": { "type": "string" },
+          "project": { "type": "integer" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "worldId",
+      "actors",
+      "operationsAgent",
+      "api",
+      "controlDirectory"
+    ]
+  }
+}

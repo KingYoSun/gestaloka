@@ -349,7 +349,7 @@ export class LlmClient {
     if (environment.LLM_NPC_ACTOR_ROUTING)
       this.#actorRouting = z
         .strictObject({
-          baseUrl: z.httpUrl(),
+          baseUrl: z.url({ protocol: /^https?$/ }),
           apiKey: z.string().min(1),
           models: z.record(z.string(), z.string().min(1)),
         })

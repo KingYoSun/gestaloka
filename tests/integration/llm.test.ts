@@ -1208,7 +1208,7 @@ const localContextResponse = () =>
 test("同一世界・人物の担当NPC判断だけを指定された接続先に送り、確定済みの応答を再利用する", async () => {
   const npc = { world_id: randomUUID(), actor_id: randomUUID() };
   const routed = {
-    baseUrl: "http://agent.test/v1",
+    baseUrl: "http://resident-gateway/v1",
     apiKey: "agent-test-key",
     models: { [`${npc.world_id}/${npc.actor_id}`]: "openclaw/resident" },
   };

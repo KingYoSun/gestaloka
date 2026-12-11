@@ -59,6 +59,9 @@ function sql(query, ...variables) {
 
 // ---- 通知 ----
 async function deliver(body) {
+  const operations = read("openclaw.json", null);
+  if (operations?.active)
+    return (await import("./openclaw.mjs")).queueOperations(operations, body);
   const { url } = read("config.json", {});
   const key = existsSync(DIR + "keys/webhook")
     ? readFileSync(DIR + "keys/webhook", "utf8").trim()
@@ -659,6 +662,12 @@ try {
   else if (mode === "play") await play();
   else if (mode === "hourly") await hourly();
   else throw new Error("mode must be critical, play or hourly");
+  const operations = read("openclaw.json", null);
+  if (!dry && operations?.active && mode !== "critical") {
+    const relay = await import("./openclaw.mjs");
+    if (mode === "play") await relay.reviewWork(operations, sql, sh);
+    if (mode === "hourly") await relay.reviewProject(operations);
+  }
 } catch (e) {
   log("ERROR", e.message);
   // 監視自体が続けて失敗するときも知らせる(同じ失敗は6時間に1回)。
