@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile, writeFile, rename } from "node:fs/promises";
 import { join } from "node:path";
-import { registerOperations } from "./operations.mjs";
+import { recordIndex, registerOperations } from "./operations.mjs";
 
 function uuid(key) {
   const h = createHash("sha256").update(key).digest("hex");
@@ -208,15 +208,22 @@ export default {
             name: "gestaloka_archive",
             label: "引き継ぎ記録",
             description:
-              "本人の移行時点の記録を検索する。運用AIは運営の先例・未処理一覧・補給手順を読める。現在の状態は管理MCPで照合する。ファイル名だけでも先頭から読める。",
+              "本人の移行時点の記録を検索する。運用AIは運営の先例・未処理一覧・補給手順を読める。現在の状態は管理MCPで照合する。検索結果は抜粋。必要な原文だけrowIdで読む。ファイルはafterで続きを読める。",
             parameters: schema({
               query: string,
               file: string,
+              rowId: {
+                type: "integer",
+                minimum: 1,
+                description: "検索結果から選んだ原文1件を読む",
+              },
               after: { type: "integer", minimum: 0 },
             }),
             async execute(_id, p) {
-              if (!p.file && !(p.query?.trim()?.length >= 3))
-                throw Error("ファイル名か3文字以上の検索語を指定してください");
+              if (!p.file && !p.rowId && !p.query?.trim())
+                throw Error(
+                  "ファイル名、検索語、または原文の行IDを指定してください",
+                );
               ctx.assertInvocationCurrent();
               const db = new DatabaseSync(
                 join(cfg.controlDirectory, "handover.sqlite"),
@@ -224,26 +231,46 @@ export default {
               );
               try {
                 const search = p.query?.trim();
-                const rows = search
-                  ? db
-                      .prepare(
-                        "SELECT rowid,file,part,text FROM archive WHERE archive MATCH ? AND agent=? AND (? IS NULL OR file=?) AND rowid>? ORDER BY rowid LIMIT 8",
-                      )
-                      .all(
-                        '"' + search.replaceAll('"', '""') + '"',
-                        ctx.agentId,
-                        p.file ?? null,
-                        p.file ?? null,
-                        p.after ?? 0,
-                      )
-                  : db
-                      .prepare(
-                        "SELECT rowid,file,part,text FROM archive WHERE agent=? AND file=? AND rowid>? ORDER BY rowid LIMIT 8",
-                      )
-                      .all(ctx.agentId, p.file, p.after ?? 0);
+                const paged = [
+                  ctx.agentId,
+                  p.file ?? null,
+                  p.file ?? null,
+                  p.after ?? 0,
+                ];
+                let rows;
+                if (p.rowId)
+                  rows = db
+                    .prepare(
+                      "SELECT rowid,file,part,text FROM archive WHERE agent=? AND rowid=?",
+                    )
+                    .all(ctx.agentId, p.rowId);
+                else if (search && search.length >= 3)
+                  rows = db
+                    .prepare(
+                      "SELECT rowid,file,part,snippet(archive,3,'','','…',56) AS excerpt FROM archive WHERE archive MATCH ? AND agent=? AND (? IS NULL OR file=?) AND rowid>? ORDER BY rowid LIMIT 9",
+                    )
+                    .all('"' + search.replaceAll('"', '""') + '"', ...paged);
+                else if (search)
+                  rows = db
+                    .prepare(
+                      "SELECT rowid,file,part,substr(text,max(1,instr(text,?)-30),100) AS excerpt FROM archive WHERE instr(text,?)>0 AND agent=? AND (? IS NULL OR file=?) AND rowid>? ORDER BY rowid LIMIT 9",
+                    )
+                    .all(search, search, ...paged);
+                else
+                  rows = db
+                    .prepare(
+                      "SELECT rowid,file,part,text FROM archive WHERE agent=? AND file=? AND rowid>? ORDER BY rowid LIMIT 2",
+                    )
+                    .all(ctx.agentId, p.file, p.after ?? 0);
+                const size = p.rowId || !search ? 1 : 8,
+                  items = rows.slice(0, size);
+                const details = {
+                  items,
+                  next: rows.length > size ? items.at(-1).rowid : null,
+                };
                 return {
-                  content: [{ type: "text", text: JSON.stringify(rows) }],
-                  details: { items: rows },
+                  content: [{ type: "text", text: JSON.stringify(details) }],
+                  details,
                 };
               } finally {
                 db.close();
@@ -262,6 +289,7 @@ export default {
           person,
           kind: { enum: ["ready", "waiting", "task", "memory", "guidelines"] },
           taskId: string,
+          memoryId: string,
           referenceId: string,
           label: string,
           after: string,
@@ -271,20 +299,32 @@ export default {
       async (scope, p) => {
         const base = { ...scope, requestId: randomUUID() };
         if (p.kind === "guidelines") return call("npcs.guidelines.read", base);
-        if (p.kind === "memory")
-          return call("npcs.memory.read", {
+        if (p.kind === "memory") {
+          const args = {
             ...base,
             query: {
+              id: p.memoryId,
               referenceId: p.referenceId,
               label: p.label,
               after: p.after,
             },
-          });
-        return call("npcs.tasks.list", {
+          };
+          return recordIndex(
+            "npcs.memory.read",
+            args,
+            await call("npcs.memory.read", args),
+          );
+        }
+        const args = {
           ...base,
           ...(p.kind === "task" ? { taskId: p.taskId } : { state: p.kind }),
           after: p.after,
-        });
+        };
+        return recordIndex(
+          "npcs.tasks.list",
+          args,
+          await call("npcs.tasks.list", args),
+        );
       },
     );
     register(
@@ -417,7 +457,7 @@ export default {
             agentId,
             systemPrompt:
               systemPrompt +
-              "\n不足・矛盾・新制度で運営裁定が要るときは、可能な操作と依頼者への途中回答を進め、記帳が可能な判断ならwork.rememberで「運用AI照会」帳に質問・判断材料・返答先・期限を記す。同じ案件は既存の照会を参照する。通常の仕事は自分で決める。運用AIの回答は「運用AI裁定」帳で参照できる。",
+              "\n不足・矛盾・新制度で運営裁定が要るときは、可能な操作と依頼者への途中回答を進め、記帳が可能な判断なら実際に照会する操作に添えたwork.remember（source=action）で「運用AI照会」帳に質問・判断材料・返答先・期限を記す。同じ案件は既存の照会を参照する。通常の仕事は自分で決める。運用AIの回答は「運用AI裁定」帳で参照できる。",
             messages,
             purpose: "gestaloka.npc",
             maxTokens: body.max_tokens,
@@ -452,6 +492,7 @@ export default {
             usage: {
               prompt_tokens: prompt,
               completion_tokens: u.outputTokens,
+              prompt_tokens_details: { cached_tokens: u.cacheReadTokens ?? 0 },
               total_tokens: prompt + u.outputTokens,
             },
           });
