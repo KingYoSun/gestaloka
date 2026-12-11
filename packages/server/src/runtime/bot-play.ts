@@ -9130,10 +9130,10 @@ export class BotPlay {
   async scenePlace(world: string, actor: string) {
     return this.#here(this.store.context((await this.world(world)).id), actor);
   }
-  // 観戦では、進行中のシーンの同席者を観戦対象の視点で見せる。
+  // 観戦では、進行中のシーンの同席者と手番を観戦対象の視点で見せる。
   async sceneProfiles(world: string, actor: string) {
     const session = await this.current(world, actor);
-    if (!session) return [];
+    if (!session) return { turnActorId: null, characters: [] };
     const characters = await this.#characters(session, this.pool);
     const context = this.store.context((await this.world(world)).id);
     const { own, people } = await this.#profiles(
@@ -9146,11 +9146,19 @@ export class BotPlay {
     );
     await context.validate();
     const profiles = new Map([own, ...people].map((p) => [p.actorId, p]));
-    return characters.map((character) => ({
-      ...character,
-      profile: profiles.get(character.actorId)?.profile ?? [],
-      states: profiles.get(character.actorId)?.states ?? [],
-    }));
+    return {
+      turnActorId: session.data.parked
+        ? null
+        : (turnOwner(session.data, actor) ?? null),
+      ...(session.data.turnStartedAt && {
+        turnStartedAt: session.data.turnStartedAt,
+      }),
+      characters: characters.map((character) => ({
+        ...character,
+        profile: profiles.get(character.actorId)?.profile ?? [],
+        states: profiles.get(character.actorId)?.states ?? [],
+      })),
+    };
   }
   async #profiles(
     world: string,
