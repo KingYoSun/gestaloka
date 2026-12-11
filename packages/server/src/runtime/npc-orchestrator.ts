@@ -1253,12 +1253,34 @@ export class NpcOrchestrator {
             conflict("本人の未完了の先行用件を指定してください");
         }
       }
-      if (command.parentId) await this.#task(db, scope, command.parentId);
-      await this.#create(db, scope, taskId, {
-        ...command,
-        kind: "instruction",
-        wait,
-      });
+      if (command.action === "restore" && command.existing) {
+        const old = await this.#task(
+          db,
+          scope,
+          command.existing.taskId,
+          command.existing.expectedVersion,
+        );
+        if (
+          (old.state !== "ready" && old.state !== "waiting") ||
+          old.purpose !== command.purpose ||
+          old.counterpart_id !== (command.counterpartId ?? null) ||
+          (command.wait.kind === "task" && old.id === command.wait.id)
+        )
+          conflict("元の用件と相手・現在版を照合してください");
+        taskId = old.id;
+        await this.#progress(db, old, wait ? "waiting" : "ready", wait, {
+          kind: "handover",
+          requestId: request,
+          note: command.terms ?? command.completion,
+        });
+      } else {
+        if (command.parentId) await this.#task(db, scope, command.parentId);
+        await this.#create(db, scope, taskId, {
+          ...command,
+          kind: "instruction",
+          wait,
+        });
+      }
     } else {
       const task = await this.#task(
         db,

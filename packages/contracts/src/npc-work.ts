@@ -61,6 +61,9 @@ export const NpcTaskCommand = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("restore"),
     ...taskContents,
+    existing: z
+      .strictObject({ taskId: id, expectedVersion: version })
+      .optional(),
     wait: z.strictObject({
       kind: z.enum(["visit", "reply", "receipt", "task"]),
       id,

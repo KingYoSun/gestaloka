@@ -35275,6 +35275,28 @@ test("移行元の担当と相手を照合して待機を復元し、本人に�
   const old = (
     await db.query("SELECT version FROM npc_task WHERE id=$1", [receipt])
   ).rows[0];
+  const priorVisit = (
+    await db.query("SELECT version FROM npc_task WHERE id=$1", [visit])
+  ).rows[0];
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.tasks.put",
+      ...scope,
+      reason: "既存用件に元の条件を戻す",
+      command: {
+        action: "restore",
+        purpose: "結果を伝える",
+        completion: "依頼者へ報告する",
+        counterpartId: peer,
+        existing: { taskId: visit, expectedVersion: priorVisit.version },
+        wait: { kind: "task", id: receipt },
+      },
+    },
+    { players: access.players },
+  );
+  expect(await state(visit)).toBe("waiting");
   const reconcile = randomUUID();
   await auth.operations.execute(
     f.admin.id,
@@ -35295,6 +35317,7 @@ test("移行元の担当と相手を照合して待機を復元し、本人に�
     { players: access.players },
   );
   expect(await state(receipt)).toBe("completed");
+  expect(await state(visit)).toBe("ready");
   expect(
     (
       await db.query(

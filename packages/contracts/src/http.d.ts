@@ -11652,6 +11652,11 @@ export interface paths {
                                     /** Format: uuid */
                                     id: string;
                                 };
+                                existing?: {
+                                    /** Format: uuid */
+                                    taskId: string;
+                                    expectedVersion: number;
+                                };
                             } | {
                                 /** @enum {string} */
                                 action: "progress";

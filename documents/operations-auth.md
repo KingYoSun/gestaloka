@@ -279,3 +279,5 @@ Webhookへは異常／回復、指標名・値・閾値、設定版、現実の�
 担当をサーバーに切り替える前に `npcs.tasks.put` の `command.action=restore` を使える。目的と完了条件に加え、`wait.kind` と `wait.id` で来訪（`visit`）、返信（`reply`）、未決の受領申請（`receipt`）、本人の先行用件（`task`）を指定する。来訪・返信のIDは `counterpartId` に一致させる。受領は申請IDと受領相手、先行用件は用件IDを照合する。[NPCの起床と再開条件](npc-operation-flow.md)を参照。
 
 外部担当の台帳で既に終了した用件は、同じ操作の `command.action=reconcile` に元タスクID、現在版、終了状態、経過、照合した原記録（`source`）を指定する。本番の用件と実行記録に決着の根拠を残す。過去の完了・取消を再通知しない。新たに決まった完了・取消は通常の `progress` を使う。
+
+元から本番にある用件の待機を復元する場合は、`restore` に `existing.taskId` と `existing.expectedVersion` を添える。本人・用件の目的・相手・現在版を照合して、元の用件IDのまま再開条件を戻す。
