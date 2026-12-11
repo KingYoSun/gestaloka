@@ -3,6 +3,7 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile, writeFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { recordIndex, registerOperations } from "./operations.mjs";
+import { complete } from "./completion.mjs";
 
 function uuid(key) {
   const h = createHash("sha256").update(key).digest("hex");
@@ -453,7 +454,7 @@ export default {
           .map((m) => m.content)
           .join("\n");
         try {
-          const result = await api.runtime.llm.complete({
+          const result = await complete(api, {
             agentId,
             systemPrompt:
               systemPrompt +
