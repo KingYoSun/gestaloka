@@ -28,8 +28,20 @@ WITH m AS (
  AND step.id=nullif(q.source->>'requestId','')::uuid
  LEFT JOIN npc_task_step first_step ON first_step.world_id=m.world_id AND first_step.actor_id=m.actor_id
  AND first_step.id=nullif(first.source->>'requestId','')::uuid
+ -- A citation in the inquiry is only a pointer. Confirm the actual record and
+ -- entry in the SAME scene, visible to the NPC before it submitted the inquiry.
+ LEFT JOIN LATERAL (
+   SELECT parts[1]||'.'||parts[2] AS ref FROM
+   (SELECT parts,count(*) over () AS total FROM regexp_matches(q.text,
+     '発言[[:space:]]*([1-9][0-9]{0,17})[.]([1-9][0-9]{0,5})(?![0-9.])','g') AS parts GROUP BY parts) mentions
+   JOIN bot_chat cited ON cited.id=parts[1]::bigint AND cited.recorded_at<=q.at
+     AND starts_with(step.turn, '['||to_json(cited.session_id::text)::text||',')
+   WHERE total=1 AND cited.payload->'entries'->(parts[2]::int-1)->>'input' IS NOT NULL
+   AND EXISTS (SELECT FROM bot_record seen JOIN bot_scene origin ON origin.id=seen.scene_id
+     WHERE seen.chat_id=cited.id AND seen.actor_id=m.actor_id AND origin.world_id=m.world_id)
+ ) citation ON true
  CROSS JOIN LATERAL (SELECT coalesce(m.source->>'confirmedChat',q.source->>'confirmedChat',first.source->>'confirmedChat',
- first.source->>'recordId',q.source->>'recordId') AS chat,coalesce(first_step.outcome->>'taskRef',step.outcome->>'taskRef') AS task_ref) ref
+ first.source->>'recordId',q.source->>'recordId') AS chat,coalesce(first_step.outcome->>'taskRef',step.outcome->>'taskRef',citation.ref) AS task_ref) ref
 )
 SELECT jsonb_build_object('worldId',s.world_id,'caseId',s.id,'version',s.version,'book',s.book,'label',s.label,
  'caseExcerpt',left(s.text,700),'graph',w.world_id,'actorId',s.actor_id,
