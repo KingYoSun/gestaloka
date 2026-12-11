@@ -287,6 +287,8 @@ const retryableRefusals = [
   "NPC_TURN_FAILED",
   "EXECUTION_LIMIT",
   "WORLD_CHANGED",
+  // 断られたのは用件の相手の名前で、操作の内容ではない。別の名前なら同じ操作で通る。
+  "NPC_PERSON_UNKNOWN",
 ];
 const sameInput = (input: Record<string, unknown>, offer?: object) =>
   canonical([{ ...input, requestId: undefined }, offer]);

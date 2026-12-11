@@ -57,6 +57,11 @@ export const NpcTaskChoice = z.discriminatedUnion("action", [
     action: z.literal("create"),
     kind: z.enum(["work", "procurement"]),
     ...taskContents,
+    counterpartName: text
+      .optional()
+      .describe(
+        "用件の相手のIDが分からないときの、その人物の名前。プレイヤーの人物と担当NPCから、同じ名前の1人か、名前を含む1人に結ぶ。1人に決まらなければ用件は作られない。",
+      ),
   }),
   progress,
 ]);
