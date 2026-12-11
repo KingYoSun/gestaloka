@@ -1054,7 +1054,7 @@ ${orderStatus(row)}`,
     if (growth && peers.length)
       add(
         "start_growth",
-        "教える、鍛える、手当てを続ける、習慣を重ねるなど、何度も行動を重ねてから身に付く技能や変わっていく状態を、後から成立する予約として記録する。口で引き受けるだけでは何も残らず、相手の技能も状態も変わらない。同席者を対象にすると、相手が承認したときに予約になる。予約できるかは判定で決まる。予約ができたら、continue_growthで行動を重ねる。",
+        "教える、鍛える、手当てを続ける、習慣を重ねるなど、何度も行動を重ねてから身に付く技能や変わっていく状態を、後から成立する予約として記録する。口で引き受けるだけでは何も残らず、相手の技能も状態も変わらない。同席者を対象にすると、相手が承認したときに予約になる。予約できるかは判定で決まり、成立までに重ねる行動と回数、段取りはGMが決める。予約ができたら、continue_growthで行動を重ねる。",
         z.object({
           targetId: z
             .enum([growth.actorId, ...peers])
@@ -1064,47 +1064,38 @@ ${orderStatus(row)}`,
             .describe("身に付くのが技能ならskill、状態ならstate"),
           text: message.describe("何をどう重ねていくか。結果は書かない。"),
           result: message.describe(
-            "成立したときに身に付く技能、または残る状態の文",
+            "育った先で身に付く技能、または残る状態の文",
           ),
-          actionLabel: message.describe(
-            "重ねる行動の呼び名（例：素振り、看病、写本）",
-          ),
-          count: z.int().min(1).max(20).describe("成立までに重ねる回数"),
         }),
-        ({ targetId, kind, text, result, actionLabel, count }) => {
-          const requirements = [
-            { label: actionLabel, count, by: "action" as const },
-          ];
-          return {
-            action: apply(
-              kind === "skill"
-                ? {
-                    type: "generate",
-                    requirements,
-                    plans: [
-                      {
-                        text,
-                        materials: [],
-                        operation: {
-                          type: "learn",
-                          person: targetId,
-                          text: result,
-                          basis: actionLabel,
-                        },
+        ({ targetId, kind, text, result }) => ({
+          action: apply(
+            kind === "skill"
+              ? {
+                  type: "generate",
+                  growth: true,
+                  plans: [
+                    {
+                      text,
+                      materials: [],
+                      operation: {
+                        type: "learn",
+                        person: targetId,
+                        text: result,
+                        basis: text,
                       },
-                    ],
-                  }
-                : {
-                    type: "state",
-                    targetId,
-                    text,
-                    description: result,
-                    requirements,
-                  },
-            ),
-            endOnSuccess: false,
-          };
-        },
+                    },
+                  ],
+                }
+              : {
+                  type: "state",
+                  targetId,
+                  text,
+                  description: result,
+                  growth: true,
+                },
+          ),
+          endOnSuccess: false,
+        }),
       );
     if (growth?.open.length)
       add(

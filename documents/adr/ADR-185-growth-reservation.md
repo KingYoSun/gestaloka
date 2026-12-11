@@ -1,6 +1,6 @@
 # ADR-185 成長予約：あいまいな申請から多段の状態予約を作り、対象への行動で進める
 
-状態は採用。[#1181](https://github.com/KingYoSun/gestaloka/issues/1181) の設計。[ADR-144](ADR-144-reserved-commits.md) の予約した確定を土台にする。2026年12月10日のユーザー判断を記録する。
+状態は採用。[#1181](https://github.com/KingYoSun/gestaloka/issues/1181) の設計。対象・成果・進め方の範囲、1つの対象に立てられる件数、行動の数え方、取り下げは、[ADR-190](ADR-190-staged-reservations.md) で広げた。[ADR-144](ADR-144-reserved-commits.md) の予約した確定を土台にする。2026年12月10日のユーザー判断を記録する。
 
 ## 問題
 

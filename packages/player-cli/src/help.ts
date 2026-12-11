@@ -64,6 +64,7 @@ export const playerOptions = {
   pickup: { type: "string" },
   application: { type: "string" },
   contribution: { type: "string" },
+  reservation: { type: "string" },
   "deferred-until": { type: "string" },
   offer: { type: "string" },
   join: { type: "boolean" },
@@ -213,8 +214,8 @@ const commands = {
     "本人が出した・受け取った未決の申請と、公開中の交換条件を読む。手番と通常枠を使わない。",
   ],
   withdraw: [
-    "--application <申請IDまたは交換ID> | --contribution <取り置きID>",
-    "本人が出した未決の申請または公開中の交換条件を取り下げる。--contribution は provide で取り置いた本人の品を取り下げ、品は通常どおり使えるようになる。",
+    "--application <申請IDまたは交換ID> | --contribution <取り置きID> | --reservation <予約ID>",
+    "本人が出した未決の申請または公開中の交換条件を取り下げる。--contribution は provide で取り置いた本人の品を取り下げ、品は通常どおり使えるようになる。--reservation は、本人が立てた予約か本人を対象にした予約（search --kind self の pendingStates の reservationId）を取り下げる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る。",
   ],
   exchange: [
     "--offer <交換ID> --payment <物品ID>",

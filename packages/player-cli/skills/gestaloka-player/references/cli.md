@@ -296,10 +296,10 @@ gestaloka applications
 
 ## withdraw
 
-本人が出した未決の申請または公開中の交換条件を取り下げる。--contribution は provide で取り置いた本人の品を取り下げ、品は通常どおり使えるようになる。
+本人が出した未決の申請または公開中の交換条件を取り下げる。--contribution は provide で取り置いた本人の品を取り下げ、品は通常どおり使えるようになる。--reservation は、本人が立てた予約か本人を対象にした予約（search --kind self の pendingStates の reservationId）を取り下げる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る。
 
 ```text
-gestaloka withdraw --application <申請IDまたは交換ID> | --contribution <取り置きID>
+gestaloka withdraw --application <申請IDまたは交換ID> | --contribution <取り置きID> | --reservation <予約ID>
 ```
 
 ## exchange
