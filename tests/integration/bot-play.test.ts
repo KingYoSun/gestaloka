@@ -45777,6 +45777,29 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
   expect(await balance()).toBe(before - 1);
   expect((await self()).belongings.items.map(({ id }) => id)).toContain(water);
 
+  // 保管先に登録した現在地を onSelf なしで消費しても、登録を終えずに断る（#1216）。
+  await f.apply([
+    { type: "grant", person: actor, storage: f.place, basis: "住まい" },
+  ]);
+  await expect(
+    f.send(0, {
+      command: "apply",
+      expectedSp: 0,
+      dependencies: [],
+      action: {
+        type: "direct",
+        text: "流しの水を飲む",
+        operations: [{ type: "consume", id: f.place }],
+      },
+    }),
+  ).rejects.toMatchObject({
+    code: "BELONGING_NOT_RECORDED",
+    message: expect.stringContaining("onSelf: true"),
+  });
+  expect(
+    await ctx().relations(f.place, "has", "in", Number.MAX_SAFE_INTEGER),
+  ).toContainEqual(expect.objectContaining({ role: "use", source: actor }));
+
   // SPの残りが0でも取り分けられる。出目が要ると決まった案は、振らずに断る。
   await isolated.databases.postgres.query(
     "UPDATE world_construction SET daily_sp_limit=1 WHERE id=$1",
