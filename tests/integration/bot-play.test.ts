@@ -39537,7 +39537,7 @@ test("メモと一緒に記帳した再開の時刻・完了・取り消しを�
   ).toMatchObject({ state: "waiting", wait: { kind: "receipt" } });
 });
 
-test("1241 担当NPCは名前で指した人物を相手に子の用件を作り、その用件の手番でその人物に伝える", async () => {
+test("1241/1250 担当NPCは名前で指した人物を相手と報告先にして子の用件を作り、その用件の手番でその人物に伝える", async () => {
   const f = await serverNpcScene(false, 3);
   const db = isolated.databases.postgres;
   const third = f.actors[2]!;
@@ -39577,7 +39577,7 @@ test("1241 担当NPCは名前で指した人物を相手に子の用件を作り
     )
   ).rows[0]!;
   vi.spyOn(console, "error").mockImplementation(() => {});
-  const child = (counterpartName: string) =>
+  const child = (counterpartName?: string) =>
     f.calls.mockImplementationOnce(async (id, _role, messages) => {
       const { selected } = JSON.parse(String(messages[1]!.content)).tasks;
       expect(selected.id).toBe(parent);
@@ -39590,12 +39590,14 @@ test("1241 担当NPCは名前で指した人物を相手に子の用件を作り
             purpose: "人物2に鍋の値段を聞く",
             completion: "値段を聞く",
             parentId: parent,
-            counterpartName,
+            proof: { kind: "report" },
+            ...(counterpartName && { counterpartName }),
           },
         },
       });
     });
-  // 「人物」は人物0と人物2のどちらとも決まらない。「物2」は人物2だけが含む。
+  // 報告先を名前で指さなければ作らない。「人物」は人物0と人物2のどちらとも決まらない。「物2」は人物2だけが含む。
+  child();
   child("人物");
   child("物2");
   f.calls.mockImplementation(async (id, _role, messages) => {
@@ -39627,19 +39629,29 @@ test("1241 担当NPCは名前で指した人物を相手に子の用件を作り
   expect(
     (
       await db.query(
-        "SELECT outcome->>'reason' AS reason FROM npc_task_step WHERE world_id=$1 AND actor_id=$2 AND outcome->>'code'='NPC_PERSON_UNKNOWN'",
+        "SELECT outcome->>'reason' AS reason FROM npc_task_step WHERE world_id=$1 AND actor_id=$2 AND outcome->>'code'='NPC_PERSON_UNKNOWN' ORDER BY at",
         [f.world, f.npc],
       )
     ).rows,
-  ).toEqual([{ reason: expect.stringContaining("「人物」") }]);
+  ).toEqual([
+    { reason: expect.stringContaining("counterpartName") },
+    { reason: expect.stringContaining("「人物」") },
+  ]);
   expect(
     (
       await db.query(
-        "SELECT counterpart_id,state,wait->>'kind' AS wait FROM npc_task WHERE parent_id=$1",
+        "SELECT counterpart_id,proof,state,wait->>'kind' AS wait FROM npc_task WHERE parent_id=$1",
         [parent],
       )
     ).rows,
-  ).toEqual([{ counterpart_id: third, state: "waiting", wait: "receipt" }]);
+  ).toEqual([
+    {
+      counterpart_id: third,
+      proof: { kind: "report", toId: third },
+      state: "waiting",
+      wait: "receipt",
+    },
+  ]);
   expect(
     (
       await db.query(
@@ -40675,8 +40687,8 @@ test("NPCのタスクを引き継ぎ、単独で仕入れ・製作して受領�
         kind: "work",
         purpose: "灯具を直す",
         completion: "本人に引き渡す",
-        counterpartId: f.peer,
-        proof: { kind: "item", toId: f.peer, label: "灯具" },
+        counterpartName: "人物0",
+        proof: { kind: "item", label: "灯具" },
       },
     },
   );
@@ -40715,7 +40727,6 @@ test("NPCのタスクを引き継ぎ、単独で仕入れ・製作して受領�
         kind: "procurement",
         purpose: "鉄板を調達する",
         completion: "鉄板を手に取る",
-        proof: { kind: "item", toId: f.npc, label: "鉄板" },
         parentId: order.id,
       },
     },
@@ -45807,8 +45818,8 @@ test.each([
               kind: "work",
               purpose: "写本の次頁も検品する",
               completion: "見本と比べて報告する",
-              counterpartId: peer,
-              proof: { kind: "report", toId: peer },
+              counterpartName: "人物1",
+              proof: { kind: "report" },
             },
           },
         }),

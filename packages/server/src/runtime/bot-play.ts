@@ -3720,12 +3720,18 @@ export class BotPlay {
     choice: NpcChoice,
   ) {
     npcWorkerTiming.getStore()?.mark("saveChoice");
-    // 名前で指した用件の相手は、保存の前にIDへ結ぶ。決まらなければ、記帳した上で規則の拒否として選び直させる。
+    // 名前で指した用件の相手を、保存の前にIDへ結び、報告先・渡す先にもする（ADR-195）。
+    // 決まらなければ、記帳した上で規則の拒否として選び直させる。
     const task = choice.orchestration!.updates?.task;
-    const name = task?.action === "create" ? task.counterpartName : undefined;
-    if (task?.action === "create" && name) {
-      delete task.counterpartName;
-      task.counterpartId ??= await this.#namedPerson(npc, name);
+    const create = task?.action === "create" ? task : undefined;
+    const name = create?.counterpartName;
+    const person = name && (await this.#namedPerson(npc, name));
+    if (create) {
+      delete create.counterpartName;
+      Object.assign(create, {
+        counterpartId: person,
+        proof: create.proof && { ...create.proof, toId: person },
+      });
     }
     await this.npcWork.prepare(
       choice.orchestration!,
@@ -3733,10 +3739,12 @@ export class BotPlay {
       command,
       choice,
     );
-    if (task?.action === "create" && name && !task.counterpartId)
+    if ((name || create?.proof) && !person)
       reject(
         "NPC_PERSON_UNKNOWN",
-        `「${name}」という名前の人物を、プレイヤーの人物と担当NPCから1人に決められず、用件を作れませんでした。誰のことかを依頼した人に確かめてください`,
+        name
+          ? `「${name}」という名前の人物を、プレイヤーの人物と担当NPCから1人に決められず、用件を作れませんでした。誰のことかを依頼した人に確かめてください`
+          : "報告や品を受け取る用件の相手を、counterpartNameに名前で書いてください",
       );
     return this.#deliverNpc(npc, command, choice);
   }
@@ -5255,7 +5263,7 @@ export class BotPlay {
                       ? "報告する用件です。調査を終えたら、分かったこととその根拠をtellで報告先に伝え、work.taskをcompletedにします。"
                       : undefined
                     : !status.receiving && !errand
-                      ? "本人の目的と現在の依頼を踏まえ、今できることは操作で進め、難しければ必要な条件を相手に伝える。指された用件が複数なら、それぞれの現在の状態と、必要な条件を伝える。着手、到着待ち、現物の受領を区別する。未登録の後日通知は約束せず、今の結果と次に必要な条件を伝える。操作と注文の紐づけはサーバーが行う。調査を引き受けた発言には、最上位のwork.taskにaction:create、kind:work、purpose（調査すること）、completion（結果を本人に伝えること）、counterpartIdとproof:{kind:report,toId:報告先のID}を添える。受諾時はwaitを省き、次の作業手番で着手する。その場で答えた質問や未受諾の相談には作らない。同じ用件は進捗を記す。" +
+                      ? "本人の目的と現在の依頼を踏まえ、今できることは操作で進め、難しければ必要な条件を相手に伝える。指された用件が複数なら、それぞれの現在の状態と、必要な条件を伝える。着手、到着待ち、現物の受領を区別する。未登録の後日通知は約束せず、今の結果と次に必要な条件を伝える。操作と注文の紐づけはサーバーが行う。調査を引き受けた発言には、最上位のwork.taskにaction:create、kind:work、purpose（調査すること）、completion（結果を本人に伝えること）、counterpartName（報告する相手の名前）とproof:{kind:report}を添える。受諾時はwaitを省き、次の作業手番で着手する。その場で答えた質問や未受諾の相談には作らない。同じ用件は進捗を記す。" +
                         (selected?.proof?.kind === "report" &&
                         peers.includes(selected.proof.toId)
                           ? '報告先が同席しています。privateMemoryやtasks.selected.evidence.noteに調査結果があれば、その見立てと根拠を使えます。結果を伝える発言と同じ応答に "work":{"task":{"action":"progress","taskId":"用件ID","expectedVersion":1,"note":"伝えた結果","state":"completed"}} を添え、選んだ用件のIDと版を使います。'
