@@ -329,6 +329,11 @@ function primaryDiceModel(env: NodeJS.ProcessEnv, role: string) {
 export const npcWait = new AsyncLocalStorage<number>();
 export class LlmClient {
   readonly #baseEnvironment: NodeJS.ProcessEnv;
+  readonly #actorRouting?: {
+    baseUrl: string;
+    apiKey: string;
+    models: Record<string, string>;
+  };
   readonly #vertexMuse: ReturnType<typeof vertexMuse>;
   readonly #npcOpenRouterVertexOnly: boolean;
   #configuration: ModelSettings | undefined;
@@ -341,6 +346,14 @@ export class LlmClient {
     managed = false,
   ) {
     this.#baseEnvironment = { ...environment };
+    if (environment.LLM_NPC_ACTOR_ROUTING)
+      this.#actorRouting = z
+        .strictObject({
+          baseUrl: z.url({ protocol: /^https?$/ }),
+          apiKey: z.string().min(1),
+          models: z.record(z.string(), z.string().min(1)),
+        })
+        .parse(JSON.parse(environment.LLM_NPC_ACTOR_ROUTING));
     this.#npcOpenRouterVertexOnly =
       z
         .enum(["true", "false"])
@@ -774,6 +787,7 @@ export class LlmClient {
     // 出力上限で途中まで書いた応答を、形式の誤りとして出し直す。
     // 指定しない呼び出し元は、未完了の応答を受け取って自分で保留する。
     retryCutOff = false,
+    npc?: { world_id: string; actor_id: string },
   ): Promise<SavedCompletion> {
     if (this.#configuration && configurationScope.getStore() === undefined)
       return this.run(id, () =>
@@ -786,6 +800,7 @@ export class LlmClient {
           formatAttempts,
           validate,
           retryCutOff,
+          npc,
         ),
       );
     let diceAssembly: DiceAssembly | undefined;
@@ -873,7 +888,22 @@ export class LlmClient {
     // 担当NPCの判断と出現個体の受領判断は、専用モデルがあればそれを先に使う。
     // 出現個体の行動選択（world-instant-npc）は下位モデルのままにする。
     // 専用モデルは、接続先があればローカルのサーバー、なければモデル名から決まるAPIへ送る。
-    const env = this.#baseEnvironment;
+    const routing = this.#actorRouting;
+    const actorModel =
+      role === "world-server-npc" &&
+      npc &&
+      routing?.models[`${npc.world_id}/${npc.actor_id}`];
+    const env =
+      actorModel && routing
+        ? {
+            ...this.#baseEnvironment,
+            LLM_NPC_PRIMARY_MODEL: "",
+            LLM_NPC_FALLBACK_MODEL: "",
+            LLM_NPC_BASE_URL: routing.baseUrl,
+            LLM_NPC_API_KEY: routing.apiKey,
+            LLM_NPC_MODEL: actorModel,
+          }
+        : this.#baseEnvironment;
     const npcPrimary =
       (role === "world-server-npc" && env.LLM_NPC_PRIMARY_MODEL) || undefined;
     const npcModel =
@@ -897,7 +927,9 @@ export class LlmClient {
       : npcModel
         ? env.LLM_NPC_FALLBACK_MODEL
         : undefined;
-    const fallbacks = configurationScope.getStore()?.configuration.fallbacks;
+    const fallbacks = actorModel
+      ? undefined
+      : configurationScope.getStore()?.configuration.fallbacks;
     const configured = dicePrimary
       ? fallbacks?.diceFallbacks
       : npcModel
@@ -983,6 +1015,7 @@ export class LlmClient {
                       canFailOver,
                       skipForWait: !!configured && waiting && routeIndex === 0,
                     },
+                    env,
                   );
             break;
           } catch (error) {
@@ -1088,6 +1121,7 @@ export class LlmClient {
       canFailOver = false,
       skipForWait = false,
     }: ModelRoute & { canFailOver?: boolean; skipForWait?: boolean } = {},
+    env = this.#baseEnvironment,
   ): Promise<SavedCompletion> {
     z.uuid().parse(id);
     const cachedInput = await this.ledger.savedInput(id);
@@ -1115,7 +1149,6 @@ export class LlmClient {
         throw new Error("同じ呼出しIDに異なる要求を使用できません");
       return (await this.ledger.reserve(id, cachedInput!.hash, 0, previous))!;
     }
-    const env = this.#baseEnvironment;
     const vertex =
       role === "world-server-npc" && !localNpc && modelOverride === museEmber
         ? this.#vertexMuse

@@ -363,7 +363,7 @@ import {
 import { defineSchema } from "../schema.js";
 
 // HTTP retries can reach another WorldAccess object before the first response is saved.
-const promotionCalls = new WeakMap<
+const pendingNpcCalls = new WeakMap<
   WorldConstruction,
   Map<string, ReturnType<WorldConstruction["agent"]["model"]["complete"]>>
 >();
@@ -2986,6 +2986,14 @@ export class BotPlay {
         row.offerId,
         `同じ場所にいる${name}（${actor}）から${input.join ? "合流の申し出" : "伝言"}が届きました。「${input.text}」${input.join ? `応じるなら contact --target ${actor} で${name}のセッションへ移ります。応じない場合は何もしなくてかまいません。` : ""}返事は friend message --target ${actor} で送れます。`,
       );
+      await NpcOrchestrator.event(
+        db,
+        world,
+        "reply",
+        actor,
+        { requestId: input.requestId },
+        [input.targetId],
+      );
     } else {
       const params = [
         world,
@@ -3529,7 +3537,9 @@ export class BotPlay {
         requestId,
         async () => {
           const reply = await this.#ask(
-            derivedId(requestId + ":choice"),
+            derivedId(
+              `npc-receive-choice:${claim.assignment_id}:${deferred.id}:${claim.guidelines_version}`,
+            ),
             "world-server-npc",
             [
               {
@@ -3556,6 +3566,7 @@ export class BotPlay {
             ],
             "default",
             read,
+            claim,
           );
           try {
             await this.#submitNpc(
@@ -4943,6 +4954,7 @@ export class BotPlay {
               const look = recall.safeParse(parseOutput(raw));
               return look.success ? look.data : readChoice(raw);
             },
+            claim,
           );
           const look = recall.safeParse(parseOutput(completion.content));
           let chosen = readChoice(
@@ -4970,6 +4982,7 @@ export class BotPlay {
                     ],
                     "default",
                     readChoice,
+                    claim,
                   )
                 ).content
               : completion.content,
@@ -5007,6 +5020,7 @@ export class BotPlay {
                   ],
                   "default",
                   readChoice,
+                  claim,
                 )
               ).content,
             );
@@ -8296,6 +8310,15 @@ export class BotPlay {
         );
     }
     delete session.data.receiving;
+    if (memo && outcome === "accepted")
+      await NpcOrchestrator.event(
+        db,
+        session.world_id,
+        "reply",
+        r.sender,
+        { requestId: r.id },
+        r.recipients,
+      );
     await NpcOrchestrator.event(
       db,
       session.world_id,
@@ -14674,6 +14697,7 @@ ${input.text}`
     messages: import("../llm/client.js").ChatMessage[],
     target: "default" | "resolution",
     validate: (raw: string) => unknown,
+    npc?: NpcScope,
   ) {
     // 手番の途中で同席者や履歴が変わると、同じ手番の再試行でも入力が変わる。
     // 入力ごとに別の呼び出しとして扱い、同じ入力の再送だけを同じ呼び出しにする。
@@ -14687,13 +14711,14 @@ ${input.text}`
         0,
         validate,
         true,
+        npc,
       );
-    if (role !== "world-npc-profile" && role !== "world-npc-promotion")
+    if (!npc && role !== "world-npc-profile" && role !== "world-npc-promotion")
       return complete();
-    let calls = promotionCalls.get(this.construction);
+    let calls = pendingNpcCalls.get(this.construction);
     if (!calls) {
       calls = new Map();
-      promotionCalls.set(this.construction, calls);
+      pendingNpcCalls.set(this.construction, calls);
     }
     const key =
       id + ":" + createHash("sha256").update(canonical(messages)).digest("hex");
@@ -23970,6 +23995,15 @@ ${input.text}`
                 listeners,
               );
               if (animals.length) result.appearances = animals;
+              if (listeners.length)
+                await NpcOrchestrator.event(
+                  db,
+                  world,
+                  "reply",
+                  actor,
+                  { requestId: input.requestId },
+                  listeners,
+                );
               d.entries.push({
                 actorId: actor,
                 requestId: input.requestId,

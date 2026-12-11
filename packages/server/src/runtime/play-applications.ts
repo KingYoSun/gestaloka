@@ -545,6 +545,20 @@ export class PlayApplications {
       { outcome: result.state, items: result.items },
       [row.sender, ...row.recipients],
     );
+    if (
+      result.state === "accepted" &&
+      row.share?.changes.nodes.some(
+        (n) => n.kind === "script" && n.type === "memo",
+      )
+    )
+      await NpcOrchestrator.event(
+        db,
+        row.world_id,
+        "reply",
+        row.sender,
+        { requestId: row.id },
+        row.recipients,
+      );
     return outcome;
   }
 

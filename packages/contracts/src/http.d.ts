@@ -11635,6 +11635,40 @@ export interface paths {
                                 };
                             } | {
                                 /** @enum {string} */
+                                action: "restore";
+                                purpose: string;
+                                terms?: string;
+                                completion: string;
+                                proof?: {
+                                    /** @enum {string} */
+                                    kind: "item";
+                                    /** Format: uuid */
+                                    toId: string;
+                                    label: string;
+                                    count?: number;
+                                } | {
+                                    /** @enum {string} */
+                                    kind: "report";
+                                    /** Format: uuid */
+                                    toId: string;
+                                };
+                                /** Format: uuid */
+                                counterpartId?: string;
+                                /** Format: uuid */
+                                parentId?: string;
+                                wait: {
+                                    /** @enum {string} */
+                                    kind: "visit" | "reply" | "receipt" | "task";
+                                    /** Format: uuid */
+                                    id: string;
+                                };
+                                existing?: {
+                                    /** Format: uuid */
+                                    taskId: string;
+                                    expectedVersion: number;
+                                };
+                            } | {
+                                /** @enum {string} */
                                 action: "progress";
                                 /** Format: uuid */
                                 taskId: string;
@@ -11651,6 +11685,16 @@ export interface paths {
                                 };
                                 /** Format: uuid */
                                 managementRequestId?: string;
+                            } | {
+                                /** @enum {string} */
+                                action: "reconcile";
+                                /** Format: uuid */
+                                taskId: string;
+                                expectedVersion: number;
+                                /** @enum {string} */
+                                state: "completed" | "cancelled";
+                                note: string;
+                                source: string;
                             };
                             reason: string;
                         } | {
