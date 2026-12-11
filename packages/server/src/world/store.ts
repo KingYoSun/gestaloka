@@ -1617,6 +1617,21 @@ export class WorldContext {
       ({ routeId }) => routeId,
     );
   }
+  // 場所の一覧から道1本で着く、まだ見ていない場所。申請の可否の確認に使い、依存版には含めない。上限を超えたら返さない。
+  async routeSteps(from: string[], seen: string[]) {
+    const { records } = await this.driver.executeQuery(
+      `UNWIND $from AS id
+       MATCH (:WorldNode {worldId:$world,id:id})-[c:status {role:'content'}]->()-[a:status {role:'about'}]->(x:WorldNode)
+       WHERE c.validTo IS NULL AND c.data CONTAINS '"text":"route"'
+         AND a.validTo IS NULL AND NOT a.data CONTAINS '"text":"route-requires"'
+         AND NOT x.id IN $seen
+       RETURN DISTINCT id,x.id AS to LIMIT 1001`,
+      { world: this.worldId, from, seen },
+    );
+    return records.length > 1000
+      ? undefined
+      : records.map((r) => [r.get("id"), r.get("to")] as [string, string]);
+  }
   // 行き来の記述で結ばれた既知の場所。読み取りを件数に比例させないよう、問い合わせで8件に絞る。
   async routeNeighbors(id: string, to?: string) {
     return this.#read(relationKey(id, "status", "out"), async (tx) => {

@@ -43807,12 +43807,7 @@ test("環境のプリセットを系統へ適用すると、周囲の確認と�
         typeof content === "function" ? content(messages) : content,
       );
     });
-  const explore = async (
-    label: string,
-    fromId: string,
-    options: object,
-    toId?: string,
-  ) => {
+  const explore = async (label: string, fromId: string, options: object) => {
     reply((messages: { content: unknown }[]) => ({
       thresholdBasis: "敷地の構造から次の区画に進める。",
       successThrough: 18,
@@ -43824,7 +43819,6 @@ test("環境のプリセットを系統へ適用すると、周囲の確認と�
         label,
         text: label + "を見つける",
         fromId,
-        ...(toId && { toId }),
         dependencies: [],
       })
     ).placeId as string;
@@ -43927,8 +43921,7 @@ test("環境のプリセットを系統へ適用すると、周囲の確認と�
   });
   await f.move(0, shrine);
   expect(await surroundings()).toEqual(shown);
-  // 一本道の4か所目なので、つながる先を指定する（#1248）。
-  await explore("祠の裏", shrine, {}, f.place);
+  await explore("祠の裏", shrine, {});
   expect(seen["world-explore-dice"]![2]!.input.environment).toMatchObject({
     ...shown,
     place: { name: "広場の祠" },
@@ -44204,63 +44197,79 @@ test("探索は接続元からつながる既知の場所を判定に渡し、�
   ).toHaveLength(1);
 });
 
-test("行き止まりまでの一本道は3か所までにし、その先はつながる先を指定した探索だけを通す", async () => {
+test("外へ抜ける場所が1つだけの行き止まりは、そこから3か所までにし、外へつなぐ探索は通す", async () => {
   const f = await fixture(1);
   const context = () => f.store.context(f.graph);
-  // 広場 ─ 小道 ─ 祠 の一本道。広場から探索すると、新しい場所を含めて4か所になる。
-  const path = randomUUID(),
-    shrine = randomUUID(),
-    route: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
-  route.nodes.push(
-    { id: path, kind: "existence", text: "小道" },
-    { id: shrine, kind: "existence", text: "祠" },
-  );
-  for (const [a, b] of [
-    [
-      { id: f.place, text: "広場" },
-      { id: path, text: "小道" },
-    ],
-    [
-      { id: path, text: "小道" },
-      { id: shrine, text: "祠" },
-    ],
-  ])
-    linkRoute(route, randomUUID(), 0, [a!, b!], "土の道");
-  await f.store.commit(await f.store.claim(f.graph, randomUUID()), context(), {
-    commitId: randomUUID(),
-    at: 0,
-    changes: route,
-  });
-  const explore = (label: string, toId?: string) => ({
+  // 門から先は街道の輪。門から奥は、門 ─ 祠 ─ 小道 ─ 広場 の行き止まり。
+  const ids = new Map([["広場", f.place]]);
+  const link = async (...pairs: [string, string][]) => {
+    const route: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
+    for (const pair of pairs) {
+      const ends = pair.map((text) => {
+        if (!ids.has(text)) {
+          ids.set(text, randomUUID());
+          route.nodes.push({ id: ids.get(text)!, kind: "existence", text });
+        }
+        return { id: ids.get(text)!, text };
+      });
+      linkRoute(route, randomUUID(), 0, ends, "土の道");
+    }
+    await f.store.commit(
+      await f.store.claim(f.graph, randomUUID()),
+      context(),
+      { commitId: randomUUID(), at: 0, changes: route },
+    );
+  };
+  const explore = (label: string, to?: string) => ({
     requestId: randomUUID(),
     command: "explore",
     text: `${label}へ続く道がある`,
     label,
     fromId: f.place,
-    ...(toId ? { toId } : {}),
+    ...(to ? { toId: ids.get(to) ?? f.far } : {}),
     dependencies: [],
   });
   const asked = f.calls.mock.calls.length,
     used = (await f.status(0)).callsUsed;
-  // 4か所目はGMを呼ばず、通常枠も使わずに断る。
-  await expect(f.send(0, explore("広場の裏庭"))).rejects.toMatchObject({
-    code: "EXPLORE_BRANCH_LIMIT",
-  });
-  // つながる先は、道でつながっている既存の場所で、接続元とは別の場所に限る。
-  for (const toId of [f.far, f.place])
-    await expect(f.send(0, explore("広場の裏庭", toId))).rejects.toMatchObject({
-      code: "EXPLORE_DESTINATION_REQUIRED",
+  const refused = (code: string, to?: string) =>
+    expect(f.send(0, explore("広場の裏庭", to))).rejects.toMatchObject({
+      code,
     });
+  const road = Array.from({ length: 7 }, (_, i) => `街道${i + 1}`);
+  await link(
+    ["広場", "小道"],
+    ["小道", "祠"],
+    ["祠", "門"],
+    ...["門", ...road].map((from, i): [string, string] => [
+      from,
+      road[i] ?? "門",
+    ]),
+  );
+  await refused("EXPLORE_BRANCH_LIMIT");
+  // 脇の枝や、行き止まりの中の輪ができても、外へ抜ける場所は門のままなので数え直さない。
+  await link(
+    ["小道", "井戸"],
+    ["祠", "脇道"],
+    ["脇道", "脇道の奥"],
+    ["広場", "井戸"],
+  );
+  await refused("EXPLORE_BRANCH_LIMIT");
+  // つながる先も同じ行き止まりの奥なら、出口までの遠さは変わらない。
+  await refused("EXPLORE_BRANCH_LIMIT", "井戸");
+  // つながる先は、道でつながっている既存の場所で、接続元とは別の場所に限る。
+  for (const to of ["離れた場所", "広場"])
+    await refused("EXPLORE_DESTINATION_REQUIRED", to);
+  // どれもGMを呼ばず、通常枠も使わない。
   expect(f.calls.mock.calls.length).toBe(asked);
   expect((await f.status(0)).callsUsed).toBe(used);
-  // つながる先を指定すると、その道もGMが書き、新しい場所は両方と行き来できる。
-  const beyond = "裏庭の垣根の切れ目を抜けると、祠の前に出る。";
+  // 行き止まりの外へつなぐと、その道もGMが書き、新しい場所は両方と行き来できる。
+  const beyond = "裏庭の垣根の切れ目を抜けると、街道に出る。";
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
     const { toRouteId } = JSON.parse(String(messages[1]!.content));
     expect(messages[0]!.content).toContain("toRouteId");
     return answer(id, {
       sides: 6,
-      thresholdBasis: "裏庭から祠まで垣根沿いに歩ける。",
+      thresholdBasis: "裏庭から街道まで垣根沿いに歩ける。",
       successThrough: 18,
       sameAs: null,
       ops: [
@@ -44269,12 +44278,12 @@ test("行き止まりまでの一本道は3か所までにし、その先はつ�
       ],
     });
   });
-  const yard = (await f.send(0, explore("広場の裏庭", shrine)))
+  const yard = (await f.send(0, explore("広場の裏庭", "街道4")))
     .placeId as string;
-  const [to] = await context().routesBetween(yard, shrine);
+  const [to] = await context().routesBetween(yard, ids.get("街道4")!);
   expect((await context().node(to!))?.text).toBe(beyond);
   expect(await context().routesBetween(yard, f.place)).toHaveLength(1);
-  // 広場は道が3本になり分かれ道なので、つながる先がなくても探索できる。
+  // 外へ抜ける道が2つになったので、つながる先がなくても探索できる。
   f.calls.mockImplementationOnce(async (id, _role, messages) =>
     answer(id, {
       sides: 6,
