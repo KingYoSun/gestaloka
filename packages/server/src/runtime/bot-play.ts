@@ -23835,7 +23835,10 @@ ${input.text}`
               message:
                 input.command === "leave"
                   ? `${departure.name}がセッションを離れました（単独プレイへ）`
-                  : `${departure.name}がプレイを終了しました`,
+                  : // NPCの退出はプレイの終了ではないので、場を離れたことだけを伝える。
+                    assignment
+                    ? `${departure.name}がその場の会話から離れました`
+                    : `${departure.name}がプレイを終了しました`,
             },
             ...(input.text ? { comment: input.text } : {}),
           });

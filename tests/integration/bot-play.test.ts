@@ -45318,6 +45318,14 @@ test("担当NPCだけの場で回復も要求もなければ、判断を求め�
     ).not.toContain(other);
   expect(calls.length).toBeGreaterThan(0);
   expect(calls.every((c) => c.actor === f.npc && c.members === 1)).toBe(true);
+  // NPCの退出はプレイヤーの「プレイを終了しました」と書き分ける。
+  const { rows: departures } = await db.query<{ message: string }>(
+    "SELECT c.payload->'transition'->>'message' AS message FROM bot_chat c JOIN bot_session s ON s.id=c.session_id WHERE s.world_id=$1 AND c.payload->'transition'->>'reason'='finish'",
+    [f.world],
+  );
+  expect(departures.length).toBeGreaterThan(0);
+  for (const { message } of departures)
+    expect(message).toMatch(/がその場の会話から離れました$/);
 });
 
 test("一人で回復する担当NPCは、手番を渡すだけの選択を選び直し、待機中も品が届けば再開する", async () => {
