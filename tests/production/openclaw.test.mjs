@@ -24,7 +24,7 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
     actorId: "actor",
     id: "case",
     version: 2,
-    taskId: "task",
+    stepId: "step",
   };
   let route,
     runs = 0,
@@ -34,6 +34,7 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
     id: "case",
     version: 2,
     book: "運用AI照会",
+    source: { caseTaskId: "task", caseVersion: 2 },
     label: "期日",
     text: "双方が翌日の期日を確認した",
     references: [],
@@ -47,6 +48,7 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
       runtime: {
         llm: {
           async complete({ messages }) {
+            assert.equal(JSON.parse(messages[0].content).task.id, "task");
             assert.equal(
               JSON.parse(messages[0].content).standingPolicy,
               "合意済みの期日を引き継ぐ",

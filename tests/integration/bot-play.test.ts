@@ -37740,6 +37740,161 @@ test("単独で用件を進めるNPCの判定が失敗したら、成功を見�
   });
 });
 
+test("用件への追加情報は元の照会を改訂し、別の用件の裁定には混ぜない", async () => {
+  const f = await serverNpcScene();
+  const db = isolated.databases.postgres;
+  const work = access.botPlay.npcWork;
+  const scope = { world_id: f.world, actor_id: f.npc };
+  const claim = (await work.claim(scope))!;
+  const create = {
+    action: "create" as const,
+    kind: "work" as const,
+    purpose: "届け出を照合する",
+    completion: "確定内容を知らせる",
+  };
+  const write = async (task: string, text: string) => {
+    const id = randomUUID();
+    const choice = {
+      claim,
+      solo: false,
+      updates: {
+        ...(task === "created" && { task: create }),
+        remember: {
+          book: "照会",
+          label: text,
+          text,
+          source: "action" as const,
+          appendToTask: task,
+        },
+      },
+    };
+    await work.validate(db, choice);
+    await work.prepare(choice, id, { command: "say" }, { turnKey: id });
+    await work.complete(db, choice, id, "say", { commitId: id }, true);
+    return derivedId(id + ":task");
+  };
+  const original = await write("created", "初めの届け出");
+  const entries = async () =>
+    (await work.memory(db, scope, {})).items.filter(
+      (m) => m.source?.caseTaskId === original,
+    );
+  const first = (await entries())[0]!;
+  await work.seedMemory(db, scope, f.admin.id, randomUUID(), {
+    id: first.id,
+    expectedVersion: 1,
+    book: "裁定",
+    label: "届け出",
+    text: "初回の回答",
+  });
+  await write(original, "受付日の追加");
+  await write("created", "別件の届け出");
+  expect(await entries()).toMatchObject([
+    {
+      id: first.id,
+      version: 3,
+      book: "照会",
+      text: "初めの届け出\n受付日の追加",
+    },
+  ]);
+  await work.seedMemory(db, scope, f.admin.id, randomUUID(), {
+    id: first.id,
+    expectedVersion: 3,
+    book: "裁定",
+    label: "届け出",
+    text: "追加後の回答",
+  });
+  expect(await entries()).toMatchObject([
+    {
+      id: first.id,
+      version: 4,
+      text: "追加後の回答",
+      source: { caseTaskId: original, caseVersion: 3 },
+    },
+  ]);
+  expect(
+    (await work.memory(db, scope, { id: first.id, version: 2 })).items[0]?.text,
+  ).toBe("初回の回答");
+  expect((await work.context(scope)).cases).toHaveLength(2);
+});
+
+test("予定日を指定した用件は三度目の手番でも取消にならず、同席・受領では前倒ししない", async () => {
+  const f = await serverNpcScene();
+  const db = isolated.databases.postgres;
+  const work = access.botPlay.npcWork;
+  const scope = { world_id: f.world, actor_id: f.npc };
+  const taskId = randomUUID(),
+    date = new Date(Date.now() + 86400_000).toISOString();
+  await auth.operations.execute(
+    f.admin.id,
+    taskId,
+    {
+      operation: "npcs.tasks.put",
+      worldId: f.world,
+      actorId: f.npc,
+      reason: "隔離試験",
+      command: {
+        action: "instruct",
+        purpose: "引き渡し予定日に現場を見る",
+        counterpartId: f.peer,
+        completion: "現場を確認する",
+      },
+    },
+    { players: access.players },
+  );
+  const row = async () =>
+    (await db.query("SELECT * FROM npc_task WHERE id=$1", [taskId])).rows[0];
+  const claim = (await work.claim(scope))!;
+  for (let i = 0; i < 3; i++) {
+    const task = await row(),
+      id = randomUUID();
+    if (i < 2) {
+      await db.query(
+        "INSERT INTO npc_task_step(id,world_id,actor_id,task_id,outcome,turn,at) VALUES($1,$2,$3,$4,$5,$6,now())",
+        [id, f.world, f.npc, taskId, { advanced: false }, id],
+      );
+      continue;
+    }
+    const choice = {
+      claim,
+      solo: true,
+      task,
+      updates: {
+        task: {
+          action: "progress" as const,
+          taskId,
+          expectedVersion: task.version,
+          note: "予定日に現場を見る",
+          state: "waiting" as const,
+          wait: { kind: "time" as const, at: date, scheduled: true as const },
+        },
+      },
+    };
+    await work.validate(db, choice);
+    await work.prepare(choice, id, { command: "end-turn" }, { turnKey: id });
+    await work.complete(db, choice, id, "end-turn", {}, true);
+  }
+  await work.met(db, f.world, randomUUID(), [f.peer, f.npc]);
+  await NpcOrchestrator.event(
+    db,
+    f.world,
+    "receipt",
+    randomUUID(),
+    { outcome: "accepted" },
+    [f.peer, f.npc],
+  );
+  expect(await row()).toMatchObject({
+    state: "waiting",
+    wait: { at: date, scheduled: true },
+    next_at: new Date(date),
+  });
+  await db.query(
+    "UPDATE npc_task SET next_at=now()-interval '1 minute' WHERE id=$1",
+    [taskId],
+  );
+  await work.ready(scope, false);
+  expect(await row()).toMatchObject({ state: "ready", wait: null });
+});
+
 test("単独作業で進まなかった用件は1時間後に再開し、進展のない手番が3回続くと取り消して相手に知らせる", async () => {
   const f = await serverNpcScene();
   const db = isolated.databases.postgres;

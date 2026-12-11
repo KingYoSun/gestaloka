@@ -18,9 +18,13 @@ export const NpcTaskState = z.enum([
 ]);
 // 指定できる待機は時刻だけ。受領・製作・子の用件を待つ待機は、操作の結果としてサーバーが付ける（ADR-154）。
 export const NpcTaskWait = z
-  .strictObject({ kind: z.literal("time"), at: z.iso.datetime() })
+  .strictObject({
+    kind: z.literal("time"),
+    at: z.iso.datetime(),
+    scheduled: z.literal(true).optional(),
+  })
   .describe(
-    "決めた時刻まで後回しにするときだけ指定する。相手に会うのを待つためには使わない。",
+    "決めた時刻まで後回しにする。作業日などその時刻より前には実施できない場合はscheduled:true。通常の時刻待ちは相手との接触でも再開する。",
   );
 export const NpcTaskProof = z.discriminatedUnion("kind", [
   z.strictObject({
@@ -101,6 +105,12 @@ export const NpcMemoryChange = NpcMemoryEntry.extend({
   expectedVersion: version.optional(),
 });
 export const NpcMemoryChoice = NpcMemoryChange.extend({
+  appendToTask: z
+    .union([id, z.literal("created")])
+    .optional()
+    .describe(
+      "同じ案件の記録を追記する元の用件ID。今回一緒に作る用件ならcreated。",
+    ),
   source: z.enum(["observed", "heard", "inferred", "action"]),
   recordId: z.string().regex(/^\d+$/).optional(),
 });
