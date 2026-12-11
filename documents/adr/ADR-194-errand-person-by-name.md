@@ -1,6 +1,6 @@
 # ADR-194 用件の相手を名前で指し、用件の相手以外の人物に届ける
 
-状態: 採用。2026年12月12日のユーザー判断を記録する（[#1241](https://github.com/KingYoSun/gestaloka/issues/1241)）。[ADR-154](ADR-154-npc-task-without-escape-routes.md) の用件と時間差のメモを前提にする。
+状態: 採用。2026年12月12日のユーザー判断を記録する（[#1241](https://github.com/KingYoSun/gestaloka/issues/1241)）。[ADR-154](ADR-154-npc-task-without-escape-routes.md) の用件と時間差のメモを前提にする。担当NPCが用件の人物をIDで書く方法は、[ADR-195](ADR-195-npc-task-people-by-name-only.md) でなくした。
 
 ## 問題
 
