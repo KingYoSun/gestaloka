@@ -363,7 +363,7 @@ import {
 import { defineSchema } from "../schema.js";
 
 // HTTP retries can reach another WorldAccess object before the first response is saved.
-const promotionCalls = new WeakMap<
+const pendingNpcCalls = new WeakMap<
   WorldConstruction,
   Map<string, ReturnType<WorldConstruction["agent"]["model"]["complete"]>>
 >();
@@ -3529,7 +3529,9 @@ export class BotPlay {
         requestId,
         async () => {
           const reply = await this.#ask(
-            derivedId(requestId + ":choice"),
+            derivedId(
+              `npc-receive-choice:${claim.assignment_id}:${deferred.id}:${claim.guidelines_version}`,
+            ),
             "world-server-npc",
             [
               {
@@ -3556,6 +3558,7 @@ export class BotPlay {
             ],
             "default",
             read,
+            claim,
           );
           try {
             await this.#submitNpc(
@@ -4943,6 +4946,7 @@ export class BotPlay {
               const look = recall.safeParse(parseOutput(raw));
               return look.success ? look.data : readChoice(raw);
             },
+            claim,
           );
           const look = recall.safeParse(parseOutput(completion.content));
           let chosen = readChoice(
@@ -4970,6 +4974,7 @@ export class BotPlay {
                     ],
                     "default",
                     readChoice,
+                    claim,
                   )
                 ).content
               : completion.content,
@@ -5007,6 +5012,7 @@ export class BotPlay {
                   ],
                   "default",
                   readChoice,
+                  claim,
                 )
               ).content,
             );
@@ -14674,6 +14680,7 @@ ${input.text}`
     messages: import("../llm/client.js").ChatMessage[],
     target: "default" | "resolution",
     validate: (raw: string) => unknown,
+    npc?: NpcScope,
   ) {
     // 手番の途中で同席者や履歴が変わると、同じ手番の再試行でも入力が変わる。
     // 入力ごとに別の呼び出しとして扱い、同じ入力の再送だけを同じ呼び出しにする。
@@ -14687,13 +14694,14 @@ ${input.text}`
         0,
         validate,
         true,
+        npc,
       );
-    if (role !== "world-npc-profile" && role !== "world-npc-promotion")
+    if (!npc && role !== "world-npc-profile" && role !== "world-npc-promotion")
       return complete();
-    let calls = promotionCalls.get(this.construction);
+    let calls = pendingNpcCalls.get(this.construction);
     if (!calls) {
       calls = new Map();
-      promotionCalls.set(this.construction, calls);
+      pendingNpcCalls.set(this.construction, calls);
     }
     const key =
       id + ":" + createHash("sha256").update(canonical(messages)).digest("hex");
