@@ -63,6 +63,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { attributeConversationAction } from "./npc-task-attribution.js";
 import { recallNpcMemory } from "./npc-memory-search.js";
 import type pg from "pg";
+import { NpcWorkerTiming, npcWorkerTiming } from "./npc-worker-timing.js";
 import { traceWorldCommand, worldLockPhase } from "./world-lock-trace.js";
 import { stage } from "./request-stages.js";
 import {
@@ -3518,6 +3519,7 @@ export class BotPlay {
   }
   async tickNpcs(world?: string, paused = () => false) {
     if (paused() || (await RuntimeControl.isPaused(this.pool))) return;
+    const cycleStarted = performance.now();
     const active = await this.pool.query<Session>(
       "SELECT * FROM bot_session WHERE data ? 'nextRegular' AND NOT (data ? 'receiving') AND NOT (data ? 'parked') AND ($1::uuid IS NULL OR world_id=$1)",
       [world ?? null],
@@ -3564,6 +3566,7 @@ export class BotPlay {
         }
     }
     // 同じセッションのNPCは順に、セッションの異なるNPCは同時に2体まで処理する。
+    const scanStarted = performance.now();
     const dues = await this.npcWork.due(world);
     const scenes = dues.length
       ? (
@@ -3582,28 +3585,52 @@ export class BotPlay {
         )?.session_id ?? due.actor_id;
       sessions.set(key, [...(sessions.get(key) ?? []), due]);
     }
+    if (!dues.length) return;
+    const batchId = randomUUID();
+    const scannedAt = performance.now();
+    console.info(
+      JSON.stringify({
+        event: "npc-worker-scan",
+        batchId,
+        dueCount: dues.length,
+        queues: sessions.size,
+        beforeScanMs: Math.round(scanStarted - cycleStarted),
+        scanMs: Math.round(scannedAt - scanStarted),
+      }),
+    );
     const waiting = [...sessions.values()];
     let stopped = false;
-    const lane = async () => {
+    const lane = async (laneNumber: number) => {
       for (let queue; (queue = waiting.shift());)
         for (const due of queue) {
           if (stopped || paused()) return;
+          const claimStarted = performance.now();
           const claim = await this.npcWork.claim(due);
           if (!claim) continue;
           let retry = false;
           // 一度も動いていない人物の実行予定は無限の過去なので、待ちに数えない。
-          const waited = (+this.now() - +due.due) / 1000;
+          const startedAt = this.now();
+          const scheduledMs = +due.due;
+          const waitMs = Number.isFinite(scheduledMs)
+            ? +startedAt - scheduledMs
+            : null;
+          const waited = (waitMs ?? 0) / 1000;
+          const claimMs = Math.round(performance.now() - claimStarted);
+          const timing = new NpcWorkerTiming(claim.work_claim);
+          let outcome = "returned";
           try {
-            await npcWait.run(Number.isFinite(waited) ? waited : 0, () =>
-              this.#runNpc(claim, paused),
+            await npcWorkerTiming.run(timing, () =>
+              npcWait.run(waited, () => this.#runNpc(claim, paused)),
             );
           } catch (error) {
             retry = true;
+            outcome = "error";
             if (
               error instanceof RuntimeStopped &&
               error.code === "MAINTENANCE"
             ) {
               stopped = true;
+              outcome = "paused";
               return;
             }
             console.error(
@@ -3613,11 +3640,41 @@ export class BotPlay {
               error,
             );
           } finally {
-            await this.npcWork.release(claim, retry || paused());
+            timing.mark("releaseClaim");
+            try {
+              await this.npcWork
+                .release(claim, retry || paused())
+                .catch((error: unknown) => {
+                  outcome = "releaseError";
+                  throw error;
+                });
+            } finally {
+              const result = timing.finish();
+              console.info(
+                JSON.stringify({
+                  event: "npc-worker-execution",
+                  batchId,
+                  lane: laneNumber,
+                  worldId: claim.world_id,
+                  actorId: claim.actor_id,
+                  claimId: claim.work_claim,
+                  scheduledAt:
+                    waitMs === null
+                      ? null
+                      : new Date(scheduledMs).toISOString(),
+                  startedAt: startedAt.toISOString(),
+                  waitMs,
+                  inBatchMs: Math.round(claimStarted - scannedAt),
+                  claimMs,
+                  outcome,
+                  ...result,
+                }),
+              );
+            }
           }
         }
     };
-    await Promise.all([lane(), lane()]);
+    await Promise.all([lane(1), lane(2)]);
   }
 
   async #submitNpc(
@@ -3625,6 +3682,7 @@ export class BotPlay {
     command: z.infer<typeof PlayerPlayCommand>,
     choice: NpcChoice,
   ) {
+    npcWorkerTiming.getStore()?.mark("saveChoice");
     await this.npcWork.prepare(
       choice.orchestration!,
       command.requestId,
@@ -3639,16 +3697,25 @@ export class BotPlay {
     command: z.infer<typeof PlayerPlayCommand>,
     choice: NpcChoice,
   ) {
+    const timing = npcWorkerTiming.getStore();
+    timing?.submissions.push({
+      requestId: command.requestId,
+      command: command.command,
+    });
+    timing?.mark("submitCommand");
     const submit = () =>
       this.submit(npc.world_id, npc.actor_id, command, npc.user_id, choice);
     let result: Awaited<ReturnType<typeof submit>>;
-    if (command.command === "apply" || command.command === "observe") {
+    const tracePreparation =
+      command.command === "apply" || command.command === "observe";
+    if (timing || tracePreparation) {
       const started = performance.now();
       let previous = started;
       let reported = false;
       const stages: Record<string, number> = {};
       result = await npcJudgmentTiming.run((stage) => {
-        if (reported) return;
+        timing?.mark("submit." + stage);
+        if (!tracePreparation || reported) return;
         const now = performance.now();
         stages[stage] = (stages[stage] ?? 0) + Math.round(now - previous);
         previous = now;
@@ -3666,6 +3733,7 @@ export class BotPlay {
           );
       }, submit);
     } else result = await submit();
+    timing?.mark("recordOutcome");
     await this.npcWork.recover(
       choice.orchestration!,
       command.requestId,
@@ -3677,6 +3745,7 @@ export class BotPlay {
   }
 
   async #runNpc(claim: NpcClaim, paused: () => boolean) {
+    const timing = npcWorkerTiming.getStore();
     const { world_id, actor_id } = claim;
     const assigned = (
       await this.pool.query<{
@@ -3692,9 +3761,11 @@ export class BotPlay {
     ).rows[0];
     if (!assigned || paused()) return;
     const npc = { ...claim, ...assigned };
+    timing?.mark("loadPendingChoice");
     const world = await this.world(world_id);
     const pending = await this.npcWork.pending<NpcChoice>(claim);
     if (pending) {
+      timing?.responseIds.push(pending.id);
       const stored = pending.choice;
       const orchestration = stored.orchestration!;
       orchestration.claim.work_claim = claim.work_claim;
@@ -3714,6 +3785,7 @@ export class BotPlay {
         return;
       } catch (error) {
         if (!(error instanceof AccessError)) throw error;
+        timing?.mark("recoverPendingChoice");
         await this.npcWork.discard(
           claim,
           pending.id,
@@ -3732,6 +3804,7 @@ export class BotPlay {
         }
       }
     }
+    timing?.mark("loadSessionAndReceipt");
     const current = await this.current(world_id, actor_id);
     const deferred = !current?.data.receiving
       ? await this.applications.nextReceipt(this.pool, world_id, actor_id)
@@ -3749,6 +3822,8 @@ export class BotPlay {
         endOnSuccess: false,
         orchestration: { claim, solo: false },
       };
+      timing?.responseIds.push(requestId);
+      timing?.mark("decideDeferredReceipt");
       const received = await ExecutionBudget.run(
         this.pool,
         requestId,
@@ -3815,6 +3890,7 @@ export class BotPlay {
       if (received) return;
     }
     // 待機の期限を過ぎた同行は、先導者が同席していれば期限を延ばし、いなければ本人が終える（ADR-176）。
+    timing?.mark("prepareTurn");
     let companion = await this.companions.of(this.pool, world_id, actor_id);
     if (companion?.wait_until && +companion.wait_until <= +this.now()) {
       const owner = companion.actor_id;
@@ -4051,6 +4127,7 @@ export class BotPlay {
     const requestId = derivedId(
       `npc:${npc.assignment_id}:${current.id}:${status.turn}:${recent[0]?.id ?? ""}:${current.data.receiving?.id ?? "normal"}${version}`,
     );
+    timing?.responseIds.push(requestId);
     await ExecutionBudget.run(
       this.pool,
       requestId,
@@ -4067,6 +4144,7 @@ export class BotPlay {
             recent.every((step) => step.turn === guard.turnKey)
           )
             throw new ExecutionLimit("この手番の操作数が上限に達しました");
+          timing?.mark("loadDecisionContext");
           const self = await this.search(npc.world_id, npc.actor_id, {
               kind: "self",
             }),
@@ -4287,6 +4365,7 @@ export class BotPlay {
             );
             return;
           }
+          timing?.mark("classifySpeechHistory");
           const classified = await classifyNpcHistory(
             history.entries.slice(-historyLimit),
             npc.actor_id,
@@ -4294,6 +4373,7 @@ export class BotPlay {
             this.construction.agent.model,
             requestId,
           );
+          timing?.mark("prepareDecisionEvidence");
           const rows = [
             ...history.entries.slice(0, -historyLimit),
             ...classified.rows,
@@ -5168,6 +5248,7 @@ export class BotPlay {
               }),
             },
           ] as const;
+          timing?.mark("decideTurn");
           const completion = await this.#ask(
             derivedId(`${requestId}:choice`),
             "world-server-npc",
@@ -15144,7 +15225,7 @@ ${input.text}`
   ) {
     // 手番の途中で同席者や履歴が変わると、同じ手番の再試行でも入力が変わる。
     // 入力ごとに別の呼び出しとして扱い、同じ入力の再送だけを同じ呼び出しにする。
-    const complete = () =>
+    const send = () =>
       this.construction.agent.model.complete(
         derivedId(`${id}:${JSON.stringify(messages)}`),
         role,
@@ -15156,6 +15237,8 @@ ${input.text}`
         true,
         npc,
       );
+    const timing = npcWorkerTiming.getStore();
+    const complete = () => (timing ? timing.model(role, send) : send());
     if (!npc && role !== "world-npc-profile" && role !== "world-npc-promotion")
       return complete();
     let calls = pendingNpcCalls.get(this.construction);
@@ -15920,12 +16003,17 @@ ${input.text}`
       decide: async (state, questions, batch) => {
         if (!decideMaterials) return undefined;
         npcJudgmentTiming.getStore()?.("prepareMaterialRanking");
-        return model.decide(
-          rankingId(batch, state, questions),
-          "world-judgment-materials",
-          state,
-          questions,
-        );
+        const decide = () =>
+          model.decide(
+            rankingId(batch, state, questions),
+            "world-judgment-materials",
+            state,
+            questions,
+          );
+        const timing = npcWorkerTiming.getStore();
+        return timing
+          ? timing.model("world-judgment-materials", decide)
+          : decide();
       },
     };
     const through = this.now().getTime();
@@ -22952,6 +23040,7 @@ ${input.text}`
         : {}),
       directScope: directChangeScope(preparedPlan.changes),
     };
+    npcJudgmentTiming.getStore()?.("prepareConfirmation");
     const stealthCheckoutStarted = performance.now();
     let stealth = plan?.stealth?.stay
       ? await stealthPool(this.pool).connect()
@@ -23020,6 +23109,7 @@ ${input.text}`
           : undefined;
       // Membership changes share a short lock, never held across a model call.
       await lock(world);
+      npcJudgmentTiming.getStore()?.("confirmCommand");
       const saved = (
         await db.query<{
           result: Record<string, unknown> | null;
