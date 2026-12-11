@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { registerAssessment } from "./assessment.mjs";
 
 const operations = [
   "worlds.read",
@@ -31,7 +32,40 @@ const object = (properties, required) => ({
 const str = { type: "string" };
 const integer = { type: "integer", minimum: 1 };
 
+export function recordIndex(operation, args, data) {
+  if (!Array.isArray(data?.items)) return data;
+  if (operation === "npcs.memory.read" && !args.query?.id) {
+    return {
+      ...data,
+      items: data.items.map(({ id, version, book, label, text }) => ({
+        id,
+        version,
+        book,
+        label,
+        preview: text?.slice(0, 96),
+      })),
+    };
+  }
+  if (operation === "npcs.tasks.list" && !args.taskId) {
+    return {
+      ...data,
+      items: data.items.map(
+        ({ id, version, state, purpose, wait, counterpartId }) => ({
+          id,
+          version,
+          state,
+          purpose: purpose?.slice(0, 120),
+          wait,
+          counterpartId,
+        }),
+      ),
+    };
+  }
+  return data;
+}
+
 export function registerOperations(api, cfg, call) {
+  registerAssessment(api, cfg, call);
   // Only the operator UI and the separately authenticated monitoring hook can start the operations agent.
   // Neither game decisions nor the two resident agents receive these tools.
   function tool(name, description, parameters, fn) {
@@ -88,11 +122,12 @@ export function registerOperations(api, cfg, call) {
       )
         throw Error("再送識別のため、変更ごとのrequestIdを指定してください");
       ctx.assertInvocationCurrent();
-      return call(p.operation, {
+      const args = {
         ...p.args,
         worldId: p.worldId,
         requestId: p.requestId ?? randomUUID(),
-      });
+      };
+      return recordIndex(p.operation, args, await call(p.operation, args));
     },
   );
   if (!cfg.github) return;

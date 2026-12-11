@@ -81,8 +81,43 @@ export function queueOperations(cfg, body, state = "pending") {
   return key;
 }
 export async function dispatchOperations(cfg, body) {
-  const data = JSON.stringify(body);
+  let data = JSON.stringify(body);
   const key = body.caseKey ?? hash(data);
+  if (body.kind === "npc-review") {
+    const { worldId, actorId, id, version, taskId } = body.details;
+    const probe = await fetch(
+      new URL("/gestaloka/operations/assessment", cfg.hookUrl),
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization:
+            "Bearer " + readFileSync(cfg.hookKeyFile, "utf8").trim(),
+        },
+        body: JSON.stringify({ worldId, actorId, id, version, taskId }),
+        signal: AbortSignal.timeout(180000),
+      },
+    );
+    if (!probe.ok) throw Error("運用AI裁定 HTTP " + probe.status);
+    const decision = await probe.json();
+    if (decision.mode !== "action")
+      return {
+        ok: true,
+        runId: key,
+        completion: {
+          status: ["decided", "superseded"].includes(decision.mode)
+            ? "ok"
+            : "review",
+          error: decision.reason,
+        },
+      };
+    data = JSON.stringify({
+      ...body,
+      review: decision.answer,
+      instruction:
+        "既に示された根拠は再検索せず、指定された追加の作業だけを行う。",
+    });
+  }
   const response = await fetch(cfg.hookUrl, {
     method: "POST",
     signal: AbortSignal.timeout(240_000),
@@ -179,7 +214,7 @@ export async function reviewWork(cfg, sql, sh) {
     for (const actorId of Object.values(cfg.actors)) {
       // The current-book index makes even an empty scan independent of historical memory size.
       const questions = sql(
-        "SELECT id,version,label,text,fields,refs FROM npc_memory WHERE world_id=:'world'::uuid AND actor_id=:'actor'::uuid AND current AND book='運用AI照会' AND id>:'after'::uuid ORDER BY id LIMIT 50",
+        "SELECT m.id,m.version,m.label,m.text,m.fields,m.refs,s.task_id AS \"taskId\" FROM npc_memory m LEFT JOIN npc_task_step s ON s.world_id=m.world_id AND s.actor_id=m.actor_id AND s.id=nullif(m.source->>'requestId','')::uuid WHERE m.world_id=:'world'::uuid AND m.actor_id=:'actor'::uuid AND m.current AND m.book='運用AI照会' AND m.id>:'after'::uuid ORDER BY m.id LIMIT 50",
         "-v",
         "world=" + cfg.worldId,
         "-v",
@@ -283,7 +318,7 @@ if (
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   const cfg = JSON.parse(readFileSync(process.argv[2], "utf8"));
-  if (cfg.active || cfg.npcActive) {
+  if (!cfg.dispatchHold && (cfg.active || cfg.npcActive)) {
     while (await drain(cfg)) {
       // Each settled row releases the queue for the next due event.
     }

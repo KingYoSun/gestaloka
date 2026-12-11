@@ -4,11 +4,113 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
+import { Readable } from "node:stream";
+import { registerAssessment } from "../../infra/production/openclaw/assessment.mjs";
+import { recordIndex } from "../../infra/production/openclaw/operations.mjs";
 import plugin from "../../infra/production/openclaw/index.mjs";
 import {
   queueOperations,
   drain,
 } from "../../infra/production/monitor/openclaw.mjs";
+
+test("照会資料で決められるときは一度の裁定を保存し、再送で推論を繰り返さない", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "gestaloka-assessment-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, "keys"));
+  await writeFile(join(dir, "keys", "hook"), "test");
+  const request = {
+    worldId: "world",
+    actorId: "actor",
+    id: "case",
+    version: 2,
+    taskId: "task",
+  };
+  let route,
+    runs = 0,
+    writes = 0,
+    taskUpdates = 0;
+  let memory = {
+    id: "case",
+    version: 2,
+    book: "運用AI照会",
+    label: "期日",
+    text: "双方が翌日の期日を確認した",
+    references: [],
+  };
+  registerAssessment(
+    {
+      registerHttpRoute(r) {
+        route = r;
+      },
+      runtime: {
+        llm: {
+          async complete() {
+            runs++;
+            return {
+              text: JSON.stringify({
+                mode: "decision",
+                answer: "合意した期日を使う",
+              }),
+            };
+          },
+        },
+      },
+    },
+    {
+      operationsDirectory: dir,
+      worldId: "world",
+      actors: { resident: "actor" },
+      operationsAgent: "main",
+    },
+    async (op, args) => {
+      if (op === "npcs.memory.read") return { items: [memory] };
+      if (op === "npcs.tasks.list")
+        return { items: [{ id: "task", state: "ready", version: 3 }] };
+      if (op === "npcs.tasks.put") {
+        taskUpdates++;
+        return { taskId: "task" };
+      }
+      assert.equal(op, "npcs.memory.put");
+      writes++;
+      memory = { ...args.entry, version: 3 };
+      return { id: "case", version: 3 };
+    },
+  );
+  for (let i = 0; i < 2; i++) {
+    const req = Readable.from([Buffer.from(JSON.stringify(request))]);
+    req.method = "POST";
+    req.headers = { authorization: "Bearer test" };
+    let status, body;
+    await route.handler(req, {
+      writeHead(code) {
+        status = code;
+      },
+      end(data) {
+        body = JSON.parse(data);
+      },
+    });
+    assert.equal(status, 200);
+    assert.equal(body.mode, "decided");
+  }
+  assert.deepEqual([runs, writes, taskUpdates], [1, 1, 1]);
+  const row = {
+    id: "case",
+    version: 2,
+    book: "a",
+    label: "b",
+    text: "あ".repeat(2000),
+  };
+  assert.equal(
+    recordIndex("npcs.memory.read", { query: {} }, { items: [row] }).items[0]
+      .preview.length,
+    96,
+  );
+  assert.equal(
+    recordIndex("npcs.memory.read", { query: { id: "case" } }, { items: [row] })
+      .items[0].text,
+    row.text,
+  );
+});
 
 test("人物の台帳操作は宛先を固定し、同じ直接指示を一つの要求・返送先につなぐ", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "gestaloka-claw-"));
@@ -107,7 +209,7 @@ test("変化通知は再送をまとめ、受付後の終端結果を確認す�
   });
   assert.equal(await drain(cfg), false);
   const event = {
-    kind: "npc-review",
+    kind: "monitor-alert",
     caseKey: "one",
     details: { question: "支払条件" },
   };
