@@ -45067,6 +45067,108 @@ test("捨てる品は効果も残る品も出さずに無くなり、本人の�
   f.calls.mockRestore();
 });
 
+test("同じ持ち主のもとにある呼称と中身が同じ品は、判定なしで1つの束へまとめられる", async () => {
+  const f = await fixture(2);
+  const [actor, other] = f.actors as [string, string];
+  const ctx = () => f.store.context(f.graph);
+  const create = async (holder: string, count?: number) =>
+    (
+      await f.apply([
+        {
+          type: "create",
+          label: "空の水袋",
+          holder,
+          basis: "用意した",
+          ...(count ? { count } : {}),
+        },
+      ])
+    ).changes.nodes.find((n) => n.kind === "existence")!.id;
+  const stack = await create(actor, 3);
+  const single = await create(actor);
+  const rest = await create(actor);
+  const marked = await create(actor);
+  const theirs = await create(other);
+  const commitId = randomUUID(),
+    state = randomUUID();
+  await f.store.commit(await f.store.claim(f.graph, commitId), ctx(), {
+    commitId,
+    at: Date.now(),
+    changes: {
+      nodes: [{ id: state, kind: "script", text: "底に穴が開いている" }],
+      revisions: [],
+      endEdges: [],
+      edges: [
+        {
+          id: randomUUID(),
+          kind: "status",
+          role: "content",
+          source: marked,
+          target: state,
+          period: { from: Date.now() },
+        },
+      ],
+    },
+  });
+  const merge = (item: string, into: string, count?: number) =>
+    f.send(0, {
+      command: "update",
+      text: "同じ品をまとめる",
+      operations: [
+        {
+          type: "move",
+          item,
+          from: actor,
+          to: actor,
+          into,
+          ...(count ? { count } : {}),
+          basis: "まとめる",
+        },
+      ],
+      dependencies: [],
+    });
+  const total = async () =>
+    (
+      await Promise.all(
+        [stack, single, rest, marked].map(async (id) => {
+          const node = await ctx().node(id);
+          return (await ctx().holding(id))?.source === actor &&
+            node?.kind === "existence"
+            ? (node.count ?? 1)
+            : 0;
+        }),
+      )
+    ).reduce((a, b) => a + b);
+  const slots = await ctx().inventorySlots(actor);
+  f.calls.mockImplementation(async () => {
+    throw new Error("まとめる操作で判定した");
+  });
+  f.calls.mockClear();
+
+  // 個数のない品は1個と数え、束に足す。元の品は残らず、枠が空く（#1206）。
+  await merge(single, stack);
+  expect(await ctx().node(stack)).toMatchObject({ count: 4 });
+  expect(await ctx().holding(single)).toBeUndefined();
+  expect(await ctx().inventorySlots(actor)).toBe(slots - 1);
+  expect(await total()).toBe(6);
+  // 一部だけを個数のない品へ重ねても、合計の個数は変わらない。
+  await merge(stack, rest, 2);
+  expect(await ctx().node(stack)).toMatchObject({ count: 2 });
+  expect(await ctx().node(rest)).toMatchObject({ count: 3 });
+  expect(await total()).toBe(6);
+  // 状態が違う品と、別の持ち主の品はまとめず、何も変えない。
+  await expect(merge(marked, rest)).rejects.toMatchObject({
+    code: "UPDATE_REJECTED",
+  });
+  await expect(merge(stack, theirs, 2)).rejects.toMatchObject({
+    code: "UPDATE_REJECTED",
+  });
+  expect((await ctx().holding(marked))?.source).toBe(actor);
+  expect(await ctx().node(theirs)).not.toHaveProperty("count");
+  expect(await total()).toBe(6);
+  expect(f.calls).not.toHaveBeenCalled();
+  f.calls.mockRestore();
+});
+
 test("材料に使っても残る品は、成立時に呼称が改まり所持が続く", async () => {
   const f = await fixture();
   const actor = f.actors[0]!;

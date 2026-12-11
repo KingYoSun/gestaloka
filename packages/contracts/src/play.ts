@@ -162,6 +162,11 @@ export const BelongingOp = z.discriminatedUnion("type", [
       from: id.nullable().describe("今持っている存在。所在が未記録ならnull"),
       to: id,
       count: part,
+      into: id
+        .optional()
+        .describe(
+          "同じ持ち主のもとにある、呼称と中身が同じ別の品のID。指定すると、品をその品の個数に足して1つにまとめる。fromとtoには今の持ち主を書く。個数のない品は1個と数える",
+        ),
       basis,
     })
     .strict()

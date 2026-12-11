@@ -3854,6 +3854,11 @@ export interface paths {
                                 to: string;
                                 /** @description 対象にする個数。2個以上ある物品では必須で、全部なら今の個数を書く。一部なら、その個数を別の物品として分ける */
                                 count?: number;
+                                /**
+                                 * Format: uuid
+                                 * @description 同じ持ち主のもとにある、呼称と中身が同じ別の品のID。指定すると、品をその品の個数に足して1つにまとめる。fromとtoには今の持ち主を書く。個数のない品は1個と数える
+                                 */
+                                into?: string;
                                 /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
                                 basis: string;
                             } | {
@@ -5273,6 +5278,11 @@ export interface paths {
                                 to: string;
                                 /** @description 対象にする個数。2個以上ある物品では必須で、全部なら今の個数を書く。一部なら、その個数を別の物品として分ける */
                                 count?: number;
+                                /**
+                                 * Format: uuid
+                                 * @description 同じ持ち主のもとにある、呼称と中身が同じ別の品のID。指定すると、品をその品の個数に足して1つにまとめる。fromとtoには今の持ち主を書く。個数のない品は1個と数える
+                                 */
+                                into?: string;
                                 /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
                                 basis: string;
                             } | {
