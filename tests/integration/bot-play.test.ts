@@ -43818,7 +43818,12 @@ test("環境のプリセットを系統へ適用すると、周囲の確認と�
         typeof content === "function" ? content(messages) : content,
       );
     });
-  const explore = async (label: string, fromId: string, options: object) => {
+  const explore = async (
+    label: string,
+    fromId: string,
+    options: object,
+    toId?: string,
+  ) => {
     reply((messages: { content: unknown }[]) => ({
       thresholdBasis: "敷地の構造から次の区画に進める。",
       successThrough: 18,
@@ -43830,6 +43835,7 @@ test("環境のプリセットを系統へ適用すると、周囲の確認と�
         label,
         text: label + "を見つける",
         fromId,
+        ...(toId && { toId }),
         dependencies: [],
       })
     ).placeId as string;
@@ -43932,7 +43938,8 @@ test("環境のプリセットを系統へ適用すると、周囲の確認と�
   });
   await f.move(0, shrine);
   expect(await surroundings()).toEqual(shown);
-  await explore("祠の裏", shrine, {});
+  // 一本道の4か所目なので、つながる先を指定する（#1248）。
+  await explore("祠の裏", shrine, {}, f.place);
   expect(seen["world-explore-dice"]![2]!.input.environment).toMatchObject({
     ...shown,
     place: { name: "広場の祠" },
@@ -44206,6 +44213,91 @@ test("探索は接続元からつながる既知の場所を判定に渡し、�
   expect(
     await f.store.context(f.graph).routesBetween(shed, f.place),
   ).toHaveLength(1);
+});
+
+test("行き止まりまでの一本道は3か所までにし、その先はつながる先を指定した探索だけを通す", async () => {
+  const f = await fixture(1);
+  const context = () => f.store.context(f.graph);
+  // 広場 ─ 小道 ─ 祠 の一本道。広場から探索すると、新しい場所を含めて4か所になる。
+  const path = randomUUID(),
+    shrine = randomUUID(),
+    route: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
+  route.nodes.push(
+    { id: path, kind: "existence", text: "小道" },
+    { id: shrine, kind: "existence", text: "祠" },
+  );
+  for (const [a, b] of [
+    [
+      { id: f.place, text: "広場" },
+      { id: path, text: "小道" },
+    ],
+    [
+      { id: path, text: "小道" },
+      { id: shrine, text: "祠" },
+    ],
+  ])
+    linkRoute(route, randomUUID(), 0, [a!, b!], "土の道");
+  await f.store.commit(await f.store.claim(f.graph, randomUUID()), context(), {
+    commitId: randomUUID(),
+    at: 0,
+    changes: route,
+  });
+  const explore = (label: string, toId?: string) => ({
+    requestId: randomUUID(),
+    command: "explore",
+    text: `${label}へ続く道がある`,
+    label,
+    fromId: f.place,
+    ...(toId ? { toId } : {}),
+    dependencies: [],
+  });
+  const asked = f.calls.mock.calls.length,
+    used = (await f.status(0)).callsUsed;
+  // 4か所目はGMを呼ばず、通常枠も使わずに断る。
+  await expect(f.send(0, explore("広場の裏庭"))).rejects.toMatchObject({
+    code: "EXPLORE_BRANCH_LIMIT",
+  });
+  // つながる先は、道でつながっている既存の場所で、接続元とは別の場所に限る。
+  for (const toId of [f.far, f.place])
+    await expect(f.send(0, explore("広場の裏庭", toId))).rejects.toMatchObject({
+      code: "EXPLORE_DESTINATION_REQUIRED",
+    });
+  expect(f.calls.mock.calls.length).toBe(asked);
+  expect((await f.status(0)).callsUsed).toBe(used);
+  // つながる先を指定すると、その道もGMが書き、新しい場所は両方と行き来できる。
+  const beyond = "裏庭の垣根の切れ目を抜けると、祠の前に出る。";
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const { toRouteId } = JSON.parse(String(messages[1]!.content));
+    expect(messages[0]!.content).toContain("toRouteId");
+    return answer(id, {
+      sides: 6,
+      thresholdBasis: "裏庭から祠まで垣根沿いに歩ける。",
+      successThrough: 18,
+      sameAs: null,
+      ops: [
+        ...exploredOps(messages),
+        { op: "revise", id: toRouteId, text: beyond },
+      ],
+    });
+  });
+  const yard = (await f.send(0, explore("広場の裏庭", shrine)))
+    .placeId as string;
+  const [to] = await context().routesBetween(yard, shrine);
+  expect((await context().node(to!))?.text).toBe(beyond);
+  expect(await context().routesBetween(yard, f.place)).toHaveLength(1);
+  // 広場は道が3本になり分かれ道なので、つながる先がなくても探索できる。
+  f.calls.mockImplementationOnce(async (id, _role, messages) =>
+    answer(id, {
+      sides: 6,
+      thresholdBasis: "広場から井戸端へ歩いて行ける。",
+      successThrough: 18,
+      sameAs: null,
+      ops: exploredOps(messages),
+    }),
+  );
+  expect((await f.send(0, explore("広場の井戸端"))).placeId).toEqual(
+    expect.any(String),
+  );
 });
 
 test("発声制限は原因の状態を返し、無声の行動と状態終了後の発言を受け付ける", async () => {
