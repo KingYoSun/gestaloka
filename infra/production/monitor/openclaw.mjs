@@ -135,6 +135,7 @@ export async function dispatchOperations(cfg, body, call = gatewayCall) {
     data = JSON.stringify({
       ...body,
       review: decision.answer,
+      verifiedRecords: decision.verifiedRecords,
       instruction:
         "既に示された根拠は再検索せず、指定された追加の作業だけを行う。",
     });

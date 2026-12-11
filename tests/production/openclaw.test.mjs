@@ -48,6 +48,11 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
       runtime: {
         llm: {
           async complete({ messages }) {
+            assert.deepEqual(JSON.parse(messages[0].content).verifiedRecords, {
+              caseId: "case",
+              taskId: "task",
+              identity: "unverified",
+            });
             assert.equal(JSON.parse(messages[0].content).task.id, "task");
             assert.equal(
               JSON.parse(messages[0].content).standingPolicy,
@@ -66,6 +71,7 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
     },
     {
       operationsDirectory: dir,
+      recordCheck: true,
       worldId: "world",
       actors: { resident: "actor" },
       operationsAgent: "main",
@@ -83,6 +89,13 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
       writes++;
       memory = { ...args.entry, version: 3 };
       return { id: "case", version: 3 };
+    },
+    async (_cfg, q) => {
+      assert.deepEqual(
+        [q.worldId, q.actorId, q.caseId, q.version],
+        ["world", "actor", "case", 2],
+      );
+      return { caseId: q.caseId, taskId: "task", identity: "unverified" };
     },
   );
   for (let i = 0; i < 2; i++) {
