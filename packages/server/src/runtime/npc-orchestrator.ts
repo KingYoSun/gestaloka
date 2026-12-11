@@ -1860,7 +1860,16 @@ export class NpcOrchestrator {
       }
     if (change?.action === "create" && (command !== "say" || succeeded)) {
       const created = derivedId(requestId + ":task");
-      await this.#create(db, scope, created, change);
+      // 相手と報告先は、名前から保存の前に結んである（ADR-195）。
+      await this.#create(
+        db,
+        scope,
+        created,
+        change as typeof change & {
+          counterpartId?: string;
+          proof?: z.infer<typeof NpcTaskProof>;
+        },
+      );
       if (change.parentId) {
         const parent = await this.#task(db, scope, change.parentId);
         if (parent.state === "ready") {

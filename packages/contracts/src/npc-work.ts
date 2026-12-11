@@ -52,15 +52,27 @@ const progress = z.strictObject({
   state: NpcTaskState,
   wait: NpcTaskWait.optional(),
 });
+// 担当NPCは用件の人物をIDで書かず、名前で指す。報告先・渡す先は用件の相手で、サーバーが保存の前にIDへ結ぶ（ADR-195）。
 export const NpcTaskChoice = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("create"),
     kind: z.enum(["work", "procurement"]),
-    ...taskContents,
+    purpose: text,
+    terms: text.optional(),
+    completion: text,
+    proof: z
+      .discriminatedUnion("kind", [
+        NpcTaskProof.options[0].omit({ toId: true }),
+        NpcTaskProof.options[1].omit({ toId: true }),
+      ])
+      .optional()
+      .describe("完了の証拠。報告や品を受け取るのは用件の相手。"),
+    parentId: id.optional(),
+    wait: NpcTaskWait.optional(),
     counterpartName: text
       .optional()
       .describe(
-        "用件の相手のIDが分からないときの、その人物の名前。プレイヤーの人物と担当NPCから、同じ名前の1人か、名前を含む1人に結ぶ。1人に決まらなければ用件は作られない。",
+        "用件の相手の名前。プレイヤーの人物と担当NPCから、同じ名前の1人か、名前を含む1人に結ぶ。1人に決まらなければ用件は作られない。proofがあるときは必須。",
       ),
   }),
   progress,
