@@ -3555,6 +3555,10 @@ export interface paths {
                                     }[];
                                 }[];
                                 before: string | null;
+                                /** Format: uuid */
+                                turnActorId: string | null;
+                                /** Format: date-time */
+                                turnStartedAt?: string;
                                 characters: {
                                     /** Format: uuid */
                                     actorId: string;
