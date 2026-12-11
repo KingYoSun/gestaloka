@@ -67,6 +67,10 @@ export function registerOperations(api, cfg, call) {
         worldId: str,
         operation: { type: "string", enum: operations },
         args: { type: "object" },
+        schemaOnly: {
+          type: "boolean",
+          description: "変更を行わず管理MCPの現在の入力形式を読む。",
+        },
         requestId: { type: "string", format: "uuid" },
       },
       ["worldId", "operation", "args"],
@@ -77,6 +81,7 @@ export function registerOperations(api, cfg, call) {
         !operations.includes(p.operation)
       )
         throw Error("対象外の運営操作");
+      if (p.schemaOnly) return call(p.operation, {}, true);
       if (
         /\.(put|edit|send|decidePromotion)$/.test(p.operation) &&
         !p.requestId
@@ -100,6 +105,8 @@ export function registerOperations(api, cfg, call) {
     encodeURIComponent(repository);
   const actions = [
     "searchIssues",
+    "searchPulls",
+    "searchCode",
     "readIssue",
     "readPull",
     "readCode",
@@ -120,6 +127,8 @@ export function registerOperations(api, cfg, call) {
         caseKey: str,
         query: str,
         number: integer,
+        page: integer,
+        line: integer,
         path: str,
         ref: str,
         title: str,
@@ -215,22 +224,35 @@ export function registerOperations(api, cfg, call) {
         if (r.errors?.length) throw Error(r.errors[0].message);
         return r.data;
       }
-      if (p.action === "searchIssues") {
+      if (["searchIssues", "searchPulls", "searchCode"].includes(p.action)) {
         if (/(?:^|\s)-?(repo|org|user):/i.test(p.query ?? ""))
           throw Error("検索先は設定済みです");
+        const isCode = p.action === "searchCode";
         const r = await request(
-          "/search/issues?q=" +
+          "/search/" +
+            (isCode ? "code" : "issues") +
+            "?q=" +
             encodeURIComponent(
               "repo:" +
                 owner +
                 "/" +
                 repository +
-                " is:issue " +
+                (isCode
+                  ? " "
+                  : p.action === "searchPulls"
+                    ? " is:pr "
+                    : " is:issue ") +
                 (p.query ?? ""),
             ) +
-            "&per_page=30",
+            "&per_page=30&page=" +
+            (p.page ?? 1),
         );
-        return { total: r.total_count, items: r.items.map(issue) };
+        return {
+          total: r.total_count,
+          items: isCode
+            ? r.items.map((v) => ({ path: v.path, sha: v.sha }))
+            : r.items.map(issue),
+        };
       }
       if (p.action === "readIssue" || p.action === "readPull")
         return issue(
@@ -253,12 +275,22 @@ export function registerOperations(api, cfg, call) {
             "?ref=" +
             encodeURIComponent(p.ref ?? "main"),
         );
-        if (v.type !== "file" || v.encoding !== "base64")
+        if (v.type !== "file")
           throw Error("テキストファイルを指定してください");
+        const blob =
+          v.encoding === "base64"
+            ? v
+            : await request(path + "/git/blobs/" + encodeURIComponent(v.sha));
+        const lines = Buffer.from(blob.content, "base64")
+            .toString("utf8")
+            .split("\n"),
+          line = p.line ?? 1;
         return {
           path: v.path,
           sha: v.sha,
-          text: Buffer.from(v.content, "base64").toString("utf8"),
+          line,
+          totalLines: lines.length,
+          text: lines.slice(line - 1, line + 78).join("\n"),
         };
       }
       if (p.action === "createIssue" || p.action === "commentIssue") {

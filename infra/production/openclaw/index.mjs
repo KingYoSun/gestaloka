@@ -53,7 +53,7 @@ export function client(config) {
     );
     return data.access_token;
   }
-  return async function call(operation, args) {
+  return async function call(operation, args, schemaOnly = false) {
     refreshing ??= refresh().finally(() => {
       refreshing = undefined;
     });
@@ -97,6 +97,22 @@ export function client(config) {
     });
     headers["mcp-protocol-version"] = init.protocolVersion;
     await rpc({ method: "notifications/initialized" });
+    if (schemaOnly) {
+      let cursor;
+      do {
+        const page = await rpc({
+          id: 1,
+          method: "tools/list",
+          params: cursor ? { cursor } : {},
+        });
+        const tool = page.tools.find(
+          (t) => t.name === operation.replaceAll(".", "_"),
+        );
+        if (tool) return tool.inputSchema;
+        cursor = page.nextCursor;
+      } while (cursor);
+      throw Error("この接続に操作が公開されていません");
+    }
     const result = await rpc({
       id: 1,
       method: "tools/call",

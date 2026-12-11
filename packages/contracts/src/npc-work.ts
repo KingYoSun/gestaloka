@@ -67,6 +67,14 @@ export const NpcTaskCommand = z.discriminatedUnion("action", [
     }),
   }),
   progress.extend({ managementRequestId: id.optional() }),
+  z.strictObject({
+    action: z.literal("reconcile"),
+    taskId: id,
+    expectedVersion: version,
+    state: z.enum(["completed", "cancelled"]),
+    note: text,
+    source: text,
+  }),
 ]);
 
 export const NpcMemoryQuery = z.strictObject({

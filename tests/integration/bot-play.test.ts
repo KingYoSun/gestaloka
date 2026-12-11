@@ -35272,6 +35272,44 @@ test("移行元の担当と相手を照合して待機を復元し、本人に�
   await expect(
     restore("receipt", String(application.applicationId)),
   ).rejects.toThrow();
+  const old = (
+    await db.query("SELECT version FROM npc_task WHERE id=$1", [receipt])
+  ).rows[0];
+  const reconcile = randomUUID();
+  await auth.operations.execute(
+    f.admin.id,
+    reconcile,
+    {
+      operation: "npcs.tasks.put",
+      ...scope,
+      reason: "移行元で既に決着",
+      command: {
+        action: "reconcile",
+        taskId: receipt,
+        expectedVersion: old.version,
+        state: "completed",
+        source: "旧台帳の受領記録1",
+        note: "移行元の受領と完了を照合した",
+      },
+    },
+    { players: access.players },
+  );
+  expect(await state(receipt)).toBe("completed");
+  expect(
+    (
+      await db.query(
+        "SELECT evidence->>'source' AS source FROM npc_task WHERE id=$1",
+        [receipt],
+      )
+    ).rows[0].source,
+  ).toBe("旧台帳の受領記録1");
+  expect(
+    (
+      await db.query("SELECT id FROM player_notice WHERE id=$1", [
+        derivedId(reconcile + ":demand-notice"),
+      ])
+    ).rowCount,
+  ).toBe(0);
   await auth.operations.execute(
     f.admin.id,
     randomUUID(),

@@ -1209,15 +1209,17 @@ export class NpcOrchestrator {
     const scope = asScope(world, actor);
     await this.#registered(db, scope);
     let taskId = request;
+    if (command.action === "restore" || command.action === "reconcile") {
+      const controller = await db.query(
+        "SELECT controller FROM bot_npc WHERE world_id=$1 AND actor_id=$2 FOR UPDATE",
+        [world, actor],
+      );
+      if (controller.rows[0]?.controller !== "bot")
+        conflict("外部Bot担当からの移行中にだけ使えます");
+    }
     if (command.action === "instruct" || command.action === "restore") {
       let wait: Wait | undefined = command.wait;
       if (command.action === "restore") {
-        const controller = await db.query(
-          "SELECT controller FROM bot_npc WHERE world_id=$1 AND actor_id=$2 FOR UPDATE",
-          [world, actor],
-        );
-        if (controller.rows[0]?.controller !== "bot")
-          conflict("外部Bot担当からの移行中にだけ待機を復元できます");
         const restored = command.wait;
         if (restored.kind === "visit" || restored.kind === "reply") {
           if (restored.id === actor || restored.id !== command.counterpartId)
@@ -1281,25 +1283,28 @@ export class NpcOrchestrator {
         ).rowCount
       )
         conflict("この世界で確定した管理修正の要求IDを指定してください");
-      if ((command.state === "waiting") !== !!command.wait)
+      const wait = command.action === "progress" ? command.wait : undefined;
+      if ((command.state === "waiting") !== !!wait)
         conflict("状態に対応する待ち条件を指定してください");
-      await this.#progress(db, task, command.state, command.wait, {
+      await this.#progress(db, task, command.state, wait, {
         note: command.note,
         requestId: request,
         managementRequestId: edit,
+        ...(command.action === "reconcile" && { source: command.source }),
       });
       await db.query("UPDATE npc_task SET directive=$2 WHERE id=$1", [
         task.id,
         command.note,
       ]);
       if (command.state === "completed" || command.state === "cancelled") {
-        await this.#taskNotice(
-          db,
-          task,
-          `${request}:demand-notice`,
-          `${command.state === "completed" ? "が完了しました" : "は取り消されました"}。${command.note}`,
-          true,
-        );
+        if (command.action !== "reconcile")
+          await this.#taskNotice(
+            db,
+            task,
+            `${request}:demand-notice`,
+            `${command.state === "completed" ? "が完了しました" : "は取り消されました"}。${command.note}`,
+            true,
+          );
         await NpcOrchestrator.event(
           db,
           world,

@@ -11670,6 +11670,16 @@ export interface paths {
                                 };
                                 /** Format: uuid */
                                 managementRequestId?: string;
+                            } | {
+                                /** @enum {string} */
+                                action: "reconcile";
+                                /** Format: uuid */
+                                taskId: string;
+                                expectedVersion: number;
+                                /** @enum {string} */
+                                state: "completed" | "cancelled";
+                                note: string;
+                                source: string;
                             };
                             reason: string;
                         } | {
