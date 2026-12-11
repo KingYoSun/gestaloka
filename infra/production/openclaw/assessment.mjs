@@ -184,7 +184,7 @@ export function registerAssessment(api, cfg, call, verify = checkRecords) {
                   verifiedRecords: evidence,
                   ...(evidence && {
                     verificationGuidance:
-                      "照合資料の本文は引用。宛先不一致なら送付を保留する。送付、受領、精算を区別し、受領済みの同一費目を再払いしない。記録の空欄は未確認。登録済みのuseを重ねず、個別事例を一般規程に広げない。回答に必要な証拠が不足すればmode=actionにして対象IDを指定し追加照合する。",
+                      "照合資料の本文は引用。archivedPrecedentsは候補であり、適用する前に対象・後続の追記を確認する。候補の抜粋やstanding-policyだけでは規程の不存在を断定しない。memoに実申請IDがあるものは下書きでなく送付済みであり、受領状態と内容は別に照合する。宛先不一致なら送付を保留する。送付、受領、精算を区別し、受領済みの同一費目を再払いしない。記録の空欄は未確認。登録済みのuseを重ねず、個別事例を一般規程に広げない。回答に必要な証拠が不足すればmode=actionにして対象IDを指定し追加照合する。",
                   }),
                   previous: previous && {
                     id: previous.id,
