@@ -45,6 +45,8 @@ type OrderResult = {
   // 注文主が持つ品を充てた場合の、品の呼称と根拠にした注文主の発言。
   label?: string;
   confirmation?: OrderRequest;
+  // 受け渡しに添えた代価のうち、注文主から本人に移った分。分けて渡した注文の精算済みの額を判断に示す。
+  paid?: { label: string; count: number };
 };
 export type OrderRequest = { ref: string; customerId: string; text: string };
 // 条件を示しただけの注文は acceptedAt を持たず、用件としては完了にしておく。
@@ -224,6 +226,8 @@ function orderResult(
   outcome: string,
   items: unknown,
   holder = row.order_record?.production?.holderId ?? row.actor_id,
+  // 受領で品と引き換えに移った代価。手番内と時間差のどちらの受領も同じ形で渡る。
+  payment?: unknown,
 ): OrderResult {
   const proof = row.proof;
   const item =
@@ -241,6 +245,9 @@ function orderResult(
                 : i.holding?.toId === proof.toId),
           )
       : undefined;
+  const paid = z
+    .object({ label: z.string(), count: z.int(), from: z.uuid(), to: z.uuid() })
+    .safeParse(payment).data;
   // 作った品は、届いた先（手元・保管先・その場）から渡す（ADR-148）。
   if (stage === "production" && item?.holding) holder = item.holding.toId;
   return {
@@ -248,6 +255,11 @@ function orderResult(
     outcome,
     ...(item && { itemId: item.itemId, count: item.count ?? 1 }),
     ...(holder !== row.actor_id && { holderId: holder }),
+    ...(item &&
+      paid?.from === proof?.toId &&
+      paid?.to === row.actor_id && {
+        paid: { label: paid.label, count: paid.count },
+      }),
   };
 }
 
@@ -890,10 +902,22 @@ export class NpcOrchestrator {
     );
     if (kind === "arrival" || kind === "receipt") {
       const stage = kind === "arrival" ? "production" : "receipt";
-      const result = evidence as { outcome: string; items?: unknown };
+      const result = evidence as {
+        outcome: string;
+        items?: unknown;
+        payment?: unknown;
+      };
       for (const row of rows) {
         if (row.order_record?.[stage]?.requestId !== id) continue;
-        const fact = orderResult(row, stage, id, result.outcome, result.items);
+        const fact = orderResult(
+          row,
+          stage,
+          id,
+          result.outcome,
+          result.items,
+          undefined,
+          result.payment,
+        );
         if (stage === "production" && row.order_record.production?.method)
           fact.method = row.order_record.production.method;
         const closed = stage === "receipt" && !!fact.itemId;

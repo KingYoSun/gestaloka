@@ -8628,7 +8628,7 @@ export class BotPlay {
       session.world_id,
       "receipt",
       r.id,
-      { outcome, items },
+      { outcome, items, payment: r.seriesExchange?.payment },
       [r.sender, ...r.recipients],
     );
     return { items, result };

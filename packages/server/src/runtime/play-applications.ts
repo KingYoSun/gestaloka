@@ -550,7 +550,11 @@ export class PlayApplications {
       row.world_id,
       "receipt",
       row.id,
-      { outcome: result.state, items: result.items },
+      {
+        outcome: result.state,
+        items: result.items,
+        payment: (row.share?.seriesExchange as { payment?: unknown })?.payment,
+      },
       [row.sender, ...row.recipients],
     );
     if (
