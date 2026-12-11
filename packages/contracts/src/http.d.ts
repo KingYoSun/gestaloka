@@ -4453,8 +4453,11 @@ export interface paths {
                                     /** Format: uuid */
                                     itemId: string;
                                     count: number;
-                                    /** Format: uuid */
-                                    paymentSeriesId: string;
+                                    /**
+                                     * Format: uuid
+                                     * @description 代価の系列ID。省くと、系列によらずpaymentLabelに合う品を代価に受ける（ADR-191）
+                                     */
+                                    paymentSeriesId?: string;
                                     paymentLabel: string;
                                     paymentCount: number;
                                     text: string;
@@ -4817,8 +4820,11 @@ export interface paths {
                         /** Format: uuid */
                         itemId: string;
                         count: number;
-                        /** Format: uuid */
-                        paymentSeriesId: string;
+                        /**
+                         * Format: uuid
+                         * @description 代価の系列ID。省くと、系列によらずpaymentLabelに合う品を代価に受ける（ADR-191）
+                         */
+                        paymentSeriesId?: string;
                         paymentLabel: string;
                         paymentCount: number;
                         text: string;
@@ -5887,8 +5893,11 @@ export interface paths {
                                     /** Format: uuid */
                                     itemId: string;
                                     count: number;
-                                    /** Format: uuid */
-                                    paymentSeriesId: string;
+                                    /**
+                                     * Format: uuid
+                                     * @description 代価の系列ID。省くと、系列によらずpaymentLabelに合う品を代価に受ける（ADR-191）
+                                     */
+                                    paymentSeriesId?: string;
                                     paymentLabel: string;
                                     paymentCount: number;
                                     text: string;
@@ -6251,8 +6260,11 @@ export interface paths {
                         /** Format: uuid */
                         itemId: string;
                         count: number;
-                        /** Format: uuid */
-                        paymentSeriesId: string;
+                        /**
+                         * Format: uuid
+                         * @description 代価の系列ID。省くと、系列によらずpaymentLabelに合う品を代価に受ける（ADR-191）
+                         */
+                        paymentSeriesId?: string;
                         paymentLabel: string;
                         paymentCount: number;
                         text: string;

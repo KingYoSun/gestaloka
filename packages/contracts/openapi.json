@@ -11763,6 +11763,7 @@
                                       "maximum": 9007199254740991
                                     },
                                     "paymentSeriesId": {
+                                      "description": "代価の系列ID。省くと、系列によらずpaymentLabelに合う品を代価に受ける（ADR-191）",
                                       "type": "string",
                                       "format": "uuid",
                                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -11791,7 +11792,6 @@
                                   "required": [
                                     "itemId",
                                     "count",
-                                    "paymentSeriesId",
                                     "paymentLabel",
                                     "paymentCount",
                                     "text",
@@ -13160,6 +13160,7 @@
                         "maximum": 9007199254740991
                       },
                       "paymentSeriesId": {
+                        "description": "代価の系列ID。省くと、系列によらずpaymentLabelに合う品を代価に受ける（ADR-191）",
                         "type": "string",
                         "format": "uuid",
                         "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -13194,7 +13195,6 @@
                       "storageId",
                       "itemId",
                       "count",
-                      "paymentSeriesId",
                       "paymentLabel",
                       "paymentCount",
                       "text",
@@ -16774,6 +16774,7 @@
                                       "maximum": 9007199254740991
                                     },
                                     "paymentSeriesId": {
+                                      "description": "代価の系列ID。省くと、系列によらずpaymentLabelに合う品を代価に受ける（ADR-191）",
                                       "type": "string",
                                       "format": "uuid",
                                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -16802,7 +16803,6 @@
                                   "required": [
                                     "itemId",
                                     "count",
-                                    "paymentSeriesId",
                                     "paymentLabel",
                                     "paymentCount",
                                     "text",
@@ -18171,6 +18171,7 @@
                         "maximum": 9007199254740991
                       },
                       "paymentSeriesId": {
+                        "description": "代価の系列ID。省くと、系列によらずpaymentLabelに合う品を代価に受ける（ADR-191）",
                         "type": "string",
                         "format": "uuid",
                         "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -18205,7 +18206,6 @@
                       "storageId",
                       "itemId",
                       "count",
-                      "paymentSeriesId",
                       "paymentLabel",
                       "paymentCount",
                       "text",

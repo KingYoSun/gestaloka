@@ -126,7 +126,8 @@ export function PlayApplications({
           const payments = (screen.belongings?.items ?? []).filter(
             (item) =>
               item.id &&
-              item.seriesId === offer.paymentSeriesId &&
+              (!offer.paymentSeriesId ||
+                item.seriesId === offer.paymentSeriesId) &&
               (item.count ?? 1) >= offer.paymentCount,
           );
           return (
@@ -222,7 +223,7 @@ export function PlayApplications({
                 storageId: stock?.storage,
                 itemId: stock?.item.id,
                 count: Number(values.get("count")),
-                paymentSeriesId: values.get("series"),
+                paymentSeriesId: values.get("series") || undefined,
                 paymentCount: Number(values.get("paymentCount")),
                 paymentLabel: values.get("paymentLabel"),
                 text: values.get("terms"),
@@ -253,8 +254,8 @@ export function PlayApplications({
               支払い品の呼称 <input name="paymentLabel" required />
             </label>
             <label>
-              支払い品の系列ID{" "}
-              <input name="series" list="payment-series" required />
+              支払い品の系列ID（省くと呼称に当たる品で受ける）{" "}
+              <input name="series" list="payment-series" />
             </label>
             <datalist id="payment-series">
               {[

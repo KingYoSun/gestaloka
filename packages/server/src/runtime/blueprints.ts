@@ -18,7 +18,12 @@ import {
   type WorldStore,
 } from "../world/store.js";
 import { canonical } from "../llm/prompt.js";
-import { addFounder, type PlayApplications } from "./play-applications.js";
+import {
+  addFounder,
+  named,
+  type MaterialFit,
+  type PlayApplications,
+} from "./play-applications.js";
 import {
   commitPlayChange,
   directChangeScope,
@@ -95,7 +100,6 @@ type Withdrawal = {
 type Reason = { code: string; message: string };
 type Provide = Extract<BlueprintAction, { command: "provide" }>;
 // 判断モデルが、品を要件の材料に充てられると答えた名前の組（ADR-156）。
-export type MaterialFit = { requirement: string; item: string };
 type ProvisionCheck = {
   maxCount: number;
   remaining?: number;
@@ -156,9 +160,6 @@ const startRestriction = (quest: Quest, actor: string) => {
       `${keeperTitle(quest.template)}の同意を待ってください`,
     );
 };
-// 「AかB」と書いた要件には、全文のほか、どちらかの名前の品も合う。
-const named = (label: string, text: string) =>
-  label === text || label.split("か").some((part) => part.trim() === text);
 const missing = (items: Needed[]) =>
   items.reduce((sum, item) => sum + item.count - item.provided, 0);
 const needed = (items: Requirement[] = []) =>
@@ -1078,8 +1079,15 @@ export class Blueprints {
       named(requirement.label, item.text)
     )
       return;
-    const fit = { requirement: requirement.label, item: item.text };
-    const score = await this.decide(input.requestId, fit).catch(() => 0);
+    return this.ask(input.requestId, {
+      requirement: requirement.label,
+      item: item.text,
+    });
+  }
+
+  // 名前の合わない組を判断モデルへ尋ね、「はい」が0.80以上なら組を返す。
+  async ask(requestId: string, fit: MaterialFit) {
+    const score = await this.decide(requestId, fit).catch(() => 0);
     return (score ?? 0) >= 0.8 ? fit : undefined;
   }
 
