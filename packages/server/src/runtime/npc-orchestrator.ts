@@ -858,7 +858,7 @@ export class NpcOrchestrator {
           : "DELETE FROM npc_task_transfer WHERE request_id=$1 AND NOT accepted",
         [id],
       );
-    // 伝えるだけの申請が受け取られても、用件は起こさない。相手の同席か相手からの到達で再開し、どちらもなければ7日後に起きる（ADR-154）。
+    // 再開の時刻を決めずに伝えた申請が受け取られても、用件は起こさない。相手の同席か相手からの到達で再開し、どちらもなければ7日後に起きる（ADR-154・ADR-193）。
     if (
       kind === "receipt" &&
       "outcome" in evidence &&
@@ -1880,15 +1880,6 @@ export class NpcOrchestrator {
       const selected = await this.#task(db, scope, progress.taskId);
       const separateOrder = progress === work.orderProgress;
       const usesOperationResult = !work.orderProgress || separateOrder;
-      // 品を渡すことが条件でない用件の完了は、相手の受領を待たない。申請はサーバーが相手に届ける。
-      const told =
-        progress.state === "completed" &&
-        usesOperationResult &&
-        pending &&
-        !needsItem(selected);
-      const progressNote = told
-        ? progress.note
-        : recordedNote(progress.note, usesOperationResult && pending);
       if (
         usesOperationResult &&
         selected.order_record &&
@@ -1958,17 +1949,32 @@ export class NpcOrchestrator {
         }
       }
       if (!separateOrder) affected = selected.id;
-      const wait: Wait | undefined = told
-        ? undefined
-        : usesOperationResult && pending
-          ? { kind: "receipt", id: requestId }
-          : usesOperationResult && arrival
-            ? { kind: "arrival", id: requestId }
-            : progress.wait;
       // 操作が成立しなかった完了と、品が渡っていない完了は、完了にしない。
       const delivered =
         progress.state !== "completed" ||
         (await this.#delivered(selected, usesOperationResult ? result : {}));
+      // 品を渡すことが条件でない用件の完了は、相手の受領を待たない。申請はサーバーが相手に届ける。
+      // メモで伝えた完了と取り消しも閉じる。品が条件の完了は品が渡っているときだけ閉じる（ADR-193）。
+      const memo = command === "memo";
+      const told =
+        usesOperationResult &&
+        pending &&
+        ((progress.state === "completed" &&
+          (!needsItem(selected) || (memo && delivered))) ||
+          (memo && progress.state === "cancelled"));
+      const progressNote = told
+        ? progress.note
+        : recordedNote(progress.note, usesOperationResult && pending);
+      // メモを送った用件は、本人が決めた再開の時刻があればその時刻に起きる（ADR-193）。
+      const wait: Wait | undefined = told
+        ? undefined
+        : usesOperationResult && pending
+          ? memo && progress.wait
+            ? progress.wait
+            : { kind: "receipt", id: requestId }
+          : usesOperationResult && arrival
+            ? { kind: "arrival", id: requestId }
+            : progress.wait;
       const held =
         progress.state === "completed" && !((succeeded || told) && delivered);
       const state = held ? "ready" : progress.state;

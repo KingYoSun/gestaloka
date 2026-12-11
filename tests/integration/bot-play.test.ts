@@ -39172,6 +39172,103 @@ test("単独作業で進まなかった用件は1時間後に再開し、進展�
   ]);
 });
 
+test("メモと一緒に記帳した再開の時刻・完了・取り消しを、受領待ちより優先する", async () => {
+  const f = await serverNpcScene();
+  const db = isolated.databases.postgres;
+  await f.send(0, { command: "finish" });
+  await finishServerNpc(f);
+  f.calls.mockImplementation(async (id) =>
+    answer(id, { operation: "pass_turn", args: {} }),
+  );
+  const task = async (id: string) =>
+    (await db.query("SELECT * FROM npc_task WHERE id=$1", [id])).rows[0];
+  const instruct = async (purpose: string, item = false) => {
+    const id = randomUUID();
+    await auth.operations.execute(
+      f.admin.id,
+      id,
+      {
+        operation: "npcs.tasks.put",
+        worldId: f.world,
+        actorId: f.npc,
+        reason: "隔離試験",
+        command: {
+          action: "instruct",
+          purpose,
+          completion: "結果を相手に伝える",
+          counterpartId: f.peer,
+          ...(item && { proof: { kind: "item", toId: f.peer, label: "鍋" } }),
+        },
+      },
+      { players: access.players },
+    );
+    return id;
+  };
+  // 手番で相手にメモを送り、同じ手番で用件の進捗を記帳する。
+  const tell = async (id: string, change: object) => {
+    f.calls.mockImplementationOnce(async (call, _role, messages) => {
+      const { selected } = JSON.parse(String(messages[1]!.content)).tasks;
+      expect(selected.id).toBe(id);
+      return answer(call, {
+        operation: "tell",
+        args: { to: f.peer, text: "経過をお知らせします。" },
+        work: {
+          task: {
+            action: "progress",
+            taskId: id,
+            expectedVersion: selected.version,
+            note: "経過を伝えた",
+            ...change,
+          },
+        },
+      });
+    });
+    for (let tick = 0; tick < 3; tick++) await access.botPlay.tickNpcs(f.world);
+    return task(id);
+  };
+  // 自分で続ける時刻を決めた用件は、その時刻に起きる。受け取られても7日待ちにしない。
+  const at = new Date(Date.now() + 2 * 3_600_000).toISOString();
+  const bake = await instruct("パンを焼く");
+  const later = await tell(bake, {
+    state: "waiting",
+    wait: { kind: "time", at },
+  });
+  expect(later).toMatchObject({ state: "waiting", wait: { kind: "time", at } });
+  await f.send(0, {
+    command: "receive",
+    applicationId: later.evidence.requestId,
+    accept: true,
+  });
+  expect(await task(bake)).toMatchObject({
+    state: "waiting",
+    wait: { kind: "time", at },
+    next_at: new Date(at),
+  });
+  // 取り消しを伝えた用件は、受領を待たずに閉じる。
+  expect(
+    await tell(await instruct("薪を割る"), { state: "cancelled" }),
+  ).toMatchObject({ state: "cancelled", wait: null });
+  // 品を渡すことが条件の完了は、品が渡っているときだけ閉じる。
+  const delivered = await instruct("鍋を用意する", true);
+  await db.query("UPDATE npc_task SET order_record=$2 WHERE id=$1", [
+    delivered,
+    {
+      acceptedAt: new Date().toISOString(),
+      request: { ref: "1.1", customerId: f.peer, text: "鍋をください" },
+      receipt: { itemId: randomUUID() },
+    },
+  ]);
+  expect(await tell(delivered, { state: "completed" })).toMatchObject({
+    state: "completed",
+    wait: null,
+  });
+  expect(
+    await tell(await instruct("鍋をもう一つ用意する", true), {
+      state: "completed",
+    }),
+  ).toMatchObject({ state: "waiting", wait: { kind: "receipt" } });
+});
+
 test("1241 担当NPCは名前で指した人物を相手に子の用件を作り、その用件の手番でその人物に伝える", async () => {
   const f = await serverNpcScene(false, 3);
   const db = isolated.databases.postgres;
