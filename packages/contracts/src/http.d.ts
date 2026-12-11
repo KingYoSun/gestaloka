@@ -4932,6 +4932,11 @@ export interface paths {
                          * @description 接続元の場所。本人の現在の所在地にある場所
                          */
                         fromId: string;
+                        /**
+                         * Format: uuid
+                         * @description 新しい場所の先で道がつながる既存の場所。指定すると新しい場所は行き止まりにならない
+                         */
+                        toId?: string;
                         dependencies: {
                             key: string;
                             version: number;
@@ -6384,6 +6389,11 @@ export interface paths {
                          * @description 接続元の場所。本人の現在の所在地にある場所
                          */
                         fromId: string;
+                        /**
+                         * Format: uuid
+                         * @description 新しい場所の先で道がつながる既存の場所。指定すると新しい場所は行き止まりにならない
+                         */
+                        toId?: string;
                         dependencies: {
                             key: string;
                             version: number;
