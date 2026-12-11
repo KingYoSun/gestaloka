@@ -24,7 +24,7 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
     actorId: "actor",
     id: "case",
     version: 2,
-    taskId: "task",
+    stepId: "step",
   };
   let route,
     runs = 0,
@@ -34,6 +34,7 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
     id: "case",
     version: 2,
     book: "運用AI照会",
+    source: { caseTaskId: "task", caseVersion: 2 },
     label: "期日",
     text: "双方が翌日の期日を確認した",
     references: [],
@@ -47,6 +48,12 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
       runtime: {
         llm: {
           async complete({ messages }) {
+            assert.deepEqual(JSON.parse(messages[0].content).verifiedRecords, {
+              caseId: "case",
+              taskId: "task",
+              identity: "unverified",
+            });
+            assert.equal(JSON.parse(messages[0].content).task.id, "task");
             assert.equal(
               JSON.parse(messages[0].content).standingPolicy,
               "合意済みの期日を引き継ぐ",
@@ -64,6 +71,7 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
     },
     {
       operationsDirectory: dir,
+      recordCheck: true,
       worldId: "world",
       actors: { resident: "actor" },
       operationsAgent: "main",
@@ -81,6 +89,13 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
       writes++;
       memory = { ...args.entry, version: 3 };
       return { id: "case", version: 3 };
+    },
+    async (_cfg, q) => {
+      assert.deepEqual(
+        [q.worldId, q.actorId, q.caseId, q.version],
+        ["world", "actor", "case", 2],
+      );
+      return { caseId: q.caseId, taskId: "task", identity: "unverified" };
     },
   );
   for (let i = 0; i < 2; i++) {

@@ -424,6 +424,12 @@ const folded = (text: string): Entry => {
   const summary = /^[^。（]*。?/.exec(text)![0];
   return summary && summary !== text ? { summary, text } : { text };
 };
+// プロフィールは本文をすべて見出しにし、末尾に添えた解除の条件だけを開いたときに見せる。
+const profiled = (text: string): Entry => {
+  const [, summary, note] =
+    /^(.+)（(解除の条件: [^（）]+)）$/s.exec(text) ?? [];
+  return summary ? { summary, text: note! } : { text };
+};
 
 function TextList({ items, empty }: { items: Entry[]; empty: string }) {
   return items.length ? (
@@ -1093,7 +1099,7 @@ export function PlayerPanel({
         </Tabs.List>
         <Tabs.Content value="profile">
           <TextList
-            items={own.profile.map((text) => ({ text }))}
+            items={own.profile.map(profiled)}
             empty="プロフィールの記録がありません"
           />
         </Tabs.Content>
@@ -1373,7 +1379,7 @@ export function SessionPeople({
                   <PanelDialog title={<CharacterBadge {...person} />}>
                     <h3>プロフィール</h3>
                     <TextList
-                      items={person.profile.map((text) => ({ text }))}
+                      items={person.profile.map(profiled)}
                       empty="閲覧できるプロフィールがありません"
                     />
                     <h3>状態</h3>

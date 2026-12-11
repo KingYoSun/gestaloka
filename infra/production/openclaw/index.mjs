@@ -457,7 +457,7 @@ export default {
             agentId,
             systemPrompt:
               systemPrompt +
-              "\n不足・矛盾・新制度で運営裁定が要るときは、可能な操作と依頼者への途中回答を進め、記帳が可能な判断なら実際に照会する操作に添えたwork.remember（source=action）で「運用AI照会」帳に質問・判断材料・返答先・期限を記す。同じ案件は既存の照会を参照する。通常の仕事は自分で決める。運用AIの回答は「運用AI裁定」帳で参照できる。",
+              "\n不足・矛盾・新制度は、実際の操作に添えたwork.remember（source=action、book=運用AI照会）に質問・根拠・返答先・期限を記す。appendToTaskには元の用件IDを指定する。tasks.cases・用件・本人の記憶で、同じ相手の同じ案件を照合する。追加情報は元の用件IDで追記し、id・expectedVersionは省く。前版の要点と今回新たに判明した事実を分けて簡潔に記し、根拠が足りなければ元の記憶をrecallで読む。追加のない再照会は不要。別件にはその用件のIDを使う。まだ用件がなければ同じ応答でwork.task.createを添えappendToTask=createdとする。回答は運用AI裁定帳の現行版に届く。実施可能な日が決まっていて前倒しできない仕事は、時刻待ちにscheduled:trueを付ける。",
             messages,
             purpose: "gestaloka.npc",
             maxTokens: body.max_tokens,
@@ -468,6 +468,15 @@ export default {
           });
           if (result.stopReason === "error" || !result.text)
             throw Error("No decision received");
+          if (result.text.includes("運用AI照会")) {
+            const note = JSON.parse(
+              result.text
+                .trim()
+                .replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/, "$1"),
+            )?.work?.remember;
+            if (note?.book === "運用AI照会" && !note.appendToTask)
+              throw Error("運営照会の元の用件IDを指定してください");
+          }
           const u = result.usage;
           const prompt =
             (u?.inputTokens ?? 0) +

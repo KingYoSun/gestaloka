@@ -1532,6 +1532,9 @@ export const SpectatingView = z.object({
         }),
       ),
       before: z.string().nullable(),
+      // プレイ画面と同じく、手番の人物と手番が始まった時刻。
+      turnActorId: id.nullable(),
+      turnStartedAt: z.iso.datetime().optional(),
       // 観戦対象の視点で見える同席者のプロフィールと状態。
       characters: z.array(
         z.object({

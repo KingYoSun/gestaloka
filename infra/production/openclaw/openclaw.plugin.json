@@ -10,6 +10,7 @@
       "gestaloka_instruction",
       "gestaloka_guidelines",
       "gestaloka_operations",
+      "gestaloka_check_records",
       "gestaloka_github",
       "gestaloka_archive"
     ]
@@ -27,6 +28,7 @@
       "api": { "type": "string" },
       "controlDirectory": { "type": "string" },
       "operationsDirectory": { "type": "string" },
+      "recordCheck": { "type": "boolean" },
       "worldIds": { "type": "array", "items": { "type": "string" } },
       "github": {
         "type": "object",

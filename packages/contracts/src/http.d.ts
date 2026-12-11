@@ -3555,6 +3555,10 @@ export interface paths {
                                     }[];
                                 }[];
                                 before: string | null;
+                                /** Format: uuid */
+                                turnActorId: string | null;
+                                /** Format: date-time */
+                                turnStartedAt?: string;
                                 characters: {
                                     /** Format: uuid */
                                     actorId: string;
@@ -11646,12 +11650,14 @@ export interface paths {
                                 counterpartId?: string;
                                 /** Format: uuid */
                                 parentId?: string;
-                                /** @description 決めた時刻まで後回しにするときだけ指定する。相手に会うのを待つためには使わない。 */
+                                /** @description 決めた時刻まで後回しにする。作業日などその時刻より前には実施できない場合はscheduled:true。通常の時刻待ちは相手との接触でも再開する。 */
                                 wait?: {
                                     /** @enum {string} */
                                     kind: "time";
                                     /** Format: date-time */
                                     at: string;
+                                    /** @enum {boolean} */
+                                    scheduled?: true;
                                 };
                             } | {
                                 /** @enum {string} */
@@ -11696,12 +11702,14 @@ export interface paths {
                                 note: string;
                                 /** @enum {string} */
                                 state: "ready" | "waiting" | "completed" | "cancelled";
-                                /** @description 決めた時刻まで後回しにするときだけ指定する。相手に会うのを待つためには使わない。 */
+                                /** @description 決めた時刻まで後回しにする。作業日などその時刻より前には実施できない場合はscheduled:true。通常の時刻待ちは相手との接触でも再開する。 */
                                 wait?: {
                                     /** @enum {string} */
                                     kind: "time";
                                     /** Format: date-time */
                                     at: string;
+                                    /** @enum {boolean} */
+                                    scheduled?: true;
                                 };
                                 /** Format: uuid */
                                 managementRequestId?: string;
