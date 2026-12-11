@@ -31756,12 +31756,13 @@ test("掲示板は依頼の型から組ごとに依頼を貼り、行き先で�
   expect((await observe()).appearances).toMatchObject([{ species: "灰色狼" }]);
   expect((await observe()).appearances).toBeUndefined();
   // 掲示板で納めると、品は世界から消え、1個あたりの報酬が納めた人に生まれる。
+  // 死亡ドロップの品と同じ「名前：説明」の品も、名前の部分で要件に合う。
   const fang = async (holder: string) =>
     (
       await f.apply([
         {
           type: "create",
-          label: "灰色狼の牙",
+          label: "灰色狼の牙：倒した狼から抜いた鋭い牙",
           holder,
           count: 1,
           basis: "倒した狼から抜いた",
