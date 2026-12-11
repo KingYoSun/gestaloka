@@ -465,7 +465,7 @@ flowchart TD
 
 選んだ行動と判定は、確定の前に一度だけ保存する。確定の前後で失敗した手番は、次の巡回で保存した内容から確定と後処理をやり直し、行動を選び直さない。却下されて確定できないときは保存を捨て、次の巡回で選び直す。手番が進むと保存は消える。[ADR-114](adr/ADR-114-decide-once-and-four-operations.md)[保存と再実行](../packages/server/src/runtime/bot-play.ts#L4235)
 
-**担当NPCの品書き。** 品書きは、売り手が載せた場所にいる間だけ、その場所の `exchangeOffers` に並ぶ。買い手が `exchange` で受けると、品を作って買い手へ、代価を売り手へ、一度の確定で移す。売り手の手番と判断は使わず、品書きは受けられた後も残る。売り手と買い手には成立の通知が届く。本人が公開している交換と品書きは、手番の入力の `ownOffers` に入る。裁定で通った買い手の要求（`demand`）の売買は、品書きに載せない。[品書きに載せる](../packages/server/src/runtime/play-applications.ts#L817)（[ADR-154](adr/ADR-154-npc-task-without-escape-routes.md)）
+**担当NPCの品書き。** 品書きは、売り手が載せた場所にいる間だけ、その場所の `exchangeOffers` に並ぶ。買い手が `exchange` で受けると、品を作って買い手へ、代価を売り手へ、一度の確定で移す。売り手の手番と判断は使わず、品書きは受けられた後も残る。売り手と買い手には成立の通知が届く。本人が公開している交換と品書きは、手番の入力の `ownOffers` に入る。裁定で通った買い手の要求（`demand`）の売買は、品書きに載せない。プレイヤーが保管先に公開した交換も同じ `exchangeOffers` に並び、担当NPCもプレイヤーと同じ `exchange` で受ける。系列を省いた条件の代価は、呼称が合う品か、判断モデルが合うと答えた品に限る（[ADR-191](adr/ADR-191-unseried-exchange-payment.md)）。[品書きに載せる](../packages/server/src/runtime/play-applications.ts#L817)（[ADR-154](adr/ADR-154-npc-task-without-escape-routes.md)）
 
 会話で合意した交換の申し出（`offer`）と買い取り（`buy`）は、担当NPCの `offer_exchange`・`buy_exchange` と同じ処理で、相手の受領判断を開く。相手が承認すると、品と代価が一度の確定で入れ替わる。売る品が手持ちになければ承認のときに作る。買い取りで払えるのは、呼称が合い個数が足りる手持ちの品だけである。同じ呼称の品を別々に持っているときは、そのうちの一つを対象にする。記録のない個体は品を持てないので、その個体が受け取る代価はなくなる。受け取り済みの品や仕事の代価、合意した残額のように見返りのない受け渡し（`give`）は、同じ処理で代価の移動を持たない申請として相手の受領判断を開く。渡せるのは呼称が合い個数が足りる手持ちの品だけで、手持ちになければ品を作らず、申請を開かない（[ADR-146](adr/ADR-146-instant-npc-give.md)）。[会話の売買](../packages/server/src/runtime/bot-play.ts#L7911)（[ADR-121](adr/ADR-121-conversation-trade-receipt.md)）
 

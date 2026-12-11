@@ -32199,6 +32199,115 @@ test("材料の要件に、「AかB」のどちらかの名前の品と、判断
   ]);
 });
 
+test("系列を指定しない公開交換は、呼称が合う品と判断モデルが合うと答えた品を代価に受ける（ADR-191）", async () => {
+  const f = await fixture(),
+    [seller, buyer, other] = f.actors as [string, string, string];
+  const seed = await f.apply([
+    { type: "create", label: "回収箱", holder: seller, basis: "試験用" },
+    ...[
+      [buyer, "林檎酒"],
+      [buyer, "林檎酒の空き瓶"],
+      [other, "空になった林檎酒の瓶"],
+      [other, "割れた瓶"],
+    ].map(([holder, label]) => ({
+      type: "create" as const,
+      label: label!,
+      holder: holder!,
+      basis: "試験用",
+    })),
+  ]);
+  const node = (label: string) =>
+    seed.changes.nodes.find((n) => n.text === label)!.id;
+  const storage = node("回収箱");
+  const stock = await f.apply([
+    { type: "locate", subjectId: storage, text: "広場", aboutIds: [f.place] },
+    {
+      type: "create",
+      label: "銅貨",
+      count: 10,
+      holder: storage,
+      basis: "回収の代金",
+    },
+    { type: "grant", person: seller, storage, basis: "空き瓶の回収所" },
+  ]);
+  const coins = stock.changes.nodes.find((n) => n.text === "銅貨")!.id;
+  await f.move(2, f.place);
+  const offerId = randomUUID();
+  await f.send(0, {
+    command: "offer",
+    requestId: offerId,
+    storageId: storage,
+    itemId: coins,
+    count: 3,
+    paymentLabel: "林檎酒の空き瓶",
+    paymentCount: 1,
+    text: "空き瓶1本を銅貨3枚で引き取ります",
+  });
+  await f.send(0, { command: "finish" });
+  const model = runtime.agent.model;
+  vi.spyOn(model, "decision", "get").mockReturnValue(
+    decisionSettings({ LLM_DECISION_MODEL: "fixture/decide" }),
+  );
+  vi.spyOn(model, "apiKey").mockResolvedValue("unused");
+  const decide = vi
+    .spyOn(model, "transport")
+    .mockImplementation(async (_url, options) => {
+      const { model, state } = JSON.parse(String(options?.body));
+      return Response.json(
+        {
+          id: "decision",
+          model,
+          answers: {
+            fits: {
+              noul: state.item === "空になった林檎酒の瓶" ? 0.8 : 0.79,
+            },
+          },
+          usage: { input_tokens: 100, output_tokens: 1, cost: 0.00002 },
+        },
+        { status: state.item === "割れた瓶" ? 500 : 200 },
+      );
+    });
+  const exchange = (paymentItemId: string) => ({
+    command: "exchange" as const,
+    offerId,
+    paymentItemId,
+    requestId: randomUUID(),
+  });
+  // 判断モデルが0.80未満の品と、判断APIが失敗した品では、どちらの品も動かない。
+  for (const [actor, label] of [
+    [1, "林檎酒"],
+    [2, "割れた瓶"],
+  ] as const)
+    await expect(f.send(actor, exchange(node(label)))).rejects.toMatchObject({
+      code: "EXCHANGE_PAYMENT",
+    });
+  const named = exchange(node("林檎酒の空き瓶")),
+    fitted = exchange(node("空になった林檎酒の瓶"));
+  expect(await f.send(1, named)).toMatchObject({ state: "accepted" });
+  expect(await f.send(2, fitted)).toMatchObject({ state: "accepted" });
+  // 再送しても尋ね直さず、品と代価は一度だけ動く。
+  expect(await f.send(2, fitted)).toMatchObject({
+    state: "accepted",
+    commitId: fitted.requestId,
+  });
+  const context = f.store.context(f.graph);
+  expect(await context.node(coins)).toMatchObject({ count: 4 });
+  expect(
+    (await readBelongings(context, storage)).items.map((i) => i.label),
+  ).toEqual(expect.arrayContaining(["林檎酒の空き瓶", "空になった林檎酒の瓶"]));
+  for (const actor of [buyer, other])
+    expect((await readBelongings(context, actor)).items).toContainEqual(
+      expect.objectContaining({ label: "銅貨", count: 3 }),
+    );
+  expect(
+    (await readBelongings(context, buyer)).items.map((i) => i.label),
+  ).toContain("林檎酒");
+  // 呼称が合う品は判断モデルに尋ねない。
+  expect(
+    decide.mock.calls.map(([, i]) => JSON.parse(String(i?.body)).state.item),
+  ).toEqual(["林檎酒", "割れた瓶", "空になった林檎酒の瓶"]);
+});
+
 test("予約と取り置きが増えても、照会と確定で読む件数は上限と予約一件分に収まる（ADR-144）", async () => {
   const f = await fixture();
   const [actor, helper] = f.actors as [string, string, string];

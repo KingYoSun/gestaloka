@@ -248,14 +248,10 @@ import {
   PlayApplications,
   readHandoff,
   type Handoff,
+  type MaterialFit,
   type Menu,
 } from "./play-applications.js";
-import {
-  Blueprints,
-  consumption,
-  isBlueprint,
-  type MaterialFit,
-} from "./blueprints.js";
+import { Blueprints, consumption, isBlueprint } from "./blueprints.js";
 import {
   isStorageAction,
   storageCommand,
@@ -10978,6 +10974,7 @@ export class BotPlay {
     actor: string,
     input: Extract<Input, { command: "exchange" }>,
     recovering = false,
+    fit?: MaterialFit,
   ) {
     const trade = (
       await this.#trades(
@@ -10997,6 +10994,7 @@ export class BotPlay {
       input.offerId,
       input.paymentItemId,
       trade,
+      fit,
     );
     await db.query(
       `INSERT INTO npc_last_exchange(world_id,seller_id,buyer_id,terms)
@@ -22612,6 +22610,16 @@ ${input.text}`
                 );
               if (input.command === "provide")
                 materialFit = await this.blueprints.fit(world, w, input);
+              if (input.command === "exchange") {
+                const fit = await this.applications.paymentFit(
+                  world,
+                  w,
+                  input.offerId,
+                  input.paymentItemId,
+                );
+                if (fit)
+                  materialFit = await this.blueprints.ask(input.requestId, fit);
+              }
               if (input.command === "promote-npc")
                 promotion = await this.preparePromotion(world, actor, input);
               if (input.command === "companion-request") {
@@ -24135,6 +24143,8 @@ ${input.text}`
                 session,
                 actor,
                 input,
+                false,
+                materialFit,
               );
             } else if (input.command === "promote-npc") {
               const review = promotion!;

@@ -48,6 +48,11 @@ type Offer = z.infer<typeof ExchangeOffer>;
 type Stock = z.infer<typeof StockExchangeOffer>;
 // 実物を指定しない品書き。受領のたびに品を作り、代価は売り手へ移る（ADR-154）。
 export type Menu = Exclude<Offer, Stock>;
+// 要件の名前と、判断モデルが合うと答えた品の名前の組（ADR-156）。
+export type MaterialFit = { requirement: string; item: string };
+// 「AかB」と書いた要件には、全文のほか、どちらかの名前の品も合う。
+export const named = (label: string, text: string) =>
+  label === text || label.split("か").some((part) => part.trim() === text);
 const menuLimit = 24;
 type HandoffOperation = Extract<BelongingOp, { type: "move" }>;
 type HandoffItem = {
@@ -854,6 +859,24 @@ export class PlayApplications {
     return visible;
   }
 
+  // 系列のない条件の代価が呼称と合わないときに、判断モデルへ尋ねる組。ロックの前に読む。
+  async paymentFit(world: string, w: World, id: string, paymentItemId: string) {
+    const offer = (
+      await this.pool.query<{ offer: Offer }>(
+        "SELECT offer FROM play_application WHERE id=$1 AND world_id=$2 AND offer IS NOT NULL",
+        [id, world],
+      )
+    ).rows[0]?.offer;
+    const item = await this.store.context(w.id).node(paymentItemId);
+    if (
+      offer &&
+      !offer.paymentSeriesId &&
+      item?.kind === "existence" &&
+      !named(offer.paymentLabel, item.text)
+    )
+      return { requirement: offer.paymentLabel, item: item.text };
+  }
+
   async exchange(
     db: Db,
     world: string,
@@ -863,6 +886,7 @@ export class PlayApplications {
     id: string,
     paymentItemId: string,
     trade?: z.infer<typeof ExchangeOffer>,
+    fit?: MaterialFit,
   ) {
     const row = trade ? undefined : await this.#row(db, world, id),
       offer = trade ?? row?.offer;
@@ -905,10 +929,20 @@ export class PlayApplications {
         buyer,
         offer.paymentCount,
       );
-      if (!payment || payment.seriesId !== offer.paymentSeriesId)
+      // 系列のない条件は、呼称か判断モデルが合うと答えた品で払える（ADR-191）。
+      if (
+        !payment ||
+        (offer.paymentSeriesId
+          ? payment.seriesId !== offer.paymentSeriesId
+          : !named(offer.paymentLabel, payment.text) &&
+            (fit?.requirement !== offer.paymentLabel ||
+              fit.item !== payment.text))
+      )
         return reject(
           "EXCHANGE_PAYMENT",
-          "提示された系列と個数を満たす、本人の手持ちの品を指定してください",
+          offer.paymentSeriesId
+            ? "提示された系列と個数を満たす、本人の手持ちの品を指定してください"
+            : `「${offer.paymentLabel}」に当たり、個数を満たす本人の手持ちの品を指定してください`,
         );
       const basis = offer.text;
       const paymentUnits = payment.count ? { count: offer.paymentCount } : {};

@@ -90,7 +90,11 @@ export const ExchangeTerms = z
     storageId: id,
     itemId: id,
     count,
-    paymentSeriesId: id,
+    paymentSeriesId: id
+      .optional()
+      .describe(
+        "代価の系列ID。省くと、系列によらずpaymentLabelに合う品を代価に受ける（ADR-191）",
+      ),
     paymentLabel: text,
     paymentCount: count,
     text,
