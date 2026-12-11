@@ -1205,6 +1205,72 @@ const localContextResponse = () =>
     { status: 400 },
   );
 
+test("同一世界・人物の担当NPC判断だけを指定された接続先に送り、確定済みの応答を再利用する", async () => {
+  const npc = { world_id: randomUUID(), actor_id: randomUUID() };
+  const routed = {
+    baseUrl: "http://resident-gateway/v1",
+    apiKey: "agent-test-key",
+    models: { [`${npc.world_id}/${npc.actor_id}`]: "openclaw/resident" },
+  };
+  const config = {
+    ...environment(),
+    LLM_NPC_BASE_URL: "http://ordinary.test/v1",
+    LLM_NPC_API_KEY: "ordinary-test-key",
+    LLM_NPC_MODEL: "ordinary",
+    LLM_NPC_ACTOR_ROUTING: JSON.stringify(routed),
+  };
+  const requests: string[] = [];
+  const client = new LlmClient(
+    databases.postgres,
+    config,
+    async (url, init) => {
+      const { model } = JSON.parse(String(init!.body));
+      const isResident = model === "openclaw/resident";
+      expect(String(url)).toBe(
+        (isResident ? routed.baseUrl : config.LLM_NPC_BASE_URL) +
+          "/chat/completions",
+      );
+      expect(new Headers(init!.headers).get("authorization")).toBe(
+        "Bearer " + (isResident ? routed.apiKey : config.LLM_NPC_API_KEY),
+      );
+      requests.push(model);
+      return Response.json({
+        id: randomUUID(),
+        model,
+        choices: [
+          { finish_reason: "stop", message: { content: '{"ok":true}' } },
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
+      });
+    },
+  );
+  await client.ledger.setup();
+  const ask = (id: string, actor?: typeof npc) =>
+    client.complete(
+      id,
+      "world-server-npc",
+      [{ role: "user", content: "JSONで答える" }],
+      "default",
+      "default",
+      0,
+      undefined,
+      false,
+      actor,
+    );
+  const id = randomUUID();
+  await ask(id, npc);
+  await ask(id, npc);
+  await ask(randomUUID(), { ...npc, world_id: randomUUID() });
+  await ask(randomUUID(), { ...npc, actor_id: randomUUID() });
+  await ask(randomUUID());
+  expect(requests).toEqual([
+    "openclaw/resident",
+    "ordinary",
+    "ordinary",
+    "ordinary",
+  ]);
+});
+
 test.each(["http", "disconnect", "stream", "context"])(
   "ローカルNPCの%s障害を精算し、同じ判断には一度だけMuse Emberを使う",
   async (failure) => {

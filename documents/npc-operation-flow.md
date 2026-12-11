@@ -20,7 +20,9 @@ flowchart LR
     run -->|手番の判断| pack["入力を短縮し、共通部分を先頭に置く"]
     run -->|時間差の受領判断| model
     pack --> model["world-server-npc の判断"]
-    model --> preferred{"主モデルの設定があるか"}
+    model --> actorRoute{"担当NPCの世界IDと人物IDに接続先の指定があるか"}
+    actorRoute -->|ある| actorModel["指定された接続先・モデルで判断"]
+    actorRoute -->|ない| preferred{"主モデルの設定があるか"}
     preferred -->|muse-ember-1.1| metaNpc["冒頭の共通指示と人物の参照に続けてメモを送り、Meta Model APIで判断"]
     metaNpc -->|接続失敗・HTTPエラー・受信断・順番待ちの超過| npcNext["運用設定の次の候補を選ぶ"]
     npcNext -->|月次枠で予約できる、または枠なし| npcSend["候補へ送信"]
@@ -65,6 +67,7 @@ flowchart LR
 | 手番をまたぐ記録              | タスク、記憶帳、行動指針、実行記録、確認依頼                                                                                                                                                                                             | セッションの同席者情報と履歴                                                                                             |
 | 確定の経路                    | 通常のプレイ操作と同じ `BotPlay.submit`                                                                                                                                                                                                  | 専用の `#finishInstantTurn`                                                                                              |
 | 判断の呼び出し名              | `world-server-npc`                                                                                                                                                                                                                       | 行動選択は `world-instant-npc`、受領判断は `world-server-npc`                                                            |
+| 人物別の判断先                | 世界IDと人物IDが登録済みなら、その人物の設定を優先する                                                                                                                                                                                   | 適用しない                                                                                                               |
 | Vertex AIへの直接接続         | `LLM_NPC_MODEL=meta/muse-ember` と `LLM_NPC_VERTEX_PROJECT` を設定した場合に使用                                                                                                                                                         | `world-server-npc` の受領判断にも同じ設定が適用される                                                                    |
 | Meta Model APIへの直接接続    | `LLM_NPC_PRIMARY_MODEL=muse-ember-1.1` と `META_API_KEY` を使用し、推論量は `low`。手番の入力では共通指示と人物の参照の直後にメモを置き、共有値は最初の出現で登録する。切り替え先は `LLM_NPC_MODEL` と `LLM_NPC_REASONING_EFFORT` に従う | `world-server-npc` の受領判断にも同じモデルの設定が適用される                                                            |
 | OpenRouterのGoogle Vertex固定 | `LLM_NPC_OPENROUTER_VERTEX_ONLY=true` のとき、専用モデルまたは切り替え先として選ばれたMuse Emberに適用                                                                                                                                   | `world-server-npc` の受領判断にも同じ設定が適用される                                                                    |
@@ -82,7 +85,7 @@ flowchart LR
 
 巡回は、実行予定が来た担当NPCを進行中のセッションごとに分ける。同じセッションの担当NPCは順に実行し、セッションの異なる担当NPCは同時に2体まで実行する。セッションにいない担当NPCは1体ずつ別の組として扱う。出現個体の手番は、これまでどおり担当NPCの前に1体ずつ処理する。判断の背景は [ADR-101](adr/ADR-101-parallel-npc-decisions.md) にある。[組分けと同時実行](../packages/server/src/runtime/bot-play.ts#L2425)
 
-モデルの振り分けは呼び出し名だけで決まる。`LLM_NPC_MODEL` があれば `world-server-npc` の呼び出し（担当NPCの判断と出現個体の受領判断）はすべて専用モデルへ送り、人物ごとの指定はない。出現個体の行動選択（`world-instant-npc`）は専用モデルへ送らず、下位モデルで選ぶ。思考なしの専用モデルは履歴にある自分の行動を写し、同席者の新しい発言に応じなかったためである（[ADR-104](adr/ADR-104-instant-npc-action-model.md)）。専用モデルは、接続先（`LLM_NPC_BASE_URL`）があればそのサーバーへ、なければ切り替え先と同じくモデル名から決まるプロバイダーのAPIへ送る。APIの専用モデルも、接続失敗・HTTPエラー・受信断のときは切り替え先へ送る。運用設定に候補がない場合は、専用モデルへの接続失敗、HTTPエラー、受信断、入力長超過の際に、環境変数で指定した切り替え先を1回使う。切り替え先のプロバイダーはモデル名から決まり（料金を登録したモデルはその登録、それ以外は `claude-`・`gpt-` などの接頭辞）、そのプロバイダーのAPIキーで直接送る。推論も出力上限に含まれるので、切り替え先の出力上限は4,096トークンとする。担当NPCの判断の推論量は `LLM_NPC_REASONING_EFFORT` で指定でき、専用モデルでも切り替え先でも同じ値を使う。未設定ならモデルの設定に従い、接続先を指定したサーバーには使わない。[推論量の指定](../packages/server/src/llm/client.ts#L1073)[切り替え先の設定](../packages/server/src/llm/client.ts#L1047)専用モデルの失敗は0で精算して保存するので、同じ要求の再送でも切り替え先の結果を返す。担当NPCの判断は、順番待ちでも切り替える。同時に処理する担当NPCの数には上限があるので、実行予定から実行までの秒数が `LLM_NPC_MAX_WAIT_SECONDS` を超えた人物の判断は、専用モデルを待たずに切り替え先へ送る。未設定なら待つ。一度も動いていない人物と出現個体の手番は、待ちに数えない。[順番待ちの計測](../packages/server/src/runtime/bot-play.ts#L2453)・[順番待ちでの切り替え](../packages/server/src/llm/client.ts#L834)NPCの再依頼判定（`world-npc-recheck-request`）と発言の比較（`world-npc-history`）も別の呼び出し名で、専用モデルを使わない。[切り替え](../packages/server/src/llm/client.ts#L898)・[専用モデルの設定](../packages/server/src/llm/client.ts#L1021)・[失敗の判定](../packages/server/src/llm/client.ts#L1408)
+担当NPCの世界IDと人物IDが `LLM_NPC_ACTOR_ROUTING` の `models` に「世界ID/人物ID」のキーで登録されていれば、その人物の手番・記憶や品の再照会・受領判断を、同設定の `baseUrl` と `apiKey` を使い、キーに対応するモデルへ送る。この経路でほかのモデルへの切り替えは行わない。人物の指定がない場合と出現個体には以下の振り分けを使う。同じ担当・受領申請・指針の版で入力も同じなら、実行権を取り直しても同じ判断を参照する。同じプロセスで進行中の判断は応答を共有し、完了後は台帳の応答を使う。`LLM_NPC_MODEL` があれば `world-server-npc` の呼び出し（担当NPCの判断と出現個体の受領判断）はすべて専用モデルへ送り。出現個体の行動選択（`world-instant-npc`）は専用モデルへ送らず、下位モデルで選ぶ。思考なしの専用モデルは履歴にある自分の行動を写し、同席者の新しい発言に応じなかったためである（[ADR-104](adr/ADR-104-instant-npc-action-model.md)）。専用モデルは、接続先（`LLM_NPC_BASE_URL`）があればそのサーバーへ、なければ切り替え先と同じくモデル名から決まるプロバイダーのAPIへ送る。APIの専用モデルも、接続失敗・HTTPエラー・受信断のときは切り替え先へ送る。運用設定に候補がない場合は、専用モデルへの接続失敗、HTTPエラー、受信断、入力長超過の際に、環境変数で指定した切り替え先を1回使う。切り替え先のプロバイダーはモデル名から決まり（料金を登録したモデルはその登録、それ以外は `claude-`・`gpt-` などの接頭辞）、そのプロバイダーのAPIキーで直接送る。推論も出力上限に含まれるので、切り替え先の出力上限は4,096トークンとする。担当NPCの判断の推論量は `LLM_NPC_REASONING_EFFORT` で指定でき、専用モデルでも切り替え先でも同じ値を使う。未設定ならモデルの設定に従い、接続先を指定したサーバーには使わない。[推論量の指定](../packages/server/src/llm/client.ts#L1073)[切り替え先の設定](../packages/server/src/llm/client.ts#L1047)専用モデルの失敗は0で精算して保存するので、同じ要求の再送でも切り替え先の結果を返す。担当NPCの判断は、順番待ちでも切り替える。同時に処理する担当NPCの数には上限があるので、実行予定から実行までの秒数が `LLM_NPC_MAX_WAIT_SECONDS` を超えた人物の判断は、専用モデルを待たずに切り替え先へ送る。未設定なら待つ。一度も動いていない人物と出現個体の手番は、待ちに数えない。[順番待ちの計測](../packages/server/src/runtime/bot-play.ts#L2453)・[順番待ちでの切り替え](../packages/server/src/llm/client.ts#L834)NPCの再依頼判定（`world-npc-recheck-request`）と発言の比較（`world-npc-history`）も別の呼び出し名で、専用モデルを使わない。[切り替え](../packages/server/src/llm/client.ts#L898)・[専用モデルの設定](../packages/server/src/llm/client.ts#L1021)・[失敗の判定](../packages/server/src/llm/client.ts#L1408)
 
 ## 2. 担当NPCが起こされるまで
 
@@ -92,6 +95,8 @@ flowchart TD
     application["本人宛ての受領依頼"] --> wake
     assigned["担当の切り替え・行動指針の改訂"] --> wake
     operator["運営のタスク登録・進行"] --> wake
+    restore["外部Bot担当で移行中の用件を登録"] --> eventWait["確認した相手・申請・先行用件に結び付けて待機"]
+    eventWait -->|来訪・本人に届く返信・申請の決着・先行用件の終了| ready
     demand["裁定で要求された仕事を登録"] --> wake
     parked["接続している人がいなくなりシーンが保留になる"] --> wake
     onset["本人の手番終了時に欲求が発生"] --> wake
@@ -126,6 +131,17 @@ flowchart TD
 | 同行の待機の期限             | 同行の待機に入るか、待機を延ばすと、期限（6時間後、`bot_companion.wait_until`）を実行予定に入れる。実行権を返すときも、待機の期限を次の実行予定の候補に入れる。起動時には、実行予定がないか期限より遅いサーバー担当NPCの予定を期限に合わせる。起きた後の扱いは§3の2.にある（[ADR-176](adr/ADR-176-companion-wait-deadline.md)）。[待機の期限](../packages/server/src/runtime/play-companions.ts)・[実行権の返却](../packages/server/src/runtime/npc-orchestrator.ts)                                                                                                                                                                        |
 | シーンの保留                 | 接続している人がいなくなってシーンが保留になると、残っている担当NPCを起こす。保留中のシーンは巡回で手番が進まないので、担当NPCは退出して一人で用件を続ける。同行者でも、保留中の持ち主のシーンへは持ち主が戻るまで合流しない。担当NPCが保留中のシーンにいる人へ接触すると、相手はいま応じられないとして断られる。                                                                                                                                                                                                                                                                                                                           |
 | 実行の失敗・停止             | 実行が例外で終わったとき、または配備の受付停止中に終わったときは、実行予定を今に戻して次の巡回でやり直す。[巡回側の扱い](../packages/server/src/runtime/bot-play.ts#L2445)                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+
+外部Botから引き継ぐ管理操作 `npcs.tasks.put` の `restore` は、対象人物の現在の担当が `bot` の間だけ使える。次の条件で実行可能になる。通常のNPC判断や管理者の新規指示で選べる待機は従来どおりとする。
+
+| 復元する待機 | 登録時の照合と再開条件                                                                                             |
+| ------------ | ------------------------------------------------------------------------------------------------------------------ |
+| 来訪         | 用件の相手と待機先を同じ世界の存在IDで照合する。既に同席していれば実行可、それ以外は相手と同席したときに再開する。 |
+| 返信         | 同じ相手の発言が本人に届く、伝言が届く、または相手が送ったメモの受領が成立したときに再開する。                     |
+| 受領         | 外部担当の本人が指定相手へ送った未決の申請を照合する。時間差と同席中のどちらも既存の受領結果で再開・取消する。     |
+| 先行用件     | 同じ世界・本人の未完了の用件を指定する。先行用件が終了したときに結果を添えて再開する。                             |
+
+移行元で決着済みの用件は `reconcile` で元の記録と版を照合し、本人の用件・記憶に結果を残す。この取込で相手への完了通知は再発行しない。
 
 ## 3. 担当NPCの一回の実行
 

@@ -1,0 +1,10 @@
+{
+  "name": "gestaloka-openclaw",
+  "private": true,
+  "type": "module",
+  "openclaw": {
+    "extensions": [
+      "./index.mjs"
+    ]
+  }
+}

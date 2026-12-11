@@ -35210,6 +35210,149 @@ test("サーバー担当NPCは断られた選択を同じ手番で選び直し�
   expect(await directPlaces(f.store.context(f.graph), npc)).toEqual([f.far]);
 });
 
+test("移行元の担当と相手を照合して待機を復元し、本人に届いた事象だけで再開する", async () => {
+  const f = await fixture(3);
+  await setNpc(f, 0, "bot");
+  const [actor, peer, other] = f.actors as [string, string, string];
+  const scope = { worldId: f.world, actorId: actor };
+  const restore = async (
+    kind: "visit" | "reply" | "receipt",
+    id: string,
+    counterpartId = peer,
+  ) => {
+    const request = randomUUID();
+    await auth.operations.execute(
+      f.admin.id,
+      request,
+      {
+        operation: "npcs.tasks.put",
+        ...scope,
+        reason: "隔離試験の移行",
+        command: {
+          action: "restore",
+          purpose: "結果を伝える",
+          completion: "依頼者へ報告する",
+          counterpartId,
+          wait: { kind, id },
+        },
+      },
+      { players: access.players },
+    );
+    return request;
+  };
+  const db = isolated.databases.postgres;
+  const state = async (id: string) =>
+    (await db.query("SELECT state FROM npc_task WHERE id=$1", [id])).rows[0]
+      .state;
+  await expect(restore("reply", peer, other)).rejects.toThrow();
+  await expect(restore("receipt", randomUUID())).rejects.toThrow();
+  const visit = await restore("visit", peer),
+    reply = await restore("reply", peer);
+  await NpcOrchestrator.event(db, f.world, "reply", other, {}, [actor]);
+  expect(await state(reply)).toBe("waiting");
+  await f.send(0, { command: "contact", targetId: peer });
+  expect(await state(visit)).toBe("ready");
+  expect(await state(reply)).toBe("waiting");
+  await giveTurn(f, 1);
+  await f.send(1, { command: "say", text: "結果を聞きに来ました" });
+  expect(await state(reply)).toBe("ready");
+  await giveTurn(f, 0);
+  const application = await f.send(0, locate(peer, f.far));
+  const receipt = await restore("receipt", String(application.applicationId));
+  await expect(
+    restore("receipt", String(application.applicationId), other),
+  ).rejects.toThrow();
+  expect(await state(receipt)).toBe("waiting");
+  await f.send(1, {
+    command: "receive",
+    applicationId: String(application.applicationId),
+    accept: true,
+  });
+  expect(await state(receipt)).toBe("ready");
+  await expect(
+    restore("receipt", String(application.applicationId)),
+  ).rejects.toThrow();
+  const old = (
+    await db.query("SELECT version FROM npc_task WHERE id=$1", [receipt])
+  ).rows[0];
+  const priorVisit = (
+    await db.query("SELECT version FROM npc_task WHERE id=$1", [visit])
+  ).rows[0];
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.tasks.put",
+      ...scope,
+      reason: "既存用件に元の条件を戻す",
+      command: {
+        action: "restore",
+        purpose: "結果を伝える",
+        completion: "依頼者へ報告する",
+        counterpartId: peer,
+        existing: { taskId: visit, expectedVersion: priorVisit.version },
+        wait: { kind: "task", id: receipt },
+      },
+    },
+    { players: access.players },
+  );
+  expect(await state(visit)).toBe("waiting");
+  const reconcile = randomUUID();
+  await auth.operations.execute(
+    f.admin.id,
+    reconcile,
+    {
+      operation: "npcs.tasks.put",
+      ...scope,
+      reason: "移行元で既に決着",
+      command: {
+        action: "reconcile",
+        taskId: receipt,
+        expectedVersion: old.version,
+        state: "completed",
+        source: "旧台帳の受領記録1",
+        note: "移行元の受領と完了を照合した",
+      },
+    },
+    { players: access.players },
+  );
+  expect(await state(receipt)).toBe("completed");
+  expect(await state(visit)).toBe("ready");
+  expect(
+    (
+      await db.query(
+        "SELECT evidence->>'source' AS source FROM npc_task WHERE id=$1",
+        [receipt],
+      )
+    ).rows[0].source,
+  ).toBe("旧台帳の受領記録1");
+  expect(
+    (
+      await db.query("SELECT id FROM player_notice WHERE id=$1", [
+        derivedId(reconcile + ":demand-notice"),
+      ])
+    ).rowCount,
+  ).toBe(0);
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      ...scope,
+      controller: "server",
+      reason: "隔離試験の担当切替",
+    },
+    { players: access.players },
+  );
+  await expect(restore("reply", peer)).rejects.toThrow(/外部Bot/);
+  expect(
+    NpcTaskChoice.safeParse({
+      action: "restore",
+      wait: { kind: "reply", id: peer },
+    }).success,
+  ).toBe(false);
+});
+
 async function serverNpcScene(receiving = false, size = 2) {
   const f = await fixture(size);
   const [peer, npc] = f.actors as [string, string];

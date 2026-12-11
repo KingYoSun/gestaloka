@@ -1,0 +1,366 @@
+import { createHash, randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+
+const operations = [
+  "worlds.read",
+  "worlds.records",
+  "worlds.graph",
+  "worlds.edit",
+  "worldBudgets.read",
+  "npcs.read",
+  "npcs.tasks.list",
+  "npcs.tasks.put",
+  "npcs.memory.read",
+  "npcs.memory.put",
+  "npcs.guidelines.read",
+  "npcs.guidelines.put",
+  "reports.list",
+  "reports.put",
+  "npcs.promotions",
+  "npcs.decidePromotion",
+  "notices.send",
+];
+const object = (properties, required) => ({
+  type: "object",
+  properties,
+  required,
+  additionalProperties: false,
+});
+const str = { type: "string" };
+const integer = { type: "integer", minimum: 1 };
+
+export function registerOperations(api, cfg, call) {
+  // Only the operator UI and the separately authenticated monitoring hook can start the operations agent.
+  // Neither game decisions nor the two resident agents receive these tools.
+  function tool(name, description, parameters, fn) {
+    api.registerTool(
+      {
+        contextVersion: 2,
+        create(ctx) {
+          if (ctx.agentId !== cfg.operationsAgent) return null;
+          return {
+            name,
+            label: name,
+            description,
+            parameters,
+            async execute(toolCallId, p) {
+              ctx.assertInvocationCurrent();
+              const data = await fn(p, ctx, toolCallId);
+              return {
+                content: [{ type: "text", text: JSON.stringify(data) }],
+                details: data,
+              };
+            },
+          };
+        },
+      },
+      { name },
+    );
+  }
+  tool(
+    "gestaloka_operations",
+    "運営担当の2世界で管理MCPの操作を行う。事実・根拠・版を照合し、記録した同じ変更の再送には同じrequestIdを使う。",
+    object(
+      {
+        worldId: str,
+        operation: { type: "string", enum: operations },
+        args: { type: "object" },
+        schemaOnly: {
+          type: "boolean",
+          description: "変更を行わず管理MCPの現在の入力形式を読む。",
+        },
+        requestId: { type: "string", format: "uuid" },
+      },
+      ["worldId", "operation", "args"],
+    ),
+    async (p, ctx) => {
+      if (
+        !cfg.worldIds.includes(p.worldId) ||
+        !operations.includes(p.operation)
+      )
+        throw Error("対象外の運営操作");
+      if (p.schemaOnly) return call(p.operation, {}, true);
+      if (
+        /\.(put|edit|send|decidePromotion)$/.test(p.operation) &&
+        !p.requestId
+      )
+        throw Error("再送識別のため、変更ごとのrequestIdを指定してください");
+      ctx.assertInvocationCurrent();
+      return call(p.operation, {
+        ...p.args,
+        worldId: p.worldId,
+        requestId: p.requestId ?? randomUUID(),
+      });
+    },
+  );
+  if (!cfg.github) return;
+  const { owner, repository, project } = cfg.github;
+  let effects;
+  const path =
+    "/repos/" +
+    encodeURIComponent(owner) +
+    "/" +
+    encodeURIComponent(repository);
+  const actions = [
+    "searchIssues",
+    "searchPulls",
+    "searchCode",
+    "readIssue",
+    "readPull",
+    "readCode",
+    "createIssue",
+    "commentIssue",
+    "projectItems",
+    "projectFields",
+    "addDraft",
+    "addIssue",
+    "setProjectField",
+  ];
+  tool(
+    "gestaloka_github",
+    "指定されたリポジトリと非公開Projectだけを扱う。公開文は匿名化する。書き込みの前に既存記録を照合し、caseKeyに元の報告・用件と版を指定する。",
+    object(
+      {
+        action: { type: "string", enum: actions },
+        caseKey: str,
+        query: str,
+        number: integer,
+        page: integer,
+        line: integer,
+        path: str,
+        ref: str,
+        title: str,
+        body: str,
+        after: str,
+        itemId: str,
+        fieldId: str,
+        optionId: str,
+      },
+      ["action"],
+    ),
+    async (p, ctx) => {
+      const token = (
+        await readFile(join(cfg.operationsDirectory, "keys", "github"), "utf8")
+      ).trim();
+      const effectful = [
+        "createIssue",
+        "commentIssue",
+        "addDraft",
+        "addIssue",
+        "setProjectField",
+      ].includes(p.action);
+      if (effectful && !p.caseKey?.trim())
+        throw Error("元の報告・用件と版をcaseKeyに指定してください");
+      const effectKey = effectful
+        ? createHash("sha256")
+            .update(
+              JSON.stringify([owner, repository, project, p.action, p.caseKey]),
+            )
+            .digest("hex")
+        : null;
+      async function request(route, method = "GET", data) {
+        ctx.assertInvocationCurrent();
+        const mutation =
+          effectKey &&
+          method === "POST" &&
+          (route !== "/graphql" || data?.query?.startsWith("mutation"));
+        if (mutation) {
+          if (!effects) {
+            effects = new DatabaseSync(
+              join(cfg.operationsDirectory, "github-effects.sqlite"),
+            );
+            effects.exec(
+              "CREATE TABLE IF NOT EXISTS effect(key TEXT PRIMARY KEY, response TEXT)",
+            );
+          }
+          const prior = effects
+            .prepare("SELECT response FROM effect WHERE key=?")
+            .get(effectKey);
+          if (prior?.response) return JSON.parse(prior.response);
+          if (prior)
+            throw Error(
+              "この操作は結果未確定です。GitHubの記録を読み戻してください",
+            );
+          effects.prepare("INSERT INTO effect(key) VALUES(?)").run(effectKey);
+        }
+        const r = await fetch("https://api.github.com" + route, {
+          method,
+          redirect: "error",
+          headers: {
+            authorization: "Bearer " + token,
+            "content-type": "application/json",
+            accept: "application/vnd.github+json",
+            "user-agent": "GESTALOKA-operations",
+          },
+          body: data && JSON.stringify(data),
+          signal: AbortSignal.timeout(30000),
+        });
+        if (!r.ok) throw Error("GitHub HTTP " + r.status);
+        const value = await r.json();
+        if (mutation && !value.errors?.length)
+          effects
+            .prepare("UPDATE effect SET response=? WHERE key=?")
+            .run(JSON.stringify(value), effectKey);
+        return value;
+      }
+      const number = () => {
+        if (!Number.isSafeInteger(p.number) || p.number < 1)
+          throw Error("番号を指定してください");
+        return p.number;
+      };
+      const issue = (v) => ({
+        number: v.number,
+        title: v.title,
+        state: v.state,
+        body: v.body,
+        url: v.html_url,
+        updatedAt: v.updated_at,
+        mergedAt: v.merged_at,
+      });
+      async function graph(query, variables) {
+        const r = await request("/graphql", "POST", { query, variables });
+        if (r.errors?.length) throw Error(r.errors[0].message);
+        return r.data;
+      }
+      if (["searchIssues", "searchPulls", "searchCode"].includes(p.action)) {
+        if (/(?:^|\s)-?(repo|org|user):/i.test(p.query ?? ""))
+          throw Error("検索先は設定済みです");
+        const isCode = p.action === "searchCode";
+        const r = await request(
+          "/search/" +
+            (isCode ? "code" : "issues") +
+            "?q=" +
+            encodeURIComponent(
+              "repo:" +
+                owner +
+                "/" +
+                repository +
+                (isCode
+                  ? " "
+                  : p.action === "searchPulls"
+                    ? " is:pr "
+                    : " is:issue ") +
+                (p.query ?? ""),
+            ) +
+            "&per_page=30&page=" +
+            (p.page ?? 1),
+        );
+        return {
+          total: r.total_count,
+          items: isCode
+            ? r.items.map((v) => ({ path: v.path, sha: v.sha }))
+            : r.items.map(issue),
+        };
+      }
+      if (p.action === "readIssue" || p.action === "readPull")
+        return issue(
+          await request(
+            path +
+              "/" +
+              (p.action === "readIssue" ? "issues" : "pulls") +
+              "/" +
+              number(),
+          ),
+        );
+      if (p.action === "readCode") {
+        const component = (p.path ?? "").split("/");
+        if (component.some((s) => !s || s === "." || s === ".."))
+          throw Error("ファイルのパスを指定してください");
+        const v = await request(
+          path +
+            "/contents/" +
+            component.map(encodeURIComponent).join("/") +
+            "?ref=" +
+            encodeURIComponent(p.ref ?? "main"),
+        );
+        if (v.type !== "file")
+          throw Error("テキストファイルを指定してください");
+        const blob =
+          v.encoding === "base64"
+            ? v
+            : await request(path + "/git/blobs/" + encodeURIComponent(v.sha));
+        const lines = Buffer.from(blob.content, "base64")
+            .toString("utf8")
+            .split("\n"),
+          line = p.line ?? 1;
+        return {
+          path: v.path,
+          sha: v.sha,
+          line,
+          totalLines: lines.length,
+          text: lines.slice(line - 1, line + 78).join("\n"),
+        };
+      }
+      if (p.action === "createIssue" || p.action === "commentIssue") {
+        if (!p.body?.trim() || (p.action === "createIssue" && !p.title?.trim()))
+          throw Error("本文と起票時の件名が必要です");
+        if (
+          /[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|@[0-9a-f]{8}\b/i.test(
+            (p.title ?? "") + p.body,
+          )
+        )
+          throw Error("公開文から本番識別子を外してください");
+        const v = await request(
+          path +
+            (p.action === "createIssue"
+              ? "/issues"
+              : "/issues/" + number() + "/comments"),
+          "POST",
+          { title: p.title, body: p.body },
+        );
+        return { number: v.number, url: v.html_url };
+      }
+      const selection =
+        p.action === "projectFields"
+          ? "fields(first:50){nodes{... on ProjectV2FieldCommon{id name dataType} ... on ProjectV2SingleSelectField{options{id name}}}}"
+          : p.action === "projectItems"
+            ? "items(first:30,after:$after){pageInfo{hasNextPage endCursor} nodes{id type content{... on DraftIssue{title body updatedAt} ... on Issue{title number url}} fieldValues(first:20){nodes{... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2FieldCommon{name}}}}}}}"
+            : "";
+      const info = (
+        await graph(
+          `query($owner:String!,$n:Int!${p.action === "projectItems" ? ",$after:String" : ""}){user(login:$owner){projectV2(number:$n){id title public ${selection}}}}`,
+          {
+            owner,
+            n: project,
+            ...(p.action === "projectItems" && { after: p.after ?? null }),
+          },
+        )
+      ).user?.projectV2;
+      if (!info || info.public)
+        throw Error("非公開の運営Projectを照合できません");
+      if (p.action === "projectItems" || p.action === "projectFields")
+        return info;
+      if (p.action === "addDraft") {
+        if (!p.title?.trim() || !p.body?.trim())
+          throw Error("下書きの件名と本文が必要です");
+        return graph(
+          "mutation($p:ID!,$t:String!,$b:String!){addProjectV2DraftIssue(input:{projectId:$p,title:$t,body:$b}){projectItem{id}}}",
+          { p: info.id, t: p.title, b: p.body },
+        );
+      }
+      if (p.action === "addIssue") {
+        const v = await request(path + "/issues/" + number());
+        return graph(
+          "mutation($p:ID!,$i:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$i}){item{id}}}",
+          { p: info.id, i: v.node_id },
+        );
+      }
+      if (p.action === "setProjectField") {
+        const item = (
+          await graph(
+            "query($id:ID!){node(id:$id){... on ProjectV2Item{project{id}}}}",
+            { id: p.itemId },
+          )
+        ).node;
+        if (item?.project?.id !== info.id) throw Error("別のProjectの項目です");
+        return graph(
+          "mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}",
+          { p: info.id, i: p.itemId, f: p.fieldId, o: p.optionId },
+        );
+      }
+      throw Error("未対応の操作");
+    },
+  );
+}
