@@ -1,6 +1,6 @@
 # ADR-144 予約した確定：条件がそろうと変更を確定する
 
-状態は採用（案A）。[#979](https://github.com/KingYoSun/gestaloka/issues/979) の設計。2026年12月5日・6日のユーザー判断を記録する。
+状態は採用（案A）。[#979](https://github.com/KingYoSun/gestaloka/issues/979) の設計。行動の回数を `advances` の明示なしでも数えることと、予約の取り下げは、[ADR-190](ADR-190-staged-reservations.md) で足した。2026年12月5日・6日のユーザー判断を記録する。
 
 ## 問題
 

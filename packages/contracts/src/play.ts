@@ -30,7 +30,7 @@ export const Premises = z
     "waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで",
   );
 // 予約した確定の材料の必要数。現地にいる誰でも同じ呼称の品を provide で出せ、成立時に消費する（ADR-144）。
-// by が action の要件は品ではなく行動の回数で、本人が advances で結び付けた申請の成功で数える。
+// by が action の要件は品ではなく行動の回数で、判定に成功した申請をGMが見分けて数える（ADR-190）。
 export const MaterialRequirements = z
   .array(
     z
@@ -47,7 +47,7 @@ export const MaterialRequirements = z
   .nonempty()
   .max(8)
   .describe(
-    '成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、本人が apply の advances で結び付けた申請の判定に成功するたびに1回と数える',
+    '成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、判定に成功した申請を、GMが行動の中身から見分けて1回と数える',
   );
 // 予約した確定の成立の条件。申請者は文で書き、GMが継続条件と同じ式に直す。成り立った後に状態が成立する（ADR-144）。
 export const When = text.describe(
@@ -332,6 +332,12 @@ export const WorldApplication = z.xor([
       when: When.optional(),
       requirements: MaterialRequirements.optional(),
       premises: Premises.optional(),
+      growth: z
+        .literal(true)
+        .optional()
+        .describe(
+          "多段の予約（ADR-190）。技能の習得か物品の製作の1案に付ける。案のtextに始める行為、操作に身に付く技能かできあがる品を書く。段取りはGMが決め、行動や品を重ねると段が進み、最後に技能か品が成立する。物を育てて品を得るときは、その物を対象にしたstateのgrowthを使う。waitMinutes・when・requirements・premisesとは一緒に指定できない",
+        ),
     })
     .refine((value) => {
       const kinds = new Set(
@@ -339,18 +345,26 @@ export const WorldApplication = z.xor([
       );
       const reserved =
         value.waitMinutes !== undefined || !!value.when || !!value.requirements;
+      const single =
+        value.plans.length === 1 &&
+        kinds.size === 1 &&
+        (kinds.has("learn") || kinds.has("create"));
+      // 多段の予約は、操作が1つだけの技能の習得か物品の製作の1案。
+      if (value.growth)
+        return (
+          single &&
+          !reserved &&
+          !value.premises &&
+          planOperations(value.plans[0]!).length === 1
+        );
       // 後から成立させられるのは、物品の製作（時間だけ）か、技能の習得・発展（時間・条件・材料）の1案。
       return (
         (!reserved && !value.premises) ||
-        (value.plans.length === 1 &&
-          kinds.size === 1 &&
+        (single &&
           (kinds.has("learn") ||
-            (kinds.has("create") &&
-              !value.when &&
-              !value.requirements &&
-              !value.premises)))
+            (!value.when && !value.requirements && !value.premises)))
       );
-    }, "waitMinutesは物品の製作か技能の習得の1案に、when・requirements・premisesは技能の習得の1案に指定してください"),
+    }, "waitMinutesは物品の製作か技能の習得の1案に、when・requirements・premisesは技能の習得の1案に指定してください。growthは、操作が1つの技能の習得か物品の製作の1案に、ほかの予約の項目を付けずに指定してください"),
   z.strictObject({
     type: z.literal("generate"),
     placeItem: PlaceItemReference,
@@ -407,7 +421,7 @@ export const WorldApplication = z.xor([
         .literal(true)
         .optional()
         .describe(
-          "成長予約（ADR-185）。物か場所を1つ対象にし、textに始める行為、descriptionに育った先の望みを書く。段取り（2〜4段の状態の文、重ねる行動の呼び名と回数、かかる時間）はGMが決める。対象への状態の申請が成功すると、誰の申請でも1回と数え、そろうと次の段へ進む。waitMinutes・when・requirements・premises・stateId・profile・minutes・付着・乗り物とは一緒に指定できない。一つの対象に1件まで",
+          "多段の予約（ADR-190）。対象を1つ（物、場所、本人、他の登録済みの人物）指定し、textに始める行為、descriptionに育った先の望みを書く。段取り（2〜4段。各段で成立する状態・技能・プロフィールの項目・物品、重ねる行動の呼び名と回数、納める品、かかる時間、成立の条件）はGMが決める。行動は、判定に成功した申請をGMが見分けて数え、誰の申請でも数える。そろうと次の段へ進む。profileを付けると、望みをプロフィールの項目として育てる。他の人物を対象にすると、その人物が受領で承認したときに予約になる。1つの対象に3件まで。waitMinutes・when・requirements・premises・stateId・minutes・付着・乗り物とは一緒に指定できない",
         ),
       profile: z
         .literal(true)
@@ -435,12 +449,13 @@ export const WorldApplication = z.xor([
         !value.profile ||
         ((value.waitMinutes !== undefined ||
           !!value.when ||
-          !!value.requirements) &&
+          !!value.requirements ||
+          !!value.growth) &&
           typeof value.targetId === "string" &&
           !value.minutes &&
           !value.affectsMovement &&
           !value.commandRestrictions),
-      "プロフィールの項目は、本人を対象に、waitMinutes・when・requirementsのどれかを付けて申請してください。minutes・affectsMovement・commandRestrictionsは指定できません",
+      "プロフィールの項目は、人物を1人対象に、waitMinutes・when・requirements・growthのどれかを付けて申請してください。minutes・affectsMovement・commandRestrictionsは指定できません",
     )
     .refine(
       (value) =>
@@ -459,11 +474,10 @@ export const WorldApplication = z.xor([
           !value.requirements &&
           !value.premises &&
           !value.stateId &&
-          !value.profile &&
           !value.minutes &&
           !value.attachedItemId &&
           !value.feature),
-      "成長予約は、対象を1つだけ指定し、waitMinutes・when・requirements・premises・stateId・profile・minutes・付着・乗り物を付けずに申請してください",
+      "多段の予約は、対象を1つだけ指定し、waitMinutes・when・requirements・premises・stateId・minutes・付着・乗り物を付けずに申請してください",
     ),
   z.strictObject({
     type: z.literal("state"),
@@ -1134,11 +1148,18 @@ export const PlayCommand = z.discriminatedUnion("command", [
       contributionId: id
         .optional()
         .describe("provideで取り置いた本人の品の取り置きID"),
+      reservationId: id
+        .optional()
+        .describe(
+          "取り下げる予約のID（pendingStatesのreservationId）。予約を立てた本人か、予約の対象の人物が指定できる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る",
+        ),
     })
     .strict()
     .refine(
-      (v) => !v.applicationId !== !v.contributionId,
-      "applicationIdかcontributionIdの一方を指定してください",
+      (v) =>
+        [v.applicationId, v.contributionId, v.reservationId].filter(Boolean)
+          .length === 1,
+      "applicationId・contributionId・reservationIdのどれか1つを指定してください",
     ),
   ExchangeTerms.extend({ ...request, command: z.literal("offer") }),
   ConversationOffer.extend({
@@ -1216,7 +1237,7 @@ export const ApplyCommand = z.strictObject({
     })
     .optional()
     .describe(
-      "この申請を、本人が立てた予約か本人を対象にした予約の、行動の回数で数える要件に結び付ける。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。ダイスの判定に成功すると1回と数え、必要な回数に届くと予約が成立する。数えたかどうかと数えなかった理由は、応答のadvancedのmessageに出る。ダイスで判定する1件の申請（状態、1案の製作・習得・取り寄せ）に指定でき、waitMinutesを付けた申請も申請した時の判定で数える。when・requirementsを付けた申請には指定できない",
+      "この申請で進める予約を1件に絞る。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。指定しなくても、申請の対象に立つ予約と本人を対象にした予約は、GMが行動の中身から見分けて数える。数えるのは、ダイスの判定に成功し、GMがその予約を進める行動と認めたとき。数えたかどうかと理由は、応答のadvancedのmessageに出る。ダイスで判定する1件の申請（状態、1案の製作・習得・取り寄せ）に指定でき、when・requirementsを付けた申請には指定できない",
     ),
   expectedSp: z.number().int().nonnegative(),
   dependencies,

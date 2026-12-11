@@ -501,9 +501,9 @@ type Input = (
   checkStateDescription?: true;
   // 成立した状態を、プロフィールの項目として記録する。
   profile?: true;
-  // この申請が進める本人の予約と、行動の回数で数える要件（ADR-144）。
-  advances?: Advance;
-  // 成長予約。GMが段取りを決める（ADR-185）。
+  // この申請が進める予約の候補と、行動の回数で数える要件（ADR-144、ADR-190）。
+  advances?: Advance[];
+  // 多段の予約。GMが段取りを決める（ADR-190）。
   growth?: true;
   placeItem?: PlaceItemInput;
   seriesExchange?: SeriesExchange;
@@ -971,6 +971,8 @@ type Plan = {
   items?: ItemOutcome[];
   // 時刻に成立させる状態（ADR-144）。申請時の確定からは外してある。
   reservedState?: Change;
+  // 多段の予約の対象（ADR-190）。
+  growthTarget?: string;
   context: WorldContext;
   changes: Change;
   at: number;
@@ -1328,17 +1330,46 @@ const arrivingItems = (ops: BelongingOp[]) =>
   );
 const instantNpc = (npc: string | { name: string; description?: string }) =>
   typeof npc === "string" ? { name: npc, description: undefined } : npc;
-// 成長予約の段（ADR-185）。成立する状態の文と、そこへ進むために重ねる行動の呼び名・回数・かかる時間。
-const GrowthStage = z.strictObject({
-  text: z.string().trim().min(1).max(240),
-  label: z.string().trim().min(1).max(40),
-  count: z.int().min(1).max(20),
-  waitMinutes: z.int().min(0).max(360),
-});
-type GrowthStage = z.infer<typeof GrowthStage>;
-const growthNeeds = ({ label, count }: GrowthStage) => [
-  { label, count, usage: "action", provided: 0 },
-];
+// 多段の予約の段（ADR-190）。その段で成立するもの1つと、成立までにそろえる行動・品・時間・条件。
+const Stage = z
+  .strictObject({
+    outcome: z.strictObject({
+      kind: z.enum(["state", "skill", "profile", "item"]),
+      text: z.string().trim().min(1).max(240),
+      count: z.int().min(1).max(999).optional(),
+    }),
+    needs: z
+      .array(
+        z.strictObject({
+          label: z.string().trim().min(1).max(40),
+          count: z.int().min(1).max(20),
+          by: z.literal("action").optional(),
+        }),
+      )
+      .max(3)
+      .default([]),
+    waitMinutes: z.int().min(0).max(360).default(0),
+    when: z
+      .strictObject({
+        text: z.string().trim().min(1).max(240),
+        expression: ConditionExpression,
+      })
+      .optional(),
+  })
+  .refine(
+    (stage) => stage.needs.length || stage.waitMinutes || stage.when,
+    "各段に、needs・waitMinutes・whenの少なくとも1つを書いてください",
+  );
+type Stage = z.infer<typeof Stage>;
+// 段の成立までに要るものを、知らせに出す文にする。
+const stageNeedsText = ({ needs, waitMinutes, when }: Stage) =>
+  [
+    ...needs.map(({ label, count, by }) =>
+      by ? `「${label}」を${count}回重ねる` : `「${label}」を${count}個納める`,
+    ),
+    ...(waitMinutes ? [`${durationText(waitMinutes)}待つ`] : []),
+    ...(when ? [`条件「${when.text}」が成り立つ`] : []),
+  ].join("、");
 // 予約の表に入れる内容。受領が要る予約は、承認されるまで受領の記録に持つ（ADR-144）。
 type ReservationSeed = {
   text: string;
@@ -1354,9 +1385,105 @@ type ReservationSeed = {
     usage: string;
     provided: number;
   }[];
-  // 成長予約の、まだ予約にしていない先の段。
-  stages?: GrowthStage[];
+  // 多段の予約の、まだ予約にしていない先の段。
+  stages?: Stage[];
+  // 物品の段の対象。状態・技能の段の対象は reserved から読む。
+  targetIds?: string[];
 };
+// 多段の予約の段を、予約の表に入れる形にする（ADR-190）。
+// live は、申請が置き換える技能と、同じ予約の前の段で成立して今も続く状態・技能の関係。
+// 状態と技能の段は live の同じ種類を置き換え、プロフィールの項目と物品は足す。
+function stageSeed(
+  id: string,
+  at: number,
+  base: { text: string; actor: string; target: string; placeId: string | null },
+  [stage, ...stages]: Stage[],
+  live: readonly WorldEdge[],
+): ReservationSeed {
+  const { outcome, needs, waitMinutes, when } = stage!;
+  const node = derivedId(id + ":outcome");
+  const skill = outcome.kind === "skill";
+  const ends =
+    skill || outcome.kind === "state"
+      ? live.filter((edge) => (edge.role === "skill") === skill)
+      : [];
+  const period = { from: at };
+  return {
+    text: base.text,
+    waitMinutes,
+    ...(outcome.kind === "item"
+      ? {
+          operations: [
+            {
+              type: "create",
+              label: outcome.text,
+              ...(outcome.count && { count: outcome.count }),
+              holder: base.actor,
+              basis: base.text,
+            },
+          ],
+        }
+      : {
+          reserved: {
+            nodes: [
+              {
+                id: node,
+                kind: "script",
+                text: outcome.text,
+                ...(skill &&
+                  ends.length && {
+                    derivedFromSkills: ends.map((edge) => edge.target),
+                  }),
+              },
+            ],
+            revisions: [],
+            edges: [
+              skill
+                ? {
+                    id: derivedId(node + ":skill"),
+                    kind: "has",
+                    source: base.target,
+                    target: node,
+                    role: "skill",
+                    text: base.text,
+                    period,
+                  }
+                : {
+                    id: derivedId(node + ":content"),
+                    kind: "status",
+                    role: "content",
+                    source: base.target,
+                    target: node,
+                    period,
+                    ...(outcome.kind === "state" && {
+                      stateOrigin: { requestId: id, actorId: base.actor },
+                    }),
+                  },
+            ],
+            endEdges: ends.map((edge) => edge.id),
+          },
+        }),
+    premises: live.map((edge) => edge.id),
+    placeId: base.placeId,
+    condition: when ?? null,
+    ...(needs.length && {
+      needs: needs.map(({ by, ...item }) => ({
+        ...item,
+        usage: by ?? "consume",
+        provided: 0,
+      })),
+    }),
+    stages,
+    targetIds: [base.target],
+  };
+}
+// 予約で成立する状態・技能の関係。多段の予約で、後の段が置き換える。
+const outcomeEdges = (changes: Change) =>
+  changes.edges.filter(
+    (edge) =>
+      edge.role === "skill" ||
+      (edge.kind === "status" && edge.role === "content" && edge.stateOrigin),
+  );
 // 判定に成功した申請から、予約の表に入れる内容を作る。
 async function reservationSeed(
   input: Extract<Input, { command: "update" }>,
@@ -1365,6 +1492,27 @@ async function reservationSeed(
 ): Promise<ReservationSeed> {
   const setting = (plan.outcome as CreationRoll).setting;
   const reserved = plan.reservedState;
+  const placeId = (await directPlaces(plan.context, actor))[0] ?? null;
+  // 多段の予約は、GMが決めた最初の段を予約にし、残りの段を持たせる（ADR-190）。
+  if (input.growth) {
+    const live: WorldEdge[] = [];
+    for (const id of reserved?.endEdges ?? []) {
+      const edge = await plan.context.edge(id);
+      if (edge) live.push(edge);
+    }
+    return stageSeed(
+      input.requestId,
+      plan.at,
+      {
+        text: input.text,
+        actor,
+        target: plan.growthTarget ?? actor,
+        placeId,
+      },
+      setting.stages!,
+      live,
+    );
+  }
   // 届く時刻に作る物品にも、GMが決めた召喚の呼称を引き継ぐ。
   const operations = input.operations?.map((op, i) => {
     const node = derivedId(`${input.requestId}:${i}:node`);
@@ -1375,24 +1523,16 @@ async function reservationSeed(
       ? { ...op, label: stoneLabel(name), summons: name }
       : op;
   });
-  // 成長予約は、GMが決めた最初の段を予約にし、残りの段を持たせる（ADR-185）。
-  const [first, ...stages] = input.growth ? (setting.stages ?? []) : [];
-  if (first)
-    for (const node of reserved?.nodes ?? [])
-      if (node.kind === "script") node.text = first.text;
   return {
     text: input.text,
-    waitMinutes: first?.waitMinutes ?? input.waitMinutes ?? 0,
+    waitMinutes: input.waitMinutes ?? 0,
     ...(reserved ? { reserved } : operations ? { operations } : {}),
     premises: [...(input.premises ?? []), ...(reserved?.endEdges ?? [])],
     // 成立する状態は、申請した場所の一覧と対象の判定資料から引く（ADR-144）。
-    placeId: reserved
-      ? ((await directPlaces(plan.context, actor))[0] ?? null)
-      : null,
+    placeId: reserved ? placeId : null,
     condition: input.when
       ? { text: input.when, expression: setting.when! }
       : null,
-    ...(first && { needs: growthNeeds(first), stages }),
     // 材料の要件は、提供済みの数を0にして持つ。
     ...(input.requirements && {
       needs: input.requirements.map(({ by, ...item }) => ({
@@ -1411,11 +1551,21 @@ type Advance = {
   label: string;
   count: number;
   provided: number;
-  // 対象の予約から自動で結び付けた申請。進めるかはGMが同じ判定で決め、進める行動は対象に状態を残さない（ADR-185）。
+  // 申請の対象と申請者本人の予約から引いた候補。どれを進めるかはGMが同じ判定で決める（ADR-190）。
   auto?: true;
-  // 自動で結び付けた予約で、次に成立する状態。
+  // 物か場所の予約。進めた行動は対象に状態を残さない（ADR-185）。
+  thing?: true;
+  // 候補の予約で、次に成立するもの。
   state?: string;
 };
+// GMが選んだ候補か、申請者が明示した予約。
+const advanceChoice = (
+  advances: Advance[] | undefined,
+  setting: { advances?: number | [number] | null | undefined } | undefined,
+) =>
+  advances?.[0]?.auto
+    ? advances[[setting?.advances ?? 0].flat()[0]! - 1]
+    : advances?.[0];
 // 予約の成立の条件。申請者が書いた文と、GMが直した式（ADR-144）。
 type ReservedCondition = { text: string; expression: ConditionExpression };
 // 予約で成立する状態・プロフィールの項目・技能（関係の元と先の本文）。
@@ -1443,30 +1593,46 @@ const pendingStateRows = (
   rows: readonly {
     id: string;
     changes: Change | null;
+    operations: BelongingOp[] | null;
     premises: string[];
     due: Date;
     condition: ReservedCondition | null;
     requirements: object[] | null;
+    stages: Stage[] | null;
+    target_ids: string[];
   }[],
 ) =>
-  rows.flatMap(({ id, changes, premises, due, condition, requirements }) =>
-    reservedStates(changes ?? empty()).map((state) => ({
-      reservationId: id,
-      ...state,
-      dueAt: due.toISOString(),
-      ...(premises.length && { premises }),
-      ...(condition && {
-        when: condition.text,
-        whenCondition: condition.expression,
-      }),
-      // 材料は現地にいる人が provide で、要件の番号（index）を指定して出す。
-      ...(requirements && {
-        requirements: requirements.map((item, index) => ({ ...item, index })),
-      }),
-      ...((condition || requirements) && {
-        expiresAt: new Date(+due + conditionWaitMs).toISOString(),
-      }),
-    })),
+  rows.flatMap(
+    ({ id, changes, premises, due, condition, requirements, ...row }) =>
+      (changes
+        ? reservedStates(changes)
+        : // 多段の予約の物品の段。届く時刻だけを待つ物品は arriving に出す。
+          row.stages
+          ? arrivingItems(row.operations ?? []).map(({ label, count }) => ({
+              targetId: row.target_ids[0]!,
+              text: label + (count ? `（${count}個）` : ""),
+              kind: "item",
+            }))
+          : []
+      ).map((state) => ({
+        reservationId: id,
+        ...state,
+        dueAt: due.toISOString(),
+        // 多段の予約で、この段の後に続く段の数。先の段の中身は出さない（ADR-190）。
+        ...(row.stages && { remainingStages: row.stages.length }),
+        ...(premises.length && { premises }),
+        ...(condition && {
+          when: condition.text,
+          whenCondition: condition.expression,
+        }),
+        // 材料は現地にいる人が provide で、要件の番号（index）を指定して出す。
+        ...(requirements && {
+          requirements: requirements.map((item, index) => ({ ...item, index })),
+        }),
+        ...((condition || requirements) && {
+          expiresAt: new Date(+due + conditionWaitMs).toISOString(),
+        }),
+      })),
   );
 // 時間をかける申請で、判定に成功した状態・技能と、それが置き換える関係（ends）の終了を予約へ取り分ける。
 // 残りは申請時に確定する。
@@ -1826,10 +1992,14 @@ const DiceSetting = (pool: WorldDice, creation = false) => {
     ops: (creation ? CreationOps : z.array(GmOp)).optional(),
     // 申請者が書いた成立の条件を、記録の関係で照合する式に直したもの（ADR-144）。
     when: ConditionExpression.optional(),
-    // 成長予約の段取り（ADR-185）。
-    stages: z.array(GrowthStage).min(2).max(4).optional(),
-    // 対象の予約から自動で結び付けた申請が、その予約を進めるか（ADR-185）。
-    advances: z.boolean().optional(),
+    // 多段の予約の段取り（ADR-190）。
+    stages: z.array(Stage).min(2).max(4).optional(),
+    // 候補の予約のうち、この申請が進めるものの番号と、その理由（ADR-190）。番号1つだけの配列も受け付ける。
+    advances: z
+      .union([z.int().min(1), z.tuple([z.int().min(1)])])
+      .nullable()
+      .optional(),
+    advancesBasis: z.string().trim().min(1).max(240).optional(),
     fatal: z.array(z.uuid()).optional(),
     // 失敗したときにもう一度振り、出目がthrough以下なら申請者本人に残る状態。
     fumble: (creation ? fumble : fumble.strict()).optional(),
@@ -2472,9 +2642,21 @@ const requirementsPrompt =
 const advancePrompt =
   "advancesは、申請者がこの行動で進めたい予約（申請者が立てたか、申請者を対象にしたもの）。reservationは予約の文、labelは行動の回数で数える要件の呼び名、countは必要な回数、providedは済んだ回数。成功すると1回と数える。この行動が、reservationとlabelの表す内容を実際に進めるものかを照合する。結び付かない行動や、中身がなく数えるためだけの行動は、成功上限を出目の最小値に近づける。結び付く行動は、advancesのない同じ行動と同じ基準で判定する。";
 const autoAdvancePrompt =
-  "advancesは、申請の対象に立てられている予約。reservationは予約の文、stateは次に成立する状態、labelは行動の回数で数える要件の呼び名、countは必要な回数、providedは済んだ回数。この行動が、labelの表す行動として予約を実際に進めるものかを照合し、ダイス設定のadvancesにtrueかfalseを必ず返す。trueの行動は、成功すると1回と数え、対象に新しい状態を残さない。成功範囲は、advancesのない同じ行動と同じ基準で決める。予約と結び付かない行動はfalseにし、advancesがないものとして判定する。";
+  "advancesは、申請の対象に立つ予約と、申請者本人を対象にした予約のうち、行動の回数が残るものの一覧。nは番号、reservationは予約の文、stateは次に成立するもの、labelは行動の回数で数える要件の呼び名、countは必要な回数、providedは済んだ回数。この行動が、いずれかの予約のreservationとlabelの表す内容を実際に進めるものかを照合し、ダイス設定のadvancesに、進める予約のnを1つ、どれも進めないならnullを必ず返す。照合は行動の中身で行い、予約の文にある時刻や頻度の言い回し（毎朝、毎日など）を、数える条件にしない。進める行動は、成功すると1回と数える。成功範囲は、advancesのない同じ行動と同じ基準で決める。どの予約とも結び付かない行動や、中身がなく数えるためだけの行動はnullにし、advancesがないものとして判定する。ダイス設定のadvancesBasisに、その予約を選んだ理由、またはどれも進めないとした理由を、申請者に伝える1文で必ず返す。";
 const growthPrompt =
-  "growthがtrueの申請は成長予約。changesの状態文は、申請者が望む育った先の案。成功すると、対象は、申請者や居合わせた人が行動を重ねるにつれて段階的に変わっていく。ダイス設定のstagesに、その段取りを2〜4段の配列で必ず返す。各段は{text:その段が成立したときの対象の状態を、対象だけを調べた人が読める文,label:その段へ進むために重ねる行動の呼び名（名詞句）,count:重ねる回数（1〜20）,waitMinutes:前の段からかかる実時間の分（0〜360）}。最後の段のtextは育ち切った状態で、申請者の案に沿って書く。始める行為はこの申請で済むので、段に含めない。最初の段は、始めた後に最初に現れる変化にする。labelは、対象に重ねて行う世話や作業にし、待つことや確かめることを行動にしない。待つ長さはwaitMinutesで表す。waitMinutesは、現実にかかる長さを写さず、プレイの中で次の変化を待つ長さにする。1段は30〜120分を目安にし、手間の軽い変化ほど短くする。段の数・回数・時間は、対象と行為に見合う手間から決め、申請文にない成果を足さない。成功範囲は、始める行為が今の対象と状況で成り立つかで決める。";
+  "growthのある申請は多段の予約。growth.wantedは申請者の望みの種類で、stateは対象の状態、skillは対象の人物の技能、profileは対象の人物のプロフィールの項目、itemは申請者に届く物品。changesの文（itemでは作る品）が、育った先の案。成功すると、申請者や居合わせた人が行動や品を重ねるにつれて、段階的に進む。ダイス設定のstagesに、その段取りを2〜4段の配列で必ず返す。各段は{outcome:{kind,text,count},needs:[{label,count,by}],waitMinutes,when}。" +
+  "outcomeは、その段で成立するもの1つ。kindがstateならtextは対象だけを調べた人が読める状態の文、skillなら対象の人物に身に付く技能の文、profileなら対象の人物のプロフィールの項目の文、itemならtextは申請者に届く品の呼称でcountはその個数。skillとprofileは、growth.personTargetがtrueのときだけ書ける。最後の段のkindはgrowth.wantedと同じにし、申請者の案に沿って書く。途中の段のkindは場面に合わせて選ぶ。stateとskillは同じ予約の前の段の同じkindを置き換え、profileとitemは足される。" +
+  'needsは、その段の成立までにそろえるもので、3件まで。byが"action"の要件は、重ねる行動の呼び名（名詞句）と回数（1〜20）。byのない要件は、納めて消費する品の呼称と個数。行動は、対象に重ねて行う世話・作業・稽古にし、待つことや確かめることを行動にしない。' +
+  "waitMinutesは前の段からかかる実時間の分（0〜360）。現実にかかる長さを写さず、プレイの中で次の変化を待つ長さにする。1段は30〜120分を目安にし、手間の軽い変化ほど短くする。" +
+  "whenは、その段の成立の条件で、{text:申請者が何をすれば成り立つかを読める文,expression:式}。付けなくてよい。申請文にある条件は、当てはまる段のwhenに写す。段の節目として場面に合う条件を足してよいが、申請者が今いる場所と手持ちから満たせるものに限る。段は順に成立するので、前の段が成立していることは条件に書かない。式は記録の関係と所在を照合し、本文の意味は判定しない。" +
+  conditionRelationsPrompt +
+  "IDは入力にある存在・関係（relationId）・物品のIDをそのまま使う。申請者は$actor、対象は$target。" +
+  "{all:[条件,...]}はすべての条件、{any:[条件,...]}はいずれかの条件、{not:条件}は条件が成り立たないことを表す。今ある状態や関係が終わるのを待つ条件は{not:{id:その関係のID}}で書く。" +
+  conditionPlacesPrompt +
+  "まだ記録にない物や状態を待つ条件は、IDの代わりに、接続先の呼称・本文に含まれる文字列をnamedで指定する。namedは、kindと、sourceかtargetの一方だけを指定した関係に付ける。" +
+  '例えば申請者が「鍵」と呼べる物を手にしたら成立する条件は{"kind":"has","source":"$actor","role":null,"named":"鍵"}、対象に「燃えている」を含む状態が付いたら成立する条件は{"kind":"status","source":"$target","role":"content","named":"燃えている"}。namedは、助詞や動詞を含めず、相手の呼称や本文にそのまま現れると見込める名詞一語にする（「火が入る」ではなく「火」）。' +
+  "申請文にある条件が指す存在が入力になく、namedでも表せないときは、ダイス設定の代わりに{unresolvedWhen:申請者に伝える理由}だけを返す。条件を別の内容に言い換えない。" +
+  "各段は、needs・waitMinutes・whenの少なくとも1つを持ち、書いたものがすべてそろうと成立する。始める行為はこの申請で済むので、段に含めない。最初の段は、始めた後に最初に現れる変化にする。段の数・回数・個数・時間は、対象と行為に見合う手間から決め、申請文にない成果を足さない。成功範囲は、始める行為が今の対象と状況で成り立つかだけで決める。育った先の案に今の時点で届くかどうか、その難しさ、今は足りない経験・技能は、成功範囲を狭める根拠にしない。届くまでの手間は、段の数・回数・品・時間で表す。";
 const waitPrompt = (subject: "物品" | "状態" | "技能") =>
   `waitMinutesは申請者がこの作成にかける実時間（分）で、成功すると${subject}はその時間の後に成立する。その場にない物の取り寄せや手間のかかる製作のように、時間をかけるほど成立しやすい申請では、かける時間に応じて成功範囲を広げる。`;
 /** Bots select their own material; only completed public actions enter the chat. */
@@ -2674,8 +2856,16 @@ export class BotPlay {
         -- 材料の要件と提供済みの数、未提供の数の合計。
         ADD COLUMN IF NOT EXISTS requirements jsonb,ADD COLUMN IF NOT EXISTS missing integer NOT NULL DEFAULT 0,
         ADD COLUMN IF NOT EXISTS quest_id uuid,DROP CONSTRAINT IF EXISTS bot_reservation_check,
-        -- 成長予約の、まだ予約にしていない先の段（ADR-185）。成長予約でない行は NULL。
+        -- 多段の予約の、まだ予約にしていない先の段（ADR-190）。多段の予約でない行は NULL。
         ADD COLUMN IF NOT EXISTS stages jsonb;
+      -- 成長予約（ADR-185）の段を、多段の予約の形へ直す。
+      UPDATE bot_reservation SET stages=(
+        SELECT jsonb_agg(jsonb_build_object(
+          'outcome',jsonb_build_object('kind','state','text',s->'text'),
+          'needs',jsonb_build_array(jsonb_build_object('label',s->'label','count',s->'count','by','action')),
+          'waitMinutes',s->'waitMinutes') ORDER BY n)
+        FROM jsonb_array_elements(stages) WITH ORDINALITY AS t(s,n))
+        WHERE stages->0 ? 'label';
       DO $$ BEGIN
         IF to_regclass('bot_arrival') IS NOT NULL THEN
           INSERT INTO bot_reservation(id,world_id,actor_id,due,text,operations,direct_scope)
@@ -4722,7 +4912,7 @@ export class BotPlay {
               (taskStatements.length
                 ? "選択中の用件の次の作業に必要な条件や訂正を今回聞いたら、答える場合も調べる場合も、同じ応答の work.remember.heard に [{ref, text}] を添える。ref は taskStatements から選び、text には相手が示した条件を具体的に書く。引き継ぐ tasks.selected.heard の項目は表示順の番号（1から）を keep に入れ、訂正された項目は外す。挨拶、別件、既知の内容の復唱では追記しない。"
                 : ""),
-            // 成立の条件（when）、材料（requirements）、プロフィール、予約を進める指定は担当NPCには渡さない。予約は start_growth・continue_growth と、用意の操作の growth で扱う（ADR-144）。
+            // 成立の条件（when）、材料（requirements）、プロフィール、予約を進める指定は担当NPCには渡さない。予約は start_growth・continue_growth と、用意の操作の growth で扱う（ADR-144、ADR-190）。
             commandSchema: compactCommandSchema(
               promptSchema(commands, [
                 "requestId",
@@ -9233,8 +9423,46 @@ export class BotPlay {
       }
     }
   }
-  // 成立した状態の予約は、知らせの文を返す。
-  async #deliverReservation(db: Db, id: string) {
+  // 届く物品の計画。手に収まらなければ本人が登録した保管先へ、そこにも入らなければ本人のいる場所へ届ける（ADR-148）。
+  async #arrivalPlan(
+    context: WorldContext,
+    commitId: string,
+    at: number,
+    actor: string,
+    operations: BelongingOp[],
+    destinations: Map<string, string>,
+  ) {
+    const holders = [
+      actor,
+      ...(await context.relations(actor, "has", "out", latest))
+        .filter((edge) => edge.role === "use")
+        .map((edge) => edge.target),
+      ...(await directPlaces(context, actor)),
+    ];
+    for (const holder of holders) {
+      destinations.clear();
+      const plan = await planBelongings(
+        context,
+        commitId,
+        at,
+        operations.map((op) => (op.type === "create" ? { ...op, holder } : op)),
+        destinations,
+      );
+      try {
+        await context.checkInventory(plan.changes, { readOnly: true });
+        return plan;
+      } catch (error) {
+        if (
+          !(error instanceof InventoryCapacityExceeded) ||
+          holder === holders.at(-1)
+        )
+          throw error;
+      }
+    }
+    throw new Error("届け先がありません");
+  }
+  // 予約を成立させるか取りやめ、知らせの文を返す。withdrawn は、取り下げによる取りやめ（ADR-190）。
+  async #deliverReservation(db: Db, id: string, withdrawn = false) {
     const row = (
       await db.query<{
         world_id: string;
@@ -9250,7 +9478,7 @@ export class BotPlay {
         target_ids: string[];
         text: string;
         place_id: string | null;
-        stages: GrowthStage[] | null;
+        stages: Stage[] | null;
       }>(
         "SELECT world_id,actor_id,operations,changes,premises,direct_scope,due,condition,requirements,missing,target_ids,text,place_id,stages FROM bot_reservation WHERE id=$1 FOR UPDATE SKIP LOCKED",
         [id],
@@ -9261,62 +9489,111 @@ export class BotPlay {
       context = this.store.context(w.id),
       commitId = derivedId(id + ":arrival");
     let receipt = await this.store.receipt(w.id, commitId);
-    if (row.changes) {
+    const destinations = new Map<string, string>();
+    // 状態・技能の予約と、多段の予約の物品の段は、期日・要件・条件・前提がそろったときに成立する。
+    if (row.changes || row.stages || withdrawn) {
       // 最後の品や行動がそろっても、期日までは成立させない。期日を過ぎた巡回で成立する。
-      if (!receipt && +row.due > +this.now()) return;
-      const states = reservedStates(row.changes)
-        .map(({ text }) => `「${text}」`)
+      if (!receipt && !withdrawn && +row.due > +this.now()) return;
+      const names = (
+        row.changes
+          ? reservedStates(row.changes).map(({ text }) => text)
+          : arrivingItems(row.operations ?? []).map(
+              (item) => item.label + (item.count ? `（${item.count}個）` : ""),
+            )
+      )
+        .map((text) => `「${text}」`)
         .join("、");
       // 取り置いた品は、成立すれば同じ確定で消費し、取りやめれば解く。
       const held = row.requirements
         ? await this.blueprints.contributions(db, id)
         : [];
       const release = { release: held.map((item) => item.id) };
-      let reason: string | undefined;
+      let reason = withdrawn ? "取り下げられた" : undefined;
       const ready =
         !row.missing &&
         (!row.condition || !!(await this.store.readyReservations(id)).length);
-      if (!receipt && !ready) {
+      // この段の後も続く、同じ予約の状態・技能の関係。次の段が置き換える（ADR-190）。
+      const live = outcomeEdges(row.changes ?? empty());
+      if (!receipt && !reason && !ready) {
         if (+row.due + conditionWaitMs > +this.now()) return;
         reason = `${row.missing ? "材料" : "成立の条件"}が7日のうちにそろわなかった`;
-      } else if (!receipt) {
-        const ended: string[] = [];
-        for (const premise of row.premises) {
-          const edge = await context.edge(premise);
-          if (!edge || (edge.period.until ?? Infinity) <= w.at)
-            ended.push(premise);
-        }
-        if (ended.length)
-          reason = `前提の関係 ${ended.join("、")} が終わっていた`;
-        else
-          try {
-            const reserved = atTime(row.changes, w.at, true);
-            const { changes: used } = await planBelongings(
-              context,
-              commitId,
-              w.at,
-              await consumption(context, held, row.requirements ?? []),
-            );
-            const changes: Change = {
-              nodes: [...reserved.nodes, ...used.nodes],
-              revisions: [...reserved.revisions, ...used.revisions],
-              edges: [...reserved.edges, ...used.edges],
-              endEdges: [...reserved.endEdges, ...used.endEdges],
-            };
-            receipt = await this.#commit(
-              w.id,
-              commitId,
-              { context, at: w.at, changes },
-              directChangeScope(changes),
-              undefined,
-              false,
-              release,
-            );
-          } catch (error) {
-            if (!(error instanceof WorldConflict)) throw error;
-            reason = `対象の記録が変わっていた（${error.message}）`;
-          }
       }
+      const ended: string[] = [];
+      for (const premise of reason ? [] : row.premises) {
+        const edge = await context.edge(premise);
+        if (!edge || (edge.period.until ?? Infinity) <= w.at) {
+          if (!receipt) ended.push(premise);
+        } else if (!row.changes?.endEdges.includes(premise)) live.push(edge);
+      }
+      if (ended.length)
+        reason = `前提の関係 ${ended.join("、")} が終わっていた`;
+      // 次の段は、この段の成立と同じ処理の中で予約する。成立の条件は、同じ確定でグラフへ置く。
+      const stage = reason ? undefined : row.stages?.[0];
+      const nextId = derivedId(id + ":next");
+      const next =
+        stage &&
+        stageSeed(
+          nextId,
+          w.at,
+          {
+            text: row.text,
+            actor: row.actor_id,
+            target: row.target_ids[0]!,
+            placeId: row.place_id,
+          },
+          row.stages!,
+          live,
+        );
+      if (!receipt && !reason)
+        try {
+          const reserved = row.changes
+            ? atTime(row.changes, w.at, true)
+            : (
+                await this.#arrivalPlan(
+                  context,
+                  commitId,
+                  w.at,
+                  row.actor_id,
+                  row.operations!,
+                  destinations,
+                )
+              ).changes;
+          const { changes: used } = await planBelongings(
+            context,
+            commitId,
+            w.at,
+            await consumption(context, held, row.requirements ?? []),
+          );
+          const changes: Change = {
+            nodes: [...reserved.nodes, ...used.nodes],
+            revisions: [...reserved.revisions, ...used.revisions],
+            edges: [...reserved.edges, ...used.edges],
+            endEdges: [...reserved.endEdges, ...used.endEdges],
+          };
+          if (stage?.when)
+            addStateCondition(
+              changes,
+              {
+                reservationId: nextId,
+                until: w.at + stage.waitMinutes * 60000 + conditionWaitMs,
+              },
+              stage.when.expression,
+              row.actor_id,
+              row.target_ids[0]!,
+            );
+          receipt = await this.#commit(
+            w.id,
+            commitId,
+            { context, at: w.at, changes },
+            directChangeScope(changes),
+            undefined,
+            false,
+            release,
+          );
+        } catch (error) {
+          if (!(error instanceof WorldConflict)) throw error;
+          reason = `対象の記録が変わっていた（${error.message}）`;
+        }
       if (reason && held.length)
         await this.#commit(
           w.id,
@@ -9327,35 +9604,20 @@ export class BotPlay {
           false,
           release,
         );
-      // 成長予約は、成立した状態を置き換える次の段を、同じ処理の中で予約する（ADR-185）。
-      const [next, ...rest] = reason ? [] : (row.stages ?? []);
-      const state = row.changes.edges.find(
-        (edge) => edge.kind === "status" && edge.role === "content",
-      );
-      if (next && state) {
-        const nextId = derivedId(id + ":next");
-        const node = derivedId(nextId + ":state");
-        await this.#reserve(db, row.world_id, row.actor_id, nextId, {
-          text: row.text,
-          waitMinutes: next.waitMinutes,
-          reserved: {
-            nodes: [{ id: node, kind: "script", text: next.text }],
-            revisions: [],
-            edges: [
-              { ...state, id: derivedId(node + ":content"), target: node },
-            ],
-            endEdges: [state.id],
-          },
-          premises: [state.id],
-          placeId: row.place_id,
-          condition: null,
-          needs: growthNeeds(next),
-          stages: rest,
-        });
-      }
+      if (next && !reason)
+        await this.#reserve(db, row.world_id, row.actor_id, nextId, next);
+      const items =
+        !reason && receipt && row.operations
+          ? await this.#itemOutcomes(
+              context,
+              { requestId: commitId, operations: row.operations },
+              receipt.changes,
+              destinations,
+            )
+          : undefined;
       const text = reason
-        ? `${reason}ため、${states}は成立しませんでした。${held.length ? "取り置いた品は解かれました。" : ""}`
-        : `${states}が成立しました。${held.length ? "提供された品は消費されました。" : ""}${next && state ? `続けて「${next.label}」を${next.count}回重ねると${next.waitMinutes ? `、${durationText(next.waitMinutes)}より後に` : ""}次の変化へ進みます。` : ""}search で確かめられます`;
+        ? `${reason}ため、${names}は成立しませんでした。${held.length ? "取り置いた品は解かれました。" : ""}`
+        : `${names}が${row.changes ? "成立しました" : "届きました"}。${items ? await itemOutcomeMessage(context, items, row.actor_id) : ""}${held.length ? "提供された品は消費されました。" : ""}${next ? `続けて、${stageNeedsText(stage!)}と、次の変化へ進みます。` : ""}search で確かめられます`;
       await this.applications.notice(
         db,
         row.world_id,
@@ -9377,12 +9639,12 @@ export class BotPlay {
         id,
         text,
         reason ? "cancelled" : "accepted",
+        items,
       );
       if (row.condition) await this.store.clearReservationReady(id);
       return text;
     }
     if (!row.operations) return;
-    const destinations = new Map<string, string>();
     if (!receipt) {
       if (
         row.direct_scope &&
@@ -9396,37 +9658,14 @@ export class BotPlay {
         );
         return;
       }
-      // 手に収まらなければ本人が登録した保管先へ、そこにも入らなければ本人のいる場所へ届ける（ADR-148）。
-      const holders = [
+      const plan = await this.#arrivalPlan(
+        context,
+        commitId,
+        w.at,
         row.actor_id,
-        ...(await context.relations(row.actor_id, "has", "out", latest))
-          .filter((edge) => edge.role === "use")
-          .map((edge) => edge.target),
-        ...(await directPlaces(context, row.actor_id)),
-      ];
-      let plan!: Awaited<ReturnType<typeof planBelongings>>;
-      for (const holder of holders) {
-        destinations.clear();
-        plan = await planBelongings(
-          context,
-          commitId,
-          w.at,
-          row.operations.map((op) =>
-            op.type === "create" ? { ...op, holder } : op,
-          ),
-          destinations,
-        );
-        try {
-          await context.checkInventory(plan.changes, { readOnly: true });
-          break;
-        } catch (error) {
-          if (
-            !(error instanceof InventoryCapacityExceeded) ||
-            holder === holders.at(-1)
-          )
-            throw error;
-        }
-      }
+        row.operations,
+        destinations,
+      );
       const scope = directChangeScope(plan.changes);
       receipt = await this.#commit(w.id, commitId, { ...plan, context }, scope);
     }
@@ -9450,6 +9689,23 @@ export class BotPlay {
     );
   }
 
+  // 立てた本人か対象の人物が、予約を取り下げる。取り置き中の品は戻り、成立済みの段は残る（ADR-190）。
+  async #withdrawReservation(db: Db, world: string, actor: string, id: string) {
+    if (
+      !(
+        await db.query(
+          "SELECT 1 FROM bot_reservation WHERE id=$1 AND world_id=$2 AND quest_id IS NULL AND (actor_id=$3 OR $3::uuid=ANY(target_ids))",
+          [id, world, actor],
+        )
+      ).rowCount
+    )
+      reject(
+        "RESERVATION_NOT_FOUND",
+        "本人が立てた予約か、本人を対象にした予約のIDを指定してください。search --kind self の pendingStates の reservationId で確かめられます。設計図の段階は blueprint-cancel で中止します",
+      );
+    const message = await this.#deliverReservation(db, id, true);
+    return { reservationId: id, state: "withdrawn" as const, message };
+  }
   // 予約を表へ入れ、申請の応答に載せる期日・条件・要件を返す。
   async #reserve(
     db: Db,
@@ -9472,7 +9728,7 @@ export class BotPlay {
         operations ? changeScope(operations) : null,
         seed.premises,
         seed.placeId,
-        [
+        seed.targetIds ?? [
           ...new Set(
             reservedStates(reserved ?? empty()).map((state) => state.targetId),
           ),
@@ -9488,13 +9744,19 @@ export class BotPlay {
       ...((condition || needs) && {
         expiresAt: new Date(+due + conditionWaitMs).toISOString(),
       }),
-      // 書いた条件をGMがどの式に直したかを、申請者が確かめられるようにする。
-      ...(condition && { whenCondition: condition.expression }),
+      // 条件の文と、GMがどの式に直したかを、申請者が確かめられるようにする。
+      ...(condition && {
+        when: condition.text,
+        whenCondition: condition.expression,
+      }),
       ...(needs && {
         requirements: needs.map((item, index) => ({ ...item, index })),
       }),
-      // 成長予約で、この段の後に続く段の数。先の段の文は出さない（ADR-185）。
-      ...(seed.stages && { remainingStages: seed.stages.length }),
+      // 多段の予約で、この段の後に続く段の数と、取り下げに使う予約のID。先の段の文は出さない（ADR-190）。
+      ...(seed.stages && {
+        reservationId: id,
+        remainingStages: seed.stages.length,
+      }),
     };
   }
   async #finishArrival(
@@ -10924,7 +11186,7 @@ export class BotPlay {
       pendingStateLimit,
     );
     const arriving = rows.flatMap((row) =>
-      row.operations
+      row.operations && !row.stages
         ? [
             {
               text: row.text,
@@ -10951,8 +11213,10 @@ export class BotPlay {
         due: Date;
         condition: ReservedCondition | null;
         requirements: object[] | null;
+        stages: Stage[] | null;
+        target_ids: string[];
       }>(
-        `SELECT id,text,operations,changes,premises,due,condition,requirements FROM bot_reservation WHERE ${where} ORDER BY due,id${limit ? ` LIMIT ${limit}` : ""}`,
+        `SELECT id,text,operations,changes,premises,due,condition,requirements,stages,target_ids FROM bot_reservation WHERE ${where} ORDER BY due,id${limit ? ` LIMIT ${limit}` : ""}`,
         params,
       )
     ).rows;
@@ -11150,7 +11414,7 @@ export class BotPlay {
         here.length
           ? await this.#reservations(
               db,
-              "world_id=$1 AND place_id=ANY($2::uuid[]) AND changes IS NOT NULL",
+              "world_id=$1 AND place_id=ANY($2::uuid[]) AND (changes IS NOT NULL OR stages IS NOT NULL)",
               [world, here],
               pendingStateLimit,
             )
@@ -12925,11 +13189,12 @@ ${input.text}`
       waitMinutes?: number | undefined;
       // 申請者が自然文で書いた成立の条件。GMが式に直す（ADR-144）。
       when?: string | undefined;
-      // 成長予約。GMが段取りを返す（ADR-185）。
-      growth?: boolean;
+      // 多段の予約で、申請者の望みの種類と、対象が人物か。GMが段取りを返す（ADR-190）。
+      growth?:
+        { wanted: Stage["outcome"]["kind"]; person: boolean } | undefined;
       // 材料か60分以上の時間をかける予約は、2回振って低い方の出目を使う（ADR-144）。
       advantage?: boolean;
-      advances?: Advance | undefined;
+      advances?: Advance[] | undefined;
       // 予約が成立までに求める品と行動の回数。成功範囲の根拠にする（ADR-144）。
       requirements?: object[] | undefined;
       splitMode?: "update" | "create-batch" | undefined;
@@ -14151,17 +14416,37 @@ ${input.text}`
               throw new SyntaxError(
                 "成立の条件を表す式をダイス設定のwhenに返してください。表せなければ{unresolvedWhen:理由}だけを返してください",
               );
-            if (growth && !("stages" in value && value.stages))
-              throw new SyntaxError(
-                "成長予約の段取りをダイス設定のstagesに返してください",
-              );
-            if (
-              advances?.auto &&
-              !("advances" in value && typeof value.advances === "boolean")
-            )
-              throw new SyntaxError(
-                "この行動が対象の予約を進めるかを、ダイス設定のadvancesにtrueかfalseで返してください",
-              );
+            if (growth) {
+              const stages = "stages" in value ? value.stages : undefined;
+              if (!stages)
+                throw new SyntaxError(
+                  "多段の予約の段取りをダイス設定のstagesに返してください",
+                );
+              if (stages.at(-1)!.outcome.kind !== growth.wanted)
+                throw new SyntaxError(
+                  `最後の段のoutcomeのkindは${growth.wanted}にしてください`,
+                );
+              if (
+                !growth.person &&
+                stages.some(({ outcome }) =>
+                  ["skill", "profile"].includes(outcome.kind),
+                )
+              )
+                throw new SyntaxError(
+                  "対象が人物ではないので、skillとprofileの段は書けません",
+                );
+            }
+            if (advances?.[0]?.auto) {
+              const chosen = "advances" in value ? value.advances : undefined;
+              if (
+                chosen === undefined ||
+                [chosen ?? 0].flat()[0]! > advances.length ||
+                !("advancesBasis" in value && value.advancesBasis)
+              )
+                throw new SyntaxError(
+                  "ダイス設定のadvancesに進める予約のnを1つ（どれも進めないならnull）、advancesBasisにその理由を返してください",
+                );
+            }
             if ("apply" in value) {
               const ops = supplied[i]
                 ? scopeOps(value.ops, {
@@ -14297,7 +14582,7 @@ ${input.text}`
                           : "") +
                         (waitMinutes ? waitPrompt(reservedSubject) : "") +
                         (advances
-                          ? advances.auto
+                          ? advances[0]!.auto
                             ? autoAdvancePrompt
                             : advancePrompt
                           : "") +
@@ -14385,17 +14670,28 @@ ${input.text}`
                         : {}),
                       ...(waitMinutes ? { waitMinutes } : {}),
                       ...(when ? { when } : {}),
-                      ...(growth ? { growth: true } : {}),
+                      ...(growth
+                        ? {
+                            growth: {
+                              wanted: growth.wanted,
+                              personTarget: growth.person,
+                            },
+                          }
+                        : {}),
                       ...(requirements ? { requirements } : {}),
                       ...(advances
                         ? {
-                            advances: {
-                              reservation: advances.reservation,
-                              ...(advances.state && { state: advances.state }),
-                              label: advances.label,
-                              count: advances.count,
-                              provided: advances.provided,
-                            },
+                            advances: ((list) =>
+                              advances[0]!.auto ? list : list[0])(
+                              advances.map((item, i) => ({
+                                ...(item.auto && { n: i + 1 }),
+                                reservation: item.reservation,
+                                ...(item.state && { state: item.state }),
+                                label: item.label,
+                                count: item.count,
+                                provided: item.provided,
+                              })),
+                            ),
                           }
                         : {}),
                       ...(currencyLabels ? { currencyLabels } : {}),
@@ -14420,8 +14716,13 @@ ${input.text}`
           // GMが直した式が指す関係と存在は、記録にあるものに限る。
           let unresolvedWhen =
             "unresolvedWhen" in v ? v.unresolvedWhen : undefined;
-          if ("when" in v && v.when) {
-            const { edgeIds, nodeIds } = conditionAnchors(v.when);
+          for (const expression of [
+            ...("when" in v && v.when ? [v.when] : []),
+            ...("stages" in v && v.stages ? v.stages : []).flatMap((stage) =>
+              stage.when ? [stage.when.expression] : [],
+            ),
+          ]) {
+            const { edgeIds, nodeIds } = conditionAnchors(expression);
             for (const ref of [...edgeIds, ...nodeIds])
               if (
                 ref === "$effect" ||
@@ -15314,7 +15615,7 @@ ${input.text}`
       const pendingStates = pendingStateRows(
         await this.#reservations(
           this.pool,
-          "target_ids && $1::uuid[] AND changes IS NOT NULL",
+          "target_ids && $1::uuid[] AND (changes IS NOT NULL OR stages IS NOT NULL)",
           [[id]],
           pendingStateLimit,
         ),
@@ -18304,7 +18605,34 @@ ${input.text}`
     const wait = input.command === "update" ? input.waitMinutes : undefined;
     const when = input.command === "update" ? input.when : undefined;
     const needs = input.command === "update" ? input.requirements : undefined;
-    const growth = input.command === "update" && !!input.growth;
+    // 多段の予約で、申請者の望みの種類と、対象が人物か（ADR-190）。
+    const growth =
+      input.command === "update" && input.growth
+        ? (() => {
+            const wanted = input.operations
+              ? input.operations[0]!.type === "learn"
+                ? ("skill" as const)
+                : ("item" as const)
+              : input.profile
+                ? ("profile" as const)
+                : ("state" as const);
+            // 対象は、技能が身に付く人物か、状態の申請の対象。物品は申請者に届く。
+            const target =
+              input.operations?.flatMap((op) =>
+                op.type === "learn" ? [op.person] : [],
+              )[0] ??
+              input.changes?.edges[0]?.source ??
+              actor;
+            return {
+              wanted,
+              target,
+              person:
+                wanted !== "state" ||
+                target === actor ||
+                recipients.includes(target),
+            };
+          })()
+        : undefined;
     // 時間・条件・材料を待って成立する状態と技能は、予約として確定する（ADR-144）。
     const waitState =
       !!(wait || when || needs || growth) &&
@@ -18519,7 +18847,7 @@ ${input.text}`
               waitMinutes: wait,
               when,
               growth,
-              advantage: !!needs || growth || (wait ?? 0) >= 60,
+              advantage: !!needs || !!growth || (wait ?? 0) >= 60,
               advances: input.advances,
               requirements: needs,
               recoverable:
@@ -18569,7 +18897,7 @@ ${input.text}`
         };
       }
       // 時間をかける申請の物品は届く時刻に成立させる。ここでは消費だけを確定する。
-      if (wait && !waitState) changes = empty();
+      if ((wait || growth) && !waitState) changes = empty();
       // ダイスを振らずに確定した転記は、申請者の状態文のまま残す。
       const replaced = dice.setting ? proposedStates : [];
       changes.nodes = changes.nodes.filter(
@@ -18577,7 +18905,7 @@ ${input.text}`
       );
       changes.edges = changes.edges.filter((edge) => !replaced.includes(edge));
       // 対象の予約を進めると判定された行動は、対象に新しい状態を残さず、行為の経験だけを残す（ADR-185）。
-      if (input.advances?.auto && dice.setting?.advances) {
+      if (advanceChoice(input.advances, dice.setting)?.thing) {
         const own = changes.edges.filter(
           (edge) => edge.stateOrigin?.requestId === input.requestId,
         );
@@ -18674,8 +19002,8 @@ ${input.text}`
           ),
           ends,
         );
-        // GMが対象に何も残さなかった申請は、中身のない予約にせず、SPを使わずに断る。
-        if (!reservedStates(reservedState).length) {
+        // GMが対象に何も残さなかった申請は、中身のない予約にせず、SPを使わずに断る。多段の予約の成果は、段取りから作る。
+        if (!growth && !reservedStates(reservedState).length) {
           outcome = {
             success: false,
             reason: "RESERVATION_EMPTY",
@@ -18695,19 +19023,26 @@ ${input.text}`
               delete edge.text;
               delete edge.period.until;
             }
-        // 成立の条件は、GMが直した式を申請時にグラフへ置き、関係が変わるたびに評価する。
-        if (when)
-          addStateCondition(
-            changes,
-            {
-              reservationId: input.requestId,
-              until: at + (wait ?? 0) * 60000 + conditionWaitMs,
-            },
-            dice.setting!.when!,
-            actor,
-            reservedStates(reservedState)[0]?.targetId ?? actor,
-          );
       }
+      // 成立の条件は、GMが直した式を申請時にグラフへ置き、関係が変わるたびに評価する。多段の予約では、最初の段の条件を置く。
+      const stage = growth && dice.setting!.stages![0]!;
+      const condition = stage ? stage.when?.expression : dice.setting?.when;
+      if (condition && (stage || when))
+        addStateCondition(
+          changes,
+          {
+            reservationId: input.requestId,
+            until:
+              at +
+              ((stage ? stage.waitMinutes : wait) ?? 0) * 60000 +
+              conditionWaitMs,
+          },
+          condition,
+          actor,
+          growth?.target ??
+            reservedStates(reservedState ?? empty())[0]?.targetId ??
+            actor,
+        );
       if (performed) {
         const others = stateTargets?.filter((id) => id !== actor) ?? [];
         const eventId = others.length
@@ -18974,6 +19309,7 @@ ${input.text}`
       ...(vehicleResult ? { vehicleResult } : {}),
       ...(fatal.length ? { fatal } : {}),
       ...(reservedState && { reservedState }),
+      ...(growth && { growthTarget: growth.target }),
       spUseProhibitionGrants,
       ...(policy && { combatPolicy: policy.combat }),
     };
@@ -20941,44 +21277,76 @@ ${input.text}`
     );
     return rows[0];
   }
-  // 物・場所を対象にした予約から、回数の残る行動の要件を1件引く。誰の申請でも結び付ける（ADR-185）。
-  async #targetAdvance(
+  // 申請の対象に立つ予約と、申請者本人を対象にした予約から、回数の残る行動の要件を、それぞれ期日の近い順に3件まで引く。
+  // 誰の申請でも結び付け、どれを進めるかはGMが決める（ADR-190）。thing は、対象が物か場所であること。
+  async #advanceCandidates(
     world: string,
-    target: string,
-  ): Promise<Advance | undefined> {
-    const { rows } = await this.pool.query<{
-      id: string;
-      text: string;
-      changes: Change;
-      requirements: {
-        label: string;
-        count: number;
-        usage: string;
-        provided: number;
-      }[];
-    }>(
-      "SELECT id,text,changes,requirements FROM bot_reservation WHERE world_id=$1 AND target_ids && $2::uuid[] AND changes IS NOT NULL AND missing>0 ORDER BY due,id LIMIT $3",
-      [world, [target], pendingStateLimit],
-    );
-    for (const row of rows) {
-      const requirement = row.requirements.findIndex(
-        (need) => need.usage === "action" && need.provided < need.count,
+    actor: string,
+    target: string | undefined,
+    thing: boolean,
+  ): Promise<Advance[] | undefined> {
+    const found: Advance[] = [];
+    for (const id of new Set([target ?? actor, actor])) {
+      const { rows } = await this.pool.query<{
+        id: string;
+        text: string;
+        changes: Change | null;
+        operations: BelongingOp[] | null;
+        requirements: {
+          label: string;
+          count: number;
+          usage: string;
+          provided: number;
+        }[];
+      }>(
+        "SELECT id,text,changes,operations,requirements FROM bot_reservation WHERE world_id=$1 AND target_ids && $2::uuid[] AND quest_id IS NULL AND missing>0 ORDER BY due,id LIMIT $3",
+        [world, [id], pendingStateLimit],
       );
-      const need = row.requirements[requirement];
-      const state = reservedStates(row.changes)[0]?.text;
-      if (need)
-        return {
-          reservationId: row.id,
-          requirement,
-          reservation: row.text,
-          label: need.label,
-          count: need.count,
-          provided: need.provided,
-          auto: true,
-          ...(state && { state }),
-        };
+      found.push(
+        ...rows
+          .flatMap((row): Advance[] => {
+            const requirement = row.requirements.findIndex(
+              (need) => need.usage === "action" && need.provided < need.count,
+            );
+            const need = row.requirements[requirement];
+            const state = row.changes
+              ? reservedStates(row.changes)[0]?.text
+              : arrivingItems(row.operations ?? [])[0]?.label;
+            return need
+              ? [
+                  {
+                    reservationId: row.id,
+                    requirement,
+                    reservation: row.text,
+                    label: need.label,
+                    count: need.count,
+                    provided: need.provided,
+                    auto: true,
+                    ...(thing && id !== actor && { thing: true as const }),
+                    ...(state && { state }),
+                  },
+                ]
+              : [];
+          })
+          .slice(0, 3),
+      );
     }
-    return undefined;
+    return found.length ? found : undefined;
+  }
+  // 多段の予約は、1つの対象に3件まで（ADR-190）。
+  async #growthLimit(world: string, target: string) {
+    if (
+      (
+        await this.pool.query(
+          "SELECT 1 FROM bot_reservation WHERE world_id=$1 AND target_ids && $2::uuid[] AND stages IS NOT NULL LIMIT 3",
+          [world, [target]],
+        )
+      ).rowCount === 3
+    )
+      reject(
+        "GROWTH_EXISTS",
+        "この対象には、すでに多段の予約が3件あります。どれかが成立するか取りやめになってから申請してください。進み具合は search の pendingStates で確かめられ、withdraw に予約のIDを指定すると取り下げられます",
+      );
   }
   // 申請が進める予約の要件を確かめる。数えられるのは、ダイスで判定する1件の申請だけ（ADR-144）。
   async #advance(
@@ -21152,7 +21520,18 @@ ${input.text}`
         ...rest,
         operations: [operation].flat(),
       }));
-      if (proposals.length === 1)
+      if (proposals.length === 1) {
+        const learner = proposals[0]!.operations.flatMap((op) =>
+          op.type === "learn" ? [op.person] : [],
+        )[0];
+        if (action.growth) await this.#growthLimit(worldId, learner ?? actor);
+        const advances =
+          action.growth ||
+          action.waitMinutes !== undefined ||
+          action.when ||
+          action.requirements
+            ? undefined
+            : await this.#advanceCandidates(worldId, actor, learner, false);
         return {
           ...common,
           ...proposals[0]!,
@@ -21161,7 +21540,10 @@ ${input.text}`
           when: action.when,
           requirements: action.requirements,
           premises: action.premises,
+          ...(action.growth && { growth: true as const }),
+          ...(advances && { advances }),
         };
+      }
       return { ...common, command: "create-batch", proposals };
     }
     if (action.type === "rename")
@@ -21432,7 +21814,15 @@ ${input.text}`
       : undefined;
     const profile =
       action.profile || (!!replaced && !replaced.text && !replaced.stateOrigin);
-    if (profile && !(action.waitMinutes || action.when || action.requirements))
+    if (
+      profile &&
+      !(
+        action.waitMinutes ||
+        action.when ||
+        action.requirements ||
+        action.growth
+      )
+    )
       reject(
         "PROFILE_RESERVATION_REQUIRED",
         "プロフィールの項目を置き換えるには、waitMinutes・when・requirementsのどれかを付けて申請してください。項目を終えるだけなら operation:end を指定してください",
@@ -21448,41 +21838,42 @@ ${input.text}`
         "PROFILE_LIMIT",
         "プロフィールの項目は8件までです。stateIdで今ある項目を置き換えるか、operation:end で終えてから申請してください",
       );
-    // 物か場所を1つ対象にした申請。成長予約と、対象の予約への自動の結び付けに使う（ADR-185）。
+    // 物か場所を1つ対象にした申請。数えた行動は、対象に状態を残さない（ADR-185）。
     const thing =
       targets.length === 1 &&
       targets[0] !== actor &&
       ((await this.#places(context, actor)).includes(targets[0]!) ||
         (await this.#heldItemInReach(context, actor, targets[0]!)));
     if (action.growth) {
-      if (!thing)
-        reject(
-          "GROWTH_NOT_APPLICABLE",
-          "成長予約の対象には、物か場所を1つ指定してください。人物の状態や技能は、requirements に行動の回数を書いた予約で育てられます",
-        );
       if (
-        (
+        !thing &&
+        targets[0] !== actor &&
+        !(
           await this.pool.query(
-            "SELECT 1 FROM bot_reservation WHERE world_id=$1 AND target_ids && $2::uuid[] AND stages IS NOT NULL LIMIT 1",
-            [worldId, targets],
+            "SELECT 1 FROM world_controlled_actor WHERE world_id=$1 AND actor_id=$2",
+            [world.id, targets[0]],
           )
         ).rowCount
       )
         reject(
-          "GROWTH_EXISTS",
-          "この対象には、すでに成長予約があります。今の予約が成立するか取りやめになってから申請してください。進み具合は search の pendingStates で確かめられます",
+          "GROWTH_NOT_APPLICABLE",
+          "多段の予約の対象には、物、場所、本人、他の登録済みの人物のどれか1つを指定してください",
         );
+      await this.#growthLimit(worldId, targets[0]!);
     }
+    // 行動の回数が残る予約を候補として引く。どれを進めるかはGMが決める（ADR-190）。
     const advances =
-      thing &&
       !action.growth &&
-      !action.stateId &&
       !item &&
-      !action.feature &&
       action.waitMinutes === undefined &&
       !action.when &&
       !action.requirements
-        ? await this.#targetAdvance(worldId, targets[0]!)
+        ? await this.#advanceCandidates(
+            worldId,
+            actor,
+            targets.length === 1 ? targets[0] : undefined,
+            thing && !action.stateId && !action.feature,
+          )
         : undefined;
     await context.validate();
     // 対象ごとに状態案を作る。1人目の記録IDは対象が1人の申請と同じにする。
@@ -21828,7 +22219,7 @@ ${input.text}`
     if (submitted.command === "apply" && submitted.advances)
       input = {
         ...input,
-        advances: await this.#advance(actor, input, submitted.advances),
+        advances: [await this.#advance(actor, input, submitted.advances)],
       };
     // 本人の技能だけを扱う生成案は受付時に判別できる。混在案は受領の有無を計画で確かめる。
     const plans =
@@ -22916,13 +23307,20 @@ ${input.text}`
               actor,
             )
           : input.command === "withdraw"
-            ? await this.applications.withdraw(
-                db,
-                world,
-                w,
-                actor,
-                input.applicationId!,
-              )
+            ? input.reservationId
+              ? await this.#withdrawReservation(
+                  db,
+                  world,
+                  actor,
+                  input.reservationId,
+                )
+              : await this.applications.withdraw(
+                  db,
+                  world,
+                  w,
+                  actor,
+                  input.applicationId!,
+                )
             : input.command === "receive"
               ? await this.applications.receive(
                   db,
@@ -24535,55 +24933,65 @@ ${input.text}`
                     await reservationSeed(input, plan, actor),
                   );
                 }
-                // 予約に結び付けた申請は、ダイスの判定に成功したときだけ要件の回数を進める。届けば、その場で成立させる（ADR-144）。
-                // 数えなかったときも、進んだかどうかと理由を応答と記録に残す（#1129）。
-                // 対象の予約から自動で結び付けた申請は、GMが進めると判定したときだけ扱う（ADR-185）。
-                if (
-                  input.advances &&
-                  !(
-                    input.advances.auto &&
-                    !(plan.outcome as Partial<CreationRoll> | undefined)
-                      ?.setting?.advances
-                  )
-                ) {
+                // 予約の候補がある申請は、ダイスの判定に成功し、進める予約が決まったときだけ要件の回数を進める。届けば、その場で成立させる（ADR-144）。
+                // 数えなかったときも、進んだかどうかと理由を応答と記録に残す（#1129、ADR-190）。
+                if (input.advances) {
                   const judged = plan.outcome as
                     Partial<CreationRoll> | undefined;
-                  const { reservationId, requirement, label } = input.advances;
-                  const counted =
-                    judged?.success && judged.roll !== undefined
-                      ? (
-                          await db.query<{
-                            requirements: { count: number; provided: number }[];
-                            missing: number;
-                          }>(
-                            "UPDATE bot_reservation SET requirements=jsonb_set(requirements,ARRAY[$2::text,'provided'],to_jsonb((requirements->$3::int->>'provided')::int+1)),missing=missing-1 WHERE id=$1 AND (requirements->$3::int->>'provided')::int<(requirements->$3::int->>'count')::int RETURNING requirements,missing",
-                            [reservationId, String(requirement), requirement],
-                          )
-                        ).rows[0]
-                      : undefined;
-                  const { count, provided } =
-                    counted?.requirements[requirement] ?? input.advances;
-                  const settled =
-                    counted && !counted.missing
-                      ? await this.#deliverReservation(db, reservationId)
-                      : undefined;
-                  result.advanced = {
-                    reservationId,
-                    requirement,
-                    count,
-                    provided,
-                    counted: !!counted,
-                    message: counted
-                      ? `予約の要件「${label}」を1回と数えました（${provided}/${count}回）。${settled ?? ""}`
-                      : `予約の要件「${label}」は数えていません（${provided}/${count}回）。${
-                          judged?.roll === undefined
-                            ? "ダイスで判定しなかった申請は数えません。"
-                            : !judged.success
+                  const chosen = advanceChoice(input.advances, judged?.setting);
+                  const basis = judged?.setting?.advancesBasis;
+                  const why = basis ? `GMの判断：${basis}` : "";
+                  const unrolled =
+                    judged?.roll !== undefined
+                      ? ""
+                      : judged?.success
+                        ? "ダイスで判定しなかった申請は数えません。"
+                        : "申請が成立しなかったため、数えていません。";
+                  if (!chosen)
+                    result.advanced = {
+                      counted: false,
+                      message: `この行動で進んだ予約はありません。${unrolled}${why}`,
+                    };
+                  else {
+                    const { reservationId, requirement, label } = chosen;
+                    const counted =
+                      judged?.success && !unrolled
+                        ? (
+                            await db.query<{
+                              requirements: {
+                                count: number;
+                                provided: number;
+                              }[];
+                              missing: number;
+                            }>(
+                              "UPDATE bot_reservation SET requirements=jsonb_set(requirements,ARRAY[$2::text,'provided'],to_jsonb((requirements->$3::int->>'provided')::int+1)),missing=missing-1 WHERE id=$1 AND (requirements->$3::int->>'provided')::int<(requirements->$3::int->>'count')::int RETURNING requirements,missing",
+                              [reservationId, String(requirement), requirement],
+                            )
+                          ).rows[0]
+                        : undefined;
+                    const { count, provided } =
+                      counted?.requirements[requirement] ?? chosen;
+                    const settled =
+                      counted && !counted.missing
+                        ? await this.#deliverReservation(db, reservationId)
+                        : undefined;
+                    result.advanced = {
+                      reservationId,
+                      requirement,
+                      count,
+                      provided,
+                      counted: !!counted,
+                      message: counted
+                        ? `予約「${chosen.reservation}」の要件「${label}」を1回と数えました（${provided}/${count}回）。${why}${settled ?? ""}`
+                        : `予約「${chosen.reservation}」の要件「${label}」は数えていません（${provided}/${count}回）。${
+                            unrolled ||
+                            (!judged?.success
                               ? "判定に失敗しました。"
-                              : "予約がすでに成立したか取りやめになったか、回数が必要数に届いていました。"
-                        }`,
-                    ...(settled && { settled }),
-                  };
+                              : "予約がすでに成立したか取りやめになったか、回数が必要数に届いていました。")
+                          }`,
+                      ...(settled && { settled }),
+                    };
+                  }
                 }
                 if (plan.stealth) {
                   const { observations } = plan.stealth;

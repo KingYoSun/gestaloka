@@ -712,6 +712,7 @@ async function run() {
     "scene",
     "application",
     "contribution",
+    "reservation",
     "offer",
     "payment",
     "table-version",
@@ -1516,6 +1517,7 @@ async function run() {
             ? {
                 applicationId: values.application,
                 contributionId: values.contribution,
+                reservationId: values.reservation,
               }
             : {}),
           ...(command === "end-turn" && values.to ? { to: values.to } : {}),
