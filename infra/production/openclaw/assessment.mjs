@@ -170,9 +170,9 @@ export function registerAssessment(api, cfg, call) {
               book: "運用AI裁定",
               label: source.label,
               text: answer.answer,
-              fields: source.fields,
-              references: source.references,
-              links: source.links,
+              fields: source.fields ?? undefined,
+              references: source.references ?? undefined,
+              links: source.links ?? undefined,
             },
             reason: "元の照会に運用AIの裁定を返す",
           });

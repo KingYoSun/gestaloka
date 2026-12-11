@@ -37,6 +37,7 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
     label: "期日",
     text: "双方が翌日の期日を確認した",
     references: [],
+    fields: null,
   };
   registerAssessment(
     {
@@ -76,6 +77,7 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
         return { taskId: "task" };
       }
       assert.equal(op, "npcs.memory.put");
+      assert.equal(args.entry.fields, undefined);
       writes++;
       memory = { ...args.entry, version: 3 };
       return { id: "case", version: 3 };
