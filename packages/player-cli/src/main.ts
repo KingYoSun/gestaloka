@@ -1501,7 +1501,12 @@ async function run() {
               }
             : {}),
           ...(command === "explore"
-            ? { label: values.label, fromId: values.from, dependencies: [] }
+            ? {
+                label: values.label,
+                fromId: values.from,
+                ...(values.to ? { toId: values.to } : {}),
+                dependencies: [],
+              }
             : {}),
           ...(command === "promote-npc"
             ? {

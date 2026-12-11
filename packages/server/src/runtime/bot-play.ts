@@ -14233,6 +14233,12 @@ ${input.text}`
         ? await this.#exploreGeography(context, exploreFrom)
         : undefined;
       const neighbors = geography?.neighbors ?? [];
+      // 申請者が指定した、新しい場所の先でつながる既知の場所への道（#1248）。
+      const toRoute =
+        explore &&
+        fresh[0]!.changes.nodes.find(
+          (n) => n.id === derivedId(`${requestId}:to-route`),
+        )?.id;
       // 申請が参照する対象。その記録をGMへ渡す。
       const touching = [
         actor,
@@ -14714,7 +14720,11 @@ ${input.text}`
               ...(previousState === undefined
                 ? []
                 : changes.nodes.slice(0, 1).map(({ id }) => id)),
-              ...(explore ? [derivedId(`${requestId}:route`)] : []),
+              ...(explore
+                ? changes.nodes.flatMap(({ id, kind }) =>
+                    kind === "script" ? [id] : [],
+                  )
+                : []),
               ...(work ? stateRelations(selectedNodes, locations) : []),
             ],
             ...(stateTargets ? { subjects: stateTargets } : {}),
@@ -15025,7 +15035,10 @@ ${input.text}`
                           : "") +
                         (explore
                           ? "探索の基準が拒否を指定した案は {reject:申請者に伝える具体的な理由} だけを返す。その他はダイス設定を返す。" +
-                            explorePrompt
+                            explorePrompt +
+                            (toRoute
+                              ? 'toRouteIdは、申請者が新しい場所の先でつながると指定した既知の場所への道の記述のID。接続元から新しい場所を経てその場所まで通れるかもダイスに含め、{op:"revise",id:toRouteId,text:道の本文}で新しい場所からその場所への道を書く。'
+                              : "")
                           : individualsPrompt + fumblePrompt(policy.fumble)) +
                         (needs.length &&
                         selectedMaterial.some((p) => p.itemGeneration)
@@ -15169,6 +15182,7 @@ ${input.text}`
                         ? {
                             placeId: fresh[0]!.changes.nodes[0]!.id,
                             routeId: derivedId(`${requestId}:route`),
+                            ...(toRoute && { toRouteId: toRoute }),
                           }
                         : {}),
                     }),
@@ -18177,16 +18191,50 @@ ${input.text}`
           "EXPLORE_NAME_TAKEN",
           `「${input.label}」という名前の場所は既にあります（ID: ${existing}）。その場所を調べるか、別の名前で申請してください`,
         );
+      // 行き止まりへ続く一本道は3か所まで。新しい場所から、道が2本だけの場所を分かれ道までさかのぼって数える（#1248）。
+      let length = 1,
+        previous: string | undefined,
+        current: string | undefined = input.toId ? undefined : input.fromId;
+      while (current && length < 4) {
+        const others = (await context.routeNeighbors(current)).filter(
+          (n) => n.id !== previous,
+        );
+        if (others.length >= 2) break;
+        length++;
+        [previous, current] = [current, others[0]?.id];
+      }
+      if (length >= 4)
+        reject(
+          "EXPLORE_BRANCH_LIMIT",
+          "接続元から行き止まりまでの一本道は3か所までです。新しい場所の先でつながる既存の場所をtoIdに指定するか、分かれ道から探索してください",
+        );
+      const destination = input.toId
+        ? await context.node(input.toId)
+        : undefined;
+      if (
+        input.toId &&
+        (destination?.kind !== "existence" ||
+          input.toId === input.fromId ||
+          !(await context.routeNeighbors(input.toId)).length)
+      )
+        reject(
+          "EXPLORE_DESTINATION_REQUIRED",
+          "toIdには、道でつながっている既存の場所を、接続元とは別に指定してください",
+        );
       // 場所と、接続元との行き来を示す記述を作る。どちらの場所を調べても相手の名前とIDを読める。
-      const place = derivedId(`${input.requestId}:place`);
-      addRoute(
-        changes,
-        input.requestId,
-        at,
-        source,
-        { id: place, text: input.label },
-        input.text,
-      );
+      const place = {
+        id: derivedId(`${input.requestId}:place`),
+        text: input.label,
+      };
+      addRoute(changes, input.requestId, at, source, place, input.text);
+      if (destination)
+        linkRoute(
+          changes,
+          derivedId(`${input.requestId}:to-route`),
+          at,
+          [place, destination],
+          input.text,
+        );
       needsCreation = true;
     } else if (input.command === "memo") {
       const id = derivedId(`${input.requestId}:memo`);
