@@ -13,6 +13,9 @@ artifacts/
 /infra/production/monitor/*
 !/infra/production/monitor/monitor.mjs
 !/infra/production/monitor/record-check.py
+!/infra/production/monitor/precedent_index.py
+!/infra/production/monitor/gestaloka-precedent-index.path
+!/infra/production/monitor/gestaloka-precedent-index.service
 !/infra/production/monitor/gestaloka-record-check.socket
 !/infra/production/monitor/gestaloka-record-check@.service
 

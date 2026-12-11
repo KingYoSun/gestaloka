@@ -1,6 +1,7 @@
 """Read one scoped operations case. JSON on stdin/stdout (CLI or private systemd socket)."""
 
 import datetime
+import hashlib
 import json
 import re
 import sqlite3
@@ -8,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 from uuid import UUID
+
+from precedent_index import stamp
 
 ROOT = Path.home() / "gestaloka-local2"
 # Values enter psql as quoted variables; the client cannot supply SQL or Cypher.
@@ -52,7 +55,7 @@ SELECT jsonb_build_object('worldId',s.world_id,'caseId',s.id,'version',s.version
  'originalSubmission',(SELECT jsonb_build_object('id',a.id,'sender',a.sender,'state',coalesce(a.result->>'state','pending'))
  FROM play_application a WHERE a.world_id=s.world_id AND s.actor_id=ANY(a.recipients)
  AND a.id=nullif(s.intake,'')::uuid),
- 'chatId',s.chat,'statements',(SELECT jsonb_agg(jsonb_build_object('speakerId',e->>'actorId','excerpt',left(e->>'input',450)))
+ 'chatId',s.chat,'statements',(SELECT jsonb_agg(jsonb_build_object('speakerId',e->>'actorId','excerpt',e->>'input'))
  FROM bot_record br JOIN bot_chat c ON c.id=br.chat_id JOIN bot_scene scene ON scene.id=br.scene_id AND scene.world_id=s.world_id
  CROSS JOIN LATERAL jsonb_array_elements(c.payload->'entries') WITH ORDINALITY AS entries(e,number)
  WHERE br.actor_id=s.actor_id AND br.chat_id=CASE WHEN s.chat ~ '^[0-9]{1,18}$' THEN s.chat::bigint END
@@ -104,50 +107,135 @@ def run(args, data=None):
     ).stdout.strip()
 
 
-def decision_sources(label, term):
-    # Trigram MATCH uses the archive index; an empty result cannot disprove a rule.
-    words = re.findall(r"[^\W_]+", (term or "") + " " + label[:100])
-    tokens = list(
+def search_tokens(text):
+    words = re.findall(r"[^\W_]+", text)
+    grams = list(
         dict.fromkeys(word[i : i + 3] for word in words for i in range(len(word) - 2))
-    )[:80]
-    path = ROOT / "openclaw/control/handover.sqlite"
-    if not tokens or not path.is_file():
+    )
+    # Sample the entire utterance, including questions after the greeting.
+    if len(grams) > 80:
+        grams = [grams[i * (len(grams) - 1) // 79] for i in range(80)]
+    return " OR ".join('"' + word + '"' for word in grams)
+
+
+def decision_sources(label, term, statements):
+    root = ROOT / "openclaw"
+    archive = root / "control/handover.sqlite"
+    catalog = root / "control/precedent-sections.sqlite"
+    guide = root / "ops/precedent-topics.json"
+    if not archive.is_file():
         return {"status": "not_searched", "candidates": []}
-    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    topics = json.loads(guide.read_text()) if guide.is_file() else []
+    inputs = [term or "", *statements, label]
+    codes = dict.fromkeys(
+        code
+        for topic in topics
+        if any(alias in text for alias in topic["terms"] for text in inputs)
+        for code in topic["decisions"]
+    )
+    db = sqlite3.connect(archive.resolve().as_uri() + "?mode=ro", uri=True)
     try:
-        hits = db.execute(
-            "SELECT rowid,file,part,substr(text,1,1300) FROM archive WHERE archive MATCH ? AND agent='main' "
-            "AND file IN ('owner-decisions.md','owner-decisions-delta.md','standing-instructions-and-memory.md') "
-            "ORDER BY bm25(archive),rowid LIMIT 3",
-            (" OR ".join('"' + t + '"' for t in tokens),),
-        ).fetchall()
-        if hits:
-            row, source, part, first = hits[0]
-            section = re.search(r"Q-[0-9]+", first.split("\n", 1)[0])
-            if section:
-                # A decision and its amendments can span several indexed parts.
-                # Return the next parts as source excerpts, never as standalone rules.
-                following = db.execute(
-                    "SELECT rowid,file,part,substr(text,1,1300) FROM archive "
-                    "WHERE rowid BETWEEN ? AND ? AND agent='main' AND file=? ORDER BY rowid",
-                    (row + 1, row + 3, source),
+        hits = {}
+        for query in dict.fromkeys(filter(None, map(search_tokens, inputs))):
+            for row, file, part, body in db.execute(
+                "SELECT rowid,file,part,substr(text,1,1300) FROM archive WHERE archive MATCH ? AND agent='main' "
+                "AND file IN ('owner-decisions.md','owner-decisions-delta.md','standing-instructions-and-memory.md','standing-instructions-and-decisions-delta.md') "
+                "ORDER BY bm25(archive),rowid LIMIT 3",
+                (query,),
+            ):
+                hits[row] = {"rowId": row, "file": file, "part": part, "excerpt": body}
+        if not catalog.is_file():
+            if codes:
+                raise ValueError("先例の節索引を作成してください")
+            # During upgrade keep the former contiguous-section lookup available.
+            if hits:
+                top = next(iter(hits.values()))
+                header = re.search(r"Q-[0-9]+", top["excerpt"].split("\n", 1)[0])
+                if header:
+                    for offset in range(1, 4):
+                        ref = top["rowId"] + offset
+                        row = db.execute(
+                            "SELECT file,part,substr(text,1,1300) FROM archive WHERE rowid=? AND agent='main' AND file=? AND part=?",
+                            (ref, top["file"], top["part"] + offset),
+                        ).fetchone()
+                        if not row or (
+                            row[2].lstrip().startswith("## ")
+                            and not re.search(
+                                r"\b" + header[0] + r"(?![0-9])",
+                                row[2].lstrip().split("\n", 1)[0],
+                            )
+                        ):
+                            break
+                        hits[ref] = {
+                            "rowId": ref,
+                            "file": row[0],
+                            "part": row[1],
+                            "excerpt": row[2],
+                        }
+            return {
+                "status": "section_index_missing",
+                "candidates": list(hits.values()),
+            }
+        db.execute(
+            "ATTACH DATABASE ? AS sections", (catalog.resolve().as_uri() + "?mode=ro",)
+        )
+        if json.loads(
+            db.execute("SELECT stamp FROM sections.snapshot").fetchone()[0]
+        ) != stamp(archive.resolve()):
+            raise ValueError("原記録の更新後に節索引が再作成されていません")
+        matched_codes = dict.fromkeys(codes)
+        for ref in hits:
+            matched_codes.update(
+                dict.fromkeys(
+                    c
+                    for (c,) in db.execute(
+                        "SELECT DISTINCT code FROM sections.piece WHERE ref=?", (ref,)
+                    )
                 )
-                continuation = []
-                for rid, name, number, excerpt in following:
-                    if number != part + len(continuation) + 1:
-                        break
-                    title = excerpt.lstrip().split("\n", 1)[0]
-                    if title.startswith("## ") and not re.search(
-                        r"\b" + section[0] + r"(?![0-9])", title
-                    ):
-                        break
-                    continuation.append((rid, name, number, excerpt))
-                hits = list(dict.fromkeys([hits[0], *continuation, *hits[1:]]))
+            )
+        evidence = {}
+        missing = []
+        for code in matched_codes:
+            found = False
+            for file, part, ref, start, stop, digest, heading in db.execute(
+                "SELECT file,part,ref,start,stop,digest,heading FROM sections.piece WHERE code=? ORDER BY file LIKE '%-delta.md',file,part,start",
+                (code,),
+            ):
+                found = True
+                key = (ref, start, stop)
+                if key in evidence:
+                    evidence[key]["decisionIds"].append(code)
+                    continue
+                record = db.execute(
+                    "SELECT text FROM archive WHERE rowid=? AND agent='main' AND file=? AND part=?",
+                    (ref, file, part),
+                ).fetchone()
+                if (
+                    not record
+                    or hashlib.sha256(record[0].encode()).hexdigest() != digest
+                ):
+                    raise ValueError(
+                        "引き継ぎ原本と節索引が不一致です。索引を再作成してください"
+                    )
+                # Keep actual operative text and amendments, including late clauses in a long part.
+                evidence[key] = {
+                    "rowId": ref,
+                    "file": file,
+                    "part": part,
+                    "decisionIds": [code],
+                    "heading": heading,
+                    "excerpt": record[0][start:stop].strip(),
+                }
+            if not found:
+                missing.append(code)
+        covered = {e["rowId"] for e in evidence.values()}
         return {
             "status": "candidate_search",
+            "topicDecisionIds": list(codes),
+            "missingDecisionIds": missing,
             "candidates": [
-                {"rowId": row, "file": f, "part": part, "excerpt": body}
-                for row, f, part, body in hits
+                *evidence.values(),
+                *(v for ref, v in hits.items() if ref not in covered),
             ],
         }
     finally:
@@ -296,7 +384,12 @@ def check(p):
             if lines
             else "no_general_authority_in_checked_policy",
         }
-    out["archivedPrecedents"] = decision_sources(out["label"], term)
+    statements = out["statements"] or []
+    out["archivedPrecedents"] = decision_sources(
+        out["label"], term, [s["excerpt"] for s in statements] if confirmed else []
+    )
+    for statement in statements:
+        statement["excerpt"] = statement["excerpt"][:450]
     out["checkedAt"] = datetime.datetime.now(datetime.UTC).isoformat()
     return out
 
