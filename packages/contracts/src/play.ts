@@ -1530,6 +1530,16 @@ export const PlaceEnvironment = z.object({
   series: z.string(),
   text: z.string(),
 });
+// 画面に出す人物と、視点の人物から見えるプロフィールと状態。
+const SceneCharacter = z.object({
+  actorId: id,
+  name: z.string(),
+  icon: z.string().nullable(),
+  count: count.optional(),
+  instant: z.literal(true).optional(),
+  profile: z.array(z.string()),
+  states: z.array(z.string()),
+});
 export const SpectatingView = z.object({
   name: z.string(),
   scene: z
@@ -1553,19 +1563,14 @@ export const SpectatingView = z.object({
       turnActorId: id.nullable(),
       turnStartedAt: z.iso.datetime().optional(),
       // 観戦対象の視点で見える同席者のプロフィールと状態。
-      characters: z.array(
-        z.object({
-          actorId: id,
-          name: z.string(),
-          icon: z.string().nullable(),
-          count: count.optional(),
-          instant: z.literal(true).optional(),
-          profile: z.array(z.string()),
-          states: z.array(z.string()),
-        }),
-      ),
+      characters: z.array(SceneCharacter),
     })
     .nullable(),
+});
+// 同じ場所にいる別のセッションの人物。nextを after に渡すと次の20人を読む。
+export const PlacePeoplePage = z.object({
+  people: z.array(SceneCharacter),
+  next: id.nullable(),
 });
 export const WaitingCommand = z.object({ active: z.boolean() }).strict();
 const TurnTransition = z.object({
