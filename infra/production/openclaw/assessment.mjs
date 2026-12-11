@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -97,6 +98,13 @@ export function registerAssessment(api, cfg, call) {
           return send(200, { mode: "superseded" });
         let answer = prior?.answer ? JSON.parse(prior.answer) : null;
         if (!answer) {
+          const policyFile = join(
+            cfg.operationsDirectory,
+            "standing-policy.md",
+          );
+          const standingPolicy = existsSync(policyFile)
+            ? await readFile(policyFile, "utf8")
+            : undefined;
           if (
             !db
               .prepare("INSERT OR IGNORE INTO assessment(key) VALUES(?)")
@@ -124,6 +132,7 @@ export function registerAssessment(api, cfg, call) {
                   label: source.label,
                   question: source.text,
                   fields: source.fields,
+                  standingPolicy,
                 }),
               },
             ],

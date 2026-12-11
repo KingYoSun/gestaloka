@@ -18,6 +18,7 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, "keys"));
   await writeFile(join(dir, "keys", "hook"), "test");
+  await writeFile(join(dir, "standing-policy.md"), "合意済みの期日を引き継ぐ");
   const request = {
     worldId: "world",
     actorId: "actor",
@@ -44,7 +45,11 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
       },
       runtime: {
         llm: {
-          async complete() {
+          async complete({ messages }) {
+            assert.equal(
+              JSON.parse(messages[0].content).standingPolicy,
+              "合意済みの期日を引き継ぐ",
+            );
             runs++;
             return {
               text: JSON.stringify({
