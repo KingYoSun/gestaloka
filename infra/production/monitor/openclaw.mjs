@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 export async function reviewProject(cfg, baseline = false) {
@@ -103,6 +103,7 @@ function gatewayCall(cfg, method, params) {
 }
 export async function dispatchOperations(cfg, body, call = gatewayCall) {
   let data = JSON.stringify(body);
+  let reviewedCase;
   const key = body.caseKey ?? hash(data);
   if (body.kind === "npc-review") {
     const { worldId, actorId, id, version, taskId, stepId } = body.details;
@@ -132,11 +133,13 @@ export async function dispatchOperations(cfg, body, call = gatewayCall) {
           error: decision.reason,
         },
       };
+    reviewedCase = decision.verifiedRecords;
     data = JSON.stringify({
       ...body,
       review: decision.answer,
+      verifiedRecords: decision.verifiedRecords,
       instruction:
-        "既に示された根拠は再検索せず、指定された追加の作業だけを行う。",
+        "既に示された根拠を使い、必要な追加作業を行い、同じ照会ID・期待版に裁定を記録して読み戻す。自分宛ての照会を裁定待ちのまま処理済みにしない。判断材料が不足する場合は確認済み事項・未決事項・次の担当を明記する。",
     });
   }
   const sessionKey = "cron:gestaloka:" + hash(key);
@@ -168,6 +171,35 @@ export async function dispatchOperations(cfg, body, call = gatewayCall) {
   const receipt = await response.json();
   if (!receipt.ok || !receipt.runId)
     throw Error("運用AIの受付記録がありません");
+  if (reviewedCase && receipt.completion?.status === "ok") {
+    const { worldId, actorId, id: caseId, version } = body.details;
+    try {
+      const current = JSON.parse(
+        execFileSync(
+          "python3",
+          [fileURLToPath(new URL("record-check.py", import.meta.url))],
+          {
+            input: JSON.stringify({ worldId, actorId, caseId }),
+            encoding: "utf8",
+            timeout: 20000,
+          },
+        ),
+      );
+      if (
+        current.book !== "運用AI裁定" ||
+        current.version <= version ||
+        current.caseId !== caseId ||
+        current.taskId !== reviewedCase.taskId
+      )
+        throw Error("元の照会に有効な裁定を確認できません");
+    } catch {
+      receipt.completion = {
+        status: "review",
+        error:
+          "照会の裁定を読み戻せません。処理済みにせず元の案件を確認してください。",
+      };
+    }
+  }
   const agentId = cfg.operationsAgent;
   const ownerSession = "agent:" + agentId + ":main";
   const mark = "GESTALOKA-運営-" + receipt.runId;
@@ -275,7 +307,7 @@ export async function reviewWork(cfg, sql, sh) {
     for (const actorId of Object.values(cfg.actors)) {
       // The current-book index makes even an empty scan independent of historical memory size.
       const questions = sql(
-        "SELECT m.id,m.version,m.label,m.text,m.fields,m.refs,s.id AS \"stepId\",s.task_id AS \"taskId\" FROM npc_memory m LEFT JOIN npc_task_step s ON s.world_id=m.world_id AND s.actor_id=m.actor_id AND s.id=nullif(m.source->>'requestId','')::uuid WHERE m.world_id=:'world'::uuid AND m.actor_id=:'actor'::uuid AND m.current AND m.book='運用AI照会' AND m.id>:'after'::uuid ORDER BY m.id LIMIT 50",
+        "SELECT m.id,m.version,m.label,m.text,m.fields,m.refs,s.id AS \"stepId\",COALESCE((m.source->>'caseTaskId')::uuid,s.task_id) AS \"taskId\" FROM npc_memory m LEFT JOIN npc_task_step s ON s.world_id=m.world_id AND s.actor_id=m.actor_id AND s.id=nullif(m.source->>'requestId','')::uuid WHERE m.world_id=:'world'::uuid AND m.actor_id=:'actor'::uuid AND m.current AND m.book='運用AI照会' AND m.id>:'after'::uuid ORDER BY m.id LIMIT 50",
         "-v",
         "world=" + cfg.worldId,
         "-v",

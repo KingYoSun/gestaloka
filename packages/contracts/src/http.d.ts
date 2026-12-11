@@ -3555,6 +3555,10 @@ export interface paths {
                                     }[];
                                 }[];
                                 before: string | null;
+                                /** Format: uuid */
+                                turnActorId: string | null;
+                                /** Format: date-time */
+                                turnStartedAt?: string;
                                 characters: {
                                     /** Format: uuid */
                                     actorId: string;
@@ -3996,7 +4000,7 @@ export interface paths {
                             waitMinutes?: number;
                             /** @description 成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる */
                             when?: string;
-                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、本人が apply の advances で結び付けた申請の判定に成功するたびに1回と数える */
+                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、判定に成功した申請を、GMが行動の中身から見分けて1回と数える */
                             requirements?: {
                                 label: string;
                                 count: number;
@@ -4005,6 +4009,11 @@ export interface paths {
                             }[];
                             /** @description waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
                             premises?: string[];
+                            /**
+                             * @description 多段の予約（ADR-190）。技能の習得か物品の製作の1案に付ける。案のtextに始める行為、操作に身に付く技能かできあがる品を書く。段取りはGMが決め、行動や品を重ねると段が進み、最後に技能か品が成立する。物を育てて品を得るときは、その物を対象にしたstateのgrowthを使う。waitMinutes・when・requirements・premisesとは一緒に指定できない
+                             * @enum {boolean}
+                             */
+                            growth?: true;
                         } | {
                             /** @enum {string} */
                             type: "generate";
@@ -4109,7 +4118,7 @@ export interface paths {
                             waitMinutes?: number;
                             /** @description 成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる */
                             when?: string;
-                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、本人が apply の advances で結び付けた申請の判定に成功するたびに1回と数える */
+                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、判定に成功した申請を、GMが行動の中身から見分けて1回と数える */
                             requirements?: {
                                 label: string;
                                 count: number;
@@ -4119,7 +4128,7 @@ export interface paths {
                             /** @description waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
                             premises?: string[];
                             /**
-                             * @description 成長予約（ADR-185）。物か場所を1つ対象にし、textに始める行為、descriptionに育った先の望みを書く。段取り（2〜4段の状態の文、重ねる行動の呼び名と回数、かかる時間）はGMが決める。対象への状態の申請が成功すると、誰の申請でも1回と数え、そろうと次の段へ進む。waitMinutes・when・requirements・premises・stateId・profile・minutes・付着・乗り物とは一緒に指定できない。一つの対象に1件まで
+                             * @description 多段の予約（ADR-190）。対象を1つ（物、場所、本人、他の登録済みの人物）指定し、textに始める行為、descriptionに育った先の望みを書く。段取り（2〜4段。各段で成立する状態・技能・プロフィールの項目・物品、重ねる行動の呼び名と回数、納める品、かかる時間、成立の条件）はGMが決める。行動は、判定に成功した申請をGMが見分けて数え、誰の申請でも数える。そろうと次の段へ進む。profileを付けると、望みをプロフィールの項目として育てる。他の人物を対象にすると、その人物が受領で承認したときに予約になる。1つの対象に3件まで。waitMinutes・when・requirements・premises・stateId・minutes・付着・乗り物とは一緒に指定できない
                              * @enum {boolean}
                              */
                             growth?: true;
@@ -4191,7 +4200,7 @@ export interface paths {
                             };
                             stealth?: boolean;
                         };
-                        /** @description この申請を、本人が立てた予約か本人を対象にした予約の、行動の回数で数える要件に結び付ける。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。ダイスの判定に成功すると1回と数え、必要な回数に届くと予約が成立する。数えたかどうかと数えなかった理由は、応答のadvancedのmessageに出る。ダイスで判定する1件の申請（状態、1案の製作・習得・取り寄せ）に指定でき、waitMinutesを付けた申請も申請した時の判定で数える。when・requirementsを付けた申請には指定できない */
+                        /** @description この申請で進める予約を1件に絞る。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。指定しなくても、申請の対象に立つ予約と本人を対象にした予約は、GMが行動の中身から見分けて数える。数えるのは、ダイスの判定に成功し、GMがその予約を進める行動と認めたとき。数えたかどうかと理由は、応答のadvancedのmessageに出る。ダイスで判定する1件の申請（状態、1案の製作・習得・取り寄せ）に指定でき、when・requirementsを付けた申請には指定できない */
                         advances?: {
                             /** Format: uuid */
                             reservationId: string;
@@ -4797,6 +4806,11 @@ export interface paths {
                          * @description provideで取り置いた本人の品の取り置きID
                          */
                         contributionId?: string;
+                        /**
+                         * Format: uuid
+                         * @description 取り下げる予約のID（pendingStatesのreservationId）。予約を立てた本人か、予約の対象の人物が指定できる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る
+                         */
+                        reservationId?: string;
                     } | {
                         /** Format: uuid */
                         storageId: string;
@@ -5420,7 +5434,7 @@ export interface paths {
                             waitMinutes?: number;
                             /** @description 成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる */
                             when?: string;
-                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、本人が apply の advances で結び付けた申請の判定に成功するたびに1回と数える */
+                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、判定に成功した申請を、GMが行動の中身から見分けて1回と数える */
                             requirements?: {
                                 label: string;
                                 count: number;
@@ -5429,6 +5443,11 @@ export interface paths {
                             }[];
                             /** @description waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
                             premises?: string[];
+                            /**
+                             * @description 多段の予約（ADR-190）。技能の習得か物品の製作の1案に付ける。案のtextに始める行為、操作に身に付く技能かできあがる品を書く。段取りはGMが決め、行動や品を重ねると段が進み、最後に技能か品が成立する。物を育てて品を得るときは、その物を対象にしたstateのgrowthを使う。waitMinutes・when・requirements・premisesとは一緒に指定できない
+                             * @enum {boolean}
+                             */
+                            growth?: true;
                         } | {
                             /** @enum {string} */
                             type: "generate";
@@ -5533,7 +5552,7 @@ export interface paths {
                             waitMinutes?: number;
                             /** @description 成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる */
                             when?: string;
-                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、本人が apply の advances で結び付けた申請の判定に成功するたびに1回と数える */
+                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、判定に成功した申請を、GMが行動の中身から見分けて1回と数える */
                             requirements?: {
                                 label: string;
                                 count: number;
@@ -5543,7 +5562,7 @@ export interface paths {
                             /** @description waitMinutes・when・requirementsで後から成立するとき、その時点で続いている必要のある関係ID（状態・所持・所在）。終わっていれば成立しない。8件まで */
                             premises?: string[];
                             /**
-                             * @description 成長予約（ADR-185）。物か場所を1つ対象にし、textに始める行為、descriptionに育った先の望みを書く。段取り（2〜4段の状態の文、重ねる行動の呼び名と回数、かかる時間）はGMが決める。対象への状態の申請が成功すると、誰の申請でも1回と数え、そろうと次の段へ進む。waitMinutes・when・requirements・premises・stateId・profile・minutes・付着・乗り物とは一緒に指定できない。一つの対象に1件まで
+                             * @description 多段の予約（ADR-190）。対象を1つ（物、場所、本人、他の登録済みの人物）指定し、textに始める行為、descriptionに育った先の望みを書く。段取り（2〜4段。各段で成立する状態・技能・プロフィールの項目・物品、重ねる行動の呼び名と回数、納める品、かかる時間、成立の条件）はGMが決める。行動は、判定に成功した申請をGMが見分けて数え、誰の申請でも数える。そろうと次の段へ進む。profileを付けると、望みをプロフィールの項目として育てる。他の人物を対象にすると、その人物が受領で承認したときに予約になる。1つの対象に3件まで。waitMinutes・when・requirements・premises・stateId・minutes・付着・乗り物とは一緒に指定できない
                              * @enum {boolean}
                              */
                             growth?: true;
@@ -5615,7 +5634,7 @@ export interface paths {
                             };
                             stealth?: boolean;
                         };
-                        /** @description この申請を、本人が立てた予約か本人を対象にした予約の、行動の回数で数える要件に結び付ける。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。ダイスの判定に成功すると1回と数え、必要な回数に届くと予約が成立する。数えたかどうかと数えなかった理由は、応答のadvancedのmessageに出る。ダイスで判定する1件の申請（状態、1案の製作・習得・取り寄せ）に指定でき、waitMinutesを付けた申請も申請した時の判定で数える。when・requirementsを付けた申請には指定できない */
+                        /** @description この申請で進める予約を1件に絞る。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。指定しなくても、申請の対象に立つ予約と本人を対象にした予約は、GMが行動の中身から見分けて数える。数えるのは、ダイスの判定に成功し、GMがその予約を進める行動と認めたとき。数えたかどうかと理由は、応答のadvancedのmessageに出る。ダイスで判定する1件の申請（状態、1案の製作・習得・取り寄せ）に指定でき、when・requirementsを付けた申請には指定できない */
                         advances?: {
                             /** Format: uuid */
                             reservationId: string;
@@ -6221,6 +6240,11 @@ export interface paths {
                          * @description provideで取り置いた本人の品の取り置きID
                          */
                         contributionId?: string;
+                        /**
+                         * Format: uuid
+                         * @description 取り下げる予約のID（pendingStatesのreservationId）。予約を立てた本人か、予約の対象の人物が指定できる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る
+                         */
+                        reservationId?: string;
                     } | {
                         /** Format: uuid */
                         storageId: string;
@@ -11626,12 +11650,14 @@ export interface paths {
                                 counterpartId?: string;
                                 /** Format: uuid */
                                 parentId?: string;
-                                /** @description 決めた時刻まで後回しにするときだけ指定する。相手に会うのを待つためには使わない。 */
+                                /** @description 決めた時刻まで後回しにする。作業日などその時刻より前には実施できない場合はscheduled:true。通常の時刻待ちは相手との接触でも再開する。 */
                                 wait?: {
                                     /** @enum {string} */
                                     kind: "time";
                                     /** Format: date-time */
                                     at: string;
+                                    /** @enum {boolean} */
+                                    scheduled?: true;
                                 };
                             } | {
                                 /** @enum {string} */
@@ -11676,12 +11702,14 @@ export interface paths {
                                 note: string;
                                 /** @enum {string} */
                                 state: "ready" | "waiting" | "completed" | "cancelled";
-                                /** @description 決めた時刻まで後回しにするときだけ指定する。相手に会うのを待つためには使わない。 */
+                                /** @description 決めた時刻まで後回しにする。作業日などその時刻より前には実施できない場合はscheduled:true。通常の時刻待ちは相手との接触でも再開する。 */
                                 wait?: {
                                     /** @enum {string} */
                                     kind: "time";
                                     /** Format: date-time */
                                     at: string;
+                                    /** @enum {boolean} */
+                                    scheduled?: true;
                                 };
                                 /** Format: uuid */
                                 managementRequestId?: string;

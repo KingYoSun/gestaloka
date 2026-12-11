@@ -155,7 +155,11 @@ export function Watch({ id, actorId }: { id: string; actorId: string }) {
         <PlayLayout
           right={
             <>
-              <SessionPeople people={query.data.scene.characters} />
+              <SessionPeople
+                people={query.data.scene.characters}
+                turn={query.data.scene.turnActorId}
+                turnStartedAt={query.data.scene.turnStartedAt}
+              />
               <SessionPlace {...query.data.scene} />
             </>
           }

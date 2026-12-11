@@ -22005,6 +22005,27 @@ test("手番を終えるときに指定した同席者へ手番が回り、順�
   });
 });
 
+test("手番を持つ人物が別の場所へ分かれても別のセッションへ移っても、抜ける前の並びで次の席の人物に手番が回る", async () => {
+  const f = await fixture(4);
+  const [first, second, third, fourth] = f.actors as [
+    string,
+    string,
+    string,
+    string,
+  ];
+  await f.move(2, f.place);
+  for (const i of [1, 2, 3])
+    await f.send(i, { command: "contact", targetId: first });
+  expect((await f.send(0, { command: "end-turn" })).actorId).toBe(second);
+  await f.move(1, f.far);
+  await f.send(1, { command: "end-turn" });
+  expect((await f.status(0)).actorId).toBe(third);
+  await f.move(2, f.far);
+  await f.send(2, { command: "contact", targetId: second });
+  expect((await f.status(2)).sessionId).toBe((await f.status(1)).sessionId);
+  expect((await f.status(0)).actorId).toBe(fourth);
+});
+
 test("判定で確定した対抗は成否によらず手番を終えて相手に回し、出現個体は一手応じてから順へ戻す", async () => {
   const f = await fixture(),
     source = randomUUID();
@@ -29770,6 +29791,10 @@ test("観戦は公開した人物の進行中の記録だけを本人の視点�
     expect(response.headers["x-gestaloka-subject"]).toBe(viewer.id);
     const { name, scene } = SpectatingView.parse(response.json());
     expect(name).toBe("人物0");
+    expect(scene).toMatchObject({
+      turnActorId: actor,
+      turnStartedAt: expect.any(String),
+    });
     expect(scene?.characters).toEqual([
       expect.objectContaining({
         actorId: actor,
@@ -30552,7 +30577,7 @@ test("行動の回数で数える要件は、本人が結び付けた申請の�
     provided: 0,
     counted: false,
     message:
-      "予約の要件「薪割りの稽古」は数えていません（0/2回）。判定に失敗しました。",
+      "予約「片手で薪を割る稽古を重ねる」の要件「薪割りの稽古」は数えていません（0/2回）。判定に失敗しました。",
   });
   expect(await provided()).toBe(0);
   // 成功した行動は1回と数え、同じ要求の再送では増えない。
@@ -30565,7 +30590,8 @@ test("行動の回数で数える要件は、本人が結び付けた申請の�
     count: 2,
     provided: 1,
     counted: true,
-    message: "予約の要件「薪割りの稽古」を1回と数えました（1/2回）。",
+    message:
+      "予約「片手で薪を割る稽古を重ねる」の要件「薪割りの稽古」を1回と数えました（1/2回）。",
   });
   expect(await practise(first)).toEqual(counted);
   expect(await provided()).toBe(1);
@@ -30598,7 +30624,7 @@ test("行動の回数で数える要件は、本人が結び付けた申請の�
   ).toEqual([failed.advanced, counted.advanced, last.advanced]);
 });
 
-test("成長予約は、GMが決めた段取りで、対象への行動を誰の申請でも数え、段を順に成立させる（ADR-185）", async () => {
+test("物や場所の多段の予約は、GMが決めた段取りで、対象への行動を誰の申請でも数え、段を順に成立させる（ADR-185、ADR-190）", async () => {
   const f = await fixture(2);
   const actor = f.actors[0]!;
   const send = (
@@ -30622,26 +30648,33 @@ test("成長予約は、GMが決めた段取りで、対象への行動を誰の
     description: "麦が実っている。",
     growth: true,
   };
-  // 人物は対象にできず、時間や材料の指定とは併用できない。
-  await expect(send(0, { ...plant, targetId: actor })).rejects.toMatchObject({
-    code: "GROWTH_NOT_APPLICABLE",
-  });
+  // 時間や材料の指定とは併用できない。
   await expect(
     (async () => send(0, { ...plant, waitMinutes: 60 }))(),
-  ).rejects.toThrow("成長予約は、対象を1つだけ指定し");
+  ).rejects.toThrow("多段の予約は、対象を1つだけ指定し");
   expect(f.calls).not.toHaveBeenCalled();
   // 段取りはGMが同じ判定で返す。最初の段だけが予約になり、先の段の文は出ない。
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-creation-dice");
     expect(String(messages[0]!.content)).toContain(
-      "growthがtrueの申請は成長予約",
+      "growthのある申請は多段の予約",
     );
-    expect(JSON.parse(String(messages[1]!.content)).growth).toBe(true);
+    expect(JSON.parse(String(messages[1]!.content)).growth).toEqual({
+      wanted: "state",
+      personTarget: false,
+    });
     return answer(id, {
       ...sure,
       stages: [
-        { text: sprout, label: "水やり", count: 2, waitMinutes: 0 },
-        { text: ripe, label: "草取り", count: 1, waitMinutes: 60 },
+        {
+          outcome: { kind: "state", text: sprout },
+          needs: [{ label: "水やり", count: 2, by: "action" }],
+        },
+        {
+          outcome: { kind: "state", text: ripe },
+          needs: [{ label: "草取り", count: 1, by: "action" }],
+          waitMinutes: 60,
+        },
       ],
     });
   });
@@ -30654,6 +30687,7 @@ test("成長予約は、GMが決めた段取りで、対象への行動を誰の
       requirements: [
         { label: "水やり", count: 2, usage: "action", provided: 0, index: 0 },
       ],
+      reservationId,
       remainingStages: 1,
     },
   });
@@ -30666,10 +30700,9 @@ test("成長予約は、GMが決めた段取りで、対象への行動を誰の
       requirements: { label: string; provided: number }[];
     }[];
   expect(await pendings()).toMatchObject([
-    { reservationId, targetId: f.place, text: sprout },
+    { reservationId, targetId: f.place, text: sprout, remainingStages: 1 },
   ]);
   expect(JSON.stringify(await pendings())).not.toContain(ripe);
-  await expect(send(0, plant)).rejects.toMatchObject({ code: "GROWTH_EXISTS" });
   const states = async () => {
     const context = f.store.context(f.graph);
     const texts: string[] = [];
@@ -30684,30 +30717,43 @@ test("成長予約は、GMが決めた段取りで、対象への行動を誰の
     return texts;
   };
   // 対象への状態の申請には、対象の予約が渡り、進めるかをGMが同じ判定で返す。
-  const judge = (advances: boolean, successThrough = 17) =>
+  const judge = (advances: number | null, successThrough = 17) =>
     f.calls.mockImplementationOnce(async (id, _role, messages) => {
       expect(String(messages[0]!.content)).toContain(
-        "advancesは、申請の対象に立てられている予約",
+        "advancesは、申請の対象に立つ予約と、申請者本人を対象にした予約のうち",
       );
-      expect(JSON.parse(String(messages[1]!.content)).advances).toMatchObject({
-        reservation: plant.text,
-        label: expect.any(String),
-        state: expect.any(String),
+      expect(JSON.parse(String(messages[1]!.content)).advances).toMatchObject([
+        {
+          n: 1,
+          reservation: plant.text,
+          label: expect.any(String),
+          state: expect.any(String),
+        },
+      ]);
+      return answer(id, {
+        ...sure,
+        successThrough,
+        advances,
+        advancesBasis: "畝への世話かどうかで決めた。",
+        ops: [],
       });
-      return answer(id, { ...sure, successThrough, advances, ops: [] });
     });
   const act = (index: number, text: string, description: string) =>
     send(index, { type: "state", targetId: f.place, text, description });
   // 予約を進めない行動は、数えずに通常どおり成立し、状態が残る。
   const fog = "薄い霧が立ちこめている。";
-  judge(false);
+  judge(null);
   const unrelated = await act(0, "空き地に霧を呼ぶ", fog);
   expect(unrelated.outcome).toMatchObject({ success: true });
-  expect(unrelated.advanced).toBeUndefined();
+  expect(unrelated.advanced).toEqual({
+    counted: false,
+    message:
+      "この行動で進んだ予約はありません。GMの判断：畝への世話かどうかで決めた。",
+  });
   expect(await states()).toContain(fog);
   // 予約を立てていない人物の行動も数える。数えた行動は、対象に状態を残さない。
   const wet = "畝の土が湿っている。";
-  judge(true);
+  judge(1);
   const helped = await act(1, "桶の水を畝にまく", wet);
   expect(helped.advanced).toMatchObject({
     reservationId,
@@ -30718,19 +30764,19 @@ test("成長予約は、GMが決めた段取りで、対象への行動を誰の
   });
   expect(await states()).not.toContain(wet);
   // 失敗した行動は数えない。
-  judge(true, 3);
+  judge(1, 3);
   expect((await act(0, "目を閉じて水をまく", wet)).advanced).toMatchObject({
     provided: 1,
     counted: false,
   });
   // 回数がそろうと、その応答の中で段が成立し、次の段の予約ができる。
-  judge(true);
+  judge(1);
   const last = await act(0, "桶の水を畝にまく", wet);
   expect(last.advanced).toMatchObject({
     provided: 2,
     counted: true,
     settled: expect.stringContaining(
-      `「${sprout}」が成立しました。続けて「草取り」を1回重ねると、1時間より後に次の変化へ進みます。`,
+      `「${sprout}」が成立しました。続けて、「草取り」を1回重ねる、1時間待つと、次の変化へ進みます。`,
     ),
   });
   expect(await states()).toContain(sprout);
@@ -30742,7 +30788,7 @@ test("成長予約は、GMが決めた段取りで、対象への行動を誰の
   expect(Date.parse(second!.dueAt)).toBeGreaterThan(Date.now() + 59 * 60000);
   expect(await pendings()).toHaveLength(1);
   // 回数が先にそろっても、時間が過ぎるまでは成立しない。期日を過ぎた巡回で成立し、前の段の状態は終わる。
-  judge(true);
+  judge(1);
   const weeded = await act(1, "畝の草を抜く", "畝の草が抜かれている。");
   expect(weeded.advanced).toMatchObject({ provided: 1, counted: true });
   expect((weeded.advanced as { settled?: string }).settled).toBeUndefined();
@@ -30773,6 +30819,532 @@ test("成長予約は、GMが決めた段取りで、対象への行動を誰の
   expect(
     (await act(0, "畑を見回る", "畑に足跡が残っている。")).advanced,
   ).toBeUndefined();
+});
+
+test("人物の多段の予約は、成果を段ごとに混ぜ、行動・品・時間・条件がそろった段から成立する（ADR-190）", async () => {
+  const f = await fixture(1);
+  const actor = f.actors[0]!;
+  const feather = (
+    await f.apply([
+      {
+        type: "create",
+        label: "羽根",
+        holder: actor,
+        count: 2,
+        basis: "初期設定",
+      },
+    ])
+  ).changes.nodes.find((node) => node.kind === "existence")!.id;
+  const send = (action: Record<string, unknown>, requestId = randomUUID()) =>
+    f.send(0, {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action,
+    });
+  const blister = "弦を引く指に豆ができている。";
+  const firm = "弦を引く指の皮が硬くなっている。";
+  const skill = "三十歩先の的を射抜ける";
+  const drill = { label: "弦引きの稽古", count: 1, by: "action" };
+  const whetstone = {
+    kind: "has",
+    source: "$actor",
+    role: null,
+    named: "砥石",
+  };
+  const stages = [
+    { outcome: { kind: "state", text: blister }, needs: [drill] },
+    {
+      outcome: { kind: "item", text: "稽古用の矢", count: 3 },
+      needs: [{ label: "羽根", count: 2 }],
+      when: { text: "砥石を手に入れる", expression: whetstone },
+    },
+    { outcome: { kind: "state", text: firm }, needs: [drill], waitMinutes: 60 },
+    { outcome: { kind: "skill", text: skill }, waitMinutes: 30 },
+  ];
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    expect(JSON.parse(String(messages[1]!.content)).growth).toEqual({
+      wanted: "skill",
+      personTarget: true,
+    });
+    return answer(id, { ...sure, stages });
+  });
+  const reservationId = randomUUID();
+  const started = await send(
+    {
+      type: "generate",
+      growth: true,
+      plans: [
+        {
+          text: "弓を借りて、的に向かって弦を引き始める",
+          operation: {
+            type: "learn",
+            person: actor,
+            text: skill,
+            basis: "弓の稽古",
+          },
+        },
+      ],
+    },
+    reservationId,
+  );
+  expect(started).toMatchObject({
+    spentSp: 1,
+    arrival: {
+      reservationId,
+      remainingStages: 3,
+      requirements: [{ label: "弦引きの稽古", usage: "action", provided: 0 }],
+    },
+  });
+  const pendings = async () =>
+    (await f.send(0, { command: "search", query: { kind: "self" } }))
+      .pendingStates as Record<string, unknown>[] | undefined;
+  const context = () => f.store.context(f.graph);
+  const states = async () => {
+    const texts: string[] = [];
+    for (const edge of await context().relations(
+      actor,
+      "status",
+      "out",
+      Number.MAX_SAFE_INTEGER,
+    ))
+      if (edge.role === "content" && edge.period.until === undefined)
+        texts.push((await context().node(edge.target))!.text);
+    return texts;
+  };
+  const belongings = () => readBelongings(context(), actor);
+  const patrol = (offset: number) =>
+    new BotPlay(
+      runtime,
+      () => new Date(Date.now() + offset),
+    ).deliverReservations(f.world);
+  // 本人の行動は、予約を指定しなくても候補としてGMへ渡り、GMが選んだ予約が進む。
+  const practise = () => {
+    f.calls.mockImplementationOnce(async (id, _role, messages) => {
+      expect(JSON.parse(String(messages[1]!.content)).advances).toMatchObject([
+        { n: 1, label: "弦引きの稽古" },
+      ]);
+      return answer(id, {
+        ...sure,
+        advances: [1],
+        advancesBasis: "弦を引く稽古そのものです。",
+        ops: [],
+      });
+    });
+    return send({
+      type: "state",
+      targetId: actor,
+      text: "的に向かって弦を引く",
+      description: "肩が張っている。",
+    });
+  };
+  const first = await practise();
+  expect(first.advanced).toMatchObject({
+    reservationId,
+    counted: true,
+    message: expect.stringContaining("GMの判断：弦を引く稽古そのものです。"),
+    settled: expect.stringContaining(
+      `「${blister}」が成立しました。続けて、「羽根」を2個納める、条件「砥石を手に入れる」が成り立つと、次の変化へ進みます。`,
+    ),
+  });
+  expect(await states()).toContain(blister);
+  // 物品の段は、品が納められ、条件が成り立つまで成立しない。
+  const [second] = (await pendings())!;
+  expect(second).toMatchObject({
+    kind: "item",
+    targetId: actor,
+    text: "稽古用の矢（3個）",
+    when: "砥石を手に入れる",
+    whenCondition: whetstone,
+    requirements: [{ label: "羽根", count: 2, provided: 0, index: 0 }],
+    remainingStages: 2,
+  });
+  await f.send(0, {
+    command: "provide",
+    requestId: randomUUID(),
+    reservationId: second!.reservationId,
+    requirement: 0,
+    itemId: feather,
+    count: 2,
+  });
+  await patrol(1000);
+  const labels = async () =>
+    (await belongings()).items.map((item) => item.label);
+  expect(await labels()).not.toContain("稽古用の矢");
+  await f.apply([
+    { type: "create", label: "砥石", holder: actor, basis: "拾った" },
+  ]);
+  await patrol(1000);
+  expect(await labels()).toContain("稽古用の矢");
+  expect(await labels()).not.toContain("羽根");
+  // 行動と時間を持つ段は、両方がそろったときに成立し、前の状態の段を置き換える。
+  const [third] = (await pendings())!;
+  expect(third).toMatchObject({ text: firm, remainingStages: 1 });
+  expect((await practise()).advanced).toMatchObject({
+    reservationId: third!.reservationId,
+    counted: true,
+  });
+  expect(await states()).not.toContain(firm);
+  await patrol(2 * 3600000);
+  expect(await states()).toContain(firm);
+  expect(await states()).not.toContain(blister);
+  // 最後の段で技能が付く。技能は状態を置き換えない。
+  expect(await pendings()).toMatchObject([
+    { kind: "skill", text: skill, remainingStages: 0 },
+  ]);
+  await patrol(3 * 3600000);
+  expect((await belongings()).skills.map((s) => s.text)).toEqual([skill]);
+  expect(await states()).toContain(firm);
+  expect(await pendings()).toBeUndefined();
+});
+
+test("人物の予約が複数あるとき、GMが選んだ予約だけが進み、多段の予約は1つの対象に3件までで、立てた本人が取り下げられる（ADR-190）", async () => {
+  const f = await fixture(2);
+  const actor = f.actors[0]!;
+  const log = (
+    await f.apply([
+      {
+        type: "create",
+        label: "薪",
+        holder: actor,
+        count: 1,
+        basis: "初期設定",
+      },
+    ])
+  ).changes.nodes.find((node) => node.kind === "existence")!.id;
+  const send = (action: Record<string, unknown>, requestId = randomUUID()) =>
+    f.send(0, {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action,
+    });
+  const grow = (text: string, description: string, label: string) => {
+    f.calls.mockImplementationOnce(async (id) =>
+      answer(id, {
+        ...sure,
+        stages: [
+          {
+            outcome: { kind: "state", text: `${description}（途中）` },
+            needs: [
+              { label, count: 2, by: "action" },
+              { label: "薪", count: 1 },
+            ],
+          },
+          { outcome: { kind: "state", text: description }, waitMinutes: 30 },
+        ],
+      }),
+    );
+    const requestId = randomUUID();
+    return send(
+      { type: "state", targetId: actor, text, description, growth: true },
+      requestId,
+    ).then(() => requestId);
+  };
+  const chopping = await grow(
+    "薪割りを日課にする",
+    "腕が太くなっている。",
+    "薪割り",
+  );
+  const running = await grow("毎朝、丘まで走る", "息が長く続く。", "走り込み");
+  await grow("木剣の素振りを始める", "構えが安定している。", "素振り");
+  const fourth = {
+    type: "state",
+    targetId: actor,
+    text: "冷たい川で泳ぎ始める",
+    description: "寒さに強くなっている。",
+    growth: true,
+  };
+  await expect(send(fourth)).rejects.toMatchObject({ code: "GROWTH_EXISTS" });
+  // 候補は期日の近い順に番号が付き、GMが返した番号の予約だけが進む。番号1つの配列も受け付ける。
+  const act = async (advances: unknown, advancesBasis: string) => {
+    f.calls.mockImplementationOnce(async (id, _role, messages) => {
+      expect(JSON.parse(String(messages[1]!.content)).advances).toMatchObject([
+        { n: 1, label: "薪割り" },
+        { n: 2, label: "走り込み" },
+        { n: 3, label: "素振り" },
+      ]);
+      return answer(id, { ...sure, advances, advancesBasis, ops: [] });
+    });
+    return (
+      await send({
+        type: "state",
+        targetId: actor,
+        text: "夕方に丘まで走る",
+        description: "息が上がっている。",
+      })
+    ).advanced;
+  };
+  expect(await act([2], "丘まで走る行動です。")).toMatchObject({
+    reservationId: running,
+    provided: 1,
+    counted: true,
+  });
+  expect(await act(null, "どの予約の行動でもありません。")).toEqual({
+    counted: false,
+    message:
+      "この行動で進んだ予約はありません。GMの判断：どの予約の行動でもありません。",
+  });
+  const provided = async () =>
+    (
+      (await f.send(0, { command: "search", query: { kind: "self" } }))
+        .pendingStates as {
+        reservationId: string;
+        requirements: { provided: number }[];
+      }[]
+    ).map((p) => [p.reservationId, p.requirements[0]!.provided]);
+  expect(await provided()).toEqual(
+    expect.arrayContaining([
+      [chopping, 0],
+      [running, 1],
+    ]),
+  );
+  // 取り下げられるのは、立てた本人と対象の人物。取り置き中の品は戻る。
+  await f.send(0, {
+    command: "provide",
+    requestId: randomUUID(),
+    reservationId: chopping,
+    requirement: 1,
+    itemId: log,
+    count: 1,
+  });
+  const contributions = async () =>
+    (
+      await isolated.databases.postgres.query(
+        "SELECT 1 FROM bot_reservation_contribution WHERE reservation=$1",
+        [chopping],
+      )
+    ).rowCount;
+  expect(await contributions()).toBe(1);
+  const withdraw = (index: number) =>
+    f.send(index, {
+      command: "withdraw",
+      requestId: randomUUID(),
+      reservationId: chopping,
+    });
+  await expect(withdraw(1)).rejects.toMatchObject({
+    code: "RESERVATION_NOT_FOUND",
+  });
+  expect(await withdraw(0)).toMatchObject({
+    reservationId: chopping,
+    state: "withdrawn",
+    message: expect.stringContaining(
+      "取り下げられたため、「腕が太くなっている。（途中）」は成立しませんでした。取り置いた品は解かれました。",
+    ),
+  });
+  expect(await contributions()).toBe(0);
+  expect(await provided()).toHaveLength(2);
+  // 取り下げた後は、同じ対象に立てられる。
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...sure,
+      stages: [
+        { outcome: { kind: "state", text: "肌が赤い。" }, waitMinutes: 30 },
+        {
+          outcome: { kind: "state", text: fourth.description },
+          waitMinutes: 30,
+        },
+      ],
+    }),
+  );
+  expect(await send(fourth)).toMatchObject({ arrival: { remainingStages: 1 } });
+});
+
+test("他の人物を対象にした多段の予約は本人の受領で作られ、対象の人物が取り下げられ、プロフィールの項目は前の段に足される（ADR-190）", async () => {
+  const f = await fixture(2);
+  const [mentor, pupil] = f.actors as [string, string];
+  await f.send(1, { command: "contact", targetId: mentor });
+  const steady = "人前でも声が震えない。";
+  const title = "広場の語り部として知られている。";
+  const offer = () => ({
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId: pupil,
+      text: "広場で語りの稽古をつけ始める",
+      description: title,
+      profile: true,
+      growth: true,
+    },
+  });
+  f.calls.mockImplementation(async (id, _role, messages) => {
+    const input = JSON.parse(String(messages[1]!.content));
+    return answer(
+      id,
+      input.growth
+        ? {
+            ...sure,
+            stages: [
+              {
+                outcome: { kind: "state", text: steady },
+                needs: [{ label: "語りの稽古", count: 1, by: "action" }],
+              },
+              { outcome: { kind: "profile", text: title }, waitMinutes: 30 },
+            ],
+          }
+        : {
+            ...sure,
+            ...(input.advances && {
+              advances: 1,
+              advancesBasis: "語りの稽古です。",
+            }),
+            ops: [],
+          },
+    );
+  });
+  const pendings = async (i: number) =>
+    (await f.send(i, { command: "search", query: { kind: "self" } }))
+      .pendingStates as { reservationId: string }[] | undefined;
+  const receive = (applicationId: string, accept: boolean) =>
+    f.send(1, { command: "receive", applicationId, accept });
+  // 本人が断ると、何も残らない。
+  await giveTurn(f, 0);
+  const refused = offer();
+  expect(await f.send(0, refused)).toMatchObject({ state: "receiving" });
+  await receive(refused.requestId, false);
+  expect(await pendings(0)).toBeUndefined();
+  // 承認すると予約になり、対象の人物が取り下げられる。立てた本人に知らせが届く。
+  await giveTurn(f, 0);
+  const dropped = offer();
+  await f.send(0, dropped);
+  await receive(dropped.requestId, true);
+  expect(await pendings(0)).toMatchObject([
+    { reservationId: dropped.requestId, targetId: pupil, text: steady },
+  ]);
+  expect(
+    await f.send(1, {
+      command: "withdraw",
+      requestId: randomUUID(),
+      reservationId: dropped.requestId,
+    }),
+  ).toMatchObject({ state: "withdrawn" });
+  expect(await pendings(0)).toBeUndefined();
+  expect(
+    (await access.notices(f.people[0]!.id, f.world, mentor)).notices,
+  ).toContainEqual(
+    expect.objectContaining({
+      text: expect.stringContaining(
+        `取り下げられたため、「${steady}」は成立しませんでした`,
+      ),
+    }),
+  );
+  // 対象の人物の行動で段が進み、プロフィールの項目は状態を置き換えずに足される。
+  await giveTurn(f, 0);
+  const kept = offer();
+  await f.send(0, kept);
+  await receive(kept.requestId, true);
+  await giveTurn(f, 1);
+  const practised = await f.send(1, {
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId: pupil,
+      text: "広場で通りがかりの人に語って聞かせる",
+      description: "喉が乾いている。",
+    },
+  });
+  expect(practised.advanced).toMatchObject({
+    reservationId: kept.requestId,
+    counted: true,
+    settled: expect.stringContaining(`「${steady}」が成立しました`),
+  });
+  expect(await pendings(1)).toMatchObject([{ kind: "profile", text: title }]);
+  await new BotPlay(
+    runtime,
+    () => new Date(Date.now() + 3600000),
+  ).deliverReservations(f.world);
+  const context = f.store.context(f.graph);
+  const texts: string[] = [];
+  for (const edge of await context.relations(
+    pupil,
+    "status",
+    "out",
+    Number.MAX_SAFE_INTEGER,
+  ))
+    if (edge.role === "content" && edge.period.until === undefined)
+      texts.push((await context.node(edge.target))!.text);
+  expect(texts).toEqual(expect.arrayContaining([steady, title]));
+});
+
+test("反映の前に立てた成長予約の段は、起動時に多段の予約の形へ直り、次の段へ進む（ADR-190）", async () => {
+  const f = await fixture(1);
+  const moss = "石垣に苔が広がっている。";
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...sure,
+      stages: [
+        {
+          outcome: { kind: "state", text: "石垣がうっすら緑がかっている。" },
+          needs: [{ label: "水かけ", count: 1, by: "action" }],
+        },
+        {
+          outcome: { kind: "state", text: "書き換えられる段。" },
+          waitMinutes: 30,
+        },
+      ],
+    }),
+  );
+  const reservationId = randomUUID();
+  const send = (action: Record<string, unknown>, requestId = randomUUID()) =>
+    f.send(0, {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action,
+    });
+  await send(
+    {
+      type: "state",
+      targetId: f.place,
+      text: "石垣に苔を移し始める",
+      description: moss,
+      growth: true,
+    },
+    reservationId,
+  );
+  await isolated.databases.postgres.query(
+    "UPDATE bot_reservation SET stages=$2 WHERE id=$1",
+    [
+      reservationId,
+      JSON.stringify([
+        { text: moss, label: "水かけ", count: 2, waitMinutes: 45 },
+      ]),
+    ],
+  );
+  await access.botPlay.setup();
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...sure,
+      advances: 1,
+      advancesBasis: "石垣への水かけです。",
+      ops: [],
+    }),
+  );
+  await send({
+    type: "state",
+    targetId: f.place,
+    text: "石垣に水をかける",
+    description: "石垣が濡れている。",
+  });
+  expect(
+    (await f.send(0, { command: "search", query: { kind: "self" } }))
+      .pendingStates,
+  ).toMatchObject([
+    {
+      text: moss,
+      remainingStages: 0,
+      requirements: [{ label: "水かけ", count: 2, usage: "action" }],
+    },
+  ]);
 });
 
 test("他の人物を育てる予約は本人の受領で作られ、育てられる側の行動でも進み、成立を両方に知らせる（ADR-144）", async () => {
@@ -30937,8 +31509,30 @@ test("担当NPCは同席者を育てる予約を立て、品の用意と自分�
   }[][] = [];
   const done: string[] = [];
   f.calls.mockImplementation(async (id, role, messages) => {
-    if (role !== "world-server-npc") return answer(id, sure);
     const input = JSON.parse(String(messages[1]!.content));
+    // 段取りはGMが決める。担当NPCは、行動の呼び名も回数も書かない（ADR-190）。
+    if (role !== "world-server-npc")
+      return answer(
+        id,
+        input.growth
+          ? {
+              ...sure,
+              stages: [
+                {
+                  outcome: { kind: "skill", text: skill },
+                  needs: [{ label: "火床の番", count: 2, by: "action" }],
+                },
+                {
+                  outcome: {
+                    kind: "skill",
+                    text: "火床の色だけで焼き入れの時を決められる",
+                  },
+                  needs: [{ label: "火床の番", count: 1, by: "action" }],
+                },
+              ],
+            }
+          : sure,
+      );
     const operations = input.availableOperations as (typeof offered)[number];
     offered.push(operations);
     const find = (name: string) => operations.find((op) => op.name === name);
@@ -30952,8 +31546,6 @@ test("担当NPCは同席者を育てる予約を立て、品の用意と自分�
           kind: "skill",
           text: "火床の色の見方を、鉄を焼きながら教える",
           result: skill,
-          actionLabel: "火床の番",
-          count: 2,
         },
       });
     if (!done.includes("prepare_item")) {
@@ -34205,15 +34797,25 @@ test.each([
   } else {
     f.calls.mockImplementationOnce(async (id, role, messages) => {
       expect(role).toBe("world-server-npc");
-      const { status } = JSON.parse(String(messages[1]!.content));
+      const { status, availableOperations } = JSON.parse(
+        String(messages[1]!.content),
+      );
       expect(status.receiving.preview).toContainEqual(
         expect.stringContaining("銅貨 × 400"),
       );
+      // 承認で確定するのは申請の内容（preview）で、申請文は申請者の言い分として読む。
+      expect(availableOperations).toContainEqual(
+        expect.objectContaining({
+          name: "world_command",
+          description: expect.stringContaining("receiving.preview"),
+        }),
+      );
+      // 申請IDを取り違えても、未決の受領への判断として扱う。
       return answer(id, {
         endOnSuccess: false,
         action: {
           command: "receive",
-          applicationId: requestId,
+          applicationId: randomUUID(),
           accept: !scenario.decline,
         },
       });
@@ -37717,6 +38319,161 @@ test("単独で用件を進めるNPCの判定が失敗したら、成功を見�
       note: "updateは成立していません",
     },
   });
+});
+
+test("用件への追加情報は元の照会を改訂し、別の用件の裁定には混ぜない", async () => {
+  const f = await serverNpcScene();
+  const db = isolated.databases.postgres;
+  const work = access.botPlay.npcWork;
+  const scope = { world_id: f.world, actor_id: f.npc };
+  const claim = (await work.claim(scope))!;
+  const create = {
+    action: "create" as const,
+    kind: "work" as const,
+    purpose: "届け出を照合する",
+    completion: "確定内容を知らせる",
+  };
+  const write = async (task: string, text: string) => {
+    const id = randomUUID();
+    const choice = {
+      claim,
+      solo: false,
+      updates: {
+        ...(task === "created" && { task: create }),
+        remember: {
+          book: "照会",
+          label: text,
+          text,
+          source: "action" as const,
+          appendToTask: task,
+        },
+      },
+    };
+    await work.validate(db, choice);
+    await work.prepare(choice, id, { command: "say" }, { turnKey: id });
+    await work.complete(db, choice, id, "say", { commitId: id }, true);
+    return derivedId(id + ":task");
+  };
+  const original = await write("created", "初めの届け出");
+  const entries = async () =>
+    (await work.memory(db, scope, {})).items.filter(
+      (m) => m.source?.caseTaskId === original,
+    );
+  const first = (await entries())[0]!;
+  await work.seedMemory(db, scope, f.admin.id, randomUUID(), {
+    id: first.id,
+    expectedVersion: 1,
+    book: "裁定",
+    label: "届け出",
+    text: "初回の回答",
+  });
+  await write(original, "受付日の追加");
+  await write("created", "別件の届け出");
+  expect(await entries()).toMatchObject([
+    {
+      id: first.id,
+      version: 3,
+      book: "照会",
+      text: "初めの届け出\n受付日の追加",
+    },
+  ]);
+  await work.seedMemory(db, scope, f.admin.id, randomUUID(), {
+    id: first.id,
+    expectedVersion: 3,
+    book: "裁定",
+    label: "届け出",
+    text: "追加後の回答",
+  });
+  expect(await entries()).toMatchObject([
+    {
+      id: first.id,
+      version: 4,
+      text: "追加後の回答",
+      source: { caseTaskId: original, caseVersion: 3 },
+    },
+  ]);
+  expect(
+    (await work.memory(db, scope, { id: first.id, version: 2 })).items[0]?.text,
+  ).toBe("初回の回答");
+  expect((await work.context(scope)).cases).toHaveLength(2);
+});
+
+test("予定日を指定した用件は三度目の手番でも取消にならず、同席・受領では前倒ししない", async () => {
+  const f = await serverNpcScene();
+  const db = isolated.databases.postgres;
+  const work = access.botPlay.npcWork;
+  const scope = { world_id: f.world, actor_id: f.npc };
+  const taskId = randomUUID(),
+    date = new Date(Date.now() + 86400_000).toISOString();
+  await auth.operations.execute(
+    f.admin.id,
+    taskId,
+    {
+      operation: "npcs.tasks.put",
+      worldId: f.world,
+      actorId: f.npc,
+      reason: "隔離試験",
+      command: {
+        action: "instruct",
+        purpose: "引き渡し予定日に現場を見る",
+        counterpartId: f.peer,
+        completion: "現場を確認する",
+      },
+    },
+    { players: access.players },
+  );
+  const row = async () =>
+    (await db.query("SELECT * FROM npc_task WHERE id=$1", [taskId])).rows[0];
+  const claim = (await work.claim(scope))!;
+  for (let i = 0; i < 3; i++) {
+    const task = await row(),
+      id = randomUUID();
+    if (i < 2) {
+      await db.query(
+        "INSERT INTO npc_task_step(id,world_id,actor_id,task_id,outcome,turn,at) VALUES($1,$2,$3,$4,$5,$6,now())",
+        [id, f.world, f.npc, taskId, { advanced: false }, id],
+      );
+      continue;
+    }
+    const choice = {
+      claim,
+      solo: true,
+      task,
+      updates: {
+        task: {
+          action: "progress" as const,
+          taskId,
+          expectedVersion: task.version,
+          note: "予定日に現場を見る",
+          state: "waiting" as const,
+          wait: { kind: "time" as const, at: date, scheduled: true as const },
+        },
+      },
+    };
+    await work.validate(db, choice);
+    await work.prepare(choice, id, { command: "end-turn" }, { turnKey: id });
+    await work.complete(db, choice, id, "end-turn", {}, true);
+  }
+  await work.met(db, f.world, randomUUID(), [f.peer, f.npc]);
+  await NpcOrchestrator.event(
+    db,
+    f.world,
+    "receipt",
+    randomUUID(),
+    { outcome: "accepted" },
+    [f.peer, f.npc],
+  );
+  expect(await row()).toMatchObject({
+    state: "waiting",
+    wait: { at: date, scheduled: true },
+    next_at: new Date(date),
+  });
+  await db.query(
+    "UPDATE npc_task SET next_at=now()-interval '1 minute' WHERE id=$1",
+    [taskId],
+  );
+  await work.ready(scope, false);
+  expect(await row()).toMatchObject({ state: "ready", wait: null });
 });
 
 test("単独作業で進まなかった用件は1時間後に再開し、進展のない手番が3回続くと取り消して相手に知らせる", async () => {
@@ -45600,6 +46357,29 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
   expect(await ctx().node(f.place)).toMatchObject({ text: "広場" });
   expect(await balance()).toBe(before - 1);
   expect((await self()).belongings.items.map(({ id }) => id)).toContain(water);
+
+  // 保管先に登録した現在地を onSelf なしで消費しても、登録を終えずに断る（#1216）。
+  await f.apply([
+    { type: "grant", person: actor, storage: f.place, basis: "住まい" },
+  ]);
+  await expect(
+    f.send(0, {
+      command: "apply",
+      expectedSp: 0,
+      dependencies: [],
+      action: {
+        type: "direct",
+        text: "流しの水を飲む",
+        operations: [{ type: "consume", id: f.place }],
+      },
+    }),
+  ).rejects.toMatchObject({
+    code: "BELONGING_NOT_RECORDED",
+    message: expect.stringContaining("onSelf: true"),
+  });
+  expect(
+    await ctx().relations(f.place, "has", "in", Number.MAX_SAFE_INTEGER),
+  ).toContainEqual(expect.objectContaining({ role: "use", source: actor }));
 
   // SPの残りが0でも取り分けられる。出目が要ると決まった案は、振らずに断る。
   await isolated.databases.postgres.query(

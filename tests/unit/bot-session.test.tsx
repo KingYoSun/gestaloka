@@ -383,6 +383,8 @@ test("観戦画面で進行中のセッションの記録を前後に移動し�
               : [{ id: "3", lines: [{ text: "船が岸に着いた" }] }]),
           ],
           before: earlier ? null : "2",
+          turnActorId: actor,
+          turnStartedAt: new Date(Date.now() - 65_000).toISOString(),
           characters: [
             {
               actorId: actor,
@@ -395,7 +397,10 @@ test("観戦画面で進行中のセッションの記録を前後に移動し�
               actorId: peer,
               name: "渡し守",
               icon: null,
-              profile: ["川を渡す船頭"],
+              profile: [
+                "川を渡す船頭",
+                "日に焼けた腕。（解除の条件: 外見が変わったときに終わる。）",
+              ],
               states: ["櫂を握っている"],
             },
           ],
@@ -404,9 +409,17 @@ test("観戦画面で進行中のセッションの記録を前後に移動し�
     }),
   );
   show(watchPath);
+  await screen.findByRole("button", { name: "観測者のプロフィール（手番中）" });
+  screen.getByLabelText(/^手番の経過時間 01:0\d$/);
   await open("渡し守のプロフィール");
   const profile = screen.getByRole("dialog");
   within(profile).getByText("川を渡す船頭");
+  // 本文は見出しとして見せ、解除の条件は開くまで隠す（#1220）。
+  const folded = within(profile)
+    .getByText("日に焼けた腕。")
+    .closest("details")!;
+  expect(folded.open).toBe(false);
+  within(folded).getByText("解除の条件: 外見が変わったときに終わる。");
   within(profile).getByText("櫂を握っている");
   await open("閉じる");
   await screen.findByRole("heading", { name: "「観測者」の観戦" });

@@ -1,0 +1,7 @@
+[Unit]
+Description=Refresh operations precedent section pointers
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/gestaloka-local2/monitor/precedent_index.py
+NoNewPrivileges=yes

@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch the operations handover archive
+
+[Path]
+PathChanged=%h/gestaloka-local2/openclaw/control/handover.sqlite
+PathChanged=%h/gestaloka-local2/openclaw/control/handover.sqlite-wal
+
+[Install]
+WantedBy=default.target

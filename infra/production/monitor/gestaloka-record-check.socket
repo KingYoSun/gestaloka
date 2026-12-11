@@ -1,0 +1,11 @@
+[Unit]
+Description=Private GESTALOKA operations evidence socket
+
+[Socket]
+ListenStream=%h/gestaloka-local2/openclaw/ops/record-check.sock
+SocketMode=0600
+Accept=yes
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
