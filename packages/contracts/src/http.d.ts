@@ -6958,7 +6958,7 @@ export interface paths {
                                             name?: string;
                                             derivedFromSkills?: string[];
                                             /** @enum {string} */
-                                            type?: "memo" | "draw-source" | "place-series" | "base-policy";
+                                            type?: "memo" | "draw-source" | "place-series" | "base-policy" | "commission";
                                             basePolicy?: {
                                                 /**
                                                  * @description openは誰でも、invitedは許可した人物と登録者だけが入れて、預けられる
@@ -6978,6 +6978,21 @@ export interface paths {
                                                 };
                                                 /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる */
                                                 pickup?: ("public" | "addressed")[];
+                                            };
+                                            commission?: {
+                                                /** @description 掲示板で納める品の呼称と個数 */
+                                                item: {
+                                                    label: string;
+                                                    count: number;
+                                                };
+                                                /** @description 1個納めるごとに払う報酬。払うときに生まれる。系列品ならseriesIdとunitsPerSlotを書く */
+                                                reward: {
+                                                    label: string;
+                                                    count: number;
+                                                    /** Format: uuid */
+                                                    seriesId?: string;
+                                                    unitsPerSlot?: number | "unlimited";
+                                                };
                                             };
                                             /** @description 場所の系統に適用した環境のプリセットの名前。管理者だけが変える */
                                             environment?: string;
@@ -7204,7 +7219,7 @@ export interface paths {
                                             name?: string;
                                             derivedFromSkills?: string[];
                                             /** @enum {string} */
-                                            type?: "memo" | "draw-source" | "place-series" | "base-policy";
+                                            type?: "memo" | "draw-source" | "place-series" | "base-policy" | "commission";
                                             basePolicy?: {
                                                 /**
                                                  * @description openは誰でも、invitedは許可した人物と登録者だけが入れて、預けられる
@@ -7224,6 +7239,21 @@ export interface paths {
                                                 };
                                                 /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる */
                                                 pickup?: ("public" | "addressed")[];
+                                            };
+                                            commission?: {
+                                                /** @description 掲示板で納める品の呼称と個数 */
+                                                item: {
+                                                    label: string;
+                                                    count: number;
+                                                };
+                                                /** @description 1個納めるごとに払う報酬。払うときに生まれる。系列品ならseriesIdとunitsPerSlotを書く */
+                                                reward: {
+                                                    label: string;
+                                                    count: number;
+                                                    /** Format: uuid */
+                                                    seriesId?: string;
+                                                    unitsPerSlot?: number | "unlimited";
+                                                };
                                             };
                                             /** @description 場所の系統に適用した環境のプリセットの名前。管理者だけが変える */
                                             environment?: string;
@@ -10771,7 +10801,7 @@ export interface paths {
                                     name?: string;
                                     derivedFromSkills?: string[];
                                     /** @enum {string} */
-                                    type?: "memo" | "draw-source" | "place-series" | "base-policy";
+                                    type?: "memo" | "draw-source" | "place-series" | "base-policy" | "commission";
                                     basePolicy?: {
                                         /**
                                          * @description openは誰でも、invitedは許可した人物と登録者だけが入れて、預けられる
@@ -10791,6 +10821,21 @@ export interface paths {
                                         };
                                         /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる */
                                         pickup?: ("public" | "addressed")[];
+                                    };
+                                    commission?: {
+                                        /** @description 掲示板で納める品の呼称と個数 */
+                                        item: {
+                                            label: string;
+                                            count: number;
+                                        };
+                                        /** @description 1個納めるごとに払う報酬。払うときに生まれる。系列品ならseriesIdとunitsPerSlotを書く */
+                                        reward: {
+                                            label: string;
+                                            count: number;
+                                            /** Format: uuid */
+                                            seriesId?: string;
+                                            unitsPerSlot?: number | "unlimited";
+                                        };
                                     };
                                     /** @description 場所の系統に適用した環境のプリセットの名前。管理者だけが変える */
                                     environment?: string;
@@ -11017,7 +11062,7 @@ export interface paths {
                                     name?: string;
                                     derivedFromSkills?: string[];
                                     /** @enum {string} */
-                                    type?: "memo" | "draw-source" | "place-series" | "base-policy";
+                                    type?: "memo" | "draw-source" | "place-series" | "base-policy" | "commission";
                                     basePolicy?: {
                                         /**
                                          * @description openは誰でも、invitedは許可した人物と登録者だけが入れて、預けられる
@@ -11037,6 +11082,21 @@ export interface paths {
                                         };
                                         /** @description 登録者以外が預けられる宛先。publicは誰でも、addressedは指定した人物だけが受け取れる */
                                         pickup?: ("public" | "addressed")[];
+                                    };
+                                    commission?: {
+                                        /** @description 掲示板で納める品の呼称と個数 */
+                                        item: {
+                                            label: string;
+                                            count: number;
+                                        };
+                                        /** @description 1個納めるごとに払う報酬。払うときに生まれる。系列品ならseriesIdとunitsPerSlotを書く */
+                                        reward: {
+                                            label: string;
+                                            count: number;
+                                            /** Format: uuid */
+                                            seriesId?: string;
+                                            unitsPerSlot?: number | "unlimited";
+                                        };
                                     };
                                     /** @description 場所の系統に適用した環境のプリセットの名前。管理者だけが変える */
                                     environment?: string;

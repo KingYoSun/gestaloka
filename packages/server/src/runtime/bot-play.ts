@@ -58,7 +58,7 @@ import {
 } from "./play-dice-messages.js";
 import { ModelCallInProgress, ResponseFormatError } from "../llm/budget.js";
 import { npcWait } from "../llm/client.js";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { attributeConversationAction } from "./npc-task-attribution.js";
 import { recallNpcMemory } from "./npc-memory-search.js";
@@ -96,6 +96,7 @@ import {
   InstantReduction,
   type InstantReductionResult,
   type Appearance,
+  type Commission,
   type InstantProfile,
   type ItemOutcome,
   PlaySearch,
@@ -261,6 +262,7 @@ import {
   rewardMessage,
   rewardPayment,
   type Reward,
+  type EscrowedReward,
 } from "./blueprints.js";
 import {
   isStorageAction,
@@ -985,7 +987,7 @@ type Plan = {
   // 多段の予約の対象（ADR-190）。
   growthTarget?: string;
   // 依頼で取り置く報酬。予約と同時に取り置く（ADR-190）。
-  reward?: Reward;
+  reward?: EscrowedReward;
   context: WorldContext;
   changes: Change;
   at: number;
@@ -1601,9 +1603,16 @@ const reservedStates = (changes: Change) =>
 const conditionWaitMs = 7 * 86400000;
 // 本人・現在地・判定資料に出す、届く物品と成立を待つ状態の予約の上限。期日の近い順に出す。
 const pendingStateLimit = 20;
+// 掲示板の依頼（ADR-193）。成果を持たず、報酬を払うときに生む予約の行。期日に取りやめる。
+const commissionRow =
+  "reward IS NOT NULL AND changes IS NULL AND operations IS NULL AND stages IS NULL AND quest_id IS NULL";
+const commissionLimit = 20,
+  commissionHours = 24;
+const aboutText = (edge: WorldEdge, text: string) =>
+  edge.kind === "status" && edge.role === "about" && edge.text === text;
 // 依頼の報酬を、照会と応答に出す形にする。count は1回・1個あたり、remaining は払っていない個数（ADR-190）。
-const rewardView = ({ itemId, label, count, remaining }: Reward) => ({
-  itemId,
+const rewardView = ({ label, count, remaining, ...reward }: Reward) => ({
+  ...("itemId" in reward && { itemId: reward.itemId }),
   label,
   count,
   remaining,
@@ -1620,25 +1629,46 @@ const pendingStateRows = (
     requirements: object[] | null;
     stages: Stage[] | null;
     target_ids: string[];
+    text: string;
     reward?: Reward | null;
   }[],
 ) =>
   rows.flatMap(
-    ({ id, changes, premises, due, condition, requirements, reward, ...row }) =>
-      (changes
-        ? reservedStates(changes)
-        : // 多段の予約の物品の段。届く時刻だけを待つ物品は arriving に出す。
-          row.stages
-          ? arrivingItems(row.operations ?? []).map(({ label, count }) => ({
-              targetId: row.target_ids[0]!,
-              text: label + (count ? `（${count}個）` : ""),
-              kind: "item",
-            }))
-          : []
+    ({
+      id,
+      changes,
+      premises,
+      due,
+      condition,
+      requirements,
+      reward,
+      ...row
+    }) => {
+      // 成果を持たない掲示板の依頼。期日が取りやめの時刻になる（ADR-193）。
+      const bare = !changes && !row.operations && !row.stages;
+      return (
+        changes
+          ? reservedStates(changes)
+          : // 多段の予約の物品の段。届く時刻だけを待つ物品は arriving に出す。
+            row.stages
+            ? arrivingItems(row.operations ?? []).map(({ label, count }) => ({
+                targetId: row.target_ids[0]!,
+                text: label + (count ? `（${count}個）` : ""),
+                kind: "item",
+              }))
+            : bare && reward
+              ? [
+                  {
+                    targetId: row.target_ids[0]!,
+                    text: row.text,
+                    kind: "commission",
+                  },
+                ]
+              : []
       ).map((state) => ({
         reservationId: id,
         ...state,
-        dueAt: due.toISOString(),
+        ...(!bare && { dueAt: due.toISOString() }),
         // 多段の予約で、この段の後に続く段の数。先の段の中身は出さない（ADR-190）。
         ...(row.stages && { remainingStages: row.stages.length }),
         ...(reward && { reward: rewardView(reward) }),
@@ -1652,9 +1682,12 @@ const pendingStateRows = (
           requirements: requirements.map((item, index) => ({ ...item, index })),
         }),
         ...((condition || requirements) && {
-          expiresAt: new Date(+due + conditionWaitMs).toISOString(),
+          expiresAt: new Date(
+            +due + (bare ? 0 : conditionWaitMs),
+          ).toISOString(),
         }),
-      })),
+      }));
+    },
   );
 // 時間をかける申請で、判定に成功した状態・技能と、それが置き換える関係（ends）の終了を予約へ取り分ける。
 // 残りは申請時に確定する。
@@ -9615,7 +9648,7 @@ export class BotPlay {
     const due = (
       await this.pool.query<{ id: string }>(
         `SELECT id FROM bot_reservation WHERE ($1::uuid IS NULL OR world_id=$1) AND due<=$2 AND quest_id IS NULL
-           AND (missing=0 AND (condition IS NULL OR id=ANY($3::uuid[])) OR due<=$2::timestamptz-interval '7 days') ORDER BY due,id LIMIT 200`,
+           AND (missing=0 AND (condition IS NULL OR id=ANY($3::uuid[])) OR due<=$2::timestamptz-interval '7 days' OR ${commissionRow}) ORDER BY due,id LIMIT 200`,
         [world ?? null, this.now(), await this.store.readyReservations()],
       )
     ).rows;
@@ -9658,6 +9691,11 @@ export class BotPlay {
       )
     ).rows[0];
     if (!row) return;
+    // 掲示板の依頼は、期日に消す。誰にも知らせない（ADR-193）。
+    if (row.reward && !row.changes && !row.operations && !row.stages) {
+      await db.query("DELETE FROM bot_reservation WHERE id=$1", [id]);
+      return;
+    }
     const w = await this.world(row.world_id, db),
       context = this.store.context(w.id),
       commitId = derivedId(id + ":arrival");
@@ -9721,7 +9759,7 @@ export class BotPlay {
       const release = {
         release: [
           ...held.map((item) => item.id),
-          ...(unpaid ? [row.reward!.escrowId] : []),
+          ...(unpaid && "escrowId" in row.reward! ? [row.reward.escrowId] : []),
         ],
       };
       if (!receipt && !reason)
@@ -9879,7 +9917,7 @@ export class BotPlay {
     );
   }
 
-  async #escrow(world: string, request: string, reward: Reward) {
+  async #escrow(world: string, request: string, reward: EscrowedReward) {
     const w = await this.world(world),
       commitId = derivedId(request + ":escrow-commit");
     if (!(await this.store.receipt(w.id, commitId)))
@@ -11502,6 +11540,124 @@ export class BotPlay {
       ...(pendingStates.length && { pendingStates }),
     };
   }
+  // 掲示板に結んだ依頼の型から、開いていない型と行き先の組を無作為に選び、20件まで貼る（ADR-193）。
+  // 期日を過ぎた依頼は先に消す。読むのは掲示板の型と行き先、掲示板の開いている依頼だけである。
+  async #postCommissions(
+    db: Db,
+    world: string,
+    context: WorldContext,
+    boards: string[],
+  ) {
+    for (const board of boards) {
+      const pairs: {
+        pattern: string;
+        text: string;
+        commission: Commission;
+        place: { id: string; text: string };
+      }[] = [];
+      // 型は、発生用ノードと同じく、掲示板から status/content で結ぶ。
+      for (const edge of await context.relations(
+        board,
+        "status",
+        "out",
+        latest,
+      )) {
+        const node =
+          edge.role === "content" ? await context.node(edge.target) : undefined;
+        if (node?.kind !== "script" || !node.commission) continue;
+        for (const at of await context.relations(
+          node.id,
+          "status",
+          "out",
+          latest,
+        )) {
+          const place = aboutText(at, "commission-at")
+            ? await context.node(at.target)
+            : undefined;
+          if (place?.kind === "existence")
+            pairs.push({
+              pattern: node.id,
+              text: node.text,
+              commission: node.commission,
+              place: { id: place.id, text: place.text },
+            });
+        }
+      }
+      if (!pairs.length) continue;
+      await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,226))", [
+        `${world}:${board}`,
+      ]);
+      await db.query(
+        `DELETE FROM bot_reservation WHERE world_id=$1 AND place_id=$2 AND due<=$3 AND ${commissionRow}`,
+        [world, board, this.now()],
+      );
+      const open = (
+        await db.query<{ actor_id: string; target_ids: string[] }>(
+          `SELECT actor_id,target_ids FROM bot_reservation WHERE world_id=$1 AND place_id=$2 AND ${commissionRow}`,
+          [world, board],
+        )
+      ).rows.map((row) => `${row.actor_id}:${row.target_ids[0]}`);
+      const free = pairs.filter(
+        (pair) => !open.includes(`${pair.pattern}:${pair.place.id}`),
+      );
+      for (let n = open.length; n < commissionLimit && free.length; n++) {
+        const [{ pattern, text, commission, place }] = free.splice(
+          randomInt(free.length),
+          1,
+        ) as [(typeof pairs)[number]];
+        const { item, reward } = commission;
+        await db.query(
+          "INSERT INTO bot_reservation(id,world_id,actor_id,due,text,place_id,target_ids,requirements,missing,reward) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+          [
+            randomUUID(),
+            world,
+            pattern,
+            new Date(+this.now() + commissionHours * 3600000),
+            `${text}（行き先：${place.text}）`,
+            board,
+            [place.id],
+            JSON.stringify([
+              {
+                label: item.label,
+                count: item.count,
+                usage: "consume",
+                provided: 0,
+              },
+            ]),
+            item.count,
+            JSON.stringify({
+              ...reward,
+              minted: true,
+              remaining: reward.count * item.count,
+            }),
+          ],
+        );
+      }
+    }
+  }
+  // 行き先の場所を行き先にした、開いている掲示板の依頼に結ばれた発生用ノード（ADR-193）。
+  async #commissionSpawns(
+    db: Db,
+    world: string,
+    context: WorldContext,
+    places: string[],
+  ) {
+    if (!places.length) return [];
+    const { rows } = await db.query<{ actor_id: string }>(
+      `SELECT DISTINCT actor_id FROM bot_reservation WHERE world_id=$1 AND target_ids && $2::uuid[] AND due>$3 AND ${commissionRow}`,
+      [world, places, this.now()],
+    );
+    const rules: string[] = [];
+    for (const { actor_id } of rows)
+      for (const edge of await context.relations(
+        actor_id,
+        "status",
+        "out",
+        latest,
+      ))
+        if (aboutText(edge, "commission-spawn")) rules.push(edge.target);
+    return rules;
+  }
   async #reservations(db: Db, where: string, params: unknown[], limit = 0) {
     return (
       await db.query<{
@@ -11515,6 +11671,7 @@ export class BotPlay {
         requirements: object[] | null;
         stages: Stage[] | null;
         target_ids: string[];
+        reward: Reward | null;
       }>(
         `SELECT id,text,operations,changes,premises,due,condition,requirements,stages,target_ids,reward FROM bot_reservation WHERE ${where} ORDER BY due,id${limit ? ` LIMIT ${limit}` : ""}`,
         params,
@@ -11709,12 +11866,14 @@ export class BotPlay {
               ),
           )
         ).filter((id): id is string => !!id);
+      // 掲示板では、一覧を作る前に依頼を補充する（ADR-193）。
+      await this.#postCommissions(db, world, context, here);
       // 現在地で時刻に成立を待つ状態は、居合わせた全員に見せる（ADR-144）。
       const pendingStates = pendingStateRows(
         here.length
           ? await this.#reservations(
               db,
-              "world_id=$1 AND place_id=ANY($2::uuid[]) AND (changes IS NOT NULL OR stages IS NOT NULL)",
+              "world_id=$1 AND place_id=ANY($2::uuid[]) AND (changes IS NOT NULL OR stages IS NOT NULL OR reward IS NOT NULL)",
               [world, here],
               pendingStateLimit,
             )
@@ -19202,7 +19361,7 @@ ${input.text}`
     let outcome: unknown = roll && reported;
     const experienceReferences: NonNullable<Plan["experienceReferences"]> = [];
     let reservedState: Change | undefined;
-    let escrow: Reward | undefined;
+    let escrow: EscrowedReward | undefined;
     if (outcome) {
       const dice = outcome as Partial<CreationRoll> & {
         success: boolean;
@@ -21655,7 +21814,11 @@ ${input.text}`
       ...new Set([target ?? actor, actor]),
     ].map((id) => ({ id, where: "target_ids && $2::uuid[]", key: [id] }));
     if (here)
-      scopes.push({ where: "place_id=$2 AND reward IS NOT NULL", key: here });
+      scopes.push({
+        where:
+          'place_id=$2 AND reward IS NOT NULL AND requirements @> \'[{"usage":"action"}]\'',
+        key: here,
+      });
     for (const { id, where, key } of scopes) {
       const { rows } = await this.pool.query<{
         id: string;
@@ -24392,6 +24555,8 @@ ${input.text}`
                       };
                     },
                   },
+                  (places) =>
+                    this.#commissionSpawns(db, world, queried.context, places),
                 );
                 await db.query("DELETE FROM bot_plan WHERE id=$1", [drawId]);
                 if (appearance) {
