@@ -35961,8 +35961,67 @@ test.each([
       "UPDATE bot_npc SET work_due=now()-$3::interval WHERE world_id=$1 AND actor_id=$2",
       [f.world, f.npc, waited],
     );
-    await access.botPlay.tickNpcs(f.world);
-    expect(models).toEqual([expected]);
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await access.botPlay.tickNpcs(f.world);
+      expect(models).toEqual([expected]);
+      const logs = info.mock.calls.flatMap(([message]) =>
+        typeof message === "string" && message.includes('"event":"npc-worker-')
+          ? [JSON.parse(message)]
+          : [],
+      );
+      const trace = logs.find(
+        (row) => row.event === "npc-worker-execution" && row.actorId === f.npc,
+      );
+      expect(trace).toMatchObject({
+        worldId: f.world,
+        outcome: "returned",
+        scheduledAt: expect.any(String),
+        startedAt: expect.any(String),
+        claimMs: expect.any(Number),
+        executionMs: expect.any(Number),
+        phasesMs: {
+          loadAssignment: expect.any(Number),
+          decideTurn: expect.any(Number),
+          releaseClaim: expect.any(Number),
+        },
+        modelCalls: {
+          "world-server-npc": { calls: 1, ms: expect.any(Number) },
+        },
+        worldLocks: {
+          write: {
+            calls: 1,
+            waitMs: expect.any(Number),
+            holdMs: expect.any(Number),
+          },
+        },
+        responseIds: [expect.any(String)],
+        submissions: [
+          expect.objectContaining({
+            requestId: expect.any(String),
+            command: "end-turn",
+          }),
+        ],
+      });
+      expect(trace.waitMs).toBe(
+        Date.parse(trace.startedAt) - Date.parse(trace.scheduledAt),
+      );
+      expect(trace.waitMs > 30_000).toBe(waited === "90 seconds");
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          event: "npc-worker-scan",
+          batchId: trace.batchId,
+        }),
+      );
+      expect(
+        Math.abs(
+          trace.executionMs -
+            Object.values<number>(trace.phasesMs).reduce((a, b) => a + b, 0),
+        ),
+      ).toBeLessThanOrEqual(Object.keys(trace.phasesMs).length);
+    } finally {
+      info.mockRestore();
+    }
   },
 );
 

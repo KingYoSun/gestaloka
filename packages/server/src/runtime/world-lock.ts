@@ -1,4 +1,5 @@
 import pg from "pg";
+import { npcWorkerTiming } from "./npc-worker-timing.js";
 import { startWorldLockTrace, stopWorldLockTrace } from "./world-lock-trace.js";
 
 const stealthPools = new WeakMap<pg.Pool, pg.Pool>();
@@ -88,10 +89,12 @@ export async function worldLockConnection(
       if (traced) stopWorldLockTrace();
       stageMarks.delete(db);
       db.release();
-      if (waiting === undefined) return;
+      if (waiting === undefined || mode === undefined) return;
       const end = settled ?? performance.now();
       const waitMs = Math.round((acquired ?? end) - waiting);
       const holdMs = acquired === undefined ? null : Math.round(end - acquired);
+      const timing = npcWorkerTiming.getStore();
+      timing?.lock(mode, checkoutMs, waitMs, holdMs ?? 0);
       if (
         Math.max(
           checkoutMs,
@@ -102,6 +105,7 @@ export async function worldLockConnection(
         console.warn(
           JSON.stringify({
             event: "world-lock-timing",
+            npcClaimId: timing?.claimId,
             operation,
             mode,
             checkoutMs,

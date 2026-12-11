@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Driver } from "neo4j-driver";
 import type pg from "pg";
+import { npcWorkerTiming } from "./npc-worker-timing.js";
 
 type Wait = {
   source: string;
@@ -81,11 +82,13 @@ export function startWorldLockTrace(client: pg.PoolClient) {
     else Reflect.deleteProperty(client, "query");
   };
   const pid = "processID" in client ? client.processID : undefined;
+  const npcClaimId = npcWorkerTiming.getStore()?.claimId;
   trace.timer = setInterval(() => {
     const now = performance.now();
     console.warn(
       JSON.stringify({
         event: "world-lock-pending",
+        npcClaimId,
         operation: trace.operation,
         pid: typeof pid === "number" ? pid : undefined,
         heldMs: Math.round(now - started),
