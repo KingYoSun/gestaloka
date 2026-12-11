@@ -647,10 +647,13 @@ select {
   gap: 8px;
 }
 .session-place {
+  flex-wrap: wrap;
   margin-top: 8px;
 }
+/* 場所の名前を狭めないよう、現在地のボタンは名前の下の行に並べる。 */
 .session-place-actions {
   display: flex;
+  flex-basis: 100%;
   gap: 8px;
 }
 .play-overlay {
