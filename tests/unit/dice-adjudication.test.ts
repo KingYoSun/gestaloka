@@ -230,6 +230,60 @@ test("一括作成の確定値を該当する案だけに結合し、材料指�
   ).toThrow("確定済み");
 });
 
+test("材料なしは、申請に挙がる手持ちの品がすべて残ると決まった案だけで確定する", async () => {
+  const jar = randomUUID(),
+    ladle = randomUUID(),
+    stored = randomUUID();
+  const { messages: prepared } = await prepareDiceAdjudication(
+    "world-creation-dice",
+    messages(workMaterialPrompt, {
+      nodes: [
+        {
+          belongings: {
+            items: [
+              { id: jar, label: "空き瓶", count: 1 },
+              { id: ladle, label: "ひしゃく", count: 1 },
+            ],
+          },
+        },
+      ],
+      proposals: [
+        {
+          text: "空き瓶に染料を満たす",
+          declaredMaterials: [{ id: jar, count: 1 }],
+        },
+        { text: "ひしゃくで染料をすくい、空き瓶に満たす" },
+        {
+          text: "離れた棚の鉢に染料を満たす",
+          declaredMaterials: [{ id: stored, count: 1 }],
+        },
+        {
+          text: "ひしゃくで砂をすくう",
+          declaredMaterials: [{ id: ladle, count: 1 }],
+        },
+      ],
+    }),
+    "meta/muse-ember",
+    "hash",
+    vi.fn(),
+    async () => ({
+      material0: 0.87,
+      retain0x0: 0.72,
+      material1: 0.87,
+      retain1x0: 0.3,
+      retain1x1: 0.9,
+      material2: 0.87,
+      material3: 0.87,
+      retain3x0: 0.9,
+    }),
+  );
+  expect(prepared[0]?.content).toContain(workMaterialPrompt);
+  expect(JSON.parse(prepared[1]!.content).fieldJudgments).toEqual({
+    fixed: [{}, {}, {}, { requiredMaterials: [] }],
+    hints: [{}, { retainedItems: [ladle] }, {}, { retainedItems: [ladle] }],
+  });
+});
+
 test("探索は候補IDと系統を結合し、新地点から先へ通じる道はGMが記述する", async () => {
   const gate = randomUUID(),
     hill = randomUUID(),
