@@ -45,10 +45,9 @@ async function interleave(define: () => Promise<unknown>) {
 }
 
 test("複数の文を1つの取引で流す定義は、稼働中の取引と逆順にロックを取って行き詰まる", async () => {
-  expect(await interleave(() => pool.query(definition))).toEqual({
-    reading: undefined,
-    defining: "40P01",
-  });
+  const { reading, defining } = await interleave(() => pool.query(definition));
+  // どちらの取引が取り消されるかは、PostgreSQLが行き詰まりを調べる時機で変わる。
+  expect([reading, defining].filter(Boolean)).toEqual(["40P01"]);
 });
 
 test("起動時の定義はロック待ちを打ち切ってやり直し、稼働中の取引を先に通して確定する", async () => {

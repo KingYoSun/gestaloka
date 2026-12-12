@@ -72,6 +72,7 @@ type SavedResponse =
       retryAfter?: string;
     };
 
+const unsentCall = "response#>>'{rejection,type}'='unsent'";
 export class BudgetLedger {
   constructor(
     readonly pool: pg.Pool,
@@ -191,6 +192,12 @@ export class BudgetLedger {
       }>(
         "SELECT used_nano, limit_nano FROM llm_budget WHERE id = $1 FOR UPDATE",
         [this.budgetId],
+      );
+      // 送信できなかった要求は、数えた回数ごと取り消し、同じIDで送り直す。
+      await client.query(
+        `WITH unsent AS (DELETE FROM llm_call WHERE id=$1 AND budget_id=$2 AND ${unsentCall} RETURNING response_id)
+         UPDATE execution_budget SET llm_used=llm_used-1 WHERE id=(SELECT response_id FROM unsent)`,
+        [id, this.budgetId],
       );
       const prior = await client.query<{
         hash: string;
@@ -634,7 +641,7 @@ export class BudgetLedger {
   }
   async savedInput(id: string) {
     const result = await this.pool.query<{ hash: string; request: unknown }>(
-      "SELECT hash,request FROM llm_call WHERE id=$1 AND budget_id=$2",
+      `SELECT hash,request FROM llm_call WHERE id=$1 AND budget_id=$2 AND (${unsentCall}) IS NOT TRUE`,
       [id, this.budgetId],
     );
     return result.rows[0];
