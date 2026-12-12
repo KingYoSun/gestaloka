@@ -279,6 +279,9 @@ const server = setupServer(
     return json(player, 202);
   }),
   http.get("*/api/runs/:id", () => json(run)),
+  http.get("*/api/commerce-disclosure", () =>
+    HttpResponse.json({ disclosure: null }),
+  ),
   http.get("http://localhost/api/health", () =>
     HttpResponse.json({ service: "gestaloka", status: "ok" }),
   ),
@@ -479,6 +482,38 @@ test("運営が招待URLを設定したときだけヘッダーにDiscordのボ�
     "https://discord.gg/example",
   );
   vi.unstubAllEnvs();
+});
+
+test("特商法表記を公開しているときだけ、ログインの前後どちらでもリンクを出す", async () => {
+  const name = "特定商取引法に基づく表記";
+  const page = () =>
+    render(
+      <App
+        navigation={createAppRouter(
+          createMemoryHistory({ initialEntries: ["/"] }),
+        )}
+      />,
+    );
+  hasSession = false;
+  page();
+  await screen.findByRole("link", { name: "ログイン・利用登録へ" });
+  expect(screen.queryByRole("link", { name })).toBeNull();
+  server.use(
+    http.get("*/api/commerce-disclosure", () =>
+      HttpResponse.json({ disclosure: { seller: "見本 太郎" } }),
+    ),
+  );
+  for (hasSession of [false, true]) {
+    cleanup();
+    resetSession();
+    page();
+    expect(
+      (await screen.findByRole("link", { name })).getAttribute("href"),
+    ).toBe("/auth/commerce");
+    await screen.findByRole("link", {
+      name: hasSession ? "ログアウト" : "ログイン・利用登録へ",
+    });
+  }
 });
 
 test("同意を保留中もログインした人物の通知をWebで読める", async () => {

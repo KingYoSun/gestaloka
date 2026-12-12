@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { z } from "zod";
 import {
+  CommerceDisclosure,
   defaultDice,
   Operation,
   type NonCombatAreas,
@@ -14,6 +15,13 @@ export type Values = Record<string, unknown>;
 export const object = (v: unknown): Values =>
   v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Values) : {};
 export const labels: Record<string, string> = {
+  ...Object.fromEntries(
+    Object.entries(CommerceDisclosure.shape).map(([name, field]) => [
+      name,
+      field.description!,
+    ]),
+  ),
+  disclosed: "特商法表記を公開する",
   reportId: "報告ID",
   handled: "対応済み",
   issueNumber: "GitHub Issue番号",
@@ -643,6 +651,16 @@ export function Fields({
           "playerSettings",
           "description",
           "settings",
+          "address",
+          "plan",
+          "additionalCosts",
+          "paymentMethods",
+          "paymentTiming",
+          "serviceStart",
+          "requirements",
+          "cancellation",
+          "refunds",
+          "offerPeriod",
         ].includes(name) ? (
         <Textarea
           id={id}

@@ -274,6 +274,23 @@ Webhookへは異常／回復、指標名・値・閾値、設定版、現実の�
 
 条文と適用開始日は `packages/server/src/http/legal.ts` で管理する。版番号には適用開始日と、運営者名・窓口を含む両文書の本文から算出したハッシュが入る。改定時は条文と適用開始日を更新する。PostgreSQLの `app_legal_edition` に版ごとの本文を、`app_legal_consent` にアカウントごとの版と同意日時を保存する。再同意しても以前の記録を保持する。
 
+## 特商法表記と販売条件
+
+有料プランを売る運営者は、自分の名義と販売条件を管理画面の「運用管理」→「特商法表記・販売条件」で設定する。設定はデプロイごとにPostgreSQLの `commerce_disclosure` へ1件だけ保存し、バックアップに含まれる。初期状態は未設定・非公開で、無料で運営する環境では何も設定しなくてよい（[ADR-197](adr/ADR-197-commerce-disclosure.md)）。
+
+1. 「現在の表記と公開状態」を取得し、「この設定を入力に使う」で入力欄を開く。
+2. 「表記の内容を保存」で全項目を入力する。足りない項目があると保存できない。保存しても公開状態は変わらないので、非公開のまま準備できる。
+3. 「表記の公開をON・OFF」で公開する。
+
+公開すると、ログインなしで読める `/auth/commerce` が表示され、ログイン前の画面を含むWeb画面の下部にリンクが出る。`GET /api/commerce-disclosure` も同じ内容を返す。OFFにするとリンクが消え、`/auth/commerce` は404になり、APIは `disclosure: null` を返す。内容は残り、再びONにすると同じURLで公開できる。公開中に内容を保存すると、すぐに反映する。開いている画面のリンクは、次に開いたときに切り替わる。
+
+- 所在地と電話番号は、値を設定しなければ「ご請求があれば遅滞なくメールで開示します」と、請求先のメールを表示する。公開しない値を保存する欄はない。請求を受けたときに備えて、運営者が別に控えておく。
+- 募集期限・販売数量は、値を設定しなければ表示しない。
+- 月額料金・無料参加時の初回SP・有料会員の1日あたりSPは数値で入力する。課金周期は1か月、更新は自動と表示する。SPの更新時刻は、公開中の世界の `dailySpResetTime` から表示する。
+- 表記を公開しても課金は始まらない。月額課金は [#1172](https://github.com/KingYoSun/gestaloka/issues/1172) で扱う。
+
+MCPや `POST /api/operations` では `commerceDisclosure.read`・`commerceDisclosure.put`・`commerceDisclosure.publish` を使う。`configuration` の設定例（架空の値）は、所在地と電話番号を請求時に開示する[個人運営](../examples/commerce-disclosure/individual.json)と、すべて公開する[法人運営](../examples/commerce-disclosure/corporate.json)にある。表示する内容が自分の販売に合っているかは、運営者が法令と決済事業者の案内で確かめる。
+
 ### 外部Bot担当の用件を引き継ぐ
 
 担当をサーバーに切り替える前に `npcs.tasks.put` の `command.action=restore` を使える。目的と完了条件に加え、`wait.kind` と `wait.id` で来訪（`visit`）、返信（`reply`）、未決の受領申請（`receipt`）、本人の先行用件（`task`）を指定する。来訪・返信のIDは `counterpartId` に一致させる。受領は申請IDと受領相手、先行用件は用件IDを照合する。[NPCの起床と再開条件](npc-operation-flow.md)を参照。

@@ -41,5 +41,7 @@ a { color: var(--navy); }
 .legal-scroll { max-height: min(42vh, 25rem); overflow-y: auto; scrollbar-gutter: stable; padding: 0 1.25rem; border: 1px solid #a99b87; border-radius: 8px; background: var(--paper); }
 .legal-scroll:focus-visible, input:focus-visible { outline: 3px solid var(--navy); outline-offset: 2px; }
 .legal-scroll h3 { font-size: 1rem; }
+.commerce dt { margin-top: 1rem; font-weight: 700; }
+.commerce dd { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
 .legal-form { flex-direction: column; align-items: flex-start; }
 @media (max-width: 640px) { main { margin: 24px auto; padding: 16px; } }`;

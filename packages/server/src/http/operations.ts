@@ -161,7 +161,12 @@ export class Operations {
       turn_calls bigint NOT NULL DEFAULT 8 CHECK(turn_calls>0),
       receipt_timeout_seconds bigint NOT NULL DEFAULT 600 CHECK(receipt_timeout_seconds>0),
       version integer NOT NULL DEFAULT 1,updated_by uuid,updated_at timestamptz NOT NULL DEFAULT now());
-      INSERT INTO session_play_policy(singleton) VALUES(true) ON CONFLICT DO NOTHING;`,
+      INSERT INTO session_play_policy(singleton) VALUES(true) ON CONFLICT DO NOTHING;
+      CREATE TABLE IF NOT EXISTS commerce_disclosure (
+      singleton boolean PRIMARY KEY CHECK(singleton),configuration jsonb,
+      disclosed boolean NOT NULL DEFAULT false CHECK(NOT disclosed OR configuration IS NOT NULL),
+      version integer NOT NULL DEFAULT 1,updated_by uuid,updated_at timestamptz NOT NULL DEFAULT now());
+      INSERT INTO commerce_disclosure(singleton) VALUES(true) ON CONFLICT DO NOTHING;`,
     );
     await defineSchema(
       this.pool,
@@ -1412,6 +1417,43 @@ export class Operations {
             "現在のAPIキー設定版を読み直してください",
           );
         return saved;
+      }
+      case "commerceDisclosure.read":
+      case "commerceDisclosure.put":
+      case "commerceDisclosure.publish": {
+        const current = (
+          await db.query("SELECT * FROM commerce_disclosure WHERE singleton")
+        ).rows[0];
+        let row = current;
+        if ("expectedVersion" in input) {
+          if (current.version !== input.expectedVersion)
+            throw new AccessError(
+              409,
+              "SETTINGS_CHANGED",
+              "現在の特商法表記の設定版を読み直してください",
+            );
+          const next = { ...current, ...input };
+          if (next.disclosed && !next.configuration)
+            throw new AccessError(
+              409,
+              "DISCLOSURE_NOT_READY",
+              "表記の内容が未設定です。先に「表記の内容を保存」で全項目を設定してください",
+            );
+          row = (
+            await db.query(
+              "UPDATE commerce_disclosure SET configuration=$1,disclosed=$2,version=version+1,updated_by=$3,updated_at=now() WHERE singleton RETURNING *",
+              [next.configuration, next.disclosed, actor],
+            )
+          ).rows[0];
+        }
+        return {
+          // 未設定のうちは項目を返さず、管理画面が空の入力欄から始められるようにする。
+          ...(row.configuration ? { configuration: row.configuration } : {}),
+          disclosed: row.disclosed,
+          version: row.version,
+          updatedBy: row.updated_by,
+          updatedAt: row.updated_at.toISOString(),
+        };
       }
       case "playPolicy.read":
       case "playPolicy.put":

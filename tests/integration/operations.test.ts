@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { afterAll, afterEach, beforeEach, expect, test } from "vitest";
 import { connectDatabases } from "@gestaloka/server";
@@ -9,7 +10,7 @@ import {
   legalVersion,
   recordLegalConsent,
 } from "@gestaloka/server/legal";
-import type { Operation } from "@gestaloka/contracts";
+import { CommerceDisclosure, type Operation } from "@gestaloka/contracts";
 import type { z } from "zod";
 import { createApp } from "../../apps/api/src/app.js";
 
@@ -863,4 +864,98 @@ test("手番の初期設定は8回・600秒で、管理者だけが版を確認�
     receiptTimeoutSeconds: 300,
     version: 2,
   });
+});
+
+test("特商法表記は公開中だけログインなしで読め、切り替えても内容を保つ", async () => {
+  const admin = await founder(),
+    user = await join(admin.id);
+  await db.postgres.query(
+    "CREATE TABLE world_construction(published boolean,daily_sp_reset time); INSERT INTO world_construction VALUES(true,'09:00'),(false,'12:00')",
+  );
+  const [individual, corporate] = await Promise.all(
+    ["individual", "corporate"].map(async (name) =>
+      CommerceDisclosure.parse(
+        JSON.parse(
+          await readFile(`examples/commerce-disclosure/${name}.json`, "utf8"),
+        ),
+      ),
+    ),
+  );
+  const page = () => app.inject({ url: "/auth/commerce" });
+  const published = async () =>
+    (await app.inject({ url: "/api/commerce-disclosure" })).json().disclosure;
+  const read = () =>
+    run(admin.id, { operation: "commerceDisclosure.read" }) as Promise<{
+      version: number;
+    }>;
+  const put = async (configuration: typeof individual) =>
+    run(admin.id, {
+      operation: "commerceDisclosure.put",
+      configuration: configuration!,
+      expectedVersion: (await read()).version,
+      reason: "表記を準備",
+    });
+  const publish = async (disclosed: boolean, actor = admin.id) =>
+    run(actor, {
+      operation: "commerceDisclosure.publish",
+      disclosed,
+      expectedVersion: (await read()).version,
+      reason: "公開を切り替え",
+    });
+
+  expect(await read()).toMatchObject({ disclosed: false, version: 1 });
+  expect((await page()).statusCode).toBe(404);
+  await expect(publish(true)).rejects.toMatchObject({
+    code: "DISCLOSURE_NOT_READY",
+  });
+  await put(individual);
+  expect((await page()).statusCode).toBe(404);
+  expect((await page()).body).not.toContain(individual!.seller);
+  expect(await published()).toBeNull();
+  await expect(publish(true, user.id)).rejects.toMatchObject({
+    code: "ADMIN_REQUIRED",
+  });
+
+  await publish(true);
+  const shown = await page();
+  expect(shown.statusCode).toBe(200);
+  for (const text of [
+    individual!.seller,
+    individual!.email,
+    "2,000円",
+    "毎日09:00（日本時間）",
+  ])
+    expect(shown.body).toContain(text);
+  expect(shown.body.match(/ご請求があれば遅滞なくメールで開示/g)).toHaveLength(
+    2,
+  );
+  expect(shown.body).not.toContain("募集期限");
+  expect(await published()).toEqual(individual);
+
+  await publish(false);
+  expect((await page()).statusCode).toBe(404);
+  expect(await published()).toBeNull();
+  await ops.setup();
+  await publish(true);
+  expect(await published()).toEqual(individual);
+
+  await put(corporate);
+  const company = (await page()).body;
+  for (const text of [
+    corporate!.seller,
+    corporate!.address!,
+    corporate!.phone!,
+    corporate!.offerPeriod!,
+    "980円",
+  ])
+    expect(company).toContain(text);
+  expect(company).not.toContain("ご請求があれば");
+  await expect(
+    run(admin.id, {
+      operation: "commerceDisclosure.publish",
+      disclosed: false,
+      expectedVersion: 1,
+      reason: "古い版",
+    }),
+  ).rejects.toMatchObject({ code: "SETTINGS_CHANGED" });
 });

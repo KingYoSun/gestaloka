@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import type { CommerceDisclosure } from "@gestaloka/contracts";
 import type pg from "pg";
+import type { z } from "zod";
 import { AccessError } from "./access-error.js";
 
 export const legalEdition = "2026-11-30";
@@ -83,6 +85,24 @@ export const legalVersion =
     .slice(0, 16);
 
 type Database = Pick<pg.Pool, "query">;
+/** 公開中の特商法表記。非公開のときは内容を返さない。 */
+export async function publishedDisclosure(db: Database) {
+  return (
+    (
+      await db.query<{ configuration: z.infer<typeof CommerceDisclosure> }>(
+        "SELECT configuration FROM commerce_disclosure WHERE disclosed",
+      )
+    ).rows[0]?.configuration ?? null
+  );
+}
+/** 公開中の世界で、その日のSPに切り替わる日本時間の時刻。 */
+export async function spResetTimes(db: Database) {
+  return (
+    await db.query<{ time: string }>(
+      "SELECT DISTINCT left(daily_sp_reset::text,5) AS time FROM world_construction WHERE published ORDER BY time",
+    )
+  ).rows.map((row) => row.time);
+}
 export async function hasLegalConsent(db: Database, userId: string) {
   return (
     legalConfigured &&

@@ -1,6 +1,8 @@
 import { test, expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import sharp from "sharp";
+import { CommerceDisclosure } from "@gestaloka/contracts";
 import { WorldAccess } from "@gestaloka/server/access";
 import { fixtureRuntime } from "../support/provider.js";
 import { fixtureAuth } from "../support/auth.js";
@@ -309,6 +311,87 @@ test("管理者が画面でNPC昇格を許可し、報告の3つの上限を変�
     path: "artifacts/screenshots/report-policy-updated.png",
     fullPage: true,
   });
+});
+
+test("運営者が非公開のまま特商法表記を入力し、公開の切替でログアウト中の表示とリンクが変わる", async ({
+  page,
+  context,
+}) => {
+  const sample = CommerceDisclosure.parse(
+    JSON.parse(
+      await readFile("examples/commerce-disclosure/individual.json", "utf8"),
+    ),
+  );
+  const run = async () => {
+    await page
+      .getByLabel("操作の理由", { exact: true })
+      .fill("特商法表記を設定");
+    await page
+      .getByRole("button", { name: "内容を確認する", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "この内容で実行する", exact: true })
+      .click();
+    await expect(page.getByText("受付済み", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "別の操作を始める" }).click();
+  };
+  const publish = async (disclosed: boolean) => {
+    await page.goto("http://127.0.0.1:4174/operations/commerce");
+    await page.getByRole("button", { name: "この設定を入力に使う" }).click();
+    await page
+      .getByLabel("操作を選択")
+      .selectOption("commerceDisclosure.publish");
+    await page
+      .getByLabel("特商法表記を公開する", { exact: true })
+      .setChecked(disclosed);
+    await run();
+  };
+  const name = "特定商取引法に基づく表記";
+  const guest = async () => {
+    await context.clearCookies();
+    await page.goto("http://127.0.0.1:4173/");
+    await expect(
+      page.getByRole("link", { name: "ログイン・利用登録へ" }),
+    ).toBeVisible();
+  };
+  const signIn = () =>
+    context.addCookies([
+      { name: "test_ory", value: admin, url: "http://127.0.0.1" },
+    ]);
+
+  await page.goto("http://127.0.0.1:4174/operations/commerce");
+  await page.getByRole("button", { name: "この設定を入力に使う" }).click();
+  for (const [key, field] of Object.entries(CommerceDisclosure.shape)) {
+    const value = sample[key as keyof typeof sample];
+    if (value !== null)
+      await page
+        .getByLabel(field.description!, { exact: true })
+        .fill(String(value));
+  }
+  await page.screenshot({
+    path: "artifacts/screenshots/commerce-disclosure-form.png",
+    fullPage: true,
+  });
+  await run();
+  await guest();
+  await expect(page.getByRole("link", { name })).toHaveCount(0);
+  expect((await page.goto("/auth/commerce"))!.status()).toBe(404);
+
+  await signIn();
+  await publish(true);
+  await guest();
+  await page.getByRole("link", { name }).click();
+  await expect(page.getByRole("heading", { name })).toBeVisible();
+  await expect(page.getByText(sample.seller).first()).toBeVisible();
+  await page.screenshot({
+    path: "artifacts/screenshots/commerce-disclosure-page.png",
+    fullPage: true,
+  });
+
+  await signIn();
+  await publish(false);
+  await guest();
+  await expect(page.getByRole("link", { name })).toHaveCount(0);
 });
 
 test("招待・追加管理者・BANを画面から操作し、権限変更で管理情報を破棄する", async ({

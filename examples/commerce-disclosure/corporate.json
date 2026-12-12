@@ -1,0 +1,20 @@
+{
+  "serviceName": "見本の港町",
+  "seller": "株式会社見本ゲームズ",
+  "manager": "見本 花子",
+  "email": "contact@example.net",
+  "address": "東京都見本区見本町1-2-3 見本ビル4階",
+  "phone": "03-0000-0000（平日10時から17時）",
+  "plan": "テキストMMORPGの利用権です。無料参加では初回のみ、有料会員は毎日SPを利用できます。",
+  "monthlyPriceYen": 980,
+  "freeInitialSp": 30,
+  "paidDailySp": 80,
+  "additionalCosts": "インターネットの通信料。",
+  "paymentMethods": "クレジットカード",
+  "paymentTiming": "初回は申込みの確定時、2回目以降は毎月の更新日に決済します。",
+  "serviceStart": "決済の確認後、すぐに利用できます。加入当日も1日分のSPを利用できます。",
+  "requirements": "利用登録を済ませた方。最新版の主要なブラウザーが必要です。",
+  "cancellation": "アカウント設定からいつでも手続きでき、支払い済みの期間の終わりに契約が終了します。",
+  "refunds": "日割りの返金はしません。当社の原因による二重請求やサービスの未提供は、問い合わせメールで受け付けて返金します。",
+  "offerPeriod": "2027年3月31日までの申込みに限ります。"
+}
