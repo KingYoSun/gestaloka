@@ -17,6 +17,12 @@ export const StateText = {
 };
 export const stateUntil = (at: number, minutes: number) =>
   at + gmStateMinutes(minutes) * 60000;
+// GMは使い切りをnullで明示する。保存時は従来どおり呼称だけを残す。
+export const GmItemUse = ItemUse.extend({
+  leaves: ItemUse.shape.leaves.unwrap().nullable(),
+}).transform<ItemUse>(({ leaves, ...use }) =>
+  leaves === null ? use : { ...use, leaves },
+);
 export const GmOp = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("end"),
@@ -44,8 +50,8 @@ export const GmOp = z.discriminatedUnion("op", [
     count: z.number().int().nonnegative().safe().optional(),
     limitSlots: z.number().int().positive().safe().optional(),
     summons: z.string().trim().min(1).optional(),
-    // 新しく作る物品を消費したときの効果。
-    use: ItemUse.optional(),
+    // 残る品の判断が抜けた効果は保存せず、初回消費で判定する。
+    use: GmItemUse.or(ItemUse.transform(() => undefined)).optional(),
   }),
 ]);
 export type GmOp = z.infer<typeof GmOp>;

@@ -346,6 +346,7 @@ import {
   type StatusReview,
 } from "./status-changes.js";
 import {
+  GmItemUse,
   GmOp,
   StateText,
   aidPrompt,
@@ -2628,16 +2629,16 @@ const placeStatePrompt =
 const deathStatePrompt =
   "人物の死亡や、人物として動くこと・話すことが戻らない機能の停止は状態に含めない。死亡はfatalでだけ表す。";
 const itemUseFields =
-  "satisfiesには、その物品を消費して満たされる欲求のidをneedsから選んで返す。満たすものがなければ空配列。restoreには、satisfiesの欲求ごとに、消費した本人のカウンタを戻す手番数を{欲求のid:手番数}で返す。手番数は1以上、needsのturns（その欲求のカウンタの最大値）以下で、物品の量と質に見合う数にする。ひと口や軽食は最大値の一部、十分な一食分は最大値に近い数にする。本人が身に取り込む・身に受ける物品には、その物品の質と量に見合う一時的な変化を、buff:{text,turns}で必ず加える。textは消費した後の本人の状態を、後から本人だけを調べた人が読める一文で書き、何がしやすくなるか・しにくくなるかが分かるようにする。turnsはその状態が続く本人の手番数で、1以上の整数。buffを省くのは、消費しても本人に作用しない物だけ。中身だけを消費し、入れ物などが手元に残る物品では、消費した後に手元に残る物の呼称をleavesに返す。中身がまだ残るなら残りの量が分かる呼称に、尽きるなら空であることが分かる呼称にする。消費すると全部が無くなる物品ではleavesを省く。骨・殻・皮・芯のような食べた後の残りかすは、手元に残る物に含めない。物品の呼称と説明から読み取れる範囲で決める。";
+  "satisfiesには、その物品を消費して満たされる欲求のidをneedsから選んで返す。満たすものがなければ空配列。restoreには、satisfiesの欲求ごとに、消費した本人のカウンタを戻す手番数を{欲求のid:手番数}で返す。手番数は1以上、needsのturns（その欲求のカウンタの最大値）以下で、物品の量と質に見合う数にする。ひと口や軽食は最大値の一部、十分な一食分は最大値に近い数にする。本人が身に取り込む・身に受ける物品には、その物品の質と量に見合う一時的な変化を、buff:{text,turns}で必ず加える。textは消費した後の本人の状態を、後から本人だけを調べた人が読める一文で書き、何がしやすくなるか・しにくくなるかが分かるようにする。turnsはその状態が続く本人の手番数で、1以上の整数。buffを省くのは、消費しても本人に作用しない物だけ。中身だけを消費し、入れ物などが手元に残る物品では、消費した後に手元に残る物の呼称をleavesに返す。中身がまだ残るなら残りの量が分かる呼称に、尽きるなら空であることが分かる呼称にする。leavesは必須。消費すると全部が無くなる物品ではnullを返す。骨・殻・皮・芯のような食べた後の残りかすは、手元に残る物に含めない。物品の呼称と説明から読み取れる範囲で決める。";
 const itemUsePrompt =
-  "物品を本人が消費（食べる・飲む・使い切る）したときの効果を決めるGMです。JSON {satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns},leaves:残る物の呼称} を返す。" +
+  "物品を本人が消費（食べる・飲む・使い切る）したときの効果を決めるGMです。JSON {satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns},leaves:残る物の呼称またはnull} を返す。" +
   itemUseFields +
   "道具や素材など、消費しても本人に作用しない物は、satisfiesを空配列にしてbuffを省く。" +
   "呼称と説明から中身が入っていると読めない入れ物と、中身がもう残っていない入れ物は、satisfiesを空配列にしてbuffを省き、leavesに今の呼称をそのまま返す。" +
   "itemのplaceがtrueなら、textの行為で、その場所に備わるものをその場で身に取り込んだときの効果を決める。備わらないものを取り込む行為なら、satisfiesを空配列にしてbuffを省く。場所に備わるものとは、" +
   placeSupply;
 const supplyPrompt =
-  "fromPlaceがtrueの案に限り、新しい物品が、現在地に備わるものを本人がふつうに持てる分だけ取り分けたものなら、確定した記録の反映として、必ずダイス設定の代わりに{apply:true,ops:[],requiredMaterials:[]}だけを返し、新しい物品を消費したときの効果の操作だけをopsに加える。新しい物品が手持ちの品を含むとき（取り分けた物を入れた容器など）は、その品を材料の指示に従ってrequiredMaterialsに返し、leavesは付けない。申請文にある、ほかの人から受け取る代金や取り分けた後の受け渡しの予定は判定に含めない。本人が代価を払って得るときはダイスで判定する。fromPlaceのない作成の案はダイスで判定する。道具・武器・家具のように一つずつ数える品は、説明にあってもダイスで判定する。取ること自体に危険・技能・加工・探索を伴うときもダイスで判定する。現在地に備わるものとは、" +
+  "fromPlaceがtrueの案に限り、新しい物品が、現在地に備わるものを本人がふつうに持てる分だけ取り分けたものなら、確定した記録の反映として、必ずダイス設定の代わりに{apply:true,ops:[],requiredMaterials:[]}だけを返し、新しい物品を消費したときの効果の操作だけをopsに加える。新しい物品が手持ちの品を含むとき（取り分けた物を入れた容器など）は、その品を材料の指示に従ってrequiredMaterialsに返し、その材料のrequiredMaterials[].leavesは省く。申請文にある、ほかの人から受け取る代金や取り分けた後の受け渡しの予定は判定に含めない。本人が代価を払って得るときはダイスで判定する。fromPlaceのない作成の案はダイスで判定する。道具・武器・家具のように一つずつ数える品は、説明にあってもダイスで判定する。取ること自体に危険・技能・加工・探索を伴うときもダイスで判定する。現在地に備わるものとは、" +
   placeSupply;
 const releaseRule =
   "その状態が解除される条件を、状態を負った本人が読んで次の行動を選べる一文で必ず書く。何が起きると終わるかを書き、時間の経過で終わる状態はそのことを書く。";
@@ -15169,7 +15170,7 @@ ${input.text}`
                           : individualsPrompt + fumblePrompt(policy.fumble)) +
                         (needs.length &&
                         selectedMaterial.some((p) => p.itemGeneration)
-                          ? "itemGenerationがtrueの案で新しく作る物品が、本人が消費（食べる・飲む・使い切る）する物なら、opsに{op:'revise',id:物品ノードのID,use:{satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns},leaves:残る物の呼称}}を加え、消費したときの効果を返す。" +
+                          ? "itemGenerationがtrueの案で新しく作る物品が、本人が消費（食べる・飲む・使い切る）する物なら、opsに{op:'revise',id:物品ノードのID,use:{satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns},leaves:残る物の呼称またはnull}}を加え、消費したときの効果を返す。requiredMaterials[].leavesは今回の作成直後に材料から残る物、use.leavesは完成品を後で消費したときに残る物を表す。入れ物に中身を詰めるとき、作成時には入れ物を完成品に組み込み、飲み切るなどして中身だけを使った後の入れ物をuse.leavesに返す。" +
                             itemUseFields +
                             "道具や素材など、消費しても本人に作用しない物は返さない。"
                           : "") +
@@ -15722,7 +15723,7 @@ ${input.text}`
       ...(place && { place }),
     };
     const parse = (raw: string) => {
-      const use = ItemUse.parse(parseOutput(raw));
+      const use = GmItemUse.parse(parseOutput(raw));
       return {
         ...use,
         satisfies: use.satisfies.filter((need) =>
