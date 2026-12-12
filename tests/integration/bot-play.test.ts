@@ -30074,7 +30074,7 @@ test.each(["確定", "失敗"])(
         finish,
         { command: "leave" },
         { command: "say", text: "判定中の発言" },
-        { command: "search", query: { kind: "self" } },
+        { command: "search", query: { kind: "surroundings" } },
         update,
       ]) {
         await expect(submit(input)).rejects.toMatchObject({
@@ -30106,6 +30106,208 @@ test.each(["確定", "失敗"])(
       session: null,
       action: { command: "finish" },
     });
+  },
+);
+
+test.each(["確定", "失敗"])(
+  "判定中でも所持品・残りSP・未決申請の確定済みの情報を読め、判定の%s後は確定した内容になる（#1291）",
+  async (decision) => {
+    const f = await fixture(),
+      other = await fixture(1),
+      app = await createApp(access, auth.identity, undefined, auth.operations),
+      cli = await playerCli(app),
+      profile = join(cli.directory, "judging.json"),
+      db = isolated.databases.postgres;
+    const run = (...args: string[]) => cli.run(profile, ...args, "--full-ids");
+    const labels = (found: { material: unknown }) =>
+      (
+        found.material as { belongings: { items: { label: string }[] } }
+      ).belongings.items.map(({ label }) => label);
+    let enter!: () => void, resume!: () => void;
+    const entered = new Promise<void>((resolve) => (enter = resolve));
+    const paused = new Promise<void>((resolve) => (resume = resolve));
+    const running: Promise<unknown>[] = [];
+    try {
+      const connected = await run(
+        "connect",
+        "--server",
+        cli.base,
+        "--world",
+        f.world,
+      );
+      await cli.approve(
+        f.people[0]!.cookie,
+        connected.userCode,
+        `actor:${f.actors[0]}`,
+      );
+      await f.apply([
+        { type: "create", label: "古い鍵", holder: f.actors[0], basis: "検証" },
+      ]);
+      const memo = await run(
+        "memo",
+        "--text",
+        "明日の待ち合わせ",
+        "--participants",
+        f.actors[1]!,
+        "--deferred-until",
+        new Date(Date.now() + 86400000).toISOString(),
+      );
+      const { applicationId } = memo.result;
+      f.calls.mockClear();
+      f.calls.mockImplementationOnce(async (id, role) => {
+        expect(role).toBe("world-creation-dice");
+        enter();
+        await paused;
+        if (decision === "失敗") throw new Error("判定サービスのエラー");
+        return answer(id, sure);
+      });
+      const update = {
+        requestId: randomUUID(),
+        command: "update",
+        text: "木箱を作る",
+        operations: [
+          {
+            type: "create",
+            label: "木箱",
+            holder: f.actors[0],
+            basis: "板を組む",
+          },
+        ],
+        dependencies: [],
+      };
+      const adjudicated = f.send(0, update);
+      running.push(adjudicated.catch(() => undefined));
+      await Promise.race([
+        entered,
+        adjudicated.then(() => {
+          throw new Error("作成の判定が呼ばれませんでした");
+        }),
+      ]);
+      // 失敗した判定は再送でやり直されるので、二重適用の確認は確定する場合だけ行う。
+      const again = decision === "確定" ? f.send(0, update) : undefined;
+      if (again) running.push(again.catch(() => undefined));
+
+      const state = async () =>
+        (
+          await db.query(
+            `SELECT (SELECT jsonb_agg(s.data ORDER BY s.id) FROM bot_session s WHERE s.world_id=$1) AS sessions,
+               (SELECT jsonb_agg(to_jsonb(a)-'expires_at') FROM bot_adjudication a WHERE a.world_id=$1) AS adjudications,
+               (SELECT to_jsonb(r) FROM bot_request r WHERE r.id=$2) AS request,
+               (SELECT jsonb_agg(p ORDER BY p.id) FROM play_application p WHERE p.world_id=$1) AS applications,
+               (SELECT jsonb_agg(n ORDER BY n.id) FROM player_notice n WHERE n.world_id=$1) AS notices`,
+            [f.world, update.requestId],
+          )
+        ).rows[0];
+      // 判定の途中で記帳したSPは、受付と申請のどちらの行にあっても残量から引かない。
+      const { resetsAt } = await access.botPlay.dailySp(f.world, f.actors[0]!);
+      const hold = (amount: number, user: string | null) =>
+        Promise.all(
+          [
+            "UPDATE bot_adjudication SET sp_user=$2,sp_reset=$3,sp_amount=$4 WHERE request_id=$1",
+            "UPDATE bot_request SET sp_user=$2,sp_reset=$3,sp_amount=$4 WHERE id=$1",
+          ].map((sql) =>
+            db.query(sql, [update.requestId, user, user && resetsAt, amount]),
+          ),
+        );
+      await hold(2, f.people[0]!.id);
+      expect(
+        (await access.botPlay.dailySp(f.world, f.actors[0]!)).remaining,
+      ).toBe(98);
+      const before = await state();
+      const judging = {
+        requestId: update.requestId,
+        message: expect.stringContaining("判定中"),
+      };
+      const expire = vi.spyOn(access.botPlay, "expire");
+      const self = await run("search", "--kind", "self");
+      expect(self.result).toMatchObject({ judging });
+      expect(labels(self.result)).toEqual(["古い鍵"]);
+      const status = await run("status");
+      expect(status).toMatchObject({ judging, dailySp: { remaining: 100 } });
+      expect((await run("applications")).result).toMatchObject({
+        judging,
+        applications: [{ id: applicationId }],
+      });
+      expect(await state()).toEqual(before);
+      expect(expire).not.toHaveBeenCalled();
+      // 照会の後も、recover の既定の対象は元の操作のままにする。
+      expect(JSON.parse(await readFile(profile, "utf8")).lastRequestId).toBe(
+        memo.requestId,
+      );
+      expect(await run("say", "--text", "判定中の発言")).toMatchObject({
+        code: "REQUEST_IN_PROGRESS",
+      });
+
+      // ほかの人物と別の世界には、判定中の表示も本人の情報も出さない。
+      const neighbor = await f.send(1, {
+        command: "search",
+        query: { kind: "self" },
+      });
+      expect(neighbor).not.toHaveProperty("judging");
+      expect(labels(neighbor as { material: unknown })).toEqual([]);
+      expect(await f.status(1)).not.toHaveProperty("judging");
+      expect(await other.status(0)).not.toHaveProperty("judging");
+      for (const [person, world] of [
+        [f.people[1]!, f.world],
+        [f.people[0]!, other.world],
+      ] as const)
+        await expect(
+          access.botCommand(
+            person.id,
+            world,
+            PlayCommand.parse({
+              requestId: randomUUID(),
+              command: "applications",
+            }),
+            world === f.world ? f.actors[0] : other.actors[0],
+          ),
+        ).rejects.toBeInstanceOf(AccessError);
+
+      await hold(1, null);
+      // 照会の読み取り中に判定が終わったら、古い内容を確定後の内容として返さない。
+      const validate = WorldContext.prototype.validate;
+      vi.spyOn(WorldContext.prototype, "validate").mockImplementationOnce(
+        async function (this: WorldContext) {
+          await validate.call(this);
+          resume();
+          await adjudicated.catch(() => undefined);
+        },
+      );
+      const overlapped = await f.send(0, {
+        command: "search",
+        query: { kind: "self" },
+      });
+      const items = decision === "確定" ? ["古い鍵", "木箱"] : ["古い鍵"];
+      expect(overlapped).not.toHaveProperty("judging");
+      expect(labels(overlapped as { material: unknown }).sort()).toEqual(
+        items.sort(),
+      );
+
+      if (decision === "確定") {
+        const result = await adjudicated;
+        expect(result).toMatchObject({ outcome: { success: true } });
+        expect(await again).toMatchObject({
+          commitId: result.commitId,
+          outcome: result.outcome,
+        });
+        expect(f.calls).toHaveBeenCalledTimes(1);
+      } else await expect(adjudicated).rejects.toThrow("判定サービスのエラー");
+      await Promise.all(running);
+      const after = await run("search", "--kind", "self");
+      expect(after.result).not.toHaveProperty("judging");
+      expect(labels(after.result).sort()).toEqual(items.sort());
+      const settled = await run("status");
+      expect(settled).not.toHaveProperty("judging");
+      expect(settled.dailySp.remaining).toBe(decision === "確定" ? 99 : 100);
+      const listed = await run("applications");
+      expect(listed.result).not.toHaveProperty("judging");
+      expect(listed.result.applications).toMatchObject([{ id: applicationId }]);
+    } finally {
+      resume();
+      await Promise.all(running);
+      await cli.close();
+      await app.close();
+    }
   },
 );
 

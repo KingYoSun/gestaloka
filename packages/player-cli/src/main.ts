@@ -618,7 +618,15 @@ async function submit(
       : {}),
   };
   await save(join(journal, `${id}.json`), saved);
-  await save(profilePath, { ...profile, lastRequestId: id });
+  // 判定中に並行して使う照会で、recover の既定の対象を元の操作から変えない。
+  if (
+    body.command !== "applications" &&
+    !(
+      body.command === "search" &&
+      (body.query as { kind?: string }).kind === "self"
+    )
+  )
+    await save(profilePath, { ...profile, lastRequestId: id });
   return send(profile, saved);
 }
 async function run() {

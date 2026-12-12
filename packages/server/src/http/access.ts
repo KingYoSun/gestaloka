@@ -764,7 +764,9 @@ export class WorldAccess {
       subject,
       connectionId ?? `human:${subject}`,
     );
-    await this.botPlay.expire(id, grant.actor_id!);
+    // 判定中の照会から手番や判定を動かさない。期限処理はworkerが続ける。
+    if (!(await this.botPlay.judging(id, grant.actor_id!)))
+      await this.botPlay.expire(id, grant.actor_id!);
     return grant.actor_id!;
   }
   async botStatus(
@@ -1004,10 +1006,22 @@ export class WorldAccess {
         subject,
       ),
     );
+    const judging = screen
+      ? undefined
+      : await this.botPlay.judging(id, viewerId);
     const result = {
       viewerId,
       ...status,
-      dailySp: await stage("dailySp", () => this.botPlay.dailySp(id, viewerId)),
+      ...(judging ? { judging } : {}),
+      dailySp: await stage("dailySp", () =>
+        this.botPlay.dailySp(
+          id,
+          viewerId,
+          this.pool,
+          judging?.requestId,
+          !!judging,
+        ),
+      ),
       ...history,
       ...(await stage("unread", () => this.botPlay.unread(id, viewerId))),
     };
