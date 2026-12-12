@@ -922,7 +922,9 @@ test("特商法表記は公開中だけログインなしで読め、切り替�
   for (const text of [
     individual!.seller,
     individual!.email,
-    "2,000円",
+    "月額1,000円（税込）: 1日20 SP",
+    "月額3,000円（税込）: 1日60 SP",
+    "<dd>5 SP</dd>",
     "毎日09:00（日本時間）",
   ])
     expect(shown.body).toContain(text);
@@ -946,7 +948,7 @@ test("特商法表記は公開中だけログインなしで読め、切り替�
     corporate!.address!,
     corporate!.phone!,
     corporate!.offerPeriod!,
-    "980円",
+    "月額980円（税込）: 1日80 SP",
   ])
     expect(company).toContain(text);
   expect(company).not.toContain("ご請求があれば");

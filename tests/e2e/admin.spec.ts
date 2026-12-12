@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import sharp from "sharp";
-import { CommerceDisclosure } from "@gestaloka/contracts";
+import { CommerceDisclosure, CommercePlan } from "@gestaloka/contracts";
 import { WorldAccess } from "@gestaloka/server/access";
 import { fixtureRuntime } from "../support/provider.js";
 import { fixtureAuth } from "../support/auth.js";
@@ -363,7 +363,21 @@ test("運営者が非公開のまま特商法表記を入力し、公開の切�
   await page.getByRole("button", { name: "この設定を入力に使う" }).click();
   for (const [key, field] of Object.entries(CommerceDisclosure.shape)) {
     const value = sample[key as keyof typeof sample];
-    if (value !== null)
+    if (Array.isArray(value))
+      for (const [index, plan] of value.entries()) {
+        await page.getByRole("button", { name: "プランを追加" }).click();
+        const entry = page.getByRole("group", {
+          name: `プラン ${index + 1}`,
+          exact: true,
+        });
+        for (const [field, { description }] of Object.entries(
+          CommercePlan.shape,
+        ))
+          await entry
+            .getByLabel(description!, { exact: true })
+            .fill(String(plan[field as keyof typeof plan]));
+      }
+    else if (value !== null)
       await page
         .getByLabel(field.description!, { exact: true })
         .fill(String(value));
@@ -383,6 +397,7 @@ test("運営者が非公開のまま特商法表記を入力し、公開の切�
   await page.getByRole("link", { name }).click();
   await expect(page.getByRole("heading", { name })).toBeVisible();
   await expect(page.getByText(sample.seller).first()).toBeVisible();
+  await expect(page.getByText("月額3,000円（税込）: 1日60 SP")).toBeVisible();
   await page.screenshot({
     path: "artifacts/screenshots/commerce-disclosure-page.png",
     fullPage: true,

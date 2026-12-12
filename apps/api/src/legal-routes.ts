@@ -88,9 +88,19 @@ export function legalRoutes(
         email,
         address: disclosure.address === null ? onRequest : undefined,
         phone: disclosure.phone === null ? onRequest : undefined,
-        monthlyPriceYen: `${disclosure.monthlyPriceYen.toLocaleString("ja-JP")}円。1か月ごとのお支払いで、解約するまで自動で更新します。`,
-        paidDailySp: `${disclosure.paidDailySp} SP${resets.length ? `。毎日${resets.join("・")}（日本時間${resets.length > 1 ? "、世界ごとの設定" : ""}）に更新します。` : ""}`,
-        freeInitialSp: `${disclosure.freeInitialSp} SP（初回のみ）`,
+        plans: [
+          ...disclosure.plans.map(
+            (plan) =>
+              `月額${plan.monthlyPriceYen.toLocaleString("ja-JP")}円（税込）: 1日${plan.paidDailySp} SP`,
+          ),
+          "1か月ごとのお支払いで、解約するまで自動で更新します。",
+          ...(resets.length
+            ? [
+                `SPは、無料参加・有料会員とも毎日${resets.join("・")}（日本時間${resets.length > 1 ? "、世界ごとの設定" : ""}）に更新します。`,
+              ]
+            : []),
+        ].join("\n"),
+        freeDailySp: `${disclosure.freeDailySp} SP`,
       };
       const rows = Object.entries(CommerceDisclosure.shape).map(
         ([key, field]) => {

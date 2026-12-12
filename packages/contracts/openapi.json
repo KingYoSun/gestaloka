@@ -28227,31 +28227,46 @@
                           "minLength": 1,
                           "maxLength": 2000
                         },
-                        "plan": {
+                        "offering": {
                           "type": "string",
                           "minLength": 1,
                           "maxLength": 2000,
                           "description": "提供内容・無料枠と有料枠の違い"
                         },
-                        "monthlyPriceYen": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "exclusiveMinimum": true,
-                          "maximum": 9007199254740991,
-                          "description": "月額料金（円・税込）"
+                        "plans": {
+                          "minItems": 1,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "monthlyPriceYen": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "exclusiveMinimum": true,
+                                "maximum": 9007199254740991,
+                                "description": "月額料金（円・税込）"
+                              },
+                              "paidDailySp": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "exclusiveMinimum": true,
+                                "maximum": 9007199254740991,
+                                "description": "1日あたりのSP"
+                              }
+                            },
+                            "required": [
+                              "monthlyPriceYen",
+                              "paidDailySp"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "description": "月額プラン"
                         },
-                        "freeInitialSp": {
+                        "freeDailySp": {
                           "type": "integer",
                           "minimum": 0,
                           "maximum": 9007199254740991,
-                          "description": "無料参加時の初回SP"
-                        },
-                        "paidDailySp": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "exclusiveMinimum": true,
-                          "maximum": 9007199254740991,
-                          "description": "有料会員の1日あたりSP"
+                          "description": "無料参加の1日あたりのSP"
                         },
                         "additionalCosts": {
                           "type": "string",
@@ -28310,10 +28325,9 @@
                         "email",
                         "address",
                         "phone",
-                        "plan",
-                        "monthlyPriceYen",
-                        "freeInitialSp",
-                        "paidDailySp",
+                        "offering",
+                        "plans",
+                        "freeDailySp",
                         "additionalCosts",
                         "paymentMethods",
                         "paymentTiming",
@@ -34098,31 +34112,46 @@
                                 "minLength": 1,
                                 "maxLength": 2000
                               },
-                              "plan": {
+                              "offering": {
                                 "type": "string",
                                 "minLength": 1,
                                 "maxLength": 2000,
                                 "description": "提供内容・無料枠と有料枠の違い"
                               },
-                              "monthlyPriceYen": {
-                                "type": "integer",
-                                "minimum": 0,
-                                "exclusiveMinimum": true,
-                                "maximum": 9007199254740991,
-                                "description": "月額料金（円・税込）"
+                              "plans": {
+                                "minItems": 1,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "monthlyPriceYen": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "exclusiveMinimum": true,
+                                      "maximum": 9007199254740991,
+                                      "description": "月額料金（円・税込）"
+                                    },
+                                    "paidDailySp": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "exclusiveMinimum": true,
+                                      "maximum": 9007199254740991,
+                                      "description": "1日あたりのSP"
+                                    }
+                                  },
+                                  "required": [
+                                    "monthlyPriceYen",
+                                    "paidDailySp"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "description": "月額プラン"
                               },
-                              "freeInitialSp": {
+                              "freeDailySp": {
                                 "type": "integer",
                                 "minimum": 0,
                                 "maximum": 9007199254740991,
-                                "description": "無料参加時の初回SP"
-                              },
-                              "paidDailySp": {
-                                "type": "integer",
-                                "minimum": 0,
-                                "exclusiveMinimum": true,
-                                "maximum": 9007199254740991,
-                                "description": "有料会員の1日あたりSP"
+                                "description": "無料参加の1日あたりのSP"
                               },
                               "additionalCosts": {
                                 "type": "string",
@@ -34181,10 +34210,9 @@
                               "email",
                               "address",
                               "phone",
-                              "plan",
-                              "monthlyPriceYen",
-                              "freeInitialSp",
-                              "paidDailySp",
+                              "offering",
+                              "plans",
+                              "freeDailySp",
                               "additionalCosts",
                               "paymentMethods",
                               "paymentTiming",

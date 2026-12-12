@@ -286,7 +286,7 @@ Webhookへは異常／回復、指標名・値・閾値、設定版、現実の�
 
 - 所在地と電話番号は、値を設定しなければ「ご請求があれば遅滞なくメールで開示します」と、請求先のメールを表示する。公開しない値を保存する欄はない。請求を受けたときに備えて、運営者が別に控えておく。
 - 募集期限・販売数量は、値を設定しなければ表示しない。
-- 月額料金・無料参加時の初回SP・有料会員の1日あたりSPは数値で入力する。課金周期は1か月、更新は自動と表示する。SPの更新時刻は、公開中の世界の `dailySpResetTime` から表示する。
+- 月額プランは1件以上登録し、プランごとに月額料金と1日あたりのSPを数値で入力する。入力した順に表示する。無料参加の1日あたりのSPも数値で入力する。課金周期は1か月、更新は自動と表示する。SPの更新時刻は、公開中の世界の `dailySpResetTime` から表示する。
 - 表記を公開しても課金は始まらない。月額課金は [#1172](https://github.com/KingYoSun/gestaloka/issues/1172) で扱う。
 
 MCPや `POST /api/operations` では `commerceDisclosure.read`・`commerceDisclosure.put`・`commerceDisclosure.publish` を使う。`configuration` の設定例（架空の値）は、所在地と電話番号を請求時に開示する[個人運営](../examples/commerce-disclosure/individual.json)と、すべて公開する[法人運営](../examples/commerce-disclosure/corporate.json)にある。表示する内容が自分の販売に合っているかは、運営者が法令と決済事業者の案内で確かめる。

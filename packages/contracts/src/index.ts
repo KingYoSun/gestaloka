@@ -726,6 +726,10 @@ const operationPage = { before: z.uuid().optional() };
 const operationReason = z.string().trim().min(1);
 const quotaCount = z.number().int().positive().safe();
 const disclosureText = z.string().trim().min(1).max(2000);
+export const CommercePlan = z.strictObject({
+  monthlyPriceYen: quotaCount.describe("月額料金（円・税込）"),
+  paidDailySp: quotaCount.describe("1日あたりのSP"),
+});
 /** 特商法表記と販売条件。説明は管理画面の入力欄と公開ページの見出しに使う。 */
 export const CommerceDisclosure = z.strictObject({
   serviceName: disclosureText.describe("サービス名"),
@@ -734,15 +738,14 @@ export const CommerceDisclosure = z.strictObject({
   email: z.email().describe("問い合わせメール"),
   address: disclosureText.nullable().describe("所在地"),
   phone: disclosureText.nullable().describe("電話番号"),
-  plan: disclosureText.describe("提供内容・無料枠と有料枠の違い"),
-  monthlyPriceYen: quotaCount.describe("月額料金（円・税込）"),
-  freeInitialSp: z
+  offering: disclosureText.describe("提供内容・無料枠と有料枠の違い"),
+  plans: z.array(CommercePlan).min(1).describe("月額プラン"),
+  freeDailySp: z
     .number()
     .int()
     .nonnegative()
     .safe()
-    .describe("無料参加時の初回SP"),
-  paidDailySp: quotaCount.describe("有料会員の1日あたりSP"),
+    .describe("無料参加の1日あたりのSP"),
   additionalCosts: disclosureText.describe("料金以外に必要な費用"),
   paymentMethods: disclosureText.describe("支払い方法"),
   paymentTiming: disclosureText.describe("支払い時期"),

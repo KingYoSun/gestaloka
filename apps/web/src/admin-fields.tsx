@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import { z } from "zod";
 import {
   CommerceDisclosure,
+  CommercePlan,
   defaultDice,
   Operation,
   type NonCombatAreas,
@@ -16,10 +17,10 @@ export const object = (v: unknown): Values =>
   v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Values) : {};
 export const labels: Record<string, string> = {
   ...Object.fromEntries(
-    Object.entries(CommerceDisclosure.shape).map(([name, field]) => [
-      name,
-      field.description!,
-    ]),
+    Object.entries({
+      ...CommerceDisclosure.shape,
+      ...CommercePlan.shape,
+    }).map(([name, field]) => [name, field.description!]),
   ),
   disclosed: "特商法表記を公開する",
   reportId: "報告ID",
@@ -494,7 +495,12 @@ export function Fields({
       </div>
     );
   if (shape.type === "array") {
-    if ((name === "npcFallbacks" || name === "diceFallbacks") && shape.items) {
+    const entryName = {
+      npcFallbacks: "候補",
+      diceFallbacks: "候補",
+      plans: "プラン",
+    }[name];
+    if (entryName && shape.items) {
       const item = shape.items;
       const entries: unknown[] = Array.isArray(value) ? value : [];
       const move = (from: number, to: number) => {
@@ -507,7 +513,9 @@ export function Fields({
           <legend>{label(name)}</legend>
           {entries.map((entry, index) => (
             <fieldset key={index}>
-              <legend>候補 {index + 1}</legend>
+              <legend>
+                {entryName} {index + 1}
+              </legend>
               <Fields
                 shape={item}
                 value={entry}
@@ -545,7 +553,7 @@ export function Fields({
             variant="outline"
             onClick={() => onChange([...entries, initial(item)])}
           >
-            候補を追加
+            {entryName}を追加
           </Button>
         </fieldset>
       );
@@ -652,7 +660,7 @@ export function Fields({
           "description",
           "settings",
           "address",
-          "plan",
+          "offering",
           "additionalCosts",
           "paymentMethods",
           "paymentTiming",
