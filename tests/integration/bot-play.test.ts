@@ -48073,18 +48073,20 @@ test("同じ持ち主のもとにある呼称と中身が同じ品は、判定�
   f.calls.mockRestore();
 });
 
-test("材料に使っても残る品は、成立時に呼称が改まり所持が続く", async () => {
+test.each([0, 2])("製作後、空の桶が%d個から1個増える", async (stock) => {
   const f = await fixture();
   const actor = f.actors[0]!;
-  const seeded = await f.apply([
-    { type: "create", label: "水の入った桶", holder: actor, basis: "検証" },
-  ]);
+  const create = { type: "create" as const, holder: actor, basis: "検証" };
+  const unit = stock ? { count: 1 } : {};
+  const seeded = await f.apply([{ ...create, label: "水の入った桶", ...unit }]);
   const pail = seeded.changes.nodes.find((n) => n.text === "水の入った桶")!.id;
+  if (stock) await f.apply([{ ...create, label: "空の桶", count: stock }]);
+  const material = { id: pail, ...unit };
   f.calls.mockImplementation(async (id, role) => {
     expect(role).toBe("world-creation-dice");
     return answer(id, {
       ...sure,
-      requiredMaterials: [{ id: pail, leaves: "空の桶" }],
+      requiredMaterials: [{ ...material, leaves: "空の桶" }],
     });
   });
   await expect(
@@ -48097,7 +48099,7 @@ test("材料に使っても残る品は、成立時に呼称が改まり所持�
         plans: [
           {
             text: "桶の水で粘土をこねて器を作る",
-            materials: [{ id: pail }],
+            materials: [material],
             operation: {
               type: "create",
               label: "粘土の器",
@@ -48112,14 +48114,17 @@ test("材料に使っても残る品は、成立時に呼称が改まり所持�
     outcome: { success: true },
     action: {
       message: expect.stringContaining(
-        "「水の入った桶」を使い、「空の桶」が残りました。",
+        `「水の入った桶${stock ? "×1" : ""}」を使い、「空の桶」が残りました。`,
       ),
     },
   });
   f.calls.mockRestore();
   const ctx = f.store.context(f.graph);
-  expect(await ctx.node(pail)).toMatchObject({ text: "空の桶" });
-  expect((await ctx.holding(pail))?.source).toBe(actor);
+  if (stock) expect(await ctx.holding(pail)).toBeUndefined();
+  const { items } = await readBelongings(ctx, actor);
+  expect(items.filter((i) => i.label === "空の桶")).toMatchObject([
+    stock ? { count: stock + 1 } : { id: pail },
+  ]);
 });
 
 test("効果が未定義の物品は初回の消費でGMが一度だけ定義し、申請では効果を指定できない", async () => {
