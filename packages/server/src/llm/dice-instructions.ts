@@ -5,7 +5,7 @@ export const placeSupply =
 export const workMaterialPrompt =
   "sharedReferencesのsameIdは同じ束の参照でもある。countBeforeとcountAfterはその確定前後の個数で、一部を材料にした加工は残りに及ばない。個数の記録がなくてもIDの一致だけで全数を加工済みとは判断しない。" +
   "本文とchangesから、行為を始める前に必要で、成功時に加工・組み込み・支払い・使い切りで減る既存の現物とその個数をrequiredMaterialsに指定する。" +
-  "中身だけを使い、入れ物などが手元に残る現物は、使った後に手元に残る物の呼称をleavesに添えて指定する。新しい物品に組み込まれる現物にはleavesを付けない。" +
+  "中身だけを使い、入れ物などが手元に残る現物は、使った後に手元に残る物の呼称をleavesに添えて指定する。新しい物品に組み込まれる現物ではrequiredMaterials[].leavesを省く。" +
   "その場で狩る、釣る、採る、見つけるなど、今回の行為で初めて得るものは、呼称が具体的でも、続けて加工する場合でもrequiredMaterialsに含めない。その場で得られるかは世界の基準で判定する。" +
   "場所に備わるものを使うときは、その場所のIDを{id}でrequiredMaterialsに指定する。場所に備わるものとは、" +
   placeSupply +

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "vitest";
 import { z } from "zod";
 import {
+  GmItemUse,
   GmOp,
   consumed,
   scopeOps,
@@ -9,6 +10,12 @@ import {
 } from "../../packages/server/src/runtime/gm-ops.js";
 
 const ids = () => Array.from({ length: 6 }, () => randomUUID());
+
+test("初回消費の判定では使い切りの明示が必要で、保存時はnullを残さない", () => {
+  const use = { satisfies: [randomUUID()] };
+  expect(GmItemUse.safeParse(use).success).toBe(false);
+  expect(GmItemUse.parse({ ...use, leaves: null })).toStrictEqual(use);
+});
 
 test("成功時の影響は4種類の操作だけを受け付ける", () => {
   const [a, b] = ids();

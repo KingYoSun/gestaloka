@@ -47688,7 +47688,7 @@ test("物品ごとの量だけカウンタを戻し、本人に作用させる�
   await endTurn();
   f.calls.mockImplementation(async (id, role) => {
     expect(role).toBe("world-item-use");
-    return answer(id, { satisfies: [] });
+    return answer(id, { leaves: null, satisfies: [] });
   });
   await expect(eat(wood, true)).rejects.toMatchObject({
     code: "ITEM_NO_EFFECT",
@@ -48240,6 +48240,7 @@ test("効果が未定義の物品は初回の消費でGMが一度だけ定義し
       description: "用意した\n香草で体を温める。",
     });
     return answer(id, {
+      leaves: null,
       satisfies: [needId, randomUUID()],
       buff: { text: "体が温まっている。", turns: 3 },
     });
@@ -48286,6 +48287,77 @@ test("効果が未定義の物品は初回の消費でGMが一度だけ定義し
   f.calls.mockRestore();
 });
 
+test("詰め替えで使う瓶と、飲んだ後の瓶を区別し、残る品が未判定なら初回消費で決める", async () => {
+  const { f, actor, needId, item, consume, self } = await needFixture({
+    label: "渇き",
+  });
+  let bottle = await item("空の瓶", 1);
+  const use = {
+    satisfies: [needId],
+    restore: { [needId]: 1 },
+    leaves: "空の瓶",
+  };
+  for (const omitted of [false, true]) {
+    const requestId = randomUUID();
+    const full = derivedId(requestId + ":0:node");
+    f.calls.mockImplementationOnce(async (id, role) => {
+      expect(role).toBe("world-creation-dice");
+      return answer(id, {
+        apply: true,
+        requiredMaterials: [{ id: bottle, count: 1 }],
+        ops: [
+          {
+            op: "revise",
+            id: full,
+            use: omitted ? { ...use, leaves: undefined } : use,
+          },
+        ],
+      });
+    });
+    await f.send(0, {
+      command: "apply",
+      expectedSp: 1,
+      requestId,
+      dependencies: [],
+      action: {
+        type: "generate",
+        plans: [
+          {
+            text: "広場の泉で空の瓶に水をくむ",
+            materials: [{ id: bottle, count: 1 }],
+            operation: {
+              type: "create",
+              label: "水の入った瓶",
+              count: 1,
+              holder: actor,
+              basis: "広場の泉で水をくんだ",
+            },
+          },
+        ],
+      },
+    });
+    const held = (await self()).belongings.items;
+    expect(held.map((i) => i.id)).toEqual([full]);
+    expect(held[0]!.use).toEqual(omitted ? undefined : use);
+    if (omitted)
+      f.calls.mockImplementationOnce(async (id, role) => {
+        expect(role).toBe("world-item-use");
+        return answer(id, use);
+      });
+    const drink = randomUUID();
+    const result = await consume(full, drink);
+    expect(result.stateChanges).toContainEqual(
+      expect.objectContaining({ change: "satisfied" }),
+    );
+    expect(await consume(full, drink)).toEqual(result);
+    expect((await self()).belongings.items).toMatchObject([
+      { id: full, label: "空の瓶", count: 1 },
+    ]);
+    bottle = full;
+  }
+  f.calls.mockRestore();
+});
+
 test("現在地に備わるものは、いつもの作成と消費で、SPも出目も使わずに飲める", async () => {
   const { f, actor, needId, self } = await needFixture();
   const ctx = () => f.store.context(f.graph);
@@ -48299,7 +48371,11 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
       item: { label: "広場", place: true },
       text: "泉の水を飲む",
     });
-    return answer(id, { satisfies: [needId], restore: { [needId]: 1 } });
+    return answer(id, {
+      leaves: null,
+      satisfies: [needId],
+      restore: { [needId]: 1 },
+    });
   });
   const drink = (id: string) =>
     f.send(0, {
@@ -48317,7 +48393,9 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
   ]);
   expect(await ctx().node(f.place)).toMatchObject({ text: "広場" });
   // 備わらないものを取り込む行為は、作用のない品と同じく断る。
-  f.calls.mockImplementationOnce(async (id) => answer(id, { satisfies: [] }));
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { leaves: null, satisfies: [] }),
+  );
   await expect(drink(f.place)).rejects.toMatchObject({
     code: "ITEM_NO_EFFECT",
   });
@@ -48358,7 +48436,7 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
     return answer(id, {
       apply: true,
       ops: [
-        { op: "revise", id: water, use },
+        { op: "revise", id: water, use: { ...use, leaves: null } },
         { op: "revise", id: water, summons: "水の精" },
       ],
     });
@@ -48565,7 +48643,11 @@ test("個数の記録がない品は、count 1 で全部を消費できる", asy
   const { id } = changes.nodes.find((n) => n.text === "薬湯")!;
   expect(await f.store.context(f.graph).node(id)).not.toHaveProperty("count");
   f.calls.mockImplementationOnce(async (call) =>
-    answer(call, { satisfies: [needId], restore: { [needId]: 1 } }),
+    answer(call, {
+      leaves: null,
+      satisfies: [needId],
+      restore: { [needId]: 1 },
+    }),
   );
   await consume(id);
   expect(await f.store.context(f.graph).holding(id)).toBeUndefined();
@@ -48663,12 +48745,15 @@ test("新しく作る物品の効果はGMが作成の判定で決め、死亡は
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-creation-dice");
     expect(messages[0]!.content).toContain(
-      "use:{satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns},leaves:残る物の呼称}",
+      "use:{satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns},leaves:残る物の呼称またはnull}",
     );
     expect(JSON.parse(String(messages[1]!.content)).needs).toEqual([
       { id: needId, label: "空腹", turns: 2 },
     ]);
-    return answer(id, { ...sure, ops: [{ op: "revise", id: itemId, use }] });
+    return answer(id, {
+      ...sure,
+      ops: [{ op: "revise", id: itemId, use: { ...use, leaves: null } }],
+    });
   });
   await f.send(0, {
     command: "apply",
@@ -48698,7 +48783,13 @@ test("新しく作る物品の効果はGMが作成の判定で決め、死亡は
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, {
       ...sure,
-      ops: [{ op: "revise", id: derivedId(waitedId + ":0:node"), use }],
+      ops: [
+        {
+          op: "revise",
+          id: derivedId(waitedId + ":0:node"),
+          use: { ...use, leaves: null },
+        },
+      ],
     }),
   );
   const waited = await f.send(0, {

@@ -213,6 +213,9 @@ flowchart TD
     diceModel --> gm
     format -->|ほかの判定| gm["主GMの応答を検証し、判定で使った根拠を解決"]
     observeWire --> diceRoute
+    gm -->|作成する品の効果| residue{"use.leaves の指定"}
+    residue -->|呼称か null| effect["残る品か使い切りかを効果に反映"]
+    residue -->|省略| later["効果は初回消費で判定"]
     gm -->|対抗判定の内訳| diceLog["行為者と対象者ごとに、ログで読める根拠を記録"]
     gm --> origin{"作成・探索の案にJevの差し戻しかGMの拒否があるか"}
     origin -->|ある| reject["理由を返す。抽選・付与・予約は行わない"]
@@ -253,6 +256,7 @@ flowchart TD
 | 申請者本人が観察する                               | `actor` を観察者として使い、同じIDの `observerId` を省く。空の `changes` も省く。                                                                                                                                                                      |
 | 同席者に観察を頼む                                 | 申請者を `actor`、観察した同席者を `observerId` で示す。空の `changes` を省く。                                                                                                                                                                        |
 | 観察でOpenAI Responsesの明示キャッシュを使う       | 技能を別のブロックに分ける場合も、共通の判定指示の末尾に書込境界を置く。                                                                                                                                                                               |
+| 作成で品の効果を決める                             | `requiredMaterials[].leaves` は作成直後に材料から残る品。完成品を後で消費した結果は `use.leaves` に呼称か `null` を求める。省略されたら効果を保存しない（[ADR-177](adr/ADR-177-consume-leaves-remaining-item.md)）。                                   |
 | 作成で技能を分割して明示キャッシュを使う           | 技能が12件以下なら1件目・4件目・末尾、13件以上なら4件目・12件目・28件目・末尾で区切る。境界に空きがあれば共通指示にも使う。                                                                                                                            |
 | 隠密・捜索でOpenAI Responsesの明示キャッシュを使う | 選別済みの資料をID順に並べる。8件未満なら1件目、8件以上なら4件目と8件目に境界を置く。残りの資料、行動、場所、判定項目、現在の環境はその後に送る。                                                                                                      |
 | 観察する場所に人物がいる                           | `present` に名前（出現個体は数も）を32件まで入れ、超えたら `presentMore: true` を付ける。                                                                                                                                                              |
