@@ -911,9 +911,10 @@ export class NpcOrchestrator {
         (row) => row.order_record?.[stage]?.requestId === id,
       );
       // 注文に結び付いていない申請で品が渡ったときは、相手・呼称・個数が合う最も古い未完了の注文の受領にする（#1260）。
+      // 受領と同時に作られた品には渡し手の記録がないので、申請の送り手（actorsの先頭）を渡し手とする。
       if (kind === "receipt" && result.outcome === "accepted" && !orders.length)
         for (const item of items) {
-          if (!item.holding?.fromId) continue;
+          if (!item.holding) continue;
           orders.push(
             ...(
               await db.query<NpcTaskRow>(
@@ -923,7 +924,7 @@ export class NpcOrchestrator {
                    ORDER BY order_record->>'acceptedAt',id LIMIT 1 FOR UPDATE) RETURNING *`,
                 [
                   world,
-                  item.holding.fromId,
+                  item.holding.fromId ?? actors?.[0],
                   item.holding.toId,
                   item.label,
                   item.count ?? 1,
