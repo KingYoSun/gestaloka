@@ -14940,12 +14940,17 @@ ${input.text}`
               rawValue &&
               typeof rawValue === "object" &&
               !Array.isArray(rawValue)
-            )
+            ) {
+              // 予約を進めるかの判断は、ダイス設定にだけ付く。出目なしの成立と拒否では読まない（#1263）。
+              const rolls = "successThrough" in rawValue;
               rawValue = Object.fromEntries(
-                Object.entries(rawValue).filter(([key]) =>
-                  responseFields.has(key),
+                Object.entries(rawValue).filter(
+                  ([key]) =>
+                    responseFields.has(key) &&
+                    (rolls || !["advances", "advancesBasis"].includes(key)),
                 ),
               );
+            }
             if (!observe && !compact && !endStateTargets) {
               const refusal = PolicyRefusal.or(WhenRefusal).safeParse(rawValue);
               if (refusal.success) return refusal.data;
@@ -14998,7 +15003,7 @@ ${input.text}`
                   "対象が人物ではないので、skillとprofileの段は書けません",
                 );
             }
-            if (advances?.[0]?.auto) {
+            if (advances?.[0]?.auto && !("apply" in value)) {
               const chosen = "advances" in value ? value.advances : undefined;
               if (
                 chosen === undefined ||
