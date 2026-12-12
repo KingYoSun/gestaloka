@@ -53,9 +53,8 @@ export async function fixtureRuntime(
             ? { storageLimitSlots: 150 }
             : {}),
         };
-      } else if (user.applicantDescription && user.experiences) {
+      } else if (user.label && user.experiences) {
         content = {
-          description: "観測小屋に暮らす動物",
           memory: "小屋で観察者の声を聞いた。",
         };
       } else if (
