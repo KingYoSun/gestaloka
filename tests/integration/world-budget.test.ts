@@ -39,7 +39,7 @@ const reply = () =>
 beforeAll(() => isolated.setup());
 afterAll(() => isolated.close());
 
-test("生成要求の初回接続拒否だけを0ドルで精算し、同じIDで再送しない", async () => {
+test("生成要求の初回接続拒否だけを0ドルで精算し、接続が戻れば同じIDで送り直す", async () => {
   const attempts: string[] = [];
   let mode = "success";
   const server = createServer((req, res) => {
@@ -84,7 +84,16 @@ test("生成要求の初回接続拒否だけを0ドルで精算し、同じID�
         [id],
       )
     ).rows[0];
-  await expect(complete(first)).rejects.toThrow("ECONNREFUSED");
+  const used = async () =>
+    (
+      await db.postgres.query(
+        "SELECT llm_used FROM execution_budget WHERE id=$1",
+        [first],
+      )
+    ).rows[0].llm_used;
+  for (let retry = 0; retry < 3; retry++)
+    await expect(complete(first)).rejects.toThrow("ECONNREFUSED");
+  expect(await used()).toBe(1);
   expect(await row(first)).toMatchObject({
     state: "complete",
     charged_nano: "0",
@@ -101,12 +110,14 @@ test("生成要求の初回接続拒否だけを0ドルで精算し、同じID�
 
   await listen(port);
   try {
-    await expect(complete(first)).rejects.toThrow("ECONNREFUSED");
-    await complete(randomUUID());
+    // 接続が戻れば同じIDで送り直し、その応答は再送しても使い回す。
+    await complete(first);
+    await complete(first);
+    expect(await used()).toBe(1);
     expect(attempts).toEqual(["success"]);
     expect(await llm.ledger.summary()).toMatchObject({
       upperCostUsd: 0.000002,
-      calls: 2,
+      calls: 1,
     });
     expect(await WorldBudget.read(db.postgres, world)).toMatchObject({
       upperCostUsd: 0.000002,

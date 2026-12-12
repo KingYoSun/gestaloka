@@ -330,6 +330,8 @@ test("判断APIの未送信・送信後切断・回答形式違反を台帳に�
     });
 
     await listen(port);
+    mode = "success";
+    expect(await decide(unsent)).toEqual({ relevant: 0.9 });
 
     mode = "invalid";
     const invalid = randomUUID();
@@ -350,7 +352,7 @@ test("判断APIの未送信・送信後切断・回答形式違反を台帳に�
       },
     });
     await expect(decide(invalid)).rejects.toThrow("回答形式");
-    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(3);
 
     const disconnected = randomUUID();
     const next = randomUUID();
@@ -399,7 +401,7 @@ test("判断APIの未送信・送信後切断・回答形式違反を台帳に�
       charged_nano: "100000",
     });
     expect(packets[1]).toMatchObject([{ belongings: { skills: [skill] } }]);
-    expect(send).toHaveBeenCalledTimes(4);
+    expect(send).toHaveBeenCalledTimes(5);
   } finally {
     vi.unstubAllGlobals();
     if (server.listening) await close();
