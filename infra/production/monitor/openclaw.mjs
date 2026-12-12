@@ -108,7 +108,7 @@ export async function dispatchOperations(cfg, body, call = gatewayCall) {
     data = JSON.stringify({
       ...body,
       instruction:
-        "報告ごとに世界・報告ID・本人・受付時刻を固定する。gestaloka_operations の reports.evidence で本人の原記録、taskId指定で担当者の実行手順を調べ、世界の確定記録と突き合わせる。省略分や過去の決定は reports.list で読む。照合が未了なら reports.put で閉じず、調べた範囲と残る確認先を記す。送付禁止・下書き限定の指示を守る。",
+        "報告ごとに世界・報告ID・本人・受付時刻を固定する。gestaloka_operations の reports.evidence で対象ごとに短い検索語 terms で募集・申込から決着まで遡る。必要なら since・until で期間を絞る。本人の確定変更 confirmed を読み、詳細は recordId と commitId、担当者の実行手順は taskId で照合する。省略分や過去の決定は reports.list で読む。照合が未了なら reports.put で閉じず、調べた範囲と残る確認先を記す。送付禁止・下書き限定の指示を守る。",
     });
   let assess;
   if (body.kind === "npc-review") {

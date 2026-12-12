@@ -107,6 +107,39 @@ def run(args, data=None):
     ).stdout.strip()
 
 
+def graph_read(query, **params):
+    slot = run(
+        [
+            "docker",
+            "exec",
+            "gestaloka-local2-caddy-1",
+            "wget",
+            "-qO-",
+            "-T",
+            "2",
+            "http://127.0.0.1:3000/",
+        ]
+    )
+    if slot not in ("api", "api-next"):
+        raise ValueError("現在のAPIを確認できない")
+    return json.loads(
+        run(
+            [
+                "docker",
+                "exec",
+                "-i",
+                "-w",
+                "/app/packages/server",
+                "gestaloka-local2-" + slot + "-1",
+                "node",
+                "-e",
+                GRAPH_CLIENT,
+            ],
+            json.dumps({"query": query, "params": params}),
+        )
+    )
+
+
 def search_tokens(text):
     words = re.findall(r"[^\W_]+", text)
     grams = list(
@@ -250,19 +283,32 @@ WITH report AS (
  FROM report r JOIN bot_record b ON b.actor_id=r.actor_id
  JOIN bot_scene s ON s.id=b.scene_id AND s.world_id=r.world_id
  WHERE b.chat_id < :'before'::bigint AND (:'record'='' OR b.chat_id=nullif(:'record','')::bigint)
- ORDER BY b.chat_id DESC LIMIT 11
+ ORDER BY b.chat_id DESC LIMIT (:'scan'::int + 1)
 ), history AS (
- SELECT c.id,c.recorded_at,c.session_id,c.payload FROM visible v JOIN bot_chat c ON c.id=v.chat_id
+ SELECT c.id,c.recorded_at,c.session_id,c.payload
+ FROM (SELECT chat_id FROM visible ORDER BY chat_id DESC LIMIT :'scan'::int) v
+ JOIN bot_chat c ON c.id=v.chat_id CROSS JOIN report r
+ WHERE c.recorded_at >= :'since'::timestamptz AND c.recorded_at < :'until'::timestamptz
+ AND ((:'terms'='[]' AND :'commit'='') OR EXISTS (
+   SELECT FROM jsonb_array_elements(c.payload->'entries') e
+   WHERE (:'commit'='' OR (e->>'actorId'=r.actor_id::text AND e#>>'{result,commitId}'=:'commit'))
+   AND (:'terms'='[]' OR EXISTS (
+     SELECT FROM jsonb_array_elements_text(:'terms'::jsonb) term
+     WHERE strpos(concat_ws(E'\\n',e->>'input',e#>>'{result,observation}',e#>>'{result,stateChanges}',e#>>'{result,items}'),term)>0
+   ))))
+ ORDER BY c.id DESC LIMIT 11
 ), task AS (
  SELECT t.* FROM report r JOIN npc_task t ON t.world_id=r.world_id AND t.counterpart_id=r.actor_id
  WHERE t.id=nullif(:'task','')::uuid
 )
 SELECT jsonb_build_object('worldId',r.world_id,'reportId',r.id,'actorId',r.actor_id,
+ 'graph',(SELECT world_id FROM world_construction WHERE id=r.world_id),
  'createdAt',r.created_at,'report',r.text,'issueNumber',r.issue_number,'decisionId',r.decision_id,
- 'nextBefore',CASE WHEN (SELECT count(*) FROM history)>10 THEN (SELECT id::text FROM history ORDER BY id DESC OFFSET 9 LIMIT 1) END,
+ 'nextBefore',CASE WHEN (SELECT count(*) FROM history)>10 THEN (SELECT id::text FROM history ORDER BY id DESC OFFSET 9 LIMIT 1)
+ WHEN (SELECT count(*) FROM visible)>:'scan'::int THEN (SELECT chat_id::text FROM visible ORDER BY chat_id DESC OFFSET (:'scan'::int-1) LIMIT 1) END,
  'records',(SELECT jsonb_agg(jsonb_build_object('recordId',h.id::text,'at',h.recorded_at,'sessionId',h.session_id,
     'entries',(SELECT jsonb_agg(jsonb_build_object('number',n,'actorId',entry->>'actorId',
-       'input',CASE WHEN :'record'='' THEN left(entry->>'input',130) ELSE entry->>'input' END,
+       'input',CASE WHEN :'record'='' AND :'commit'='' THEN left(entry->>'input',130) ELSE entry->>'input' END,
        'command',req.command,'commitId',entry#>>'{result,commitId}','state',entry#>>'{result,state}',
        'success',entry#>'{result,outcome,success}','observation',entry->'result' ? 'observation',
        'stateChanges',entry->'result' ? 'stateChanges','items',entry->'result' ? 'items') ORDER BY n)
@@ -300,6 +346,58 @@ def read_records(query, **variables):
     )
 
 
+RECEIPTS = """
+UNWIND $ids AS id
+MATCH (r:WorldReceipt {worldId:$world,commitId:id})
+RETURN collect(r.data) AS receipts
+"""
+
+
+def add_receipts(result, graph, commit):
+    # Only follow commits found in the reporter's own visible actions.
+    entries = [
+        e
+        for row in result["records"] or []
+        for e in row["entries"] or []
+        if e["actorId"] == result["actorId"]
+        and e["commitId"]
+        and (not commit or commit == e["commitId"])
+    ]
+    if not entries:
+        return
+    data = graph_read(RECEIPTS, world=graph, ids=list({e["commitId"] for e in entries}))
+    receipts = {r["commitId"]: r for r in map(json.loads, data["receipts"])}
+    for entry in entries:
+        receipt = receipts.get(entry["commitId"])
+        if not receipt:
+            entry["confirmed"] = None
+            continue
+        changes = receipt["changes"]
+        if not commit:
+            changes = {
+                "nodes": [
+                    {k: n[k] for k in ("id", "kind", "text", "count") if k in n}
+                    for n in changes["nodes"]
+                ],
+                "revisions": [
+                    {k: n[k] for k in ("id", "text", "count") if k in n}
+                    for n in changes["revisions"]
+                    if "count" in n
+                ],
+                "ended": len(changes["endEdges"]),
+            }
+        entry["confirmed"] = {"at": receipt["at"], "changes": changes}
+
+
+def boundary(value, default):
+    if value is None:
+        return default
+    at = datetime.datetime.fromisoformat(value)
+    if at.tzinfo is None:
+        raise ValueError("日時には時差を指定してください")
+    return at.isoformat()
+
+
 def report_evidence(p, cfg):
     world = str(UUID(p["worldId"]))
     if world not in cfg["worldIds"]:
@@ -308,23 +406,40 @@ def report_evidence(p, cfg):
     record = str(p.get("recordId", ""))
     if not before.isdecimal() or (record and not record.isdecimal()):
         raise ValueError("記録番号が不正です")
+    terms = p.get("terms", [])
+    if not isinstance(terms, list) or any(
+        not isinstance(t, str) or not t.strip() for t in terms
+    ):
+        raise ValueError("検索語は空でない文字列の配列で指定してください")
+    commit = str(UUID(p["commitId"])) if p.get("commitId") else ""
+    search = terms or commit or p.get("since") or p.get("until")
     raw = read_records(
         REPORT_QUERY,
         world=world,
         report=str(UUID(p["reportId"])),
         before=before,
         record=record,
+        scan="500" if search else "11",
+        terms=json.dumps(terms, ensure_ascii=False),
+        since=boundary(p.get("since"), "-infinity"),
+        until=boundary(p.get("until"), "infinity"),
+        commit=commit,
         task=str(UUID(p["taskId"])) if p.get("taskId") else "",
     )
     if not raw:
         raise ValueError("対象世界の報告を確認できません")
     result = json.loads(raw)
+    graph = result.pop("graph")
     if p.get("taskId") and not result["task"]:
         raise ValueError("この世界・報告者に対応する用件を確認できません")
-    if record and not result["records"]:
+    if (record or commit) and not result["records"] and not result["nextBefore"]:
         raise ValueError("報告者の記録を確認できません")
+    if search or record:
+        add_receipts(result, graph, commit)
     result["limits"] = (
-        "入力は本人や同席者の記述。成功だけで受付・精算を確定しない。記録の続きはnextBefore、用件の手順は直近10件。受領と帳面の照合は別に確認する。"
+        "termsは入力・観察・状態変更等の部分一致。検索は直近から500記録ずつ、該当10件まで。"
+        "0件でもnextBeforeがあれば同条件のbeforeで続行。検索・recordIdのconfirmedは本人の確定変更の抜粋、"
+        "commitIdで全変更。本人の経験と相手の受付・支払は別。用件は直近10手順。"
     )
     return result
 
@@ -397,41 +512,7 @@ def check(p):
     if place:
         out["place"] = {"id": place, "status": "unverified"}
         if confirmed:
-            slot = run(
-                [
-                    "docker",
-                    "exec",
-                    "gestaloka-local2-caddy-1",
-                    "wget",
-                    "-qO-",
-                    "-T",
-                    "2",
-                    "http://127.0.0.1:3000/",
-                ]
-            )
-            if slot not in ("api", "api-next"):
-                raise ValueError("現在のAPIを確認できない")
-            v = json.loads(
-                run(
-                    [
-                        "docker",
-                        "exec",
-                        "-i",
-                        "-w",
-                        "/app/packages/server",
-                        "gestaloka-local2-" + slot + "-1",
-                        "node",
-                        "-e",
-                        GRAPH_CLIENT,
-                    ],
-                    json.dumps(
-                        {
-                            "query": GRAPH,
-                            "params": {"world": graph, "actor": person, "place": place},
-                        }
-                    ),
-                )
-            )
+            v = graph_read(GRAPH, world=graph, actor=person, place=place)
             if v is not None:
                 out["place"].update(
                     name=json.loads(v.pop("placeData"))["text"], **v, status="verified"

@@ -33,6 +33,20 @@ const object = (properties, required) => ({
 });
 const str = { type: "string" };
 const integer = { type: "integer", minimum: 1 };
+const evidenceFields = {
+  reportId: str,
+  terms: {
+    type: "array",
+    items: str,
+    description: "入力・観察・状態変更のいずれかに含む語（OR）。短い語で検索。",
+  },
+  since: { ...str, description: "開始日時（時差付きISO 8601、含む）" },
+  until: { ...str, description: "終了日時（時差付きISO 8601、含まない）" },
+  before: { ...str, description: "同じ検索条件でnextBeforeから続ける" },
+  recordId: { ...str, description: "本人に届いた会話1件の詳細" },
+  commitId: { ...str, description: "本人の操作の確定変更。recordId併用可" },
+  taskId: { ...str, description: "本人が相手のNPC用件の手順と受領" },
+};
 
 export function recordIndex(operation, args, data) {
   if (!Array.isArray(data?.items)) return data;
@@ -127,12 +141,21 @@ export function registerOperations(
     );
   tool(
     "gestaloka_operations",
-    "運営担当の2世界で管理操作を行う。reports.evidence は報告IDから本人の記録・用件の実行結果を照合する読取専用操作。schemaOnlyで引数を確認できる。同じ変更の再送には同じrequestIdを使う。",
+    "reports.evidence は args.reportId で本人記録を照合。terms と since・until で過去を検索し、本人の確定変更も読む。recordId・commitId で詳細。各操作の引数はschemaOnlyで確認。同じ変更の再送には同じrequestIdを使う。",
     object(
       {
         worldId: str,
         operation: { type: "string", enum: operations },
-        args: { type: "object" },
+        // Codex closes objects with no declared keys before invocation.
+        args: {
+          type: "object",
+          properties: {
+            ...evidenceFields,
+            actorId: str,
+            query: { type: "object", additionalProperties: true },
+          },
+          additionalProperties: true,
+        },
         schemaOnly: {
           type: "boolean",
           description: "変更を行わず管理MCPの現在の入力形式を読む。",
@@ -149,34 +172,16 @@ export function registerOperations(
         throw Error("対象外の運営操作");
       if (p.operation === "reports.evidence") {
         if (!cfg.recordCheck) throw Error("報告の原記録照合が無効です");
-        if (p.schemaOnly)
-          return object(
-            {
-              reportId: str,
-              before: {
-                type: "string",
-                description: "続きの取得に使うnextBefore",
-              },
-              recordId: {
-                type: "string",
-                description: "本人に届いた会話1件の詳細",
-              },
-              taskId: {
-                type: "string",
-                description:
-                  "本人が相手のNPC用件ID。直近の手順と受領を照合する",
-              },
-            },
-            ["reportId"],
-          );
-        const { reportId, before, recordId, taskId } = p.args;
+        if (p.schemaOnly) return object(evidenceFields, ["reportId"]);
+        const { reportId } = p.args;
         if (!reportId) throw Error("報告IDが必要です");
         const evidence = await readEvidence(cfg, {
           worldId: p.worldId,
-          reportId,
-          before,
-          recordId,
-          taskId,
+          ...Object.fromEntries(
+            Object.keys(evidenceFields)
+              .filter((k) => k in p.args)
+              .map((k) => [k, p.args[k]]),
+          ),
         });
         if (ctx.sessionKey) {
           const reports = inspected.get(ctx.sessionKey) ?? new Set();

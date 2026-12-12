@@ -16,6 +16,7 @@ import plugin from "../../infra/production/openclaw/index.mjs";
 test("報告を閉じる前に同じ世界・案件・実行の原記録を読み、調査だけでは書き込まない", async () => {
   let factory, end;
   const writes = [];
+  const reads = [];
   registerOperations(
     {
       registerHttpRoute() {},
@@ -31,7 +32,10 @@ test("報告を閉じる前に同じ世界・案件・実行の原記録を読�
       writes.push([op, args.reportId]);
       return {};
     },
-    async (_cfg, req) => ({ reportId: req.reportId, worldId: req.worldId }),
+    async (_cfg, req) => {
+      reads.push(req);
+      return { reportId: req.reportId, worldId: req.worldId };
+    },
   );
   const ctx = {
     agentId: "main",
@@ -40,17 +44,44 @@ test("報告を閉じる前に同じ世界・案件・実行の原記録を読�
     assertInvocationCurrent() {},
   };
   const invoke = (operation, reportId, worldId = "one", context = ctx) =>
-    factory
-      .create(context)
-      .execute("call", {
-        operation,
-        worldId,
-        args: { reportId },
-        requestId: "request",
-      });
+    factory.create(context).execute("call", {
+      operation,
+      worldId,
+      args: { reportId },
+      requestId: "request",
+    });
   const close = (...args) => invoke("reports.put", ...args);
+  const tool = factory.create(ctx);
+  const fields = {
+    reportId: "report",
+    terms: ["運搬", "朝"],
+    since: "2026-01-01T00:00:00Z",
+    until: "2026-01-02T00:00:00Z",
+    before: "12",
+    recordId: "10",
+    commitId: "commit",
+  };
+  const request = {
+    operation: "reports.evidence",
+    worldId: "one",
+    args: fields,
+  };
+  const schema = (
+    await tool.execute("schema", { ...request, schemaOnly: true })
+  ).details;
+  for (const key of Object.keys(fields)) {
+    assert.ok(schema.properties[key]);
+    assert.deepEqual(
+      tool.parameters.properties.args.properties[key],
+      schema.properties[key],
+    );
+  }
   await assert.rejects(close("report"), /reports.evidence/);
-  await invoke("reports.evidence", "report");
+  await tool.execute("lookup", {
+    ...request,
+    args: { ...fields, worldId: "two", caseId: "other" },
+  });
+  assert.deepEqual(reads, [{ ...fields, worldId: "one" }]);
   await assert.rejects(close("another"), /reports.evidence/);
   await assert.rejects(close("report", "two"), /reports.evidence/);
   await assert.rejects(
