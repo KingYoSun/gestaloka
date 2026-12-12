@@ -9031,7 +9031,6 @@ test.each(["出現場所あり", "旧記録", "所在不明"])(
     };
     f.calls.mockImplementationOnce(async (id) =>
       answer(id, {
-        description: "広場で布を売る人",
         memory: "広場で訪問者に声をかけられた。",
       }),
     );
@@ -9145,9 +9144,7 @@ test("管理者が出現個体の昇格を申請し、所在とホームを指�
       reason: "存在しない場所",
     }),
   ).rejects.toMatchObject({ code: "PLACE_NOT_FOUND" });
-  f.calls.mockImplementationOnce(async (id) =>
-    answer(id, { description: "広場で布を売る人", memory: "" }),
-  );
+  f.calls.mockImplementationOnce(async (id) => answer(id, { memory: "" }));
   expect(
     await run({
       operation: "npcs.decidePromotion",
@@ -9359,7 +9356,6 @@ test("出現個体を昇格させても売却済みの品と手持ちの品は�
   f.calls.mockImplementationOnce(async (id, role) => {
     expect(role).toBe("world-npc-profile");
     return answer(id, {
-      description,
       memory: "毛布を木札3枚で売った。",
       items: ["毛布", "籠"].map((label) => ({ label, basis: description })),
     });
@@ -9404,7 +9400,7 @@ test("受容したNPCを根拠のある所持品と技能ごと一度だけ昇�
     text: "籠編み：細い枝を編んで小さな籠を作る",
     basis: "細い枝を編んで小さな籠を作る",
   };
-  const appearance = `木陰の小さな旅人。${item.basis}。`;
+  const appearance = `木陰の小さな旅人。早口で人見知り。雨の日だけ姿を隠せる。${item.basis}。`;
   const proposal = "鳥のように飛べる";
   await f.send(1, { command: "contact", targetId: f.actors[0] });
   f.calls.mockImplementationOnce(async (id) => answer(id, sure));
@@ -9412,7 +9408,7 @@ test("受容したNPCを根拠のある所持品と技能ごと一度だけ昇�
     requestId: source,
     command: "say",
     text: "木陰に旅人と小さな動物が現れる",
-    instantNpcs: [appearance, "別の小さな動物"],
+    instantNpcs: [{ name: "旅人", description: appearance }, "別の小さな動物"],
   });
   expect(f.calls.mock.calls.map((call) => call[1])).toEqual([
     "world-creation-dice",
@@ -9458,18 +9454,22 @@ test("受容したNPCを根拠のある所持品と技能ごと一度だけ昇�
     { operation: "npcs.promotions", worldId: f.world },
     { players: access.players },
   );
-  expect(JSON.stringify(list)).toContain(appearance);
+  expect(JSON.stringify(list)).toContain("旅人");
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-npc-profile");
+    expect(messages[1]!.content).not.toContain(proposal);
     expect(JSON.parse(messages[1]!.content)).toMatchObject({
       appearance: { description: appearance },
-      applicantDescription: proposal,
       experiences: expect.arrayContaining([
         expect.objectContaining({ ownAction: true, action: skill.basis }),
       ]),
     });
     return answer(id, {
-      description: appearance,
+      additions: [
+        { text: "枝で籠を編んだ。", basis: skill.basis },
+        { text: proposal, basis: proposal },
+        { text: "旅人", basis: item.basis },
+      ],
       memory: "細い枝で籠を作ったことを覚えている",
       items: [item],
       skills: [skill, { text: "飛行：空を飛ぶ", basis: proposal }],
@@ -9486,8 +9486,12 @@ test("受容したNPCを根拠のある所持品と技能ごと一度だけ昇�
   ).toEqual(accepted);
   expect(await f.store.context(f.graph).node(npc)).toMatchObject({
     kind: "existence",
-    text: appearance,
+    text: "旅人",
   });
+  expect(
+    (await f.store.context(f.graph).node(derivedId(npc + ":description")))
+      ?.text,
+  ).toBe(appearance + "\n枝で籠を編んだ。");
   expect(await readBelongings(f.store.context(f.graph), npc)).toMatchObject({
     items: [item],
     skills: [skill],
@@ -12868,11 +12872,15 @@ test("世界の事前条件をGMが照合し、明確な合致だけ同じ個体
     return answer(call, { match: "clear", reason: "行動の記録で確認" });
   });
   f.calls.mockImplementationOnce(async (id) =>
-    answer(id, { description: "小屋に住む個体", memory: "鈴の音を聞いた。" }),
+    answer(id, { memory: "鈴の音を聞いた。" }),
   );
   const accepted = await ask(0, id);
   const npc = derivedId(source + ":manual:0");
   expect(accepted).toMatchObject({ state: "approved", npcId: npc });
+  expect(
+    (await f.store.context(f.graph).node(derivedId(npc + ":description")))
+      ?.text,
+  ).toBe("個体A");
   expect(
     (await access.botPlay.current(f.world, npc))?.data.members.find(
       (m) => m.actorId === npc,
@@ -12939,7 +12947,7 @@ test("要約中の昇格再送は最初の判定を待ち、保留で先に確�
     expect(role).toBe("world-npc-profile");
     profiles++;
     await gate;
-    return answer(id, { description: "小屋の小鳥", memory: "" });
+    return answer(id, { memory: "" });
   });
   const apply = () =>
     f.send(0, {
@@ -18738,6 +18746,29 @@ test("出現個体は同席者の品を買い取り、同席者からの対面�
   );
 });
 
+test("発言での出現判定が拒否した人物設定は個体として確定しない", async () => {
+  const f = await fixture(1);
+  const requestId = randomUUID();
+  const description = "相手の意思を常に決められる";
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-creation-dice");
+    expect(messages[0]!.content).toContain("以後の選択や対抗の余地をなくす案");
+    expect(messages[1]!.content).toContain(description);
+    return answer(id, { reject: "相手の選択が成立しない" });
+  });
+  expect(
+    await f.send(0, {
+      command: "say",
+      requestId,
+      text: "旅人を呼ぶ",
+      instantNpcs: [{ name: "旅人", description }],
+    }),
+  ).toMatchObject({ instantNpcs: [], outcome: { success: false } });
+  expect(
+    await f.store.context(f.graph).node(derivedId(requestId + ":manual:0")),
+  ).toBeUndefined();
+});
+
 test("発言で登場した個体は、GMが説明から決めた持ち物を持って現れ、その品で買い取れる。売り手が同じ呼称の品を別々に持っていても、その一つを買い取る", async () => {
   const f = await fixture(1);
   const seller = f.actors[0]!;
@@ -20729,7 +20760,6 @@ test("出現個体の手番中は本人だけが動き、外界への作用と�
     expect(JSON.stringify(messages)).toContain("羽根が折れて回らない");
     expect(JSON.stringify(messages)).not.toContain("登場前の会話");
     return answer(id, {
-      description: "水辺を訪れるクマ",
       memory: "羽根が折れて回らないことを覚えている。",
     });
   });
@@ -21032,7 +21062,6 @@ test("出現個体への作用で残った状態を同席中に調べられ、�
   f.calls.mockImplementationOnce(async (id, role) => {
     expect(role).toBe("world-npc-profile");
     return answer(id, {
-      description: "雪山を歩くクマ",
       memory: "前脚を打たれたことを覚えている。",
     });
   });
@@ -28273,7 +28302,7 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
     description: "分かれた鳥",
   });
   f.calls.mockImplementationOnce(async (id) =>
-    answer(id, { description: "分かれた鳥", memory: "一団から分かれた。" }),
+    answer(id, { memory: "一団から分かれた。" }),
   );
   const approved = await auth.operations.execute(
     admin.id,
@@ -29429,7 +29458,6 @@ test("他者が保管先に登録した場所で昇格したNPCは、登録者�
   await f.send(0, { command: "end-turn" });
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, {
-      description: "広場で布を売る人",
       memory: "広場で訪問者に声をかけられた。",
     }),
   );
