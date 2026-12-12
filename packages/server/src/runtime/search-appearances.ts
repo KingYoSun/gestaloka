@@ -594,19 +594,24 @@ export async function observationAppearances(
 }
 // 期限のある発見物は、期限の前だけその場にある物として読む。
 export async function groundItems(ctx: WorldContext, place: string) {
-  const ids = new Set<string>();
-  for (const edge of await ctx.relations(place, "status", "out", latest)) {
-    if (edge.role !== "content" || edge.text !== "ground") continue;
-    for (const e of await ctx.relations(
-      edge.target,
-      "status",
-      "out",
-      Date.now(),
-      latest,
-    ))
-      if (about(e, "ground-item")) ids.add(e.target);
-  }
-  return ids;
+  const placements = (
+    await ctx.relations(place, "status", "out", latest)
+  ).filter((edge) => edge.role === "content" && edge.text === "ground");
+  return new Set(
+    [
+      ...(
+        await ctx.outgoingRelations(
+          placements.map((edge) => edge.target),
+          "status",
+          Date.now(),
+          latest,
+        )
+      ).values(),
+    ]
+      .flat()
+      .filter((e) => about(e, "ground-item"))
+      .map((e) => e.target),
+  );
 }
 export async function groundPlacement(ctx: WorldContext, id: string) {
   return (await ctx.relations(id, "status", "in", Date.now(), latest)).filter(

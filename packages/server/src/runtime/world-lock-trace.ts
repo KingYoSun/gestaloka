@@ -11,7 +11,8 @@ type Wait = {
 };
 
 type Trace = {
-  operation: "update" | "receive";
+  operation: string;
+  endPhase?: ((phase: string) => void) | undefined;
   phase: string;
   phaseStarted: number;
   lockedAt?: number;
@@ -23,22 +24,21 @@ type Trace = {
 const traces = new AsyncLocalStorage<Trace>();
 
 export function traceWorldCommand<T>(operation: string, work: () => T) {
-  return operation === "update" || operation === "receive"
-    ? traces.run(
-        {
-          operation,
-          phase: "check-request",
-          phaseStarted: 0,
-          pending: new Set(),
-        },
-        work,
-      )
-    : work();
+  return traces.run(
+    {
+      operation,
+      phase: "check-request",
+      phaseStarted: 0,
+      pending: new Set(),
+    },
+    work,
+  );
 }
 
 export function worldLockPhase(phase: string) {
   const trace = traces.getStore();
   if (trace?.lockedAt === undefined) return;
+  trace.endPhase?.(trace.phase);
   trace.phase = phase;
   trace.phaseStarted = performance.now();
 }
@@ -54,9 +54,13 @@ function frames(call: Error) {
     .slice(0, 6);
 }
 
-export function startWorldLockTrace(client: pg.PoolClient) {
+export function startWorldLockTrace(
+  client: pg.PoolClient,
+  endPhase?: (phase: string) => void,
+) {
   const trace = traces.getStore();
   if (!trace) return;
+  trace.endPhase = endPhase;
   const started = performance.now();
   trace.lockedAt = trace.phaseStarted = started;
   const queryProperty = Object.getOwnPropertyDescriptor(client, "query");
@@ -115,8 +119,10 @@ export function startWorldLockTrace(client: pg.PoolClient) {
 export function stopWorldLockTrace() {
   const trace = traces.getStore();
   if (!trace) return;
+  trace.endPhase?.(trace.phase);
   clearInterval(trace.timer);
   trace.restoreQuery?.();
+  delete trace.endPhase;
   delete trace.timer;
   delete trace.restoreQuery;
   delete trace.lockedAt;

@@ -412,27 +412,29 @@ async function lock(tx: ManagedTransaction, worldId: string, key: string) {
 async function recordedLocations(
   tx: ManagedTransaction,
   worldId: string,
-  actor: string,
+  actors: string[],
   at?: number,
 ) {
   const { records } = await tx.run(
-    `MATCH (:WorldNode {worldId:$world,id:$actor})-[c:status {role:'content'}]->()
+    `UNWIND $actors AS id MATCH (:WorldNode {worldId:$world,id:id})-[c:status {role:'content'}]->()
      WHERE c.worldId=$world AND c.data CONTAINS $marker
        AND ($at IS NULL OR c.validFrom<=$at)
-     RETURN max(c.validFrom) AS latest,max(coalesce(c.validTo,c.validFrom)) AS last,
+     RETURN id,max(c.validFrom) AS latest,max(coalesce(c.validTo,c.validFrom)) AS last,
        [x IN collect(c) WHERE x.validTo IS NULL OR ($at IS NOT NULL AND $at<x.validTo) | x.data] AS active`,
-    { world: worldId, actor, marker: '"text":"location"', at: at ?? null },
+    { world: worldId, actors, marker: '"text":"location"', at: at ?? null },
   );
-  const row = records[0]!;
-  const time = (key: string) =>
-    row.get(key) === null ? null : Number(row.get(key));
-  return {
-    latest: time("latest"),
-    last: time("last"),
-    active: (row.get("active") as string[]).map((data) =>
-      WorldEdge.parse(JSON.parse(data)),
-    ),
-  };
+  return new Map(
+    records.map((row) => [
+      row.get("id") as string,
+      {
+        latest: Number(row.get("latest")),
+        last: Number(row.get("last")),
+        active: (row.get("active") as string[]).map((data) =>
+          WorldEdge.parse(JSON.parse(data)),
+        ),
+      },
+    ]),
+  );
 }
 
 export class WorldContext {
@@ -1408,10 +1410,26 @@ export class WorldContext {
   // 主体の有効な所在記録と、所在記録の最新の始点・最後の時点。終わった記録はDBの中で集計だけに使い、
   // 移動を重ねても読み出す量を有効な記録の数に保つ。
   async locations(actor: string, at?: number) {
-    z.uuid().parse(actor);
-    const stored = await this.#read(relationKey(actor, "status", "out"), (tx) =>
-      recordedLocations(tx, this.worldId, actor, at),
+    return (await this.locationsOf([actor], at)).get(actor)!;
+  }
+  async locationsOf(actors: Iterable<string>, at?: number) {
+    const ids = [...new Set(actors)];
+    z.array(z.uuid()).parse(ids);
+    const stored = ids.length
+      ? await this.#readMany(
+          ids.map((id) => relationKey(id, "status", "out")),
+          (tx) => recordedLocations(tx, this.worldId, ids, at),
+        )
+      : new Map<string, never>();
+    return new Map(
+      ids.map((id) => [id, this.#withDraftLocations(id, stored.get(id), at)]),
     );
+  }
+  #withDraftLocations(
+    actor: string,
+    stored: { latest: number; last: number; active: WorldEdge[] } | undefined,
+    at?: number,
+  ) {
     const drafts = this.drafts
       .flatMap((d) => d.changes.edges)
       .filter(
@@ -1425,10 +1443,10 @@ export class WorldContext {
     const times = drafts.flatMap((e) => [e.period.from, e.period.until ?? 0]);
     return {
       latest: Math.max(
-        stored.latest ?? -1,
+        stored?.latest ?? -1,
         ...drafts.map((e) => e.period.from),
       ),
-      last: Math.max(stored.last ?? 0, ...times),
+      last: Math.max(stored?.last ?? 0, ...times),
       active: [
         ...new Map(
           [
@@ -1437,7 +1455,7 @@ export class WorldContext {
                 e.period.until === undefined ||
                 (at !== undefined && at < e.period.until),
             ),
-            ...stored.active,
+            ...(stored?.active ?? []),
           ].map((e) => [e.id, e]),
         ).values(),
       ],
@@ -1461,29 +1479,48 @@ export class WorldContext {
 
   // 主体から記述への有効なcontentのうち、名目が一致するもの。絞り込みはDBの中で行い、ほかの関係を読み出さない。
   async marked(id: string, kind: "status" | "interpret", text: string) {
-    z.uuid().parse(id);
-    const stored = await this.#read(relationKey(id, kind, "out"), async (tx) =>
-      (
-        await tx.run(
-          `MATCH (:WorldNode {worldId:$world,id:$id})-[c:${kind} {role:'content'}]->()
+    return (await this.markedOf([id], kind, text)).get(id)!;
+  }
+  async markedOf(
+    subjects: Iterable<string>,
+    kind: "status" | "interpret",
+    text: string,
+  ) {
+    const ids = [...new Set(subjects)];
+    z.array(z.uuid()).parse(ids);
+    const stored = ids.length
+      ? await this.#readMany(
+          ids.map((id) => relationKey(id, kind, "out")),
+          async (tx) =>
+            (
+              await tx.run(
+                `UNWIND $ids AS id MATCH (:WorldNode {worldId:$world,id:id})-[c:${kind} {role:'content'}]->()
           WHERE c.worldId=$world AND c.validTo IS NULL AND c.data CONTAINS $marker RETURN c.data AS data`,
-          {
-            world: this.worldId,
-            id,
-            marker: JSON.stringify({ text }).slice(1, -1),
-          },
+                {
+                  world: this.worldId,
+                  ids,
+                  marker: JSON.stringify({ text }).slice(1, -1),
+                },
+              )
+            ).records.map((r) => WorldEdge.parse(JSON.parse(r.get("data")))),
         )
-      ).records.map((r) => WorldEdge.parse(JSON.parse(r.get("data")))),
+      : [];
+    return new Map(
+      ids.map((id) => [
+        id,
+        this.#merge(
+          stored.filter((e) => e.source === id),
+          id,
+          kind,
+          "out",
+          (e) =>
+            e.role === "content" &&
+            e.text === text &&
+            e.period.until === undefined,
+          (a, b) => a.id.localeCompare(b.id),
+        ).filter((e) => e.text === text),
+      ]),
     );
-    return this.#merge(
-      stored,
-      id,
-      kind,
-      "out",
-      (e) =>
-        e.role === "content" && e.text === text && e.period.until === undefined,
-      (a, b) => a.id.localeCompare(b.id),
-    ).filter((e) => e.text === text);
   }
   // 物品を現在持つ関係。firstを渡すと、終了した関係も含めた最初の1件（成立時）を返す。
   async holding(id: string, first = false, preview = false) {
@@ -3357,7 +3394,9 @@ export class WorldStore {
         const instant = await instantLocation(actor);
         if (instant && active(instant)) return instant.target;
         await guard(relationKey(actor, "status", "out"));
-        const before = await recordedLocations(tx, worldId, actor, at);
+        const before = (await recordedLocations(tx, worldId, [actor], at)).get(
+          actor,
+        );
         const newLocations = changes.edges.filter(
           (edge) =>
             edge.kind === "status" &&
@@ -3367,13 +3406,14 @@ export class WorldStore {
             edge.period.from <= at,
         );
         const latest = Math.max(
-          before.latest ?? -1,
+          before?.latest ?? -1,
           ...newLocations.map((edge) => edge.period.from),
         );
         const places = new Set<string | undefined>();
-        for (const location of [...before.active, ...newLocations].filter(
-          (edge) => edge.period.from === latest && active(edge),
-        )) {
+        for (const location of [
+          ...(before?.active ?? []),
+          ...newLocations,
+        ].filter((edge) => edge.period.from === latest && active(edge))) {
           const direct = await relations(
             location.target,
             "status",

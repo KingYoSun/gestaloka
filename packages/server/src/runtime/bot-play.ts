@@ -178,6 +178,7 @@ import {
   addRoute,
   beyondExit,
   directPlaces,
+  directPlacesOf,
   linkRoute,
   locationRecords,
 } from "../world/locations.js";
@@ -9569,13 +9570,18 @@ export class BotPlay {
           (row) => row.actor_id,
         ),
       );
-      for (const id of ids)
-        if (
-          apart.has(id) &&
-          (await this.#canSee(this.pool, world, context, actor, id)) &&
-          (await directPlaces(context, id)).includes(place)
-        )
-          found.push(id);
+      const hidden = await this.#unseen(
+        this.pool,
+        world,
+        context,
+        actor,
+        apart,
+      );
+      for (const [id, places] of await directPlacesOf(
+        context,
+        ids.filter((id) => apart.has(id) && !hidden.has(id)),
+      ))
+        if (places.includes(place)) found.push(id);
     }
     const shown = found.slice(0, placePeopleLimit);
     const { people } = await this.#profiles(
@@ -10599,9 +10605,12 @@ export class BotPlay {
   ) {
     const candidates = new Set<string>();
     for (const place of places)
-      for (const id of await context.locationSubjects(place))
-        if (id !== actor && (await this.#places(context, id)).includes(place))
-          candidates.add(id);
+      for (const [id, present] of await this.#placesOf(
+        context,
+        await context.locationSubjects(place),
+        this.pool,
+      ))
+        if (id !== actor && present.includes(place)) candidates.add(id);
     const { rows } = await this.pool.query<{ actor_id: string }>(
       "SELECT actor_id FROM bot_scene WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND NOT closed",
       [world, [...candidates]],
@@ -10794,14 +10803,51 @@ export class BotPlay {
     }
     return { context, results };
   }
-  async #hidden(db: Db, world: string, context: WorldContext, actor: string) {
+  // 今の所在で隠れている人物の、隠密の記録。
+  async #hiddenStays(
+    db: Db,
+    world: string,
+    context: WorldContext,
+    actors: Iterable<string>,
+  ) {
     const { rows } = await db.query<HiddenStay>(
-      "SELECT * FROM bot_stealth WHERE world_id=$1 AND actor_id=$2",
-      [world, actor],
+      "SELECT * FROM bot_stealth WHERE world_id=$1 AND actor_id=ANY($2::uuid[])",
+      [world, [...actors]],
     );
-    if (!rows.length) return;
-    const locations = await locationRecords(context, actor);
-    return rows.find((stay) => locations.some((place) => place.id === stay.id));
+    const located = await context.locationsOf(rows.map((r) => r.actor_id));
+    return new Map(
+      rows
+        .filter((stay) => {
+          const { latest, active } = located.get(stay.actor_id)!;
+          return active.some(
+            (e) => e.id === stay.id && e.period.from === latest,
+          );
+        })
+        .map((stay) => [stay.actor_id, stay]),
+    );
+  }
+  async #hidden(db: Db, world: string, context: WorldContext, actor: string) {
+    return (await this.#hiddenStays(db, world, context, [actor])).get(actor);
+  }
+  // 対象のうち、隠れていて、見る側がまだ見つけていない人物。
+  async #unseen(
+    db: Db,
+    world: string,
+    context: WorldContext,
+    viewer: string,
+    targets: Iterable<string>,
+  ) {
+    const stays = await this.#hiddenStays(
+      db,
+      world,
+      context,
+      [...targets].filter((id) => id !== viewer),
+    );
+    return new Set(
+      [...stays]
+        .filter(([, stay]) => !stay.discovered.includes(viewer))
+        .map(([id]) => id),
+    );
   }
   async #canSee(
     db: Db,
@@ -10810,9 +10856,7 @@ export class BotPlay {
     viewer: string,
     target: string,
   ) {
-    if (viewer === target) return true;
-    const stay = await this.#hidden(db, world, context, target);
-    return !stay || stay.discovered.includes(viewer);
+    return !(await this.#unseen(db, world, context, viewer, [target])).size;
   }
   async #ownStealth(
     db: Db,
@@ -10950,10 +10994,14 @@ export class BotPlay {
   }
   // 人物の乗り物は車内を分けない。乗っている人も、乗り物のいる場所にいるものとして扱う。
   async #carrier(context: WorldContext, id: string, db: Db) {
-    return (
-      (await isVehicle(context, id)) &&
-      !!(await vehiclePerson(db, context.worldId, id))
-    );
+    return (await this.#carriers(context, [id], db)).length > 0;
+  }
+  async #carriers(context: WorldContext, ids: Iterable<string>, db: Db) {
+    const carriers: string[] = [];
+    for (const [id, marks] of await context.markedOf(ids, "status", "vehicle"))
+      if (marks.length && (await vehiclePerson(db, context.worldId, id)))
+        carriers.push(id);
+    return carriers;
   }
   // 同席の受領判断を開く。申請も会話の売買も、受け取る側の承認で確定する（ADR-117）。
   async #openReceipt(
@@ -11360,10 +11408,24 @@ export class BotPlay {
     actor: string,
     db: Db = this.pool,
   ): Promise<string[]> {
-    const places = await directPlaces(context, actor);
-    return places[0] && (await this.#carrier(context, places[0], db))
-      ? this.#places(context, places[0], db)
-      : places;
+    return (await this.#placesOf(context, [actor], db)).get(actor)!;
+  }
+  async #placesOf(
+    context: WorldContext,
+    actors: Iterable<string>,
+    db: Db,
+  ): Promise<Map<string, string[]>> {
+    const places = await directPlacesOf(context, actors);
+    const carriers = await this.#carriers(
+      context,
+      [...places.values()].flat(),
+      db,
+    );
+    if (!carriers.length) return places;
+    const outer = await this.#placesOf(context, carriers, db);
+    return new Map(
+      [...places].map(([id, direct]) => [id, outer.get(direct[0]!) ?? direct]),
+    );
   }
   // 人物の現在地の今の環境（ADR-172）。資料なので、確定の前提にしない別の文脈で読む。
   async #environment(context: WorldContext, actor: string, db: Db = this.pool) {
@@ -11488,13 +11550,13 @@ export class BotPlay {
       await this.#places(context, actor, db),
       db,
       world
-        ? (id) =>
-            this.#canSee(
+        ? (ids) =>
+            this.#unseen(
               db,
               world,
               this.store.context(context.worldId),
               actor,
-              id,
+              ids,
             )
         : undefined,
     );
@@ -11505,24 +11567,26 @@ export class BotPlay {
     context: WorldContext,
     places: string[],
     db: Db = this.pool,
-    visible?: (id: string) => Promise<boolean>,
+    unseen?: (ids: string[]) => Promise<Set<string>>,
   ) {
     const found = new Set<string>();
     const add = async (place: string) => {
-      for (const subject of await context.locationSubjects(
+      const subjects = await context.locationSubjects(
         place,
         latest,
         (await isVehicle(context, place))
           ? { limit: vehiclePageSize }
           : undefined,
-      ))
-        if (
-          (!visible || (await visible(subject))) &&
-          (await directPlaces(context, subject)).includes(place)
-        ) {
-          found.add(subject);
-          if (await this.#carrier(context, subject, db)) await add(subject);
-        }
+      );
+      const hidden = await unseen?.(subjects);
+      const here = [
+        ...(await directPlacesOf(
+          context,
+          subjects.filter((id) => !hidden?.has(id)),
+        )),
+      ].flatMap(([id, places]) => (places.includes(place) ? [id] : []));
+      for (const id of here) found.add(id);
+      for (const id of await this.#carriers(context, here, db)) await add(id);
     };
     for (const place of places) {
       found.add(place);
@@ -11824,17 +11888,14 @@ export class BotPlay {
       const locations = await locationRecords(context, actor);
       for (const location of locations)
         for (const id of location.aboutIds) neighbors.add(id);
-      for (const id of neighbors)
-        if (
-          !(await this.#canSee(
-            db,
-            world,
-            this.store.context(context.worldId),
-            actor,
-            id,
-          ))
-        )
-          neighbors.delete(id);
+      for (const id of await this.#unseen(
+        db,
+        world,
+        this.store.context(context.worldId),
+        actor,
+        neighbors,
+      ))
+        neighbors.delete(id);
       const contacts = await this.#available(world, [...neighbors], db);
       const here = await this.#places(context, actor, db);
       const returning = await this.#instantContacts(db, world, here);
@@ -11870,18 +11931,11 @@ export class BotPlay {
             limit: vehiclePageSize + 1,
           })
         : [];
-      const visible = async (ids: string[]) =>
-        (
-          await Promise.all(
-            ids
-              .slice(0, vehiclePageSize)
-              .map(async (id) =>
-                (await this.#canSee(db, world, context, actor, id))
-                  ? id
-                  : undefined,
-              ),
-          )
-        ).filter((id): id is string => !!id);
+      const visible = async (ids: string[]) => {
+        const page = ids.slice(0, vehiclePageSize);
+        const hidden = await this.#unseen(db, world, context, actor, page);
+        return page.filter((id) => !hidden.has(id));
+      };
       // 掲示板では、一覧を作る前に依頼を補充する（ADR-193）。
       await this.#postCommissions(db, world, context, here);
       // 現在地で時刻に成立を待つ状態は、居合わせた全員に見せる（ADR-144）。
@@ -11896,6 +11950,11 @@ export class BotPlay {
           : [],
       );
       const environment = await this.#environment(context, actor, db);
+      const reachable = await this.#placesOf(
+        context,
+        contacts.flatMap((r) => (r.user_id === null ? [] : [r.actor_id])),
+        db,
+      );
       material = {
         locations,
         ...(environment && {
@@ -11939,10 +11998,7 @@ export class BotPlay {
             ...(await context.node(id)),
             ...(await drawDetails(id)),
             contactAvailable:
-              contacts.some((r) => r.actor_id === id && r.user_id !== null) &&
-              (await this.#places(context, id, db)).some((place) =>
-                here.includes(place),
-              ),
+              reachable.get(id)?.some((place) => here.includes(place)) ?? false,
             npc: contacts.find((r) => r.actor_id === id)?.npc ?? false,
             ...(apart.has(id) ? { otherSessionId: apart.get(id) } : {}),
             held: await Promise.all(
@@ -17547,8 +17603,8 @@ ${input.text}`
       }
       // 観察する場所に今いる人物と出現個体。申請文が挙げた人物がその場にいるかをGMが確かめられるようにする。
       const scene = [targetId, ...targetPlaces];
-      const seen = await this.#atPlaces(context, scene, db, (id) =>
-        this.#canSee(db, world, context, observerId, id),
+      const seen = await this.#atPlaces(context, scene, db, (ids) =>
+        this.#unseen(db, world, context, observerId, ids),
       );
       const { rows: persons } = await db.query<{ actor_id: string }>(
         "SELECT actor_id FROM world_controlled_actor WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) UNION SELECT actor_id FROM bot_npc WHERE world_id=$3 AND actor_id=ANY($2::uuid[]) ORDER BY actor_id LIMIT $4",
