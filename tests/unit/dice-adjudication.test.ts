@@ -63,8 +63,85 @@ test("試作の判断だけでは手元の証拠を代用せず、完成品の�
         plan.assembly,
         plan.messages,
       ),
-    ).toEqual({ settings: [strict ? refused : roll, refused, refused] });
+    ).toEqual({
+      settings: [
+        strict ? refused : roll,
+        strict ? refused : { ...refused, originMismatch: true },
+        refused,
+      ],
+    });
   }
+});
+
+test("普段の行為に引用を強制せず、手持ちと技能の本文は本人の手段だけを裏付ける", async () => {
+  const role = "world-creation-dice";
+  const skill = "布を光らせる",
+    tool = "織り枠",
+    basis = "昔は織物屋の主人だった";
+  const { assembly, messages: prepared } = await prepareDiceAdjudication(
+    role,
+    messages(groundingPrompt, {
+      actor: "本人",
+      nodes: [
+        {
+          node: { id: "本人" },
+          belongings: {
+            skills: [{ text: skill, basis }],
+            items: [{ label: tool, id: "a" }],
+          },
+        },
+        {
+          node: { id: "他人" },
+          belongings: { skills: [{ text: "糸を染める" }] },
+        },
+      ],
+      proposals: [
+        "糸を買う",
+        "布を光らせる",
+        "枠を使う",
+        "もう一台拾う",
+        "過去の所属",
+        "糸を染める",
+      ].map((text, i) => ({ text, itemGeneration: i !== 4 })),
+    }),
+    "fixture",
+    "hash",
+    vi.fn(),
+    async () => ({
+      stock0: 0.31,
+      support0: 0.1,
+      technology1: 0.9,
+      support1: 0.6,
+      technology2: 0.9,
+      support2: 0.6,
+      stock3: 0.9,
+      support3: 0.6,
+      history4: 0.9,
+      support4: 0.6,
+      technology5: 0.9,
+      support5: 0.6,
+    }),
+  );
+  const roll = { successThrough: 11 };
+  const quoted = (originQuote: string) => ({ ...roll, originQuote });
+  const mismatch = { reject: expect.any(String), originMismatch: true };
+  expect(
+    assembleDiceResult(
+      {
+        settings: [
+          roll,
+          quoted(skill),
+          quoted(tool),
+          quoted(tool),
+          quoted(basis),
+          quoted("糸を染める"),
+        ],
+      },
+      role,
+      assembly,
+      prepared,
+    ),
+  ).toEqual({ settings: [roll, roll, roll, mismatch, mismatch, mismatch] });
 });
 
 test("未着の道具と未確認の結論を使う案だけを差し戻し、別の現物と今からの検証を認める", async () => {
@@ -228,7 +305,7 @@ test("Jevは世界と申請の主張を別に照合し、裏付けのない飛�
   };
   const refused = { reject: expect.any(String) };
   expect(assembleDiceResult(raw, role, assembly, prepared)).toEqual({
-    settings: [refused, refused, roll, apply],
+    settings: [refused, { ...refused, originMismatch: true }, roll, apply],
   });
 });
 

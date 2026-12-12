@@ -43439,7 +43439,7 @@ test("観察した場所の記録と申請を分け、由来を説明できな�
   }
 });
 
-test("物品と探索の拒否は各案1 SPで、許可した物品だけが成立する", async () => {
+test("物品と探索の拒否は各案1 SP、引用を照合できない案は消費せず、許可した物品だけが成立する", async () => {
   const f = await fixture(1);
   const holder = f.actors[0]!;
   const exploreCriteria = "旅だけで報酬を保証する場所は拒否する";
@@ -43457,22 +43457,45 @@ test("物品と探索の拒否は各案1 SPで、許可した物品だけが成�
   );
   expect((await f.status(0)).exploreCriteria).toBe(exploreCriteria);
   const sp = (await access.botPlay.dailySp(f.world, holder)).remaining;
+  const mismatch = { reject: "引用の照合に失敗", originMismatch: true };
+  f.calls.mockImplementationOnce(async (id) => answer(id, mismatch));
+  const single = {
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "generate",
+      plans: [
+        {
+          text: "細工箱を受け取る",
+          operation: { type: "create", label: "細工箱", holder, basis: "注文" },
+        },
+      ],
+    },
+  };
+  const declined = await f.send(0, single);
+  expect(declined).toMatchObject({
+    spentSp: 0,
+    outcome: { success: false, reason: "ITEM_POLICY_REJECTED" },
+  });
+  expect(await f.send(0, single)).toEqual(declined);
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
     expect(messages[0]?.content).toContain("希少品を複製");
     expect(messages[0]?.content).toContain(
       "対象が一人で同意している場合も拒否する",
     );
     return answer(id, {
-      settings: [{ reject: "望む宝石が無限に出てくる" }, sure],
+      settings: [{ reject: "望む宝石が無限に出てくる" }, mismatch, sure],
     });
   });
   const result = await f.send(0, {
     command: "apply",
-    expectedSp: 2,
+    expectedSp: 3,
     dependencies: [],
     action: {
       type: "generate",
-      plans: ["尽きない宝石箱", "木の小箱"].map((label) => ({
+      plans: ["尽きない宝石箱", "細工箱", "木の小箱"].map((label) => ({
         text: label,
         operation: { type: "create", label, holder, basis: "木工" },
       })),
@@ -43483,6 +43506,11 @@ test("物品と探索の拒否は各案1 SPで、許可した物品だけが成�
     outcome: {
       proposals: [
         { success: false, reason: "ITEM_POLICY_REJECTED" },
+        {
+          success: false,
+          reason: "ITEM_POLICY_REJECTED",
+          message: "引用の照合に失敗",
+        },
         { success: true, roll: expect.any(Number) },
       ],
     },

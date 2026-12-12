@@ -1044,9 +1044,10 @@ export class LlmClient {
             "出力上限に達して応答が途中で切れました",
             response.content,
           );
+        let parsed: unknown;
         if (structured && response.finishReason === "stop") {
           try {
-            parseOutput(response.content);
+            parsed = parseOutput(response.content);
           } catch {
             throw new ResponseFormatError(
               response.content,
@@ -1058,9 +1059,19 @@ export class LlmClient {
         let content = response.content;
         if ((validate || diceAssembly) && response.finishReason === "stop") {
           try {
+            // SPの免除はサーバーの引用照合でのみ決める。
+            if (isDiceRole(role) && parsed && typeof parsed === "object") {
+              const settings =
+                "settings" in parsed && Array.isArray(parsed.settings)
+                  ? parsed.settings
+                  : [];
+              for (const row of [parsed, ...settings])
+                if (row && typeof row === "object" && "originMismatch" in row)
+                  throw new SyntaxError("originMismatchはサーバー専用です");
+            }
             if (diceAssembly) {
               const assembled = assembleDiceResult(
-                parseOutput(content),
+                parsed,
                 role,
                 diceAssembly,
                 messages,
