@@ -25,7 +25,7 @@ import {
 // useは家・場所の保管先の登録、skillは技能。要約と持つ存在の一意性は確定処理が保つ。
 // 所在地はlocate操作で同じ原子的確定を使い、statusのlocation記録として保存する。
 export { BelongingOp } from "@gestaloka/contracts";
-import { BelongingOp } from "@gestaloka/contracts";
+import { BelongingOp, type ItemUse } from "@gestaloka/contracts";
 export class BelongingRejected extends Error {}
 export const stoneLabel = (name: string) => name + "の召喚石";
 // モデルは操作を1件ずつJSON文字列で返す。操作の形を応答スキーマへ並べると、
@@ -227,7 +227,11 @@ export async function planBelongings(
   commitId: string,
   requestedAt: number,
   // leaves は、消費しても手元に残る品の呼称（ADR-177）。
-  ops: readonly (BelongingOp & { summons?: string; leaves?: string })[],
+  ops: readonly (BelongingOp & {
+    summons?: string;
+    use?: ItemUse;
+    leaves?: string;
+  })[],
   destinations?: Map<string, string>,
   privateSource?: string,
 ) {
@@ -454,6 +458,7 @@ export async function planBelongings(
           kind: "existence",
           text: op.label,
           ...(op.summons ? { summons: op.summons } : {}),
+          ...(op.use ? { use: op.use } : {}),
           ...(op.count ? { count: op.count } : {}),
         });
         has(`${index}:hold`, op.holder, node, undefined, op.basis);

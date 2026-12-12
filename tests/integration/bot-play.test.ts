@@ -48378,6 +48378,43 @@ test("新しく作る物品の効果はGMが作成の判定で決め、死亡は
   });
   expect(await ctx().node(itemId)).toMatchObject({ count: 2, use });
 
+  // 時間をかけて作った品にも、届くときに同じ効果が付く（#1276）。
+  const waitedId = randomUUID();
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...sure,
+      ops: [{ op: "revise", id: derivedId(waitedId + ":0:node"), use }],
+    }),
+  );
+  const waited = await f.send(0, {
+    command: "apply",
+    expectedSp: 1,
+    requestId: waitedId,
+    dependencies: [],
+    action: {
+      type: "generate",
+      waitMinutes: 1,
+      plans: [
+        {
+          text: "木の実を粉にひき、時間をかけて蒸し菓子を作る",
+          operation: {
+            type: "create",
+            label: "蒸し菓子",
+            count: 2,
+            holder: maker,
+            basis: "木の実の粉を蒸した",
+          },
+        },
+      ],
+    },
+  });
+  const due = new Date((waited.arrival as { dueAt: string }).dueAt);
+  await new BotPlay(runtime, () => due).deliverReservations(f.world);
+  const steamed = (await readBelongings(ctx(), maker)).items.find(
+    ({ label }) => label === "蒸し菓子",
+  )!;
+  expect(await ctx().node(steamed.id)).toMatchObject({ count: 2, use });
+
   // 上限18の世界では、手番を終えた人物に欲求の状態が発生する。
   await f.send(0, { command: "end-turn" });
   await f.send(1, { command: "end-turn" });
