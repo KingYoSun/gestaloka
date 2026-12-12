@@ -16,16 +16,24 @@ export const NpcTaskState = z.enum([
   "completed",
   "cancelled",
 ]);
-// 指定できる待機は時刻だけ。受領・製作・子の用件を待つ待機は、操作の結果としてサーバーが付ける（ADR-154）。
-export const NpcTaskWait = z
-  .strictObject({
-    kind: z.literal("time"),
-    at: z.iso.datetime(),
-    scheduled: z.literal(true).optional(),
-  })
-  .describe(
-    "決めた時刻まで後回しにする。作業日などその時刻より前には実施できない場合はscheduled:true。通常の時刻待ちは相手との接触でも再開する。",
-  );
+// 用件の作成時に指定できる待機は時刻だけ。
+const timeWait = (at = z.iso.datetime()) =>
+  z
+    .strictObject({
+      kind: z.literal("time"),
+      at,
+      scheduled: z.literal(true).optional(),
+    })
+    .describe(
+      "決めた時刻まで後回しにする。作業日などその時刻より前には実施できない場合はscheduled:true。通常の時刻待ちは相手との接触でも再開する。",
+    );
+export const NpcTaskWait = timeWait();
+// モデルが指定した時刻は保存前にUTCへそろえる。
+const npcTimeWait = timeWait(
+  z.iso
+    .datetime({ offset: true })
+    .overwrite((at) => new Date(at).toISOString()),
+);
 export const NpcTaskProof = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("item"),
@@ -68,14 +76,23 @@ export const NpcTaskChoice = z.discriminatedUnion("action", [
       .optional()
       .describe("完了の証拠。報告や品を受け取るのは用件の相手。"),
     parentId: id.optional(),
-    wait: NpcTaskWait.optional(),
+    wait: npcTimeWait.optional(),
     counterpartName: text
       .optional()
       .describe(
         "用件の相手の名前。プレイヤーの人物と担当NPCから、同じ名前の1人か、名前を含む1人に結ぶ。1人に決まらなければ用件は作られない。proofがあるときは必須。",
       ),
   }),
-  progress,
+  progress.extend({
+    wait: z
+      .union([
+        npcTimeWait,
+        z
+          .strictObject({ kind: z.literal("counterpart") })
+          .describe("tellで伝えた相手の返事や行動を待つ。"),
+      ])
+      .optional(),
+  }),
 ]);
 export const NpcTaskCommand = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("instruct"), ...taskContents }),
