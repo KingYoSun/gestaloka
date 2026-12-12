@@ -157,6 +157,7 @@ import {
   readJudgmentScope,
   readItemDescription,
   readItemText,
+  itemTextLimit,
   turnTextLimit,
   withItemTexts,
   type DescriptionCursor,
@@ -463,6 +464,8 @@ type Talk = { speaker: string; recordId?: string | undefined; text: string };
 type ObservedScene = ObservationApplication & {
   present?: { name: string; count?: number | undefined }[];
   presentMore?: true;
+  // 対象の物に定まった中身。まだ無ければnull。物でなければ省く（ADR-196）。
+  targetContents?: string | null;
   conversation?: Talk[];
 };
 // 観察のGMへ渡す、その場にいる人物と出現個体の上限。
@@ -2218,7 +2221,11 @@ const observationPrompt =
   "既存の記録に結果がなくても、世界の記録と両立し、その場と方法で知覚できる具体的な特徴は今回の観察結果として定める。条件ごとの一般論、調べ方の説明、申請文の言い換えで結果を代用しない。" +
   "観察対象に関わる資料でexperiencedByがobserverIdと一致するものは、本人がすでに知る経緯。今回の手がかりの解釈に関わるときは、その経緯と今初めて見分けた特徴を書き分ける。" +
   "方法に限界があるときも、その場で何が見えたか、何が観察を妨げたかを具体的に示す。知覚した特徴、本人が伝えたこと、そこから推測する原因を区別し、観察で届かない原因や他者の内心は断定しない。" +
-  "presentは観察時に対象の場所にいる人物と出現個体で、presentMoreがtrueなら一部だけ。申請文が挙げた人物がpresentになく、presentMoreもなければ、その場にいる者として描写しない。";
+  "presentは観察時に対象の場所にいる人物と出現個体で、presentMoreがtrueなら一部だけ。申請文が挙げた人物がpresentになく、presentMoreもなければ、その場にいる者として描写しない。" +
+  // 物の中身は1度だけ定める（ADR-196）。
+  "targetContentsは、対象の物に定まっている中身（書かれた文や収めた物）。あれば中身はその記載のとおりに伝え、書き換えも付け足しもしない。" +
+  'targetContentsがnullの物は、中身がまだ定まっていない。帳面・手紙・箱のように中身を持つ物で、今回の方法で中身まで知覚できたなら、その中身をobservationに書き、同じ中身をopsに{op:"describe",target:targetIdの値,text:中身の全文}として1件だけ返す。以後、誰が読んでも同じ中身として残る。' +
+  "人が手にしている物でも、対象の物そのものを調べるならこのとおり扱う。targetContentsが入力にない観察（場所や人物を調べるとき）は、そこにある物や人が持つ物の中身（帳面の記載、箱の中身など）を定めず外見だけを書き、中身はその物を観察すれば確かめられると示す。";
 
 const newSelfStates = (changes: Change, actor: string) =>
   changes.edges.filter(
@@ -8865,7 +8872,7 @@ export class BotPlay {
           settled: await this.#settle(db, session, "rejected", {
             code: r.seriesExchange ? "EXCHANGE_UNAVAILABLE" : failure.code,
             message: r.seriesExchange
-              ? "交換条件を確定できませんでした。どちらの品も移りませんでした。"
+              ? `${failure.message.replace(/。$/, "")}。どちらの品も移りませんでした。`
               : failure instanceof CommandRestrictionError
                 ? "状態によって移動できません。"
                 : failure.code === "WORLD_CHANGED"
@@ -14737,6 +14744,9 @@ ${input.text}`
               ...(work ? stateRelations(selectedNodes, locations) : []),
             ],
             ...(stateTargets ? { subjects: stateTargets } : {}),
+            ...(observe?.targetContents === null && {
+              contents: observe.targetId,
+            }),
             summonable: held(true).filter((id) =>
               changes.nodes.some((n) => n.id === id && n.kind === "existence"),
             ),
@@ -15117,6 +15127,7 @@ ${input.text}`
                         present: observe.present,
                         presentMore: observe.presentMore,
                         conversation: observe.conversation,
+                        targetContents: observe.targetContents,
                       }),
                       ...(stateTargets && {
                         stateTarget:
@@ -17130,7 +17141,11 @@ ${input.text}`
       source.text !== label ||
       (source.count ?? 1) < move.count
     )
-      reject("EXCHANGE_UNAVAILABLE", "交換条件を確定できませんでした");
+      // 払えない理由を、申請した側と受けた側の両方が読めるようにする（ADR-196）。
+      reject(
+        "EXCHANGE_UNAVAILABLE",
+        `代価を払う${(await context.node(move.from))?.text ?? "相手"}の手元に「${label}」×${move.count}がありません`,
+      );
     await context.assertMovable(source.id);
     const operations = [
       given,
@@ -17562,6 +17577,39 @@ ${input.text}`
               turnTextLimit,
             )
           : [];
+      // 物の中身は、まだ無いときだけ観察で1度定め、以後は誰が読んでも同じ記載を返す（ADR-196）。
+      // 登録した保管先は、収めた品が中身なので対象にしない。
+      const described =
+        holder &&
+        !(await context.relations(targetId, "has", "in", latest)).some(
+          (edge) => edge.role,
+        )
+          ? await readItemDescription(
+              context,
+              observerId,
+              targetId,
+              this.now().getTime(),
+              undefined,
+              undefined,
+              true,
+            )
+          : undefined;
+      const contents =
+        described &&
+        [described.origin ?? "", ...described.states, ...described.inherited]
+          .join("\n")
+          .trim()
+          .slice(0, itemTextLimit);
+      // 観察者に読めない記述がある物も、中身が無い物とは扱わない。
+      const blank =
+        contents === "" &&
+        !described?.next &&
+        !(
+          await context.relations(targetId, "status", "out", latest, latest, {
+            limit: 1,
+            role: "content",
+          })
+        ).length;
       const changes = empty();
       const [roll] = await this.#creation(
         world,
@@ -17574,6 +17622,7 @@ ${input.text}`
         {
           observe: {
             ...input.observe,
+            ...((contents || blank) && { targetContents: contents || null }),
             present: present.slice(0, presentLimit),
             ...(present.length > presentLimit && { presentMore: true }),
             ...(talk.length && { conversation: talk }),

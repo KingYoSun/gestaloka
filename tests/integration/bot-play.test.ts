@@ -397,6 +397,97 @@ test("現在地が持つ物と、道でつながる隣の場所だけをその�
   expect(f.calls).toHaveBeenCalledTimes(2);
 });
 
+test("中身の無い物だけを観察で1度だけ書き足し、以後はだれの観察にも定まった中身を渡す（ADR-196）", async () => {
+  const f = await fixture();
+  const holder = f.actors[1]!;
+  const [book, box, letter, secret, commitId] = Array.from({ length: 5 }, () =>
+    randomUUID(),
+  ) as [string, string, string, string, string];
+  const context = f.store.context(f.graph);
+  await f.store.commit(await f.store.claim(f.graph, commitId), context, {
+    commitId,
+    at: 0,
+    changes: {
+      nodes: [
+        { id: book, kind: "existence", text: "帳面" },
+        { id: box, kind: "existence", text: "木箱" },
+        { id: letter, kind: "existence", text: "封書" },
+        { id: secret, kind: "script", text: "密かな約束", viewers: [holder] },
+      ],
+      edges: [
+        ...[
+          [holder, book],
+          [f.place, box],
+          [holder, letter],
+        ].map(([source, target]) => ({
+          id: randomUUID(),
+          kind: "has" as const,
+          source: source!,
+          target: target!,
+          period: { from: 0 },
+        })),
+        {
+          id: randomUUID(),
+          kind: "status",
+          role: "content",
+          source: letter,
+          target: secret,
+          period: { from: 0 },
+        },
+      ],
+      revisions: [],
+      endEdges: [],
+    },
+  });
+  const page = "荷運びの依頼。北の山道まで、報酬40ゲスタ。";
+  const inputs: { targetContents?: string | null }[] = [];
+  // GMはどの観察でも、対象・別の物・場所へ中身を書こうとする。
+  f.calls.mockImplementation(async (id, _role, messages) => {
+    const input = JSON.parse(String(messages[1]!.content));
+    inputs.push(input);
+    return answer(id, {
+      ...sure,
+      observation: "見えた。",
+      learningFactors: [],
+      ops: [book, book, box, letter, f.place].map((target, i) => ({
+        op: "describe",
+        target,
+        text: i ? `別の記載${i}` : page,
+      })),
+    });
+  });
+  const observe = (i: number, targetId: string) =>
+    f.send(i, {
+      command: "observe",
+      dependencies: [],
+      targetId,
+      text: "中を確かめる",
+    });
+  const contents = async (item: string) =>
+    (
+      (await access.botPlay.inventoryDescription(f.world, holder, item))
+        ?.states ?? []
+    ).map((state) => state.replace(/（付いた時刻: .*$/, ""));
+  // 場所の観察は、そこにある物の中身を書かない。
+  await observe(0, f.place);
+  expect(inputs[0]!.targetContents).toBeUndefined();
+  expect(await contents(box)).toEqual([]);
+  // 人が手にした物でも、中身が無ければ観察で1度だけ書く。
+  await observe(0, book);
+  expect(inputs[1]!.targetContents).toBeNull();
+  expect(await contents(book)).toEqual([page]);
+  expect(await contents(box)).toEqual([]);
+  // 中身が定まった物は、持ち主の観察にもその中身を渡し、書き足さない。
+  await observe(1, book);
+  expect(inputs[2]!.targetContents).toBe(page);
+  expect(await contents(book)).toEqual([page]);
+  // 観察者に読めない中身がある物にも書き足さず、その内容はGMへ渡さない。
+  await observe(0, letter);
+  expect(inputs[3]!.targetContents).toBeUndefined();
+  expect(JSON.stringify(inputs[3])).not.toContain("密かな約束");
+  expect(await contents(letter)).toEqual(["密かな約束"]);
+});
+
 test("観察のGMへ、対象の場所に今いて観察者に見える人物だけを上限まで渡す", async () => {
   const f = await fixture(4);
   const hidden = f.actors[3]!;
@@ -35526,7 +35617,12 @@ test.each([
     });
   } else if (scenario.spend) {
     expect(result).toMatchObject({
-      receiptResult: { code: "EXCHANGE_UNAVAILABLE" },
+      receiptResult: {
+        code: "EXCHANGE_UNAVAILABLE",
+        message: expect.stringMatching(
+          /の手元に「銅貨」×\d+がありません。どちらの品も移りませんでした。$/,
+        ),
+      },
     });
   }
   const replay = await f.send(0, input);
@@ -36301,9 +36397,11 @@ test("同席していない相手への交換の申し出は、承認の時点�
     }),
   ];
   expect(await listed()).toEqual(menu);
-  // 代価が足りなくなった申し出は成立せず、品も代価も移らない。
+  // 代価が足りなくなった申し出は成立せず、品も代価も移らない。払えない理由を返す。
   expect(await receive(small.applicationId)).toMatchObject({
     state: "changed",
+    message:
+      "旅の干しパン×2での交換条件を確定できませんでした。代価に使う品を確認してください。対象を確認して申請し直してください",
   });
   expect(
     (await readBelongings(ctx(), buyer)).items.map((item) => [

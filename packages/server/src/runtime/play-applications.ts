@@ -722,9 +722,10 @@ export class PlayApplications {
           state: "changed",
           message:
             error instanceof BelongingRejected ||
+            error instanceof AccessError ||
             error instanceof FixedPlaceMovement ||
             error instanceof PlayScopeConflict
-              ? `${error.message}。対象を確認して申請し直してください`
+              ? `${error.message.replace(/。$/, "")}。対象を確認して申請し直してください`
               : "申請時の前提が変わりました。対象を確認して申請し直してください",
         });
       }
