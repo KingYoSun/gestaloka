@@ -82,7 +82,7 @@ type Fact = {
     since?: number;
   }[];
   belongings?: {
-    items?: { id: string; label: string; count?: number }[];
+    items?: { id: string; label: string; count?: number; ground?: boolean }[];
     skills?: { name?: string; text: string }[];
   };
 };
@@ -94,6 +94,7 @@ type Changes = {
   edges?: { kind: string; source: string; target: string; text?: string }[];
 };
 type Proposal = {
+  fromPlace?: boolean;
   itemGeneration?: boolean;
   text?: string;
   requestText?: string;
@@ -102,6 +103,9 @@ type Proposal = {
   declaredMaterials?: { id: string; count?: number }[];
 };
 type DiceInput = Proposal & {
+  fieldJudgments?: {
+    hints?: { requireOrigin?: boolean | "apply" | "ability" }[];
+  };
   premise?: string;
   pendingItems?: { label: string; otherHeldId?: string }[];
   recentAttempts?: Record<string, { observation?: string }[]>;
@@ -625,6 +629,7 @@ export async function prepareDiceAdjudication(
   }
   const classified = candidates.map((c, i) => ({ ...c, ...rules[i] }));
   const requireOrigin: number[] = [];
+  const strict = system.includes(strictReviewPrompt);
   // 地名の限定は採否を決めず、原文の確認だけを求める。
   const requireMeaning = explore && (scores.meaning ?? 0) > 0.5;
   if (grounding) {
@@ -647,13 +652,14 @@ export async function prepareDiceAdjudication(
         };
         continue;
       }
-      const needs = Math.max(
-        ...["stock", "technology", "history"].map((k) => scores[k + i] ?? 0),
-      );
+      const stock = scores["stock" + i] ?? 0,
+        history = scores["history" + i] ?? 0,
+        needs = Math.max(stock, history, scores["technology" + i] ?? 0);
+      const trial = yes(scores["trial" + i]);
       if (
-        yes(scores["trial" + i]) &&
+        trial &&
         !yes(needs) &&
-        !system.includes(strictReviewPrompt) &&
+        !strict &&
         (!pending?.length || no(scores["pendingUse" + i])) &&
         referenced[i]!.some((item) =>
           factById
@@ -669,14 +675,31 @@ export async function prepareDiceAdjudication(
       else if (explore && !yes(needs)) continue;
       else if (
         (yes(needs) && no(scores["support" + i])) ||
-        (system.includes(strictReviewPrompt) && !yes(scores["support" + i]))
+        (strict && !yes(scores["support" + i]))
       )
         fixed[i] = {
           reject:
             "この行為の前提となる現物や由来を、世界の設定や確定した記録から確認できません。",
         };
       else {
-        hints[i]!.requireOrigin = true;
+        // 中間域だけで通常の行為に成果の事前証明を求めない。
+        if (!yes(needs) && !strict && !trial) {
+          if (
+            !proposals[i]!.fromPlace ||
+            no(stock) ||
+            !no(scores["support" + i])
+          )
+            continue;
+          hints[i]!.requireOrigin = "apply";
+        } else {
+          hints[i]!.requireOrigin =
+            !explore &&
+            no(stock) &&
+            no(history) &&
+            yes(scores["technology" + i])
+              ? "ability"
+              : true;
+        }
         requireOrigin.push(i);
       }
     }
@@ -685,7 +708,7 @@ export async function prepareDiceAdjudication(
         "\nfixedにrejectがある案は差し戻し。拒否理由を今回の資料に即して具体化した{reject:理由}だけを返す。";
     if (requireOrigin.length)
       system +=
-        "\nrequireOriginの案では、現物・供給・技術・来歴を直接示す一節をpremiseかnodesの確定記録から一字一句そのままoriginQuoteに返す。applyでも必要。単なる地名・道順や棚、技能、推測、申請文からの引用は不可。該当する一節がなければrejectだけを返す。";
+        "\nrequireOriginの案では、現物・供給・技術・来歴を直接示す一節を世界の前提、場所の説明、出来事・状態、観察の結果から一字一句そのままoriginQuoteに返す。trueとabilityはapplyでも必要。apply指定は抽選なしで取り分ける場合だけ必要。abilityでは本人が既に使える手段に限り、本人の技能本文や手持ちの品の表示名も引用できる。取得経緯、地名、棚、技能から外部の在庫や新しい能力を推定しない。申請文や推測は不可。必要な根拠がなければrejectだけを返す。";
     if (hints.some((h) => h.trial))
       system +=
         "\ntrialは手元の現物で試す案。材料と手段を照合する。試作なら作った範囲とまだ試していない性能を分ける。実験ならperformedには結論を先に書く。実際にどんな差が現れたか、差が出なかったか、判別できなかったかを具体的に決め、観察方法や『有無を確かめた』だけで終えない。";
@@ -822,11 +845,29 @@ export function assembleDiceResult(
           fixed.reject,
       };
     if (Object.hasOwn(fields, "reject")) return fields;
-    if (plan.requireOrigin?.includes(index)) {
+    const source = data.fieldJudgments?.hints?.[index]?.requireOrigin;
+    if (
+      plan.requireOrigin?.includes(index) &&
+      (source !== "apply" || fields.apply)
+    ) {
       const quote = typeof originQuote === "string" && originQuote.trim();
-      if (!quote || !records.some((text) => text?.includes(quote)))
+      const held =
+        source === "ability" && data.actor
+          ? data.nodes?.find((f) => f.node?.id === data.actor)?.belongings
+          : undefined;
+      if (
+        !quote ||
+        !(
+          records.some((text) => text?.includes(quote)) ||
+          held?.skills?.some((s) => s.text.includes(quote)) ||
+          held?.items?.some(
+            (item) => !item.ground && item.label.includes(quote),
+          )
+        )
+      )
         return {
           reject: "現物や由来を裏付ける記述を確定資料から確認できません。",
+          originMismatch: true,
         };
     }
     if (Object.hasOwn(fields, "apply")) return fields;

@@ -2582,7 +2582,10 @@ type Consumable = { id: string; label: string; count?: number };
 type Material = { id: string; count?: number | undefined };
 const WorkDice = (pool: WorldDice) =>
   DiceSetting(pool, true).extend({ requiredMaterials: RequiredMaterials });
-const PolicyRefusal = z.strictObject({ reject: z.string().trim().min(1) });
+const PolicyRefusal = z.strictObject({
+  reject: z.string().trim().min(1),
+  originMismatch: z.literal(true).optional(),
+});
 // 成立の条件を式に直せないときの応答（ADR-144）。
 const WhenRefusal = z.strictObject({
   unresolvedWhen: z.string().trim().min(1),
@@ -13978,6 +13981,9 @@ ${input.text}`
     const unresolved = new Map<number, Map<string, number>>();
     const shortages = new Map<number, MaterialShortage[]>();
     const refusals = new Map<number, Extract<Result, { reason: string }>>();
+    const unverified = new Set<number>();
+    const chargeRefusal = (i: number) =>
+      refusals.has(i) && !checkStateDescription && !unverified.has(i);
     const overBudget = new Set<number>();
     const factorsByProposal = new Map<
       number,
@@ -15356,6 +15362,7 @@ ${input.text}`
             continue;
           }
           if ("reject" in v) {
+            if (v.originMismatch) unverified.add(p.index);
             const reason = explore
               ? "EXPLORE_POLICY_REJECTED"
               : material[i]!.learning
@@ -15499,9 +15506,7 @@ ${input.text}`
       }
       // 出目なしで成立しうる案は、出目か差し戻しに決まってから確保する。
       const charged = fresh.filter(
-        (p) =>
-          settings.has(p.index) ||
-          (refusals.has(p.index) && !checkStateDescription),
+        (p) => settings.has(p.index) || chargeRefusal(p.index),
       );
       if (charged.some((p) => !reserved.includes(p)))
         await reserve([...reserved, ...charged]);
@@ -15573,7 +15578,7 @@ ${input.text}`
       const spent = cost(
         fresh.filter(
           (p) =>
-            (refusals.has(p.index) && !checkStateDescription) ||
+            chargeRefusal(p.index) ||
             (!repeated[p.index] && "roll" in rolls[p.index]!),
         ),
       );
