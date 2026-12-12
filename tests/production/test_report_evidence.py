@@ -11,6 +11,49 @@ with patch.object(sys, "path", [str(monitor), *sys.path]):
 
 
 class ReportEvidence(unittest.TestCase):
+    def test_account_uses_only_report_keys_and_keeps_them_private(self):
+        world = "00000000-0000-4000-8000-000000000001"
+        request = {
+            "worldId": world,
+            "reportId": "00000000-0000-4000-8000-000000000002",
+            "account": True,
+            "userId": "other",
+            "identity": "other",
+        }
+        cfg = {"worldIds": [world]}
+        read = Mock(
+            side_effect=[
+                "",
+                json.dumps(
+                    {"userKey": "member", "identityKey": "internal", "account": {}}
+                ),
+                '{"state":"active"}',
+                "",
+            ]
+        )
+        with patch.dict(evidence.__globals__, read_records=read, run=lambda *_: "api"):
+            with self.assertRaises(ValueError):
+                evidence(request, {"worldIds": []})
+            read.assert_not_called()
+            with self.assertRaises(ValueError):
+                evidence(request, cfg)
+            self.assertEqual(read.call_count, 1)
+            result = evidence(request, cfg)
+            self.assertEqual(
+                read.call_args_list[-2].kwargs,
+                {"database": "kratos", "identity": "internal"},
+            )
+            self.assertEqual(
+                read.call_args.kwargs,
+                {"database": "ory", "member": "member", "identity": "internal"},
+            )
+            self.assertEqual(
+                result["account"],
+                {"authentication": {"state": "active"}, "withdrawal": None},
+            )
+            self.assertNotIn("userKey", result)
+            self.assertNotIn("identityKey", result)
+
     def test_only_reporter_commits_are_resolved_in_the_reports_graph(self):
         world = "00000000-0000-4000-8000-000000000001"
         report = "00000000-0000-4000-8000-000000000002"
