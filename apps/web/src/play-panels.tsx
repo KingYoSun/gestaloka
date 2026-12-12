@@ -88,6 +88,18 @@ const Profile = z.object({
   profile: z.array(z.string()),
   states: z.array(z.string()),
 });
+// 本人の欲求ごとの残り手番。欲求のない世界では届かない。
+export const Needs = z
+  .array(
+    z.object({
+      id: z.string(),
+      label: z.string(),
+      turns: z.number(),
+      remaining: z.number(),
+      active: z.boolean(),
+    }),
+  )
+  .default([]);
 export const PlayScreen = z.object({
   own: Profile.extend({ name: z.string() }),
   people: z.array(Profile.extend({ canReceive: z.boolean().optional() })),
@@ -1057,6 +1069,7 @@ export function NoticeList({
 export function PlayerPanel({
   world,
   player,
+  needs,
   screen,
   history,
   sceneId,
@@ -1065,6 +1078,7 @@ export function PlayerPanel({
 }: {
   world: string;
   player: Character;
+  needs: z.infer<typeof Needs>;
   screen: Screen;
   history: ReactNode;
   sceneId?: string;
@@ -1081,7 +1095,14 @@ export function PlayerPanel({
   return (
     <>
       <div className="play-profile">
-        <CharacterBadge {...player} />
+        <CharacterBadge {...player}>
+          {needs.map(({ id, label, turns, remaining, active }) => (
+            <span key={id} className="play-need">
+              {label} 残り{remaining}/{turns}
+              {active && "（発生中）"}
+            </span>
+          ))}
+        </CharacterBadge>
       </div>
       <Tabs.Root
         defaultValue={sceneId ? "past" : "profile"}
