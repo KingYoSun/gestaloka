@@ -10220,6 +10220,174 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/commerce-disclosure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Default Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            disclosure: {
+                                /** @description サービス名 */
+                                serviceName: string;
+                                /** @description 販売事業者 */
+                                seller: string;
+                                /** @description 運営統括責任者 */
+                                manager: string;
+                                /**
+                                 * Format: email
+                                 * @description 問い合わせメール
+                                 */
+                                email: string;
+                                /** @description 所在地 */
+                                address: string | null;
+                                /** @description 電話番号 */
+                                phone: string | null;
+                                /** @description 提供内容・無料枠と有料枠の違い */
+                                plan: string;
+                                /** @description 月額料金（円・税込） */
+                                monthlyPriceYen: number;
+                                /** @description 無料参加時の初回SP */
+                                freeInitialSp: number;
+                                /** @description 有料会員の1日あたりSP */
+                                paidDailySp: number;
+                                /** @description 料金以外に必要な費用 */
+                                additionalCosts: string;
+                                /** @description 支払い方法 */
+                                paymentMethods: string;
+                                /** @description 支払い時期 */
+                                paymentTiming: string;
+                                /** @description 利用開始時期・加入当日のSP */
+                                serviceStart: string;
+                                /** @description 参加条件・動作環境 */
+                                requirements: string;
+                                /** @description 解約 */
+                                cancellation: string;
+                                /** @description 返金 */
+                                refunds: string;
+                                /** @description 募集期限・販売数量 */
+                                offerPeriod: string | null;
+                            } | null;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/account/spectating": {
         parameters: {
             query?: never;
@@ -11663,6 +11831,61 @@ export interface paths {
                         } | {
                             /** @enum {string} */
                             operation: "playPolicy.read";
+                        } | {
+                            /** @enum {string} */
+                            operation: "commerceDisclosure.read";
+                        } | {
+                            /** @enum {string} */
+                            operation: "commerceDisclosure.put";
+                            configuration: {
+                                /** @description サービス名 */
+                                serviceName: string;
+                                /** @description 販売事業者 */
+                                seller: string;
+                                /** @description 運営統括責任者 */
+                                manager: string;
+                                /**
+                                 * Format: email
+                                 * @description 問い合わせメール
+                                 */
+                                email: string;
+                                /** @description 所在地 */
+                                address: string | null;
+                                /** @description 電話番号 */
+                                phone: string | null;
+                                /** @description 提供内容・無料枠と有料枠の違い */
+                                plan: string;
+                                /** @description 月額料金（円・税込） */
+                                monthlyPriceYen: number;
+                                /** @description 無料参加時の初回SP */
+                                freeInitialSp: number;
+                                /** @description 有料会員の1日あたりSP */
+                                paidDailySp: number;
+                                /** @description 料金以外に必要な費用 */
+                                additionalCosts: string;
+                                /** @description 支払い方法 */
+                                paymentMethods: string;
+                                /** @description 支払い時期 */
+                                paymentTiming: string;
+                                /** @description 利用開始時期・加入当日のSP */
+                                serviceStart: string;
+                                /** @description 参加条件・動作環境 */
+                                requirements: string;
+                                /** @description 解約 */
+                                cancellation: string;
+                                /** @description 返金 */
+                                refunds: string;
+                                /** @description 募集期限・販売数量 */
+                                offerPeriod: string | null;
+                            };
+                            expectedVersion: number;
+                            reason: string;
+                        } | {
+                            /** @enum {string} */
+                            operation: "commerceDisclosure.publish";
+                            disclosed: boolean;
+                            expectedVersion: number;
+                            reason: string;
                         } | {
                             /** @enum {string} */
                             operation: "reportPolicy.read";

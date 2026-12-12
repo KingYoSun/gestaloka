@@ -57,7 +57,11 @@ export const api = createFetchClient<paths>({
       /^\/api\/(?:stories(?:\/|$)|worlds\/[^/]+\/stories$)/.test(path);
     const spectateRequest = /^\/api\/worlds\/[^/]+\/spectate$/.test(path);
     const epoch = session.epoch,
-      protectedPath = !["/api/health", "/api/player-cli/latest"].includes(path);
+      protectedPath = ![
+        "/api/health",
+        "/api/player-cli/latest",
+        "/api/commerce-disclosure",
+      ].includes(path);
     // 一般公開の作品は、ログインしていなくても一覧と本文を読める。
     const guestRead =
       request.method === "GET" && /^\/api\/stories(?:\/[^/]+)?$/.test(path);

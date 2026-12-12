@@ -724,6 +724,34 @@ export const SpectatingUpdate = SpectatingSetting.partial().refine(
 );
 const operationPage = { before: z.uuid().optional() };
 const operationReason = z.string().trim().min(1);
+const quotaCount = z.number().int().positive().safe();
+const disclosureText = z.string().trim().min(1).max(2000);
+/** 特商法表記と販売条件。説明は管理画面の入力欄と公開ページの見出しに使う。 */
+export const CommerceDisclosure = z.strictObject({
+  serviceName: disclosureText.describe("サービス名"),
+  seller: disclosureText.describe("販売事業者"),
+  manager: disclosureText.describe("運営統括責任者"),
+  email: z.email().describe("問い合わせメール"),
+  address: disclosureText.nullable().describe("所在地"),
+  phone: disclosureText.nullable().describe("電話番号"),
+  plan: disclosureText.describe("提供内容・無料枠と有料枠の違い"),
+  monthlyPriceYen: quotaCount.describe("月額料金（円・税込）"),
+  freeInitialSp: z
+    .number()
+    .int()
+    .nonnegative()
+    .safe()
+    .describe("無料参加時の初回SP"),
+  paidDailySp: quotaCount.describe("有料会員の1日あたりSP"),
+  additionalCosts: disclosureText.describe("料金以外に必要な費用"),
+  paymentMethods: disclosureText.describe("支払い方法"),
+  paymentTiming: disclosureText.describe("支払い時期"),
+  serviceStart: disclosureText.describe("利用開始時期・加入当日のSP"),
+  requirements: disclosureText.describe("参加条件・動作環境"),
+  cancellation: disclosureText.describe("解約"),
+  refunds: disclosureText.describe("返金"),
+  offerPeriod: disclosureText.nullable().describe("募集期限・販売数量"),
+});
 export const CatalogPageQuery = z.object({ before: z.uuid().optional() });
 export const WorldCatalogPage = z.object({
   items: z.array(
@@ -855,7 +883,6 @@ export const PlayerDeviceStatus = z.object({
     "ready",
   ]),
 });
-const quotaCount = z.number().int().positive().safe();
 export const ModelLimit = z
   .object({
     concurrency: quotaCount.optional(),
@@ -1475,6 +1502,19 @@ export const Operation = z.discriminatedUnion("operation", [
     .strict(),
   z.object({ operation: z.literal("responseLimits.read") }).strict(),
   z.object({ operation: z.literal("playPolicy.read") }).strict(),
+  z.strictObject({ operation: z.literal("commerceDisclosure.read") }),
+  z.strictObject({
+    operation: z.literal("commerceDisclosure.put"),
+    configuration: CommerceDisclosure,
+    expectedVersion: quotaCount,
+    reason: operationReason,
+  }),
+  z.strictObject({
+    operation: z.literal("commerceDisclosure.publish"),
+    disclosed: z.boolean(),
+    expectedVersion: quotaCount,
+    reason: operationReason,
+  }),
   z.object({ operation: z.literal("reportPolicy.read") }).strict(),
   z
     .object({

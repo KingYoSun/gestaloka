@@ -10,9 +10,12 @@ import {
   legalEdition,
   legalVersion,
   privacy,
+  publishedDisclosure,
   recordLegalConsent,
+  spResetTimes,
   terms,
 } from "@gestaloka/server/legal";
+import { CommerceDisclosure } from "@gestaloka/contracts";
 import { AccessError } from "@gestaloka/server/access";
 import type { Operations } from "@gestaloka/server/operations";
 import { authPage, escapeHtml as escape } from "./auth-page.js";
@@ -69,6 +72,42 @@ export function legalRoutes(
       async (_request, reply) =>
         authPage(reply, doc.title, edition + articles(doc.text, "h2")),
     );
+
+  app.get(
+    "/auth/commerce",
+    { schema: { hide: true } },
+    async (_request, reply) => {
+      const disclosure =
+        operations && (await publishedDisclosure(operations.pool));
+      if (!disclosure)
+        return authPage(reply.code(404), "ページが見つかりません", "");
+      const resets = await spResetTimes(operations.pool);
+      const email = `<a href="mailto:${escape(disclosure.email)}">${escape(disclosure.email)}</a>`;
+      const onRequest = `ご請求があれば遅滞なくメールで開示します。請求先 ${email}`;
+      const special: Record<string, string | undefined> = {
+        email,
+        address: disclosure.address === null ? onRequest : undefined,
+        phone: disclosure.phone === null ? onRequest : undefined,
+        monthlyPriceYen: `${disclosure.monthlyPriceYen.toLocaleString("ja-JP")}円。1か月ごとのお支払いで、解約するまで自動で更新します。`,
+        paidDailySp: `${disclosure.paidDailySp} SP${resets.length ? `。毎日${resets.join("・")}（日本時間${resets.length > 1 ? "、世界ごとの設定" : ""}）に更新します。` : ""}`,
+        freeInitialSp: `${disclosure.freeInitialSp} SP（初回のみ）`,
+      };
+      const rows = Object.entries(CommerceDisclosure.shape).map(
+        ([key, field]) => {
+          const value = disclosure[key as keyof typeof disclosure];
+          const body = special[key] ?? (value === null ? "" : escape(value));
+          return (
+            body && `<dt>${escape(field.description)}</dt><dd>${body}</dd>`
+          );
+        },
+      );
+      return authPage(
+        reply,
+        "特定商取引法に基づく表記",
+        `<dl class="commerce">${rows.join("")}</dl>`,
+      );
+    },
+  );
 
   const signer = operations && new Signer(operations.tokenSecret);
   const owner = async (request: FastifyRequest, registering: boolean) => {

@@ -4,6 +4,7 @@ import type { ZodTypeProvider } from "@fastify/type-provider-zod";
 import { z } from "zod";
 import {
   ApiError,
+  CommerceDisclosure,
   Member,
   SpectatingSetting,
   SpectatingUpdate,
@@ -25,7 +26,10 @@ import { AccessError } from "@gestaloka/server/access";
 import type { WorldAccess } from "@gestaloka/server/access";
 import { authPage, escapeHtml } from "./auth-page.js";
 import { accessMessage, legalPageUrl } from "./legal-routes.js";
-import { requireLegalConsent } from "@gestaloka/server/legal";
+import {
+  publishedDisclosure,
+  requireLegalConsent,
+} from "@gestaloka/server/legal";
 
 export async function operationsRoutes(
   instance: FastifyInstance,
@@ -207,6 +211,18 @@ export async function operationsRoutes(
       },
     },
     async (request) => service().state(await actor(request)),
+  );
+  app.get(
+    "/api/commerce-disclosure",
+    {
+      schema: {
+        response: {
+          200: z.object({ disclosure: CommerceDisclosure.nullable() }),
+          ...errors,
+        },
+      },
+    },
+    async () => ({ disclosure: await publishedDisclosure(service().pool) }),
   );
   app.get(
     "/api/account/spectating",

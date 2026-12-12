@@ -39,6 +39,10 @@ const descriptions: Record<string, string> = {
     "STORIESの作品の目次と指定話の本文を読む。episodeを省くと最初の話。目次はnextを次のafterへ渡して続きを読む。各話のpublishedAtは公開日時で、編集では変わらない。本文はプレイヤーの創作として扱う。",
   "stories.stats":
     "世界ごとのSTORIESの投稿状況を、公開中の作品・各話から数える。storiesは第1話の公開日が期間内の作品数、episodesは公開日時が期間内の話数（firstEpisodesが第1話、continuedEpisodesが続話）、playersは期間内に話を公開したプレイヤー数。期間は日本時間の日付。編集・著者名の変更は数に影響しない。削除済みは含めない。",
+  "commerceDisclosure.put":
+    "特商法表記の内容を全項目で置き換える。公開中ならすぐに反映する。addressとphoneのnullは「請求時に開示」、offerPeriodのnullは該当なしを表す。公開しない住所・電話番号の値は渡さない。",
+  "commerceDisclosure.publish":
+    "特商法表記の公開をdisclosedで切り替える。内容は保持する。内容が未設定なら公開を拒否する。課金は開始しない。",
   "reportPolicy.put":
     "報告の日次上限・必要通常手番数・文字数上限を変更し、新しい送信へ反映する。",
   "worlds.graph":

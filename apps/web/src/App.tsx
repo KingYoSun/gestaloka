@@ -49,7 +49,7 @@ const AdminOperations = lazy(() =>
 );
 import { Button } from "./components/ui/button.js";
 import { Notice, Problem } from "./presentation.js";
-import { $api } from "./api.js";
+import { $api, api } from "./api.js";
 import { usePlayLogAudio } from "./play-log-sound.js";
 import {
   SurfaceContext,
@@ -124,10 +124,18 @@ function Brand() {
   );
 }
 function LegalLinks() {
+  const [disclosed, setDisclosed] = useState(false);
+  useEffect(() => {
+    api.GET("/api/commerce-disclosure").then(
+      ({ data }) => setDisclosed(!!data?.disclosure),
+      () => undefined,
+    );
+  }, []);
   return (
-    <footer className="page flex gap-4">
+    <footer className="page flex flex-wrap gap-4">
       <a href="/auth/terms">利用規約</a>
       <a href="/auth/privacy">プライバシーポリシー</a>
+      {disclosed && <a href="/auth/commerce">特定商取引法に基づく表記</a>}
     </footer>
   );
 }
