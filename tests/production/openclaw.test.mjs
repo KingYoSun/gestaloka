@@ -13,6 +13,85 @@ import {
 } from "../../infra/production/openclaw/operations.mjs";
 import plugin from "../../infra/production/openclaw/index.mjs";
 
+test("運営だけが指定Projectの下書きを現行版から編集し、読戻しまで確認する", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "project-edit-"));
+  const prepare = t.mock.method(DatabaseSync.prototype, "prepare");
+  t.after(() => {
+    prepare.mock.calls[0]?.this.close();
+    return rm(dir, { recursive: true, force: true });
+  });
+  await mkdir(join(dir, "keys"));
+  await writeFile(join(dir, "keys", "github"), "test");
+  let factory;
+  registerOperations(
+    {
+      registerHttpRoute() {},
+      on() {},
+      registerTool(t, { name }) {
+        if (name === "gestaloka_github") factory = t;
+      },
+    },
+    {
+      operationsAgent: "main",
+      operationsDirectory: dir,
+      github: { owner: "owner", repository: "repo", project: 2 },
+    },
+  );
+  assert.equal(factory.create({ agentId: "resident" }), null);
+  const tool = factory.create({
+    agentId: "main",
+    assertInvocationCurrent() {},
+  });
+  const item = {
+    id: "item",
+    project: { id: "project", public: false },
+    type: "DRAFT_ISSUE",
+    content: { id: "draft", title: "題", body: "元" },
+  };
+  const edits = [];
+  t.mock.method(globalThis, "fetch", async (url, opts) => {
+    if (url.endsWith("/projectsV2/2/items/123"))
+      return Response.json({ node_id: item.id });
+    const { query, variables } = JSON.parse(opts.body);
+    if (query.startsWith("mutation")) {
+      edits.push(variables.input);
+      Object.assign(item.content, variables.input);
+      return Response.json({
+        data: { updateProjectV2DraftIssue: { draftIssue: { id: "draft" } } },
+      });
+    }
+    if (variables.id === "item") return Response.json({ data: { node: item } });
+    return Response.json({
+      data: { user: { projectV2: { id: "project", public: false } } },
+    });
+  });
+  const call = async (action, args = {}) =>
+    (await tool.execute("call", { action, itemId: "123", ...args })).details;
+  const { revision } = await call("readProjectItem");
+  const edit = {
+    expectedRevision: revision,
+    caseKey: "case/1",
+    body: "元と追記",
+  };
+  await assert.rejects(
+    call("updateDraft", { ...edit, caseKey: "" }),
+    /caseKey/,
+  );
+  item.project.id = "other";
+  await assert.rejects(call("updateDraft", edit), /別のProject/);
+  item.project.id = "project";
+  item.type = "ISSUE";
+  await assert.rejects(call("updateDraft", edit), /下書き/);
+  item.type = "DRAFT_ISSUE";
+  item.content.body = "並行更新";
+  await assert.rejects(call("updateDraft", edit), /読み直し/);
+  item.content.body = "元";
+  assert.equal((await call("updateDraft", edit)).verified, true);
+  assert.equal((await call("updateDraft", edit)).verified, true);
+  assert.deepEqual(edits, [{ draftIssueId: "draft", body: edit.body }]);
+  assert.equal(item.content.title, "題");
+});
+
 test("報告を閉じる前に同じ世界・案件・実行の原記録を読み、調査だけでは書き込まない", async () => {
   let factory, end;
   const writes = [];
