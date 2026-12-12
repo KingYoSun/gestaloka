@@ -3052,7 +3052,10 @@ test.each(["同席", "単独", "担当NPCのみ"])(
         const { tasks, availableOperations } = JSON.parse(
           String(messages[1]!.content),
         );
-        if (scene === "単独") expect(tasks.instruction).toContain("tell");
+        if (scene === "単独") {
+          expect(messages[0]!.content).toContain("tell");
+          expect(tasks.instruction).toContain("完了と取消は自動で相手に通知");
+        }
         expect(tasks.selected.purpose).toBe("橋について報告する");
         // 相手がこの場にいない用件の手番には、届ける操作があり、手番を渡すだけの操作がない。
         const names = availableOperations.map(
@@ -37178,82 +37181,94 @@ test.each([
   },
 );
 
-test("サーバー担当NPCの形式修正は選んだコマンドの不備だけを伝える", async () => {
-  const f = await fixture();
-  const npc = f.actors[1]!;
-  await f.send(0, { command: "contact", targetId: npc });
-  await giveTurn(f, 1);
-  await auth.operations.execute(
-    (await auth.person()).id,
-    randomUUID(),
-    {
-      operation: "npcs.put",
-      worldId: f.world,
-      actorId: npc,
-      controller: "server",
-      reason: "隔離試験の担当を切り替える",
-    },
-    { players: access.players },
-  );
-  const choices = [
-    { type: "say", text: "入口で待つ" },
-    { command: "say", text: 42 },
-    { command: "say", text: "入口で待つ" },
-  ].map((action) => ({
-    operation: "world_command",
-    args: { endOnSuccess: false, action },
-  }));
-  const requests: { messages: { content: string }[]; max_tokens: number }[] =
-    [];
-  const model = new LlmClient(
-    isolated.databases.postgres,
-    {
-      ...modelEnvironment(randomUUID()),
-      LLM_NPC_BASE_URL: "http://spark.test/v1",
-      LLM_NPC_MODEL: "local-test",
-      LLM_NPC_API_KEY: "local-only",
-    },
-    async (_url, init) => {
-      const request = JSON.parse(String(init!.body));
-      const choice = choices[requests.length];
-      requests.push(request);
-      return Response.json({
-        id: randomUUID(),
-        model: request.model,
-        choices: [
-          {
-            finish_reason: "stop",
-            message: { content: JSON.stringify(choice) },
+test.each([false, true])(
+  "サーバー担当NPCの形式修正は選んだコマンドの不備だけを伝える（組み合わせの不備 %s）",
+  async (mixed) => {
+    const f = await fixture();
+    const npc = f.actors[1]!;
+    await f.send(0, { command: "contact", targetId: npc });
+    await giveTurn(f, 1);
+    await auth.operations.execute(
+      (await auth.person()).id,
+      randomUUID(),
+      {
+        operation: "npcs.put",
+        worldId: f.world,
+        actorId: npc,
+        controller: "server",
+        reason: "隔離試験の担当を切り替える",
+      },
+      { players: access.players },
+    );
+    const choices = [
+      { type: "say", text: "入口で待つ" },
+      mixed
+        ? {
+            command: "observe",
+            targetId: f.place,
+            text: "広場を見回す",
+            query: { kind: "surroundings" },
+          }
+        : { command: "say", text: 42 },
+      { command: "say", text: "入口で待つ" },
+    ].map((action) => ({
+      operation: "world_command",
+      args: { endOnSuccess: false, action },
+    }));
+    const requests: { messages: { content: string }[]; max_tokens: number }[] =
+      [];
+    const model = new LlmClient(
+      isolated.databases.postgres,
+      {
+        ...modelEnvironment(randomUUID()),
+        LLM_NPC_BASE_URL: "http://spark.test/v1",
+        LLM_NPC_MODEL: "local-test",
+        LLM_NPC_API_KEY: "local-only",
+      },
+      async (_url, init) => {
+        const request = JSON.parse(String(init!.body));
+        const choice = choices[requests.length];
+        requests.push(request);
+        return Response.json({
+          id: randomUUID(),
+          model: request.model,
+          choices: [
+            {
+              finish_reason: "stop",
+              message: { content: JSON.stringify(choice) },
+            },
+          ],
+          usage: {
+            prompt_tokens: 55810,
+            completion_tokens: 40,
+            total_tokens: 55850,
           },
-        ],
-        usage: {
-          prompt_tokens: 55810,
-          completion_tokens: 40,
-          total_tokens: 55850,
-        },
-      });
-    },
-  );
-  await model.ledger.setup();
-  f.calls.mockImplementation((...args) => model.complete(...args));
-  await access.botPlay.tickNpcs(f.world);
+        });
+      },
+    );
+    await model.ledger.setup();
+    f.calls.mockImplementation((...args) => model.complete(...args));
+    await access.botPlay.tickNpcs(f.world);
 
-  expect(requests).toHaveLength(3);
-  const original = requests[0]!.messages;
-  const repairs = requests.slice(1).map(({ messages, max_tokens }) => {
-    expect(messages.slice(0, original.length)).toEqual(original);
-    const added = messages.slice(original.length);
-    // Count every added byte against the remaining input budget of a
-    // 55,810-token fixture, including both chat messages and their framing.
-    expect(
-      55810 + Buffer.byteLength(JSON.stringify(added)) + max_tokens,
-    ).toBeLessThan(65536);
-    return JSON.parse(added[1]!.content).validationErrors;
-  });
-  expect(repairs[0]).toContain("args.action.command");
-  expect(repairs[1]).toContain("text");
-  for (const repair of repairs) expect(repair).not.toContain("invalid_union");
-});
+    expect(requests).toHaveLength(3);
+    const original = requests[0]!.messages;
+    const repairs = requests.slice(1).map(({ messages, max_tokens }) => {
+      expect(messages.slice(0, original.length)).toEqual(original);
+      const added = messages.slice(original.length);
+      // Count every added byte against the remaining input budget of a
+      // 55,810-token fixture, including both chat messages and their framing.
+      expect(
+        55810 + Buffer.byteLength(JSON.stringify(added)) + max_tokens,
+      ).toBeLessThan(65536);
+      return JSON.parse(added[1]!.content).validationErrors;
+    });
+    expect(repairs[0]).toContain("args.action.command");
+    expect(repairs[1]).toContain(
+      mixed ? "意図に合うか確かめてください。query" : "text",
+    );
+    for (const repair of repairs) expect(repair).not.toContain("invalid_union");
+  },
+);
 
 test("サーバー担当NPCは断られた選択を同じ手番で選び直し、受領判断中は返答と一度のコメントだけを選べる", async () => {
   const f = await fixture();
@@ -39709,7 +39724,8 @@ test("単独で用件を進めるNPCの操作が断られたら、用件は実�
           taskId: task,
           expectedVersion: tasks.selected.version,
           note: "材料の入荷を伝えた",
-          state: "ready",
+          state: "waiting",
+          wait: { kind: "counterpart" },
         },
       },
     });
@@ -39720,7 +39736,7 @@ test("単独で用件を進めるNPCの操作が断られたら、用件は実�
     state: "waiting",
     wait: { kind: "receipt", id: expect.any(String) },
   });
-  // 伝えるだけの申請を相手が受け取っても、用件は起きず、同じことを送り直さない（ADR-154）。
+  // 返事を待つメモを相手が受け取っても、用件は起きず、同じことを送り直さない（ADR-154）。
   expect(
     await f.send(0, {
       command: "receive",
@@ -40124,7 +40140,11 @@ test("単独作業で進まなかった用件は1時間後に再開し、進展�
   await resume(ids[0]!);
   choose(
     ids[0]!,
-    (selected) => ({ ...done("金額を尋ねた")(selected), state: "ready" }),
+    (selected) => ({
+      ...done("金額を尋ねた")(selected),
+      state: "waiting",
+      wait: { kind: "counterpart" },
+    }),
     {
       operation: "tell",
       args: { to: f.peer, text: "預かり金はいくらでしたか。" },
@@ -40221,19 +40241,23 @@ test("メモと一緒に記帳した再開の時刻・完了・取り消しを�
     return id;
   };
   // 手番で相手にメモを送り、同じ手番で用件の進捗を記帳する。
-  const tell = async (id: string, change: object) => {
+  const tell = async (
+    id: string,
+    change: object,
+    text = "経過をお知らせします。",
+  ) => {
     f.calls.mockImplementationOnce(async (call, _role, messages) => {
       const { selected } = JSON.parse(String(messages[1]!.content)).tasks;
       expect(selected.id).toBe(id);
       return answer(call, {
         operation: "tell",
-        args: { to: f.peer, text: "経過をお知らせします。" },
+        args: { to: f.peer, text },
         work: {
           task: {
             action: "progress",
             taskId: id,
             expectedVersion: selected.version,
-            note: "経過を伝えた",
+            note: text,
             ...change,
           },
         },
@@ -40247,7 +40271,12 @@ test("メモと一緒に記帳した再開の時刻・完了・取り消しを�
   const bake = await instruct("パンを焼く");
   const later = await tell(bake, {
     state: "waiting",
-    wait: { kind: "time", at },
+    wait: {
+      kind: "time",
+      at: new Date(Date.parse(at) + 9 * 3_600_000)
+        .toISOString()
+        .replace("Z", "+09:00"),
+    },
   });
   expect(later).toMatchObject({ state: "waiting", wait: { kind: "time", at } });
   await f.send(0, {
@@ -40260,10 +40289,20 @@ test("メモと一緒に記帳した再開の時刻・完了・取り消しを�
     wait: { kind: "time", at },
     next_at: new Date(at),
   });
+  const notices = async (purpose: string) =>
+    (
+      await db.query(
+        "SELECT text FROM player_notice WHERE world_id=$1 AND actor_id=$2 AND text LIKE $3",
+        [f.world, f.peer, `%の用件「${purpose}」%`],
+      )
+    ).rows;
   // 取り消しを伝えた用件は、受領を待たずに閉じる。
   expect(
     await tell(await instruct("薪を割る"), { state: "cancelled" }),
   ).toMatchObject({ state: "cancelled", wait: null });
+  expect(await notices("薪を割る")).toEqual([
+    { text: expect.stringContaining("取り消されました") },
+  ]);
   // 品を渡すことが条件の完了は、品が渡っているときだけ閉じる。
   const delivered = await instruct("鍋を用意する", true);
   await db.query("UPDATE npc_task SET order_record=$2 WHERE id=$1", [
@@ -40283,6 +40322,34 @@ test("メモと一緒に記帳した再開の時刻・完了・取り消しを�
       state: "completed",
     }),
   ).toMatchObject({ state: "waiting", wait: { kind: "receipt" } });
+  const check = await instruct("仕入れ先を調べる");
+  const ongoing = await tell(
+    check,
+    { state: "ready" },
+    "仕入れ値を確認して、改めてご連絡します。",
+  );
+  expect(ongoing).toMatchObject({ state: "ready", wait: null });
+  await f.send(0, {
+    command: "receive",
+    applicationId: ongoing.evidence.requestId,
+    accept: true,
+  });
+  expect(await task(check)).toMatchObject({ state: "ready", wait: null });
+
+  expect(await notices("仕入れ先を調べる")).toEqual([]);
+  const quote = "一箱の仕入れ値は銀貨三枚です。";
+  const result = await tell(check, { state: "completed" }, quote);
+  expect(result.state).toBe("completed");
+  expect(
+    await f.send(0, {
+      command: "receive",
+      applicationId: result.evidence.requestId,
+      accept: true,
+    }),
+  ).toMatchObject({ state: "accepted" });
+  expect(await notices("仕入れ先を調べる")).toEqual([
+    { text: expect.stringContaining(quote) },
+  ]);
 });
 
 test.each([
@@ -40530,7 +40597,8 @@ test("1241/1250 担当NPCは名前で指した人物を相手と報告先にし�
           taskId: tasks.selected.id,
           expectedVersion: tasks.selected.version,
           note: "値段を尋ねた",
-          state: "ready",
+          state: "waiting",
+          wait: { kind: "counterpart" },
         },
       },
     });

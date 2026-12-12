@@ -2005,19 +2005,24 @@ export class NpcOrchestrator {
       const progressNote = told
         ? progress.note
         : recordedNote(progress.note, usesOperationResult && pending);
-      // メモを送った用件は、本人が決めた再開の時刻があればその時刻に起きる（ADR-193）。
-      const wait: Wait | undefined = told
-        ? undefined
-        : usesOperationResult && pending
-          ? memo && progress.wait
-            ? progress.wait
-            : { kind: "receipt", id: requestId }
-          : usesOperationResult && arrival
-            ? { kind: "arrival", id: requestId }
-            : progress.wait;
+      // 単独作業の途中報告は、相手の受領を待たずに続ける。相手待ちは申請の受領に結び付ける。
+      const time = progress.wait?.kind === "time" ? progress.wait : undefined;
+      const wait: Wait | undefined =
+        told || (memo && work.solo && progress.state === "ready")
+          ? undefined
+          : usesOperationResult && pending
+            ? memo && time
+              ? time
+              : { kind: "receipt", id: requestId }
+            : usesOperationResult && arrival
+              ? { kind: "arrival", id: requestId }
+              : time;
       const held =
         progress.state === "completed" && !((succeeded || told) && delivered);
-      const state = held ? "ready" : progress.state;
+      const state =
+        held || (progress.state === "waiting" && !wait)
+          ? "ready"
+          : progress.state;
       // 進まなかった手番の用件は、1時間後に選び直す。断られた操作と品が渡っていない完了は、
       // 実行可能のまま理由を次の判断に渡す。回復の用件は取り消さないので、どちらも1時間後にする。
       const idle =
@@ -2147,7 +2152,8 @@ export class NpcOrchestrator {
           // 進展の有無は、進捗を記帳した用件と、単独の手番で選んだ用件に残す。進捗の記帳がない会話の手番と、判断に失敗した手番は数えない（ADR-154）。
           ...(counted && { advanced }),
           ...(change?.action === "progress" &&
-            change.wait?.scheduled && { scheduled: change.wait.at }),
+            change.wait?.kind === "time" &&
+            change.wait.scheduled && { scheduled: change.wait.at }),
           ...(note !== undefined && { note }),
         },
         // 終了した場面の全記録は、実行記録に残さない。
