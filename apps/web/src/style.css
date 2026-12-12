@@ -517,6 +517,12 @@ select {
   width: 48px;
   height: 48px;
 }
+.play-need {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
 .play-tabs {
   display: flex;
   flex-wrap: wrap;

@@ -30123,6 +30123,11 @@ test.each(["確定", "失敗"])(
       (
         found.material as { belongings: { items: { label: string }[] } }
       ).belongings.items.map(({ label }) => label);
+    const need = hunger(randomUUID());
+    await db.query("UPDATE world_construction SET needs=$2 WHERE id=$1", [
+      f.world,
+      JSON.stringify([need]),
+    ]);
     let enter!: () => void, resume!: () => void;
     const entered = new Promise<void>((resolve) => (enter = resolve));
     const paused = new Promise<void>((resolve) => (resume = resolve));
@@ -30223,7 +30228,13 @@ test.each(["確定", "失敗"])(
       expect(self.result).toMatchObject({ judging });
       expect(labels(self.result)).toEqual(["古い鍵"]);
       const status = await run("status");
-      expect(status).toMatchObject({ judging, dailySp: { remaining: 100 } });
+      expect(status).toMatchObject({
+        judging,
+        dailySp: { remaining: 100 },
+        needs: [
+          { id: need.id, label: "空腹", turns: 2, remaining: 2, active: false },
+        ],
+      });
       expect((await run("applications")).result).toMatchObject({
         judging,
         applications: [{ id: applicationId }],
@@ -34339,6 +34350,7 @@ test("同行NPCの持ち主は、離れていても範囲に関係なくNPCの�
   });
   expect(mine).not.toHaveProperty("interpretations");
   expect(mine).not.toHaveProperty("needs");
+  expect(await f.status(0)).not.toHaveProperty("needs");
   // 持ち主でない人物2が同じ場所で調べても、閲覧範囲の既定どおり出ない。
   const others = async (i: number) => {
     const material = await subject(i);
@@ -47883,6 +47895,8 @@ test("欲求のカウンタは手番ごとに減り、発生中は止まり、�
   // 検索も手番の操作回数に数えるので、確認は1回の本人検索で済ませる。
   const look = async () => {
     const material = await self();
+    // 検索しなくても、statusで同じ残りを読める（#1298）。
+    expect((await f.status(0)).needs).toEqual(material.needs);
     return {
       need: material.needs!.find((n) => n.id === needId)!,
       marked: (mark: string) =>
@@ -47989,6 +48003,12 @@ test("欲求のカウンタは手番ごとに減り、発生中は止まり、�
   // 状態が発生していないときの消費でも、カウンタは最大値に戻る。
   await consume(bread);
   expect((await look()).need).toMatchObject({ remaining: 2, active: false });
+  // セッションの外でも読める。
+  await f.send(0, { command: "finish" });
+  expect(await f.status(0)).toMatchObject({
+    session: null,
+    needs: [{ id: needId, label: "空腹", turns: 2, remaining: 2 }],
+  });
   expect(f.calls).not.toHaveBeenCalled();
   f.calls.mockRestore();
 });
