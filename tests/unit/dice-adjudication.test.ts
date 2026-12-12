@@ -7,6 +7,7 @@ import {
 import {
   explorePrompt,
   groundingPrompt,
+  strictReviewPrompt,
   workMaterialPrompt,
   decidePrompt,
 } from "../../packages/server/src/llm/dice-instructions.js";
@@ -15,6 +16,44 @@ const messages = (system: string, input: unknown) => [
   { role: "system" as const, content: system },
   { role: "user" as const, content: JSON.stringify(input) },
 ];
+
+test("厳格審査では曖昧な裏付けから在庫を認めず、自然な採集と十分な裏付けのある案の成功範囲を保つ", async () => {
+  const role = "world-creation-dice";
+  const premise = "工房の星図盤が一台、納品を待っている。";
+  const roll = { successThrough: 12 };
+  for (const strict of [false, true]) {
+    const { messages: prepared, assembly } = await prepareDiceAdjudication(
+      role,
+      messages(groundingPrompt + (strict ? strictReviewPrompt : ""), {
+        premise,
+        proposals: ["星図盤を受け取る", "浜で小枝を拾う", "二台目を探す"].map(
+          (text) => ({ text, itemGeneration: true }),
+        ),
+      }),
+      "fixture",
+      "hash",
+      vi.fn(),
+      async () => ({
+        stock0: 1,
+        support0: 0.9,
+        stock1: 0.05,
+        support1: 0.1,
+        stock2: 0.7,
+        support2: 0.4,
+      }),
+    );
+    const item = { ...roll, originQuote: premise };
+    const result = assembleDiceResult(
+      { settings: [item, roll, item] },
+      role,
+      assembly,
+      prepared,
+    );
+    expect(result).toEqual({
+      settings: [roll, roll, strict ? { reject: expect.any(String) } : roll],
+    });
+  }
+});
 
 test("Jevは世界と申請の主張を別に照合し、裏付けのない飛躍だけを抽選・取り分けから除く", async () => {
   const role = "world-creation-dice";

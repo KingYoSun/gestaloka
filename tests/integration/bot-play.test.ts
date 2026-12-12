@@ -1701,6 +1701,113 @@ async function withOneConnection<T>(work: () => Promise<T>) {
   }
 }
 
+async function grantReview(
+  f: Awaited<ReturnType<typeof fixture>>,
+  actor: string,
+) {
+  const script = randomUUID(),
+    id = randomUUID(),
+    until = Date.now() + 604800000;
+  const changes: Change = {
+    nodes: [
+      {
+        kind: "script",
+        id: script,
+        name: "審査中",
+        text: "非公開の管理記録",
+        viewers: [actor],
+      },
+    ],
+    edges: [
+      {
+        kind: "status",
+        id,
+        role: "content",
+        source: actor,
+        target: script,
+        text: "system:strict-review",
+        period: { from: Date.now(), until },
+      },
+    ],
+    revisions: [],
+    endEdges: [],
+  };
+  const commit = async (change: Change, admin = false) => {
+    const request = randomUUID();
+    return f.store.commit(
+      await f.store.claim(f.graph, request),
+      f.store.context(f.graph),
+      {
+        commitId: request,
+        at: Date.now(),
+        changes: change,
+        ...(admin
+          ? {
+              management: {
+                editorId: f.admin.id,
+                reason: "検証",
+                requestHash: "0".repeat(64),
+              },
+            }
+          : { playerAction: true }),
+      },
+      true,
+    );
+  };
+  await commit(changes, true);
+  return { id, script, changes, until, commit };
+}
+
+test("厳格審査は本人と管理者だけが読め、本人のGM申請だけを期限まで対象にする", async () => {
+  const f = await fixture(2),
+    actor = f.actors[0]!;
+  const { id, script, changes, until, commit } = await grantReview(f, actor);
+  const ctx = () => f.store.context(f.graph);
+  const search = (i: number) =>
+    f.send(i, {
+      command: "search",
+      query: i ? { kind: "subject", targetId: actor } : { kind: "self" },
+    });
+  expect(JSON.stringify(await search(0))).toContain("非公開の管理記録");
+  expect(JSON.stringify(await search(1))).not.toContain("非公開の管理記録");
+  expect(await ctx().spUseProhibitedUntil(actor, Date.now())).toBeUndefined();
+  expect(await ctx().strictReviewUntil(actor, until - 1)).toBe(until);
+  expect(await ctx().strictReviewUntil(actor, until)).toBeUndefined();
+  const end: Change = { nodes: [], edges: [], revisions: [], endEdges: [id] };
+  await expect(commit(changes)).rejects.toThrow(/厳格審査/);
+  await expect(commit(end)).rejects.toThrow(/厳格審査/);
+  await expect(
+    commit({
+      ...end,
+      endEdges: [],
+      revisions: [{ id: script, kind: "script", text: "変更" }],
+    }),
+  ).rejects.toThrow(/厳格審査/);
+  const ask = async (i: number, strict: boolean) => {
+    f.calls.mockImplementationOnce(async (req, role, msgs) => {
+      expect(role).toBe("world-creation-dice");
+      expect(msgs[0]!.content.includes("独立した裏付けを厳格に照合する")).toBe(
+        strict,
+      );
+      expect(JSON.stringify(msgs)).not.toContain("非公開の管理記録");
+      return answer(req, { ...sure, observation: "広場に日が差している。" });
+    });
+    const before = f.calls.mock.calls.length;
+    await f.send(i, {
+      command: "observe",
+      dependencies: [],
+      targetId: f.place,
+      text: "空を見上げる",
+    });
+    expect(f.calls).toHaveBeenCalledTimes(before + 1);
+  };
+  await ask(0, true);
+  await ask(1, false);
+  await commit(end, true);
+  expect(await ctx().strictReviewUntil(actor, Date.now())).toBeUndefined();
+  await ask(0, false);
+});
+
 test("プールの残りが1本でも、本人検索が完了する", async () => {
   const f = await fixture(1);
   await expect(
@@ -28486,6 +28593,7 @@ test("人物への対抗行動で死亡と判定されると、対象はセッ�
   };
   const beforeDeath = (await access.botPlay.history(f.world, f.actors[1]!))
     .entries.length;
+  const review = await grantReview(f, f.actors[1]!);
   fatalDice(f.actors[1]!, "致命傷で死亡する", [crushed]);
   const first = attack(1),
     killed = await f.send(0, first);
@@ -28518,6 +28626,9 @@ test("人物への対抗行動で死亡と判定されると、対象はセッ�
   expect(await present(1)).toEqual([f.actors[1]]);
   expect(await whereabouts(1)).toEqual([grave]);
   const after = await states(1);
+  expect(
+    await f.store.context(f.graph).strictReviewUntil(f.actors[1]!, Date.now()),
+  ).toBe(review.until);
   expect(after).toContain("赤い外套を着ている。");
   expect(after).not.toContain(wound.text);
   expect(after).not.toContain("熱がある。");

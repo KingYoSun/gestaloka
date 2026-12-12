@@ -7,6 +7,7 @@ import {
   decidePrompt,
   explorePrompt,
   groundingPrompt,
+  strictReviewPrompt,
   individualsPrompt,
   observationRecordPrompt,
   workMaterialPrompt,
@@ -596,7 +597,10 @@ export async function prepareDiceAdjudication(
       if (no(needs)) continue;
       if (data.observerId) hints[i]!.checkOrigin = true;
       else if (explore && !yes(needs)) continue;
-      else if (yes(needs) && no(scores["support" + i]))
+      else if (
+        (yes(needs) && no(scores["support" + i])) ||
+        (system.includes(strictReviewPrompt) && !yes(scores["support" + i]))
+      )
         fixed[i] = {
           reject:
             "この行為の前提となる現物や由来を、世界の設定や確定した記録から確認できません。",
