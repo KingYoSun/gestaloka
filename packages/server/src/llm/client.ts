@@ -1063,6 +1063,7 @@ export class LlmClient {
                 parseOutput(content),
                 role,
                 diceAssembly,
+                messages,
               );
               stateRepair?.check(assembled);
               content = JSON.stringify(assembled);
