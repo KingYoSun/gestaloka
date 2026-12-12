@@ -291,6 +291,7 @@ function parseJudgmentRecord<T extends object>(
 const relationKey = (id: string, kind: RelationKind, direction: Direction) =>
   `relations:${id}:${kind}:${direction}`;
 const routeKey = (id: string) => `routes:${id}`;
+type CountChange = { countBefore: number; countAfter: number };
 const experienceToken = (text: string) =>
   createHash("sha256").update(text).digest("hex");
 const placeNameKey = (name: string) => `place-name:${experienceToken(name)}`;
@@ -2113,6 +2114,7 @@ export class WorldContext {
         const result = await tx.run(
           `CALL () { ${lookups.join(" UNION ALL ")} }
            RETURN DISTINCT endNode(relationship).id AS id, relationship[prefix+'Refs'] AS refs,
+           relationship.experienceCounts AS counts,
            CASE WHEN prefix <> 'experience' THEN {ref:'experience:'+prefix+':'+relationship.id,
              text:relationship[prefix+'Text'],requestId:relationship[prefix+'Request'],subjectId:startNode(relationship).id} END AS state`,
           {
@@ -2126,6 +2128,9 @@ export class WorldContext {
           const indexed = new Set(
             (row.get("refs") as string | null)?.split(" "),
           );
+          const counts: Record<string, CountChange> = JSON.parse(
+            row.get("counts") ?? "{}",
+          );
           const sharedReferences = ids.flatMap((id) => {
             const [identity, series] = experienceReferences([id], nodes);
             const match = indexed.has(identity!)
@@ -2134,7 +2139,14 @@ export class WorldContext {
                 ? "sameSeries"
                 : undefined;
             return match
-              ? [{ id, match, label: nodes.get(id)?.text.slice(0, 120) }]
+              ? [
+                  {
+                    id,
+                    match,
+                    label: nodes.get(id)?.text.slice(0, 120),
+                    ...(match === "sameId" && counts[id]),
+                  },
+                ]
               : [];
           });
           return {
@@ -3840,6 +3852,7 @@ export class WorldStore {
             .map((node) => placeNameKey(node.text)),
         );
         const revised: { node: WorldNode; knownFrom: number }[] = [];
+        const decreases = new Map<string, CountChange>();
         for (const node of changes.revisions) {
           dependencies.push({
             key: nodeKey(node.id),
@@ -3889,6 +3902,11 @@ export class WorldStore {
             node.kind === "existence" &&
             original.kind === "existence"
           ) {
+            if (original.count && node.count && node.count < original.count)
+              decreases.set(node.id, {
+                countBefore: original.count,
+                countAfter: node.count,
+              });
             if (node.summons !== undefined && node.summons !== original.summons)
               throw new WorldConflict("召喚石の対象は変更できません");
             if (original.summons) node.summons = original.summons;
@@ -4465,12 +4483,7 @@ export class WorldStore {
                         edge.period.from,
                         nodes.get(edge.target)!.text,
                       ),
-                      experienceRefs: experienceReferences(
-                        (experienceByEvent.get(edge.target) ?? []).filter(
-                          (id) => id !== edge.source,
-                        ),
-                        nodes,
-                      ).join(" "),
+                      ...indexReferences(edge),
                     }
                   : edge.stateOrigin &&
                       represented.get(edge.target) !== edge.stateOrigin.actorId
@@ -4528,6 +4541,21 @@ export class WorldStore {
               ...(experienceByEvent.get(edge.source) ?? []),
               edge.target,
             ]);
+        // 数量は同じ確定の改訂前後から取る。後の補充や消費で過去の残数を変えない。
+        const indexReferences = (edge: WorldEdge) => {
+          const ids = (experienceByEvent.get(edge.target) ?? []).filter(
+            (id) => id !== edge.source,
+          );
+          const counts = ids
+            .filter((id) => decreases.has(id))
+            .map((id) => [id, decreases.get(id)]);
+          return {
+            experienceRefs: experienceReferences(ids, nodes).join(" "),
+            ...(counts.length && {
+              experienceCounts: JSON.stringify(Object.fromEntries(counts)),
+            }),
+          };
+        };
         const endpointIds = [
           ...new Set([
             ...(parsed.experienceReferences ?? []).flatMap(({ ids }) => ids),
