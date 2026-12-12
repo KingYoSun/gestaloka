@@ -2060,7 +2060,7 @@ const DiceSetting = (pool: WorldDice, creation = false) => {
     when: ConditionExpression.optional(),
     // 多段の予約の段取り（ADR-190）。
     stages: z.array(Stage).min(2).max(4).optional(),
-    // 候補の予約のうち、この申請が進めるものの番号と、その理由（ADR-190）。番号1つだけの配列も受け付ける。
+    // 候補の要件のうち、この申請が進めるものの番号と、その理由（ADR-190）。番号1つだけの配列も受け付ける。
     advances: z
       .union([z.int().min(1), z.tuple([z.int().min(1)])])
       .nullable()
@@ -2713,7 +2713,7 @@ const requirementsPrompt =
 const advancePrompt =
   "advancesは、申請者がこの行動で進めたい予約（申請者が立てたか、申請者を対象にしたもの）。reservationは予約の文、labelは行動の回数で数える要件の呼び名、countは必要な回数、providedは済んだ回数。成功すると1回と数える。この行動が、reservationとlabelの表す内容を実際に進めるものかを照合する。結び付かない行動や、中身がなく数えるためだけの行動は、成功上限を出目の最小値に近づける。結び付く行動は、advancesのない同じ行動と同じ基準で判定する。";
 const autoAdvancePrompt =
-  "advancesは、申請の対象に立つ予約と、申請者本人を対象にした予約のうち、行動の回数が残るものの一覧。nは番号、reservationは予約の文、stateは次に成立するもの、labelは行動の回数で数える要件の呼び名、countは必要な回数、providedは済んだ回数。この行動が、いずれかの予約のreservationとlabelの表す内容を実際に進めるものかを照合し、ダイス設定のadvancesに、進める予約のnを1つ、どれも進めないならnullを必ず返す。照合は行動の中身で行い、予約の文にある時刻や頻度の言い回し（毎朝、毎日など）を、数える条件にしない。進める行動は、成功すると1回と数える。成功範囲は、advancesのない同じ行動と同じ基準で決める。どの予約とも結び付かない行動や、中身がなく数えるためだけの行動はnullにし、advancesがないものとして判定する。ダイス設定のadvancesBasisに、その予約を選んだ理由、またはどれも進めないとした理由を、申請者に伝える1文で必ず返す。";
+  "advancesは、申請の対象に立つ予約と、申請者本人を対象にした予約のうち、行動の回数が残る要件の一覧。1つの予約に要件が複数あれば、要件ごとに別のnで載る。nは番号、reservationは予約の文、stateは次に成立するもの、labelは行動の回数で数える要件の呼び名、countは必要な回数、providedは済んだ回数。この行動が、いずれかの予約のreservationとlabelの表す内容を実際に進めるものかを照合し、ダイス設定のadvancesに、進める要件のnを1つ、どれも進めないならnullを必ず返す。照合は行動の中身で行い、予約の文にある時刻や頻度の言い回し（毎朝、毎日など）を、数える条件にしない。進める行動は、成功すると1回と数える。成功範囲は、advancesのない同じ行動と同じ基準で決める。どの予約とも結び付かない行動や、中身がなく数えるためだけの行動はnullにし、advancesがないものとして判定する。ダイス設定のadvancesBasisに、その要件を選んだ理由、またはどれも進めないとした理由を、申請者に伝える1文で必ず返す。";
 const growthPrompt =
   "growthのある申請は多段の予約。growth.wantedは申請者の望みの種類で、stateは対象の状態、skillは対象の人物の技能、profileは対象の人物のプロフィールの項目、itemは申請者に届く物品。changesの文（itemでは作る品）が、育った先の案。成功すると、申請者や居合わせた人が行動や品を重ねるにつれて、段階的に進む。ダイス設定のstagesに、その段取りを2〜4段の配列で必ず返す。各段は{outcome:{kind,text,count},needs:[{label,count,by}],waitMinutes,when}。" +
   "outcomeは、その段で成立するもの1つ。kindがstateならtextは対象だけを調べた人が読める状態の文、skillなら対象の人物に身に付く技能の文、profileなら対象の人物のプロフィールの項目の文、itemならtextは申請者に届く品の呼称でcountはその個数。skillとprofileは、growth.personTargetがtrueのときだけ書ける。最後の段のkindはgrowth.wantedと同じにし、申請者の案に沿って書く。途中の段のkindは場面に合わせて選ぶ。stateとskillは同じ予約の前の段の同じkindを置き換え、profileとitemは足される。" +
@@ -15013,7 +15013,7 @@ ${input.text}`
                 !("advancesBasis" in value && value.advancesBasis)
               )
                 throw new SyntaxError(
-                  "ダイス設定のadvancesに進める予約のnを1つ（どれも進めないならnull）、advancesBasisにその理由を返してください",
+                  "ダイス設定のadvancesに進める要件のnを1つ（どれも進めないならnull）、advancesBasisにその理由を返してください",
                 );
             }
             if ("apply" in value) {
@@ -22012,8 +22012,8 @@ ${input.text}`
     );
     return rows[0];
   }
-  // 申請の対象に立つ予約と、申請者本人を対象にした予約から、回数の残る行動の要件を、それぞれ期日の近い順に3件まで引く。
-  // 誰の申請でも結び付け、どれを進めるかはGMが決める（ADR-190）。thing は、対象が物か場所であること。
+  // 申請の対象に立つ予約と、申請者本人を対象にした予約から、回数の残る行動の要件を、それぞれ期日の近い順に予約3件分まで引く。
+  // 誰の申請でも結び付け、どれを進めるかはGMが決める（ADR-190）。要件ごとに1つの候補にする（#1264）。thing は、対象が物か場所であること。
   async #advanceCandidates(
     world: string,
     actor: string,
@@ -22054,33 +22054,33 @@ ${input.text}`
       found.push(
         ...rows
           .filter((row) => !found.some((f) => f.reservationId === row.id))
-          .flatMap((row): Advance[] => {
-            const requirement = row.requirements.findIndex(
-              (need) => need.usage === "action" && need.provided < need.count,
-            );
-            const need = row.requirements[requirement];
+          .map((row) => {
             const state = row.changes
               ? reservedStates(row.changes)[0]?.text
               : arrivingItems(row.operations ?? [])[0]?.label;
-            return need
-              ? [
-                  {
-                    reservationId: row.id,
-                    requirement,
-                    reservation: row.text,
-                    label: need.label,
-                    count: need.count,
-                    provided: need.provided,
-                    auto: true,
-                    ...(thing &&
-                      id &&
-                      id !== actor && { thing: true as const }),
-                    ...(state && { state }),
-                  },
-                ]
-              : [];
+            return row.requirements.flatMap((need, requirement): Advance[] =>
+              need.usage === "action" && need.provided < need.count
+                ? [
+                    {
+                      reservationId: row.id,
+                      requirement,
+                      reservation: row.text,
+                      label: need.label,
+                      count: need.count,
+                      provided: need.provided,
+                      auto: true,
+                      ...(thing &&
+                        id &&
+                        id !== actor && { thing: true as const }),
+                      ...(state && { state }),
+                    },
+                  ]
+                : [],
+            );
           })
-          .slice(0, 3),
+          .filter((needs) => needs.length)
+          .slice(0, 3)
+          .flat(),
       );
     }
     return found.length ? found : undefined;
