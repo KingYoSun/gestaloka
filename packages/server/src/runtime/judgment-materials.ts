@@ -81,7 +81,7 @@ function materialRows(materials: unknown[], experiences: readonly unknown[][]) {
         data.id,
         data.relationId,
         record(data.node).id,
-        data.confirmedAction && data.experienceRequest,
+        data.experienceRequest,
       ]
         .map(string)
         .filter(Boolean);

@@ -5590,7 +5590,8 @@ test("建築後に中止すると、開店用の取り置きだけが解放さ�
   expect(
     await f.send(0, { command: "blueprint-start", questId: failedId }),
   ).toMatchObject({
-    spentSp: 1,
+    spentSp: 0,
+    dailySp: { remaining: 100 },
     quest: { phase: "rejected", reason: "月はこの材料から運べません" },
   });
   const questId = randomUUID();
@@ -5599,7 +5600,7 @@ test("建築後に中止すると、開店用の取り置きだけが解放さ�
     await f.send(0, { command: "blueprint-start", questId }),
   ).toMatchObject({
     spentSp: 1,
-    dailySp: { remaining: 98 },
+    dailySp: { remaining: 99 },
   });
   const give = (itemId: string) =>
     f.send(0, {
@@ -12978,7 +12979,7 @@ test("要約中の昇格再送は最初の判定を待ち、保留で先に確�
   expect(reviews).toBe(1);
   expect(profiles).toBe(1);
 });
-test("名前欄が空の技能への初回命名はSPを使わず、名前がある技能の改名は1 SPで審査する", async () => {
+test("名前欄が空の技能への初回命名と改名の差し戻しはSPを使わない", async () => {
   const f = await fixture();
   const person = f.actors[0]!;
   // 本文の先頭に書いた「名前：」は名前欄に入らない。
@@ -13032,9 +13033,9 @@ test("名前欄が空の技能への初回命名はSPを使わず、名前があ
   });
   await expect(
     access.botCommand(f.people[0]!.id, f.world, refused, person),
-  ).resolves.toMatchObject({ spentSp: 1, outcome: { success: false } });
+  ).resolves.toMatchObject({ spentSp: 0, outcome: { success: false } });
   expect(await skills()).toEqual([{ ...skill, name: "宵灯" }]);
-  expect((await f.status(0)).dailySp.remaining).toBe(99);
+  expect((await f.status(0)).dailySp.remaining).toBe(100);
   const legacy = PlayCommand.parse({
     command: "update",
     requestId: randomUUID(),
@@ -19121,20 +19122,28 @@ test("発言で現れた売り手と会話で合意した交換は、買い手�
   expect(
     await f.store.context(f.graph).node(receiving!.senderId),
   ).toBeUndefined();
-  // 売り手はノードを持たないので、取引の経験は買い手に残る。
+  // 売り手を呼んだ発言と、受領で確定した取引は、買い手の別々の経験になる。
   const context = f.store.context(f.graph);
   const found = await context.relevantExperiences(
     buyer!,
     Number.MAX_SAFE_INTEGER,
     "乾かした梨",
   );
-  expect([
+  const events = [
     ...(await context.nodes(found.map((row) => row.id))).values(),
-  ]).toEqual([
-    expect.objectContaining({
-      text: expect.stringContaining("「乾かした梨×1」を渡した。"),
-    }),
-  ]);
+  ];
+  expect(events).toHaveLength(2);
+  expect(events).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        text: "売り手さん、乾かした梨を木札2枚で買います。",
+        appearances: [expect.objectContaining({ id: receiving!.senderId })],
+      }),
+      expect.objectContaining({
+        text: expect.stringContaining("「乾かした梨×1」を渡した。"),
+      }),
+    ]),
+  );
 });
 test("出現個体の発生用ノードへ結んだ取引は同席中だけ受領でき、代価を除いて品物を一度だけ作る", async () => {
   const f = await fixture(),
@@ -21047,11 +21056,49 @@ test("出現個体への作用で残った状態を同席中に調べられ、�
   expect(pushed[0]!.period.until! - pushed[0]!.period.from).toBe(28 * 60000);
   expect((await ctx().node(pushed[0]!.target))?.text).toBe("背中が濡れている");
 
-  // 状態が残って存在ノードを持つ個体も昇格でき、状態は引き継がれる。
-  f.calls.mockImplementationOnce(async (id) =>
-    answer(id, { command: "end-turn" }),
+  vi.spyOn(access.botPlay, "now").mockReturnValue(
+    new Date(pushed[0]!.period.from + 1),
   );
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-instant-npc");
+    const input = JSON.parse(messages[1]!.content);
+    expect(input.nearby).toContainEqual(
+      expect.objectContaining({
+        id: bear,
+        states: expect.arrayContaining([
+          expect.objectContaining({ text: wound }),
+        ]),
+      }),
+    );
+    expect(input.npc.states).toContainEqual(
+      expect.stringContaining("背中が濡れている"),
+    );
+    return answer(id, {
+      text: "相手を道の外へ押し返そうとする",
+      effect: { targetId: bear, state: "前脚をかばって道を空ける" },
+    });
+  });
+  const changed = "前脚をかばって道の脇に下がっている";
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-opposition-dice");
+    const material = JSON.parse(messages[1]!.content).materials.find(
+      (m: { id: string }) => m.id === bear,
+    );
+    const prior = material.states.find(
+      (s: { text: string }) => s.text === wound,
+    );
+    return answer(id, {
+      ...sure,
+      ops: [
+        { op: "end", id: prior.relationId },
+        { op: "describe", target: bear, text: changed },
+      ],
+    });
+  });
   await access.botPlay.tickNpcs();
+  const after = await ctx().marked(bear, "status", "judged");
+  expect(after).toHaveLength(1);
+  expect((await ctx().node(after[0]!.target))?.text).toBe(changed);
   expect((await f.status(0)).actorId).toBe(f.actors[0]);
   const pending = await f.send(0, {
     command: "promote-npc",
@@ -33892,15 +33939,15 @@ test("GMが同行を認めたユニークNPCは、本人の移動に付いてき
   );
   expect(await request("一緒に来て")).toMatchObject({
     outcome: { accepted: false, reason: "まだ信頼していない" },
-    spentSp: 1,
-    dailySp: { remaining: 99 },
+    spentSp: 0,
+    dailySp: { remaining: 100 },
     companions: [],
   });
   expect(decide).not.toHaveBeenCalled();
   expect(await request("頼むから一緒に来てほしい")).toMatchObject({
     outcome: { accepted: false, repeated: true },
     spentSp: 0,
-    dailySp: { remaining: 99 },
+    dailySp: { remaining: 100 },
   });
   expect(decide).toHaveBeenCalledTimes(1);
   expect(judged()).toBe(1);
@@ -33914,7 +33961,7 @@ test("GMが同行を認めたユニークNPCは、本人の移動に付いてき
   expect(formed).toMatchObject({
     outcome: { accepted: true },
     spentSp: 1,
-    dailySp: { remaining: 98 },
+    dailySp: { remaining: 99 },
     companions: [
       { targetId: npc, name: "人物1", mode: "follow", placeId: f.place },
     ],
@@ -43410,11 +43457,11 @@ test("管理者が指定した技能の拒否条件を、抽選や元技能・�
   });
   expect(playQuote(request)).toMatchObject({
     expectedSp: 1,
-    chargeWhen: "review-saved",
+    chargeWhen: "new-roll",
   });
   const result = await f.send(0, request);
   expect(result).toMatchObject({
-    spentSp: 1,
+    spentSp: 0,
     outcome: {
       success: false,
       reason: "SKILL_POLICY_REJECTED",
@@ -43426,9 +43473,7 @@ test("管理者が指定した技能の拒否条件を、抽選や元技能・�
   expect(await f.send(0, request)).toEqual(result);
   expect(await holdings()).toEqual(before);
   expect((await f.status(0)).callsUsed).toBe(1);
-  expect((await access.botPlay.dailySp(f.world, person)).remaining).toBe(
-    sp - 1,
-  );
+  expect((await access.botPlay.dailySp(f.world, person)).remaining).toBe(sp);
   expect(
     (
       await isolated.databases.postgres.query(
@@ -43516,7 +43561,7 @@ test("観察した場所の記録と申請を分け、由来を説明できな�
   }
 });
 
-test("物品と探索の拒否は各案1 SP、引用を照合できない案は消費せず、許可した物品だけが成立する", async () => {
+test("物品と探索の差し戻しは0 SP、一括申請でも抽選した案だけがSPを使う", async () => {
   const f = await fixture(1);
   const holder = f.actors[0]!;
   const exploreCriteria = "旅だけで報酬を保証する場所は拒否する";
@@ -43534,7 +43579,7 @@ test("物品と探索の拒否は各案1 SP、引用を照合できない案は�
   );
   expect((await f.status(0)).exploreCriteria).toBe(exploreCriteria);
   const sp = (await access.botPlay.dailySp(f.world, holder)).remaining;
-  const mismatch = { reject: "引用の照合に失敗", originMismatch: true };
+  const mismatch = { reject: "引用の照合に失敗" };
   f.calls.mockImplementationOnce(async (id) => answer(id, mismatch));
   const single = {
     command: "apply",
@@ -43579,7 +43624,7 @@ test("物品と探索の拒否は各案1 SP、引用を照合できない案は�
     },
   });
   expect(result).toMatchObject({
-    spentSp: 2,
+    spentSp: 1,
     outcome: {
       proposals: [
         { success: false, reason: "ITEM_POLICY_REJECTED" },
@@ -43613,7 +43658,7 @@ test("物品と探索の拒否は各案1 SP、引用を照合できない案は�
   };
   const explored = await f.send(0, request);
   expect(explored).toMatchObject({
-    spentSp: 1,
+    spentSp: 0,
     outcome: { success: false, reason: "EXPLORE_POLICY_REJECTED" },
     action: { message: expect.stringContaining("報酬") },
   });
@@ -43621,7 +43666,7 @@ test("物品と探索の拒否は各案1 SP、引用を照合できない案は�
   expect(explored.outcome).not.toHaveProperty("roll");
   expect(await f.send(0, request)).toEqual(explored);
   expect((await access.botPlay.dailySp(f.world, holder)).remaining).toBe(
-    sp - 3,
+    sp - 1,
   );
 });
 
@@ -43696,7 +43741,7 @@ test("世界外に接続する技能だけを差し戻し、同じ申請の技�
   const sp = (await access.botPlay.dailySp(f.world, person)).remaining;
   const result = await f.send(0, request);
   expect(result).toMatchObject({
-    spentSp: 3,
+    spentSp: 2,
     action: { message: expect.stringContaining(reason) },
     outcome: {
       success: true,
@@ -43714,7 +43759,7 @@ test("世界外に接続する技能だけを差し戻し、同じ申請の技�
   });
   expect(await f.send(0, request)).toEqual(result);
   expect((await access.botPlay.dailySp(f.world, person)).remaining).toBe(
-    sp - 3,
+    sp - 2,
   );
   expect(await readBelongings(f.store.context(f.graph), person)).toMatchObject({
     skills: [{ text: inside }],
@@ -45705,6 +45750,63 @@ test.each([
   },
 );
 
+test("場面番号で本人の出現成功を直接参照し、発言と出現した結果を区別する", async () => {
+  const f = await fixture(1),
+    actor = f.actors[0]!,
+    source = randomUUID();
+  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "鐘を鳴らし案内人を招く",
+    instantNpcs: [{ name: "道案内の客人", description: "道に詳しい旅人" }],
+  });
+  // 旧版の発言には行為の索引がない。通常検索と意味検索に出なくても場面番号から読める。
+  const receipts = f.store.receipts.bind(f.store);
+  vi.spyOn(f.store, "receipts").mockImplementation(async (world, ids) => {
+    const rows = await receipts(world, ids);
+    for (const row of rows)
+      if (row.commitId === source)
+        for (const edge of row.changes.edges)
+          if (edge.kind === "happen") delete edge.text;
+    return rows;
+  });
+  vi.spyOn(WorldContext.prototype, "relevantExperiences").mockResolvedValue([]);
+  vi.spyOn(
+    WorldContext.prototype,
+    "supplementalExperiences",
+  ).mockImplementation(async (_actor, _at, queries) => queries.map(() => []));
+  const number = createHash("sha256").update(source).digest("hex").slice(0, 8);
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-creation-dice");
+    const packet = JSON.parse(messages[1]!.content);
+    expect(packet.nodes).toContainEqual(
+      expect.objectContaining({
+        experiencedBy: actor,
+        node: expect.objectContaining({
+          kind: "event",
+          text: expect.stringContaining("出現した個体：道案内の客人"),
+        }),
+      }),
+    );
+    expect(JSON.stringify(packet.nodes)).toContain("鐘を鳴らし案内人を招く");
+    expect(packet.recentAttempts[actor]).toEqual([]);
+    return answer(id, sure);
+  });
+  await f.send(0, {
+    command: "update",
+    text: "経験を生かす",
+    dependencies: [],
+    operations: [
+      {
+        type: "learn",
+        person: actor,
+        text: "人を迎える",
+        basis: "場面 @" + number,
+      },
+    ],
+  });
+});
 test("受領した実演が申請番号なしで習得・発展・本人の記録の送信本文に届く", async () => {
   const f = await fixture(2);
   const [actor, peer] = f.actors as [string, string];

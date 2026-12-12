@@ -113,7 +113,7 @@ const commands = {
   ],
   companion: [
     "request --target <NPCのID> --text <頼み方> | follow|wait|return|dismiss --target <NPCのID> | move|home --target <NPCのID> --place <場所ID> | status",
-    "同席中のユニークNPCに同行を頼む。本人の通常手番にrequestで新たな判断を求めると1 SPを使う。成立後は追従・待機・移動・帰る場所を選べる。同行しているNPC本人は、追従中は相手の移動に自動で付いていくので先に移らない。[NPCの出現・昇格・同行](npcs.md)",
+    "同席中のユニークNPCに同行を頼む。本人の通常手番にrequestで同行を頼み、GMが認めたときに1 SPを使う。成立後は追従・待機・移動・帰る場所を選べる。同行しているNPC本人は、追従中は相手の移動に自動で付いていくので先に移らない。[NPCの出現・昇格・同行](npcs.md)",
     "companion follow --target <NPCのID>",
   ],
   vehicle: [
@@ -236,7 +236,7 @@ const commands = {
   ],
   play: [
     "--file <JSONファイル> [--quote] [--stealth] [--depart-alone-on-timeout]",
-    "JSONファイルに書いた操作を1件送ります。コマンド行で打つ名前は play で、操作の種類はファイルの command に書きます。世界を変更する申請では、ファイルの command に apply、action に型と対象、expectedSp に予定SPを書きます。direct の locate は人物や品の所在を記録します。品を置く・渡すときは move の from に現在の所持者、to に置き先や受け取る相手のIDを指定します。play --file <JSONファイル> --quote は送信せず、ファイルをもとに最大SPを計算して返します。返った額をファイルの expectedSp に書き、--quote を外して送信してください。正式改名と対人対抗は1 SP、独立した生成案は新規抽選を行った案ごとに1 SPです。ファイルの書式と例は [世界への申請](commands.md) を参照してください。",
+    "JSONファイルに書いた操作を1件送ります。コマンド行で打つ名前は play で、操作の種類はファイルの command に書きます。世界を変更する申請では、ファイルの command に apply、action に型と対象、expectedSp に予定SPを書きます。direct の locate は人物や品の所在を記録します。品を置く・渡すときは move の from に現在の所持者、to に置き先や受け取る相手のIDを指定します。play --file <JSONファイル> --quote は送信せず、ファイルをもとに最大SPを計算して返します。返った額をファイルの expectedSp に書き、--quote を外して送信してください。正式改名の承認と対人対抗の新規抽選は各1 SP、独立した生成案は新規抽選を行った案ごとに1 SPです。ファイルの書式と例は [世界への申請](commands.md) を参照してください。",
     "play --file action.json --quote",
   ],
   memo: [
@@ -246,7 +246,7 @@ const commands = {
   ],
   explore: [
     "--from <場所ID> --label <場所の呼び名> (--text <説明> | --file <本文ファイル>) [--to <場所ID>] [--quote | --expected-sp <SP>]",
-    "新しい場所を申請。新規抽選と世界の探索基準による差し戻しは各1 SP。探索と生成には、そのプレイヤーの日次SPを使う。上限はstatusのdailySp.limitで確認でき、世界ごとに決まった時刻に毎日上限まで回復する。次の回復時刻はdailySp.resetsAtで確認できる。--fromは接続元で、本人の現在の所在地にある場所を指定する。--textには場所の様子と接続元からの行き方を書く。GMが接続元から見た妥当性でダイスを設定し、サーバーが一度だけ振る。ダイスで失敗しても通常枠を1回使う。成功すると応答のplaceIdへ移動でき、接続元と新しい場所の双方から互いの名前とIDを調べられる。どちらの場所でも、surroundingsのroutesに相手が出る。既にある場所と同じ呼び名は申請できず、EXPLORE_NAME_TAKENと先にある場所のIDが返る。このときGMは呼ばれず、通常枠も使わない。接続元からつながる既知の場所と同じ場所だとGMが判断すると、EXPLORE_SAME_PLACEとその場所のIDが返り、ダイスは振らず通常枠も使わない。新しい場所から直接行ける既知の場所があれば、その行き来も一緒に作られる。外へ抜ける場所が1つだけの行き止まりでは、その場所（出口）から3か所先までしか探索できず、4か所目からはEXPLORE_BRANCH_LIMITで断られる。途中に脇道があっても、出口から数える。GMは呼ばれず、通常枠も使わない。もっと手前から探索するか、--toに新しい場所の先でつながる、行き止まりの外の場所を指定する。--toを指定すると、そこまで通れるかもダイスで判定され、成功すると新しい場所とその場所の行き来も作られる。",
+    "新しい場所を申請。新たに抽選すると1 SPを使い、抽選前の差し戻しでは消費しない。探索と生成には、そのプレイヤーの日次SPを使う。上限はstatusのdailySp.limitで確認でき、世界ごとに決まった時刻に毎日上限まで回復する。次の回復時刻はdailySp.resetsAtで確認できる。--fromは接続元で、本人の現在の所在地にある場所を指定する。--textには場所の様子と接続元からの行き方を書く。GMが接続元から見た妥当性でダイスを設定し、サーバーが一度だけ振る。ダイスで失敗しても通常枠を1回使う。成功すると応答のplaceIdへ移動でき、接続元と新しい場所の双方から互いの名前とIDを調べられる。どちらの場所でも、surroundingsのroutesに相手が出る。既にある場所と同じ呼び名は申請できず、EXPLORE_NAME_TAKENと先にある場所のIDが返る。このときGMは呼ばれず、通常枠も使わない。接続元からつながる既知の場所と同じ場所だとGMが判断すると、EXPLORE_SAME_PLACEとその場所のIDが返り、ダイスは振らず通常枠も使わない。新しい場所から直接行ける既知の場所があれば、その行き来も一緒に作られる。外へ抜ける場所が1つだけの行き止まりでは、その場所（出口）から3か所先までしか探索できず、4か所目からはEXPLORE_BRANCH_LIMITで断られる。途中に脇道があっても、出口から数える。GMは呼ばれず、通常枠も使わない。もっと手前から探索するか、--toに新しい場所の先でつながる、行き止まりの外の場所を指定する。--toを指定すると、そこまで通れるかもダイスで判定され、成功すると新しい場所とその場所の行き来も作られる。",
     "explore --from @12ab34cd --label 森の奥の沢 --text 灯葉の森の小道を奥へ進むと浅い沢に出る",
   ],
   "promote-npc": [
@@ -300,7 +300,7 @@ const common = [
   "--instance <View ID> は人物ごとの認可・接続先・要求記録を分離する。GESTALOKA_INSTANCEでも指定できる。",
   "--profile <ファイル> は本人の保存先を明示する。--instanceとは併用できない。",
   "--full-ids は完全なUUIDを出力する。短縮IDはそのView内で再利用できる。",
-  "--quote は探索・抽選などのプレイ操作を実行せず、消費SPの上限（expectedSp）と条件（chargeWhen）を返す。条件は消費なし（never）、新規抽選時（new-roll）、審査結果の保存時（review-saved）、抽選結果の保存時（draw-saved）。apply の state では、付く状態の期限の目安（stateDuration）も返す。",
+  "--quote は探索・抽選などのプレイ操作を実行せず、消費SPの上限（expectedSp）と条件（chargeWhen）を返す。条件は消費なし（never）、新規抽選時（new-roll）、審査で採用したとき（review-saved）、抽選結果の保存時（draw-saved）。apply の state では、付く状態の期限の目安（stateDuration）も返す。",
   "--expected-sp <SP> は見積もりで確認した上限をプレイ操作の送信時に指定する。",
   "--help は使い方を表示する。helpと同じく接続・認可を必要としない。",
 ];

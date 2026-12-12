@@ -2585,7 +2585,6 @@ const WorkDice = (pool: WorldDice) =>
   DiceSetting(pool, true).extend({ requiredMaterials: RequiredMaterials });
 const PolicyRefusal = z.strictObject({
   reject: z.string().trim().min(1),
-  originMismatch: z.literal(true).optional(),
 });
 // 成立の条件を式に直せないときの応答（ADR-144）。
 const WhenRefusal = z.strictObject({
@@ -2875,8 +2874,8 @@ export class BotPlay {
       DROP INDEX IF EXISTS bot_request_ended_creation;
       CREATE INDEX IF NOT EXISTS bot_request_received ON bot_request(world_id,received_at);
       CREATE INDEX IF NOT EXISTS bot_request_receiving_by_actor ON bot_request(world_id,actor_id,received_at DESC,id DESC) WHERE result->>'state'='receiving';
-      CREATE INDEX IF NOT EXISTS bot_request_practice_number ON bot_request(world_id,actor_id,(left(encode(sha256(decode(id::text,'escape')),'hex'),8)))
-        WHERE outcome->>'success'='true' AND result#>>'{receiving,applicationId}'=id::text;
+      CREATE INDEX IF NOT EXISTS bot_request_actor_number ON bot_request(world_id,actor_id,(left(encode(sha256(decode(id::text,'escape')),'hex'),8)));
+      DROP INDEX IF EXISTS bot_request_practice_number;
       CREATE TABLE IF NOT EXISTS npc_last_exchange (
         world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
         seller_id uuid NOT NULL,buyer_id uuid NOT NULL,terms text NOT NULL,
@@ -5187,7 +5186,7 @@ export class BotPlay {
                     ? 'あなたは一人の担当人物で、いまは同席者のいない場で、引き受けた用件を進めています。tasks.selectedがこの手番で進める用件です。purposeが用件、termsが条件、completionが完了の基準で、directiveとevidenceにはこれまでの指示と経過が入ります。tasks.selected.heard は相手から受け取った答えです。指示で確認するよう求められた各条件を、heardと照らします。既に具体的に答えが届いている条件を一から聞き直すと、用件は進みません。答えのない部分と仮に決まっている部分を分け、今の条件で着手できる作業を選びます。本人の性格と知っていることから、この用件を実際に進める操作をavailableOperationsから一つ選びます。調べる、作る、移動するなどの操作はworld_commandで行います。用件の相手には、この場にいなくてもtellで伝え、hand_overで渡し、offer_exchangeで売り、buy_exchangeで買い取りを申し出られます。相手はあとで受け取れるので、会うのを待ちません。用件の相手でもnearbyにもいない人物に尋ねる・頼むときは、work.taskに{action:"create",parentId:選んだ用件のID,counterpartName:その人物の名前}で子の用件を作ると、その用件の手番でその人物に届けられます。nearbyに載っている人物とはworld_commandのcontactで合流し、載っていないのに見かけた人はcall_outで呼び込んでから話します。予告や心づもりは用件を進めません。他人の意図や世界の裁定を代作しません。選んだ操作でこの用件がどうなるかを、必ずwork.taskに{action:"progress"}で記帳します。noteには今回実際に行ったことと分かったことを書きます。続きがあるならstateはready。決めた時刻まで後回しにするときだけ、stateをwaitingにしてwaitにその時刻を入れます。完了の基準を満たしたらcompleted、続ける意味がなくなったらcancelled。自分の立場で決められることは自分で決め、決めたことを相手に伝えます。tasks.itemsはほかの未完了の用件で、この手番では進めません。操作の成功後、結果を見て自分で続けるならendOnSuccessはfalse、手番を終えるならtrue。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。rejectedのある操作は断られて成立しておらず、reasonがその理由、offerが申し出た内容です。同じ内容のままでは受け付けられないので、理由に合わせて内容を変えるか、別の操作を選びます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":引数,"work":{"task":記帳}} のJSONだけ。'
                     : sessionLog.length && selected && !pending
                       ? '本人の目的・性格と知っていることに沿って、sessionLogの依頼を扱います。tasks.candidatesは発言に対応し得る用件です。tasks.selectedだけがある場合、それは今の話題に対応するとは限りません。注文・進捗・受領を根拠に、今できる操作をavailableOperationsから一つ選びます。できなければ必要な条件を相手に伝えます。依頼人の受領は本人が判断します。commandRestrictionsとcompanionに従い、結果を見て続きを行うならendOnSuccessをfalseにします。出力は {"operation":"操作名","args":{},"work":記帳} のJSONだけ。workは必要なときに添えます。'
-                      : 'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したら、自分が売るならoffer_exchange、買うならbuy_exchangeを使えます。同席者に働きかけ、その結果を判定にかけたいときはoppose_personを選べます。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。rejectedのある操作は断られて成立しておらず、reasonがその理由、offerが申し出た内容です。同じ内容のままでは受け付けられないので、理由に合わせて内容を変えるか、別の操作を選びます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":{}} の形のJSONだけ。記帳が必要ならworkSchemaに沿ってworkを添えます。') +
+                      : 'あなたは一人の担当人物です。本人の目的・性格と知っていることから、今成立させたい結果に対応する操作をavailableOperationsから一つ選びます。相手の証言、自分が予告したこと、実際に調べて分かったことを区別します。自分が引き受けてまだ済ませていない確認は自分で対象を選んで実行できます。報告が相手に届いた用事は完了です。了承・待機・別の話題だけなら同じ用事を調べ直す必要はありません。前の答えを聞き直されたらその答えを返せます。completedWork.changesには前の確認から見える範囲で変わった項目が入ります。元の問いへの答えや相手の判断に関わる変化、または再依頼があれば、自分の目的に応じて改めて確認できます。sinceLastTurnには前回の公開行動とその後に届いた発言・結果・参加者の増減があり、repeatOfは記録ID.番号の発言を再び聞いたことを示します。退出はセッションからの退出です。他人の意図や世界の裁定を代作しません。発言は相手に言葉を届けます。売買では合意、申し出、決済を区別します。本人の記憶や状態描写は決済の記録ではありません。履歴のresultにstate:acceptedがある交換や、settledExchangesで裏付けられる交換を成立済みとして扱い、裏付けが見つからないときは成立を断定しません。同席者と品と代価で合意したら、自分が売るならoffer_exchange、買うならbuy_exchangeを使えます。相手の抵抗を受け得る変化を起こすならoppose_personを選びます。互いに残った状態と直前の成否から、目的に向けていま試せることを選び、すでに成立した変化を繰り返し求めないでください。commandRestrictionsに従い、身振り・筆談はnonverbalを選びます。companionがwaitならその場で、followなら同行相手と行動します。乗り物が自ら運行するときはvehicle-travelのvehicleIdに自分のIDを使います。npc-actionは他の出現個体に対する操作です。操作の成功後、反応を待つならendOnSuccessはtrue、結果を見て自分で続けるならfalse。selfの持ち物のtextは、手元の書類や品に書かれた内容で、本人が読めます。その内容を相手に伝えるときはtextに基づきます。textにtruncatedがある品は、read_item_textで続きを読めます。itemTextは直前に読んだ続きです。memosは自分が参加しているメモの本文です。recentWorkは自分が確定した最近の操作と結果で、照会の結果もここで読めます。rejectedのある操作は断られて成立しておらず、reasonがその理由、offerが申し出た内容です。同じ内容のままでは受け付けられないので、理由に合わせて内容を変えるか、別の操作を選びます。thisTurnがtrueの操作は今の手番で済ませています。premiseは世界の前提で、本人がその土地の常識として知っていることです。nearby.routesは今いる場所から行き来を確かめられる場所です。ほかの場所や道は、premiseや本人の見聞から知っていることと、確かめていない推測とを分けて扱います。出力は {"operation":"操作名","args":{}} の形のJSONだけ。記帳が必要ならworkSchemaに沿ってworkを添えます。') +
                 (stall ? stalledReadme : ""),
             },
             {
@@ -6115,7 +6114,7 @@ export class BotPlay {
                       count: victim.count,
                       ...(judgment
                         ? {}
-                        : await this.#instantMaterials(context, id)),
+                        : await this.#instantMaterials(context, id, actorId)),
                     }))(),
                   ]
                 : [],
@@ -6217,9 +6216,14 @@ export class BotPlay {
               )
             : undefined,
           subjects,
-          stateRelations(
-            selected.filter((fact) => "node" in fact),
-            subjects,
+          selected.flatMap((fact) =>
+            "node" in fact
+              ? stateRelations([fact], subjects)
+              : subjects.includes(fact.id)
+                ? (fact.states?.flatMap((s) =>
+                    s && typeof s === "object" ? [s.relationId] : [],
+                  ) ?? [])
+                : [],
           ),
           !npc && !protectedActor,
           requester && (people.length || others.length < hits.length)
@@ -6803,14 +6807,27 @@ export class BotPlay {
     );
   }
 
-  async #instantMaterials(context: WorldContext, actor: string) {
+  async #instantMaterials(
+    context: WorldContext,
+    actor: string,
+    viewer?: string,
+  ) {
     // 出現時の設定がない個体にも、空の持ち物を渡す。説明に書かれた品を手持ちと読ませない。
-    const states = (await this.#states(context, actor))
-      .map(
-        ({ node, relation }) =>
-          node?.text && node.text + stateNote({ release: relation.release }),
-      )
-      .filter(Boolean);
+    const states = viewer
+      ? (await this.#physicalStates(context, actor, true, viewer)).states.map(
+          ({ id, text, relationId, relation }) => ({
+            id,
+            text: text + stateNote({ release: relation.release }),
+            relationId,
+          }),
+        )
+      : (await this.#states(context, actor))
+          .map(
+            ({ node, relation }) =>
+              node?.text &&
+              node.text + stateNote({ release: relation.release }),
+          )
+          .filter(Boolean);
     const belongings = await readBelongings(
       context,
       actor,
@@ -6841,35 +6858,42 @@ export class BotPlay {
     const actor = session.data.turn,
       npc = session.data.members.find((m) => m.actorId === actor)!.instant!;
     const context = this.store.context(graph);
+    const nearbyStates = async (id: string) => {
+      const { states, omittedStates } = await this.#physicalStates(
+        context,
+        id,
+        true,
+        actor,
+      );
+      return {
+        states: states.map(({ id, text }) => ({ id, text })),
+        omittedStates,
+      };
+    };
     const surroundings = await Promise.all(
-      [...(await this.#atPlaces(context, npc.places))].map(async (id) => {
-        // ダイスの材料と同じく、対象ごとに選んだ状態だけを渡す。関係のIDはサーバーが使うもので、渡さない。
-        const { states, omittedStates } = await this.#physicalStates(
-          context,
-          id,
-          true,
-          actor,
-        );
-        return {
-          node: await context.node(id),
-          states: states.map(({ id, text }) => ({ id, text })),
-          omittedStates,
-        };
-      }),
+      [...(await this.#atPlaces(context, npc.places))].map(async (id) => ({
+        node: await context.node(id),
+        ...(await nearbyStates(id)),
+      })),
     );
-    // 同席している他の個体も、作用の対象に選べる。
-    const otherInstants = session.data.members.flatMap(
-      ({ actorId, instant }) =>
-        instant && actorId !== actor
-          ? [
-              {
-                id: actorId,
-                name: instant.name,
-                description: instant.description,
-                count: instant.count,
-              },
-            ]
-          : [],
+    const otherInstants = await Promise.all(
+      session.data.members
+        .flatMap(({ actorId: id, instant }) =>
+          instant && id !== actor
+            ? [
+                {
+                  id,
+                  name: instant.name,
+                  description: instant.description,
+                  count: instant.count,
+                },
+              ]
+            : [],
+        )
+        .map(async (other) => ({
+          ...other,
+          ...(await nearbyStates(other.id)),
+        })),
     );
     const targetIds = [
       ...surroundings.flatMap(({ node }) =>
@@ -6908,7 +6932,7 @@ export class BotPlay {
             ((npc.count ?? 1) > 1
               ? "あなたはその場に現れた一団です。npc.countは現在の個体数です。一団として一手を選んでください。"
               : "あなたはその場に現れた一個体です。") +
-            '自身の性質、見聞きした履歴、周囲から今回の一手を選んでください。tradesは受領できる交換です。該当する交換があれば案内してください。申し出の成否と確定済みの交換は履歴を参照してください。会話で初めて出た品と代価で買い手と合意したら、command:"offer"にbuyerId、itemLabel、count、paymentLabel、paymentCountを指定します。代価は合意した品の呼称を使います。買い手が受領すると、品が買い手へ、代価があなたへ移ります。同席者が持つ品を自分の手持ちの品で買うと合意したら、command:"buy"にsellerId、買う品のitemLabelとcount、払う品のpaymentLabelとpaymentCountを指定します。払えるのはnpc.belongingsにある品だけです。説明に書かれた品でも、npc.belongingsにない品は持っていません。買い取りは売り手が受領すると成立します。受け取り済みの品や仕事の代価、合意した残額の支払い、贈り物など、見返りを受け取らずにnpc.belongingsにある品を渡すなら、command:"give"にrecipientId、itemLabel、countを指定します。相手が受領すると、品が相手へ移ります。相手には同席の人物も、nearbyにいるほかの個体も選べます。exchangeOffersはほかの個体の品書きです。受けるならcommand:"exchange"にofferIdを指定します。支払い、品物の受領、残額はtextやeffectで確定せず、成立した交換の結果を参照してください。textに行動を、外界の状態を変えようとするならeffectに対象IDと成功時の状態を、立ち去るならdeparts:trueを指定します。成否はサーバーが決めます。すでに示した状態が続き、周囲に伝わる行動や変化がなければ、そこに留まったまま {"command":"end-turn"} で手番を終えられます。schemaに沿うJSONだけを返してください。' +
+            '自身の性質、見聞きした履歴、周囲から今回の一手を選んでください。tradesは受領できる交換です。該当する交換があれば案内してください。申し出の成否と確定済みの交換は履歴を参照してください。会話で初めて出た品と代価で買い手と合意したら、command:"offer"にbuyerId、itemLabel、count、paymentLabel、paymentCountを指定します。代価は合意した品の呼称を使います。買い手が受領すると、品が買い手へ、代価があなたへ移ります。同席者が持つ品を自分の手持ちの品で買うと合意したら、command:"buy"にsellerId、買う品のitemLabelとcount、払う品のpaymentLabelとpaymentCountを指定します。払えるのはnpc.belongingsにある品だけです。説明に書かれた品でも、npc.belongingsにない品は持っていません。買い取りは売り手が受領すると成立します。受け取り済みの品や仕事の代価、合意した残額の支払い、贈り物など、見返りを受け取らずにnpc.belongingsにある品を渡すなら、command:"give"にrecipientId、itemLabel、countを指定します。相手が受領すると、品が相手へ移ります。相手には同席の人物も、nearbyにいるほかの個体も選べます。exchangeOffersはほかの個体の品書きです。受けるならcommand:"exchange"にofferIdを指定します。支払い、品物の受領、残額はtextやeffectで確定せず、成立した交換の結果を参照してください。npcとnearbyの現在の状態、履歴の成否から、今できることを選んでください。相手への働きかけや反撃で変化を試みるときは、textには試みだけを書き、effectに対象IDと成功すれば新たに残る変化を指定します。textだけでは相手に作用しません。立ち去るならdeparts:trueを指定します。成否はサーバーが決めます。すでに示した状態が続き、周囲に伝わる行動や変化がなければ、そこに留まったまま {"command":"end-turn"} で手番を終えられます。schemaに沿うJSONだけを返してください。' +
             (needs.length
               ? 'npc.belongingsにある品を自分で消費する（食べる・飲む・使い切る）なら、command:"consume"にtext（行動）と品のitemLabelを指定します。'
               : "") +
@@ -12549,6 +12573,19 @@ export class BotPlay {
     const { used } = rows[0]!;
     return { remaining: Math.max(0, limit - used), limit, resetsAt };
   }
+  async #saveReview(id: string, outcome: unknown, charge: boolean) {
+    const saved = await this.pool.query(
+      `WITH saved AS (UPDATE bot_request r SET outcome=$2,sp_user=CASE WHEN $3 THEN a.sp_user END,
+      sp_reset=CASE WHEN $3 THEN a.sp_reset END,sp_amount=1
+      FROM bot_adjudication a WHERE r.id=$1 AND r.outcome IS NULL
+      AND a.world_id=r.world_id AND a.actor_id=r.actor_id AND a.request_id=r.id
+      AND a.expires_at>clock_timestamp() AND (NOT $3 OR a.sp_user=r.user_id) RETURNING r.world_id,r.actor_id,r.id)
+      UPDATE bot_adjudication a SET sp_amount=CASE WHEN $3 THEN 1 ELSE 0 END FROM saved
+      WHERE a.world_id=saved.world_id AND a.actor_id=saved.actor_id AND a.request_id=saved.id`,
+      [id, outcome, charge],
+    );
+    if (!saved.rowCount) rejectAdjudication();
+  }
   async #reserveSp(
     world: string,
     actor: string,
@@ -13224,13 +13261,7 @@ ${input.text}`
       ...parse(response.content),
       dependencies: context.dependencies,
     };
-    const persisted = await this.pool.query(
-      `UPDATE bot_request r SET outcome=$2,sp_user=a.sp_user,sp_reset=a.sp_reset
-       FROM bot_adjudication a WHERE r.id=$1 AND a.world_id=r.world_id AND a.actor_id=r.actor_id
-       AND a.request_id=r.id AND a.expires_at>clock_timestamp() AND a.sp_user=$3`,
-      [input.requestId, decision, user],
-    );
-    if (!persisted.rowCount) rejectAdjudication();
+    await this.#saveReview(input.requestId, decision, decision.accepted);
     return decision;
   }
   // 失敗した申請の文のうち、今回の文と同じ試みの出し直しだと判断モデルが答えたものの位置。
@@ -13427,13 +13458,7 @@ ${input.text}`
       text: input.text,
       ...parse(response.content),
     };
-    const persisted = await this.pool.query(
-      `UPDATE bot_request r SET outcome=$2,sp_user=a.sp_user,sp_reset=a.sp_reset
-       FROM bot_adjudication a WHERE r.id=$1 AND a.world_id=r.world_id AND a.actor_id=r.actor_id
-       AND a.request_id=r.id AND a.expires_at>clock_timestamp() AND a.sp_user=$3`,
-      [input.requestId, decision, user],
-    );
-    if (!persisted.rowCount) rejectAdjudication();
+    await this.#saveReview(input.requestId, decision, decision.accepted);
     return decision;
   }
   // companionを指定の場所か帰る場所へ移すupdateを組み立てる。
@@ -13982,9 +14007,6 @@ ${input.text}`
     const unresolved = new Map<number, Map<string, number>>();
     const shortages = new Map<number, MaterialShortage[]>();
     const refusals = new Map<number, Extract<Result, { reason: string }>>();
-    const unverified = new Set<number>();
-    const chargeRefusal = (i: number) =>
-      refusals.has(i) && !checkStateDescription && !unverified.has(i);
     const overBudget = new Set<number>();
     const factorsByProposal = new Map<
       number,
@@ -15363,7 +15385,6 @@ ${input.text}`
             continue;
           }
           if ("reject" in v) {
-            if (v.originMismatch) unverified.add(p.index);
             const reason = explore
               ? "EXPLORE_POLICY_REJECTED"
               : material[i]!.learning
@@ -15505,10 +15526,7 @@ ${input.text}`
             `${persons.map((text) => `「${text}」`).join("・")}は登録済みの人物です。周囲で本人を確認できたら、本人のIDを指定し、受領が必要な操作か、applyのopposeで申請してください。昇格を申請した方は notices で承認時の所在地を確認できます`,
           );
       }
-      // 出目なしで成立しうる案は、出目か差し戻しに決まってから確保する。
-      const charged = fresh.filter(
-        (p) => settings.has(p.index) || chargeRefusal(p.index),
-      );
+      const charged = fresh.filter((p) => settings.has(p.index));
       if (charged.some((p) => !reserved.includes(p)))
         await reserve([...reserved, ...charged]);
     }
@@ -15577,11 +15595,7 @@ ${input.text}`
         });
       }
       const spent = cost(
-        fresh.filter(
-          (p) =>
-            chargeRefusal(p.index) ||
-            (!repeated[p.index] && "roll" in rolls[p.index]!),
-        ),
+        fresh.filter((p) => !repeated[p.index] && "roll" in rolls[p.index]!),
       );
       const pending = recoverable && spent > 0;
       if (!pending) await this.#saveCreationHistory(db, world, actor, history);
@@ -16465,13 +16479,42 @@ ${input.text}`
           const named = numbers.length
             ? (
                 await this.pool.query<{ id: string }>(
-                  `SELECT id FROM bot_request WHERE world_id=$1 AND actor_id=$2 AND outcome->>'success'='true'
-           AND result#>>'{receiving,applicationId}'=id::text AND left(encode(sha256(decode(id::text,'escape')),'hex'),8)=ANY($3::text[])`,
+                  `SELECT id FROM bot_request WHERE world_id=$1 AND actor_id=$2 AND left(encode(sha256(decode(id::text,'escape')),'hex'),8)=ANY($3::text[])`,
                   [practiceWorld, frame.actor, numbers],
                 )
               ).rows.map((r) => r.id)
             : [];
-          return context.relevantExperiences(
+          const ids = practiceWorld
+            ? [
+                ...named,
+                ...(search.match(
+                  /[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/gi,
+                ) ?? []),
+              ]
+            : undefined;
+          const events = new Map<string, string>();
+          if (ids?.length)
+            for (const { commitId, changes, at } of await this.store.receipts(
+              context.worldId,
+              ids,
+            )) {
+              if (at > through) continue;
+              for (const edge of changes.edges)
+                if (
+                  edge.kind === "happen" &&
+                  edge.source === frame.actor &&
+                  (edge.text === actionExperience ||
+                    (edge.target === derivedId(commitId + ":speech") &&
+                      changes.nodes.some(
+                        (n) =>
+                          n.id === edge.target &&
+                          n.kind === "event" &&
+                          n.appearances?.length,
+                      )))
+                )
+                  events.set(edge.target, commitId);
+            }
+          const rows = await context.relevantExperiences(
             frame.actor,
             through,
             search,
@@ -16484,15 +16527,12 @@ ${input.text}`
                 target,
               ]),
             ],
-            practiceWorld
-              ? [
-                  ...named,
-                  ...(search.match(
-                    /[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/gi,
-                  ) ?? []),
-                ]
-              : undefined,
+            ids,
           );
+          for (const id of events.keys())
+            if (!rows.some((r) => r.id === id))
+              rows.push({ id, sharedReferences: [] });
+          return { rows, events };
         },
       ),
     );
@@ -16507,7 +16547,7 @@ ${input.text}`
     );
     npcJudgmentTiming.getStore()?.("searchSemanticExperiences");
     const ranks = new Map(frame.ranks);
-    const evidence = matches.map((rows, index) => {
+    const evidence = matches.map(({ rows }, index) => {
       const unique = new Map(
         rows.map((row) => [row.state?.ref ?? row.id, row]),
       );
@@ -16551,8 +16591,18 @@ ${input.text}`
         return node && (state || node.kind === "event")
           ? [
               {
-                node,
+                node:
+                  node.kind === "event" && node.appearances?.length
+                    ? {
+                        id,
+                        kind: node.kind,
+                        text: `出現した個体：${node.appearances.map((a) => a.species).join("、")}。その場の記録（発言中の主張は未確認）：${node.text}`,
+                      }
+                    : node,
                 experiencedBy: frame.actor,
+                ...(matches[i]!.events.has(id)
+                  ? { experienceRequest: matches[i]!.events.get(id) }
+                  : {}),
                 ...(state
                   ? {
                       stateExperience: state.ref,
@@ -19284,15 +19334,11 @@ ${input.text}`
             originSkills,
           },
         );
-        const confirmed = await this.pool.query(
-          `UPDATE bot_request r SET outcome=$2,sp_user=CASE WHEN $3 THEN a.sp_user END,
-           sp_reset=CASE WHEN $3 THEN a.sp_reset END,sp_amount=1
-           FROM bot_adjudication a WHERE r.id=$1 AND r.outcome IS NULL
-           AND a.world_id=r.world_id AND a.actor_id=r.actor_id AND a.request_id=r.id
-           AND a.expires_at>clock_timestamp() AND (NOT $3 OR a.sp_user=r.user_id)`,
-          [input.requestId, outcome, charged],
+        await this.#saveReview(
+          input.requestId,
+          outcome,
+          charged && outcome.success,
         );
-        if (!confirmed.rowCount) rejectAdjudication();
       }
       return {
         context,
@@ -21392,7 +21438,7 @@ ${input.text}`
               ? "この行動が成功したときに死亡する対象を、mortalのIDから選んでfatal:[ID]に返す。行動と結果が対象の死を意味するときだけ選び、該当がなければ空配列。deathCriteriaがあれば、この世界で人物が死亡する条件として従う。"
               : "") +
             (affected.length
-              ? 'この行動が成功したときに人物へ残る変化を、affectedのIDごとに{op:"describe",target:ID,text,release}でopsに加える。申請者がchangesに書いた他人の状態は記録されないので、残る変化はここに書く。対象ごとに一件とし、後からその人物だけを調べた人が何がどうなったかを読める一文で書く。行為者、経緯、原因の推測を除く。' +
+              ? '双方の現在の状態が行動と対抗の余地にどう影響するかを成功範囲に反映する。成功しても既存の状態が続くだけなら重ねない。状態が変わるなら、置き換わる関係をendで終え、続く影響と今回新たにできること・できなくなることを一緒に記す。この行動が成功したときに人物へ残る変化を、affectedのIDごとに{op:"describe",target:ID,text,release}でopsに加える。申請者がchangesに書いた他人の状態は記録されないので、残る変化はここに書く。対象ごとに一件とし、後からその人物だけを調べた人が何がどうなったかを読める一文で書く。行為者、経緯、原因の推測を除く。' +
                 deathStatePrompt +
                 "追加する変化がなければ加えない。各describeにはminutesを加えてよい。" +
                 minutesPrompt +
@@ -25145,6 +25191,7 @@ ${input.text}`
                 kind: "happen",
                 source: actor,
                 target: event,
+                ...(animals.length ? { text: actionExperience } : {}),
                 period: { from: w.at },
               });
               const listeners: string[] = [];

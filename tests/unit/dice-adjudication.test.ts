@@ -64,11 +64,7 @@ test("試作の判断だけでは手元の証拠を代用せず、完成品の�
         plan.messages,
       ),
     ).toEqual({
-      settings: [
-        strict ? refused : roll,
-        strict ? refused : { ...refused, originMismatch: true },
-        refused,
-      ],
+      settings: [strict ? refused : roll, refused, refused],
     });
   }
 });
@@ -124,7 +120,7 @@ test("普段の行為に引用を強制せず、手持ちと技能の本文は�
   );
   const roll = { successThrough: 11 };
   const quoted = (originQuote: string) => ({ ...roll, originQuote });
-  const mismatch = { reject: expect.any(String), originMismatch: true };
+  const mismatch = { reject: expect.any(String) };
   expect(
     assembleDiceResult(
       {
@@ -305,7 +301,7 @@ test("Jevは世界と申請の主張を別に照合し、裏付けのない飛�
   };
   const refused = { reject: expect.any(String) };
   expect(assembleDiceResult(raw, role, assembly, prepared)).toEqual({
-    settings: [refused, { ...refused, originMismatch: true }, roll, apply],
+    settings: [refused, refused, roll, apply],
   });
 });
 

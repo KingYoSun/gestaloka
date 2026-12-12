@@ -867,7 +867,6 @@ export function assembleDiceResult(
       )
         return {
           reject: "現物や由来を裏付ける記述を確定資料から確認できません。",
-          originMismatch: true,
         };
     }
     if (Object.hasOwn(fields, "apply")) return fields;

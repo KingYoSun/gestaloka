@@ -56,7 +56,7 @@
 
 1. 発案者は申請結果の `quest.id` を控える。設計図を記入した時点の `quest.phase` は `draft`。以後の同意・着工・照会には、このIDを `questId` として使う。
 2. 別の人物を店主・管理者に指定した場合、その人物に通知が届く。引き受ける人は `{"command":"blueprint-show","questId":"今回のクエストID"}` で内容を読み、同じIDで `blueprint-consent` を送る。発案者自身が引き受ける場合は、記入時に同意済みになる。
-3. 発案者は現地で自分の通常手番に `blueprint-show` を確認し、`actions["blueprint-start"].allowed` が `true` なら、同じIDで `blueprint-start` を送る。GMが新たに審査すると1 SPを使う。採用されれば最初の段階（`build`、`open`、`craft`）に進む。差し戻しは `rejected` となり、`quest.reason` で理由を読める。
+3. 発案者は現地で自分の通常手番に `blueprint-show` を確認し、`actions["blueprint-start"].allowed` が `true` なら、同じIDで `blueprint-start` を送る。GMが着工を認めると1 SPを使う。採用されれば最初の段階（`build`、`open`、`craft`）に進む。差し戻しは `rejected` となり、`quest.reason` で理由を読める。
 
 ## 材料を提供する
 
