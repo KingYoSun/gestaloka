@@ -49,10 +49,24 @@ test("運営だけが指定Projectの下書きを現行版から編集し、読�
     content: { id: "draft", title: "題", body: "元" },
   };
   const edits = [];
+  const issues = [];
   t.mock.method(globalThis, "fetch", async (url, opts) => {
+    if (url.includes("/search/issues?")) {
+      assert.match(new URL(url).searchParams.get("q"), /is:open in:title/);
+      return Response.json({ items: issues });
+    }
+    if (url.endsWith("/repos/owner/repo/issues")) {
+      const issue = { ...JSON.parse(opts.body), number: 1, html_url: "issue" };
+      issues.push(issue);
+      return Response.json(issue);
+    }
     if (url.endsWith("/projectsV2/2/items/123"))
       return Response.json({ node_id: item.id });
     const { query, variables } = JSON.parse(opts.body);
+    if (query.includes("items(first:")) {
+      assert.equal(variables.filter, 'status:Todo,"In Progress"');
+      assert.equal(variables.after, "cursor");
+    }
     if (query.startsWith("mutation")) {
       edits.push(variables.input);
       Object.assign(item.content, variables.input);
@@ -67,6 +81,23 @@ test("運営だけが指定Projectの下書きを現行版から編集し、読�
   });
   const call = async (action, args = {}) =>
     (await tool.execute("call", { action, itemId: "123", ...args })).details;
+  await call("projectItems", { activeOnly: true, after: "cursor" });
+  const problem = {
+    caseKey: "failure",
+    title: "作成に失敗する",
+    body: "検証方法",
+  };
+  await assert.rejects(
+    call("createIssue", { ...problem, body: "@01234567" }),
+    /識別子/,
+  );
+  assert.equal((await call("createIssue", problem)).number, 1);
+  const duplicate = await call("createIssue", {
+    ...problem,
+    caseKey: "another",
+  });
+  assert.equal(duplicate.existing, true);
+  assert.equal(issues.length, 1);
   const { revision } = await call("readProjectItem");
   const edit = {
     expectedRevision: revision,
@@ -193,6 +224,33 @@ import {
   drain,
   dispatchOperations,
 } from "../../infra/production/monitor/openclaw.mjs";
+
+test("新着報告と採用案件に同じ起票・継続条件を渡す", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "triage-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const hookKeyFile = join(dir, "hook");
+  await writeFile(hookKeyFile, "test");
+  const cfg = {
+    hookKeyFile,
+    hookUrl: "http://test/hooks/agent",
+    operationsAgent: "main",
+  };
+  t.mock.method(globalThis, "fetch", async (_, init) => {
+    const { message } = JSON.parse(init.body);
+    assert.match(message, /product-acceptance/);
+    assert.match(message, /searchIssues・searchPulls/);
+    assert.match(message, /精算待ち・復旧待ちはIn Progress/);
+    if (message.includes('"kind":"reports"'))
+      assert.match(message, /reports.evidence/);
+    return Response.json({
+      ok: true,
+      runId: "run",
+      completion: { status: "ok", replyDisposition: "silent" },
+    });
+  });
+  for (const kind of ["reports", "project-adopted"])
+    await dispatchOperations(cfg, { kind, summary: "確認", details: {} });
+});
 
 test("台帳に裁定済みならチャットを起動せず、追加作業は運用AIに届く", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "gestaloka-review-"));
