@@ -145,6 +145,14 @@ export class FixedPlaceMovement extends WorldConflict {
   }
 }
 export const spUseProhibition = "system:sp-use-prohibited";
+export const strictReview = "system:strict-review";
+export function isStrictReview(edge: WorldEdge) {
+  return (
+    edge.kind === "status" &&
+    edge.role === "content" &&
+    edge.text === strictReview
+  );
+}
 export function isSpUseProhibition(edge: WorldEdge) {
   return (
     edge.kind === "status" &&
@@ -152,6 +160,10 @@ export function isSpUseProhibition(edge: WorldEdge) {
     edge.text === spUseProhibition
   );
 }
+export const isProtectedStatus = (edge: WorldEdge) =>
+  isSpUseProhibition(edge) || isStrictReview(edge);
+const strictReviewAdminRequired = () =>
+  new WorldConflict("厳格審査の状態は管理者だけが付与・変更できます");
 const spUseProhibitionAdminRequired = () =>
   new WorldConflict("SP使用禁止の状態は管理者だけが付与・変更できます");
 const respawnHomeCommandRequired = () =>
@@ -1167,15 +1179,27 @@ export class WorldContext {
   }
 
   async spUseProhibitedUntil(actor: string, at: number) {
+    return this.#systemStatusUntil(actor, at, "spSubject");
+  }
+
+  async strictReviewUntil(actor: string, at: number) {
+    return this.#systemStatusUntil(actor, at, "reviewSubject");
+  }
+
+  async #systemStatusUntil(
+    actor: string,
+    at: number,
+    field: "spSubject" | "reviewSubject",
+  ) {
     z.uuid().parse(actor);
     z.number().int().nonnegative().safe().parse(at);
     return this.#read(relationKey(actor, "status", "out"), async (tx) => {
       // 複合索引の順で期限が最も遅い有効な関係を1件だけ読む。
       const { records } = await tx.run(
         `MATCH ()-[r:status]->()
-         USING INDEX r:status(worldId,spSubject,validTo)
-         WHERE r.worldId=$worldId AND r.spSubject=$actor AND r.validTo>$at AND r.validFrom<=$at
-         WITH r ORDER BY r.worldId DESC,r.spSubject DESC,r.validTo DESC LIMIT 1
+         USING INDEX r:status(worldId,${field},validTo)
+         WHERE r.worldId=$worldId AND r.${field}=$actor AND r.validTo>$at AND r.validFrom<=$at
+         WITH r ORDER BY r.worldId DESC,r.${field} DESC,r.validTo DESC LIMIT 1
          RETURN r.validTo AS until`,
         { worldId: this.worldId, actor, at },
       );
@@ -2446,6 +2470,9 @@ export class WorldStore {
       "CREATE INDEX WorldEdge_status_sp_subject IF NOT EXISTS FOR ()-[r:status]-() ON (r.worldId,r.spSubject,r.validTo)",
     );
     await this.driver.executeQuery(
+      "CREATE INDEX WorldEdge_status_review_subject IF NOT EXISTS FOR ()-[r:status]-() ON (r.worldId,r.reviewSubject,r.validTo)",
+    );
+    await this.driver.executeQuery(
       "CREATE INDEX WorldEdge_required_subject IF NOT EXISTS FOR ()-[r:required]-() ON (r.worldId,r.requiredSubject,r.requiredUntil)",
     );
     await this.driver.executeQuery(
@@ -3447,7 +3474,7 @@ export class WorldStore {
           state.text === "location" ||
           isRespawnHome(state) ||
           isPlaceSeriesMembership(state) ||
-          isSpUseProhibition(state) ||
+          isProtectedStatus(state) ||
           !active(state) ||
           states.has(state.id))
       )
@@ -3672,8 +3699,21 @@ export class WorldStore {
     for (const edge of submitted.edges)
       if (isRespawnHome(edge) && !canChangeHome(edge.source))
         throw respawnHomeCommandRequired();
-    for (const edge of submitted.edges.filter(isSpUseProhibition)) {
-      if (
+    for (const edge of submitted.edges.filter(isProtectedStatus)) {
+      if (isStrictReview(edge)) {
+        if (!parsed.management) throw strictReviewAdminRequired();
+        const script = submitted.nodes.find((n) => n.id === edge.target);
+        if (
+          script?.kind !== "script" ||
+          !Array.isArray(script.viewers) ||
+          script.viewers.length !== 1 ||
+          script.viewers[0] !== edge.source ||
+          edge.turns !== undefined
+        )
+          throw new WorldConflict(
+            "厳格審査には本人だけが読める新しい記述を指定してください",
+          );
+      } else if (
         !parsed.management &&
         !parsed.spUseProhibitionGrants?.includes(edge.id)
       )
@@ -3683,7 +3723,11 @@ export class WorldStore {
         edge.period.until <= edge.period.from ||
         Number.isNaN(new Date(edge.period.until).getTime())
       )
-        throw new WorldConflict("SP使用禁止の状態には期限を指定してください");
+        throw new WorldConflict(
+          isStrictReview(edge)
+            ? "厳格審査の状態には期限を指定してください"
+            : "SP使用禁止の状態には期限を指定してください",
+        );
     }
     if (
       !parsed.management &&
@@ -3914,6 +3958,8 @@ export class WorldStore {
             );
           if (!parsed.management && isSpUseProhibition(edge))
             throw spUseProhibitionAdminRequired();
+          if (!parsed.management && isStrictReview(edge))
+            throw strictReviewAdminRequired();
           if (isRespawnHome(edge) && !canChangeHome(edge.source))
             throw respawnHomeCommandRequired();
           if (edge.kind === "required")
@@ -4135,7 +4181,7 @@ export class WorldStore {
             RETURN DISTINCT o.id AS id,r.data CONTAINS '"text":"location"' AS location,
               r.role='content' AND r.data CONTAINS $home AS respawnHome,
               r.role='content' AND r.data CONTAINS '"text":"route"' AS route,
-              s.spUseProhibition AS spUseProhibition`,
+              s.spUseProhibition AS spUseProhibition, s.reviewSubject AS reviewSubject`,
             {
               worldId,
               id,
@@ -4146,6 +4192,8 @@ export class WorldStore {
           for (const owner of owners.records) {
             if (!parsed.management && owner.get("spUseProhibition"))
               throw spUseProhibitionAdminRequired();
+            if (!parsed.management && owner.get("reviewSubject"))
+              throw strictReviewAdminRequired();
             if (!owner.get("id")) continue;
             if (owner.get("respawnHome") && !canChangeHome(owner.get("id")))
               throw respawnHomeCommandRequired();
@@ -4395,7 +4443,7 @@ export class WorldStore {
                         r.judgmentSemanticThrough=coalesce($until,${judgmentOpenEnd}))`
                  : ""
              }
-             SET r.validTo = $until${edge.kind === "has" ? ", r.judgmentLong=$long,r.judgmentSourceHash=$hash,r.judgmentAvailableAt=$available" : ""}${isSpUseProhibition(edge) ? ", r.spSubject = $source, t.spUseProhibition = true" : ""}${requiredSubject ? ", r.requiredSubject = $requiredSubject, r.requiredUntil = $restrictionUntil" : ""}${edge.commandRestrictions?.length ? ", r.restrictionUntil = $restrictionUntil" + edge.commandRestrictions.map((command) => `, r.${restrictionSubject[command]} = $source`).join("") : ""}`,
+             SET r.validTo = $until${edge.kind === "has" ? ", r.judgmentLong=$long,r.judgmentSourceHash=$hash,r.judgmentAvailableAt=$available" : ""}${isSpUseProhibition(edge) ? ", r.spSubject = $source, t.spUseProhibition = true" : ""}${isStrictReview(edge) ? ", r.reviewSubject = $source, t.reviewSubject = $source" : ""}${requiredSubject ? ", r.requiredSubject = $requiredSubject, r.requiredUntil = $restrictionUntil" : ""}${edge.commandRestrictions?.length ? ", r.restrictionUntil = $restrictionUntil" + edge.commandRestrictions.map((command) => `, r.${restrictionSubject[command]} = $source`).join("") : ""}`,
             {
               worldId,
               source: edge.source,

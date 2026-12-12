@@ -61,13 +61,14 @@ export async function playerMaterial(
     const result = await ctx.driver.executeQuery(
       `UNWIND $ids AS id MATCH (n:WorldNode {worldId:$world,id:id})
        WHERE n.kind='script' OR (n.kind='existence' AND NOT id IN $shown)
-       RETURN n.id AS id,n.data AS data`,
+       RETURN n.id AS id,n.data AS data,n.reviewSubject AS reviewSubject`,
       { world: ctx.worldId, ids: [...ids], shown },
     );
     for (const r of result.records) {
       const node = JSON.parse(r.get("data"));
       if (
         node.spawn ||
+        (r.get("reviewSubject") && r.get("reviewSubject") !== viewer) ||
         (node.kind === "existence" && !visibleTo(node, viewer, true))
       )
         hidden.add(r.get("id"));
