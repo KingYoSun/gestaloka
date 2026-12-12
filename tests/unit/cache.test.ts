@@ -418,6 +418,37 @@ test("資料の計測は重複した根拠とキャッシュ部分を含む実�
   }
 });
 
+test("探索では観察本文と技能を残し、触れていない技能の習得経緯を計量と送信の両方から省く", () => {
+  const input = {
+    role: "user" as const,
+    content: JSON.stringify({
+      actor: "a",
+      placeId: "p",
+      text: "読図で進む",
+      nodes: [
+        {
+          node: { id: "a" },
+          belongings: {
+            items: [],
+            storages: [],
+            skills: [
+              { id: "1", text: "読図：道を読む", basis: "地図を習った" },
+              { id: "2", text: "機織り", basis: "布を織った".repeat(2000) },
+            ],
+          },
+        },
+        { node: { id: "event", text: "床の段差を見た" }, experiencedBy: "a" },
+      ],
+    }),
+  };
+  const wire = JSON.stringify(prepareDicePrompt([input], false));
+  expect(wire).toContain("床の段差を見た");
+  expect(wire).toContain("地図を習った");
+  expect(wire).toContain("機織り");
+  expect(wire).not.toContain("布を織った");
+  expect(measureDiceMaterials(input)).toBeLessThan(24 * 1024);
+});
+
 test("本文の先頭に固定部分を示した入力は、その末尾を書込境界にし、本文は変えない", () => {
   const fixed = { commandSchema: { type: "object" } };
   const content = JSON.stringify({ ...fixed, actorId: "a" });

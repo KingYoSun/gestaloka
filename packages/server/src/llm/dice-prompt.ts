@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { readBelongings } from "../world/belongings.js";
+import { skillHeading } from "../world/model.js";
 import type { ChatMessage } from "./client.js";
 import { preparePrompt, type PreparedPrompt } from "./prompt.js";
 
@@ -15,11 +16,13 @@ export const diceJudgmentMaterials = Symbol.for(
   "gestaloka.diceJudgmentMaterials",
 );
 type MaterialFact = {
+  experiencedBy?: string;
   experienceRequest?: string;
   node?: { id: string };
   belongings?: Belongings;
 };
 type DiceInput = {
+  placeId?: string;
   premise?: string;
   actor: unknown;
   observerId?: string;
@@ -67,6 +70,16 @@ function compactDiceInput(input: ChatMessage, cacheSkills: boolean) {
       : null;
   const held = nodes.find(({ node }) => node?.id === actor)?.belongings;
   const actorSkills = held?.skills ?? [];
+  // 探索の経験に枠を譲る。技能の本文は残し、参照していない技能の習得経緯だけを省く。
+  if (action.placeId && nodes.some((f) => f.experiencedBy))
+    for (const s of actorSkills)
+      if (
+        !mentions({
+          id: s.id,
+          label: s.name || skillHeading(s.text)?.[1] || "",
+        })
+      )
+        s.basis = null;
   const prefix = JSON.stringify({ premise, actor, actorSkills });
   // 2 KiB was the lower bound for useful skill prefixes in the saved calls.
   const split =

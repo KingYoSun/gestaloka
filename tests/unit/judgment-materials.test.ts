@@ -95,9 +95,10 @@ test("技能の経緯が資料枠を占めても、関連する受領済みの�
   expect(bytes(packet)).toBeLessThanOrEqual(1200);
 });
 
-test.each([true, false])(
-  "技能と物品で質問枠が埋まっても、本人の実績を見る判定だけは出来事を先に評価して1件残す（実績を見る=%s）",
-  async (practiced) => {
+test.each(["実績", "同じ場所", "参照なし"])(
+  "技能で質問枠が埋まるときに先に聞く経験と、低評価でも残す実演を区別する（%s）",
+  async (kind) => {
+    const practiced = kind === "実績";
     const skills = Array.from({ length: 40 }, (_, i) => ({
       id: "skill" + i,
       text: `紙の技法${i}。` + "手順を詳しく書き留めた。".repeat(20),
@@ -106,7 +107,12 @@ test.each([true, false])(
       node: { id, kind: "event", text },
       experiencedBy: "actor",
     });
-    const sold = happened("sold", "本人が客に「丸石×1」を渡した。");
+    const sold = {
+      ...happened("sold", "本人が客に「丸石×1」を渡した。"),
+      ...(kind === "同じ場所" && {
+        sharedReferences: [{ id: "place", match: "sameId" }],
+      }),
+    };
     const gave = happened("gave", "本人が客に「縄×1」を渡した。");
     const asked = new Set<string>();
     const [packet] = await selectJudgmentMaterials({
@@ -130,8 +136,8 @@ test.each([true, false])(
           candidates.flatMap(({ key, evidence }) => {
             const id = evidence.node?.id;
             if (id) asked.add(id);
-            // 経験は足切りの基準に届かない評価でも、最も高い1件を残す。
-            const score = id === "sold" ? 0.5 : 0.2;
+            // 同じ場所の経験でも合計3点に届かない。実績を見る場合だけ優先枠で残る。
+            const score = id === "sold" ? 0.4 : 0.2;
             return [
               [`r0${key}a`, score],
               [`r0${key}e`, score],
@@ -140,7 +146,7 @@ test.each([true, false])(
         );
       },
     });
-    expect(asked.has("sold")).toBe(practiced);
+    expect(asked.has("sold")).toBe(kind !== "参照なし");
     const found = [sold, gave].filter((row) =>
       packet!.some((p) => JSON.stringify(p) === JSON.stringify(row)),
     );

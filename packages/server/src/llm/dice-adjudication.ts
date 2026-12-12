@@ -6,6 +6,7 @@ import type { ChatMessage } from "./client.js";
 import {
   decidePrompt,
   explorePrompt,
+  groundingPrompt,
   individualsPrompt,
   observationRecordPrompt,
   workMaterialPrompt,
@@ -43,6 +44,7 @@ type Question = {
 };
 type Questions = Record<string, Question>;
 type Fields = {
+  reject?: string;
   requiredMaterials?: [];
   individuals?: [];
   partOf?: true;
@@ -63,10 +65,12 @@ export type DiceAssembly = {
   targetId?: string;
   // 探索で作る場所。確定した値を操作として結合する先。
   placeId?: string;
+  requireOrigin?: number[];
+  requireMeaning?: boolean;
   rules: StateRule[];
 };
 
-type NodeText = { id: string; text?: string };
+type NodeText = { id: string; text?: string; kind?: string };
 type Fact = {
   node?: NodeText;
   text?: string;
@@ -76,15 +80,20 @@ type Fact = {
     text?: string;
     since?: number;
   }[];
-  belongings?: { items?: { id: string; label: string; count?: number }[] };
+  belongings?: {
+    items?: { id: string; label: string; count?: number }[];
+    skills?: { name?: string; text: string }[];
+  };
 };
 type Changes = {
   targetId?: string | string[];
   state?: string;
   nodes?: NodeText[];
+  revisions?: NodeText[];
   edges?: { kind: string; source: string; target: string; text?: string }[];
 };
 type Proposal = {
+  itemGeneration?: boolean;
   text?: string;
   requestText?: string;
   action?: string;
@@ -92,6 +101,11 @@ type Proposal = {
   declaredMaterials?: { id: string; count?: number }[];
 };
 type DiceInput = Proposal & {
+  premise?: string;
+  observerId?: string;
+  environment?: { place?: { description?: string[] } };
+  when?: string;
+  requirements?: unknown;
   placeId?: string;
   actor?: string;
   affected?: string[];
@@ -165,6 +179,12 @@ function exploreInstructions(fixed: Fields) {
     .join("");
 }
 
+function routeOrigin({ changes }: DiceInput) {
+  return changes?.edges?.find(
+    (e) => e.text === "route" && !changes.nodes?.some((n) => n.id === e.source),
+  )?.source;
+}
+
 export async function prepareDiceAdjudication(
   role: string,
   messages: ChatMessage[],
@@ -202,6 +222,7 @@ export async function prepareDiceAdjudication(
       text: p.text ?? p.action,
       requestText: p.requestText,
       proposed: p.changes?.nodes?.map(({ id, text }) => ({ id, text })),
+      revisions: p.changes?.revisions,
       relations: p.changes?.edges?.map(({ kind, source, target, text }) => ({
         kind,
         source,
@@ -239,6 +260,68 @@ export async function prepareDiceAdjudication(
     ];
   const opposition = role === "world-opposition-dice",
     explore = role === "world-explore-dice";
+  // 申請と、選別された正本・観察の本文を分ける。資料を途中で切って「裏付けなし」と判定しない。
+  const grounding = explore || system.includes(groundingPrompt);
+  if (grounding) {
+    const world = {
+      premise: data.premise,
+      environment: data.environment,
+      records: facts.map((f) => ({
+        kind: f.node?.kind,
+        text: f.node?.text ?? f.text,
+        states: f.states?.map((s) => s.node?.text ?? s.text),
+        skills: f.belongings?.skills?.map((s) => [s.name, s.text]),
+        items: f.belongings?.items?.map((item) => [item.label, item.count]),
+      })),
+    };
+    const state = { world, when: data.when, requirements: data.requirements };
+    const size = Buffer.byteLength(JSON.stringify(state));
+    if (bytes + size <= 27_500) {
+      Object.assign(context, state);
+      bytes += size;
+      for (const i of proposals.keys()) {
+        const scope =
+          "proposals[" + i + "] の結果（観察では探す仮説）について。";
+        if (proposals[i]!.itemGeneration)
+          ask(
+            "stock" + i,
+            scope +
+              "この行為は、目的の完成品やその付属品がすでに現地の在庫として存在することを必要とするか。探す、拾う、記録する、持ち帰るなどの言い方や難易度を問わず、取得する物を見て答える。",
+            "具体的な製品や装備を既存のものとして取り出す",
+            "身近な素材の採集、場所に当然備わるものの取り分け、製作・加工や通常の取引",
+          );
+        if (explore)
+          ask(
+            "meaning",
+            "proposals[0].text または origin.states は、地名に含まれる語が何を指すか、何と関係ないかを明記しているか。地名の一部分の語義でもよい。成立の可否は問わない。",
+            "名称の意味を説明する語句や、別の解釈を否定する語句がある",
+            "名称・道順・外観・用途だけで語義の説明がない",
+          );
+        ask(
+          "technology" + i,
+          scope +
+            "その結果には、この世界で特別な技術体系・設備・能力が必要か。施設の呼び名だけから機能を補わない。",
+          "特別な仕組みが実在する必要がある",
+          "普通の営みや発見、呼称だけで成立する",
+        );
+        if (!explore && !data.observerId && !proposals[i]!.itemGeneration)
+          ask(
+            "history" + i,
+            scope +
+              "今の行為だけでは成立しない過去の経歴・所属・出来事を事実にするか。",
+            "新たな過去を前提とする",
+            "今回の変化や既知の事実だけ",
+          );
+        ask(
+          "support" + i,
+          scope +
+            "worldの記録自体が必要な現物・供給・技術・来歴を裏付けるか。申請中の主張、別案、施設名、探す技能、以前の取得や待ち時間では今の在庫を証明できない。",
+          "前提に対応する具体的な記録がある",
+          "申請や連想だけ、または記録は対象を確認していない",
+        );
+      }
+    }
+  }
   // 状態候補の分解は、相手が1人の対抗でだけ行う（ADR-171）。
   const target = data.changes?.targetId,
     targetId = typeof target === "string" ? target : undefined,
@@ -331,16 +414,13 @@ export async function prepareDiceAdjudication(
       ),
     );
   } else if (explore && system.includes(explorePrompt)) {
-    const changes = data.changes;
-    const origin = changes?.edges?.find(
-      (e) =>
-        e.text === "route" && !changes.nodes?.some((n) => n.id === e.source),
-    )?.source;
-    Object.assign(context, {
+    const origin = routeOrigin(data);
+    const geography = {
       origin: origin ? describe(origin) : undefined,
       placeSeriesByPlace: data.placeSeriesByPlace,
-    });
-    bytes = Buffer.byteLength(JSON.stringify(context));
+    };
+    Object.assign(context, geography);
+    bytes += Buffer.byteLength(JSON.stringify(geography));
     ask(
       "part",
       "到着点は接続元の記録に既に含まれる物や内部区画か。",
@@ -498,11 +578,51 @@ export async function prepareDiceAdjudication(
       ' 状態が有効な次の手番に、対象が自分の move 一回で他の場所へ移れるかを考える。認めた作用が対象を外からつなぎ止め続け、移動の前にそれを振りほどく・解除する・別の対抗を行う必要があるなら、その状態の commandRestrictions に "move" を入れる。解けた後の移動や、他者の作用による位置変化はこの判断に含めない。対象が自力で場所を移れる接触、一時的な動作、姿勢の崩れや移動の困難だけなら move を禁止しない。while に同じ所在地の条件があることだけで操作制限を付けない。申請と成功結果に根拠のある制限だけを書く。';
   }
   const classified = candidates.map((c, i) => ({ ...c, ...rules[i] }));
+  const requireOrigin: number[] = [];
+  // 地名の限定は採否を決めず、原文の確認だけを求める。
+  const requireMeaning = explore && (scores.meaning ?? 0) > 0.5;
+  if (grounding) {
+    for (const i of proposals.keys()) {
+      const needs = Math.max(
+        ...["stock", "technology", "history"].map((k) => scores[k + i] ?? 0),
+      );
+      if (no(needs)) continue;
+      if (data.observerId) hints[i]!.checkOrigin = true;
+      else if (explore && !yes(needs)) continue;
+      else if (yes(needs) && no(scores["support" + i]))
+        fixed[i] = {
+          reject:
+            "この行為の前提となる現物や由来を、世界の設定や確定した記録から確認できません。",
+        };
+      else {
+        hints[i]!.requireOrigin = true;
+        requireOrigin.push(i);
+      }
+    }
+    if (fixed.some((f) => f.reject))
+      system +=
+        "\nfixedにrejectがある案は差し戻し。拒否理由を今回の資料に即して具体化した{reject:理由}だけを返す。";
+    if (requireOrigin.length)
+      system +=
+        "\nrequireOriginの案では、現物・供給・技術・来歴を直接示す一節をpremiseかnodesの確定記録から一字一句そのままoriginQuoteに返す。applyでも必要。単なる地名・道順や棚、技能、推測、申請文からの引用は不可。該当する一節がなければrejectだけを返す。";
+    if (data.observerId && hints[0]?.checkOrigin)
+      system +=
+        "\ncheckOriginの観察では仮説の特殊な技術を裏付ける新事実を補わない。";
+    if (explore && facts.some((f) => f.node?.kind === "event"))
+      system +=
+        "\n申請で以前に確認したという物は、nodesのeventの観察本文と照合する。道と場所のopsには観察で見分けた形や位置を残す。材質・用途・仕組みは、観察本文や確定した場所の説明が明記した範囲に限る。形しか見分けていない物は形だけで表し、申請のtextやchangesから材質や機能を転記しない。";
+    if (explore)
+      system +=
+        "\n地名の意味を限定する場合は、申請textか接続元の説明から、何を指し何と異なるかを示す一節だけを原文どおり最上位のnameMeaningに返す。新しい設備や行為を含めない。サーバーが場所の説明に残す。" +
+        (requireMeaning
+          ? "この案はnameMeaningが必須。"
+          : "限定がなければ省く。");
+  }
   const hasFields = fixed.some((f) => Object.keys(f).length);
   const hasHints = hints.some((h) => Object.keys(h).length);
   if (hasFields)
     system +=
-      "\nfieldJudgments.fixed は案順に確定した値。各案のそのキーを出力から省き、残る項目を返す。探索では、確定したsameAsを最上位から省き、partOf・placeSeries・connectsに当たる操作をopsから省く。サーバーが結合する。rejectまたはapplyの場合はその分岐だけを返す。";
+      "\nfieldJudgments.fixed は案順に確定した値。reject以外の確定キーを出力から省き、残る項目を返す。探索では、確定したsameAsを最上位から省き、partOf・placeSeries・connectsに当たる操作をopsから省く。サーバーが結合する。rejectまたはapplyの場合はその分岐だけを返す。";
   if (hasHints)
     system +=
       "\nfieldJudgments.hints は参考情報。保存本文、道筋、消費する現物は今回の資料を確認して判断する。contentsDecidedがtrueの案は中身がすべて決まっているので、本文の改訂を加えない。";
@@ -539,6 +659,8 @@ export async function prepareDiceAdjudication(
     batch: Boolean(data.proposals),
     ...(targetId && { targetId }),
     ...(data.placeId && { placeId: data.placeId }),
+    ...(requireOrigin.length && { requireOrigin }),
+    ...(requireMeaning && { requireMeaning }),
     rules,
   };
   return { messages: prepared, assembly };
@@ -548,6 +670,7 @@ export function assembleDiceResult(
   raw: unknown,
   role: string,
   plan: DiceAssembly,
+  messages?: ChatMessage[],
 ) {
   const { useStateCandidate, ...answer } = object.parse(raw);
   if (
@@ -583,12 +706,42 @@ export function assembleDiceResult(
       };
     });
   }
-  if (plan.fixed.every((f) => !Object.keys(f).length)) return answer;
+  if (
+    !plan.requireOrigin &&
+    !plan.requireMeaning &&
+    !answer.nameMeaning &&
+    plan.fixed.every((f) => !Object.keys(f).length)
+  )
+    return answer;
+  const data: DiceInput = JSON.parse(
+    messages?.find((m) => m.role === "user")?.content ?? "{}",
+  );
+  const records = [
+    data.premise,
+    ...(data.environment?.place?.description ?? []),
+    ...(data.nodes ?? []).flatMap((f) => [
+      f.node?.kind !== "existence" ? f.node?.text : undefined,
+      ...(f.states ?? []).map((s) => s.node?.text ?? s.text),
+    ]),
+  ];
   const merge = (value: unknown, index: number) => {
-    const fields = object.parse(value),
+    const { originQuote, nameMeaning, ...fields } = object.parse(value),
       fixed = plan.fixed[index]!;
-    if (Object.hasOwn(fields, "reject") || Object.hasOwn(fields, "apply"))
-      return fields;
+    if (fixed.reject)
+      return {
+        reject:
+          (typeof fields.reject === "string" && fields.reject.trim()) ||
+          fixed.reject,
+      };
+    if (Object.hasOwn(fields, "reject")) return fields;
+    if (plan.requireOrigin?.includes(index)) {
+      const quote = typeof originQuote === "string" && originQuote.trim();
+      if (!quote || !records.some((text) => text?.includes(quote)))
+        return {
+          reject: "現物や由来を裏付ける記述を確定資料から確認できません。",
+        };
+    }
+    if (Object.hasOwn(fields, "apply")) return fields;
     if (role !== "world-explore-dice") {
       for (const key of Object.keys(fixed))
         if (Object.hasOwn(fields, key))
@@ -613,12 +766,42 @@ export function assembleDiceResult(
           text: placeSeries,
         },
       ];
-    if (partOf)
+    const meaning =
+      typeof nameMeaning === "string" &&
+      nameMeaning
+        .trim()
+        .replace(/^地名の意味は「(.+)」。?$/u, "$1")
+        .replace(/。$/u, "");
+    if (plan.requireMeaning || meaning) {
+      const origin = routeOrigin(data);
+      const parent = data.nodes?.find((f) => f.node?.id === origin);
+      if (
+        !meaning ||
+        !(
+          data.text?.includes(meaning) ||
+          parent?.states?.some((s) =>
+            (s.node?.text ?? s.text)?.includes(meaning),
+          )
+        )
+      )
+        throw new SyntaxError(
+          "nameMeaningには地名の意味を区別する一節を申請か接続元の説明から原文どおり返してください",
+        );
+    }
+    if (partOf || meaning)
       ops = ops.map((op) =>
         op.op === "describe" &&
         op.target === plan.placeId &&
-        op.mark === undefined
-          ? { ...op, mark: "part-of" }
+        (op.mark === undefined || op.mark === "part-of")
+          ? {
+              ...op,
+              ...(partOf && { mark: "part-of" }),
+              ...(meaning &&
+                typeof op.text === "string" &&
+                !op.text.includes(meaning) && {
+                  text: `地名の意味は「${meaning}」。${op.text}`,
+                }),
+            }
           : op,
       );
     return { ...fields, ops, ...(sameAs === undefined ? {} : { sameAs }) };

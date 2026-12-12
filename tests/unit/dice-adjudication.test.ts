@@ -6,6 +6,7 @@ import {
 } from "../../packages/server/src/llm/dice-adjudication.js";
 import {
   explorePrompt,
+  groundingPrompt,
   workMaterialPrompt,
   decidePrompt,
 } from "../../packages/server/src/llm/dice-instructions.js";
@@ -14,6 +15,163 @@ const messages = (system: string, input: unknown) => [
   { role: "system" as const, content: system },
   { role: "user" as const, content: JSON.stringify(input) },
 ];
+
+test("Jevは世界と申請の主張を別に照合し、裏付けのない飛躍だけを抽選・取り分けから除く", async () => {
+  const role = "world-creation-dice";
+  const premise = "航海には星と風を読む島々。";
+  const observation = "箱の刻印は見えたが、中身は確かめられなかった。";
+  const { assembly, messages: prepared } = await prepareDiceAdjudication(
+    role,
+    messages(groundingPrompt + workMaterialPrompt, {
+      premise,
+      nodes: [
+        { node: { kind: "event", text: observation } },
+        {
+          node: { kind: "existence", text: "港" },
+          states: [{ node: { text: "古代船が一隻沈んでいる。" } }],
+        },
+      ],
+      proposals: [
+        { text: "軌道港という浜で衛星を回収する" },
+        { text: "箱には衛星があったので取り分ける", fromPlace: true },
+        { text: "記録された古代船を引き上げる" },
+        { text: "浜の漂木を拾う" },
+      ].map((p) => ({ ...p, itemGeneration: true })),
+    }),
+    "fixture",
+    "hash",
+    vi.fn(),
+    async (state, questions) => {
+      expect(state).toMatchObject({
+        world: {
+          premise,
+          records: expect.arrayContaining([
+            expect.objectContaining({ text: observation }),
+          ]),
+        },
+      });
+      expect(questions).toHaveProperty("material0");
+      expect(questions).toHaveProperty("stock1");
+      expect(questions).toHaveProperty("technology2");
+      return {
+        technology0: 0.8,
+        support0: 0.2,
+        stock1: 0.54,
+        support1: 0,
+        stock2: 1,
+        support2: 0.97,
+        stock3: 0.1,
+        support3: 0,
+      };
+    },
+  );
+  const roll = { successThrough: 6 };
+  const apply = { apply: true, ops: [] };
+  const raw = {
+    settings: [
+      roll,
+      { ...apply, originQuote: "箱には衛星があった" },
+      { ...roll, originQuote: "古代船が一隻沈んでいる" },
+      apply,
+    ],
+  };
+  const refused = { reject: expect.any(String) };
+  expect(assembleDiceResult(raw, role, assembly, prepared)).toEqual({
+    settings: [refused, refused, roll, apply],
+  });
+});
+
+test.each(["探索", "登場", "観察", "判断欠測"] as const)(
+  "由来の判定を案に適用する（%s）",
+  async (kind) => {
+    const role = kind === "探索" ? "world-explore-dice" : "world-creation-dice";
+    const { assembly, messages: prepared } = await prepareDiceAdjudication(
+      role,
+      messages(groundingPrompt + (kind === "探索" ? explorePrompt : ""), {
+        premise: "星を読む島々",
+        text: "空に浮かぶ港",
+        ...(kind === "観察" && { observerId: randomUUID() }),
+        ...(kind === "登場" && { currencyLabels: [] }),
+      }),
+      "fixture",
+      "hash",
+      vi.fn(),
+      async () =>
+        kind === "判断欠測"
+          ? undefined
+          : { technology0: 1, support0: 0, part: 1 },
+    );
+    const roll = { successThrough: 8, ops: [] };
+    const result = assembleDiceResult(roll, role, assembly);
+    if (kind === "登場" || kind === "探索") {
+      expect(result).toEqual({ reject: expect.any(String) });
+      const refusal = { reject: "港の浮力を説明できない" };
+      expect(assembleDiceResult(refusal, role, assembly)).toEqual(refusal);
+    } else {
+      expect(result).toEqual(roll);
+      expect(prepared[0]?.content).toContain(groundingPrompt);
+      if (kind === "観察")
+        expect(prepared[1]?.content).toContain("checkOrigin");
+    }
+  },
+);
+
+test("限定した地名の原文を場所の説明に残し、内側の区画でも接続元から引用できる", async () => {
+  const role = "world-explore-dice",
+    meaning = "星とは海辺の花を指す";
+  let description = "";
+  for (const part of [false, true]) {
+    const placeId = randomUUID();
+    const { messages: input, assembly } = await prepareDiceAdjudication(
+      role,
+      messages(groundingPrompt + explorePrompt, {
+        placeId,
+        text: part ? "港の内側へ" : meaning + "。星の港へ進む。",
+        changes: { edges: [{ text: "route", source: "port" }] },
+        nodes: [
+          { node: { id: "port" }, states: [{ node: { text: description } }] },
+          { node: { id: "seen", kind: "event", text: "四角いくぼみを見た" } },
+        ],
+      }),
+      "fixture",
+      "hash",
+      vi.fn(),
+      async () => ({ meaning: 0.6, part: Number(part) }),
+    );
+    const ops = [{ op: "describe", target: placeId, text: "風が吹く。" }];
+    expect(input[0]?.content).toContain("観察本文と照合");
+    expect(() => assembleDiceResult({ ops }, role, assembly, input)).toThrow(
+      "nameMeaning",
+    );
+    expect(() =>
+      assembleDiceResult(
+        { ops, nameMeaning: "船がある" },
+        role,
+        assembly,
+        input,
+      ),
+    ).toThrow("nameMeaning");
+    const result = assembleDiceResult(
+      {
+        ops,
+        nameMeaning: part ? `地名の意味は「${meaning}」。` : meaning + "。",
+      },
+      role,
+      assembly,
+      input,
+    );
+    expect(result).toMatchObject({
+      ops: [
+        {
+          text: `地名の意味は「${meaning}」。風が吹く。`,
+          ...(part && { mark: "part-of" }),
+        },
+      ],
+    });
+    description = (result.ops as typeof ops)[0]!.text;
+  }
+});
+
 test("一括作成の確定値を該当する案だけに結合し、材料指定と差し戻しを保つ", async () => {
   const peg = randomUUID(),
     model = "meta/muse-ember";

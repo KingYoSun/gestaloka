@@ -18684,9 +18684,12 @@ test("発言で登場した個体は、GMが説明から決めた持ち物を持
     expect(messages[0]!.content).toContain(
       "キャラクターの設定に合わせた量を持たせる",
     );
-    // 富や力がその場のふつうを上回る個体ほど、現れにくくする。
+    // 出現や携行品の由来を照合したうえで、富や力に応じた難しさを決める。
     expect(messages[0]!.content).toContain(
-      "並外れた富や力なら成功がごくまれな範囲にする。成功の余地は残す。",
+      "並外れた富や力なら成功がごくまれな範囲にする。",
+    );
+    expect(messages[0]!.content).toContain(
+      "出現や携行品の由来に飛躍がない場合に限り、強さだけで成功の余地をなくさない。",
     );
     expect(JSON.parse(String(messages[1]!.content)).currencyLabels).toEqual([
       "木札",
@@ -42758,6 +42761,83 @@ test("管理者が指定した技能の拒否条件を、抽選や元技能・�
   ).toBe(0);
 });
 
+test("観察した場所の記録と申請を分け、由来を説明できない出現・人物の経歴・予約を確定しない", async () => {
+  const f = await fixture(1);
+  const actor = f.actors[0]!;
+  const finding = "床に青い光が反射した。光源は見分けられない。";
+  const reject = "青い光だけでは浮遊都市との往来を裏付けられない。";
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    expect(messages[0]?.content).toContain("見分けた特徴と未確定の解釈");
+    return answer(id, { ...sure, observation: finding });
+  });
+  await f.send(0, {
+    command: "observe",
+    dependencies: [],
+    targetId: f.place,
+    text: "床を調べる",
+  });
+  f.calls.mockImplementation(async (id, role, messages) => {
+    expect(role).toBe("world-creation-dice");
+    expect(messages[0]?.content).toContain("由来を示す独立した根拠");
+    const data = JSON.parse(messages[1]!.content);
+    if (data.waitMinutes)
+      expect(data.nodes).toContainEqual(
+        expect.objectContaining({
+          experiencedBy: actor,
+          node: expect.objectContaining({
+            text: expect.stringContaining(finding),
+          }),
+          sharedReferences: expect.arrayContaining([
+            expect.objectContaining({ id: f.place }),
+          ]),
+        }),
+      );
+    return answer(id, { reject });
+  });
+  const speech = await f.send(0, {
+    command: "say",
+    text: "飛行船から降りてきた",
+    instantNpcs: ["浮遊都市の使者"],
+  });
+  expect(speech).toMatchObject({
+    instantNpcs: [],
+    outcome: { success: false, message: reject },
+  });
+  for (const action of [
+    {
+      type: "state",
+      targetId: actor,
+      text: "青い光から思い出す",
+      description: "浮遊都市の初代船長だった",
+    },
+    {
+      type: "generate",
+      waitMinutes: 60,
+      plans: [
+        {
+          text: "飛行船を探す",
+          operation: {
+            type: "create",
+            holder: actor,
+            label: "飛行船",
+            basis: "港の備品",
+          },
+        },
+      ],
+    },
+  ]) {
+    const result = await f.send(0, {
+      command: "apply",
+      dependencies: [],
+      expectedSp: 1,
+      action,
+    });
+    expect(result.outcome).toMatchObject({ success: false, message: reject });
+    expect(result.outcome).not.toHaveProperty("roll");
+    expect(result).not.toHaveProperty("arrival");
+  }
+});
+
 test("物品と探索の拒否は各案1 SPで、許可した物品だけが成立する", async () => {
   const f = await fixture(1);
   const holder = f.actors[0]!;
@@ -42813,6 +42893,7 @@ test("物品と探索の拒否は各案1 SPで、許可した物品だけが成�
   ).toEqual(["木の小箱"]);
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
     expect(messages[0]?.content).toContain(exploreCriteria);
+    expect(messages[0]?.content).toContain("由来や意味の限定");
     expect(messages[0]?.content).not.toContain("同行者の車");
     return answer(id, { reject: "踏み入れるだけで報酬が確定する" });
   });
