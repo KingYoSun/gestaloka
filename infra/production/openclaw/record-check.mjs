@@ -22,8 +22,9 @@ export function checkRecords(cfg, request) {
         const result = JSON.parse(data);
         if (
           result.error ||
+          result.reportId !== request.reportId ||
           result.caseId !== request.caseId ||
-          result.actorId !== request.actorId ||
+          (!request.reportId && result.actorId !== request.actorId) ||
           result.worldId !== request.worldId ||
           (request.version !== undefined && result.version !== request.version)
         )

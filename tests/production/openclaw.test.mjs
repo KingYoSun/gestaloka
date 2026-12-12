@@ -7,8 +7,93 @@ import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import { registerAssessment } from "../../infra/production/openclaw/assessment.mjs";
 import { complete } from "../../infra/production/openclaw/completion.mjs";
-import { recordIndex } from "../../infra/production/openclaw/operations.mjs";
+import {
+  recordIndex,
+  registerOperations,
+} from "../../infra/production/openclaw/operations.mjs";
 import plugin from "../../infra/production/openclaw/index.mjs";
+
+test("報告を閉じる前に同じ世界・案件・実行の原記録を読み、調査だけでは書き込まない", async () => {
+  let factory, end;
+  const writes = [];
+  const reads = [];
+  registerOperations(
+    {
+      registerHttpRoute() {},
+      registerTool(t, { name }) {
+        if (name === "gestaloka_operations") factory = t;
+      },
+      on(name, fn) {
+        if (name === "agent_end") end = fn;
+      },
+    },
+    { operationsAgent: "main", worldIds: ["one", "two"], recordCheck: true },
+    async (op, args) => {
+      writes.push([op, args.reportId]);
+      return {};
+    },
+    async (_cfg, req) => {
+      reads.push(req);
+      return { reportId: req.reportId, worldId: req.worldId };
+    },
+  );
+  const ctx = {
+    agentId: "main",
+    sessionKey: "session",
+    runId: "run",
+    assertInvocationCurrent() {},
+  };
+  const invoke = (operation, reportId, worldId = "one", context = ctx) =>
+    factory.create(context).execute("call", {
+      operation,
+      worldId,
+      args: { reportId },
+      requestId: "request",
+    });
+  const close = (...args) => invoke("reports.put", ...args);
+  const tool = factory.create(ctx);
+  const fields = {
+    reportId: "report",
+    terms: ["運搬", "朝"],
+    since: "2026-01-01T00:00:00Z",
+    until: "2026-01-02T00:00:00Z",
+    before: "12",
+    recordId: "10",
+    commitId: "commit",
+  };
+  const request = {
+    operation: "reports.evidence",
+    worldId: "one",
+    args: fields,
+  };
+  const schema = (
+    await tool.execute("schema", { ...request, schemaOnly: true })
+  ).details;
+  for (const key of Object.keys(fields)) {
+    assert.ok(schema.properties[key]);
+    assert.deepEqual(
+      tool.parameters.properties.args.properties[key],
+      schema.properties[key],
+    );
+  }
+  await assert.rejects(close("report"), /reports.evidence/);
+  await tool.execute("lookup", {
+    ...request,
+    args: { ...fields, worldId: "two", caseId: "other" },
+  });
+  assert.deepEqual(reads, [{ ...fields, worldId: "one" }]);
+  await assert.rejects(close("another"), /reports.evidence/);
+  await assert.rejects(close("report", "two"), /reports.evidence/);
+  await assert.rejects(
+    close("report", "one", { ...ctx, runId: "next" }),
+    /reports.evidence/,
+  );
+  assert.deepEqual(writes, []);
+  await close("report");
+  assert.deepEqual(writes, [["reports.put", "report"]]);
+  end({}, ctx);
+  await assert.rejects(close("report"), /reports.evidence/);
+});
 import {
   queueOperations,
   drain,

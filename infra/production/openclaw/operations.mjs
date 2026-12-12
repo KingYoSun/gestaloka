@@ -19,6 +19,7 @@ const operations = [
   "npcs.guidelines.read",
   "npcs.guidelines.put",
   "reports.list",
+  "reports.evidence",
   "reports.put",
   "npcs.promotions",
   "npcs.decidePromotion",
@@ -32,6 +33,20 @@ const object = (properties, required) => ({
 });
 const str = { type: "string" };
 const integer = { type: "integer", minimum: 1 };
+const evidenceFields = {
+  reportId: str,
+  terms: {
+    type: "array",
+    items: str,
+    description: "入力・観察・状態変更のいずれかに含む語（OR）。短い語で検索。",
+  },
+  since: { ...str, description: "開始日時（時差付きISO 8601、含む）" },
+  until: { ...str, description: "終了日時（時差付きISO 8601、含まない）" },
+  before: { ...str, description: "同じ検索条件でnextBeforeから続ける" },
+  recordId: { ...str, description: "本人に届いた会話1件の詳細" },
+  commitId: { ...str, description: "本人の操作の確定変更。recordId併用可" },
+  taskId: { ...str, description: "本人が相手のNPC用件の手順と受領" },
+};
 
 export function recordIndex(operation, args, data) {
   if (!Array.isArray(data?.items)) return data;
@@ -65,8 +80,18 @@ export function recordIndex(operation, args, data) {
   return data;
 }
 
-export function registerOperations(api, cfg, call) {
+export function registerOperations(
+  api,
+  cfg,
+  call,
+  readEvidence = checkRecords,
+) {
   registerAssessment(api, cfg, call);
+  // A read in another conversation or a previous run cannot justify closing a report.
+  const inspected = new Map();
+  api.on("agent_end", (_event, ctx) => {
+    inspected.delete(ctx.sessionKey);
+  });
   // Only the operator UI and the separately authenticated monitoring hook can start the operations agent.
   // Neither game decisions nor the two resident agents receive these tools.
   function tool(name, description, parameters, fn) {
@@ -116,12 +141,21 @@ export function registerOperations(api, cfg, call) {
     );
   tool(
     "gestaloka_operations",
-    "運営担当の2世界で管理MCPの操作を行う。事実・根拠・版を照合し、記録した同じ変更の再送には同じrequestIdを使う。",
+    "reports.evidence は args.reportId で本人記録を照合。terms と since・until で過去を検索し、本人の確定変更も読む。recordId・commitId で詳細。各操作の引数はschemaOnlyで確認。同じ変更の再送には同じrequestIdを使う。",
     object(
       {
         worldId: str,
         operation: { type: "string", enum: operations },
-        args: { type: "object" },
+        // Codex closes objects with no declared keys before invocation.
+        args: {
+          type: "object",
+          properties: {
+            ...evidenceFields,
+            actorId: str,
+            query: { type: "object", additionalProperties: true },
+          },
+          additionalProperties: true,
+        },
         schemaOnly: {
           type: "boolean",
           description: "変更を行わず管理MCPの現在の入力形式を読む。",
@@ -136,7 +170,37 @@ export function registerOperations(api, cfg, call) {
         !operations.includes(p.operation)
       )
         throw Error("対象外の運営操作");
+      if (p.operation === "reports.evidence") {
+        if (!cfg.recordCheck) throw Error("報告の原記録照合が無効です");
+        if (p.schemaOnly) return object(evidenceFields, ["reportId"]);
+        const { reportId } = p.args;
+        if (!reportId) throw Error("報告IDが必要です");
+        const evidence = await readEvidence(cfg, {
+          worldId: p.worldId,
+          ...Object.fromEntries(
+            Object.keys(evidenceFields)
+              .filter((k) => k in p.args)
+              .map((k) => [k, p.args[k]]),
+          ),
+        });
+        if (ctx.sessionKey) {
+          const reports = inspected.get(ctx.sessionKey) ?? new Set();
+          reports.add(JSON.stringify([ctx.runId, p.worldId, reportId]));
+          inspected.set(ctx.sessionKey, reports);
+        }
+        return evidence;
+      }
       if (p.schemaOnly) return call(p.operation, {}, true);
+      if (
+        cfg.recordCheck &&
+        p.operation === "reports.put" &&
+        !inspected
+          .get(ctx.sessionKey)
+          ?.has(JSON.stringify([ctx.runId, p.worldId, p.args.reportId]))
+      )
+        throw Error(
+          "この報告の reports.evidence を読み、必要な原記録・手順と照合してから決定してください。",
+        );
       if (
         /\.(put|edit|send|decidePromotion)$/.test(p.operation) &&
         !p.requestId

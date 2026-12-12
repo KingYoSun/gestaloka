@@ -628,6 +628,8 @@ async function hourly() {
             .slice(0, 20)
             .reverse()
             .map((r) => ({
+              reportId: r.id,
+              actorId: r.actorId,
               createdAt: r.createdAt,
               text: r.text.slice(0, 2000),
             })),
