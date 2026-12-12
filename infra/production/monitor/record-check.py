@@ -107,7 +107,7 @@ def run(args, data=None):
     ).stdout.strip()
 
 
-def graph_read(query, **params):
+def api_container():
     slot = run(
         [
             "docker",
@@ -122,6 +122,10 @@ def graph_read(query, **params):
     )
     if slot not in ("api", "api-next"):
         raise ValueError("現在のAPIを確認できない")
+    return "gestaloka-local2-" + slot + "-1"
+
+
+def graph_read(query, **params):
     return json.loads(
         run(
             [
@@ -130,7 +134,7 @@ def graph_read(query, **params):
                 "-i",
                 "-w",
                 "/app/packages/server",
-                "gestaloka-local2-" + slot + "-1",
+                api_container(),
                 "node",
                 "-e",
                 GRAPH_CLIENT,
@@ -327,7 +331,7 @@ FROM report r
 """
 
 
-def read_records(query, **variables):
+def read_records(query, *, database=None, **variables):
     return run(
         [
             "docker",
@@ -335,15 +339,94 @@ def read_records(query, **variables):
             "-i",
             "-e",
             "PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=4000",
-            "gestaloka-local2-postgres-1",
+            "gestaloka-local2-identity-postgres-1"
+            if database
+            else "gestaloka-local2-postgres-1",
             "sh",
             "-c",
-            'exec psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"',
+            'db=${1:-$POSTGRES_DB}; shift; exec psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$db" "$@"',
             "psql",
+            database or "",
             *[arg for k, v in variables.items() for arg in ("-v", k + "=" + v)],
         ],
         query,
     )
+
+
+ACCOUNT = """
+SELECT json_build_object('worldId',p.world_id,'reportId',p.id,'actorId',p.actor_id,
+  'createdAt',p.created_at,'checkedAt',now(),'userKey',p.user_id,'identityKey',i.ory_id,
+  'account',json_build_object(
+    'identityLinked',i.id IS NOT NULL,'registered',u.id IS NOT NULL,'banned',u.banned,
+    'currentConsent',CASE WHEN :'edition'<>'' THEN EXISTS (
+      SELECT FROM app_legal_consent WHERE user_id=p.user_id AND version=:'edition') END,
+    'player',(
+      SELECT json_build_object('linked',count(*)>0,'active',coalesce(bool_or(s.active),false),
+        'slotReleased',bool_or(a.player_slot_released))
+      FROM world_subject s JOIN world_access a ON a.subject_id=s.id
+      WHERE s.user_id=p.user_id AND a.construction_id=p.world_id
+        AND a.actor_id=p.actor_id AND a.role='player'),
+    'playPermissions',(
+      SELECT json_build_object('notRevoked',count(*) FILTER (WHERE NOT d.revoked),
+        'revoked',count(*) FILTER (WHERE d.revoked))
+      FROM player_device d LEFT JOIN world_join j ON j.id=d.id AND j.subject_id=d.user_id
+      WHERE d.user_id=p.user_id AND d.world_id=p.world_id
+        AND coalesce(d.actor_id,j.actor_id)=p.actor_id)))
+FROM player_report p LEFT JOIN app_identity i ON i.id=p.user_id
+LEFT JOIN app_user u ON u.id=p.user_id
+WHERE p.world_id=:'world'::uuid AND p.id=:'report'::uuid
+"""
+
+AUTHENTICATION = """
+SELECT json_build_object('state',i.state,
+  'retainedSessions',count(s.authenticated_at),
+  'lastAuthenticatedAt',max(s.authenticated_at) AT TIME ZONE 'UTC',
+  'hasActiveSession',count(*) FILTER (WHERE s.active AND s.expires_at>(now() AT TIME ZONE 'UTC'))>0)
+FROM identities i LEFT JOIN sessions s ON s.identity_id=i.id
+WHERE i.id=:'identity'::uuid GROUP BY i.id,i.state
+"""
+
+WITHDRAWAL = """
+SELECT json_build_object('confirmedAt',confirmed_at,'structuredAt',structured_at,
+  'reviewedAt',reviewed_at,'erasedAt',erased_at,'finishedAt',finished_at)
+FROM withdrawal_receipt WHERE user_id=:'member'::uuid AND identity_id=:'identity'::uuid
+"""
+
+
+def account_evidence(world, report):
+    # Resolve account keys only from the scoped report. Never return them to the agent.
+    edition = run(
+        [
+            "docker",
+            "exec",
+            "-w",
+            "/app/packages/server",
+            api_container(),
+            "node",
+            "-e",
+            "import('./dist/http/legal.js').then(m=>console.log(m.legalConfigured?m.legalVersion:''))",
+        ]
+    )
+    raw = read_records(ACCOUNT, world=world, report=report, edition=edition)
+    if not raw:
+        raise ValueError("対象世界の報告を確認できません")
+    result = json.loads(raw)
+    member, identity = result.pop("userKey"), result.pop("identityKey")
+    if identity:
+        result["account"]["authentication"] = json.loads(
+            read_records(AUTHENTICATION, database="kratos", identity=identity) or "null"
+        )
+        result["account"]["withdrawal"] = json.loads(
+            read_records(WITHDRAWAL, database="ory", member=member, identity=identity)
+            or "null"
+        )
+    result["limits"] = (
+        "報告者の登録・人物の紐付けと、同じ人物のAIプレイ許可、本人のWeb認証は別。"
+        "解除済み件数は残存行のみ。解除日時・個々の拒否原因・本人別ログイン失敗履歴は確認不能。"
+        "認証日時は残るセッションの最終認証。現在のログイン可否や操作した人の本人性は断定しない。"
+        "withdrawalは正式な退会受付。nullは一致する受付なし。削除で報告が消えた後は追跡不可。"
+    )
+    return result
 
 
 RECEIPTS = """
@@ -402,6 +485,9 @@ def report_evidence(p, cfg):
     world = str(UUID(p["worldId"]))
     if world not in cfg["worldIds"]:
         raise ValueError("対象外の世界")
+    report = str(UUID(p["reportId"]))
+    if p.get("account") is True:
+        return account_evidence(world, report)
     before = str(p.get("before", "9223372036854775807"))
     record = str(p.get("recordId", ""))
     if not before.isdecimal() or (record and not record.isdecimal()):
@@ -416,7 +502,7 @@ def report_evidence(p, cfg):
     raw = read_records(
         REPORT_QUERY,
         world=world,
-        report=str(UUID(p["reportId"])),
+        report=report,
         before=before,
         record=record,
         scan="500" if search else "11",

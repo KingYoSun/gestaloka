@@ -76,6 +76,21 @@ test("報告を閉じる前に同じ世界・案件・実行の原記録を読�
       schema.properties[key],
     );
   }
+  assert.equal(schema.properties.account.type, "boolean");
+  await tool.execute("account", {
+    ...request,
+    args: {
+      reportId: "report",
+      account: true,
+      userId: "other",
+      actorId: "other",
+    },
+  });
+  assert.deepEqual(reads.pop(), {
+    worldId: "one",
+    reportId: "report",
+    account: true,
+  });
   await assert.rejects(close("report"), /reports.evidence/);
   await tool.execute("lookup", {
     ...request,

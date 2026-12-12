@@ -35,6 +35,11 @@ const str = { type: "string" };
 const integer = { type: "integer", minimum: 1 };
 const evidenceFields = {
   reportId: str,
+  account: {
+    type: "boolean",
+    description:
+      "trueで報告者の登録、人物の紐付け、プレイ許可、認証、退会状況のみを照会。履歴検索とは別に呼ぶ。",
+  },
   terms: {
     type: "array",
     items: str,
@@ -141,7 +146,7 @@ export function registerOperations(
     );
   tool(
     "gestaloka_operations",
-    "reports.evidence は args.reportId で本人記録を照合。terms と since・until で過去を検索し、本人の確定変更も読む。recordId・commitId で詳細。各操作の引数はschemaOnlyで確認。同じ変更の再送には同じrequestIdを使う。",
+    "reports.evidence は args.reportId で本人記録を照合。登録・プレイ許可・ログイン・退会の調査は args.account=true。terms と since・until で過去を検索し、本人の確定変更も読む。recordId・commitId で詳細。各操作の引数はschemaOnlyで確認。同じ変更の再送には同じrequestIdを使う。",
     object(
       {
         worldId: str,
@@ -183,7 +188,7 @@ export function registerOperations(
               .map((k) => [k, p.args[k]]),
           ),
         });
-        if (ctx.sessionKey) {
+        if (ctx.sessionKey && p.args.account !== true) {
           const reports = inspected.get(ctx.sessionKey) ?? new Set();
           reports.add(JSON.stringify([ctx.runId, p.worldId, reportId]));
           inspected.set(ctx.sessionKey, reports);
