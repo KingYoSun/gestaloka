@@ -8,10 +8,28 @@ import { Readable } from "node:stream";
 import { registerAssessment } from "../../infra/production/openclaw/assessment.mjs";
 import { complete } from "../../infra/production/openclaw/completion.mjs";
 import {
+  codeScope,
   recordIndex,
   registerOperations,
 } from "../../infra/production/openclaw/operations.mjs";
 import plugin from "../../infra/production/openclaw/index.mjs";
+
+test("関数の定義と呼び出し元を特定し、文字列中の呼び出しは除外する", async () => {
+  const code = [
+    "class Example {",
+    "  #test(x: string) {",
+    "    return x.trim();",
+    "  }",
+    "  run() { const v = this.#test(''); }",
+    "}",
+    "const text = 'this.#test()';",
+  ];
+  const v = await codeScope("example.ts", code, { symbol: "test" });
+  assert.equal(v.text, code.slice(1, 4).join("\n"));
+  assert.deepEqual(v.callers, [{ name: "#test", caller: "run", line: 5 }]);
+  const hit = await codeScope("example.ts", code, { query: "trim" });
+  assert.equal(hit.hits[0].scope, "#test");
+});
 
 test("運営だけが指定Projectの下書きを現行版から編集し、読戻しまで確認する", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "project-edit-"));
@@ -51,6 +69,18 @@ test("運営だけが指定Projectの下書きを現行版から編集し、読�
   const edits = [];
   const issues = [];
   t.mock.method(globalThis, "fetch", async (url, opts) => {
+    if (url.endsWith("/issues/5"))
+      return Response.json({
+        number: 5,
+        created_at: "start",
+        closed_at: "end",
+      });
+    if (url.endsWith("/pulls/6"))
+      return Response.json({ number: 6, changed_files: 1, merged_at: "end" });
+    if (url.includes("/pulls/6/files"))
+      return Response.json([
+        { filename: "source.ts", status: "modified", patch: "omit" },
+      ]);
     if (url.includes("/search/issues?")) {
       assert.match(new URL(url).searchParams.get("q"), /is:open in:title/);
       return Response.json({ items: issues });
@@ -63,6 +93,24 @@ test("運営だけが指定Projectの下書きを現行版から編集し、読�
     if (url.endsWith("/projectsV2/2/items/123"))
       return Response.json({ node_id: item.id });
     const { query, variables } = JSON.parse(opts.body);
+    if (query.includes("timelineItems")) {
+      const pr = { number: 6, repository: { nameWithOwner: "owner/repo" } };
+      return Response.json({
+        data: {
+          repository: {
+            issue: {
+              timelineItems: {
+                nodes: [
+                  { source: pr },
+                  { closer: pr },
+                  { subject: { repository: { nameWithOwner: "different" } } },
+                ],
+              },
+            },
+          },
+        },
+      });
+    }
     if (query.includes("items(first:")) {
       assert.equal(variables.filter, 'status:Todo,"In Progress"');
       assert.equal(variables.after, "cursor");
@@ -81,6 +129,14 @@ test("運営だけが指定Projectの下書きを現行版から編集し、読�
   });
   const call = async (action, args = {}) =>
     (await tool.execute("call", { action, itemId: "123", ...args })).details;
+  const issue = await call("readIssue", { number: 5 });
+  assert.deepEqual(
+    [issue.createdAt, issue.closedAt, issue.relatedPulls.map((v) => v.number)],
+    ["start", "end", [6]],
+  );
+  assert.deepEqual((await call("readPull", { number: 6 })).files, [
+    { path: "source.ts", status: "modified" },
+  ]);
   await call("projectItems", { activeOnly: true, after: "cursor" });
   const problem = {
     caseKey: "failure",

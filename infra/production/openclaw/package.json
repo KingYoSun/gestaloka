@@ -2,6 +2,9 @@
   "name": "gestaloka-openclaw",
   "private": true,
   "type": "module",
+  "dependencies": {
+    "typescript": "6.0.3"
+  },
   "openclaw": {
     "extensions": [
       "./index.mjs"
