@@ -10268,8 +10268,8 @@ export interface paths {
                                     /** @description 1日あたりのSP */
                                     paidDailySp: number;
                                 }[];
-                                /** @description 無料参加時の初回SP */
-                                freeInitialSp: number;
+                                /** @description 無料参加の1日あたりのSP */
+                                freeDailySp: number;
                                 /** @description 料金以外に必要な費用 */
                                 additionalCosts: string;
                                 /** @description 支払い方法 */
@@ -11865,8 +11865,8 @@ export interface paths {
                                     /** @description 1日あたりのSP */
                                     paidDailySp: number;
                                 }[];
-                                /** @description 無料参加時の初回SP */
-                                freeInitialSp: number;
+                                /** @description 無料参加の1日あたりのSP */
+                                freeDailySp: number;
                                 /** @description 料金以外に必要な費用 */
                                 additionalCosts: string;
                                 /** @description 支払い方法 */

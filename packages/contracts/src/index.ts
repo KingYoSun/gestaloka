@@ -740,12 +740,12 @@ export const CommerceDisclosure = z.strictObject({
   phone: disclosureText.nullable().describe("電話番号"),
   offering: disclosureText.describe("提供内容・無料枠と有料枠の違い"),
   plans: z.array(CommercePlan).min(1).describe("月額プラン"),
-  freeInitialSp: z
+  freeDailySp: z
     .number()
     .int()
     .nonnegative()
     .safe()
-    .describe("無料参加時の初回SP"),
+    .describe("無料参加の1日あたりのSP"),
   additionalCosts: disclosureText.describe("料金以外に必要な費用"),
   paymentMethods: disclosureText.describe("支払い方法"),
   paymentTiming: disclosureText.describe("支払い時期"),

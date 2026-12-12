@@ -96,11 +96,11 @@ export function legalRoutes(
           "1か月ごとのお支払いで、解約するまで自動で更新します。",
           ...(resets.length
             ? [
-                `SPは毎日${resets.join("・")}（日本時間${resets.length > 1 ? "、世界ごとの設定" : ""}）に更新します。`,
+                `SPは、無料参加・有料会員とも毎日${resets.join("・")}（日本時間${resets.length > 1 ? "、世界ごとの設定" : ""}）に更新します。`,
               ]
             : []),
         ].join("\n"),
-        freeInitialSp: `${disclosure.freeInitialSp} SP（初回のみ）`,
+        freeDailySp: `${disclosure.freeDailySp} SP`,
       };
       const rows = Object.entries(CommerceDisclosure.shape).map(
         ([key, field]) => {
