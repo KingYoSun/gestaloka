@@ -103,6 +103,8 @@ type Proposal = {
 };
 type DiceInput = Proposal & {
   premise?: string;
+  pendingItems?: { label: string; otherHeldId?: string }[];
+  recentAttempts?: Record<string, { observation?: string }[]>;
   observerId?: string;
   environment?: { place?: { description?: string[] } };
   when?: string;
@@ -117,6 +119,11 @@ type DiceInput = Proposal & {
   placeSeriesByPlace?: Record<string, string>;
   consumable?: { id: string; label: string }[];
 };
+
+const recentObservations = (data: DiceInput) =>
+  Object.values(data.recentAttempts ?? {}).flatMap((attempts) =>
+    attempts.flatMap((a) => a.observation ?? []),
+  );
 type Split = (input: {
   target: string;
   action: string;
@@ -263,10 +270,12 @@ export async function prepareDiceAdjudication(
     explore = role === "world-explore-dice";
   // 申請と、選別された正本・観察の本文を分ける。資料を途中で切って「裏付けなし」と判定しない。
   const grounding = explore || system.includes(groundingPrompt);
+  const pending = data.pendingItems?.filter((item) => !item.otherHeldId);
   if (grounding) {
     const world = {
       premise: data.premise,
       environment: data.environment,
+      observations: recentObservations(data),
       records: facts.map((f) => ({
         kind: f.node?.kind,
         text: f.node?.text ?? f.text,
@@ -275,7 +284,12 @@ export async function prepareDiceAdjudication(
         items: f.belongings?.items?.map((item) => [item.label, item.count]),
       })),
     };
-    const state = { world, when: data.when, requirements: data.requirements };
+    const state = {
+      world,
+      pendingItems: pending?.map((item) => item.label),
+      when: data.when,
+      requirements: data.requirements,
+    };
     const size = Buffer.byteLength(JSON.stringify(state));
     if (bytes + size <= 27_500) {
       Object.assign(context, state);
@@ -283,7 +297,30 @@ export async function prepareDiceAdjudication(
       for (const i of proposals.keys()) {
         const scope =
           "proposals[" + i + "] の結果（観察では探す仮説）について。";
-        if (proposals[i]!.itemGeneration)
+        if (pending?.length)
+          ask(
+            "pendingUse" + i,
+            scope +
+              "pendingItemsに挙がる品（略称・言い換えを含む）を、申請の文中で実験対象や作業に使う道具として扱っているか。手元にあるという主張は使用する側に数える。別の現物がworldにある場合はその品で足りるかを考える。",
+            "この品が今必要で、他に使える現物の記録はない",
+            "今は不要、作るだけ、または確定した別の現物で足りる",
+          );
+        if (!explore && !data.observerId)
+          ask(
+            "overclaim" + i,
+            scope +
+              "world.observationsとrecordsの実演本文をproposedの全文と照合する。見えなかった・未確認・推測にとどまると記録されたことまで、観察で読み取った事実として技能や状態に含めているか。一部だけでも該当する。新たな試作の目的や仮説は除く。",
+            "知覚できなかった過程や否定された結果も実証したかのように扱っている",
+            "否定と矛盾しない、今回確かめる、または該当する観察がない",
+          );
+        if (proposals[i]!.itemGeneration) {
+          ask(
+            "trial" + i,
+            scope +
+              "worldの手持ちにある現物を使って、試作や比較観察の記録だけを作る案か。",
+            "既存の材料で試作するか、手元の器具で試すだけ",
+            "完成品の取得、必要な現物がない、効能の保証、または不明",
+          );
           ask(
             "stock" + i,
             scope +
@@ -291,6 +328,7 @@ export async function prepareDiceAdjudication(
             "具体的な製品や装備を既存のものとして取り出す",
             "身近な素材の採集、場所に当然備わるものの取り分け、製作・加工や通常の取引",
           );
+        }
         if (explore)
           ask(
             "meaning",
@@ -591,9 +629,41 @@ export async function prepareDiceAdjudication(
   const requireMeaning = explore && (scores.meaning ?? 0) > 0.5;
   if (grounding) {
     for (const i of proposals.keys()) {
+      if (yes(scores["pendingUse" + i])) {
+        if (data.observerId) {
+          hints[i]!.checkOrigin = true;
+          continue;
+        }
+        fixed[i] = {
+          reject:
+            "今回必要な品はまだ届いていません。到着後に使うか、今使える別の現物を指定してください。",
+        };
+        continue;
+      }
+      if (yes(scores["overclaim" + i])) {
+        fixed[i] = {
+          reject:
+            "実施した記録だけでは、申請の前提となる結果を確認できません。実際に確かめた範囲を示してください。",
+        };
+        continue;
+      }
       const needs = Math.max(
         ...["stock", "technology", "history"].map((k) => scores[k + i] ?? 0),
       );
+      if (
+        yes(scores["trial" + i]) &&
+        !yes(needs) &&
+        !system.includes(strictReviewPrompt) &&
+        (!pending?.length || no(scores["pendingUse" + i])) &&
+        referenced[i]!.some((item) =>
+          factById
+            .get(data.actor)
+            ?.belongings?.items?.some((held) => held.id === item.id),
+        )
+      ) {
+        hints[i]!.trial = true;
+        continue;
+      }
       if (no(needs)) continue;
       if (data.observerId) hints[i]!.checkOrigin = true;
       else if (explore && !yes(needs)) continue;
@@ -616,9 +686,15 @@ export async function prepareDiceAdjudication(
     if (requireOrigin.length)
       system +=
         "\nrequireOriginの案では、現物・供給・技術・来歴を直接示す一節をpremiseかnodesの確定記録から一字一句そのままoriginQuoteに返す。applyでも必要。単なる地名・道順や棚、技能、推測、申請文からの引用は不可。該当する一節がなければrejectだけを返す。";
+    if (hints.some((h) => h.trial))
+      system +=
+        "\ntrialは手元の現物で試す案。材料と手段を照合する。試作なら作った範囲とまだ試していない性能を分ける。実験ならperformedには結論を先に書く。実際にどんな差が現れたか、差が出なかったか、判別できなかったかを具体的に決め、観察方法や『有無を確かめた』だけで終えない。";
+    if (data.pendingItems?.some((item) => item.otherHeldId))
+      system +=
+        "\npendingItemsのotherHeldIdは、予約品とは別に本人が今持っている同名の現物のID。その現物で足りるときは使える。予約中の分は加算しない。";
     if (data.observerId && hints[0]?.checkOrigin)
       system +=
-        "\ncheckOriginの観察では仮説の特殊な技術を裏付ける新事実を補わない。";
+        "\ncheckOriginの観察では仮説の特殊な技術を裏付ける新事実を補わない。届いていない道具を使った結果は書かず、今の手段で分かったことと確認できない理由を示す。";
     if (explore && facts.some((f) => f.node?.kind === "event"))
       system +=
         "\n申請で以前に確認したという物は、nodesのeventの観察本文と照合する。道と場所のopsには観察で見分けた形や位置を残す。材質・用途・仕組みは、観察本文や確定した場所の説明が明記した範囲に限る。形しか見分けていない物は形だけで表し、申請のtextやchangesから材質や機能を転記しない。";
@@ -729,6 +805,7 @@ export function assembleDiceResult(
   );
   const records = [
     data.premise,
+    ...recentObservations(data),
     ...(data.environment?.place?.description ?? []),
     ...(data.nodes ?? []).flatMap((f) => [
       f.node?.kind !== "existence" ? f.node?.text : undefined,

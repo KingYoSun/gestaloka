@@ -17,6 +17,118 @@ const messages = (system: string, input: unknown) => [
   { role: "user" as const, content: JSON.stringify(input) },
 ];
 
+test("試作の判断だけでは手元の証拠を代用せず、完成品の取得や厳格審査も迂回できない", async () => {
+  const role = "world-creation-dice";
+  for (const strict of [true, false]) {
+    const plan = await prepareDiceAdjudication(
+      role,
+      messages(
+        groundingPrompt +
+          workMaterialPrompt +
+          (strict ? strictReviewPrompt : ""),
+        {
+          actor: "本人",
+          nodes: [
+            {
+              node: { id: "本人" },
+              belongings: { items: [{ id: "a1", label: "試験板" }] },
+            },
+          ],
+          proposals: [
+            "試験板の色を記録",
+            "別の道具を試す",
+            "試験板で完成品を取り出す",
+          ].map((text) => ({ itemGeneration: true, text })),
+        },
+      ),
+      "fixture",
+      "hash",
+      vi.fn(),
+      async () => ({
+        trial0: 1,
+        stock0: 0.4,
+        trial1: 1,
+        stock1: 0.4,
+        trial2: 1,
+        stock2: 0.99,
+        support2: 0.04,
+      }),
+    );
+    const roll = { successThrough: 12 },
+      refused = { reject: expect.any(String) };
+    expect(
+      assembleDiceResult(
+        { settings: [roll, roll, roll] },
+        role,
+        plan.assembly,
+        plan.messages,
+      ),
+    ).toEqual({ settings: [strict ? refused : roll, refused, refused] });
+  }
+});
+
+test("未着の道具と未確認の結論を使う案だけを差し戻し、別の現物と今からの検証を認める", async () => {
+  const role = "world-creation-dice",
+    observation = "色が変わったが温度は測れなかった。";
+  const pendingItems = [{ label: "検査器", dueAt: "2030-01-01T00:00:00Z" }];
+  const { assembly, messages: prepared } = await prepareDiceAdjudication(
+    role,
+    messages(groundingPrompt, {
+      pendingItems,
+      recentAttempts: { actor: [{ observation }] },
+      nodes: [
+        {
+          node: { id: "actor" },
+          belongings: { items: [{ id: "old", label: "旧式の検査器" }] },
+        },
+      ],
+      proposals: [
+        "注文中の検査器で測った",
+        "手持ちの旧式で測る",
+        "色の変化で沸騰を実証済み",
+        "色と温度の関係をこれから調べる",
+      ].map((text) => ({ text })),
+    }),
+    "fixture",
+    "hash",
+    vi.fn(),
+    async (state, questions) => {
+      expect(state).toMatchObject({
+        pendingItems: ["検査器"],
+        world: {
+          observations: [observation],
+          records: [{ items: [["旧式の検査器", undefined]] }],
+        },
+      });
+      expect(questions).toHaveProperty("pendingUse0");
+      expect(questions).toHaveProperty("overclaim2");
+      return {
+        pendingUse0: 0.92,
+        pendingUse1: 0.1,
+        overclaim2: 0.95,
+        overclaim3: 0.05,
+      };
+    },
+  );
+  const roll = { successThrough: 12 },
+    apply = { apply: true, ops: [] };
+  expect(
+    assembleDiceResult(
+      { settings: [apply, roll, roll, roll] },
+      role,
+      assembly,
+      prepared,
+    ),
+  ).toEqual({
+    settings: [
+      { reject: expect.stringContaining("届いて") },
+      roll,
+      { reject: expect.stringContaining("結果") },
+      roll,
+    ],
+  });
+});
+
 test("厳格審査では曖昧な裏付けから在庫を認めず、自然な採集と十分な裏付けのある案の成功範囲を保つ", async () => {
   const role = "world-creation-dice";
   const premise = "工房の星図盤が一台、納品を待っている。";

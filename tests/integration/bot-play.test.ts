@@ -30274,6 +30274,131 @@ test("観戦は公開した人物の進行中の記録だけを本人の視点�
   }
 });
 
+test("試作中の道具は予定として伝え、届いた後にだけ実験の現物として渡す", async () => {
+  const f = await fixture(1),
+    holder = f.actors[0]!,
+    label = "色を比べる器";
+  const apply = (text: string, item: string, waitMinutes?: number) =>
+    f.send(0, {
+      command: "apply",
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "generate",
+        waitMinutes,
+        plans: [
+          {
+            text,
+            operation: { type: "create", holder, label: item, basis: text },
+          },
+        ],
+      },
+    });
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { ...sure, performed: "職人に器を注文した。" }),
+  );
+  const order = await apply("器を注文する", label, 45);
+  const dueAt = (order.arrival as { dueAt: string }).dueAt;
+  const result =
+    "器で二色を比べた。色は同じで、温度の違いまでは分からなかった。";
+  for (const arrived of [false, true]) {
+    if (arrived)
+      await new BotPlay(
+        runtime,
+        () => new Date(Date.parse(dueAt) + 1000),
+      ).deliverReservations(f.world);
+    f.calls.mockImplementationOnce(async (id, _role, ms) => {
+      const data = JSON.parse(ms[1]!.content);
+      expect(ms[0]!.content).toContain("仮説が外れ");
+      expect(data.pendingItems).toEqual(
+        arrived ? undefined : [{ label, dueAt }],
+      );
+      expect(
+        data.nodes[0].belongings.items.some(
+          (i: { label: string }) => i.label === label,
+        ),
+      ).toBe(arrived);
+      return answer(
+        id,
+        arrived ? { ...sure, performed: result } : { reject: "器が未着です" },
+      );
+    });
+    const attempt = await apply(
+      "色を比べる器で二色を比べて記録する",
+      "比較の記録",
+    );
+    expect(attempt.outcome).toMatchObject({ success: arrived });
+    if (arrived)
+      expect(
+        (
+          await f.store
+            .context(f.graph)
+            .node(derivedId(attempt.commitId + ":experience"))
+        )?.text,
+      ).toBe(result);
+    else expect(attempt).not.toHaveProperty("arrival");
+  }
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { ...sure, performed: "予備の器を注文した。" }),
+  );
+  await apply("予備を注文する", label, 30);
+  f.calls.mockImplementationOnce(async (id, _role, ms) => {
+    const data = JSON.parse(ms[1]!.content);
+    const tool = data.nodes[0].belongings.items.find(
+      (item: { label: string }) => item.label === label,
+    );
+    expect(data.pendingItems).toMatchObject([{ label, otherHeldId: tool.id }]);
+    return answer(id, { ...sure, performed: result });
+  });
+  expect(
+    (await apply("先に届いた色を比べる器を使う", "再試験の結果")).outcome,
+  ).toMatchObject({ success: true });
+});
+
+test("技能の根拠には、成功した観察の申請文に代えて見分けられなかった範囲を含む本文を一度だけ渡す", async () => {
+  const f = await fixture(1),
+    actor = f.actors[0]!;
+  const observation = "赤い光が見えた。石が熱を蓄えるかは分からなかった。";
+  const claim = "石の中に熱が蓄えられるのを見届けた";
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { ...sure, observation }),
+  );
+  await f.send(0, {
+    command: "observe",
+    dependencies: [],
+    targetId: f.place,
+    text: claim,
+  });
+  f.calls.mockImplementationOnce(async (id, _role, ms) => {
+    expect(ms[1]!.content.split(observation)).toHaveLength(2);
+    expect(ms[1]!.content).not.toContain(claim);
+    return answer(id, { reject: "熱の変化は未確認です" });
+  });
+  const r = await f.send(0, {
+    command: "apply",
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "generate",
+      plans: [
+        {
+          text: "蓄熱を読み取る術を習う",
+          operation: {
+            type: "learn",
+            person: actor,
+            text: "蓄熱を読み取る",
+            basis: "直前の観察",
+          },
+        },
+      ],
+    },
+  });
+  expect(r.outcome).toMatchObject({
+    success: false,
+    reason: "SKILL_POLICY_REJECTED",
+  });
+});
+
 test("時間をかける物品の作成は、届く時刻を過ぎてから成立し、本人あての通知になる", async () => {
   const f = await fixture();
   const coins = (
