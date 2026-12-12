@@ -31308,6 +31308,114 @@ test("人物の多段の予約は、成果を段ごとに混ぜ、行動・品�
   expect(await pendings()).toBeUndefined();
 });
 
+test("1つの段に行動の要件が複数あるとき、要件ごとに候補になり、GMが選んだ要件だけが進む（#1264）", async () => {
+  const f = await fixture(1);
+  const send = (action: Record<string, unknown>, requestId = randomUUID()) =>
+    f.send(0, {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action: { type: "state", targetId: f.actors[0], ...action },
+    });
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...sure,
+      stages: [
+        {
+          outcome: { kind: "state", text: "手順が頭に入っている。" },
+          needs: [
+            { label: "計量", count: 1, by: "action" },
+            { label: "包装", count: 2, by: "action" },
+          ],
+        },
+        {
+          outcome: { kind: "state", text: "荷造りが手早い。" },
+          waitMinutes: 30,
+        },
+      ],
+    }),
+  );
+  const reservationId = randomUUID();
+  await send(
+    {
+      text: "茶葉の計量と包装の稽古を始める",
+      description: "荷造りが手早い。",
+      growth: true,
+    },
+    reservationId,
+  );
+  const act = async (
+    labels: string[],
+    advances: number | null,
+    requestId = randomUUID(),
+  ) => {
+    f.calls.mockImplementationOnce(async (id, _role, messages) => {
+      const listed = JSON.parse(String(messages[1]!.content)).advances as {
+        n: number;
+        label: string;
+      }[];
+      expect(listed.map(({ n, label }) => [n, label])).toEqual(
+        labels.map((label, i) => [i + 1, label]),
+      );
+      return answer(id, {
+        ...sure,
+        advances,
+        advancesBasis: "行動の中身で決めた。",
+        ops: [],
+      });
+    });
+    return (
+      await send(
+        { text: "茶葉を扱う", description: "指に茶の香りが残っている。" },
+        requestId,
+      )
+    ).advanced;
+  };
+  const provided = async () =>
+    (
+      (await f.send(0, { command: "search", query: { kind: "self" } }))
+        .pendingStates as { requirements: { provided: number }[] }[]
+    )[0]!.requirements.map((need) => need.provided);
+  // 先頭の計量が未達でも、包装に当たる行動は包装だけを進める。
+  const packing = randomUUID();
+  const packed = await act(["計量", "包装"], 2, packing);
+  expect(packed).toMatchObject({
+    reservationId,
+    requirement: 1,
+    count: 2,
+    provided: 1,
+    counted: true,
+    message: expect.stringContaining("要件「包装」を1回と数えました（1/2回）"),
+  });
+  expect(await provided()).toEqual([0, 1]);
+  expect(
+    (
+      await isolated.databases.postgres.query(
+        "SELECT result->'advanced' AS advanced FROM bot_request WHERE id=$1",
+        [packing],
+      )
+    ).rows[0].advanced,
+  ).toEqual(packed);
+  // どの要件にも当たらない行動は、どれも進めない。
+  expect(await act(["計量", "包装"], null)).toMatchObject({ counted: false });
+  expect(await provided()).toEqual([0, 1]);
+  // 計量に当たる行動は計量だけを進め、回数がそろった要件は候補から外れる。
+  expect(await act(["計量", "包装"], 1)).toMatchObject({
+    requirement: 0,
+    provided: 1,
+    counted: true,
+  });
+  expect(await provided()).toEqual([1, 1]);
+  expect(await act(["包装"], 1)).toMatchObject({
+    requirement: 1,
+    provided: 2,
+    settled: expect.stringContaining(
+      "「手順が頭に入っている。」が成立しました",
+    ),
+  });
+});
+
 test("人物の予約が複数あるとき、GMが選んだ予約だけが進み、多段の予約は1つの対象に3件までで、立てた本人が取り下げられる（ADR-190）", async () => {
   const f = await fixture(2);
   const actor = f.actors[0]!;
