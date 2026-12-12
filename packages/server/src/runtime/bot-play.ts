@@ -1539,15 +1539,19 @@ async function reservationSeed(
       live,
     );
   }
-  // 届く時刻に作る物品にも、GMが決めた召喚の呼称を引き継ぐ。
+  // 届く時刻に作る物品にも、GMが決めた召喚の呼称と消費の効果を引き継ぐ。
   const operations = input.operations?.map((op, i) => {
     const node = derivedId(`${input.requestId}:${i}:node`);
-    const name = (setting?.ops ?? []).flatMap((o) =>
-      o.op === "revise" && o.id === node && o.summons ? [o.summons] : [],
-    )[0];
-    return op.type === "create" && name
-      ? { ...op, label: stoneLabel(name), summons: name }
-      : op;
+    const made = (setting?.ops ?? []).find(
+      (o) => o.op === "revise" && o.id === node,
+    );
+    if (op.type !== "create" || made?.op !== "revise") return op;
+    const { summons, use } = made;
+    return {
+      ...op,
+      ...(summons && { label: stoneLabel(summons), summons }),
+      ...(use && { use }),
+    };
   });
   return {
     text: input.text,
