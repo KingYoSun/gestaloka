@@ -31396,6 +31396,58 @@ test("人物の予約が複数あるとき、GMが選んだ予約だけが進み
     message:
       "この行動で進んだ予約はありません。GMの判断：どの予約の行動でもありません。",
   });
+  // 出目なしの成立と拒否は予約を進めず、予約の判断が付いていてもいなくても、1回の応答で決まる（#1263）。
+  for (const judgment of [
+    {},
+    { advances: 1, advancesBasis: "薪割りに使う水です。" },
+  ])
+    for (const [reply, outcome, why] of [
+      [
+        { apply: true, ops: [], requiredMaterials: [] },
+        { success: true },
+        "ダイスで判定しなかった申請は数えません。",
+      ],
+      [
+        { reject: "水の出どころがありません。" },
+        { success: false, reason: "ITEM_POLICY_REJECTED" },
+        "申請が成立しなかったため、数えていません。",
+      ],
+    ] as const) {
+      const command = {
+        command: "apply",
+        requestId: randomUUID(),
+        expectedSp: 1,
+        dependencies: [],
+        action: {
+          type: "generate",
+          plans: [
+            {
+              text: "泉の水をくむ",
+              operation: {
+                type: "create",
+                label: "泉の水",
+                holder: actor,
+                basis: "水をくんだ",
+              },
+            },
+          ],
+        },
+      };
+      const calls = f.calls.mock.calls.length;
+      f.calls.mockImplementationOnce(async (id) =>
+        answer(id, { ...reply, ...judgment }),
+      );
+      const result = await f.send(0, command);
+      expect(result).toMatchObject({
+        outcome,
+        advanced: {
+          counted: false,
+          message: `この行動で進んだ予約はありません。${why}`,
+        },
+      });
+      expect((await f.send(0, command)).outcome).toEqual(result.outcome);
+      expect(f.calls.mock.calls.length).toBe(calls + 1);
+    }
   const provided = async () =>
     (
       (await f.send(0, { command: "search", query: { kind: "self" } }))
