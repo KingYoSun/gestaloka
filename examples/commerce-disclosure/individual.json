@@ -5,10 +5,14 @@
   "email": "support@example.com",
   "address": null,
   "phone": null,
-  "plan": "テキストMMORPGの利用権です。無料参加では、初回のみ付与するSPで探索や製作を試せます。有料会員は、1日ごとに更新されるSPを利用できます。SPを使わない会話や移動は、どちらでも続けられます。",
-  "monthlyPriceYen": 2000,
-  "freeInitialSp": 50,
-  "paidDailySp": 50,
+  "offering": "AIがゲームマスターを務めるテキストMMORPGの利用権です。探索、物品の製作、技能の習得など、ダイスで判定する行動にSPを使います。会話、移動、観察にはSPを使いません。無料参加では、初回のみSPを付与します。有料会員は、プランに応じたSPを毎日利用できます。各プランの違いは、1日に使えるSPの数だけです。",
+  "plans": [
+    { "monthlyPriceYen": 1000, "paidDailySp": 20 },
+    { "monthlyPriceYen": 1500, "paidDailySp": 40 },
+    { "monthlyPriceYen": 2000, "paidDailySp": 50 },
+    { "monthlyPriceYen": 3000, "paidDailySp": 60 }
+  ],
+  "freeInitialSp": 5,
   "additionalCosts": "インターネットの通信料。外部のAIやボットに操作を任せる場合は、そのサービスの利用料。",
   "paymentMethods": "クレジットカード",
   "paymentTiming": "初回は申込みの確定時、2回目以降は1か月ごとの更新日に決済します。",

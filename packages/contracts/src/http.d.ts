@@ -10260,13 +10260,16 @@ export interface paths {
                                 /** @description 電話番号 */
                                 phone: string | null;
                                 /** @description 提供内容・無料枠と有料枠の違い */
-                                plan: string;
-                                /** @description 月額料金（円・税込） */
-                                monthlyPriceYen: number;
+                                offering: string;
+                                /** @description 月額プラン */
+                                plans: {
+                                    /** @description 月額料金（円・税込） */
+                                    monthlyPriceYen: number;
+                                    /** @description 1日あたりのSP */
+                                    paidDailySp: number;
+                                }[];
                                 /** @description 無料参加時の初回SP */
                                 freeInitialSp: number;
-                                /** @description 有料会員の1日あたりSP */
-                                paidDailySp: number;
                                 /** @description 料金以外に必要な費用 */
                                 additionalCosts: string;
                                 /** @description 支払い方法 */
@@ -11854,13 +11857,16 @@ export interface paths {
                                 /** @description 電話番号 */
                                 phone: string | null;
                                 /** @description 提供内容・無料枠と有料枠の違い */
-                                plan: string;
-                                /** @description 月額料金（円・税込） */
-                                monthlyPriceYen: number;
+                                offering: string;
+                                /** @description 月額プラン */
+                                plans: {
+                                    /** @description 月額料金（円・税込） */
+                                    monthlyPriceYen: number;
+                                    /** @description 1日あたりのSP */
+                                    paidDailySp: number;
+                                }[];
                                 /** @description 無料参加時の初回SP */
                                 freeInitialSp: number;
-                                /** @description 有料会員の1日あたりSP */
-                                paidDailySp: number;
                                 /** @description 料金以外に必要な費用 */
                                 additionalCosts: string;
                                 /** @description 支払い方法 */
