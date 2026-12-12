@@ -508,14 +508,25 @@ export async function prepareDiceAdjudication(
           "具体的な結果がある、または観察記録以外の案",
         );
       if (usesMaterials) {
-        ask(
-          "material" + i,
-          scope +
-            "手持ちや現場の既存物を減らしたり解体・加工したりせず、今回の成果を得られると言い切れるか。その場で新しく採集する成果と、その前に必要な原料を区別する。",
-          "成功前に必要な消費材料がない",
-          "既存物を消費・解体・加工するか、材料の要否が不明",
-          { declared: p.declaredMaterials, items: referenced[i] },
-        );
+        if (p.itemGeneration) {
+          if ("world" in context)
+            ask(
+              "missing" + i,
+              scope +
+                "譲渡できる現物を作るために不可欠な原料や媒体が不足しているか。内容を知ることと物を作ることを分ける。手持ち、現地の供給、採集や取引、技能が実際に生み出せる範囲を照合する。",
+              "現物に必須の材料がなく、今回それを得る手段もない",
+              "材料がある、行為自体で得られる、物を作らない、または不明",
+              { declared: p.declaredMaterials },
+            );
+        } else
+          ask(
+            "material" + i,
+            scope +
+              "手持ちや現場の既存物を減らしたり解体・加工したりせず、今回の成果を得られると言い切れるか。その場で新しく採集する成果と、その前に必要な原料を区別する。",
+            "成功前に必要な消費材料がない",
+            "既存物を消費・解体・加工するか、材料の要否が不明",
+            { declared: p.declaredMaterials, items: referenced[i] },
+          );
         referenced[i]!.forEach((item, j) =>
           ask(
             "retain" + i + "x" + j,
@@ -577,6 +588,7 @@ export async function prepareDiceAdjudication(
       ).map((item) => item.id);
       // 申請に挙がる現物のうち、残ると判断しない物が一つでもあれば、減る材料は主GMが決める。
       if (
+        !proposals[i]!.itemGeneration &&
         yes(scores["material" + i]) &&
         [...referenced[i]!, ...(proposals[i]!.declaredMaterials ?? [])].every(
           (item) => retained.includes(item.id),
@@ -652,6 +664,13 @@ export async function prepareDiceAdjudication(
         };
         continue;
       }
+      if (yes(scores["missing" + i])) {
+        fixed[i] = {
+          reject:
+            "現物を作るための材料か、今回それを得る手段を確認できません。",
+        };
+        continue;
+      }
       const stock = scores["stock" + i] ?? 0,
         history = scores["history" + i] ?? 0,
         needs = Math.max(stock, history, scores["technology" + i] ?? 0);
@@ -694,8 +713,9 @@ export async function prepareDiceAdjudication(
         } else {
           hints[i]!.requireOrigin =
             !explore &&
-            no(stock) &&
-            no(history) &&
+            (strict
+              ? no(stock) && no(history)
+              : !yes(stock) && !yes(history)) &&
             yes(scores["technology" + i])
               ? "ability"
               : true;

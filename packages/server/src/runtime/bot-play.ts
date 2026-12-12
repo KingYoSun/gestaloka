@@ -2873,6 +2873,8 @@ export class BotPlay {
       ALTER TABLE bot_request ALTER COLUMN received_at SET DEFAULT now();
       DROP INDEX IF EXISTS bot_request_ended_creation;
       CREATE INDEX IF NOT EXISTS bot_request_received ON bot_request(world_id,received_at);
+      CREATE INDEX IF NOT EXISTS bot_request_recent_creation ON bot_request(world_id,actor_id,received_at DESC,id DESC)
+        WHERE creation_rolls IS NOT NULL AND result IS NOT NULL AND received_at IS NOT NULL;
       CREATE INDEX IF NOT EXISTS bot_request_receiving_by_actor ON bot_request(world_id,actor_id,received_at DESC,id DESC) WHERE result->>'state'='receiving';
       CREATE INDEX IF NOT EXISTS bot_request_actor_number ON bot_request(world_id,actor_id,(left(encode(sha256(decode(id::text,'escape')),'hex'),8)));
       DROP INDEX IF EXISTS bot_request_practice_number;
@@ -14190,6 +14192,30 @@ ${input.text}`
       const targets = await Promise.all(
         fresh.map((p) => this.#newStorages(context, p.changes)),
       );
+      // 前回の理由は再確認の手掛かりに限る。確定済みの事実や出目再利用の根拠にはしない。
+      const priorShortages =
+        work && fresh.some((p) => itemGeneration(p.operations))
+          ? (
+              await this.pool.query<{ creation_rolls: Result[] }>(
+                `SELECT creation_rolls FROM bot_request
+             WHERE world_id=$1 AND actor_id=$2 AND creation_rolls IS NOT NULL
+               AND result IS NOT NULL AND received_at IS NOT NULL AND id<>$3
+             ORDER BY received_at DESC,id DESC LIMIT 1`,
+                [world, actor, requestId],
+              )
+            ).rows[0]?.creation_rolls.flatMap((r): string[] => {
+              if (!("reason" in r)) return [];
+              if (r.reason === "ITEM_POLICY_REJECTED" && r.message)
+                return [r.message];
+              return (
+                r.missingMaterialLabels ??
+                r.materialShortages?.map(
+                  (m) => `${m.label ?? m.id}（必要数${m.required}）`,
+                ) ??
+                []
+              );
+            })
+          : undefined;
       const material = await Promise.all(
         fresh.map(
           async ({ text, changes, materials, operations, requestText }, i) => {
@@ -14583,6 +14609,8 @@ ${input.text}`
                 action: (index, labels) => {
                   const proposal = proposalFor(index, labels);
                   return {
+                    ...(priorShortages?.length &&
+                      proposal.itemGeneration && { priorShortages }),
                     ...(batch ? { proposals: [proposal] } : proposal),
                     ...(explore && {
                       placeId: fresh[index]!.changes.nodes[0]!.id,
@@ -15288,6 +15316,10 @@ ${input.text}`
                       premise,
                       actor,
                       ...(arriving.length && { pendingItems: arriving }),
+                      ...(priorShortages?.length &&
+                        selectedMaterial.some((p) => p.itemGeneration) && {
+                          priorShortages,
+                        }),
                       ...(observe && {
                         observerId: observe.observerId ?? actor,
                         targetId: observe.targetId,

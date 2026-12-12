@@ -106,11 +106,13 @@ test("普段の行為に引用を強制せず、手持ちと技能の本文は�
     async () => ({
       stock0: 0.31,
       support0: 0.1,
+      stock1: 0.22,
       technology1: 0.9,
       support1: 0.6,
       technology2: 0.9,
       support2: 0.6,
       stock3: 0.9,
+      technology3: 0.95,
       support3: 0.6,
       history4: 0.9,
       support4: 0.6,
@@ -274,7 +276,7 @@ test("Jevは世界と申請の主張を別に照合し、裏付けのない飛�
           ]),
         },
       });
-      expect(questions).toHaveProperty("material0");
+      expect(questions).toHaveProperty("missing0");
       expect(questions).toHaveProperty("stock1");
       expect(questions).toHaveProperty("technology2");
       return {
@@ -452,6 +454,40 @@ test("一括作成の確定値を該当する案だけに結合し、材料指�
       assembly,
     ),
   ).toThrow("確定済み");
+});
+
+test("物品の生成では材料の確認を省かず、前提の不足を出目や即時反映で補わない", async () => {
+  const role = "world-creation-dice";
+  const plan = await prepareDiceAdjudication(
+    role,
+    messages(groundingPrompt + workMaterialPrompt, {
+      proposals: ["布に図柄を染める", "布を買う"].map((text) => ({
+        text,
+        itemGeneration: true,
+      })),
+    }),
+    "fixture",
+    "hash",
+    vi.fn(),
+    async (_, q) => {
+      expect(q).not.toHaveProperty("material0");
+      return { missing0: 0.92, missing1: 0.12 };
+    },
+  );
+  expect(plan.messages[0]!.content).toContain(workMaterialPrompt);
+  const buy = {
+    successThrough: 12,
+    requiredMaterials: [{ label: "銀貨", count: 1 }],
+  };
+  for (const invalid of [{ apply: true }, { successThrough: 3 }])
+    expect(
+      assembleDiceResult(
+        { settings: [invalid, buy] },
+        role,
+        plan.assembly,
+        plan.messages,
+      ),
+    ).toEqual({ settings: [{ reject: expect.any(String) }, buy] });
 });
 
 test("材料なしは、申請に挙がる手持ちの品がすべて残ると決まった案だけで確定する", async () => {

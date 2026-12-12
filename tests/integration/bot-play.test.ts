@@ -43671,6 +43671,9 @@ test("物品と探索の差し戻しは0 SP、一括申請でも抽選した案�
   });
   expect(await f.send(0, single)).toEqual(declined);
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    expect(JSON.parse(messages[1]!.content).priorShortages).toEqual([
+      mismatch.reject,
+    ]);
     expect(messages[0]?.content).toContain("希少品を複製");
     expect(messages[0]?.content).toContain(
       "対象が一人で同意している場合も拒否する",
