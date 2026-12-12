@@ -9518,6 +9518,14 @@ export class BotPlay {
       historyState,
     };
   }
+  async needs(world: string, actor: string) {
+    return needStatus(
+      this.pool,
+      this.store.context((await this.world(world)).id),
+      world,
+      actor,
+    );
+  }
   async screen(world: string, actor: string, characters: string[]) {
     const session = await this.current(world, actor);
     const context = this.store.context((await this.world(world)).id);

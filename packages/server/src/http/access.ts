@@ -1009,10 +1009,12 @@ export class WorldAccess {
     const judging = screen
       ? undefined
       : await this.botPlay.judging(id, viewerId);
+    const needs = await stage("needs", () => this.botPlay.needs(id, viewerId));
     const result = {
       viewerId,
       ...status,
       ...(judging ? { judging } : {}),
+      ...(needs.length ? { needs } : {}),
       dailySp: await stage("dailySp", () =>
         this.botPlay.dailySp(
           id,

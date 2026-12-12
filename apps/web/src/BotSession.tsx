@@ -23,6 +23,7 @@ import {
   Belongings,
   itemText,
   inventoryItemText,
+  Needs,
   PlayLayout,
   PlayLog,
   PlayLogRows,
@@ -88,6 +89,7 @@ const View = z.object({
     .default([]),
   turnStartedAt: z.string().optional(),
   screen: PlayScreen,
+  needs: Needs,
   dailySp: z
     .object({
       remaining: z.number(),
@@ -671,6 +673,7 @@ export function BotSession({
         <PlayerPanel
           world={id}
           player={player}
+          needs={view.needs}
           screen={view.screen}
           bundlePlay={{
             canTake: mine && !busy && !archive,

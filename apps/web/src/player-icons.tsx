@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   PLAYER_ICON_MAX_BYTES,
@@ -42,11 +42,15 @@ export function CharacterBadge({
   name,
   icon,
   count,
-}: Pick<Character, "name" | "icon" | "count">) {
+  children,
+}: Pick<Character, "name" | "icon" | "count"> & { children?: ReactNode }) {
   return (
     <span className="player-character">
       <CharacterAvatar name={name} icon={icon} />
-      <span>{characterName({ name, count })}</span>
+      <span>
+        {characterName({ name, count })}
+        {children}
+      </span>
     </span>
   );
 }
