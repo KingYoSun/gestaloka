@@ -29765,6 +29765,7 @@ test("持ち物は本人検索で個数つきで読め、ダイスが成功し�
     expect(candidates(messages)).toBeUndefined();
     return answer(id, {
       ...sure,
+      performed: "矢を二本組み込んで的を作った。",
       requiredMaterials: [{ id: arrows, count: 2 }],
       ops: [
         { op: "end", id: stone },
@@ -29812,6 +29813,18 @@ test("持ち物は本人検索で個数つきで読め、ダイスが成功し�
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-creation-dice");
     expect(candidates(messages)).toBeUndefined();
+    expect(JSON.parse(String(messages[1]!.content)).nodes).toContainEqual(
+      expect.objectContaining({
+        sharedReferences: expect.arrayContaining([
+          expect.objectContaining({
+            id: arrows,
+            match: "sameId",
+            countBefore: 5,
+            countAfter: 3,
+          }),
+        ]),
+      }),
+    );
     return answer(id, { ...sure, requiredMaterials: [{ id: arrows }] });
   });
   expect((await recount(8)).outcome).toMatchObject({ success: true });
