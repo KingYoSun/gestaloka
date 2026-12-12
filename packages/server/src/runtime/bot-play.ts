@@ -1804,6 +1804,10 @@ function quoteDraw(input: DrawInput, table?: DrawTable) {
     table ? { sp: drawSpCost(table), versionId: table.versionId } : { sp: 1 },
   );
 }
+// 本人の判定中にも、確定済みの情報だけを返す照会。
+const isInquiry = (input: Input) =>
+  input.command === "applications" ||
+  (input.command === "search" && input.query.kind === "self");
 function rejectAdjudication() {
   return reject(
     "REQUEST_IN_PROGRESS",
@@ -12578,6 +12582,8 @@ export class BotPlay {
     actor: string,
     db: Db = this.pool,
     request?: string,
+    // 真なら、request がすでに記帳した分も除き、確定済みの残量を返す。
+    confirmed = false,
   ) {
     const { sp_limit: limit, reset } = (
       await db.query<{ sp_limit: number; reset: number }>(
@@ -12593,13 +12599,13 @@ export class BotPlay {
     ).toISOString();
     const { rows } = await db.query<{ used: number }>(
       `SELECT
-      (SELECT coalesce(sum(sp_amount),0) FROM bot_request WHERE world_id=$1 AND actor_id=$2 AND sp_reset=$3)
+      (SELECT coalesce(sum(sp_amount),0) FROM bot_request WHERE world_id=$1 AND actor_id=$2 AND sp_reset=$3 AND NOT ($5 AND id=$4))
       + (SELECT coalesce(sum(greatest(a.sp_amount-coalesce(r.sp_amount,0),0)),0)
          FROM bot_adjudication a
          LEFT JOIN bot_request r ON r.id=a.request_id AND r.actor_id=a.actor_id AND r.sp_reset=a.sp_reset
          WHERE a.world_id=$1 AND a.actor_id=$2 AND a.sp_reset=$3 AND a.request_id IS DISTINCT FROM $4 AND a.expires_at>clock_timestamp())
       - (SELECT coalesce(sum(amount),0) FROM daily_sp_grant WHERE world_id=$1 AND actor_id=$2 AND sp_reset=$3) AS used`,
-      [world, actor, resetsAt, request ?? null],
+      [world, actor, resetsAt, request ?? null, confirmed],
     );
     const { used } = rows[0]!;
     return { remaining: Math.max(0, limit - used), limit, resetsAt };
@@ -22157,6 +22163,21 @@ ${input.text}`
     );
     return rows[0];
   }
+  // 本人の操作が判定中なら、照会に添える表示を返す。結果を保存した後の片付けの間は、確定済みとして扱う。
+  async judging(world: string, actor: string, db: Db = this.pool) {
+    const { rows } = await db.query<{ requestId: string }>(
+      `SELECT a.request_id AS "requestId" FROM bot_adjudication a JOIN bot_request r ON r.id=a.request_id
+       WHERE a.world_id=$1 AND a.actor_id=$2 AND a.expires_at>clock_timestamp() AND r.result IS NULL`,
+      [world, actor],
+    );
+    return (
+      rows[0] && {
+        ...rows[0],
+        message:
+          "本人の操作を判定中です。ここに示すのは確定済みの情報で、判定中の操作による消費・獲得・申請の結果は含みません",
+      }
+    );
+  }
   // 申請の対象に立つ予約と、申請者本人を対象にした予約から、回数の残る行動の要件を、それぞれ期日の近い順に予約3件分まで引く。
   // 誰の申請でも結び付け、どれを進めるかはGMが決める（ADR-190）。要件ごとに1つの候補にする（#1264）。thing は、対象が物か場所であること。
   async #advanceCandidates(
@@ -23269,8 +23290,10 @@ ${input.text}`
     npcJudgmentTiming.getStore()?.("checkRequestAndAssignment");
     for (;;) {
       if (active) {
-        if (active.request_id !== input.requestId || drawCommand)
+        if (active.request_id !== input.requestId || drawCommand) {
+          if (!choice && isInquiry(input)) return execute();
           rejectAdjudication();
+        }
         // 再送は判定を組み立て直さず、処理中の要求の確定を待つ。
         await delay(100);
       } else {
@@ -23722,7 +23745,10 @@ ${input.text}`
         reject("ACTOR_REQUIRED", "本人が操作できる人物を指定してください");
       // 検索の読み取りは世界のロックの前に済ませ、ロックは手番と結果の記録の間だけ持つ。
       // 読み取りが断られたか、途中で世界が変わったときは、ロックの中で読み直す。
-      const searched =
+      const inquiry = !choice && isInquiry(input);
+      const judged =
+        inquiry && (await this.#activeAdjudication(db, world, actor));
+      let searched =
         input.command === "search" && input.query.kind !== "belongings"
           ? await this.#search(world, actor, input.query, [], db).catch(
               () => undefined,
@@ -23747,8 +23773,33 @@ ${input.text}`
         return this.#replay(world, actor, input, saved.result);
       }
       await this.#requireLivingActor(this.store.context(w.id), actor);
+      if (inquiry) {
+        const judging = await this.judging(world, actor, db);
+        // 判定中の照会は、手番・在席・期限に触れず、結果も保存しない。同じ要求の再送は読み直す。
+        if (judging) {
+          const read =
+            input.command === "applications"
+              ? await this.#listApplications(
+                  db,
+                  world,
+                  this.store.context(w.id),
+                  actor,
+                )
+              : {
+                  ...(
+                    searched ??
+                    (await this.#search(world, actor, { kind: "self" }, [], db))
+                  ).visible,
+                  ...(await this.#arriving(db, world, actor)),
+                };
+          await settle("COMMIT");
+          return { ...read, judging };
+        }
+        // 先に読んだ後で判定が確定していれば、確定後の内容を読み直す。
+        if (judged) searched = undefined;
+      }
       const active = await this.#activeAdjudication(db, world, actor);
-      if (active?.owner !== adjudicationOwner) {
+      if (!inquiry && active?.owner !== adjudicationOwner) {
         if (active) rejectAdjudication();
         reject(
           "REQUEST_IN_PROGRESS",

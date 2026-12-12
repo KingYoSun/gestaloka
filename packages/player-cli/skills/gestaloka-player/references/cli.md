@@ -100,7 +100,7 @@ gestaloka vehicle <board|leave|request-control|travel> --target <乗り物ID> [-
 
 ## status
 
-現在の手番と未読履歴を照会。dailySpで操作中のプレイヤーのSP残量と次の回復時刻を確認できる。--sceneに本人のプレイ履歴のIDを指定すると、その履歴を読める。--after 0は先頭から。--view waitは復帰待ちの残り時間、--view joinsは同席者と合流記録。wait・joinsでは--sceneを指定できない。--view・--after・--sceneでの照会は既読位置を進めない。--view cachedは通常のstatusで保存した本人の履歴を、サーバーに接続せず20件ずつ返す。--sceneを省くと最後に照会したシーンを読む。previousは--beforeへ、nextは--afterへ渡す。現在の手番や受領判断は通常のstatusで確認する。
+現在の手番と未読履歴を照会。dailySpで操作中のプレイヤーのSP残量と次の回復時刻を確認できる。本人の操作が判定中ならjudgingが付き、dailySpは判定中の操作の消費を含まない確定済みの残量になる。--sceneに本人のプレイ履歴のIDを指定すると、その履歴を読める。--after 0は先頭から。--view waitは復帰待ちの残り時間、--view joinsは同席者と合流記録。wait・joinsでは--sceneを指定できない。--view・--after・--sceneでの照会は既読位置を進めない。--view cachedは通常のstatusで保存した本人の履歴を、サーバーに接続せず20件ずつ返す。--sceneを省くと最後に照会したシーンを読む。previousは--beforeへ、nextは--afterへ渡す。現在の手番や受領判断は通常のstatusで確認する。
 
 ```text
 gestaloka status [--scene <ID>] [--after <カーソル>] [--view <wait|joins|cached>] [--before <カーソル>]
@@ -212,7 +212,7 @@ gestaloka start
 
 ## search
 
-本人に読める既知の情報を検索する。selfだけは手番外やセッションの外でも読め、手番の回数を使わない。手番外のselfではrecentSpeechは返らない。subjectには対象IDを指定し、historyには必要に応じて相手を指定。historyは新しい順に12件をitemsに返し、続きがあればnextを--beforeに渡すと、それより古い観測を読める。手持ちの品をsubjectで調べると、material.descriptionに説明が出る。品の文面を読めるのは、その品を今持っている本人と、品が置かれた場所（保管先と乗り物を除く）にいる人。読めない品をsubjectで調べると、名前と存在に加えて、読めない理由がmaterial.descriptionUnavailableに出る。他の人に文面を読ませるには、品をmoveで渡すかその場に置く（受け取った人や、その場にいる人がsubjectで読める）か、memo --text <本文> --participants <人物ID,…> で共有する（参加者はsearch --kind memosで読める）。登録した保管先と今いる場所（乗車中は乗り物の現在地）をsubjectで調べると、material.descriptionのstatesに、その場所に付いている状態が出る。道の記述と終わった状態は出ない。descriptionのstatesの各文には、付いた時刻が添えられる。元の品から引き継いだ説明はinheritedに入る。description.nextがあれば、同じsubjectと対象IDに--afterで渡すと、手番を使わず続きだけ読める。selfのbelongingsに本人の持ち物・保管先の中身・技能が出る。attachで本人に身に付けている品にはitemsでattached: trueが付く。乗車中はrideに乗り物と現在地が出る。自分の同行NPCをsubjectで調べると、離れていても、そのNPCのstatesとbelongings（持ち物・保管先の中身・技能・使用枠）がselfと同じ形で出る。NPCが閲覧範囲を絞った記録も出る。surroundingsのsubjects[].heldには同じ場所の相手が手にしている物が出る。routesには現在地からの経路が出る。environmentには、今いる地域の名前（series）と、地勢と今の天候・明るさ（text）が出る。天候と明るさは時間とともに切り替わり、行動の判定でGMが資料にする。環境が決められていない地域では出ない。乗車中は乗り物の現在地から調べる。vehiclesとpassengersに続きがあれば、それぞれのnextを--vehicle-afterまたは--passenger-afterに渡す。
+本人に読める既知の情報を検索する。selfだけは手番外やセッションの外でも読め、手番の回数を使わない。selfは本人の操作が判定中でも読め、judgingが付いた応答は確定済みの情報だけを示す。手番外のselfではrecentSpeechは返らない。subjectには対象IDを指定し、historyには必要に応じて相手を指定。historyは新しい順に12件をitemsに返し、続きがあればnextを--beforeに渡すと、それより古い観測を読める。手持ちの品をsubjectで調べると、material.descriptionに説明が出る。品の文面を読めるのは、その品を今持っている本人と、品が置かれた場所（保管先と乗り物を除く）にいる人。読めない品をsubjectで調べると、名前と存在に加えて、読めない理由がmaterial.descriptionUnavailableに出る。他の人に文面を読ませるには、品をmoveで渡すかその場に置く（受け取った人や、その場にいる人がsubjectで読める）か、memo --text <本文> --participants <人物ID,…> で共有する（参加者はsearch --kind memosで読める）。登録した保管先と今いる場所（乗車中は乗り物の現在地）をsubjectで調べると、material.descriptionのstatesに、その場所に付いている状態が出る。道の記述と終わった状態は出ない。descriptionのstatesの各文には、付いた時刻が添えられる。元の品から引き継いだ説明はinheritedに入る。description.nextがあれば、同じsubjectと対象IDに--afterで渡すと、手番を使わず続きだけ読める。selfのbelongingsに本人の持ち物・保管先の中身・技能が出る。attachで本人に身に付けている品にはitemsでattached: trueが付く。乗車中はrideに乗り物と現在地が出る。自分の同行NPCをsubjectで調べると、離れていても、そのNPCのstatesとbelongings（持ち物・保管先の中身・技能・使用枠）がselfと同じ形で出る。NPCが閲覧範囲を絞った記録も出る。surroundingsのsubjects[].heldには同じ場所の相手が手にしている物が出る。routesには現在地からの経路が出る。environmentには、今いる地域の名前（series）と、地勢と今の天候・明るさ（text）が出る。天候と明るさは時間とともに切り替わり、行動の判定でGMが資料にする。環境が決められていない地域では出ない。乗車中は乗り物の現在地から調べる。vehiclesとpassengersに続きがあれば、それぞれのnextを--vehicle-afterまたは--passenger-afterに渡す。
 
 ```text
 gestaloka search --kind <surroundings|self|history|subject|memos> [--target <ID>] [--after <説明の続き>] [--before <ID>] [--vehicle-after <ID>] [--passenger-after <ID>] [--view compact]
@@ -288,7 +288,7 @@ gestaloka receive --application <申請ID> (--accept | --reject)
 
 ## applications
 
-本人が出した・受け取った未決の申請と、公開中の交換条件を読む。手番と通常枠を使わない。
+本人が出した・受け取った未決の申請と、公開中の交換条件を読む。手番と通常枠を使わない。本人の操作が判定中でも読め、judgingが付いた応答は確定済みの情報だけを示す。
 
 ```text
 gestaloka applications
@@ -448,7 +448,7 @@ gestaloka request-result --request <要求ID>
 
 ## recover
 
-本人の保存済み要求を同じIDで再送。省略時は最後の要求。
+本人の保存済み要求を同じIDで再送。省略時は最後の要求（search --kind self と applications を除く）。
 
 ```text
 gestaloka recover [--request <要求ID>]
