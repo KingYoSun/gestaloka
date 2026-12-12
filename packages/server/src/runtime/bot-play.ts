@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import {
   placeSupply,
   groundingPrompt,
+  strictReviewPrompt,
   workMaterialPrompt,
   decidePrompt,
   individualsPrompt,
@@ -129,7 +130,8 @@ import {
   WorldConflict,
   UnresolvedCondition,
   FixedPlaceMovement,
-  isSpUseProhibition,
+  isProtectedStatus,
+  isStrictReview,
   WorldContext,
   type Dependency,
   type ItemReservations,
@@ -1053,7 +1055,10 @@ type Decided = {
   seeking?: { dependencies: Dependency[]; results: SeekResult[] };
 };
 // 「決める」段階が、どの申請のために出目を振っているか。
-const decidingRequest = new AsyncLocalStorage<string>();
+const decidingRequest = new AsyncLocalStorage<{
+  id: string;
+  strict?: boolean;
+}>();
 const npcJudgmentTiming = new AsyncLocalStorage<(stage: string) => void>();
 const rankedSubmission = new AsyncLocalStorage<{
   graphId?: string;
@@ -6600,7 +6605,7 @@ export class BotPlay {
             } as InstantChoice;
           else {
             if (!committed) await this.#clearDecision(this.pool, request);
-            choice = await decidingRequest.run(request, () =>
+            choice = await decidingRequest.run({ id: request }, () =>
               this.#chooseInstantAction(session, request, w.id, w.at),
             );
             const { plan, ...rest } = choice;
@@ -12360,6 +12365,7 @@ export class BotPlay {
     const active = relations.filter(
       (edge) =>
         edge.role === "content" &&
+        (!isStrictReview(edge) || viewer === target) &&
         edge.text !== respawned &&
         !edge.text?.startsWith("satisfied:") &&
         !isRespawnHome(edge) &&
@@ -12651,6 +12657,7 @@ export class BotPlay {
         : {}),
     };
     const basis = createHash("sha256")
+      .update(decidingRequest.getStore()?.strict ? strictReviewPrompt : "")
       .update(canonical(material))
       .digest("hex");
     const { rows: recent } = await this.pool.query<{ outcome: DrawJudgement }>(
@@ -14612,7 +14619,12 @@ ${input.text}`
         }
         const claim = factClaim[i];
         const model = this.construction.agent.model;
-        if (allowApply[i] && claim && model.decision) {
+        if (
+          allowApply[i] &&
+          claim &&
+          model.decision &&
+          !decidingRequest.getStore()?.strict
+        ) {
           const person = packet.find((row) => row.node.id === actor);
           if (person && "belongings" in person) {
             const state = {
@@ -15569,6 +15581,20 @@ ${input.text}`
     validate: (raw: string) => unknown,
     npc?: NpcScope,
   ) {
+    // 状態本文は指示にしない。本人の申請に対するGMの審査だけに固定の指示を加える。
+    if (
+      decidingRequest.getStore()?.strict &&
+      !npc &&
+      role !== "world-npc-profile" &&
+      role !== "world-instant-npc" &&
+      role !== "world-server-npc"
+    ) {
+      messages = messages.map((m) =>
+        m.role === "system"
+          ? { ...m, content: m.content + "\n" + strictReviewPrompt }
+          : m,
+      );
+    }
     // 手番の途中で同席者や履歴が変わると、同じ手番の再試行でも入力が変わる。
     // 入力ごとに別の呼び出しとして扱い、同じ入力の再送だけを同じ呼び出しにする。
     const send = () =>
@@ -15602,16 +15628,17 @@ ${input.text}`
   }
   async #review(id: string, review: Review, facts: Record<string, unknown>) {
     const model = this.construction.agent.model;
-    const answers = model.decision
-      ? await model
-          .decide(
-            derivedId(`${id}:${review.key}:${canonical(facts)}`),
-            review.decision,
-            facts,
-            { preserves: review.question },
-          )
-          .catch(() => undefined)
-      : undefined;
+    const answers =
+      model.decision && !decidingRequest.getStore()?.strict
+        ? await model
+            .decide(
+              derivedId(`${id}:${review.key}:${canonical(facts)}`),
+              review.decision,
+              facts,
+              { preserves: review.question },
+            )
+            .catch(() => undefined)
+        : undefined;
     if ((answers?.preserves ?? 0) >= review.threshold)
       return { success: true, reason: review.approved };
     const parse = (raw: string) =>
@@ -16114,6 +16141,7 @@ ${input.text}`
               .filter(
                 (e) =>
                   e.role === "content" &&
+                  !isStrictReview(e) &&
                   e.text !== respawned &&
                   !isRespawnHome(e),
               )
@@ -20358,7 +20386,7 @@ ${input.text}`
       e.role === "content" &&
       e.text !== "location" &&
       !isRespawnHome(e) &&
-      !isSpUseProhibition(e);
+      !isProtectedStatus(e);
     const endedOnCreation = new Set<string>();
     for (const id of fatal) {
       for (const e of await context.relations(id, "status", "out", at))
@@ -21484,7 +21512,7 @@ ${input.text}`
         id,
         setting,
         factors?.length ? JSON.stringify(factors) : null,
-        decidingRequest.getStore() ?? null,
+        decidingRequest.getStore()?.id ?? null,
       ],
     );
     const row = (
@@ -23287,8 +23315,13 @@ ${input.text}`
           context: revived(decided.plan.dependencies),
         };
     } else {
+      const strict =
+        !!adjudicationOwner &&
+        (await this.store
+          .context(w.id)
+          .strictReviewUntil(actor, this.now().getTime())) !== undefined;
       preparedPlan = await decidingRequest
-        .run(input.requestId, () =>
+        .run({ id: input.requestId, strict }, () =>
           ExecutionBudget.run(
             this.pool,
             input.requestId,
