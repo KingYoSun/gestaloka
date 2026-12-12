@@ -70,6 +70,8 @@ export type OpScope = {
   skills?: readonly string[];
   // 状態を付けてよい存在。
   subjects?: readonly string[];
+  // 中身がまだ無く、観察で1度だけ中身を書いてよい物（ADR-196）。
+  contents?: string;
   // 記述を原文の抜き出しに限る対象。
   excerpt?: { target: string; source: string };
   // 所在を変えてよい存在と、行き先の候補（IDと呼称）。
@@ -255,6 +257,9 @@ export function scopeOps(
       }
     } else if (scope.explore?.place === op.target) {
       if (once("description"))
+        result.push({ op: "describe", target: op.target, text: op.text });
+    } else if (scope.contents === op.target) {
+      if (once("contents"))
         result.push({ op: "describe", target: op.target, text: op.text });
     } else if (scope.subjects?.includes(op.target)) {
       const source =
