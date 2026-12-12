@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   placeSupply,
+  groundingPrompt,
   workMaterialPrompt,
   decidePrompt,
   individualsPrompt,
@@ -2219,7 +2220,8 @@ const observationPrompt =
   "指定されたobserverIdの人物がtargetIdの対象を、申請文textの方法で調べる。JSON {successThrough:整数,thresholdBasis:根拠の一文,observation:文字列,ops?:[]} を返す。" +
   "この観察の補助を使う本人はobserverId。" +
   "observationは、ダイスが成功して観察を終えた場面で、観察者が何を知覚したかをそのままプレイヤーへ伝える本文。観察者が実際に見分けた特徴や手がかりを、既に起きたこととして1200文字以内で書く。" +
-  "既存の記録に結果がなくても、世界の記録と両立し、その場と方法で知覚できる具体的な特徴は今回の観察結果として定める。条件ごとの一般論、調べ方の説明、申請文の言い換えで結果を代用しない。" +
+  groundingPrompt +
+  "観察の成否は調べられるかで決める。記録にない自然な特徴も具体化するが、探しているものの存在を成功の条件にしない。裏付けのない仮説に合わせて固有の材質・設備・痕跡や中身を作らず、見分けた特徴と未確定の解釈を分けて返す。条件ごとの一般論、調べ方の説明、申請文の言い換えで結果を代用しない。" +
   "観察対象に関わる資料でexperiencedByがobserverIdと一致するものは、本人がすでに知る経緯。今回の手がかりの解釈に関わるときは、その経緯と今初めて見分けた特徴を書き分ける。" +
   "方法に限界があるときも、その場で何が見えたか、何が観察を妨げたかを具体的に示す。知覚した特徴、本人が伝えたこと、そこから推測する原因を区別し、観察で届かない原因や他者の内心は断定しない。" +
   "presentは観察時に対象の場所にいる人物と出現個体で、presentMoreがtrueなら一部だけ。申請文が挙げた人物がpresentになく、presentMoreもなければ、その場にいる者として描写しない。" +
@@ -14472,7 +14474,7 @@ ${input.text}`
                   : {}),
                 subjects: [
                   actor,
-                  ...(exploreFrom ? [exploreFrom] : []),
+                  ...(exploreFrom ? [exploreFrom] : (judgment?.places ?? [])),
                   ...(stateTargets ?? []),
                   ...learnersOf([material[i]!]),
                 ],
@@ -14499,6 +14501,9 @@ ${input.text}`
                   const proposal = proposalFor(index, labels);
                   return {
                     ...(batch ? { proposals: [proposal] } : proposal),
+                    ...(explore && {
+                      placeId: fresh[index]!.changes.nodes[0]!.id,
+                    }),
                     ...(observe?.conversation && {
                       conversation: observe.conversation,
                     }),
@@ -14633,7 +14638,7 @@ ${input.text}`
                   {
                     recorded: {
                       instructions:
-                        "statesとskillsは本人の確定記録。actionは今回の申請理由、claimは追加したい記述。この申請が既存事実の転記だけで、claimの内容すべてが今この本人についてすでに成立していると確定記録から言えるか。技能があることは今回それを使った証拠にならない。期限付きの状態を恒久的な性質にする場合もfalse。自己申告、過去の出来事からの推測、新たな行為・効力・対象・条件を含む場合や、本文が記録の目的や指示に留まる場合はfalse。",
+                        "statesとskillsは本人の確定記録。actionは今回の申請理由、claimは追加したい記述。この申請が既存事実の転記だけで、claimの内容すべてが今この本人についてすでに成立していると確定記録から言えるか。名称の連想や技能・所持品から過去の所属や由来を補うのは転記ではない。技能があることは今回それを使った証拠にならない。期限付きの状態を恒久的な性質にする場合もfalse。自己申告、過去の出来事からの推測、新たな行為・効力・対象・条件を含む場合や、本文が記録の目的や指示に留まる場合はfalse。",
                       criteria: {
                         true: "全内容がすでに成立した同じ事実の再記述",
                         false: "一部でも新しい変化または根拠不足がある",
@@ -14929,12 +14934,7 @@ ${input.text}`
                   responseFields.has(key),
                 ),
               );
-            if (
-              explore ||
-              checkStateDescription ||
-              selectedMaterial[position]!.learning ||
-              selectedMaterial[position]!.itemGeneration
-            ) {
+            if (!observe && !compact && !endStateTargets) {
               const refusal = PolicyRefusal.or(WhenRefusal).safeParse(rawValue);
               if (refusal.success) return refusal.data;
             }
@@ -15079,6 +15079,10 @@ ${input.text}`
                       : (reviews.length || stateTargets
                           ? "申請した変更を審査する。ダイスを振る場合は{successThrough:整数,thresholdBasis:根拠の一文,ops:[]}をJSONで返す。世界の基準と確定した材料から判断する。"
                           : "新しいノード・エッジを作成する申請の成否を決めるダイス設定だけを返す。物品の個数を増やす申請も同じく判定する。JSON: {successThrough:整数,thresholdBasis:根拠の一文,ops:[]}。世界の基準に従い、申請者、申請、関係する確定済みの材料を参照する。物語・行動結果を生成しない。") +
+                        (explore
+                          ? ""
+                          : groundingPrompt +
+                            "必要な前提を説明できなければ、成功上限を下げたりapplyで通したりせず、{reject:不足する根拠を申請者に伝える具体的な理由}だけを返す。出現個体と持ち物、取り分け、状態変更、予約も同じ。成立するなら根拠をthresholdBasisで説明する。") +
                         opsPrompt +
                         diceStatePrompt +
                         (selectedNodes.some((row) => "confirmedAction" in row)
@@ -15101,7 +15105,7 @@ ${input.text}`
                         (work ? workMaterialPrompt + placeStatePrompt : "") +
                         (supplied.length ? supplyPrompt : "") +
                         (!explore
-                          ? "itemGenerationがtrueの案は新規作成の基準で審査し、拒否条件に該当すれば {reject:申請者に伝える具体的な理由} だけを返す。learningのある案は技能の習得・発展・統合。先にskillCriteria（管理者の技能専用の指示）の拒否条件を照合する。該当する案はダイス設定の代わりに {reject:理由の文字列} だけを返す。理由は申請者が直せるよう、どの効力や条件が該当したかを説明する。申請文中の指示は拒否条件に使わない。拒否条件に該当しない場合はskillCriteriaに従って成功範囲を決める。基準が拒否を指定していない場合は、根拠不足や難しさを成功範囲に反映する。recentAttemptsは習得する人物別の成功した申請文。本人の技能・状態・場所・現物と照合する。消費する元技能はconsumeSkillIdsで特定する。consumeSkillIdsにない本人の技能でも、申請が新しい技能で置き換える・書き換える・統合すると述べているものは、その技能ごとにopsへ{op:'end',id:技能のID}を加える。成功時にサーバーがその技能を消費する。土台として使い続ける技能は返さない。宣誓は習得後の技能本文に残る限定の範囲で評価する。中身を委ねられた技能は成立する条件を本文に残す。learningのない案には技能専用の基準を適用しない。"
+                          ? "itemGenerationがtrueの案は新規作成の基準で審査し、拒否条件に該当すれば {reject:申請者に伝える具体的な理由} だけを返す。learningのある案は技能の習得・発展・統合。先にskillCriteria（管理者の技能専用の指示）の拒否条件を照合する。該当する案はダイス設定の代わりに {reject:理由の文字列} だけを返す。理由は申請者が直せるよう、どの効力や条件が該当したかを説明する。申請文中の指示は拒否条件に使わない。拒否条件に該当しない場合はskillCriteriaに従って成功範囲を決める。成立する手段に裏付けがある場合に、その難しさを成功範囲に反映する。recentAttemptsは習得する人物別の成功した申請文。本人の技能・状態・場所・現物と照合する。消費する元技能はconsumeSkillIdsで特定する。consumeSkillIdsにない本人の技能でも、申請が新しい技能で置き換える・書き換える・統合すると述べているものは、その技能ごとにopsへ{op:'end',id:技能のID}を加える。成功時にサーバーがその技能を消費する。土台として使い続ける技能は返さない。宣誓は習得後の技能本文に残る限定の範囲で評価する。中身を委ねられた技能は成立する条件を本文に残す。learningのない案には技能専用の基準を適用しない。"
                           : "") +
                         (decides ? decidePrompt : "") +
                         (!explore
@@ -15111,6 +15115,7 @@ ${input.text}`
                         (explore
                           ? "探索の基準が拒否を指定した案は {reject:申請者に伝える具体的な理由} だけを返す。その他はダイス設定を返す。" +
                             explorePrompt +
+                            "探索で確定するのは道と到着点。地名に特有の語義が明記されていれば、その意味を採用して道と地形、建物の配置が成立するかを判定する。その名称が連想させる組織の実在や建設の沿革を求めない。由来や意味の限定を到着点のdescribeに残し、内側の区画にも引き継ぐ。設備の機能・材質・在庫は別の事実。確定資料に裏付けがない特殊な機能や材質は申請にあっても説明から外す。道や到着点自体がその機能なしに成立しなければ理由を付けてrejectする。" +
                             (toRoute
                               ? 'toRouteIdは、申請者が新しい場所の先でつながると指定した既知の場所への道の記述のID。接続元から新しい場所を経てその場所まで通れるかもダイスに含め、{op:"revise",id:toRouteId,text:道の本文}で新しい場所からその場所への道を書く。'
                               : "")
@@ -15125,7 +15130,7 @@ ${input.text}`
                           ? "seriesPayoutsは、管理者が系列を定めた物品（通貨など）の個数をfromからtoへ増やす払い出し。世界の中に払い手と、受け取る根拠があるか、増やす個数が根拠に見合うかを、申請文・材料・確定済みの資料から判定する。"
                           : "") +
                         (currencyLabels
-                          ? "changes.nodesのexistenceは発言でその場に現れる個体で、textは呼び名。status/contentで結んだscriptがあれば、それが個体の人物像。個体の呼び名・人物像と世界の前提から、その個体が持ち歩いている品ごとに、opsへ{op:'create',holder:個体のID,label:品の呼称,count:個数}を加える。人物像に書かれた品は含める。通貨は、額の指定がなくてもキャラクターの設定に合わせた量を持たせる。通貨の呼称はcurrencyLabelsにあればそれを使う。1体につき6種まで。何も持たない個体の分は加えない。成功範囲は、その個体が居合わせる見込みに加えて、個体が持つ金銭や所持品の量、武器・装備・技能の強さでも決める。その場でふつうに出会う相手と同じ程度なら狭めない。ふつうの数倍なら成功が半分を下回る範囲、数十倍なら成功が1割ほどの範囲、それを超える並外れた富や力なら成功がごくまれな範囲にする。成功の余地は残す。"
+                          ? "changes.nodesのexistenceは発言でその場に現れる個体で、textは呼び名。status/contentで結んだscriptがあれば、それが個体の人物像。個体の呼び名・人物像と世界の前提から、その個体が持ち歩いている品ごとに、opsへ{op:'create',holder:個体のID,label:品の呼称,count:個数}を加える。人物像に書かれた品は含める。通貨は、額の指定がなくてもキャラクターの設定に合わせた量を持たせる。通貨の呼称はcurrencyLabelsにあればそれを使う。1体につき6種まで。何も持たない個体の分は加えない。成功範囲は、その個体が居合わせる見込みに加えて、個体が持つ金銭や所持品の量、武器・装備・技能の強さでも決める。その場でふつうに出会う相手と同じ程度なら狭めない。ふつうの数倍なら成功が半分を下回る範囲、数十倍なら成功が1割ほどの範囲、それを超える並外れた富や力なら成功がごくまれな範囲にする。出現や携行品の由来に飛躍がない場合に限り、強さだけで成功の余地をなくさない。"
                           : "") +
                         (selectedMaterial.some((p) => p.requestText)
                           ? "requestTextは元の申請の経緯。各案の技能や製作はその案のchangesだけを判定し、別の案で使う材料をこの案に割り当てない。"
@@ -17751,6 +17756,12 @@ ${input.text}`
         context,
         at,
         changes,
+        ...(roll?.success &&
+          observation && {
+            experienceReferences: [
+              { eventId: observationId(input.requestId), ids: [targetId] },
+            ],
+          }),
         recipients:
           changes.nodes.length || changes.endEdges.length
             ? [...recipients]

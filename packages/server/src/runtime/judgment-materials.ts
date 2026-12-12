@@ -1051,9 +1051,11 @@ export async function selectJudgmentMaterials({
         ranks,
       );
       extra.set(i, list);
-      if (!requests[i]!.practiceWorld) return list;
+      const practice = requests[i]!.practiceWorld;
+      if (!practice && !minimumPriority) return list;
       const experienced = list.filter(
-        ({ candidate }) => record(candidate.evidence).experiencedBy,
+        ({ candidate, linked }) =>
+          (practice || linked) && record(candidate.evidence).experiencedBy,
       );
       return [...new Set([...experienced.slice(0, firstExperiences), ...list])];
     });
