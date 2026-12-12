@@ -19,6 +19,7 @@ const operations = [
   "npcs.guidelines.read",
   "npcs.guidelines.put",
   "reports.list",
+  "reports.evidence",
   "reports.put",
   "npcs.promotions",
   "npcs.decidePromotion",
@@ -65,8 +66,18 @@ export function recordIndex(operation, args, data) {
   return data;
 }
 
-export function registerOperations(api, cfg, call) {
+export function registerOperations(
+  api,
+  cfg,
+  call,
+  readEvidence = checkRecords,
+) {
   registerAssessment(api, cfg, call);
+  // A read in another conversation or a previous run cannot justify closing a report.
+  const inspected = new Map();
+  api.on("agent_end", (_event, ctx) => {
+    inspected.delete(ctx.sessionKey);
+  });
   // Only the operator UI and the separately authenticated monitoring hook can start the operations agent.
   // Neither game decisions nor the two resident agents receive these tools.
   function tool(name, description, parameters, fn) {
@@ -116,7 +127,7 @@ export function registerOperations(api, cfg, call) {
     );
   tool(
     "gestaloka_operations",
-    "運営担当の2世界で管理MCPの操作を行う。事実・根拠・版を照合し、記録した同じ変更の再送には同じrequestIdを使う。",
+    "運営担当の2世界で管理操作を行う。reports.evidence は報告IDから本人の記録・用件の実行結果を照合する読取専用操作。schemaOnlyで引数を確認できる。同じ変更の再送には同じrequestIdを使う。",
     object(
       {
         worldId: str,
@@ -136,7 +147,55 @@ export function registerOperations(api, cfg, call) {
         !operations.includes(p.operation)
       )
         throw Error("対象外の運営操作");
+      if (p.operation === "reports.evidence") {
+        if (!cfg.recordCheck) throw Error("報告の原記録照合が無効です");
+        if (p.schemaOnly)
+          return object(
+            {
+              reportId: str,
+              before: {
+                type: "string",
+                description: "続きの取得に使うnextBefore",
+              },
+              recordId: {
+                type: "string",
+                description: "本人に届いた会話1件の詳細",
+              },
+              taskId: {
+                type: "string",
+                description:
+                  "本人が相手のNPC用件ID。直近の手順と受領を照合する",
+              },
+            },
+            ["reportId"],
+          );
+        const { reportId, before, recordId, taskId } = p.args;
+        if (!reportId) throw Error("報告IDが必要です");
+        const evidence = await readEvidence(cfg, {
+          worldId: p.worldId,
+          reportId,
+          before,
+          recordId,
+          taskId,
+        });
+        if (ctx.sessionKey) {
+          const reports = inspected.get(ctx.sessionKey) ?? new Set();
+          reports.add(JSON.stringify([ctx.runId, p.worldId, reportId]));
+          inspected.set(ctx.sessionKey, reports);
+        }
+        return evidence;
+      }
       if (p.schemaOnly) return call(p.operation, {}, true);
+      if (
+        cfg.recordCheck &&
+        p.operation === "reports.put" &&
+        !inspected
+          .get(ctx.sessionKey)
+          ?.has(JSON.stringify([ctx.runId, p.worldId, p.args.reportId]))
+      )
+        throw Error(
+          "この報告の reports.evidence を読み、必要な原記録・手順と照合してから決定してください。",
+        );
       if (
         /\.(put|edit|send|decidePromotion)$/.test(p.operation) &&
         !p.requestId

@@ -242,18 +242,47 @@ def decision_sources(label, term, statements):
         db.close()
 
 
-def check(p):
-    cfg = json.loads((ROOT / "monitor/openclaw.json").read_text())
-    world, actor, case = (
-        str(UUID(str(p[k]))) for k in ("worldId", "actorId", "caseId")
-    )
-    if world != cfg["worldId"] or actor not in cfg["actors"].values():
-        raise ValueError("対象外の世界・担当人物")
-    memo, place, proposed, receipt = (
-        str(UUID(str(p[k]))) if p.get(k) else ""
-        for k in ("memoId", "placeId", "proposedRecipientId", "receiptId")
-    )
-    raw = run(
+REPORT_QUERY = """
+WITH report AS (
+ SELECT * FROM player_report WHERE world_id=:'world'::uuid AND id=:'report'::uuid
+), visible AS (
+ SELECT DISTINCT b.chat_id
+ FROM report r JOIN bot_record b ON b.actor_id=r.actor_id
+ JOIN bot_scene s ON s.id=b.scene_id AND s.world_id=r.world_id
+ WHERE b.chat_id < :'before'::bigint AND (:'record'='' OR b.chat_id=nullif(:'record','')::bigint)
+ ORDER BY b.chat_id DESC LIMIT 11
+), history AS (
+ SELECT c.id,c.recorded_at,c.session_id,c.payload FROM visible v JOIN bot_chat c ON c.id=v.chat_id
+), task AS (
+ SELECT t.* FROM report r JOIN npc_task t ON t.world_id=r.world_id AND t.counterpart_id=r.actor_id
+ WHERE t.id=nullif(:'task','')::uuid
+)
+SELECT jsonb_build_object('worldId',r.world_id,'reportId',r.id,'actorId',r.actor_id,
+ 'createdAt',r.created_at,'report',r.text,'issueNumber',r.issue_number,'decisionId',r.decision_id,
+ 'nextBefore',CASE WHEN (SELECT count(*) FROM history)>10 THEN (SELECT id::text FROM history ORDER BY id DESC OFFSET 9 LIMIT 1) END,
+ 'records',(SELECT jsonb_agg(jsonb_build_object('recordId',h.id::text,'at',h.recorded_at,'sessionId',h.session_id,
+    'entries',(SELECT jsonb_agg(jsonb_build_object('number',n,'actorId',entry->>'actorId',
+       'input',CASE WHEN :'record'='' THEN left(entry->>'input',130) ELSE entry->>'input' END,
+       'command',req.command,'commitId',entry#>>'{result,commitId}','state',entry#>>'{result,state}',
+       'success',entry#>'{result,outcome,success}','observation',entry->'result' ? 'observation',
+       'stateChanges',entry->'result' ? 'stateChanges','items',entry->'result' ? 'items') ORDER BY n)
+      FROM jsonb_array_elements(h.payload->'entries') WITH ORDINALITY v(entry,n)
+      LEFT JOIN bot_request req ON req.world_id=r.world_id AND req.actor_id::text=entry->>'actorId'
+        AND req.id=nullif(entry#>>'{result,commitId}','')::uuid)) ORDER BY h.id DESC)
+   FROM (SELECT * FROM history ORDER BY id DESC LIMIT 10) h),
+ 'task',(SELECT jsonb_build_object('taskId',t.id,'npcId',t.actor_id,'purpose',t.purpose,'state',t.state,'wait',t.wait,
+    'steps',(SELECT jsonb_agg(jsonb_build_object('at',x.at,'requestId',x.id,'command',x.outcome->>'command',
+     'succeeded',x.outcome->'succeeded','stateAtStep',x.outcome->>'state','currentReceipt',a.result->>'state',
+     'observation',x.result ? 'observation','note',left(x.outcome->>'note',220)) ORDER BY x.at DESC,x.id DESC)
+     FROM (SELECT * FROM npc_task_step WHERE task_id=t.id AND world_id=t.world_id AND actor_id=t.actor_id
+           ORDER BY at DESC,id DESC LIMIT 10) x LEFT JOIN play_application a ON a.id=x.id AND a.world_id=t.world_id AND a.sender=t.actor_id))
+    FROM task t))
+FROM report r
+"""
+
+
+def read_records(query, **variables):
+    return run(
         [
             "docker",
             "exec",
@@ -265,20 +294,62 @@ def check(p):
             "-c",
             'exec psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"',
             "psql",
-            "-v",
-            "world=" + world,
-            "-v",
-            "actor=" + actor,
-            "-v",
-            "case=" + case,
-            "-v",
-            "memo=" + memo,
-            "-v",
-            "receipt=" + receipt,
-            "-v",
-            "place=" + place,
+            *[arg for k, v in variables.items() for arg in ("-v", k + "=" + v)],
         ],
+        query,
+    )
+
+
+def report_evidence(p, cfg):
+    world = str(UUID(p["worldId"]))
+    if world not in cfg["worldIds"]:
+        raise ValueError("対象外の世界")
+    before = str(p.get("before", "9223372036854775807"))
+    record = str(p.get("recordId", ""))
+    if not before.isdecimal() or (record and not record.isdecimal()):
+        raise ValueError("記録番号が不正です")
+    raw = read_records(
+        REPORT_QUERY,
+        world=world,
+        report=str(UUID(p["reportId"])),
+        before=before,
+        record=record,
+        task=str(UUID(p["taskId"])) if p.get("taskId") else "",
+    )
+    if not raw:
+        raise ValueError("対象世界の報告を確認できません")
+    result = json.loads(raw)
+    if p.get("taskId") and not result["task"]:
+        raise ValueError("この世界・報告者に対応する用件を確認できません")
+    if record and not result["records"]:
+        raise ValueError("報告者の記録を確認できません")
+    result["limits"] = (
+        "入力は本人や同席者の記述。成功だけで受付・精算を確定しない。記録の続きはnextBefore、用件の手順は直近10件。受領と帳面の照合は別に確認する。"
+    )
+    return result
+
+
+def check(p):
+    cfg = json.loads((ROOT / "monitor/openclaw.json").read_text())
+    if "reportId" in p:
+        return report_evidence(p, cfg)
+    world, actor, case = (
+        str(UUID(str(p[k]))) for k in ("worldId", "actorId", "caseId")
+    )
+    if world != cfg["worldId"] or actor not in cfg["actors"].values():
+        raise ValueError("対象外の世界・担当人物")
+    memo, place, proposed, receipt = (
+        str(UUID(str(p[k]))) if p.get(k) else ""
+        for k in ("memoId", "placeId", "proposedRecipientId", "receiptId")
+    )
+    raw = read_records(
         QUERY,
+        world=world,
+        actor=actor,
+        case=case,
+        memo=memo,
+        receipt=receipt,
+        place=place,
     )
     if not raw:
         raise ValueError("本人の現行案件が見つからない")

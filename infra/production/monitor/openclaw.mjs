@@ -103,8 +103,14 @@ function gatewayCall(cfg, method, params) {
 }
 export async function dispatchOperations(cfg, body, call = gatewayCall) {
   let data = JSON.stringify(body);
-  let assess;
   const key = body.caseKey ?? hash(data);
+  if (body.kind === "reports")
+    data = JSON.stringify({
+      ...body,
+      instruction:
+        "報告ごとに世界・報告ID・本人・受付時刻を固定する。gestaloka_operations の reports.evidence で本人の原記録、taskId指定で担当者の実行手順を調べ、世界の確定記録と突き合わせる。省略分や過去の決定は reports.list で読む。照合が未了なら reports.put で閉じず、調べた範囲と残る確認先を記す。送付禁止・下書き限定の指示を守る。",
+    });
+  let assess;
   if (body.kind === "npc-review") {
     const { worldId, actorId, id, version, taskId, stepId } = body.details;
     assess = async (finalize = false) => {
