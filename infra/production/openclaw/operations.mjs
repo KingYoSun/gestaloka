@@ -238,14 +238,16 @@ export function registerOperations(
     "createIssue",
     "commentIssue",
     "projectItems",
+    "readProjectItem",
     "projectFields",
     "addDraft",
+    "updateDraft",
     "addIssue",
     "setProjectField",
   ];
   tool(
     "gestaloka_github",
-    "指定されたリポジトリと非公開Projectだけを扱う。公開文は匿名化する。書き込みの前に既存記録を照合し、caseKeyに元の報告・用件と版を指定する。",
+    "指定されたリポジトリと非公開Projectだけを扱う。公開文は匿名化する。書き込みの前に既存記録を照合し、caseKeyに元の報告・用件と版を指定する。下書きの編集はreadProjectItemで読んだrevisionをexpectedRevisionに指定してupdateDraft。変更するtitle・bodyだけを全文で渡す。追記時は元の本文を残す。",
     object(
       {
         action: { type: "string", enum: actions },
@@ -259,7 +261,11 @@ export function registerOperations(
         title: str,
         body: str,
         after: str,
-        itemId: str,
+        itemId: {
+          ...str,
+          description: "ProjectのリンクのitemIdの数字列、または項目のノードID",
+        },
+        expectedRevision: str,
         fieldId: str,
         optionId: str,
       },
@@ -273,6 +279,7 @@ export function registerOperations(
         "createIssue",
         "commentIssue",
         "addDraft",
+        "updateDraft",
         "addIssue",
         "setProjectField",
       ].includes(p.action);
@@ -472,20 +479,67 @@ export function registerOperations(
           { p: info.id, i: v.node_id },
         );
       }
-      if (p.action === "setProjectField") {
+      let itemId = p.itemId;
+      if (/^[0-9]+$/.test(itemId))
+        itemId = (
+          await request(
+            `/users/${encodeURIComponent(owner)}/projectsV2/${project}/items/${itemId}`,
+          )
+        ).node_id;
+      async function readItem() {
         const item = (
           await graph(
-            "query($id:ID!){node(id:$id){... on ProjectV2Item{project{id}}}}",
-            { id: p.itemId },
+            "query($id:ID!){node(id:$id){... on ProjectV2Item{id type project{id public} content{... on DraftIssue{id title body updatedAt}}}}}",
+            { id: itemId },
           )
         ).node;
-        if (item?.project?.id !== info.id) throw Error("別のProjectの項目です");
+        if (item?.project?.id !== info.id || item.project.public)
+          throw Error("別のProjectの項目です");
+        return item;
+      }
+      const item = await readItem();
+      if (p.action === "setProjectField") {
         return graph(
           "mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}",
-          { p: info.id, i: p.itemId, f: p.fieldId, o: p.optionId },
+          { p: info.id, i: item.id, f: p.fieldId, o: p.optionId },
         );
       }
-      throw Error("未対応の操作");
+      if (item.type !== "DRAFT_ISSUE" || !item.content?.id)
+        throw Error("非公開Projectの下書きだけが対象です");
+      const draft = item.content;
+      const revision = createHash("sha256")
+        .update(JSON.stringify(draft))
+        .digest("hex");
+      if (p.action === "readProjectItem")
+        return {
+          itemId: item.id,
+          revision,
+          title: draft.title,
+          body: draft.body,
+        };
+      if (p.action !== "updateDraft") throw Error("未対応の操作");
+      if (
+        (!p.title && !p.body) ||
+        [p.title, p.body].some((v) => v !== undefined && !v.trim())
+      )
+        throw Error("変更する件名または本文を指定してください");
+      const matches = (v) =>
+        v?.id === draft.id &&
+        v.title === (p.title ?? draft.title) &&
+        v.body === (p.body ?? draft.body);
+      if (!matches(draft)) {
+        if (revision !== p.expectedRevision)
+          throw Error(
+            "下書きの版を確認し、readProjectItemで読み直してください",
+          );
+        await graph(
+          "mutation($input:UpdateProjectV2DraftIssueInput!){updateProjectV2DraftIssue(input:$input){draftIssue{id}}}",
+          { input: { draftIssueId: draft.id, title: p.title, body: p.body } },
+        );
+        if (!matches((await readItem()).content))
+          throw Error("下書きの読戻しが一致しません");
+      }
+      return { itemId: item.id, verified: true };
     },
   );
 }
