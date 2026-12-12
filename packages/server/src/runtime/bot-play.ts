@@ -9761,11 +9761,13 @@ export class BotPlay {
       for (const premise of reason ? [] : row.premises) {
         const edge = await context.edge(premise);
         if (!edge || (edge.period.until ?? Infinity) <= w.at) {
-          if (!receipt) ended.push(premise);
+          // 多段の予約の前提は前の段の成果なので、申請者が読める文で示す。
+          const node = row.stages && edge && (await context.node(edge.target));
+          if (!receipt)
+            ended.push(node ? `「${node.text}」` : `関係 ${premise} `);
         } else if (!row.changes?.endEdges.includes(premise)) live.push(edge);
       }
-      if (ended.length)
-        reason = `前提の関係 ${ended.join("、")} が終わっていた`;
+      if (ended.length) reason = `前提の${ended.join("、")}が終わっていた`;
       // 次の段は、この段の成立と同じ処理の中で予約する。成立の条件は、同じ確定でグラフへ置く。
       const stage = reason ? undefined : row.stages?.[0];
       const nextId = derivedId(id + ":next");
@@ -19622,7 +19624,8 @@ ${input.text}`
       );
       changes.edges = changes.edges.filter((edge) => !replaced.includes(edge));
       // 対象の予約を進めると判定された行動は、対象に新しい状態を残さず、行為の経験だけを残す（ADR-185）。
-      if (advanceChoice(input.advances, dice.setting)?.thing) {
+      const advancing = advanceChoice(input.advances, dice.setting);
+      if (advancing?.thing) {
         const own = changes.edges.filter(
           (edge) => edge.stateOrigin?.requestId === input.requestId,
         );
@@ -19634,6 +19637,20 @@ ${input.text}`
       // ダイスを振らずに確定した応答は、操作だけを持つ。
       const judged = dice.setting ?? dice;
       const given = judged.ops?.length;
+      // 多段の予約を進めた行動では、GMが書き直しとして終えた前の段の成果を残す。申請者が指定した状態と、使い切った状態は終える（ADR-190）。
+      if (advancing && judged.ops) {
+        const { rows } = await this.pool.query<{ premises: string[] }>(
+          "SELECT premises FROM bot_reservation WHERE id=$1 AND stages IS NOT NULL",
+          [advancing.reservationId],
+        );
+        judged.ops = judged.ops.filter(
+          (op) =>
+            op.op !== "end" ||
+            op.when ||
+            selfStatus?.requestedEnds.includes(op.id) ||
+            !rows[0]?.premises.includes(op.id),
+        );
+      }
       // 手当てで終える状態の期限。手当て後に残る状態は、その残りの半分までにする（ADR-147）。
       const treatedId = input.treatmentTargetId && changes.endEdges[0]!;
       const treatedUntil = treatedId
