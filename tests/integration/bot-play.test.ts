@@ -19122,20 +19122,28 @@ test("発言で現れた売り手と会話で合意した交換は、買い手�
   expect(
     await f.store.context(f.graph).node(receiving!.senderId),
   ).toBeUndefined();
-  // 売り手はノードを持たないので、取引の経験は買い手に残る。
+  // 売り手を呼んだ発言と、受領で確定した取引は、買い手の別々の経験になる。
   const context = f.store.context(f.graph);
   const found = await context.relevantExperiences(
     buyer!,
     Number.MAX_SAFE_INTEGER,
     "乾かした梨",
   );
-  expect([
+  const events = [
     ...(await context.nodes(found.map((row) => row.id))).values(),
-  ]).toEqual([
-    expect.objectContaining({
-      text: expect.stringContaining("「乾かした梨×1」を渡した。"),
-    }),
-  ]);
+  ];
+  expect(events).toHaveLength(2);
+  expect(events).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        text: "売り手さん、乾かした梨を木札2枚で買います。",
+        appearances: [expect.objectContaining({ id: receiving!.senderId })],
+      }),
+      expect.objectContaining({
+        text: expect.stringContaining("「乾かした梨×1」を渡した。"),
+      }),
+    ]),
+  );
 });
 test("出現個体の発生用ノードへ結んだ取引は同席中だけ受領でき、代価を除いて品物を一度だけ作る", async () => {
   const f = await fixture(),
