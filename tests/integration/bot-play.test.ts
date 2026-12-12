@@ -39718,6 +39718,133 @@ test("メモと一緒に記帳した再開の時刻・完了・取り消しを�
   ).toMatchObject({ state: "waiting", wait: { kind: "receipt" } });
 });
 
+test("1260 注文主から申し込んだ交換で品が渡ると、最も古い同じ品の注文だけが受領と代価つきで完了する", async () => {
+  const f = await serverNpcScene();
+  const db = isolated.databases.postgres;
+  const goods = randomUUID(),
+    coins = randomUUID(),
+    seriesId = randomUUID(),
+    setup = randomUUID();
+  const context = f.store.context(f.graph);
+  await f.store.commit(await f.store.claim(f.graph, setup), context, {
+    commitId: setup,
+    at: 0,
+    changes: {
+      nodes: [
+        { id: goods, kind: "existence", text: "丸パン" },
+        { id: coins, kind: "existence", text: "銅貨", count: 10, seriesId },
+      ],
+      edges: [
+        [f.npc, goods],
+        [f.peer, coins],
+      ].map(([source, target]) => ({
+        id: randomUUID(),
+        kind: "has",
+        source: source!,
+        target: target!,
+        period: { from: 0 },
+      })),
+      revisions: [],
+      endEdges: [],
+    },
+    management: {
+      editorId: f.admin.id,
+      reason: "交換用の所持品を用意",
+      requestHash: "c".repeat(64),
+    },
+  });
+  // 先に引き受けた順に、個数の足りない注文、違う品の注文、同じ品の注文を二つ置く。
+  const [bulk, other, first, second] = await Promise.all(
+    [
+      { label: "丸パン", count: 2 },
+      { label: "黒パン" },
+      { label: "丸パン" },
+      { label: "丸パン" },
+    ].map(async (item, index) => {
+      const id = randomUUID();
+      await db.query(
+        `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,counterpart_id,proof,order_record,wait,next_at)
+         VALUES($1,$2,$3,'work','waiting',$4,'注文主が現物を受領する',$5,$6,$7,$8,$9)`,
+        [
+          id,
+          f.world,
+          f.npc,
+          `${item.label}を用意する`,
+          f.peer,
+          { kind: "item", toId: f.peer, ...item },
+          {
+            acceptedAt: `2026-01-0${index + 1}T00:00:00.000Z`,
+            request: {
+              ref: `1.${index + 1}`,
+              customerId: f.peer,
+              text: "パンをください",
+            },
+          },
+          { kind: "time", at: "2099-01-01T00:00:00.000Z", scheduled: true },
+          "2099-01-01T00:00:00.000Z",
+        ],
+      );
+      return id;
+    }),
+  );
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { operation: "pass_turn", args: {} }),
+  );
+  await access.botPlay.tickNpcs(f.world);
+  const requestId = randomUUID();
+  await f.send(0, {
+    command: "apply",
+    requestId,
+    expectedSp: 0,
+    dependencies: [],
+    action: {
+      type: "direct",
+      text: "丸パンを銅貨で買いたい",
+      operations: [
+        {
+          type: "move",
+          item: goods,
+          from: f.npc,
+          to: f.peer,
+          basis: "丸パンを買う",
+        },
+      ],
+      payment: {
+        seriesId,
+        label: "銅貨",
+        from: f.peer,
+        to: f.npc,
+        count: 3,
+        basis: "丸パンの代金",
+      },
+    },
+  });
+  f.calls.mockImplementation(async (id) =>
+    answer(id, { command: "receive", accept: true }),
+  );
+  await access.botPlay.tickNpcs(f.world);
+  expect((await context.holding(goods))?.source).toBe(f.peer);
+  const orders = new Map(
+    (
+      await db.query<{ id: string; state: string; receipt: unknown }>(
+        "SELECT id,state,order_record->'receipt' AS receipt FROM npc_task WHERE world_id=$1 AND actor_id=$2",
+        [f.world, f.npc],
+      )
+    ).rows.map(({ id, ...row }) => [id, row]),
+  );
+  expect(orders.get(first!)).toMatchObject({
+    state: "completed",
+    receipt: {
+      requestId,
+      outcome: "accepted",
+      itemId: goods,
+      paid: { label: "銅貨", count: 3 },
+    },
+  });
+  for (const open of [bulk, other, second])
+    expect(orders.get(open!)).toEqual({ state: "waiting", receipt: null });
+});
+
 test("1241/1250 担当NPCは名前で指した人物を相手と報告先にして子の用件を作り、その用件の手番でその人物に伝える", async () => {
   const f = await serverNpcScene(false, 3);
   const db = isolated.databases.postgres;
