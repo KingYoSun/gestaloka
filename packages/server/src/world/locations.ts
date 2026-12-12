@@ -93,6 +93,35 @@ export async function directPlaces(
   return ids.size === 1 && id ? [id] : [];
 }
 
+/**
+ * 新しい場所が、外へ抜ける場所（出口）が1つだけの行き止まりの中で、出口から4か所目以降になるか（#1248）。
+ * nextToは新しい場所から道1本で着く場所。新しい場所から4歩の場所が1つだけか、その先（6歩）へ続くものが1つだけなら、
+ * 外へはそこからしか抜けられない。出口から3か所までの枝は6歩に届かないので、脇に枝があっても変わらない。
+ * 場所が多すぎて調べきれないときは断らない。
+ */
+export async function beyondExit(
+  context: Pick<WorldContext, "routeSteps">,
+  nextTo: string[],
+) {
+  const seen = new Set(nextTo);
+  // 今の歩数の場所と、その途中で通った4歩の場所。
+  let reached = new Map(nextTo.map((id) => [id, new Set<string>()]));
+  for (let steps = 2; steps <= 6; steps++) {
+    const found = await context.routeSteps([...reached.keys()], [...seen]);
+    if (!found?.length) return false;
+    const next = new Map<string, Set<string>>();
+    for (const [from, to] of found) {
+      const via = next.get(to) ?? new Set();
+      for (const id of steps === 4 ? [to] : reached.get(from)!) via.add(id);
+      next.set(to, via);
+      seen.add(to);
+    }
+    if (steps === 4 && next.size === 1) return true;
+    reached = next;
+  }
+  return new Set([...reached.values()].flatMap((via) => [...via])).size === 1;
+}
+
 export function addRoute(
   changes: Change,
   requestId: string,

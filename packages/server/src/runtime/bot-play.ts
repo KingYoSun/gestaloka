@@ -175,6 +175,7 @@ import {
 } from "../world/inventory-bundles.js";
 import {
   addRoute,
+  beyondExit,
   directPlaces,
   linkRoute,
   locationRecords,
@@ -18199,23 +18200,6 @@ ${input.text}`
           "EXPLORE_NAME_TAKEN",
           `「${input.label}」という名前の場所は既にあります（ID: ${existing}）。その場所を調べるか、別の名前で申請してください`,
         );
-      // 行き止まりへ続く一本道は3か所まで。新しい場所から、道が2本だけの場所を分かれ道までさかのぼって数える（#1248）。
-      let length = 1,
-        previous: string | undefined,
-        current: string | undefined = input.toId ? undefined : input.fromId;
-      while (current && length < 4) {
-        const others = (await context.routeNeighbors(current)).filter(
-          (n) => n.id !== previous,
-        );
-        if (others.length >= 2) break;
-        length++;
-        [previous, current] = [current, others[0]?.id];
-      }
-      if (length >= 4)
-        reject(
-          "EXPLORE_BRANCH_LIMIT",
-          "接続元から行き止まりまでの一本道は3か所までです。新しい場所の先でつながる既存の場所をtoIdに指定するか、分かれ道から探索してください",
-        );
       const destination = input.toId
         ? await context.node(input.toId)
         : undefined;
@@ -18228,6 +18212,16 @@ ${input.text}`
         reject(
           "EXPLORE_DESTINATION_REQUIRED",
           "toIdには、道でつながっている既存の場所を、接続元とは別に指定してください",
+        );
+      if (
+        await beyondExit(context, [
+          input.fromId,
+          ...(input.toId ? [input.toId] : []),
+        ])
+      )
+        reject(
+          "EXPLORE_BRANCH_LIMIT",
+          "外へ抜ける場所が1つだけの行き止まりでは、その場所から3か所先までしか探索できません。もっと手前から探索するか、新しい場所の先でつながる、行き止まりの外の場所をtoIdに指定してください",
         );
       // 場所と、接続元との行き来を示す記述を作る。どちらの場所を調べても相手の名前とIDを読める。
       const place = {

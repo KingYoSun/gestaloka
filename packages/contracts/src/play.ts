@@ -1130,7 +1130,7 @@ export const PlayCommand = z.discriminatedUnion("command", [
         .uuid()
         .optional()
         .describe(
-          "新しい場所の先で道がつながる既存の場所。指定すると新しい場所は行き止まりにならない",
+          "新しい場所の先で道がつながる既存の場所。行き止まりの奥から先へ進むときは、行き止まりの外の場所を指定する",
         ),
       dependencies,
     })
