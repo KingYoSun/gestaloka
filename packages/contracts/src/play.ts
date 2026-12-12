@@ -1393,13 +1393,7 @@ export function playQuote(
         chargeWhen:
           expectedSp === 0
             ? "never"
-            : input.action.type === "rename" ||
-                input.action.type === "increase-count" ||
-                (input.action.type === "generate" &&
-                  "plans" in input.action &&
-                  input.action.plans
-                    .flatMap(planOperations)
-                    .some((op) => op.type === "learn" || op.type === "create"))
+            : input.action.type === "rename"
               ? "review-saved"
               : "new-roll",
         ...(input.action.type === "state" && stateDuration(input.action)),
@@ -1420,7 +1414,7 @@ export function playQuote(
         return { expectedSp: 1, chargeWhen: "review-saved" };
       break;
     case "explore":
-      return { expectedSp: 1, chargeWhen: "review-saved" };
+      return { expectedSp: 1, chargeWhen: "new-roll" };
     case "say":
       if (input.instantNpcs.length)
         return { expectedSp: 1, chargeWhen: "new-roll" };

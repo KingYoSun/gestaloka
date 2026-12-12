@@ -1059,16 +1059,6 @@ export class LlmClient {
         let content = response.content;
         if ((validate || diceAssembly) && response.finishReason === "stop") {
           try {
-            // SPの免除はサーバーの引用照合でのみ決める。
-            if (isDiceRole(role) && parsed && typeof parsed === "object") {
-              const settings =
-                "settings" in parsed && Array.isArray(parsed.settings)
-                  ? parsed.settings
-                  : [];
-              for (const row of [parsed, ...settings])
-                if (row && typeof row === "object" && "originMismatch" in row)
-                  throw new SyntaxError("originMismatchはサーバー専用です");
-            }
             if (diceAssembly) {
               const assembled = assembleDiceResult(
                 parsed,
