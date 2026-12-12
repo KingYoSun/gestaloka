@@ -446,13 +446,20 @@ export async function prepareDiceAdjudication(
     system = system.replace(explorePrompt, () => exploreInstructions(f));
   } else if (!opposition && !explore) {
     fixed.forEach((f, i) => {
-      if (yes(scores["material" + i])) f.requiredMaterials = [];
       if (yes(scores["detail" + i])) hints[i]!.contentsDecided = true;
       if (yes(scores["individual" + i])) f.individuals = [];
       if (yes(scores["observe" + i])) hints[i]!.observationResultMissing = true;
       const retained = referenced[i]!.filter((_, j) =>
         yes(scores["retain" + i + "x" + j]),
       ).map((item) => item.id);
+      // 申請に挙がる現物のうち、残ると判断しない物が一つでもあれば、減る材料は主GMが決める。
+      if (
+        yes(scores["material" + i]) &&
+        [...referenced[i]!, ...(proposals[i]!.declaredMaterials ?? [])].every(
+          (item) => retained.includes(item.id),
+        )
+      )
+        f.requiredMaterials = [];
       if (retained.length) hints[i]!.retainedItems = retained;
     });
     for (const [key, prompt] of [
