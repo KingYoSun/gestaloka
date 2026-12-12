@@ -31308,6 +31308,136 @@ test("人物の多段の予約は、成果を段ごとに混ぜ、行動・品�
   expect(await pendings()).toBeUndefined();
 });
 
+test("多段の予約を進めた練習が前の段の成果を書き直しても予約は続き、成果が別の申請で終われば理由を知らせて取りやめる（#1265、ADR-190）", async () => {
+  const centred = "粘土の中心を出す手応えを掴んでいる。";
+  const skill = "ろくろで湯のみを挽ける";
+  const drill = { label: "ろくろの稽古", by: "action" };
+  for (const lost of [false, true]) {
+    const f = await fixture(1);
+    const actor = f.actors[0]!;
+    const context = () => f.store.context(f.graph);
+    const apply = (action: Record<string, unknown>) =>
+      f.send(0, {
+        command: "apply",
+        requestId: randomUUID(),
+        expectedSp: 1,
+        dependencies: [],
+        action,
+      });
+    f.calls.mockImplementationOnce(async (id) =>
+      answer(id, {
+        ...sure,
+        stages: [
+          {
+            outcome: { kind: "state", text: centred },
+            needs: [{ ...drill, count: 1 }],
+          },
+          {
+            outcome: { kind: "skill", text: skill },
+            needs: [{ ...drill, count: 2 }],
+            waitMinutes: 30,
+          },
+        ],
+      }),
+    );
+    await apply({
+      type: "generate",
+      growth: true,
+      plans: [
+        {
+          text: "ろくろを回し始める",
+          operation: {
+            type: "learn",
+            person: actor,
+            text: skill,
+            basis: "ろくろの稽古",
+          },
+        },
+      ],
+    });
+    const practise = (ops: unknown[] = []) => {
+      f.calls.mockImplementationOnce(async (id) =>
+        answer(id, {
+          ...sure,
+          advances: 1,
+          advancesBasis: "ろくろの稽古そのものです。",
+          ops,
+        }),
+      );
+      return apply({
+        type: "state",
+        targetId: actor,
+        text: "ろくろで粘土を挽く",
+        description: "粘土を挽く稽古をしている。",
+      });
+    };
+    const centredStates = async () => {
+      const ids: string[] = [];
+      for (const edge of await context().relations(
+        actor,
+        "status",
+        "out",
+        Number.MAX_SAFE_INTEGER,
+      ))
+        if (
+          edge.period.until === undefined &&
+          (await context().node(edge.target))!.text === centred
+        )
+          ids.push(edge.id);
+      return ids;
+    };
+    await practise();
+    const [outcome] = await centredStates();
+    // GMが前の段の成果を終えて同じ文の状態を付け直しても、成果の関係は続く。
+    expect(
+      (
+        await practise([
+          { op: "end", id: outcome },
+          {
+            op: "describe",
+            target: actor,
+            text: centred,
+            release: "稽古を終えると終わる。",
+          },
+        ])
+      ).advanced,
+    ).toMatchObject({ counted: true, provided: 1 });
+    expect(await centredStates()).toHaveLength(2);
+    expect(await centredStates()).toContain(outcome);
+    if (lost) {
+      f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+      await apply({
+        type: "state",
+        operation: "end",
+        targetId: actor,
+        text: "長く土に触れず、手応えを忘れる",
+        endStateIds: [outcome],
+      });
+      expect(await centredStates()).not.toContain(outcome);
+    }
+    expect((await practise()).advanced).toMatchObject({
+      counted: true,
+      provided: 2,
+    });
+    await new BotPlay(
+      runtime,
+      () => new Date(Date.now() + 3600000),
+    ).deliverReservations(f.world);
+    expect(
+      (await readBelongings(context(), actor)).skills.map((s) => s.text),
+    ).toEqual(lost ? [] : [skill]);
+    const { rows } = await runtime.pool.query<{ text: string }>(
+      "SELECT text FROM player_notice WHERE world_id=$1 AND actor_id=$2 ORDER BY created_at DESC LIMIT 1",
+      [f.world, actor],
+    );
+    expect(rows[0]!.text).toContain(
+      lost
+        ? `前提の「${centred}」が終わっていたため、「${skill}」は成立しませんでした。`
+        : `「${skill}」が成立しました`,
+    );
+  }
+});
+
 test("人物の予約が複数あるとき、GMが選んだ予約だけが進み、多段の予約は1つの対象に3件までで、立てた本人が取り下げられる（ADR-190）", async () => {
   const f = await fixture(2);
   const actor = f.actors[0]!;
