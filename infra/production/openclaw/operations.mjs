@@ -35,6 +35,12 @@ const str = { type: "string" };
 const integer = { type: "integer", minimum: 1 };
 const evidenceFields = {
   reportId: str,
+  logs: {
+    type: "boolean",
+    description:
+      "trueで本人の要求IDとAPIの判定エラーを照合。既定は報告前1時間、since・untilで変更。通常の記録検索とは別に呼ぶ。",
+  },
+  requestId: { ...str, description: "logsで絞り込む本人の要求ID" },
   account: {
     type: "boolean",
     description:
@@ -83,6 +89,81 @@ export function recordIndex(operation, args, data) {
     };
   }
   return data;
+}
+
+// Resolve declarations and syntactic callers without loading or executing repository code.
+export async function codeScope(
+  path,
+  lines,
+  { symbol, query, line, page = 1 },
+) {
+  const { default: ts } = await import("typescript");
+  const file = ts.createSourceFile(
+    path,
+    lines.join("\n"),
+    ts.ScriptTarget.Latest,
+  );
+  const position = (offset) =>
+    file.getLineAndCharacterOfPosition(offset).line + 1;
+  const scopes = [],
+    calls = [];
+  function visit(node, owner, parent) {
+    if (ts.isFunctionLike(node) && node.body) {
+      const name =
+        node.name?.getText(file) ??
+        (ts.isVariableDeclaration(parent)
+          ? parent.name.getText(file)
+          : undefined);
+      if (name) {
+        owner = name;
+        scopes.push({
+          name,
+          from: position(node.getStart(file)),
+          to: position(node.end),
+        });
+      }
+    }
+    if (ts.isCallExpression(node))
+      calls.push({
+        name: (node.expression.name ?? node.expression).getText(file),
+        caller: owner,
+        line: position(node.getStart(file)),
+      });
+    ts.forEachChild(node, (child) => visit(child, owner, node));
+  }
+  visit(file);
+  const name = symbol?.replace(/^.*\./, "");
+  const targets = name
+    ? scopes.filter((s) => s.name === name || s.name === "#" + name)
+    : scopes;
+  const matches = query
+    ? lines.flatMap((text, i) =>
+        text.includes(query) &&
+        (!name || targets.some((t) => t.from <= i + 1 && i + 1 <= t.to))
+          ? [i + 1]
+          : [],
+      )
+    : targets.map((t) => t.from);
+  const hits = matches.slice((page - 1) * 20, page * 20).map((n) => ({
+    line: n,
+    text: lines[n - 1].trim().slice(0, 200),
+    scope: targets.find((s) => s.from <= n && n <= s.to)?.name,
+  }));
+  const at = line ?? hits[0]?.line;
+  const scope = targets.find((s) => s.from <= at && at <= s.to);
+  const start = at && Math.max(scope?.from ?? 1, at - (query ? 12 : 0));
+  const end = start && Math.min(scope?.to ?? lines.length, start + 79);
+  const callers = calls.filter((c) => c.name === (scope?.name ?? name));
+  return {
+    hits,
+    totalHits: matches.length,
+    scope,
+    callers: callers.slice((page - 1) * 20, page * 20),
+    totalCallers: callers.length,
+    line: start,
+    end,
+    text: start ? lines.slice(start - 1, end).join("\n") : "",
+  };
 }
 
 export function registerOperations(
@@ -146,7 +227,7 @@ export function registerOperations(
     );
   tool(
     "gestaloka_operations",
-    "reports.evidence は args.reportId で本人記録を照合。登録・プレイ許可・ログイン・退会の調査は args.account=true。terms と since・until で過去を検索し、本人の確定変更も読む。recordId・commitId で詳細。各操作の引数はschemaOnlyで確認。同じ変更の再送には同じrequestIdを使う。",
+    "reports.evidence は args.reportId で本人記録を照合。エラーは args.logs=true でサーバーログを別途確認。登録・プレイ許可・ログイン・退会の調査は args.account=true。terms と since・until で過去を検索し、本人の確定変更も読む。recordId・commitId で詳細。各操作の引数はschemaOnlyで確認。同じ変更の再送には同じrequestIdを使う。",
     object(
       {
         worldId: str,
@@ -188,7 +269,7 @@ export function registerOperations(
               .map((k) => [k, p.args[k]]),
           ),
         });
-        if (ctx.sessionKey && p.args.account !== true) {
+        if (ctx.sessionKey && p.args.account !== true && p.args.logs !== true) {
           const reports = inspected.get(ctx.sessionKey) ?? new Set();
           reports.add(JSON.stringify([ctx.runId, p.worldId, reportId]));
           inspected.set(ctx.sessionKey, reports);
@@ -256,6 +337,11 @@ export function registerOperations(
         number: integer,
         page: integer,
         line: integer,
+        symbol: {
+          ...str,
+          description:
+            "readCode は path と関数名 symbol または文字列 query で定義・該当行・同一ファイルの呼び出し元候補を返す。候補はpageで20件ずつ。長い関数はlineで続き。",
+        },
         path: str,
         ref: str,
         title: str,
@@ -352,6 +438,9 @@ export function registerOperations(
         state: v.state,
         body: v.body,
         url: v.html_url,
+        createdAt: v.created_at,
+        closedAt: v.closed_at,
+        stateReason: v.state_reason,
         updatedAt: v.updated_at,
         mergedAt: v.merged_at,
       });
@@ -390,16 +479,37 @@ export function registerOperations(
             : r.items.map(issue),
         };
       }
-      if (p.action === "readIssue" || p.action === "readPull")
-        return issue(
-          await request(
-            path +
-              "/" +
-              (p.action === "readIssue" ? "issues" : "pulls") +
-              "/" +
-              number(),
-          ),
+      if (p.action === "readIssue") {
+        const row = issue(await request(path + "/issues/" + number()));
+        const timeline = (
+          await graph(
+            "query($owner:String!,$repo:String!,$n:Int!,$after:String){repository(owner:$owner,name:$repo){issue(number:$n){timelineItems(first:50,after:$after,itemTypes:[CROSS_REFERENCED_EVENT,CONNECTED_EVENT,CLOSED_EVENT]){pageInfo{hasNextPage endCursor} nodes{...on CrossReferencedEvent{source{...pr}} ...on ConnectedEvent{subject{...pr}} ...on ClosedEvent{closer{...pr}}}}}}} fragment pr on PullRequest{number title state url createdAt closedAt mergedAt repository{nameWithOwner}}",
+            { owner, repo: repository, n: p.number, after: p.after ?? null },
+          )
+        ).repository.issue.timelineItems;
+        const pulls = timeline.nodes
+          .map((v) => v.source ?? v.subject ?? v.closer)
+          .filter(
+            (v) => v?.repository?.nameWithOwner === owner + "/" + repository,
+          );
+        return {
+          ...row,
+          relatedPulls: [...new Map(pulls.map((v) => [v.number, v])).values()],
+          pageInfo: timeline.pageInfo,
+        };
+      }
+      if (p.action === "readPull") {
+        const route = path + "/pulls/" + number();
+        const pr = await request(route);
+        const files = await request(
+          route + "/files?per_page=50&page=" + (p.page ?? 1),
         );
+        return {
+          ...issue(pr),
+          changedFiles: pr.changed_files,
+          files: files.map((v) => ({ path: v.filename, status: v.status })),
+        };
+      }
       if (p.action === "readCode") {
         const component = (p.path ?? "").split("/");
         if (component.some((s) => !s || s === "." || s === ".."))
@@ -421,6 +531,13 @@ export function registerOperations(
             .toString("utf8")
             .split("\n"),
           line = p.line ?? 1;
+        if (p.symbol || p.query)
+          return {
+            path: v.path,
+            sha: v.sha,
+            totalLines: lines.length,
+            ...(await codeScope(v.path, lines, p)),
+          };
         return {
           path: v.path,
           sha: v.sha,
