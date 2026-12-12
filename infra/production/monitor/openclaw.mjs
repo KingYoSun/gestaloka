@@ -233,6 +233,13 @@ export async function dispatchOperations(cfg, body, call = gatewayCall) {
         : "運用AIの処理結果を確認してください。") +
         "\n" +
         body.summary;
+    // chat.inject alone is display-only for native Codex threads.
+    const queued = await call(cfg, "gestaloka.reportContext", {
+      sessionKey: ownerSession,
+      runId: receipt.runId,
+      message,
+    });
+    if (queued.id !== mark) throw Error("運営報告の登録先を確認できません");
     call(cfg, "chat.inject", {
       sessionKey: ownerSession,
       agentId,

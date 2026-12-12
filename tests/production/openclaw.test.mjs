@@ -683,8 +683,40 @@ test("変化通知は再送をまとめ、受付後の終端結果を確認す�
   };
   queueOperations(cfg, event);
   queueOperations(cfg, event);
-  const shown = [];
+  const shown = [],
+    pending = [];
+  let enqueue;
+  plugin.register({
+    pluginConfig: { ...cfg, operationsDirectory: dir },
+    on() {},
+    registerHttpRoute() {},
+    registerTool() {},
+    registerGatewayMethod(name, handler, options) {
+      assert.equal(name, "gestaloka.reportContext");
+      assert.equal(options.scope, "operator.admin");
+      enqueue = handler;
+    },
+    session: {
+      workflow: {
+        async enqueueNextTurnInjection(p) {
+          pending.push(p);
+          return { enqueued: true, id: p.idempotencyKey };
+        },
+      },
+    },
+  });
+  await assert.rejects(
+    enqueue({
+      params: {
+        sessionKey: "agent:other:main",
+        runId: "run",
+        message: "確認済み",
+      },
+    }),
+    /メイン会話/,
+  );
   const gateway = (_cfg, method, p) => {
+    if (method === "gestaloka.reportContext") return enqueue({ params: p });
     if (method === "chat.inject") {
       shown.push(p);
       return {};
@@ -710,4 +742,22 @@ test("変化通知は再送をまとめ、受付後の終端結果を確認す�
   assert.equal(observed[0][1].deliver, false);
   assert.equal(shown.length, 1);
   assert.match(shown[0].message, /確認済み/);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].sessionKey, "agent:main:main");
+  assert.equal(pending[0].idempotencyKey, "GESTALOKA-運営-run");
+  assert.match(pending[0].text, /確認済み/);
+  // A replay of a displayed result must neither re-inject nor enqueue it again.
+  await dispatchOperations(cfg, event, (_cfg, method) => {
+    assert.equal(method, "chat.history");
+    return { messages: [{ role: "assistant", content: shown[0].message }] };
+  });
+  assert.equal(pending.length, 1);
+  await assert.rejects(
+    dispatchOperations(cfg, event, (_cfg, method) => {
+      if (method === "chat.history") return { messages: [] };
+      assert.equal(method, "gestaloka.reportContext");
+      return { id: "" };
+    }),
+    /登録先/,
+  );
 });
