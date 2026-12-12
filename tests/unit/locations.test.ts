@@ -55,8 +55,9 @@ test("終了した最新の所在から、古い有効な所在へ戻らない",
   };
   const context = (latest: number) =>
     ({
-      locations: async () => ({ latest, last: 20, active: [old] }),
-      relations: async () => [],
+      locationsOf: async () =>
+        new Map([["actor", { latest, last: 20, active: [old] }]]),
+      outgoingRelations: async () => new Map([["old", []]]),
       node: async () => ({ text: "入口の外" }),
     }) as unknown as WorldContext;
   expect(await locationRecords(context(10), "actor")).toEqual([]);

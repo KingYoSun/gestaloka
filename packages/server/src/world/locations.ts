@@ -1,6 +1,6 @@
 import type { WorldContext } from "./store.js";
 import { derivedId, type Change } from "./model.js";
-type Context = Pick<WorldContext, "locations" | "node" | "relations">;
+type Context = Pick<WorldContext, "locationsOf" | "outgoingRelations">;
 
 export { LocationOp } from "@gestaloka/contracts";
 
@@ -57,29 +57,67 @@ export function generatedFixedPlaces(
 
 const LATEST = Number.MAX_SAFE_INTEGER;
 
-// 最新の始点を持つ所在記録のうち、終わっていないもの。
-export async function locationRecords(
+// 最新の始点を持つ所在記録のうち、終わっていないもの。人数によらず、まとめて読む。
+async function currentLocations(
   context: Context,
-  actor: string,
+  actors: Iterable<string>,
   at?: number,
 ) {
-  const { latest, active } = await context.locations(actor, at);
-  return Promise.all(
-    active
-      .filter((e) => e.period.from === latest)
-      .map(async (e) => {
-        const about = (
-          await context.relations(e.target, "status", "out", at ?? LATEST)
-        ).filter((a) => a.role === "about");
+  const located = [...(await context.locationsOf(actors, at))].map(
+    ([actor, { latest, active }]) =>
+      [actor, active.filter((e) => e.period.from === latest)] as const,
+  );
+  const relations = await context.outgoingRelations(
+    located.flatMap(([, edges]) => edges.map((e) => e.target)),
+    "status",
+    at ?? LATEST,
+  );
+  return new Map(
+    located.map(([actor, edges]) => [
+      actor,
+      edges.map((edge) => {
+        const about = relations
+          .get(edge.target)!
+          .filter((a) => a.role === "about");
         const direct = about.filter((a) => a.text === "direct-place");
         return {
-          id: e.id,
-          at: e.period.from,
-          text: (await context.node(e.target, at ?? LATEST))!.text,
+          edge,
           aboutIds: about.map((a) => a.target).sort(),
           directPlaceId: direct.length === 1 ? direct[0]!.target : null,
         };
       }),
+    ]),
+  );
+}
+export async function locationRecords(
+  context: Context & Pick<WorldContext, "node">,
+  actor: string,
+  at?: number,
+) {
+  return Promise.all(
+    (await currentLocations(context, [actor], at))
+      .get(actor)!
+      .map(async ({ edge, ...place }) => ({
+        id: edge.id,
+        at: edge.period.from,
+        text: (await context.node(edge.target, at ?? LATEST))!.text,
+        ...place,
+      })),
+  );
+}
+export async function directPlacesOf(
+  context: Context,
+  actors: Iterable<string>,
+  at?: number,
+) {
+  return new Map(
+    [...(await currentLocations(context, actors, at))].map(
+      ([actor, records]) => {
+        const ids = new Set(records.map((r) => r.directPlaceId));
+        const [id] = ids;
+        return [actor, ids.size === 1 && id ? [id] : []];
+      },
+    ),
   );
 }
 export async function directPlaces(
@@ -87,10 +125,7 @@ export async function directPlaces(
   actor: string,
   at?: number,
 ) {
-  const records = await locationRecords(context, actor, at);
-  const ids = new Set(records.map((r) => r.directPlaceId));
-  const [id] = ids;
-  return ids.size === 1 && id ? [id] : [];
+  return (await directPlacesOf(context, [actor], at)).get(actor)!;
 }
 
 /**

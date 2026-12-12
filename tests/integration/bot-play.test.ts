@@ -1740,7 +1740,15 @@ test("検索の読み取りは、世界のロックを待つ前に済ませる",
   const stages = Object.keys(event.stages);
   expect(stages).toContain("belongings");
   expect(stages.indexOf("validate")).toBeLessThan(stages.indexOf("lockWait"));
-  expect(stages.at(-1)).toBe("lockWait");
+  expect(stages.slice(stages.indexOf("lockWait") + 1)).toEqual([
+    "check-request",
+    "resolve-session",
+    "save-turn",
+    "apply-move-effects",
+    "read-result-status",
+    "assemble-response",
+    "persist-response",
+  ]);
 });
 
 test.each([false, true])(
@@ -16044,6 +16052,78 @@ test("技能の一覧は本人が決めた順で、種類ごとにまとめて�
   await expect(
     arrange({ order: [fire], targetId: fire, viewers: "all" }),
   ).rejects.toMatchObject({ code: "VIEWERS_SETTING_REQUIRED" });
+});
+
+// 検索と、操作の後に組み立てる応答が、隠密・所在・乗り物かどうかを読む回数（#1257）。
+test("その場の人物が増えても、隠密と所在の照会を人数ぶん繰り返さない", async () => {
+  const f = await fixture();
+  const client = await isolated.databases.postgres.connect();
+  const connection = Object.getPrototypeOf(client) as {
+    query: (...args: unknown[]) => unknown;
+  };
+  client.release();
+  const graph = Object.getPrototypeOf(f.store.context(f.graph)) as WorldContext;
+  const measure = async () => {
+    const stealth = vi.spyOn(connection, "query"),
+      locations = vi.spyOn(graph, "locationsOf"),
+      marks = vi.spyOn(graph, "markedOf"),
+      sessions = vi.spyOn(f.store.driver, "session");
+    try {
+      await f.send(0, { command: "search", query: { kind: "surroundings" } });
+      const searched = sessions.mock.calls.length;
+      await f.send(0, { command: "applications" });
+      return {
+        // 操作の応答は、その場の人物を説明しないので、グラフの照会全体の回数が変わらない。
+        responded: sessions.mock.calls.length - searched,
+        locations: locations.mock.calls.length,
+        marks: marks.mock.calls.length,
+        stealth: stealth.mock.calls.filter(([query]) =>
+          String(
+            typeof query === "string"
+              ? query
+              : (query as { text?: string } | undefined)?.text,
+          ).includes("FROM bot_stealth"),
+        ).length,
+      };
+    } finally {
+      stealth.mockRestore();
+      locations.mockRestore();
+      marks.mockRestore();
+      sessions.mockRestore();
+    }
+  };
+  const before = await measure();
+  expect(before.stealth).toBeGreaterThan(0);
+  const people = Array.from({ length: 20 }, (_, i) => ({
+    id: randomUUID(),
+    kind: "existence" as const,
+    text: `居合わせた人物${i}`,
+  }));
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    {
+      commitId: randomUUID(),
+      at: 0,
+      changes: { nodes: people, revisions: [], endEdges: [], edges: [] },
+    },
+  );
+  await f.apply(
+    people.map(({ id }) => ({
+      type: "locate",
+      subjectId: id,
+      text: "広場",
+      aboutIds: [f.place],
+    })),
+  );
+  const { material } = (await f.send(0, {
+    command: "search",
+    query: { kind: "surroundings" },
+  })) as { material: { subjects: { id: string }[] } };
+  expect(material.subjects.map(({ id }) => id)).toEqual(
+    expect.arrayContaining(people.map(({ id }) => id)),
+  );
+  expect(await measure()).toEqual(before);
 });
 
 test("周囲の検索は所在地以外の記述が増えてもグラフ照会数を増やさない", async () => {
