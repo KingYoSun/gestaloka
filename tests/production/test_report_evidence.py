@@ -11,6 +11,29 @@ with patch.object(sys, "path", [str(monitor), *sys.path]):
 
 
 class ReportEvidence(unittest.TestCase):
+    def test_log_only_matches_authorized_requests_without_returning_raw_output(self):
+        parse = evidence.__globals__["request_errors"]
+        lines = [
+            '{"event":"judgment-material-result","requestId":"other","outcome":"error"}',
+            '{"event":"judgment-material-result","requestId":"mine","outcome":"error"}',
+            "POST /api/worlds/:id/session ResponseFormatError: [",
+            '  "code": "unrecognized_keys",',
+            '  "keys": [',
+            '    "unknownKey"',
+            "    at async #test (file:///app/packages/server/dist/runtime/test.js:1:1)",
+            "  raw: private",
+        ]
+        events = list(
+            parse(
+                ["2026-01-01T01:00:00Z " + l for l in lines],
+                {"mine": {"command": "update", "receivedAt": "now"}},
+            )
+        )
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["unknownFields"], ["unknownKey"])
+        self.assertEqual(events[0]["frames"], ["async #test"])
+        self.assertNotIn("private", str(events))
+
     def test_account_uses_only_report_keys_and_keeps_them_private(self):
         world = "00000000-0000-4000-8000-000000000001"
         request = {

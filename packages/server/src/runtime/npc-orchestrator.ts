@@ -907,8 +907,33 @@ export class NpcOrchestrator {
         items?: unknown;
         payment?: unknown;
       };
-      for (const row of rows) {
-        if (row.order_record?.[stage]?.requestId !== id) continue;
+      const orders = rows.filter(
+        (row) => row.order_record?.[stage]?.requestId === id,
+      );
+      // 注文に結び付いていない申請で品が渡ったときは、相手・呼称・個数が合う最も古い未完了の注文の受領にする（#1260）。
+      if (kind === "receipt" && result.outcome === "accepted" && !orders.length)
+        for (const item of items) {
+          if (!item.holding?.fromId) continue;
+          orders.push(
+            ...(
+              await db.query<NpcTaskRow>(
+                `UPDATE npc_task SET version=version+1,wait=NULL,next_at=NULL,evidence=$6 WHERE id=(
+                   SELECT id FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND counterpart_id=$3 AND state IN ('ready','waiting')
+                     AND order_record ? 'acceptedAt' AND proof->>'label'=$4 AND coalesce((proof->>'count')::bigint,1)<=$5
+                   ORDER BY order_record->>'acceptedAt',id LIMIT 1 FOR UPDATE) RETURNING *`,
+                [
+                  world,
+                  item.holding.fromId,
+                  item.holding.toId,
+                  item.label,
+                  item.count ?? 1,
+                  { kind, id, ...evidence },
+                ],
+              )
+            ).rows,
+          );
+        }
+      for (const row of orders) {
         const fact = orderResult(
           row,
           stage,
@@ -918,7 +943,7 @@ export class NpcOrchestrator {
           undefined,
           result.payment,
         );
-        if (stage === "production" && row.order_record.production?.method)
+        if (stage === "production" && row.order_record?.production?.method)
           fact.method = row.order_record.production.method;
         const closed = stage === "receipt" && !!fact.itemId;
         await db.query(
@@ -1887,6 +1912,11 @@ export class NpcOrchestrator {
     for (const progress of [change, work.orderProgress]) {
       if (progress?.action !== "progress") continue;
       const selected = await this.#task(db, scope, progress.taskId);
+      // この操作の受領で完了した注文は、記帳で開き直さない。
+      if (selected.state === "completed") {
+        progressed ||= task?.id === selected.id;
+        continue;
+      }
       const separateOrder = progress === work.orderProgress;
       const usesOperationResult = !work.orderProgress || separateOrder;
       if (

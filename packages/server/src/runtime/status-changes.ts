@@ -2,7 +2,7 @@ import type { Change, WorldEdge, WorldNode } from "@gestaloka/contracts";
 import { isPlaceSeriesMembership, isRespawnHome } from "../world/model.js";
 import {
   WorldConflict,
-  isSpUseProhibition,
+  isProtectedStatus,
   type WorldContext,
 } from "../world/store.js";
 import { permanentDeath, respawned } from "./death-policy.js";
@@ -19,7 +19,7 @@ export function editableStatus(edge: WorldEdge, node?: WorldNode) {
     edge.text !== respawned &&
     !isPlaceSeriesMembership(edge) &&
     !isRespawnHome(edge) &&
-    !isSpUseProhibition(edge) &&
+    !isProtectedStatus(edge) &&
     node?.kind === "script" &&
     !node.type &&
     !node.spawn

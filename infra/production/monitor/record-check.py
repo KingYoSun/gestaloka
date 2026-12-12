@@ -481,6 +481,136 @@ def boundary(value, default):
     return at.isoformat()
 
 
+def request_errors(lines, requests):
+    # Only the structured result carries the request ID. An adjacent stack is
+    # supporting evidence, never return raw exceptions, messages or LLM output.
+    for i, line in enumerate(lines):
+        stamp, _, body = line.partition(" ")
+        if not body.startswith("{") or '"judgment-material-result"' not in body:
+            continue
+        event = json.loads(body)
+        row = requests.get(event.get("requestId"))
+        if (
+            row
+            and event.get("event") == "judgment-material-result"
+            and event.get("outcome") == "error"
+        ):
+            error = {
+                "at": stamp,
+                "requestId": event["requestId"],
+                "command": row["command"],
+                "receivedAt": row["receivedAt"],
+            }
+            if i + 1 < len(lines):
+                at, _, body = lines[i + 1].partition(" ")
+                if (
+                    re.fullmatch(
+                        r"POST /api/worlds/:id/session [A-Za-z]+Error:.*", body
+                    )
+                    and 0
+                    <= (
+                        datetime.datetime.fromisoformat(at)
+                        - datetime.datetime.fromisoformat(stamp)
+                    ).total_seconds()
+                    <= 0.05
+                ):
+                    error["adjacentException"] = body.split()[2].rstrip(":")
+                    for frame in lines[i + 2 : i + 23]:
+                        text = frame.partition(" ")[2].strip()
+                        if text.startswith(("raw:", "POST ", "GET ", '{"event"')):
+                            break
+                        if (
+                            re.fullmatch(r'"[a-zA-Z_][a-zA-Z0-9_]{0,60}"', text)
+                            and error.get("validation") == "unrecognized_keys"
+                        ):
+                            error.setdefault("unknownFields", []).append(
+                                text.strip('"')
+                            )
+                        if re.fullmatch(r'"code": "[a-z_]+",?', text):
+                            error["validation"] = text.split('"')[3]
+                        if re.fullmatch(
+                            r"at (?:async )?[#\w.]+ \(file:///app/(?:packages/server|apps/api)/dist/[\w./-]+:\d+:\d+\)",
+                            text,
+                        ):
+                            error.setdefault("frames", []).append(
+                                text.split(" (")[0].removeprefix("at ")
+                            )
+                            if len(error["frames"]) == 3:
+                                break
+            yield error
+
+
+def report_logs(p, world, report):
+    raw = read_records(
+        """
+        SELECT json_build_object('worldId',world_id,'reportId',id,'actorId',actor_id,'createdAt',created_at)
+        FROM player_report WHERE world_id=:'world'::uuid AND id=:'report'::uuid AND actor_id IS NOT NULL
+    """,
+        world=world,
+        report=report,
+    )
+    if not raw:
+        raise ValueError("対象世界の報告者を確認できません")
+    result = json.loads(raw)
+    end = datetime.datetime.fromisoformat(boundary(p.get("until"), result["createdAt"]))
+    start = datetime.datetime.fromisoformat(
+        boundary(p.get("since"), (end - datetime.timedelta(hours=1)).isoformat())
+    )
+    if start >= end:
+        raise ValueError("開始日時を終了日時より前にしてください")
+    if end - start > datetime.timedelta(hours=1):
+        start = end - datetime.timedelta(hours=1)
+        result["nextUntil"] = start.isoformat()
+    result.update(
+        since=start.isoformat(), until=end.isoformat(), errors=[], unavailable=[]
+    )
+    requests = json.loads(
+        read_records(
+            """
+        SELECT coalesce(json_object_agg(b.id,json_build_object('command',b.command,'receivedAt',b.received_at)), '{}')
+        FROM player_report p JOIN bot_request b ON b.world_id=p.world_id
+          AND b.user_id=p.user_id AND b.actor_id=p.actor_id
+        WHERE p.id=:'report'::uuid AND p.world_id=:'world'::uuid
+          AND b.received_at>=:'start'::timestamptz AND b.received_at<:'end'::timestamptz
+          AND (:'rid'='' OR b.id=nullif(:'rid','')::uuid)
+    """,
+            report=report,
+            world=world,
+            start=result["since"],
+            end=result["until"],
+            rid=str(UUID(p["requestId"])) if p.get("requestId") else "",
+        )
+    )
+    result["requestCount"] = len(requests)
+    for slot in ("api", "api-next") if requests else ():
+        proc = subprocess.run(
+            [
+                "docker",
+                "logs",
+                "--timestamps",
+                "--since",
+                result["since"],
+                "--until",
+                result["until"],
+                "gestaloka-local2-" + slot + "-1",
+            ],
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            timeout=7,
+        )
+        if proc.returncode or not proc.stdout:
+            result["unavailable"].append(slot)
+            continue
+        result["errors"].extend(request_errors(proc.stdout.splitlines(), requests))
+    result["limits"] = (
+        "報告者の期間内の要求IDに一致した判定エラーのみ。例外とフレームは直後の参考情報。未記録やログ入替あり。空でも成功とは限らない。nextUntilがあればuntilに指定して続行。"
+    )
+    return result
+
+
 def report_evidence(p, cfg):
     world = str(UUID(p["worldId"]))
     if world not in cfg["worldIds"]:
@@ -488,6 +618,8 @@ def report_evidence(p, cfg):
     report = str(UUID(p["reportId"]))
     if p.get("account") is True:
         return account_evidence(world, report)
+    if p.get("logs") is True:
+        return report_logs(p, world, report)
     before = str(p.get("before", "9223372036854775807"))
     record = str(p.get("recordId", ""))
     if not before.isdecimal() or (record and not record.isdecimal()):
