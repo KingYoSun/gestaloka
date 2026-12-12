@@ -580,12 +580,10 @@ export async function planBelongings(
           const held = (await incoming(op.id)).find((edge) => !edge.role);
           const stack =
             held && (await stackFor(rest, held.source, new Set([op.id])));
-          if (stack)
-            destinations?.set(
-              `${op.id}:leaves`,
-              await grow(stack, rest.count!),
-            );
-          else if (whole) {
+          if (stack) {
+            const mergedId = await grow(stack, rest.count!);
+            destinations?.set(`${op.id}:leaves`, mergedId);
+          } else if (whole) {
             await revise(rest);
             kept = true;
           } else {
