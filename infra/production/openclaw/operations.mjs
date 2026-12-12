@@ -261,6 +261,10 @@ export function registerOperations(
         title: str,
         body: str,
         after: str,
+        activeOnly: {
+          type: "boolean",
+          description: "projectItems で Todo と In Progress だけを照合する",
+        },
         itemId: {
           ...str,
           description: "ProjectのリンクのitemIdの数字列、または項目のノードID",
@@ -434,6 +438,26 @@ export function registerOperations(
           )
         )
           throw Error("公開文から本番識別子を外してください");
+        if (p.action === "createIssue") {
+          const title = p.title.trim().replace(/["\s]+/g, " ");
+          const search = await request(
+            "/search/issues?q=" +
+              encodeURIComponent(
+                `repo:${owner}/${repository} is:issue is:open in:title "${title}"`,
+              ),
+          );
+          if (search.incomplete_results)
+            throw Error("既存Issueの検索が未完了です。再照合してください");
+          const existing = search.items.find(
+            (v) => v.title.trim() === p.title.trim(),
+          );
+          if (existing)
+            return {
+              number: existing.number,
+              url: existing.html_url,
+              existing: true,
+            };
+        }
         const v = await request(
           path +
             (p.action === "createIssue"
@@ -448,15 +472,18 @@ export function registerOperations(
         p.action === "projectFields"
           ? "fields(first:50){nodes{... on ProjectV2FieldCommon{id name dataType} ... on ProjectV2SingleSelectField{options{id name}}}}"
           : p.action === "projectItems"
-            ? "items(first:30,after:$after){pageInfo{hasNextPage endCursor} nodes{id type content{... on DraftIssue{title body updatedAt} ... on Issue{title number url}} fieldValues(first:20){nodes{... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2FieldCommon{name}}}}}}}"
+            ? "items(first:30,after:$after,query:$filter){pageInfo{hasNextPage endCursor} nodes{id type content{... on DraftIssue{title body updatedAt} ... on Issue{title number url state}} fieldValues(first:20){nodes{... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2FieldCommon{name}}}}}}}"
             : "";
       const info = (
         await graph(
-          `query($owner:String!,$n:Int!${p.action === "projectItems" ? ",$after:String" : ""}){user(login:$owner){projectV2(number:$n){id title public ${selection}}}}`,
+          `query($owner:String!,$n:Int!${p.action === "projectItems" ? ",$after:String,$filter:String" : ""}){user(login:$owner){projectV2(number:$n){id title public ${selection}}}}`,
           {
             owner,
             n: project,
-            ...(p.action === "projectItems" && { after: p.after ?? null }),
+            ...(p.action === "projectItems" && {
+              after: p.after ?? null,
+              filter: p.activeOnly ? 'status:Todo,"In Progress"' : null,
+            }),
           },
         )
       ).user?.projectV2;
