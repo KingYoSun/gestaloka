@@ -246,7 +246,7 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
               JSON.parse(messages[0].content).standingPolicy,
               "合意済みの期日を引き継ぐ",
             );
-            runs++;
+            if (++runs === 1) throw new Error("inference interrupted");
             return {
               text: JSON.stringify({
                 mode: "decision",
@@ -325,9 +325,10 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
     assert.equal(status, 200);
     return body.mode;
   }
+  await assert.rejects(invoke(request), /inference interrupted/);
   assert.equal(await invoke(request), "decided");
   assert.equal(await invoke(request), "decided");
-  assert.deepEqual([runs, writes, taskUpdates], [1, 1, 1]);
+  assert.deepEqual([runs, writes, taskUpdates], [2, 1, 1]);
   memory = { ...memory, version: 5, text: "予定が決まっている" };
   task = {
     ...task,
@@ -339,7 +340,19 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
     await invoke({ ...request, version: 4, finalize: true }),
     "review",
   );
-  assert.deepEqual([runs, writes, taskUpdates], [1, 1, 1]);
+  assert.deepEqual([runs, writes, taskUpdates], [2, 1, 1]);
+  // Retry a saved verdict even without a waitReason or a memo receipt.
+  memory.source.caseVersion = 4;
+  task.version = 3;
+  task.wait = { kind: "time" };
+  task.evidence = null;
+  assert.equal(
+    await invoke({ ...request, version: 4, taskId: "other" }),
+    "review",
+  );
+  assert.equal(await invoke({ ...request, version: 4 }), "decided");
+  assert.equal(await invoke({ ...request, version: 4 }), "decided");
+  assert.deepEqual([runs, writes, taskUpdates], [2, 1, 2]);
   const row = {
     id: "case",
     version: 2,

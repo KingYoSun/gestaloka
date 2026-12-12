@@ -18,6 +18,9 @@ function requestId(s) {
 }
 
 export function registerAssessment(api, cfg, call, verify = checkRecords) {
+  // Only the gateway owns in-flight work. Persist results, never a reservation
+  // that would survive a failed inference or a gateway restart.
+  const running = new Set();
   api.registerHttpRoute({
     path: "/gestaloka/operations/assessment",
     auth: "plugin",
@@ -74,9 +77,11 @@ export function registerAssessment(api, cfg, call, verify = checkRecords) {
             query: { id: p.id },
           })
         ).items[0];
+      if (running.has(key)) return send(503, { error: "裁定処理中" });
       const db = new DatabaseSync(
         join(cfg.operationsDirectory, "assessments.sqlite"),
       );
+      running.add(key);
       try {
         db.exec(
           "PRAGMA busy_timeout=5000;CREATE TABLE IF NOT EXISTS assessment(key TEXT PRIMARY KEY, answer TEXT, done INTEGER NOT NULL DEFAULT 0)",
@@ -93,22 +98,25 @@ export function registerAssessment(api, cfg, call, verify = checkRecords) {
             mode: "review",
             reason: "元の照会の次の版に裁定を確認できません",
           });
-        if (
-          !source ||
-          (source.book !== "運用AI照会" &&
-            !((prior?.answer || p.finalize === true) && finalized))
-        )
+        if (!finalized && source?.book !== "運用AI照会")
           return send(200, { mode: "superseded" });
         if (source.book === "運用AI照会" && source.version !== p.version)
           return send(200, { mode: "superseded" });
-        let answer =
-          p.finalize === true
-            ? { mode: "decision", answer: source.text }
-            : prior?.answer
-              ? JSON.parse(prior.answer)
-              : null;
+        let answer = finalized
+          ? { mode: "decision", answer: source.text }
+          : prior?.answer
+            ? JSON.parse(prior.answer)
+            : null;
         const taskId = source.source?.caseTaskId ?? p.taskId;
-        // Check before reserving a model attempt. A failed read can be retried without billing or a stale reservation.
+        if (
+          (p.taskId && p.taskId !== taskId) ||
+          (source.source?.caseVersion != null &&
+            source.source.caseVersion !== p.version)
+        )
+          return send(200, {
+            mode: "review",
+            reason: "元の照会版または用件IDが一致しません",
+          });
         const evidence =
           cfg.recordCheck && (!answer || answer.mode === "action")
             ? await verify(cfg, {
@@ -164,15 +172,6 @@ export function registerAssessment(api, cfg, call, verify = checkRecords) {
           const standingPolicy = existsSync(policyFile)
             ? await readFile(policyFile, "utf8")
             : undefined;
-          if (
-            !db
-              .prepare("INSERT OR IGNORE INTO assessment(key) VALUES(?)")
-              .run(key).changes
-          )
-            return send(200, {
-              mode: "review",
-              reason: "既に受付済みで推論結果が未確定",
-            });
           // A first-party subscription call with no agent history or callable tools.
           const r = await complete(api, {
             agentId: cfg.operationsAgent,
@@ -230,10 +229,9 @@ export function registerAssessment(api, cfg, call, verify = checkRecords) {
               mode: "review",
               reason: "裁定に根拠または区分がない",
             });
-          db.prepare("UPDATE assessment SET answer=? WHERE key=?").run(
-            JSON.stringify(answer),
-            key,
-          );
+          db.prepare(
+            "INSERT OR REPLACE INTO assessment(key,answer) VALUES(?,?)",
+          ).run(key, JSON.stringify(answer));
         }
         if (answer.mode === "action")
           return send(200, { ...answer, verifiedRecords: evidence });
@@ -290,7 +288,9 @@ export function registerAssessment(api, cfg, call, verify = checkRecords) {
             (task.state === "ready" ||
               (task.wait?.kind === "time" &&
                 !task.wait.scheduled &&
-                (source.fields?.waitReason === "運営照会" ||
+                ((verified.source?.caseTaskId === task.id &&
+                  verified.source.caseVersion === p.version) ||
+                  source.fields?.waitReason === "運営照会" ||
                   memoBeforeVerdict)))
           ) {
             await call("npcs.tasks.put", {
@@ -342,9 +342,12 @@ export function registerAssessment(api, cfg, call, verify = checkRecords) {
             reason: "対応する用件が無い照会に裁定を届ける",
           });
         }
-        db.prepare("UPDATE assessment SET done=1 WHERE key=?").run(key);
+        db.prepare(
+          "INSERT OR REPLACE INTO assessment(key,answer,done) VALUES(?,?,1)",
+        ).run(key, JSON.stringify(answer));
         return send(200, { mode: "decided" });
       } finally {
+        running.delete(key);
         db.close();
       }
     },
