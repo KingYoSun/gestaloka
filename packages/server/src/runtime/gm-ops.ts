@@ -50,6 +50,7 @@ export const GmOp = z.discriminatedUnion("op", [
     count: z.number().int().nonnegative().safe().optional(),
     limitSlots: z.number().int().positive().safe().optional(),
     summons: z.string().trim().min(1).optional(),
+    carrySlots: z.number().int().nonnegative().safe().optional(),
     // 残る品の判断が抜けた効果は保存せず、初回消費で判定する。
     use: GmItemUse.or(ItemUse.transform(() => undefined)).optional(),
   }),
@@ -88,7 +89,7 @@ export type OpScope = {
   holders?: readonly string[];
   // 本文を改訂してよいノード。
   texts?: readonly string[];
-  // 召喚石にしてよい物品。消費したときの効果も、この物品にだけ付けられる。
+  // 召喚石にしてよい物品。消費したときの効果と身に付けたときの枠数も、この物品にだけ付けられる。
   summonable?: readonly string[];
   // 枠数を決める保管先。
   storages?: readonly string[];
@@ -200,6 +201,9 @@ export function scopeOps(
         op.summons === undefined &&
         scope.summonable?.includes(op.id)
           ? { use: op.use }
+          : {}),
+        ...(op.carrySlots !== undefined && scope.summonable?.includes(op.id)
+          ? { carrySlots: op.carrySlots }
           : {}),
         ...(op.limitSlots !== undefined && scope.storages?.includes(op.id)
           ? { limitSlots: op.limitSlots }

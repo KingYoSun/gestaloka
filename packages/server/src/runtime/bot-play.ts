@@ -2651,11 +2651,14 @@ const itemUsePrompt =
   "itemのplaceがtrueなら、textの行為で、その場所に備わるものをその場で身に取り込んだときの効果を決める。備わらないものを取り込む行為なら、satisfiesを空配列にしてbuffを省く。場所に備わるものとは、" +
   placeSupply;
 // 身に付けた品が手持ち枠に足す枠数（ADR-199）。
-const itemCarryPrompt =
-  "物品を人物が身に付けたときに、その人物が持ち運べる物の枠がいくつ増えるかを決めるGMです。JSON {carrySlots:0以上の整数} を返す。" +
+const itemCarryFields =
   "1枠は、物品1つか、同じ小物をまとめた1束ぶん。枠を増やすのは、物を入れて運ぶための品だけ。呼称と説明から読み取れる大きさと用途に見合う数にする。" +
   "背負って運ぶ大きな入れ物はmaxに近い数、肩や腰に下げる中くらいの入れ物はmaxの半分ほど、小物だけが入る小さな入れ物はmaxの1〜2割にする。maxを超えない。" +
-  "物を入れて運ぶための品でなければ0を返す。武器・防具・衣服・装身具・道具は、物を挟める・掛けられるとしても0にする。";
+  "武器・防具・衣服・装身具・道具は、物を挟める・掛けられるとしても、物を入れて運ぶための品に含めない。";
+const itemCarryPrompt =
+  "物品を人物が身に付けたときに、その人物が持ち運べる物の枠がいくつ増えるかを決めるGMです。JSON {carrySlots:0以上の整数} を返す。" +
+  itemCarryFields +
+  "物を入れて運ぶための品でなければ0を返す。";
 const supplyPrompt =
   "fromPlaceがtrueの案に限り、新しい物品が、現在地に備わるものを本人がふつうに持てる分だけ取り分けたものなら、確定した記録の反映として、必ずダイス設定の代わりに{apply:true,ops:[],requiredMaterials:[]}だけを返し、新しい物品を消費したときの効果の操作だけをopsに加える。新しい物品が手持ちの品を含むとき（取り分けた物を入れた容器など）は、その品を材料の指示に従ってrequiredMaterialsに返し、その材料のrequiredMaterials[].leavesは省く。申請文にある、ほかの人から受け取る代金や取り分けた後の受け渡しの予定は判定に含めない。本人が代価を払って得るときはダイスで判定する。fromPlaceのない作成の案はダイスで判定する。道具・武器・家具のように一つずつ数える品は、説明にあってもダイスで判定する。取ること自体に危険・技能・加工・探索を伴うときもダイスで判定する。現在地に備わるものとは、" +
   placeSupply;
@@ -14723,6 +14726,7 @@ ${input.text}`
       >();
       const policy = await readDicePolicy(this.pool, world);
       const needs = await worldNeeds(this.pool, world);
+      const inventory = await context.inventorySettings();
       const storageReference = targets.some((ids) => ids.length)
         ? (await context.inventoryLimits()).storageSlots
         : undefined;
@@ -15378,6 +15382,13 @@ ${input.text}`
                           ? "itemGenerationがtrueの案で新しく作る物品が、本人が消費（食べる・飲む・使い切る）する物なら、opsに{op:'revise',id:物品ノードのID,use:{satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns},leaves:残る物の呼称またはnull}}を加え、消費したときの効果を返す。requiredMaterials[].leavesは今回の作成直後に材料から残る物、use.leavesは完成品を後で消費したときに残る物を表す。入れ物に中身を詰めるとき、作成時には入れ物を完成品に組み込み、飲み切るなどして中身だけを使った後の入れ物をuse.leavesに返す。" +
                             itemUseFields +
                             "道具や素材など、消費しても本人に作用しない物は返さない。"
+                          : "") +
+                        // 身に付けたときに手持ち枠へ足す枠数（ADR-199）。
+                        (inventory.enabled &&
+                        selectedMaterial.some((p) => p.itemGeneration)
+                          ? `itemGenerationがtrueの案で新しく作る物品が、人物が身に付けて物を入れて運ぶための品なら、opsに{op:'revise',id:物品ノードのID,carrySlots:1以上の整数}を加え、身に付けた人物が持ち運べる物の枠がいくつ増えるかを返す。maxは${inventory.limits.attachCarrySlots}。` +
+                            itemCarryFields +
+                            "物を入れて運ぶための品でなければ返さない。"
                           : "") +
                         (selectedMaterial.some((p) => p.seriesPayouts)
                           ? "seriesPayoutsは、管理者が系列を定めた物品（通貨など）の個数をfromからtoへ増やす払い出し。世界の中に払い手と、受け取る根拠があるか、増やす個数が根拠に見合うかを、申請文・材料・確定済みの資料から判定する。"
@@ -20973,6 +20984,11 @@ ${input.text}`
             node.text = stoneLabel(op.summons);
           }
           if (op.use && node.kind === "existence") node.use = op.use;
+          if (op.carrySlots !== undefined && node.kind === "existence")
+            node.carrySlots = Math.min(
+              op.carrySlots,
+              (await context.inventoryLimits()).attachCarrySlots,
+            );
           continue;
         }
         if (op.limitSlots !== undefined || op.text === undefined) continue;

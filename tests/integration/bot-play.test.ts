@@ -14613,6 +14613,38 @@ test("身に付けた入れ物は手持ち枠を増やし、身に付けられ�
   expect((await own()).capacity).toMatchObject({ limitSlots: 13 });
   expect(f.calls).toHaveBeenCalledTimes(2);
   await gain();
+  // 新しく作る品の枠数は、作成の判定でGMが決める。
+  const requestId = randomUUID();
+  const pouch = derivedId(requestId + ":0:node");
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-creation-dice");
+    expect(messages[0]!.content).toContain("carrySlots:1以上の整数");
+    return answer(id, {
+      ...sure,
+      ops: [{ op: "revise", id: pouch, carrySlots: 99 }],
+    });
+  });
+  await f.send(0, {
+    command: "apply",
+    expectedSp: 1,
+    requestId,
+    dependencies: [],
+    action: {
+      type: "generate",
+      plans: [
+        {
+          text: "端切れを縫って腰の小物入れを作る",
+          operation: {
+            type: "create",
+            label: "腰の小物入れ",
+            holder: person,
+            basis: "端切れを縫った",
+          },
+        },
+      ],
+    },
+  });
+  expect(await context().node(pouch)).toMatchObject({ carrySlots: 10 });
 });
 
 test("画面では人物の設定と、行為や仕組みで付いた状態を分けて返す", async () => {
