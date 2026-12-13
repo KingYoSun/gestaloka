@@ -67,6 +67,7 @@ export type DiceAssembly = {
   // 探索で作る場所。確定した値を操作として結合する先。
   placeId?: string;
   requireOrigin?: number[];
+  pickup?: number[];
   requireMeaning?: boolean;
   rules: StateRule[];
 };
@@ -94,6 +95,11 @@ type Changes = {
   edges?: { kind: string; source: string; target: string; text?: string }[];
 };
 type Proposal = {
+  groundSources?: {
+    label: string;
+    count: number;
+    candidates: { id: string; label: string; count?: number }[];
+  }[];
   fromPlace?: boolean;
   itemGeneration?: boolean;
   text?: string;
@@ -234,6 +240,7 @@ export async function prepareDiceAdjudication(
       text: p.text ?? p.action,
       requestText: p.requestText,
       proposed: p.changes?.nodes?.map(({ id, text }) => ({ id, text })),
+      groundSources: p.groundSources,
       revisions: p.changes?.revisions,
       relations: p.changes?.edges?.map(({ kind, source, target, text }) => ({
         kind,
@@ -508,6 +515,14 @@ export async function prepareDiceAdjudication(
           "具体的な結果がある、または観察記録以外の案",
         );
       if (usesMaterials) {
+        if (p.groundSources?.length)
+          ask(
+            "pickup" + i,
+            scope +
+              "groundSourcesの現物そのものを取得するか。直前の出来事で既に発生した品を同じ出来事から得る場合も含む。",
+            "既存の現物を拾う・受け取る・回収する",
+            "別の材料から製作、別の供給から新たに入手、または不明",
+          );
         if (p.itemGeneration) {
           if ("world" in context)
             ask(
@@ -641,6 +656,9 @@ export async function prepareDiceAdjudication(
   }
   const classified = candidates.map((c, i) => ({ ...c, ...rules[i] }));
   const requireOrigin: number[] = [];
+  const pickup = proposals.flatMap((p, i) =>
+    p.groundSources?.length && yes(scores["pickup" + i]) ? [i] : [],
+  );
   const strict = system.includes(strictReviewPrompt);
   // 地名の限定は採否を決めず、原文の確認だけを求める。
   const requireMeaning = explore && (scores.meaning ?? 0) > 0.5;
@@ -671,7 +689,12 @@ export async function prepareDiceAdjudication(
         };
         continue;
       }
-      const stock = scores["stock" + i] ?? 0,
+      const stock =
+          pickup.includes(i) &&
+          proposals[i]!.changes?.nodes?.filter((n) => n.kind === "existence")
+            .length === 1
+            ? 0
+            : (scores["stock" + i] ?? 0),
         history = scores["history" + i] ?? 0,
         needs = Math.max(stock, history, scores["technology" + i] ?? 0);
       const trial = yes(scores["trial" + i]);
@@ -728,7 +751,7 @@ export async function prepareDiceAdjudication(
         "\nfixedにrejectがある案は差し戻し。拒否理由を今回の資料に即して具体化した{reject:理由}だけを返す。";
     if (requireOrigin.length)
       system +=
-        "\nrequireOriginの案では、現物・供給・技術・来歴を直接示す一節を世界の前提、場所の説明、出来事・状態、観察の結果から一字一句そのままoriginQuoteに返す。trueとabilityはapplyでも必要。apply指定は抽選なしで取り分ける場合だけ必要。abilityでは本人が既に使える手段に限り、本人の技能本文や手持ちの品の表示名も引用できる。取得経緯、地名、棚、技能から外部の在庫や新しい能力を推定しない。申請文や推測は不可。必要な根拠がなければrejectだけを返す。";
+        "\nrequireOriginの案では、現物・供給・技術・来歴を直接示す一節を世界の前提、場所の説明、出来事・状態、観察の結果から一字一句そのままoriginQuoteに返す。複数の記録を組み合わせるときは一節ごとの文字列配列にし、各要素に説明を加えない。trueとabilityはapplyでも必要。apply指定は抽選なしで取り分ける場合だけ必要。abilityでは本人が既に使える手段に限り、本人の技能本文や手持ちの品の表示名も引用できる。取得経緯、地名、棚、技能から外部の在庫や新しい能力を推定しない。申請文や推測は不可。必要な根拠がなければrejectだけを返す。";
     if (hints.some((h) => h.trial))
       system +=
         "\ntrialは手元の現物で試す案。材料と手段を照合する。試作なら作った範囲とまだ試していない性能を分ける。実験ならperformedには結論を先に書く。実際にどんな差が現れたか、差が出なかったか、判別できなかったかを具体的に決め、観察方法や『有無を確かめた』だけで終えない。";
@@ -790,6 +813,7 @@ export async function prepareDiceAdjudication(
     ...(targetId && { targetId }),
     ...(data.placeId && { placeId: data.placeId }),
     ...(requireOrigin.length && { requireOrigin }),
+    ...(proposals.some((p) => p.groundSources?.length) && { pickup }),
     ...(requireMeaning && { requireMeaning }),
     rules,
   };
@@ -801,6 +825,7 @@ export function assembleDiceResult(
   role: string,
   plan: DiceAssembly,
   messages?: ChatMessage[],
+  repairMissing = false,
 ) {
   const { useStateCandidate, ...answer } = object.parse(raw);
   if (
@@ -838,6 +863,7 @@ export function assembleDiceResult(
   }
   if (
     !plan.requireOrigin &&
+    !plan.pickup &&
     !plan.requireMeaning &&
     !answer.nameMeaning &&
     plan.fixed.every((f) => !Object.keys(f).length)
@@ -865,29 +891,84 @@ export function assembleDiceResult(
           fixed.reject,
       };
     if (Object.hasOwn(fields, "reject")) return fields;
+    const sources = (data.proposals?.[index] ?? data).groundSources;
+    if (plan.pickup?.includes(index)) {
+      delete fields.independentSupply;
+      if (
+        sources?.length === 1 &&
+        sources[0]!.candidates.length === 1 &&
+        (fields.requiredMaterials === undefined ||
+          (Array.isArray(fields.requiredMaterials) &&
+            !fields.requiredMaterials.length))
+      ) {
+        const { candidates, count } = sources[0]!;
+        fields.requiredMaterials = [{ id: candidates[0]!.id, count }];
+      }
+    }
+    if (
+      repairMissing &&
+      sources?.some(
+        (s) =>
+          !(
+            Array.isArray(fields.independentSupply) &&
+            fields.independentSupply.includes(s.label)
+          ) &&
+          !(
+            Array.isArray(fields.requiredMaterials) &&
+            fields.requiredMaterials.some((m) =>
+              s.candidates.some((c) => c.id === m?.id),
+            )
+          ),
+      )
+    )
+      throw new SyntaxError(
+        `案${index + 1}のgroundSourcesに対する出所の指定がありません。現物から取るならrequiredMaterialsにそのIDと個数、別の供給を確認済みならindependentSupplyに出力のlabelを文字列配列で返してください。根拠がなければrejectしてください。`,
+      );
     const source = data.fieldJudgments?.hints?.[index]?.requireOrigin;
     if (
       plan.requireOrigin?.includes(index) &&
       (source !== "apply" || fields.apply)
     ) {
-      const quote = typeof originQuote === "string" && originQuote.trim();
+      const quotes = (
+        Array.isArray(originQuote) ? originQuote : [originQuote]
+      ).flatMap((q) =>
+        typeof q === "string"
+          ? q
+              .trim()
+              .split(/\r?\n+/)
+              .map((s) => s.trim())
+          : [""],
+      );
       const held =
         source === "ability" && data.actor
           ? data.nodes?.find((f) => f.node?.id === data.actor)?.belongings
           : undefined;
-      if (
-        !quote ||
-        !(
-          records.some((text) => text?.includes(quote)) ||
-          held?.skills?.some((s) => s.text.includes(quote)) ||
-          held?.items?.some(
-            (item) => !item.ground && item.label.includes(quote),
-          )
-        )
-      )
+      const allowed = [
+        ...records,
+        ...(held?.skills ?? []).map((s) => s.text),
+        ...(held?.items ?? [])
+          .filter((item) => !item.ground)
+          .map((item) => item.label),
+      ];
+      const invalid = quotes.flatMap((q, i) =>
+        q && allowed.some((text) => text?.includes(q)) ? [] : [i + 1],
+      );
+      if (!quotes.length || invalid.length) {
+        const missing = quotes.every((q) => !q);
+        if (repairMissing) {
+          const problem = missing
+            ? "がありません"
+            : `の${invalid.join("、")}番目は照合できません`;
+          throw new SyntaxError(
+            `案${index + 1}のoriginQuote${problem}。根拠に必要な原文だけを一節ごとの配列にする。premise、場所説明、出来事・状態の本文、観察結果${held ? "、本人の技能本文（skillsの説明列）・所持品の表示名（itemsの表示名列）" : ""}から抜き出す。basis列、basisDictionary、取得・習得の経緯、申請文は引用不可。裏付けられないならrejectする。`,
+          );
+        }
         return {
-          reject: "現物や由来を裏付ける記述を確定資料から確認できません。",
+          reject: missing
+            ? "判定に必要な根拠の引用が回答に含まれていません。"
+            : "現物や由来を裏付ける記述を確定資料から確認できません。",
         };
+      }
     }
     if (Object.hasOwn(fields, "apply")) return fields;
     if (role !== "world-explore-dice") {

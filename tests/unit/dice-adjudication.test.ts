@@ -122,6 +122,35 @@ test("普段の行為に引用を強制せず、手持ちと技能の本文は�
   );
   const roll = { successThrough: 11 };
   const quoted = (originQuote: string) => ({ ...roll, originQuote });
+  const check = (originQuote?: unknown, repair = false) => {
+    const reject = { reject: "対象外" };
+    const result = assembleDiceResult(
+      {
+        settings: [
+          roll,
+          { ...roll, originQuote },
+          reject,
+          reject,
+          reject,
+          reject,
+        ],
+      },
+      role,
+      assembly,
+      prepared,
+      repair,
+    );
+    return (result.settings as unknown[])[1];
+  };
+  for (const parts of [[skill, tool], skill + "\n" + tool])
+    expect(check(parts)).toEqual(roll);
+  expect(check([skill, basis])).toEqual({
+    reject: expect.stringContaining("現物や由来"),
+  });
+  expect(() => check(undefined, true)).toThrow("originQuote");
+  expect(check()).toEqual({
+    reject: expect.stringContaining("引用が回答に含まれていません"),
+  });
   const mismatch = { reject: expect.any(String) };
   expect(
     assembleDiceResult(
@@ -454,6 +483,49 @@ test("一括作成の確定値を該当する案だけに結合し、材料指�
       assembly,
     ),
   ).toThrow("確定済み");
+});
+
+test("現物の取得だけを発見物に結び、別の製作や複数候補で勝手に材料を決めない", async () => {
+  const role = "world-creation-dice",
+    item = { id: randomUUID(), label: "布：青染め", count: 4 };
+  const inputs = [[item], [item], [item, { ...item, id: randomUUID() }]].map(
+    (candidates) => ({
+      text: "布を得る",
+      itemGeneration: true,
+      groundSources: [{ label: "布", count: 2, candidates }],
+      changes: { nodes: [{ kind: "existence", text: "布" }] },
+    }),
+  );
+  const plan = await prepareDiceAdjudication(
+    role,
+    messages(groundingPrompt + workMaterialPrompt, { proposals: inputs }),
+    "fixture",
+    "hash",
+    vi.fn(),
+    async () => ({
+      pickup0: 0.95,
+      stock0: 0.9,
+      support0: 0.1,
+      pickup1: 0.1,
+      pickup2: 1,
+    }),
+  );
+  const take = { apply: true, ops: [], requiredMaterials: [] },
+    craft = { successThrough: 11, independentSupply: ["布"] };
+  expect(
+    assembleDiceResult(
+      { settings: [take, craft, take] },
+      role,
+      plan.assembly,
+      plan.messages,
+    ),
+  ).toEqual({
+    settings: [
+      { ...take, requiredMaterials: [{ id: item.id, count: 2 }] },
+      craft,
+      take,
+    ],
+  });
 });
 
 test("物品の生成では材料の確認を省かず、前提の不足を出目や即時反映で補わない", async () => {
