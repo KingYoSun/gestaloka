@@ -24146,6 +24146,44 @@ describe("現場材料", () => {
       tools: 1,
     });
   });
+  test("購入では場所を対価にできず、実際に消費する交換品だけを再送しても一度だけ減らす", async () => {
+    const f = await fixture(1),
+      holder = f.actors[0]!;
+    const stock = await f.apply([
+      { type: "create", holder, label: "染め糸", basis: "持参した", count: 3 },
+    ]);
+    const thread = stock.changes.nodes[0]!.id;
+    const buy = async (id: string) => {
+      const request = {
+        command: "update",
+        requestId: randomUUID(),
+        text: "染め糸2個と引き換えに陶器を買う",
+        operations: [{ type: "create", holder, label: "陶器", basis: "交換" }],
+        materials: [{ id: thread, count: 2 }],
+        dependencies: [],
+      };
+      f.calls.mockResolvedValueOnce(
+        answer(randomUUID(), {
+          ...win,
+          requiredMaterials: [{ id, count: 2, purpose: "payment" }],
+        }),
+      );
+      const result = await f.send(0, request);
+      expect(await f.send(0, request)).toEqual(result);
+      return result;
+    };
+    expect(await buy(f.place)).toMatchObject({
+      spentSp: 0,
+      outcome: { success: false },
+    });
+    expect(await buy(thread)).toMatchObject({
+      spentSp: 1,
+      outcome: { success: true },
+    });
+    expect(await f.store.context(f.graph).node(thread)).toMatchObject({
+      count: 1,
+    });
+  });
   test("明示した生産元は必須材料が空なら残り、材料判定が欠けた申請は抽選しない", async () => {
     const f = await fixture(1),
       actor = f.actors[0]!;

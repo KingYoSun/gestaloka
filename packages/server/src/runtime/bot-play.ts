@@ -2408,6 +2408,7 @@ const RequiredMaterials = z
       z.object({
         id: z.uuid(),
         label: z.never().optional(),
+        purpose: z.enum(["payment", "medium"]).optional(),
         count: z.number().int().positive().safe().optional(),
         leaves: MaterialLeaves,
       }),
@@ -15583,7 +15584,6 @@ ${input.text}`
             performed?: string;
             sameAs?: string | null;
           };
-          if (performed) performedActions.set(p.index, performed);
           for (const { name } of individuals ?? []) named.push(name);
           if (sameAs && neighbors.some((n) => n.id === sameAs)) same = sameAs;
           const unresolvedLabels = new Map<string, number>();
@@ -15640,6 +15640,31 @@ ${input.text}`
             else
               (setting.ops ??= []).push(consumeOp(item, count, leaves.get(id)));
           }
+          // 実演に残す対価は実際に減る物と数量から確定する。場所や変更対象は支払いに使えない。
+          const payments = (requiredMaterials ?? []).filter(
+            (m) => "purpose" in m && m.purpose === "payment",
+          );
+          if (payments.length && !short.length && !unresolved.has(p.index)) {
+            const spent = consumed(setting.ops);
+            if (
+              apply ||
+              payments.some(
+                (m) =>
+                  !spent.some(
+                    (c) =>
+                      c.id === m.id && !c.leaves && (c.count ?? 1) === m.count,
+                  ),
+              )
+            ) {
+              refusals.set(p.index, {
+                success: false,
+                reason: "ITEM_POLICY_REJECTED",
+                message: "代価の支払いに使える現物と数量を確認できません。",
+              });
+              continue;
+            }
+          }
+          if (performed) performedActions.set(p.index, performed);
           if (short.length) shortages.set(p.index, short);
           if (apply)
             applied.set(p.index, { success: true, ops: setting.ops ?? [] });
