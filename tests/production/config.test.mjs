@@ -15,10 +15,69 @@ import { join } from "node:path";
 import {
   initializeDeployment,
   renderDeployment,
+  snapshotRoot,
   keyNames,
 } from "../../infra/production/config.mjs";
 import { BackupEngine } from "../../infra/production/engine.mjs";
 import { retireApi } from "../../infra/production/rollout.mjs";
+
+test("稼働中の取得に失敗しても主機を停止せず、作成した複製だけを片付ける", async () => {
+  assert.throws(
+    () => snapshotRoot({ BACKUP_BTRFS_LIVE: "/" }),
+    /INVALID_BACKUP/,
+  );
+  const root = await mkdtemp(join(tmpdir(), "gestaloka-snapshot-"));
+  const actions = [];
+  const engine = new BackupEngine(root, async (args) => {
+    if (args[0] === "inspect")
+      return Buffer.from(
+        JSON.stringify(
+          [
+            ["postgres", ["app-data", "/var/lib/postgresql/data"]],
+            [
+              "identity-postgres",
+              ["identity-data", "/var/lib/postgresql/data"],
+            ],
+            ["neo4j", ["graph-data", "/data"]],
+            ["worker", ["runtime-data", "/runtime"]],
+            ["caddy", ["caddy-data", "/data"], ["caddy-config", "/config"]],
+          ].map(([service, ...mounts]) => ({
+            Config: { Labels: { "com.docker.compose.service": service } },
+            Mounts: mounts.map(([volume, Destination]) => ({
+              Type: "bind",
+              Source: join(engine.snapshotRoot, "live", volume),
+              Destination,
+            })),
+          })),
+        ),
+      );
+    assert.ok(args.includes("btrfs"));
+    actions.push(args.slice(args.indexOf("subvolume") + 1));
+  });
+  engine.env = { BACKUP_BTRFS_LIVE: "/pool/live/" };
+  engine.snapshotRoot = snapshotRoot(engine.env);
+  engine.pool = { query: async () => ({ rows: [{ paused: false }] }) };
+  engine.withdrawals = { authority: async () => randomUUID() };
+  engine.step = async () => {};
+  engine.compose = async (command) => {
+    assert.equal(command, "ps");
+    return Buffer.from("id");
+  };
+  engine.exportData = async () => {
+    throw Error("COPY_FAILED");
+  };
+  try {
+    await assert.rejects(engine.capture({}), /COPY_FAILED/);
+    const copy = actions[0][2];
+    assert.match(copy, /^\/pool\/copy-/);
+    assert.deepEqual(actions, [
+      ["snapshot", "/pool/live", copy],
+      ["delete", copy],
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test("旧APIの残件を確認し、処理中の申請がある間は停止しない", async (t) => {
   const error = t.mock.method(console, "error", () => {});

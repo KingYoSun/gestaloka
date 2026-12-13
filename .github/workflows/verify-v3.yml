@@ -16,6 +16,17 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: node tests/production/tls.mjs
+      - name: Prepare an isolated Btrfs subvolume for online backup
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y btrfs-progs
+          pool=$(mktemp -d /tmp/gestaloka-XXXXXXXX)
+          volume=$(mktemp)
+          truncate -s 4G "$volume"
+          mkfs.btrfs "$volume"
+          sudo mount -o loop,user_subvol_rm_allowed "$volume" "$pool"
+          sudo btrfs subvolume create "$pool/live"
+          echo "TEST_BTRFS_LIVE=$pool/live/" >> "$GITHUB_ENV"
       - run: pnpm test:recovery
   tests:
     runs-on: ubuntu-latest

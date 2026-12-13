@@ -76,7 +76,7 @@ x-app: &app
     BACKUP_CONTROLLER_URL: http://controller:3100
     BACKUP_CONTROLLER_TOKEN: ${CONTROL_TOKEN}
   volumes:
-    - runtime-data:/runtime
+    - ${BACKUP_BTRFS_LIVE:-}runtime-data:/runtime
   networks: [private, egress]
   restart: unless-stopped
 
@@ -98,8 +98,8 @@ services:
         read_only: true
         volume:
           subpath: public
-      - caddy-data:/data
-      - caddy-config:/config
+      - ${BACKUP_BTRFS_LIVE:-}caddy-data:/data
+      - ${BACKUP_BTRFS_LIVE:-}caddy-config:/config
     networks: [private, ingress]
     restart: unless-stopped
 
@@ -109,7 +109,7 @@ services:
       <<: *app-env
       PLAYER_CLI_RELEASE_REGISTRY: /player-cli-releases
     volumes:
-      - runtime-data:/runtime
+      - ${BACKUP_BTRFS_LIVE:-}runtime-data:/runtime
       - player-cli-releases:/player-cli-releases
     depends_on:
       postgres: { condition: service_healthy }
@@ -172,7 +172,7 @@ services:
       POSTGRES_USER: gestaloka
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
-      - app-data:/var/lib/postgresql/data
+      - ${BACKUP_BTRFS_LIVE:-}app-data:/var/lib/postgresql/data
     networks: [private]
     healthcheck:
       test: [CMD, pg_isready, -U, gestaloka, -d, gestaloka]
@@ -188,7 +188,7 @@ services:
       POSTGRES_DB: ory
       POSTGRES_PASSWORD: ${ORY_DATABASE_PASSWORD}
     volumes:
-      - identity-data:/var/lib/postgresql/data
+      - ${BACKUP_BTRFS_LIVE:-}identity-data:/var/lib/postgresql/data
       - type: volume
         source: configuration
         target: /docker-entrypoint-initdb.d
@@ -212,7 +212,7 @@ services:
       NEO4J_server_memory_pagecache_size: 128m
       NEO4J_db_transaction_timeout: 2m
     volumes:
-      - graph-data:/data
+      - ${BACKUP_BTRFS_LIVE:-}graph-data:/data
     networks: [private]
     healthcheck:
       test:

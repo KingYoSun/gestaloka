@@ -16,7 +16,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseEnv } from "node:util";
 import { BackupConfiguration, Operation } from "@gestaloka/contracts";
 import { seal, unseal } from "../../packages/server/dist/secrets.js";
-import { configuredApi, keyNames, renderDeployment } from "./config.mjs";
+import {
+  configuredApi,
+  keyNames,
+  renderDeployment,
+  snapshotRoot,
+} from "./config.mjs";
 import { Withdrawals } from "./withdrawal.mjs";
 
 const require = createRequire(
@@ -59,15 +64,19 @@ export function command(
     child.stdin?.end(input);
   });
 }
-export async function deploymentLock(file, seconds = 0) {
+export async function deploymentLock(file, seconds = 0, shared = false) {
   const lock = await open(file, "r");
   let acquired;
   try {
     // flock uses the inherited file description, which stays open in Node.
     acquired = await new Promise((resolvePromise, reject) => {
-      const child = spawn("flock", ["-w", String(seconds), "-E", "75", "3"], {
-        stdio: ["ignore", "ignore", "ignore", lock.fd],
-      });
+      const child = spawn(
+        "flock",
+        [...(shared ? ["-s"] : []), "-w", String(seconds), "-E", "75", "3"],
+        {
+          stdio: ["ignore", "ignore", "ignore", lock.fd],
+        },
+      );
       child.on("error", reject);
       child.on("exit", (code) => {
         if (code === 0 || code === 75) resolvePromise(code === 0);
@@ -92,6 +101,7 @@ export class BackupEngine {
       await readFile(join(this.root, "deployment.env"), "utf8"),
     );
     this.project = this.env.STACK_NAME;
+    this.snapshotRoot = snapshotRoot(this.env);
     if (
       !/^[a-z][a-z0-9-]{2,62}$/.test(this.project) ||
       this.project === "gestaloka-v3"
@@ -497,14 +507,17 @@ export class BackupEngine {
     await this.compose("stop", "worker", "kratos", "hydra", "neo4j");
     await this.step(job, "永続データを停止済み");
   }
-  async archive(volume, file, restore = false) {
+  async archive(volume, file, restore = false, snapshot) {
+    const directory = snapshot ?? this.env.BACKUP_BTRFS_LIVE;
     const base = [
       "run",
       "--rm",
       "--network",
       "none",
       "--mount",
-      `type=volume,source=${this.project}_${volume},target=/volume`,
+      directory
+        ? `type=bind,source=${join(directory, volume)},target=/volume${restore ? "" : ",readonly"}`
+        : `type=volume,source=${this.project}_${volume},target=/volume`,
       "--mount",
       `type=volume,source=${this.project}_controller-state,target=/state`,
       TAR,
@@ -529,7 +542,7 @@ export class BackupEngine {
         ".",
       ]);
   }
-  async dump(service, user, database, file, restore = false) {
+  async dump(service, user, database, file, restore = false, clone) {
     const base = ["exec", "-T", service];
     const data = await open(
       join(this.root, "staging", file),
@@ -552,34 +565,183 @@ export class BackupEngine {
           [...base, "pg_restore", "-U", user, "--no-owner", "-d", database],
           { stdinFd: data.fd },
         );
-      } else
-        await this.#compose([...base, "pg_dump", "-U", user, "-Fc", database], {
-          stdoutFd: data.fd,
-        });
+      } else {
+        const args = ["pg_dump", "-U", user, "-Fc", database];
+        const io = { stdoutFd: data.fd };
+        if (clone)
+          await this.run(["exec", clone, ...args], undefined, process.env, io);
+        else await this.#compose([...base, ...args], io);
+      }
     } finally {
       await data.close();
     }
   }
-  async capture(job) {
-    const withdrawalAuthority = await this.withdrawals.authority(
-      this.env.OPERATIONS_TOKEN_SECRET,
-      true,
-    );
-    await this.freeze(job);
-    await mkdir(join(this.root, "staging"), { recursive: true, mode: 0o700 });
-    for (const [service, user, database, file] of [
-      ["postgres", "gestaloka", "gestaloka", "app.dump"],
-      ["identity-postgres", "ory", "kratos", "kratos.dump"],
-      ["identity-postgres", "ory", "hydra", "hydra.dump"],
-    ])
-      await this.dump(service, user, database, file);
+  async snapshot(job) {
+    await this.step(job, "稼働中のデータを同時に複製");
+    const root = this.snapshotRoot;
+    const live = join(root, "live");
+    // 既存の名前付きボリュームが残っていると、空のディレクトリを保存してしまう。
+    const services = [
+      "postgres",
+      "identity-postgres",
+      "neo4j",
+      "worker",
+      "caddy",
+    ];
+    const ids = (
+      await this.compose("ps", "--status", "running", "-q", ...services)
+    )
+      .toString()
+      .trim()
+      .split(/\s+/);
+    const info = JSON.parse((await this.run(["inspect", ...ids])).toString());
+    const images = {};
+    for (const [service, volume, target] of [
+      ["postgres", "app-data", "/var/lib/postgresql/data"],
+      ["identity-postgres", "identity-data", "/var/lib/postgresql/data"],
+      ["neo4j", "graph-data", "/data"],
+      ["worker", "runtime-data", "/runtime"],
+      ["caddy", "caddy-data", "/data"],
+      ["caddy", "caddy-config", "/config"],
+    ]) {
+      const container = info.find(
+        (c) => c.Config.Labels["com.docker.compose.service"] === service,
+      );
+      if (
+        !container?.Mounts.some(
+          (m) =>
+            m.Type === "bind" &&
+            m.Source === join(live, volume) &&
+            m.Destination === target,
+        )
+      )
+        throw new Error("BACKUP_MOUNT_MISMATCH");
+      images[service] = container.Image;
+    }
+    const copy = "copy-" + randomUUID();
+    const btrfs = (...args) =>
+      this.run([
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--mount",
+        `type=bind,source=${root},target=/pool`,
+        this.project + "-controller",
+        "btrfs",
+        "subvolume",
+        ...args,
+      ]);
+    const at = new Date().toISOString();
+    await btrfs("snapshot", "/pool/live", "/pool/" + copy);
+    try {
+      await this.step(job, "複製を隔離して保存");
+      await this.exportData(join(root, copy), images, job);
+      return at;
+    } finally {
+      await btrfs("delete", "/pool/" + copy);
+    }
+  }
+  async exportData(snapshot, images, job) {
+    for (const [service, volume, user, databases] of [
+      ["postgres", "app-data", "gestaloka", [["gestaloka", "app.dump"]]],
+      [
+        "identity-postgres",
+        "identity-data",
+        "ory",
+        [
+          ["kratos", "kratos.dump"],
+          ["hydra", "hydra.dump"],
+        ],
+      ],
+    ]) {
+      let clone;
+      if (snapshot) {
+        clone = (
+          await this.run([
+            "run",
+            "--rm",
+            "-d",
+            "--network",
+            "none",
+            "--user",
+            "postgres",
+            "--mount",
+            `type=bind,source=${join(snapshot, volume)},target=/var/lib/postgresql/data`,
+            images[service],
+            "sh",
+            "-ec",
+            `cd "$PGDATA"; test -f PG_VERSION; rm -f postmaster.pid; exec postgres -c listen_addresses=''`,
+          ])
+        )
+          .toString()
+          .trim();
+      }
+      try {
+        if (clone) {
+          await this.run([
+            "exec",
+            clone,
+            "sh",
+            "-ec",
+            'for n in $(seq 1 120); do pg_isready -q -U "$1" -d "$2" && exit 0; sleep 1; done; exit 1',
+            "sh",
+            user,
+            databases[0][0],
+          ]);
+          if (service === "postgres") {
+            const paused = (
+              await this.run([
+                "exec",
+                clone,
+                "psql",
+                "-XAt",
+                "-U",
+                user,
+                "-d",
+                "gestaloka",
+                "-c",
+                "SELECT configuration->>'paused' FROM runtime_control WHERE singleton",
+              ])
+            )
+              .toString()
+              .trim();
+            if (!["true", "false"].includes(paused))
+              throw Error("BACKUP_RUNTIME_STATE_MISSING");
+            job.paused = paused === "true";
+            job.executions = [];
+          }
+        }
+        for (const [database, file] of databases)
+          await this.dump(service, user, database, file, false, clone);
+      } finally {
+        if (clone) await this.run(["stop", clone]);
+      }
+    }
     for (const volume of [
       "graph-data",
       "runtime-data",
       "caddy-data",
       "caddy-config",
     ])
-      await this.archive(volume, `${volume}.tar`);
+      await this.archive(volume, volume + ".tar", false, snapshot);
+  }
+  async capture(job) {
+    const withdrawalAuthority = await this.withdrawals.authority(
+      this.env.OPERATIONS_TOKEN_SECRET,
+      true,
+    );
+    const online =
+      this.snapshotRoot &&
+      !(
+        await this.pool.query(
+          "SELECT (configuration->>'paused')::boolean AS paused FROM runtime_control WHERE singleton",
+        )
+      ).rows[0].paused;
+    if (!online) await this.freeze(job);
+    await mkdir(join(this.root, "staging"), { recursive: true, mode: 0o700 });
+    const at = online ? await this.snapshot(job) : undefined;
+    if (!online) await this.exportData();
     await writeFile(
       join(this.root, "staging", "keys.json"),
       JSON.stringify(
@@ -601,7 +763,7 @@ export class BackupEngine {
         id: job.id,
         stack: this.project,
         domain: this.env.ORY_KRATOS_PUBLIC_URL,
-        at: new Date().toISOString(),
+        at: at ?? new Date().toISOString(),
         paused: job.paused,
         executions: job.executions,
         files,
@@ -853,7 +1015,8 @@ export class BackupEngine {
     );
     if (!existing.length) {
       await this.capture(job);
-      await this.thaw(job);
+      if (job.quiesced) await this.thaw(job);
+      else await this.authorize(job);
       await this.step(job, "暗号化して送信");
       await this.restic(configuration, [
         "backup",
@@ -963,7 +1126,11 @@ export class BackupEngine {
         const lock =
           current.operation === "backups.configure"
             ? null
-            : await deploymentLock("/deploy.lock");
+            : await deploymentLock(
+                "/deploy.lock",
+                0,
+                !!this.snapshotRoot && current.operation === "backups.create",
+              );
         if (lock === undefined) continue;
         try {
           current.state = "running";
