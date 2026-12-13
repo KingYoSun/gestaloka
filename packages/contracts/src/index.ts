@@ -234,6 +234,20 @@ const InventoryLimits = z.object({
     .safe()
     .optional()
     .describe("バンドルに収められる通常枠の合計。既定は15"),
+  attachSlots: z
+    .number()
+    .int()
+    .positive()
+    .safe()
+    .optional()
+    .describe("人物が同時に身に付けられる品の数。既定は6"),
+  attachCarrySlots: z
+    .number()
+    .int()
+    .positive()
+    .safe()
+    .optional()
+    .describe("身に付けた品1つが手持ち枠に足せる枠数の上限。既定は15"),
   unitsPerSlot: z
     .number()
     .int()

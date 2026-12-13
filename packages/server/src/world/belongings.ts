@@ -15,6 +15,7 @@ import type {
 import type { Dependency } from "./store.js";
 import { directPlaces } from "./locations.js";
 import {
+  carryBonus,
   InventoryCapacityExceeded,
   inventoryStackKey,
   itemSlots,
@@ -876,6 +877,9 @@ const labelled = (node: WorldNode | undefined) => ({
     : {}),
   ...(node?.kind === "existence" && node.count ? { count: node.count } : {}),
   ...(node?.kind === "existence" && node.use ? { use: node.use } : {}),
+  ...(node?.kind === "existence" && node.carrySlots !== undefined
+    ? { carrySlots: node.carrySlots }
+    : {}),
   ...(node?.kind === "existence" && node.seriesId
     ? { seriesId: node.seriesId }
     : {}),
@@ -1230,6 +1234,7 @@ export async function readBelongings(
     skills.push(skillFact(edge, node));
   }
   const { items, usedSlots } = await contents(subject);
+  const attached = limits ? await context.attachedItems(subject) : [];
   return {
     items,
     storages,
@@ -1239,7 +1244,10 @@ export async function readBelongings(
       : {
           capacity: {
             usedSlots,
-            limitSlots: limits.carrySlots,
+            // 身に付けた品の枠数を足す（ADR-199）。
+            limitSlots: limits.carrySlots + carryBonus(attached, limits),
+            attachedCount: attached.length,
+            attachLimit: limits.attachSlots,
           },
           skillCapacity: {
             usedSlots: skills.length,

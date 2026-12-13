@@ -14496,6 +14496,125 @@ test.each([true, false])(
   },
 );
 
+test("身に付けた入れ物は手持ち枠を増やし、身に付けられる数には上限がある", async () => {
+  const f = await fixture();
+  const person = f.actors[0]!;
+  await f.send(0, { command: "contact", targetId: f.actors[1]! });
+  await giveTurn(f, 0);
+  await f.apply(
+    ["背負い袋", "革の兜", "銀の腕輪"].map((label) => ({
+      type: "create" as const,
+      label,
+      holder: person,
+      basis: "携行品",
+    })),
+  );
+  await f.store.configureInventory(f.graph, true, {
+    carrySlots: 3,
+    attachSlots: 2,
+    attachCarrySlots: 10,
+  });
+  const context = () => f.store.context(f.graph);
+  const own = async () =>
+    (await readBelongings(context(), person)) as {
+      items: { id: string; label: string; carrySlots?: number }[];
+      capacity: Record<string, number>;
+    };
+  const id = async (label: string) =>
+    (await own()).items.find((item) => item.label === label)!.id;
+  const attach = async (label: string, requestId = randomUUID()) => {
+    await access.botCommand(
+      f.people[0]!.id,
+      f.world,
+      PlayerPlayCommand.parse({
+        requestId,
+        command: "apply",
+        action: { type: "attach", itemId: await id(label) },
+        expectedSp: 0,
+        dependencies: [],
+      }),
+      person,
+    );
+    return derivedId(`${derivedId(`${requestId}:state`)}:content`);
+  };
+  // 手持ちに1つ足す変更が、今の上限に収まるか。
+  const gain = (id = randomUUID()) =>
+    context().checkInventory(
+      {
+        nodes: [{ id, kind: "existence", text: "小石" }],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "has",
+            source: person,
+            target: id,
+            period: { from: 0 },
+          },
+        ],
+        endEdges: [],
+        revisions: [],
+      },
+      { readOnly: true },
+    );
+  await expect(gain()).rejects.toThrow("保管できる枠を超えています");
+  f.calls.mockClear();
+  f.calls.mockImplementation(async (id, role, messages) => {
+    expect(role).toBe("world-item-carry");
+    // 上限を超える答えは、品1つの上限に丸める。
+    return answer(id, {
+      carrySlots: messages[1]!.content.includes("背負い袋") ? 99 : 0,
+    });
+  });
+  const worn = await attach("背負い袋");
+  expect(await own()).toMatchObject({
+    items: expect.arrayContaining([
+      expect.objectContaining({ label: "背負い袋", carrySlots: 10 }),
+    ]),
+    capacity: {
+      usedSlots: 3,
+      limitSlots: 13,
+      attachedCount: 1,
+      attachLimit: 2,
+    },
+  });
+  // 入れ物でない品は枠を増やさず、身に付ける数だけを使う。
+  await attach("革の兜");
+  expect((await own()).capacity).toMatchObject({
+    limitSlots: 13,
+    attachedCount: 2,
+  });
+  expect(f.calls).toHaveBeenCalledTimes(2);
+  await expect(attach("銀の腕輪")).rejects.toMatchObject({
+    code: "ATTACH_LIMIT",
+  });
+  expect(f.calls).toHaveBeenCalledTimes(2);
+  // 外すと上限が戻る。超えた品は残り、増える変更だけが断られる。
+  await access.botCommand(
+    f.people[0]!.id,
+    f.world,
+    PlayerPlayCommand.parse({
+      requestId: randomUUID(),
+      command: "apply",
+      action: { type: "detach", stateId: worn },
+      expectedSp: 0,
+      dependencies: [],
+    }),
+    person,
+  );
+  expect(await own()).toMatchObject({
+    items: expect.arrayContaining([
+      expect.objectContaining({ label: "銀の腕輪" }),
+    ]),
+    capacity: { usedSlots: 3, limitSlots: 3, attachedCount: 1 },
+  });
+  await expect(gain()).rejects.toThrow("保管できる枠を超えています");
+  // 一度決めた枠数は品に残り、身に付け直してもGMを呼ばない。
+  await attach("背負い袋");
+  expect((await own()).capacity).toMatchObject({ limitSlots: 13 });
+  expect(f.calls).toHaveBeenCalledTimes(2);
+  await gain();
+});
+
 test("画面では人物の設定と、行為や仕組みで付いた状態を分けて返す", async () => {
   const f = await fixture(2);
   const [self, other] = f.actors as [string, string];

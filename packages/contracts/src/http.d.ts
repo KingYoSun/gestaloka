@@ -1365,6 +1365,10 @@ export interface paths {
                                 storageSlots: number;
                                 /** @description バンドルに収められる通常枠の合計。既定は15 */
                                 bundleSlots?: number;
+                                /** @description 人物が同時に身に付けられる品の数。既定は6 */
+                                attachSlots?: number;
+                                /** @description 身に付けた品1つが手持ち枠に足せる枠数の上限。既定は15 */
+                                attachCarrySlots?: number;
                                 /** @description 物品の1枠あたりの標準個数 */
                                 unitsPerSlot: number;
                                 /** @description 人物の技能枠。既定は50。手持ち枠の有効・無効にかかわらず適用する */
@@ -1576,6 +1580,10 @@ export interface paths {
                                 storageSlots: number;
                                 /** @description バンドルに収められる通常枠の合計。既定は15 */
                                 bundleSlots?: number;
+                                /** @description 人物が同時に身に付けられる品の数。既定は6 */
+                                attachSlots?: number;
+                                /** @description 身に付けた品1つが手持ち枠に足せる枠数の上限。既定は15 */
+                                attachCarrySlots?: number;
                                 /** @description 物品の1枠あたりの標準個数 */
                                 unitsPerSlot: number;
                                 /** @description 人物の技能枠。既定は50。手持ち枠の有効・無効にかかわらず適用する */
@@ -1807,6 +1815,10 @@ export interface paths {
                                 storageSlots: number;
                                 /** @description バンドルに収められる通常枠の合計。既定は15 */
                                 bundleSlots?: number;
+                                /** @description 人物が同時に身に付けられる品の数。既定は6 */
+                                attachSlots?: number;
+                                /** @description 身に付けた品1つが手持ち枠に足せる枠数の上限。既定は15 */
+                                attachCarrySlots?: number;
                                 /** @description 物品の1枠あたりの標準個数 */
                                 unitsPerSlot: number;
                                 /** @description 人物の技能枠。既定は50。手持ち枠の有効・無効にかかわらず適用する */
@@ -6950,6 +6962,8 @@ export interface paths {
                                             summons?: string;
                                             unitsPerSlot?: number | "unlimited";
                                             storageLimitSlots?: number;
+                                            /** @description 身に付けている間、持ち主の手持ち枠に足す枠数。実行側だけが記録する */
+                                            carrySlots?: number;
                                             /** @description 消費したときの効果。実行側だけが記録する */
                                             use?: {
                                                 /** @description 満たす欲求のID */
@@ -7211,6 +7225,8 @@ export interface paths {
                                             summons?: string;
                                             unitsPerSlot?: number | "unlimited";
                                             storageLimitSlots?: number;
+                                            /** @description 身に付けている間、持ち主の手持ち枠に足す枠数。実行側だけが記録する */
+                                            carrySlots?: number;
                                             /** @description 消費したときの効果。実行側だけが記録する */
                                             use?: {
                                                 /** @description 満たす欲求のID */
@@ -10966,6 +10982,8 @@ export interface paths {
                                     summons?: string;
                                     unitsPerSlot?: number | "unlimited";
                                     storageLimitSlots?: number;
+                                    /** @description 身に付けている間、持ち主の手持ち枠に足す枠数。実行側だけが記録する */
+                                    carrySlots?: number;
                                     /** @description 消費したときの効果。実行側だけが記録する */
                                     use?: {
                                         /** @description 満たす欲求のID */
@@ -11227,6 +11245,8 @@ export interface paths {
                                     summons?: string;
                                     unitsPerSlot?: number | "unlimited";
                                     storageLimitSlots?: number;
+                                    /** @description 身に付けている間、持ち主の手持ち枠に足す枠数。実行側だけが記録する */
+                                    carrySlots?: number;
                                     /** @description 消費したときの効果。実行側だけが記録する */
                                     use?: {
                                         /** @description 満たす欲求のID */
@@ -12423,6 +12443,10 @@ export interface paths {
                                 storageSlots?: number;
                                 /** @description バンドルに収められる通常枠の合計。既定は15 */
                                 bundleSlots?: number;
+                                /** @description 人物が同時に身に付けられる品の数。既定は6 */
+                                attachSlots?: number;
+                                /** @description 身に付けた品1つが手持ち枠に足せる枠数の上限。既定は15 */
+                                attachCarrySlots?: number;
                                 /** @description 物品の1枠あたりの標準個数 */
                                 unitsPerSlot?: number;
                                 /** @description 人物の技能枠。既定は50。手持ち枠の有効・無効にかかわらず適用する */

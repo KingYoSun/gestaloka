@@ -431,6 +431,15 @@ export const WorldNode = z.discriminatedUnion("kind", [
         .describe("召喚石を使うと現れる生物の呼称"),
       unitsPerSlot: UnitsPerSlot.optional(),
       storageLimitSlots: z.number().int().positive().safe().optional(),
+      carrySlots: z
+        .number()
+        .int()
+        .nonnegative()
+        .safe()
+        .optional()
+        .describe(
+          "身に付けている間、持ち主の手持ち枠に足す枠数。実行側だけが記録する",
+        ),
       use: ItemUse.optional().describe(
         "消費したときの効果。実行側だけが記録する",
       ),
