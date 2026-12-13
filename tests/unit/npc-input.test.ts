@@ -1,12 +1,29 @@
 import { describe, expect, test } from "vitest";
 import {
   npcMemosFirst,
+  npcSelf,
   npcTurnPrompt,
   prepareNpcTurn,
 } from "../../packages/server/src/runtime/npc-input.js";
 import { stablePrefix } from "../../packages/server/src/llm/prompt.js";
 
 describe("担当NPCの判断入力の短縮", () => {
+  test("本人のプロフィールだけを状態から分け、検索結果と参照を保つ", () => {
+    const profile = { relation: {}, node: { text: "物静か" } };
+    const place = { relation: { text: "location" } };
+    const effect = { relation: { stateOrigin: { requestId: "r" } } };
+    const material = { states: [place, profile, effect] };
+    expect(npcSelf(material)).toMatchObject({
+      profile: [profile],
+      roleplay: expect.stringContaining("profile"),
+      material: { states: [place, effect] },
+    });
+    expect(material.states).toEqual([place, profile, effect]);
+    expect(npcSelf({ states: [place] })).toMatchObject({
+      profile: [],
+      roleplay: "",
+    });
+  });
   test("共通部分を先頭に置き、変わる接触候補と履歴をキャッシュ範囲から外す", () => {
     const pack = (contact: string, history: string) => {
       const fixed = {

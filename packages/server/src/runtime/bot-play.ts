@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { isProfile, npcSelf } from "./npc-input.js";
 import {
   placeSupply,
   groundingPrompt,
@@ -4262,7 +4263,8 @@ export class BotPlay {
             npc.world_id,
             npc.actor_id,
           );
-          const selfInput = { material: self.material, ...reserved };
+          const { material, profile, roleplay } = npcSelf(self.material);
+          const selfInput = { material, ...reserved };
           const { belongings } = self.material as {
             belongings: {
               items: {
@@ -5215,6 +5217,7 @@ export class BotPlay {
             {
               role: "system",
               content:
+                roleplay +
                 (errand?.demanded_at && !solo
                   ? 'tasks.selectedは裁定で引き受けた用件です。本人の知識と性格から、この用件を進める操作をavailableOperationsから選び、JSONのoperationとargsに入れます。必要な発言や報告もできます。work.taskには{action:"progress",note,state}を返します。noteにはこの一手で行う内容を書きます。続けられるならready、完了条件を満たす一手ならcompleted、決めた時刻まで後回しにするならwaitingとwaitにその時刻を返します。'
                   : errand
@@ -5379,6 +5382,7 @@ export class BotPlay {
                   commandSchemaReadme:
                     "commandSchemaの$refは、同じcommandSchema内の$defsを参照します。",
                 }),
+                ...(profile.length && { profile }),
               }),
             },
           ] as const;
@@ -12390,7 +12394,7 @@ export class BotPlay {
     ).map((state) => ({
       text:
         state.text + stateNote({ ...state.relation, lifetime: state.lifetime }),
-      profile: !state.relation.text && !state.relation.stateOrigin,
+      profile: isProfile(state),
     }));
   }
 

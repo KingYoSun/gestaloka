@@ -3,6 +3,26 @@ import type { ChatMessage } from "../llm/client.js";
 import { recipientDecisions } from "./npc-recipient.js";
 import type { z } from "zod";
 
+type State = {
+  relation: { text?: string | undefined; stateOrigin?: unknown };
+};
+export const isProfile = (state: State) =>
+  !state.relation.text && !state.relation.stateOrigin;
+
+export function npcSelf(material: unknown) {
+  const source = material as { states: State[] };
+  const profile = source.states.filter(isProfile);
+  return {
+    profile,
+    roleplay: profile.length
+      ? "profileにある今の本人を演じます。過去の自分の台詞は何を話し、何を約束したかの記録で、口調の見本ではありません。profileに話し方の記述があれば、呼びかけから本人らしい一人称と言葉遣いで自然に話します。相手との間で前にあったことを今の本人はどう受け止めるでしょうか。性格や相手との親しさが、何を気にかけ、何を言い、何を言わずにおくかに表れます。会話の途中なら、もう交わした挨拶や問いを繰り返さず、その先から話します。"
+      : "",
+    material: profile.length
+      ? { ...source, states: source.states.filter((s) => !isProfile(s)) }
+      : source,
+  };
+}
+
 type Value = null | boolean | number | string | Value[] | Fields;
 type Fields = { [key: string]: Value };
 const uuid =
