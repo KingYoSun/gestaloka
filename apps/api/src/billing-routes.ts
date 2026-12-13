@@ -4,6 +4,7 @@ import { IdentityError, type OryIdentity } from "@gestaloka/server/identity";
 import { requireMember, type Operations } from "@gestaloka/server/operations";
 import { AccessError } from "@gestaloka/server/access";
 import { contractEnded } from "@gestaloka/server/billing";
+import { requireLegalConsent } from "@gestaloka/server/legal";
 import { authPage, escapeHtml as html } from "./auth-page.js";
 
 const stripeForms =
@@ -106,11 +107,14 @@ export function billingRoutes(
     async (request, reply) => {
       const owner = await identity.session(request.headers.cookie);
       const { csrf, plan } = request.body;
-      // 利用を停止された人も、契約の確認と解約はできる。
-      if (plan) await requireMember(pool, owner.userId);
       if (!csrf || signer.unsign(csrf).value !== "plan:" + owner.sessionId)
         return authPage(reply.code(403), "本人確認が必要です", back);
       try {
+        // 利用を停止された人や、最新の規約に未同意の人も、契約の確認と解約はできる。
+        if (plan) {
+          await requireMember(pool, owner.userId);
+          await requireLegalConsent(pool, owner.userId);
+        }
         return await reply.redirect(
           plan
             ? await billing.checkout(owner.userId, plan, page(request))
@@ -122,7 +126,7 @@ export function billingRoutes(
         return authPage(
           reply.code(error.status),
           "手続きを進められませんでした",
-          `<p>${html(error.message)}</p>${back}`,
+          `<p>${html(error.message)}</p>${error.code === "LEGAL_CONSENT_REQUIRED" ? '<p><a href="/auth/legal">利用規約とプライバシーポリシーを確認する</a></p>' : ""}${back}`,
         );
       }
     },

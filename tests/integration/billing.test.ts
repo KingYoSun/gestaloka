@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { CommerceDisclosure, type Operation } from "@gestaloka/contracts";
 import { WorldAccess } from "@gestaloka/server/access";
 import { Billing } from "@gestaloka/server/billing";
+import { recordLegalConsent } from "@gestaloka/server/legal";
 import type { z } from "zod";
 import { createApp } from "../../apps/api/src/app.js";
 import { fixtureAuth } from "../support/auth.js";
@@ -199,6 +200,14 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   const plan = { plan: "gestaloka_1000yen_20sp" };
   expect((await submit(plan, outsider)).statusCode).toBe(403);
   expect((await submit({ ...plan, csrf: "x" })).statusCode).toBe(403);
+  await db.query(
+    "UPDATE app_legal_consent SET version='previous' WHERE user_id=$1",
+    [player.id],
+  );
+  const unread = await submit(plan);
+  expect(unread.statusCode).toBe(403);
+  expect(unread.body).toContain('href="/auth/legal"');
+  await recordLegalConsent(db, player.id);
   const applied = await submit(plan);
   expect(applied.statusCode).toBe(303);
   expect(applied.headers.location).toContain("checkout.stripe.com");
