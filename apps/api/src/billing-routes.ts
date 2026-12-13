@@ -105,8 +105,9 @@ export function billingRoutes(
     { schema: { hide: true } },
     async (request, reply) => {
       const owner = await identity.session(request.headers.cookie);
-      await requireMember(pool, owner.userId);
       const { csrf, plan } = request.body;
+      // 利用を停止された人も、契約の確認と解約はできる。
+      if (plan) await requireMember(pool, owner.userId);
       if (!csrf || signer.unsign(csrf).value !== "plan:" + owner.sessionId)
         return authPage(reply.code(403), "本人確認が必要です", back);
       try {

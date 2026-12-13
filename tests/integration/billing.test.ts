@@ -292,8 +292,18 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect((await submit(plan)).statusCode).toBe(409);
   expect((await read()).contracts).toBe(1);
   expect((await page()).body).toContain("1日60 SP");
+  const ban = (banned: boolean) =>
+    run({
+      operation: "users.ban",
+      userId: player.id,
+      banned,
+      reason: "停止中の契約の確認",
+    });
+  await ban(true);
+  expect((await submit(plan)).statusCode).toBe(403);
   const managed = await submit({ portal: "1" });
   expect(managed.headers.location).toContain("billing.stripe.com");
+  await ban(false);
   const portal = sent.find(
     (s) => s.path === "POST billing_portal/configurations",
   )!.form;
