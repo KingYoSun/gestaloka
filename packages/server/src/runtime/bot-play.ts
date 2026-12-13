@@ -124,6 +124,7 @@ import {
   receiptRecallSchema,
 } from "./receipt-recall.js";
 import { AccessError } from "../http/access-error.js";
+import { setupBilling, spAllowance } from "../http/billing.js";
 import { requireMember } from "../http/operations.js";
 import { RuntimeControl, RuntimeStopped } from "./control.js";
 import { ExecutionBudget, ExecutionLimit } from "../execution-budget.js";
@@ -2806,6 +2807,7 @@ export class BotPlay {
   }
   async setup() {
     await PlayerTools.setup(this.pool);
+    await setupBilling(this.pool);
     await this.teams.setup(this.pool);
     await this.companions.setup(this.pool);
     await defineSchema(
@@ -12632,12 +12634,12 @@ export class BotPlay {
     // 真なら、request がすでに記帳した分も除き、確定済みの残量を返す。
     confirmed = false,
   ) {
-    const { sp_limit: limit, reset } = (
-      await db.query<{ sp_limit: number; reset: number }>(
-        "SELECT daily_sp_limit AS sp_limit,extract(epoch FROM daily_sp_reset)::int/60 AS reset FROM world_construction WHERE id=$1",
-        [world],
-      )
-    ).rows[0] ?? { sp_limit: 100, reset: 540 };
+    const { limit, reset, actors } = (await spAllowance(
+      db,
+      world,
+      actor,
+      this.now(),
+    )) ?? { limit: 100, reset: 540, actors: [actor] };
     // 世界で決めた日本時間の時刻の次の到来。残量照会と消費で同じ期間を使う。
     const shift = (540 - reset) * 60000;
     const resetsAt = new Date(
@@ -12646,13 +12648,13 @@ export class BotPlay {
     ).toISOString();
     const { rows } = await db.query<{ used: number }>(
       `SELECT
-      (SELECT coalesce(sum(sp_amount),0) FROM bot_request WHERE world_id=$1 AND actor_id=$2 AND sp_reset=$3 AND NOT ($5 AND id=$4))
+      (SELECT coalesce(sum(sp_amount),0) FROM bot_request WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND sp_reset=$3 AND NOT ($5 AND id=$4))
       + (SELECT coalesce(sum(greatest(a.sp_amount-coalesce(r.sp_amount,0),0)),0)
          FROM bot_adjudication a
          LEFT JOIN bot_request r ON r.id=a.request_id AND r.actor_id=a.actor_id AND r.sp_reset=a.sp_reset
-         WHERE a.world_id=$1 AND a.actor_id=$2 AND a.sp_reset=$3 AND a.request_id IS DISTINCT FROM $4 AND a.expires_at>clock_timestamp())
-      - (SELECT coalesce(sum(amount),0) FROM daily_sp_grant WHERE world_id=$1 AND actor_id=$2 AND sp_reset=$3) AS used`,
-      [world, actor, resetsAt, request ?? null, confirmed],
+         WHERE a.world_id=$1 AND a.actor_id=ANY($2::uuid[]) AND a.sp_reset=$3 AND a.request_id IS DISTINCT FROM $4 AND a.expires_at>clock_timestamp())
+      - (SELECT coalesce(sum(amount),0) FROM daily_sp_grant WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND sp_reset=$3) AS used`,
+      [world, actors, resetsAt, request ?? null, confirmed],
     );
     const { used } = rows[0]!;
     return { remaining: Math.max(0, limit - used), limit, resetsAt };

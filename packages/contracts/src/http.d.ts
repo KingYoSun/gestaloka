@@ -10297,6 +10297,8 @@ export interface paths {
                                 /** @description 募集期限・販売数量 */
                                 offerPeriod: string | null;
                             } | null;
+                            /** @description 課金の対象の世界があり、利用プランの画面を案内できる */
+                            billed: boolean;
                         };
                     };
                 };
@@ -11900,6 +11902,16 @@ export interface paths {
                             /** @enum {string} */
                             operation: "commerceDisclosure.publish";
                             disclosed: boolean;
+                            expectedVersion: number;
+                            reason: string;
+                        } | {
+                            /** @enum {string} */
+                            operation: "billing.read";
+                        } | {
+                            /** @enum {string} */
+                            operation: "billing.put";
+                            acceptingPlans: boolean;
+                            billedWorldIds: string[];
                             expectedVersion: number;
                             reason: string;
                         } | {

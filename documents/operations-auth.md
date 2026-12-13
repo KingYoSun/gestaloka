@@ -287,9 +287,27 @@ Webhookへは異常／回復、指標名・値・閾値、設定版、現実の�
 - 所在地と電話番号は、値を設定しなければ「ご請求があれば遅滞なくメールで開示します」と、請求先のメールを表示する。公開しない値を保存する欄はない。請求を受けたときに備えて、運営者が別に控えておく。
 - 募集期限・販売数量は、値を設定しなければ表示しない。
 - 月額プランは1件以上登録し、プランごとに月額料金と1日あたりのSPを数値で入力する。入力した順に表示する。無料参加の1日あたりのSPも数値で入力する。課金周期は1か月、更新は自動と表示する。SPの更新時刻は、公開中の世界の `dailySpResetTime` から表示する。
-- 表記を公開しても課金は始まらない。月額課金は [#1172](https://github.com/KingYoSun/gestaloka/issues/1172) で扱う。
+- 表記を公開しても課金は始まらない。受付は次の「月額プランの受付」で始める。
 
 MCPや `POST /api/operations` では `commerceDisclosure.read`・`commerceDisclosure.put`・`commerceDisclosure.publish` を使う。`configuration` の設定例（架空の値）は、所在地と電話番号を請求時に開示する[個人運営](../examples/commerce-disclosure/individual.json)と、すべて公開する[法人運営](../examples/commerce-disclosure/corporate.json)にある。表示する内容が自分の販売に合っているかは、運営者が法令と決済事業者の案内で確かめる。
+
+### 月額プランの受付
+
+参加者がStripeで月額プランに加入し、1日あたりのSPを増やせるようにする（[ADR-198](adr/ADR-198-monthly-plans.md)）。設定しなければ、これまでどおり無料で運営できる。
+
+1. Stripeの公開用の事業名・問い合わせ先・明細の表記を、特商法表記の名義と合わせる。
+2. StripeのWebhookの送信先に `<ORY_KRATOS_PUBLIC_URL>/api/stripe/webhook` を登録し、`checkout.session.completed`、`invoice.created`、`invoice.paid`、`invoice.payment_failed`、`customer.subscription.updated`、`customer.subscription.deleted` を選ぶ。
+3. 配備先の `deployment.env` に `STRIPE_SECRET_KEY` と、送信先の署名シークレット `STRIPE_WEBHOOK_SECRET` を設定し、APIを作り直す。鍵はリポジトリ・管理画面・チャットに書かない。
+4. 特商法表記を公開する。プランの料金とSPは表記の値を使い、商品・価格と契約管理画面の設定はサーバーがStripeに作る。
+5. 「特商法表記・販売条件」の「有料プランの受付と対象の世界を変更」で、対象の世界のIDを入れ、受付をONにする。足りない設定があれば、その名前を示して拒否する。
+
+**対象にした世界では、保存と同時に、契約のない参加者の1日あたりSPが表記の無料枠になる。** 先に参加者へ知らせる。担当NPCと対象外の世界は、世界の `dailySpLimit` のまま動く。
+
+受付をOFFにすると、新しい申込みだけを止める。既存の契約は更新と請求を続け、本人は契約の確認・変更・解約ができる。サービスを終えるときは、Stripeの画面でそれぞれの契約を解約する。
+
+表記のプランを変えると、新しい申込みとプランの変更に新しい条件を使う。既存の契約は、本人が変更するまで元の料金とSPのまま続く。無料枠の変更は、すぐに全員へ反映する。
+
+参加者は、アカウント設定の「利用プラン」から申し込み、カードの変更・プランの変更・解約を行う。退会を確定すると契約もその場で終わり、Stripeの顧客情報を削除する。Stripeの請求の記録は残る。
 
 ### 外部Bot担当の用件を引き継ぐ
 

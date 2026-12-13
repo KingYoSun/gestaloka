@@ -7,7 +7,7 @@
   "phone": null,
   "offering": "AIがゲームマスターを務めるテキストMMORPGの利用権です。探索、物品の製作、技能の習得など、ダイスで判定する行動にSPを使います。会話、移動、観察にはSPを使いません。無料参加でも、毎日SPを利用できます。有料会員は、プランに応じて1日に使えるSPが増えます。無料参加と各プランの違いは、1日に使えるSPの数だけです。",
   "plans": [
-    { "monthlyPriceYen": 1000, "paidDailySp": 20 },
+    { "monthlyPriceYen": 700, "paidDailySp": 20 },
     { "monthlyPriceYen": 1500, "paidDailySp": 40 },
     { "monthlyPriceYen": 2000, "paidDailySp": 50 },
     { "monthlyPriceYen": 3000, "paidDailySp": 60 }

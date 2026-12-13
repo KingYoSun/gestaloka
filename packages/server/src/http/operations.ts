@@ -20,6 +20,7 @@ import type pg from "pg";
 import { derivedId } from "../world/model.js";
 import { z } from "zod";
 import { AccessError, WorldAccess } from "./access.js";
+import { Billing, setupBilling } from "./billing.js";
 import { Stories } from "./stories.js";
 import { hasLegalConsent, requireLegalConsent } from "./legal.js";
 import { PlayerTools } from "../runtime/player-tools.js";
@@ -131,6 +132,7 @@ export async function requireMember(
 /** Shared by HTTP, local recovery, and the later MCP adapter. */
 export class Operations {
   readonly mcp: McpAuthorization;
+  readonly billing: Billing;
   readonly backups = new Backups();
   readonly models: ModelSettings;
   constructor(
@@ -145,9 +147,11 @@ export class Operations {
       );
     this.models = new ModelSettings(pool, tokenSecret, transport);
     this.mcp = new McpAuthorization(pool, mcpOptions);
+    this.billing = new Billing(pool, transport);
   }
   async setup() {
     await PlayerTools.setup(this.pool);
+    await setupBilling(this.pool);
     await ModelSettings.setup(this.pool);
     await ModelLimits.setup(this.pool);
     await ExecutionBudget.setup(this.pool);
@@ -161,12 +165,7 @@ export class Operations {
       turn_calls bigint NOT NULL DEFAULT 8 CHECK(turn_calls>0),
       receipt_timeout_seconds bigint NOT NULL DEFAULT 600 CHECK(receipt_timeout_seconds>0),
       version integer NOT NULL DEFAULT 1,updated_by uuid,updated_at timestamptz NOT NULL DEFAULT now());
-      INSERT INTO session_play_policy(singleton) VALUES(true) ON CONFLICT DO NOTHING;
-      CREATE TABLE IF NOT EXISTS commerce_disclosure (
-      singleton boolean PRIMARY KEY CHECK(singleton),configuration jsonb,
-      disclosed boolean NOT NULL DEFAULT false CHECK(NOT disclosed OR configuration IS NOT NULL),
-      version integer NOT NULL DEFAULT 1,updated_by uuid,updated_at timestamptz NOT NULL DEFAULT now());
-      INSERT INTO commerce_disclosure(singleton) VALUES(true) ON CONFLICT DO NOTHING;`,
+      INSERT INTO session_play_policy(singleton) VALUES(true) ON CONFLICT DO NOTHING;`,
     );
     await defineSchema(
       this.pool,
@@ -1450,6 +1449,64 @@ export class Operations {
           // 未設定のうちは項目を返さず、管理画面が空の入力欄から始められるようにする。
           ...(row.configuration ? { configuration: row.configuration } : {}),
           disclosed: row.disclosed,
+          version: row.version,
+          updatedBy: row.updated_by,
+          updatedAt: row.updated_at.toISOString(),
+        };
+      }
+      case "billing.read":
+      case "billing.put": {
+        let row = (
+          await db.query("SELECT * FROM billing_setting WHERE singleton")
+        ).rows[0];
+        if (input.operation === "billing.put") {
+          const worlds = [...new Set(input.billedWorldIds)];
+          if (row.version !== input.expectedVersion)
+            throw new AccessError(
+              409,
+              "SETTINGS_CHANGED",
+              "現在の課金の設定版を読み直してください",
+            );
+          const { rows } = await db.query(
+            "SELECT id FROM world_construction WHERE id=ANY($1::uuid[])",
+            [worlds],
+          );
+          const { configuration, disclosed } = await this.billing.setting(db);
+          if (
+            rows.length !== worlds.length ||
+            (worlds.length && !configuration)
+          )
+            throw new AccessError(
+              409,
+              "BILLING_NOT_READY",
+              "対象の世界と、特商法表記の無料枠・プランの設定を確認してください",
+            );
+          const missing = this.billing.missing({
+            disclosed,
+            world_ids: worlds,
+          });
+          if (input.acceptingPlans && missing.length)
+            throw new AccessError(
+              409,
+              "BILLING_NOT_READY",
+              `申込みを受け付けるには、次の設定が必要です: ${missing.join("、")}`,
+            );
+          row = (
+            await db.query(
+              "UPDATE billing_setting SET accepting=$1,world_ids=$2,version=version+1,updated_by=$3,updated_at=now() WHERE singleton RETURNING *",
+              [input.acceptingPlans, worlds, actor],
+            )
+          ).rows[0];
+        }
+        return {
+          acceptingPlans: row.accepting,
+          billedWorldIds: row.world_ids,
+          missing: (await this.billing.setting(db)).missing,
+          contracts: (
+            await db.query(
+              "SELECT count(*)::int AS n FROM billing_member WHERE paid_until>now()",
+            )
+          ).rows[0].n,
           version: row.version,
           updatedBy: row.updated_by,
           updatedAt: row.updated_at.toISOString(),

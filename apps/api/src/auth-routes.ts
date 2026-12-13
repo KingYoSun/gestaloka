@@ -4,6 +4,7 @@ import type { Operations } from "@gestaloka/server/operations";
 import { IdentityError, type OryIdentity } from "@gestaloka/server/identity";
 import { oauthRoutes } from "./oauth-routes.js";
 import { withdrawalRoutes } from "./withdrawal-routes.js";
+import { billingRoutes } from "./billing-routes.js";
 import type { WorldAccess } from "@gestaloka/server/access";
 import { authPage, authStyle, escapeHtml as escape } from "./auth-page.js";
 import { BrowserSession } from "@gestaloka/contracts";
@@ -74,7 +75,10 @@ export async function authRoutes(
     });
     legalRoutes(legal, identity, operations);
   });
-  if (operations) withdrawalRoutes(app, identity, operations, access);
+  if (operations) {
+    withdrawalRoutes(app, identity, operations, access);
+    billingRoutes(app, identity, operations);
+  }
   app.get(
     "/internal/auth/attempt",
     {

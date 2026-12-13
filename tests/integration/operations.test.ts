@@ -922,7 +922,7 @@ test("特商法表記は公開中だけログインなしで読め、切り替�
   for (const text of [
     individual!.seller,
     individual!.email,
-    "月額1,000円（税込）: 1日20 SP",
+    "月額700円（税込）: 1日20 SP",
     "月額3,000円（税込）: 1日60 SP",
     "<dd>5 SP</dd>",
     "毎日09:00（日本時間）",
