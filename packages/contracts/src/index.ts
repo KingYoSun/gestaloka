@@ -739,7 +739,7 @@ export const CommerceDisclosure = z.strictObject({
   address: disclosureText.nullable().describe("所在地"),
   phone: disclosureText.nullable().describe("電話番号"),
   offering: disclosureText.describe("提供内容・無料枠と有料枠の違い"),
-  plans: z.array(CommercePlan).min(1).describe("月額プラン"),
+  plans: z.array(CommercePlan).min(1).max(10).describe("月額プラン"),
   freeDailySp: z
     .number()
     .int()
@@ -1515,6 +1515,14 @@ export const Operation = z.discriminatedUnion("operation", [
   z.strictObject({
     operation: z.literal("commerceDisclosure.publish"),
     disclosed: z.boolean(),
+    expectedVersion: quotaCount,
+    reason: operationReason,
+  }),
+  z.strictObject({ operation: z.literal("billing.read") }),
+  z.strictObject({
+    operation: z.literal("billing.put"),
+    acceptingPlans: z.boolean(),
+    billedWorldIds: z.array(z.uuid()),
     expectedVersion: quotaCount,
     reason: operationReason,
   }),

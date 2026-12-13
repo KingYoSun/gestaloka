@@ -49,6 +49,7 @@ export function Account() {
   const client = useQueryClient();
   const query = $api.queryOptions("get", "/api/account/spectating");
   const settings = useQuery(query);
+  const commerce = $api.useQuery("get", "/api/commerce-disclosure");
   const save = $api.useMutation("put", "/api/account/spectating", {
     onSuccess: async (value) => {
       await client.cancelQueries({ queryKey: query.queryKey });
@@ -59,6 +60,7 @@ export function Account() {
     <main className="page home">
       <div className="page-title">
         <h1>アカウント設定</h1>
+        {commerce.data?.billed && <a href="/auth/plan">利用プラン</a>}
         <a href="/auth/withdraw">退会を申請する</a>
       </div>
       <section className="form-panel space-y-3">

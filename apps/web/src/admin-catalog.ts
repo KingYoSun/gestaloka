@@ -99,6 +99,8 @@ export const operations = {
       "commerceDisclosure.read": "現在の表記と公開状態",
       "commerceDisclosure.put": "表記の内容を保存",
       "commerceDisclosure.publish": "表記の公開をON・OFF",
+      "billing.read": "有料プランの受付状態と不足する設定",
+      "billing.put": "有料プランの受付と対象の世界を変更",
     },
   ],
   models: [
@@ -200,6 +202,7 @@ export const editAfterRead: Partial<Record<Name, Name>> = {
   "playPolicy.read": "playPolicy.put",
   "reportPolicy.read": "reportPolicy.put",
   "commerceDisclosure.read": "commerceDisclosure.put",
+  "billing.read": "billing.put",
   "modelLimits.read": "modelLimits.put",
   "runtime.read": "runtime.put",
   "jobs.list": "jobs.read",
@@ -236,7 +239,7 @@ export const guidance: Partial<Record<Section, string>> = {
   users:
     "追加した管理者にも任命権があります。最後の有効な管理者の降格・BANは拒否します。BAN中は新しい推論と世界確定を止め、解除後に保存状態から再開します。",
   commerce:
-    "先に現在の表記を取得してください。内容の保存では公開状態を変えません。公開中に保存すると、すぐにページへ反映します。所在地・電話番号に値を設定しない場合は「ご請求があれば遅滞なくメールで開示します」と表示します。公開しない値は入力しないでください。公開をONにすると、ログインなしで読めるページと画面下部のリンクが現れます。公開しても課金は始まりません。",
+    "先に現在の表記を取得してください。内容の保存では公開状態を変えません。公開中に保存すると、すぐにページへ反映します。所在地・電話番号に値を設定しない場合は「ご請求があれば遅滞なくメールで開示します」と表示します。公開しない値は入力しないでください。公開をONにすると、ログインなしで読めるページと画面下部のリンクが現れます。公開しても課金は始まりません。有料プランの対象にした世界では、契約のない参加者の1日あたりSPがすぐに表記の無料枠へ変わります。受付をOFFにすると新しい申込みだけを止め、既存の契約は更新・請求を続けます。",
   models:
     "先に現在の設定を取得してください。モデル・単価は応答生成1回の間は同じ版を使い、次の応答から変更します。APIキーは書込み専用です。",
   limits:

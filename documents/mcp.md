@@ -41,6 +41,7 @@ callbackは接続するクライアントが指定する値に合わせる。ク
 | 人物の日次SPの補填         | `worlds.grantDailySp`                                                 | `worlds_grantDailySp`                                                 |
 | 費用・設定・上限           | `costs.read`、`models.put`、`worldBudgets.put`                        | `costs_read`、`models_put`、`worldBudgets_put`                        |
 | 特商法表記・公開の切替     | `commerceDisclosure.put`、`commerceDisclosure.publish`                | `commerceDisclosure_put`、`commerceDisclosure_publish`                |
+| 有料プランの受付と対象     | `billing.read`、`billing.put`                                         | `billing_read`、`billing_put`                                         |
 | ユーザー・任命・招待・監査 | `users.ban`、`users.role`、`invites.create`、`audit.list`             | `users_ban`、`users_role`、`invites_create`、`audit_list`             |
 | ジョブ・停止・監視・通知   | `jobs.resume`、`runtime.put`、`monitor.samples`、`monitorWebhook.put` | `jobs_resume`、`runtime_put`、`monitor_samples`、`monitorWebhook_put` |
 | バックアップ・復元         | `backups.create`、`backups.restore`、`backups.job`                    | `backups_create`、`backups_restore`、`backups_job`                    |

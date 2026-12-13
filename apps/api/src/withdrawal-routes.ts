@@ -2,6 +2,7 @@ import { Signer } from "@fastify/cookie";
 import type { FastifyInstance } from "fastify";
 import { IdentityError, type OryIdentity } from "@gestaloka/server/identity";
 import type { WorldAccess } from "@gestaloka/server/access";
+import { contractEnded } from "@gestaloka/server/billing";
 import type { Operations } from "@gestaloka/server/operations";
 import { legalContact } from "@gestaloka/server/legal";
 import { z } from "zod";
@@ -121,6 +122,11 @@ export function withdrawalRoutes(
         reply,
         "退会の申請",
         "<p>このアカウントで参加するすべての世界が対象です。確定するとログイン・端末の操作・待機を終了し、プロフィールとアイコンを取り下げます。共有した会話や取引、建物は残り、人物の表示は「退会済み」に変わります。</p>" +
+          (!contractEnded(
+            (await operations.billing.member(owner.userId))?.status ?? null,
+          )
+            ? "<p>有料プランの契約は、退会の確定と同時に終わります。以後は請求しません。残りの期間の返金はありません。</p>"
+            : "") +
           (people.length
             ? "<h2>退会の対象になる人物</h2><ul>" + people.join("") + "</ul>"
             : "") +
@@ -176,6 +182,7 @@ export function withdrawalRoutes(
           "作品を確認してください",
           '<p>公開を続ける作品には、自分が公開している作品のIDを指定してください。</p><a href="/auth/withdraw">申請画面に戻る</a>',
         );
+      await operations.billing.close(owner.userId);
       const receipt = await operations.backups.call("withdraw", {
         user: owner.userId,
         identity: owner.identityId,

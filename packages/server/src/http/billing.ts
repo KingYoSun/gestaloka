@@ -1,0 +1,383 @@
+import Stripe from "stripe";
+import type pg from "pg";
+import type { z } from "zod";
+import type { CommerceDisclosure, CommercePlan } from "@gestaloka/contracts";
+import { defineSchema } from "../schema.js";
+import { AccessError } from "./access-error.js";
+
+type Db = Pick<pg.Pool, "query">;
+type Plan = z.infer<typeof CommercePlan>;
+type Setting = {
+  accepting: boolean;
+  world_ids: string[];
+  configuration: z.infer<typeof CommerceDisclosure> | null;
+  disclosed: boolean;
+};
+export type BillingMember = {
+  customer_id: string | null;
+  status: string | null;
+  daily_sp: number | null;
+  paid_until: Date | null;
+  ends_at: Date | null;
+};
+
+/** 販売条件・課金の対象・契約。日次SPの計算が読むため、プレイの側からも作成する。 */
+export const setupBilling = (pool: pg.Pool) =>
+  defineSchema(
+    pool,
+    `CREATE TABLE IF NOT EXISTS commerce_disclosure (
+      singleton boolean PRIMARY KEY CHECK(singleton),configuration jsonb,
+      disclosed boolean NOT NULL DEFAULT false CHECK(NOT disclosed OR configuration IS NOT NULL),
+      version integer NOT NULL DEFAULT 1,updated_by uuid,updated_at timestamptz NOT NULL DEFAULT now());
+      INSERT INTO commerce_disclosure(singleton) VALUES(true) ON CONFLICT DO NOTHING;
+      CREATE TABLE IF NOT EXISTS billing_setting (
+      singleton boolean PRIMARY KEY CHECK(singleton),accepting boolean NOT NULL DEFAULT false,
+      world_ids uuid[] NOT NULL DEFAULT '{}',
+      version integer NOT NULL DEFAULT 1,updated_by uuid,updated_at timestamptz NOT NULL DEFAULT now());
+      INSERT INTO billing_setting(singleton) VALUES(true) ON CONFLICT DO NOTHING;
+      CREATE TABLE IF NOT EXISTS billing_member (
+      user_id uuid PRIMARY KEY,customer_id text UNIQUE,status text,
+      daily_sp integer,paid_until timestamptz,ends_at timestamptz);`,
+  );
+
+/** 契約が終わっていて、新しく申し込める状態。 */
+export const contractEnded = (status: string | null) =>
+  !status || status === "canceled" || status === "incomplete_expired";
+
+const planKey = (plan: Plan) =>
+  `gestaloka_${plan.monthlyPriceYen}yen_${plan.paidDailySp}sp`;
+
+/** 契約の正本はStripe。署名を確認した通知のたびに現在の契約を読み直し、支払い済みの条件だけを保存する。 */
+export class Billing {
+  readonly #stripe?: Stripe;
+  readonly #webhookSecret: string;
+  constructor(
+    readonly pool: pg.Pool,
+    transport: typeof fetch,
+    env = process.env,
+  ) {
+    this.#webhookSecret = env.STRIPE_WEBHOOK_SECRET ?? "";
+    if (env.STRIPE_SECRET_KEY && this.#webhookSecret)
+      this.#stripe = new Stripe(env.STRIPE_SECRET_KEY, {
+        timeout: 15000,
+        httpClient: Stripe.createFetchHttpClient(transport),
+      });
+  }
+  #client() {
+    if (!this.#stripe)
+      throw new AccessError(
+        503,
+        "BILLING_NOT_CONFIGURED",
+        "決済の設定が済んでいません",
+      );
+    return this.#stripe;
+  }
+  async setting(db: Db = this.pool) {
+    const row = (
+      await db.query<Setting>(
+        "SELECT b.accepting,b.world_ids,d.configuration,d.disclosed FROM billing_setting b,commerce_disclosure d",
+      )
+    ).rows[0]!;
+    const missing = this.missing(row);
+    return { ...row, missing, open: row.accepting && !missing.length };
+  }
+  missing(setting: Pick<Setting, "disclosed" | "world_ids">) {
+    return [
+      ...(this.#stripe
+        ? []
+        : ["Stripeの鍵（STRIPE_SECRET_KEYとSTRIPE_WEBHOOK_SECRET）"]),
+      ...(setting.disclosed ? [] : ["特商法表記の公開"]),
+      ...(setting.world_ids.length ? [] : ["課金の対象にする世界"]),
+    ];
+  }
+  async member(userId: string, db: Db = this.pool) {
+    return (
+      await db.query<BillingMember>(
+        "SELECT * FROM billing_member WHERE user_id=$1",
+        [userId],
+      )
+    ).rows[0];
+  }
+  async #locked<T>(run: (db: pg.PoolClient) => Promise<T>) {
+    const db = await this.pool.connect();
+    try {
+      await db.query("BEGIN");
+      const result = await run(db);
+      await db.query("COMMIT");
+      return result;
+    } catch (error) {
+      await db.query("ROLLBACK");
+      throw error;
+    } finally {
+      db.release();
+    }
+  }
+  /** 表記のプランごとに商品と価格を一つ用意する。金額を変えた表記は別の価格になり、既存の契約は元の価格のまま続く。 */
+  async #prices({ serviceName, plans }: z.infer<typeof CommerceDisclosure>) {
+    const stripe = this.#client();
+    const { data } = await stripe.prices.list({
+      lookup_keys: plans.map(planKey),
+      active: true,
+    });
+    return Promise.all(
+      plans.map(async (plan) => {
+        const key = planKey(plan);
+        const price =
+          data.find((p) => p.lookup_key === key) ??
+          (await stripe.prices.create({
+            currency: "jpy",
+            unit_amount: plan.monthlyPriceYen,
+            tax_behavior: "inclusive",
+            recurring: { interval: "month" },
+            lookup_key: key,
+            metadata: { dailySp: plan.paidDailySp },
+            product_data: { name: `${serviceName} 1日${plan.paidDailySp} SP` },
+          }));
+        if (
+          price.currency !== "jpy" ||
+          price.unit_amount !== plan.monthlyPriceYen ||
+          price.recurring?.interval !== "month" ||
+          price.recurring.interval_count !== 1 ||
+          Number(price.metadata.dailySp) !== plan.paidDailySp
+        )
+          throw new AccessError(
+            503,
+            "BILLING_PRICE_MISMATCH",
+            "決済側の料金が販売条件と一致しません",
+          );
+        return price;
+      }),
+    );
+  }
+  async #requireEligible(db: Db, userId: string, worlds: string[]) {
+    if (
+      !(
+        await db.query(
+          `SELECT 1 FROM world_participation WHERE user_id=$1 AND construction_id=ANY($2::uuid[])
+          UNION ALL SELECT 1 FROM world_access a JOIN world_subject s ON s.id=a.subject_id
+          WHERE s.user_id=$1 AND s.active AND a.role='player' AND a.construction_id=ANY($2::uuid[]) LIMIT 1`,
+          [userId, worlds],
+        )
+      ).rowCount
+    )
+      throw new AccessError(
+        403,
+        "WORLD_INVITATION_REQUIRED",
+        "有料プランの対象の世界に参加してから申し込んでください",
+      );
+  }
+  async checkout(userId: string, key: string, page: string) {
+    const stripe = this.#client();
+    const { open, configuration, world_ids } = await this.setting();
+    const index = configuration?.plans.findIndex((p) => planKey(p) === key);
+    if (!open || !configuration || index === undefined || index < 0)
+      throw new AccessError(
+        409,
+        "BILLING_CLOSED",
+        "このプランの申込みは受け付けていません",
+      );
+    await this.#requireEligible(this.pool, userId, world_ids);
+    const price = (await this.#prices(configuration))[index]!;
+    return this.#locked(async (db) => {
+      await db.query(
+        "INSERT INTO billing_member(user_id) VALUES($1) ON CONFLICT DO NOTHING",
+        [userId],
+      );
+      const member = (
+        await db.query<BillingMember>(
+          "SELECT * FROM billing_member WHERE user_id=$1 FOR UPDATE",
+          [userId],
+        )
+      ).rows[0]!;
+      const customer =
+        member.customer_id ??
+        (
+          await stripe.customers.create(
+            { metadata: { userId } },
+            { idempotencyKey: `gestaloka-customer-${userId}` },
+          )
+        ).id;
+      await db.query(
+        "UPDATE billing_member SET customer_id=$2 WHERE user_id=$1",
+        [userId, customer],
+      );
+      const current = await this.#contract(customer);
+      if (current && !contractEnded(current.status))
+        throw new AccessError(
+          409,
+          "ALREADY_SUBSCRIBED",
+          "すでに契約があります",
+        );
+      const opened = await stripe.checkout.sessions.list({
+        customer,
+        status: "open",
+      });
+      for (const session of opened.data)
+        await stripe.checkout.sessions.expire(session.id);
+      return (
+        await stripe.checkout.sessions.create({
+          mode: "subscription",
+          customer,
+          locale: "ja",
+          allowed_payment_method_types: ["card"],
+          line_items: [{ price: price.id, quantity: 1 }],
+          success_url: page,
+          cancel_url: page,
+          expires_at: Math.floor(Date.now() / 1000) + 31 * 60,
+          custom_text: {
+            submit: {
+              message:
+                `1か月ごとに自動で更新します。解約: ${configuration.cancellation} 返金: ${configuration.refunds}`.slice(
+                  0,
+                  1200,
+                ),
+            },
+          },
+        })
+      ).url!;
+    });
+  }
+  /** 上位のプランへは差額を請求して即時に、下位へは次の更新から切り替える。解約は期間末に効く。 */
+  async portal(userId: string, page: string) {
+    const stripe = this.#client();
+    const { configuration } = await this.setting();
+    const customer = (await this.member(userId))?.customer_id;
+    if (!customer || !configuration)
+      throw new AccessError(404, "NOT_FOUND", "契約がありません");
+    const prices = await this.#prices(configuration);
+    const plans = prices.map((p) => p.id).join(",");
+    const { data } = await stripe.billingPortal.configurations.list({
+      active: true,
+      limit: 100,
+    });
+    const settings =
+      data.find((c) => c.metadata?.plans === plans) ??
+      (await stripe.billingPortal.configurations.create({
+        metadata: { plans },
+        features: {
+          invoice_history: { enabled: true },
+          payment_method_update: { enabled: true },
+          subscription_cancel: { enabled: true, mode: "at_period_end" },
+          subscription_update: {
+            enabled: true,
+            default_allowed_updates: ["price"],
+            proration_behavior: "always_invoice",
+            schedule_at_period_end: {
+              conditions: [{ type: "decreasing_item_amount" }],
+            },
+            products: prices.map((p) => ({
+              product: p.product as string,
+              prices: [p.id],
+            })),
+          },
+        },
+      }));
+    return (
+      await stripe.billingPortal.sessions.create({
+        customer,
+        configuration: settings.id,
+        locale: "ja",
+        return_url: page,
+      })
+    ).url;
+  }
+  /** 退会した人の契約を終え、Stripeの顧客情報を消す。 */
+  async close(userId: string) {
+    await this.#locked(async (db) => {
+      const member = (
+        await db.query<BillingMember>(
+          "DELETE FROM billing_member WHERE user_id=$1 RETURNING *",
+          [userId],
+        )
+      ).rows[0];
+      if (member?.customer_id)
+        await this.#client().customers.del(member.customer_id);
+    });
+  }
+  async #contract(customer: string) {
+    return (
+      await this.#client().subscriptions.list({
+        customer,
+        status: "all",
+        limit: 1,
+        expand: ["data.latest_invoice"],
+      })
+    ).data[0];
+  }
+  /** 通知の中身は契機にだけ使うため、重複・遅延・順序の逆転があっても同じ結果になる。 */
+  async receive(body: Buffer, signature: string) {
+    const stripe = this.#client();
+    let event: Stripe.Event;
+    try {
+      event = stripe.webhooks.constructEvent(
+        body,
+        signature,
+        this.#webhookSecret,
+      );
+    } catch {
+      throw new AccessError(400, "INVALID_SIGNATURE", "署名を確認できません");
+    }
+    const { customer } = event.data.object as { customer?: unknown };
+    if (typeof customer !== "string") return;
+    await this.#locked(async (db) => {
+      const known = await db.query(
+        "SELECT 1 FROM billing_member WHERE customer_id=$1 FOR UPDATE",
+        [customer],
+      );
+      if (!known.rowCount) return;
+      // Stripeは更新の請求を約1時間置いてから決済する。その間に有料枠が切れないよう、作成の通知で決済する。
+      // 失敗した請求は、Stripeの再試行と本人のカード変更に任せる。
+      if (
+        event.type === "invoice.created" &&
+        event.data.object.billing_reason === "subscription_cycle"
+      )
+        await stripe.invoices.pay(event.data.object.id).catch(() => {});
+      const contract = await this.#contract(customer);
+      const item = contract?.items.data[0];
+      if (!contract || !item) return;
+      const invoice = contract.latest_invoice as Stripe.Invoice | null;
+      await db.query(
+        `UPDATE billing_member SET status=$2,ends_at=to_timestamp($3),
+        daily_sp=CASE WHEN $4 THEN $5 ELSE daily_sp END,
+        paid_until=CASE WHEN $4 THEN to_timestamp($6) ELSE paid_until END WHERE customer_id=$1`,
+        [
+          customer,
+          contract.status,
+          contract.cancel_at,
+          invoice?.status === "paid",
+          Number(item.price.metadata.dailySp),
+          Math.min(item.current_period_end, contract.ended_at ?? Infinity),
+        ],
+      );
+    });
+  }
+  plans(configuration: z.infer<typeof CommerceDisclosure>) {
+    return configuration.plans.map((plan) => ({ ...plan, key: planKey(plan) }));
+  }
+}
+
+/** 課金の対象の世界では、その日のSPの上限を契約と無料枠で決め、使用量を本人の全人物で数える。担当NPCと対象外の世界は世界の設定に従う。 */
+export async function spAllowance(
+  db: Db,
+  world: string,
+  actor: string,
+  now: Date,
+) {
+  return (
+    await db.query<{ limit: number; reset: number; actors: string[] }>(
+      `WITH owner AS (
+        SELECT s.user_id FROM world_access a JOIN world_subject s ON s.id=a.subject_id
+        WHERE a.construction_id=$1 AND a.actor_id=$2 AND a.role='player' AND s.user_id IS NOT NULL
+        AND EXISTS(SELECT 1 FROM billing_setting WHERE $1=ANY(world_ids))
+        AND NOT EXISTS(SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$2) LIMIT 1)
+      SELECT extract(epoch FROM daily_sp_reset)::int/60 AS reset,
+        coalesce((SELECT daily_sp FROM billing_member JOIN owner USING(user_id) WHERE paid_until>$3),
+          (SELECT (configuration->>'freeDailySp')::int FROM commerce_disclosure,owner),daily_sp_limit) AS "limit",
+        $2::uuid||ARRAY(SELECT a.actor_id FROM owner JOIN world_subject s USING(user_id) JOIN world_access a ON a.subject_id=s.id
+          WHERE a.construction_id=$1 AND a.role='player' AND a.actor_id IS NOT NULL
+          AND NOT EXISTS(SELECT 1 FROM bot_npc n WHERE n.world_id=$1 AND n.actor_id=a.actor_id)) AS actors
+      FROM world_construction WHERE id=$1`,
+      [world, actor, now],
+    )
+  ).rows[0];
+}
