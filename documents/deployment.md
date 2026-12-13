@@ -198,7 +198,7 @@ LLM_DECISION_MATERIAL_THRESHOLD=0.55
 
 引用の修正指示は、記録の種類 `source`、主キーを文字列で並べた `key`、JSON中の文字列を指す `path`、消す範囲の `start` と `length`、文字列全体の修正前後のSHA-256（UTF-8の小文字16進数）を表す `before`・`after` で指定する。範囲はUnicodeコードポイント単位で先頭を0とし、置換後の表記は `［削除済み］` とする。対象は生成要求・応答（`generationRequest`・`generationResponse`）、検品記録・根拠・評価結果（`inspection`・`inspectionEvidence`・`evaluation`）、シーン・会話（`scene`・`chat`）、操作結果（`operationResult`）。検品の根拠のキーはmanifestのID・位置の順、ほかは記録IDを指定する。原文は退会台帳に保存しない。
 
-退会台帳の標準の保存先は認証用PostgreSQLの `ory` データベース。アプリ、Kratos、Hydraの復元対象とは独立している。ホスト障害からの復旧に備える場合は、制御サービスの `WITHDRAWAL_LEDGER_DATABASE_URL` に独立して維持するPostgreSQLを指定する。別ホストに復元するときも元環境の最新の台帳に接続する。台帳との対応を検証できない世代や、個別確認が済んでいない受付がある世代は公開を再開できない。照合を終えてから復元を再実行する。
+退会台帳の標準の保存先は認証用PostgreSQLの `ory` データベース。アプリ、Kratos、Hydraの復元対象とは独立している。ホスト障害に備える場合は、制御サービスの `WITHDRAWAL_LEDGER_DATABASE_URL` に独立して維持するPostgreSQLを指定するか、[専用WorkerとD1](#退会台帳をcloudflare-d1に置く)を使う。別ホストに復元するときも元環境の最新の台帳に接続する。台帳との対応を検証できない世代や、個別確認が済んでいない受付がある世代は公開を再開できない。照合を終えてから復元を再実行する。
 
 保存先を変更した場合、旧保存先の接続情報は制御サービスで暗号化し、その配置の期限処理に使う。最後の世代と参照されなくなった保管データの消去を確認した後に接続情報を破棄する。運営は旧保存先の消去を確認できるまでアクセス権を維持する。旧保存先が読み取れない間は最終完了を通知しない。
 
@@ -207,3 +207,10 @@ LLM_DECISION_MATERIAL_THRESHOLD=0.55
 取得だけが失敗してサービスが停止した場合は、`pnpm production recover <設定ディレクトリ> <ジョブID>`で停止前の状態へ戻せる。復元の途中で失敗したデータにはこの操作を使わない。制御サービスにも接続できないときは、サーバー管理者がDockerと制御用ボリュームの状態を確認する。制御用ボリュームを消したり、古いアプリDBで上書きしたりしない。
 
 初代管理者の復旧には既存の`ops:recover-admin`と同じ専用CLIを公開環境のAPIコンテナ内で使う。最後の有効な管理者を画面から降格・BANすることはできない。
+
+### 退会台帳をCloudflare D1に置く
+
+1. 運営環境ごとにD1を作り、[初期スキーマ](../infra/production/withdrawal-d1/schema.sql)を適用する。[専用Worker](../infra/production/withdrawal-d1/worker.mjs)にそのDBを `DB` としてバインドし、`nodejs_compat` を有効にする。十分長いランダムな秘密値をWorkerのシークレット `LEDGER_TOKEN` に設定する。
+2. 既存の台帳を移す場合は、退会の受付・審査・期限処理と復元が並行しない状態で、元の台帳の3表を移す。台帳ID、旧世代との対応、復元期限も引き継ぐ。時刻はUTCのミリ秒付きISO形式、UUIDは小文字、`keep` と `rules` はJSON配列として保存する。移行前後の内容を照合し、旧環境からの書き込みを止めてから切り替える。ゲームの復元に合わせて台帳を過去に戻さない。
+3. 制御サービスの `deployment.env` にWorkerのHTTPS URLを `WITHDRAWAL_LEDGER_D1_URL`、同じ秘密値を `WITHDRAWAL_LEDGER_D1_TOKEN` として設定する。両方を省略するとPostgreSQLを使う。D1の設定が不完全な場合や通信に失敗した場合、PostgreSQLへ自動で切り替えない。
+4. 再公開前の照合から再開まで、D1の `withdrawal_authority.restoring` に処理の識別子が残り、同じ台帳の退会記録の変更を拒否する。制御サービスの強制終了などで識別子が残った場合は、他のホストも含めて復元処理が止まっていることと公開停止を確認する。対象の台帳IDと識別子が一致する行だけを確認して `restoring` をNULLに戻し、再度照合してから復元をやり直す。
