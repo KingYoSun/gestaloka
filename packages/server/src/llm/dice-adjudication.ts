@@ -67,6 +67,7 @@ export type DiceAssembly = {
   // 探索で作る場所。確定した値を操作として結合する先。
   placeId?: string;
   requireOrigin?: number[];
+  checkCosts?: boolean;
   pickup?: number[];
   requireMeaning?: boolean;
   rules: StateRule[];
@@ -106,11 +107,19 @@ type Proposal = {
   requestText?: string;
   action?: string;
   changes?: Changes;
-  declaredMaterials?: { id: string; count?: number }[];
+  declaredMaterials?: {
+    id: string;
+    label?: string;
+    count?: number;
+    available?: number;
+  }[];
 };
 type DiceInput = Proposal & {
   fieldJudgments?: {
-    hints?: { requireOrigin?: boolean | "apply" | "ability" }[];
+    hints?: {
+      requireOrigin?: boolean | "apply" | "ability" | "stock";
+      requires?: "payment" | "medium";
+    }[];
   };
   premise?: string;
   pendingItems?: { label: string; otherHeldId?: string }[];
@@ -283,8 +292,12 @@ export async function prepareDiceAdjudication(
   const grounding = explore || system.includes(groundingPrompt);
   const pending = data.pendingItems?.filter((item) => !item.otherHeldId);
   if (grounding) {
+    const available = proposals.map(
+      (p) => p.declaredMaterials?.filter((m) => (m.available ?? 0) > 0) ?? [],
+    );
     const world = {
       premise: data.premise,
+      ...(available.some((items) => items.length) && { available }),
       environment: data.environment,
       observations: recentObservations(data),
       records: facts.map((f) => ({
@@ -307,7 +320,12 @@ export async function prepareDiceAdjudication(
       bytes += size;
       for (const i of proposals.keys()) {
         const scope =
-          "proposals[" + i + "] の結果（観察では探す仮説）について。";
+          "proposals[" +
+          i +
+          "] の結果（観察では探す仮説）について。" +
+          (available[i]!.length
+            ? `world.available[${i}]のavailable個は今使える確定現物。countは申請数。過去の観察で見えなくても今の存在を否定しない。効能や別の物は証明しない。`
+            : "");
         if (pending?.length)
           ask(
             "pendingUse" + i,
@@ -335,6 +353,9 @@ export async function prepareDiceAdjudication(
           ask(
             "stock" + i,
             scope +
+              (available[i]!.length
+                ? "必要数がworld.availableで足りる材料は除き、別に必要な完成品だけを判定する。"
+                : "") +
               "この行為は、目的の完成品やその付属品がすでに現地の在庫として存在することを必要とするか。探す、拾う、記録する、持ち帰るなどの言い方や難易度を問わず、取得する物を見て答える。",
             "具体的な製品や装備を既存のものとして取り出す",
             "身近な素材の採集、場所に当然備わるものの取り分け、製作・加工や通常の取引",
@@ -524,6 +545,20 @@ export async function prepareDiceAdjudication(
             "別の材料から製作、別の供給から新たに入手、または不明",
           );
         if (p.itemGeneration) {
+          ask(
+            "payment" + i,
+            scope +
+              "今回の品を得るため、今代金か交換品を渡すか。金額の明記がない買い物も含む。",
+            "有償で購入・仕入れ・物々交換する",
+            "贈与、支払済みの受取、自作、採集、報酬を受け取る側、または不明",
+          );
+          ask(
+            "medium" + i,
+            scope +
+              "今回文字や図などを書き込んで持ち運べる現物を作るため、既存の媒体を使う必要があるか。",
+            "書き込む素材が必要な記録物を作る",
+            "知識や状態の記録、練習、閲覧、媒体自体を生成する能力がある、その他",
+          );
           if ("world" in context)
             ask(
               "missing" + i,
@@ -597,6 +632,8 @@ export async function prepareDiceAdjudication(
     fixed.forEach((f, i) => {
       if (yes(scores["detail" + i])) hints[i]!.contentsDecided = true;
       if (yes(scores["individual" + i])) f.individuals = [];
+      if (yes(scores["payment" + i])) hints[i]!.requires = "payment";
+      else if (yes(scores["medium" + i])) hints[i]!.requires = "medium";
       if (yes(scores["observe" + i])) hints[i]!.observationResultMissing = true;
       const retained = referenced[i]!.filter((_, j) =>
         yes(scores["retain" + i + "x" + j]),
@@ -689,12 +726,12 @@ export async function prepareDiceAdjudication(
         };
         continue;
       }
+      const p = proposals[i]!;
+      const exactStock =
+        p.groundSources?.length === 1 &&
+        p.changes?.nodes?.filter((n) => n.kind === "existence").length === 1;
       const stock =
-          pickup.includes(i) &&
-          proposals[i]!.changes?.nodes?.filter((n) => n.kind === "existence")
-            .length === 1
-            ? 0
-            : (scores["stock" + i] ?? 0),
+          pickup.includes(i) && exactStock ? 0 : (scores["stock" + i] ?? 0),
         history = scores["history" + i] ?? 0,
         needs = Math.max(stock, history, scores["technology" + i] ?? 0);
       const trial = yes(scores["trial" + i]);
@@ -716,7 +753,9 @@ export async function prepareDiceAdjudication(
       if (data.observerId) hints[i]!.checkOrigin = true;
       else if (explore && !yes(needs)) continue;
       else if (
-        (yes(needs) && no(scores["support" + i])) ||
+        (yes(needs) &&
+          no(scores["support" + i]) &&
+          !(exactStock && no(history) && no(scores["technology" + i] ?? 0))) ||
         (strict && !yes(scores["support" + i]))
       )
         fixed[i] = {
@@ -733,6 +772,13 @@ export async function prepareDiceAdjudication(
           )
             continue;
           hints[i]!.requireOrigin = "apply";
+        } else if (
+          !strict &&
+          exactStock &&
+          no(history) &&
+          no(scores["technology" + i] ?? 0)
+        ) {
+          hints[i]!.requireOrigin = "stock";
         } else {
           hints[i]!.requireOrigin =
             !explore &&
@@ -751,7 +797,7 @@ export async function prepareDiceAdjudication(
         "\nfixedにrejectがある案は差し戻し。拒否理由を今回の資料に即して具体化した{reject:理由}だけを返す。";
     if (requireOrigin.length)
       system +=
-        "\nrequireOriginの案では、現物・供給・技術・来歴を直接示す一節を世界の前提、場所の説明、出来事・状態、観察の結果から一字一句そのままoriginQuoteに返す。複数の記録を組み合わせるときは一節ごとの文字列配列にし、各要素に説明を加えない。trueとabilityはapplyでも必要。apply指定は抽選なしで取り分ける場合だけ必要。abilityでは本人が既に使える手段に限り、本人の技能本文や手持ちの品の表示名も引用できる。取得経緯、地名、棚、技能から外部の在庫や新しい能力を推定しない。申請文や推測は不可。必要な根拠がなければrejectだけを返す。";
+        "\nrequireOriginの案では、現物・供給・技術・来歴を直接示す一節を世界の前提、場所の説明、出来事・状態、観察の結果から一字一句そのままoriginQuoteに返す。複数の記録を組み合わせるときは一節ごとの文字列配列にし、各要素に説明を加えない。stockでgroundSourcesから現物を取得数分指定した場合は引用不要。trueとabilityはapplyでも必要。apply指定は抽選なしの取り分けのみ。指定済み現物の使用数を確認できる場合は不要。abilityでは本人が既に使える手段に限り、本人の技能本文や手持ちの品の表示名も引用できる。取得経緯、地名、棚、技能から外部の在庫や新しい能力を推定しない。申請文や推測は不可。必要な根拠がなければrejectだけを返す。";
     if (hints.some((h) => h.trial))
       system +=
         "\ntrialは手元の現物で試す案。材料と手段を照合する。試作なら作った範囲とまだ試していない性能を分ける。実験ならperformedには結論を先に書く。実際にどんな差が現れたか、差が出なかったか、判別できなかったかを具体的に決め、観察方法や『有無を確かめた』だけで終えない。";
@@ -778,7 +824,7 @@ export async function prepareDiceAdjudication(
       "\nfieldJudgments.fixed は案順に確定した値。reject以外の確定キーを出力から省き、残る項目を返す。探索では、確定したsameAsを最上位から省き、partOf・placeSeries・connectsに当たる操作をopsから省く。サーバーが結合する。rejectまたはapplyの場合はその分岐だけを返す。";
   if (hasHints)
     system +=
-      "\nfieldJudgments.hints は参考情報。保存本文、道筋、消費する現物は今回の資料を確認して判断する。contentsDecidedがtrueの案は中身がすべて決まっているので、本文の改訂を加えない。";
+      "\nfieldJudgments.hintsのrequiresがpaymentなら支払い、mediumなら媒体の材料指定が必要。その他は参考情報。保存本文、道筋、消費する現物は今回の資料を確認して判断する。contentsDecidedがtrueの案は中身がすべて決まっているので、本文の改訂を加えない。";
   if (classified.length)
     system +=
       "\nfieldJudgments.stateCandidates は申請の候補で、成功した事実ではない。restrictions が空、whileEffect が false の項目はJevで未確定。GMが資料を使って最終判断する。";
@@ -814,6 +860,7 @@ export async function prepareDiceAdjudication(
     ...(data.placeId && { placeId: data.placeId }),
     ...(requireOrigin.length && { requireOrigin }),
     ...(proposals.some((p) => p.groundSources?.length) && { pickup }),
+    ...(proposals.some((p) => p.itemGeneration) && { checkCosts: true }),
     ...(requireMeaning && { requireMeaning }),
     rules,
   };
@@ -864,6 +911,7 @@ export function assembleDiceResult(
   if (
     !plan.requireOrigin &&
     !plan.pickup &&
+    !plan.checkCosts &&
     !plan.requireMeaning &&
     !answer.nameMeaning &&
     plan.fixed.every((f) => !Object.keys(f).length)
@@ -881,6 +929,7 @@ export function assembleDiceResult(
       ...(f.states ?? []).map((s) => s.node?.text ?? s.text),
     ]),
   ];
+  const issues: string[] = [];
   const merge = (value: unknown, index: number) => {
     const { originQuote, nameMeaning, ...fields } = object.parse(value),
       fixed = plan.fixed[index]!;
@@ -891,7 +940,8 @@ export function assembleDiceResult(
           fixed.reject,
       };
     if (Object.hasOwn(fields, "reject")) return fields;
-    const sources = (data.proposals?.[index] ?? data).groundSources;
+    const proposal = data.proposals?.[index] ?? data;
+    const sources = proposal.groundSources;
     if (plan.pickup?.includes(index)) {
       delete fields.independentSupply;
       if (
@@ -905,29 +955,81 @@ export function assembleDiceResult(
         fields.requiredMaterials = [{ id: candidates[0]!.id, count }];
       }
     }
-    if (
-      repairMissing &&
-      sources?.some(
-        (s) =>
-          !(
-            Array.isArray(fields.independentSupply) &&
-            fields.independentSupply.includes(s.label)
-          ) &&
-          !(
-            Array.isArray(fields.requiredMaterials) &&
-            fields.requiredMaterials.some((m) =>
-              s.candidates.some((c) => c.id === m?.id),
-            )
-          ),
+    const hint = data.fieldJudgments?.hints?.[index];
+    const source = hint?.requireOrigin;
+    const problems: string[] = [];
+    const materials = Array.isArray(fields.requiredMaterials)
+      ? fields.requiredMaterials
+      : [];
+    const used = (id: string) => {
+      const m = materials.find((m) => m?.id === id && !m.leaves);
+      return m ? (m.count ?? 1) : 0;
+    };
+    const covers = (s: NonNullable<Proposal["groundSources"]>[number]) =>
+      s.candidates.reduce(
+        (sum, c) => sum + Math.min(used(c.id), c.count ?? 1),
+        0,
+      ) >= s.count;
+    const fromStock = sources?.length && sources.every(covers);
+    for (const s of sources ?? []) {
+      if (
+        Array.isArray(fields.independentSupply) &&
+        fields.independentSupply.includes(s.label)
       )
-    )
-      throw new SyntaxError(
-        `案${index + 1}のgroundSourcesに対する出所の指定がありません。現物から取るならrequiredMaterialsにそのIDと個数、別の供給を確認済みならindependentSupplyに出力のlabelを文字列配列で返してください。根拠がなければrejectしてください。`,
+        continue;
+      if (!covers(s))
+        problems.push(
+          `groundSourcesの「${s.label}」は現物IDと取得数${s.count}をrequiredMaterialsに指定し、別の供給ならindependentSupplyに品名を指定してください。`,
+        );
+    }
+    const declared = proposal.declaredMaterials ?? [];
+    const verified =
+      declared.length > 0 &&
+      declared.every(
+        (m) =>
+          used(m.id) > 0 &&
+          used(m.id) === (m.count ?? 1) &&
+          (m.available ?? 0) >= used(m.id),
       );
-    const source = data.fieldJudgments?.hints?.[index]?.requireOrigin;
+    const actorStock = data.actor
+      ? data.nodes?.find((f) => f.node?.id === data.actor)?.belongings
+      : undefined;
+    const payment = materials.filter((m) => m?.purpose === "payment");
+    if (hint?.requires === "payment" || payment.length) {
+      if (
+        !payment.length ||
+        fields.apply ||
+        payment.some(
+          (m) =>
+            !m.id ||
+            m.leaves ||
+            !Number.isSafeInteger(m.count) ||
+            m.count <= 0 ||
+            !canPay(m.id, m.count),
+        )
+      )
+        problems.push(
+          "対価の現物ID・支払総数・purpose:paymentをrequiredMaterialsに明記し、費用が不明なら差し戻してください。",
+        );
+    } else if (
+      hint?.requires === "medium" &&
+      !materials.some((m) => m?.purpose === "medium" && m.id && !m.leaves)
+    )
+      problems.push(
+        "記録物を作るために使う媒体のID・数量・purpose:mediumをrequiredMaterialsに指定してください。",
+      );
+    function canPay(id: string, count: number) {
+      const item = declared.find((m) => m.id === id);
+      if (item)
+        return (item.available ?? 0) >= count && (item.count ?? 1) === count;
+      return actorStock?.items?.some(
+        (it) => !it.ground && it.id === id && (it.count ?? 1) >= count,
+      );
+    }
     if (
       plan.requireOrigin?.includes(index) &&
-      (source !== "apply" || fields.apply)
+      !(source === "apply" && (!fields.apply || verified || fromStock)) &&
+      !(source === "stock" && fromStock)
     ) {
       const quotes = (
         Array.isArray(originQuote) ? originQuote : [originQuote]
@@ -939,10 +1041,7 @@ export function assembleDiceResult(
               .map((s) => s.trim())
           : [""],
       );
-      const held =
-        source === "ability" && data.actor
-          ? data.nodes?.find((f) => f.node?.id === data.actor)?.belongings
-          : undefined;
+      const held = source === "ability" ? actorStock : undefined;
       const allowed = [
         ...records,
         ...(held?.skills ?? []).map((s) => s.text),
@@ -959,16 +1058,20 @@ export function assembleDiceResult(
           const problem = missing
             ? "がありません"
             : `の${invalid.join("、")}番目は照合できません`;
-          throw new SyntaxError(
-            `案${index + 1}のoriginQuote${problem}。根拠に必要な原文だけを一節ごとの配列にする。premise、場所説明、出来事・状態の本文、観察結果${held ? "、本人の技能本文（skillsの説明列）・所持品の表示名（itemsの表示名列）" : ""}から抜き出す。basis列、basisDictionary、取得・習得の経緯、申請文は引用不可。裏付けられないならrejectする。`,
+          problems.push(
+            `originQuote${problem}。根拠に必要な原文だけを一節ごとの配列にする。premise、場所説明、出来事・状態の本文、観察結果${held ? "、本人の技能本文（skillsの説明列）・所持品の表示名（itemsの表示名列）" : ""}から抜き出す。basis列、basisDictionary、取得・習得の経緯、申請文は引用不可。裏付けられないならrejectする。`,
           );
-        }
-        return {
-          reject: missing
-            ? "判定に必要な根拠の引用が回答に含まれていません。"
-            : "現物や由来を裏付ける記述を確定資料から確認できません。",
-        };
+        } else
+          return {
+            reject: missing
+              ? "判定に必要な根拠の引用が回答に含まれていません。"
+              : "現物や由来を裏付ける記述を確定資料から確認できません。",
+          };
       }
+    }
+    if (problems.length) {
+      issues.push(`案${index + 1}の${problems.join(" ")}`);
+      return { reject: "必要な材料・対価・出所を確認できません。" };
     }
     if (Object.hasOwn(fields, "apply")) return fields;
     if (role !== "world-explore-dice") {
@@ -1035,7 +1138,7 @@ export function assembleDiceResult(
       );
     return { ...fields, ops, ...(sameAs === undefined ? {} : { sameAs }) };
   };
-  return plan.batch
+  const result = plan.batch
     ? {
         ...answer,
         settings: z
@@ -1045,6 +1148,8 @@ export function assembleDiceResult(
           .map(merge),
       }
     : merge(answer, 0);
+  if (repairMissing && issues.length) throw new SyntaxError(issues.join("\n"));
+  return result;
 }
 
 function withCurrentEffect(

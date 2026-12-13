@@ -523,9 +523,113 @@ test("現物の取得だけを発見物に結び、別の製作や複数候補�
     settings: [
       { ...take, requiredMaterials: [{ id: item.id, count: 2 }] },
       craft,
-      take,
+      { reject: expect.any(String) },
     ],
   });
+});
+
+test("対価・媒体・出所・引用の不足は初回に全案分を返し、未解消の案だけを止める", async () => {
+  const role = "world-creation-dice",
+    cash = randomUUID(),
+    paper = randomUUID();
+  const plan = await prepareDiceAdjudication(
+    role,
+    messages(groundingPrompt + workMaterialPrompt, {
+      actor: "本人",
+      nodes: [
+        {
+          node: { id: "本人" },
+          belongings: { items: [{ id: cash, label: "銀貨", count: 3 }] },
+        },
+      ],
+      proposals: [
+        { text: "商品を購入", itemGeneration: true },
+        { text: "新たな技術で図面を一枚描く", itemGeneration: true },
+        {
+          text: "書架の本を取る",
+          itemGeneration: true,
+          changes: { nodes: [{ kind: "existence", text: "本" }] },
+          groundSources: [
+            {
+              label: "本",
+              count: 2,
+              candidates: [{ id: paper, count: 2, label: "本" }],
+            },
+          ],
+        },
+      ],
+    }),
+    "fixture",
+    "hash",
+    vi.fn(),
+    async () => ({
+      payment0: 0.93,
+      medium1: 0.92,
+      technology1: 0.86,
+      support1: 0.64,
+      stock2: 0.96,
+      pickup2: 0.51,
+      support2: 0.55,
+    }),
+  );
+  const roll = { successThrough: 12, requiredMaterials: [] };
+  const check = (settings: unknown[], repair = false) =>
+    assembleDiceResult(
+      { settings },
+      role,
+      plan.assembly,
+      plan.messages,
+      repair,
+    );
+  expect(() => check([roll, roll, roll], true)).toThrow(
+    /payment.*medium.*originQuote.*groundSources/s,
+  );
+  const buy = {
+    ...roll,
+    requiredMaterials: [{ id: cash, count: 2, purpose: "payment" }],
+  };
+  const book = { ...roll, requiredMaterials: [{ id: paper, count: 2 }] };
+  expect(check([buy, roll, book])).toEqual({
+    settings: [buy, { reject: expect.any(String) }, book],
+  });
+  expect(check([roll, roll, roll])).toEqual({
+    settings: Array(3).fill({ reject: expect.any(String) }),
+  });
+});
+
+test("確定した必要数を指定した現物の取り分けに、別の在庫証明を求めない", async () => {
+  const role = "world-creation-dice",
+    id = randomUUID();
+  const plan = await prepareDiceAdjudication(
+    role,
+    messages(groundingPrompt + workMaterialPrompt, {
+      text: "取り分ける",
+      itemGeneration: true,
+      fromPlace: true,
+      declaredMaterials: [{ id, count: 3, available: 4 }],
+    }),
+    "fixture",
+    "hash",
+    vi.fn(),
+    async (state) => {
+      expect(state).toMatchObject({
+        world: { available: [[{ id, count: 3, available: 4 }]] },
+      });
+      return { stock0: 0.72, support0: 0.11 };
+    },
+  );
+  const apply = { apply: true, ops: [], requiredMaterials: [{ id, count: 3 }] };
+  expect(assembleDiceResult(apply, role, plan.assembly, plan.messages)).toEqual(
+    apply,
+  );
+  expect(
+    assembleDiceResult(
+      { ...apply, requiredMaterials: [] },
+      role,
+      plan.assembly,
+      plan.messages,
+    ),
+  ).toEqual({ reject: expect.any(String) });
 });
 
 test("物品の生成では材料の確認を省かず、前提の不足を出目や即時反映で補わない", async () => {
