@@ -14237,6 +14237,31 @@ ${input.text}`
       const material = await Promise.all(
         fresh.map(
           async ({ text, changes, materials, operations, requestText }, i) => {
+            // 選別で現物が落ちても、同名の取得を無尽蔵な場所の供給として扱わない。
+            const outputs = new Map<string, number>();
+            for (const op of operations ?? []) {
+              if (op.type === "create")
+                outputs.set(
+                  op.label,
+                  (outputs.get(op.label) ?? 0) + (op.count ?? 1),
+                );
+            }
+            const groundSources = [];
+            for (const [label, count] of outputs) {
+              for (const place of await currentPlaces()) {
+                const candidates = [];
+                const [ground, placed] = await Promise.all([
+                  context.groundMaterialIds(place, label, Date.now()),
+                  context.materialIds(place, label),
+                ]);
+                for (const id of new Set([...ground, ...placed])) {
+                  const item = await readMaterial(id);
+                  if (item) candidates.push(item);
+                }
+                if (candidates.length)
+                  groundSources.push({ label, count, candidates });
+              }
+            }
             // 呼び名は判定に渡さない（undatedと同じ）。
             const learning = operations?.flatMap((op) => {
               if (op.type !== "learn") return [];
@@ -14272,6 +14297,7 @@ ${input.text}`
               ...(fresh[i]!.statusReview ? { allowApply: allowApply[i] } : {}),
               ...(learning?.length ? { learning } : {}),
               ...(itemGeneration(operations) ? { itemGeneration: true } : {}),
+              ...(groundSources.length && { groundSources }),
               ...(supplied[i] ? { fromPlace: true } : {}),
               ...(seriesPayouts.length ? { seriesPayouts } : {}),
               ...(materials?.length
@@ -14685,6 +14711,9 @@ ${input.text}`
             {
               locations: [...locations].sort(),
               ...(pendingItems.length && { pendingItems }),
+              ...(material[i]!.groundSources && {
+                groundSources: material[i]!.groundSources,
+              }),
               waitMinutes,
               previousState,
               policy,
@@ -15045,6 +15074,14 @@ ${input.text}`
             : [parseOutput(raw)];
           return values.map((rawValue, position) => {
             const i = indexes[position]!;
+            const independentSupply =
+              rawValue &&
+              typeof rawValue === "object" &&
+              "independentSupply" in rawValue
+                ? z
+                    .array(z.string().trim().min(1))
+                    .parse(rawValue.independentSupply)
+                : [];
             const factor = selectedFields[position];
             const references = referencesFor(position);
             if (
@@ -15111,6 +15148,24 @@ ${input.text}`
                 ? ApplyStatus.or(Dice).parse(applyChoice(input))
                 : Dice.parse(input);
             const scope = scopeOf(i);
+            for (const source of material[i]!.groundSources ?? []) {
+              const used = source.candidates.reduce((sum, item) => {
+                const m = (
+                  "requiredMaterials" in value
+                    ? value.requiredMaterials
+                    : undefined
+                )?.find((row) => row.id === item.id);
+                return sum + (m && !m.leaves ? (m.count ?? 1) : 0);
+              }, 0);
+              if (
+                used < source.count &&
+                !independentSupply.includes(source.label)
+              )
+                return {
+                  reject:
+                    "その場に同じ品があります。拾う現物と個数、または別の品を用意する手段を指定してください。",
+                };
+            }
             if (when && !("when" in value && value.when))
               throw new SyntaxError(
                 "成立の条件を表す式をダイス設定のwhenに返してください。表せなければ{unresolvedWhen:理由}だけを返してください",

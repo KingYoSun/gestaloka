@@ -24,6 +24,7 @@ import {
   stablePrefix,
 } from "../../packages/server/src/llm/prompt.js";
 import { selectJudgmentMaterials } from "../../packages/server/src/runtime/judgment-materials.js";
+import { groundingPrompt } from "../../packages/server/src/llm/dice-instructions.js";
 
 const databases = connectDatabases();
 const budgets: string[] = [];
@@ -406,6 +407,72 @@ test("判断APIの未送信・送信後切断・回答形式違反を台帳に�
     vi.unstubAllGlobals();
     if (server.listening) await close();
   }
+});
+
+test("根拠の引用がなければ一度だけ形式修復し、再送では修復済みの回答を使う", async () => {
+  let calls = 0;
+  const premise = "庭の池に水草がある。";
+  const transport = vi.fn<typeof fetch>(async (url, init) => {
+    const body = JSON.parse(String(init?.body));
+    const usage = { input_tokens: 20, output_tokens: 2, cost: 0.0001 };
+    if (String(url).endsWith("/decisions"))
+      return Response.json({
+        id: randomUUID(),
+        model: body.model,
+        usage,
+        answers: Object.fromEntries(
+          Object.keys(body.questions).map((k) => [
+            k,
+            { noul: k === "stock0" || k === "support0" ? 0.95 : 0.1 },
+          ]),
+        ),
+      });
+    calls++;
+    if (calls === 2)
+      expect(JSON.stringify(body.messages)).toContain("originQuote");
+    const content = JSON.stringify({
+      successThrough: 13,
+      ...(calls === 2 && { originQuote: premise }),
+    });
+    return Response.json({
+      id: randomUUID(),
+      model: body.model,
+      choices: [{ message: { content }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 30, completion_tokens: 20, total_tokens: 50 },
+    });
+  });
+  const model = new LlmClient(
+    databases.postgres,
+    {
+      ...environment(),
+      OPENROUTER_API_KEY: "unused",
+      LLM_DECISION_MODEL: "fixture/decision",
+      LLM_DICE_MODEL: "meta/muse-ember",
+    },
+    transport,
+  );
+  await model.ledger.setup();
+  const id = randomUUID();
+  const ask = () =>
+    model.complete(
+      id,
+      "world-creation-dice",
+      [
+        { role: "system", content: groundingPrompt },
+        {
+          role: "user",
+          content: JSON.stringify({
+            premise,
+            itemGeneration: true,
+            text: "池の水草を取る",
+          }),
+        },
+      ],
+      "resolution",
+    );
+  for (let i = 0; i < 2; i++)
+    expect(JSON.parse((await ask()).content)).toEqual({ successThrough: 13 });
+  expect(calls).toBe(2);
 });
 
 test("ダイス専用の分解・判断・最終生成を台帳に残し、形式修復と設定切替後の再送でも結合結果を保つ", async () => {
