@@ -277,7 +277,7 @@ type Materials = {
   reward?: Reward;
   issuer?: string;
   // 成果を持たない依頼（掲示板の依頼、ADR-193）。品がそろうと予約を消す。
-  bare?: boolean;
+  commission?: { claimant: string | null; due: Date };
 };
 type Withdrawal = {
   requestId: string;
@@ -415,6 +415,7 @@ export class Blueprints {
     private readonly pool: pg.Pool,
     private readonly store: WorldStore,
     private readonly applications: PlayApplications,
+    private readonly now: () => Date,
     private readonly decide: (
       requestId: string,
       fit: MaterialFit,
@@ -612,8 +613,10 @@ export class Blueprints {
         reward: Reward | null;
         actor_id: string;
         bare: boolean;
+        claimant: string | null;
+        due: Date;
       }>(
-        `SELECT r.requirements,r.place_id,q.data AS quest,r.reward,r.actor_id,
+        `SELECT r.requirements,r.place_id,q.data AS quest,r.reward,r.actor_id,r.claimant,r.due,
           (r.quest_id IS NULL AND r.changes IS NULL AND r.operations IS NULL AND r.stages IS NULL) AS bare FROM bot_reservation r
         LEFT JOIN blueprint_quest q ON q.id=r.quest_id
         WHERE r.id=$1 AND r.world_id=$2 AND r.requirements IS NOT NULL`,
@@ -627,7 +630,9 @@ export class Blueprints {
         place: row.place_id,
         ...(row.quest && { quest: row.quest }),
         ...(row.reward && { reward: row.reward, issuer: row.actor_id }),
-        ...(row.bare && { bare: true }),
+        ...(row.bare && {
+          commission: { claimant: row.claimant, due: row.due },
+        }),
       }
     );
   }
@@ -844,7 +849,12 @@ export class Blueprints {
               mutation.reward ? JSON.stringify(mutation.reward) : null,
             ],
           )
-        : db.query("DELETE FROM bot_reservation WHERE id=$1", [reservation]));
+        : db.query(
+            `WITH done AS (DELETE FROM bot_reservation WHERE id=$1 RETURNING *)
+          INSERT INTO commission_cooldown SELECT world_id,place_id,actor_id,target_ids[1],$2::timestamptz+interval '6 hours'
+          FROM done WHERE claimant IS NOT NULL`,
+            [reservation, this.now()],
+          ));
       for (const offer of offers) {
         await db.query(
           "INSERT INTO bot_request(id,actor_id,world_id,hash) VALUES($1,$2,$3,$4)",
@@ -1272,11 +1282,16 @@ export class Blueprints {
     );
   }
 
+  private needsClaim(target: Materials, actor: string) {
+    const claim = target.commission;
+    return claim && (claim.claimant !== actor || claim.due <= this.now());
+  }
+
   // 名前の合わない品は、ロックを取る前に、要件の材料に充てられるかを判断モデルへ尋ねる（ADR-156）。
-  async fit(world: string, w: World, input: Provide) {
-    const requirement = (
-      await this.materials(this.pool, world, input.reservationId)
-    )?.requirements[input.requirement];
+  async fit(world: string, w: World, actor: string, input: Provide) {
+    const target = await this.materials(this.pool, world, input.reservationId);
+    if (!target || this.needsClaim(target, actor)) return;
+    const requirement = target.requirements[input.requirement];
     const item = await this.store.context(w.id).node(input.itemId);
     if (
       !requirement ||
@@ -1371,7 +1386,7 @@ export class Blueprints {
       reservation: target.id,
       ...(quest && { quest }),
       requirements:
-        cancelled || (target.bare && !missing(requirements))
+        cancelled || (target.commission && !missing(requirements))
           ? null
           : !complete
             ? requirements
@@ -1525,6 +1540,14 @@ export class Blueprints {
     { requirement: index, itemId }: Provide,
     fit?: MaterialFit,
   ): Promise<ProvisionCheck> {
+    if (this.needsClaim(target, actor))
+      return {
+        maxCount: 0,
+        reason: reason(
+          "COMMISSION_REQUIRED",
+          "掲示板で start --reservation を使って受注した期限内の依頼にだけ納品できます",
+        ),
+      };
     const requirement = target.requirements[index];
     if (!here)
       return {

@@ -170,7 +170,10 @@ const commands = {
     "本人の物・保管先・技能・状態を、ほかの参加者の誰が読めるかを決める。allはその場の全員、selfは本人だけ、人物IDは指定した相手だけ。設定しない物は、手にしている物と状態が全員、技能と保管先の中身が本人だけ。保管先を読めるようにすると中身の呼称と個数が、技能は本文が、相手のsearch --kind subjectのbelongingsに出る。読めなくした物はsurroundingsのheldに、状態はsubjectのstatesに出なくなる。設定した範囲はselfのbelongingsとstatesのviewersに出る。GMの判定は範囲に関係なく読む。本人の技能の一覧の並びもここで決める。--orderは技能を出したい順に並べ、書かなかった技能は後ろに続く。--groupは--targetの技能に好きな種類を付け、空の文字列で外す。種類を付けた技能は、その種類が最初に現れた位置にまとまって並ぶ。並びと種類は画面とselfのbelongings.skillsに同じ順で出て、種類はgroupに出る。新しく習得した技能は後ろに加わる。どれも世界内の行動ではなく、手番も通常枠も使わない。",
     "viewers --target @12ab34cd --to self",
   ],
-  start: ["", "本人の通常手番を単独で開始。"],
+  start: [
+    "[--reservation <依頼ID>]",
+    "本人の通常手番を単独で開始。--reservation を指定すると、手番を開始せずに掲示板の依頼を1件受注する。受注から24時間は本人だけが納品できる。",
+  ],
   search: [
     "--kind <surroundings|self|history|subject|memos> [--target <ID>] [--after <説明の続き>] [--before <ID>] [--vehicle-after <ID>] [--passenger-after <ID>] [--view compact]",
     "本人に読める既知の情報を検索する。selfだけは手番外やセッションの外でも読め、手番の回数を使わない。selfは本人の操作が判定中でも読め、judgingが付いた応答は確定済みの情報だけを示す。手番外のselfではrecentSpeechは返らない。subjectには対象IDを指定し、historyには必要に応じて相手を指定。historyは新しい順に12件をitemsに返し、続きがあればnextを--beforeに渡すと、それより古い観測を読める。手持ちの品をsubjectで調べると、material.descriptionに説明が出る。品の文面を読めるのは、その品を今持っている本人と、品が置かれた場所（保管先と乗り物を除く）にいる人。読めない品をsubjectで調べると、名前と存在に加えて、読めない理由がmaterial.descriptionUnavailableに出る。他の人に文面を読ませるには、品をmoveで渡すかその場に置く（受け取った人や、その場にいる人がsubjectで読める）か、memo --text <本文> --participants <人物ID,…> で共有する（参加者はsearch --kind memosで読める）。登録した保管先と今いる場所（乗車中は乗り物の現在地）をsubjectで調べると、material.descriptionのstatesに、その場所に付いている状態が出る。道の記述と終わった状態は出ない。descriptionのstatesの各文には、付いた時刻が添えられる。元の品から引き継いだ説明はinheritedに入る。description.nextがあれば、同じsubjectと対象IDに--afterで渡すと、手番を使わず続きだけ読める。selfのbelongingsに本人の持ち物・保管先の中身・技能が出る。attachで本人に身に付けている品にはitemsでattached: trueが付く。乗車中はrideに乗り物と現在地が出る。自分の同行NPCをsubjectで調べると、離れていても、そのNPCのstatesとbelongings（持ち物・保管先の中身・技能・使用枠）がselfと同じ形で出る。NPCが閲覧範囲を絞った記録も出る。surroundingsのsubjects[].heldには同じ場所の相手が手にしている物が出る。routesには現在地からの経路が出る。environmentには、今いる地域の名前（series）と、地勢と今の天候・明るさ（text）が出る。天候と明るさは時間とともに切り替わり、行動の判定でGMが資料にする。環境が決められていない地域では出ない。乗車中は乗り物の現在地から調べる。vehiclesとpassengersに続きがあれば、それぞれのnextを--vehicle-afterまたは--passenger-afterに渡す。",
@@ -215,7 +218,7 @@ const commands = {
   ],
   withdraw: [
     "--application <申請IDまたは交換ID> | --contribution <取り置きID> | --reservation <予約ID>",
-    "本人が出した未決の申請または公開中の交換条件を取り下げる。--contribution は provide で取り置いた本人の品を取り下げ、品は通常どおり使えるようになる。--reservation は、本人が立てた予約か本人を対象にした予約（search --kind self の pendingStates の reservationId）を取り下げる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る。",
+    "本人が出した未決の申請または公開中の交換条件を取り下げる。--contribution は provide で取り置いた本人の品を取り下げ、品は通常どおり使えるようになる。--reservation で受注した掲示板の依頼を辞退できる。本人が立てた予約か本人を対象にした予約（search --kind self の pendingStates の reservationId）を取り下げる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る。",
   ],
   exchange: [
     "--offer <交換ID> --payment <物品ID>",

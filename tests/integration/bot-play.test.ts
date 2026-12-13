@@ -32893,6 +32893,33 @@ test("掲示板は依頼の型から組ごとに依頼を貼り、行き先で�
       itemId,
       count: 1,
     });
+  const db = isolated.databases.postgres;
+  const reservationId = posted!.reservationId;
+  const take = (i: number, id = reservationId) =>
+    f.send(i, { command: "start", reservationId: id });
+  const drop = (i: number) => f.send(i, { command: "withdraw", reservationId });
+  await expect(provide(0, fangs[0]!)).rejects.toThrow(/受注/);
+  await db.query(
+    "UPDATE bot_reservation SET due=now()+interval '1 hour' WHERE id=$1",
+    [reservationId],
+  );
+  const race = await Promise.allSettled([take(0), take(1)]);
+  expect(race.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+  const winner = race[0]!.status === "fulfilled" ? 0 : 1;
+  expect((await board(0))[0]?.claimantId).toBe(f.actors[winner]);
+  await expect(drop(1 - winner)).rejects.toThrow();
+  await drop(winner);
+  await take(0);
+  expect(
+    Date.parse((await board(1))[0]!.expiresAt as string) - Date.now(),
+  ).toBeGreaterThan(23 * 3600000);
+  await expect(take(1)).rejects.toThrow(/募集中/);
+  await f.move(0, hall);
+  expect(
+    await f.send(0, { command: "search", query: { kind: "self" } }),
+  ).toMatchObject({ pendingStates: [{ reservationId, claimantId: first }] });
+  await expect(take(0, crowded[0]!.reservationId)).rejects.toThrow(/1件/);
+  await f.move(0, f.place);
   expect(await provide(0, fangs[0]!)).toMatchObject({
     missing: 1,
     paid: "報酬の「銀貨」を3個受け取りました。",
@@ -32908,7 +32935,10 @@ test("掲示板は依頼の型から組ごとに依頼を貼り、行き先で�
     seriesId: series,
     unitsPerSlot: "unlimited",
   });
-  // 同じ系列の束を持つ人には、その束を増やす。品がそろうと依頼は一覧から消え、組が空いて貼り直される。
+  // 同じ系列の束を持つ人には、その束を増やす。品がそろうと依頼は一覧から消え、同じ組は6時間後に抽選に戻る。
+  await expect(provide(1, fangs[1]!)).rejects.toThrow(/受注/);
+  await drop(0);
+  await take(1);
   expect(await provide(1, fangs[1]!)).toMatchObject({
     missing: 0,
     paid: expect.any(String),
@@ -32927,16 +32957,27 @@ test("掲示板は依頼の型から組ごとに依頼を貼り、行き先で�
         )
       ).filter((edge) => edge.period.from > 0),
     ).toEqual([]);
+  expect(await board(0)).toEqual([]);
+  const cooldown = await db.query(
+    "SELECT until_at FROM commission_cooldown WHERE pattern=$1",
+    [pattern],
+  );
+  expect(+cooldown.rows[0].until_at - Date.now()).toBeCloseTo(6 * 3600000, -4);
+  await db.query(
+    "UPDATE commission_cooldown SET until_at=now() WHERE pattern=$1",
+    [pattern],
+  );
   const [reposted] = await board(0);
   expect(reposted).toMatchObject({ kind: "commission", targetId: f.far });
   expect(reposted!.reservationId).not.toBe(posted!.reservationId);
   // 期日を過ぎた依頼は、次の検索で消えて貼り直される。
-  const db = isolated.databases.postgres;
+  await take(1, reposted!.reservationId);
   await db.query(
     "UPDATE bot_reservation SET due=now()-interval '1 minute' WHERE id=$1",
     [reposted!.reservationId],
   );
   const [renewed] = await board(0);
+  await take(1, renewed!.reservationId);
   expect(renewed!.reservationId).not.toBe(reposted!.reservationId);
   // 巡回でも消える。依頼が消えた行き先では、個体は現れない。
   await db.query(
