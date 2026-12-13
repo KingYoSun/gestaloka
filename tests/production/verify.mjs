@@ -650,28 +650,14 @@ try {
       wrote = false;
     const finished = wait(source.config.name, id, async (job) => {
       if (!wrote && job.phase === "複製を隔離して保存") {
-        await compose(
-          source,
-          "exec",
-          "-T",
-          "postgres",
-          "psql",
-          "-X",
-          "-v",
-          "ON_ERROR_STOP=1",
-          "-U",
-          "gestaloka",
-          "-c",
-          "CREATE TABLE after_snapshot(id integer)",
-        );
-        await compose(
-          source,
-          "exec",
-          "-T",
-          "neo4j",
-          "sh",
-          "-ec",
-          'cypher-shell -u neo4j -p "${NEO4J_AUTH#*/}" "CREATE (:AfterSnapshot)"',
+        await runNode(
+          `${source.config.name}-api-1`,
+          `import {connectDatabases} from "@gestaloka/server";
+          const db=connectDatabases();
+          try {
+            await db.postgres.query("CREATE TABLE after_snapshot(id integer)");
+            await db.graph.executeQuery("CREATE (:AfterSnapshot)");
+          } finally {await db.close()}`,
         );
         wrote = true;
       }

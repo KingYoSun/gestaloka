@@ -45,6 +45,8 @@ export function command(
   environment = process.env,
   { stdinFd, stdoutFd } = {},
 ) {
+  // Preserve the caller without including arguments or database output.
+  const failure = new Error("CONTAINER_COMMAND_FAILED");
   return new Promise((resolvePromise, reject) => {
     const child = spawn("docker", args, {
       env: environment,
@@ -54,11 +56,9 @@ export function command(
     child.stdout?.on("data", (data) => chunks.push(data));
     // CLI errors may contain credentials or recovered world content. Keep them private.
     child.stderr.resume();
-    child.on("error", () => reject(new Error("CONTAINER_COMMAND_FAILED")));
+    child.on("error", () => reject(failure));
     child.on("close", (code) =>
-      code === 0
-        ? resolvePromise(Buffer.concat(chunks))
-        : reject(new Error("CONTAINER_COMMAND_FAILED")),
+      code === 0 ? resolvePromise(Buffer.concat(chunks)) : reject(failure),
     );
     child.stdin?.on("error", () => {});
     child.stdin?.end(input);
@@ -1147,6 +1147,9 @@ export class BackupEngine {
               "復旧処理を中断",
               current.phase,
               /^[A-Z0-9_]{3,64}$/.test(code) ? code : "OPERATION_FAILED",
+              ...(this.env.DEPLOYMENT_MODE === "testing"
+                ? [error.stack?.match(/engine\.mjs:\d+/g)?.join(",")]
+                : []),
             );
             current.phase = "復旧手順を確認してください";
           }
