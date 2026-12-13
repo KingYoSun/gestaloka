@@ -11304,11 +11304,21 @@ export class BotPlay {
     { requireVisiblePayment = false, buying = false, requireStock = false },
   ) {
     const context = this.store.context(w.id);
-    // 同じ呼称の品を別々に持っていても、どれか一つを取引の対象にする。
+    // 同じ呼称の品を別々に持っていれば、個数の多いものから足りるまで集める（ADR-199）。
     const held = async (holder: string, label: string, units: number) => {
-      const [id] = await context.materialIds(holder, label);
-      const node = id ? await context.node(id) : undefined;
-      if (node?.kind === "existence" && (node.count ?? 1) >= units) return node;
+      const nodes = await context.nodes(
+        await context.materialIds(holder, label, units),
+      );
+      const picked = [];
+      for (const node of [...nodes.values()]
+        .filter((node) => node.kind === "existence")
+        .sort((a, b) => (b.count ?? 1) - (a.count ?? 1))) {
+        if (!units) break;
+        const count = Math.min(node.count ?? 1, units);
+        units -= count;
+        picked.push({ node, part: node.count ? { count } : {} });
+      }
+      return units ? undefined : picked;
     };
     const gift = paymentLabel === undefined;
     const payment = gift
@@ -11322,7 +11332,10 @@ export class BotPlay {
           ? `相手の手持ちに${paymentLabel}×${paymentCount}がないため、買い取りを申し出られませんでした。相手がまだ持っていない品は、売ってほしいと頼み、相手からの申し出を待ちます。`
           : !gift &&
               (!payment ||
-                (requireVisiblePayment && !visibleTo(payment, sellerId, true)))
+                (requireVisiblePayment &&
+                  !payment.every(({ node }) =>
+                    visibleTo(node, sellerId, true),
+                  )))
             ? `${paymentLabel}×${paymentCount}での交換条件を確定できませんでした。代価に使う品を確認してください。`
             : undefined;
     if (!message) {
@@ -11332,34 +11345,37 @@ export class BotPlay {
           ? `${paymentLabel}×${paymentCount}を${itemLabel}×${count}で買い取ります。`
           : `${itemLabel}×${count}を${paymentLabel}×${paymentCount}でお譲りします。`;
       const ops: BelongingOp[] = [
-        stock
-          ? {
-              type: "move",
-              item: stock.id,
-              from: sellerId,
-              to: buyerId,
-              ...(stock.count ? { count } : {}),
-              basis,
-            }
-          : { type: "create", label: itemLabel, count, holder: buyerId, basis },
+        ...(stock?.map(({ node, part }) => ({
+          type: "move" as const,
+          item: node.id,
+          from: sellerId,
+          to: buyerId,
+          ...part,
+          basis,
+        })) ?? [
+          {
+            type: "create" as const,
+            label: itemLabel,
+            count,
+            holder: buyerId,
+            basis,
+          },
+        ]),
       ];
       // 記録を持たない出現個体は品を持てないので、受け取った代価はなくなる。
-      if (!gift)
+      const recorded = !!(await context.node(sellerId));
+      for (const { node, part } of payment ?? [])
         ops.push(
-          (await context.node(sellerId))
+          recorded
             ? {
                 type: "move",
-                item: payment!.id,
+                item: node.id,
                 from: buyerId,
                 to: sellerId,
-                ...(payment!.count ? { count: paymentCount } : {}),
+                ...part,
                 basis,
               }
-            : {
-                type: "consume",
-                id: payment!.id,
-                ...(payment!.count ? { count: paymentCount } : {}),
-              },
+            : { type: "consume", id: node.id, ...part },
         );
       try {
         const destinations = new Map<string, string>();
@@ -11392,15 +11408,15 @@ export class BotPlay {
           // 売り手が決めた、品を作って渡す売買の条件。成立したら品書きに載せる（ADR-154）。
           ...(!stock &&
             !personal &&
-            payment?.seriesId &&
-            (await context.node(sellerId)) && {
+            payment?.[0]?.node.seriesId &&
+            recorded && {
               menu: {
                 sellerId,
                 storageId: sellerId,
                 createsItem: true as const,
                 itemLabel,
                 count,
-                paymentSeriesId: payment.seriesId,
+                paymentSeriesId: payment[0].node.seriesId,
                 paymentLabel: paymentLabel!,
                 paymentCount: paymentCount!,
                 text: basis,
