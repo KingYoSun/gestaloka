@@ -1,6 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { CommerceDisclosure, type Operation } from "@gestaloka/contracts";
 import { WorldAccess } from "@gestaloka/server/access";
 import { Billing } from "@gestaloka/server/billing";
@@ -270,7 +270,9 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect((await sp(billed, actor)).limit).toBe(20);
   const end = (await auth.operations.billing.member(player.id))!.paid_until!;
   expect(end.getTime()).toBeLessThan(Date.now() + 2 * 3600000);
-  await db.query("UPDATE billing_member SET paid_until=now()");
+  await db.query(
+    "UPDATE billing_member SET paid_until=now()-interval '1 minute'",
+  );
   expect(await sp(billed, actor)).toMatchObject({ limit: 5, remaining: 1 });
   payable = () => subscribe(60, true, 800);
   await notify("invoice.created", {
@@ -317,8 +319,40 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   await put(true, [billed]);
   expect((await submit(plan)).statusCode).toBe(303);
 
-  await auth.operations.billing.close(player.id);
+  // 退会の画面で契約の終わりを知らせ、確定で契約と顧客の記録を消す。
+  subscribe(20, true);
+  await notify("invoice.paid");
+  const withdrawal = await createApp(
+    undefined,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  vi.spyOn(auth.operations.backups, "call").mockResolvedValue({
+    receipt: randomUUID(),
+    confirmed_at: new Date().toISOString(),
+    retention_days: 7,
+  });
+  const leave = async (cookie: string) => {
+    const form = await withdrawal.inject({
+      url: "/auth/withdraw",
+      headers: { cookie },
+    });
+    const result = await withdrawal.inject({
+      method: "POST",
+      url: "/auth/withdraw",
+      headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
+      payload: new URLSearchParams({
+        csrf: form.body.match(/name="csrf" value="([^"]+)"/)![1]!,
+        confirm: "yes",
+      }).toString(),
+    });
+    expect(result.body).toContain("退会を受け付けました");
+    return form.body;
+  };
+  expect(await leave(outsider.cookie)).not.toContain("有料プランの契約");
+  expect(await leave(player.cookie)).toContain("残りの期間の返金はありません");
   expect(sent.at(-1)!.path).toBe(`DELETE customers/cus_${player.id}`);
   expect(await auth.operations.billing.member(player.id)).toBeUndefined();
-  await auth.operations.billing.close(outsider.id);
+  await withdrawal.close();
 }, 60000);
