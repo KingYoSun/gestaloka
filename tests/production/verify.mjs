@@ -48,9 +48,10 @@ const ops = async (name, input, id = randomUUID()) =>
       ])
     ).toString(),
   );
-const wait = async (name, id) => {
+const wait = async (name, id, observe) => {
   for (let i = 0; i < 900; i++) {
     const { job } = await rpc(name, "job", { id });
+    if (observe) await observe(job);
     if (job.state === "complete") return job;
     if (job.state === "failed") {
       const log = (
@@ -376,6 +377,11 @@ try {
       accessCidrs: "0.0.0.0/0 ::/0",
     });
     deployments.push(d);
+    if (role === "source" && process.env.TEST_BTRFS_LIVE)
+      await appendFile(
+        join(d.root, "deployment.env"),
+        `\nBACKUP_BTRFS_LIVE=${process.env.TEST_BTRFS_LIVE}\n`,
+      );
     await appendFile(
       join(d.root, "deployment.env"),
       `\nWITHDRAWAL_LEDGER_DATABASE_URL=postgres://postgres:${ledgerPassword}@original-ledger:5432/postgres\n`,
@@ -599,6 +605,31 @@ try {
     ]);
     return { holder, exited };
   };
+  const online = !!process.env.TEST_BTRFS_LIVE;
+  const services = async () =>
+    (
+      await compose(
+        source,
+        "ps",
+        "--status",
+        "running",
+        "-q",
+        "api",
+        "worker",
+        "caddy",
+        "postgres",
+        "identity-postgres",
+        "kratos",
+        "hydra",
+        "neo4j",
+      )
+    )
+      .toString()
+      .trim()
+      .split(/\s+/)
+      .sort();
+  const before = await services();
+  const runtime = await ops(source.config.name, { operation: "runtime.read" });
   const { holder: deploy, exited } = await holdDeployLock("cat >/dev/null");
   try {
     await ops(source.config.name, request, id);
@@ -612,7 +643,42 @@ try {
     deploy.stdin.end();
     await exited;
   }
-  await wait(source.config.name, id);
+  if (online) {
+    assert.equal(before.length, 8);
+    assert.equal(runtime.configuration.paused, false);
+    let done = false,
+      wrote = false;
+    const finished = wait(source.config.name, id, async (job) => {
+      if (!wrote && job.phase === "複製を隔離して保存") {
+        await runNode(
+          `${source.config.name}-api-1`,
+          `import {connectDatabases} from "@gestaloka/server";
+          const db=connectDatabases();
+          try {
+            await db.postgres.query("CREATE TABLE after_snapshot(id integer)");
+            await db.graph.executeQuery("CREATE (:AfterSnapshot)");
+          } finally {await db.close()}`,
+        );
+        wrote = true;
+      }
+    }).finally(() => {
+      done = true;
+    });
+    try {
+      do {
+        assert.equal((await https(source, "api", "/api/health")).status, 200);
+        await delay(250);
+      } while (!done);
+    } finally {
+      await finished;
+    }
+    assert.ok(wrote);
+    assert.deepEqual(await services(), before);
+    assert.equal(
+      (await ops(source.config.name, { operation: "runtime.read" })).version,
+      runtime.version,
+    );
+  } else await wait(source.config.name, id);
   await ops(source.config.name, request, id);
   const snapshots = await ops(source.config.name, {
     operation: "backups.list",

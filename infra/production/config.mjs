@@ -166,12 +166,21 @@ https://api.${config.domain} {
 `;
 }
 
+export function snapshotRoot(env) {
+  const path = env.BACKUP_BTRFS_LIVE;
+  if (path === undefined) return;
+  if (!/^\/(?:[\w-]+\/)+live\/$/.test(path))
+    throw new Error("INVALID_BACKUP_BTRFS_LIVE");
+  return resolve(path, "..");
+}
+
 export async function renderDeployment(directory) {
   const root = resolve(directory),
     config = Deployment.parse(
       JSON.parse(await readFile(join(root, "profile.json"), "utf8")),
     );
   const env = parseEnv(await readFile(join(root, "deployment.env"), "utf8"));
+  snapshotRoot(env);
   if (!env.DEPLOYMENT_LOCK_FILE) {
     const file = join(root, "deploy.lock");
     await writeFile(file, "", { flag: "a", mode: 0o600 });

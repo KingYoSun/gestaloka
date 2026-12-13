@@ -247,6 +247,11 @@ try {
       `http://kratos:4434/admin/identities/${expected.ory}`,
     );
     assert.equal(identity.status, 200);
+    assert.equal(
+      (await db.postgres.query("SELECT to_regclass('after_snapshot') AS name"))
+        .rows[0].name,
+      null,
+    );
     const client = await fetch(
       "http://hydra:4445/admin/clients/recovery-test-client",
     );
