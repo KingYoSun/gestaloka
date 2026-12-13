@@ -26,6 +26,8 @@ jobs:
           mkfs.btrfs "$volume"
           sudo mount -o loop,user_subvol_rm_allowed "$volume" "$pool"
           sudo btrfs subvolume create "$pool/live"
+          # 名前付きボリュームから移す本番と同じく、/runtime を node 所有にする。
+          sudo install -d -m 0755 -o 1000 -g 1000 "$pool/live/runtime-data"
           echo "TEST_BTRFS_LIVE=$pool/live/" >> "$GITHUB_ENV"
       - run: pnpm test:recovery
   tests:
