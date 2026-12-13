@@ -10317,6 +10317,7 @@ export class BotPlay {
     if (await RuntimeControl.isPaused(this.pool)) return;
     await this.blueprints.recover(world);
     await this.applications.expire(world);
+    await this.tools.remindAppointments(world);
     const now = this.now();
     const sessions = (
       await this.pool.query<Session>(

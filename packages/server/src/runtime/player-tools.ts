@@ -1,7 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { canonical } from "../llm/prompt.js";
 import type pg from "pg";
 import type { z } from "zod";
-import type { BelongingOp, PlayerReportInput } from "@gestaloka/contracts";
+import type {
+  AppointmentCommand,
+  BelongingOp,
+  PlayerReportInput,
+} from "@gestaloka/contracts";
 import { AccessError } from "../http/access.js";
 import type { WorldConstruction } from "./construction.js";
 import { derivedId, worldNow, type Change } from "../world/model.js";
@@ -22,6 +27,20 @@ import { PlayApplications } from "./play-applications.js";
 import { operatorDecision } from "./operator-decision.js";
 import { instantProfile } from "./search-appearances.js";
 import { defineSchema } from "../schema.js";
+import { RuntimeControl } from "./control.js";
+import { japanTime } from "./state-lifetime.js";
+
+// 予定を知らせる時刻は開始の30分前。1人が1つの世界に置ける、これからの予定は20件まで（ADR-199）。
+const appointmentLeadMinutes = 30,
+  appointmentLimit = 20;
+type AppointmentRow = { id: string; at: Date; text: string; notified: boolean };
+const appointmentView = ({ id, at, ...row }: AppointmentRow) => ({
+  appointmentId: id,
+  at: at.toISOString(),
+  text: row.text,
+  notifyAt: new Date(+at - appointmentLeadMinutes * 60000).toISOString(),
+  notified: row.notified,
+});
 
 export type PromotionProfile = {
   description: string;
@@ -79,7 +98,12 @@ export class PlayerTools {
       ALTER TABLE creation_policy ADD COLUMN IF NOT EXISTS shown boolean NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS fumble_criteria text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS skill_criteria text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS explore_criteria text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS dice jsonb;
       CREATE UNIQUE INDEX IF NOT EXISTS npc_promotion_active ON npc_promotion(world_id,source_request_id,npc_index) WHERE state<>'rejected';
       CREATE INDEX IF NOT EXISTS npc_promotion_world_time ON npc_promotion(world_id,created_at,id);
-      CREATE INDEX IF NOT EXISTS npc_promotion_actor_time ON npc_promotion(world_id,actor_id,created_at,id);`,
+      CREATE INDEX IF NOT EXISTS npc_promotion_actor_time ON npc_promotion(world_id,actor_id,created_at,id);
+      CREATE TABLE IF NOT EXISTS player_appointment (
+      id uuid PRIMARY KEY,world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
+      actor_id uuid NOT NULL,at timestamptz NOT NULL,text text NOT NULL,notified boolean NOT NULL DEFAULT false);
+      CREATE INDEX IF NOT EXISTS player_appointment_actor ON player_appointment(world_id,actor_id,at,id);
+      CREATE INDEX IF NOT EXISTS player_appointment_at ON player_appointment(at,id);`,
     );
   }
   #day(now = this.now()) {
@@ -101,6 +125,115 @@ export class PlayerTools {
        ) SELECT pg_notify('gestaloka_turn',$2::text||':'||actor_id::text) FROM inserted`,
       [id, world, actor, this.now(), text],
     );
+  }
+  // 本人のこれからの予定を、時刻の近い順に返す（ADR-199）。
+  async appointments(world: string, actor: string) {
+    const { rows } = await this.construction.pool.query<AppointmentRow>(
+      "SELECT id,at,text,notified FROM player_appointment WHERE world_id=$1 AND actor_id=$2 AND at>$3 ORDER BY at,id",
+      [world, actor, this.now()],
+    );
+    return { appointments: rows.map(appointmentView) };
+  }
+  async appointment(
+    db: Db,
+    world: string,
+    actor: string,
+    input: z.infer<typeof AppointmentCommand>,
+  ) {
+    const now = this.now();
+    if (input.action !== "cancel" && input.at && new Date(input.at) <= now)
+      reject("APPOINTMENT_PAST", "予定の日時は未来の時刻を指定してください");
+    const columns = "RETURNING id,at,text,notified";
+    let row: AppointmentRow | undefined;
+    if (input.action === "add") {
+      row = (
+        await db.query<AppointmentRow>(
+          `INSERT INTO player_appointment(id,world_id,actor_id,at,text) SELECT $1,$2,$3,$4,$5
+           WHERE (SELECT count(*) FROM player_appointment WHERE world_id=$2 AND actor_id=$3 AND at>$6)<$7 ${columns}`,
+          [
+            derivedId(`${input.requestId}:appointment`),
+            world,
+            actor,
+            input.at,
+            input.text,
+            now,
+            appointmentLimit,
+          ],
+        )
+      ).rows[0];
+      if (!row)
+        reject(
+          "APPOINTMENT_LIMIT",
+          `これからの予定は${appointmentLimit}件まで登録できます。appointment cancel で不要な予定を取り消してください`,
+        );
+    } else {
+      const target = [input.appointmentId, world, actor, now],
+        where = "WHERE id=$1 AND world_id=$2 AND actor_id=$3 AND at>$4";
+      row = (
+        input.action === "cancel"
+          ? await db.query<AppointmentRow>(
+              `DELETE FROM player_appointment ${where} ${columns}`,
+              target,
+            )
+          : // 日時が変われば、知らせた予定も新しい日時で知らせ直す。
+            await db.query<AppointmentRow>(
+              `UPDATE player_appointment SET at=COALESCE($5,at),text=COALESCE($6,text),
+               notified=notified AND at=COALESCE($5,at) ${where} ${columns}`,
+              [...target, input.at ?? null, input.text ?? null],
+            )
+      ).rows[0];
+      if (!row)
+        reject(
+          "APPOINTMENT_NOT_FOUND",
+          "本人が登録した、これからの予定のIDを指定してください。appointment list で確かめられます",
+        );
+    }
+    const view = appointmentView(row!);
+    return {
+      ...view,
+      state:
+        input.action === "cancel"
+          ? ("cancelled" as const)
+          : ("scheduled" as const),
+      message:
+        input.action === "cancel"
+          ? "予定を取り消しました"
+          : view.notified
+            ? "予定を変更しました。この日時の知らせは届け済みです"
+            : new Date(view.notifyAt) <= now
+              ? `開始まで${appointmentLeadMinutes}分を切っているので、すぐに notices で知らせます`
+              : `開始の${appointmentLeadMinutes}分前の${japanTime(view.notifyAt)}に notices で知らせます`,
+    };
+  }
+  // 知らせる時刻になった予定を本人へ届け、届けたまま開始時刻を過ぎた予定を消す。
+  // 届けた印と通知を同じ取引で確定するので、処理をやり直しても二度届かない。
+  async remindAppointments(world?: string) {
+    await RuntimeControl.runWhenActive(this.construction.pool, async (db) => {
+      const now = this.now(),
+        due = `AND ($2::uuid IS NULL OR world_id=$2) ORDER BY at,id LIMIT 100 FOR UPDATE SKIP LOCKED`;
+      const { rows } = await db.query<
+        AppointmentRow & { world_id: string; actor_id: string }
+      >(
+        `UPDATE player_appointment SET notified=true WHERE id IN (
+           SELECT id FROM player_appointment WHERE NOT notified
+           AND at<=$1::timestamptz+make_interval(mins=>$3) ${due}
+         ) RETURNING *`,
+        [now, world ?? null, appointmentLeadMinutes],
+      );
+      for (const row of rows)
+        await this.playerNotice(
+          db,
+          row.world_id,
+          row.actor_id,
+          randomUUID(),
+          `登録した予定のお知らせです。${japanTime(+row.at)}「${row.text}」`,
+        );
+      await db.query(
+        `DELETE FROM player_appointment WHERE id IN (
+           SELECT id FROM player_appointment WHERE notified AND at<=$1 ${due})`,
+        [now, world ?? null],
+      );
+    });
   }
   // サーバー担当NPCの手番は、操作担当の管理者の通常手番に数えない。
   async completedTurn(db: Db, user: string, world: string, actor: string) {
