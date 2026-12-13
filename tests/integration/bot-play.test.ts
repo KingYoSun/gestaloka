@@ -1831,8 +1831,22 @@ test("検索の読み取りは、世界のロックを待つ前に済ませる",
       [f.world],
     );
     const search = f.send(0, { command: "search", query: { kind: "self" } });
-    await delay(1100);
-    await holder.query("ROLLBACK");
+    // 計測開始前の準備時間を除き、実際のロック待ちだけでログの閾値を満たす。
+    try {
+      await vi.waitUntil(
+        async () =>
+          (
+            await holder.query(
+              `SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted
+             AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`,
+            )
+          ).rowCount,
+        { timeout: 10000 },
+      );
+      await delay(1100);
+    } finally {
+      await holder.query("ROLLBACK");
+    }
     await expect(search).resolves.toMatchObject({
       material: { belongings: expect.anything() },
     });
