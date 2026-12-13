@@ -28016,6 +28016,101 @@ test("非戦闘地域では子区画の車内も保護し、経路と親区画�
   });
 });
 
+test("発見物と同名の取得は残数から引き、別の供給や再送で二重に引かない", async () => {
+  const f = await fixture(1),
+    item = randomUUID(),
+    ground = randomUUID(),
+    id = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, id),
+    f.store.context(f.graph),
+    {
+      at: 0,
+      commitId: id,
+      changes: {
+        nodes: [
+          { id: item, kind: "existence", text: "落とし物：木の札", count: 3 },
+          { id: ground, kind: "script", text: "その場の発見物" },
+        ],
+        edges: [
+          {
+            kind: "status",
+            role: "content",
+            source: f.place,
+            target: ground,
+            text: "ground",
+            period: { from: 0 },
+            id: randomUUID(),
+          },
+          {
+            kind: "status",
+            role: "about",
+            source: ground,
+            target: item,
+            text: "ground-item",
+            period: { from: 0 },
+            id: randomUUID(),
+          },
+        ],
+        endEdges: [],
+        revisions: [],
+      },
+    },
+  );
+  const take = async (reply: object, count = 1) => {
+    f.calls.mockImplementationOnce(async (call, _, messages) => {
+      expect(JSON.parse(messages[1]!.content).groundSources).toMatchObject([
+        { count, candidates: [{ id: item }] },
+      ]);
+      return answer(call, reply);
+    });
+    const text = "地面の落とし物を拾う";
+    const input = {
+      command: "update",
+      requestId: randomUUID(),
+      dependencies: [],
+      text,
+      operations: [
+        {
+          type: "create",
+          holder: f.actors[0],
+          label: "落とし物",
+          count,
+          basis: text,
+        },
+      ],
+    };
+    const result = await f.send(0, input);
+    expect(await f.send(0, input)).toEqual(result);
+    return result;
+  };
+  expect(
+    await take({ apply: true, ops: [], requiredMaterials: [] }),
+  ).toMatchObject({ spentSp: 0, outcome: { success: false } });
+  expect(
+    await take({ ...sure, requiredMaterials: [{ id: item, count: 4 }] }, 4),
+  ).toMatchObject({
+    spentSp: 0,
+    outcome: { success: false, reason: "MATERIAL_SHORTAGE" },
+  });
+  expect(
+    await take({ ...sure, requiredMaterials: [{ id: item, count: 2 }] }, 2),
+  ).toMatchObject({ outcome: { success: true } });
+  expect(await f.store.context(f.graph).node(item)).toMatchObject({ count: 1 });
+  expect(
+    await take({
+      apply: true,
+      ops: [],
+      requiredMaterials: [{ id: item, count: 1 }],
+    }),
+  ).toMatchObject({ outcome: { success: true } });
+  expect(
+    await f.store
+      .context(f.graph)
+      .groundMaterialIds(f.place, "落とし物", Date.now()),
+  ).toEqual([]);
+});
+
 test("一団へのダイスが分離と死亡を確定し、分けた個体を昇格できる", async () => {
   const f = await fixture(),
     admin = await auth.person(),

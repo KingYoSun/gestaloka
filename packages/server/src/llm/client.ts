@@ -1065,6 +1065,7 @@ export class LlmClient {
                 role,
                 diceAssembly,
                 messages,
+                attempt === formatAttempts,
               );
               stateRepair?.check(assembled);
               content = JSON.stringify(assembled);

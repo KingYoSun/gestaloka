@@ -1634,6 +1634,30 @@ export class WorldContext {
       return records.map((row) => row.get("id") as string);
     });
   }
+  // 発見物は「呼称：説明」で記録される。候補が複数なら先頭を自動で選ばない。
+  async groundMaterialIds(place: string, label: string, at: number) {
+    return this.#read(relationKey(place, "status", "out"), async (tx) => {
+      const text = '"text":' + JSON.stringify(label);
+      const { records } = await tx.run(
+        `MATCH (n:WorldNode) USING TEXT INDEX n:WorldNode(data)
+         WHERE n.worldId=$world AND n.kind='existence' AND n.data CONTAINS $prefix
+           AND (n.data CONTAINS $text OR n.data CONTAINS $described)
+         MATCH (:WorldNode {worldId:$world,id:$place})-[c:status {role:'content'}]->()-[a:status {role:'about'}]->(n)
+         WHERE c.data CONTAINS '"text":"ground"' AND a.data CONTAINS '"text":"ground-item"'
+           AND c.validTo IS NULL AND a.validFrom <= $at AND (a.validTo IS NULL OR a.validTo > $at)
+         RETURN DISTINCT n.id AS id LIMIT 2`,
+        {
+          world: this.worldId,
+          place,
+          at,
+          text,
+          prefix: text.slice(0, -1),
+          described: text.slice(0, -1) + "：",
+        },
+      );
+      return records.map((row) => row.get("id") as string);
+    });
+  }
   async locatedItemIds(place: string, label: string, at: number, since = at) {
     return this.#read(relationKey(place, "status", "in"), async (tx) => {
       const { records } = await tx.run(
