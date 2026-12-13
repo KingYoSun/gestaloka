@@ -923,7 +923,13 @@ export const PlayCommand = z.discriminatedUnion("command", [
     })
     .strict(),
   NpcAction.extend({ ...request, command: z.literal("npc-action"), npcId: id }),
-  z.object({ ...request, command: z.literal("start") }).strict(),
+  z
+    .object({
+      ...request,
+      command: z.literal("start"),
+      reservationId: id.optional().describe("掲示板で受注する依頼のID"),
+    })
+    .strict(),
   z
     .object({
       ...request,
@@ -1174,7 +1180,7 @@ export const PlayCommand = z.discriminatedUnion("command", [
       reservationId: id
         .optional()
         .describe(
-          "取り下げる予約のID（pendingStatesのreservationId）。予約を立てた本人か、予約の対象の人物が指定できる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る",
+          "辞退する掲示板の依頼または取り下げる予約のID（pendingStatesのreservationId）。予約を立てた本人か、予約の対象の人物が指定できる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る",
         ),
     })
     .strict()

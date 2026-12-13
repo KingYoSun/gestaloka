@@ -12704,6 +12704,12 @@
                         "enum": [
                           "start"
                         ]
+                      },
+                      "reservationId": {
+                        "description": "掲示板で受注する依頼のID",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                       }
                     },
                     "required": [
@@ -13498,7 +13504,7 @@
                         "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                       },
                       "reservationId": {
-                        "description": "取り下げる予約のID（pendingStatesのreservationId）。予約を立てた本人か、予約の対象の人物が指定できる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る",
+                        "description": "辞退する掲示板の依頼または取り下げる予約のID（pendingStatesのreservationId）。予約を立てた本人か、予約の対象の人物が指定できる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る",
                         "type": "string",
                         "format": "uuid",
                         "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -17765,6 +17771,12 @@
                         "enum": [
                           "start"
                         ]
+                      },
+                      "reservationId": {
+                        "description": "掲示板で受注する依頼のID",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                       }
                     },
                     "required": [
@@ -18559,7 +18571,7 @@
                         "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                       },
                       "reservationId": {
-                        "description": "取り下げる予約のID（pendingStatesのreservationId）。予約を立てた本人か、予約の対象の人物が指定できる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る",
+                        "description": "辞退する掲示板の依頼または取り下げる予約のID（pendingStatesのreservationId）。予約を立てた本人か、予約の対象の人物が指定できる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る",
                         "type": "string",
                         "format": "uuid",
                         "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"

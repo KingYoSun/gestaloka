@@ -4769,6 +4769,11 @@ export interface paths {
                         requestId: string;
                         /** @enum {string} */
                         command: "start";
+                        /**
+                         * Format: uuid
+                         * @description 掲示板で受注する依頼のID
+                         */
+                        reservationId?: string;
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -4974,7 +4979,7 @@ export interface paths {
                         contributionId?: string;
                         /**
                          * Format: uuid
-                         * @description 取り下げる予約のID（pendingStatesのreservationId）。予約を立てた本人か、予約の対象の人物が指定できる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る
+                         * @description 辞退する掲示板の依頼または取り下げる予約のID（pendingStatesのreservationId）。予約を立てた本人か、予約の対象の人物が指定できる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る
                          */
                         reservationId?: string;
                     } | {
@@ -6226,6 +6231,11 @@ export interface paths {
                         requestId: string;
                         /** @enum {string} */
                         command: "start";
+                        /**
+                         * Format: uuid
+                         * @description 掲示板で受注する依頼のID
+                         */
+                        reservationId?: string;
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -6431,7 +6441,7 @@ export interface paths {
                         contributionId?: string;
                         /**
                          * Format: uuid
-                         * @description 取り下げる予約のID（pendingStatesのreservationId）。予約を立てた本人か、予約の対象の人物が指定できる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る
+                         * @description 辞退する掲示板の依頼または取り下げる予約のID（pendingStatesのreservationId）。予約を立てた本人か、予約の対象の人物が指定できる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る
                          */
                         reservationId?: string;
                     } | {

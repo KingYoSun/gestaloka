@@ -1526,6 +1526,9 @@ async function run() {
           ...(command === "receive"
             ? { applicationId: values.application, accept: !!values.accept }
             : {}),
+          ...(command === "start" && values.reservation
+            ? { reservationId: values.reservation }
+            : {}),
           ...(command === "withdraw"
             ? {
                 applicationId: values.application,

@@ -661,6 +661,7 @@ function actionMessage(
 ) {
   switch (input.command) {
     case "start":
+      if (input.reservationId) return "依頼を受注しました";
       return continuing
         ? "現在のセッションを継続します"
         : "単独プレイを開始しました";
@@ -1649,6 +1650,7 @@ const pendingStateRows = (
     target_ids: string[];
     text: string;
     reward?: Reward | null;
+    claimant: string | null;
   }[],
 ) =>
   rows.flatMap(
@@ -1680,6 +1682,7 @@ const pendingStateRows = (
                     targetId: row.target_ids[0]!,
                     text: row.text,
                     kind: "commission",
+                    claimantId: row.claimant,
                   },
                 ]
               : []
@@ -2776,6 +2779,7 @@ export class BotPlay {
       this.pool,
       this.store,
       this.applications,
+      this.now,
       async (requestId, fit) =>
         (
           await construction.agent.model.decide(
@@ -2948,7 +2952,11 @@ export class BotPlay {
         -- 多段の予約の、まだ予約にしていない先の段（ADR-190）。多段の予約でない行は NULL。
         ADD COLUMN IF NOT EXISTS stages jsonb,
         -- 依頼の報酬の取り置きと、払っていない個数（ADR-190）。依頼でない行は NULL。
-        ADD COLUMN IF NOT EXISTS reward jsonb;
+        ADD COLUMN IF NOT EXISTS reward jsonb, ADD COLUMN IF NOT EXISTS claimant uuid;
+      CREATE UNIQUE INDEX IF NOT EXISTS commission_holder ON bot_reservation(world_id,claimant) WHERE claimant IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS commission_cooldown(
+        world_id uuid,place_id uuid,pattern uuid,destination uuid,until_at timestamptz NOT NULL,
+        PRIMARY KEY(world_id,place_id,pattern,destination));
       -- 成長予約（ADR-185）の段を、多段の予約の形へ直す。
       UPDATE bot_reservation SET stages=(
         SELECT jsonb_agg(jsonb_build_object(
@@ -9803,7 +9811,8 @@ export class BotPlay {
     if (!row) return;
     // 掲示板の依頼は、期日に消す。誰にも知らせない（ADR-193）。
     if (row.reward && !row.changes && !row.operations && !row.stages) {
-      await db.query("DELETE FROM bot_reservation WHERE id=$1", [id]);
+      if (row.due <= this.now())
+        await db.query("DELETE FROM bot_reservation WHERE id=$1", [id]);
       return;
     }
     const w = await this.world(row.world_id, db),
@@ -10136,6 +10145,19 @@ export class BotPlay {
   }
   // 立てた本人か対象の人物が、予約を取り下げる。取り置き中の品は戻り、成立済みの段は残る（ADR-190）。
   async #withdrawReservation(db: Db, world: string, actor: string, id: string) {
+    if (
+      (
+        await db.query(
+          "UPDATE bot_reservation SET claimant=NULL WHERE id=$1 AND world_id=$2 AND claimant=$3 AND due>$4 AND NOT EXISTS (SELECT 1 FROM reservation_mutation WHERE world=$2 AND reservation=$1 AND mutation IS NOT NULL)",
+          [id, world, actor, this.now()],
+        )
+      ).rowCount
+    )
+      return {
+        reservationId: id,
+        state: "withdrawn" as const,
+        message: "依頼を辞退しました。残りの品を納める人を再募集します",
+      };
     if (
       !(
         await db.query(
@@ -11689,8 +11711,8 @@ export class BotPlay {
   async #arriving(db: Db, world: string, actor: string) {
     const rows = await this.#reservations(
       db,
-      "world_id=$1 AND (actor_id=$2 OR target_ids && ARRAY[$2::uuid])",
-      [world, actor],
+      "world_id=$1 AND (actor_id=$2 OR target_ids && ARRAY[$2::uuid] OR (claimant=$2 AND due>$3))",
+      [world, actor, this.now()],
       pendingStateLimit,
     );
     const arriving = rows.flatMap((row) =>
@@ -11767,8 +11789,20 @@ export class BotPlay {
           [world, board],
         )
       ).rows.map((row) => `${row.actor_id}:${row.target_ids[0]}`);
+      await db.query(
+        "DELETE FROM commission_cooldown WHERE world_id=$1 AND place_id=$2 AND until_at<=$3",
+        [world, board, this.now()],
+      );
+      const blocked = new Set(open);
+      for (const row of (
+        await db.query<{ pattern: string; destination: string }>(
+          "SELECT pattern,destination FROM commission_cooldown WHERE world_id=$1 AND place_id=$2",
+          [world, board],
+        )
+      ).rows)
+        blocked.add(`${row.pattern}:${row.destination}`);
       const free = pairs.filter(
-        (pair) => !open.includes(`${pair.pattern}:${pair.place.id}`),
+        (pair) => !blocked.has(`${pair.pattern}:${pair.place.id}`),
       );
       for (let n = open.length; n < commissionLimit && free.length; n++) {
         const [{ pattern, text, commission, place }] = free.splice(
@@ -11841,9 +11875,10 @@ export class BotPlay {
         requirements: object[] | null;
         stages: Stage[] | null;
         target_ids: string[];
+        claimant: string | null;
         reward: Reward | null;
       }>(
-        `SELECT id,text,operations,changes,premises,due,condition,requirements,stages,target_ids,reward FROM bot_reservation WHERE ${where} ORDER BY due,id${limit ? ` LIMIT ${limit}` : ""}`,
+        `SELECT id,text,operations,changes,premises,due,condition,requirements,stages,target_ids,reward,claimant FROM bot_reservation WHERE ${where} ORDER BY due,id${limit ? ` LIMIT ${limit}` : ""}`,
         params,
       )
     ).rows;
@@ -22945,7 +22980,7 @@ ${input.text}`
       const fit = await ExecutionBudget.run(
         this.pool,
         derivedId(`${input.requestId}:quote`),
-        () => this.blueprints.fit(world, w, input),
+        () => this.blueprints.fit(world, w, actor, input),
         w.id,
         user,
       );
@@ -23595,7 +23630,7 @@ ${input.text}`
                   input,
                 );
               if (input.command === "provide")
-                materialFit = await this.blueprints.fit(world, w, input);
+                materialFit = await this.blueprints.fit(world, w, actor, input);
               if (input.command === "exchange") {
                 const fit = await this.applications.paymentFit(
                   world,
@@ -24130,6 +24165,43 @@ ${input.text}`
           input as Exclude<DrawTableAction, DrawPublish>,
         );
         return await finish(result);
+      }
+      if (input.command === "start" && input.reservationId) {
+        const now = this.now(),
+          expiresAt = new Date(+now + commissionHours * 3600000);
+        const here = await this.#places(this.store.context(w.id), actor, db);
+        await db.query(
+          "DELETE FROM bot_reservation WHERE world_id=$1 AND claimant=$2 AND due<=$3",
+          [world, actor, now],
+        );
+        if (
+          (
+            await db.query(
+              "SELECT 1 FROM bot_reservation WHERE world_id=$1 AND claimant=$2",
+              [world, actor],
+            )
+          ).rowCount
+        )
+          reject(
+            "COMMISSION_LIMIT",
+            "受注できる依頼は1件です。今の依頼を完了するか辞退してください",
+          );
+        if (
+          !(
+            await db.query(
+              `UPDATE bot_reservation SET claimant=$3,due=$4 WHERE world_id=$1 AND id=$2 AND claimant IS NULL AND place_id=ANY($5::uuid[]) AND due>$6 AND ${commissionRow}`,
+              [world, input.reservationId, actor, expiresAt, here, now],
+            )
+          ).rowCount
+        )
+          reject(
+            "COMMISSION_UNAVAILABLE",
+            "今いる掲示板で募集中の依頼を指定してください",
+          );
+        return await finish({
+          reservationId: input.reservationId,
+          expiresAt: expiresAt.toISOString(),
+        });
       }
       if (isBlueprint(input) || isStorageAction(input)) {
         if (input.command === "blueprint-start") {
