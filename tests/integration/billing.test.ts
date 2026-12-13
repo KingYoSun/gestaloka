@@ -1,0 +1,324 @@
+import { createHmac, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { afterAll, beforeAll, expect, test } from "vitest";
+import { CommerceDisclosure, type Operation } from "@gestaloka/contracts";
+import { WorldAccess } from "@gestaloka/server/access";
+import { Billing } from "@gestaloka/server/billing";
+import type { z } from "zod";
+import { createApp } from "../../apps/api/src/app.js";
+import { fixtureAuth } from "../support/auth.js";
+import { isolatedDatabases } from "../support/isolated-db.js";
+import { fixtureRuntime } from "../support/provider.js";
+
+const isolated = isolatedDatabases(),
+  db = isolated.databases.postgres,
+  webhookSecret = "whsec_test";
+let access: WorldAccess,
+  auth: Awaited<ReturnType<typeof fixtureAuth>>,
+  app: Awaited<ReturnType<typeof createApp>>,
+  disclosure: z.infer<typeof CommerceDisclosure>;
+
+/** Stripeの代わり。契約の現在の状態と、作成した価格・申込み・設定だけを持つ。 */
+const prices: Record<string, unknown>[] = [],
+  portals: Record<string, unknown>[] = [],
+  sent: { path: string; form: URLSearchParams }[] = [];
+let contract: Record<string, unknown> | undefined, payable: () => void;
+const stripe: typeof fetch = async (input, options) => {
+  const url = new URL(String(input)),
+    form = new URLSearchParams(String(options?.body ?? "")),
+    path = `${options?.method} ${url.pathname.slice(4)}`;
+  sent.push({ path, form });
+  const list = (data: unknown[]) => Response.json({ object: "list", data });
+  if (path === "GET prices") return list(prices);
+  if (path === "POST prices") {
+    const price = {
+      id: `price_${prices.length}`,
+      product: `prod_${prices.length}`,
+      currency: form.get("currency"),
+      unit_amount: Number(form.get("unit_amount")),
+      recurring: { interval: "month", interval_count: 1 },
+      lookup_key: form.get("lookup_key"),
+      metadata: { dailySp: form.get("metadata[dailySp]") },
+    };
+    prices.push(price);
+    return Response.json(price);
+  }
+  if (path === "POST customers")
+    return Response.json({ id: `cus_${form.get("metadata[userId]")}` });
+  if (path === "GET subscriptions") return list(contract ? [contract] : []);
+  if (path === "GET checkout/sessions") return list([{ id: "cs_open" }]);
+  if (path === "POST checkout/sessions")
+    return Response.json({ url: "https://checkout.stripe.com/c/test" });
+  if (path === "GET billing_portal/configurations") return list(portals);
+  if (path === "POST billing_portal/configurations") {
+    portals.push({
+      id: "bpc_0",
+      metadata: { plans: form.get("metadata[plans]") },
+    });
+    return Response.json(portals[0]);
+  }
+  if (path === "POST billing_portal/sessions")
+    return Response.json({ url: "https://billing.stripe.com/p/test" });
+  if (path.endsWith("/pay")) payable();
+  return Response.json({});
+};
+
+beforeAll(async () => {
+  process.env.STRIPE_SECRET_KEY = "sk_test_fixture";
+  process.env.STRIPE_WEBHOOK_SECRET = webhookSecret;
+  disclosure = CommerceDisclosure.parse(
+    JSON.parse(
+      await readFile("examples/commerce-disclosure/individual.json", "utf8"),
+    ),
+  );
+  await isolated.setup();
+  const { runtime } = await fixtureRuntime(
+    `billing-${randomUUID()}`,
+    undefined,
+    isolated.databases,
+  );
+  auth = await fixtureAuth(db, undefined, undefined, stripe);
+  access = new WorldAccess(runtime);
+  await access.setup();
+  app = await createApp(access, auth.identity, undefined, auth.operations);
+}, 60000);
+afterAll(async () => {
+  delete process.env.STRIPE_SECRET_KEY;
+  delete process.env.STRIPE_WEBHOOK_SECRET;
+  await app.close();
+  await isolated.databases.queue.stop();
+  await isolated.close();
+}, 60000);
+
+test("対象の世界だけで、支払いを確認した契約の枠が使え、受付を止めても契約は残る", async () => {
+  const admin = await auth.person(),
+    player = await auth.person("user"),
+    outsider = await auth.person("user");
+  const run = (input: z.infer<typeof Operation>, actor = admin.id) =>
+    auth.operations.execute(actor, randomUUID(), input);
+  const create = async () =>
+    (
+      await access.create(admin.id, {
+        requestId: randomUUID(),
+        budgetUsd: 10,
+        prompt: "課金の検証世界",
+      })
+    ).id;
+  const [billed, free] = [await create(), await create()];
+  await db.query("UPDATE world_construction SET daily_sp_limit=50");
+  const join = async (user: string, world: string) => {
+    const actor = randomUUID();
+    await db.query(
+      "INSERT INTO world_subject(id,user_id) VALUES($1,$1) ON CONFLICT DO NOTHING",
+      [user],
+    );
+    await db.query(
+      "INSERT INTO world_access(subject_id,construction_id,role,actor_id) VALUES($1,$2,'player',$3)",
+      [user, world, actor],
+    );
+    return actor;
+  };
+  const sp = (world: string, actor: string) =>
+    access.botPlay.dailySp(world, actor);
+  const actor = await join(player.id, billed),
+    elsewhere = await join(player.id, free),
+    npc = await join(admin.id, billed);
+  await db.query(
+    "INSERT INTO bot_npc(world_id,actor_id,controller,user_id,assignment_id) VALUES($1,$2,'server',$3,$4)",
+    [billed, npc, admin.id, randomUUID()],
+  );
+  const read = () => run({ operation: "billing.read" });
+  const put = async (acceptingPlans: boolean, billedWorldIds: string[]) =>
+    run({
+      operation: "billing.put",
+      acceptingPlans,
+      billedWorldIds,
+      expectedVersion: (await read()).version as number,
+      reason: "受付を変更",
+    });
+  const publish = async (disclosed: boolean) =>
+    run({
+      operation: "commerceDisclosure.publish",
+      disclosed,
+      expectedVersion: (await run({ operation: "commerceDisclosure.read" }))
+        .version as number,
+      reason: "公開を変更",
+    });
+  const page = (cookie = player.cookie) =>
+    app.inject({ url: "/auth/plan", headers: { cookie } });
+  const submit = async (form: Record<string, string>, who = player) => {
+    const csrf = (await page(who.cookie)).body.match(
+      /name="csrf" value="([^"]+)"/,
+    )?.[1];
+    return app.inject({
+      method: "POST",
+      url: "/auth/plan",
+      headers: {
+        cookie: who.cookie,
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      payload: new URLSearchParams({ csrf: csrf ?? "", ...form }).toString(),
+    });
+  };
+
+  // 対象の世界がなければ、世界の設定のまま動く。
+  expect((await sp(billed, actor)).limit).toBe(50);
+  expect((await page()).body).toContain("受け付けていません");
+  await expect(put(false, [billed])).rejects.toMatchObject({
+    code: "BILLING_NOT_READY",
+  });
+  await run({
+    operation: "commerceDisclosure.put",
+    configuration: disclosure,
+    expectedVersion: 1,
+    reason: "表記を準備",
+  });
+  await expect(put(true, [billed])).rejects.toMatchObject({
+    message: expect.stringContaining("特商法表記の公開"),
+  });
+  expect((await new Billing(db, fetch, {}).setting()).missing).toContain(
+    "Stripeの鍵（STRIPE_SECRET_KEYとSTRIPE_WEBHOOK_SECRET）",
+  );
+  await publish(true);
+  await put(true, [billed]);
+  expect((await sp(billed, actor)).limit).toBe(5);
+  expect((await sp(billed, npc)).limit).toBe(50);
+  expect((await sp(free, elsewhere)).limit).toBe(50);
+
+  // 申込みの前に条件を示し、参加している人だけがStripeへ進める。
+  const shown = (await page()).body;
+  for (const text of [
+    "無料参加（1日5 SP）",
+    "月額3,000円（税込）",
+    "1日60 SPを利用できます",
+    "申込日の1か月後",
+    disclosure.cancellation,
+    disclosure.refunds,
+  ])
+    expect(shown).toContain(text);
+  const plan = { plan: "gestaloka_1000yen_20sp" };
+  expect((await submit(plan, outsider)).statusCode).toBe(403);
+  expect((await submit({ ...plan, csrf: "x" })).statusCode).toBe(403);
+  const applied = await submit(plan);
+  expect(applied.statusCode).toBe(303);
+  expect(applied.headers.location).toContain("checkout.stripe.com");
+  const checkout = sent.findLast(
+    (s) => s.path === "POST checkout/sessions",
+  )!.form;
+  expect(checkout.get("customer")).toBe(`cus_${player.id}`);
+  expect(checkout.get("line_items[0][price]")).toBe("price_0");
+  expect(sent.some((s) => s.path.endsWith("cs_open/expire"))).toBe(true);
+  expect((await sp(billed, actor)).limit).toBe(5);
+
+  // 通知は署名を確かめ、中身ではなく現在の契約を読み直す。
+  const notify = async (type: string, object = {}, secret = webhookSecret) => {
+    const payload = JSON.stringify({
+      id: "evt_" + randomUUID(),
+      object: "event",
+      type,
+      data: { object: { customer: `cus_${player.id}`, ...object } },
+    });
+    const t = Math.floor(Date.now() / 1000);
+    return (
+      await app.inject({
+        method: "POST",
+        url: "/api/stripe/webhook",
+        headers: {
+          "content-type": "application/json",
+          "stripe-signature": `t=${t},v1=${createHmac("sha256", secret).update(`${t}.${payload}`).digest("hex")}`,
+        },
+        payload,
+      })
+    ).statusCode;
+  };
+  const subscribe = (dailySp: number, paid: boolean, hours = 1, more = {}) => {
+    contract = {
+      status: paid ? "active" : "past_due",
+      cancel_at: null,
+      ended_at: null,
+      latest_invoice: { status: paid ? "paid" : "open" },
+      items: {
+        data: [
+          {
+            price: { metadata: { dailySp: String(dailySp) } },
+            current_period_end: Math.floor(Date.now() / 1000) + hours * 3600,
+          },
+        ],
+      },
+      ...more,
+    };
+  };
+  const { resetsAt } = await sp(billed, actor);
+  await db.query(
+    "INSERT INTO bot_request(id,actor_id,world_id,hash,sp_user,sp_reset,sp_amount) VALUES($1,$2,$3,'spent',$4,$5,4)",
+    [randomUUID(), actor, billed, player.id, resetsAt],
+  );
+  subscribe(20, false);
+  expect(await notify("checkout.session.completed")).toBe(204);
+  expect((await sp(billed, actor)).limit).toBe(5);
+  subscribe(20, true);
+  expect(await notify("invoice.paid", {}, "whsec_other")).toBe(400);
+  expect((await sp(billed, actor)).limit).toBe(5);
+  for (let i = 0; i < 2; i++) expect(await notify("invoice.paid")).toBe(204);
+  expect(await sp(billed, actor)).toMatchObject({ limit: 20, remaining: 16 });
+  expect((await sp(free, elsewhere)).limit).toBe(50);
+  expect((await submit(plan)).statusCode).toBe(409);
+
+  // 変更の差額や更新が未払いの間は、前に支払った条件と期限だけが残る。
+  subscribe(60, false, 800);
+  await notify("invoice.payment_failed");
+  expect((await sp(billed, actor)).limit).toBe(20);
+  const end = (await auth.operations.billing.member(player.id))!.paid_until!;
+  expect(end.getTime()).toBeLessThan(Date.now() + 2 * 3600000);
+  await db.query("UPDATE billing_member SET paid_until=now()");
+  expect(await sp(billed, actor)).toMatchObject({ limit: 5, remaining: 1 });
+  payable = () => subscribe(60, true, 800);
+  await notify("invoice.created", {
+    id: "in_1",
+    billing_reason: "subscription_cycle",
+  });
+  expect(await sp(billed, actor)).toMatchObject({ limit: 60, remaining: 56 });
+
+  // 人物を作り直しても、その日に使った分は残る。
+  expect((await sp(billed, await join(player.id, billed))).remaining).toBe(56);
+
+  // 受付や表記を止めても、既存の契約は残り、確認と解約へ進める。
+  await publish(false);
+  expect((await submit(plan)).statusCode).toBe(409);
+  await publish(true);
+  await put(false, [billed]);
+  expect((await submit(plan)).statusCode).toBe(409);
+  expect((await read()).contracts).toBe(1);
+  expect((await page()).body).toContain("1日60 SP");
+  const managed = await submit({ portal: "1" });
+  expect(managed.headers.location).toContain("billing.stripe.com");
+  const portal = sent.find(
+    (s) => s.path === "POST billing_portal/configurations",
+  )!.form;
+  expect(
+    portal.get(
+      "features[subscription_update][schedule_at_period_end][conditions][0][type]",
+    ),
+  ).toBe("decreasing_item_amount");
+
+  // 解約の予定は期間の終わりまで枠を残し、途中で終わった契約はその時刻で切れる。
+  subscribe(60, true, 800, {
+    cancel_at: Math.floor(Date.now() / 1000) + 800 * 3600,
+  });
+  await notify("customer.subscription.updated");
+  expect((await page()).body).toContain("に解約します");
+  expect((await sp(billed, actor)).limit).toBe(60);
+  subscribe(60, true, 800, {
+    status: "canceled",
+    ended_at: Math.floor(Date.now() / 1000) - 1,
+  });
+  await notify("customer.subscription.deleted");
+  expect((await sp(billed, actor)).limit).toBe(5);
+  await put(true, [billed]);
+  expect((await submit(plan)).statusCode).toBe(303);
+
+  await auth.operations.billing.close(player.id);
+  expect(sent.at(-1)!.path).toBe(`DELETE customers/cus_${player.id}`);
+  expect(await auth.operations.billing.member(player.id)).toBeUndefined();
+  await auth.operations.billing.close(outsider.id);
+}, 60000);

@@ -28235,6 +28235,7 @@
                         },
                         "plans": {
                           "minItems": 1,
+                          "maxItems": 10,
                           "type": "array",
                           "items": {
                             "type": "object",
@@ -28338,10 +28339,15 @@
                         "offerPeriod"
                       ],
                       "additionalProperties": false
+                    },
+                    "billed": {
+                      "type": "boolean",
+                      "description": "課金の対象の世界があり、利用プランの画面を案内できる"
                     }
                   },
                   "required": [
-                    "disclosure"
+                    "disclosure",
+                    "billed"
                   ],
                   "additionalProperties": false
                 }
@@ -34120,6 +34126,7 @@
                               },
                               "plans": {
                                 "minItems": 1,
+                                "maxItems": 10,
                                 "type": "array",
                                 "items": {
                                   "type": "object",
@@ -34269,6 +34276,61 @@
                         "required": [
                           "operation",
                           "disclosed",
+                          "expectedVersion",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "operation": {
+                            "type": "string",
+                            "enum": [
+                              "billing.read"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "operation"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "operation": {
+                            "type": "string",
+                            "enum": [
+                              "billing.put"
+                            ]
+                          },
+                          "acceptingPlans": {
+                            "type": "boolean"
+                          },
+                          "billedWorldIds": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                            }
+                          },
+                          "expectedVersion": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "exclusiveMinimum": true,
+                            "maximum": 9007199254740991
+                          },
+                          "reason": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "operation",
+                          "acceptingPlans",
+                          "billedWorldIds",
                           "expectedVersion",
                           "reason"
                         ],

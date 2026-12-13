@@ -43,6 +43,8 @@ const descriptions: Record<string, string> = {
     "特商法表記の内容を全項目で置き換える。公開中ならすぐに反映する。addressとphoneのnullは「請求時に開示」、offerPeriodのnullは該当なしを表す。公開しない住所・電話番号の値は渡さない。",
   "commerceDisclosure.publish":
     "特商法表記の公開をdisclosedで切り替える。内容は保持する。内容が未設定なら公開を拒否する。課金は開始しない。",
+  "billing.put":
+    "有料プランの受付と課金の対象の世界を置き換える。対象にした世界では、参加者の1日あたりSPがすぐに特商法表記の無料枠（契約中の人は契約の枠）へ切り替わる。担当NPCと対象外の世界は世界の設定のまま。acceptingPlansをfalseにすると新しい申込みだけを止め、既存の契約は更新・請求を続ける。contractsは支払い済みの契約数、missingは受付に足りない設定。",
   "reportPolicy.put":
     "報告の日次上限・必要通常手番数・文字数上限を変更し、新しい送信へ反映する。",
   "worlds.graph":

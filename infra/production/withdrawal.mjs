@@ -379,6 +379,7 @@ export class Withdrawals {
         "player_report",
         "app_legal_consent",
         "mcp_grant",
+        "billing_member",
       ]) {
         await db.query(`DELETE FROM ${table} WHERE user_id=$1`, [user]);
       }

@@ -1,0 +1,150 @@
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { Signer } from "@fastify/cookie";
+import { IdentityError, type OryIdentity } from "@gestaloka/server/identity";
+import { requireMember, type Operations } from "@gestaloka/server/operations";
+import { AccessError } from "@gestaloka/server/access";
+import { contractEnded } from "@gestaloka/server/billing";
+import { authPage, escapeHtml as html } from "./auth-page.js";
+
+const stripeForms =
+  "'self' https://checkout.stripe.com https://billing.stripe.com";
+const at = (date: Date) =>
+  date.toLocaleString("ja-JP", {
+    timeZone: "Asia/Tokyo",
+    dateStyle: "long",
+    timeStyle: "short",
+  });
+const back = '<p><a href="/auth/plan">利用プランに戻る</a></p>';
+
+/** 有料プランの申込みと契約の確認。決済とカードの入力はStripeの画面で行う。 */
+export function billingRoutes(
+  app: FastifyInstance,
+  identity: OryIdentity,
+  { billing, pool, tokenSecret }: Operations,
+) {
+  const signer = new Signer(tokenSecret);
+  const page = (request: FastifyRequest) =>
+    `${request.protocol}://${request.host}/auth/plan`;
+  app.get("/auth/plan", { schema: { hide: true } }, async (request, reply) => {
+    let owner;
+    try {
+      owner = await identity.session(request.headers.cookie);
+    } catch (error) {
+      if (error instanceof IdentityError && error.status === 401)
+        return reply.redirect(
+          "/auth/login?return_to=" + encodeURIComponent(page(request)),
+        );
+      throw error;
+    }
+    const { open, configuration, world_ids } = await billing.setting();
+    const member = await billing.member(owner.userId);
+    const worlds = (
+      await pool.query<{ title: string }>(
+        "SELECT public_title AS title FROM world_construction WHERE id=ANY($1::uuid[]) ORDER BY public_title",
+        [world_ids],
+      )
+    ).rows
+      .map((w) => html(w.title))
+      .join("、");
+    const form = (name: string, value: string, label: string) =>
+      `<form method="post"><input type="hidden" name="csrf" value="${html(signer.sign("plan:" + owner.sessionId))}"><button name="${name}" value="${html(value)}">${label}</button></form>`;
+    const paid = member?.paid_until && member.paid_until > new Date();
+    const contracted = !contractEnded(member?.status ?? null);
+    const status =
+      (paid
+        ? `<p>有料会員（1日${member.daily_sp} SP）です。支払い済みの期間は${at(member.paid_until!)}までです。</p>`
+        : configuration && world_ids.length
+          ? `<p>無料参加（1日${configuration.freeDailySp} SP）です。</p>`
+          : "") +
+      (contracted
+        ? (member!.ends_at
+            ? `<p>${at(member!.ends_at)}に解約します。以後は請求しません。</p>`
+            : member!.status === "active"
+              ? "<p>期間の終わりに自動で更新します。</p>"
+              : "<p>お支払いを確認できていません。契約の画面で、カードとお支払いの状況を確認してください。</p>") +
+          form("portal", "1", "契約の確認・プランの変更・解約")
+        : "");
+    const plans =
+      open && configuration
+        ? `<p><a href="/auth/commerce">特定商取引法に基づく表記</a></p>` +
+          billing
+            .plans(configuration)
+            .map(
+              (plan) =>
+                `<h2>月額${plan.monthlyPriceYen.toLocaleString("ja-JP")}円（税込）</h2><dl class="commerce">${Object.entries(
+                  {
+                    内容: `${configuration.serviceName}の有料プラン。1日${plan.paidDailySp} SPを利用できます。`,
+                    請求額: `申込み時に${plan.monthlyPriceYen.toLocaleString("ja-JP")}円（税込）。以後1か月ごとに同額`,
+                    次回の更新:
+                      "申込日の1か月後。解約するまで自動で更新します。",
+                    支払い時期: configuration.paymentTiming,
+                    利用開始: configuration.serviceStart,
+                    解約: configuration.cancellation,
+                    返金: configuration.refunds,
+                  },
+                )
+                  .map(([k, v]) => `<dt>${k}</dt><dd>${html(v)}</dd>`)
+                  .join(
+                    "",
+                  )}</dl>${form("plan", plan.key, "このプランを申し込む（カードの入力へ進む）")}`,
+            )
+            .join("")
+        : "<p>有料プランの新しい申込みは受け付けていません。</p>";
+    return authPage(
+      reply,
+      "利用プラン",
+      (worlds ? `<p>対象の世界: ${worlds}</p>` : "") +
+        status +
+        (contracted ? "" : plans) +
+        "<p>申込みや変更の結果は、決済の確認後にこの画面へ反映します。</p>",
+      stripeForms,
+    );
+  });
+  app.post<{ Body: { csrf?: string; plan?: string } }>(
+    "/auth/plan",
+    { schema: { hide: true } },
+    async (request, reply) => {
+      const owner = await identity.session(request.headers.cookie);
+      await requireMember(pool, owner.userId);
+      const { csrf, plan } = request.body;
+      if (!csrf || signer.unsign(csrf).value !== "plan:" + owner.sessionId)
+        return authPage(reply.code(403), "本人確認が必要です", back);
+      try {
+        return await reply.redirect(
+          plan
+            ? await billing.checkout(owner.userId, plan, page(request))
+            : await billing.portal(owner.userId, page(request)),
+          303,
+        );
+      } catch (error) {
+        if (!(error instanceof AccessError)) throw error;
+        return authPage(
+          reply.code(error.status),
+          "手続きを進められませんでした",
+          `<p>${html(error.message)}</p>${back}`,
+        );
+      }
+    },
+  );
+  void app.register((scope, _options, done) => {
+    // 署名は受信した本文そのものに付く。
+    scope.removeContentTypeParser("application/json");
+    scope.addContentTypeParser(
+      "application/json",
+      { parseAs: "buffer" },
+      (_request, body, parsed) => parsed(null, body),
+    );
+    scope.post<{ Body: Buffer }>(
+      "/api/stripe/webhook",
+      { schema: { hide: true } },
+      async (request, reply) => {
+        await billing.receive(
+          request.body,
+          String(request.headers["stripe-signature"] ?? ""),
+        );
+        return reply.code(204).send();
+      },
+    );
+    done();
+  });
+}

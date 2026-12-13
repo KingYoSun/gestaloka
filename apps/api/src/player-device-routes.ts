@@ -13,6 +13,7 @@ import {
 import { AccessError, type WorldAccess } from "@gestaloka/server/access";
 import { IdentityError, type OryIdentity } from "@gestaloka/server/identity";
 import type { Operations } from "@gestaloka/server/operations";
+import { spAllowance } from "@gestaloka/server/billing";
 import { imagePath } from "@gestaloka/server/images";
 import { authPage, escapeHtml as escape } from "./auth-page.js";
 
@@ -104,7 +105,15 @@ export async function playerDeviceRoutes(
         welcome: {
           worldName: world.public_title || world.id,
           playerName: player.text,
-          dailySpLimit: world.daily_sp_limit,
+          dailySpLimit:
+            (
+              await spAllowance(
+                construction.pool,
+                world.id,
+                status.actorId,
+                new Date(),
+              )
+            )?.limit ?? world.daily_sp_limit,
           dailySpResetTime: world.daily_sp_reset.slice(0, 5),
           webUrl: process.env.ORY_APP_URL || undefined,
         },

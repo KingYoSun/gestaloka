@@ -18,6 +18,7 @@
     "./images": "./dist/runtime/images.js",
     "./identity": "./dist/http/identity.js",
     "./legal": "./dist/http/legal.js",
+    "./billing": "./dist/http/billing.js",
     "./operations": "./dist/http/operations.js",
     "./mcp": "./dist/http/mcp.js"
   },
@@ -33,6 +34,7 @@
     "pg": "8.23.1",
     "pg-boss": "12.41.0",
     "sharp": "0.35.6",
+    "stripe": "23.3.0",
     "zod": "4.6.7"
   }
 }

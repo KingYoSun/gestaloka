@@ -217,12 +217,20 @@ export async function operationsRoutes(
     {
       schema: {
         response: {
-          200: z.object({ disclosure: CommerceDisclosure.nullable() }),
+          200: z.object({
+            disclosure: CommerceDisclosure.nullable(),
+            billed: z
+              .boolean()
+              .describe("課金の対象の世界があり、利用プランの画面を案内できる"),
+          }),
           ...errors,
         },
       },
     },
-    async () => ({ disclosure: await publishedDisclosure(service().pool) }),
+    async () => ({
+      disclosure: await publishedDisclosure(service().pool),
+      billed: (await service().billing.setting()).world_ids.length > 0,
+    }),
   );
   app.get(
     "/api/account/spectating",
