@@ -98,12 +98,7 @@ export class PlayerTools {
       ALTER TABLE creation_policy ADD COLUMN IF NOT EXISTS shown boolean NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS fumble_criteria text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS skill_criteria text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS explore_criteria text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS dice jsonb;
       CREATE UNIQUE INDEX IF NOT EXISTS npc_promotion_active ON npc_promotion(world_id,source_request_id,npc_index) WHERE state<>'rejected';
       CREATE INDEX IF NOT EXISTS npc_promotion_world_time ON npc_promotion(world_id,created_at,id);
-      CREATE INDEX IF NOT EXISTS npc_promotion_actor_time ON npc_promotion(world_id,actor_id,created_at,id);
-      CREATE TABLE IF NOT EXISTS player_appointment (
-      id uuid PRIMARY KEY,world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
-      actor_id uuid NOT NULL,at timestamptz NOT NULL,text text NOT NULL,notified boolean NOT NULL DEFAULT false);
-      CREATE INDEX IF NOT EXISTS player_appointment_actor ON player_appointment(world_id,actor_id,at,id);
-      CREATE INDEX IF NOT EXISTS player_appointment_at ON player_appointment(at,id);`,
+      CREATE INDEX IF NOT EXISTS npc_promotion_actor_time ON npc_promotion(world_id,actor_id,created_at,id);`,
     );
   }
   #day(now = this.now()) {

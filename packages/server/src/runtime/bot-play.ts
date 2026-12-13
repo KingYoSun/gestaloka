@@ -2977,6 +2977,11 @@ export class BotPlay {
       id uuid PRIMARY KEY,world_id uuid NOT NULL,actor_id uuid NOT NULL,created_at timestamptz NOT NULL,
       text text NOT NULL,read boolean NOT NULL DEFAULT false);
       CREATE INDEX IF NOT EXISTS player_notice_actor ON player_notice(world_id,actor_id,created_at);
+      CREATE TABLE IF NOT EXISTS player_appointment (
+      id uuid PRIMARY KEY,world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
+      actor_id uuid NOT NULL,at timestamptz NOT NULL,text text NOT NULL,notified boolean NOT NULL DEFAULT false);
+      CREATE INDEX IF NOT EXISTS player_appointment_actor ON player_appointment(world_id,actor_id,at,id);
+      CREATE INDEX IF NOT EXISTS player_appointment_at ON player_appointment(at,id);
       ${receiptRecallSchema}`,
     );
     await this.applications.setup();
