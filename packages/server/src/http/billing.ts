@@ -1,7 +1,7 @@
 import Stripe from "stripe";
 import type pg from "pg";
-import type { z } from "zod";
-import type { CommerceDisclosure, CommercePlan } from "@gestaloka/contracts";
+import { z } from "zod";
+import { type CommerceDisclosure, CommercePlan } from "@gestaloka/contracts";
 import { defineSchema } from "../schema.js";
 import { AccessError } from "./access-error.js";
 
@@ -46,6 +46,12 @@ export const contractEnded = (status: string | null) =>
 
 const planKey = (plan: Plan) =>
   `gestaloka_${plan.monthlyPriceYen}yen_${plan.paidDailySp}sp`;
+const matchesPlan = (price: Stripe.Price, plan: Plan) =>
+  price.currency === "jpy" &&
+  price.unit_amount === plan.monthlyPriceYen &&
+  price.recurring?.interval === "month" &&
+  price.recurring.interval_count === 1 &&
+  Number(price.metadata.dailySp) === plan.paidDailySp;
 
 /** 契約の正本はStripe。署名を確認した通知のたびに現在の契約を読み直し、支払い済みの条件だけを保存する。 */
 export class Billing {
@@ -133,13 +139,7 @@ export class Billing {
             metadata: { dailySp: plan.paidDailySp },
             product_data: { name: `${serviceName} 1日${plan.paidDailySp} SP` },
           }));
-        if (
-          price.currency !== "jpy" ||
-          price.unit_amount !== plan.monthlyPriceYen ||
-          price.recurring?.interval !== "month" ||
-          price.recurring.interval_count !== 1 ||
-          Number(price.metadata.dailySp) !== plan.paidDailySp
-        )
+        if (!matchesPlan(price, plan))
           throw new AccessError(
             503,
             "BILLING_PRICE_MISMATCH",
@@ -333,22 +333,84 @@ export class Billing {
       )
         await stripe.invoices.pay(event.data.object.id).catch(() => {});
       const contract = await this.#contract(customer);
-      const item = contract?.items.data[0];
-      if (!contract || !item) return;
-      const invoice = contract.latest_invoice as Stripe.Invoice | null;
-      await db.query(
-        `UPDATE billing_member SET status=$2,ends_at=to_timestamp($3),
-        daily_sp=CASE WHEN $4 THEN $5 ELSE daily_sp END,
-        paid_until=CASE WHEN $4 THEN to_timestamp($6) ELSE paid_until END WHERE customer_id=$1`,
-        [
-          customer,
-          contract.status,
-          contract.cancel_at,
-          invoice?.status === "paid",
-          Number(item.price.metadata.dailySp),
-          Math.min(item.current_period_end, contract.ended_at ?? Infinity),
-        ],
-      );
+      if (contract?.items.data[0])
+        await db.query(
+          `UPDATE billing_member SET status=$2,ends_at=to_timestamp($3),
+         daily_sp=coalesce($4,daily_sp),paid_until=coalesce(to_timestamp($5),paid_until)
+         WHERE customer_id=$1`,
+          [customer, ...this.#terms(contract)],
+        );
+    });
+  }
+  #terms(contract: Stripe.Subscription) {
+    const item = contract.items.data[0]!;
+    const paid =
+      (contract.latest_invoice as Stripe.Invoice | null)?.status === "paid";
+    return [
+      contract.status,
+      contract.cancel_at,
+      paid ? Number(item.price.metadata.dailySp) : null,
+      paid
+        ? Math.min(item.current_period_end, contract.ended_at ?? Infinity)
+        : null,
+    ];
+  }
+  /** 復旧時だけStripeを読み取る。顧客ごとに最新の契約を残し、別ページの重複も判定する。 */
+  async reconcile() {
+    const stripe = this.#client();
+    return this.#locked(async (db) => {
+      await db.query(`CREATE TEMP TABLE recovery_customer(
+        customer text PRIMARY KEY, owner uuid, status text, ends_at timestamptz, daily_sp integer, paid_until timestamptz
+      ) ON COMMIT DROP`);
+      for await (const sub of stripe.subscriptions.list({
+        status: "all",
+        limit: 100,
+        expand: ["data.customer", "data.latest_invoice"],
+      })) {
+        const price = sub.items.data[0]?.price;
+        if (!price?.lookup_key?.startsWith("gestaloka_")) continue;
+        const c = sub.customer;
+        const user =
+          typeof c === "string" || c.deleted ? undefined : c.metadata?.userId;
+        const plan = CommercePlan.safeParse({
+          monthlyPriceYen: price.unit_amount,
+          paidDailySp: Number(price.metadata.dailySp),
+        }).data;
+        const valid =
+          plan &&
+          price.lookup_key === planKey(plan) &&
+          matchesPlan(price, plan);
+        await db.query(
+          `INSERT INTO recovery_customer VALUES($1,$2,$3,to_timestamp($4),$5,to_timestamp($6))
+          ON CONFLICT(customer) DO NOTHING`,
+          [
+            typeof c === "string" ? c : c.id,
+            valid ? (z.uuid().safeParse(user).data ?? null) : null,
+            ...(valid ? this.#terms(sub) : [null, null, null, null]),
+          ],
+        );
+      }
+      // 退会再適用で同意記録は削除される。既存の別人・別顧客の対応は上書きしない。
+      const { rows } = await db.query<{ applied: number; review: string[] }>(`
+        WITH candidates AS (
+          SELECT *,count(*) OVER(PARTITION BY owner) AS matches FROM recovery_customer
+        ), synced AS (
+          INSERT INTO billing_member(user_id,customer_id,status,ends_at,daily_sp,paid_until)
+          SELECT owner,customer,status,ends_at,daily_sp,paid_until FROM candidates c
+          JOIN app_user u ON u.id=c.owner
+          WHERE matches=1 AND EXISTS(SELECT 1 FROM app_legal_consent WHERE user_id=u.id)
+          AND NOT EXISTS(SELECT 1 FROM billing_member WHERE customer_id=c.customer AND user_id<>c.owner)
+          ON CONFLICT(user_id) DO UPDATE SET customer_id=excluded.customer_id,
+            status=excluded.status,ends_at=excluded.ends_at,
+            daily_sp=coalesce(excluded.daily_sp,billing_member.daily_sp),
+            paid_until=coalesce(excluded.paid_until,billing_member.paid_until)
+          WHERE billing_member.customer_id IS NULL OR billing_member.customer_id=excluded.customer_id
+          RETURNING customer_id
+        )
+        SELECT count(customer_id)::int AS applied,
+          coalesce(array_agg(customer ORDER BY customer) FILTER (WHERE customer_id IS NULL),'{}') AS review
+        FROM candidates LEFT JOIN synced ON customer=customer_id`);
+      return rows[0]!;
     });
   }
   plans(configuration: z.infer<typeof CommerceDisclosure>) {
