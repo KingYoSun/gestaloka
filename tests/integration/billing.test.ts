@@ -197,7 +197,7 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
     disclosure.refunds,
   ])
     expect(shown).toContain(text);
-  const plan = { plan: "gestaloka_1000yen_20sp" };
+  const plan = { plan: "gestaloka_700yen_20sp" };
   expect((await submit(plan, outsider)).statusCode).toBe(403);
   expect((await submit({ ...plan, csrf: "x" })).statusCode).toBe(403);
   await db.query(
