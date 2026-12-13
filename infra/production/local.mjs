@@ -17,13 +17,10 @@ try {
     const authority = await engine.withdrawals.authority(
       engine.env.OPERATIONS_TOKEN_SECRET,
     );
-    result = (
-      await engine.withdrawals.db.query(
-        `SELECT receipt,confirmed_at,structured_at,reviewed_at,erased_at FROM withdrawal_receipt
-      WHERE authority=$1 AND finished_at IS NULL AND ($2::uuid IS NULL OR receipt>$2) ORDER BY receipt LIMIT 50`,
-        [authority, input.after ?? null],
-      )
-    ).rows;
+    result = await engine.withdrawals.query("pending", [
+      authority,
+      input.after ?? null,
+    ]);
   } else if (
     ["withdrawal-review", "withdrawal-confirm"].includes(input.action)
   ) {
