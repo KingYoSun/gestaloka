@@ -37386,7 +37386,9 @@ test("担当NPCは相手の手持ちの品を買い取ると申し出られ、�
   const f = await fixture(2);
   const [seller, npc] = f.actors as [string, string];
   const goods = randomUUID(),
-    coins = randomUUID();
+    coins = randomUUID(),
+    change = randomUUID(),
+    fish = [randomUUID(), randomUUID(), randomUUID()];
   const setup = randomUUID();
   const ctx = () => f.store.context(f.graph);
   await f.store.commit(await f.store.claim(f.graph, setup), ctx(), {
@@ -37396,10 +37398,23 @@ test("担当NPCは相手の手持ちの品を買い取ると申し出られ、�
       nodes: [
         { id: goods, kind: "existence", text: "染め布" },
         { id: coins, kind: "existence", text: "木札", count: 9 },
+        { id: change, kind: "existence", text: "木札" },
+        // 中身が違い、1つの束にならない同じ呼称の品。
+        ...fish.map((id, index) => ({
+          id,
+          kind: "existence" as const,
+          text: "冷やした魚",
+          use: {
+            satisfies: [],
+            buff: { text: `効き目${index}`, turns: index + 1 },
+          },
+        })),
       ],
       edges: [
         [seller, goods],
         [npc, coins],
+        [npc, change],
+        ...fish.map((id) => [seller, id]),
       ].map(([source, target]) => ({
         id: randomUUID(),
         kind: "has",
@@ -37433,7 +37448,7 @@ test("担当NPCは相手の手持ちの品を買い取ると申し出られ、�
   f.calls.mockImplementation(async (id) =>
     answer(id, { operation: "pass_turn", args: {} }),
   );
-  const buy = async (itemLabel: string) => {
+  const buy = async (itemLabel: string, count = 1, paymentCount = 2) => {
     f.calls.mockImplementationOnce(async (id, _role, messages) => {
       const context = JSON.parse(String(messages[1]!.content));
       expect(context.availableOperations).toContainEqual(
@@ -37444,9 +37459,9 @@ test("担当NPCは相手の手持ちの品を買い取ると申し出られ、�
         args: {
           sellerId: seller,
           itemLabel,
-          count: 1,
+          count,
           paymentLabel: "木札",
-          paymentCount: 2,
+          paymentCount,
         },
       });
     });
@@ -37490,6 +37505,30 @@ test("担当NPCは相手の手持ちの品を買い取ると申し出られ、�
   expect((await readBelongings(ctx(), npc)).items).toContainEqual(
     expect.objectContaining({ label: "木札", count: 7 }),
   );
+  // 別々に持つ同じ呼称の品は、合計の個数で足りるかを決め、一度の承認で揃って移る（ADR-201）。
+  const units = async (holder: string, label: string) =>
+    (await readBelongings(ctx(), holder)).items
+      .filter((item) => item.label === label)
+      .reduce((total, item) => total + (item.count ?? 1), 0);
+  if ((await f.status(0)).actorId !== npc) await giveTurn(f, 1);
+  await buy("冷やした魚", 4, 8);
+  expect((await f.status(0)).receiving).toBeNull();
+  if ((await f.status(0)).actorId !== npc) await giveTurn(f, 1);
+  await buy("冷やした魚", 3, 8);
+  const { receiving: bundle } = await f.status(0);
+  expect(bundle).toMatchObject({
+    senderId: npc,
+    awaitingYou: true,
+    text: "冷やした魚×3を木札×8で買い取ります。",
+  });
+  await f.send(0, {
+    command: "receive",
+    applicationId: bundle!.applicationId,
+    accept: true,
+  });
+  for (const id of fish) expect((await ctx().holding(id))?.source).toBe(npc);
+  expect(await units(seller, "木札")).toBe(10);
+  expect(await units(npc, "木札")).toBe(0);
 });
 
 test("同席していない相手との系列品の交換は、相手の承認で品と代価が一度に移る", async () => {
