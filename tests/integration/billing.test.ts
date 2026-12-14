@@ -22,7 +22,9 @@ let access: WorldAccess,
 /** Stripeの代わり。契約の現在の状態と、作成した価格・申込み・設定だけを持つ。 */
 const prices: Record<string, unknown>[] = [],
   portals: Record<string, unknown>[] = [],
+  features = new Map<string, URLSearchParams>(),
   sent: { path: string; form: URLSearchParams }[] = [];
+let priceFailure = false;
 let contract: Record<string, unknown> | undefined, payable: () => void;
 const stripe: typeof fetch = async (input, options) => {
   const url = new URL(String(input)),
@@ -30,7 +32,10 @@ const stripe: typeof fetch = async (input, options) => {
     path = `${options?.method} ${url.pathname.slice(4)}`;
   sent.push({ path, form });
   const list = (data: unknown[]) => Response.json({ object: "list", data });
-  if (path === "GET prices") return list(prices);
+  if (path === "GET prices")
+    return priceFailure
+      ? Response.json({ error: { message: "unavailable" } }, { status: 400 })
+      : list(prices);
   if (path === "POST prices") {
     const price = {
       id: `price_${prices.length}`,
@@ -57,11 +62,25 @@ const stripe: typeof fetch = async (input, options) => {
     return Response.json({ url: "https://checkout.stripe.com/c/test" });
   if (path === "GET billing_portal/configurations") return list(portals);
   if (path === "POST billing_portal/configurations") {
-    portals.push({
-      id: "bpc_0",
-      metadata: { plans: form.get("metadata[plans]") },
-    });
-    return Response.json(portals[0]);
+    const id = `bpc_${portals.length}`;
+    const enabled = (name: string) =>
+      form.get(`features[${name}][enabled]`) === "true";
+    const config = {
+      id,
+      metadata: { gestaloka: form.get("metadata[gestaloka]") },
+      features: {
+        invoice_history: { enabled: enabled("invoice_history") },
+        payment_method_update: { enabled: enabled("payment_method_update") },
+        subscription_update: { enabled: enabled("subscription_update") },
+        subscription_cancel: {
+          enabled: enabled("subscription_cancel"),
+          mode: form.get("features[subscription_cancel][mode]"),
+        },
+      },
+    };
+    portals.push(config);
+    features.set(id, form);
+    return Response.json(config);
   }
   if (path === "POST billing_portal/sessions")
     return Response.json({ url: "https://billing.stripe.com/p/test" });
@@ -417,6 +436,27 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
     "UPDATE billing_member SET paid_until=now()-interval '1 minute'",
   );
   expect(await sp(billed, actor)).toMatchObject({ limit: 5, remaining: 1 });
+  subscribe(60, false, 800, {
+    latest_invoice: {
+      status: "open",
+      next_payment_attempt: Date.UTC(2090, 0, 1, 1, 30) / 1000,
+    },
+  });
+  await notify("invoice.payment_failed");
+  const failedRenewal = (await page()).body;
+  for (const text of [
+    "無料枠に戻りました",
+    "契約は続いています",
+    "2090年1月1日 10:30",
+    "再請求",
+    "支払方法の変更",
+    "期間末の解約",
+    "自動で取り消されません",
+  ])
+    expect(failedRenewal).toContain(text);
+  subscribe(60, false, 800);
+  await notify("invoice.updated");
+  expect((await page()).body).not.toContain("次回の決済予定");
   payable = () => subscribe(60, true, 800);
   await notify("invoice.created", {
     id: "in_1",
@@ -424,8 +464,51 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   });
   expect(await sp(billed, actor)).toMatchObject({ limit: 60, remaining: 56 });
 
+  const restored = (await page()).body;
+  expect(restored).toContain("有料会員（1日60 SP）");
+  expect(restored).not.toContain("お支払いを確認できていません");
+
   // 人物を作り直しても、その日に使った分は残る。
   expect((await sp(billed, await join(player.id, billed))).remaining).toBe(56);
+
+  const checkPortal = async (portal: string) => {
+    const start = sent.length;
+    const managed = await submit({ portal, customer: "cus_other" });
+    expect(managed.headers.location).toContain("billing.stripe.com");
+    const calls = sent.slice(start);
+    if (portal !== "change")
+      expect(calls.some((c) => c.path.includes("prices"))).toBe(false);
+    const session = calls.at(-1)!;
+    expect(session.path).toBe("POST billing_portal/sessions");
+    expect(session.form.get("customer")).toBe(`cus_${player.id}`);
+    const config = features.get(session.form.get("configuration")!)!;
+    for (const [name, allowed] of Object.entries({
+      subscription_cancel: portal === "1",
+      subscription_update: portal === "change",
+      payment_method_update: portal === "payment",
+      invoice_history: portal === "payment",
+    }))
+      expect(config.get(`features[${name}][enabled]`)).toBe(String(allowed));
+    if (portal === "1")
+      expect(config.get("features[subscription_cancel][mode]")).toBe(
+        "at_period_end",
+      );
+    return config;
+  };
+  const manage = async () => {
+    await checkPortal("1");
+    await checkPortal("payment");
+  };
+  await manage();
+  await checkPortal("change");
+  expect(
+    (await submit({ portal: "1", customer: `cus_${player.id}` }, outsider))
+      .statusCode,
+  ).toBe(404);
+  priceFailure = true;
+  expect((await submit({ portal: "change" })).statusCode).toBe(503);
+  await manage();
+  priceFailure = false;
 
   // 受付や表記を止めても、既存の契約は残り、確認と解約へ進める。
   expectSupport((await page()).body);
@@ -461,17 +544,22 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
       banned,
       reason: "停止中の契約の確認",
     });
+  await manage();
+  const portal = await checkPortal("change");
   await ban(true);
   expect((await submit(plan)).statusCode).toBe(403);
-  const managed = await submit({ portal: "1" });
-  expect(managed.headers.location).toContain("billing.stripe.com");
+  expect((await submit({ portal: "change" })).statusCode).toBe(403);
+  await manage();
   await ban(false);
-  const portal = sent.find(
-    (s) => s.path === "POST billing_portal/configurations",
-  )!.form;
-  expect(portal.get("features[subscription_cancel][mode]")).toBe(
-    "at_period_end",
+  await db.query(
+    "DELETE FROM app_legal_consent WHERE user_id=$1 AND version<>'previous'",
+    [player.id],
   );
+  const denied = await submit({ portal: "change" });
+  expect(denied.statusCode).toBe(403);
+  expect(denied.body).toContain('href="/auth/legal"');
+  await manage();
+  await recordLegalConsent(db, player.id);
   expect(portal.get("features[subscription_update][proration_behavior]")).toBe(
     "always_invoice",
   );
@@ -493,6 +581,25 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   await notify("customer.subscription.updated");
   expect((await page()).body).toContain("に解約します");
   expect((await sp(billed, actor)).limit).toBe(60);
+  await db.query(
+    "UPDATE billing_member SET paid_until=now()-interval '1 minute' WHERE user_id=$1",
+    [player.id],
+  );
+  subscribe(60, false, 800, {
+    cancel_at: Math.floor(Date.now() / 1000) + 3600,
+  });
+  await notify("invoice.payment_failed");
+  const ending = (await page()).body;
+  expect(ending).toContain("無料枠に戻りました");
+  expect(ending).toContain("に解約します");
+  expect(ending).toContain("再請求");
+  expect(ending).not.toContain("契約は終了しました");
+  subscribe(60, false, 800, { status: "canceled" });
+  await notify("customer.subscription.deleted");
+  expect((await page()).body).toContain("契約は終了しました");
+  subscribe(60, true, 800);
+  await notify("invoice.paid");
+  expect((await sp(billed, actor)).limit).toBe(60);
   subscribe(60, true, 800, {
     status: "canceled",
     ended_at: Math.floor(Date.now() / 1000) - 1,
@@ -501,6 +608,7 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect((await sp(billed, actor)).limit).toBe(5);
   await notify("customer.subscription.deleted");
   expect((await sp(billed, actor)).limit).toBe(5);
+  expect((await page()).body).toContain("契約は終了しました");
   await put(true, [billed]);
   expect((await submit(plan)).statusCode).toBe(303);
 

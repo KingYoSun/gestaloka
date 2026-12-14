@@ -73,6 +73,11 @@ export function billingRoutes(
       `<form method="post"><input type="hidden" name="csrf" value="${html(signer.sign("plan:" + owner.sessionId))}"><button name="${name}" value="${html(value)}">${label}</button></form>`;
     const paid = member?.paid_until && member.paid_until > new Date();
     const contracted = !contractEnded(member?.status ?? null);
+    const unpaid = contracted && member?.status !== "active";
+    const retry =
+      unpaid && member?.customer_id
+        ? await billing.nextAttempt(member.customer_id).catch(() => undefined)
+        : undefined;
     const status =
       (paid
         ? `<p>有料会員（1日${member.daily_sp} SP）です。支払い済みの期間は${at(member.paid_until!)}までです。</p>`
@@ -80,13 +85,20 @@ export function billingRoutes(
           ? `<p>無料参加（1日${configuration.freeDailySp} SP）です。</p>`
           : "") +
       (contracted
-        ? (member!.ends_at
-            ? `<p>${at(member!.ends_at)}に解約します。以後は請求しません。</p>`
-            : member!.status === "active"
-              ? "<p>期間の終わりに自動で更新します。</p>"
-              : "<p>お支払いを確認できていません。契約の画面で、カードとお支払いの状況を確認してください。</p>") +
-          form("portal", "1", "契約の確認・プランの変更・解約")
-        : "");
+        ? (unpaid
+            ? `<p>お支払いを確認できていません。${!paid && member?.paid_until ? "支払い済みの期間が終わり、無料枠に戻りました。" : ""}契約は続いています。${retry ? "次回の決済予定は" + at(retry) + "（日本時間）です。" : ""}</p>`
+            : "") +
+          (member!.ends_at
+            ? `<p>${at(member!.ends_at)}に解約します。次回の更新はありません。</p>`
+            : "<p>次回の自動更新を止めるには、更新時刻より前に解約してください。</p>") +
+          "<p>期間末に解約しても、すでに発行された未払いの請求は自動で取り消されません。</p>" +
+          form("portal", "1", "契約の確認・期間末の解約") +
+          "<p>支払方法を変更したときなどに、未払い分が再請求される場合があります。</p>" +
+          form("portal", "payment", "請求履歴の確認・支払方法の変更") +
+          form("portal", "change", "プランの変更")
+        : member?.status === "canceled"
+          ? "<p>契約は終了しました。</p>"
+          : "");
     const plans =
       open && configuration
         ? `<p><a href="/auth/commerce">特定商取引法に基づく表記</a></p>` +
@@ -124,24 +136,28 @@ export function billingRoutes(
       stripeForms,
     );
   });
-  app.post<{ Body: { csrf?: string; plan?: string } }>(
+  app.post<{ Body: { csrf?: string; plan?: string; portal?: string } }>(
     "/auth/plan",
     { schema: { hide: true } },
     async (request, reply) => {
-      const { csrf, plan } = request.body;
+      const { csrf, plan, portal } = request.body;
       try {
         const owner = await identity.session(request.headers.cookie);
         if (!csrf || signer.unsign(csrf).value !== "plan:" + owner.sessionId)
           throw new AccessError(403, "INVALID_CSRF", "本人確認が必要です");
         // 利用を停止された人や、最新の規約に未同意の人も、契約の確認と解約はできる。
-        if (plan) {
+        if (plan || portal === "change") {
           await requireMember(pool, owner.userId);
           await requireLegalConsent(pool, owner.userId);
         }
         return await reply.redirect(
           plan
             ? await billing.checkout(owner.userId, plan, page(request))
-            : await billing.portal(owner.userId, page(request)),
+            : await billing.portal(
+                owner.userId,
+                page(request),
+                portal === "change" || portal === "payment" ? portal : "manage",
+              ),
           303,
         );
       } catch (error) {
