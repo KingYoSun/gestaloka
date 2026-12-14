@@ -5,12 +5,15 @@ import { IdentityError, type OryIdentity } from "@gestaloka/server/identity";
 import { oauthRoutes } from "./oauth-routes.js";
 import { withdrawalRoutes } from "./withdrawal-routes.js";
 import { billingRoutes } from "./billing-routes.js";
+import { waitlistRoutes } from "./waitlist-routes.js";
 import type { WorldAccess } from "@gestaloka/server/access";
 import {
   authPage,
   authStyle,
   escapeHtml as escape,
+  invitationProblemBody,
   supportLink,
+  waitlistLink,
 } from "./auth-page.js";
 import { BrowserSession } from "@gestaloka/contracts";
 import { AccessError } from "@gestaloka/server/access";
@@ -83,6 +86,7 @@ export async function authRoutes(
   if (operations) {
     withdrawalRoutes(app, identity, operations, access);
     billingRoutes(app, identity, operations);
+    waitlistRoutes(app, operations);
   }
   app.get(
     "/internal/auth/attempt",
@@ -124,7 +128,7 @@ export async function authRoutes(
                 id: 1,
                 type: "error",
                 text:
-                  problem ||
+                  (problem && problem.text) ||
                   "登録前に利用規約とプライバシーポリシーへの同意が必要です。",
               },
             ],
@@ -172,7 +176,7 @@ export async function authRoutes(
         return authPage(
           reply,
           "招待コードで登録",
-          `<p role="alert">${escape(problem)}</p>`,
+          await invitationProblemBody(operations!, problem),
         );
       if (
         kind === "registration" &&
@@ -194,7 +198,8 @@ export async function authRoutes(
             return authPage(
               reply,
               "招待コードで登録",
-              '<form method="get"><label>招待コード<input name="invitation" required></label><button>次へ</button></form>',
+              '<form method="get"><label>招待コード<input name="invitation" required></label><button>次へ</button></form>' +
+                (await waitlistLink(operations)),
             );
           target.searchParams.set("invitation", request.query.invitation);
           url.searchParams.set("return_to", target.href);
@@ -296,6 +301,9 @@ export async function authRoutes(
               : "") +
           password +
           (kind === "login" ? supportLink() : "") +
+          (kind === "settings" || data.refresh
+            ? ""
+            : await waitlistLink(operations)) +
           (providers && kind === "login" && !data.refresh
             ? `<p><a href="/auth/registration${data.return_to ? "?" + escape(new URLSearchParams({ return_to: data.return_to }).toString()) : ""}">外部アカウントで新規登録する</a></p>`
             : ""),

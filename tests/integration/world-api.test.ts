@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
-import { WORLD_DAY_MS, type Change } from "@gestaloka/contracts";
+import { Operation, WORLD_DAY_MS, type Change } from "@gestaloka/contracts";
 import { LlmClient } from "@gestaloka/server/llm";
 import { WorldAgent } from "@gestaloka/server/agent";
 import { WorldBuilder } from "@gestaloka/server/build";
@@ -662,6 +662,142 @@ test("管理者が参加記録のない既存人物のリスポーンを無効�
     { outcome: "accepted", details: { ...expected, reason: input.reason } },
     { outcome: "replayed", details: {} },
   ]);
+});
+
+test("招待待ちは、フォームを設定した公開中の世界だけで、対象の世界が分かる招待と登録の入口から案内する", async () => {
+  const admin = await fixture(),
+    world = admin.id,
+    other = (await fixture()).id;
+  const form = (name: string) =>
+    `https://docs.google.com/forms/d/e/${name}/viewform`;
+  const configure = (
+    worldId: string,
+    title: string,
+    waitlistUrl?: string | null,
+    published = true,
+  ) =>
+    auth.operations.execute(admin.subject, randomUUID(), {
+      operation: "worlds.configure",
+      worldId,
+      title,
+      description: title,
+      published,
+      accepting: false,
+      ...(waitlistUrl === undefined ? {} : { waitlistUrl }),
+      reason: "test",
+    });
+  const invite = async (worldId?: string, spent = {}) => {
+    const { id, token } = await auth.operations.execute(
+      admin.subject,
+      randomUUID(),
+      {
+        operation: "invites.create",
+        maxUses: 1,
+        expiresAt: new Date(Date.now() + 60000).toISOString(),
+        ...(worldId ? { worldId } : {}),
+        reason: "test",
+      },
+    );
+    for (const [column, value] of Object.entries(spent))
+      await databases.postgres.query(
+        `UPDATE app_invite SET ${column}=$2 WHERE id=$1`,
+        [id, value],
+      );
+    return token as string;
+  };
+  const full = await invite(world, { uses: 1 });
+  const unusable = [
+    full,
+    await invite(world, { expires_at: new Date(0) }),
+    await invite(world, { revoked: true }),
+  ];
+  const unknown = [await invite(undefined, { uses: 1 }), "unknown"];
+  const page = (url: string, cookie = "") =>
+    app.inject({ url, headers: { cookie } });
+  const registration = (token: string) =>
+    page(`/auth/registration?invitation=${token}`);
+  const here = `href="/auth/waitlist?world=${world}"`;
+
+  // 設定していない運営では、どこにも案内を出さない。
+  expect((await registration(full)).body).not.toContain("/auth/waitlist");
+  expect((await page("/auth/waitlist")).statusCode).toBe(404);
+
+  await configure(other, "別の<街>", form("other"));
+  expect((await registration(full)).body).not.toContain("/auth/waitlist");
+  expect(await configure(world, "潮見の街", form("shiomi"))).toMatchObject({
+    waitlistUrl: form("shiomi"),
+  });
+  for (const token of unusable)
+    expect((await registration(token)).body).toContain(here);
+  for (const token of unknown)
+    expect((await registration(token)).body).not.toContain("/auth/waitlist");
+  const outsider = await auth.person("user");
+  await databases.postgres.query("DELETE FROM app_user WHERE id=$1", [
+    outsider.id,
+  ]);
+  expect(
+    (await page(`/auth/register?invitation=${full}`, outsider.cookie)).body,
+  ).toContain(here);
+  expect((await page("/auth/register", outsider.cookie)).body).toContain(
+    'href="/auth/waitlist"',
+  );
+  // 使える招待は、これまでどおり同意と登録へ進む。
+  expect((await registration(await invite(world))).headers.location).toMatch(
+    /^\/auth\/legal/,
+  );
+
+  const guide = await page(`/auth/waitlist?world=${world}`);
+  expect(guide.statusCode).toBe(200);
+  expect(guide.body).toContain(
+    `<a href="${form("shiomi")}" target="_blank" rel="noopener noreferrer">`,
+  );
+  expect(guide.body).not.toContain(form("other"));
+  expect(guide.body).not.toMatch(/<(script|iframe|img)/);
+  expect(guide.headers["referrer-policy"]).toBe("no-referrer");
+  const list = (await page("/auth/waitlist")).body;
+  expect(list).toContain(form("shiomi"));
+  expect(list).toContain("別の&lt;街&gt;");
+  const catalog = async () =>
+    (await auth.operations.catalog(admin.subject, undefined, world)).items[0]!
+      .waitlist;
+  expect(await catalog()).toBe(true);
+
+  // 省略は設定を保ち、差し替え・非公開・停止はすぐに反映する。
+  await configure(world, "潮見の街");
+  expect((await page(`/auth/waitlist?world=${world}`)).statusCode).toBe(200);
+  await configure(world, "潮見の街", form("next"));
+  expect((await page(`/auth/waitlist?world=${world}`)).body).toContain(
+    form("next"),
+  );
+  await configure(world, "潮見の街", undefined, false);
+  expect((await page(`/auth/waitlist?world=${world}`)).statusCode).toBe(404);
+  await configure(world, "潮見の街", null);
+  expect(await catalog()).toBe(false);
+  expect((await registration(full)).body).not.toContain("/auth/waitlist");
+  for (const id of [world, "invalid"])
+    expect((await page(`/auth/waitlist?world=${id}`)).statusCode).toBe(404);
+
+  // 回答用以外のURLは保存できない。
+  for (const url of [
+    "http://docs.google.com/forms/d/e/shiomi/viewform",
+    "https://docs.google.com/forms/d/shiomi/edit",
+    "https://docs.google.com/forms/d/e/shiomi/viewanalytics",
+    form("shiomi") + "?entry.1=value",
+    "https://docs.google.com.example.com/forms/d/e/shiomi/viewform",
+    "https://forms.gle/shiomi",
+  ])
+    expect(
+      Operation.safeParse({
+        operation: "worlds.configure",
+        worldId: world,
+        title: "潮見の街",
+        description: "",
+        published: true,
+        accepting: false,
+        waitlistUrl: url,
+        reason: "test",
+      }).success,
+    ).toBe(false);
 });
 
 test("公開と参加受付を分け、非公開化後も参加者の参照と操作対象を保持する", async () => {

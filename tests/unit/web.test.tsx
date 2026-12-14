@@ -369,6 +369,17 @@ test("世界の公開設定から無料プレイヤー数とリスポーン・�
   fireEvent.change(screen.getByLabelText("アカウントごとの無料プレイヤー数"), {
     target: { value: "2" },
   });
+  const waitlistUrl = "https://docs.google.com/forms/d/e/shiomi/viewform";
+  const form = screen.getByLabelText<HTMLInputElement>(
+    "招待待ちのGoogleフォームの回答用URL",
+  );
+  for (const [value, valid] of [
+    ["https://docs.google.com/forms/d/shiomi/edit", false],
+    [waitlistUrl, true],
+  ] as const) {
+    fireEvent.change(form, { target: { value } });
+    expect(form.checkValidity()).toBe(valid);
+  }
   expect(screen.queryByLabelText("非戦闘地域")).toBeNull();
   fireEvent.change(screen.getByLabelText("戦闘モード"), {
     target: { value: "pvp" },
@@ -386,6 +397,7 @@ test("世界の公開設定から無料プレイヤー数とリスポーン・�
     expect(saved).toMatchObject({
       operation: "worlds.configure",
       freePlayerLimit: 2,
+      waitlistUrl,
       combatMode: "pvp",
       respawnEnabled: false,
       nonCombatPlaceSeries: ["水車村", "塔の森"],
@@ -630,6 +642,43 @@ test("世界一覧と詳細で参加前に対人戦の設定を確認できる",
     ),
   ).toBeTruthy();
 });
+
+test.each([
+  ["招待がない", { waitlist: true, joinBlock: "WORLD_INVITATION_REQUIRED" }],
+  ["募集を止めている", { waitlist: true }],
+  ["所持数の上限", { waitlist: true, joinBlock: "PLAYER_LIMIT_REACHED" }],
+  ["招待待ちの設定なし", { joinBlock: "WORLD_INVITATION_REQUIRED" }],
+  ["参加できる", { waitlist: true, canJoin: true }],
+])(
+  "招待待ちの案内は、人物を持たず参加もできない人だけに出す（%s）",
+  async (reason, state) => {
+    server.use(
+      http.get("*/api/catalog/worlds/:id", () =>
+        json({ id: W, canJoin: false, combatMode: "pve", ...state }),
+      ),
+      http.get("*/api/catalog/presets", () => json({ items: [], next: null })),
+      http.get("*/api/worlds/:id/players", () =>
+        json({ items: [], next: null }),
+      ),
+    );
+    render(
+      <App
+        navigation={createAppRouter(
+          createMemoryHistory({ initialEntries: [`/worlds/${W}`] }),
+        )}
+      />,
+    );
+    await screen.findByText(
+      /招待が必要|空きがありません|受け付けていません|新しく参加する/,
+    );
+    const name = "招待待ちの案内を見る";
+    if (["招待がない", "募集を止めている"].includes(reason))
+      expect(
+        (await screen.findByRole("link", { name })).getAttribute("href"),
+      ).toBe(`/auth/waitlist?world=${W}`);
+    else expect(screen.queryByRole("link", { name })).toBeNull();
+  },
+);
 
 test.each([false, true])(
   "プリセットがない世界の新規参加でリスポーンを指定する（無効=%s）",

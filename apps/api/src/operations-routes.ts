@@ -24,7 +24,13 @@ import { type Operations } from "@gestaloka/server/operations";
 import type { WorldPlayers } from "@gestaloka/server/players";
 import { AccessError } from "@gestaloka/server/access";
 import type { WorldAccess } from "@gestaloka/server/access";
-import { authPage, escapeHtml, supportUrl } from "./auth-page.js";
+import {
+  authPage,
+  escapeHtml,
+  invitationProblemBody,
+  supportUrl,
+  waitlistLink,
+} from "./auth-page.js";
 import { accessMessage, legalPageUrl } from "./legal-routes.js";
 import {
   publishedDisclosure,
@@ -510,7 +516,7 @@ export async function operationsRoutes(
       return authPage(
         reply,
         "利用登録",
-        `<p role="alert">${escapeHtml(problem)}</p>`,
+        await invitationProblemBody(service(), problem),
       );
     if (state.legalConsentRequired && !state.member) {
       const next = new URLSearchParams();
@@ -550,7 +556,7 @@ export async function operationsRoutes(
     }
     const status = state.member
       ? "<p>利用が停止されています。</p>"
-      : `${state.bootstrapAvailable ? "<p>最初に利用登録した1人が管理者になります。その後は招待制になります。</p>" : state.inviteRequired ? (suppliedInvite ? "<p>招待を受け取っています。下の「利用登録する」を押してください。</p>" : "<p>利用登録には招待トークンが必要です。</p>") : "<p>利用登録できます。</p>"}<form method="post">${fields(request, reply, "/auth/register")}${player ? `<input type="hidden" name="player" value="${player}">` : ""}${return_to ? `<input type="hidden" name="return_to" value="${escapeHtml(return_to)}">` : ""}${suppliedInvite ? `<input type="hidden" name="invitation" value="${escapeHtml(invitation)}">` : state.bootstrapAvailable || !state.inviteRequired ? "" : '<label>招待トークン <input name="invitation" autocomplete="off" required></label>'}<button>利用登録する</button></form>`;
+      : `${state.bootstrapAvailable ? "<p>最初に利用登録した1人が管理者になります。その後は招待制になります。</p>" : state.inviteRequired ? (suppliedInvite ? "<p>招待を受け取っています。下の「利用登録する」を押してください。</p>" : "<p>利用登録には招待トークンが必要です。</p>") : "<p>利用登録できます。</p>"}<form method="post">${fields(request, reply, "/auth/register")}${player ? `<input type="hidden" name="player" value="${player}">` : ""}${return_to ? `<input type="hidden" name="return_to" value="${escapeHtml(return_to)}">` : ""}${suppliedInvite ? `<input type="hidden" name="invitation" value="${escapeHtml(invitation)}">` : state.bootstrapAvailable || !state.inviteRequired ? "" : '<label>招待トークン <input name="invitation" autocomplete="off" required></label>'}<button>利用登録する</button></form>${state.inviteRequired && !suppliedInvite ? await waitlistLink(service()) : ""}`;
     return authPage(
       reply,
       "利用登録",

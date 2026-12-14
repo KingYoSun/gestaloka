@@ -3457,6 +3457,11 @@
                           "minimum": 0,
                           "maximum": 2147483647
                         },
+                        "waitlistUrl": {
+                          "default": null,
+                          "nullable": true,
+                          "type": "string"
+                        },
                         "playerList": {
                           "type": "boolean"
                         },
@@ -3531,6 +3536,7 @@
                         "published",
                         "accepting",
                         "freePlayerLimit",
+                        "waitlistUrl",
                         "playerList",
                         "instantNpcMultiplier",
                         "deathJudgment",
@@ -4023,6 +4029,11 @@
                           "minimum": 0,
                           "maximum": 2147483647
                         },
+                        "waitlistUrl": {
+                          "default": null,
+                          "nullable": true,
+                          "type": "string"
+                        },
                         "playerList": {
                           "type": "boolean"
                         },
@@ -4097,6 +4108,7 @@
                         "published",
                         "accepting",
                         "freePlayerLimit",
+                        "waitlistUrl",
                         "playerList",
                         "instantNpcMultiplier",
                         "deathJudgment",
@@ -4651,6 +4663,11 @@
                           "minimum": 0,
                           "maximum": 2147483647
                         },
+                        "waitlistUrl": {
+                          "default": null,
+                          "nullable": true,
+                          "type": "string"
+                        },
                         "playerList": {
                           "type": "boolean"
                         },
@@ -4725,6 +4742,7 @@
                         "published",
                         "accepting",
                         "freePlayerLimit",
+                        "waitlistUrl",
                         "playerList",
                         "instantNpcMultiplier",
                         "deathJudgment",
@@ -38029,6 +38047,12 @@
                           "accepting": {
                             "type": "boolean"
                           },
+                          "waitlistUrl": {
+                            "description": "招待待ちを受け付けるGoogleフォームの回答用URL（https://docs.google.com/forms/d/e/…/viewform。末尾の?以降は付けない）。公開中の世界に設定すると、ログインしていない人も開ける案内ページに、世界の名称・説明とフォームへのリンクを出す。nullで受付を止め、省略すると現在の設定を保つ",
+                            "nullable": true,
+                            "type": "string",
+                            "pattern": "^https:\\/\\/docs\\.google\\.com\\/forms\\/d\\/e\\/[\\w-]+\\/viewform$"
+                          },
                           "playerList": {
                             "description": "いま出会えるフレンドと居場所の一覧（players）を参加者へ提供する。省略すると現在の設定を保つ",
                             "type": "boolean"
@@ -39772,6 +39796,10 @@
                           "accepting": {
                             "type": "boolean"
                           },
+                          "waitlist": {
+                            "type": "boolean",
+                            "description": "招待待ちの登録を /auth/waitlist?world=<世界ID> で案内している"
+                          },
                           "canJoin": {
                             "type": "boolean"
                           },
@@ -39789,6 +39817,7 @@
                           "description",
                           "combatMode",
                           "accepting",
+                          "waitlist",
                           "canJoin"
                         ],
                         "additionalProperties": false
@@ -40055,6 +40084,10 @@
                     "accepting": {
                       "type": "boolean"
                     },
+                    "waitlist": {
+                      "type": "boolean",
+                      "description": "招待待ちの登録を /auth/waitlist?world=<世界ID> で案内している"
+                    },
                     "canJoin": {
                       "type": "boolean"
                     },
@@ -40072,6 +40105,7 @@
                     "description",
                     "combatMode",
                     "accepting",
+                    "waitlist",
                     "canJoin"
                   ],
                   "additionalProperties": false

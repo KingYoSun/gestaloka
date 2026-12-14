@@ -1359,6 +1359,7 @@ export class WorldAccess {
         description: row.public_description,
         published: row.published,
         accepting: row.accepting,
+        waitlistUrl: row.waitlist_url,
         playerList: row.player_list,
         instantNpcMultiplier: row.instant_npc_multiplier,
         freePlayerLimit: row.free_player_limit,

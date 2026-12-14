@@ -303,6 +303,7 @@ export const WorldStatus = z.object({
     published: z.boolean(),
     accepting: z.boolean(),
     freePlayerLimit: z.int32().nonnegative().default(1),
+    waitlistUrl: z.string().nullable().default(null),
     playerList: z.boolean(),
     instantNpcMultiplier: z.number().int().positive(),
     deathJudgment: z.boolean(),
@@ -782,6 +783,11 @@ export const WorldCatalogPage = z.object({
       playerSettings: z.string().optional(),
       combatMode: CombatMode,
       accepting: z.boolean(),
+      waitlist: z
+        .boolean()
+        .describe(
+          "招待待ちの登録を /auth/waitlist?world=<世界ID> で案内している",
+        ),
       canJoin: z.boolean(),
       joinBlock: z
         .enum(["WORLD_INVITATION_REQUIRED", "PLAYER_LIMIT_REACHED"])
@@ -1880,6 +1886,14 @@ export const Operation = z.discriminatedUnion("operation", [
       playerSettings: z.string().optional(),
       published: z.boolean(),
       accepting: z.boolean(),
+      waitlistUrl: z
+        .string()
+        .regex(/^https:\/\/docs\.google\.com\/forms\/d\/e\/[\w-]+\/viewform$/)
+        .nullable()
+        .optional()
+        .describe(
+          "招待待ちを受け付けるGoogleフォームの回答用URL（https://docs.google.com/forms/d/e/…/viewform。末尾の?以降は付けない）。公開中の世界に設定すると、ログインしていない人も開ける案内ページに、世界の名称・説明とフォームへのリンクを出す。nullで受付を止め、省略すると現在の設定を保つ",
+        ),
       playerList: z
         .boolean()
         .optional()
