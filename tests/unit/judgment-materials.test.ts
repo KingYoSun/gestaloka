@@ -1551,3 +1551,84 @@ test("統合は同一の全候補と採点基準を送り、不足した質問�
     );
   }
 });
+
+test("申請がIDで指した記録の状態は、Jevの低評価でも対象ごとに5件まで判定資料に残す", async () => {
+  const state = (id: string, text: string) => ({
+    node: { id, kind: "script", text },
+    since: 0,
+    about: [],
+  });
+  const materials = [
+    material("actor", [], {
+      states: [state("tired", "長旅で足が重い。")],
+    }),
+    {
+      node: { id: "tome", kind: "existence", text: "革表紙の写本" },
+      states: Array.from({ length: 7 }, (_, i) =>
+        state(`seal${i}`, `表紙に${i}番目の封が押してある。`),
+      ),
+      omittedStates: 0,
+    },
+  ];
+  const [packet] = await selectJudgmentMaterials({
+    materials,
+    requiredIds: new Set(),
+    requests: [
+      {
+        text: "写本を開いて読み上げる",
+        subjects: ["actor"],
+        pointed: new Set(["tome"]),
+      },
+    ],
+    decide: async (_state, questions) =>
+      Object.fromEntries(Object.keys(questions).map((key) => [key, 0])),
+    directLimit: 0,
+    budget: bytes(materials),
+  });
+  const rows = packet as typeof materials;
+  expect(
+    rows.find((row) => row.node.id === "tome")!.states.map((s) => s.node.id),
+  ).toEqual(["seal0", "seal1", "seal2", "seal3", "seal4"]);
+  expect(rows.find((row) => row.node.id === "actor")!.states).toEqual([]);
+});
+
+test("名指しされて必須になった技能の名前を本文に含む主体の状態は、Jevの低評価でも判定資料に残す", async () => {
+  const state = (id: string, text: string) => ({
+    node: { id, kind: "script", text },
+    since: 0,
+    about: [],
+  });
+  const materials = [
+    material(
+      "actor",
+      [
+        {
+          id: "skill",
+          name: "灯の刻み",
+          text: "灯の刻み。品に一度だけ働く灯を刻む。",
+          basis: "師の手元を見て覚えた。".repeat(40),
+        },
+      ],
+      {
+        states: [
+          state("carved", "手帳に、まだ働いていない灯の刻みが一つ付いている。"),
+          state("tired", "長旅で足が重い。"),
+        ],
+      },
+    ),
+  ];
+  const [packet] = await selectJudgmentMaterials({
+    materials,
+    requiredIds: new Set(),
+    requests: [
+      { text: "灯の刻みを働かせて、暗い棚の字を読む", subjects: ["actor"] },
+    ],
+    decide: async (_state, questions) =>
+      Object.fromEntries(Object.keys(questions).map((key) => [key, 0])),
+    directLimit: 0,
+    budget: bytes(materials),
+  });
+  expect((packet as typeof materials)[0]!.states.map((s) => s.node.id)).toEqual(
+    ["carved"],
+  );
+});
