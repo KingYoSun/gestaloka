@@ -210,6 +210,8 @@ test("未着の道具を使う案だけを差し戻し、別の現物を使う�
   );
   const roll = { successThrough: 12 },
     apply = { apply: true, ops: [] };
+  // 差し戻しを固定した案の理由に、以前の観察の未確認を無いことの根拠として挙げさせない。
+  expect(prepared[0]!.content).toContain("無いことの根拠に挙げない");
   expect(
     assembleDiceResult(
       { settings: [apply, roll, roll] },

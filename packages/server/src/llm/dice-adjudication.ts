@@ -779,7 +779,7 @@ export async function prepareDiceAdjudication(
     }
     if (fixed.some((f) => f.reject))
       system +=
-        "\nfixedにrejectがある案は差し戻し。拒否理由を今回の資料に即して具体化した{reject:理由}だけを返す。";
+        "\nfixedにrejectがある案は差し戻し。拒否理由を今回の資料に即して具体化した{reject:理由}だけを返す。理由には今回の申請に足りない前提を挙げる。以前の観察で確かめられなかったことは、無いことの根拠に挙げない。";
     if (requireOrigin.length)
       system +=
         "\nrequireOriginの案では、現物・供給・技術・来歴を直接示す一節を世界の前提、場所の説明、出来事・状態、観察の結果から一字一句そのままoriginQuoteに返す。複数の記録を組み合わせるときは一節ごとの文字列配列にし、各要素に説明を加えない。stockでgroundSourcesから現物を取得数分指定した場合は引用不要。trueとabilityはapplyでも必要。apply指定は抽選なしの取り分けのみ。指定済み現物の使用数を確認できる場合は不要。abilityでは本人が既に使える手段に限り、本人の技能本文や手持ちの品の表示名も引用できる。取得経緯、地名、棚、技能から外部の在庫や新しい能力を推定しない。申請文や推測は不可。必要な根拠がなければrejectだけを返す。";
