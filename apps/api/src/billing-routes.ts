@@ -4,8 +4,13 @@ import { IdentityError, type OryIdentity } from "@gestaloka/server/identity";
 import { requireMember, type Operations } from "@gestaloka/server/operations";
 import { AccessError } from "@gestaloka/server/access";
 import { contractEnded, firstDay } from "@gestaloka/server/billing";
-import { requireLegalConsent } from "@gestaloka/server/legal";
-import { authPage, escapeHtml as html } from "./auth-page.js";
+import {
+  legalContact,
+  legalContactUrl,
+  publishedDisclosure,
+  requireLegalConsent,
+} from "@gestaloka/server/legal";
+import { authPage, escapeHtml as html, supportLink } from "./auth-page.js";
 
 const stripeForms =
   "'self' https://checkout.stripe.com https://billing.stripe.com";
@@ -16,6 +21,17 @@ const at = (date: Date) =>
     timeStyle: "short",
   });
 const back = '<p><a href="/auth/plan">利用プランに戻る</a></p>';
+
+function support(email?: string) {
+  const contact = email ?? legalContact;
+  const url = email ? "mailto:" + email : legalContactUrl;
+  return (
+    supportLink() +
+    (contact
+      ? `<p>請求・返金などのご相談 ${url ? `<a href="${html(url)}">${html(contact)}</a>` : html(contact)}</p>`
+      : "")
+  );
+}
 
 /** 有料プランの申込みと契約の確認。決済とカードの入力はStripeの画面で行う。 */
 export function billingRoutes(
@@ -65,7 +81,7 @@ export function billingRoutes(
               ? "<p>期間の終わりに自動で更新します。</p>"
               : "<p>お支払いを確認できていません。契約の画面で、カードとお支払いの状況を確認してください。</p>") +
           `<p>次回の更新時刻までに解約すると、支払い済みの期間の終わりまで利用できます。アカウントを退会するとその場で契約が終わり、残りの期間の返金はありません。</p>` +
-          form("portal", "1", "契約の確認・解約")
+          form("portal", "1", "Stripeで契約の確認・解約")
         : "");
     const plans =
       (contracted ? disclosed : open) && configuration
@@ -109,18 +125,19 @@ export function billingRoutes(
       (worlds ? `<p>対象の世界: ${worlds}</p>` : "") +
         status +
         plans +
-        "<p>申込みや変更の結果は、決済の確認後にこの画面へ反映します。</p>",
+        "<p>申込みや変更の結果は、決済の確認後にこの画面へ反映します。</p>" +
+        support(disclosed ? configuration?.email : undefined),
       stripeForms,
     );
   });
   app.post<{
     Body: { csrf?: string; plan?: string; confirm?: string; portal?: string };
   }>("/auth/plan", { schema: { hide: true } }, async (request, reply) => {
-    const owner = await identity.session(request.headers.cookie);
     const { csrf, plan, confirm, portal } = request.body;
-    if (!csrf || signer.unsign(csrf).value !== "plan:" + owner.sessionId)
-      return authPage(reply.code(403), "本人確認が必要です", back);
     try {
+      const owner = await identity.session(request.headers.cookie);
+      if (!csrf || signer.unsign(csrf).value !== "plan:" + owner.sessionId)
+        throw new AccessError(403, "INVALID_CSRF", "本人確認が必要です");
       // 利用を停止された人や、最新の規約に未同意の人も、契約の確認と解約はできる。
       if (plan) {
         await requireMember(pool, owner.userId);
@@ -146,11 +163,30 @@ export function billingRoutes(
         303,
       );
     } catch (error) {
-      if (!(error instanceof AccessError)) throw error;
+      if (plan && !(error instanceof AccessError)) throw error;
+      const message =
+        error instanceof AccessError
+          ? html(error.message)
+          : "契約管理画面を開けませんでした。";
+      const portalUrl = process.env.STRIPE_PORTAL_URL?.trim();
+      const alternative =
+        !plan && portalUrl?.startsWith("https://billing.stripe.com/p/login/")
+          ? `<p><a href="${html(portalUrl)}">Stripeの契約管理画面に直接ログインする</a>（決済時のメールアドレスを使用）</p>`
+          : "";
       return authPage(
-        reply.code(error.status),
+        reply.code(
+          error instanceof AccessError || error instanceof IdentityError
+            ? error.status
+            : 503,
+        ),
         "手続きを進められませんでした",
-        `<p>${html(error.message)}</p>${error.code === "LEGAL_CONSENT_REQUIRED" ? '<p><a href="/auth/legal">利用規約とプライバシーポリシーを確認する</a></p>' : ""}${back}`,
+        `<p>${message}</p>${error instanceof AccessError && error.code === "LEGAL_CONSENT_REQUIRED" ? '<p><a href="/auth/legal">利用規約とプライバシーポリシーを確認する</a></p>' : ""}` +
+          alternative +
+          (!plan
+            ? "<p>Stripeの障害で解約できない場合のみ、お問い合わせから解約をお申し出ください。</p>"
+            : "") +
+          back +
+          support((await publishedDisclosure(pool))?.email),
       );
     }
   });
