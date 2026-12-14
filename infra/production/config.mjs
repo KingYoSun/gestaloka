@@ -286,6 +286,7 @@ export async function initializeDeployment(directory, input) {
     ...secrets,
     LEGAL_OPERATOR_NAME: "",
     LEGAL_CONTACT: "",
+    SUPPORT_URL: "",
     ORY_GOOGLE_CLIENT_ID: "",
     ORY_GOOGLE_CLIENT_SECRET: "",
     ORY_X_API_KEY: "",

@@ -10,7 +10,7 @@ import {
   publishedDisclosure,
   requireLegalConsent,
 } from "@gestaloka/server/legal";
-import { authPage, escapeHtml as html } from "./auth-page.js";
+import { authPage, escapeHtml as html, supportLink } from "./auth-page.js";
 
 const stripeForms =
   "'self' https://checkout.stripe.com https://billing.stripe.com";
@@ -22,18 +22,13 @@ const at = (date: Date) =>
   });
 const back = '<p><a href="/auth/plan">利用プランに戻る</a></p>';
 
-function support(
-  disclosure: Awaited<ReturnType<typeof publishedDisclosure>>,
-  showTerms = true,
-) {
-  const contact = disclosure?.email ?? legalContact;
-  const url = disclosure ? "mailto:" + contact : legalContactUrl;
-  if (!contact) return "";
+function support(email?: string) {
+  const contact = email ?? legalContact;
+  const url = email ? "mailto:" + email : legalContactUrl;
   return (
-    `<h2>解約・請求・返金のお問い合わせ</h2>
-    <p>${url ? `<a href="${html(url)}">${html(contact)}</a>` : html(contact)}</p>` +
-    (disclosure && showTerms
-      ? `<p>${html(disclosure.cancellation)}</p><p>${html(disclosure.refunds)}</p>`
+    supportLink() +
+    (contact
+      ? `<p>解約・請求・返金の窓口 ${url ? `<a href="${html(url)}">${html(contact)}</a>` : html(contact)}</p>`
       : "")
   );
 }
@@ -120,7 +115,7 @@ export function billingRoutes(
         status +
         (contracted ? "" : plans) +
         "<p>申込みや変更の結果は、決済の確認後にこの画面へ反映します。</p>" +
-        support(disclosed ? configuration : null, contracted || !open),
+        support(disclosed ? configuration?.email : undefined),
       stripeForms,
     );
   });
@@ -158,7 +153,7 @@ export function billingRoutes(
           ),
           "手続きを進められませんでした",
           `<p>${message}</p>${error instanceof AccessError && error.code === "LEGAL_CONSENT_REQUIRED" ? '<p><a href="/auth/legal">利用規約とプライバシーポリシーを確認する</a></p>' : ""}${back}` +
-            support(await publishedDisclosure(pool)),
+            support((await publishedDisclosure(pool))?.email),
         );
       }
     },
