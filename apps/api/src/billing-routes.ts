@@ -90,7 +90,7 @@ export function billingRoutes(
           form("portal", "1", "Stripeで契約の確認・期間末の解約") +
           "<p>支払方法を変更したときなどに、未払い分が再請求される場合があります。</p>" +
           form("portal", "payment", "Stripeで請求履歴の確認・支払方法の変更") +
-          form("portal", "change", "Stripeでプランの変更")
+          form("portal", "change", "Stripeでプラン・支払方法の変更")
         : member?.status === "canceled"
           ? "<p>契約は終了しました。</p>"
           : "");

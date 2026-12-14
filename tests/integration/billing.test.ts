@@ -65,6 +65,11 @@ const stripe: typeof fetch = async (input, options) => {
     const id = `bpc_${portals.length}`;
     const enabled = (name: string) =>
       form.get(`features[${name}][enabled]`) === "true";
+    if (enabled("subscription_update") && !enabled("payment_method_update"))
+      return Response.json(
+        { error: { message: "プラン変更には支払方法変更の有効化が必要です" } },
+        { status: 400 },
+      );
     const config = {
       id,
       metadata: { gestaloka: form.get("metadata[gestaloka]") },
@@ -479,6 +484,7 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   const checkPortal = async (portal: string) => {
     const start = sent.length;
     const managed = await submit({ portal, customer: "cus_other" });
+    expect(managed.statusCode).toBe(303);
     expect(managed.headers.location).toContain("billing.stripe.com");
     const calls = sent.slice(start);
     if (portal !== "change")
@@ -490,7 +496,7 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
     for (const [name, allowed] of Object.entries({
       subscription_cancel: portal === "1",
       subscription_update: portal === "change",
-      payment_method_update: portal === "payment",
+      payment_method_update: portal !== "1",
       invoice_history: portal === "payment",
     }))
       expect(config.get(`features[${name}][enabled]`)).toBe(String(allowed));

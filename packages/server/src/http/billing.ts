@@ -278,7 +278,7 @@ export class Billing {
         ({ metadata, features: f }) =>
           metadata?.gestaloka === portal &&
           f.subscription_update.enabled === (action === "change") &&
-          f.payment_method_update.enabled === (action === "payment") &&
+          f.payment_method_update.enabled === (action !== "manage") &&
           f.invoice_history.enabled === (action === "payment") &&
           f.subscription_cancel.enabled === (action === "manage") &&
           (action !== "manage" ||
@@ -288,7 +288,7 @@ export class Billing {
         metadata: { gestaloka: portal },
         features: {
           invoice_history: { enabled: action === "payment" },
-          payment_method_update: { enabled: action === "payment" },
+          payment_method_update: { enabled: action !== "manage" },
           subscription_cancel: {
             enabled: action === "manage",
             mode: "at_period_end",
