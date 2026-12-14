@@ -987,14 +987,49 @@ export async function readJudgmentScope(
     ],
     preview,
   );
+  // 品に書かれた内容は、成立時の持つ関係の文にある。出し入れや受け渡しで今の関係が替わった品には、
+  // 移動の回数によらず成立時の1件を添える（#1321）。
+  const origins = new Map(
+    preview
+      ? await Promise.all(
+          [...holdings.values()]
+            .flat()
+            .filter(
+              (edge) =>
+                !edge.role && nodes.get(edge.target)?.kind === "existence",
+            )
+            .map(
+              async (edge) =>
+                [
+                  edge.id,
+                  await context.holding(edge.target, true, true),
+                ] as const,
+            ),
+        )
+      : [],
+  );
   const items = (
     edges: readonly JudgmentPreview<WorldEdge>[],
     onGround = false,
   ) =>
     edges.flatMap((edge) => {
       const node = nodes.get(edge.target);
+      const first = onGround ? undefined : origins.get(edge.id);
       return node?.kind === "existence"
-        ? [itemFact(node, edge, onGround, preview)]
+        ? [
+            {
+              ...itemFact(node, edge, onGround, preview),
+              ...(first?.text && first.id !== edge.id
+                ? {
+                    origin: {
+                      basis: first.text,
+                      since: first.period.from,
+                      ...judgmentDetail(undefined, first),
+                    },
+                  }
+                : {}),
+            },
+          ]
         : [];
     });
   const owned = (id: string) =>

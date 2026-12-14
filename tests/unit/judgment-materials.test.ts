@@ -757,6 +757,8 @@ test("明示した物品と技能は、長い取得経緯を個別に評価し�
     id: "item",
     label: "机の板",
     basis: "入手の記録。".repeat(160),
+    // 出し入れで今の経緯が替わった品の、成立時の経緯。
+    origin: { basis: "成立の記録。".repeat(160) },
   };
   const skill = {
     id: "skill",
@@ -771,7 +773,7 @@ test("明示した物品と技能は、長い取得経緯を個別に評価し�
       belongings: {
         ...original[0]!.belongings,
         skills: [{ ...skill, basis: null }],
-        items: [{ ...item, basis: null }],
+        items: [{ ...item, basis: null, origin: { basis: null } }],
       },
     },
   ];
@@ -784,7 +786,11 @@ test("明示した物品と技能は、長い取得経緯を個別に評価し�
         expect(state).toMatchObject({
           candidates: [
             { kind: "skill", evidence: skill, basisKeys: { basis: "c2" } },
-            { kind: "item", evidence: item, basisKeys: { basis: "c4" } },
+            {
+              kind: "item",
+              evidence: item,
+              basisKeys: { basis: "c4", origin: "c5" },
+            },
           ],
         });
         expect(Object.keys(questions)).toEqual([
@@ -792,6 +798,8 @@ test("明示した物品と技能は、長い取得経緯を個別に評価し�
           "r0c2e",
           "r0c4a",
           "r0c4e",
+          "r0c5a",
+          "r0c5e",
         ]);
         return Object.fromEntries(
           Object.keys(questions).map((key) => [key, decision]),

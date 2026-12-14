@@ -9,7 +9,10 @@ const environmentFields =
   "environmentは申請者のいる地域の今の環境。seriesは地域の名前、textは変わらない地勢と今の天候・明るさを1行ずつ、placeは申請者の現在地の名前と説明。";
 const useEnvironment = "行動の成否や残る状態を判断する資料として使う。";
 export const environmentPrompt = environmentFields + useEnvironment;
-type Item = Belongings["items"][number] & { ground?: boolean };
+type Item = Belongings["items"][number] & {
+  ground?: boolean;
+  origin?: { basis: string | null };
+};
 type Skill = Belongings["skills"][number];
 export const diceStoragePlace = Symbol.for("gestaloka.diceStoragePlace");
 export const diceJudgmentMaterials = Symbol.for(
@@ -66,7 +69,7 @@ function compactDiceInput(input: ChatMessage, cacheSkills: boolean) {
     (label !== "" && request.includes(label));
   const shownBasis = (item: Item) =>
     input[diceJudgmentMaterials] || opposition || mentions(item)
-      ? item.basis
+      ? [item.origin?.basis, item.basis].filter(Boolean).join("\n") || null
       : null;
   const held = nodes.find(({ node }) => node?.id === actor)?.belongings;
   const actorSkills = held?.skills ?? [];
@@ -298,7 +301,7 @@ export function prepareDicePrompt(
   }
   const instructions =
     (observation ? "観察のobserverIdが省略されていればactor本人。" : "") +
-    "itemsの列は[id,表示名,basis,成立時点,個数(任意)]、storagesは[id,表示名,物品行]、skillsは[id,説明,basis,成立時点,名称(任意)]。basisが整数ならbasisDictionaryの0始まりの添字。文字列なら取得経緯の原文。物品のbasisがnullなら、取得経緯が未記録か、申請が指さない物品なので省いた。nodesの物品のheldは現在それを持つ存在(by,label)と取得経緯、originはその物品が最初に成立したときの経緯。" +
+    "itemsの列は[id,表示名,basis,成立時点,個数(任意)]、storagesは[id,表示名,物品行]、skillsは[id,説明,basis,成立時点,名称(任意)]。basisが整数ならbasisDictionaryの0始まりの添字。文字列なら取得経緯の原文。物品が成立時と別の経緯で今の持ち主にあるときは、成立時の経緯、改行、現在の経緯の順に並べる。物品のbasisがnullなら、取得経緯が未記録か、申請が指さない物品なので省いた。nodesの物品のheldは現在それを持つ存在(by,label)と取得経緯、originはその物品が最初に成立したときの経緯。" +
     (packedConsumable
       ? "consumableがtrueなら申請者のitemsの全行が消費候補。配列の文字列は申請者のitemsにある物品のIDを指す。物品行から表示名と個数を読む。"
       : "") +

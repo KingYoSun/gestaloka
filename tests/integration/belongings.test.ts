@@ -631,6 +631,44 @@ test("旧技能要約を履歴に残し、長い技能の発展は個別技能�
   expect(await store.receipt(worldId, commitId)).toEqual(old);
 });
 
+test("保管先から取り出した品の判定資料には成立時の経緯を添え、動かしていない品には添えない", async () => {
+  const { worldId, ids, apply } = await world("A", "工房", "戸棚");
+  const [actor, place, storage] = ids as [string, string, string];
+  const made = await apply(1, [
+    { type: "grant", person: actor, storage, basis: "本人の戸棚" },
+    { type: "create", holder: actor, label: "角笛", basis: "魔獣を呼ぶ角笛。" },
+    { type: "create", holder: actor, label: "木槌", basis: "釘を打つ槌。" },
+  ]);
+  const horn = made.changes.nodes.find((node) => node.text === "角笛")!.id;
+  await apply(2, [
+    { type: "move", item: horn, from: actor, to: storage, basis: "しまう" },
+  ]);
+  await apply(3, [
+    { type: "move", item: horn, from: storage, to: actor, basis: "手に取る" },
+  ]);
+  const read = (preview: boolean) =>
+    readJudgmentScope(
+      store.context(worldId),
+      [actor],
+      [place],
+      [actor],
+      [],
+      preview,
+    ).then((facts) =>
+      Object.fromEntries(
+        facts.get(actor)!.items.map((item) => [item.label, item]),
+      ),
+    );
+  const items = await read(true);
+  expect(items["角笛"]).toMatchObject({
+    basis: "手に取る",
+    since: 3,
+    origin: { basis: "魔獣を呼ぶ角笛。", since: 1 },
+  });
+  expect(items["木槌"]).not.toHaveProperty("origin");
+  expect((await read(false))["角笛"]).not.toHaveProperty("origin");
+});
+
 test("判定の範囲には双方の技能と、指定範囲の物品・保管品を含める", async () => {
   const { worldId, ids, apply } = await world("A", "B", "工房", "倉庫", "戸棚");
   const [actor, target, place, storage, other] = ids as [
