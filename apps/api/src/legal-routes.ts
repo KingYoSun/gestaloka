@@ -44,6 +44,18 @@ function articles(text: string, heading = "h3") {
     })
     .join("");
 }
+/** 条文のうち運営者が選んで使う機能の、現在の利用状況。設定を変えても文書の版は変わらない。 */
+async function externalServices(operations: Operations) {
+  const worlds = await operations.waitlists();
+  const { open, world_ids } = await operations.billing.setting();
+  const used = [
+    worlds.length &&
+      `招待待ちの登録（Googleフォーム）: ${worlds.map(({ title }) => escape(title)).join("、")}。<a href="/auth/waitlist">登録前の案内</a>`,
+    world_ids.length &&
+      `有料プラン（Stripe）: 新しい申込みを${open ? "受け付けています" : "停止しています"}。<a href="/auth/plan">利用プラン</a>`,
+  ].filter(Boolean);
+  return `<h2 id="external-services">現在の外部サービスの利用状況</h2><p>有料プラン、招待待ちの登録及びアクセス解析のうち、現在使用しているものを示します。</p>${used.length ? `<ul>${used.map((item) => `<li>${item}</li>`).join("")}</ul>` : "<p>現在、ありません。</p>"}`;
+}
 export const legalPageUrl = (next: string) =>
   "/auth/legal?" + new URLSearchParams({ next });
 export function accessMessage(request: FastifyRequest, error: AccessError) {
@@ -64,13 +76,22 @@ export function legalRoutes(
   app: FastifyInstance,
   identity: OryIdentity,
   operations?: Operations,
+  worlds = false,
 ) {
   for (const doc of documents)
     app.get(
       "/auth/" + doc.path,
       { schema: { hide: true } },
       async (_request, reply) =>
-        authPage(reply, doc.title, edition + articles(doc.text, "h2")),
+        authPage(
+          reply,
+          doc.title,
+          edition +
+            articles(doc.text, "h2") +
+            (doc.text === privacy && operations && worlds
+              ? await externalServices(operations)
+              : ""),
+        ),
     );
 
   app.get(
@@ -173,7 +194,7 @@ export function legalRoutes(
       edition +
         sections +
         (message ? `<p role="alert">${escape(message)}</p>` : "") +
-        `<p>運営者は、プレイログ及びSTORIESの文章・画像を、公式サイトやSNSなどでゲームの紹介に利用します（利用規約第5条）。</p><form method="post" class="legal-form"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="version" value="${legalVersion}"><label><input type="checkbox" name="agree" value="yes" required> 利用規約及びプライバシーポリシーに同意します</label><button>同意して進む</button></form>`,
+        `<p>運営者は、プレイログ及びSTORIESの文章・画像を、公式サイトやSNSなどでゲームの紹介に利用します（利用規約第5条）。</p><p>有料プランの申込みとアクセス解析の許可は、この同意に含みません。</p><form method="post" class="legal-form"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="version" value="${legalVersion}"><label><input type="checkbox" name="agree" value="yes" required> 利用規約及びプライバシーポリシーに同意します</label><button>同意して進む</button></form>`,
       `'self' ${new URL(identity.publicUrl).origin}`,
     );
   };

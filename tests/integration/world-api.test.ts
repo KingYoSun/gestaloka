@@ -6,6 +6,7 @@ import { WorldAgent } from "@gestaloka/server/agent";
 import { WorldBuilder } from "@gestaloka/server/build";
 import { WorldConstruction } from "@gestaloka/server/construction";
 import { WorldAccess } from "@gestaloka/server/access";
+import { legalVersion } from "@gestaloka/server/legal";
 import { createApp } from "../../apps/api/src/app.js";
 import {
   modelEnvironment,
@@ -721,6 +722,8 @@ test("招待待ちは、フォームを設定した公開中の世界だけで�
   // 設定していない運営では、どこにも案内を出さない。
   expect((await registration(full)).body).not.toContain("/auth/waitlist");
   expect((await page("/auth/waitlist")).statusCode).toBe(404);
+  const policy = async () => (await page("/auth/privacy")).body;
+  expect(await policy()).toContain("現在、ありません。");
 
   await configure(other, "別の<街>", form("other"));
   expect((await registration(full)).body).not.toContain("/auth/waitlist");
@@ -761,6 +764,11 @@ test("招待待ちは、フォームを設定した公開中の世界だけで�
   const list = (await page("/auth/waitlist")).body;
   expect(list).toContain(form("shiomi"));
   expect(list).toContain("別の&lt;街&gt;");
+  const usage = await policy();
+  expect(usage).toContain("潮見の街");
+  expect(usage).toContain("別の&lt;街&gt;");
+  expect(usage).toContain(legalVersion);
+  expect(usage).not.toContain("docs.google.com");
   const catalog = async () =>
     (await auth.operations.catalog(admin.subject, undefined, world)).items[0]!
       .waitlist;
@@ -777,6 +785,7 @@ test("招待待ちは、フォームを設定した公開中の世界だけで�
   expect((await page(`/auth/waitlist?world=${world}`)).statusCode).toBe(404);
   await configure(world, "潮見の街", null);
   expect(await catalog()).toBe(false);
+  expect(await policy()).not.toContain("潮見の街");
   expect((await registration(full)).body).not.toContain("/auth/waitlist");
   for (const id of [world, "invalid"])
     expect((await page(`/auth/waitlist?world=${id}`)).statusCode).toBe(404);
