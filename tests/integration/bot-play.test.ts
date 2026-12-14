@@ -40751,12 +40751,28 @@ test("担当NPC間の伝言は自動受領後に返事を待ち、再開後に�
         wait: { kind: "counterpart" },
       },
     };
-    if (decisions.length === 2)
+    if (decisions.length === 2 || decisions.length === 3) {
+      expect(body).not.toHaveProperty("normalPassTo");
+      expect(body.commandSchema.anyOf).toContainEqual(
+        expect.objectContaining({
+          properties: {
+            command: expect.objectContaining({ const: "end-turn" }),
+          },
+        }),
+      );
+      // 単独手番でもモデルが本人や別の場の相手を指定した際は宛先だけを外す。
       return answer(id, {
         operation: "world_command",
-        args: { action: { command: "end-turn" }, endOnSuccess: true },
+        args: {
+          action: {
+            command: "end-turn",
+            to: decisions.length === 2 ? f.npc : other,
+          },
+          endOnSuccess: true,
+        },
         work,
       });
+    }
     return answer(id, {
       operation: "tell",
       args: {
@@ -40803,6 +40819,25 @@ test("担当NPC間の伝言は自動受領後に返事を待ち、再開後に�
   await contact(other);
   await tick();
   expect(decisions).toEqual([false, true, true]);
+  expect(await read()).toMatchObject({
+    state: "waiting",
+    wait: { kind: "time" },
+    evidence: { command: "end-turn" },
+  });
+  expect(
+    (
+      await db.query(
+        "SELECT input ? 'to' AS targeted, outcome->>'code' AS error FROM npc_task_step WHERE task_id=$1 AND input->>'command'='end-turn'",
+        [task],
+      )
+    ).rows,
+  ).toEqual([
+    { targeted: false, error: null },
+    { targeted: false, error: null },
+  ]);
+  await contact(other);
+  await tick();
+  expect(decisions).toEqual([false, true, true, true]);
   expect(
     (
       await db.query(

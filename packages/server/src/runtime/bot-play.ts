@@ -4445,6 +4445,12 @@ export class BotPlay {
               )
               .map((option) => {
                 if (
+                  solo &&
+                  "to" in option.shape &&
+                  option.shape.command.safeParse("end-turn").success
+                )
+                  return z.strictObject(option.shape).omit({ to: true });
+                if (
                   contacts &&
                   option.shape.command.safeParse("contact").success
                 )
@@ -4468,12 +4474,14 @@ export class BotPlay {
             .filter((p) => p.actorId !== npc.actor_id)
             .map((p) => p.actorId);
           const regular = current.data.members.filter((m) => !m.instant);
-          const normalPassTo =
-            current.data.nextRegular ??
-            regular[
-              (regular.findIndex((m) => m.actorId === current.data.turn) + 1) %
-                regular.length
-            ]?.actorId;
+          const normalPassTo = solo
+            ? undefined
+            : (current.data.nextRegular ??
+              regular[
+                (regular.findIndex((m) => m.actorId === current.data.turn) +
+                  1) %
+                  regular.length
+              ]?.actorId);
           // 用件の相手のうち、この場にいない人物。後で受け取れる申請で届ける（ADR-154）。
           const reach =
             errand && !errand.recovery
@@ -4980,6 +4988,9 @@ export class BotPlay {
                   expectedSp: applicationSp(application.data),
                 }),
             };
+            // 単独手番にモデルが宛先を補っても、手番終了と用件の記帳はそのまま受け付ける。
+            if (solo && command === "end-turn" && "to" in candidate)
+              delete candidate.to;
             const parsed = schema.safeParse(candidate);
             if (!parsed.success) {
               const issues = parsed.error.issues;
