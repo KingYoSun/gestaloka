@@ -9,6 +9,7 @@ import { Button } from "./components/ui/button.js";
 import { Input } from "./components/ui/input.js";
 import { Textarea } from "./components/ui/textarea.js";
 import { Label } from "./components/ui/label.js";
+import { userApp } from "./surface.js";
 
 const BudgetView = z.object({
   version: z.number(),
@@ -196,6 +197,24 @@ export function Publication({
         />{" "}
         新しい参加を受け付ける
       </Label>
+      <Label htmlFor="world-waitlist-url">
+        招待待ちのGoogleフォームの回答用URL
+      </Label>
+      <Input
+        id="world-waitlist-url"
+        type="url"
+        pattern="https://docs\.google\.com/forms/d/e/[\w\-]+/viewform"
+        placeholder="https://docs.google.com/forms/d/e/…/viewform"
+        value={value.waitlistUrl ?? ""}
+        onChange={(e) => set({ ...value, waitlistUrl: e.target.value || null })}
+      />
+      <p>
+        公開中の世界に設定すると、ログインしていない人も開ける
+        <a className="text-link" href={`${userApp}/auth/waitlist?world=${id}`}>
+          招待待ちの案内ページ
+        </a>
+        に、公開用の名称・説明とフォームへのリンクを出します。空欄で保存すると受付を止めます。編集用・結果のURLや、末尾に「?」以降が付いたURLは使えません。
+      </p>
       <Label htmlFor="world-free-player-limit">
         アカウントごとの無料プレイヤー数
       </Label>

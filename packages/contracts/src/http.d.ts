@@ -1428,6 +1428,8 @@ export interface paths {
                                 accepting: boolean;
                                 /** @default 1 */
                                 freePlayerLimit: number;
+                                /** @default null */
+                                waitlistUrl: string | null;
                                 playerList: boolean;
                                 instantNpcMultiplier: number;
                                 deathJudgment: boolean;
@@ -1643,6 +1645,8 @@ export interface paths {
                                 accepting: boolean;
                                 /** @default 1 */
                                 freePlayerLimit: number;
+                                /** @default null */
+                                waitlistUrl: string | null;
                                 playerList: boolean;
                                 instantNpcMultiplier: number;
                                 deathJudgment: boolean;
@@ -1878,6 +1882,8 @@ export interface paths {
                                 accepting: boolean;
                                 /** @default 1 */
                                 freePlayerLimit: number;
+                                /** @default null */
+                                waitlistUrl: string | null;
                                 playerList: boolean;
                                 instantNpcMultiplier: number;
                                 deathJudgment: boolean;
@@ -13097,6 +13103,8 @@ export interface paths {
                             playerSettings?: string;
                             published: boolean;
                             accepting: boolean;
+                            /** @description 招待待ちを受け付けるGoogleフォームの回答用URL（https://docs.google.com/forms/d/e/…/viewform。末尾の?以降は付けない）。公開中の世界に設定すると、ログインしていない人も開ける案内ページに、世界の名称・説明とフォームへのリンクを出す。nullで受付を止め、省略すると現在の設定を保つ */
+                            waitlistUrl?: string | null;
                             /** @description いま出会えるフレンドと居場所の一覧（players）を参加者へ提供する。省略すると現在の設定を保つ */
                             playerList?: boolean;
                             /** @description 検索で出現した個体が同じ場所に同時に同席できる数を、発生用ノードの発生数（maxCount、旧形式はcount）の何倍までにするか。既定は2。省略すると現在の設定を保つ */
@@ -13598,6 +13606,8 @@ export interface paths {
                                 /** @enum {string} */
                                 combatMode: "pve" | "pvp";
                                 accepting: boolean;
+                                /** @description 招待待ちの登録を /auth/waitlist?world=<世界ID> で案内している */
+                                waitlist: boolean;
                                 canJoin: boolean;
                                 /** @enum {string} */
                                 joinBlock?: "WORLD_INVITATION_REQUIRED" | "PLAYER_LIMIT_REACHED";
@@ -13741,6 +13751,8 @@ export interface paths {
                             /** @enum {string} */
                             combatMode: "pve" | "pvp";
                             accepting: boolean;
+                            /** @description 招待待ちの登録を /auth/waitlist?world=<世界ID> で案内している */
+                            waitlist: boolean;
                             canJoin: boolean;
                             /** @enum {string} */
                             joinBlock?: "WORLD_INVITATION_REQUIRED" | "PLAYER_LIMIT_REACHED";

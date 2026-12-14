@@ -1,4 +1,5 @@
 import type { FastifyReply } from "fastify";
+import type { Operations } from "@gestaloka/server/operations";
 
 export const escapeHtml = (text: unknown) =>
   String(text).replace(
@@ -17,6 +18,20 @@ export function supportUrl() {
 export function supportLink() {
   const url = supportUrl();
   return url ? `<p><a href="${escapeHtml(url)}">お問い合わせ</a></p>` : "";
+}
+
+/** 招待待ちを受け付けている世界があるときだけ、案内へのリンクを返す。 */
+export async function waitlistLink(operations?: Operations, worldId?: string) {
+  return (await operations?.waitlists(worldId))?.length
+    ? `<p><a href="/auth/waitlist${worldId ? `?world=${worldId}` : ""}">招待待ちの案内を見る</a></p>`
+    : "";
+}
+
+export async function invitationProblemBody(
+  operations: Operations,
+  { text, worldId }: { text: string; worldId?: string | null | undefined },
+) {
+  return `<p role="alert">${escapeHtml(text)}</p>${worldId ? await waitlistLink(operations, worldId) : ""}`;
 }
 
 export function authPage(
