@@ -644,11 +644,35 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   subscribe(60, false, 800);
   await notify("invoice.updated");
   expect((await page()).body).not.toContain("次回の決済予定");
-  payable = () => subscribe(60, true, 800);
-  await notify("invoice.created", {
+  // 作成通知が遅れても、解約・回収停止・再試行待ちの請求や別の請求は決済しない。
+  const renewal = {
     id: "in_1",
     billing_reason: "subscription_cycle",
-  });
+    collection_method: "charge_automatically",
+    status: "draft",
+    auto_advance: true,
+  };
+  const payments = () => sent.filter(({ path }) => path.endsWith("/pay"));
+  for (const state of [
+    { status: "canceled" },
+    { pause_collection: { behavior: "void" } },
+    { latest_invoice: { ...renewal, auto_advance: false } },
+    { latest_invoice: { ...renewal, status: "open" } },
+    { latest_invoice: { ...renewal, id: "in_new" } },
+    { latest_invoice: { ...renewal, billing_reason: "subscription_update" } },
+    { latest_invoice: { ...renewal, collection_method: "send_invoice" } },
+    { items: { data: [{ price: { ...prices[0], lookup_key: "other" } }] } },
+  ]) {
+    subscribe(60, true, 800, { latest_invoice: renewal, ...state });
+    await notify("invoice.created", renewal);
+  }
+  expect(payments()).toHaveLength(0);
+  expect((await sp(billed, actor)).limit).toBe(5);
+  subscribe(60, true, 800, { latest_invoice: renewal });
+  payable = () => subscribe(60, true, 800);
+  await notify("invoice.created", renewal);
+  await notify("invoice.created", renewal);
+  expect(payments()).toHaveLength(1);
   expect(await sp(billed, actor)).toMatchObject({ limit: 60, remaining: 56 });
 
   const restored = (await page()).body;

@@ -78,6 +78,14 @@ const matchesPlan = (price: Stripe.Price, plan: Plan) =>
   price.recurring.interval_count === 1 &&
   Number(price.metadata.dailySp) === plan.paidDailySp;
 
+const isPlanPrice = (price: Stripe.Price) => {
+  const plan = CommercePlan.safeParse({
+    monthlyPriceYen: price.unit_amount,
+    paidDailySp: Number(price.metadata.dailySp),
+  }).data;
+  return plan && price.lookup_key === planKey(plan) && matchesPlan(price, plan);
+};
+
 /** 契約の正本はStripe。署名を確認した通知のたびに現在の契約を読み直し、支払い済みの条件だけを保存する。 */
 export class Billing {
   readonly #stripe?: Stripe;
@@ -439,15 +447,31 @@ export class Billing {
         [customer],
       );
       if (!known.rowCount) return;
-      // Stripeは更新の請求を約1時間置いてから決済する。その間に有料枠が切れないよう、作成の通知で決済する。
-      // 失敗した請求は、Stripeの再試行と本人のカード変更に任せる。
+      const currentPlan = async () => {
+        const sub = await this.#contract(customer);
+        const price = sub?.items.data[0]?.price;
+        return price && isPlanPrice(price) ? sub : undefined;
+      };
+      let contract = await currentPlan();
+      const invoice = contract?.latest_invoice;
+      // Stripeの自動決済まで有料枠が切れないよう、回収中の最新の更新請求だけを先に決済する。
+      // 解約や回収停止の後にも作成通知は届く。失敗後の再試行はStripeに任せる。
       if (
         event.type === "invoice.created" &&
-        event.data.object.billing_reason === "subscription_cycle"
-      )
-        await stripe.invoices.pay(event.data.object.id).catch(() => {});
-      const contract = await this.#contract(customer);
-      if (contract?.items.data[0])
+        contract?.status === "active" &&
+        !contract.pause_collection &&
+        invoice &&
+        typeof invoice !== "string" &&
+        invoice.id === event.data.object.id &&
+        invoice.billing_reason === "subscription_cycle" &&
+        invoice.collection_method === "charge_automatically" &&
+        invoice.status === "draft" &&
+        invoice.auto_advance
+      ) {
+        await stripe.invoices.pay(invoice.id).catch(() => {});
+        contract = await currentPlan();
+      }
+      if (contract)
         await db.query(
           `UPDATE billing_member SET status=$2,ends_at=to_timestamp($3),
          daily_sp=coalesce($4,daily_sp),paid_until=coalesce(to_timestamp($5),paid_until)
@@ -483,14 +507,7 @@ export class Billing {
         const c = sub.customer;
         const user =
           typeof c === "string" || c.deleted ? undefined : c.metadata?.userId;
-        const plan = CommercePlan.safeParse({
-          monthlyPriceYen: price.unit_amount,
-          paidDailySp: Number(price.metadata.dailySp),
-        }).data;
-        const valid =
-          plan &&
-          price.lookup_key === planKey(plan) &&
-          matchesPlan(price, plan);
+        const valid = isPlanPrice(price);
         await db.query(
           `INSERT INTO recovery_customer VALUES($1,$2,$3,to_timestamp($4),$5,to_timestamp($6))
           ON CONFLICT(customer) DO NOTHING`,
