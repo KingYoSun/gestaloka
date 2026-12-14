@@ -106,6 +106,7 @@ services:
       # 契約・退会・復旧の要求はAPIだけが受け付ける。
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_PORTAL_URL: ${STRIPE_PORTAL_URL:-}
       BACKUP_CONTROLLER_URL: http://controller:3100
       BACKUP_CONTROLLER_TOKEN: ${CONTROL_TOKEN}
       PLAYER_CLI_RELEASE_REGISTRY: /player-cli-releases

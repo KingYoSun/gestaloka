@@ -39,6 +39,7 @@ async function apiAvailable(url, signal) {
 }
 
 function notice(env) {
+  const portal = env.STRIPE_PORTAL_URL;
   return new Response(
     `<!doctype html>
 <html lang="ja">
@@ -56,7 +57,13 @@ function notice(env) {
   <h1>ゲームサーバーに接続できません</h1>
   <p>しばらくしてからこのページを再読み込みしてください。復旧すると元の画面を開けます。</p>
   <p><a href="">もう一度接続する</a></p>
-  <p>解約などのお手続きができない場合は、<a href="${env.SUPPORT_URL}">お問い合わせ窓口</a>をご利用ください。</p>
+  ${
+    /^https:\/\/billing\.stripe\.com\/p\/login\/[\w-]+$/.test(portal)
+      ? `<h2>月額プランの解約</h2>
+  <p>ゲームの復旧を待たずに<a href="${portal}">Stripeの契約管理画面</a>で解約できます。決済時のメールアドレスでログインしてください。</p>`
+      : ""
+  }
+  <p>Stripeの障害で解約できない場合のみ、<a href="${env.SUPPORT_URL}">お問い合わせ</a>から解約をお申し出ください。</p>
 </main>
 </html>`,
     {

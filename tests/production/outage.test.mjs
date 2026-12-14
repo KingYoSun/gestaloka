@@ -3,6 +3,7 @@ import { test } from "node:test";
 import worker from "../../infra/production/outage/worker.mjs";
 
 const env = {
+  STRIPE_PORTAL_URL: "https://billing.stripe.com/p/login/test_example",
   SUPPORT_URL: "https://support.example.com/",
   HEALTH_URL: "https://api.example.com/api/health",
 };
@@ -28,13 +29,31 @@ test("ゲームに接続できない間だけ、元のURLで問い合わせ先�
     const response = await worker.fetch(page, env);
     assert.equal(response.status, 503);
     assert.equal(response.headers.get("cache-control"), "no-store");
-    assert.ok((await response.text()).includes(env.SUPPORT_URL));
+    const body = await response.text();
+    assert.ok(body.includes(`href="${env.STRIPE_PORTAL_URL}"`));
+    assert.ok(body.includes(env.SUPPORT_URL));
+    assert.match(body, /Stripeの障害で解約できない場合のみ/);
   }
   fetch.mock.mockImplementation(async (input) =>
     input === page ? game() : ok(),
   );
   assert.equal(await (await worker.fetch(page, env)).text(), "game");
   assert.equal(fetch.mock.calls.at(-1).arguments[0], env.HEALTH_URL);
+});
+
+test("契約者ごとのセッションURLはお知らせに載せない", async (t) => {
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response(null, { status: 503 }),
+  );
+  for (const STRIPE_PORTAL_URL of [
+    "",
+    "https://billing.stripe.com/p/session/example",
+  ]) {
+    const response = await worker.fetch(page, { ...env, STRIPE_PORTAL_URL });
+    assert.doesNotMatch(await response.text(), /billing\.stripe\.com/);
+  }
 });
 
 test("APIが応答しなければ10秒で案内に切り替える", async (t) => {

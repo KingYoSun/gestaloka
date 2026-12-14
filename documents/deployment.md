@@ -46,7 +46,7 @@ CADDY_TLS_MODE=internal
 
 Cloudflare Workers の [gestaloka-outage](../infra/production/outage/wrangler.jsonc) は、`https://play.gestaloka.com/*` でブラウザーがHTMLを開くとき、画面の取得と `/api/health` の確認を並行して行う。画面が5xxを返したときや、APIがHTTP 200で `service: gestaloka` と `status: ok` を返さないときは、元のURLで専用のお知らせを返す。接続に失敗した場合や、10秒以内に画面の応答開始とAPIの確認がそろわない場合も同じ扱いとする。お知らせはキャッシュせず、再読み込みのたびに確認する。`/api/` 以下や画像、スクリプトの応答は差し替えない。
 
-配備先に合わせて設定ファイルの `routes`、`HEALTH_URL`、 `SUPPORT_URL` を確認し、`npx wrangler@4.168.0 deploy --config infra/production/outage/wrangler.jsonc` で配備する。障害時の表示は `node --test tests/production/outage.test.mjs` で配信元の応答を模擬して確認できる。
+配備先に合わせて設定ファイルの `routes`、`HEALTH_URL`、`STRIPE_PORTAL_URL`、`SUPPORT_URL` を確認し、`npx wrangler@4.168.0 deploy --config infra/production/outage/wrangler.jsonc` で配備する。障害時の表示は `node --test tests/production/outage.test.mjs` で配信元の応答を模擬して確認できる。
 
 ## 公開APIの外形監視
 

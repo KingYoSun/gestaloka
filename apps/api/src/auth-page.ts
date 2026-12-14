@@ -12,7 +12,7 @@ export const escapeHtml = (text: unknown) =>
 export function supportLink() {
   const url = process.env.SUPPORT_URL?.trim();
   return url && /^https?:\/\//i.test(url)
-    ? `<p><a href="${escapeHtml(url)}">お問い合わせ・障害時の手続き</a></p>`
+    ? `<p><a href="${escapeHtml(url)}">お問い合わせ</a></p>`
     : "";
 }
 

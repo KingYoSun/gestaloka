@@ -28,7 +28,7 @@ function support(email?: string) {
   return (
     supportLink() +
     (contact
-      ? `<p>解約・請求・返金の窓口 ${url ? `<a href="${html(url)}">${html(contact)}</a>` : html(contact)}</p>`
+      ? `<p>請求・返金などのご相談 ${url ? `<a href="${html(url)}">${html(contact)}</a>` : html(contact)}</p>`
       : "")
   );
 }
@@ -80,7 +80,7 @@ export function billingRoutes(
             : member!.status === "active"
               ? "<p>期間の終わりに自動で更新します。</p>"
               : "<p>お支払いを確認できていません。契約の画面で、カードとお支払いの状況を確認してください。</p>") +
-          form("portal", "1", "契約の確認・プランの変更・解約")
+          form("portal", "1", "Stripeで契約の確認・プランの変更・解約")
         : "");
     const plans =
       open && configuration
@@ -144,7 +144,12 @@ export function billingRoutes(
         const message =
           error instanceof AccessError
             ? html(error.message)
-            : "契約管理画面を開けませんでした。解約をご希望の場合は窓口にご連絡ください。";
+            : "契約管理画面を開けませんでした。";
+        const portal = process.env.STRIPE_PORTAL_URL?.trim();
+        const alternative =
+          !plan && portal?.startsWith("https://billing.stripe.com/p/login/")
+            ? `<p><a href="${html(portal)}">Stripeの契約管理画面に直接ログインする</a>（決済時のメールアドレスを使用）</p>`
+            : "";
         return authPage(
           reply.code(
             error instanceof AccessError || error instanceof IdentityError
@@ -152,7 +157,12 @@ export function billingRoutes(
               : 503,
           ),
           "手続きを進められませんでした",
-          `<p>${message}</p>${error instanceof AccessError && error.code === "LEGAL_CONSENT_REQUIRED" ? '<p><a href="/auth/legal">利用規約とプライバシーポリシーを確認する</a></p>' : ""}${back}` +
+          `<p>${message}</p>${error instanceof AccessError && error.code === "LEGAL_CONSENT_REQUIRED" ? '<p><a href="/auth/legal">利用規約とプライバシーポリシーを確認する</a></p>' : ""}` +
+            alternative +
+            (!plan
+              ? "<p>Stripeの障害で解約できない場合のみ、お問い合わせから解約をお申し出ください。</p>"
+              : "") +
+            back +
             support((await publishedDisclosure(pool))?.email),
         );
       }
