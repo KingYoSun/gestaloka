@@ -197,19 +197,6 @@ function Byline({
   );
 }
 
-function RightsContact() {
-  return (
-    <details>
-      <summary>作品やゲームの紹介に関する権利侵害・個人情報の申出</summary>
-      <p>
-        会員でない方も、<a href="/auth/privacy#contact">運営の問い合わせ先</a>
-        に掲載先のURL、対象箇所（話数や画像など）、申出の理由をお知らせください。
-        個人情報や証拠を公開Issueに投稿しないでください。
-      </p>
-    </details>
-  );
-}
-
 export function Stories({
   before,
   ...filters
@@ -370,7 +357,6 @@ export function Stories({
           </nav>
         </>
       )}
-      <RightsContact />
     </main>
   );
 }
@@ -762,7 +748,6 @@ export function ReadStory({
           )}
         </>
       )}
-      <RightsContact />
     </main>
   );
 }

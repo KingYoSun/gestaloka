@@ -24,7 +24,7 @@ import { type Operations } from "@gestaloka/server/operations";
 import type { WorldPlayers } from "@gestaloka/server/players";
 import { AccessError } from "@gestaloka/server/access";
 import type { WorldAccess } from "@gestaloka/server/access";
-import { authPage, escapeHtml } from "./auth-page.js";
+import { authPage, escapeHtml, supportUrl } from "./auth-page.js";
 import { accessMessage, legalPageUrl } from "./legal-routes.js";
 import {
   publishedDisclosure,
@@ -219,6 +219,7 @@ export async function operationsRoutes(
         response: {
           200: z.object({
             disclosure: CommerceDisclosure.nullable(),
+            supportUrl: z.string().optional(),
             billed: z
               .boolean()
               .describe("課金の対象の世界があり、利用プランの画面を案内できる"),
@@ -229,6 +230,7 @@ export async function operationsRoutes(
     },
     async () => ({
       disclosure: await publishedDisclosure(service().pool),
+      supportUrl: supportUrl(),
       billed: (await service().billing.setting()).world_ids.length > 0,
     }),
   );

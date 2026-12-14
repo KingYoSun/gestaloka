@@ -250,8 +250,11 @@ test("STORIES を一行から公開し、同じ世界にプレイヤーを持つ
           guest.getByText(/個人情報や証拠を公開Issue/),
         ).toBeVisible();
         await expect(
-          guest.getByRole("link", { name: "運営の問い合わせ先" }),
-        ).toHaveAttribute("href", "/auth/privacy#contact");
+          guest.getByRole("link", { name: "お問い合わせ" }),
+        ).toHaveAttribute(
+          "href",
+          process.env.SUPPORT_URL?.trim() || "/auth/privacy#contact",
+        );
       };
       await guest.goto("/stories");
       await contact();

@@ -31,7 +31,11 @@ test("ゲームに接続できない間だけ、元のURLで問い合わせ先�
     assert.equal(response.headers.get("cache-control"), "no-store");
     const body = await response.text();
     assert.ok(body.includes(`href="${env.STRIPE_PORTAL_URL}"`));
-    assert.ok(body.includes(env.SUPPORT_URL));
+    assert.ok(body.includes(`href="${env.SUPPORT_URL}">お問い合わせ</a>`));
+    assert.match(
+      body,
+      /STORIESの作品やゲームの紹介に関する権利侵害・個人情報の申出/,
+    );
     assert.match(body, /Stripeの障害で解約できない場合のみ/);
   }
   fetch.mock.mockImplementation(async (input) =>
