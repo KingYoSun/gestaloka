@@ -170,6 +170,7 @@ import {
   visibleTo,
 } from "../world/belongings.js";
 import {
+  carryBonus,
   InventoryCapacityExceeded,
   SkillCapacityExceeded,
   skillDeltas,
@@ -2665,6 +2666,15 @@ const itemUsePrompt =
   "呼称と説明から中身が入っていると読めない入れ物と、中身がもう残っていない入れ物は、satisfiesを空配列にしてbuffを省き、leavesに今の呼称をそのまま返す。" +
   "itemのplaceがtrueなら、textの行為で、その場所に備わるものをその場で身に取り込んだときの効果を決める。備わらないものを取り込む行為なら、satisfiesを空配列にしてbuffを省く。場所に備わるものとは、" +
   placeSupply;
+// 身に付けた品が手持ち枠に足す枠数（ADR-200）。
+const itemCarryFields =
+  "1枠は、物品1つか、同じ小物をまとめた1束ぶん。枠を増やすのは、物を入れて運ぶための品だけ。呼称と説明から読み取れる大きさと用途に見合う数にする。" +
+  "背負って運ぶ大きな入れ物はmaxに近い数、肩や腰に下げる中くらいの入れ物はmaxの半分ほど、小物だけが入る小さな入れ物はmaxの1〜2割にする。maxを超えない。" +
+  "武器・防具・衣服・装身具・道具は、物を挟める・掛けられるとしても、物を入れて運ぶための品に含めない。";
+const itemCarryPrompt =
+  "物品を人物が身に付けたときに、その人物が持ち運べる物の枠がいくつ増えるかを決めるGMです。JSON {carrySlots:0以上の整数} を返す。" +
+  itemCarryFields +
+  "物を入れて運ぶための品でなければ0を返す。";
 const supplyPrompt =
   "fromPlaceがtrueの案に限り、新しい物品が、現在地に備わるものを本人がふつうに持てる分だけ取り分けたものなら、確定した記録の反映として、必ずダイス設定の代わりに{apply:true,ops:[],requiredMaterials:[]}だけを返し、新しい物品を消費したときの効果の操作だけをopsに加える。新しい物品が手持ちの品を含むとき（取り分けた物を入れた容器など）は、その品を材料の指示に従ってrequiredMaterialsに返し、その材料のrequiredMaterials[].leavesは省く。申請文にある、ほかの人から受け取る代金や取り分けた後の受け渡しの予定は判定に含めない。本人が代価を払って得るときはダイスで判定する。fromPlaceのない作成の案はダイスで判定する。道具・武器・家具のように一つずつ数える品は、説明にあってもダイスで判定する。取ること自体に危険・技能・加工・探索を伴うときもダイスで判定する。現在地に備わるものとは、" +
   placeSupply;
@@ -4085,7 +4095,9 @@ export class BotPlay {
     const inventory = await context.inventorySettings();
     const handFull =
       inventory.enabled &&
-      (await context.inventorySlots(actor_id)) >= inventory.limits.carrySlots;
+      (await context.inventorySlots(actor_id)) >=
+        inventory.limits.carrySlots +
+          carryBonus(await context.attachedItems(actor_id), inventory.limits);
     let selected = current?.data.receiving
       ? undefined
       : await this.npcWork.ready(
@@ -14808,6 +14820,7 @@ ${input.text}`
       >();
       const policy = await readDicePolicy(this.pool, world);
       const needs = await worldNeeds(this.pool, world);
+      const inventory = await context.inventorySettings();
       const storageReference = targets.some((ids) => ids.length)
         ? (await context.inventoryLimits()).storageSlots
         : undefined;
@@ -15482,6 +15495,13 @@ ${input.text}`
                             itemUseFields +
                             "道具や素材など、消費しても本人に作用しない物は返さない。"
                           : "") +
+                        // 身に付けたときに手持ち枠へ足す枠数（ADR-200）。
+                        (inventory.enabled &&
+                        selectedMaterial.some((p) => p.itemGeneration)
+                          ? `itemGenerationがtrueの案で新しく作る物品が、人物が身に付けて物を入れて運ぶための品なら、opsに{op:'revise',id:物品ノードのID,carrySlots:1以上の整数}を加え、身に付けた人物が持ち運べる物の枠がいくつ増えるかを返す。maxは${inventory.limits.attachCarrySlots}。` +
+                            itemCarryFields +
+                            "物を入れて運ぶための品でなければ返さない。"
+                          : "") +
                         (selectedMaterial.some((p) => p.seriesPayouts)
                           ? "seriesPayoutsは、管理者が系列を定めた物品（通貨など）の個数をfromからtoへ増やす払い出し。世界の中に払い手と、受け取る根拠があるか、増やす個数が根拠に見合うかを、申請文・材料・確定済みの資料から判定する。"
                           : "") +
@@ -16055,6 +16075,54 @@ ${input.text}`
       ).content,
     );
   }
+  // 物品の呼称と、取得の経緯・本人が読める確定した説明。
+  async #itemMaterial(
+    context: WorldContext,
+    actor: string,
+    node: { id: string; text: string },
+    basis?: string,
+  ) {
+    const description = [
+      basis,
+      ...(await this.#placeStates(context, node.id, actor)).map((s) => s.text),
+    ]
+      .filter(Boolean)
+      .join("\n");
+    return { label: node.text, ...(description && { description }) };
+  }
+  // 枠数が未定の物品を初めて身に付けるときに、GMが枠数を一度だけ決める（ADR-200）。
+  async #itemCarry(
+    context: WorldContext,
+    actor: string,
+    node: { id: string; text: string },
+    basis: string | undefined,
+    max: number,
+  ) {
+    const parse = (raw: string) =>
+      Math.min(
+        z
+          .object({ carrySlots: z.number().int().nonnegative().safe() })
+          .parse(parseOutput(raw)).carrySlots,
+        max,
+      );
+    const reply = await this.#ask(
+      derivedId(`carry:${node.id}`),
+      "world-item-carry",
+      [
+        { role: "system", content: itemCarryPrompt },
+        {
+          role: "user",
+          content: JSON.stringify({
+            item: await this.#itemMaterial(context, actor, node, basis),
+            max,
+          }),
+        },
+      ],
+      "resolution",
+      parse,
+    );
+    return parse(reply.content);
+  }
   // 効果が未定義の物品を初めて消費するときに、GMが効果を一度だけ決める。
   // 説明には、取得の経緯と、本人が読める物品・場所の確定した説明を渡す。
   async #itemUse(
@@ -16069,15 +16137,8 @@ ${input.text}`
       text,
     }: { basis?: string | undefined; place?: true; text?: string },
   ) {
-    const description = [
-      basis,
-      ...(await this.#placeStates(context, node.id, actor)).map((s) => s.text),
-    ]
-      .filter(Boolean)
-      .join("\n");
     const item = {
-      label: node.text,
-      ...(description && { description }),
+      ...(await this.#itemMaterial(context, actor, node, basis)),
       ...(place && { place }),
     };
     const parse = (raw: string) => {
@@ -19379,6 +19440,7 @@ ${input.text}`
             node.kind === "existence" &&
             (node.seriesId ||
               node.unitsPerSlot !== undefined ||
+              node.carrySlots !== undefined ||
               node.storageLimitSlots !== undefined),
         )
       )
@@ -19473,7 +19535,10 @@ ${input.text}`
           ((node.unitsPerSlot !== undefined &&
             node.unitsPerSlot !== original.unitsPerSlot) ||
             (node.storageLimitSlots !== undefined &&
-              node.storageLimitSlots !== original.storageLimitSlots))
+              node.storageLimitSlots !== original.storageLimitSlots) ||
+            (node.carrySlots !== undefined &&
+              node.carrySlots !== original.carrySlots &&
+              !(input.command === "update" && input.resolvedState)))
         )
           reject(
             "INVENTORY_ADMIN_REQUIRED",
@@ -21161,6 +21226,11 @@ ${input.text}`
             node.text = stoneLabel(op.summons);
           }
           if (op.use && node.kind === "existence") node.use = op.use;
+          if (op.carrySlots !== undefined && node.kind === "existence")
+            node.carrySlots = Math.min(
+              op.carrySlots,
+              (await context.inventoryLimits()).attachCarrySlots,
+            );
           continue;
         }
         if (op.limitSlots !== undefined || op.text === undefined) continue;
@@ -23077,12 +23147,12 @@ ${input.text}`
         changes: { ...empty(), endEdges },
       };
     }
-    if (
-      action.attachedItemId &&
-      !(
-        await context.relations(action.attachedItemId, "has", "in", world.at)
-      ).some((edge) => !edge.role && edge.source === actor)
-    )
+    const holding = action.attachedItemId
+      ? (
+          await context.relations(action.attachedItemId, "has", "in", world.at)
+        ).find((edge) => !edge.role && edge.source === actor)
+      : undefined;
+    if (action.attachedItemId && !holding)
       reject("ATTACHMENT_REQUIRED", "本人が持つ着脱可能な物を指定してください");
     if (action.attachedItemId && targets[0] === actor && !attach)
       reject(
@@ -23102,6 +23172,28 @@ ${input.text}`
       : undefined;
     if (action.attachedItemId && item?.kind !== "existence")
       reject("ATTACHMENT_REQUIRED", "本人が持つ着脱可能な物を指定してください");
+    // 身に付けられる数には上限がある。枠数が未定の品は、ここで一度だけ決めて品に残す（ADR-200）。
+    const inventory = item ? await context.inventorySettings() : undefined;
+    const carried: Change["revisions"] = [];
+    if (item?.kind === "existence" && inventory?.enabled) {
+      const { attachSlots, attachCarrySlots } = inventory.limits;
+      if ((await context.attachedItems(targets[0]!)).length >= attachSlots)
+        reject(
+          "ATTACH_LIMIT",
+          `身に付けられる品は${attachSlots}点までです。detach で外してから身に付けてください`,
+        );
+      if (attach && item.carrySlots === undefined)
+        carried.push({
+          ...item,
+          carrySlots: await this.#itemCarry(
+            context,
+            actor,
+            item,
+            holding?.text,
+            attachCarrySlots,
+          ),
+        });
+    }
     for (const premise of action.premises ?? []) {
       const edge = await context.edge(premise);
       if (!edge || (edge.period.until ?? Infinity) <= world.at)
@@ -23214,7 +23306,7 @@ ${input.text}`
           kind: "script" as const,
           text: item ? `${item.text}が付いている。` : action.description,
         })),
-        revisions: [],
+        revisions: carried,
         edges: targets.map((source, i) => ({
           id: derivedId(`${ids[i]}:content`),
           kind: "status" as const,
