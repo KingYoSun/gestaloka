@@ -21,7 +21,7 @@ export async function startPlayLoop(
 ) {
   const holds = new Set<Socket>();
   let stopping = false;
-  let active: Promise<void> | undefined;
+  const ticks = new Set<Promise<void>>();
   let expiring: Promise<void> | undefined;
   let arrivals: Promise<void> | undefined;
   let backgroundWork: Promise<void> | undefined;
@@ -53,7 +53,7 @@ export async function startPlayLoop(
         )),
     );
     void Promise.all([
-      active,
+      ...ticks,
       expiring,
       arrivals,
       backgroundWork,
@@ -80,12 +80,14 @@ export async function startPlayLoop(
       .finally(() => {
         expiring = undefined;
       });
-    active ??= play
+    // 1件の判断が長引いても、空いている枠は次の巡回で使う。
+    const tick = play
       .tickNpcs(undefined, paused)
       .catch(console.error)
       .finally(() => {
-        active = undefined;
+        ticks.delete(tick);
       });
+    ticks.add(tick);
     arrivals ??= play
       .deliverReservations()
       .catch(console.error)
@@ -105,7 +107,7 @@ export async function startPlayLoop(
     stopping = true;
     clearInterval(timer);
     server.close();
-    await Promise.allSettled([active, expiring, arrivals, backgroundWork]);
+    await Promise.allSettled([...ticks, expiring, arrivals, backgroundWork]);
     for (const socket of holds) socket.destroy();
   };
 }

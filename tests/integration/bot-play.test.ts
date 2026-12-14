@@ -20788,7 +20788,7 @@ test("到着処理を待っている間も期限処理とNPC手番を進める",
   }
 });
 
-test("NPCの手番の完了を待たずに期限処理を呼ぶ", async () => {
+test("NPCの手番の完了を待たずに期限処理と次の巡回を呼び、止めるときは始めた巡回をすべて待つ", async () => {
   let release!: () => void;
   const pending = new Promise<void>((resolve) => {
     release = resolve;
@@ -20796,17 +20796,23 @@ test("NPCの手番の完了を待たずに期限処理を呼ぶ", async () => {
   const play = {
     deliverReservations: vi.fn(async () => {}),
     expire: vi.fn(async () => {}),
-    tickNpcs: vi.fn(() => pending),
+    tickNpcs: vi.fn(async () => {}).mockReturnValueOnce(pending),
   };
   const stop = await startPlayLoop(play);
+  let stopped: Promise<void> | undefined;
   try {
     await vi.waitFor(() => expect(play.expire).toHaveBeenCalledTimes(2), {
       timeout: 5000,
     });
-    expect(play.tickNpcs).toHaveBeenCalledOnce();
+    expect(play.tickNpcs).toHaveBeenCalledTimes(2);
+    const done = vi.fn();
+    stopped = stop().then(done);
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    expect(done).not.toHaveBeenCalled();
+    expect(play.tickNpcs).toHaveBeenCalledTimes(2);
   } finally {
     release();
-    await stop();
+    await (stopped ?? stop());
   }
 });
 
@@ -38918,6 +38924,99 @@ test("セッションの異なるサーバー担当NPCは同時に2体まで判�
     ).sort(),
   );
 });
+
+test.each(["サーバー担当NPC", "出現個体"])(
+  "%sの判断が長引いても、別のセッションの担当NPCは次の巡回で確定まで進み、同じセッションの処理は重ならない",
+  async (kind) => {
+    const db = isolated.databases.postgres;
+    const schedule = (f: { world: string; npc: string }, due: Date | null) =>
+      db.query(
+        "UPDATE bot_npc SET work_due=$3,work_until=NULL WHERE world_id=$1 AND actor_id=$2",
+        [f.world, f.npc, due],
+      );
+    const slow = await serverNpcScene(false, 3);
+    const other = await serverNpcScene();
+    const third =
+      kind === "サーバー担当NPC" ? await serverNpcScene() : undefined;
+    const scenes = [slow, other, ...(third ? [third] : [])];
+    for (const f of scenes) await schedule(f, null);
+    if (kind === "出現個体") {
+      slow.calls.mockImplementation(async (id, role) =>
+        answer(
+          id,
+          role === "world-server-npc"
+            ? { operation: "pass_turn", args: {} }
+            : sure,
+        ),
+      );
+      await schedule(slow, new Date());
+      await access.botPlay.tickNpcs(slow.world);
+      await slow.send(0, {
+        command: "say",
+        text: "鳥が飛んできた",
+        instantNpcs: ["鳥"],
+      });
+      await slow.send(0, { command: "end-turn" });
+      await schedule(slow, null);
+    }
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const asked: string[] = [];
+    let held = 0;
+    const hold = new Set([slow.world]);
+    slow.calls.mockImplementation(async (id, role, messages) => {
+      if (role !== "world-server-npc" && role !== "world-instant-npc")
+        return answer(id, { comparisons: [] });
+      const world = scenes.find(({ npc }) =>
+        String(messages[1]!.content).includes(npc),
+      )!.world;
+      asked.push(world);
+      if (hold.has(world)) {
+        held++;
+        await gate;
+      }
+      return answer(
+        id,
+        role === "world-server-npc"
+          ? { operation: "pass_turn", args: {} }
+          : { text: "枝に止まる" },
+      );
+    });
+    if (third) await schedule(slow, new Date());
+    const ticks = [access.botPlay.tickNpcs()];
+    try {
+      await vi.waitFor(() => expect(held).toBe(1), { timeout: 10000 });
+      // 実行権の期限（5分）を過ぎた扱いにしても、処理中の人物とセッションは選び直さない。
+      await schedule(slow, new Date());
+      await schedule(other, new Date());
+      await access.botPlay.tickNpcs();
+      expect((await other.status(0)).actorId).toBe(other.peer);
+      expect(asked).toEqual([slow.world, other.world]);
+
+      if (third) {
+        // 2枠とも応答待ちなら、3体目は始めない。
+        await other.send(0, { command: "comment", text: "続けて尋ねる" });
+        await other.send(0, { command: "end-turn" });
+        hold.add(other.world);
+        await schedule(other, new Date());
+        ticks.push(access.botPlay.tickNpcs());
+        await vi.waitFor(() => expect(held).toBe(2), { timeout: 10000 });
+        await schedule(third, new Date());
+        await access.botPlay.tickNpcs();
+        expect(asked).not.toContain(third.world);
+      }
+    } finally {
+      release();
+      await Promise.all(ticks);
+    }
+    if (!third) return;
+    await access.botPlay.tickNpcs(third.world);
+    expect((await third.status(0)).actorId).toBe(third.peer);
+  },
+  120000,
+);
 
 test("サーバー担当NPCは手番の回数を使わない操作の後も、実行記録を読んで続けて操作できる", async () => {
   const f = await serverNpcScene();

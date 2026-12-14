@@ -12,8 +12,8 @@
 
 ```mermaid
 flowchart LR
-    loop["ワーカーの1秒ごとの巡回"] --> tick["tickNpcs"]
-    tick --> instantTurn["出現個体の手番"]
+    loop["ワーカーの1秒ごとの巡回（前の巡回の完了を待たない）"] --> tick["tickNpcs"]
+    tick -->|出現個体を処理中でなければ| instantTurn["出現個体の手番"]
     speech["発言で個体の登場を申請"] --> review["申請者の厳格審査の有無を確認"]
     review --> origin{"個体と携行品の由来を作成判定で照合"}
     origin -->|初回の引用漏れ・不一致| repairQuote["形式修復を一度行い、各節を再照合"]
@@ -23,8 +23,8 @@ flowchart LR
     origin -->|審査で差し戻し| absent
     origin -->|抽選に成功| member["同席者に加える"]
     member --> instantTurn
-    tick --> due["実行予定が来た担当NPC"]
-    due --> lanes["セッションごとに分け、同時に2体まで"]
+    tick -->|2枠のどちらかが空いていれば| due["実行予定が来た担当NPC"]
+    due --> lanes["セッションごとに分け、同時に2体まで。処理中のセッションと人物は次の巡回へ回す"]
     lanes --> run["担当NPCの一回の実行"]
     instantTurn --> instantModel["world-instant-npc の行動選択"]
     instantModel --> lower
@@ -99,7 +99,7 @@ flowchart LR
 
 この2種類で共通しているのは、**ワーカーの同じ巡回から起動し、モデルに一手を選ばせること**である。入力の組み立て、選べる操作、確定の手順、行動選択の呼び出し名は別になっている。[巡回](../apps/worker/src/play-loop.ts#L74)・[tickNpcs](../packages/server/src/runtime/bot-play.ts#L2377)・[モデルの振り分け](../packages/server/src/llm/client.ts#L831)
 
-巡回は、実行予定が来た担当NPCを進行中のセッションごとに分ける。同じセッションの担当NPCは順に実行し、セッションの異なる担当NPCは同時に2体まで実行する。セッションにいない担当NPCは1体ずつ別の組として扱う。出現個体の手番は、これまでどおり担当NPCの前に1体ずつ処理する。判断の背景は [ADR-101](adr/ADR-101-parallel-npc-decisions.md) にある。[組分けと同時実行](../packages/server/src/runtime/bot-play.ts#L2425)
+巡回は、実行予定が来た担当NPCを進行中のセッションごとに分ける。同じセッションの担当NPCは順に実行し、セッションの異なる担当NPCは同時に2体まで実行する。セッションにいない担当NPCは1体ずつ別の組として扱う。出現個体の手番と受領判断は1体ずつ処理し、同じ巡回の担当NPCより先に行う。巡回は前の巡回の完了を待たずに毎秒始まり、出現個体の処理と担当NPCの2枠のうち、空いているものだけを使う。このため1件の判断が長引いても、次の巡回が空いた枠で別のセッションの担当NPCを処理する。ほかの巡回が処理中のセッションと人物は飛ばし、次の巡回に任せる。担当NPCの2枠がどちらも長引いているあいだは、ほかの担当NPCは待つ。メンテナンスと反映のときは、始めた巡回がすべて終わるのを待つ。判断の背景は [ADR-101](adr/ADR-101-parallel-npc-decisions.md) にある。[組分けと同時実行](../packages/server/src/runtime/bot-play.ts#L2425)
 
 担当NPCの世界IDと人物IDが `LLM_NPC_ACTOR_ROUTING` の `models` に「世界ID/人物ID」のキーで登録されていれば、その人物の手番・記憶や品の再照会・受領判断を、同設定の `baseUrl` と `apiKey` を使い、キーに対応するモデルへ送る。ワーカーは指定先に一度依頼する。OpenClawを指定した場合、その内部では推論先の利用制限や障害時に、同じ入力を設定済みの代替モデルへ渡す。人物の指定がない場合と出現個体には以下の振り分けを使う。同じ担当・受領申請・指針の版で入力も同じなら、実行権を取り直しても同じ判断を参照する。同じプロセスで進行中の判断は応答を共有し、完了後は台帳の応答を使う。`LLM_NPC_MODEL` があれば `world-server-npc` の呼び出し（担当NPCの判断と出現個体の受領判断）はすべて専用モデルへ送り。出現個体の行動選択（`world-instant-npc`）は専用モデルへ送らず、下位モデルで選ぶ。思考なしの専用モデルは履歴にある自分の行動を写し、同席者の新しい発言に応じなかったためである（[ADR-104](adr/ADR-104-instant-npc-action-model.md)）。専用モデルは、接続先（`LLM_NPC_BASE_URL`）があればそのサーバーへ、なければ切り替え先と同じくモデル名から決まるプロバイダーのAPIへ送る。APIの専用モデルも、接続失敗・HTTPエラー・受信断・60秒の無応答のときは切り替え先へ送る。運用設定に候補がない場合は、専用モデルへの接続失敗、HTTPエラー、受信断、入力長超過の際に、環境変数で指定した切り替え先を1回使う。次の候補がある呼び出しは、送信から60秒のうちに応答を受け取り終えなければ打ち切り、受信断と同じく次の候補へ送る。次の候補がない呼び出しは、この打ち切りの対象にしない。切り替え先のプロバイダーはモデル名から決まり（料金を登録したモデルはその登録、それ以外は `claude-`・`gpt-` などの接頭辞）、そのプロバイダーのAPIキーで直接送る。推論も出力上限に含まれるので、切り替え先の出力上限は4,096トークンとする。担当NPCの判断の推論量は `LLM_NPC_REASONING_EFFORT` で指定でき、専用モデルでも切り替え先でも同じ値を使う。未設定ならモデルの設定に従い、接続先を指定したサーバーには使わない。[推論量の指定](../packages/server/src/llm/client.ts#L1073)[切り替え先の設定](../packages/server/src/llm/client.ts#L1047)専用モデルの失敗は0で精算して保存するので、同じ要求の再送でも切り替え先の結果を返す。担当NPCの判断は、順番待ちでも切り替える。同時に処理する担当NPCの数には上限があるので、実行予定から実行までの秒数が `LLM_NPC_MAX_WAIT_SECONDS` を超えた人物の判断は、専用モデルを待たずに切り替え先へ送る。未設定なら待つ。一度も動いていない人物と出現個体の手番は、待ちに数えない。[順番待ちの計測](../packages/server/src/runtime/bot-play.ts#L2453)・[順番待ちでの切り替え](../packages/server/src/llm/client.ts#L834)NPCの再依頼判定（`world-npc-recheck-request`）と発言の比較（`world-npc-history`）も別の呼び出し名で、専用モデルを使わない。[切り替え](../packages/server/src/llm/client.ts#L898)・[専用モデルの設定](../packages/server/src/llm/client.ts#L1021)・[失敗の判定](../packages/server/src/llm/client.ts#L1408)
 
@@ -205,7 +205,7 @@ flowchart TD
 
 ### ワーカーの待ち時間と実行時間
 
-ワーカーの `npc-worker-scan` は同じ処理巡回で調べたNPC数、セッションごとの待ち列数、調査前の出現個体処理を含む時間を記録する。 `npc-worker-execution` は取得したNPCの実行権ごとに1件記録し、`batchId` と `lane` で2枠の処理順、`responseIds` と `submissions` で台帳・申請と照合する。発言やモデルへの入出力は記録しない。
+ワーカーの `npc-worker-scan` は同じ処理巡回で調べたNPC数、セッションごとの待ち列数、調査にかかった時間を記録する。 `npc-worker-execution` は取得したNPCの実行権ごとに1件記録し、`batchId` と `lane` で2枠の処理順、`responseIds` と `submissions` で台帳・申請と照合する。発言やモデルへの入出力は記録しない。
 
 `waitMs` は取得が成功した時刻と実行予定時刻との差で、モデルの切り替えに使う待ち時間に相当する。実行予定が負の無限大なら `null` とする。 `inBatchMs` は候補の調査終了から実行権の取得開始まで、`claimMs` は取得にかかった時間。 `executionMs` と `phasesMs` は取得後から解放までで、判断資料の準備、発言履歴の比較、行動・受領判断、申請、結果記録、実行権の解放を含む。 `claimMs + executionMs` が取得を試みてから枠を離れるまでの時間になる。
 

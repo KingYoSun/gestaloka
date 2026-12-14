@@ -2789,6 +2789,8 @@ export class BotPlay {
   >();
   // サーバー担当NPCごとの、同じ手番で続いた選択の失敗数。
   #npcFailures = new Map<string, { turn: string; count: number }>();
+  #npcLanes = [1, 2];
+  #npcBusy = new Set<string>();
   private readonly teams = new PlayTeams();
   private readonly companions = new PlayCompanions();
   readonly tools: PlayerTools;
@@ -3626,55 +3628,73 @@ export class BotPlay {
     if (choice?.intent === "recheck")
       return statements.find(({ id }) => id === choice.requestId);
   }
+  // 前の巡回の完了を待たずに呼べる。出現個体は1体ずつ、担当NPCは空いている枠の数だけ処理する（ADR-101）。
   async tickNpcs(world?: string, paused = () => false) {
+    await this.#unlessBusy(["instants"], () =>
+      this.#tickInstants(world, paused),
+    );
+    const lanes = this.#npcLanes.splice(0);
+    try {
+      if (lanes.length) await this.#tickServerNpcs(lanes, world, paused);
+    } finally {
+      this.#npcLanes.push(...lanes);
+    }
+  }
+
+  // 並んで進む巡回の間で、同じセッションや同じ人物の処理を重ねない。処理中なら次の巡回に任せる。
+  async #unlessBusy(keys: string[], run: () => Promise<void>) {
+    if (keys.some((key) => this.#npcBusy.has(key))) return;
+    for (const key of keys) this.#npcBusy.add(key);
+    try {
+      await run();
+    } finally {
+      for (const key of keys) this.#npcBusy.delete(key);
+    }
+  }
+
+  async #tickInstants(world: string | undefined, paused: () => boolean) {
     if (paused() || (await RuntimeControl.isPaused(this.pool))) return;
-    const cycleStarted = performance.now();
-    const active = await this.pool.query<Session>(
-      "SELECT * FROM bot_session WHERE data ? 'nextRegular' AND NOT (data ? 'receiving') AND NOT (data ? 'parked') AND ($1::uuid IS NULL OR world_id=$1)",
-      [world ?? null],
-    );
-    for (const session of active.rows) {
-      if (paused()) return;
-      if (
-        session.data.members.some(
-          (m) => m.actorId === session.data.turn && m.instant,
-        )
-      )
+    for (const receiving of [false, true]) {
+      const { rows } = await this.pool.query<Session>(
+        `SELECT * FROM bot_session WHERE ${
+          receiving
+            ? "data ? 'receiving'"
+            : "data ? 'nextRegular' AND NOT (data ? 'receiving') AND NOT (data ? 'parked')"
+        } AND ($1::uuid IS NULL OR world_id=$1)`,
+        [world ?? null],
+      );
+      for (const session of rows) {
+        if (paused()) return;
+        const actor = receiving ? turnOwner(session.data) : session.data.turn;
+        if (!session.data.members.some((m) => m.actorId === actor && m.instant))
+          continue;
         try {
-          await this.#instantTurn(session);
+          await this.#unlessBusy([session.id], () =>
+            receiving
+              ? this.#instantReceipt(session, actor!)
+              : this.#instantTurn(session),
+          );
         } catch (error) {
           if (error instanceof RuntimeStopped && error.code === "MAINTENANCE")
             return;
           console.error(
-            "出現個体の手番処理に失敗",
+            receiving ? "出現個体の受領判断に失敗" : "出現個体の手番処理に失敗",
             session.world_id,
             session.id,
             error,
           );
         }
+      }
     }
-    const receiving = await this.pool.query<Session>(
-      "SELECT * FROM bot_session WHERE data ? 'receiving' AND ($1::uuid IS NULL OR world_id=$1)",
-      [world ?? null],
-    );
-    for (const session of receiving.rows) {
-      if (paused()) return;
-      const owner = turnOwner(session.data);
-      if (session.data.members.some((m) => m.actorId === owner && m.instant))
-        try {
-          await this.#instantReceipt(session, owner!);
-        } catch (error) {
-          if (error instanceof RuntimeStopped && error.code === "MAINTENANCE")
-            return;
-          console.error(
-            "出現個体の受領判断に失敗",
-            session.world_id,
-            session.id,
-            error,
-          );
-        }
-    }
-    // 同じセッションのNPCは順に、セッションの異なるNPCは同時に2体まで処理する。
+  }
+
+  // 同じセッションのNPCは順に、セッションの異なるNPCは同時に2体まで処理する。
+  async #tickServerNpcs(
+    lanes: number[],
+    world: string | undefined,
+    paused: () => boolean,
+  ) {
+    if (paused() || (await RuntimeControl.isPaused(this.pool))) return;
     const scanStarted = performance.now();
     const dues = await this.npcWork.due(world);
     const scenes = dues.length
@@ -3703,87 +3723,94 @@ export class BotPlay {
         batchId,
         dueCount: dues.length,
         queues: sessions.size,
-        beforeScanMs: Math.round(scanStarted - cycleStarted),
         scanMs: Math.round(scannedAt - scanStarted),
       }),
     );
-    const waiting = [...sessions.values()];
+    const waiting = [...sessions];
     let stopped = false;
-    const lane = async (laneNumber: number) => {
-      for (let queue; (queue = waiting.shift());)
-        for (const due of queue) {
-          if (stopped || paused()) return;
-          const claimStarted = performance.now();
-          const claim = await this.npcWork.claim(due);
-          if (!claim) continue;
-          let retry = false;
-          // 一度も動いていない人物の実行予定は無限の過去なので、待ちに数えない。
-          const startedAt = this.now();
-          const scheduledMs = +due.due;
-          const waitMs = Number.isFinite(scheduledMs)
-            ? +startedAt - scheduledMs
-            : null;
-          const waited = (waitMs ?? 0) / 1000;
-          const claimMs = Math.round(performance.now() - claimStarted);
-          const timing = new NpcWorkerTiming(claim.work_claim);
-          let outcome = "returned";
+    const run = async (laneNumber: number, queue: typeof dues) => {
+      for (const due of queue) {
+        if (stopped || paused()) return;
+        const claimStarted = performance.now();
+        const claim = await this.npcWork.claim(due);
+        if (!claim) continue;
+        let retry = false;
+        // 一度も動いていない人物の実行予定は無限の過去なので、待ちに数えない。
+        const startedAt = this.now();
+        const scheduledMs = +due.due;
+        const waitMs = Number.isFinite(scheduledMs)
+          ? +startedAt - scheduledMs
+          : null;
+        const waited = (waitMs ?? 0) / 1000;
+        const claimMs = Math.round(performance.now() - claimStarted);
+        const timing = new NpcWorkerTiming(claim.work_claim);
+        let outcome = "returned";
+        try {
+          await npcWorkerTiming.run(timing, () =>
+            npcWait.run(waited, () => this.#runNpc(claim, paused)),
+          );
+        } catch (error) {
+          retry = true;
+          outcome = "error";
+          if (error instanceof RuntimeStopped && error.code === "MAINTENANCE") {
+            stopped = true;
+            outcome = "paused";
+            return;
+          }
+          console.error(
+            "サーバー担当NPCの手番処理に失敗",
+            due.world_id,
+            due.actor_id,
+            error,
+          );
+        } finally {
+          timing.mark("releaseClaim");
           try {
-            await npcWorkerTiming.run(timing, () =>
-              npcWait.run(waited, () => this.#runNpc(claim, paused)),
-            );
-          } catch (error) {
-            retry = true;
-            outcome = "error";
-            if (
-              error instanceof RuntimeStopped &&
-              error.code === "MAINTENANCE"
-            ) {
-              stopped = true;
-              outcome = "paused";
-              return;
-            }
-            console.error(
-              "サーバー担当NPCの手番処理に失敗",
-              due.world_id,
-              due.actor_id,
-              error,
-            );
+            await this.npcWork
+              .release(claim, retry || paused())
+              .catch((error: unknown) => {
+                outcome = "releaseError";
+                throw error;
+              });
           } finally {
-            timing.mark("releaseClaim");
-            try {
-              await this.npcWork
-                .release(claim, retry || paused())
-                .catch((error: unknown) => {
-                  outcome = "releaseError";
-                  throw error;
-                });
-            } finally {
-              const result = timing.finish();
-              console.info(
-                JSON.stringify({
-                  event: "npc-worker-execution",
-                  batchId,
-                  lane: laneNumber,
-                  worldId: claim.world_id,
-                  actorId: claim.actor_id,
-                  claimId: claim.work_claim,
-                  scheduledAt:
-                    waitMs === null
-                      ? null
-                      : new Date(scheduledMs).toISOString(),
-                  startedAt: startedAt.toISOString(),
-                  waitMs,
-                  inBatchMs: Math.round(claimStarted - scannedAt),
-                  claimMs,
-                  outcome,
-                  ...result,
-                }),
-              );
-            }
+            const result = timing.finish();
+            console.info(
+              JSON.stringify({
+                event: "npc-worker-execution",
+                batchId,
+                lane: laneNumber,
+                worldId: claim.world_id,
+                actorId: claim.actor_id,
+                claimId: claim.work_claim,
+                scheduledAt:
+                  waitMs === null ? null : new Date(scheduledMs).toISOString(),
+                startedAt: startedAt.toISOString(),
+                waitMs,
+                inBatchMs: Math.round(claimStarted - scannedAt),
+                claimMs,
+                outcome,
+                ...result,
+              }),
+            );
           }
         }
+      }
     };
-    await Promise.all([lane(1), lane(2)]);
+    await Promise.all(
+      lanes.splice(0).map(async (lane) => {
+        try {
+          for (let next; (next = waiting.shift());) {
+            const [session, queue] = next;
+            await this.#unlessBusy(
+              [session, ...queue.map((due) => due.actor_id)],
+              () => run(lane, queue),
+            );
+          }
+        } finally {
+          this.#npcLanes.push(lane);
+        }
+      }),
+    );
   }
 
   async #submitNpc(
