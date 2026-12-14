@@ -405,6 +405,7 @@ test("中身の無い物だけを観察で1度だけ書き足し、以後はだ�
     randomUUID(),
   ) as [string, string, string, string, string];
   const context = f.store.context(f.graph);
+  const origin = "帳面×1をゲスタ×4でお譲りします。";
   await f.store.commit(await f.store.claim(f.graph, commitId), context, {
     commitId,
     at: 0,
@@ -417,14 +418,15 @@ test("中身の無い物だけを観察で1度だけ書き足し、以後はだ�
       ],
       edges: [
         ...[
-          [holder, book],
+          [holder, book, origin],
           [f.place, box],
           [holder, letter],
-        ].map(([source, target]) => ({
+        ].map(([source, target, text]) => ({
           id: randomUUID(),
           kind: "has" as const,
           source: source!,
           target: target!,
+          ...(text && { text }),
           period: { from: 0 },
         })),
         {
@@ -441,7 +443,8 @@ test("中身の無い物だけを観察で1度だけ書き足し、以後はだ�
     },
   });
   const page = "荷運びの依頼。北の山道まで、報酬40ゲスタ。";
-  const inputs: { targetContents?: string | null }[] = [];
+  const inputs: { targetContents?: string | null; targetOrigin?: string }[] =
+    [];
   // GMはどの観察でも、対象・別の物・場所へ中身を書こうとする。
   f.calls.mockImplementation(async (id, _role, messages) => {
     const input = JSON.parse(String(messages[1]!.content));
@@ -473,14 +476,20 @@ test("中身の無い物だけを観察で1度だけ書き足し、以後はだ�
   await observe(0, f.place);
   expect(inputs[0]!.targetContents).toBeUndefined();
   expect(await contents(box)).toEqual([]);
-  // 人が手にした物でも、中身が無ければ観察で1度だけ書く。
+  // 人が手にした物でも、中身が無ければ観察で1度だけ書く。売買の文などの成立時の記録は、中身と分けて渡す。
   await observe(0, book);
-  expect(inputs[1]!.targetContents).toBeNull();
+  expect(inputs[1]).toMatchObject({
+    targetContents: null,
+    targetOrigin: origin,
+  });
   expect(await contents(book)).toEqual([page]);
   expect(await contents(box)).toEqual([]);
   // 中身が定まった物は、持ち主の観察にもその中身を渡し、書き足さない。
   await observe(1, book);
-  expect(inputs[2]!.targetContents).toBe(page);
+  expect(inputs[2]).toMatchObject({
+    targetContents: page,
+    targetOrigin: origin,
+  });
   expect(await contents(book)).toEqual([page]);
   // 観察者に読めない中身がある物にも書き足さず、その内容はGMへ渡さない。
   await observe(0, letter);
