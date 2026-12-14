@@ -5204,6 +5204,7 @@ export class BotPlay {
             commandSchema: compactCommandSchema(
               promptSchema(commands, [
                 "requestId",
+                "references",
                 "expectedSp",
                 "dependencies",
                 "when",
