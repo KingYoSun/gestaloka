@@ -1472,6 +1472,51 @@ export const FriendResult = z.object({
     "sent",
   ]),
 });
+// 本人だけが読む予定。時刻の前に本人の通知へ一度だけ届ける（ADR-199）。
+const appointmentAt = z.iso.datetime({
+  error: "日時は2026-01-31T21:00+09:00のように、ZかUTCとの差を付けて指定する",
+});
+const appointmentText = z.string().trim().min(1).max(200);
+export const AppointmentCommand = z.discriminatedUnion("action", [
+  z
+    .object({
+      ...request,
+      action: z.literal("add"),
+      at: appointmentAt,
+      text: appointmentText,
+    })
+    .strict(),
+  z
+    .object({
+      ...request,
+      action: z.literal("change"),
+      appointmentId: id,
+      at: appointmentAt.optional(),
+      text: appointmentText.optional(),
+    })
+    .strict()
+    .refine((input) => input.at !== undefined || input.text !== undefined, {
+      error: "変更する日時か用件を指定する",
+    }),
+  z
+    .object({ ...request, action: z.literal("cancel"), appointmentId: id })
+    .strict(),
+]);
+const appointment = {
+  appointmentId: id,
+  at: z.iso.datetime(),
+  text: z.string(),
+  notifyAt: z.iso.datetime().describe("本人の notices へ知らせる時刻"),
+  notified: z.boolean().describe("この日時の知らせを届けたか"),
+};
+export const AppointmentResult = z.object({
+  ...appointment,
+  state: z.enum(["scheduled", "cancelled"]),
+  message: z.string(),
+});
+export const Appointments = z.object({
+  appointments: z.array(z.object(appointment)),
+});
 export const ViewersInput = z
   .object({
     ...request,

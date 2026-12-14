@@ -18,6 +18,7 @@ import {
 import {
   type ConditionExpression,
   type FriendCommand,
+  AppointmentCommand,
   type Operation,
   BlueprintDraft,
   DeferredApplication,
@@ -7950,6 +7951,191 @@ test("CLIでフレンド提案を受領すると遠くの人物と滞在先を�
     expect(
       await run(2, "friend", "accept", "--offer", offer.received),
     ).toMatchObject({ code: "FRIEND_NOT_AVAILABLE" });
+  } finally {
+    await cli.close();
+    await app.close();
+  }
+}, 120000);
+
+test("登録した予定は時刻の近い順に読め、30分前に本人の通知へ一度だけ届く", async () => {
+  const f = await fixture(2);
+  const minute = 60_000,
+    day = 24 * 60 * minute;
+  const post = (i: number, input: Record<string, unknown>) =>
+    access.appointment(
+      f.people[i]!.id,
+      f.world,
+      AppointmentCommand.parse({ requestId: randomUUID(), ...input }),
+      f.actors[i],
+    );
+  const list = async (i: number) =>
+    (await access.appointments(f.people[i]!.id, f.world, f.actors[i]))
+      .appointments;
+  const notices = async (i: number) =>
+    (await access.notices(f.people[i]!.id, f.world, f.actors[i])).notices;
+  const sweep = (at: number) =>
+    new BotPlay(runtime, () => new Date(at)).expire(f.world);
+  // 日本時間の明日の23:50と、日付をまたいだ翌0:40。0:40には予定が2件ある。
+  const date = (ms: number) =>
+    new Date(ms + 9 * 60 * minute).toISOString().slice(0, 10);
+  const before = Date.parse(`${date(Date.now() + day)}T23:50:00+09:00`),
+    after = before + 50 * minute;
+  const add = (at: number, text: string) => ({
+    action: "add",
+    requestId: randomUUID(),
+    at: new Date(at).toISOString(),
+    text,
+  });
+  const last = add(after, "門で待ち合わせ");
+  const [gate, replayed] = await Promise.all([post(0, last), post(0, last)]);
+  expect(replayed).toEqual(gate);
+  expect(gate).toMatchObject({
+    state: "scheduled",
+    notifyAt: new Date(after - 30 * minute).toISOString(),
+    notified: false,
+  });
+  await post(0, add(after, "門で荷を受け取る"));
+  const moved = await post(0, add(before, "変更前の用件"));
+  const cancelled = await post(0, add(before, "取り消す用件"));
+  await post(0, add(before, "川岸で会う"));
+  expect((await list(0)).map((item) => item.at)).toEqual(
+    [before, before, before, after, after].map((at) =>
+      new Date(at).toISOString(),
+    ),
+  );
+  // 過去の日時と、ZもUTCとの差もない日時は受け付けない。
+  await expect(post(0, add(Date.now() - minute, "過去"))).rejects.toMatchObject(
+    { code: "APPOINTMENT_PAST" },
+  );
+  await expect(
+    post(0, {
+      action: "change",
+      appointmentId: moved.appointmentId,
+      at: new Date(Date.now() - minute).toISOString(),
+    }),
+  ).rejects.toMatchObject({ code: "APPOINTMENT_PAST" });
+  for (const at of ["2099-01-31T21:00:00", "2099-02-30T21:00:00Z"])
+    expect(() =>
+      AppointmentCommand.parse({ ...add(after, "用件"), at }),
+    ).toThrow();
+  // 別の人物は読めず、変更も取消もできない。
+  expect(await list(1)).toEqual([]);
+  for (const input of [
+    { action: "change", text: "書き換え" },
+    { action: "cancel" },
+  ])
+    await expect(
+      post(1, { ...input, appointmentId: gate.appointmentId }),
+    ).rejects.toMatchObject({ code: "APPOINTMENT_NOT_FOUND" });
+  await post(0, {
+    action: "change",
+    appointmentId: moved.appointmentId,
+    at: new Date(after + day).toISOString(),
+    text: "変更後の用件",
+  });
+  expect(
+    await post(0, { action: "cancel", appointmentId: cancelled.appointmentId }),
+  ).toMatchObject({ state: "cancelled" });
+  // プレイを終えていても、30分前を過ぎた予定だけが届き、待受を起こす。
+  await f.send(0, { command: "finish" });
+  await notices(0);
+  const waiting = () =>
+    access.waiting(f.people[0]!.id, f.world, f.actors[0], "view", true);
+  await sweep(before - 30 * minute - 1000);
+  expect((await waiting()).noticeKey).toBeNull();
+  await Promise.all([sweep(before - 30 * minute), sweep(before - 30 * minute)]);
+  const key = (await waiting()).noticeKey;
+  const unread = async () =>
+    (await notices(0)).filter((n) => n.unread).map((n) => [n.id, n.text]);
+  expect(await unread()).toEqual([
+    [key, expect.stringMatching(/23:50:00（日本時間）「川岸で会う」/)],
+  ]);
+  // 開始時刻を過ぎた予定は消える。同じ時刻の2件はどちらも届き、やり直しても増えない。
+  await sweep(after);
+  await sweep(after);
+  expect((await unread()).map(([, text]) => text).sort()).toEqual([
+    expect.stringMatching(/0:40:00（日本時間）「門で待ち合わせ」/),
+    expect.stringMatching(/0:40:00（日本時間）「門で荷を受け取る」/),
+  ]);
+  expect(await list(0)).toMatchObject([{ text: "変更後の用件" }]);
+  await sweep(after + day);
+  expect((await unread()).map(([, text]) => text)).toEqual([
+    expect.stringContaining("「変更後の用件」"),
+  ]);
+  expect(await notices(1)).toEqual([]);
+  // 30分を切って登録した予定はすぐに届く。日時を変えると新しい日時で知らせ直す。
+  const soon = await post(0, add(Date.now() + 10 * minute, "すぐの用件"));
+  expect(soon.message).toContain("すぐに");
+  await sweep(Date.now());
+  expect(await unread()).toHaveLength(1);
+  const change = (input: object) =>
+    post(0, { action: "change", appointmentId: soon.appointmentId, ...input });
+  expect(await change({ text: "用件だけ変更" })).toMatchObject({
+    notified: true,
+  });
+  await sweep(Date.now());
+  expect(await unread()).toEqual([]);
+  await change({ at: new Date(Date.now() + 20 * minute).toISOString() });
+  await sweep(Date.now());
+  expect((await unread()).map(([, text]) => text)).toEqual([
+    expect.stringContaining("「用件だけ変更」"),
+  ]);
+  // これからの予定は20件まで。
+  for (let i = 1; i < 20; i++) await post(0, add(after + day, `用件${i}`));
+  await expect(post(0, add(after + day, "21件目"))).rejects.toMatchObject({
+    code: "APPOINTMENT_LIMIT",
+  });
+  expect(f.calls).not.toHaveBeenCalled();
+});
+
+test("CLIで予定を登録・確認・変更・取消できる", async () => {
+  const f = await fixture(1);
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const cli = await playerCli(app);
+  const run = (...args: string[]) =>
+    cli.run(join(cli.directory, "player.json"), ...args);
+  try {
+    const entry = await run(
+      "connect",
+      "--server",
+      cli.base,
+      "--world",
+      f.world,
+    );
+    await cli.approve(
+      f.people[0]!.cookie,
+      entry.userCode,
+      `actor:${f.actors[0]}`,
+    );
+    const add = (at: string) =>
+      run("appointment", "add", "--at", at, "--text", "川岸で会う");
+    const { result } = await add("2099-01-31T21:00+09:00");
+    expect(Date.parse(result.at)).toBe(Date.parse("2099-01-31T12:00:00Z"));
+    expect(Date.parse(result.notifyAt)).toBe(
+      Date.parse("2099-01-31T11:30:00Z"),
+    );
+    const id = result.appointmentId as string;
+    expect(
+      await run("appointment", "change", "--id", id, "--text", "門で会う"),
+    ).toMatchObject({ result: { text: "門で会う", at: result.at } });
+    expect(await run("appointment", "list")).toMatchObject({
+      state: "appointments",
+      appointments: [{ appointmentId: id, text: "門で会う" }],
+    });
+    expect(JSON.stringify(await add("2099-01-31T21:00"))).toContain(
+      "ZかUTCとの差を付けて",
+    );
+    expect(await run("appointment", "cancel", "--id", id)).toMatchObject({
+      result: { state: "cancelled" },
+    });
+    expect(await run("appointment", "list")).toMatchObject({
+      appointments: [],
+    });
   } finally {
     await cli.close();
     await app.close();

@@ -29,6 +29,8 @@ import {
   PlayerReportInput,
   PlayerNotices,
   FriendCommand,
+  AppointmentCommand,
+  Appointments,
   InventoryContents,
   InventoryContentsQuery,
   InventoryBundleCommand,
@@ -671,6 +673,7 @@ async function run() {
     "vehicle",
     "stories",
     "friend",
+    "appointment",
   ].includes(command);
   if (positionals.length > (grouped ? 2 : 1))
     throw new Error("コマンドは1つ指定してください（helpを参照）");
@@ -731,6 +734,7 @@ async function run() {
     "vehicle-after",
     "passenger-after",
     "fee",
+    "id",
   ] as const)
     if (values[key]) values[key] = references.expand(values[key]!);
   for (const key of ["participants", "to", "allow", "ban", "order"] as const)
@@ -1207,6 +1211,23 @@ async function run() {
       true,
       id,
     );
+  }
+  if (command === "appointment") {
+    const path = `/api/worlds/${profile.worldId}/appointments`;
+    if (positionals[1] === "list")
+      return {
+        state: "appointments",
+        ...Appointments.parse(await http(profile, path)),
+      };
+    const id = randomUUID();
+    const input = AppointmentCommand.parse({
+      requestId: id,
+      action: positionals[1],
+      ...(values.id && { appointmentId: values.id }),
+      ...(values.at !== undefined && { at: utcTime(values.at) }),
+      ...(values.text !== undefined && { text: values.text }),
+    });
+    return submit(profile, path, input, true, id);
   }
   if (command === "notices")
     return {
