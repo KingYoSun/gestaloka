@@ -1482,6 +1482,7 @@ export class Operations {
               "対象の世界と、特商法表記の無料枠・プランの設定を確認してください",
             );
           const missing = this.billing.missing({
+            configuration,
             disclosed,
             world_ids: worlds,
           });

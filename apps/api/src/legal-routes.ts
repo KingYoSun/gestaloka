@@ -86,6 +86,7 @@ export function legalRoutes(
       const onRequest = `ご請求があれば遅滞なくメールで開示します。請求先 ${email}`;
       const special: Record<string, string | undefined> = {
         email,
+        checkoutTerms: "",
         address: disclosure.address === null ? onRequest : undefined,
         phone: disclosure.phone === null ? onRequest : undefined,
         plans: [

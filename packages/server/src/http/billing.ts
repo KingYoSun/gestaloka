@@ -7,10 +7,12 @@ import { AccessError } from "./access-error.js";
 
 type Db = Pick<pg.Pool, "query">;
 type Plan = z.infer<typeof CommercePlan>;
+type Disclosure = z.infer<typeof CommerceDisclosure>;
 type Setting = {
+  version: number;
   accepting: boolean;
   world_ids: string[];
-  configuration: z.infer<typeof CommerceDisclosure> | null;
+  configuration: Disclosure | null;
   disclosed: boolean;
 };
 export type BillingMember = {
@@ -37,7 +39,10 @@ export const setupBilling = (pool: pg.Pool) =>
       INSERT INTO billing_setting(singleton) VALUES(true) ON CONFLICT DO NOTHING;
       CREATE TABLE IF NOT EXISTS billing_member (
       user_id uuid PRIMARY KEY,customer_id text UNIQUE,status text,
-      daily_sp integer,paid_until timestamptz,ends_at timestamptz);`,
+      daily_sp integer,paid_until timestamptz,ends_at timestamptz);
+      CREATE TABLE IF NOT EXISTS billing_confirmation (
+      user_id uuid NOT NULL REFERENCES billing_member(user_id) ON DELETE CASCADE,
+      version integer NOT NULL, action text NOT NULL, confirmed_at timestamptz NOT NULL DEFAULT now());`,
   );
 
 /** 契約が終わっていて、新しく申し込める状態。 */
@@ -46,6 +51,20 @@ export const contractEnded = (status: string | null) =>
 
 const planKey = (plan: Plan) =>
   `gestaloka_${plan.monthlyPriceYen}yen_${plan.paidDailySp}sp`;
+export const firstDay = "加入当日は、その日に使ったSPを上限から差し引きます。";
+const checkoutMessage = (config: Disclosure, plan: Plan) => {
+  const terms = config.checkoutTerms ?? config;
+  return [
+    `${config.serviceName} 1日${plan.paidDailySp} SP。初回・更新時ともに月額${plan.monthlyPriceYen.toLocaleString("ja-JP")}円（税込）。解約するまで1か月ごとに自動で更新します。`,
+    `支払い: ${terms.paymentMethods} ${terms.paymentTiming}`,
+    `利用開始: ${terms.serviceStart} ${firstDay}`,
+    `解約: ${terms.cancellation}`,
+    `返金: ${terms.refunds}`,
+    ...(config.offerPeriod
+      ? [`募集期限・販売数量: ${config.offerPeriod}`]
+      : []),
+  ].join("\n");
+};
 const matchesPlan = (price: Stripe.Price, plan: Plan) =>
   price.currency === "jpy" &&
   price.unit_amount === plan.monthlyPriceYen &&
@@ -81,19 +100,30 @@ export class Billing {
   async setting(db: Db = this.pool) {
     const row = (
       await db.query<Setting>(
-        "SELECT b.accepting,b.world_ids,d.configuration,d.disclosed FROM billing_setting b,commerce_disclosure d",
+        "SELECT b.accepting,b.world_ids,d.configuration,d.disclosed,d.version FROM billing_setting b,commerce_disclosure d",
       )
     ).rows[0]!;
     const missing = this.missing(row);
     return { ...row, missing, open: row.accepting && !missing.length };
   }
-  missing(setting: Pick<Setting, "disclosed" | "world_ids">) {
+  missing({
+    disclosed,
+    world_ids,
+    configuration,
+  }: Pick<Setting, "disclosed" | "world_ids" | "configuration">) {
     return [
       ...(this.#stripe
         ? []
         : ["Stripeの鍵（STRIPE_SECRET_KEYとSTRIPE_WEBHOOK_SECRET）"]),
-      ...(setting.disclosed ? [] : ["特商法表記の公開"]),
-      ...(setting.world_ids.length ? [] : ["課金の対象にする世界"]),
+      ...(configuration?.plans.some(
+        (plan) => checkoutMessage(configuration, plan).length > 1200,
+      )
+        ? [
+            "Stripeの申込画面の説明が1,200文字を超えます。特商法表記で決済用の短文を設定し、サービス名・募集期限を含めて短くしてください",
+          ]
+        : []),
+      ...(disclosed ? [] : ["特商法表記の公開"]),
+      ...(world_ids.length ? [] : ["課金の対象にする世界"]),
     ];
   }
   async member(userId: string, db: Db = this.pool) {
@@ -139,7 +169,7 @@ export class Billing {
             metadata: { dailySp: plan.paidDailySp },
             product_data: { name: `${serviceName} 1日${plan.paidDailySp} SP` },
           }));
-        if (!matchesPlan(price, plan))
+        if (!matchesPlan(price, plan) || price.tax_behavior !== "inclusive")
           throw new AccessError(
             503,
             "BILLING_PRICE_MISMATCH",
@@ -166,9 +196,37 @@ export class Billing {
         "有料プランの対象の世界に参加してから申し込んでください",
       );
   }
-  async checkout(userId: string, key: string, page: string) {
+  async paidSession(
+    userId: string,
+    key: string,
+    page: string,
+    version: number,
+  ) {
+    const setting = await this.setting();
+    const { configuration } = setting;
+    if (!setting.disclosed || !configuration || setting.version !== version)
+      throw new AccessError(
+        409,
+        "SETTINGS_CHANGED",
+        "販売条件が変わりました。もう一度確認してください",
+      );
+    const url =
+      key === "change"
+        ? await this.portal(userId, page, configuration)
+        : await this.#checkout(userId, key, page, setting);
+    await this.pool.query(
+      "INSERT INTO billing_confirmation(user_id,version,action) VALUES($1,$2,$3)",
+      [userId, version, key],
+    );
+    return url;
+  }
+  async #checkout(
+    userId: string,
+    key: string,
+    page: string,
+    { open, configuration, world_ids }: Setting & { open: boolean },
+  ) {
     const stripe = this.#client();
-    const { open, configuration, world_ids } = await this.setting();
     const index = configuration?.plans.findIndex((p) => planKey(p) === key);
     if (!open || !configuration || index === undefined || index < 0)
       throw new AccessError(
@@ -226,11 +284,10 @@ export class Billing {
           expires_at: Math.floor(Date.now() / 1000) + 31 * 60,
           custom_text: {
             submit: {
-              message:
-                `1か月ごとに自動で更新します。解約: ${configuration.cancellation} 返金: ${configuration.refunds}`.slice(
-                  0,
-                  1200,
-                ),
+              message: checkoutMessage(
+                configuration,
+                configuration.plans[index]!,
+              ),
             },
           },
         })
@@ -238,14 +295,14 @@ export class Billing {
     });
   }
   /** 上位のプランへは差額を請求して即時に、下位へは次の更新から切り替える。解約は期間末に効く。 */
-  async portal(userId: string, page: string) {
+  async portal(userId: string, page: string, change?: Disclosure) {
     const stripe = this.#client();
-    const { configuration } = await this.setting();
-    const customer = (await this.member(userId))?.customer_id;
-    if (!customer || !configuration)
+    const member = await this.member(userId);
+    const customer = member?.customer_id;
+    if (!customer || contractEnded(member.status))
       throw new AccessError(404, "NOT_FOUND", "契約がありません");
-    const prices = await this.#prices(configuration);
-    const plans = prices.map((p) => p.id).join(",");
+    const prices = change ? await this.#prices(change) : [];
+    const plans = change ? prices.map((p) => p.id).join(",") : "manage";
     const { data } = await stripe.billingPortal.configurations.list({
       active: true,
       limit: 100,
@@ -258,18 +315,20 @@ export class Billing {
           invoice_history: { enabled: true },
           payment_method_update: { enabled: true },
           subscription_cancel: { enabled: true, mode: "at_period_end" },
-          subscription_update: {
-            enabled: true,
-            default_allowed_updates: ["price"],
-            proration_behavior: "always_invoice",
-            schedule_at_period_end: {
-              conditions: [{ type: "decreasing_item_amount" }],
-            },
-            products: prices.map((p) => ({
-              product: p.product as string,
-              prices: [p.id],
-            })),
-          },
+          subscription_update: !change
+            ? { enabled: false }
+            : {
+                enabled: true,
+                default_allowed_updates: ["price"],
+                proration_behavior: "always_invoice",
+                schedule_at_period_end: {
+                  conditions: [{ type: "decreasing_item_amount" }],
+                },
+                products: prices.map((p) => ({
+                  product: p.product as string,
+                  prices: [p.id],
+                })),
+              },
         },
       }));
     return (
