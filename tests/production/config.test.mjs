@@ -266,6 +266,33 @@ test("本番の公開URLを保ってCaddyの待受と証明書の発行元を選
     await rm(root, { recursive: true, force: true });
   }
 });
+test("取得の失敗時刻だけを監視に残し、次の取得開始では消さない", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "gestaloka-backup-status-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "jobs"));
+  const engine = new BackupEngine(root);
+  const failed = {
+    operation: "backups.create",
+    state: "failed",
+    reason: "PRIVATE",
+  };
+  await engine.finishJob("first.json", failed);
+  await engine.save("jobs/next.json", {
+    operation: "backups.create",
+    state: "running",
+  });
+  await engine.finishJob("other.json", {
+    operation: "backups.restore",
+    state: "failed",
+  });
+  assert.equal(
+    await engine.load("last-backup-failure.json"),
+    (await engine.load("jobs/first.json")).finishedAt,
+  );
+  assert.ok(
+    Number.isFinite(Date.parse(await engine.load("last-backup-failure.json"))),
+  );
+});
 test("独立した制御台帳は秘密値を暗号化し、アプリ側の受付確定まで開始しない", async () => {
   const root = await mkdtemp(join(tmpdir(), "gestaloka-backup-"));
   try {

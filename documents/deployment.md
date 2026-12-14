@@ -44,15 +44,29 @@ CADDY_TLS_MODE=internal
 
 ## 公開APIの外形監視
 
-Cloudflare Workers の `gestaloka-api-monitor` は毎分 `https://api.gestaloka.com/api/health` を確認する。配備するには対象の Cloudflare アカウントにログインし、リポジトリのルートで次を実行する。
+Cloudflare Workers の `gestaloka-api-monitor` は毎分 `https://api.gestaloka.com/api/health` を確認する。リポジトリの設定は記録だけを行う。メール通知を使う配置では、再配備時も必ず通知用の設定ファイルを指定する。
 
 ```sh
-npx wrangler@4.168.0 deploy --config infra/production/api-monitor/wrangler.jsonc
+npx wrangler@4.168.0 deploy --config <設定ファイル>
 ```
 
 障害を調べるときは、Worker の Logs で `event` が `api_probe` の記録を開く。`at` は確認を始めた UTC 時刻で、`status` は HTTP ステータス、`cfRay` は取得できた `cf-ray` を示す。HTTP 応答が得られない場合は `status` と `cfRay` が `null` になり、`failure` に理由が入る。
 
 `ok: false` が続いた区間の最初の失敗と、その後の最初の `ok: true` を探す。直前の成功から最初の失敗までに Tunnel が切断し、最後の失敗から次の成功までに再接続したかを、`cloudflared` のログと UTC で照合する。この方法で分かる時刻の精度は観測間隔に限られる。
+
+### 主機の外からメールで異常と回復を知らせる
+
+1. 監視専用のD1に `CREATE TABLE IF NOT EXISTS monitor(name TEXT PRIMARY KEY,data TEXT NOT NULL)` を実行する。Cloudflare Email Sendingで送信ドメインを設定し、受信先の確認を済ませる。
+2. [記録用設定](../infra/production/api-monitor/wrangler.jsonc)をGit管理外に複製し、`main` をWorkerのソースに合わせる。`workers_dev` を有効にし、D1を `DB`、`send_email` を `EMAIL` としてバインドする。`vars` に `MAIL_FROM` と `MAIL_TO` を追加し、送受信をそれぞれのアドレスだけに制限する。秘密値 `REPORT_TOKEN` はWorkerのシークレットに設定する。
+3. 制御サービスと [monitor.mjs](../infra/production/monitor/monitor.mjs) を更新する。監視スクリプトの隣の `keys/heartbeat.json` に `url`（WorkerのHTTPS URL）と `token`（同じ秘密値）を保存し、実行者だけが読めるようにする。毎分の `critical` が送るのは最後の保管検証成功と取得失敗の時刻だけ。D1の `host` 行の受信時刻が更新されることを確認する。
+
+| 件名の識別子 | 異常を通知する条件                                             | 回復を通知する条件             |
+| ------------ | -------------------------------------------------------------- | ------------------------------ |
+| `api`        | 公開APIの確認が3回連続で失敗                                   | 正常な応答を確認               |
+| `host`       | 主機の監視報告が5分以上途絶                                    | 報告を再び受信                 |
+| `backup`     | 取得失敗、成功時刻が不明、または保管検証成功から14時間以上経過 | 新しい報告で保管検証成功を確認 |
+
+同じ異常が続く間は重複送信しない。メール送信に失敗した場合は状態を確定せず、同じ状態が続けば次回に再試行する。取得開始だけではバックアップの回復としない。Cloudflare側で監視Worker自体やメール送信基盤が停止した場合は、この経路からは通知できない。
 
 ## サービスを稼働させたままデプロイする
 

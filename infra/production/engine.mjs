@@ -120,7 +120,7 @@ export class BackupEngine {
       if (recoverInterrupted && job.state === "running") {
         job.state = "failed";
         job.error = "CONTROLLER_INTERRUPTED";
-        await this.save(`jobs/${name}`, job);
+        await this.finishJob(name, job);
       }
       if (
         job.operation === "backups.configure" &&
@@ -157,6 +157,14 @@ export class BackupEngine {
       temporary = `${file}.${randomUUID()}.tmp`;
     await writeFile(temporary, JSON.stringify(value), { mode: 0o600 });
     await rename(temporary, file);
+  }
+  async finishJob(file, job) {
+    job.finishedAt = new Date().toISOString();
+    if (job.operation === "backups.configure") delete job.cipher;
+    await this.save(`jobs/${file}`, job);
+    // 監視が全ジョブを読み直さず、再試行中も直近の取得失敗を判定できるようにする。
+    if (job.operation === "backups.create" && job.state === "failed")
+      await this.save("last-backup-failure.json", job.finishedAt);
   }
   async load(name, fallback) {
     try {
@@ -1153,9 +1161,7 @@ export class BackupEngine {
             );
             current.phase = "復旧手順を確認してください";
           }
-          current.finishedAt = new Date().toISOString();
-          if (current.operation === "backups.configure") delete current.cipher;
-          await this.save(`jobs/${file}`, current);
+          await this.finishJob(file, current);
         } finally {
           await lock?.close();
         }
