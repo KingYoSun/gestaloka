@@ -33080,6 +33080,7 @@ test("掲示板は依頼の型から組ごとに依頼を貼り、行き先で�
     wolf = randomUUID(),
     stack = randomUUID(),
     hall = randomUUID(),
+    stall = randomUUID(),
     crowd = randomUUID();
   const sections = Array.from({ length: 21 }, () => randomUUID());
   const commission = {
@@ -33168,6 +33169,7 @@ test("掲示板は依頼の型から組ごとに依頼を貼り、行き先で�
             unitsPerSlot: "unlimited",
           },
           { id: hall, kind: "existence", text: "集会所" },
+          { id: stall, kind: "existence", text: "露店", commissionLimit: 3 },
           {
             id: crowd,
             kind: "script",
@@ -33192,6 +33194,7 @@ test("掲示板は依頼の型から組ごとに依頼を貼り、行き先で�
           about(pattern, wolf, "commission-spawn"),
           content(f.far, wolf),
           content(hall, crowd),
+          content(stall, crowd),
           ...sections.map((id) => about(crowd, id, "commission-at")),
           {
             id: randomUUID(),
@@ -33229,6 +33232,9 @@ test("掲示板は依頼の型から組ごとに依頼を貼り、行き先で�
   const crowded = await board(1);
   expect(crowded).toHaveLength(20);
   expect(new Set(crowded.map((row) => row.targetId)).size).toBe(20);
+  // 上限を書いた掲示板には、その件数だけ貼られる。
+  await f.move(1, stall);
+  expect(await board(1)).toHaveLength(3);
   await f.move(1, f.place);
   // 依頼が開いている間は、行き先を観察すると確率0の個体も現れる。上限の数がいれば増えない。
   await f.move(0, f.far);
