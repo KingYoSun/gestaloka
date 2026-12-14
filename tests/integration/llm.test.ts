@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createRequire } from "node:module";
-import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { z } from "zod";
 import {
   connectDatabases,
@@ -26,6 +26,9 @@ import {
 import { selectJudgmentMaterials } from "../../packages/server/src/runtime/judgment-materials.js";
 import { groundingPrompt } from "../../packages/server/src/llm/dice-instructions.js";
 
+afterEach(() => {
+  vi.useRealTimers();
+});
 const databases = connectDatabases();
 const budgets: string[] = [];
 const environment = () => {
@@ -1340,9 +1343,11 @@ test("同一世界・人物の担当NPC判断だけを指定された接続先�
   ]);
 });
 
-test.each(["http", "disconnect", "stream", "context"])(
+test.each(["http", "disconnect", "stream", "context", "silence"])(
   "ローカルNPCの%s障害を精算し、同じ判断には一度だけMuse Emberを使う",
   async (failure) => {
+    if (failure === "silence")
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const config = {
       ...environment(),
       LLM_NPC_MODEL: "local-test",
@@ -1352,6 +1357,7 @@ test.each(["http", "disconnect", "stream", "context"])(
       OPENROUTER_API_KEY: "cloud-only",
     };
     let offline = true;
+    const aborted: boolean[] = [];
     const transport = vi.fn<typeof fetch>(async (url, init) => {
       const request = JSON.parse(String(init!.body));
       const key = new Headers(init!.headers).get("authorization");
@@ -1361,6 +1367,13 @@ test.each(["http", "disconnect", "stream", "context"])(
         if (offline) {
           if (failure === "context") return localContextResponse();
           if (failure === "http") return new Response(null, { status: 503 });
+          if (failure === "silence") {
+            const signal = init!.signal!;
+            for (const ms of [59_999, 1]) {
+              vi.advanceTimersByTime(ms);
+              aborted.push(signal.aborted);
+            }
+          }
           if (failure === "stream")
             return new Response(
               new ReadableStream({
@@ -1396,6 +1409,7 @@ test.each(["http", "disconnect", "stream", "context"])(
       client.complete(id, role, [{ role: "user", content: "JSONで答える" }]);
     const id = randomUUID();
     expect((await ask(id)).model).toBe(config.LLM_NPC_FALLBACK_MODEL);
+    expect(aborted).toEqual(failure === "silence" ? [false, true] : []);
     const calls = await databases.postgres.query(
       "SELECT request->'request'->>'model' AS model, charged_nano, response FROM llm_call WHERE budget_id=$1 ORDER BY charged_nano",
       [config.LLM_BUDGET_ID],
@@ -1877,7 +1891,8 @@ test.each([
   },
 );
 
-test("切り替え先がなくても専用モデルの入力長超過を0で精算し、受信断は未確定で残す", async () => {
+test("切り替え先がなければ専用モデルの入力長超過を0で精算し、60秒を過ぎても待ち、受信断は未確定で残す", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const config = {
     ...environment(),
     LLM_NPC_MODEL: "local-test",
@@ -1888,7 +1903,11 @@ test("切り替え先がなくても専用モデルの入力長超過を0で精�
   const transport = vi
     .fn<typeof fetch>()
     .mockImplementationOnce(async () => localContextResponse())
-    .mockRejectedValueOnce(new TypeError("connection reset"));
+    .mockImplementationOnce(async (_url, init) => {
+      vi.advanceTimersByTime(60_000);
+      init!.signal!.throwIfAborted();
+      throw new TypeError("connection reset");
+    });
   const client = new LlmClient(databases.postgres, config, transport);
   await client.ledger.setup();
   const ask = (id: string) =>

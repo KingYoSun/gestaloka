@@ -1666,7 +1666,11 @@ export class LlmClient {
                 ? "responses"
                 : "chat/completions";
           quota.sent();
-          const deadline = responseDeadline(api === "messages");
+          // 次の候補があるモデルの無応答は、60秒で打ち切って候補へ送る。
+          const deadline = responseDeadline(
+            api === "messages",
+            canFailOver ? 60_000 : undefined,
+          );
           let received: unknown;
           let interrupted = false;
           let contextRejection:

@@ -11786,7 +11786,7 @@ export class BotPlay {
       ...(pendingStates.length && { pendingStates }),
     };
   }
-  // 掲示板に結んだ依頼の型から、開いていない型と行き先の組を無作為に選び、20件まで貼る（ADR-193）。
+  // 掲示板に結んだ依頼の型から、開いていない型と行き先の組を無作為に選び、掲示板の上限（省くと20件）まで貼る（ADR-193）。
   // 期日を過ぎた依頼は先に消す。読むのは掲示板の型と行き先、掲示板の開いている依頼だけである。
   async #postCommissions(
     db: Db,
@@ -11858,7 +11858,11 @@ export class BotPlay {
       const free = pairs.filter(
         (pair) => !blocked.has(`${pair.pattern}:${pair.place.id}`),
       );
-      for (let n = open.length; n < commissionLimit && free.length; n++) {
+      const place = await context.node(board);
+      const limit =
+        (place?.kind === "existence" && place.commissionLimit) ||
+        commissionLimit;
+      for (let n = open.length; n < limit && free.length; n++) {
         const [{ pattern, text, commission, place }] = free.splice(
           randomInt(free.length),
           1,

@@ -1,4 +1,4 @@
-export function responseDeadline(streaming: boolean) {
+export function responseDeadline(streaming: boolean, totalMs = 600_000) {
   const controller = new AbortController();
   let kind: "idle" | "total" | null = null;
   let idle: ReturnType<typeof setTimeout> | undefined;
@@ -9,7 +9,7 @@ export function responseDeadline(streaming: boolean) {
       new DOMException("LLM応答の待機上限に達しました", "TimeoutError"),
     );
   };
-  const total = setTimeout(() => abort("total"), 600_000);
+  const total = setTimeout(() => abort("total"), totalMs);
   total.unref();
   const arm = () => {
     if (!streaming) return;
