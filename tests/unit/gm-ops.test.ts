@@ -83,6 +83,24 @@ test("その判定で触れてよい対象でない操作は捨てる", () => {
   expect(scopeOps(undefined, { states: [state] })).toEqual([]);
 });
 
+test("申請者の状態案への改訂は、本文・期限・解除の条件を通し、範囲の外の記述には通さない", () => {
+  const draft = randomUUID();
+  const revise = {
+    op: "revise" as const,
+    minutes: 60,
+    release: "外すと終わる。",
+  };
+  expect(
+    scopeOps(
+      [
+        GmOp.parse({ ...revise, id: draft }),
+        GmOp.parse({ ...revise, id: randomUUID() }),
+      ],
+      { texts: [draft] },
+    ),
+  ).toEqual([{ ...revise, id: draft }]);
+});
+
 test("個数の改訂は、資料に示した個数との差を消費として残す", () => {
   const [cloth, stone, coins, kept] = ids() as [string, string, string, string];
   const items = [

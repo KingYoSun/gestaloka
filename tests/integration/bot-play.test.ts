@@ -20788,7 +20788,7 @@ test("到着処理を待っている間も期限処理とNPC手番を進める",
   }
 });
 
-test("NPCの手番の完了を待たずに期限処理を呼ぶ", async () => {
+test("NPCの手番の完了を待たずに期限処理と次の巡回を呼び、止めるときは始めた巡回をすべて待つ", async () => {
   let release!: () => void;
   const pending = new Promise<void>((resolve) => {
     release = resolve;
@@ -20796,17 +20796,23 @@ test("NPCの手番の完了を待たずに期限処理を呼ぶ", async () => {
   const play = {
     deliverReservations: vi.fn(async () => {}),
     expire: vi.fn(async () => {}),
-    tickNpcs: vi.fn(() => pending),
+    tickNpcs: vi.fn(async () => {}).mockReturnValueOnce(pending),
   };
   const stop = await startPlayLoop(play);
+  let stopped: Promise<void> | undefined;
   try {
     await vi.waitFor(() => expect(play.expire).toHaveBeenCalledTimes(2), {
       timeout: 5000,
     });
-    expect(play.tickNpcs).toHaveBeenCalledOnce();
+    expect(play.tickNpcs).toHaveBeenCalledTimes(2);
+    const done = vi.fn();
+    stopped = stop().then(done);
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    expect(done).not.toHaveBeenCalled();
+    expect(play.tickNpcs).toHaveBeenCalledTimes(2);
   } finally {
     release();
-    await stop();
+    await (stopped ?? stop());
   }
 });
 
@@ -38919,6 +38925,99 @@ test("セッションの異なるサーバー担当NPCは同時に2体まで判�
   );
 });
 
+test.each(["サーバー担当NPC", "出現個体"])(
+  "%sの判断が長引いても、別のセッションの担当NPCは次の巡回で確定まで進み、同じセッションの処理は重ならない",
+  async (kind) => {
+    const db = isolated.databases.postgres;
+    const schedule = (f: { world: string; npc: string }, due: Date | null) =>
+      db.query(
+        "UPDATE bot_npc SET work_due=$3,work_until=NULL WHERE world_id=$1 AND actor_id=$2",
+        [f.world, f.npc, due],
+      );
+    const slow = await serverNpcScene(false, 3);
+    const other = await serverNpcScene();
+    const third =
+      kind === "サーバー担当NPC" ? await serverNpcScene() : undefined;
+    const scenes = [slow, other, ...(third ? [third] : [])];
+    for (const f of scenes) await schedule(f, null);
+    if (kind === "出現個体") {
+      slow.calls.mockImplementation(async (id, role) =>
+        answer(
+          id,
+          role === "world-server-npc"
+            ? { operation: "pass_turn", args: {} }
+            : sure,
+        ),
+      );
+      await schedule(slow, new Date());
+      await access.botPlay.tickNpcs(slow.world);
+      await slow.send(0, {
+        command: "say",
+        text: "鳥が飛んできた",
+        instantNpcs: ["鳥"],
+      });
+      await slow.send(0, { command: "end-turn" });
+      await schedule(slow, null);
+    }
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const asked: string[] = [];
+    let held = 0;
+    const hold = new Set([slow.world]);
+    slow.calls.mockImplementation(async (id, role, messages) => {
+      if (role !== "world-server-npc" && role !== "world-instant-npc")
+        return answer(id, { comparisons: [] });
+      const world = scenes.find(({ npc }) =>
+        String(messages[1]!.content).includes(npc),
+      )!.world;
+      asked.push(world);
+      if (hold.has(world)) {
+        held++;
+        await gate;
+      }
+      return answer(
+        id,
+        role === "world-server-npc"
+          ? { operation: "pass_turn", args: {} }
+          : { text: "枝に止まる" },
+      );
+    });
+    if (third) await schedule(slow, new Date());
+    const ticks = [access.botPlay.tickNpcs()];
+    try {
+      await vi.waitFor(() => expect(held).toBe(1), { timeout: 10000 });
+      // 実行権の期限（5分）を過ぎた扱いにしても、処理中の人物とセッションは選び直さない。
+      await schedule(slow, new Date());
+      await schedule(other, new Date());
+      await access.botPlay.tickNpcs();
+      expect((await other.status(0)).actorId).toBe(other.peer);
+      expect(asked).toEqual([slow.world, other.world]);
+
+      if (third) {
+        // 2枠とも応答待ちなら、3体目は始めない。
+        await other.send(0, { command: "comment", text: "続けて尋ねる" });
+        await other.send(0, { command: "end-turn" });
+        hold.add(other.world);
+        await schedule(other, new Date());
+        ticks.push(access.botPlay.tickNpcs());
+        await vi.waitFor(() => expect(held).toBe(2), { timeout: 10000 });
+        await schedule(third, new Date());
+        await access.botPlay.tickNpcs();
+        expect(asked).not.toContain(third.world);
+      }
+    } finally {
+      release();
+      await Promise.all(ticks);
+    }
+    if (!third) return;
+    await access.botPlay.tickNpcs(third.world);
+    expect((await third.status(0)).actorId).toBe(third.peer);
+  },
+  120000,
+);
+
 test("サーバー担当NPCは手番の回数を使わない操作の後も、実行記録を読んで続けて操作できる", async () => {
   const f = await serverNpcScene();
   const template = await auth.operations.execute(
@@ -51141,75 +51240,139 @@ test("申請文の短縮IDは、申請に添えた対応で品の状態とメモ
   expect(result.outcome).not.toHaveProperty("unreachedReferences");
 });
 
-test("物品への状態の申請は、範囲の外に返された状態をGMに直させ、GMの本文・期限・解除条件を残す", async () => {
-  const { f, item } = await pointedFixture(1);
-  const requestId = randomUUID();
-  const proposal = derivedId(`${requestId}:state`);
-  const written = "見返しに、持ち主だけが読める合い言葉が書き込んである。";
+test("物品への状態の申請は申請者の本文を残し、GMの期限・解除条件と必要な直しだけを加える", async () => {
+  const { f, item, seal } = await pointedFixture(1);
+  const node = (id: string) => f.store.context(f.graph).node(id);
+  const paper = randomUUID(),
+    stocked = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, stocked),
+    f.store.context(f.graph),
+    {
+      commitId: stocked,
+      at: 0,
+      changes: {
+        nodes: [{ id: paper, kind: "existence", text: "白紙", count: 6 }],
+        revisions: [],
+        endEdges: [],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "has",
+            source: f.actors[0]!,
+            target: paper,
+            period: { from: 0 },
+          },
+        ],
+      },
+    },
+  );
+  const apply = (requestId: string, description: string) =>
+    f.send(0, {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "state",
+        targetId: item,
+        text: "白紙に書いた追補を、写本の終わりに綴じ足す",
+        description,
+      },
+    });
+  const bound = {
+    ...sure,
+    performed: "白紙に追補を書き、写本の終わりに綴じ足した。",
+    requiredMaterials: [{ id: paper, count: 2 }],
+  };
+  // GMが状態の操作を返さなくても、材料だけが減ることはない。
+  const single = "一枚目・潮の暦：満ち潮は朝と夕の二度。";
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-creation-dice");
-    const input = JSON.parse(String(messages[1]!.content));
-    expect(input.stateTarget).toBe(item);
-    expect(input.changes.nodes[0].id).toBe(proposal);
-    return answer(id, {
-      ...sure,
-      performed: "見返しに合い言葉を書き込んだ。",
-      ops: [{ op: "describe", target: proposal, text: written }],
-    });
+    expect(JSON.parse(String(messages[1]!.content)).stateTarget).toBe(item);
+    return answer(id, { ...bound, ops: [] });
   });
-  const input = {
-    command: "apply",
-    requestId,
-    expectedSp: 1,
-    dependencies: [],
-    action: {
-      type: "state",
-      targetId: item,
-      text: "写本の見返しに合い言葉を書き込む",
-      description: "合い言葉が書いてある。",
-    },
-  };
-  // 形式の誤りとして返り、モデルの呼び出しはこの誤りを添えて出し直す。
-  await expect(f.send(0, input)).rejects.toThrow(
-    "describeのtargetは、状態を付ける対象のID",
+  const result = await apply(randomUUID(), single);
+  expect(result.outcome).toMatchObject({ success: true });
+  expect(result.stateChanges).toContainEqual(
+    expect.objectContaining({ actorId: item, change: "started", text: single }),
   );
+  expect(await node(paper)).toMatchObject({ count: 4 });
+
+  // まとめた長い追記も全文が残る。範囲の外と、対象へ重ねた状態はGMに直させる。
+  const bundle = Array.from(
+    { length: 10 },
+    (_, i) =>
+      `${i + 2}枚目・潮の暦の続き：${"潮位と風向きの控え。".repeat(20)}`,
+  ).join("");
+  const requestId = randomUUID();
+  const draft = derivedId(`${requestId}:state`);
+  for (const target of [item, draft]) {
+    f.calls.mockImplementationOnce(async (id) =>
+      answer(id, {
+        ...bound,
+        ops: [{ op: "describe", target, text: "追補の見出し。" }],
+      }),
+    );
+    // 形式の誤りとして返り、モデルの呼び出しはこの誤りを添えて出し直す。
+    await expect(apply(requestId, bundle)).rejects.toThrow(draft);
+  }
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, {
-      ...sure,
-      performed: "見返しに合い言葉を書き込んだ。",
+      ...bound,
       ops: [
         {
-          op: "describe",
-          target: item,
-          text: written,
+          op: "revise",
+          id: draft,
           minutes: 120,
-          release: "見返しを破り取ると消える。",
+          release: "綴じ糸を解くと外れる。",
         },
       ],
     }),
   );
-  const result = await f.send(0, input);
-  expect(result.outcome).toMatchObject({ success: true });
-  const context = f.store.context(f.graph);
-  expect(await context.node(proposal)).toBeUndefined();
+  await apply(requestId, bundle);
   // 試験の世界は時刻0で確定するので、期限つきの状態は確定の記録で確かめる。
   const { changes } = (await f.store.receipt(f.graph, requestId))!;
-  const states = changes.edges.filter(
-    (edge) => edge.kind === "status" && edge.role === "content",
-  );
-  expect(states).toEqual([
+  expect(
+    changes.edges.filter((e) => e.kind === "status" && e.role === "content"),
+  ).toEqual([
     expect.objectContaining({
       source: item,
-      release: "見返しを破り取ると消える。",
+      target: draft,
+      release: "綴じ糸を解くと外れる。",
       period: { from: 0, until: expect.any(Number) },
       stateOrigin: expect.objectContaining({ requestId }),
     }),
   ]);
-  expect((await context.node(states[0]!.target))?.text).toBe(written);
+  expect(await node(draft)).toMatchObject({ text: bundle });
+  expect(await node(paper)).toMatchObject({ count: 2 });
   // 物は出来事を見聞きしないので、行為の経験は本人にだけ残る。
   expect(
     changes.edges.filter((edge) => edge.kind === "see").map((e) => e.source),
   ).toEqual([f.actors[0]]);
+
+  // 成功時の物と食い違う箇所は、GMが直した全文で残る。
+  const revisedId = randomUUID();
+  const revised = "十二枚目・白紙のまま綴じた控えの頁。";
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...bound,
+      ops: [
+        { op: "revise", id: derivedId(`${revisedId}:state`), text: revised },
+      ],
+    }),
+  );
+  await apply(revisedId, "十二枚目・宝の在りかの地図。");
+  // 写本を調べた人が読む本文。
+  const { material } = await f.send(0, {
+    command: "search",
+    query: { kind: "subject", targetId: item },
+  });
+  const read = (
+    material as { states: { node: { text: string } }[] }
+  ).states.map(({ node }) => node.text);
+  expect(read).toEqual(expect.arrayContaining([seal, single, revised]));
+  expect(read).not.toContain("十二枚目・宝の在りかの地図。");
 });
 
 test("対抗が外れても、受ける側が使った一回限りの補助を同じ確定で終える", async () => {

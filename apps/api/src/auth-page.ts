@@ -9,6 +9,13 @@ export const escapeHtml = (text: unknown) =>
       ]!,
   );
 
+export function supportLink() {
+  const url = process.env.SUPPORT_URL?.trim();
+  return url && /^https?:\/\//i.test(url)
+    ? `<p><a href="${escapeHtml(url)}">お問い合わせ</a></p>`
+    : "";
+}
+
 export function authPage(
   reply: FastifyReply,
   title: string,
