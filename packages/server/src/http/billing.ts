@@ -41,9 +41,14 @@ export const setupBilling = (pool: pg.Pool) =>
       daily_sp integer,paid_until timestamptz,ends_at timestamptz);`,
   );
 
-/** 契約が終わっていて、新しく申し込める状態。 */
+/** 自動更新の契約と支払い済みの利用期限は別に判定する。 */
 export const contractEnded = (status: string | null) =>
   !status || status === "canceled" || status === "incomplete_expired";
+
+const paidThrough = (contract: Stripe.Subscription) =>
+  (contract.latest_invoice as Stripe.Invoice | null)?.status === "paid"
+    ? contract.items.data[0]!.current_period_end
+    : null;
 
 const planKey = (plan: Plan) =>
   `gestaloka_${plan.monthlyPriceYen}yen_${plan.paidDailySp}sp`;
@@ -209,6 +214,15 @@ export class Billing {
           "ALREADY_SUBSCRIBED",
           "すでに契約があります",
         );
+      if (
+        (member.paid_until && member.paid_until > new Date()) ||
+        (current && (paidThrough(current) ?? 0) * 1000 > Date.now())
+      )
+        throw new AccessError(
+          409,
+          "PAID_PERIOD_REMAINS",
+          "支払い済みの期間が終わってから再度お申し込みください",
+        );
       const opened = await stripe.checkout.sessions.list({
         customer,
         status: "open",
@@ -238,44 +252,84 @@ export class Billing {
       ).url!;
     });
   }
-  /** 上位のプランへは差額を請求して即時に、下位へは次の更新から切り替える。解約は期間末に効く。 */
-  async portal(userId: string, page: string) {
+  async nextAttempt(customer: string) {
+    const invoice = (await this.#contract(customer))?.latest_invoice;
+    if (
+      invoice &&
+      typeof invoice !== "string" &&
+      invoice.status === "open" &&
+      invoice.next_payment_attempt &&
+      invoice.next_payment_attempt * 1000 > Date.now()
+    )
+      return new Date(invoice.next_payment_attempt * 1000);
+  }
+  async portal(
+    userId: string,
+    page: string,
+    action: "manage" | "payment" | "change",
+  ) {
     const stripe = this.#client();
-    const { configuration } = await this.setting();
-    const customer = (await this.member(userId))?.customer_id;
-    if (!customer || !configuration)
+    const member = await this.member(userId);
+    if (!member?.customer_id || contractEnded(member.status))
       throw new AccessError(404, "NOT_FOUND", "契約がありません");
-    const prices = await this.#prices(configuration);
-    const plans = prices.map((p) => p.id).join(",");
+    let prices: Stripe.Price[] = [];
+    if (action === "change") {
+      const { configuration, world_ids } = await this.setting();
+      if (!configuration)
+        throw new AccessError(409, "BILLING_CLOSED", "プランを変更できません");
+      await this.#requireEligible(this.pool, userId, world_ids);
+      prices = await this.#prices(configuration);
+    }
+    const portal =
+      action === "change"
+        ? "change:" + prices.map((p) => p.id).join(",")
+        : action;
     const { data } = await stripe.billingPortal.configurations.list({
       active: true,
       limit: 100,
     });
     const settings =
-      data.find((c) => c.metadata?.plans === plans) ??
+      data.find(
+        ({ metadata, features: f }) =>
+          metadata?.gestaloka === portal &&
+          f.subscription_update.enabled === (action === "change") &&
+          f.payment_method_update.enabled === (action !== "manage") &&
+          f.invoice_history.enabled === (action === "payment") &&
+          f.subscription_cancel.enabled === (action === "manage") &&
+          (action !== "manage" ||
+            (f.subscription_cancel.mode === "immediately" &&
+              f.subscription_cancel.proration_behavior === "none")),
+      ) ??
       (await stripe.billingPortal.configurations.create({
-        metadata: { plans },
+        metadata: { gestaloka: portal },
         features: {
-          invoice_history: { enabled: true },
-          payment_method_update: { enabled: true },
-          subscription_cancel: { enabled: true, mode: "at_period_end" },
-          subscription_update: {
-            enabled: true,
-            default_allowed_updates: ["price"],
-            proration_behavior: "always_invoice",
-            schedule_at_period_end: {
-              conditions: [{ type: "decreasing_item_amount" }],
-            },
-            products: prices.map((p) => ({
-              product: p.product as string,
-              prices: [p.id],
-            })),
+          invoice_history: { enabled: action === "payment" },
+          payment_method_update: { enabled: action !== "manage" },
+          subscription_cancel: {
+            enabled: action === "manage",
+            mode: "immediately",
+            proration_behavior: "none",
           },
+          subscription_update:
+            action !== "change"
+              ? { enabled: false }
+              : {
+                  enabled: true,
+                  default_allowed_updates: ["price"],
+                  proration_behavior: "always_invoice",
+                  schedule_at_period_end: {
+                    conditions: [{ type: "decreasing_item_amount" }],
+                  },
+                  products: prices.map((p) => ({
+                    product: p.product as string,
+                    prices: [p.id],
+                  })),
+                },
         },
       }));
     return (
       await stripe.billingPortal.sessions.create({
-        customer,
+        customer: member.customer_id,
         configuration: settings.id,
         locale: "ja",
         return_url: page,
@@ -345,15 +399,12 @@ export class Billing {
   }
   #terms(contract: Stripe.Subscription) {
     const item = contract.items.data[0]!;
-    const paid =
-      (contract.latest_invoice as Stripe.Invoice | null)?.status === "paid";
+    const until = paidThrough(contract);
     return [
       contract.status,
       contract.cancel_at,
-      paid ? Number(item.price.metadata.dailySp) : null,
-      paid
-        ? Math.min(item.current_period_end, contract.ended_at ?? Infinity)
-        : null,
+      until ? Number(item.price.metadata.dailySp) : null,
+      until,
     ];
   }
   /** 復旧時だけStripeを読み取る。顧客ごとに最新の契約を残し、別ページの重複も判定する。 */

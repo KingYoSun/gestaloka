@@ -23,6 +23,9 @@ const at = (date: Date) =>
   });
 const back = '<p><a href="/auth/plan">利用プランに戻る</a></p>';
 
+const cancellationNote =
+  "<p>解約すると自動更新の契約はすぐに終了し、取り消せません。Stripeに利用終了と表示されても、ゲームでは支払い済みの期間が終わるまで有料枠を使えます。再加入はその後にお申し込みください。</p>";
+
 function support(email?: string) {
   const contact = email ?? legalContact;
   const url = email ? "mailto:" + email : legalContactUrl;
@@ -68,22 +71,40 @@ export function billingRoutes(
       `<form method="post"><input type="hidden" name="csrf" value="${html(signer.sign("plan:" + owner.sessionId))}"><button name="${name}" value="${html(value)}">${label}</button></form>`;
     const paid = member?.paid_until && member.paid_until > now;
     const contracted = !contractEnded(member?.status ?? null);
+    const unpaid = contracted && member?.status !== "active";
+    const retry =
+      unpaid && member?.customer_id
+        ? await billing.nextAttempt(member.customer_id).catch(() => undefined)
+        : undefined;
     const status =
       (paid
-        ? `<p>有料会員（1日${member.daily_sp} SP）です。支払い済みの期間は${at(member.paid_until!)}までです。</p>`
+        ? `<p>有料枠（1日${member.daily_sp} SP）です。支払い済みの期間は${at(member.paid_until!)}までです。</p>`
         : configuration && world_ids.length
           ? `<p>無料参加（1日${configuration.freeDailySp} SP）です。</p>`
           : "") +
       (contracted
-        ? (member!.ends_at
-            ? `<p>${at(member!.ends_at)}に解約します。以後は請求しません。</p>`
-            : member!.status === "active"
-              ? "<p>期間の終わりに自動で更新します。</p>"
-              : "<p>お支払いを確認できていません。契約の画面で、カードとお支払いの状況を確認してください。</p>") +
-          form("portal", "1", "Stripeで契約の確認・プランの変更・解約")
-        : "");
+        ? (unpaid
+            ? `<p>お支払いを確認できていません。${!paid && member?.paid_until ? "支払い済みの期間が終わり、無料枠に戻りました。" : ""}契約は続いています。${retry ? "次回の決済予定は" + at(retry) + "（日本時間）です。" : ""}</p>`
+            : "") +
+          (member!.ends_at
+            ? `<p>${at(member!.ends_at)}に解約します。次回の更新はありません。</p>`
+            : "<p>次回の自動更新を止めるには、更新時刻より前に解約してください。</p>") +
+          cancellationNote +
+          "<p>解約しても発行済みの未払いの請求は自動で取り消されません。</p>" +
+          form("portal", "1", "Stripeで契約の確認・即時解約") +
+          "<p>支払方法を変更したときなどに、未払い分が再請求される場合があります。</p>" +
+          form("portal", "payment", "Stripeで請求履歴の確認・支払方法の変更") +
+          form("portal", "change", "Stripeでプラン・支払方法の変更")
+        : member?.status === "canceled"
+          ? "<p>契約は終了しました。自動更新は停止しています。</p>" +
+            (paid
+              ? "<p>支払い済みの期間が終わるまで有料枠を使えます。再加入はその期間が終わってからです。</p>"
+              : "")
+          : "");
     const plans =
-      open && configuration && !contracted ? billing.plans(configuration) : [];
+      open && configuration && !contracted && !paid
+        ? billing.plans(configuration)
+        : [];
     const usage = plans.length
       ? await Promise.all(
           worlds.map(async ({ id, title }) => ({
@@ -133,30 +154,34 @@ export function billingRoutes(
         ? `<p>対象の世界: ${worlds.map((w) => html(w.title)).join("、")}</p>`
         : "") +
         status +
-        (contracted ? "" : offers) +
+        (contracted || paid ? "" : offers) +
         "<p>申込みや変更の結果は、決済の確認後にこの画面へ反映します。</p>" +
         support(disclosed ? configuration?.email : undefined),
       stripeForms,
     );
   });
-  app.post<{ Body: { csrf?: string; plan?: string } }>(
+  app.post<{ Body: { csrf?: string; plan?: string; portal?: string } }>(
     "/auth/plan",
     { schema: { hide: true } },
     async (request, reply) => {
-      const { csrf, plan } = request.body;
+      const { csrf, plan, portal } = request.body;
       try {
         const owner = await identity.session(request.headers.cookie);
         if (!csrf || signer.unsign(csrf).value !== "plan:" + owner.sessionId)
           throw new AccessError(403, "INVALID_CSRF", "本人確認が必要です");
         // 利用を停止された人や、最新の規約に未同意の人も、契約の確認と解約はできる。
-        if (plan) {
+        if (plan || portal === "change") {
           await requireMember(pool, owner.userId);
           await requireLegalConsent(pool, owner.userId);
         }
         return await reply.redirect(
           plan
             ? await billing.checkout(owner.userId, plan, page(request))
-            : await billing.portal(owner.userId, page(request)),
+            : await billing.portal(
+                owner.userId,
+                page(request),
+                portal === "change" || portal === "payment" ? portal : "manage",
+              ),
           303,
         );
       } catch (error) {
@@ -165,10 +190,11 @@ export function billingRoutes(
           error instanceof AccessError
             ? html(error.message)
             : "契約管理画面を開けませんでした。";
-        const portal = process.env.STRIPE_PORTAL_URL?.trim();
+        const loginUrl = process.env.STRIPE_PORTAL_URL?.trim();
         const alternative =
-          !plan && portal?.startsWith("https://billing.stripe.com/p/login/")
-            ? `<p><a href="${html(portal)}">Stripeの契約管理画面に直接ログインする</a>（決済時のメールアドレスを使用）</p>`
+          !plan && loginUrl?.startsWith("https://billing.stripe.com/p/login/")
+            ? `<p><a href="${html(loginUrl)}">Stripeに直接ログインして契約を確認・解約する</a>（決済時のメールアドレスを使用）</p>` +
+              cancellationNote
             : "";
         return authPage(
           reply.code(
