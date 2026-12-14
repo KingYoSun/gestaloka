@@ -674,6 +674,7 @@ export function BotSession({
           world={id}
           player={player}
           needs={view.needs}
+          dailySp={view.dailySp}
           screen={view.screen}
           bundlePlay={{
             canTake: mine && !busy && !archive,
