@@ -40824,7 +40824,7 @@ test("担当NPC間の伝言は自動受領後に返事を待ち、再開後に�
   });
   expect(+first.next_at).toBeGreaterThanOrEqual(started + 7 * 86400000);
   expect(decisions).toEqual([false]);
-  expect(await play.npcWork.deliveredMemo(task, f.peer)).toBe(false);
+  expect(await play.npcWork.memoState(task, f.peer)).toBeUndefined();
   const contact = (sender: string) =>
     NpcOrchestrator.event(
       db,
@@ -41982,6 +41982,111 @@ test("単独作業で誰にも届かない発言で手番を終えた用件も�
       ),
     },
   ]);
+});
+
+test("単独作業の途中報告を相手が読むまで、同じ用件ではその相手に伝える操作を出さない", async () => {
+  const f = await serverNpcScene();
+  const db = isolated.databases.postgres;
+  await f.send(0, { command: "finish" });
+  await finishServerNpc(f);
+  const id = randomUUID();
+  await auth.operations.execute(
+    f.admin.id,
+    id,
+    {
+      operation: "npcs.tasks.put",
+      worldId: f.world,
+      actorId: f.npc,
+      reason: "隔離試験",
+      command: {
+        action: "instruct",
+        purpose: "頼まれた品を探す",
+        completion: "見つけた品を知らせる",
+        counterpartId: f.peer,
+      },
+    },
+    { players: access.players },
+  );
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  // 伝える操作が出ている間は、続けると記帳しながら途中報告を送り続ける。
+  const seen: { tell: boolean; unread: boolean }[] = [];
+  f.calls.mockImplementation(async (call, _role, messages) => {
+    const body = JSON.parse(String(messages[1]!.content));
+    const selected = body.tasks?.selected;
+    if (selected?.id !== id)
+      return answer(call, { operation: "pass_turn", args: {} });
+    const tell = (body.availableOperations as { name: string }[]).some(
+      (operation) => operation.name === "tell",
+    );
+    seen.push({ tell, unread: !!body.unreadTell });
+    const work = {
+      task: {
+        action: "progress",
+        taskId: id,
+        expectedVersion: selected.version,
+        note: "市場を見たが、まだ見つからない",
+        state: "ready",
+      },
+    };
+    return answer(
+      call,
+      tell
+        ? {
+            operation: "tell",
+            args: {
+              to: f.peer,
+              text: "市場を見ましたが、まだ見つかりません。",
+            },
+            work,
+          }
+        : {
+            operation: "world_command",
+            args: { action: { command: "end-turn" }, endOnSuccess: true },
+            work,
+          },
+    );
+  });
+  const turn = async () => {
+    for (let tick = 0; tick < 6; tick++) await access.botPlay.tickNpcs(f.world);
+  };
+  const memos = async () =>
+    (
+      await db.query<{ id: string }>(
+        "SELECT id FROM npc_task_step WHERE task_id=$1 AND input->>'command'='memo' ORDER BY at",
+        [id],
+      )
+    ).rows;
+  const resume = async () => {
+    await db.query(
+      "UPDATE npc_task SET next_at=now()-interval '1 minute' WHERE id=$1",
+      [id],
+    );
+    await db.query(
+      "UPDATE bot_npc SET work_due=now()-interval '1 minute' WHERE world_id=$1 AND actor_id=$2",
+      [f.world, f.npc],
+    );
+    await turn();
+  };
+  await turn();
+  // 送った後も同じ手番を続けるが、伝える操作は出ない。次の手番でも、読まれるまで出ない。
+  await resume();
+  expect(seen[0]).toEqual({ tell: true, unread: false });
+  expect(seen.length).toBeGreaterThan(2);
+  expect(seen.slice(1)).toEqual(
+    seen.slice(1).map(() => ({ tell: false, unread: true })),
+  );
+  const [sent, ...repeated] = await memos();
+  expect(repeated).toEqual([]);
+  // 相手が読むと、また伝えられる。
+  await f.send(0, {
+    command: "receive",
+    applicationId: sent!.id,
+    accept: true,
+  });
+  const read = seen.length;
+  await resume();
+  expect(seen[read]).toEqual({ tell: true, unread: false });
+  expect(await memos()).toHaveLength(2);
 });
 
 test("判断に渡す関係の記憶は、書いた時刻の新しい順に選ぶ", async () => {

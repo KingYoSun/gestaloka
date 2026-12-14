@@ -4504,13 +4504,14 @@ export class BotPlay {
                   ),
                 ]
               : undefined;
+          // 用件の相手への直近の伝言。届いていれば返事を待てる。読まれていなければ、読まれるまで次を送らない。
+          const told = new Map<string, string | null | undefined>();
+          if (errand && !errand.recovery)
+            for (const id of new Set([errand.counterpart_id, ...reach!]))
+              if (id) told.set(id, await this.npcWork.memoState(errand.id, id));
           const canWaitForReply =
-            !!errand?.counterpart_id &&
-            !errand.recovery &&
-            (await this.npcWork.deliveredMemo(
-              errand.id,
-              errand.counterpart_id,
-            ));
+            told.get(errand?.counterpart_id ?? "") === "accepted";
+          const unread = reach?.filter((id) => told.get(id) === "pending");
           const work = npc.memory;
           const read =
             !status.receiving && peers.length
@@ -4869,7 +4870,9 @@ export class BotPlay {
                 ),
               ),
             },
-            reach && (reach.length || !peers.length) ? { reach } : undefined,
+            reach && (reach.length || !peers.length)
+              ? { reach, unread }
+              : undefined,
             here?.kind === "existence"
               ? { place: here.text, home: status.home?.name }
               : undefined,
@@ -5490,6 +5493,10 @@ export class BotPlay {
                 ...(canWaitForReply && {
                   alreadySent:
                     "この用件の相手への伝言は届いています。新しい連絡がなく返答を待つ場合は、送り直さずend-turnとwaiting、wait.kind=counterpartを選べます。",
+                }),
+                ...(unread?.length && {
+                  unreadTell:
+                    "この用件で先に送った伝言を、相手はまだ読んでいません。読まれるまで、この用件ではその相手に新しい伝言を送れません。伝えたいことは進捗に記し、読まれた後にまとめて伝えます。",
                 }),
                 ...memoReceiptCatalog,
                 ...(fixed.commandSchema.$defs && {
