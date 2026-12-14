@@ -41886,6 +41886,104 @@ test("進捗を記帳せずに手番を渡し続けた用件も、進展のな�
   ]);
 });
 
+test("単独作業で誰にも届かない発言で手番を終えた用件も、1時間後に再開し、3回続くと取り消す", async () => {
+  const f = await serverNpcScene();
+  const db = isolated.databases.postgres;
+  await f.send(0, { command: "finish" });
+  await finishServerNpc(f);
+  const id = randomUUID();
+  await auth.operations.execute(
+    f.admin.id,
+    id,
+    {
+      operation: "npcs.tasks.put",
+      worldId: f.world,
+      actorId: f.npc,
+      reason: "隔離試験",
+      command: {
+        action: "instruct",
+        purpose: "預かった品を売る",
+        completion: "売れたら代金を渡す",
+        counterpartId: f.peer,
+      },
+    },
+    { players: access.players },
+  );
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  // 続けると記帳しながら、行き先を声に出すだけで手番を終える。
+  f.calls.mockImplementation(async (call, _role, messages) => {
+    const selected = JSON.parse(String(messages[1]!.content)).tasks?.selected;
+    return answer(
+      call,
+      selected?.id === id
+        ? {
+            operation: "world_command",
+            args: {
+              endOnSuccess: true,
+              action: {
+                command: "say",
+                mode: "voice",
+                text: "市場へ進み、買い手の反応を確かめる。",
+              },
+            },
+            work: {
+              task: {
+                action: "progress",
+                taskId: id,
+                expectedVersion: selected.version,
+                note: "市場で示したが、まだ売れていない",
+                state: "ready",
+              },
+            },
+          }
+        : { operation: "pass_turn", args: {} },
+    );
+  });
+  const task = async () =>
+    (await db.query("SELECT state,wait FROM npc_task WHERE id=$1", [id]))
+      .rows[0];
+  for (let turn = 0; turn < 3; turn++) {
+    for (let tick = 0; tick < 6; tick++) await access.botPlay.tickNpcs(f.world);
+    if (turn === 2) break;
+    expect(await task()).toMatchObject({
+      state: "waiting",
+      wait: { kind: "time" },
+    });
+    await db.query(
+      "UPDATE npc_task SET next_at=now()-interval '1 minute' WHERE id=$1",
+      [id],
+    );
+    await db.query(
+      "UPDATE bot_npc SET work_due=now()-interval '1 minute' WHERE world_id=$1 AND actor_id=$2",
+      [f.world, f.npc],
+    );
+  }
+  // 発言は成立しているが、進展には数えない。1手番に1回で止まっている。
+  expect(
+    (
+      await db.query(
+        "SELECT outcome->>'advanced' AS advanced FROM npc_task_step WHERE task_id=$1 AND input->>'command'='say'",
+        [id],
+      )
+    ).rows,
+  ).toEqual(Array(3).fill({ advanced: "false" }));
+  expect((await task()).state).toBe("cancelled");
+  expect(
+    (
+      await db.query(
+        "SELECT text FROM player_notice WHERE world_id=$1 AND actor_id=$2 AND text LIKE '%取り消されました%'",
+        [f.world, f.peer],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      text: expect.stringMatching(
+        /の用件「預かった品を売る」は、進展のない手番が3回続いたため取り消されました。市場で示したが、まだ売れていない$/,
+      ),
+    },
+  ]);
+});
+
 test("判断に渡す関係の記憶は、書いた時刻の新しい順に選ぶ", async () => {
   const f = await serverNpcScene();
   const db = isolated.databases.postgres;
