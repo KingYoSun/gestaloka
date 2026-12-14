@@ -377,7 +377,7 @@ test("運営者が非公開のまま特商法表記を入力し、公開の切�
             .getByLabel(description!, { exact: true })
             .fill(String(plan[field as keyof typeof plan]));
       }
-    else if (value !== null)
+    else if (value !== null && value !== undefined)
       await page
         .getByLabel(field.description!, { exact: true })
         .fill(String(value));

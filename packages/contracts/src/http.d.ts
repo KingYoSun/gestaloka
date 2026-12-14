@@ -10939,12 +10939,25 @@ export interface paths {
                                 paymentTiming: string;
                                 /** @description 利用開始時期・加入当日のSP */
                                 serviceStart: string;
-                                /** @description 参加条件・動作環境 */
-                                requirements: string;
                                 /** @description 解約 */
                                 cancellation: string;
                                 /** @description 返金 */
                                 refunds: string;
+                                /** @description 参加条件・動作環境 */
+                                requirements: string;
+                                /** @description 決済用の短文（加入当日のSPと解約期限を含む） */
+                                checkoutTerms?: {
+                                    /** @description 支払い方法 */
+                                    paymentMethods: string;
+                                    /** @description 支払い時期 */
+                                    paymentTiming: string;
+                                    /** @description 利用開始時期・加入当日のSP */
+                                    serviceStart: string;
+                                    /** @description 解約 */
+                                    cancellation: string;
+                                    /** @description 返金 */
+                                    refunds: string;
+                                };
                                 /** @description 募集期限・販売数量 */
                                 offerPeriod: string | null;
                             } | null;
@@ -12547,12 +12560,25 @@ export interface paths {
                                 paymentTiming: string;
                                 /** @description 利用開始時期・加入当日のSP */
                                 serviceStart: string;
-                                /** @description 参加条件・動作環境 */
-                                requirements: string;
                                 /** @description 解約 */
                                 cancellation: string;
                                 /** @description 返金 */
                                 refunds: string;
+                                /** @description 参加条件・動作環境 */
+                                requirements: string;
+                                /** @description 決済用の短文（加入当日のSPと解約期限を含む） */
+                                checkoutTerms?: {
+                                    /** @description 支払い方法 */
+                                    paymentMethods: string;
+                                    /** @description 支払い時期 */
+                                    paymentTiming: string;
+                                    /** @description 利用開始時期・加入当日のSP */
+                                    serviceStart: string;
+                                    /** @description 解約 */
+                                    cancellation: string;
+                                    /** @description 返金 */
+                                    refunds: string;
+                                };
                                 /** @description 募集期限・販売数量 */
                                 offerPeriod: string | null;
                             };

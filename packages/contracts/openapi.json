@@ -29907,12 +29907,6 @@
                           "maxLength": 2000,
                           "description": "利用開始時期・加入当日のSP"
                         },
-                        "requirements": {
-                          "type": "string",
-                          "minLength": 1,
-                          "maxLength": 2000,
-                          "description": "参加条件・動作環境"
-                        },
                         "cancellation": {
                           "type": "string",
                           "minLength": 1,
@@ -29924,6 +29918,56 @@
                           "minLength": 1,
                           "maxLength": 2000,
                           "description": "返金"
+                        },
+                        "requirements": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 2000,
+                          "description": "参加条件・動作環境"
+                        },
+                        "checkoutTerms": {
+                          "description": "決済用の短文（加入当日のSPと解約期限を含む）",
+                          "type": "object",
+                          "properties": {
+                            "paymentMethods": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2000,
+                              "description": "支払い方法"
+                            },
+                            "paymentTiming": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2000,
+                              "description": "支払い時期"
+                            },
+                            "serviceStart": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2000,
+                              "description": "利用開始時期・加入当日のSP"
+                            },
+                            "cancellation": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2000,
+                              "description": "解約"
+                            },
+                            "refunds": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2000,
+                              "description": "返金"
+                            }
+                          },
+                          "required": [
+                            "paymentMethods",
+                            "paymentTiming",
+                            "serviceStart",
+                            "cancellation",
+                            "refunds"
+                          ],
+                          "additionalProperties": false
                         },
                         "offerPeriod": {
                           "nullable": true,
@@ -29947,9 +29991,9 @@
                         "paymentMethods",
                         "paymentTiming",
                         "serviceStart",
-                        "requirements",
                         "cancellation",
                         "refunds",
+                        "requirements",
                         "offerPeriod"
                       ],
                       "additionalProperties": false
@@ -35825,12 +35869,6 @@
                                 "maxLength": 2000,
                                 "description": "利用開始時期・加入当日のSP"
                               },
-                              "requirements": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 2000,
-                                "description": "参加条件・動作環境"
-                              },
                               "cancellation": {
                                 "type": "string",
                                 "minLength": 1,
@@ -35842,6 +35880,56 @@
                                 "minLength": 1,
                                 "maxLength": 2000,
                                 "description": "返金"
+                              },
+                              "requirements": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 2000,
+                                "description": "参加条件・動作環境"
+                              },
+                              "checkoutTerms": {
+                                "description": "決済用の短文（加入当日のSPと解約期限を含む）",
+                                "type": "object",
+                                "properties": {
+                                  "paymentMethods": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 2000,
+                                    "description": "支払い方法"
+                                  },
+                                  "paymentTiming": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 2000,
+                                    "description": "支払い時期"
+                                  },
+                                  "serviceStart": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 2000,
+                                    "description": "利用開始時期・加入当日のSP"
+                                  },
+                                  "cancellation": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 2000,
+                                    "description": "解約"
+                                  },
+                                  "refunds": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 2000,
+                                    "description": "返金"
+                                  }
+                                },
+                                "required": [
+                                  "paymentMethods",
+                                  "paymentTiming",
+                                  "serviceStart",
+                                  "cancellation",
+                                  "refunds"
+                                ],
+                                "additionalProperties": false
                               },
                               "offerPeriod": {
                                 "nullable": true,
@@ -35865,9 +35953,9 @@
                               "paymentMethods",
                               "paymentTiming",
                               "serviceStart",
-                              "requirements",
                               "cancellation",
                               "refunds",
+                              "requirements",
                               "offerPeriod"
                             ],
                             "additionalProperties": false

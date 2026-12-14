@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { CommerceDisclosure, type Operation } from "@gestaloka/contracts";
@@ -41,6 +41,7 @@ const stripe: typeof fetch = async (input, options) => {
       id: `price_${prices.length}`,
       product: `prod_${prices.length}`,
       currency: form.get("currency"),
+      tax_behavior: form.get("tax_behavior"),
       unit_amount: Number(form.get("unit_amount")),
       recurring: { interval: "month", interval_count: 1 },
       lookup_key: form.get("lookup_key"),
@@ -188,6 +189,8 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   const token = async (who: typeof player) =>
     (await page(who.cookie)).body.match(/name="csrf" value="([^"]+)"/)?.[1] ??
     "";
+  const confirmation = (body: string) =>
+    body.match(/name="confirm" value="(\d+)"/)?.[1] ?? "0";
   const submit = async (form: Record<string, string>, who = player) => {
     return app.inject({
       method: "POST",
@@ -198,6 +201,9 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
       },
       payload: new URLSearchParams({
         csrf: await token(who),
+        ...(form.plan || form.portal === "change"
+          ? { confirm: confirmation((await page(who.cookie)).body) }
+          : {}),
         ...form,
       }).toString(),
     });
@@ -316,6 +322,24 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect(shown).toContain(`href="mailto:${disclosure.email}"`);
   expect(shown).toContain("無料参加（1日5 SP）");
   const plan = { plan: "gestaloka_700yen_20sp" };
+  expect(shown).toContain("法定代理人");
+  expect(shown).not.toContain("募集期限");
+  expect((await submit({ ...plan, confirm: "" })).statusCode).toBe(400);
+  // プレイを許可したBotも、本人のログインなしでは申し込めない。
+  const secret = randomBytes(32).toString("hex");
+  const device = await access.devices.begin(randomUUID(), billed, secret);
+  await access.devices.approve(player.id, device.userCode, { actorId: actor });
+  const bot = await app.inject({
+    method: "POST",
+    url: "/auth/plan",
+    headers: { authorization: `Bearer ${secret}` },
+    payload: {
+      ...plan,
+      confirm: confirmation(shown),
+      csrf: await token(player),
+    },
+  });
+  expect(bot.statusCode).toBe(401);
   expect((await submit(plan, outsider)).statusCode).toBe(403);
   expect((await submit({ ...plan, csrf: "x" })).statusCode).toBe(403);
   await db.query(
@@ -334,6 +358,7 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
       `1日${paidDailySp} SPを利用できます`,
       `申込み時に${amount}。以後1か月ごとに同額`,
       "申込日の1か月後。解約するまで自動で更新",
+      disclosure.paymentMethods,
       `残り ${paidDailySp - 4} SP`,
       "外部Bot",
       "契約の月次更新",
@@ -351,9 +376,14 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
       (s) => s.path === "POST checkout/sessions",
     )!.form;
     expect(checkout.get("customer")).toBe(`cus_${player.id}`);
+    expect(new URL(checkout.get("cancel_url")!).pathname).toBe("/auth/plan");
     const message = checkout.get("custom_text[submit][message]");
     for (const term of [
       "1か月ごとに自動で更新",
+      amount,
+      disclosure.paymentMethods,
+      disclosure.paymentTiming,
+      disclosure.serviceStart,
       disclosure.cancellation,
       disclosure.refunds,
     ])
@@ -368,6 +398,76 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   }
   expect(sent.some((s) => s.path.endsWith("cs_open/expire"))).toBe(true);
   expect((await sp(billed, actor)).limit).toBe(5);
+
+  const save = async (configuration: typeof disclosure) =>
+    run({
+      operation: "commerceDisclosure.put",
+      configuration,
+      expectedVersion: (await run({ operation: "commerceDisclosure.read" }))
+        .version as number,
+      reason: "決済画面の説明を検証",
+    });
+  const long = {
+    ...disclosure,
+    cancellation: "解約手続き。".repeat(200),
+    offerPeriod: "2030年4月末まで",
+  };
+  const previousCsrf = await token(player);
+  await save(long);
+  const before = sent.length;
+  expect((await read()).missing).toContainEqual(
+    expect.stringMatching(/1,200文字.*決済用の短文/),
+  );
+  expect((await page()).body).not.toContain('name="plan"');
+  expect(
+    (
+      await submit({
+        ...plan,
+        csrf: previousCsrf,
+        confirm: String((await auth.operations.billing.setting()).version),
+      })
+    ).statusCode,
+  ).toBe(409);
+  await expect(put(true, [billed])).rejects.toMatchObject({
+    code: "BILLING_NOT_READY",
+  });
+  const { paymentMethods, paymentTiming, serviceStart, cancellation, refunds } =
+    disclosure;
+  await save({
+    ...long,
+    checkoutTerms: {
+      paymentMethods,
+      paymentTiming,
+      serviceStart,
+      cancellation,
+      refunds,
+    },
+  });
+  expect(
+    (await submit({ ...plan, confirm: confirmation(shown) })).statusCode,
+  ).toBe(409);
+  expect(sent).toHaveLength(before);
+  const full = (await page()).body;
+  expect(full).toContain(long.cancellation);
+  expect(full).toContain(long.offerPeriod);
+  expect((await submit(plan)).statusCode).toBe(303);
+  const message = sent.at(-1)!.form.get("custom_text[submit][message]")!;
+  expect(message.length).toBeLessThanOrEqual(1200);
+  for (const term of [cancellation, refunds, long.offerPeriod])
+    expect(message).toContain(term);
+  expect(
+    (
+      await db.query(
+        "SELECT * FROM billing_confirmation WHERE user_id=$1 ORDER BY confirmed_at DESC LIMIT 1",
+        [player.id],
+      )
+    ).rows[0],
+  ).toMatchObject({
+    version: Number(confirmation(full)),
+    action: plan.plan,
+    confirmed_at: expect.any(Date),
+  });
+  await save(disclosure);
 
   // 通知は署名を確かめ、中身ではなく現在の契約を読み直す。
   const notify = async (type: string, object = {}, secret = webhookSecret) => {
@@ -644,11 +744,19 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
       reason: "停止中の契約の確認",
     });
   await manage();
+  const options = (await page()).body;
+  for (const label of ["日割り差額", "次回更新", "退会", "法定代理人"])
+    expect(options).toContain(label);
+  expect((await submit({ portal: "change", confirm: "" })).statusCode).toBe(
+    400,
+  );
   const portal = await checkPortal("change");
   await ban(true);
   expect((await submit(plan)).statusCode).toBe(403);
   expect((await submit({ portal: "change" })).statusCode).toBe(403);
+  await save(long);
   await manage();
+  await save(disclosure);
   await ban(false);
   await db.query(
     "DELETE FROM app_legal_consent WHERE user_id=$1 AND version<>'previous'",
@@ -705,7 +813,10 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   subscribe(60, true, 800);
   await notify("invoice.paid");
   const until = (await auth.operations.billing.member(player.id))!.paid_until!;
-  const oldToken = await token(player);
+  const oldForm = {
+    csrf: await token(player),
+    confirm: confirmation((await page()).body),
+  };
   contract = {
     ...contract,
     status: "canceled",
@@ -716,20 +827,18 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect((await auth.operations.billing.member(player.id))!.paid_until).toEqual(
     until,
   );
-  expect((await submit({ ...plan, csrf: oldToken })).statusCode).toBe(409);
+  expect((await submit({ ...plan, ...oldForm })).statusCode).toBe(409);
   const stopped = (await page()).body;
   expect(stopped).toContain("自動更新は停止");
   expect(stopped).toContain("1日60 SP");
   expect(stopped).not.toContain('name="portal"');
   expect(stopped).not.toContain('name="plan"');
-  expect((await submit({ portal: "change", csrf: oldToken })).statusCode).toBe(
-    404,
-  );
+  expect((await submit({ portal: "change", ...oldForm })).statusCode).toBe(404);
   expect(await sp(billed, actor)).toMatchObject({ limit: 60, remaining: 56 });
 
   // 復旧時もStripeの支払い済み期間を使う。
   await db.query("DELETE FROM billing_member WHERE user_id=$1", [player.id]);
-  expect((await submit({ ...plan, csrf: oldToken })).statusCode).toBe(409);
+  expect((await submit({ ...plan, ...oldForm })).statusCode).toBe(409);
   await reconcile();
   expect((await auth.operations.billing.member(player.id))!.paid_until).toEqual(
     until,

@@ -748,6 +748,13 @@ export const CommercePlan = z.strictObject({
   paidDailySp: quotaCount.describe("1日あたりのSP"),
 });
 /** 特商法表記と販売条件。説明は管理画面の入力欄と公開ページの見出しに使う。 */
+const paymentTerms = {
+  paymentMethods: disclosureText.describe("支払い方法"),
+  paymentTiming: disclosureText.describe("支払い時期"),
+  serviceStart: disclosureText.describe("利用開始時期・加入当日のSP"),
+  cancellation: disclosureText.describe("解約"),
+  refunds: disclosureText.describe("返金"),
+};
 export const CommerceDisclosure = z.strictObject({
   serviceName: disclosureText.describe("サービス名"),
   seller: disclosureText.describe("販売事業者"),
@@ -764,12 +771,12 @@ export const CommerceDisclosure = z.strictObject({
     .safe()
     .describe("無料参加の1日あたりのSP"),
   additionalCosts: disclosureText.describe("料金以外に必要な費用"),
-  paymentMethods: disclosureText.describe("支払い方法"),
-  paymentTiming: disclosureText.describe("支払い時期"),
-  serviceStart: disclosureText.describe("利用開始時期・加入当日のSP"),
+  ...paymentTerms,
   requirements: disclosureText.describe("参加条件・動作環境"),
-  cancellation: disclosureText.describe("解約"),
-  refunds: disclosureText.describe("返金"),
+  checkoutTerms: z
+    .strictObject(paymentTerms)
+    .optional()
+    .describe("決済用の短文（加入当日のSPと解約期限を含む）"),
   offerPeriod: disclosureText.nullable().describe("募集期限・販売数量"),
 });
 export const CatalogPageQuery = z.object({ before: z.uuid().optional() });
