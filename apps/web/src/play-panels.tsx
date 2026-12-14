@@ -1078,6 +1078,7 @@ export function PlayerPanel({
   world,
   player,
   needs,
+  dailySp,
   screen,
   history,
   sceneId,
@@ -1087,6 +1088,7 @@ export function PlayerPanel({
   world: string;
   player: Character;
   needs: z.infer<typeof Needs>;
+  dailySp: { remaining: number; limit: number } | undefined;
   screen: Screen;
   history: ReactNode;
   sceneId?: string;
@@ -1110,6 +1112,11 @@ export function PlayerPanel({
               {active && "（発生中）"}
             </span>
           ))}
+          {dailySp && (
+            <span className="play-need">
+              SP 残り{dailySp.remaining}/{dailySp.limit}
+            </span>
+          )}
         </CharacterBadge>
       </div>
       <Tabs.Root
