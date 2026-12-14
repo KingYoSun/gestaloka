@@ -158,6 +158,7 @@ test.each(["world-server-npc", "world-explore-dice"])(
   "%sの候補は接続失敗と月次枠で順に切り替わり、再送で同じ経路を使う",
   async (role) => {
     const pool = isolated.databases.postgres;
+    const send = vi.fn(transport);
     model = await LlmClient.create(
       pool,
       {
@@ -167,7 +168,7 @@ test.each(["world-server-npc", "world-explore-dice"])(
         LLM_NPC_MAX_WAIT_SECONDS: "30",
         LLM_DICE_PRIMARY_MODEL: "muse-ember-1.1",
       },
-      transport,
+      send,
     );
     await execute({
       operation: "credentials.put",
@@ -178,6 +179,7 @@ test.each(["world-server-npc", "world-explore-dice"])(
     });
     const router = {
       ...base,
+      baseUrl: "https://relay.invalid/v1",
       model: "changed-model",
       provider: "openrouter" as const,
       inputUsdPerMillion: 0,
@@ -199,8 +201,11 @@ test.each(["world-server-npc", "world-explore-dice"])(
     });
     unavailableModels.add("muse-ember-1.1");
     unavailableModels.add("base-model");
+    const text = "石畳の足跡を調べる";
     const complete = (id: string) =>
-      model.complete(id, role, [{ role: "user", content: "{}" }]);
+      model.complete(id, role, [
+        { role: "user", content: JSON.stringify({ text }) },
+      ]);
     await expect(complete(randomUUID())).resolves.toMatchObject({
       model: router.model,
     });
@@ -234,13 +239,21 @@ test.each(["world-server-npc", "world-explore-dice"])(
     });
     requests = [];
     const skipped = randomUUID();
+    send.mockClear();
     await expect(complete(skipped)).resolves.toMatchObject({
       model: router.model,
     });
+    // 月次枠で生成を見送った候補にも、予約前の計数で本文が届く。
     expect(requests.map((r) => r.model)).toEqual([
       "muse-ember-1.1",
       router.model,
     ]);
+    expect(send.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://api.meta.ai/v1/chat/completions",
+      "https://model.invalid/v1/responses/input_tokens",
+      "https://relay.invalid/v1/chat/completions",
+    ]);
+    for (const [, init] of send.mock.calls) expect(init?.body).toContain(text);
     await model.ledger.settle(pending, 0, { error: "mock settlement" }, 0);
     requests = [];
     await expect(complete(skipped)).resolves.toMatchObject({

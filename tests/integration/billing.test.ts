@@ -26,8 +26,23 @@ const prices: Record<string, unknown>[] = [],
   sent: { path: string; form: URLSearchParams }[] = [];
 let priceFailure = false;
 let contract: Record<string, unknown> | undefined, payable: () => void;
+const stripeRequests: string[] = [];
+function stripeUrl(input: Parameters<typeof fetch>[0], options?: RequestInit) {
+  const url = new URL(String(input));
+  expect(url.hostname).toBe("api.stripe.com");
+  stripeRequests.push(
+    decodeURIComponent(
+      [
+        url.href,
+        options?.body,
+        JSON.stringify([...new Headers(options?.headers)]),
+      ].join("\n"),
+    ),
+  );
+  return url;
+}
 const stripe: typeof fetch = async (input, options) => {
-  const url = new URL(String(input)),
+  const url = stripeUrl(input, options),
     form = new URLSearchParams(String(options?.body ?? "")),
     path = `${options?.method} ${url.pathname.slice(4)}`;
   sent.push({ path, form });
@@ -224,7 +239,8 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   await expect(put(true, [billed])).rejects.toMatchObject({
     message: expect.stringContaining("特商法表記の公開"),
   });
-  expect((await new Billing(db, fetch, {}).setting()).missing).toContain(
+  const disabled = new Billing(db, stripe, {});
+  expect((await disabled.setting()).missing).toContain(
     "Stripeの鍵（STRIPE_SECRET_KEYとSTRIPE_WEBHOOK_SECRET）",
   );
   const links = async () =>
@@ -246,11 +262,13 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   };
   expectSupport((await page()).body);
   const { resetsAt } = await sp(billed, actor);
+  const playText = "港で虹色の貝殻を拾う";
   await db.query(
-    "INSERT INTO bot_request(id,actor_id,world_id,hash,sp_user,sp_reset,sp_amount) VALUES($1,$2,$3,'spent',$4,$5,4)",
-    [randomUUID(), actor, billed, player.id, resetsAt],
+    "INSERT INTO bot_request(id,actor_id,world_id,hash,sp_user,sp_reset,sp_amount,result) VALUES($1,$2,$3,'spent',$4,$5,4,$6)",
+    [randomUUID(), actor, billed, player.id, resetsAt, { text: playText }],
   );
   expect((await sp(billed, actor)).remaining).toBe(46);
+  expect(stripeRequests).toHaveLength(0);
   await put(true, [billed]);
   expect(await sp(billed, actor)).toMatchObject({ limit: 5, remaining: 1 });
   expect((await sp(billed, npc)).limit).toBe(50);
@@ -322,6 +340,16 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect(shown).toContain(`href="mailto:${disclosure.email}"`);
   expect(shown).toContain("無料参加（1日5 SP）");
   const plan = { plan: "gestaloka_700yen_20sp" };
+  const beforeDisabled = stripeRequests.length;
+  await expect(
+    disabled.paidSession(
+      player.id,
+      plan.plan,
+      "https://game.invalid/auth/plan",
+      (await disabled.setting()).version,
+    ),
+  ).rejects.toMatchObject({ code: "BILLING_NOT_CONFIGURED" });
+  expect(stripeRequests).toHaveLength(beforeDisabled);
   expect(shown).toContain("法定代理人");
   expect(shown).not.toContain("募集期限");
   expect((await submit({ ...plan, confirm: "" })).statusCode).toBe(400);
@@ -525,7 +553,7 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   let extra: unknown[] = [];
   const attempts: string[] = [];
   const recovery = new Billing(db, async (input, options) => {
-    const url = new URL(String(input));
+    const url = stripeUrl(input, options);
     attempts.push(String(options?.method));
     expect(options?.method).toBe("GET");
     expect(url.pathname).toBe("/v1/subscriptions");
@@ -913,6 +941,11 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect(await leave(outsider.cookie)).not.toContain("有料プランの契約");
   expect(await leave(player.cookie)).toContain("残りの期間の返金はありません");
   expect(sent.at(-1)!.path).toBe(`DELETE customers/cus_${player.id}`);
+  expect(
+    sent
+      .find(({ path }) => path === "POST customers")
+      ?.form.get("metadata[userId]"),
+  ).toBe(player.id);
   expect(await auth.operations.billing.member(player.id)).toBeUndefined();
   // 退会台帳を再適用したDBには利用者行が残るが、同意と課金の記録はない。
   await db.query("DELETE FROM app_legal_consent WHERE user_id=$1", [player.id]);
@@ -920,5 +953,8 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect(await reconcile()).toEqual({ applied: 0, review: [customer.id] });
   expect(await auth.operations.billing.member(player.id)).toBeUndefined();
   expect(new Set(attempts)).toEqual(new Set(["GET"]));
+  const traffic = stripeRequests.join("\n");
+  for (const value of [actor, billed, "北の町", "課金の検証世界", playText])
+    expect(traffic).not.toContain(value);
   await withdrawal.close();
 }, 60000);

@@ -37944,12 +37944,23 @@ test.each([
   ["90 seconds", "meta/muse-ember"],
   ["5 seconds", "local-test"],
 ])(
-  "担当NPCの判断は、順番待ちが上限を超えたときだけ切り替え先のモデルへ送る (%s)",
+  "担当NPCの判断は、順番待ちが上限を超えたときだけ切り替え、どちらにも同席者の私信や決済識別子を送らない (%s)",
   async (waited, expected) => {
     const f = await serverNpcScene();
-    const models: string[] = [];
+    const customer = `cus_${randomUUID()}`,
+      notice = randomUUID();
+    const db = isolated.databases.postgres;
+    await db.query(
+      "INSERT INTO billing_member(user_id,customer_id) VALUES($1,$2)",
+      [f.people[0]!.id, customer],
+    );
+    await db.query(
+      "INSERT INTO player_notice(id,world_id,actor_id,created_at,text) VALUES($1,$2,$3,now(),'友人から伝言が届きました。「水色の封筒は机の中」')",
+      [notice, f.world, f.peer],
+    );
+    const sent: { url: string; body: string; headers: Headers }[] = [];
     const model = new LlmClient(
-      isolated.databases.postgres,
+      db,
       {
         ...modelEnvironment(randomUUID()),
         LLM_NPC_BASE_URL: "http://spark.test/v1",
@@ -37959,9 +37970,13 @@ test.each([
         LLM_NPC_MAX_WAIT_SECONDS: "30",
         OPENROUTER_API_KEY: "cloud-only",
       },
-      async (_url, init) => {
+      async (url, init) => {
         const request = JSON.parse(String(init!.body));
-        models.push(request.model);
+        sent.push({
+          url: String(url),
+          body: String(init!.body),
+          headers: new Headers(init?.headers),
+        });
         return Response.json({
           id: randomUUID(),
           model: request.model,
@@ -37979,14 +37994,27 @@ test.each([
     );
     await model.ledger.setup();
     f.calls.mockImplementation((...args) => model.complete(...args));
-    await isolated.databases.postgres.query(
+    await db.query(
       "UPDATE bot_npc SET work_due=now()-$3::interval WHERE world_id=$1 AND actor_id=$2",
       [f.world, f.npc, waited],
     );
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     try {
       await access.botPlay.tickNpcs(f.world);
-      expect(models).toEqual([expected]);
+      expect(sent).toHaveLength(1);
+      const { url, body, headers } = sent[0]!;
+      expect(new URL(url).hostname).toBe(
+        expected === "local-test" ? "spark.test" : "openrouter.ai",
+      );
+      expect(JSON.parse(body).model).toBe(expected);
+      expect(body).toContain(f.peer);
+      const traffic = JSON.stringify([
+        decodeURIComponent(url),
+        body,
+        ...headers,
+      ]);
+      for (const privateValue of [customer, notice, "水色の封筒"])
+        expect(traffic).not.toContain(privateValue);
       const logs = info.mock.calls.flatMap(([message]) =>
         typeof message === "string" && message.includes('"event":"npc-worker-')
           ? [JSON.parse(message)]
