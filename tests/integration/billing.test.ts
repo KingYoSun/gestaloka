@@ -204,6 +204,8 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   };
 
   // 対象の世界がなければ、世界の設定のまま動く。
+  const policy = async () => (await app.inject({ url: "/auth/privacy" })).body;
+  expect(await policy()).not.toContain("有料プラン（Stripe）");
   expect((await sp(billed, actor)).limit).toBe(50);
   expect((await page()).body).toContain("受け付けていません");
   await expect(put(false, [billed])).rejects.toMatchObject({
@@ -246,6 +248,9 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   );
   expect((await sp(billed, actor)).remaining).toBe(46);
   await put(true, [billed]);
+  expect(await policy()).toContain(
+    "有料プラン（Stripe）: 新しい申込みを受け付けています",
+  );
   expect(await sp(billed, actor)).toMatchObject({ limit: 5, remaining: 1 });
   expect((await sp(billed, npc)).limit).toBe(50);
   expect((await sp(free, elsewhere)).limit).toBe(70);

@@ -81,7 +81,7 @@ export async function authRoutes(
     legal.addHook("onRequest", async (_request, reply) => {
       reply.header("Cache-Control", "no-store, no-transform");
     });
-    legalRoutes(legal, identity, operations);
+    legalRoutes(legal, identity, operations, !!access);
   });
   if (operations) {
     withdrawalRoutes(app, identity, operations, access);
