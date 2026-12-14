@@ -26,6 +26,17 @@ test("衝突時は新しい短縮IDだけを延ばし、元の参照と自由記
   expect(refs.convert(payload)).toEqual(compact);
 });
 
+test("本文に書いた短縮IDのうち、対応表にあるものだけを完全なIDと組にする", () => {
+  const refs = new PlayerReferences(":memory:");
+  const id = "00000000-0000-4000-8000-000000000394";
+  refs.convert({ id });
+  expect(
+    refs.mentioned({
+      action: { text: "写本 @5c31f574 と @0123abcd を確かめる" },
+    }),
+  ).toEqual({ "@5c31f574": id });
+});
+
 test("出力の時刻は現地時刻とUTCとの差で示し、本文中の時刻表現は変えない", () => {
   const tz = process.env.TZ;
   const show = (zone: string, v: unknown) => {

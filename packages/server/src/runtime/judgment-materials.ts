@@ -96,9 +96,11 @@ function materialRows(materials: unknown[], experiences: readonly unknown[][]) {
       const fields: BasisField[] =
         kind === "root"
           ? ["held", "origin"]
-          : kind === "skill" || kind === "item"
-            ? ["basis"]
-            : [];
+          : kind === "item"
+            ? ["basis", "origin"]
+            : kind === "skill"
+              ? ["basis"]
+              : [];
       const notes = fields.flatMap((field) => {
         const basis =
           field === "basis" ? data.basis : record(data[field]).basis;

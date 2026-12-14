@@ -3979,6 +3979,9 @@ export interface paths {
                     "application/json": {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "apply";
                         action: {
@@ -4384,6 +4387,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "observe";
                         /** Format: uuid */
@@ -4508,6 +4514,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "storage-list";
                         /** Format: uuid */
@@ -4515,6 +4524,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -4532,6 +4544,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -4541,6 +4556,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -4551,6 +4569,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -4560,6 +4581,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -4569,6 +4593,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -4578,6 +4605,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-templates";
                         /** Format: uuid */
@@ -4585,6 +4615,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-propose";
                         plan: {
@@ -4638,6 +4671,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-list";
                         /** Format: uuid */
@@ -4645,6 +4681,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-show";
                         /** Format: uuid */
@@ -4652,6 +4691,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-consent";
                         /** Format: uuid */
@@ -4659,6 +4701,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-start";
                         /** Format: uuid */
@@ -4666,6 +4711,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "provide";
                         /**
@@ -4680,6 +4728,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-cancel";
                         /** Format: uuid */
@@ -4687,11 +4738,17 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "home-set";
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "base-configure";
                         /**
@@ -4726,6 +4783,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "vehicle-request-control";
                         /** Format: uuid */
@@ -4736,6 +4796,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "vehicle-board";
                         /** Format: uuid */
@@ -4743,6 +4806,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "vehicle-leave";
                         /** Format: uuid */
@@ -4750,6 +4816,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "vehicle-travel";
                         /** Format: uuid */
@@ -4772,6 +4841,9 @@ export interface paths {
                         departs?: boolean;
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "npc-action";
                         /** Format: uuid */
@@ -4779,6 +4851,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "start";
                         /**
@@ -4789,6 +4864,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "draw-configure";
                         /** Format: uuid */
@@ -4798,6 +4876,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "draw";
                         /** Format: uuid */
@@ -4811,6 +4892,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "search";
                         query: ({
@@ -4845,6 +4929,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "contact";
                         /** Format: uuid */
@@ -4854,6 +4941,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "team-invite" | "team-follow";
                         /** Format: uuid */
@@ -4861,6 +4951,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "team-join";
                         /** Format: uuid */
@@ -4868,11 +4961,17 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "team-status" | "team-leave" | "team-stay";
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "companion-request";
                         /** Format: uuid */
@@ -4881,6 +4980,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "companion-follow" | "companion-wait" | "companion-return" | "companion-dismiss";
                         /** Format: uuid */
@@ -4888,6 +4990,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "companion-move" | "companion-home";
                         /** Format: uuid */
@@ -4897,11 +5002,17 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "companion-status";
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "say";
                         text: string;
@@ -4915,6 +5026,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "memo";
                         text: string;
@@ -4929,6 +5043,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "promote-npc";
                         /** Format: uuid */
@@ -4938,6 +5055,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "explore";
                         /** @description 新しい場所の様子と、接続元からの行き方 */
@@ -4961,6 +5081,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "receive";
                         /** Format: uuid */
@@ -4969,17 +5092,26 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "comment";
                         text: string;
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "applications";
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "withdraw";
                         /** Format: uuid */
@@ -5010,6 +5142,9 @@ export interface paths {
                         text: string;
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "offer";
                     } | {
@@ -5021,11 +5156,17 @@ export interface paths {
                         itemLabel: string;
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "offer-exchange";
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "demand";
                         /** Format: uuid */
@@ -5069,6 +5210,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "exchange";
                         /** Format: uuid */
@@ -5078,6 +5222,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "end-turn";
                         /** Format: uuid */
@@ -5085,6 +5232,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "leave" | "finish";
                         /** @description 残る同席者へ、退出と同時に届けるコメント */
@@ -5441,6 +5591,9 @@ export interface paths {
                     "application/json": {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "apply";
                         action: {
@@ -5846,6 +5999,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "observe";
                         /** Format: uuid */
@@ -5970,6 +6126,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "storage-list";
                         /** Format: uuid */
@@ -5977,6 +6136,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -5994,6 +6156,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -6003,6 +6168,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -6013,6 +6181,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -6022,6 +6193,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -6031,6 +6205,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -6040,6 +6217,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-templates";
                         /** Format: uuid */
@@ -6047,6 +6227,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-propose";
                         plan: {
@@ -6100,6 +6283,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-list";
                         /** Format: uuid */
@@ -6107,6 +6293,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-show";
                         /** Format: uuid */
@@ -6114,6 +6303,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-consent";
                         /** Format: uuid */
@@ -6121,6 +6313,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-start";
                         /** Format: uuid */
@@ -6128,6 +6323,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "provide";
                         /**
@@ -6142,6 +6340,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-cancel";
                         /** Format: uuid */
@@ -6149,11 +6350,17 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "home-set";
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "base-configure";
                         /**
@@ -6188,6 +6395,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "vehicle-request-control";
                         /** Format: uuid */
@@ -6198,6 +6408,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "vehicle-board";
                         /** Format: uuid */
@@ -6205,6 +6418,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "vehicle-leave";
                         /** Format: uuid */
@@ -6212,6 +6428,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "vehicle-travel";
                         /** Format: uuid */
@@ -6234,6 +6453,9 @@ export interface paths {
                         departs?: boolean;
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "npc-action";
                         /** Format: uuid */
@@ -6241,6 +6463,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "start";
                         /**
@@ -6251,6 +6476,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "draw-configure";
                         /** Format: uuid */
@@ -6260,6 +6488,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "draw";
                         /** Format: uuid */
@@ -6273,6 +6504,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "search";
                         query: ({
@@ -6307,6 +6541,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "contact";
                         /** Format: uuid */
@@ -6316,6 +6553,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "team-invite" | "team-follow";
                         /** Format: uuid */
@@ -6323,6 +6563,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "team-join";
                         /** Format: uuid */
@@ -6330,11 +6573,17 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "team-status" | "team-leave" | "team-stay";
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "companion-request";
                         /** Format: uuid */
@@ -6343,6 +6592,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "companion-follow" | "companion-wait" | "companion-return" | "companion-dismiss";
                         /** Format: uuid */
@@ -6350,6 +6602,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "companion-move" | "companion-home";
                         /** Format: uuid */
@@ -6359,11 +6614,17 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "companion-status";
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "say";
                         text: string;
@@ -6377,6 +6638,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "memo";
                         text: string;
@@ -6391,6 +6655,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "promote-npc";
                         /** Format: uuid */
@@ -6400,6 +6667,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "explore";
                         /** @description 新しい場所の様子と、接続元からの行き方 */
@@ -6423,6 +6693,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "receive";
                         /** Format: uuid */
@@ -6431,17 +6704,26 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "comment";
                         text: string;
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "applications";
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "withdraw";
                         /** Format: uuid */
@@ -6472,6 +6754,9 @@ export interface paths {
                         text: string;
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "offer";
                     } | {
@@ -6483,11 +6768,17 @@ export interface paths {
                         itemLabel: string;
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "offer-exchange";
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "demand";
                         /** Format: uuid */
@@ -6531,6 +6822,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "exchange";
                         /** Format: uuid */
@@ -6540,6 +6834,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "end-turn";
                         /** Format: uuid */
@@ -6547,6 +6844,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "leave" | "finish";
                         /** @description 残る同席者へ、退出と同時に届けるコメント */
@@ -7809,6 +8109,9 @@ export interface paths {
                     "application/json": {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         text: string;
                     };
                 };
@@ -8560,6 +8863,9 @@ export interface paths {
                     "application/json": {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         action: "propose" | "remove";
                         /** Format: uuid */
@@ -8567,6 +8873,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         action: "accept" | "decline" | "withdraw";
                         /** Format: uuid */
@@ -8574,6 +8883,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         action: "message";
                         /** Format: uuid */
@@ -8859,6 +9171,9 @@ export interface paths {
                     "application/json": {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         action: "add";
                         /** Format: date-time */
@@ -8867,6 +9182,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         action: "change";
                         /** Format: uuid */
@@ -8877,6 +9195,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         action: "cancel";
                         /** Format: uuid */
@@ -9034,6 +9355,9 @@ export interface paths {
                     "application/json": {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /**
                          * Format: uuid
                          * @description 本人の物・保管先・技能・状態のID。orderとは一緒に使わない
@@ -9056,6 +9380,9 @@ export interface paths {
                     };
                     content: {
                         "application/json": {
+                            references?: {
+                                [key: string]: string;
+                            };
                             /**
                              * Format: uuid
                              * @description 本人の物・保管先・技能・状態のID。orderとは一緒に使わない

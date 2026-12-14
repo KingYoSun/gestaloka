@@ -1405,11 +1405,14 @@ async function run() {
       delete fileInput.dependencyRequestId;
     }
   }
+  // 申請文に書いた短縮IDの記録をGMへ届けるため、完全なIDとの対応を添える。
+  const mentioned = fileInput ? references.mentioned(fileInput) : {};
   const body = PlayerPlayCommand.parse(
     command === "play"
       ? {
           ...fileInput,
           requestId: id,
+          ...(Object.keys(mentioned).length && { references: mentioned }),
         }
       : {
           requestId: id,

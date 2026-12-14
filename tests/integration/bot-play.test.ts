@@ -50899,6 +50899,58 @@ test("申請がIDで指した品の状態・メモ・過去の申請・離れた
   expect(await context.node(derivedId(`${requestId}:state`))).toBeUndefined();
 });
 
+test("申請文の短縮IDは、申請に添えた対応で品の状態とメモをGMへ渡し、対応がなければ届かない参照として返す", async () => {
+  const { f, actor, item, memo, seal, sealed } = await pointedFixture(1);
+  const short = (id: string) =>
+    "@" + createHash("sha256").update(id).digest("hex").slice(0, 8);
+  const send = (references?: Record<string, string>) =>
+    f.send(0, {
+      command: "apply",
+      requestId: randomUUID(),
+      expectedSp: 1,
+      dependencies: [],
+      ...(references && { references }),
+      action: {
+        type: "state",
+        targetId: actor,
+        text: `写本 ${short(item)} の印を働かせて、メモ ${short(memo)} の約束を確かめる`,
+        description: "約束を確かめた。",
+      },
+    });
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const input = JSON.parse(String(messages[1]!.content));
+    expect(input.pointedItems).toBeUndefined();
+    return answer(id, sure);
+  });
+  expect((await send()).outcome).toMatchObject({
+    unreachedReferences: expect.arrayContaining([
+      {
+        ref: short(memo),
+        reason:
+          "短縮IDを記録に結べませんでした。CLIを更新するか、完全なIDで書いてください",
+      },
+    ]),
+  });
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const input = JSON.parse(String(messages[1]!.content));
+    const row = (id: string) =>
+      input.nodes.find((n: { node?: { id: string } }) => n.node?.id === id);
+    expect(row(item).states).toEqual([
+      expect.objectContaining({
+        relationId: sealed.id,
+        release: sealed.release,
+        node: expect.objectContaining({ text: seal }),
+      }),
+    ]);
+    expect(row(memo).node.text).toContain("三日後に返す");
+    expect(input.pointedItems).toEqual([item]);
+    return answer(id, sure);
+  });
+  const result = await send({ [short(item)]: item, [short(memo)]: memo });
+  expect(result.outcome).toMatchObject({ success: true });
+  expect(result.outcome).not.toHaveProperty("unreachedReferences");
+});
+
 test("物品への状態の申請は、範囲の外に返された状態をGMに直させ、GMの本文・期限・解除条件を残す", async () => {
   const { f, item } = await pointedFixture(1);
   const requestId = randomUUID();

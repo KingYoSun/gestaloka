@@ -194,6 +194,16 @@ export class PlayerReferences {
       });
     return String(row.full);
   }
+  // 本文に書かれた短縮IDのうち、この対応表にあるものを完全なIDと組にして返す。
+  mentioned(value: unknown): Record<string, string> {
+    const found: Record<string, string> = {};
+    const find = this.db.prepare("SELECT full FROM refs WHERE short=?");
+    for (const [short] of JSON.stringify(value).matchAll(/@[a-f0-9]{8}\b/g)) {
+      const row = find.get(short);
+      if (row) found[short] = String(row.full);
+    }
+    return found;
+  }
   convert(value: unknown, input = false): unknown {
     const cache = new Map<string, string>();
     const convertId = (id: string) => {
