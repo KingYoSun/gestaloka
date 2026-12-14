@@ -4,7 +4,12 @@ import { IdentityError, type OryIdentity } from "@gestaloka/server/identity";
 import { requireMember, type Operations } from "@gestaloka/server/operations";
 import { AccessError } from "@gestaloka/server/access";
 import { contractEnded } from "@gestaloka/server/billing";
-import { requireLegalConsent } from "@gestaloka/server/legal";
+import {
+  legalContact,
+  legalContactUrl,
+  publishedDisclosure,
+  requireLegalConsent,
+} from "@gestaloka/server/legal";
 import { authPage, escapeHtml as html } from "./auth-page.js";
 
 const stripeForms =
@@ -16,6 +21,22 @@ const at = (date: Date) =>
     timeStyle: "short",
   });
 const back = '<p><a href="/auth/plan">利用プランに戻る</a></p>';
+
+function support(
+  disclosure: Awaited<ReturnType<typeof publishedDisclosure>>,
+  showTerms = true,
+) {
+  const contact = disclosure?.email ?? legalContact;
+  const url = disclosure ? "mailto:" + contact : legalContactUrl;
+  if (!contact) return "";
+  return (
+    `<h2>解約・請求・返金のお問い合わせ</h2>
+    <p>${url ? `<a href="${html(url)}">${html(contact)}</a>` : html(contact)}</p>` +
+    (disclosure && showTerms
+      ? `<p>${html(disclosure.cancellation)}</p><p>${html(disclosure.refunds)}</p>`
+      : "")
+  );
+}
 
 /** 有料プランの申込みと契約の確認。決済とカードの入力はStripeの画面で行う。 */
 export function billingRoutes(
@@ -37,7 +58,8 @@ export function billingRoutes(
         );
       throw error;
     }
-    const { open, configuration, world_ids } = await billing.setting();
+    const { open, configuration, disclosed, world_ids } =
+      await billing.setting();
     const member = await billing.member(owner.userId);
     const worlds = (
       await pool.query<{ title: string }>(
@@ -97,7 +119,8 @@ export function billingRoutes(
       (worlds ? `<p>対象の世界: ${worlds}</p>` : "") +
         status +
         (contracted ? "" : plans) +
-        "<p>申込みや変更の結果は、決済の確認後にこの画面へ反映します。</p>",
+        "<p>申込みや変更の結果は、決済の確認後にこの画面へ反映します。</p>" +
+        support(disclosed ? configuration : null, contracted || !open),
       stripeForms,
     );
   });
@@ -105,11 +128,11 @@ export function billingRoutes(
     "/auth/plan",
     { schema: { hide: true } },
     async (request, reply) => {
-      const owner = await identity.session(request.headers.cookie);
       const { csrf, plan } = request.body;
-      if (!csrf || signer.unsign(csrf).value !== "plan:" + owner.sessionId)
-        return authPage(reply.code(403), "本人確認が必要です", back);
       try {
+        const owner = await identity.session(request.headers.cookie);
+        if (!csrf || signer.unsign(csrf).value !== "plan:" + owner.sessionId)
+          throw new AccessError(403, "INVALID_CSRF", "本人確認が必要です");
         // 利用を停止された人や、最新の規約に未同意の人も、契約の確認と解約はできる。
         if (plan) {
           await requireMember(pool, owner.userId);
@@ -122,11 +145,20 @@ export function billingRoutes(
           303,
         );
       } catch (error) {
-        if (!(error instanceof AccessError)) throw error;
+        if (plan && !(error instanceof AccessError)) throw error;
+        const message =
+          error instanceof AccessError
+            ? html(error.message)
+            : "契約管理画面を開けませんでした。解約をご希望の場合は窓口にご連絡ください。";
         return authPage(
-          reply.code(error.status),
+          reply.code(
+            error instanceof AccessError || error instanceof IdentityError
+              ? error.status
+              : 503,
+          ),
           "手続きを進められませんでした",
-          `<p>${html(error.message)}</p>${error.code === "LEGAL_CONSENT_REQUIRED" ? '<p><a href="/auth/legal">利用規約とプライバシーポリシーを確認する</a></p>' : ""}${back}`,
+          `<p>${message}</p>${error instanceof AccessError && error.code === "LEGAL_CONSENT_REQUIRED" ? '<p><a href="/auth/legal">利用規約とプライバシーポリシーを確認する</a></p>' : ""}${back}` +
+            support(await publishedDisclosure(pool)),
         );
       }
     },

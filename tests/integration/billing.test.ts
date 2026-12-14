@@ -192,6 +192,12 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
     "Stripeの鍵（STRIPE_SECRET_KEYとSTRIPE_WEBHOOK_SECRET）",
   );
   await publish(true);
+  const expectSupport = (body: string) => {
+    expect(body).toContain(`href="mailto:${disclosure.email}"`);
+    expect(body).toContain(disclosure.cancellation);
+    expect(body).toContain(disclosure.refunds);
+  };
+  expectSupport((await page()).body);
   const { resetsAt } = await sp(billed, actor);
   await db.query(
     "INSERT INTO bot_request(id,actor_id,world_id,hash,sp_user,sp_reset,sp_amount) VALUES($1,$2,$3,'spent',$4,$5,4)",
@@ -422,7 +428,18 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect((await sp(billed, await join(player.id, billed))).remaining).toBe(56);
 
   // 受付や表記を止めても、既存の契約は残り、確認と解約へ進める。
+  expectSupport((await page()).body);
+  vi.spyOn(auth.operations.billing, "portal").mockRejectedValueOnce(
+    new Error("Stripe unavailable"),
+  );
+  const failed = await submit({ portal: "1" });
+  expect(failed.statusCode).toBe(503);
+  expectSupport(failed.body);
   await publish(false);
+  const hidden = (await page()).body;
+  expect(hidden).toContain("mailto:operator@example.test");
+  expect(hidden).not.toContain(disclosure.email);
+  expect(hidden).not.toContain(disclosure.cancellation);
   expect((await submit(plan)).statusCode).toBe(409);
   await publish(true);
   const newcomer = await join(outsider.id, billed);
@@ -430,6 +447,7 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   const csrf = await token(outsider);
   const beforeStop = sent.length;
   await put(false, [billed]);
+  expectSupport((await page()).body);
   expect((await submit({ ...plan, csrf }, outsider)).statusCode).toBe(409);
   expect(sent).toHaveLength(beforeStop);
   expect((await sp(billed, newcomer)).limit).toBe(5);
