@@ -10961,6 +10961,7 @@ export interface paths {
                                 /** @description 募集期限・販売数量 */
                                 offerPeriod: string | null;
                             } | null;
+                            supportUrl?: string;
                             /** @description 課金の対象の世界があり、利用プランの画面を案内できる */
                             billed: boolean;
                         };

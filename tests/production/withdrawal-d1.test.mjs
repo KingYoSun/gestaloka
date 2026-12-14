@@ -110,6 +110,13 @@ test("D1台帳は復元中の変更と消去済み世代の再公開を拒む", 
   assert.deepEqual((await a.query("review", [id, receipt]))[0].rules, [
     { field: "test" },
   ]);
+  const decide = (hold) =>
+    a.query("storyDecision", [id, user + ":1", "確認", hold]);
+  await decide(true);
+  assert.equal((await a.query("storyHolds", [id, "", after])).length, 1);
+  await decide(false);
+  assert.equal((await a.query("storyHolds", [id, "", after])).length, 0);
+  assert.equal((await a.query("storyHolds", [id, "", before])).length, 1);
   await a.checkRestore(secret, { at: before, id: legacy });
   await assert.rejects(
     a.checkRestore(secret, { at: before, id: randomUUID() }),
@@ -121,6 +128,7 @@ test("D1台帳は復元中の変更と消去済み世代の再公開を拒む", 
     a.checkRestore(secret, manifest, async () => {
       await assert.rejects(b.checkRestore(secret, manifest, async () => {}));
       await assert.rejects(insert());
+      await assert.rejects(decide(true));
       await assert.rejects(b.finish(id, null));
       await replay.apply(id, true);
       throw Error("interrupted");

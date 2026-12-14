@@ -31,6 +31,8 @@ export async function setupStories(pool: pg.Pool) {
     updated_at timestamptz NOT NULL DEFAULT now()
   );
   ALTER TABLE player_story ADD COLUMN IF NOT EXISTS deleted_at timestamptz,
+    ADD COLUMN IF NOT EXISTS suspended boolean NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS last_hold_at timestamptz,
     ADD COLUMN IF NOT EXISTS public boolean NOT NULL DEFAULT false;
   CREATE INDEX IF NOT EXISTS player_story_owner ON player_story(author_id,id);
   CREATE INDEX IF NOT EXISTS player_story_active_latest ON player_story(published_at,id) WHERE deleted_at IS NULL;
@@ -49,6 +51,7 @@ export async function setupStories(pool: pg.Pool) {
     published_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(story_id,number)
   );
   ALTER TABLE player_story_episode ADD COLUMN IF NOT EXISTS image text,
+    ADD COLUMN IF NOT EXISTS suspended boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS deleted_at timestamptz, ADD COLUMN IF NOT EXISTS title text,
     ADD COLUMN IF NOT EXISTS image_key text, ADD COLUMN IF NOT EXISTS thumbnail_key text;
   CREATE INDEX IF NOT EXISTS player_story_episode_active_number ON player_story_episode(story_id,number) WHERE deleted_at IS NULL;
@@ -128,8 +131,11 @@ const availableCharacters = (
 /** 一般公開の作品は誰でも読める。ログインしていない閲覧者（null）には一般公開の作品だけを索引から読む。 */
 const visible = (user: string | null) =>
   user ? `(public OR world_id IN (${playerWorlds("$1")}))` : "public";
+const activeEpisode = "deleted_at IS NULL AND NOT suspended";
 const readableStory = (user: string | null) =>
-  `deleted_at IS NULL AND ${visible(user)}`;
+  `deleted_at IS NULL AND ${visible(user)} AND
+    (${user ? "author_id=$1 OR" : ""} (NOT suspended AND EXISTS (
+      SELECT 1 FROM player_story_episode WHERE story_id=player_story.id AND ${activeEpisode})))`;
 const bookmarked = `EXISTS (SELECT 1 FROM player_story_bookmark
   WHERE user_id=$1 AND story_id=player_story.id)`;
 const columns = `id,world_id AS "worldId",world_title AS "worldTitle",title,author,
@@ -141,7 +147,7 @@ type StoryRow = Omit<z.infer<typeof StoryRead>["story"], "publishedAt"> & {
 const coverImage = (
   column: string,
 ) => `(SELECT ${column} FROM player_story_episode
-  WHERE story_id=player_story.id AND deleted_at IS NULL AND image_key IS NOT NULL ORDER BY number DESC LIMIT 1)`;
+  WHERE story_id=player_story.id AND ${activeEpisode} AND NOT player_story.suspended AND image_key IS NOT NULL ORDER BY number DESC LIMIT 1)`;
 /** 一覧の左端に出す、投稿者がその世界で使う人物のアイコン。 */
 const authorIcon = (column: string) => `(SELECT ${column} FROM world_access a
   JOIN world_subject s ON s.id=a.subject_id JOIN world_player_icon i ON i.player_id=a.id
@@ -212,12 +218,26 @@ export class Stories {
       `SELECT player_story.title,author,world_title AS "worldTitle",e.number,e.episode AS "episodeTitle",
        e.body,e.image_key AS image,${authorIcon("i.image_key")} AS icon
        FROM player_story CROSS JOIN LATERAL (SELECT number,title AS episode,left(body,400) AS body,image_key
-         FROM player_story_episode WHERE story_id=player_story.id AND deleted_at IS NULL
+         FROM player_story_episode WHERE story_id=player_story.id AND ${activeEpisode}
          AND ($2::integer IS NULL OR number=$2) ORDER BY number LIMIT 1) e
        WHERE id=$1 AND ${readableStory(null)}`,
       [id, episode ?? null],
     );
     return card;
+  }
+
+  /** 画像を差し替えた後も古いURLから取得できないよう、現在の参照を確認する。 */
+  async servesImage(key: string) {
+    const { rowCount } = await this.pool.query(
+      `SELECT 1 WHERE EXISTS (SELECT 1 FROM world_player_icon WHERE image_key=$1)
+        OR EXISTS (SELECT 1 FROM world_npc_icon WHERE image_key=$1)
+        OR EXISTS (SELECT 1 FROM player_device WHERE icon_key=$1)
+        OR EXISTS (SELECT 1 FROM player_story_episode e JOIN player_story s ON s.id=e.story_id
+          WHERE (e.image_key=$1 OR e.thumbnail_key=$1) AND e.deleted_at IS NULL AND s.deleted_at IS NULL
+          AND NOT e.suspended AND NOT s.suspended)`,
+      [key],
+    );
+    return !!rowCount;
   }
 
   async worlds(
@@ -302,7 +322,7 @@ export class Stories {
       }
     >(
       `SELECT ${columns},updated_at,(SELECT max(number) FROM player_story_episode
-       WHERE story_id=player_story.id AND deleted_at IS NULL) AS "latestEpisode",
+       WHERE story_id=player_story.id AND deleted_at IS NULL AND (NOT suspended OR author_id=$1)) AS "latestEpisode",
        ${coverImage("thumbnail_key")} AS image,${authorIcon("i.image_key")} AS icon
        FROM player_story WHERE ${filters.join(" AND ")}
        ORDER BY ${order.map((field) => `${field} ${descending ? "DESC" : "ASC"}`).join(",")} LIMIT ${pageSize + 1}`,
@@ -334,12 +354,9 @@ export class Stories {
       [user, id],
     );
     if (!story) throw missing();
+    const available = story.mine ? "deleted_at IS NULL" : activeEpisode;
     const values: (string | number)[] = [id];
-    const filters = [
-      "story_id=$1",
-      "deleted_at IS NULL",
-      ...dateWhere(values, query),
-    ];
+    const filters = ["story_id=$1", available, ...dateWhere(values, query)];
     const byDate = query.sort === "newest" || query.sort === "oldest";
     const descending = query.sort === "newest";
     const comparator = descending ? "<" : ">";
@@ -374,11 +391,11 @@ export class Stories {
       }>(
         `SELECT current.number,title,body,published_at,image_key IS NOT NULL AS has_image,
          CASE WHEN $3::boolean THEN image_key END AS image_key,
-         (SELECT number FROM player_story_episode WHERE story_id=$1 AND deleted_at IS NULL
+         (SELECT number FROM player_story_episode WHERE story_id=$1 AND ${available}
           AND number<current.number ORDER BY number DESC LIMIT 1) AS previous,
-         (SELECT number FROM player_story_episode WHERE story_id=$1 AND deleted_at IS NULL
+         (SELECT number FROM player_story_episode WHERE story_id=$1 AND ${available}
           AND number>current.number ORDER BY number LIMIT 1) AS next
-         FROM player_story_episode current WHERE story_id=$1 AND deleted_at IS NULL
+         FROM player_story_episode current WHERE story_id=$1 AND ${available}
          AND ($2::integer IS NULL OR current.number=$2) ORDER BY current.number LIMIT 1`,
         [id, query.episode ?? null, query.image === "1"],
       ),
@@ -428,7 +445,7 @@ export class Stories {
        count(DISTINCT author_id)::int AS players
        FROM player_story_episode JOIN (SELECT id AS story_id,author_id FROM player_story
          WHERE world_id=$2 AND ${readableStory(user)}) story USING(story_id)
-       WHERE deleted_at IS NULL${period}`,
+       WHERE deleted_at IS NULL AND (NOT suspended OR author_id=$1)${period}`,
       values,
     );
     return { worldId, since, until, ...rows[0] };

@@ -114,7 +114,9 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
     ).id;
   const [billed, free] = [await create(), await create()];
   await db.query(
-    "UPDATE world_construction SET daily_sp_limit=CASE WHEN id=$1 THEN 50 ELSE 70 END",
+    `UPDATE world_construction SET daily_sp_limit=CASE WHEN id=$1 THEN 50 ELSE 70 END,
+      published=true, public_title=CASE WHEN id=$1 THEN '北の町' ELSE '南の町' END,
+      daily_sp_reset=CASE WHEN id=$1 THEN time '08:15' ELSE time '17:45' END`,
     [billed],
   );
   const join = async (user: string, world: string) => {
@@ -133,10 +135,10 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
     access.botPlay.dailySp(world, actor);
   const actor = await join(player.id, billed),
     elsewhere = await join(player.id, free),
-    npc = await join(admin.id, billed);
+    npc = await join(player.id, billed);
   await db.query(
     "INSERT INTO bot_npc(world_id,actor_id,controller,user_id,assignment_id) VALUES($1,$2,'server',$3,$4)",
-    [billed, npc, admin.id, randomUUID()],
+    [billed, npc, player.id, randomUUID()],
   );
   const read = () => run({ operation: "billing.read" });
   const put = async (acceptingPlans: boolean, billedWorldIds: string[]) =>
@@ -198,13 +200,20 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect((await new Billing(db, fetch, {}).setting()).missing).toContain(
     "Stripeの鍵（STRIPE_SECRET_KEYとSTRIPE_WEBHOOK_SECRET）",
   );
-  await publish(true);
+  const links = async () =>
+    (await app.inject("/api/commerce-disclosure")).json();
+  vi.stubEnv("SUPPORT_URL", "");
+  expect(await links()).not.toHaveProperty("supportUrl");
   const supportUrl = "https://support.example.test/";
   vi.stubEnv("SUPPORT_URL", supportUrl);
+  expect(await links()).toMatchObject({ disclosure: null, supportUrl });
+  await publish(true);
+  expect(await links()).toMatchObject({ supportUrl });
   expect((await app.inject({ url: "/auth/error" })).body).toContain(supportUrl);
   const expectSupport = (body: string) => {
     expect(body).toContain(`href="${supportUrl}"`);
     expect(body).toContain(`href="mailto:${disclosure.email}"`);
+    expect(body).not.toContain("今申し込んだ場合の見込み");
     expect(body).not.toContain(disclosure.cancellation);
     expect(body).not.toContain(disclosure.refunds);
   };
@@ -220,8 +229,70 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect((await sp(billed, npc)).limit).toBe(50);
   expect((await sp(free, elsewhere)).limit).toBe(70);
 
+  const terms = (await app.inject({ url: "/auth/commerce" })).body;
+  expect(terms).not.toContain(supportUrl);
+  expect(terms).toContain(disclosure.cancellation);
+  expect(terms).toContain(disclosure.refunds);
+  expect(terms).toContain("北の町のSPは毎日08:15（日本時間）");
+  expect(terms).not.toContain("17:45");
+  expect(terms).toContain("当日すでに使ったSPを差し引きます");
+  expect(terms).toContain("翌日に繰り越せません");
+
+  const second = await join(player.id, billed);
+  const boundary = "2030-01-02T08:15:00+09:00";
+  const spend = (who: string, world: string, amount: number) =>
+    db.query(
+      "INSERT INTO bot_request(id,actor_id,world_id,hash,sp_user,sp_reset,sp_amount) VALUES(gen_random_uuid(),$1,$2,'spent',$3,$4,$5)",
+      [who, world, player.id, boundary, amount],
+    );
+  await spend(npc, billed, 10);
+  await spend(elsewhere, free, 10);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2030-01-02T08:14:59+09:00"));
+    for (const [used, left] of [
+      [0, 20],
+      [4, 16],
+      [20, 0],
+      [21, 0],
+    ] as const) {
+      const body = (await page()).body;
+      const offer = body.split("<form")[0]!;
+      expect(offer).toContain("2030年1月2日 8:14時点");
+      expect(offer).toContain(
+        `北の町<br>当日使用済み ${used} SP ／ 1日の上限 20 SP`,
+      );
+      expect(offer).toContain(
+        left ? `残り ${left} SP` : "<strong>次の更新まで残り 0 SP</strong>",
+      );
+      expect(offer).toContain("次回のSP更新は2030年1月2日 8:15");
+      expect(offer).not.toContain("南の町");
+      if (used === 0) await spend(actor, billed, 4);
+      if (used === 4) await spend(second, billed, 16);
+      if (used === 20) {
+        await spend(second, billed, 1);
+        expect(
+          (
+            await submit({
+              plan: "gestaloka_700yen_20sp",
+              csrf: body.match(/name="csrf" value="([^"]+)"/)![1]!,
+            })
+          ).statusCode,
+        ).toBe(303);
+      }
+    }
+    vi.setSystemTime(new Date(boundary));
+    const next = (await page()).body;
+    expect(next).toContain("当日使用済み 0 SP");
+    expect(next).toContain("次回のSP更新は2030年1月3日 8:15");
+  } finally {
+    vi.useRealTimers();
+  }
+
   // 申込みの前に条件を示し、参加している人だけがStripeへ進める。
   const shown = (await page()).body;
+  expect(shown).toContain(`href="${supportUrl}"`);
+  expect(shown).toContain(`href="mailto:${disclosure.email}"`);
   expect(shown).toContain("無料参加（1日5 SP）");
   const plan = { plan: "gestaloka_700yen_20sp" };
   expect(shown).toContain("法定代理人");
@@ -261,6 +332,9 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
       `申込み時に${amount}。以後1か月ごとに同額`,
       "申込日の1か月後。解約するまで自動で更新",
       disclosure.paymentMethods,
+      `残り ${paidDailySp - 4} SP`,
+      "外部Bot",
+      "契約の月次更新",
       disclosure.paymentTiming,
       disclosure.serviceStart,
       disclosure.cancellation,
@@ -558,6 +632,7 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   const beforeStop = sent.length;
   await put(false, [billed]);
   expectSupport((await page()).body);
+  expectSupport((await page(outsider.cookie)).body);
   expect((await submit({ ...plan, csrf }, outsider)).statusCode).toBe(409);
   expect(sent).toHaveLength(beforeStop);
   expect((await sp(billed, newcomer)).limit).toBe(5);

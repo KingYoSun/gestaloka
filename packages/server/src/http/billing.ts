@@ -3,9 +3,11 @@ import type pg from "pg";
 import { z } from "zod";
 import { type CommerceDisclosure, CommercePlan } from "@gestaloka/contracts";
 import { defineSchema } from "../schema.js";
+import { serviceStartText } from "./legal.js";
 import { AccessError } from "./access-error.js";
 
 type Db = Pick<pg.Pool, "query">;
+type SpSubject = string | { userId: string };
 type Plan = z.infer<typeof CommercePlan>;
 type Disclosure = z.infer<typeof CommerceDisclosure>;
 type Setting = {
@@ -51,13 +53,12 @@ export const contractEnded = (status: string | null) =>
 
 const planKey = (plan: Plan) =>
   `gestaloka_${plan.monthlyPriceYen}yen_${plan.paidDailySp}sp`;
-export const firstDay = "加入当日は、その日に使ったSPを上限から差し引きます。";
 const checkoutMessage = (config: Disclosure, plan: Plan) => {
   const terms = config.checkoutTerms ?? config;
   return [
     `${config.serviceName} 1日${plan.paidDailySp} SP。初回・更新時ともに月額${plan.monthlyPriceYen.toLocaleString("ja-JP")}円（税込）。解約するまで1か月ごとに自動で更新します。`,
     `支払い: ${terms.paymentMethods} ${terms.paymentTiming}`,
-    `利用開始: ${terms.serviceStart} ${firstDay}`,
+    `利用開始: ${serviceStartText(terms.serviceStart)}`,
     `解約: ${terms.cancellation}`,
     `返金: ${terms.refunds}`,
     ...(config.offerPeriod
@@ -481,24 +482,66 @@ export class Billing {
 export async function spAllowance(
   db: Db,
   world: string,
-  actor: string,
+  subject: SpSubject,
   now: Date,
 ) {
   return (
     await db.query<{ limit: number; reset: number; actors: string[] }>(
       `WITH owner AS (
-        SELECT s.user_id FROM world_access a JOIN world_subject s ON s.id=a.subject_id
-        WHERE a.construction_id=$1 AND a.actor_id=$2 AND a.role='player' AND s.user_id IS NOT NULL
-        AND EXISTS(SELECT 1 FROM billing_setting WHERE $1=ANY(world_ids))
-        AND NOT EXISTS(SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$2) LIMIT 1)
+        SELECT coalesce($4::uuid, (
+          SELECT s.user_id FROM world_access a JOIN world_subject s ON s.id=a.subject_id
+          WHERE a.construction_id=$1 AND a.actor_id=$2 AND a.role='player' AND s.user_id IS NOT NULL
+          AND NOT EXISTS(SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=$2) LIMIT 1
+        )) AS user_id WHERE EXISTS(SELECT 1 FROM billing_setting WHERE $1=ANY(world_ids)))
       SELECT extract(epoch FROM daily_sp_reset)::int/60 AS reset,
         coalesce((SELECT daily_sp FROM billing_member JOIN owner USING(user_id) WHERE paid_until>$3),
-          (SELECT (configuration->>'freeDailySp')::int FROM commerce_disclosure,owner),daily_sp_limit) AS "limit",
-        $2::uuid||ARRAY(SELECT a.actor_id FROM owner JOIN world_subject s USING(user_id) JOIN world_access a ON a.subject_id=s.id
+          (SELECT (configuration->>'freeDailySp')::int FROM commerce_disclosure,owner WHERE owner.user_id IS NOT NULL),daily_sp_limit) AS "limit",
+        array_remove($2::uuid||ARRAY(SELECT a.actor_id FROM owner JOIN world_subject s USING(user_id) JOIN world_access a ON a.subject_id=s.id
           WHERE a.construction_id=$1 AND a.role='player' AND a.actor_id IS NOT NULL
-          AND NOT EXISTS(SELECT 1 FROM bot_npc n WHERE n.world_id=$1 AND n.actor_id=a.actor_id)) AS actors
+          AND NOT EXISTS(SELECT 1 FROM bot_npc n WHERE n.world_id=$1 AND n.actor_id=a.actor_id)),NULL) AS actors
       FROM world_construction WHERE id=$1`,
-      [world, actor, now],
+      [
+        world,
+        typeof subject === "string" ? subject : null,
+        now,
+        typeof subject === "string" ? null : subject.userId,
+      ],
     )
   ).rows[0];
+}
+
+export async function dailySpUsage(
+  db: Db,
+  world: string,
+  subject: SpSubject,
+  now: Date,
+  request?: string,
+  confirmed = false,
+) {
+  const { limit, reset, actors } = (await spAllowance(
+    db,
+    world,
+    subject,
+    now,
+  )) ?? {
+    limit: 100,
+    reset: 540,
+    actors: typeof subject === "string" ? [subject] : [],
+  };
+  // 世界で決めた日本時間の時刻の次の到来。残量照会と消費で同じ期間を使う。
+  const shift = (540 - reset) * 60000;
+  const resetsAt = new Date(
+    (Math.floor((now.getTime() + shift) / 86400000) + 1) * 86400000 - shift,
+  ).toISOString();
+  const { rows } = await db.query<{ used: string }>(
+    `SELECT
+    (SELECT coalesce(sum(sp_amount),0) FROM bot_request WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND sp_reset=$3 AND NOT ($5 AND id=$4))
+    + (SELECT coalesce(sum(greatest(a.sp_amount-coalesce(r.sp_amount,0),0)),0)
+       FROM bot_adjudication a
+       LEFT JOIN bot_request r ON r.id=a.request_id AND r.actor_id=a.actor_id AND r.sp_reset=a.sp_reset
+       WHERE a.world_id=$1 AND a.actor_id=ANY($2::uuid[]) AND a.sp_reset=$3 AND a.request_id IS DISTINCT FROM $4 AND a.expires_at>clock_timestamp())
+    - (SELECT coalesce(sum(amount),0) FROM daily_sp_grant WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND sp_reset=$3) AS used`,
+    [world, actors, resetsAt, request ?? null, confirmed],
+  );
+  return { limit, used: Number(rows[0]!.used), resetsAt };
 }

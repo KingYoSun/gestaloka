@@ -378,7 +378,7 @@ gestaloka explore --from <場所ID> --label <場所の呼び名> (--text <説明
 
 ## promote-npc
 
-本人が見聞きした出現記録から1体を選び、ユニークNPCへの昇格を申請する。結果はpromotionsで確認できる。[NPCの出現・昇格・同行](npcs.md)
+本人が見聞きした出現記録から1体を選び、ユニークNPCへの昇格を申請する。--text は審査のための説明で、昇格後の人物設定には登場時の人物像が引き継がれる。結果はpromotionsで確認できる。[NPCの出現・昇格・同行](npcs.md)
 
 ```text
 gestaloka promote-npc --source <出現元の要求ID> --index <番号> --text <NPCの説明>
