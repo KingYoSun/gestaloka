@@ -660,8 +660,38 @@ async function hourly() {
 }
 
 try {
-  if (mode === "critical") await critical();
-  else if (mode === "play") await play();
+  if (mode === "critical") {
+    await critical();
+    if (!dry && existsSync(DIR + "keys/heartbeat.json")) {
+      try {
+        const target = read("keys/heartbeat.json", null);
+        if (!target.url.startsWith("https://") || !target.token) throw Error();
+        const body = sh("docker", [
+          "exec",
+          "gestaloka-local2-controller-1",
+          "node",
+          "-e",
+          `const fs=require('node:fs'), failure='/state/last-backup-failure.json';
+          const read=f=>JSON.parse(fs.readFileSync(f,'utf8'));
+          console.log(JSON.stringify({lastAt:Date.parse(read('/state/settings.json').lastAt),
+            failedAt:fs.existsSync(failure)?Date.parse(read(failure)):null}))`,
+        ]);
+        const response = await fetch(target.url, {
+          method: "POST",
+          redirect: "error",
+          signal: AbortSignal.timeout(10000),
+          headers: {
+            authorization: `Bearer ${target.token}`,
+            "content-type": "application/json",
+          },
+          body,
+        });
+        if (response.status !== 204) throw Error();
+      } catch {
+        log("監視報告を送信できませんでした");
+      }
+    }
+  } else if (mode === "play") await play();
   else if (mode === "hourly") await hourly();
   else throw new Error("mode must be critical, play or hourly");
   const operations = read("openclaw.json", null);
