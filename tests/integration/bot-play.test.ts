@@ -45562,7 +45562,9 @@ test("技能習得では指定した現物の消費と同名のNPC本人への�
       );
       return answer(id, {
         ...sure,
-        requiredMaterials: useItem ? [{ id: item, count: 1 }] : [],
+        requiredMaterials: useItem
+          ? [{ id: item, count: 1, leaves: null }]
+          : [],
         individuals: effect ? [{ name: label, effect }] : [],
       });
     });
