@@ -1137,12 +1137,16 @@ export const PlayCommand = z.discriminatedUnion("command", [
       command: z.literal("explore"),
       text: text.describe("新しい場所の様子と、接続元からの行き方"),
       label: text.describe("新しい場所の呼び名"),
-      fromId: z.uuid().describe("接続元の場所。本人の現在の所在地にある場所"),
+      fromId: z
+        .uuid()
+        .describe(
+          "接続元の場所。本人の現在の所在地にある場所。探索でつながる先は戻り道を含めて各場所12か所まで",
+        ),
       toId: z
         .uuid()
         .optional()
         .describe(
-          "新しい場所の先で道がつながる既存の場所。行き止まりの奥から先へ進むときは、行き止まりの外の場所を指定する",
+          "新しい場所の先で道がつながる既存の場所。既に12か所以上とつながる場所は指定できない。行き止まりの奥から先へ進むときは、行き止まりの外の場所を指定する",
         ),
       dependencies,
     })

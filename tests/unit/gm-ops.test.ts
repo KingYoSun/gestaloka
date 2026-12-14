@@ -219,7 +219,7 @@ test("探索の操作は新しい場所にだけ付き、道は既知の隣の�
   ];
   const scope = {
     texts: [route],
-    explore: { place, from, neighbors: [yard] },
+    explore: { place, from, neighbors: [yard], remaining: 1 },
   };
   const link = (to: string, text: string): GmOp => ({
     op: "describe",

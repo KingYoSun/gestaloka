@@ -23,7 +23,7 @@ import {
   type JudgmentEdgeKind,
 } from "./judgment-semantic.js";
 import { visibleTo } from "./belongings.js";
-import { routeEndpoints } from "./locations.js";
+import { exploreRouteLimit, routeEndpoints } from "./locations.js";
 import {
   conditionAnchors,
   evaluateCondition,
@@ -1728,21 +1728,42 @@ export class WorldContext {
       ? undefined
       : records.map((r) => [r.get("id"), r.get("to")] as [string, string]);
   }
-  // 行き来の記述で結ばれた既知の場所。読み取りを件数に比例させないよう、問い合わせで8件に絞る。
-  async routeNeighbors(id: string, to?: string) {
-    return this.#read(relationKey(id, "status", "out"), async (tx) => {
+  // 探索は上限に達した時点で読み終える。他の判定の候補は従来どおりID順の8件。
+  async routeNeighbors(id: string, to?: string, limit?: number) {
+    const key = limit ? routeKey(id) : relationKey(id, "status", "out");
+    return this.#read(key, async (tx) => {
       const { records } = await tx.run(
         `MATCH (:WorldNode {worldId:$world,id:$id})-[c:status {role:'content'}]->()-[a:status {role:'about'}]->(x:WorldNode)
          WHERE c.validTo IS NULL AND c.data CONTAINS '"text":"route"'
            AND a.validTo IS NULL AND NOT a.data CONTAINS '"text":"route-requires"' AND x.id <> $id
              AND ($to IS NULL OR x.id=$to)
-         RETURN DISTINCT x.id AS id, x.data AS data ORDER BY id LIMIT 8`,
-        { world: this.worldId, id, to: to ?? null },
+         WITH DISTINCT x.id AS id, x.data AS data ${limit ? "LIMIT $limit" : "ORDER BY id LIMIT 8"}
+         RETURN id, data ORDER BY id`,
+        { world: this.worldId, id, to: to ?? null, limit: int(limit ?? 8) },
       );
       return records.map((r) => ({
         id: r.get("id") as string,
         label: (JSON.parse(r.get("data") as string) as { text: string }).text,
       }));
+    });
+  }
+  // 探索で追加できる道を調べる。道が複数あっても同じ相手を一度だけ数える。
+  async fullRoutePlaces(ids: string[]) {
+    if (!ids.length) return new Set<string>();
+    return this.#readMany(ids.map(routeKey), async (tx) => {
+      const { records } = await tx.run(
+        `UNWIND $ids AS id
+         CALL (id) {
+           MATCH (:WorldNode {worldId:$world,id:id})-[c:status {role:'content'}]->()-[a:status {role:'about'}]->(x:WorldNode)
+           WHERE c.validTo IS NULL AND c.data CONTAINS '"text":"route"'
+             AND a.validTo IS NULL AND NOT a.data CONTAINS '"text":"route-requires"' AND x.id <> id
+           WITH DISTINCT x.id AS target LIMIT $limit
+           RETURN count(*) AS n
+         }
+         WITH id,n WHERE n = $limit RETURN id`,
+        { world: this.worldId, ids, limit: int(exploreRouteLimit) },
+      );
+      return new Set(records.map((r) => r.get("id") as string));
     });
   }
   // 近隣の候補にない呼称でも、登録済みか所在に使われた同名の場所を見つける。

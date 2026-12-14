@@ -46510,10 +46510,9 @@ test("探索は接続元からつながる既知の場所を判定に渡し、�
   ).toHaveLength(1);
 });
 
-test("外へ抜ける場所が1つだけの行き止まりは、そこから3か所までにし、外へつなぐ探索は通す", async () => {
+async function explorationMap() {
   const f = await fixture(1);
   const context = () => f.store.context(f.graph);
-  // 門から先は街道の輪。門から奥は、門 ─ 祠 ─ 小道 ─ 広場 の行き止まり。
   const ids = new Map([["広場", f.place]]);
   const link = async (...pairs: [string, string][]) => {
     const route: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
@@ -46542,6 +46541,103 @@ test("外へ抜ける場所が1つだけの行き止まりは、そこから3か
     ...(to ? { toId: ids.get(to) ?? f.far } : {}),
     dependencies: [],
   });
+  return { f, context, ids, link, explore };
+}
+
+const spokes = (from: string, n: number) =>
+  Array.from({ length: n }, (_, i): [string, string] => [from, from + i]);
+
+test("探索の12か所は相手ごとに数え、満杯の場所は同一地点の比較だけに残す", async () => {
+  const { f, context, ids, link, explore } = await explorationMap();
+  await link(...spokes("広場", 11), ["広場", "広場0"], ...spokes("広場0", 11));
+  const full = ids.get("広場0")!;
+  const refuse = async (to?: string) => {
+    const before = await f.status(0);
+    const asked = f.calls.mock.calls.length;
+    await expect(f.send(0, explore("脇道", to))).rejects.toMatchObject({
+      code: "EXPLORE_ROUTE_LIMIT",
+      message: expect.stringContaining(ids.get("広場1")!),
+    });
+    expect(f.calls.mock.calls.length).toBe(asked);
+    expect(await f.status(0)).toMatchObject({
+      callsUsed: before.callsUsed,
+      dailySp: before.dailySp,
+    });
+  };
+  await refuse("広場0");
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const { neighbors } = JSON.parse(String(messages[1]!.content));
+    expect(neighbors).toHaveLength(11);
+    expect(neighbors).toContainEqual({
+      id: full,
+      label: "広場0",
+      noExtraRoute: true,
+    });
+    return answer(id, {
+      ...sure,
+      ops: exploredOps(messages, {
+        connects: [
+          { id: full, route: "庭を通る" },
+          { id: ids.get("広場1")!, route: "川を渡る" },
+        ],
+      }),
+    });
+  });
+  const place = (await f.send(0, explore("新しい庭"))).placeId as string;
+  expect(await context().routesBetween(place, full)).toHaveLength(0);
+  expect(await context().routesBetween(place, ids.get("広場1")!)).toHaveLength(
+    1,
+  );
+  await refuse();
+});
+
+test("探索の指定先と戻り道を含めて新地点の道は12か所まで", async () => {
+  const { f, context, link, explore } = await explorationMap();
+  await link(...spokes("広場", 11), ["街道", "港"]);
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const { neighbors, toRouteId } = JSON.parse(String(messages[1]!.content));
+    return answer(id, {
+      ...sure,
+      ops: [
+        ...exploredOps(messages, {
+          connects: neighbors.map(({ id }: { id: string }) => ({
+            id,
+            route: "路地を通る",
+          })),
+        }),
+        { op: "revise", id: toRouteId, text: "街道に出る" },
+      ],
+    });
+  });
+  const place = (await f.send(0, explore("分かれ道", "街道")))
+    .placeId as string;
+  expect(await context().routeNeighbors(place, undefined, 13)).toHaveLength(12);
+});
+
+test("探索の判定中に追加の道の相手が最後の1枠を使うと重ねて確定できない", async () => {
+  const { f, context, ids, link, explore } = await explorationMap();
+  await link(["広場", "港"], ...spokes("港", 10));
+  const request = explore("岸辺");
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    await link(["港", "倉庫"]);
+    return answer(id, {
+      ...sure,
+      ops: exploredOps(messages, {
+        connects: [{ id: ids.get("港")!, route: "岸から港に出る" }],
+      }),
+    });
+  });
+  await expect(f.send(0, request)).rejects.toMatchObject({
+    code: "WORLD_CHANGED",
+  });
+  expect(
+    await context().node(derivedId(request.requestId + ":place")),
+  ).toBeUndefined();
+});
+
+test("外へ抜ける場所が1つだけの行き止まりは、そこから3か所までにし、外へつなぐ探索は通す", async () => {
+  const { f, context, ids, link, explore } = await explorationMap();
+  // 門から先は街道の輪。門から奥は、門 ─ 祠 ─ 小道 ─ 広場 の行き止まり。
   const asked = f.calls.mock.calls.length,
     used = (await f.status(0)).callsUsed;
   const refused = (code: string, to?: string) =>

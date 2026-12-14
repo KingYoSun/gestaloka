@@ -128,6 +128,8 @@ export async function directPlaces(
   return (await directPlacesOf(context, [actor], at)).get(actor)!;
 }
 
+export const exploreRouteLimit = 12;
+
 /**
  * 新しい場所が、外へ抜ける場所（出口）が1つだけの行き止まりの中で、出口から4か所目以降になるか（#1248）。
  * nextToは新しい場所から道1本で着く場所。新しい場所から4歩の場所が1つだけか、その先（6歩）へ続くものが1つだけなら、
