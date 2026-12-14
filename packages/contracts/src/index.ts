@@ -746,6 +746,7 @@ const disclosureText = z.string().trim().min(1).max(2000);
 export const CommercePlan = z.strictObject({
   monthlyPriceYen: quotaCount.describe("月額料金（円・税込）"),
   paidDailySp: quotaCount.describe("1日あたりのSP"),
+  playersPerUnit: quotaCount.default(1).describe("1口で適用できるプレイヤー数"),
 });
 /** 特商法表記と販売条件。説明は管理画面の入力欄と公開ページの見出しに使う。 */
 const paymentTerms = {
@@ -1543,6 +1544,12 @@ export const Operation = z.discriminatedUnion("operation", [
     reason: operationReason,
   }),
   z.strictObject({ operation: z.literal("billing.read") }),
+  z.strictObject({
+    operation: z.literal("billing.stop"),
+    expireOpen: z.boolean(),
+    expectedVersion: quotaCount,
+    reason: operationReason,
+  }),
   z.strictObject({
     operation: z.literal("billing.put"),
     acceptingPlans: z.boolean(),

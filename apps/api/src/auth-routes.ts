@@ -82,7 +82,7 @@ export async function authRoutes(
   });
   if (operations) {
     withdrawalRoutes(app, identity, operations, access);
-    billingRoutes(app, identity, operations);
+    billingRoutes(app, identity, operations, access);
   }
   app.get(
     "/internal/auth/attempt",

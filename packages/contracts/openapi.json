@@ -29885,11 +29885,20 @@
                                 "exclusiveMinimum": true,
                                 "maximum": 9007199254740991,
                                 "description": "1日あたりのSP"
+                              },
+                              "playersPerUnit": {
+                                "default": 1,
+                                "description": "1口で適用できるプレイヤー数",
+                                "type": "integer",
+                                "minimum": 0,
+                                "exclusiveMinimum": true,
+                                "maximum": 9007199254740991
                               }
                             },
                             "required": [
                               "monthlyPriceYen",
-                              "paidDailySp"
+                              "paidDailySp",
+                              "playersPerUnit"
                             ],
                             "additionalProperties": false
                           },
@@ -35847,6 +35856,14 @@
                                       "exclusiveMinimum": true,
                                       "maximum": 9007199254740991,
                                       "description": "1日あたりのSP"
+                                    },
+                                    "playersPerUnit": {
+                                      "default": 1,
+                                      "description": "1口で適用できるプレイヤー数",
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "exclusiveMinimum": true,
+                                      "maximum": 9007199254740991
                                     }
                                   },
                                   "required": [
@@ -36040,6 +36057,37 @@
                         },
                         "required": [
                           "operation"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "operation": {
+                            "type": "string",
+                            "enum": [
+                              "billing.stop"
+                            ]
+                          },
+                          "expireOpen": {
+                            "type": "boolean"
+                          },
+                          "expectedVersion": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "exclusiveMinimum": true,
+                            "maximum": 9007199254740991
+                          },
+                          "reason": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "operation",
+                          "expireOpen",
+                          "expectedVersion",
+                          "reason"
                         ],
                         "additionalProperties": false
                       },
