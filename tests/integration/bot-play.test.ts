@@ -51141,75 +51141,139 @@ test("申請文の短縮IDは、申請に添えた対応で品の状態とメモ
   expect(result.outcome).not.toHaveProperty("unreachedReferences");
 });
 
-test("物品への状態の申請は、範囲の外に返された状態をGMに直させ、GMの本文・期限・解除条件を残す", async () => {
-  const { f, item } = await pointedFixture(1);
-  const requestId = randomUUID();
-  const proposal = derivedId(`${requestId}:state`);
-  const written = "見返しに、持ち主だけが読める合い言葉が書き込んである。";
+test("物品への状態の申請は申請者の本文を残し、GMの期限・解除条件と必要な直しだけを加える", async () => {
+  const { f, item, seal } = await pointedFixture(1);
+  const node = (id: string) => f.store.context(f.graph).node(id);
+  const paper = randomUUID(),
+    stocked = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, stocked),
+    f.store.context(f.graph),
+    {
+      commitId: stocked,
+      at: 0,
+      changes: {
+        nodes: [{ id: paper, kind: "existence", text: "白紙", count: 6 }],
+        revisions: [],
+        endEdges: [],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "has",
+            source: f.actors[0]!,
+            target: paper,
+            period: { from: 0 },
+          },
+        ],
+      },
+    },
+  );
+  const apply = (requestId: string, description: string) =>
+    f.send(0, {
+      command: "apply",
+      requestId,
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "state",
+        targetId: item,
+        text: "白紙に書いた追補を、写本の終わりに綴じ足す",
+        description,
+      },
+    });
+  const bound = {
+    ...sure,
+    performed: "白紙に追補を書き、写本の終わりに綴じ足した。",
+    requiredMaterials: [{ id: paper, count: 2 }],
+  };
+  // GMが状態の操作を返さなくても、材料だけが減ることはない。
+  const single = "一枚目・潮の暦：満ち潮は朝と夕の二度。";
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-creation-dice");
-    const input = JSON.parse(String(messages[1]!.content));
-    expect(input.stateTarget).toBe(item);
-    expect(input.changes.nodes[0].id).toBe(proposal);
-    return answer(id, {
-      ...sure,
-      performed: "見返しに合い言葉を書き込んだ。",
-      ops: [{ op: "describe", target: proposal, text: written }],
-    });
+    expect(JSON.parse(String(messages[1]!.content)).stateTarget).toBe(item);
+    return answer(id, { ...bound, ops: [] });
   });
-  const input = {
-    command: "apply",
-    requestId,
-    expectedSp: 1,
-    dependencies: [],
-    action: {
-      type: "state",
-      targetId: item,
-      text: "写本の見返しに合い言葉を書き込む",
-      description: "合い言葉が書いてある。",
-    },
-  };
-  // 形式の誤りとして返り、モデルの呼び出しはこの誤りを添えて出し直す。
-  await expect(f.send(0, input)).rejects.toThrow(
-    "describeのtargetは、状態を付ける対象のID",
+  const result = await apply(randomUUID(), single);
+  expect(result.outcome).toMatchObject({ success: true });
+  expect(result.stateChanges).toContainEqual(
+    expect.objectContaining({ actorId: item, change: "started", text: single }),
   );
+  expect(await node(paper)).toMatchObject({ count: 4 });
+
+  // まとめた長い追記も全文が残る。範囲の外と、対象へ重ねた状態はGMに直させる。
+  const bundle = Array.from(
+    { length: 10 },
+    (_, i) =>
+      `${i + 2}枚目・潮の暦の続き：${"潮位と風向きの控え。".repeat(20)}`,
+  ).join("");
+  const requestId = randomUUID();
+  const draft = derivedId(`${requestId}:state`);
+  for (const target of [item, draft]) {
+    f.calls.mockImplementationOnce(async (id) =>
+      answer(id, {
+        ...bound,
+        ops: [{ op: "describe", target, text: "追補の見出し。" }],
+      }),
+    );
+    // 形式の誤りとして返り、モデルの呼び出しはこの誤りを添えて出し直す。
+    await expect(apply(requestId, bundle)).rejects.toThrow(draft);
+  }
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, {
-      ...sure,
-      performed: "見返しに合い言葉を書き込んだ。",
+      ...bound,
       ops: [
         {
-          op: "describe",
-          target: item,
-          text: written,
+          op: "revise",
+          id: draft,
           minutes: 120,
-          release: "見返しを破り取ると消える。",
+          release: "綴じ糸を解くと外れる。",
         },
       ],
     }),
   );
-  const result = await f.send(0, input);
-  expect(result.outcome).toMatchObject({ success: true });
-  const context = f.store.context(f.graph);
-  expect(await context.node(proposal)).toBeUndefined();
+  await apply(requestId, bundle);
   // 試験の世界は時刻0で確定するので、期限つきの状態は確定の記録で確かめる。
   const { changes } = (await f.store.receipt(f.graph, requestId))!;
-  const states = changes.edges.filter(
-    (edge) => edge.kind === "status" && edge.role === "content",
-  );
-  expect(states).toEqual([
+  expect(
+    changes.edges.filter((e) => e.kind === "status" && e.role === "content"),
+  ).toEqual([
     expect.objectContaining({
       source: item,
-      release: "見返しを破り取ると消える。",
+      target: draft,
+      release: "綴じ糸を解くと外れる。",
       period: { from: 0, until: expect.any(Number) },
       stateOrigin: expect.objectContaining({ requestId }),
     }),
   ]);
-  expect((await context.node(states[0]!.target))?.text).toBe(written);
+  expect(await node(draft)).toMatchObject({ text: bundle });
+  expect(await node(paper)).toMatchObject({ count: 2 });
   // 物は出来事を見聞きしないので、行為の経験は本人にだけ残る。
   expect(
     changes.edges.filter((edge) => edge.kind === "see").map((e) => e.source),
   ).toEqual([f.actors[0]]);
+
+  // 成功時の物と食い違う箇所は、GMが直した全文で残る。
+  const revisedId = randomUUID();
+  const revised = "十二枚目・白紙のまま綴じた控えの頁。";
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...bound,
+      ops: [
+        { op: "revise", id: derivedId(`${revisedId}:state`), text: revised },
+      ],
+    }),
+  );
+  await apply(revisedId, "十二枚目・宝の在りかの地図。");
+  // 写本を調べた人が読む本文。
+  const { material } = await f.send(0, {
+    command: "search",
+    query: { kind: "subject", targetId: item },
+  });
+  const read = (
+    material as { states: { node: { text: string } }[] }
+  ).states.map(({ node }) => node.text);
+  expect(read).toEqual(expect.arrayContaining([seal, single, revised]));
+  expect(read).not.toContain("十二枚目・宝の在りかの地図。");
 });
 
 test("対抗が外れても、受ける側が使った一回限りの補助を同じ確定で終える", async () => {

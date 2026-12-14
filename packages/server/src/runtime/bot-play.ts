@@ -13915,6 +13915,7 @@ ${input.text}`
       observe,
       checkStateDescription,
       stateTargets,
+      stateThings,
       recoverable = false,
       currencyLabels,
       independent,
@@ -13950,6 +13951,8 @@ ${input.text}`
       observe?: ObservedScene | undefined;
       checkStateDescription?: true | undefined;
       stateTargets?: string[] | undefined;
+      // stateTargetsのうち、申請者の状態案を残し、GMが直す物（ADR-202）。
+      stateThings?: ReadonlySet<string> | undefined;
       recoverable?: boolean;
       // 成功した行為を本人の経験に残す呼び出し元。GMにperformedを求める。
       recordAction?: boolean;
@@ -15145,6 +15148,9 @@ ${input.text}`
               ...(previousState === undefined
                 ? []
                 : changes.nodes.slice(0, 1).map(({ id }) => id)),
+              ...changes.edges.flatMap(({ role, source, target }) =>
+                role === "content" && stateThings?.has(source) ? [target] : [],
+              ),
               ...(explore
                 ? changes.nodes.flatMap(({ id, kind }) =>
                     kind === "script" ? [id] : [],
@@ -15397,18 +15403,21 @@ ${input.text}`
                 }),
               };
             }
-            // 申請者の状態案のIDをtargetにした状態は、捨てずにGMに直させる（ADR-202）。
+            // 申請者の状態案のIDをtargetにした状態は、捨てずにGMに直させる（ADR-202）。物の状態案は残るので、別の状態として重ねさせない。
             if (
               scope.subjects &&
               value.ops?.some(
                 (op) =>
                   op.op === "describe" &&
                   !op.mark &&
-                  fresh[i]!.changes.nodes.some((n) => n.id === op.target),
+                  (stateThings?.has(op.target) ||
+                    fresh[i]!.changes.nodes.some((n) => n.id === op.target)),
               )
             )
               throw new SyntaxError(
-                `describeのtargetは、状態を付ける対象のID（${scope.subjects.join("、")}）にしてください。changesにある状態案のIDはtargetにできません`,
+                stateThings?.size
+                  ? `stateTargetの物に残る状態はdescribeで返さず、{op:"revise",id:changes.nodesの状態案のID（${scope.texts!.join("、")}）}にrelease・minutesと、直す場合だけtextを付けて返してください`
+                  : `describeのtargetは、状態を付ける対象のID（${scope.subjects.join("、")}）にしてください。changesにある状態案のIDはtargetにできません`,
               );
             // 置き換えの申請は、指定された状態を終える。
             const ops = [
@@ -15491,9 +15500,14 @@ ${input.text}`
                         (directConsumable.length ? consumePrompt : "") +
                         (asksAction
                           ? (stateTargets
-                              ? "stateTargetは状態を付ける対象のID。pointedItemsがあれば、申請が指した、申請者が手に持つ品のID。状態が人物ではなくその品に残るなら、その品のIDをtargetにして返す。changesにある状態文は申請者の案。成功時に実際に起きる変化をperformedに書く。その後も対象に残る状態があれば、経緯を除き、対象だけを調べた人が今の状態を読める文を印のないdescribeで返す。describeにはminutesを加えてよい。" +
-                                minutesPrompt +
-                                "資料の状態が解消するなら、そのrelationIdをendに返す。部分的に解消するなら元の関係を終え、残る状態をdescribeに書く。その場で完結し、終える既存状態もなければ対象の状態操作は返さない。"
+                              ? "stateTargetは状態を付ける対象のID。pointedItemsがあれば、申請が指した、申請者が手に持つ品のID。" +
+                                (stateThings?.size
+                                  ? 'stateTargetは物。changes.nodesの状態案は、成功するとその全文がそのまま物に残り、後から読む人はそれを物の中身や状態として読む。成功時に実際に起きる変化をperformedに書く。成功時には{op:"revise",id:changes.nodesの状態案のID}を1つ返し、releaseと、必要ならminutesを加える。textを加えるのは、状態案に成功時の物と食い違う箇所があるときと、物だけを調べた人がその状態を使うのに要る事柄（確定した技能などにある使える人・使い方・効き目・尽きる条件）が状態案に欠けているときだけ。textには、直した箇所のほかを原文のまま残した全文を書く。要約・言い換え・経緯の削除のためにはtextを加えない。' +
+                                    minutesPrompt +
+                                    "物に既にある状態が解消するなら、そのrelationIdをendに返す。"
+                                  : "状態が人物ではなくその品に残るなら、その品のIDをtargetにして返す。changesにある状態文は申請者の案。成功時に実際に起きる変化をperformedに書く。その後も対象に残る状態があれば、経緯を除き、対象だけを調べた人が今の状態を読める文を印のないdescribeで返す。describeにはminutesを加えてよい。" +
+                                    minutesPrompt +
+                                    "資料の状態が解消するなら、そのrelationIdをendに返す。部分的に解消するなら元の関係を終え、残る状態をdescribeに書く。その場で完結し、終える既存状態もなければ対象の状態操作は返さない。")
                               : "") +
                             performedActionPrompt +
                             "実験・調査では、成功は検証を実施できたこと。performedに実際に分かった現象・差と、未確認の範囲を具体的に書く。「差を確認した」だけで済ませず、どちらがどう違ったか、違いが分からなければその旨を書く。仮説が外れたり判別できない結果も認め、記録を作ったことだけで仮説を事実にしない。予約では今行ったことだけを書き、品が届いたことや完成後の実演を先取りしない。"
@@ -20092,7 +20106,7 @@ ${input.text}`
           (await context.holding(edge.source))
         )
           stateThings.add(edge.source);
-    // 人物と物への新規の状態案と、人物の手当て後の状態案は、判定資料に使い、GMが認めた操作で置き換える（ADR-130）。
+    // 人物への新規の状態案と手当て後の状態案は、判定資料に使い、GMが認めた操作で置き換える（ADR-130）。物への状態案は残し、GMが直す。
     const proposedStates =
       input.checkStateDescription || input.treatmentTargetId
         ? changes.edges.filter(
@@ -20150,6 +20164,7 @@ ${input.text}`
               previousState: stateTargets ? undefined : previousState,
               checkStateDescription: input.checkStateDescription,
               stateTargets,
+              stateThings,
               recordAction: input.command !== "explore",
             },
           )
@@ -20215,7 +20230,9 @@ ${input.text}`
       // 時間をかける申請の物品は届く時刻に成立させる。ここでは消費だけを確定する。
       if ((wait || growth) && !waitState) changes = empty();
       // ダイスを振らずに確定した転記は、申請者の状態文のまま残す。
-      const replaced = dice.setting ? proposedStates : [];
+      const replaced = dice.setting
+        ? proposedStates.filter((edge) => !stateThings.has(edge.source))
+        : [];
       changes.nodes = changes.nodes.filter(
         (node) => !replaced.some((edge) => edge.target === node.id),
       );
@@ -21248,6 +21265,13 @@ ${input.text}`
         const node = proposed(op.id);
         if (node) {
           if (op.text !== undefined) node.text = op.text;
+          const state = changes.edges.find(
+            (e) => e.role === "content" && e.target === node.id,
+          );
+          if (state && op.release) state.release = op.release;
+          // 申請者が指定した期限を優先する。
+          if (state && op.minutes)
+            state.period.until ??= stateUntil(state.period.from, op.minutes);
           if (op.summons !== undefined && node.kind === "existence") {
             node.summons = op.summons;
             node.text = stoneLabel(op.summons);
