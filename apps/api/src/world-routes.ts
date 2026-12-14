@@ -405,11 +405,13 @@ export async function worldRoutes(
         request.params.id,
         request.params.number,
       );
-      if (!card)
+      if (!card) {
+        reply.header("Cache-Control", "no-store");
         throw new AccessError(404, "STORY_NOT_FOUND", "作品が見つかりません");
+      }
       return reply
         .type("image/jpeg")
-        .header("Cache-Control", "public, max-age=31536000, immutable")
+        .header("Cache-Control", "no-store")
         .send(await storyCardImage(card));
     },
   );
@@ -479,9 +481,13 @@ export async function worldRoutes(
       },
     },
     async (request, reply) => {
-      const image = await images().get(request.params.key.slice(0, 64));
-      if (!image)
+      const key = request.params.key.slice(0, 64);
+      const image =
+        (await service().stories.servesImage(key)) && (await images().get(key));
+      if (!image) {
+        reply.header("Cache-Control", "no-store");
         throw new AccessError(404, "IMAGE_NOT_FOUND", "画像が見つかりません");
+      }
       return reply
         .type("image/webp")
         .header("Cache-Control", "public, max-age=31536000, immutable")
