@@ -385,8 +385,8 @@ export class PlayApplications {
     for (const actor of new Set(actors))
       await db.query(
         `WITH inserted AS (
-           INSERT INTO player_notice (id,world_id,actor_id,created_at,text)
-           VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING actor_id
+           INSERT INTO player_notice (id,world_id,actor_id,created_at,text,kind)
+           VALUES($1,$2,$3,$4,$5,'general') ON CONFLICT DO NOTHING RETURNING actor_id
          ) SELECT pg_notify('gestaloka_turn',$2::text||':'||actor_id::text) FROM inserted`,
         [
           derivedId(`application:${id}:${actor}`),

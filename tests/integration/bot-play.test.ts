@@ -8267,7 +8267,16 @@ test("同じ場所の別セッションにいるフレンドへ、場を離れ�
   const before = await sessions();
   expect(before[0]).toBe(before[2]);
   expect(before[1]).not.toBe(before[0]);
-  const received = (await notices(1)).length;
+  const db = isolated.databases.postgres;
+  const received = await notices(1);
+  const legacy = randomUUID();
+  await db.query(
+    "INSERT INTO player_notice(id,world_id,actor_id,created_at,text) VALUES($1,$2,$3,now(),'旧通知・青い封筒')",
+    [legacy, f.world, receiver],
+  );
+  await auth.operations.spectating(f.people[1]!.id, true);
+  const watch = () => access.spectate(f.people[3]!.id, f.world, receiver);
+  const previous = await watch();
   // フレンドでない相手と、離れた場所のフレンドには送れない。
   await expect(message(0, stranger)).rejects.toMatchObject({
     code: "FRIEND_NOT_AVAILABLE",
@@ -8290,7 +8299,39 @@ test("同じ場所の別セッションにいるフレンドへ、場を離れ�
   });
   const offer = await message(0, receiver, true);
   const delivered = await notices(1);
-  expect(delivered).toHaveLength(received + 2);
+  expect(delivered).toHaveLength(received.length + 3);
+  const ids = [note.offerId, offer.offerId, legacy];
+  expect(
+    delivered.filter((n) => ids.includes(n.id)).map((n) => n.text),
+  ).toEqual(
+    expect.arrayContaining([
+      "旧通知・青い封筒",
+      expect.stringContaining("伝言が届きました。「こちらの卓"),
+      expect.stringContaining("合流の申し出が届きました。「こちらの卓"),
+    ]),
+  );
+  expect((await notices(1)).some((n) => n.unread)).toBe(false);
+  expect(await watch()).toEqual(previous);
+  expect((await notices(3)).filter((n) => ids.includes(n.id))).toEqual([]);
+  expect(
+    (
+      await db.query(
+        "SELECT kind FROM player_notice WHERE id=ANY($1::uuid[]) ORDER BY kind",
+        [ids],
+      )
+    ).rows,
+  ).toEqual([{ kind: "join" }, { kind: "message" }, { kind: null }]);
+  // 運営には登録提案だけが見え、私信と旧通知は宛先・時刻も含めて行ごと見えない。
+  expect(
+    (
+      await db.query(
+        "SELECT * FROM operational_notice WHERE world_id=$1 AND actor_id=$2",
+        [f.world, receiver],
+      )
+    ).rows,
+  ).toEqual([
+    { world_id: f.world, actor_id: receiver, id: received[0]!.id, read: true },
+  ]);
   expect(delivered.find((n) => n.id === note.offerId)).toMatchObject({
     text: expect.stringContaining("人物0"),
     unread: true,

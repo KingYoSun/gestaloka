@@ -3003,6 +3003,10 @@ export class BotPlay {
       CREATE TABLE IF NOT EXISTS player_notice (
       id uuid PRIMARY KEY,world_id uuid NOT NULL,actor_id uuid NOT NULL,created_at timestamptz NOT NULL,
       text text NOT NULL,read boolean NOT NULL DEFAULT false);
+      -- 旧通知の種別は不明のまま残し、運営の照会には通常通知だけを渡す。
+      ALTER TABLE player_notice ADD COLUMN IF NOT EXISTS kind text;
+      CREATE OR REPLACE VIEW operational_notice AS
+        SELECT world_id,id,actor_id,read FROM player_notice WHERE kind='general';
       CREATE INDEX IF NOT EXISTS player_notice_actor ON player_notice(world_id,actor_id,created_at);
       CREATE TABLE IF NOT EXISTS player_appointment (
       id uuid PRIMARY KEY,world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
@@ -3312,6 +3316,7 @@ export class BotPlay {
         input.targetId,
         row.offerId,
         `同じ場所にいる${name}（${actor}）から${input.join ? "合流の申し出" : "伝言"}が届きました。「${input.text}」${input.join ? `応じるなら contact --target ${actor} で${name}のセッションへ移ります。応じない場合は何もしなくてかまいません。` : ""}返事は friend message --target ${actor} で送れます。`,
+        input.join ? "join" : "message",
       );
       await NpcOrchestrator.event(
         db,
@@ -8832,7 +8837,7 @@ export class BotPlay {
       )?.name;
       for (const recipient of noticeRecipients)
         await db.query(
-          `INSERT INTO player_notice(id,world_id,actor_id,created_at,text) VALUES($1,$2,$3,$4,$5)`,
+          `INSERT INTO player_notice(id,world_id,actor_id,created_at,text,kind) VALUES($1,$2,$3,$4,$5,'general')`,
           [
             derivedId(`${r.id}:receipt-notice:${recipient}`),
             session.world_id,
@@ -10294,7 +10299,7 @@ export class BotPlay {
   ) {
     const { rows } = await db.query<{ world_id: string; actor_id: string }>(
       `WITH done AS (DELETE FROM bot_reservation WHERE id=$1 RETURNING world_id,actor_id),
-        noticed AS (INSERT INTO player_notice(id,world_id,actor_id,created_at,text) SELECT $2,world_id,actor_id,$3,$4 FROM done RETURNING world_id,actor_id)
+        noticed AS (INSERT INTO player_notice(id,world_id,actor_id,created_at,text,kind) SELECT $2,world_id,actor_id,$3,$4,'general' FROM done RETURNING world_id,actor_id)
         SELECT world_id,actor_id,pg_notify('gestaloka_turn',world_id::text||':'||actor_id::text) FROM noticed`,
       [id, derivedId(id + ":notice"), this.now(), text],
     );

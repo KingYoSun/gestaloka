@@ -80,7 +80,7 @@ SELECT jsonb_build_object('worldId',s.world_id,'caseId',s.id,'version',s.version
  LEFT JOIN bot_request r ON r.id=x.request_id AND r.world_id=s.world_id AND r.actor_id=s.actor_id
  LEFT JOIN npc_task_step step ON step.id=x.request_id AND step.world_id=s.world_id AND step.actor_id=s.actor_id
  LEFT JOIN play_application a ON a.id=x.request_id AND a.world_id=s.world_id AND a.sender=s.actor_id),
- 'notice',(SELECT jsonb_build_object('id',n.id,'actorId',n.actor_id,'read',n.read) FROM player_notice n
+ 'notice',(SELECT jsonb_build_object('id',n.id,'actorId',n.actor_id,'read',n.read) FROM operational_notice n
  WHERE n.world_id=s.world_id AND n.id=nullif(s.fields->>'noticeId','')::uuid))
 FROM scope s JOIN world_construction w ON w.id=s.world_id
 LEFT JOIN npc_task t ON t.world_id=s.world_id AND t.actor_id=s.actor_id AND t.id=s.task::uuid;

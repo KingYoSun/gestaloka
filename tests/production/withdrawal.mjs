@@ -99,6 +99,12 @@ try {
       "INSERT INTO player_appointment(id,world_id,actor_id,at,text) VALUES($1,$2,$3,now()+interval '30 days','架空の用件')",
       [randomUUID(), expected.world, actor],
     );
+    await pool.query(
+      `INSERT INTO player_notice(id,world_id,actor_id,created_at,text,kind)
+       SELECT gen_random_uuid(),$1,$2,now(),'架空の差出人からの私信',kind
+       FROM unnest(ARRAY['message','join',NULL]) AS kind`,
+      [expected.world, actor],
+    );
     console.log(
       JSON.stringify({
         user,
@@ -169,6 +175,15 @@ try {
     }
   } else {
     const stories = new Stories(pool);
+    // 退会直後と退会前の世代からの復元後に同じ検査を行う。
+    assert.equal(
+      (
+        await pool.query("SELECT 1 FROM player_notice WHERE actor_id=$1", [
+          input.actor,
+        ])
+      ).rowCount,
+      action === "before" ? 3 : 0,
+    );
     if (action === "before") {
       assert.equal(
         (await stories.read(expected.user, input.story, {})).story.title,
