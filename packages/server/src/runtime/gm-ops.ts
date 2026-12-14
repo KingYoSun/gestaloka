@@ -48,7 +48,10 @@ export const GmOp = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("revise"),
     id: z.uuid(),
-    text: z.string().trim().min(1).optional(),
+    text: StateText.text.optional(),
+    // 申請者の状態案に付ける期限と解除の条件。
+    minutes: StateText.minutes,
+    release: StateText.release,
     count: z.number().int().nonnegative().safe().optional(),
     limitSlots: z.number().int().positive().safe().optional(),
     summons: z.string().trim().min(1).optional(),
@@ -233,8 +236,12 @@ export function scopeOps(
         continue;
       }
       const revised = {
-        ...(op.text !== undefined && scope.texts?.includes(op.id)
-          ? { text: op.text }
+        ...(scope.texts?.includes(op.id)
+          ? {
+              ...(op.text !== undefined && { text: op.text }),
+              ...(op.minutes !== undefined && { minutes: op.minutes }),
+              ...(op.release !== undefined && { release: op.release }),
+            }
           : {}),
         ...(op.summons !== undefined && scope.summonable?.includes(op.id)
           ? { summons: op.summons }
