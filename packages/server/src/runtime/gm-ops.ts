@@ -90,7 +90,12 @@ export type OpScope = {
   // 所在を変えてよい存在と、行き先の候補（IDと呼称）。
   locate?: { subjects: readonly string[]; places: ReadonlyMap<string, string> };
   // 探索で作る場所、接続元、道でつなげる既知の場所。
-  explore?: { place: string; from: string; neighbors: readonly string[] };
+  explore?: {
+    place: string;
+    from: string;
+    neighbors: readonly string[];
+    remaining: number;
+  };
   // 物を持たせてよい存在。
   holders?: readonly string[];
   // 本文を改訂してよいノード。
@@ -198,6 +203,7 @@ export function scopeOps(
   scope: OpScope,
 ): SavedOp[] {
   const result: SavedOp[] = [];
+  let remaining = scope.explore?.remaining ?? 0;
   const items = new Map(scope.items?.map((item) => [item.id, item])),
     touched = new Set<string>();
   const once = (key: string) => !touched.has(key) && !!touched.add(key);
@@ -311,9 +317,11 @@ export function scopeOps(
         if (
           to &&
           op.about!.length === 1 &&
+          remaining > 0 &&
           explore.neighbors.includes(to) &&
           once("route:" + to)
-        )
+        ) {
+          remaining--;
           result.push({
             op: "describe",
             target: op.target,
@@ -321,6 +329,7 @@ export function scopeOps(
             text: op.text,
             about: [to],
           });
+        }
       }
     } else if (scope.explore?.place === op.target) {
       if (once("description"))

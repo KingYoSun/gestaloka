@@ -134,7 +134,7 @@ type DiceInput = Proposal & {
   proposals?: Proposal[];
   nodes?: Fact[];
   materials?: Fact[];
-  neighbors?: { id: string; label?: string }[];
+  neighbors?: { id: string; label?: string; noExtraRoute?: boolean }[];
   placeSeriesByPlace?: Record<string, string>;
   consumable?: { id: string; label: string }[];
 };
@@ -508,6 +508,7 @@ export async function prepareDiceAdjudication(
         "別区画へ進む、または同一の根拠が不足",
         fact,
       );
+      if (n.noExtraRoute) return;
       ask(
         "link" + i,
         "独立した新地点が成立した場合、接続元に戻らずこの候補へ直接通れる根拠があるか。",
@@ -615,7 +616,7 @@ export async function prepareDiceAdjudication(
     if (region !== undefined) f.placeSeries = series[region]!;
     if (yes(scores.part)) f.partOf = true;
     const excluded = known
-      .filter((_, i) => no(scores["link" + i]))
+      .filter((n, i) => n.noExtraRoute || no(scores["link" + i]))
       .map((n) => n.id);
     if (excluded.length && excluded.length === known.length) f.connects = [];
     else if (excluded.length) hints[0]!.unsupportedLinks = excluded;

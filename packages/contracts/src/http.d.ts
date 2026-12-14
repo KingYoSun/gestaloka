@@ -5066,12 +5066,12 @@ export interface paths {
                         label: string;
                         /**
                          * Format: uuid
-                         * @description 接続元の場所。本人の現在の所在地にある場所
+                         * @description 接続元の場所。本人の現在の所在地にある場所。探索でつながる先は戻り道を含めて各場所12か所まで
                          */
                         fromId: string;
                         /**
                          * Format: uuid
-                         * @description 新しい場所の先で道がつながる既存の場所。行き止まりの奥から先へ進むときは、行き止まりの外の場所を指定する
+                         * @description 新しい場所の先で道がつながる既存の場所。既に12か所以上とつながる場所は指定できない。行き止まりの奥から先へ進むときは、行き止まりの外の場所を指定する
                          */
                         toId?: string;
                         dependencies: {
@@ -6678,12 +6678,12 @@ export interface paths {
                         label: string;
                         /**
                          * Format: uuid
-                         * @description 接続元の場所。本人の現在の所在地にある場所
+                         * @description 接続元の場所。本人の現在の所在地にある場所。探索でつながる先は戻り道を含めて各場所12か所まで
                          */
                         fromId: string;
                         /**
                          * Format: uuid
-                         * @description 新しい場所の先で道がつながる既存の場所。行き止まりの奥から先へ進むときは、行き止まりの外の場所を指定する
+                         * @description 新しい場所の先で道がつながる既存の場所。既に12か所以上とつながる場所は指定できない。行き止まりの奥から先へ進むときは、行き止まりの外の場所を指定する
                          */
                         toId?: string;
                         dependencies: {

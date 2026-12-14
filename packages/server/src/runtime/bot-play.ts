@@ -183,6 +183,7 @@ import {
 import {
   addRoute,
   beyondExit,
+  exploreRouteLimit,
   directPlaces,
   directPlacesOf,
   linkRoute,
@@ -577,6 +578,11 @@ async function vehicleEntry(input: VehicleCommand, plan: Plan) {
   }
 }
 type Boarding = { subjectId: string; vehicleId: string };
+type Exploration = {
+  from: string;
+  neighbors: { id: string; label: string; noExtraRoute?: true }[];
+  placeSeriesByPlace: Record<string, string>;
+};
 type DrawInput = Extract<Input, { command: "draw" }>;
 type DrawConfig = Extract<Input, { command: "draw-configure" }>;
 type DrawPublish = Extract<Input, { command: "draw-table-publish" }>;
@@ -11684,16 +11690,43 @@ export class BotPlay {
       },
     };
   }
-  // 探索の接続元から行き来でつながる既知の場所。読み取りも判定の入力も8件までにする。
-  async #exploreGeography(context: WorldContext, source: string) {
-    const neighbors = await context.routeNeighbors(source);
+  async #exploreGeography(
+    context: WorldContext,
+    source: string,
+    to?: string,
+  ): Promise<Exploration> {
+    const neighbors = await context.routeNeighbors(
+      source,
+      undefined,
+      exploreRouteLimit,
+    );
+    const ids = neighbors.map((n) => n.id);
+    const full = await context.fullRoutePlaces(
+      to && !ids.includes(to) ? [...ids, to] : ids,
+    );
+    if (neighbors.length === exploreRouteLimit || (to && full.has(to))) {
+      const alternatives = neighbors
+        .filter((n) => !full.has(n.id))
+        .map((n) => `${n.label}（${n.id}）`);
+      reject(
+        "EXPLORE_ROUTE_LIMIT",
+        (neighbors.length === exploreRouteLimit ? "接続元" : "指定した接続先") +
+          `には既に${exploreRouteLimit}か所以上がつながっています。` +
+          (alternatives.length
+            ? `周辺で道を追加できる場所は${alternatives.join("、")}です。`
+            : "別の場所から探索してください。"),
+      );
+    }
     const memberships = await readPlaceSeries(
       context,
-      [source, ...neighbors.map((n) => n.id)],
+      [source, ...ids],
       this.now().getTime(),
     );
     return {
-      neighbors,
+      from: source,
+      neighbors: neighbors.map((n) =>
+        full.has(n.id) || n.id === to ? { ...n, noExtraRoute: true } : n,
+      ),
       placeSeriesByPlace: Object.fromEntries(
         [...memberships].map(([place, { text }]) => [place, text]),
       ),
@@ -13925,7 +13958,7 @@ ${input.text}`
     }[],
     consumable: Consumable[],
     {
-      exploreFrom,
+      exploration,
       waitMinutes,
       when,
       growth,
@@ -13950,7 +13983,7 @@ ${input.text}`
       independent?: true | undefined;
       // 発言で個体を登場させる申請で、申請者が持つ系列品（通貨など）の呼称。
       currencyLabels?: string[] | undefined;
-      exploreFrom?: string | undefined;
+      exploration?: Exploration | undefined;
       waitMinutes?: number | undefined;
       // 申請者が自然文で書いた成立の条件。GMが式に直す（ADR-144）。
       when?: string | undefined;
@@ -13989,6 +14022,7 @@ ${input.text}`
         "UPDATE bot_request SET skill_request=true WHERE id=$1 AND skill_request=false",
         [requestId],
       );
+    const exploreFrom = exploration?.from;
     const explore = exploreFrom !== undefined;
     const factorField = (operations: BelongingOp[] | undefined): FactorField =>
       operations?.some((op) => op.type === "learn" && op.person === actor)
@@ -14604,16 +14638,18 @@ ${input.text}`
           : undefined;
       const compact = onlyEnd && confirmed;
       // 探索では、接続元から行き来でつながる既知の場所を渡し、同じ場所かつながるかをGMが判断する。
-      const geography = exploreFrom
-        ? await this.#exploreGeography(context, exploreFrom)
-        : undefined;
-      const neighbors = geography?.neighbors ?? [];
+      const neighbors = exploration?.neighbors ?? [];
+      const geography = exploration && {
+        neighbors,
+        placeSeriesByPlace: exploration.placeSeriesByPlace,
+      };
       // 申請者が指定した、新しい場所の先でつながる既知の場所への道（#1248）。
       const toRoute =
         explore &&
         fresh[0]!.changes.nodes.find(
           (n) => n.id === derivedId(`${requestId}:to-route`),
         )?.id;
+      const remainingRoutes = exploreRouteLimit - (toRoute ? 2 : 1);
       // 申請文と変更案がIDで指した記録は、種類を問わず資料の起点にする（ADR-202）。
       const pointed =
         explore || compact
@@ -15206,7 +15242,10 @@ ${input.text}`
                   explore: {
                     place: changes.nodes[0]!.id,
                     from: exploreFrom,
-                    neighbors: neighbors.map(({ id }) => id),
+                    neighbors: neighbors
+                      .filter((n) => !n.noExtraRoute)
+                      .map((n) => n.id),
+                    remaining: remainingRoutes,
                   },
                 }
               : {}),
@@ -15551,6 +15590,7 @@ ${input.text}`
                         (explore
                           ? "探索の基準が拒否を指定した案は {reject:申請者に伝える具体的な理由} だけを返す。その他はダイス設定を返す。" +
                             explorePrompt +
+                            `neighborsでnoExtraRouteが付いた場所も同じ到着点か比較する。道の追加はその印のない場所に限り、mark:"route"は最大${remainingRoutes}件。` +
                             "探索で確定するのは道と到着点。地名に特有の語義が明記されていれば、その意味を採用して道と地形、建物の配置が成立するかを判定する。その名称が連想させる組織の実在や建設の沿革を求めない。由来や意味の限定を到着点のdescribeに残し、内側の区画にも引き継ぐ。設備の機能・材質・在庫は別の事実。確定資料に裏付けがない特殊な機能や材質は申請にあっても説明から外す。道や到着点自体がその機能なしに成立しなければ理由を付けてrejectする。" +
                             (toRoute
                               ? 'toRouteIdは、申請者が新しい場所の先でつながると指定した既知の場所への道の記述のID。接続元から新しい場所を経てその場所まで通れるかもダイスに含め、{op:"revise",id:toRouteId,text:道の本文}で新しい場所からその場所への道を書く。'
@@ -18914,6 +18954,7 @@ ${input.text}`
     let spUseProhibitionGrants: Plan["spUseProhibitionGrants"];
     let vehicleResult: Plan["vehicleResult"];
     let drawTable: DrawTable | undefined;
+    let exploration: Exploration | undefined;
     let drawDescription = "";
     let previousBasis: (string | undefined)[] | undefined;
     if (input.command === "rename") {
@@ -19053,12 +19094,17 @@ ${input.text}`
         input.toId &&
         (destination?.kind !== "existence" ||
           input.toId === input.fromId ||
-          !(await context.routeNeighbors(input.toId)).length)
+          !(await context.routeNeighbors(input.toId, undefined, 1)).length)
       )
         reject(
           "EXPLORE_DESTINATION_REQUIRED",
           "toIdには、道でつながっている既存の場所を、接続元とは別に指定してください",
         );
+      exploration = await this.#exploreGeography(
+        context,
+        input.fromId,
+        input.toId,
+      );
       if (
         await beyondExit(context, [
           input.fromId,
@@ -20241,8 +20287,7 @@ ${input.text}`
             ],
             consumable,
             {
-              exploreFrom:
-                input.command === "explore" ? input.fromId : undefined,
+              exploration,
               waitMinutes: wait,
               when,
               growth,
