@@ -14,6 +14,7 @@ import type {
   PlayerReportInput,
   ViewersInput,
   FriendCommand,
+  AppointmentCommand,
   StoryCharacterQuery,
 } from "@gestaloka/contracts";
 import type { NpcModeCommand } from "@gestaloka/contracts";
@@ -478,6 +479,41 @@ export class WorldAccess {
       async (db) => {
         await RuntimeControl.check(db, { userId: subject }, true);
         return this.botPlay.friend(db, id, actor, input);
+      },
+    );
+  }
+  async appointments(subject: string, id: string, actorId?: string) {
+    const grant = await this.authorize(
+      subject,
+      id,
+      "player",
+      this.pool,
+      actorId,
+    );
+    return this.botPlay.tools.appointments(id, grant.actor_id!);
+  }
+  async appointment(
+    subject: string,
+    id: string,
+    input: z.infer<typeof AppointmentCommand>,
+    actorId?: string,
+  ) {
+    const grant = await this.authorize(
+      subject,
+      id,
+      "player",
+      this.pool,
+      actorId,
+    );
+    const actor = grant.actor_id!;
+    return this.#accept(
+      subject,
+      input.requestId,
+      { operation: "appointment", worldId: id, actorId: actor, input },
+      "player",
+      async (db) => {
+        await RuntimeControl.check(db, { userId: subject }, true);
+        return this.botPlay.tools.appointment(db, id, actor, input);
       },
     );
   }
