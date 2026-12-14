@@ -438,6 +438,7 @@ type TradeTerms = Omit<
 > &
   Partial<z.infer<typeof ConversationOffer>> & {
     personal?: boolean | undefined;
+    text?: string | undefined;
   };
 const InstantReceiptChoice = z.strictObject({ accept: z.boolean() });
 // 個体のモデルが選べなかった・確定できなかった失敗。手番や受領を進めて続ける。
@@ -11335,6 +11336,7 @@ export class BotPlay {
       paymentLabel,
       paymentCount,
       personal,
+      text: words,
     }: TradeTerms,
     { requireVisiblePayment = false, buying = false, requireStock = false },
   ) {
@@ -11430,7 +11432,7 @@ export class BotPlay {
         );
         return {
           context,
-          text: basis,
+          text: words ? `${words}\n${basis}` : basis,
           changes: plan.changes,
           directScope: directChangeScope(plan.changes),
           at: plan.at,

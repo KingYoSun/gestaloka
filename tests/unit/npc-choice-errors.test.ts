@@ -66,7 +66,12 @@ test("担当NPCの6操作では、提示した相手だけが初回の出力文�
       [other],
       { text: "確認します", mode: "voice" },
     ],
-    ["hand_over", "to", [next, other, remote], { itemLabel: "札", count: 1 }],
+    [
+      "hand_over",
+      "to",
+      [next, other, remote],
+      { itemLabel: "札", count: 1, text: null },
+    ],
     ["tell", "to", [remote], { text: "確認します" }],
     [
       "offer_exchange",

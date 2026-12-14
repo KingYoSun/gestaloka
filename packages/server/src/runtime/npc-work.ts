@@ -178,6 +178,8 @@ type Decision = {
   > &
     Partial<z.infer<typeof ConversationOffer>> & {
       personal?: boolean | undefined;
+      // 渡すときに相手へ伝える言葉。申請文の前に添える。
+      text?: string | undefined;
     };
   // 買い取りは、出現個体の buy と同じく、代価を品として相手の品と入れ替える申し出にする（ADR-182）。
   buying?: true;
@@ -800,14 +802,15 @@ ${orderStatus(row)}`,
       );
       add(
         "hand_over",
-        "手元の品や代金を相手に渡す。見返りは求めない。相手に受領判断が届き、承認されると相手へ移る。相手がこの場にいなくても申請でき、相手があとで受け取ると移る。",
+        "手元の品や代金を相手に渡す。見返りは求めない。渡すと決まった品や代金は、渡すと伝えるだけでは相手に届かないので、この操作で渡す。textに、渡す理由や内訳など相手に伝える言葉を添えられる。相手に受領判断が届き、承認されると相手へ移る。相手がこの場にいなくても申請でき、相手があとで受け取ると移る。",
         z.object({
           to: z.enum(partners),
           itemLabel: message.describe("渡す手持ちの品の呼称"),
           count: z.int().positive(),
+          text: message.optional().describe("渡すときに相手へ伝える言葉"),
         }),
-        ({ to, itemLabel, count }) => ({
-          offer: { buyerId: to, itemLabel, count },
+        ({ to, itemLabel, count, text }) => ({
+          offer: { buyerId: to, itemLabel, count, text },
           action: { command: "say", text: itemLabel, mode: "nonverbal" },
           endOnSuccess: true,
         }),
@@ -816,7 +819,7 @@ ${orderStatus(row)}`,
     if (errand?.reach.length)
       add(
         "tell",
-        "用件の相手に、伝える・尋ねる・答える。相手がこの場にいなくても届き、相手はあとで読んで返事ができる。会うのを待たずに使う。用件の相手でない人物には、その人物を相手にした子の用件をwork.taskで作ると、その用件の手番で届けられる。",
+        "用件の相手に、伝える・尋ねる・答える。相手がこの場にいなくても届き、相手はあとで読んで返事ができる。会うのを待たずに使う。用件の相手でない人物には、その人物を相手にした子の用件をwork.taskで作ると、その用件の手番で届けられる。渡すと決まった品や代金があるときは、tellで予告せず、hand_overに言葉を添えて渡す。",
         z.object({ to: z.enum(errand.reach), text: message }),
         ({ to, text }) => ({
           action: {
