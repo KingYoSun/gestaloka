@@ -1405,14 +1405,11 @@ async function run() {
       delete fileInput.dependencyRequestId;
     }
   }
-  // 申請文に書いた短縮IDの記録をGMへ届けるため、完全なIDとの対応を添える。
-  const mentioned = fileInput ? references.mentioned(fileInput) : {};
-  const body = PlayerPlayCommand.parse(
+  const input =
     command === "play"
       ? {
           ...fileInput,
           requestId: id,
-          ...(Object.keys(mentioned).length && { references: mentioned }),
         }
       : {
           requestId: id,
@@ -1567,8 +1564,13 @@ async function run() {
           ...(command === "exchange"
             ? { offerId: values.offer, paymentItemId: values.payment }
             : {}),
-        },
-  );
+        };
+  // 本文に書いた短縮IDの記録をGMへ届けるため、完全なIDとの対応を添える。
+  const mentioned = references.mentioned(input);
+  const body = PlayerPlayCommand.parse({
+    ...input,
+    ...(Object.keys(mentioned).length && { references: mentioned }),
+  });
   if (command === "receive" && !!values.accept === !!values.reject)
     throw new Error("--acceptか--rejectを一つ指定してください");
   const sessionPath = `/api/worlds/${profile.worldId}/session`;

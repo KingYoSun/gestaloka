@@ -1835,14 +1835,22 @@ export class NpcOrchestrator {
     const audience = result.resultAudience as
       { displayedTo: { actorId: string }[] } | undefined;
     // 進展は、相手に何かが届いたか、世界の変更が確定したこと。受領を待つ申請は相手に届いている。
+    // 発言は世界を変えないので、本人のほかに届いたときだけ数える。
     const advanced =
       pending ||
       !!arrival ||
       (succeeded &&
-        (typeof result.commitId === "string" ||
+        ((command !== "say" && typeof result.commitId === "string") ||
           !!audience?.displayedTo.some(
             (person) => person.actorId !== scope.actor_id,
           )));
+    // 手番を渡す操作のほか、単独の手番を進展のない操作で終えたときも、進まなかった手番として扱う。
+    const stopped =
+      command === "finish" ||
+      command === "end-turn" ||
+      (work.solo &&
+        !advanced &&
+        !!(result.action as { endedTurn?: unknown } | undefined)?.endedTurn);
     const order = work.orderAction;
     if (order && "orders" in order && succeeded)
       for (const { request, itemLabel, count, terms } of order.orders) {
@@ -2049,7 +2057,7 @@ export class NpcOrchestrator {
       // 実行可能のまま理由を次の判断に渡す。回復の用件は取り消さないので、どちらも1時間後にする。
       const idle =
         state === "ready" &&
-        (command === "finish" || command === "end-turn"
+        (stopped
           ? selected.recovery || (work.solo && !work.refused)
           : selected.recovery && (held || (work.solo && !succeeded)));
       const condition = wait ?? (idle ? this.#stalled() : undefined);
@@ -2182,7 +2190,7 @@ export class NpcOrchestrator {
         { ...result, result: undefined },
       ],
     );
-    if (affected && counted && (command === "end-turn" || command === "finish"))
+    if (affected && counted && stopped)
       await this.#abandon(db, scope, affected, requestId);
     await NpcOrchestrator.wake(db, scope.world_id, [scope.actor_id]);
   }
