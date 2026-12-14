@@ -36,6 +36,7 @@ test("ゲームに接続できない間だけ、元のURLで問い合わせ先�
       body,
       /STORIESの作品やゲームの紹介に関する権利侵害・個人情報の申出/,
     );
+    assert.match(body, /支払い済みの期間が終わるまで有料枠を使えます/);
     assert.match(body, /Stripeの障害で解約できない場合のみ/);
   }
   fetch.mock.mockImplementation(async (input) =>

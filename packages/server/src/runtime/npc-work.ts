@@ -626,6 +626,7 @@ export function npcOperations(
           const { row, proof, item, from } = finished.find(
             (o) => o.row.id === orderId,
           )!;
+          // 受け取った品に残る経緯は、差し出したときの言葉にする。注文の条件は用意の前の約束で、見込みや内訳を含む。
           return {
             endOnSuccess: true,
             action: apply({
@@ -639,7 +640,7 @@ ${orderStatus(row)}`,
                   from,
                   to: proof.toId,
                   ...(item.count !== undefined && { count: proof.count ?? 1 }),
-                  basis: row.terms ?? row.purpose,
+                  basis: text,
                 },
               ],
               ...(payment && {
@@ -649,7 +650,7 @@ ${orderStatus(row)}`,
                   from: proof.toId,
                   to: row.actor_id,
                   count: payment.count,
-                  basis: row.terms ?? row.purpose,
+                  basis: text,
                 },
               }),
             }),

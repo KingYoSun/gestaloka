@@ -749,11 +749,16 @@ test("手動で操作する人物の待機を、下部のボタンから解除�
   expect(released).toEqual([{ actorId: actor, active: false }]);
 });
 
-test("欲求の残りを、どのタブでもプレイヤーの名前の下に示す", async () => {
+test("欲求とSPの残りを、どのタブでもプレイヤーの名前の下に示す", async () => {
   view.needs = [
     { id: peer, label: "空腹", turns: 150, remaining: 54, active: false },
     { id: scene, label: "渇き", turns: 100, remaining: 61, active: true },
   ];
+  view.dailySp = {
+    remaining: 99,
+    limit: 100,
+    resetsAt: "2026-12-14T19:00:00.000Z",
+  };
   show();
   const player = await screen.findByRole("complementary", {
     name: "プレイヤー情報",
@@ -762,9 +767,12 @@ test("欲求の残りを、どのタブでもプレイヤーの名前の下に�
   expect([...name.children].map((line) => line.textContent)).toEqual([
     "空腹 残り54/150",
     "渇き 残り61/100（発生中）",
+    "SP 残り99/100",
   ]);
   delete view.needs;
-  await waitFor(() => expect(name.children).toHaveLength(0), { timeout: 5000 });
+  await waitFor(() => expect(name.textContent).toBe("観測者SP 残り99/100"), {
+    timeout: 5000,
+  });
 });
 
 test("通知の未読をプレイヤー情報に示し、通知タブを開いたときだけ既読にする", async () => {

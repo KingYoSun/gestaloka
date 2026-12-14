@@ -5056,7 +5056,7 @@ export class BotPlay {
                 {
                   code: "custom",
                   path: ["args"],
-                  message: `同じ内容の操作は${refusedBefore.outcome.code}で断られています${refusedBefore.outcome.reason ? `（${refusedBefore.outcome.reason}）` : ""}。内容を変えるか、別の操作を選んでください`,
+                  message: `同じ内容の操作は${refusedBefore.code}で断られています${refusedBefore.reason ? `（${refusedBefore.reason}）` : ""}。言い回しではなく内容を変えるか、別の操作を選んでください`,
                 },
               ]);
             if (
@@ -7501,8 +7501,10 @@ export class BotPlay {
     )
       delete session.data.quiet;
     if (turnChanged) session.data.turnStartedAt = this.now().toISOString();
+    // 一人で待っていた保持者を、合流された直後に無操作として外さない（ADR-139）。
     if (
       turnChanged ||
+      before.people < after.people ||
       (before.awayUntil && !after.awayUntil) ||
       after.used > before.used ||
       after.comment !== before.comment

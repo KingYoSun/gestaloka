@@ -606,6 +606,10 @@ test("渡す品と数が決まった裁定は用件の指示に渡す文を添�
         llm: {
           async complete({ systemPrompt, messages }) {
             assert.match(systemPrompt, /handOverに\{label,count\}を返す/);
+            assert.match(
+              systemPrompt,
+              /規程や先例が見つからないことは、確認の不足ではなく裁定の対象である/,
+            );
             asked = JSON.parse(messages[0].content);
             return { text: JSON.stringify(reply) };
           },
