@@ -334,14 +334,6 @@ export async function prepareDiceAdjudication(
             "この品が今必要で、他に使える現物の記録はない",
             "今は不要、作るだけ、または確定した別の現物で足りる",
           );
-        if (!explore && !data.observerId)
-          ask(
-            "overclaim" + i,
-            scope +
-              "world.observationsとrecordsの実演本文をproposedの全文と照合する。見えなかった・未確認・推測にとどまると記録されたことまで、観察で読み取った事実として技能や状態に含めているか。一部だけでも該当する。新たな試作の目的や仮説は除く。",
-            "知覚できなかった過程や否定された結果も実証したかのように扱っている",
-            "否定と矛盾しない、今回確かめる、または該当する観察がない",
-          );
         if (proposals[i]!.itemGeneration) {
           ask(
             "trial" + i,
@@ -712,13 +704,6 @@ export async function prepareDiceAdjudication(
         };
         continue;
       }
-      if (yes(scores["overclaim" + i])) {
-        fixed[i] = {
-          reject:
-            "実施した記録だけでは、申請の前提となる結果を確認できません。実際に確かめた範囲を示してください。",
-        };
-        continue;
-      }
       if (yes(scores["missing" + i])) {
         fixed[i] = {
           reject:
@@ -794,7 +779,7 @@ export async function prepareDiceAdjudication(
     }
     if (fixed.some((f) => f.reject))
       system +=
-        "\nfixedにrejectがある案は差し戻し。拒否理由を今回の資料に即して具体化した{reject:理由}だけを返す。";
+        "\nfixedにrejectがある案は差し戻し。拒否理由を今回の資料に即して具体化した{reject:理由}だけを返す。理由には今回の申請に足りない前提を挙げる。以前の観察で確かめられなかったことは、無いことの根拠に挙げない。";
     if (requireOrigin.length)
       system +=
         "\nrequireOriginの案では、現物・供給・技術・来歴を直接示す一節を世界の前提、場所の説明、出来事・状態、観察の結果から一字一句そのままoriginQuoteに返す。複数の記録を組み合わせるときは一節ごとの文字列配列にし、各要素に説明を加えない。stockでgroundSourcesから現物を取得数分指定した場合は引用不要。trueとabilityはapplyでも必要。apply指定は抽選なしの取り分けのみ。指定済み現物の使用数を確認できる場合は不要。abilityでは本人が既に使える手段に限り、本人の技能本文や手持ちの品の表示名も引用できる。取得経緯、地名、棚、技能から外部の在庫や新しい能力を推定しない。申請文や推測は不可。必要な根拠がなければrejectだけを返す。";

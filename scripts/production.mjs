@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { resolve, join } from "node:path";
 import {
@@ -35,6 +36,10 @@ if (action === "init") {
 } else {
   const deployment = await renderDeployment(root);
   const { config, env } = deployment;
+  // 設定だけを変更した場合も、起動時に読み込む制御サービスをComposeが更新する。
+  env.CONTROLLER_CONFIG_REVISION = createHash("sha256")
+    .update(JSON.stringify(env))
+    .digest("hex");
   const compose = (...args) =>
     command(
       [

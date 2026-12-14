@@ -50492,3 +50492,329 @@ test("人物を指定した期限処理は、その人物がいるセッショ�
     advance.mockRestore();
   }
 });
+
+// ADR-202: 申請がIDで指した記録は、種類を問わず判定資料の起点になる。
+async function pointedFixture(players = 3) {
+  const f = await fixture(players);
+  const actor = f.actors[0]!;
+  const item = randomUUID(),
+    memo = randomUUID();
+  const changes: Change = {
+    nodes: [
+      { id: item, kind: "existence", text: "革表紙の写本" },
+      {
+        id: memo,
+        kind: "script",
+        type: "memo",
+        text: "写本は三日後に返すと約束した。",
+      },
+    ],
+    revisions: [],
+    endEdges: [],
+    edges: [item, memo].map((target) => ({
+      id: randomUUID(),
+      kind: "has" as const,
+      source: actor,
+      target,
+      text: "初期所持",
+      period: { from: 0 },
+    })),
+  };
+  const seal = "表紙に、一度だけ働く灯の印が付いている。";
+  mark(changes, item, seal);
+  const sealed = changes.edges.at(-1)!;
+  sealed.release = "印を働かせると消える。";
+  const commitId = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    { commitId, at: 0, changes },
+  );
+  return { f, actor, item, memo, seal, sealed };
+}
+
+test("申請がIDで指した品の状態・メモ・過去の申請・離れた人物をGMへ渡し、届かない参照を理由とともに返す", async () => {
+  const { f, actor, item, memo, seal, sealed } = await pointedFixture();
+  const distant = f.actors[2]!;
+  const watch: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
+  const watching = "遠くで焚き火の番をしている。";
+  mark(watch, distant, watching);
+  const watchId = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, watchId),
+    f.store.context(f.graph),
+    { commitId: watchId, at: 0, changes: watch },
+  );
+  const earlier = randomUUID();
+  const mended = "写本の頁を一枚ずつ確かめ、綴じ糸の緩みを直した。";
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, { ...sure, performed: mended }),
+  );
+  await f.send(0, {
+    command: "apply",
+    requestId: earlier,
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId: actor,
+      text: "写本の綴じ糸を確かめて直す",
+      description: "写本の綴じ糸を直した。",
+    },
+  });
+  const unknown = Array.from({ length: 11 }, () => randomUUID());
+  // 同席者だけが持つメモは、本人には読めない。
+  const foreign = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, foreign),
+    f.store.context(f.graph),
+    {
+      commitId: foreign,
+      at: 0,
+      changes: {
+        nodes: [
+          { id: foreign, kind: "script", type: "memo", text: "合い言葉。" },
+        ],
+        revisions: [],
+        endEdges: [],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "has",
+            source: f.actors[1]!,
+            target: foreign,
+            period: { from: 0 },
+          },
+        ],
+      },
+    },
+  );
+  // 17件目に指した、本人が読める別のメモ。
+  const late = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, late),
+    f.store.context(f.graph),
+    {
+      commitId: late,
+      at: 0,
+      changes: {
+        nodes: [
+          {
+            id: late,
+            kind: "script",
+            type: "memo",
+            text: "棚の鍵の置き場所。",
+          },
+        ],
+        revisions: [],
+        endEdges: [],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "has",
+            source: actor,
+            target: late,
+            period: { from: 0 },
+          },
+        ],
+      },
+    },
+  );
+  const trace = "表紙の印は消え、頁の余白に淡い光の跡が残っている。";
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-creation-dice");
+    const input = JSON.parse(String(messages[1]!.content));
+    const row = (id: string) =>
+      input.nodes.find((n: { node?: { id: string } }) => n.node?.id === id);
+    expect(row(item).states).toEqual([
+      expect.objectContaining({
+        relationId: sealed.id,
+        release: sealed.release,
+        node: expect.objectContaining({ text: seal }),
+      }),
+    ]);
+    expect(row(memo).node.text).toContain("三日後に返す");
+    expect(row(distant).states).toContainEqual(
+      expect.objectContaining({
+        node: expect.objectContaining({ text: watching }),
+      }),
+    );
+    expect(input.nodes).toContainEqual(
+      expect.objectContaining({
+        experienceRequest: earlier,
+        node: expect.objectContaining({ text: mended }),
+      }),
+    );
+    expect(row(late)).toBeUndefined();
+    expect(row(foreign)).toBeUndefined();
+    expect(input.pointedItems).toEqual([item]);
+    return answer(id, {
+      ...sure,
+      performed: "写本の印を働かせ、暗い棚の字を読んだ。",
+      ops: [
+        { op: "end", id: sealed.id, when: "used" },
+        {
+          op: "describe",
+          target: item,
+          text: trace,
+          release: "布で拭うと消える。",
+        },
+      ],
+    });
+  });
+  const requestId = randomUUID();
+  const result = await f.send(0, {
+    command: "apply",
+    requestId,
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId: actor,
+      text: `写本 ${item} の印を働かせて棚の字を読む。メモ ${memo} と前の作業 ${earlier}、${distant} の様子も確かめる。${foreign} ${unknown.join(" ")} ${late}`,
+      description: "棚の字を読み終えた。",
+    },
+  });
+  expect(result.outcome).toMatchObject({
+    success: true,
+    unreachedReferences: [
+      { ref: foreign, reason: "本人には読めない記録です" },
+      ...unknown.map((ref) => ({
+        ref,
+        reason: "確定した記録が見つかりません",
+      })),
+      { ref: late, reason: "1件の申請で必ず届ける参照は16件までです" },
+    ],
+  });
+  expect(result.stateChanges).toEqual(
+    expect.arrayContaining([
+      { actorId: item, change: "ended", text: seal },
+      expect.objectContaining({
+        actorId: item,
+        change: "started",
+        text: trace,
+      }),
+    ]),
+  );
+  const context = f.store.context(f.graph);
+  expect((await context.edge(sealed.id))?.period.until).toBeDefined();
+  const left = (
+    await context.relations(item, "status", "out", Date.now())
+  ).filter((edge) => edge.role === "content");
+  expect(left).toEqual([
+    expect.objectContaining({ release: "布で拭うと消える。" }),
+  ]);
+  expect((await context.node(left[0]!.target))?.text).toBe(trace);
+  // 本人には状態が残らず、申請者の状態案も残らない。
+  expect(await context.node(derivedId(`${requestId}:state`))).toBeUndefined();
+});
+
+test("物品への状態の申請は、範囲の外に返された状態をGMに直させ、GMの本文・期限・解除条件を残す", async () => {
+  const { f, item } = await pointedFixture(1);
+  const requestId = randomUUID();
+  const proposal = derivedId(`${requestId}:state`);
+  const written = "見返しに、持ち主だけが読める合い言葉が書き込んである。";
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-creation-dice");
+    const input = JSON.parse(String(messages[1]!.content));
+    expect(input.stateTarget).toBe(item);
+    expect(input.changes.nodes[0].id).toBe(proposal);
+    return answer(id, {
+      ...sure,
+      performed: "見返しに合い言葉を書き込んだ。",
+      ops: [{ op: "describe", target: proposal, text: written }],
+    });
+  });
+  const input = {
+    command: "apply",
+    requestId,
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId: item,
+      text: "写本の見返しに合い言葉を書き込む",
+      description: "合い言葉が書いてある。",
+    },
+  };
+  // 形式の誤りとして返り、モデルの呼び出しはこの誤りを添えて出し直す。
+  await expect(f.send(0, input)).rejects.toThrow(
+    "describeのtargetは、状態を付ける対象のID",
+  );
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      ...sure,
+      performed: "見返しに合い言葉を書き込んだ。",
+      ops: [
+        {
+          op: "describe",
+          target: item,
+          text: written,
+          minutes: 120,
+          release: "見返しを破り取ると消える。",
+        },
+      ],
+    }),
+  );
+  const result = await f.send(0, input);
+  expect(result.outcome).toMatchObject({ success: true });
+  const context = f.store.context(f.graph);
+  expect(await context.node(proposal)).toBeUndefined();
+  // 試験の世界は時刻0で確定するので、期限つきの状態は確定の記録で確かめる。
+  const { changes } = (await f.store.receipt(f.graph, requestId))!;
+  const states = changes.edges.filter(
+    (edge) => edge.kind === "status" && edge.role === "content",
+  );
+  expect(states).toEqual([
+    expect.objectContaining({
+      source: item,
+      release: "見返しを破り取ると消える。",
+      period: { from: 0, until: expect.any(Number) },
+      stateOrigin: expect.objectContaining({ requestId }),
+    }),
+  ]);
+  expect((await context.node(states[0]!.target))?.text).toBe(written);
+  // 物は出来事を見聞きしないので、行為の経験は本人にだけ残る。
+  expect(
+    changes.edges.filter((edge) => edge.kind === "see").map((e) => e.source),
+  ).toEqual([f.actors[0]]);
+});
+
+test("対抗が外れても、受ける側が使った一回限りの補助を同じ確定で終える", async () => {
+  const f = await conditionalFixture();
+  const target = f.actors[1]!;
+  const guard: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
+  const light =
+    "守りの光。次に受ける攻撃を一度だけ弱め、成否にかかわらず消える。";
+  mark(guard, target, light);
+  const commitId = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    { commitId, at: 0, changes: guard },
+  );
+  await giveTurn(f, 0);
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-opposition-dice");
+    expect(messages[0]!.content).toContain("行為を受ける側のstates");
+    expect(String(messages[1]!.content)).toContain(guard.edges[0]!.id);
+    return answer(id, {
+      thresholdBasis: "守りの光が攻撃を弱めている。",
+      successThrough: 3,
+      ops: [{ op: "end", id: guard.edges[0]!.id, when: "used" }],
+    });
+  });
+  const text = "相手の肩を突き飛ばす";
+  expect(
+    await f.send(0, {
+      command: "apply",
+      requestId: randomUUID(),
+      expectedSp: 1,
+      dependencies: [],
+      action: { type: "oppose", targetId: target, text, description: text },
+    }),
+  ).toMatchObject({ outcome: { success: false } });
+  expect(
+    (await f.store.context(f.graph).edge(guard.edges[0]!.id))?.period.until,
+  ).toBeDefined();
+});
