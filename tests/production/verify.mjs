@@ -28,7 +28,7 @@ const rpc = async (name, action, body) =>
     (
       await runNode(
         `${name}-controller-1`,
-        "const [action,input]=process.argv.slice(1);const response=await fetch('http://127.0.0.1:3100/'+action,{method:'POST',headers:{authorization:'Bearer '+process.env.CONTROL_TOKEN,'content-type':'application/json'},body:input});if(!response.ok)throw Error('Controller rejected request');console.log(await response.text());",
+        "import {readFile} from 'node:fs/promises';import {parseEnv} from 'node:util';const [action,input]=process.argv.slice(1);const {CONTROL_TOKEN}=parseEnv(await readFile('/state/deployment.env','utf8'));const response=await fetch('http://127.0.0.1:3100/'+action,{method:'POST',headers:{authorization:'Bearer '+CONTROL_TOKEN,'content-type':'application/json'},body:input});if(!response.ok)throw Error('Controller rejected request');console.log(await response.text());",
         action,
         JSON.stringify(body),
       )
@@ -460,12 +460,30 @@ try {
         ])
       ).toString(),
     );
-    for (const c of containers)
+    for (const c of containers) {
+      const api = ["api", "api-next"].includes(
+        c.Config.Labels["com.docker.compose.service"],
+      );
+      const names = new Set(c.Config.Env.map((v) => v.split("=", 1)[0]));
+      for (const key of [
+        "STRIPE_SECRET_KEY",
+        "STRIPE_WEBHOOK_SECRET",
+        "BACKUP_CONTROLLER_TOKEN",
+        "BACKUP_CONTROLLER_URL",
+      ])
+        assert.equal(names.has(key), api, key);
+      for (const key of [
+        "CONTROL_TOKEN",
+        "WITHDRAWAL_LEDGER_DATABASE_URL",
+        "WITHDRAWAL_LEDGER_D1_TOKEN",
+      ])
+        assert(!names.has(key), key);
       if (!c.Name.includes("-caddy-"))
         assert(
           !Object.values(c.NetworkSettings.Ports ?? {}).some((v) => v?.length),
           "内部サービスのポートを公開しない",
         );
+    }
     const publicTest = await command([
       "exec",
       `${d.config.name}-caddy-1`,

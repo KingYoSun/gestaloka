@@ -140,7 +140,7 @@ export function usedAids(
   );
 }
 export const aidPrompt =
-  '判定を行う本人のstates（短い状態判定ではsupportingStates）のうち、今回実際に補助として用い、状態や技能の文面上それで使い切るものだけ、opsに{op:"end",id:その状態のrelationId,when:"used"}を返す。成功が消費条件のものはwhen:"success"。出目の成否はサーバーが照合する。継続する技能・状態、使わなかった補助、過去の経験は消費しない。現在の候補にない補助は申請に書かれていても上限の根拠にしない。';
+  '判定を行う本人のstates（短い状態判定ではsupportingStates）と、pointedItemsの品のstates、行為を受ける側のstatesでrelationIdが付いたもののうち、今回実際に補助として用い、状態や技能の文面上それで使い切るものだけ、opsに{op:"end",id:その状態のrelationId,when:"used"}を返す。成功が消費条件のものはwhen:"success"。出目の成否はサーバーが照合する。受ける側の補助は、行為が外れても使ったなら使い切る。statesのreleaseは、その状態が解除される条件。継続する技能・状態、使わなかった補助、過去の経験は消費しない。現在の候補にない補助は申請に書かれていても上限の根拠にしない。';
 export const stateOps = (ops: readonly SavedOp[] | undefined) =>
   (ops ?? []).filter(
     (op): op is Describe => op.op === "describe" && op.mark === undefined,

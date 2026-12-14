@@ -14,6 +14,8 @@ type Request = {
   requiredIds?: ReadonlySet<string>;
   // 本人の実績を裏付けに使う判定（技能の習得・発展など）。
   practiceWorld?: string;
+  // 申請文がIDで指した記録（ADR-202）。
+  pointed?: ReadonlySet<string>;
 };
 type BasisField = "basis" | "held" | "origin";
 type Candidate = {
@@ -48,7 +50,7 @@ const string = (value: unknown) => (typeof value === "string" ? value : "");
 const array = (value: unknown): unknown[] =>
   Array.isArray(value) ? value : [];
 const normalize = (text: string) => text.normalize("NFKC").toLowerCase().trim();
-const shortId = (id: string) =>
+export const shortId = (id: string) =>
   "@" + createHash("sha256").update(id).digest("hex").slice(0, 8);
 
 function setBasis(value: unknown, field: BasisField, basis: unknown) {
@@ -334,6 +336,27 @@ function requiredRows(
         record(candidate.evidence).judgmentLocation === true)
     )
       pinned.add(candidate);
+  }
+  // 申請が指した記録に付いた状態と、必須になった技能・物品の名前を本文に含む主体の状態は、
+  // 持ち主ごとに資料の並び順で上限まで必須にする（ADR-202）。
+  const names = [...pinned].flatMap(({ kind, name }) =>
+    (kind === "skill" || kind === "item") && name.length > 1 ? [name] : [],
+  );
+  const kept = new Map<string, number>();
+  for (const candidate of candidates) {
+    const { kind, owner, evidence } = candidate;
+    if (kind !== "state" || pinned.has(candidate)) continue;
+    const text = normalize(string(record(record(evidence).node).text));
+    if (
+      !request.pointed?.has(owner) &&
+      !(
+        request.subjects?.includes(owner) &&
+        names.some((name) => text.includes(name))
+      )
+    )
+      continue;
+    kept.set(owner, (kept.get(owner) ?? 0) + 1);
+    if (kept.get(owner)! <= judgmentTailNames) pinned.add(candidate);
   }
   return withParents(pinned);
 }
