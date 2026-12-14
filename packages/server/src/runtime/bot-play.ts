@@ -325,7 +325,7 @@ import {
   materialLimit,
   selectStates,
 } from "./state-selection.js";
-import { selectJudgmentMaterials } from "./judgment-materials.js";
+import { selectJudgmentMaterials, shortId } from "./judgment-materials.js";
 import {
   factorMessages,
   learningFactorsPrompt,
@@ -2229,6 +2229,20 @@ type FailedCreation = Pick<CreationRoll, "setting" | "roll"> & {
 };
 // 判定で付いた状態の関係の印。死亡の確定で終える対象になる。
 const judged = "judged";
+// 1件の申請で、判定資料の起点として必ず届ける参照の数（ADR-202）。
+const pointedLimit = 16;
+const idPattern = /@[a-f0-9]{8}\b|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/g;
+type UnreachedReference = { ref: string; reason: string };
+// 判定資料に記録そのものとして載ったID。本文や関係の先として触れただけのIDは数えない。
+function recordIds(value: unknown, found = new Set<string>()) {
+  if (Array.isArray(value)) for (const item of value) recordIds(item, found);
+  else if (value && typeof value === "object")
+    for (const [key, item] of Object.entries(value))
+      if (typeof item !== "string") recordIds(item, found);
+      else if (["id", "relationId", "experienceRequest"].includes(key))
+        found.add(item);
+  return found;
+}
 const PerformedAction = z.string().trim().min(1).max(240);
 const performedActionPrompt =
   "ダイス設定を返すときは、成功したとき実際に成立する行為をperformedに返す。誰が、何に、どの手段（技能・道具・体の使い方など）で働きかけ、結果どうなったかを一文（240字以内）で書き、結果だけにしない。成功時に認める範囲だけを書く。消費を書く場合は、変更に含まれる消費か、今回消費すると判定した物を記す。申請者が主張する過去や、今回の結果として認めない効果を含めない。";
@@ -13924,7 +13938,7 @@ ${input.text}`
           missingMaterialLabels?: string[];
           materialShortages?: MaterialShortage[];
         }
-    ) & { performed?: string };
+    ) & { performed?: string; unreachedReferences?: UnreachedReference[] };
     // 材料を指定しない本人の状態だけの変更は製作ではないので、材料を求めない。
     const work = proposals.some(
       (p) =>
@@ -14101,6 +14115,7 @@ ${input.text}`
     const shortages = new Map<number, MaterialShortage[]>();
     const refusals = new Map<number, Extract<Result, { reason: string }>>();
     const overBudget = new Set<number>();
+    const unreached = new Map<number, UnreachedReference[]>();
     const factorsByProposal = new Map<
       number,
       Partial<Pick<CreationRoll, FactorField>>
@@ -14189,7 +14204,11 @@ ${input.text}`
     const drawThrough = async (last: number, db?: Db) => {
       while (rolls.length <= last) {
         const i = rolls.length,
-          result = await draw(i, db);
+          missed = unreached.get(i),
+          result = {
+            ...(await draw(i, db)),
+            ...(missed && { unreachedReferences: missed }),
+          };
         rolls.push(result);
         if (result.success) applySlots(i);
         const judged =
@@ -14510,9 +14529,29 @@ ${input.text}`
         fresh[0]!.changes.nodes.find(
           (n) => n.id === derivedId(`${requestId}:to-route`),
         )?.id;
+      // 申請文と変更案がIDで指した記録は、種類を問わず資料の起点にする（ADR-202）。
+      const pointed =
+        explore || compact
+          ? undefined
+          : await this.#pointed(
+              world,
+              context,
+              actor,
+              fresh.map(({ text, changes }) =>
+                [
+                  text,
+                  ...[
+                    ...changes.nodes,
+                    ...changes.revisions,
+                    ...changes.edges,
+                  ].map((row) => row.text ?? ""),
+                ].join("\n"),
+              ),
+            );
       // 申請が参照する対象。その記録をGMへ渡す。
       const touching = [
         actor,
+        ...(pointed?.anchors ?? []),
         ...neighbors.map((n) => n.id),
         ...reviews.flatMap((r) => r.subjects),
         ...material.flatMap(
@@ -14542,7 +14581,7 @@ ${input.text}`
                     op.type === "learn" ? (op.consumeSkillIds ?? []) : [],
                   ),
                 ])
-                .concat(supplyStates),
+                .concat(supplyStates, [...(pointed?.anchors ?? [])]),
               ...(observe
                 ? {
                     observed: {
@@ -14590,6 +14629,7 @@ ${input.text}`
               ...(stateTargets ?? []),
               ...(work ? await currentPlaces() : []),
               observe?.observerId ?? actor,
+              ...(pointed?.held ?? []),
             ],
             reviews.flatMap((r) => r.scripts),
             judgment,
@@ -14675,7 +14715,13 @@ ${input.text}`
                   ...(stateTargets ?? []),
                   ...learnersOf([material[i]!]),
                 ],
+                ...(pointed && {
+                  pointed: new Set(
+                    [...pointed.anchors].filter((id) => id !== actor),
+                  ),
+                }),
                 requiredIds: new Set([
+                  ...(pointed?.states ?? []),
                   ...(supplied[i] ? supplyStates : []),
                   ...judgmentReferences(p.changes),
                   ...(p.materials ?? []).map(({ id }) => id),
@@ -14694,6 +14740,7 @@ ${input.text}`
                 scoped: judgment?.scoped,
                 supplementOnly: explore,
                 decideMaterials: !explore,
+                pointed,
                 action: (index, labels) => {
                   const proposal = proposalFor(index, labels);
                   return {
@@ -14712,6 +14759,27 @@ ${input.text}`
               },
             )
           : fresh.map(() => nodes);
+      // 届かなかった参照は、判定を進めたうえで理由とともに応答へ載せる（ADR-202）。
+      for (const [i, packet] of packets.entries()) {
+        const sent = new Set(
+          [...recordIds(packet)].flatMap((id) => [id, shortId(id)]),
+        );
+        const missed = (pointed?.refs[i] ?? []).flatMap((ref) =>
+          (pointed!.targets.get(ref) ?? [ref]).some((id) => sent.has(id))
+            ? []
+            : [
+                {
+                  ref,
+                  reason:
+                    pointed!.reasons.get(ref) ??
+                    (pointed!.targets.has(ref)
+                      ? "判定資料に選ばれませんでした"
+                      : "確定した記録が見つかりません"),
+                },
+              ],
+        );
+        if (missed.length) unreached.set(fresh[i]!.index, missed);
+      }
       const sequential =
         batch && packets.some((p) => p && stateRelations(p, [actor]).length);
       const groups = new Map<
@@ -14994,7 +15062,10 @@ ${input.text}`
           return {
             aids: ending
               ? supportingStates.map((s) => s.relationId)
-              : stateRelations(selectedNodes, [observe?.observerId ?? actor]),
+              : stateRelations(selectedNodes, [
+                  observe?.observerId ?? actor,
+                  ...(pointed?.held ?? []),
+                ]),
             items: directConsumable,
             states:
               previousState === undefined
@@ -15021,7 +15092,9 @@ ${input.text}`
                 : []),
               ...(work ? stateRelations(selectedNodes, locations) : []),
             ],
-            ...(stateTargets ? { subjects: stateTargets } : {}),
+            ...(stateTargets
+              ? { subjects: [...stateTargets, ...(pointed?.held ?? [])] }
+              : {}),
             ...(observe?.targetContents === null && {
               contents: observe.targetId,
             }),
@@ -15264,6 +15337,19 @@ ${input.text}`
                 }),
               };
             }
+            // 申請者の状態案のIDをtargetにした状態は、捨てずにGMに直させる（ADR-202）。
+            if (
+              scope.subjects &&
+              value.ops?.some(
+                (op) =>
+                  op.op === "describe" &&
+                  !op.mark &&
+                  fresh[i]!.changes.nodes.some((n) => n.id === op.target),
+              )
+            )
+              throw new SyntaxError(
+                `describeのtargetは、状態を付ける対象のID（${scope.subjects.join("、")}）にしてください。changesにある状態案のIDはtargetにできません`,
+              );
             // 置き換えの申請は、指定された状態を終える。
             const ops = [
               ...scopeOps(value.ops, scope),
@@ -15345,7 +15431,7 @@ ${input.text}`
                         (directConsumable.length ? consumePrompt : "") +
                         (asksAction
                           ? (stateTargets
-                              ? "stateTargetは状態を付ける人物のID。changesにある状態文は申請者の案。成功時に実際に起きる変化をperformedに書く。その後も対象に残る状態があれば、経緯を除き、対象だけを調べた人が今の状態を読める文を印のないdescribeで返す。describeにはminutesを加えてよい。" +
+                              ? "stateTargetは状態を付ける対象のID。pointedItemsがあれば、申請が指した、申請者が手に持つ品のID。状態が人物ではなくその品に残るなら、その品のIDをtargetにして返す。changesにある状態文は申請者の案。成功時に実際に起きる変化をperformedに書く。その後も対象に残る状態があれば、経緯を除き、対象だけを調べた人が今の状態を読める文を印のないdescribeで返す。describeにはminutesを加えてよい。" +
                                 minutesPrompt +
                                 "資料の状態が解消するなら、そのrelationIdをendに返す。部分的に解消するなら元の関係を終え、残る状態をdescribeに書く。その場で完結し、終える既存状態もなければ対象の状態操作は返さない。"
                               : "") +
@@ -15450,6 +15536,9 @@ ${input.text}`
                           stateTargets.length > 1
                             ? stateTargets
                             : stateTargets[0],
+                      }),
+                      ...(pointed?.held.size && {
+                        pointedItems: [...pointed.held],
                       }),
                       ...(batch
                         ? {
@@ -16306,6 +16395,113 @@ ${input.text}`
     ).filter((target): target is string => target !== undefined);
     return learningReferences(actor, materials, [], { places, subjects });
   }
+  // 申請がIDで指した記録を、種類を問わず判定資料の起点に解決する（ADR-202）。
+  // 状態は付いた先の存在を、過去の申請は確定した出来事と作った記録を起点にする。
+  async #pointed(
+    world: string,
+    context: WorldContext,
+    actor: string,
+    texts: readonly string[],
+  ) {
+    // 資料の読み取りは、確定の前提にしない。
+    const read = this.store.context(context.worldId),
+      through = this.now().getTime();
+    const anchors = new Set<string>(),
+      held = new Set<string>(),
+      states = new Set<string>(),
+      reasons = new Map<string, string>(),
+      targets = new Map<string, string[]>();
+    // 届いたかを確かめるIDを返す。本人に読めない記録は false、存在や状態でなければ undefined。
+    const anchor = async (id: string) => {
+      const edge = await read.edge(id);
+      const node = await read.node(edge?.role === "content" ? edge.target : id);
+      if (!node) return;
+      // 出来事は起点にせず、経験の検索に任せる。
+      if (node.kind === "event") return [node.id];
+      let subject = node.id;
+      if (node.kind === "script") {
+        const holders = await read.relations(node.id, "has", "in", latest);
+        if (holders.length) {
+          if (!holders.some((e) => e.source === actor)) return false;
+          if (holders.some((e) => e.source === actor && !e.role))
+            anchors.add(node.id);
+          return [node.id];
+        }
+        const state = (
+          await read.relations(node.id, "status", "in", latest)
+        ).find((e) => e.role === "content");
+        if (!state) return;
+        subject = state.source;
+      }
+      const holding = await read.holding(subject);
+      const access =
+        holding && (await read.storageAccess(holding.source, actor));
+      if (
+        !visibleTo(await read.node(subject), actor, true) ||
+        (access?.registered && !access.allowed) ||
+        !(await this.#canSee(this.pool, world, read, actor, subject))
+      )
+        return false;
+      anchors.add(subject);
+      if (subject !== node.id) states.add(node.id);
+      if (holding?.source === actor) held.add(subject);
+      return [node.id];
+    };
+    const refs = texts.map((text) => [
+      ...new Set(text.toLowerCase().match(idPattern) ?? []),
+    ]);
+    const requests = texts.map((): string[] => []),
+      events = texts.map(() => new Map<string, string>());
+    for (const [index, list] of refs.entries()) {
+      for (const ref of list.slice(pointedLimit))
+        reasons.set(
+          ref,
+          `1件の申請で必ず届ける参照は${pointedLimit}件までです`,
+        );
+      for (const ref of list.slice(0, pointedLimit)) {
+        const short = ref.startsWith("@");
+        let found = short ? undefined : await anchor(ref);
+        if (found === undefined) {
+          const receipts = await this.store.receipts(
+            context.worldId,
+            short
+              ? (
+                  await this.pool.query<{ id: string }>(
+                    `SELECT id FROM bot_request WHERE world_id=$1 AND actor_id=$2 AND left(encode(sha256(decode(id::text,'escape')),'hex'),8)=$3`,
+                    [world, actor, ref.slice(1)],
+                  )
+                ).rows.map((r) => r.id)
+              : [ref],
+          );
+          for (const { commitId, changes, at } of receipts) {
+            if (at > through) continue;
+            requests[index]!.push(commitId);
+            found = [...(found || []), commitId];
+            for (const edge of changes.edges)
+              if (
+                edge.kind === "happen" &&
+                edge.source === actor &&
+                (edge.text === actionExperience ||
+                  (edge.target === derivedId(commitId + ":speech") &&
+                    changes.nodes.some(
+                      (n) =>
+                        n.id === edge.target &&
+                        n.kind === "event" &&
+                        n.appearances?.length,
+                    )))
+              )
+                events[index]!.set(edge.target, commitId);
+            // 申請が作った記録のうち、本人が読めるものを起点に加える。
+            for (const { id } of changes.nodes.slice(0, 4))
+              found.push(...((await anchor(id)) || []));
+          }
+        }
+        if (found) targets.set(ref, found);
+        else if (found === false) reasons.set(ref, "本人には読めない記録です");
+      }
+    }
+    return { refs, anchors, held, states, reasons, targets, requests, events };
+  }
   async #facts(
     context: WorldContext,
     ids: Iterable<string>,
@@ -16453,6 +16649,7 @@ ${input.text}`
         ...(relation.commandRestrictions?.length
           ? { commandRestrictions: relation.commandRestrictions }
           : {}),
+        ...(relation.release ? { release: relation.release } : {}),
         ...(stateSubjects.includes(id) && editableStatus(relation, node)
           ? { relationId: relation.id }
           : {}),
@@ -16565,6 +16762,9 @@ ${input.text}`
       scoped?: boolean | undefined;
       supplementOnly?: boolean;
       decideMaterials?: boolean;
+      // 申請が指した過去の申請と、その確定した出来事（ADR-202）。
+      pointed?:
+        { requests: string[][]; events: Map<string, string>[] } | undefined;
       measure?: (materials: unknown[]) => number;
       action?: (index: number, labels: ReadonlyMap<string, string>) => object;
       onFiltered?: (index: number) => void;
@@ -16679,13 +16879,10 @@ ${input.text}`
     const through = this.now().getTime();
     const matches = await Promise.all(
       requests.map(
-        async ({
-          text,
-          effect,
-          subjects,
-          requiredIds: references,
-          practiceWorld,
-        }) => {
+        async (
+          { text, effect, subjects, requiredIds: references, practiceWorld },
+          index,
+        ) => {
           const change = effect as
             | (Partial<Change> & {
                 state?: string;
@@ -16701,49 +16898,12 @@ ${input.text}`
               ...(practiceWorld ? (change?.edges ?? []) : []),
             ].map((row) => row.text),
           ].join("\n");
-          const numbers = practiceWorld
-            ? [...search.matchAll(/@([a-f0-9]{8})\b/gi)].map((m) =>
-                m[1]!.toLowerCase(),
-              )
-            : [];
-          const named = numbers.length
-            ? (
-                await this.pool.query<{ id: string }>(
-                  `SELECT id FROM bot_request WHERE world_id=$1 AND actor_id=$2 AND left(encode(sha256(decode(id::text,'escape')),'hex'),8)=ANY($3::text[])`,
-                  [practiceWorld, frame.actor, numbers],
-                )
-              ).rows.map((r) => r.id)
-            : [];
+          // 指した過去の申請は、本人が確定した出来事を経験として届ける（ADR-202）。
           const ids = practiceWorld
-            ? [
-                ...named,
-                ...(search.match(
-                  /[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/gi,
-                ) ?? []),
-              ]
+            ? (frame.pointed?.requests[index] ?? [])
             : undefined;
-          const events = new Map<string, string>();
-          if (ids?.length)
-            for (const { commitId, changes, at } of await this.store.receipts(
-              context.worldId,
-              ids,
-            )) {
-              if (at > through) continue;
-              for (const edge of changes.edges)
-                if (
-                  edge.kind === "happen" &&
-                  edge.source === frame.actor &&
-                  (edge.text === actionExperience ||
-                    (edge.target === derivedId(commitId + ":speech") &&
-                      changes.nodes.some(
-                        (n) =>
-                          n.id === edge.target &&
-                          n.kind === "event" &&
-                          n.appearances?.length,
-                      )))
-                )
-                  events.set(edge.target, commitId);
-            }
+          const events =
+            frame.pointed?.events[index] ?? new Map<string, string>();
           const rows = await context.relevantExperiences(
             frame.actor,
             through,
@@ -19808,14 +19968,26 @@ ${input.text}`
         ...(baseFees.length && { baseFees }),
       };
     }
-    // 人物への新規の状態案と手当て後の状態案は、判定資料に使い、GMが認めた操作で置き換える（ADR-130）。
+    // 誰かが持つか場所に置かれた物への、すぐ成立する新規の状態案（ADR-202）。場所への状態案は含めない。
+    const stateThings = new Set<string>();
+    if (input.checkStateDescription && !waitState)
+      for (const edge of changes.edges)
+        if (
+          edge.kind === "status" &&
+          edge.role === "content" &&
+          (await context.holding(edge.source))
+        )
+          stateThings.add(edge.source);
+    // 人物と物への新規の状態案と、人物の手当て後の状態案は、判定資料に使い、GMが認めた操作で置き換える（ADR-130）。
     const proposedStates =
       input.checkStateDescription || input.treatmentTargetId
         ? changes.edges.filter(
             (edge) =>
               edge.kind === "status" &&
               edge.role === "content" &&
-              (edge.source === actor || recipients.includes(edge.source)),
+              (edge.source === actor ||
+                recipients.includes(edge.source) ||
+                stateThings.has(edge.source)),
           )
         : [];
     const stateTargets = proposedStates.length
@@ -19981,6 +20153,8 @@ ${input.text}`
             ? [actor, ...stateTargets]
             : [actor, ...(selfStatus?.subjects ?? [])],
           ...(!wait && selfStatus ? { review: selfStatus } : {}),
+          // 予約を進めた行動は、対象の物に新しい状態を残さない（ADR-185）。
+          ...(advancing?.thing && { skip: (op) => !op.mark }),
         },
       );
       const found = changes.nodes.find(
@@ -20089,7 +20263,10 @@ ${input.text}`
             actor,
         );
       if (performed) {
-        const others = stateTargets?.filter((id) => id !== actor) ?? [];
+        // 物は出来事を見聞きしないので、行為の相手には数えない。
+        const others =
+          stateTargets?.filter((id) => id !== actor && !stateThings.has(id)) ??
+          [];
         const eventId = others.length
           ? recordActionExperience(
               changes,
@@ -20883,10 +21060,15 @@ ${input.text}`
     success = false,
   ) {
     const ids = usedAids(setting?.ops, success);
-    if (ids.length)
-      changes.endEdges = (
-        await settleStateEnds(context, at, changes, ids, [actor])
-      ).endEdges;
+    if (!ids.length) return;
+    // 使い切る状態は判定の範囲で絞ってあるので、手持ちの品や受ける側に付いた状態も終える（ADR-202）。
+    const edges = await Promise.all(ids.map((id) => context.edge(id)));
+    changes.endEdges = (
+      await settleStateEnds(context, at, changes, ids, [
+        actor,
+        ...edges.flatMap((edge) => (edge ? [edge.source] : [])),
+      ])
+    ).endEdges;
   }
 
   async #applyOps(
@@ -20913,7 +21095,8 @@ ${input.text}`
     const ops = setting?.ops ?? [];
     const proposed = (id: string) => changes.nodes.find((n) => n.id === id);
     const learned = changes.edges.filter((e) => e.role === "skill");
-    const ends: string[] = [];
+    const ends: string[] = [],
+      aided: string[] = [];
     const removes: (BelongingOp & { leaves?: string })[] = [];
     const dropped = new Set<SavedOp>();
     for (const op of ops) {
@@ -20925,8 +21108,11 @@ ${input.text}`
           ...(op.leaves ? { leaves: op.leaves } : {}),
         });
       else if (op.op === "end") {
-        if (await context.edge(op.id)) {
+        const ending = await context.edge(op.id);
+        if (ending) {
           ends.push(op.id);
+          // 使い切る状態は判定の範囲で絞ってあるので、付いた先も終えてよい対象にする（ADR-202）。
+          if (op.when) aided.push(ending.source);
           continue;
         }
         // 申請が新しい技能で置き換えると述べた本人の技能を終え、新しい技能の元として残す。
@@ -20988,7 +21174,14 @@ ${input.text}`
     }
     if (subjects)
       changes.endEdges = (
-        await settleStateEnds(context, at, changes, ends, subjects, review)
+        await settleStateEnds(
+          context,
+          at,
+          changes,
+          ends,
+          [...subjects, ...aided],
+          review,
+        )
       ).endEdges;
     for (const op of ops) {
       if (op.op !== "describe" || skip?.(op)) continue;
@@ -21503,13 +21696,16 @@ ${input.text}`
     // 非戦闘地域で保護される対象には、状態・移動・説明の抜き出しを確定しない。
     const scope: OpScope = {
       states: stateEnds,
-      aids:
-        typeof actor === "string" && Array.isArray(materials)
+      // 行為を受ける側が使った補助も、行為者と同じ規則で使い切る（ADR-202）。
+      aids: [
+        ...(typeof actor === "string" && Array.isArray(materials)
           ? stateRelations(
               materials.filter((f) => f?.node && Array.isArray(f.states)),
               [actor],
             )
-          : [],
+          : []),
+        ...stateEnds,
+      ],
       items: consumable,
       subjects: [
         ...affected,
@@ -26027,10 +26223,34 @@ ${input.text}`
                     ? { effectState: plan.effectState }
                     : {}),
                   ...(await (async () => {
+                    // 同席者が持つ品に付いた状態と終わった状態も、行動した本人に伝える（ADR-202）。
+                    const read = this.store.context(w.id),
+                      members = session.data.members.map((m) => m.actorId);
+                    const sources = new Set([
+                      ...receipt.changes.edges.flatMap((e) =>
+                        e.kind === "status" && e.role === "content"
+                          ? [e.source]
+                          : [],
+                      ),
+                      ...(
+                        await Promise.all(
+                          receipt.changes.endEdges.map((id) => read.edge(id)),
+                        )
+                      ).flatMap((e) =>
+                        e?.kind === "status" ? [e.source] : [],
+                      ),
+                    ]);
+                    const things: string[] = [];
+                    for (const id of sources)
+                      if (
+                        !members.includes(id) &&
+                        members.includes((await read.holding(id))?.source ?? "")
+                      )
+                        things.push(id);
                     const stateChanges = await stateEffects(
-                      this.store.context(w.id),
+                      read,
                       receipt.changes,
-                      session.data.members.map((m) => m.actorId),
+                      [...members, ...things],
                       plan.outcome,
                     );
                     return stateChanges.length ? { stateChanges } : {};
