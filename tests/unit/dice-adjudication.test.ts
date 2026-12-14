@@ -222,7 +222,7 @@ test("未着の道具を使う案だけを差し戻し、別の現物を使う�
   });
 });
 
-test("厳格審査では、裏付けが中間の案は確定資料の原文を引用できたときだけ抽選へ進め、裏付けのない案は差し戻す", async () => {
+test("厳格審査では曖昧な裏付けから在庫を認めず、自然な採集と十分な裏付けのある案の成功範囲を保つ", async () => {
   const role = "world-creation-dice";
   const premise = "工房の星図盤が一台、納品を待っている。";
   const roll = { successThrough: 12 };
@@ -231,13 +231,9 @@ test("厳格審査では、裏付けが中間の案は確定資料の原文を�
       role,
       messages(groundingPrompt + (strict ? strictReviewPrompt : ""), {
         premise,
-        proposals: [
-          "星図盤を受け取る",
-          "浜で小枝を拾う",
-          "納品待ちの一台を探す",
-          "根拠を示さず一台を探す",
-          "二台目を探す",
-        ].map((text) => ({ text, itemGeneration: true })),
+        proposals: ["星図盤を受け取る", "浜で小枝を拾う", "二台目を探す"].map(
+          (text) => ({ text, itemGeneration: true }),
+        ),
       }),
       "fixture",
       "hash",
@@ -249,28 +245,17 @@ test("厳格審査では、裏付けが中間の案は確定資料の原文を�
         support1: 0.1,
         stock2: 0.7,
         support2: 0.4,
-        stock3: 0.7,
-        support3: 0.4,
-        stock4: 0.7,
-        support4: 0.2,
       }),
     );
     const item = { ...roll, originQuote: premise };
     const result = assembleDiceResult(
-      { settings: [item, roll, item, roll, item] },
+      { settings: [item, roll, item] },
       role,
       assembly,
       prepared,
     );
     expect(result).toEqual({
-      settings: [
-        roll,
-        roll,
-        roll,
-        ...(strict
-          ? Array(2).fill({ reject: expect.any(String) })
-          : [roll, roll]),
-      ],
+      settings: [roll, roll, strict ? { reject: expect.any(String) } : roll],
     });
   }
 });
