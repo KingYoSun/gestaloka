@@ -171,7 +171,7 @@ test("普段の行為に引用を強制せず、手持ちと技能の本文は�
   ).toEqual({ settings: [roll, roll, roll, mismatch, mismatch, mismatch] });
 });
 
-test("未着の道具と未確認の結論を使う案だけを差し戻し、別の現物と今からの検証を認める", async () => {
+test("未着の道具を使う案だけを差し戻し、別の現物を使う案と、過去の観察で確かめられなかったことを今から試す案は主GMへ渡す", async () => {
   const role = "world-creation-dice",
     observation = "色が変わったが温度は測れなかった。";
   const pendingItems = [{ label: "検査器", dueAt: "2030-01-01T00:00:00Z" }];
@@ -189,7 +189,6 @@ test("未着の道具と未確認の結論を使う案だけを差し戻し、�
       proposals: [
         "注文中の検査器で測った",
         "手持ちの旧式で測る",
-        "色の変化で沸騰を実証済み",
         "色と温度の関係をこれから調べる",
       ].map((text) => ({ text })),
     }),
@@ -205,35 +204,25 @@ test("未着の道具と未確認の結論を使う案だけを差し戻し、�
         },
       });
       expect(questions).toHaveProperty("pendingUse0");
-      expect(questions).toHaveProperty("overclaim2");
-      return {
-        pendingUse0: 0.92,
-        pendingUse1: 0.1,
-        overclaim2: 0.95,
-        overclaim3: 0.05,
-      };
+      expect(Object.keys(questions).join()).not.toContain("overclaim");
+      return { pendingUse0: 0.92, pendingUse1: 0.1 };
     },
   );
   const roll = { successThrough: 12 },
     apply = { apply: true, ops: [] };
   expect(
     assembleDiceResult(
-      { settings: [apply, roll, roll, roll] },
+      { settings: [apply, roll, roll] },
       role,
       assembly,
       prepared,
     ),
   ).toEqual({
-    settings: [
-      { reject: expect.stringContaining("届いて") },
-      roll,
-      { reject: expect.stringContaining("結果") },
-      roll,
-    ],
+    settings: [{ reject: expect.stringContaining("届いて") }, roll, roll],
   });
 });
 
-test("厳格審査では曖昧な裏付けから在庫を認めず、自然な採集と十分な裏付けのある案の成功範囲を保つ", async () => {
+test("厳格審査では、裏付けが中間の案は確定資料の原文を引用できたときだけ抽選へ進め、裏付けのない案は差し戻す", async () => {
   const role = "world-creation-dice";
   const premise = "工房の星図盤が一台、納品を待っている。";
   const roll = { successThrough: 12 };
@@ -242,9 +231,13 @@ test("厳格審査では曖昧な裏付けから在庫を認めず、自然な�
       role,
       messages(groundingPrompt + (strict ? strictReviewPrompt : ""), {
         premise,
-        proposals: ["星図盤を受け取る", "浜で小枝を拾う", "二台目を探す"].map(
-          (text) => ({ text, itemGeneration: true }),
-        ),
+        proposals: [
+          "星図盤を受け取る",
+          "浜で小枝を拾う",
+          "納品待ちの一台を探す",
+          "根拠を示さず一台を探す",
+          "二台目を探す",
+        ].map((text) => ({ text, itemGeneration: true })),
       }),
       "fixture",
       "hash",
@@ -256,17 +249,28 @@ test("厳格審査では曖昧な裏付けから在庫を認めず、自然な�
         support1: 0.1,
         stock2: 0.7,
         support2: 0.4,
+        stock3: 0.7,
+        support3: 0.4,
+        stock4: 0.7,
+        support4: 0.2,
       }),
     );
     const item = { ...roll, originQuote: premise };
     const result = assembleDiceResult(
-      { settings: [item, roll, item] },
+      { settings: [item, roll, item, roll, item] },
       role,
       assembly,
       prepared,
     );
     expect(result).toEqual({
-      settings: [roll, roll, strict ? { reject: expect.any(String) } : roll],
+      settings: [
+        roll,
+        roll,
+        roll,
+        ...(strict
+          ? Array(2).fill({ reject: expect.any(String) })
+          : [roll, roll]),
+      ],
     });
   }
 });

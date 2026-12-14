@@ -334,14 +334,6 @@ export async function prepareDiceAdjudication(
             "この品が今必要で、他に使える現物の記録はない",
             "今は不要、作るだけ、または確定した別の現物で足りる",
           );
-        if (!explore && !data.observerId)
-          ask(
-            "overclaim" + i,
-            scope +
-              "world.observationsとrecordsの実演本文をproposedの全文と照合する。見えなかった・未確認・推測にとどまると記録されたことまで、観察で読み取った事実として技能や状態に含めているか。一部だけでも該当する。新たな試作の目的や仮説は除く。",
-            "知覚できなかった過程や否定された結果も実証したかのように扱っている",
-            "否定と矛盾しない、今回確かめる、または該当する観察がない",
-          );
         if (proposals[i]!.itemGeneration) {
           ask(
             "trial" + i,
@@ -386,9 +378,9 @@ export async function prepareDiceAdjudication(
         ask(
           "support" + i,
           scope +
-            "worldの記録自体が必要な現物・供給・技術・来歴を裏付けるか。申請中の主張、別案、施設名、探す技能、以前の取得や待ち時間では今の在庫を証明できない。",
-          "前提に対応する具体的な記録がある",
-          "申請や連想だけ、または記録は対象を確認していない",
+            "この行為を始める前から必要な前提（在庫が要るなら現物や供給、特別な技術が要るならその手段、過去の経歴や約束が要るならその記録）を、worldの記録・技能や品の説明が裏付けるか。今回の行為で新たに現れる相手・得る物・変わる状態そのものの事前の記録は求めない。申請中の主張、別案、施設名、探す技能、以前の取得や待ち時間では今の在庫を証明できない。",
+          "必要な前提に対応する具体的な記録がある",
+          "申請や連想だけ、または前提を示す記録がない",
         );
       }
     }
@@ -712,13 +704,6 @@ export async function prepareDiceAdjudication(
         };
         continue;
       }
-      if (yes(scores["overclaim" + i])) {
-        fixed[i] = {
-          reject:
-            "実施した記録だけでは、申請の前提となる結果を確認できません。実際に確かめた範囲を示してください。",
-        };
-        continue;
-      }
       if (yes(scores["missing" + i])) {
         fixed[i] = {
           reject:
@@ -756,7 +741,7 @@ export async function prepareDiceAdjudication(
         (yes(needs) &&
           no(scores["support" + i]) &&
           !(exactStock && no(history) && no(scores["technology" + i] ?? 0))) ||
-        (strict && !yes(scores["support" + i]))
+        (strict && (scores["support" + i] ?? 0) <= 0.2)
       )
         fixed[i] = {
           reject:
