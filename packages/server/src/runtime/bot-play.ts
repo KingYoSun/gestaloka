@@ -4458,6 +4458,13 @@ export class BotPlay {
                   ),
                 ]
               : undefined;
+          const canWaitForReply =
+            !!errand?.counterpart_id &&
+            !errand.recovery &&
+            (await this.npcWork.deliveredMemo(
+              errand.id,
+              errand.counterpart_id,
+            ));
           const work = npc.memory;
           const read =
             !status.receiving && peers.length
@@ -5091,13 +5098,22 @@ export class BotPlay {
                 ...(wait && { wait }),
               };
             }
-            if (task?.wait?.kind === "counterpart" && action.command !== "memo")
+            if (
+              task?.wait?.kind === "counterpart" &&
+              action.command !== "memo" &&
+              !(
+                action.command === "end-turn" &&
+                canWaitForReply &&
+                task.action === "progress" &&
+                task.taskId === errand?.id
+              )
+            )
               throw new z.ZodError([
                 {
                   code: "custom",
                   path: ["work", "task", "wait"],
                   message:
-                    "相手の返事や行動を待てるのはtellで伝えるときだけです",
+                    "相手待ちはtellで伝えるときか、この用件の相手に伝言が届いた後のend-turnで指定してください",
                 },
               ]);
             if (errand) {
@@ -5421,6 +5437,10 @@ export class BotPlay {
                 normalPassTo,
                 ...(turnInput.reusedInput && {
                   reusedInput: turnInput.reusedInput,
+                }),
+                ...(canWaitForReply && {
+                  alreadySent:
+                    "この用件の相手への伝言は届いています。新しい連絡がなく返答を待つ場合は、送り直さずend-turnとwaiting、wait.kind=counterpartを選べます。",
                 }),
                 ...memoReceiptCatalog,
                 ...(fixed.commandSchema.$defs && {

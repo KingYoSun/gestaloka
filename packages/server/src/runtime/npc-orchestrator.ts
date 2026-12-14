@@ -28,6 +28,8 @@ import {
 import { defineSchema } from "../schema.js";
 
 type Db = Pick<pg.Pool, "query">;
+const replyDeadline = (now: Date) =>
+  new Date(+now + 7 * 86_400_000).toISOString();
 type MemoryChange = z.infer<typeof NpcMemoryChoice>;
 type Wait =
   | z.infer<typeof NpcTaskWait>
@@ -365,6 +367,8 @@ export class NpcOrchestrator {
       CREATE UNIQUE INDEX IF NOT EXISTS npc_task_pending_step ON npc_task_step(world_id,actor_id) WHERE outcome IS NULL;
       CREATE INDEX IF NOT EXISTS npc_task_steps ON npc_task_step(task_id,at DESC,id DESC);
       ALTER TABLE npc_task_step ADD COLUMN IF NOT EXISTS result jsonb, ADD COLUMN IF NOT EXISTS turn text;
+      CREATE INDEX IF NOT EXISTS npc_task_memo_recipient ON npc_task_step(task_id,(input#>>'{participants,0}'),at DESC,id DESC)
+        WHERE input->>'command'='memo' AND result ? 'applicationId';
       CREATE INDEX IF NOT EXISTS npc_task_step_receipt ON npc_task_step(task_id,(result->>'state'),at DESC,id DESC) WHERE result ? 'applicationId';
       CREATE INDEX IF NOT EXISTS npc_task_step_observation ON npc_task_step(task_id,at DESC,id DESC)
         WHERE result ? 'observation' AND outcome->>'succeeded'='true';
@@ -864,7 +868,7 @@ export class NpcOrchestrator {
       "outcome" in evidence &&
       evidence.outcome === "accepted"
     ) {
-      const at = new Date(Date.now() + 7 * 86_400_000).toISOString();
+      const at = replyDeadline(new Date());
       const told = await db.query<{ actor_id: string }>(
         `UPDATE npc_task SET wait=$4,next_at=$5,version=version+1,evidence=$3
          WHERE world_id=$1 AND state='waiting' AND wait->>'kind'='receipt' AND wait->>'id'=$2
@@ -1593,6 +1597,19 @@ export class NpcOrchestrator {
     ).rows[0];
   }
 
+  // tell は宛先が一人。時間差の受領結果は申請側に記録される。
+  async deliveredMemo(taskId: string, recipient: string) {
+    const { rows } = await this.pool.query<{ delivered: boolean }>(
+      `SELECT coalesce(a.result->>'state',s.result->>'state')='accepted' AS delivered
+       FROM npc_task_step s LEFT JOIN play_application a ON a.id=s.id
+       WHERE s.task_id=$1 AND s.input->>'command'='memo' AND s.result ? 'applicationId'
+         AND s.input#>>'{participants,0}'=$2
+       ORDER BY s.at DESC,s.id DESC LIMIT 1`,
+      [taskId, recipient],
+    );
+    return rows[0]?.delivered === true;
+  }
+
   // 本人が確定した操作の記録。新しい順に、手番をまたいで読む。
   async recent(scope: NpcScope, size: number) {
     return (
@@ -2005,7 +2022,7 @@ export class NpcOrchestrator {
       const progressNote = told
         ? progress.note
         : recordedNote(progress.note, usesOperationResult && pending);
-      // 単独作業の途中報告は、相手の受領を待たずに続ける。相手待ちは申請の受領に結び付ける。
+      // 自動受領の通知はこの記帳より先に届く。受領済みなら直接、返事待ちに入る。
       const time = progress.wait?.kind === "time" ? progress.wait : undefined;
       const wait: Wait | undefined =
         told || (memo && work.solo && progress.state === "ready")
@@ -2016,7 +2033,12 @@ export class NpcOrchestrator {
               : { kind: "receipt", id: requestId }
             : usesOperationResult && arrival
               ? { kind: "arrival", id: requestId }
-              : time;
+              : progress.wait?.kind === "counterpart" &&
+                  succeeded &&
+                  ((memo && result.state === "accepted") ||
+                    command === "end-turn")
+                ? { kind: "time", at: replyDeadline(this.now()) }
+                : time;
       const held =
         progress.state === "completed" && !((succeeded || told) && delivered);
       const state =

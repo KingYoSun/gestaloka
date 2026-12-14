@@ -40589,6 +40589,134 @@ test("単独で用件を進めるNPCの操作が断られたら、用件は実�
   expect(await read()).toMatchObject({ state: "ready", wait: null });
 });
 
+test("担当NPC間の伝言は自動受領後に返事を待ち、再開後に送り直さず待てる", async () => {
+  const f = await serverNpcScene(false, 4);
+  const play = access.botPlay;
+  const db = isolated.databases.postgres;
+  const other = f.actors[3]!;
+  await f.send(0, { command: "finish" });
+  await finishServerNpc(f);
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.put",
+      worldId: f.world,
+      actorId: other,
+      controller: "server",
+      reason: "伝言の受け手",
+    },
+    { players: access.players },
+  );
+  const task = randomUUID();
+  await auth.operations.execute(
+    f.admin.id,
+    task,
+    {
+      operation: "npcs.tasks.put",
+      worldId: f.world,
+      actorId: f.npc,
+      reason: "隔離試験",
+      command: {
+        action: "instruct",
+        purpose: "見積もりを聞く",
+        completion: "依頼者に結果を伝える",
+        counterpartId: other,
+      },
+    },
+    { players: access.players },
+  );
+  const read = async () =>
+    (
+      await db.query(
+        "SELECT state,wait,evidence,next_at FROM npc_task WHERE id=$1",
+        [task],
+      )
+    ).rows[0];
+  const tick = async () => {
+    for (let i = 0; i < 5; i++) await play.tickNpcs(f.world);
+  };
+  const decisions: boolean[] = [];
+  f.calls.mockImplementation(async (id, _role, messages) => {
+    const body = JSON.parse(messages[1]!.content);
+    if (body.actorId !== f.npc || body.tasks?.selected?.id !== task)
+      return answer(id, { operation: "pass_turn", args: {} });
+    decisions.push(!!body.alreadySent);
+    const work = {
+      task: {
+        action: "progress",
+        taskId: task,
+        expectedVersion: body.tasks.selected.version,
+        note: "見積もりの返答待ち",
+        state: "waiting",
+        wait: { kind: "counterpart" },
+      },
+    };
+    if (decisions.length === 2)
+      return answer(id, {
+        operation: "world_command",
+        args: { action: { command: "end-turn" }, endOnSuccess: true },
+        work,
+      });
+    return answer(id, {
+      operation: "tell",
+      args: {
+        to: other,
+        text:
+          decisions.length === 1
+            ? "費用と納期を教えてください"
+            : "素材は青い麻布です",
+      },
+      work,
+    });
+  });
+  const started = Date.now();
+  await tick();
+  const first = await read();
+  expect(first).toMatchObject({
+    state: "waiting",
+    wait: { kind: "time" },
+    evidence: { command: "memo", state: "accepted" },
+  });
+  expect(+first.next_at).toBeGreaterThanOrEqual(started + 7 * 86400000);
+  expect(decisions).toEqual([false]);
+  expect(await play.npcWork.deliveredMemo(task, f.peer)).toBe(false);
+  const contact = (sender: string) =>
+    NpcOrchestrator.event(
+      db,
+      f.world,
+      "receipt",
+      randomUUID(),
+      { outcome: "accepted" },
+      [sender, f.npc],
+    );
+  await contact(f.peer);
+  expect((await read()).state).toBe("waiting");
+  await contact(other);
+  expect((await read()).state).toBe("ready");
+  await tick();
+  expect(decisions).toEqual([false, true]);
+  expect(await read()).toMatchObject({
+    state: "waiting",
+    wait: { kind: "time" },
+    evidence: { command: "end-turn" },
+  });
+  await contact(other);
+  await tick();
+  expect(decisions).toEqual([false, true, true]);
+  expect(
+    (
+      await db.query(
+        "SELECT input->>'text' AS text FROM npc_task_step WHERE task_id=$1 AND input->>'command'='memo' ORDER BY at",
+        [task],
+      )
+    ).rows,
+  ).toEqual([
+    { text: "費用と納期を教えてください" },
+    { text: "素材は青い麻布です" },
+  ]);
+});
+
 test("単独で用件を進めるNPCの判定が失敗したら、成功を見込んだ記帳文を残さない", async () => {
   const f = await serverNpcScene();
   const db = isolated.databases.postgres;
