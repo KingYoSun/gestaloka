@@ -1617,18 +1617,19 @@ export class WorldContext {
     return false;
   }
 
-  // 自由入力の呼称を現物に結び付ける。2件あれば曖昧なのでそれ以上は読まない。
-  async materialIds(holder: string, label: string) {
+  // 自由入力の呼称を現物に結び付ける。1件に決めたいときは、2件あれば曖昧なのでそれ以上は読まない。
+  async materialIds(holder: string, label: string, limit = 2) {
     return this.#read(relationKey(holder, "has", "out"), async (tx) => {
       const { records } = await tx.run(
         `MATCH (n:WorldNode) USING TEXT INDEX n:WorldNode(data)
          WHERE n.worldId=$world AND n.kind='existence' AND n.data CONTAINS $text
          MATCH (:WorldNode {worldId:$world,id:$holder})-[h:has]->(n)
-         WHERE h.validTo IS NULL AND h.role IS NULL RETURN DISTINCT n.id AS id LIMIT 2`,
+         WHERE h.validTo IS NULL AND h.role IS NULL RETURN DISTINCT n.id AS id LIMIT $limit`,
         {
           world: this.worldId,
           holder,
           text: '"text":' + JSON.stringify(label),
+          limit: int(limit),
         },
       );
       return records.map((row) => row.get("id") as string);
