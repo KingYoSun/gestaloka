@@ -222,7 +222,9 @@ test("断られた操作と同じ内容は、ほかの操作が成立するま�
   const moved = { input: { command: "apply" }, outcome: { succeeded: true } };
   const again = { ...say, requestId: "2" };
   // 新しい順。手番を渡しただけなら、同じ内容は出し直しになる。
-  expect(repeatedRefusal([passed, refused], again, offer)).toBe(refused);
+  expect(repeatedRefusal([passed, refused], again, offer)).toBe(
+    refused.outcome,
+  );
   // 個数を変えた申し出と、ほかの操作が成立したあとの同じ申し出は受け付ける。
   expect(
     repeatedRefusal([passed, refused], again, { ...offer, count: 5 }),
@@ -234,6 +236,60 @@ test("断られた操作と同じ内容は、ほかの操作が成立するま�
       [{ ...refused, outcome: { code: "WORLD_CHANGED", offer } }],
       again,
       offer,
+    ),
+  ).toBeUndefined();
+});
+
+test("判定前に差し戻された物品生成は、作り方の文だけを変えても出し直しと見なす", () => {
+  const make = (text: string, materials: object[] = []) => ({
+    command: "apply",
+    action: {
+      type: "generate",
+      plans: [
+        {
+          text,
+          materials,
+          operation: { type: "create", label: "布", count: 1, basis: text },
+        },
+      ],
+    },
+  });
+  const returned = {
+    input: { ...make("保管の布を手元に用意する"), requestId: "1" },
+    outcome: { succeeded: false },
+    result: {
+      outcome: {
+        reason: "ITEM_POLICY_REJECTED",
+        message: "現物を確認できません",
+        success: false,
+      },
+    },
+  };
+  const started = { input: { command: "start" }, outcome: { succeeded: true } };
+  const observed = {
+    input: { command: "observe" },
+    outcome: { succeeded: true },
+    result: {},
+  };
+  const reworded = make("作り置きの布を取り出して用意する");
+  // セッションを始め直しただけでは、言い回しを変えた申請は同じ内容になる。理由は差し戻しの文。
+  expect(repeatedRefusal([started, returned], reworded)).toEqual({
+    code: "ITEM_POLICY_REJECTED",
+    reason: "現物を確認できません",
+  });
+  // 材料を変えた申請と、ほかの操作が成立したあとの申請は受け付ける。
+  expect(
+    repeatedRefusal(
+      [started, returned],
+      make("糸から布を織る", [{ id: "thread", count: 1 }]),
+    ),
+  ).toBeUndefined();
+  expect(repeatedRefusal([observed, returned], reworded)).toBeUndefined();
+  // 出目で失敗した申請は差し戻しではなく、この検査では止めない。
+  expect(
+    repeatedRefusal(
+      [{ ...returned, result: { outcome: { roll: 9, success: false } } }],
+      reworded,
     ),
   ).toBeUndefined();
 });

@@ -5056,7 +5056,7 @@ export class BotPlay {
                 {
                   code: "custom",
                   path: ["args"],
-                  message: `同じ内容の操作は${refusedBefore.outcome.code}で断られています${refusedBefore.outcome.reason ? `（${refusedBefore.outcome.reason}）` : ""}。内容を変えるか、別の操作を選んでください`,
+                  message: `同じ内容の操作は${refusedBefore.code}で断られています${refusedBefore.reason ? `（${refusedBefore.reason}）` : ""}。言い回しではなく内容を変えるか、別の操作を選んでください`,
                 },
               ]);
             if (
