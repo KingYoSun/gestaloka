@@ -42525,6 +42525,11 @@ test.each([
       ]),
     );
     expect(await held(f.npc)).toEqual([["ゲスタ", 2]]);
+    // 受け取った品に残る経緯は差し出したときの言葉で、用意の前に交わした注文の条件ではない。
+    expect(await ctx().holding(stocked)).toMatchObject({
+      source: f.peer,
+      text: "留め具は棚にあります。",
+    });
   },
   60_000,
 );
