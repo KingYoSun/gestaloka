@@ -227,7 +227,15 @@ test("対抗の資料を圧縮しても、技能の正式名・根拠と地面�
                         ground: true,
                       },
                     ]
-                  : [],
+                  : [
+                      {
+                        id: "horn",
+                        label: "角笛",
+                        basis: "角笛を手に取る",
+                        since: 5,
+                        origin: { basis: "魔獣を呼ぶ角笛。" },
+                      },
+                    ],
               skills: [
                 {
                   id: id + "-skill",
@@ -252,6 +260,8 @@ test("対抗の資料を圧縮しても、技能の正式名・根拠と地面�
       { belongings: { skills: [["attacker-skill", "姿勢を保つ", 0, 0]] } },
       {
         belongings: {
+          // 出し入れで今の経緯が替わった品は、成立時の経緯を先に並べる。
+          items: [["horn", "角笛", "魔獣を呼ぶ角笛。\n角笛を手に取る", 5]],
           skills: [["defender-skill", "姿勢を保つ", 0, 0, "揺らがぬ構え"]],
         },
       },
