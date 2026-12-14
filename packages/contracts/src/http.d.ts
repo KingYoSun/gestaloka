@@ -10934,6 +10934,11 @@ export interface paths {
                                     monthlyPriceYen: number;
                                     /** @description 1日あたりのSP */
                                     paidDailySp: number;
+                                    /**
+                                     * @description 1口で適用できるプレイヤー数
+                                     * @default 1
+                                     */
+                                    playersPerUnit: number;
                                 }[];
                                 /** @description 無料参加の1日あたりのSP */
                                 freeDailySp: number;
@@ -12555,6 +12560,11 @@ export interface paths {
                                     monthlyPriceYen: number;
                                     /** @description 1日あたりのSP */
                                     paidDailySp: number;
+                                    /**
+                                     * @description 1口で適用できるプレイヤー数
+                                     * @default 1
+                                     */
+                                    playersPerUnit?: number;
                                 }[];
                                 /** @description 無料参加の1日あたりのSP */
                                 freeDailySp: number;
@@ -12599,6 +12609,12 @@ export interface paths {
                         } | {
                             /** @enum {string} */
                             operation: "billing.read";
+                        } | {
+                            /** @enum {string} */
+                            operation: "billing.stop";
+                            expireOpen: boolean;
+                            expectedVersion: number;
+                            reason: string;
                         } | {
                             /** @enum {string} */
                             operation: "billing.put";

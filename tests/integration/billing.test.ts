@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { CommerceDisclosure, type Operation } from "@gestaloka/contracts";
 import { WorldAccess } from "@gestaloka/server/access";
-import { Billing } from "@gestaloka/server/billing";
+import { Billing, spAllowance } from "@gestaloka/server/billing";
 import { recordLegalConsent } from "@gestaloka/server/legal";
 import type { z } from "zod";
 import { createApp } from "../../apps/api/src/app.js";
@@ -25,7 +25,10 @@ const prices: Record<string, unknown>[] = [],
   features = new Map<string, URLSearchParams>(),
   sent: { path: string; form: URLSearchParams }[] = [];
 let priceFailure = false;
+const sessions = new Map<string, string>([["cs_other", "open"]]);
+let completing: string | undefined;
 let contract: Record<string, unknown> | undefined, payable: () => void;
+const otherUnits: Record<string, unknown>[] = [];
 const stripeRequests: string[] = [];
 function stripeUrl(input: Parameters<typeof fetch>[0], options?: RequestInit) {
   const url = new URL(String(input));
@@ -60,7 +63,10 @@ const stripe: typeof fetch = async (input, options) => {
       unit_amount: Number(form.get("unit_amount")),
       recurring: { interval: "month", interval_count: 1 },
       lookup_key: form.get("lookup_key"),
-      metadata: { dailySp: form.get("metadata[dailySp]") },
+      metadata: {
+        dailySp: form.get("metadata[dailySp]"),
+        playersPerUnit: form.get("metadata[playersPerUnit]"),
+      },
     };
     prices.push(price);
     return Response.json(price);
@@ -70,12 +76,28 @@ const stripe: typeof fetch = async (input, options) => {
   if (path === "GET subscriptions")
     return list(
       contract && contract.customer === url.searchParams.get("customer")
-        ? [contract]
+        ? [contract, ...otherUnits]
         : [],
     );
-  if (path === "GET checkout/sessions") return list([{ id: "cs_open" }]);
-  if (path === "POST checkout/sessions")
-    return Response.json({ url: "https://checkout.stripe.com/c/test" });
+  if (path === "GET checkout/sessions")
+    return list([...sessions].map(([id, status]) => ({ id, status })));
+  if (path === "POST checkout/sessions") {
+    const id = `cs_${sessions.size}`;
+    sessions.set(id, "open");
+    return Response.json({ id, url: "https://checkout.stripe.com/c/test" });
+  }
+  if (path.includes("checkout/sessions/")) {
+    const id = path.split("/")[2]!;
+    if (id === completing && path.endsWith("/expire")) {
+      sessions.set(id, "complete");
+      return Response.json(
+        { error: { message: "already completed" } },
+        { status: 400 },
+      );
+    }
+    if (path.endsWith("/expire")) sessions.set(id, "expired");
+    return Response.json({ id, status: sessions.get(id) });
+  }
   if (path === "GET billing_portal/configurations") return list(portals);
   if (path === "POST billing_portal/configurations") {
     const id = `bpc_${portals.length}`;
@@ -216,6 +238,7 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
       },
       payload: new URLSearchParams({
         csrf: await token(who),
+        ...(who === player && form.plan ? { player: actor } : {}),
         ...(form.plan || form.portal === "change"
           ? { confirm: confirmation((await page(who.cookie)).body) }
           : {}),
@@ -378,6 +401,12 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect(unread.statusCode).toBe(403);
   expect(unread.body).toContain('href="/auth/legal"');
   await recordLegalConsent(db, player.id);
+  for (const other of [npc, elsewhere, randomUUID()]) {
+    expect((await submit({ ...plan, player: other })).statusCode).toBe(409);
+  }
+  expect((await submit({ ...plan, player_extra: second })).statusCode).toBe(
+    409,
+  );
   for (const { monthlyPriceYen, paidDailySp } of disclosure.plans) {
     const key = `gestaloka_${monthlyPriceYen}yen_${paidDailySp}sp`,
       amount = `${monthlyPriceYen.toLocaleString("ja-JP")}円（税込）`,
@@ -424,7 +453,8 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
       metadata: { dailySp: String(paidDailySp) },
     });
   }
-  expect(sent.some((s) => s.path.endsWith("cs_open/expire"))).toBe(true);
+  expect(sessions.get("cs_1")).toBe("expired");
+  expect(sessions.get("cs_other")).toBe("open");
   expect((await sp(billed, actor)).limit).toBe(5);
 
   const save = async (configuration: typeof disclosure) =>
@@ -543,6 +573,24 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect(await notify("checkout.session.completed")).toBe(204);
   expect((await sp(billed, actor)).limit).toBe(5);
   subscribe(20, true);
+  const event = {
+    type: "invoice.paid",
+    data: { object: { customer: contract!.customer } },
+  };
+  let pending = 1;
+  const monitor = new Billing(db, async (input, options) => {
+    if (new URL(String(input)).pathname !== "/v1/events")
+      return stripe(input, options);
+    stripeUrl(input, options);
+    return Response.json({
+      object: "list",
+      data: [{ ...event, pending_webhooks: pending }],
+    });
+  });
+  const check = () => monitor.checkPayments(100, 200);
+  expect(await check()).toEqual({ pending: true, mismatch: true });
+  pending = 0;
+  expect(await check()).toEqual({ pending: false, mismatch: true });
   expect(await notify("invoice.paid", {}, "whsec_other")).toBe(400);
   expect((await sp(billed, actor)).limit).toBe(5);
   // 加入前のDBに戻ると、通知を再送しても顧客との対応は戻らない。
@@ -619,6 +667,7 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   }
   extra = [];
   for (let i = 0; i < 2; i++) expect(await notify("invoice.paid")).toBe(204);
+  expect(await check()).toEqual({ pending: false, mismatch: false });
   expect(await sp(billed, actor)).toMatchObject({ limit: 20, remaining: 16 });
   expect((await sp(free, elsewhere)).limit).toBe(70);
   expect((await submit(plan)).statusCode).toBe(409);
@@ -745,6 +794,7 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   };
   await manage();
   await checkPortal("change");
+  const newcomer = await join(outsider.id, billed);
   expect(
     (await submit({ portal: "1", customer: `cus_${player.id}` }, outsider))
       .statusCode,
@@ -775,18 +825,98 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect(hidden).not.toContain(disclosure.cancellation);
   expect((await submit(plan)).statusCode).toBe(409);
   await publish(true);
-  const newcomer = await join(outsider.id, billed);
-  expect((await submit(plan, outsider)).statusCode).toBe(303);
+  expect(
+    (await submit({ ...plan, player: newcomer }, outsider)).statusCode,
+  ).toBe(303);
+  const unit = sent
+    .at(-1)!
+    .form.get("subscription_data[metadata][gestalokaUnit]");
+  completing = [...sessions.keys()].at(-1);
+  const open = async () => {
+    const user = await auth.person("user");
+    const target = await join(user.id, billed);
+    expect((await submit({ ...plan, player: target }, user)).statusCode).toBe(
+      303,
+    );
+    return { id: [...sessions.keys()].at(-1)!, user };
+  };
+  const { id: expiring, user: unpaid } = await open(),
+    { id: expired } = await open();
+  sessions.set(expired, "expired");
   const csrf = await token(outsider);
+  await expect(put(false, [])).rejects.toMatchObject({
+    code: "BILLING_WORLD_IN_USE",
+  });
+  const stop = async (
+    expireOpen: boolean,
+    expectedVersion: number,
+    request = randomUUID(),
+  ) =>
+    auth.operations.execute(admin.id, request, {
+      operation: "billing.stop",
+      expireOpen,
+      expectedVersion,
+      reason: "決済通知を照合",
+    });
+  const stoppedVersion = (await stop(false, (await read()).version as number))
+    .version as number;
   const beforeStop = sent.length;
-  await put(false, [billed]);
   expectSupport((await page()).body);
   expectSupport((await page(outsider.cookie)).body);
   expect((await submit({ ...plan, csrf }, outsider)).statusCode).toBe(409);
   expect(sent).toHaveLength(beforeStop);
+  await expect(
+    run({
+      operation: "billing.put",
+      expectedVersion: stoppedVersion - 1,
+      billedWorldIds: [free],
+      acceptingPlans: true,
+      reason: "停止前に開いた設定",
+    }),
+  ).rejects.toMatchObject({ code: "SETTINGS_CHANGED" });
+  expect(await read()).toMatchObject({
+    version: stoppedVersion,
+    acceptingPlans: false,
+    billedWorldIds: [billed],
+  });
+  expect(sessions.get(expiring)).toBe("open");
+  const request = randomUUID();
+  expect(await stop(true, stoppedVersion, request)).toMatchObject({
+    checkouts: {
+      expiredCheckouts: 1,
+      invalidatedCheckouts: 1,
+      reviewCheckouts: 1,
+    },
+  });
+  const afterStop = sent.length;
+  await stop(true, stoppedVersion, request);
+  expect(sent).toHaveLength(afterStop);
+  expect(sessions.get("cs_other")).toBe("open");
+  const state = async (id: string) =>
+    (
+      await db.query("SELECT state FROM billing_checkout WHERE session_id=$1", [
+        id,
+      ])
+    ).rows[0].state;
+  expect(await state(expired)).toBe("expired");
+  expect(await state(expiring)).toBe("invalidated");
+  expect(await state(completing!)).toBe("complete");
   expect((await sp(billed, newcomer)).limit).toBe(5);
   expect(await sp(billed, actor)).toMatchObject({ limit: 60, remaining: 56 });
   expect((await read()).contracts).toBe(1);
+  const original = contract;
+  const customerId = `cus_${outsider.id}`;
+  subscribe(20, true, 720, {
+    customer: customerId,
+    id: "sub_first",
+    metadata: { gestalokaUnit: unit },
+  });
+  for (let i = 0; i < 2; i++)
+    expect(await notify("invoice.paid", { customer: customerId })).toBe(204);
+  expect(await state(completing!)).toBe("applied");
+  expect((await sp(billed, newcomer)).limit).toBe(20);
+  const firstPaid = contract!;
+  contract = original;
   expect((await page()).body).toContain("1日60 SP");
   const ban = (banned: boolean) =>
     run({
@@ -860,9 +990,144 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect((await page()).body).toContain("契約は終了しました");
   expect((await sp(billed, actor)).limit).toBe(5);
 
-  // 即時解約後も満了まで同じ枠を使う。古い申込画面からも二重に申し込めない。
+  // 追加分は最初の口と同じ請求日にそろえ、同一人物には別プランも重ねない。
   await put(true, [billed]);
+  expect((await page(outsider.cookie)).body).toContain(
+    "新たに適用できるプレイヤーがいません",
+  );
+  const next = await join(outsider.id, billed),
+    third = await join(outsider.id, billed);
+  expect(
+    (await submit({ ...plan, player: newcomer }, outsider)).statusCode,
+  ).toBe(409);
+  expect((await submit({ ...plan, player: actor }, outsider)).statusCode).toBe(
+    409,
+  );
+  otherUnits.push(firstPaid);
+  const [firstUnit] = await auth.operations.billing.units(outsider.id);
+  for (const [target, limit, key] of [
+    [next, 20, plan.plan],
+    [third, 40, "gestaloka_1500yen_40sp"],
+  ] as const) {
+    expect(
+      (await submit({ plan: key, player: target }, outsider)).statusCode,
+    ).toBe(303);
+    const form = sent.at(-1)!.form;
+    expect(form.get("subscription_data[billing_cycle_anchor]")).toBe(
+      String(firstUnit!.paid_until!.getTime() / 1000),
+    );
+    expect(form.get("subscription_data[proration_behavior]")).toBe(
+      "create_prorations",
+    );
+    expect(form.get("custom_text[submit][message]")).toContain("日割り");
+    const id = form.get("subscription_data[metadata][gestalokaUnit]");
+    subscribe(limit, true, 720, {
+      customer: customerId,
+      id: "sub_" + id,
+      metadata: { gestalokaUnit: id },
+    });
+    expect(await notify("invoice.paid", { customer: customerId })).toBe(204);
+    expect((await sp(billed, target)).limit).toBe(limit);
+    otherUnits.push(contract!);
+  }
+  expect(await auth.operations.billing.units(outsider.id)).toHaveLength(3);
+  expect(
+    (await submit({ portal: "change", unit: unit! }, outsider)).statusCode,
+  ).toBe(303);
+  expect(
+    sent.at(-1)!.form.get("flow_data[subscription_update][subscription]"),
+  ).toBe("sub_first");
+  const recoveredUnits = new Billing(db, async (input, options) => {
+    expect(stripeUrl(input, options).pathname).toBe("/v1/subscriptions");
+    return Response.json({
+      object: "list",
+      has_more: false,
+      data: otherUnits.map((entry) => ({
+        ...entry,
+        customer: { id: customerId, metadata: { userId: outsider.id } },
+      })),
+    });
+  });
+  await db.query("UPDATE billing_checkout SET daily_sp=NULL WHERE user_id=$1", [
+    outsider.id,
+  ]);
+  expect(await recoveredUnits.reconcile()).toEqual({ applied: 1, review: [] });
+  expect((await sp(billed, next)).limit).toBe(20);
+  expect((await sp(billed, third)).limit).toBe(40);
+  expect(
+    (await submit({ assign: unit!, player: next }, outsider)).statusCode,
+  ).toBe(409);
+  const destination = await create(),
+    newTarget = await join(outsider.id, destination);
+  await put(true, [billed, destination]);
+  await put(true, [billed]);
+  await put(true, [billed, destination]);
+  expect(
+    (await submit({ assign: unit!, player: newTarget }, outsider)).statusCode,
+  ).toBe(303);
+  await expect(put(true, [billed])).rejects.toMatchObject({
+    code: "BILLING_WORLD_IN_USE",
+  });
+  expect(
+    (await submit({ ...plan, player: newTarget }, outsider)).statusCode,
+  ).toBe(409);
+  const change = (await auth.operations.billing.units(outsider.id)).find(
+    (u) => u.id === unit,
+  )!.switch_at!;
+  for (const [when, from, to] of [
+    [new Date(+change - 1), 20, 5],
+    [change, 5, 20],
+  ] as const) {
+    expect((await spAllowance(db, billed, newcomer, when))?.limit).toBe(from);
+    expect((await spAllowance(db, destination, newTarget, when))?.limit).toBe(
+      to,
+    );
+  }
+  otherUnits.length = 0;
+  // 1口で2人に適用する設定でも、重複や他の口の対象は拒否する。
+  const pair = { ...disclosure.plans[0]!, playersPerUnit: 2 };
+  await save({ ...disclosure, plans: [pair] });
+  const a = await join(outsider.id, billed),
+    b = await join(outsider.id, billed);
+  const two = { plan: plan.plan + "_2players", player_a: a };
+  expect((await submit({ ...two, player_b: a }, outsider)).statusCode).toBe(
+    409,
+  );
+  expect((await submit({ ...two, player_b: third }, outsider)).statusCode).toBe(
+    409,
+  );
+  expect((await submit({ ...two, player_b: b }, outsider)).statusCode).toBe(
+    303,
+  );
+  const pairId = sent
+    .at(-1)!
+    .form.get("subscription_data[metadata][gestalokaUnit]");
+  expect(
+    (await submit({ assign: unit!, player: b }, outsider)).statusCode,
+  ).toBe(409);
+  subscribe(20, true, 720, {
+    id: "sub_pair",
+    customer: customerId,
+    metadata: { gestalokaUnit: pairId },
+    items: {
+      data: [
+        {
+          price: prices.find((p) => p.lookup_key === two.plan),
+          current_period_end: Math.floor(
+            firstUnit!.paid_until!.getTime() / 1000,
+          ),
+        },
+      ],
+    },
+  });
+  expect(await notify("invoice.paid", { customer: customerId })).toBe(204);
+  for (const target of [a, b])
+    expect((await sp(billed, target)).limit).toBe(20);
+  await save(disclosure);
+  // 即時解約後も満了まで同じ枠を使う。古い申込画面からも二重に申し込めない。
   subscribe(60, true, 800);
+  expect((await sp(billed, newcomer)).limit).toBe(20);
+  expect((await sp(free, elsewhere)).limit).toBe(70);
   await notify("invoice.paid");
   const until = (await auth.operations.billing.member(player.id))!.paid_until!;
   const oldForm = {
@@ -938,7 +1203,7 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
     expect(result.body).toContain("退会を受け付けました");
     return form.body;
   };
-  expect(await leave(outsider.cookie)).not.toContain("有料プランの契約");
+  expect(await leave(unpaid.cookie)).not.toContain("有料プランの契約");
   expect(await leave(player.cookie)).toContain("残りの期間の返金はありません");
   expect(sent.at(-1)!.path).toBe(`DELETE customers/cus_${player.id}`);
   expect(

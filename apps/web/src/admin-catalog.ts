@@ -100,6 +100,7 @@ export const operations = {
       "commerceDisclosure.put": "表記の内容を保存",
       "commerceDisclosure.publish": "表記の公開をON・OFF",
       "billing.read": "有料プランの受付状態と不足する設定",
+      "billing.stop": "有料プランの新規受付を停止",
       "billing.put": "有料プランの受付と対象の世界を変更",
     },
   ],

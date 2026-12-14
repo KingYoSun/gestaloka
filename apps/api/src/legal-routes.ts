@@ -94,7 +94,7 @@ export function legalRoutes(
         plans: [
           ...disclosure.plans.map(
             (plan) =>
-              `月額${plan.monthlyPriceYen.toLocaleString("ja-JP")}円（税込）: 1日${plan.paidDailySp} SP`,
+              `月額${plan.monthlyPriceYen.toLocaleString("ja-JP")}円（税込）: 1日${plan.paidDailySp} SP（1口につき${plan.playersPerUnit ?? 1}人まで）`,
           ),
           "1か月ごとのお支払いで、解約するまで自動で更新します。",
           ...resets.map(

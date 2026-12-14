@@ -65,6 +65,67 @@ test("共通操作一覧は全て管理画面または本人の画面に対応�
   );
 });
 
+test("課金対象を外す誤操作を防ぎ、対象を入力し直さずに緊急停止する", async () => {
+  const received: unknown[] = [];
+  server.use(
+    http.post("*/api/operations", async ({ request }) => {
+      const { command } = (await request.json()) as {
+        command: { operation: string };
+      };
+      if (command.operation === "billing.stop") received.push(command);
+      return json({
+        result: {
+          version: 4,
+          acceptingPlans: command.operation !== "billing.stop",
+          billedWorldIds: [A],
+          protectedWorldIds: [A],
+        },
+      });
+    }),
+  );
+  show("commerce");
+  await choose("billing.read");
+  await screen.findByRole("button", {
+    name: "対象の世界を残して新規受付を停止",
+  });
+  fireEvent.click(screen.getByRole("button", { name: "この設定を入力に使う" }));
+  fireEvent.change(screen.getByLabelText(/課金の対象にする世界ID/), {
+    target: { value: "" },
+  });
+  fireEvent.change(screen.getByLabelText("操作の理由"), {
+    target: { value: "対象を変更" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "内容を確認する" }));
+  await screen.findByText(/契約・申込みがある世界は外せません/);
+  await choose("billing.read");
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "対象の世界を残して新規受付を停止",
+    }),
+  );
+  expect(screen.queryByLabelText(/課金の対象にする世界ID/)).toBeNull();
+  expect(screen.getByText(/更新請求と契約の確認/)).toBeTruthy();
+  const expire = screen.getByLabelText(/緊急停止（/);
+  expect((expire as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(expire);
+  fireEvent.change(screen.getByLabelText("操作の理由"), {
+    target: { value: "配信障害" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "内容を確認する" }));
+  fireEvent.click(screen.getByRole("button", { name: "この内容で実行する" }));
+  await waitFor(() =>
+    expect(received).toEqual([
+      {
+        operation: "billing.stop",
+        expireOpen: true,
+        expectedVersion: 4,
+        reason: "配信障害",
+      },
+    ]),
+  );
+  expect(screen.getByText(/更新請求と契約の確認/)).toBeTruthy();
+});
+
 test("世界のダイスを3d6から2d8に変更する", async () => {
   const received: unknown[] = [];
   server.use(
