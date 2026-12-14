@@ -1432,6 +1432,9 @@ async function run() {
                     ? { passengerAfter: values["passenger-after"] }
                     : {}),
                   ...(values.before ? { before: values.before } : {}),
+                  ...(command === "search" && values.text
+                    ? { text: values.text }
+                    : {}),
                 },
               }
             : {}),
