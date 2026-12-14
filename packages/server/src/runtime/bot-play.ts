@@ -7501,8 +7501,10 @@ export class BotPlay {
     )
       delete session.data.quiet;
     if (turnChanged) session.data.turnStartedAt = this.now().toISOString();
+    // 一人で待っていた保持者を、合流された直後に無操作として外さない（ADR-139）。
     if (
       turnChanged ||
+      before.people < after.people ||
       (before.awayUntil && !after.awayUntil) ||
       after.used > before.used ||
       after.comment !== before.comment

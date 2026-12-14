@@ -23334,6 +23334,35 @@ test("在席中も最後の操作から10分で手番を一度だけ進めてセ
   expect(session.data.members.map((m) => m.actorId)).toEqual(f.actors.slice(1));
 });
 
+test("一人で待っていた人物の無操作の期限は、同席者の合流から数え直す", async () => {
+  const start = Date.now();
+  let elapsed = 0;
+  const play = access.botPlay;
+  vi.spyOn(play, "now").mockImplementation(() => new Date(start + elapsed));
+  const f = await fixture(2);
+  // 一人で10分を超えて待った後に、接触を受ける。
+  elapsed = 700000;
+  await f.status(0);
+  await f.send(1, { command: "contact", targetId: f.actors[0] });
+  await play.expire(f.world);
+  expect(await f.status(1)).toMatchObject({ turn: 1, actorId: f.actors[0] });
+  elapsed = 1299999;
+  for (const i of [0, 1]) await f.status(i);
+  await play.expire(f.world);
+  expect(
+    (await play.current(f.world, f.actors[1]!))!.data.members.map(
+      (m) => m.actorId,
+    ),
+  ).toEqual(f.actors);
+  elapsed++;
+  await play.expire(f.world);
+  expect(
+    (await play.current(f.world, f.actors[1]!))!.data.members.map(
+      (m) => m.actorId,
+    ),
+  ).toEqual([f.actors[1]]);
+});
+
 test("受領と離席から戻った手番には無操作の期限を数え直す", async () => {
   const start = Date.now();
   let elapsed = 0;
