@@ -3243,6 +3243,20 @@
                           "exclusiveMinimum": true,
                           "maximum": 9007199254740991
                         },
+                        "attachSlots": {
+                          "description": "人物が同時に身に付けられる品の数。既定は6",
+                          "type": "integer",
+                          "minimum": 0,
+                          "exclusiveMinimum": true,
+                          "maximum": 9007199254740991
+                        },
+                        "attachCarrySlots": {
+                          "description": "身に付けた品1つが手持ち枠に足せる枠数の上限。既定は15",
+                          "type": "integer",
+                          "minimum": 0,
+                          "exclusiveMinimum": true,
+                          "maximum": 9007199254740991
+                        },
                         "unitsPerSlot": {
                           "type": "integer",
                           "minimum": 0,
@@ -3790,6 +3804,20 @@
                         },
                         "bundleSlots": {
                           "description": "バンドルに収められる通常枠の合計。既定は15",
+                          "type": "integer",
+                          "minimum": 0,
+                          "exclusiveMinimum": true,
+                          "maximum": 9007199254740991
+                        },
+                        "attachSlots": {
+                          "description": "人物が同時に身に付けられる品の数。既定は6",
+                          "type": "integer",
+                          "minimum": 0,
+                          "exclusiveMinimum": true,
+                          "maximum": 9007199254740991
+                        },
+                        "attachCarrySlots": {
+                          "description": "身に付けた品1つが手持ち枠に足せる枠数の上限。既定は15",
                           "type": "integer",
                           "minimum": 0,
                           "exclusiveMinimum": true,
@@ -4404,6 +4432,20 @@
                         },
                         "bundleSlots": {
                           "description": "バンドルに収められる通常枠の合計。既定は15",
+                          "type": "integer",
+                          "minimum": 0,
+                          "exclusiveMinimum": true,
+                          "maximum": 9007199254740991
+                        },
+                        "attachSlots": {
+                          "description": "人物が同時に身に付けられる品の数。既定は6",
+                          "type": "integer",
+                          "minimum": 0,
+                          "exclusiveMinimum": true,
+                          "maximum": 9007199254740991
+                        },
+                        "attachCarrySlots": {
+                          "description": "身に付けた品1つが手持ち枠に足せる枠数の上限。既定は15",
                           "type": "integer",
                           "minimum": 0,
                           "exclusiveMinimum": true,
@@ -20036,6 +20078,12 @@
                                             "minimum": 1,
                                             "maximum": 20
                                           },
+                                          "carrySlots": {
+                                            "description": "身に付けている間、持ち主の手持ち枠に足す枠数。実行側だけが記録する",
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                          },
                                           "use": {
                                             "description": "消費したときの効果。実行側だけが記録する",
                                             "type": "object",
@@ -21134,6 +21182,12 @@
                                             "type": "integer",
                                             "minimum": 1,
                                             "maximum": 20
+                                          },
+                                          "carrySlots": {
+                                            "description": "身に付けている間、持ち主の手持ち枠に足す枠数。実行側だけが記録する",
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
                                           },
                                           "use": {
                                             "description": "消費したときの効果。実行側だけが記録する",
@@ -30957,6 +31011,12 @@
                                           "minimum": 1,
                                           "maximum": 20
                                         },
+                                        "carrySlots": {
+                                          "description": "身に付けている間、持ち主の手持ち枠に足す枠数。実行側だけが記録する",
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "maximum": 9007199254740991
+                                        },
                                         "use": {
                                           "description": "消費したときの効果。実行側だけが記録する",
                                           "type": "object",
@@ -32055,6 +32115,12 @@
                                           "type": "integer",
                                           "minimum": 1,
                                           "maximum": 20
+                                        },
+                                        "carrySlots": {
+                                          "description": "身に付けている間、持ち主の手持ち枠に足す枠数。実行側だけが記録する",
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "maximum": 9007199254740991
                                         },
                                         "use": {
                                           "description": "消費したときの効果。実行側だけが記録する",
@@ -37036,6 +37102,20 @@
                               },
                               "bundleSlots": {
                                 "description": "バンドルに収められる通常枠の合計。既定は15",
+                                "type": "integer",
+                                "minimum": 0,
+                                "exclusiveMinimum": true,
+                                "maximum": 9007199254740991
+                              },
+                              "attachSlots": {
+                                "description": "人物が同時に身に付けられる品の数。既定は6",
+                                "type": "integer",
+                                "minimum": 0,
+                                "exclusiveMinimum": true,
+                                "maximum": 9007199254740991
+                              },
+                              "attachCarrySlots": {
+                                "description": "身に付けた品1つが手持ち枠に足せる枠数の上限。既定は15",
                                 "type": "integer",
                                 "minimum": 0,
                                 "exclusiveMinimum": true,

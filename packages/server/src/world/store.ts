@@ -37,6 +37,7 @@ import {
   type BundleCommand,
 } from "./inventory-bundles.js";
 import {
+  attachedItems,
   defaultInventoryLimits,
   checkSkillChange,
   skillCapacityError,
@@ -569,6 +570,14 @@ export class WorldContext {
       await this.usedSkillSlots(holder),
       (await this.inventoryLimits()).skillSlots,
       delta,
+    );
+  }
+
+  // 本人が直接持って身に付けている品。
+  async attachedItems(holder: string) {
+    await this.prepareInventory();
+    return this.#read(relationKey(holder, "status", "out"), (tx) =>
+      attachedItems(tx, this.worldId, holder),
     );
   }
 
@@ -3047,21 +3056,23 @@ export class WorldStore {
         storageSlots: limits?.storageSlots ?? state.limits.storageSlots,
         bundleSlots: limits?.bundleSlots ?? state.limits.bundleSlots,
         unitsPerSlot: limits?.unitsPerSlot ?? state.limits.unitsPerSlot,
+        attachSlots: limits?.attachSlots ?? state.limits.attachSlots,
+        attachCarrySlots:
+          limits?.attachCarrySlots ?? state.limits.attachCarrySlots,
       };
       const active = enabled ?? state.enabled;
       const changed =
         active !== state.enabled ||
-        next.skillSlots !== state.limits.skillSlots ||
-        next.carrySlots !== state.limits.carrySlots ||
-        next.storageSlots !== state.limits.storageSlots ||
-        next.bundleSlots !== state.limits.bundleSlots ||
-        next.unitsPerSlot !== state.limits.unitsPerSlot;
+        (Object.keys(next) as (keyof InventoryLimits)[]).some(
+          (key) => next[key] !== state.limits[key],
+        );
       if (!changed && !limits) return state;
       await tx.run(
         `MATCH (g:WorldGuard {worldId:$worldId,key:'inventory'})
          SET g.inventoryEnabled=$enabled, g.inventoryCarrySlots=$carrySlots,
           g.inventoryStorageSlots=$storageSlots, g.inventoryUnitsPerSlot=$unitsPerSlot,
           g.inventoryBundleSlots=$bundleSlots,g.skillSlots=$skillSlots,
+          g.inventoryAttachSlots=$attachSlots,g.inventoryAttachCarrySlots=$attachCarrySlots,
           g.version=g.version+$versionIncrease`,
         {
           worldId,
@@ -3940,6 +3951,9 @@ export class WorldStore {
             // 消費して残った品へ呼称が改まったときだけ外し、次の消費で判定し直す（ADR-177）。
             if (original.use && node.text !== original.use.leaves)
               node.use = original.use;
+            // 身に付けたときの枠数も、実行側が一度だけ決める（ADR-200）。
+            if (original.carrySlots !== undefined)
+              node.carrySlots = original.carrySlots;
             if (
               node.seriesId !== undefined &&
               node.seriesId !== original.seriesId

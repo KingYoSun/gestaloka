@@ -440,6 +440,15 @@ export const WorldNode = z.discriminatedUnion("kind", [
         .describe(
           "掲示板の場所に同時に貼る依頼の上限。省くと20件。管理者だけが変える",
         ),
+      carrySlots: z
+        .number()
+        .int()
+        .nonnegative()
+        .safe()
+        .optional()
+        .describe(
+          "身に付けている間、持ち主の手持ち枠に足す枠数。実行側だけが記録する",
+        ),
       use: ItemUse.optional().describe(
         "消費したときの効果。実行側だけが記録する",
       ),
