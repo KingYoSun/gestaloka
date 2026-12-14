@@ -731,6 +731,10 @@ test("招待待ちは、フォームを設定した公開中の世界だけで�
     expect((await registration(token)).body).toContain(here);
   for (const token of unknown)
     expect((await registration(token)).body).not.toContain("/auth/waitlist");
+  // 最初の管理者が登録するまでは招待が要らず、案内も出ない。
+  await databases.postgres.query(
+    "UPDATE operation_state SET bootstrapped=true",
+  );
   const outsider = await auth.person("user");
   await databases.postgres.query("DELETE FROM app_user WHERE id=$1", [
     outsider.id,
