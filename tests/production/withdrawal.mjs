@@ -95,6 +95,10 @@ try {
         deviceIcon,
       ],
     );
+    await pool.query(
+      "INSERT INTO player_appointment(id,world_id,actor_id,at,text) VALUES($1,$2,$3,now()+interval '30 days','架空の用件')",
+      [randomUUID(), expected.world, actor],
+    );
     console.log(
       JSON.stringify({
         user,
@@ -228,6 +232,15 @@ try {
           await pool.query("SELECT 1 FROM player_device WHERE user_id=$1", [
             input.user,
           ])
+        ).rowCount,
+        0,
+      );
+      assert.equal(
+        (
+          await pool.query(
+            "SELECT 1 FROM player_appointment WHERE actor_id=$1",
+            [input.actor],
+          )
         ).rowCount,
         0,
       );

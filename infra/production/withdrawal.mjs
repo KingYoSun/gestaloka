@@ -393,6 +393,10 @@ export class Withdrawals {
         [ids],
       );
       await db.query(
+        "DELETE FROM player_appointment WHERE actor_id=ANY($1::uuid[])",
+        [ids],
+      );
+      await db.query(
         "DELETE FROM player_notice WHERE actor_id=ANY($1::uuid[])",
         [ids],
       );

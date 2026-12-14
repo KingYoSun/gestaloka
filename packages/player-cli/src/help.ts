@@ -67,6 +67,8 @@ export const playerOptions = {
   reservation: { type: "string" },
   "deferred-until": { type: "string" },
   offer: { type: "string" },
+  id: { type: "string" },
+  at: { type: "string" },
   join: { type: "boolean" },
   payment: { type: "string" },
   "table-version": { type: "string" },
@@ -164,6 +166,11 @@ const commands = {
   notices: [
     "",
     "本人あての通知を、未読を先に新しい順で20件まで読む。読んだ通知は既読になる。通常枠は使わない。時間をかけた申請の物品が届いたときに通知される。未読があると、statusとプレイ操作の応答にunreadNoticesとnoticeMessageが出る。同席者のいる場で同じやり取りの繰り返しが続くと、status・プレイ操作・listenの応答にstalledが出る。",
+  ],
+  appointment: [
+    "add --at <ZかUTCとの差を付けたISO日時> --text <用件> | list | change --id <予定ID> [--at <日時>] [--text <用件>] | cancel --id <予定ID>",
+    "約束の日時と用件を、本人の予定として登録する。開始の30分前に、日時（日本時間）と用件が本人の notices に一度だけ届く。開始まで30分を切ってから登録した予定は、すぐに届く。知らせる時刻は応答と list の notifyAt で確かめられる。list は、これからの予定を時刻の近い順に返す。change で日時を変えると、新しい日時の30分前に知らせる。cancel で取り消した予定は知らせない。開始時刻を過ぎた予定は list から消える。過去の日時と、ZもUTCとの差もない日時は登録できない。用件は200字まで、これからの予定は1人20件まで。予定は本人だけが読め、約束の相手への連絡や、相手の承諾の確認は行わない。手番と通常枠は使わず、セッションの外でも使える。",
+    "appointment add --at 2026-01-31T21:00+09:00 --text '川岸でミナと落ち合う'",
   ],
   viewers: [
     "--target <ID> [--to <all|self|人物ID,...>] [--group <種類>] | --order <技能ID,...>",

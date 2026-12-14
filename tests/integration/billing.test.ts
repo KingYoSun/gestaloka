@@ -249,7 +249,10 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
       items: {
         data: [
           {
-            price: { metadata: { dailySp: String(dailySp) } },
+            price: prices.find(
+              (p) =>
+                (p.metadata as { dailySp: string }).dailySp === String(dailySp),
+            ),
             current_period_end: Math.floor(Date.now() / 1000) + hours * 3600,
           },
         ],
@@ -268,6 +271,79 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   subscribe(20, true);
   expect(await notify("invoice.paid", {}, "whsec_other")).toBe(400);
   expect((await sp(billed, actor)).limit).toBe(5);
+  // 加入前のDBに戻ると、通知を再送しても顧客との対応は戻らない。
+  await db.query("DELETE FROM billing_member WHERE user_id=$1", [player.id]);
+  expect(await notify("invoice.paid")).toBe(204);
+  expect(await auth.operations.billing.member(player.id)).toBeUndefined();
+  const customer = { id: `cus_${player.id}`, metadata: { userId: player.id } };
+  let extra: unknown[] = [];
+  const attempts: string[] = [];
+  const recovery = new Billing(db, async (input, options) => {
+    const url = new URL(String(input));
+    attempts.push(String(options?.method));
+    expect(options?.method).toBe("GET");
+    expect(url.pathname).toBe("/v1/subscriptions");
+    expect(url.searchParams.get("status")).toBe("all");
+    expect(url.searchParams.get("expand[0]")).toBe("data.customer");
+    expect(url.searchParams.get("expand[1]")).toBe("data.latest_invoice");
+    if (url.searchParams.has("starting_after")) {
+      expect(url.searchParams.get("starting_after")).toBe("sub_current");
+      return Response.json({ object: "list", data: extra, has_more: false });
+    }
+    const subscription = {
+      ...contract,
+      id: "sub_current",
+      customer,
+    };
+    return Response.json({
+      object: "list",
+      data: [subscription],
+      has_more: extra.length > 0,
+    });
+  });
+  const reconcile = () => recovery.reconcile();
+  extra = [
+    {
+      ...contract,
+      customer: { id: "cus_duplicate", metadata: customer.metadata },
+    },
+    {
+      ...contract,
+      customer: { id: "cus_missing", metadata: { userId: randomUUID() } },
+    },
+    { ...contract, customer: { id: "cus_unknown", metadata: {} } },
+  ];
+  expect(await reconcile()).toEqual({
+    applied: 0,
+    review: [customer.id, "cus_duplicate", "cus_missing", "cus_unknown"].sort(),
+  });
+  expect(await auth.operations.billing.member(player.id)).toBeUndefined();
+  extra = [];
+  await db.query(
+    "INSERT INTO billing_member(user_id,customer_id) VALUES($1,$2)",
+    [outsider.id, customer.id],
+  );
+  expect(await reconcile()).toEqual({ applied: 0, review: [customer.id] });
+  expect(
+    (await auth.operations.billing.member(outsider.id))?.daily_sp,
+  ).toBeNull();
+  await db.query("DELETE FROM billing_member WHERE user_id=$1", [outsider.id]);
+  await db.query(
+    "INSERT INTO billing_member(user_id,customer_id) VALUES($1,'cus_existing')",
+    [player.id],
+  );
+  expect(await reconcile()).toEqual({ applied: 0, review: [customer.id] });
+  expect((await auth.operations.billing.member(player.id))?.customer_id).toBe(
+    "cus_existing",
+  );
+  await db.query("DELETE FROM billing_member WHERE user_id=$1", [player.id]);
+  // 同じ顧客が以前に解約した契約で、新しい契約を上書きしない。
+  extra = [{ ...contract, customer, status: "canceled", ended_at: 1 }];
+  for (let i = 0; i < 2; i++) {
+    expect(await reconcile()).toEqual({ applied: 1, review: [] });
+    expect(await sp(billed, actor)).toMatchObject({ limit: 20, remaining: 16 });
+  }
+  extra = [];
   for (let i = 0; i < 2; i++) expect(await notify("invoice.paid")).toBe(204);
   expect(await sp(billed, actor)).toMatchObject({ limit: 20, remaining: 16 });
   expect((await sp(free, elsewhere)).limit).toBe(50);
@@ -275,10 +351,20 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
 
   // 変更の差額や更新が未払いの間は、前に支払った条件と期限だけが残る。
   subscribe(60, false, 800);
+  await reconcile();
+  expect(await sp(billed, actor)).toMatchObject({ limit: 20, remaining: 16 });
   await notify("invoice.payment_failed");
   expect((await sp(billed, actor)).limit).toBe(20);
   const end = (await auth.operations.billing.member(player.id))!.paid_until!;
   expect(end.getTime()).toBeLessThan(Date.now() + 2 * 3600000);
+  subscribe(20, true, 720);
+  await reconcile();
+  expect(
+    (await auth.operations.billing.member(player.id))!.paid_until!.getTime(),
+  ).toBeGreaterThan(end.getTime());
+  subscribe(60, true, 720);
+  await reconcile();
+  expect(await sp(billed, actor)).toMatchObject({ limit: 60, remaining: 56 });
   await db.query(
     "UPDATE billing_member SET paid_until=now()-interval '1 minute'",
   );
@@ -326,6 +412,11 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   subscribe(60, true, 800, {
     cancel_at: Math.floor(Date.now() / 1000) + 800 * 3600,
   });
+  await reconcile();
+  expect(
+    (await auth.operations.billing.member(player.id))!.ends_at,
+  ).not.toBeNull();
+  expect((await sp(billed, actor)).limit).toBe(60);
   await notify("customer.subscription.updated");
   expect((await page()).body).toContain("に解約します");
   expect((await sp(billed, actor)).limit).toBe(60);
@@ -333,6 +424,8 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
     status: "canceled",
     ended_at: Math.floor(Date.now() / 1000) - 1,
   });
+  await reconcile();
+  expect((await sp(billed, actor)).limit).toBe(5);
   await notify("customer.subscription.deleted");
   expect((await sp(billed, actor)).limit).toBe(5);
   await put(true, [billed]);
@@ -373,5 +466,11 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect(await leave(player.cookie)).toContain("残りの期間の返金はありません");
   expect(sent.at(-1)!.path).toBe(`DELETE customers/cus_${player.id}`);
   expect(await auth.operations.billing.member(player.id)).toBeUndefined();
+  // 退会台帳を再適用したDBには利用者行が残るが、同意と課金の記録はない。
+  await db.query("DELETE FROM app_legal_consent WHERE user_id=$1", [player.id]);
+  await db.query("UPDATE app_user SET banned=true WHERE id=$1", [player.id]);
+  expect(await reconcile()).toEqual({ applied: 0, review: [customer.id] });
+  expect(await auth.operations.billing.member(player.id)).toBeUndefined();
+  expect(new Set(attempts)).toEqual(new Set(["GET"]));
   await withdrawal.close();
 }, 60000);
