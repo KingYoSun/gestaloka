@@ -2426,8 +2426,8 @@ function addFumble(
   if (roll.fumble?.success && !roll.repeated)
     addState(changes, `${key}:fumble`, actor, at, roll.setting!.fumble!);
 }
-// 材料に使っても手元に残る品の呼称（ADR-177）。
-const MaterialLeaves = z.string().trim().min(1).max(400).optional();
+// 材料のうち、新しい物品に入らず持ち主のもとに残る分の呼称（ADR-177）。残る分がなければnull。
+const MaterialLeaves = z.string().trim().min(1).max(400).nullish();
 const RequiredMaterials = z
   .array(
     z.union([
@@ -2685,7 +2685,7 @@ const itemCarryPrompt =
   itemCarryFields +
   "物を入れて運ぶための品でなければ0を返す。";
 const supplyPrompt =
-  "fromPlaceがtrueの案に限り、新しい物品が、現在地に備わるものを本人がふつうに持てる分だけ取り分けたものなら、確定した記録の反映として、必ずダイス設定の代わりに{apply:true,ops:[],requiredMaterials:[]}だけを返し、新しい物品を消費したときの効果の操作だけをopsに加える。新しい物品が手持ちの品を含むとき（取り分けた物を入れた容器など）は、その品を材料の指示に従ってrequiredMaterialsに返し、その材料のrequiredMaterials[].leavesは省く。申請文にある、ほかの人から受け取る代金や取り分けた後の受け渡しの予定は判定に含めない。本人が代価を払って得るときはダイスで判定する。fromPlaceのない作成の案はダイスで判定する。道具・武器・家具のように一つずつ数える品は、説明にあってもダイスで判定する。取ること自体に危険・技能・加工・探索を伴うときもダイスで判定する。現在地に備わるものとは、" +
+  "fromPlaceがtrueの案に限り、新しい物品が、現在地に備わるものを本人がふつうに持てる分だけ取り分けたものなら、確定した記録の反映として、必ずダイス設定の代わりに{apply:true,ops:[],requiredMaterials:[]}だけを返し、新しい物品を消費したときの効果の操作だけをopsに加える。新しい物品が手持ちの品を含むとき（取り分けた物を入れた容器など）は、その品を材料の指示に従ってrequiredMaterialsに返し、新しい物品にまるごと入る品のleavesはnullにする。申請文にある、ほかの人から受け取る代金や取り分けた後の受け渡しの予定は判定に含めない。本人が代価を払って得るときはダイスで判定する。fromPlaceのない作成の案はダイスで判定する。道具・武器・家具のように一つずつ数える品は、説明にあってもダイスで判定する。取ること自体に危険・技能・加工・探索を伴うときもダイスで判定する。現在地に備わるものとは、" +
   placeSupply;
 const releaseRule =
   "その状態が解除される条件を、状態を負った本人が読んで次の行動を選べる一文で必ず書く。何が起きると終わるかを書き、時間の経過で終わる状態はそのことを書く。";
@@ -15449,6 +15449,14 @@ ${input.text}`
               allowApply[i] || supplied[i]
                 ? ApplyStatus.or(Dice).parse(applyChoice(input))
                 : Dice.parse(input);
+            // 残る分の判断が抜けた材料は、品ごと減らさずGMに返し直させる（#1377）。
+            if (
+              "requiredMaterials" in value &&
+              value.requiredMaterials?.some((m) => m.leaves === undefined)
+            )
+              throw new SyntaxError(
+                "requiredMaterialsの材料ごとにleavesを返してください。新しい物品に入らず持ち主のもとに残る分があればその呼称、なければnull",
+              );
             const scope = scopeOf(i);
             for (const source of material[i]!.groundSources ?? []) {
               const used = source.candidates.reduce((sum, item) => {
