@@ -14773,7 +14773,7 @@ ${input.text}`
                   reason:
                     pointed!.reasons.get(ref) ??
                     (pointed!.targets.has(ref)
-                      ? "判定資料の枠に収まりませんでした"
+                      ? "判定資料に選ばれませんでした"
                       : "確定した記録が見つかりません"),
                 },
               ],
@@ -16387,7 +16387,9 @@ ${input.text}`
     const anchor = async (id: string) => {
       const edge = await read.edge(id);
       const node = await read.node(edge?.role === "content" ? edge.target : id);
-      if (!node || node.kind === "event") return;
+      if (!node) return;
+      // 出来事は起点にせず、経験の検索に任せる。
+      if (node.kind === "event") return [node.id];
       let subject = node.id;
       if (node.kind === "script") {
         const holders = await read.relations(node.id, "has", "in", latest);
