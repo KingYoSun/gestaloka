@@ -1397,8 +1397,8 @@ export class WorldContext {
       },
     );
     return result.records
-      .map((r) => JSON.parse(r.get("data")).text as string)
-      .filter((text) => names.some((name) => text.includes(name)));
+      .map((r) => JSON.parse(r.get("data")) as { id: string; text: string })
+      .filter(({ text }) => names.some((name) => text.includes(name)));
   }
 
   async locationSubjects(
