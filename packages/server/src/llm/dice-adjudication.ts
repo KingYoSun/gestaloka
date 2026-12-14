@@ -938,7 +938,9 @@ export function assembleDiceResult(
             !fields.requiredMaterials.length))
       ) {
         const { candidates, count } = sources[0]!;
-        fields.requiredMaterials = [{ id: candidates[0]!.id, count }];
+        fields.requiredMaterials = [
+          { id: candidates[0]!.id, count, leaves: null },
+        ];
       }
     }
     const hint = data.fieldJudgments?.hints?.[index];

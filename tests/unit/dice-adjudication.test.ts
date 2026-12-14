@@ -512,7 +512,7 @@ test("現物の取得だけを発見物に結び、別の製作や複数候補�
     ),
   ).toEqual({
     settings: [
-      { ...take, requiredMaterials: [{ id: item.id, count: 2 }] },
+      { ...take, requiredMaterials: [{ id: item.id, count: 2, leaves: null }] },
       craft,
       { reject: expect.any(String) },
     ],

@@ -2426,8 +2426,8 @@ function addFumble(
   if (roll.fumble?.success && !roll.repeated)
     addState(changes, `${key}:fumble`, actor, at, roll.setting!.fumble!);
 }
-// 材料に使っても手元に残る品の呼称（ADR-177）。
-const MaterialLeaves = z.string().trim().min(1).max(400).optional();
+// 材料のうち、新しい物品に入らず持ち主のもとに残る分の呼称（ADR-177）。残る分がなければnull。
+const MaterialLeaves = z.string().trim().min(1).max(400).nullish();
 const RequiredMaterials = z
   .array(
     z.union([
@@ -2685,7 +2685,7 @@ const itemCarryPrompt =
   itemCarryFields +
   "物を入れて運ぶための品でなければ0を返す。";
 const supplyPrompt =
-  "fromPlaceがtrueの案に限り、新しい物品が、現在地に備わるものを本人がふつうに持てる分だけ取り分けたものなら、確定した記録の反映として、必ずダイス設定の代わりに{apply:true,ops:[],requiredMaterials:[]}だけを返し、新しい物品を消費したときの効果の操作だけをopsに加える。新しい物品が手持ちの品を含むとき（取り分けた物を入れた容器など）は、その品を材料の指示に従ってrequiredMaterialsに返し、その材料のrequiredMaterials[].leavesは省く。申請文にある、ほかの人から受け取る代金や取り分けた後の受け渡しの予定は判定に含めない。本人が代価を払って得るときはダイスで判定する。fromPlaceのない作成の案はダイスで判定する。道具・武器・家具のように一つずつ数える品は、説明にあってもダイスで判定する。取ること自体に危険・技能・加工・探索を伴うときもダイスで判定する。現在地に備わるものとは、" +
+  "fromPlaceがtrueの案に限り、新しい物品が、現在地に備わるものを本人がふつうに持てる分だけ取り分けたものなら、確定した記録の反映として、必ずダイス設定の代わりに{apply:true,ops:[],requiredMaterials:[]}だけを返し、新しい物品を消費したときの効果の操作だけをopsに加える。新しい物品が手持ちの品を含むとき（取り分けた物を入れた容器など）は、その品を材料の指示に従ってrequiredMaterialsに返し、新しい物品にまるごと入る品のleavesはnullにする。申請文にある、ほかの人から受け取る代金や取り分けた後の受け渡しの予定は判定に含めない。本人が代価を払って得るときはダイスで判定する。fromPlaceのない作成の案はダイスで判定する。道具・武器・家具のように一つずつ数える品は、説明にあってもダイスで判定する。取ること自体に危険・技能・加工・探索を伴うときもダイスで判定する。現在地に備わるものとは、" +
   placeSupply;
 const releaseRule =
   "その状態が解除される条件を、状態を負った本人が読んで次の行動を選べる一文で必ず書く。何が起きると終わるかを書き、時間の経過で終わる状態はそのことを書く。";
@@ -4504,13 +4504,14 @@ export class BotPlay {
                   ),
                 ]
               : undefined;
+          // 用件の相手への直近の伝言。届いていれば返事を待てる。読まれていなければ、読まれるまで次を送らない。
+          const told = new Map<string, string | null | undefined>();
+          if (errand && !errand.recovery)
+            for (const id of new Set([errand.counterpart_id, ...reach!]))
+              if (id) told.set(id, await this.npcWork.memoState(errand.id, id));
           const canWaitForReply =
-            !!errand?.counterpart_id &&
-            !errand.recovery &&
-            (await this.npcWork.deliveredMemo(
-              errand.id,
-              errand.counterpart_id,
-            ));
+            told.get(errand?.counterpart_id ?? "") === "accepted";
+          const unread = reach?.filter((id) => told.get(id) === "pending");
           const work = npc.memory;
           const read =
             !status.receiving && peers.length
@@ -4869,7 +4870,9 @@ export class BotPlay {
                 ),
               ),
             },
-            reach && (reach.length || !peers.length) ? { reach } : undefined,
+            reach && (reach.length || !peers.length)
+              ? { reach, unread }
+              : undefined,
             here?.kind === "existence"
               ? { place: here.text, home: status.home?.name }
               : undefined,
@@ -5490,6 +5493,10 @@ export class BotPlay {
                 ...(canWaitForReply && {
                   alreadySent:
                     "この用件の相手への伝言は届いています。新しい連絡がなく返答を待つ場合は、送り直さずend-turnとwaiting、wait.kind=counterpartを選べます。",
+                }),
+                ...(unread?.length && {
+                  unreadTell:
+                    "この用件で先に送った伝言を、相手はまだ読んでいません。読まれるまで、この用件ではその相手に新しい伝言を送れません。伝えたいことは進捗に記し、読まれた後にまとめて伝えます。",
                 }),
                 ...memoReceiptCatalog,
                 ...(fixed.commandSchema.$defs && {
@@ -15449,6 +15456,14 @@ ${input.text}`
               allowApply[i] || supplied[i]
                 ? ApplyStatus.or(Dice).parse(applyChoice(input))
                 : Dice.parse(input);
+            // 残る分の判断が抜けた材料は、品ごと減らさずGMに返し直させる（#1377）。
+            if (
+              "requiredMaterials" in value &&
+              value.requiredMaterials?.some((m) => m.leaves === undefined)
+            )
+              throw new SyntaxError(
+                "requiredMaterialsの材料ごとにleavesを返してください。新しい物品に入らず持ち主のもとに残る分があればその呼称、なければnull",
+              );
             const scope = scopeOf(i);
             for (const source of material[i]!.groundSources ?? []) {
               const used = source.candidates.reduce((sum, item) => {

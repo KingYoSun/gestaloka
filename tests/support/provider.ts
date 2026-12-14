@@ -88,7 +88,7 @@ export async function fixtureRuntime(
           ...(Array.isArray(proposal.declaredMaterials)
             ? {
                 requiredMaterials: proposal.declaredMaterials.map(
-                  ({ id, count }) => ({ id, count }),
+                  ({ id, count }) => ({ id, count, leaves: null }),
                 ),
               }
             : {}),
