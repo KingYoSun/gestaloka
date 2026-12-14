@@ -10,7 +10,7 @@ import {
   publishedDisclosure,
   requireLegalConsent,
 } from "@gestaloka/server/legal";
-import { authPage, escapeHtml as html } from "./auth-page.js";
+import { authPage, escapeHtml as html, supportLink } from "./auth-page.js";
 
 const stripeForms =
   "'self' https://checkout.stripe.com https://billing.stripe.com";
@@ -22,18 +22,13 @@ const at = (date: Date) =>
   });
 const back = '<p><a href="/auth/plan">利用プランに戻る</a></p>';
 
-function support(
-  disclosure: Awaited<ReturnType<typeof publishedDisclosure>>,
-  showTerms = true,
-) {
-  const contact = disclosure?.email ?? legalContact;
-  const url = disclosure ? "mailto:" + contact : legalContactUrl;
-  if (!contact) return "";
+function support(email?: string) {
+  const contact = email ?? legalContact;
+  const url = email ? "mailto:" + email : legalContactUrl;
   return (
-    `<h2>解約・請求・返金のお問い合わせ</h2>
-    <p>${url ? `<a href="${html(url)}">${html(contact)}</a>` : html(contact)}</p>` +
-    (disclosure && showTerms
-      ? `<p>${html(disclosure.cancellation)}</p><p>${html(disclosure.refunds)}</p>`
+    supportLink() +
+    (contact
+      ? `<p>請求・返金などのご相談 ${url ? `<a href="${html(url)}">${html(contact)}</a>` : html(contact)}</p>`
       : "")
   );
 }
@@ -92,10 +87,10 @@ export function billingRoutes(
             ? `<p>${at(member!.ends_at)}に解約します。次回の更新はありません。</p>`
             : "<p>次回の自動更新を止めるには、更新時刻より前に解約してください。</p>") +
           "<p>期間末に解約しても、すでに発行された未払いの請求は自動で取り消されません。</p>" +
-          form("portal", "1", "契約の確認・期間末の解約") +
+          form("portal", "1", "Stripeで契約の確認・期間末の解約") +
           "<p>支払方法を変更したときなどに、未払い分が再請求される場合があります。</p>" +
-          form("portal", "payment", "請求履歴の確認・支払方法の変更") +
-          form("portal", "change", "プランの変更")
+          form("portal", "payment", "Stripeで請求履歴の確認・支払方法の変更") +
+          form("portal", "change", "Stripeでプランの変更")
         : member?.status === "canceled"
           ? "<p>契約は終了しました。</p>"
           : "");
@@ -132,7 +127,7 @@ export function billingRoutes(
         status +
         (contracted ? "" : plans) +
         "<p>申込みや変更の結果は、決済の確認後にこの画面へ反映します。</p>" +
-        support(disclosed ? configuration : null, contracted || !open),
+        support(disclosed ? configuration?.email : undefined),
       stripeForms,
     );
   });
@@ -165,7 +160,12 @@ export function billingRoutes(
         const message =
           error instanceof AccessError
             ? html(error.message)
-            : "契約管理画面を開けませんでした。解約をご希望の場合は窓口にご連絡ください。";
+            : "契約管理画面を開けませんでした。";
+        const loginUrl = process.env.STRIPE_PORTAL_URL?.trim();
+        const alternative =
+          !plan && loginUrl?.startsWith("https://billing.stripe.com/p/login/")
+            ? `<p><a href="${html(loginUrl)}">Stripeに直接ログインして契約を確認・解約する</a>（決済時のメールアドレスを使用）</p>`
+            : "";
         return authPage(
           reply.code(
             error instanceof AccessError || error instanceof IdentityError
@@ -173,8 +173,13 @@ export function billingRoutes(
               : 503,
           ),
           "手続きを進められませんでした",
-          `<p>${message}</p>${error instanceof AccessError && error.code === "LEGAL_CONSENT_REQUIRED" ? '<p><a href="/auth/legal">利用規約とプライバシーポリシーを確認する</a></p>' : ""}${back}` +
-            support(await publishedDisclosure(pool)),
+          `<p>${message}</p>${error instanceof AccessError && error.code === "LEGAL_CONSENT_REQUIRED" ? '<p><a href="/auth/legal">利用規約とプライバシーポリシーを確認する</a></p>' : ""}` +
+            alternative +
+            (!plan
+              ? "<p>Stripeの障害で解約できない場合のみ、お問い合わせから解約をお申し出ください。</p>"
+              : "") +
+            back +
+            support((await publishedDisclosure(pool))?.email),
         );
       }
     },

@@ -108,6 +108,7 @@ beforeAll(async () => {
   app = await createApp(access, auth.identity, undefined, auth.operations);
 }, 60000);
 afterAll(async () => {
+  vi.unstubAllEnvs();
   delete process.env.STRIPE_SECRET_KEY;
   delete process.env.STRIPE_WEBHOOK_SECRET;
   await app.close();
@@ -211,10 +212,14 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
     "Stripeの鍵（STRIPE_SECRET_KEYとSTRIPE_WEBHOOK_SECRET）",
   );
   await publish(true);
+  const supportUrl = "https://support.example.test/";
+  vi.stubEnv("SUPPORT_URL", supportUrl);
+  expect((await app.inject({ url: "/auth/error" })).body).toContain(supportUrl);
   const expectSupport = (body: string) => {
+    expect(body).toContain(`href="${supportUrl}"`);
     expect(body).toContain(`href="mailto:${disclosure.email}"`);
-    expect(body).toContain(disclosure.cancellation);
-    expect(body).toContain(disclosure.refunds);
+    expect(body).not.toContain(disclosure.cancellation);
+    expect(body).not.toContain(disclosure.refunds);
   };
   expectSupport((await page()).body);
   const { resetsAt } = await sp(billed, actor);
@@ -512,14 +517,19 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
 
   // 受付や表記を止めても、既存の契約は残り、確認と解約へ進める。
   expectSupport((await page()).body);
+  const portalUrl = "https://billing.stripe.com/p/login/test_example";
+  vi.stubEnv("STRIPE_PORTAL_URL", portalUrl);
   vi.spyOn(auth.operations.billing, "portal").mockRejectedValueOnce(
     new Error("Stripe unavailable"),
   );
   const failed = await submit({ portal: "1" });
   expect(failed.statusCode).toBe(503);
+  expect(failed.body).toContain(`href="${portalUrl}"`);
+  expect(failed.body).toContain("Stripeの障害で解約できない場合のみ");
   expectSupport(failed.body);
   await publish(false);
   const hidden = (await page()).body;
+  expect(hidden).toContain(supportUrl);
   expect(hidden).toContain("mailto:operator@example.test");
   expect(hidden).not.toContain(disclosure.email);
   expect(hidden).not.toContain(disclosure.cancellation);
@@ -557,6 +567,8 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   );
   const denied = await submit({ portal: "change" });
   expect(denied.statusCode).toBe(403);
+  expect(denied.body).toContain(`href="${portalUrl}"`);
+  expect(denied.body).toContain("Stripeの障害で解約できない場合のみ");
   expect(denied.body).toContain('href="/auth/legal"');
   await manage();
   await recordLegalConsent(db, player.id);
