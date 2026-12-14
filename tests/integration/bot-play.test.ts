@@ -41311,6 +41311,68 @@ test("メモと一緒に記帳した再開の時刻・完了・取り消しを�
   ]);
 });
 
+test("担当NPCは渡す品に言葉を添えて渡せ、その言葉は受領依頼の文の前に付く", async () => {
+  const f = await serverNpcScene();
+  const coins = randomUUID(),
+    setup = randomUUID();
+  const context = f.store.context(f.graph);
+  await f.store.commit(await f.store.claim(f.graph, setup), context, {
+    commitId: setup,
+    at: 0,
+    changes: {
+      nodes: [{ id: coins, kind: "existence", text: "銅貨", count: 10 }],
+      edges: [
+        {
+          id: randomUUID(),
+          kind: "has",
+          source: f.npc,
+          target: coins,
+          period: { from: 0 },
+        },
+      ],
+      revisions: [],
+      endEdges: [],
+    },
+    management: {
+      editorId: f.admin.id,
+      reason: "渡す品を用意",
+      requestHash: "c".repeat(64),
+    },
+  });
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const { availableOperations } = JSON.parse(String(messages[1]!.content));
+    const names = (name: string) =>
+      availableOperations.find((o: { name: string }) => o.name === name);
+    expect(names("hand_over").description).toContain(
+      "渡すと伝えるだけでは相手に届かない",
+    );
+    expect(names("hand_over").parameters.properties).toHaveProperty("text");
+    return answer(id, {
+      operation: "hand_over",
+      args: {
+        to: f.peer,
+        itemLabel: "銅貨",
+        count: 3,
+        text: "約束の手間賃です。",
+      },
+    });
+  });
+  await access.botPlay.tickNpcs(f.world);
+  const { receiving } = await f.status(0);
+  expect(receiving).toMatchObject({
+    senderId: f.npc,
+    text: "約束の手間賃です。\n銅貨×3をお渡しします。",
+  });
+  await f.send(0, {
+    command: "receive",
+    applicationId: receiving!.applicationId,
+    accept: true,
+  });
+  expect((await readBelongings(context, f.peer)).items).toMatchObject([
+    { label: "銅貨", count: 3 },
+  ]);
+});
+
 test.each([
   { name: "注文主が担当NPCの持つ品を申し込む", offered: false },
   { name: "担当NPCが受領と同時に作る品を申し出る", offered: true },

@@ -1558,7 +1558,10 @@ test.each([
       normalPassTo: peer,
     });
     const decision = {
-      decision: { choice: "hand_over", args: { itemLabel: "札", count: 1 } },
+      decision: {
+        choice: "hand_over",
+        args: { itemLabel: "札", count: 1, text: null },
+      },
       workJson: null,
     };
     const checkSchema = (schema: z.core.JSONSchema.JSONSchema) => {

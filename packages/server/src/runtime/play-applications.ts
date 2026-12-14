@@ -110,6 +110,7 @@ type DeferredTrade = {
     count: number;
     paymentLabel?: string;
     paymentCount?: number;
+    text?: string | undefined;
   };
   requireVisiblePayment: boolean;
   buying: boolean;
