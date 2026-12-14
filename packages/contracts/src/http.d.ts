@@ -6950,6 +6950,8 @@ export interface paths {
                                             summons?: string;
                                             unitsPerSlot?: number | "unlimited";
                                             storageLimitSlots?: number;
+                                            /** @description 掲示板の場所に同時に貼る依頼の上限。省くと20件。管理者だけが変える */
+                                            commissionLimit?: number;
                                             /** @description 消費したときの効果。実行側だけが記録する */
                                             use?: {
                                                 /** @description 満たす欲求のID */
@@ -7211,6 +7213,8 @@ export interface paths {
                                             summons?: string;
                                             unitsPerSlot?: number | "unlimited";
                                             storageLimitSlots?: number;
+                                            /** @description 掲示板の場所に同時に貼る依頼の上限。省くと20件。管理者だけが変える */
+                                            commissionLimit?: number;
                                             /** @description 消費したときの効果。実行側だけが記録する */
                                             use?: {
                                                 /** @description 満たす欲求のID */
@@ -11270,6 +11274,8 @@ export interface paths {
                                     summons?: string;
                                     unitsPerSlot?: number | "unlimited";
                                     storageLimitSlots?: number;
+                                    /** @description 掲示板の場所に同時に貼る依頼の上限。省くと20件。管理者だけが変える */
+                                    commissionLimit?: number;
                                     /** @description 消費したときの効果。実行側だけが記録する */
                                     use?: {
                                         /** @description 満たす欲求のID */
@@ -11531,6 +11537,8 @@ export interface paths {
                                     summons?: string;
                                     unitsPerSlot?: number | "unlimited";
                                     storageLimitSlots?: number;
+                                    /** @description 掲示板の場所に同時に貼る依頼の上限。省くと20件。管理者だけが変える */
+                                    commissionLimit?: number;
                                     /** @description 消費したときの効果。実行側だけが記録する */
                                     use?: {
                                         /** @description 満たす欲求のID */

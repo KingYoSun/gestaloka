@@ -3780,7 +3780,8 @@ export class WorldStore {
           !parsed.seriesGrants?.includes(node.id) &&
           (node.seriesId ||
             node.unitsPerSlot !== undefined ||
-            node.storageLimitSlots !== undefined),
+            node.storageLimitSlots !== undefined ||
+            node.commissionLimit !== undefined),
       )
     )
       throw new WorldConflict(
@@ -3963,6 +3964,7 @@ export class WorldStore {
                 "1枠あたりの個数の変更には管理者の確定が必要です",
               );
             node.unitsPerSlot = original.unitsPerSlot;
+            node.commissionLimit = original.commissionLimit;
             if (original.storageLimitSlots !== undefined)
               node.storageLimitSlots = original.storageLimitSlots;
             if (

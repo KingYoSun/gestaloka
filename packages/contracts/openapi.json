@@ -20030,6 +20030,12 @@
                                             "exclusiveMinimum": true,
                                             "maximum": 9007199254740991
                                           },
+                                          "commissionLimit": {
+                                            "description": "掲示板の場所に同時に貼る依頼の上限。省くと20件。管理者だけが変える",
+                                            "type": "integer",
+                                            "minimum": 1,
+                                            "maximum": 20
+                                          },
                                           "use": {
                                             "description": "消費したときの効果。実行側だけが記録する",
                                             "type": "object",
@@ -21122,6 +21128,12 @@
                                             "minimum": 0,
                                             "exclusiveMinimum": true,
                                             "maximum": 9007199254740991
+                                          },
+                                          "commissionLimit": {
+                                            "description": "掲示板の場所に同時に貼る依頼の上限。省くと20件。管理者だけが変える",
+                                            "type": "integer",
+                                            "minimum": 1,
+                                            "maximum": 20
                                           },
                                           "use": {
                                             "description": "消費したときの効果。実行側だけが記録する",
@@ -30939,6 +30951,12 @@
                                           "exclusiveMinimum": true,
                                           "maximum": 9007199254740991
                                         },
+                                        "commissionLimit": {
+                                          "description": "掲示板の場所に同時に貼る依頼の上限。省くと20件。管理者だけが変える",
+                                          "type": "integer",
+                                          "minimum": 1,
+                                          "maximum": 20
+                                        },
                                         "use": {
                                           "description": "消費したときの効果。実行側だけが記録する",
                                           "type": "object",
@@ -32031,6 +32049,12 @@
                                           "minimum": 0,
                                           "exclusiveMinimum": true,
                                           "maximum": 9007199254740991
+                                        },
+                                        "commissionLimit": {
+                                          "description": "掲示板の場所に同時に貼る依頼の上限。省くと20件。管理者だけが変える",
+                                          "type": "integer",
+                                          "minimum": 1,
+                                          "maximum": 20
                                         },
                                         "use": {
                                           "description": "消費したときの効果。実行側だけが記録する",
