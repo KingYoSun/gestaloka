@@ -23,6 +23,9 @@ const at = (date: Date) =>
   });
 const back = '<p><a href="/auth/plan">利用プランに戻る</a></p>';
 
+const cancellationNote =
+  "<p>解約すると自動更新の契約はすぐに終了し、取り消せません。Stripeに利用終了と表示されても、ゲームでは支払い済みの期間が終わるまで有料枠を使えます。再加入はその後にお申し込みください。</p>";
+
 function support(email?: string) {
   const contact = email ?? legalContact;
   const url = email ? "mailto:" + email : legalContactUrl;
@@ -75,7 +78,7 @@ export function billingRoutes(
         : undefined;
     const status =
       (paid
-        ? `<p>有料会員（1日${member.daily_sp} SP）です。支払い済みの期間は${at(member.paid_until!)}までです。</p>`
+        ? `<p>有料枠（1日${member.daily_sp} SP）です。支払い済みの期間は${at(member.paid_until!)}までです。</p>`
         : configuration && world_ids.length
           ? `<p>無料参加（1日${configuration.freeDailySp} SP）です。</p>`
           : "") +
@@ -86,16 +89,22 @@ export function billingRoutes(
           (member!.ends_at
             ? `<p>${at(member!.ends_at)}に解約します。次回の更新はありません。</p>`
             : "<p>次回の自動更新を止めるには、更新時刻より前に解約してください。</p>") +
-          "<p>期間末に解約しても、すでに発行された未払いの請求は自動で取り消されません。</p>" +
-          form("portal", "1", "Stripeで契約の確認・期間末の解約") +
+          cancellationNote +
+          "<p>解約しても発行済みの未払いの請求は自動で取り消されません。</p>" +
+          form("portal", "1", "Stripeで契約の確認・即時解約") +
           "<p>支払方法を変更したときなどに、未払い分が再請求される場合があります。</p>" +
           form("portal", "payment", "Stripeで請求履歴の確認・支払方法の変更") +
           form("portal", "change", "Stripeでプラン・支払方法の変更")
         : member?.status === "canceled"
-          ? "<p>契約は終了しました。</p>"
+          ? "<p>契約は終了しました。自動更新は停止しています。</p>" +
+            (paid
+              ? "<p>支払い済みの期間が終わるまで有料枠を使えます。再加入はその期間が終わってからです。</p>"
+              : "")
           : "");
     const plans =
-      open && configuration && !contracted ? billing.plans(configuration) : [];
+      open && configuration && !contracted && !paid
+        ? billing.plans(configuration)
+        : [];
     const usage = plans.length
       ? await Promise.all(
           worlds.map(async ({ id, title }) => ({
@@ -145,7 +154,7 @@ export function billingRoutes(
         ? `<p>対象の世界: ${worlds.map((w) => html(w.title)).join("、")}</p>`
         : "") +
         status +
-        (contracted ? "" : offers) +
+        (contracted || paid ? "" : offers) +
         "<p>申込みや変更の結果は、決済の確認後にこの画面へ反映します。</p>" +
         support(disclosed ? configuration?.email : undefined),
       stripeForms,
@@ -184,7 +193,8 @@ export function billingRoutes(
         const loginUrl = process.env.STRIPE_PORTAL_URL?.trim();
         const alternative =
           !plan && loginUrl?.startsWith("https://billing.stripe.com/p/login/")
-            ? `<p><a href="${html(loginUrl)}">Stripeに直接ログインして契約を確認・解約する</a>（決済時のメールアドレスを使用）</p>`
+            ? `<p><a href="${html(loginUrl)}">Stripeに直接ログインして契約を確認・解約する</a>（決済時のメールアドレスを使用）</p>` +
+              cancellationNote
             : "";
         return authPage(
           reply.code(

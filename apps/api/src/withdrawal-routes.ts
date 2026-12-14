@@ -118,14 +118,14 @@ export function withdrawalRoutes(
             `<li><label><input form="withdraw" type="checkbox" name="keep_${s.id}"> ${html(s.title)}（${html(s.world_title)}）</label> <code>${s.id}</code></li>`,
         )
         .join("");
+      const member = await operations.billing.member(owner.userId);
       return authPage(
         reply,
         "退会の申請",
         "<p>このアカウントで参加するすべての世界が対象です。確定するとログイン・端末の操作・待機を終了し、プロフィールとアイコンを取り下げます。共有した会話や取引、建物は残り、人物の表示は「退会済み」に変わります。</p>" +
-          (!contractEnded(
-            (await operations.billing.member(owner.userId))?.status ?? null,
-          )
-            ? "<p>有料プランの契約は、退会の確定と同時に終わります。以後は請求しません。残りの期間の返金はありません。</p>"
+          (!contractEnded(member?.status ?? null) ||
+          (member?.paid_until && member.paid_until > new Date())
+            ? "<p>退会を確定すると、有料プランの契約が終了します。すでに解約した方も、その時点で有料枠を使えなくなります。残りの期間の返金はありません。</p>"
             : "") +
           (people.length
             ? "<h2>退会の対象になる人物</h2><ul>" + people.join("") + "</ul>"

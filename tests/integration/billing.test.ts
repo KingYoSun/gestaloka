@@ -80,6 +80,9 @@ const stripe: typeof fetch = async (input, options) => {
         subscription_cancel: {
           enabled: enabled("subscription_cancel"),
           mode: form.get("features[subscription_cancel][mode]"),
+          proration_behavior: form.get(
+            "features[subscription_cancel][proration_behavior]",
+          ),
         },
       },
     };
@@ -534,7 +537,7 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
     "2090年1月1日 10:30",
     "再請求",
     "支払方法の変更",
-    "期間末の解約",
+    "即時解約",
     "自動で取り消されません",
   ])
     expect(failedRenewal).toContain(text);
@@ -549,7 +552,7 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect(await sp(billed, actor)).toMatchObject({ limit: 60, remaining: 56 });
 
   const restored = (await page()).body;
-  expect(restored).toContain("有料会員（1日60 SP）");
+  expect(restored).toContain("有料枠（1日60 SP）");
   expect(restored).not.toContain("お支払いを確認できていません");
 
   // 人物を作り直しても、その日に使った分は残る。
@@ -574,10 +577,14 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
       invoice_history: portal === "payment",
     }))
       expect(config.get(`features[${name}][enabled]`)).toBe(String(allowed));
-    if (portal === "1")
+    if (portal === "1") {
       expect(config.get("features[subscription_cancel][mode]")).toBe(
-        "at_period_end",
+        "immediately",
       );
+      expect(
+        config.get("features[subscription_cancel][proration_behavior]"),
+      ).toBe("none");
+    }
     return config;
   };
   const manage = async () => {
@@ -605,6 +612,7 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   const failed = await submit({ portal: "1" });
   expect(failed.statusCode).toBe(503);
   expect(failed.body).toContain(`href="${portalUrl}"`);
+  expect(failed.body).toContain("Stripeに利用終了と表示されても");
   expect(failed.body).toContain("Stripeの障害で解約できない場合のみ");
   expectSupport(failed.body);
   await publish(false);
@@ -662,7 +670,7 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
     ),
   ).toBe("decreasing_item_amount");
 
-  // 解約の予定は期間の終わりまで枠を残し、途中で終わった契約はその時刻で切れる。
+  // 以前に予約した解約でも、未払いの更新で期限を延ばさない。
   subscribe(60, true, 800, {
     cancel_at: Math.floor(Date.now() / 1000) + 800 * 3600,
   });
@@ -690,20 +698,53 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   subscribe(60, false, 800, { status: "canceled" });
   await notify("customer.subscription.deleted");
   expect((await page()).body).toContain("契約は終了しました");
+  expect((await sp(billed, actor)).limit).toBe(5);
+
+  // 即時解約後も満了まで同じ枠を使う。古い申込画面からも二重に申し込めない。
+  await put(true, [billed]);
   subscribe(60, true, 800);
   await notify("invoice.paid");
-  expect((await sp(billed, actor)).limit).toBe(60);
-  subscribe(60, true, 800, {
+  const until = (await auth.operations.billing.member(player.id))!.paid_until!;
+  const oldToken = await token(player);
+  contract = {
+    ...contract,
     status: "canceled",
-    ended_at: Math.floor(Date.now() / 1000) - 1,
-  });
-  await reconcile();
-  expect((await sp(billed, actor)).limit).toBe(5);
+    ended_at: Math.floor(Date.now() / 1000),
+  };
   await notify("customer.subscription.deleted");
-  expect((await sp(billed, actor)).limit).toBe(5);
-  expect((await page()).body).toContain("契約は終了しました");
-  await put(true, [billed]);
-  expect((await submit(plan)).statusCode).toBe(303);
+  await notify("invoice.paid");
+  expect((await auth.operations.billing.member(player.id))!.paid_until).toEqual(
+    until,
+  );
+  expect((await submit({ ...plan, csrf: oldToken })).statusCode).toBe(409);
+  const stopped = (await page()).body;
+  expect(stopped).toContain("自動更新は停止");
+  expect(stopped).toContain("1日60 SP");
+  expect(stopped).not.toContain('name="portal"');
+  expect(stopped).not.toContain('name="plan"');
+  expect((await submit({ portal: "change", csrf: oldToken })).statusCode).toBe(
+    404,
+  );
+  expect(await sp(billed, actor)).toMatchObject({ limit: 60, remaining: 56 });
+
+  // 復旧時もStripeの支払い済み期間を使う。
+  await db.query("DELETE FROM billing_member WHERE user_id=$1", [player.id]);
+  expect((await submit({ ...plan, csrf: oldToken })).statusCode).toBe(409);
+  await reconcile();
+  expect((await auth.operations.billing.member(player.id))!.paid_until).toEqual(
+    until,
+  );
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date(+until - 1));
+    expect((await sp(billed, actor)).limit).toBe(60);
+    vi.setSystemTime(until);
+    expect((await sp(billed, actor)).limit).toBe(5);
+    expect((await page()).body).toContain('name="plan"');
+    expect((await submit(plan)).statusCode).toBe(303);
+  } finally {
+    vi.useRealTimers();
+  }
 
   // 退会の画面で契約の終わりを知らせ、確定で契約と顧客の記録を消す。
   subscribe(20, true);

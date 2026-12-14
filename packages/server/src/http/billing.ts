@@ -41,9 +41,14 @@ export const setupBilling = (pool: pg.Pool) =>
       daily_sp integer,paid_until timestamptz,ends_at timestamptz);`,
   );
 
-/** 契約が終わっていて、新しく申し込める状態。 */
+/** 自動更新の契約と支払い済みの利用期限は別に判定する。 */
 export const contractEnded = (status: string | null) =>
   !status || status === "canceled" || status === "incomplete_expired";
+
+const paidThrough = (contract: Stripe.Subscription) =>
+  (contract.latest_invoice as Stripe.Invoice | null)?.status === "paid"
+    ? contract.items.data[0]!.current_period_end
+    : null;
 
 const planKey = (plan: Plan) =>
   `gestaloka_${plan.monthlyPriceYen}yen_${plan.paidDailySp}sp`;
@@ -209,6 +214,15 @@ export class Billing {
           "ALREADY_SUBSCRIBED",
           "すでに契約があります",
         );
+      if (
+        (member.paid_until && member.paid_until > new Date()) ||
+        (current && (paidThrough(current) ?? 0) * 1000 > Date.now())
+      )
+        throw new AccessError(
+          409,
+          "PAID_PERIOD_REMAINS",
+          "支払い済みの期間が終わってから再度お申し込みください",
+        );
       const opened = await stripe.checkout.sessions.list({
         customer,
         status: "open",
@@ -283,7 +297,8 @@ export class Billing {
           f.invoice_history.enabled === (action === "payment") &&
           f.subscription_cancel.enabled === (action === "manage") &&
           (action !== "manage" ||
-            f.subscription_cancel.mode === "at_period_end"),
+            (f.subscription_cancel.mode === "immediately" &&
+              f.subscription_cancel.proration_behavior === "none")),
       ) ??
       (await stripe.billingPortal.configurations.create({
         metadata: { gestaloka: portal },
@@ -292,7 +307,8 @@ export class Billing {
           payment_method_update: { enabled: action !== "manage" },
           subscription_cancel: {
             enabled: action === "manage",
-            mode: "at_period_end",
+            mode: "immediately",
+            proration_behavior: "none",
           },
           subscription_update:
             action !== "change"
@@ -383,15 +399,12 @@ export class Billing {
   }
   #terms(contract: Stripe.Subscription) {
     const item = contract.items.data[0]!;
-    const paid =
-      (contract.latest_invoice as Stripe.Invoice | null)?.status === "paid";
+    const until = paidThrough(contract);
     return [
       contract.status,
       contract.cancel_at,
-      paid ? Number(item.price.metadata.dailySp) : null,
-      paid
-        ? Math.min(item.current_period_end, contract.ended_at ?? Infinity)
-        : null,
+      until ? Number(item.price.metadata.dailySp) : null,
+      until,
     ];
   }
   /** 復旧時だけStripeを読み取る。顧客ごとに最新の契約を残し、別ページの重複も判定する。 */
