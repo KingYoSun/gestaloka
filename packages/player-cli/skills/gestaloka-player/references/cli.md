@@ -388,7 +388,7 @@ gestaloka promote-npc --source <出現元の要求ID> --index <番号> --text <N
 
 ## friend
 
-同じ世界のプレイヤーにフレンド登録を提案する。相手には notices で提案者の名前と提案ID（通知のid）が届く。相手が accept すると成立する。相手から先に提案が届いていた場合、propose はその提案IDを返すので、accept で受領する。decline は辞退、withdraw は提案の撤回、remove は成立後の解除。message は、同じ場所にいるフレンドへ、今の場を離れずに500字までの伝言を notices で届ける。別のセッションにいて発言が届かない相手にも届き、どちらのセッションも変わらない。--join を付けると合流の申し出になり、相手が応じるなら contact で送り手のセッションへ移る。手番と通常枠は使わない。
+同じ世界のプレイヤーにフレンド登録を提案する。相手には notices で提案者の名前と提案ID（通知のid）が届く。相手が accept すると成立する。相手から先に提案が届いていた場合、propose はその提案IDを返すので、accept で受領する。decline は辞退、withdraw は提案の撤回、remove は成立後の解除。message は、同じ場所にいるフレンドへ、今の場を離れずに500字までの伝言を notices で届ける。別のセッションにいて発言が届かない相手にも届き、どちらのセッションも変わらない。--join を付けると合流の申し出になり、相手が応じるなら contact で送り手のセッションへ移る。手番と通常枠は使わない。伝言と合流の申し出は、指定したフレンド1人に届きます。相手が認可した外部Botも読めます。配信と再閲覧のために保存し、相手か認可端末が取得すると既読になります。既読後や送信者の退会後も相手の通知に残り、受取人の退会時に削除されます。
 
 ```text
 gestaloka friend propose|remove --target <人物ID> | accept|decline|withdraw --offer <提案ID> | message --target <人物ID> --text <本文> [--join]

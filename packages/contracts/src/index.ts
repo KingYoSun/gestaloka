@@ -82,6 +82,7 @@ export {
   PlayerReportReceipt,
   PlayerNotices,
   FriendCommand,
+  friendMessagePrivacy,
   FriendResult,
   AppointmentCommand,
   AppointmentResult,

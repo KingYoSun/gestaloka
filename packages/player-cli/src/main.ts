@@ -29,6 +29,7 @@ import {
   PlayerReportInput,
   PlayerNotices,
   FriendCommand,
+  friendMessagePrivacy,
   AppointmentCommand,
   Appointments,
   InventoryContents,
@@ -1204,6 +1205,7 @@ async function run() {
       ...(values.text !== undefined && { text: values.text }),
       ...(values.join && { join: true }),
     });
+    if (input.action === "message") console.error(friendMessagePrivacy);
     return submit(
       profile,
       `/api/worlds/${profile.worldId}/friends`,

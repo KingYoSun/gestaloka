@@ -1440,6 +1440,9 @@ export function playQuote(
   }
   return { expectedSp: 0, chargeWhen: "never" };
 }
+export const friendMessagePrivacy =
+  "伝言と合流の申し出は、指定したフレンド1人に届きます。相手が認可した外部Botも読めます。配信と再閲覧のために保存し、相手か認可端末が取得すると既読になります。既読後や送信者の退会後も相手の通知に残り、受取人の退会時に削除されます。";
+
 export const FriendCommand = z.union([
   z
     .object({ ...request, action: z.enum(["propose", "remove"]), targetId: id })
@@ -1457,7 +1460,7 @@ export const FriendCommand = z.union([
       ...request,
       action: z.literal("message"),
       targetId: id,
-      text: z.string().trim().min(1).max(500),
+      text: z.string().trim().min(1).max(500).describe(friendMessagePrivacy),
       join: z
         .boolean()
         .optional()
