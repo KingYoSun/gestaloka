@@ -36,7 +36,7 @@ function articles(text: string, heading = "h3") {
       const body = paragraphs
         .map((p) => {
           if (p === "問い合わせ先 " + legalContact && legalContactUrl)
-            return `<p>問い合わせ先 <a href="${escape(legalContactUrl)}">${escape(legalContact)}</a></p>`;
+            return `<p${text === privacy ? ' id="contact"' : ""}>問い合わせ先 <a href="${escape(legalContactUrl)}">${escape(legalContact)}</a></p>`;
           return `<p>${escape(p)}</p>`;
         })
         .join("");

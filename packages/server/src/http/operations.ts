@@ -601,6 +601,13 @@ export class Operations {
             profile,
           );
         }
+        if (completed || input.operation === "requests.read")
+          await this.#checkStoryReplay(
+            database,
+            requestId,
+            input.operation,
+            result,
+          );
       } catch (error) {
         if (
           !(error instanceof AccessError) &&
@@ -743,6 +750,37 @@ export class Operations {
       [request, actor, operation, outcome, JSON.stringify(details)],
     );
   }
+  // 過去の応答を一括更新せず、要求の再送と requests.read のどちらでも元の取得時点を照合する。
+  async #checkStoryReplay(
+    db: Database,
+    id: string,
+    operation: string,
+    result: Record<string, unknown>,
+  ) {
+    while (operation === "requests.read" && result.result) {
+      id = result.id as string;
+      operation = result.operation as string;
+      result = result.result as Record<string, unknown>;
+    }
+    if (operation !== "stories.read" && operation !== "stories.list") return;
+    const items = operation === "stories.read" ? [result.story] : result.items;
+    const ids = (items as { id: string }[]).map((item) => item.id);
+    if (
+      (
+        await db.query(
+          `SELECT 1 FROM player_story WHERE id=ANY($1::uuid[]) AND last_hold_at >=
+        (SELECT created_at FROM operation_request WHERE id=$2) LIMIT 1`,
+          [ids, id],
+        )
+      ).rowCount
+    )
+      throw new AccessError(
+        404,
+        "STORY_NOT_FOUND",
+        "作品の掲載状況が変わりました。読み直してください",
+      );
+  }
+
   async #perform(
     db: pg.PoolClient,
     actor: string | null,

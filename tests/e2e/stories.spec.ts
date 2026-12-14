@@ -242,6 +242,22 @@ test("STORIES を一行から公開し、同じ世界にプレイヤーを持つ
     const guestContext = await browser.newContext({ baseURL: baseURL! });
     try {
       const guest = await guestContext.newPage();
+      const contact = async () => {
+        await guest
+          .getByText("作品やゲームの紹介に関する権利侵害・個人情報の申出")
+          .click();
+        await expect(
+          guest.getByText(/個人情報や証拠を公開Issue/),
+        ).toBeVisible();
+        await expect(
+          guest.getByRole("link", { name: "お問い合わせ" }),
+        ).toHaveAttribute(
+          "href",
+          process.env.SUPPORT_URL?.trim() || "/auth/privacy#contact",
+        );
+      };
+      await guest.goto("/stories");
+      await contact();
       await guest.goto(`/stories/${storyId}`);
       await expect(
         guest.getByText("作品または指定した話が見つかりません"),
@@ -253,6 +269,7 @@ test("STORIES を一行から公開し、同じ世界にプレイヤーを持つ
         page.locator(".record-meta", { hasText: "一般公開" }),
       ).toBeVisible();
       await guest.reload();
+      await contact();
       await expect(
         guest.getByText("あの冗談でようやく綱を解けた。"),
       ).toBeVisible();

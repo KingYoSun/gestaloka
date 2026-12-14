@@ -46,6 +46,9 @@ export class Withdrawals {
       if (this.db)
         await this.db.query(`CREATE TABLE IF NOT EXISTS withdrawal_authority (
         source text PRIMARY KEY, id uuid UNIQUE NOT NULL, restore_after timestamptz);
+        CREATE TABLE IF NOT EXISTS story_review(
+          authority uuid REFERENCES withdrawal_authority(id), target text, reason text NOT NULL,
+          suspended boolean NOT NULL, decided_at timestamptz NOT NULL, PRIMARY KEY(authority,target));
         CREATE TABLE IF NOT EXISTS withdrawal_legacy_backup(authority uuid NOT NULL REFERENCES withdrawal_authority(id),
           job uuid NOT NULL, PRIMARY KEY(authority,job));
         CREATE TABLE IF NOT EXISTS withdrawal_receipt (

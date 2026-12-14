@@ -1,6 +1,13 @@
 CREATE TABLE IF NOT EXISTS withdrawal_authority (
   source TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, restore_after TEXT, restoring TEXT
 );
+CREATE TABLE IF NOT EXISTS story_review (
+  authority TEXT REFERENCES withdrawal_authority(id), target TEXT, reason TEXT NOT NULL,
+  suspended INTEGER NOT NULL, decided_at TEXT NOT NULL, PRIMARY KEY(authority,target)
+);
+CREATE TRIGGER IF NOT EXISTS story_block_insert BEFORE INSERT ON story_review
+WHEN EXISTS(SELECT 1 FROM withdrawal_authority WHERE id=NEW.authority AND restoring IS NOT NULL)
+BEGIN SELECT RAISE(ABORT,'RESTORING'); END;
 CREATE TABLE IF NOT EXISTS withdrawal_legacy_backup (
   authority TEXT NOT NULL REFERENCES withdrawal_authority(id), job TEXT NOT NULL,
   PRIMARY KEY(authority,job)

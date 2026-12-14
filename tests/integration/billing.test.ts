@@ -194,9 +194,15 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect((await new Billing(db, fetch, {}).setting()).missing).toContain(
     "Stripeの鍵（STRIPE_SECRET_KEYとSTRIPE_WEBHOOK_SECRET）",
   );
-  await publish(true);
+  const links = async () =>
+    (await app.inject("/api/commerce-disclosure")).json();
+  vi.stubEnv("SUPPORT_URL", "");
+  expect(await links()).not.toHaveProperty("supportUrl");
   const supportUrl = "https://support.example.test/";
   vi.stubEnv("SUPPORT_URL", supportUrl);
+  expect(await links()).toMatchObject({ disclosure: null, supportUrl });
+  await publish(true);
+  expect(await links()).toMatchObject({ supportUrl });
   expect((await app.inject({ url: "/auth/error" })).body).toContain(supportUrl);
   const expectSupport = (body: string) => {
     expect(body).toContain(`href="${supportUrl}"`);
