@@ -618,7 +618,12 @@ const Subject = z.strictObject({
 export const PlaySearch = z.discriminatedUnion("kind", [
   Surroundings,
   Self,
-  z.object({ kind: z.literal("memos") }).strict(),
+  // targetId か text を付けると、その相手と交わしたメモ、text に近いメモ、新しいメモだけを返す（ADR-205）。
+  z.strictObject({
+    kind: z.literal("memos"),
+    targetId: z.uuid().optional(),
+    text: z.string().trim().min(1).optional(),
+  }),
   z
     .object({
       kind: z.literal("history"),

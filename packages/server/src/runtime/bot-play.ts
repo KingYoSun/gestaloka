@@ -12115,23 +12115,77 @@ export class BotPlay {
       };
     };
     if (query.kind === "memos") {
-      const memos = [];
-      for (const edge of await context.relations(actor, "has", "out", at)) {
-        const node = await context.node(edge.target);
-        if (!edge.role && node?.kind === "script" && node.type === "memo")
-          memos.push({
-            ...node,
-            participants: await Promise.all(
-              (await context.relations(node.id, "has", "in", at))
-                .filter((e) => !e.role)
-                .map(async (e) => ({
-                  id: e.source,
-                  name: (await context.node(e.source))?.text ?? "人物",
-                })),
-            ),
-          });
-      }
-      material = memos;
+      const held = (await context.relations(actor, "has", "out", at)).filter(
+        (edge) => !edge.role,
+      );
+      // 字数か件数の上限まで、メモだけを順に取る。
+      const take = async (
+        edges: WorldEdge[],
+        room: number,
+        count = Infinity,
+      ) => {
+        const memos = [];
+        for (const edge of edges) {
+          if (room <= 0 || memos.length >= count) break;
+          const node = await context.node(edge.target);
+          if (node?.kind !== "script" || node.type !== "memo") continue;
+          room -= node.text.length;
+          memos.push(node);
+        }
+        return memos;
+      };
+      // 相手か語を付けた検索は、相手と交わしたメモ、語に近いメモ、新しいメモだけを返す（ADR-205）。
+      // 語に近いメモは所持の索引で選ぶ。索引が使えないときは全件を返す。
+      const near = query.text
+        ? (
+            await context.scopedJudgmentEdges(
+              [actor],
+              "has",
+              [query.text],
+              at,
+              [],
+            )
+          )?.similarities
+        : undefined;
+      let memos;
+      if (query.text ? near : query.targetId) {
+        const newest = held.toSorted((x, y) => y.period.from - x.period.from),
+          byId = new Map(held.map((edge) => [edge.id, edge])),
+          shared = new Set(
+            query.targetId
+              ? (await context.relations(query.targetId, "has", "out", at)).map(
+                  (edge) => edge.target,
+                )
+              : [],
+          );
+        memos = [
+          ...new Set([
+            ...(await take(
+              newest.filter((edge) => shared.has(edge.target)),
+              turnTextLimit / 2,
+            )),
+            ...(await take(
+              [...(near?.keys() ?? [])].flatMap((id) => byId.get(id) ?? []),
+              Infinity,
+              materialLimit,
+            )),
+            ...(await take(newest, turnTextLimit)),
+          ]),
+        ];
+      } else memos = await take(held, Infinity);
+      material = await Promise.all(
+        memos.map(async (node) => ({
+          ...node,
+          participants: await Promise.all(
+            (await context.relations(node.id, "has", "in", at))
+              .filter((e) => !e.role)
+              .map(async (e) => ({
+                id: e.source,
+                name: (await context.node(e.source))?.text ?? "人物",
+              })),
+          ),
+        })),
+      );
     } else if (query.kind === "history") {
       // 新しい順に上限件数ずつ返す。続きはnextをbeforeに指定する。
       const cursor = query.before
@@ -12447,7 +12501,7 @@ export class BotPlay {
       material,
       context.dependencies,
       actor,
-      "targetId" in query && query.targetId
+      query.kind !== "memos" && "targetId" in query && query.targetId
         ? { id: query.targetId, kind: query.kind }
         : undefined,
     );
@@ -22789,7 +22843,7 @@ ${input.text}`
       result.material,
       (result.dependencies ?? []) as Dependency[],
       actor,
-      "targetId" in query && query.targetId
+      query.kind !== "memos" && "targetId" in query && query.targetId
         ? { id: query.targetId, kind: query.kind }
         : undefined,
     );

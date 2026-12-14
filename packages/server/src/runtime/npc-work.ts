@@ -145,10 +145,15 @@ export function compactCommandSchema(schema: JsonSchema): JsonSchema {
 
 const query = PlaySearch;
 // self と surroundings は手番の入力に毎回入る。確認に選ぶと同じ資料の読み直しになる。
+// 帳面の絞り込みは、伝える相手と問いからサーバーが決めるので、選択肢には出さない（ADR-205）。
 const inspectable = z.union(
-  query.options.filter(
-    (q) => !["self", "surroundings"].includes(q.shape.kind.value),
-  ),
+  query.options
+    .filter((q) => !["self", "surroundings"].includes(q.shape.kind.value))
+    .map((q) =>
+      q.shape.kind.value === "memos"
+        ? z.strictObject({ kind: q.shape.kind })
+        : q,
+    ),
 );
 const message = z.string().trim().min(1);
 const mode = z.enum(["voice", "nonverbal"]);
@@ -738,16 +743,21 @@ ${orderStatus(row)}`,
           : "引き受けた確認を、確定済みの記録を調べて実行する。記録にまだない今の様子は分からない。知りたいこと、調べる対象と、結果を伝える相手のIDを選ぶ。",
         task.extend({ recipient: z.enum(peers), query: inspectable }),
         (v) => {
+          // 帳面は、伝える相手と交わしたメモと、問いに近いメモへ絞って読む。問いが変われば読み直す。
+          const query =
+            v.query.kind === "memos"
+              ? { ...v.query, targetId: v.recipient, text: v.question }
+              : v.query;
           const prior =
             earlier?.recipient === v.recipient &&
-            canonical(earlier.query) === canonical(v.query) &&
+            canonical(earlier.query) === canonical(query) &&
             !recheck
               ? earlier
               : undefined;
           if (prior && !followup) return pass();
-          const inspect = task.parse(v);
+          const inspect = task.parse({ ...v, query });
           return {
-            action: { command: "search", query: v.query },
+            action: { command: "search", query },
             ...(prior
               ? {
                   reuseRead: {

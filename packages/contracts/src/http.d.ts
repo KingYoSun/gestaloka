@@ -4910,6 +4910,9 @@ export interface paths {
                         } | {
                             /** @enum {string} */
                             kind: "memos";
+                            /** Format: uuid */
+                            targetId?: string;
+                            text?: string;
                         } | {
                             /** @enum {string} */
                             kind: "history";
@@ -6522,6 +6525,9 @@ export interface paths {
                         } | {
                             /** @enum {string} */
                             kind: "memos";
+                            /** Format: uuid */
+                            targetId?: string;
+                            text?: string;
                         } | {
                             /** @enum {string} */
                             kind: "history";

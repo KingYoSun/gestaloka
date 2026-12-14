@@ -43871,6 +43871,110 @@ test("サーバーNPCの対抗操作を既存の申請として裁定し、同�
   );
 });
 
+test("担当NPCの帳面の調べ直しは、伝える相手と交わしたメモ、問いに近いメモ、新しいメモだけを読む", async () => {
+  vi.stubEnv("JUDGMENT_EMBEDDING_URL", "http://127.0.0.1:1234/embed");
+  vi.stubEnv("JUDGMENT_EMBEDDING_REVISION", "memo-search");
+  // 「渡し舟」を含む文だけを、問いと同じ向きにする。
+  const encoder = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (_url, options) =>
+      Response.json(
+        (JSON.parse(String(options?.body)).inputs as string[]).map((input) =>
+          Array.from({ length: 384 }, (_, i) =>
+            Number(i === (input.includes("渡し舟") ? 0 : 1)),
+          ),
+        ),
+      ),
+    );
+  const f = await serverNpcScene();
+  await f.store.setup();
+  const withPeer = randomUUID(),
+    near = randomUUID(),
+    recent = [randomUUID(), randomUUID(), randomUUID(), randomUUID()],
+    old = Array.from({ length: 20 }, () => randomUUID());
+  const write = async (
+    at: number,
+    memos: { id: string; text: string; holders?: string[] }[],
+  ) => {
+    const commitId = randomUUID();
+    await f.store.commit(
+      await f.store.claim(f.graph, commitId),
+      f.store.context(f.graph),
+      {
+        commitId,
+        at,
+        changes: {
+          nodes: memos.map(({ id, text }) => ({
+            id,
+            kind: "script",
+            type: "memo",
+            text,
+          })),
+          edges: memos.flatMap(({ id, holders = [] }) =>
+            [f.npc, ...holders].map((source) => ({
+              id: randomUUID(),
+              kind: "has",
+              source,
+              target: id,
+              period: { from: at },
+            })),
+          ),
+          revisions: [],
+          endEdges: [],
+        },
+      },
+    );
+  };
+  const started = Date.now() - 10;
+  await write(started, [
+    { id: withPeer, text: "先日の相談の控え。", holders: [f.peer] },
+    { id: near, text: "渡し舟の修理は来週に終える。" },
+    ...old.map((id, i) => ({ id, text: `古い控え ${i}。` })),
+  ]);
+  // 新しい控えは、3件で新しいメモの字数の上限に届く。
+  await write(
+    started + 1,
+    recent.map((id) => ({ id, text: "控".repeat(4000) })),
+  );
+  const indexed = () =>
+    f.store
+      .context(f.graph)
+      .scopedJudgmentEdges([f.npc], "has", ["渡し舟"], Date.now(), []);
+  for (let i = 0; !(await indexed()) && i < 200; i++)
+    await f.store.indexScopedJudgmentEdges(f.graph);
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      operation: "inspect_and_reply",
+      args: {
+        recipient: f.peer,
+        question: "渡し舟はいつ直るか",
+        query: { kind: "memos" },
+      },
+    }),
+  );
+  await access.botPlay.tickNpcs(f.world);
+  let read: string[] | undefined;
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    read = (
+      JSON.parse(String(messages[1]!.content)) as {
+        readResult: { id: string }[];
+      }
+    ).readResult.map((memo) => memo.id);
+    return answer(id, {
+      operation: "report_and_pass",
+      args: { finding: [], judgment: "来週に直る", mode: "voice" },
+    });
+  });
+  await access.botPlay.tickNpcs(f.world);
+  encoder.mockRestore();
+  expect(read).toEqual(expect.arrayContaining([withPeer, near]));
+  expect(
+    recent.filter((id) => read!.includes(id)).length,
+  ).toBeGreaterThanOrEqual(3);
+  // 問いに近いメモは12件まで。残りの古い控えは読まない。
+  expect(read!.length).toBeLessThanOrEqual(1 + 12 + 3);
+}, 120000);
+
 test("相手の非公開状態の変更だけではNPCに内容を渡さず、報告済みの確認を開き直さない", async () => {
   const f = await serverNpcScene();
   const publicText = "荷受けは午後三時からです。";
