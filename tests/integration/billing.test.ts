@@ -89,6 +89,7 @@ beforeAll(async () => {
   app = await createApp(access, auth.identity, undefined, auth.operations);
 }, 60000);
 afterAll(async () => {
+  vi.unstubAllEnvs();
   delete process.env.STRIPE_SECRET_KEY;
   delete process.env.STRIPE_WEBHOOK_SECRET;
   await app.close();
@@ -194,6 +195,17 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
     "Stripeの鍵（STRIPE_SECRET_KEYとSTRIPE_WEBHOOK_SECRET）",
   );
   await publish(true);
+  const supportUrl = "https://support.example.test/";
+  vi.stubEnv("SUPPORT_URL", supportUrl);
+  expect((await app.inject({ url: "/auth/error" })).body).toContain(supportUrl);
+  const expectSupport = (body: string) => {
+    expect(body).toContain(`href="${supportUrl}"`);
+    expect(body).toContain(`href="mailto:${disclosure.email}"`);
+    expect(body).not.toContain("今申し込んだ場合の見込み");
+    expect(body).not.toContain(disclosure.cancellation);
+    expect(body).not.toContain(disclosure.refunds);
+  };
+  expectSupport((await page()).body);
   const { resetsAt } = await sp(billed, actor);
   await db.query(
     "INSERT INTO bot_request(id,actor_id,world_id,hash,sp_user,sp_reset,sp_amount) VALUES($1,$2,$3,'spent',$4,$5,4)",
@@ -206,6 +218,9 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect((await sp(free, elsewhere)).limit).toBe(70);
 
   const terms = (await app.inject({ url: "/auth/commerce" })).body;
+  expect(terms).not.toContain(supportUrl);
+  expect(terms).toContain(disclosure.cancellation);
+  expect(terms).toContain(disclosure.refunds);
   expect(terms).toContain("北の町のSPは毎日08:15（日本時間）");
   expect(terms).not.toContain("17:45");
   expect(terms).toContain("当日すでに使ったSPを差し引きます");
@@ -264,6 +279,8 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
 
   // 申込みの前に条件を示し、参加している人だけがStripeへ進める。
   const shown = (await page()).body;
+  expect(shown).toContain(`href="${supportUrl}"`);
+  expect(shown).toContain(`href="mailto:${disclosure.email}"`);
   expect(shown).toContain("無料参加（1日5 SP）");
   const plan = { plan: "gestaloka_700yen_20sp" };
   expect((await submit(plan, outsider)).statusCode).toBe(403);
@@ -484,7 +501,23 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect((await sp(billed, await join(player.id, billed))).remaining).toBe(56);
 
   // 受付や表記を止めても、既存の契約は残り、確認と解約へ進める。
+  expectSupport((await page()).body);
+  const portalUrl = "https://billing.stripe.com/p/login/test_example";
+  vi.stubEnv("STRIPE_PORTAL_URL", portalUrl);
+  vi.spyOn(auth.operations.billing, "portal").mockRejectedValueOnce(
+    new Error("Stripe unavailable"),
+  );
+  const failed = await submit({ portal: "1" });
+  expect(failed.statusCode).toBe(503);
+  expect(failed.body).toContain(`href="${portalUrl}"`);
+  expect(failed.body).toContain("Stripeの障害で解約できない場合のみ");
+  expectSupport(failed.body);
   await publish(false);
+  const hidden = (await page()).body;
+  expect(hidden).toContain(supportUrl);
+  expect(hidden).toContain("mailto:operator@example.test");
+  expect(hidden).not.toContain(disclosure.email);
+  expect(hidden).not.toContain(disclosure.cancellation);
   expect((await submit(plan)).statusCode).toBe(409);
   await publish(true);
   const newcomer = await join(outsider.id, billed);
@@ -492,6 +525,8 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   const csrf = await token(outsider);
   const beforeStop = sent.length;
   await put(false, [billed]);
+  expectSupport((await page()).body);
+  expectSupport((await page(outsider.cookie)).body);
   expect((await submit({ ...plan, csrf }, outsider)).statusCode).toBe(409);
   expect(sent).toHaveLength(beforeStop);
   expect((await sp(billed, newcomer)).limit).toBe(5);

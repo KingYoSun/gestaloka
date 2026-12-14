@@ -17,6 +17,7 @@ const content = [
   "OBJECT_STORAGE_SECRET_ACCESS_KEY=local",
   "LEGAL_OPERATOR_NAME=",
   "LEGAL_CONTACT=",
+  "SUPPORT_URL=",
   "",
 ].join("\n");
 try {

@@ -6,7 +6,12 @@ import { oauthRoutes } from "./oauth-routes.js";
 import { withdrawalRoutes } from "./withdrawal-routes.js";
 import { billingRoutes } from "./billing-routes.js";
 import type { WorldAccess } from "@gestaloka/server/access";
-import { authPage, authStyle, escapeHtml as escape } from "./auth-page.js";
+import {
+  authPage,
+  authStyle,
+  escapeHtml as escape,
+  supportLink,
+} from "./auth-page.js";
 import { BrowserSession } from "@gestaloka/contracts";
 import { AccessError } from "@gestaloka/server/access";
 import { registrationConsent } from "@gestaloka/server/legal";
@@ -290,6 +295,7 @@ export async function authRoutes(
               ? "<p>追加できるログイン方法はありません。</p>"
               : "") +
           password +
+          (kind === "login" ? supportLink() : "") +
           (providers && kind === "login" && !data.refresh
             ? `<p><a href="/auth/registration${data.return_to ? "?" + escape(new URLSearchParams({ return_to: data.return_to }).toString()) : ""}">外部アカウントで新規登録する</a></p>`
             : ""),
@@ -321,7 +327,8 @@ export async function authRoutes(
     authPage(
       reply.code(400),
       "ログイン",
-      '<p>ログインできませんでした。</p><a href="/auth/login">やり直す</a>',
+      '<p>ログインできませんでした。</p><a href="/auth/login">やり直す</a>' +
+        supportLink(),
     ),
   );
   if (hydraAdminUrl)

@@ -4,8 +4,14 @@ import { IdentityError, type OryIdentity } from "@gestaloka/server/identity";
 import { requireMember, type Operations } from "@gestaloka/server/operations";
 import { AccessError } from "@gestaloka/server/access";
 import { contractEnded, dailySpUsage } from "@gestaloka/server/billing";
-import { requireLegalConsent, serviceStartText } from "@gestaloka/server/legal";
-import { authPage, escapeHtml as html } from "./auth-page.js";
+import {
+  legalContact,
+  legalContactUrl,
+  publishedDisclosure,
+  requireLegalConsent,
+  serviceStartText,
+} from "@gestaloka/server/legal";
+import { authPage, escapeHtml as html, supportLink } from "./auth-page.js";
 
 const stripeForms =
   "'self' https://checkout.stripe.com https://billing.stripe.com";
@@ -16,6 +22,17 @@ const at = (date: Date) =>
     timeStyle: "short",
   });
 const back = '<p><a href="/auth/plan">利用プランに戻る</a></p>';
+
+function support(email?: string) {
+  const contact = email ?? legalContact;
+  const url = email ? "mailto:" + email : legalContactUrl;
+  return (
+    supportLink() +
+    (contact
+      ? `<p>請求・返金などのご相談 ${url ? `<a href="${html(url)}">${html(contact)}</a>` : html(contact)}</p>`
+      : "")
+  );
+}
 
 /** 有料プランの申込みと契約の確認。決済とカードの入力はStripeの画面で行う。 */
 export function billingRoutes(
@@ -37,7 +54,8 @@ export function billingRoutes(
         );
       throw error;
     }
-    const { open, configuration, world_ids } = await billing.setting();
+    const { open, configuration, disclosed, world_ids } =
+      await billing.setting();
     const member = await billing.member(owner.userId);
     const worlds = (
       await pool.query<{ id: string; title: string }>(
@@ -62,17 +80,17 @@ export function billingRoutes(
             : member!.status === "active"
               ? "<p>期間の終わりに自動で更新します。</p>"
               : "<p>お支払いを確認できていません。契約の画面で、カードとお支払いの状況を確認してください。</p>") +
-          form("portal", "1", "契約の確認・プランの変更・解約")
+          form("portal", "1", "Stripeで契約の確認・プランの変更・解約")
         : "");
-    const usage =
-      open && !contracted
-        ? await Promise.all(
-            worlds.map(async ({ id, title }) => ({
-              title,
-              ...(await dailySpUsage(pool, id, { userId: owner.userId }, now)),
-            })),
-          )
-        : [];
+    const showPlans = open && configuration && !contracted;
+    const usage = showPlans
+      ? await Promise.all(
+          worlds.map(async ({ id, title }) => ({
+            title,
+            ...(await dailySpUsage(pool, id, { userId: owner.userId }, now)),
+          })),
+        )
+      : [];
     const preview = (limit: number) =>
       `<p>今申し込んだ場合の見込み（${at(now)}時点、日本時間）</p>` +
       usage
@@ -82,32 +100,31 @@ export function billingRoutes(
         })
         .join("") +
       "<p>SPは予約されません。申込中に外部BotなどがSPを使ったり、日次更新を迎えたりすると、残量は変わります。</p>";
-    const plans =
-      open && configuration
-        ? `<p><a href="/auth/commerce">特定商取引法に基づく表記</a></p>` +
-          billing
-            .plans(configuration)
-            .map(
-              (plan) =>
-                `<h2>月額${plan.monthlyPriceYen.toLocaleString("ja-JP")}円（税込）</h2><dl class="commerce">${Object.entries(
-                  {
-                    内容: `${configuration.serviceName}の有料プラン。1日${plan.paidDailySp} SPを利用できます。`,
-                    請求額: `申込み時に${plan.monthlyPriceYen.toLocaleString("ja-JP")}円（税込）。以後1か月ごとに同額`,
-                    契約の月次更新:
-                      "申込日の1か月後。解約するまで自動で更新します。",
-                    支払い時期: configuration.paymentTiming,
-                    利用開始: serviceStartText(configuration.serviceStart),
-                    解約: configuration.cancellation,
-                    返金: configuration.refunds,
-                  },
-                )
-                  .map(([k, v]) => `<dt>${k}</dt><dd>${html(v)}</dd>`)
-                  .join(
-                    "",
-                  )}</dl>${preview(plan.paidDailySp)}${form("plan", plan.key, "このプランを申し込む（カードの入力へ進む）")}`,
-            )
-            .join("")
-        : "<p>有料プランの新しい申込みは受け付けていません。</p>";
+    const plans = showPlans
+      ? `<p><a href="/auth/commerce">特定商取引法に基づく表記</a></p>` +
+        billing
+          .plans(configuration)
+          .map(
+            (plan) =>
+              `<h2>月額${plan.monthlyPriceYen.toLocaleString("ja-JP")}円（税込）</h2><dl class="commerce">${Object.entries(
+                {
+                  内容: `${configuration.serviceName}の有料プラン。1日${plan.paidDailySp} SPを利用できます。`,
+                  請求額: `申込み時に${plan.monthlyPriceYen.toLocaleString("ja-JP")}円（税込）。以後1か月ごとに同額`,
+                  契約の月次更新:
+                    "申込日の1か月後。解約するまで自動で更新します。",
+                  支払い時期: configuration.paymentTiming,
+                  利用開始: serviceStartText(configuration.serviceStart),
+                  解約: configuration.cancellation,
+                  返金: configuration.refunds,
+                },
+              )
+                .map(([k, v]) => `<dt>${k}</dt><dd>${html(v)}</dd>`)
+                .join(
+                  "",
+                )}</dl>${preview(plan.paidDailySp)}${form("plan", plan.key, "このプランを申し込む（カードの入力へ進む）")}`,
+          )
+          .join("")
+      : "<p>有料プランの新しい申込みは受け付けていません。</p>";
     return authPage(
       reply,
       "利用プラン",
@@ -116,7 +133,8 @@ export function billingRoutes(
         : "") +
         status +
         (contracted ? "" : plans) +
-        "<p>申込みや変更の結果は、決済の確認後にこの画面へ反映します。</p>",
+        "<p>申込みや変更の結果は、決済の確認後にこの画面へ反映します。</p>" +
+        support(disclosed ? configuration?.email : undefined),
       stripeForms,
     );
   });
@@ -124,11 +142,11 @@ export function billingRoutes(
     "/auth/plan",
     { schema: { hide: true } },
     async (request, reply) => {
-      const owner = await identity.session(request.headers.cookie);
       const { csrf, plan } = request.body;
-      if (!csrf || signer.unsign(csrf).value !== "plan:" + owner.sessionId)
-        return authPage(reply.code(403), "本人確認が必要です", back);
       try {
+        const owner = await identity.session(request.headers.cookie);
+        if (!csrf || signer.unsign(csrf).value !== "plan:" + owner.sessionId)
+          throw new AccessError(403, "INVALID_CSRF", "本人確認が必要です");
         // 利用を停止された人や、最新の規約に未同意の人も、契約の確認と解約はできる。
         if (plan) {
           await requireMember(pool, owner.userId);
@@ -141,11 +159,30 @@ export function billingRoutes(
           303,
         );
       } catch (error) {
-        if (!(error instanceof AccessError)) throw error;
+        if (plan && !(error instanceof AccessError)) throw error;
+        const message =
+          error instanceof AccessError
+            ? html(error.message)
+            : "契約管理画面を開けませんでした。";
+        const portal = process.env.STRIPE_PORTAL_URL?.trim();
+        const alternative =
+          !plan && portal?.startsWith("https://billing.stripe.com/p/login/")
+            ? `<p><a href="${html(portal)}">Stripeの契約管理画面に直接ログインする</a>（決済時のメールアドレスを使用）</p>`
+            : "";
         return authPage(
-          reply.code(error.status),
+          reply.code(
+            error instanceof AccessError || error instanceof IdentityError
+              ? error.status
+              : 503,
+          ),
           "手続きを進められませんでした",
-          `<p>${html(error.message)}</p>${error.code === "LEGAL_CONSENT_REQUIRED" ? '<p><a href="/auth/legal">利用規約とプライバシーポリシーを確認する</a></p>' : ""}${back}`,
+          `<p>${message}</p>${error instanceof AccessError && error.code === "LEGAL_CONSENT_REQUIRED" ? '<p><a href="/auth/legal">利用規約とプライバシーポリシーを確認する</a></p>' : ""}` +
+            alternative +
+            (!plan
+              ? "<p>Stripeの障害で解約できない場合のみ、お問い合わせから解約をお申し出ください。</p>"
+              : "") +
+            back +
+            support((await publishedDisclosure(pool))?.email),
         );
       }
     },
