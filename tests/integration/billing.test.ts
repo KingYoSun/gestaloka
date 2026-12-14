@@ -227,6 +227,19 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
     (await app.inject("/api/commerce-disclosure")).json();
   vi.stubEnv("SUPPORT_URL", "");
   expect(await links()).not.toHaveProperty("supportUrl");
+  // GA4は、測定IDの形をした値を設定したときだけ使う。
+  for (const [value, used] of [
+    ["", false],
+    ["UA-1234", false],
+    ["G-TEST123", true],
+  ] as const) {
+    vi.stubEnv("GA_MEASUREMENT_ID", value);
+    expect((await links()).analyticsId).toBe(used ? value : undefined);
+    expect((await policy()).includes("Google アナリティクス 4）: 許可")).toBe(
+      used,
+    );
+  }
+  vi.stubEnv("GA_MEASUREMENT_ID", "");
   const supportUrl = "https://support.example.test/";
   vi.stubEnv("SUPPORT_URL", supportUrl);
   expect(await links()).toMatchObject({ disclosure: null, supportUrl });

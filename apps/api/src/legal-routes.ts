@@ -18,7 +18,7 @@ import {
 import { CommerceDisclosure } from "@gestaloka/contracts";
 import { AccessError } from "@gestaloka/server/access";
 import type { Operations } from "@gestaloka/server/operations";
-import { authPage, escapeHtml as escape } from "./auth-page.js";
+import { analyticsId, authPage, escapeHtml as escape } from "./auth-page.js";
 
 export const registrationCookie = "gestaloka_registration_consent";
 const documents = [
@@ -53,6 +53,8 @@ async function externalServices(operations: Operations) {
       `招待待ちの登録（Googleフォーム）: ${worlds.map(({ title }) => escape(title)).join("、")}。<a href="/auth/waitlist">登録前の案内</a>`,
     world_ids.length &&
       `有料プラン（Stripe）: 新しい申込みを${open ? "受け付けています" : "停止しています"}。<a href="/auth/plan">利用プラン</a>`,
+    analyticsId() &&
+      `アクセス解析（Google アナリティクス 4）: 許可したブラウザーで使用しています。許可と撤回は、<a href="${escape(process.env.ORY_APP_URL ?? "/")}">ゲームのWeb画面</a>の下部にある「アクセス解析の設定」で行えます。`,
   ].filter(Boolean);
   return `<h2 id="external-services">現在の外部サービスの利用状況</h2><p>有料プラン、招待待ちの登録及びアクセス解析のうち、現在使用しているものを示します。</p>${used.length ? `<ul>${used.map((item) => `<li>${item}</li>`).join("")}</ul>` : "<p>現在、ありません。</p>"}`;
 }
