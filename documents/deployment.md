@@ -42,6 +42,12 @@ CADDY_TLS_MODE=internal
 
 `CADDY_TLS_MODE=internal` ではCaddyの内部CAが証明書を発行します。前段のプロキシにはそのCAを信頼する設定が必要です。`auto` はCaddyの自動HTTPSを使います。未指定時は本番で `auto`、試験環境で `internal` です。待受の指定を省くと、ポートはプロファイルの値、アドレスは本番で `0.0.0.0`、試験環境で `127.0.0.1` になります。再描画で生成される `BIND_ADDRESS`・`HTTP_PORT`・`HTTPS_PORT` はComposeが読み取ります。
 
+## 接続障害のお知らせ
+
+Cloudflare Workers の [gestaloka-outage](../infra/production/outage/wrangler.jsonc) は、`https://play.gestaloka.com/*` でブラウザーがHTMLを開くとき、画面の取得と `/api/health` の確認を並行して行う。画面が5xxを返したときや、APIがHTTP 200で `service: gestaloka` と `status: ok` を返さないときは、元のURLで専用のお知らせを返す。接続に失敗した場合や、10秒以内に画面の応答開始とAPIの確認がそろわない場合も同じ扱いとする。お知らせはキャッシュせず、再読み込みのたびに確認する。`/api/` 以下や画像、スクリプトの応答は差し替えない。
+
+配備先に合わせて設定ファイルの `routes`、`HEALTH_URL`、 `SUPPORT_URL` を確認し、`npx wrangler@4.168.0 deploy --config infra/production/outage/wrangler.jsonc` で配備する。障害時の表示は `node --test tests/production/outage.test.mjs` で配信元の応答を模擬して確認できる。
+
 ## 公開APIの外形監視
 
 Cloudflare Workers の `gestaloka-api-monitor` は毎分 `https://api.gestaloka.com/api/health` を確認する。リポジトリの設定は記録だけを行う。メール通知を使う配置では、再配備時も必ず通知用の設定ファイルを指定する。

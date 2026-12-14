@@ -1,0 +1,14 @@
+{
+  "name": "gestaloka-outage",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-11-27",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "https://play.gestaloka.com/*", "zone_name": "gestaloka.com" },
+  ],
+  "vars": {
+    "HEALTH_URL": "https://api.gestaloka.com/api/health",
+    "SUPPORT_URL": "https://gestaloka-support.geck4bee.workers.dev/",
+  },
+}
