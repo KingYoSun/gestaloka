@@ -726,14 +726,19 @@ ${orderStatus(row)}`,
           ? "前回の確認からの変化が、元の問いへの答えや相手の今の判断に関わるときに、内容を調べる。"
           : "届いた再依頼を引き受け、同じ相手のために最新の結果を調べる。",
         z.object({ question: message.optional() }),
-        (v) => ({
-          inspect: task.parse({
-            ...earlier,
-            question: v.question ?? earlier.question,
-          }),
-          action: { command: "search", query: earlier.query },
-          endOnSuccess: false,
-        }),
+        (v) => {
+          // 帳面は問いに近いメモへ絞って読むので、問いが変われば検索の文も新しい問いにする。
+          const question = v.question ?? earlier.question;
+          const query =
+            earlier.query.kind === "memos"
+              ? { ...earlier.query, text: question }
+              : earlier.query;
+          return {
+            inspect: task.parse({ ...earlier, question, query }),
+            action: { command: "search", query },
+            endOnSuccess: false,
+          };
+        },
       );
     const offerInspection = () => {
       if (pending || !peers.length) return;
