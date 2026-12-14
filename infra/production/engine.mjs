@@ -107,7 +107,6 @@ export class BackupEngine {
       this.project === "gestaloka-v3"
     )
       throw new Error("INVALID_DEPLOYMENT");
-    this.env.CONFIG_ENV_FILE = join(this.root, "deployment.env");
     await mkdir(join(this.root, "jobs"), { recursive: true, mode: 0o700 });
     this.pool = new Pool({
       connectionString: `postgres://gestaloka:${this.env.POSTGRES_PASSWORD}@postgres:5432/gestaloka`,
@@ -148,7 +147,7 @@ export class BackupEngine {
         ...args,
       ],
       undefined,
-      { ...process.env, ...this.env },
+      process.env,
       stdio,
     );
   }
