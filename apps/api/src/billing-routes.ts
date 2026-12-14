@@ -3,12 +3,13 @@ import { Signer } from "@fastify/cookie";
 import { IdentityError, type OryIdentity } from "@gestaloka/server/identity";
 import { requireMember, type Operations } from "@gestaloka/server/operations";
 import { AccessError } from "@gestaloka/server/access";
-import { contractEnded } from "@gestaloka/server/billing";
+import { contractEnded, dailySpUsage } from "@gestaloka/server/billing";
 import {
   legalContact,
   legalContactUrl,
   publishedDisclosure,
   requireLegalConsent,
+  serviceStartText,
 } from "@gestaloka/server/legal";
 import { authPage, escapeHtml as html, supportLink } from "./auth-page.js";
 
@@ -57,16 +58,15 @@ export function billingRoutes(
       await billing.setting();
     const member = await billing.member(owner.userId);
     const worlds = (
-      await pool.query<{ title: string }>(
-        "SELECT public_title AS title FROM world_construction WHERE id=ANY($1::uuid[]) ORDER BY public_title",
+      await pool.query<{ id: string; title: string }>(
+        "SELECT id, coalesce(nullif(public_title,''),id::text) AS title FROM world_construction WHERE id=ANY($1::uuid[]) ORDER BY public_title",
         [world_ids],
       )
-    ).rows
-      .map((w) => html(w.title))
-      .join("、");
+    ).rows;
+    const now = new Date();
     const form = (name: string, value: string, label: string) =>
       `<form method="post"><input type="hidden" name="csrf" value="${html(signer.sign("plan:" + owner.sessionId))}"><button name="${name}" value="${html(value)}">${label}</button></form>`;
-    const paid = member?.paid_until && member.paid_until > new Date();
+    const paid = member?.paid_until && member.paid_until > now;
     const contracted = !contractEnded(member?.status ?? null);
     const status =
       (paid
@@ -83,20 +83,38 @@ export function billingRoutes(
           form("portal", "1", "Stripeで契約の確認・プランの変更・解約")
         : "");
     const plans =
-      open && configuration
+      open && configuration && !contracted ? billing.plans(configuration) : [];
+    const usage = plans.length
+      ? await Promise.all(
+          worlds.map(async ({ id, title }) => ({
+            title,
+            ...(await dailySpUsage(pool, id, { userId: owner.userId }, now)),
+          })),
+        )
+      : [];
+    const preview = (limit: number) =>
+      `<p>今申し込んだ場合の見込み（${at(now)}時点、日本時間）</p>` +
+      usage
+        .map(({ title, used, resetsAt }) => {
+          const remaining = Math.max(0, limit - used);
+          return `<p>${html(title)}<br>当日使用済み ${used} SP ／ 1日の上限 ${limit} SP<br>${remaining ? `残り ${remaining} SP` : "<strong>次の更新まで残り 0 SP</strong>"}<br>次回のSP更新は${at(new Date(resetsAt))}（日本時間）です。</p>`;
+        })
+        .join("") +
+      "<p>SPは予約されません。申込中に外部BotなどがSPを使ったり、日次更新を迎えたりすると、残量は変わります。</p>";
+    const offers =
+      plans.length && configuration
         ? `<p><a href="/auth/commerce">特定商取引法に基づく表記</a></p>` +
-          billing
-            .plans(configuration)
+          plans
             .map(
               (plan) =>
                 `<h2>月額${plan.monthlyPriceYen.toLocaleString("ja-JP")}円（税込）</h2><dl class="commerce">${Object.entries(
                   {
                     内容: `${configuration.serviceName}の有料プラン。1日${plan.paidDailySp} SPを利用できます。`,
                     請求額: `申込み時に${plan.monthlyPriceYen.toLocaleString("ja-JP")}円（税込）。以後1か月ごとに同額`,
-                    次回の更新:
+                    契約の月次更新:
                       "申込日の1か月後。解約するまで自動で更新します。",
                     支払い時期: configuration.paymentTiming,
-                    利用開始: configuration.serviceStart,
+                    利用開始: serviceStartText(configuration.serviceStart),
                     解約: configuration.cancellation,
                     返金: configuration.refunds,
                   },
@@ -104,16 +122,18 @@ export function billingRoutes(
                   .map(([k, v]) => `<dt>${k}</dt><dd>${html(v)}</dd>`)
                   .join(
                     "",
-                  )}</dl>${form("plan", plan.key, "このプランを申し込む（カードの入力へ進む）")}`,
+                  )}</dl>${preview(plan.paidDailySp)}${form("plan", plan.key, "このプランを申し込む（カードの入力へ進む）")}`,
             )
             .join("")
         : "<p>有料プランの新しい申込みは受け付けていません。</p>";
     return authPage(
       reply,
       "利用プラン",
-      (worlds ? `<p>対象の世界: ${worlds}</p>` : "") +
+      (worlds.length
+        ? `<p>対象の世界: ${worlds.map((w) => html(w.title)).join("、")}</p>`
+        : "") +
         status +
-        (contracted ? "" : plans) +
+        (contracted ? "" : offers) +
         "<p>申込みや変更の結果は、決済の確認後にこの画面へ反映します。</p>" +
         support(disclosed ? configuration?.email : undefined),
       stripeForms,
