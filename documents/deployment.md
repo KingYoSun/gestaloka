@@ -90,7 +90,7 @@ Haikuを優先する場合は `LLM_NPC_MODEL=claude-haiku-5-5`、`LLM_NPC_FALLBA
 
 配置先の `deployment.env` に `META_API_KEY` を設定する。`LLM_NPC_PRIMARY_MODEL=muse-ember-1.1` を指定すると、担当NPCの主モデルは Meta Model API に `low` で送る。障害時や順番待ちが上限を超えたときは `LLM_NPC_MODEL` で指定した従来の専用モデルへ送り、その推論量は `LLM_NPC_REASONING_EFFORT` に従う。本番では `LLM_NPC_MODEL=claude-haiku-5-5` を使う。
 
-生成・探索・対抗の主モデルは `LLM_DICE_PRIMARY_MODEL=muse-ember-1.1`、推論量は `LLM_DICE_REASONING_EFFORT=medium` で指定する。`LLM_CREATION_DICE_MODEL` の指定がある場合は生成だけそちらを使う。接続失敗、HTTPエラー、受信断が起きると、`LLM_DICE_MODEL=gpt-6.1-terra` で指定したモデルへ切り替わる。APIとワーカーをローリング配備して設定を反映する。
+生成・探索・対抗の主モデルは `LLM_DICE_PRIMARY_MODEL=muse-ember-1.1`、推論量は `LLM_DICE_REASONING_EFFORT=medium` で指定する。`LLM_CREATION_DICE_MODEL` の指定がある場合は生成だけそちらを使う。接続失敗、HTTPエラー、受信断が起きるか、60秒のうちに応答を受け取り終えなければ、`LLM_DICE_MODEL=gpt-6.1-terra` で指定したモデルへ切り替わる。担当NPCの主モデルも、同じ条件で切り替わる。APIとワーカーをローリング配備して設定を反映する。
 
 Muse Ember 1.1の費用台帳は、無料期間を2026年12月16日0:00 UTCまでとして、以降はMetaの公開単価を適用する。
 
