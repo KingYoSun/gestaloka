@@ -51212,6 +51212,100 @@ test("物品への状態の申請は、範囲の外に返された状態をGMに
   ).toEqual([f.actors[0]]);
 });
 
+test("受ける側の品の説明にある一度きりの効果は、使うとその品の状態として残り、次の判定へ渡る", async () => {
+  const f = await conditionalFixture();
+  const target = f.actors[1]!;
+  const charm = randomUUID();
+  const origin =
+    "守りの光が一つ込められた髪留め。最初に受ける攻撃を一度だけ弱め、成否にかかわらず光は消える。";
+  const commitId = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    {
+      commitId,
+      at: 0,
+      changes: {
+        nodes: [{ id: charm, kind: "existence", text: "白い髪留め" }],
+        revisions: [],
+        endEdges: [],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "has",
+            source: target,
+            target: charm,
+            text: origin,
+            period: { from: 0 },
+          },
+        ],
+      },
+    },
+  );
+  const states = async () =>
+    (
+      await f.store
+        .context(f.graph)
+        .relations(charm, "status", "out", Number.MAX_SAFE_INTEGER)
+    ).filter((edge) => edge.role === "content");
+  const text = "相手の肩を突き飛ばす";
+  const oppose = () =>
+    f.send(0, {
+      command: "apply",
+      requestId: randomUUID(),
+      expectedSp: 1,
+      dependencies: [],
+      action: { type: "oppose", targetId: target, text, description: text },
+    });
+  const spent = "込められていた守りの光は使われて消えている。";
+  await giveTurn(f, 0);
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-opposition-dice");
+    expect(messages[0]!.content).toContain("に書かれた効果は、");
+    expect(String(messages[1]!.content)).toContain(origin);
+    return answer(id, {
+      thresholdBasis: "髪留めの光が攻撃を弱めている。",
+      successThrough: 3,
+      ops: [{ op: "describe", target: charm, text: spent, when: "used" }],
+    });
+  });
+  // 行為が外れても、使った品にはその後の状態が残る。
+  const first = await oppose();
+  expect(first).toMatchObject({ outcome: { success: false } });
+  // 品に足した状態は、品のIDとともに応答に載る。
+  expect(first.stateChanges).toContainEqual(
+    expect.objectContaining({ actorId: charm, change: "started" }),
+  );
+  const [left] = await states();
+  expect(left).toMatchObject({ source: charm });
+  expect((await f.store.context(f.graph).node(left!.target))?.text).toBe(spent);
+  // 次の判定には、IDで指さなくても、品の説明と並んで今の状態が渡る。GMはその状態も終えられる。
+  await giveTurn(f, 0);
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const input = JSON.parse(String(messages[1]!.content));
+    expect(JSON.stringify(input)).toContain(origin);
+    expect(
+      input.materials.find(
+        (row: { node?: { id: string } }) => row.node?.id === charm,
+      ).states,
+    ).toEqual([
+      expect.objectContaining({
+        relationId: left!.id,
+        node: expect.objectContaining({ text: spent }),
+      }),
+    ]);
+    return answer(id, {
+      thresholdBasis: "光はもう消えている。",
+      successThrough: 3,
+      ops: [{ op: "end", id: left!.id, when: "used" }],
+    });
+  });
+  expect(await oppose()).toMatchObject({ outcome: { success: false } });
+  expect(
+    (await f.store.context(f.graph).edge(left!.id))?.period.until,
+  ).toBeDefined();
+});
+
 test("対抗が外れても、受ける側が使った一回限りの補助を同じ確定で終える", async () => {
   const f = await conditionalFixture();
   const target = f.actors[1]!;
@@ -51228,7 +51322,7 @@ test("対抗が外れても、受ける側が使った一回限りの補助を�
   await giveTurn(f, 0);
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-opposition-dice");
-    expect(messages[0]!.content).toContain("行為を受ける側のstates");
+    expect(messages[0]!.content).toContain("行為を受ける側");
     expect(String(messages[1]!.content)).toContain(guard.edges[0]!.id);
     return answer(id, {
       thresholdBasis: "守りの光が攻撃を弱めている。",
