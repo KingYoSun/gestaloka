@@ -15,6 +15,12 @@ export function supportUrl() {
   return url && /^https?:\/\//i.test(url) ? url : undefined;
 }
 
+/** GA4の測定ID。未設定や形式の違う値では、解析を使わない。 */
+export function analyticsId() {
+  const id = process.env.GA_MEASUREMENT_ID?.trim();
+  return id && /^G-[A-Z0-9]+$/.test(id) ? id : undefined;
+}
+
 export function supportLink() {
   const url = supportUrl();
   return url ? `<p><a href="${escapeHtml(url)}">お問い合わせ</a></p>` : "";

@@ -50,6 +50,12 @@ const AdminOperations = lazy(() =>
 import { Button } from "./components/ui/button.js";
 import { Notice, Problem } from "./presentation.js";
 import { $api, api } from "./api.js";
+import {
+  AnalyticsNotice,
+  AnalyticsSettings,
+  configureAnalytics,
+  trackChoice,
+} from "./analytics.js";
 import { usePlayLogAudio } from "./play-log-sound.js";
 import {
   SurfaceContext,
@@ -126,28 +132,39 @@ function Brand() {
 const publicStoryPage = (path: string) =>
   /^\/stories(?:\/(?!write\/?$)[^/]+)?\/?$/.test(path);
 
-function LegalLinks({ stories = false }: { stories?: boolean }) {
+function LegalLinks({
+  stories = false,
+  analytics = false,
+}: {
+  stories?: boolean;
+  analytics?: boolean;
+}) {
   const [links, setLinks] = useState<{
     disclosed: boolean;
     supportUrl: string | undefined;
   }>();
   useEffect(() => {
     api.GET("/api/commerce-disclosure").then(
-      ({ data }) =>
+      ({ data }) => {
         setLinks({
           disclosed: !!data?.disclosure,
           supportUrl: data?.supportUrl,
-        }),
+        });
+        if (analytics) configureAnalytics(data?.analyticsId);
+      },
       () => undefined,
     );
-  }, []);
+  }, [analytics]);
   return (
     <footer className="page flex flex-wrap gap-4">
       <a href="/auth/terms">利用規約</a>
       <a href="/auth/privacy">プライバシーポリシー</a>
       {links?.disclosed && (
-        <a href="/auth/commerce">特定商取引法に基づく表記</a>
+        <a href="/auth/commerce" onClick={() => trackChoice("pricing_view")}>
+          特定商取引法に基づく表記
+        </a>
       )}
+      {analytics && <AnalyticsSettings />}
       {stories && (
         <details className="basis-full">
           <summary>作品やゲームの紹介に関する権利侵害・個人情報の申出</summary>
@@ -220,6 +237,7 @@ function Shell() {
           <ThemeButton />
         </nav>
       </header>
+      {surface === "user" && <AnalyticsNotice />}
       <Suspense
         fallback={
           <main className="page">
@@ -229,7 +247,10 @@ function Shell() {
       >
         <Outlet />
       </Suspense>
-      <LegalLinks stories={publicStoryPage(pathname)} />
+      <LegalLinks
+        stories={publicStoryPage(pathname)}
+        analytics={surface === "user"}
+      />
     </>
   );
 }

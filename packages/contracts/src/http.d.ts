@@ -10955,6 +10955,8 @@ export interface paths {
                                 offerPeriod: string | null;
                             } | null;
                             supportUrl?: string;
+                            /** @description Webで許可を得てから使うGA4の測定ID */
+                            analyticsId?: string;
                             /** @description 課金の対象の世界があり、利用プランの画面を案内できる */
                             billed: boolean;
                         };

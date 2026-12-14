@@ -21,6 +21,11 @@ import { http, HttpResponse } from "msw";
 import { App, createAppRouter } from "../../apps/web/src/App.js";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { resetSession } from "../../apps/web/src/api.js";
+import { trackChoice } from "../../apps/web/src/analytics.js";
+vi.mock("../../apps/web/src/analytics.js", async (original) => ({
+  ...(await original<object>()),
+  trackChoice: vi.fn(),
+}));
 import {
   WORLD_DAY_MS,
   type PlayerStatus,
@@ -672,11 +677,12 @@ test.each([
       /招待が必要|空きがありません|受け付けていません|新しく参加する/,
     );
     const name = "招待待ちの案内を見る";
-    if (["招待がない", "募集を止めている"].includes(reason))
-      expect(
-        (await screen.findByRole("link", { name })).getAttribute("href"),
-      ).toBe(`/auth/waitlist?world=${W}`);
-    else expect(screen.queryByRole("link", { name })).toBeNull();
+    if (["招待がない", "募集を止めている"].includes(reason)) {
+      const link = await screen.findByRole("link", { name });
+      expect(link.getAttribute("href")).toBe(`/auth/waitlist?world=${W}`);
+      fireEvent.click(link);
+      expect(trackChoice).toHaveBeenLastCalledWith("waitlist_click");
+    } else expect(screen.queryByRole("link", { name })).toBeNull();
   },
 );
 

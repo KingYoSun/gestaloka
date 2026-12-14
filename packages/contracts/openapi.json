@@ -29975,6 +29975,10 @@
                     "supportUrl": {
                       "type": "string"
                     },
+                    "analyticsId": {
+                      "description": "Webで許可を得てから使うGA4の測定ID",
+                      "type": "string"
+                    },
                     "billed": {
                       "type": "boolean",
                       "description": "課金の対象の世界があり、利用プランの画面を案内できる"

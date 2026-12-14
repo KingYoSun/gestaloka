@@ -1,3 +1,4 @@
+import { useView } from "./analytics.js";
 import {
   PlayLayout,
   PlayLog,
@@ -149,6 +150,7 @@ export function Watch({ id, actorId }: { id: string; actorId: string }) {
     { params: { path: { id }, query: { actorId } } },
     { refetchInterval: 5000 },
   );
+  useView("other_player_view", query.data?.scene ? actorId : undefined);
   const title =
     query.error || !query.data ? "観戦" : `「${query.data.name}」の観戦`;
   if (!query.error && query.data?.scene)

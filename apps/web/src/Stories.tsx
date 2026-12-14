@@ -7,6 +7,7 @@ import {
   StoryListQuery,
 } from "@gestaloka/contracts";
 import type { z } from "zod";
+import { useView } from "./analytics.js";
 import { $api, api, getSession } from "./api.js";
 import { Button } from "./components/ui/button.js";
 import { Input } from "./components/ui/input.js";
@@ -506,6 +507,12 @@ export function ReadStory({
     },
   });
   const data = query.data;
+  // 投稿や編集の後に開く自分の作品は、閲覧に数えない。
+  useView(
+    "story_read",
+    data && !data.story.mine ? id : undefined,
+    data?.episode.number,
+  );
   const bookmark = useMutation({
     mutationFn: async (saved: boolean) =>
       api.POST("/api/stories/{id}/bookmark", {

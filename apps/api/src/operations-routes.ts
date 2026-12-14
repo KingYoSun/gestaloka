@@ -28,6 +28,7 @@ import {
   authPage,
   escapeHtml,
   invitationProblemBody,
+  analyticsId,
   supportUrl,
   waitlistLink,
 } from "./auth-page.js";
@@ -226,6 +227,10 @@ export async function operationsRoutes(
           200: z.object({
             disclosure: CommerceDisclosure.nullable(),
             supportUrl: z.string().optional(),
+            analyticsId: z
+              .string()
+              .optional()
+              .describe("Webで許可を得てから使うGA4の測定ID"),
             billed: z
               .boolean()
               .describe("課金の対象の世界があり、利用プランの画面を案内できる"),
@@ -237,6 +242,7 @@ export async function operationsRoutes(
     async () => ({
       disclosure: await publishedDisclosure(service().pool),
       supportUrl: supportUrl(),
+      analyticsId: analyticsId(),
       billed: (await service().billing.setting()).world_ids.length > 0,
     }),
   );
