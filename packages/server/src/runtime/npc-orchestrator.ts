@@ -1598,16 +1598,16 @@ export class NpcOrchestrator {
   }
 
   // tell は宛先が一人。時間差の受領結果は申請側に記録される。
-  async deliveredMemo(taskId: string, recipient: string) {
-    const { rows } = await this.pool.query<{ delivered: boolean }>(
-      `SELECT coalesce(a.result->>'state',s.result->>'state')='accepted' AS delivered
+  async memoState(taskId: string, recipient: string) {
+    const { rows } = await this.pool.query<{ state: string | null }>(
+      `SELECT coalesce(a.result->>'state',s.result->>'state') AS state
        FROM npc_task_step s LEFT JOIN play_application a ON a.id=s.id
        WHERE s.task_id=$1 AND s.input->>'command'='memo' AND s.result ? 'applicationId'
          AND s.input#>>'{participants,0}'=$2
        ORDER BY s.at DESC,s.id DESC LIMIT 1`,
       [taskId, recipient],
     );
-    return rows[0]?.delivered === true;
+    return rows[0]?.state;
   }
 
   // 本人が確定した操作の記録。新しい順に、手番をまたいで読む。

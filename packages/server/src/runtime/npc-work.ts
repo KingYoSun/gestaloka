@@ -372,7 +372,8 @@ export function npcOperations(
     open: { reservationId: string; requirement: number; label: string }[];
   },
   // 同席者がいないか、相手がこの場にいない用件の手番。reach は、この場にいなくても届けられる用件の相手（ADR-154）。
-  errand?: { reach: string[] },
+  // unread は、この用件で先に送った伝言をまだ読んでいない相手。読まれるまで tell の宛先にしない。
+  errand?: { reach: string[]; unread?: string[] | undefined },
   // 今いる場所がホームと違うとき、その場所と今のホームの名前。
   settle?: { place: string; home?: string | undefined },
 ) {
@@ -827,11 +828,12 @@ ${orderStatus(row)}`,
         }),
       );
     }
-    if (errand?.reach.length)
+    const tellable = errand?.reach.filter((id) => !errand.unread?.includes(id));
+    if (tellable?.length)
       add(
         "tell",
         "用件の相手に、伝える・尋ねる・答える。相手がこの場にいなくても届き、相手はあとで読んで返事ができる。会うのを待たずに使う。用件の相手でない人物には、その人物を相手にした子の用件をwork.taskで作ると、その用件の手番で届けられる。渡すと決まった品や代金があるときは、tellで予告せず、hand_overに言葉を添えて渡す。",
-        z.object({ to: z.enum(errand.reach), text: message }),
+        z.object({ to: z.enum(tellable), text: message }),
         ({ to, text }) => ({
           action: {
             command: "memo",
