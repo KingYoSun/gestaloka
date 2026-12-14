@@ -15684,7 +15684,7 @@ ${input.text}`
           `「${neighbors.find((n) => n.id === same)!.label}」と同じ場所です（ID: ${same}）。その場所へ移動するか、別の場所を申請してください`,
         );
       // 登録済みの人物に起きることは、本人を参照する申請（受領・対抗行動）でだけ確定する。
-      // 同名の物品は由来をGMが判断し、出現個体などの同名の存在は呼称だけで断る。
+      // 同名の物品は由来をGMが判断し、同名の存在は呼称だけで断る。出現個体は呼び名を一部に含む人物も調べる。
       const labels = explore
         ? []
         : fresh
@@ -15701,32 +15701,60 @@ ${input.text}`
                   : [],
               );
             });
+      if (currencyLabels) named.push(...labels);
       if (named.length || labels.length) {
         const { rows } = await this.pool.query<{ actor_id: string }>(
           "SELECT actor_id FROM world_controlled_actor WHERE world_id=$1 UNION SELECT actor_id FROM bot_npc WHERE world_id=$2",
           [context.worldId, world],
         );
         const known = new Set([...touching, ...referenced]);
-        const texts = await context.named(
+        const found = await context.named(
           rows.map((r) => r.actor_id).filter((id) => !known.has(id)),
           [...named, ...labels],
         );
         // 呼称に名前を含む人物が2人以上なら、名前は誰とも決まらないので止めない。完全一致は止める。
-        const persons = texts.filter(
-          (text) =>
+        const persons = found.filter(
+          ({ text }) =>
             labels.includes(text) ||
             named.some(
               (name) =>
                 text === name ||
                 (text.includes(name) &&
-                  texts.filter((t) => t.includes(name)).length === 1),
+                  found.filter((p) => p.text.includes(name)).length === 1),
             ),
         );
-        if (persons.length)
+        if (persons.length) {
+          const names = persons.map(({ text }) => `「${text}」`).join("・");
+          if (!currencyLabels)
+            reject(
+              "PERSON_REFERENCE_REQUIRED",
+              `${names}は登録済みの人物です。周囲で本人を確認できたら、本人のIDを指定し、受領が必要な操作か、applyのopposeで申請してください。昇格を申請した方は notices で承認時の所在地を確認できます`,
+            );
+          // 居場所を伝えるのは担当NPCだけ。プレイヤーの人物と、隠密中の人物の居場所は伝えない。
+          const npcs = await this.pool.query<{ actor_id: string }>(
+            `SELECT actor_id FROM bot_npc n WHERE world_id=$1 AND actor_id=ANY($2::uuid[])
+             AND NOT EXISTS (SELECT 1 FROM bot_stealth s WHERE s.world_id=n.world_id AND s.actor_id=n.actor_id)`,
+            [world, persons.map(({ id }) => id)],
+          );
+          const places = await this.#placesOf(
+            context,
+            npcs.rows.map((r) => r.actor_id),
+            this.pool,
+          );
+          const where = await Promise.all(
+            persons.map(async ({ id, text }) => {
+              const place = places.get(id)?.[0];
+              const label = place && (await context.node(place))?.text;
+              return label
+                ? `「${text}」は今、「${label}」（ID: ${place}）にいます。`
+                : "";
+            }),
+          );
           reject(
             "PERSON_REFERENCE_REQUIRED",
-            `${persons.map((text) => `「${text}」`).join("・")}は登録済みの人物です。周囲で本人を確認できたら、本人のIDを指定し、受領が必要な操作か、applyのopposeで申請してください。昇格を申請した方は notices で承認時の所在地を確認できます`,
+            `${names}は登録済みの人物なので、同じ人物を新しく登場させられません。${where.join("")}本人と話すには、同じ場所で contact を使ってください。別の人物や生き物を登場させるなら、本人と区別できる呼び名にしてください`,
           );
+        }
       }
       const charged = fresh.filter((p) => settings.has(p.index));
       if (charged.some((p) => !reserved.includes(p)))
