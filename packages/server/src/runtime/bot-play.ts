@@ -1065,6 +1065,8 @@ const decidingRequest = new AsyncLocalStorage<{
   strict?: boolean;
 }>();
 const npcJudgmentTiming = new AsyncLocalStorage<(stage: string) => void>();
+// 申請に添えられた、短縮IDと完全なIDの対応（ADR-202）。
+const shortReferences = new AsyncLocalStorage<Record<string, string>>();
 const rankedSubmission = new AsyncLocalStorage<{
   graphId?: string;
   requestId: string;
@@ -5202,6 +5204,7 @@ export class BotPlay {
             commandSchema: compactCommandSchema(
               promptSchema(commands, [
                 "requestId",
+                "references",
                 "expectedSp",
                 "dependencies",
                 "when",
@@ -14802,7 +14805,9 @@ ${input.text}`
                     pointed!.reasons.get(ref) ??
                     (pointed!.targets.has(ref)
                       ? "判定資料に選ばれませんでした"
-                      : "確定した記録が見つかりません"),
+                      : ref.startsWith("@")
+                        ? "短縮IDを記録に結べませんでした。CLIを更新するか、完全なIDで書いてください"
+                        : "確定した記録が見つかりません"),
                 },
               ],
         );
@@ -16537,7 +16542,9 @@ ${input.text}`
         );
       for (const ref of list.slice(0, pointedLimit)) {
         const short = ref.startsWith("@");
-        let found = short ? undefined : await anchor(ref);
+        // 短縮IDは、申請に添えられた対応で記録を引く。対応がなければ本人の過去の申請として探す。
+        const full = short ? shortReferences.getStore()?.[ref] : ref;
+        let found = full ? await anchor(full) : undefined;
         if (found === undefined) {
           const receipts = await this.store.receipts(
             context.worldId,
@@ -23504,14 +23511,18 @@ ${input.text}`
     expectedSp?: number,
   ) {
     const work = () =>
-      this.#submit(
-        world,
-        actor,
-        submitted,
-        user,
-        assignment,
-        connectionId,
-        expectedSp,
+      shortReferences.run(
+        ("references" in submitted && submitted.references) || {},
+        () =>
+          this.#submit(
+            world,
+            actor,
+            submitted,
+            user,
+            assignment,
+            connectionId,
+            expectedSp,
+          ),
       );
     if (!this.construction.agent.model.environment.LLM_JUDGMENT_MERGE_GRAPH_ID)
       return work();

@@ -3,7 +3,13 @@ import { Change, CommandRestrictions, PickupKinds } from "./world.js";
 import { DrawTableActions } from "./draw.js";
 import { NpcTaskProof } from "./npc-work.js";
 
-const request = { requestId: z.uuid() },
+const request = {
+    requestId: z.uuid(),
+    // 申請文に書いた短縮IDが指す完全なID。CLIが添え、サーバーは判定資料の起点に使う（ADR-202）。
+    references: z
+      .record(z.string().regex(/^@[a-f0-9]{8}$/), z.uuid())
+      .optional(),
+  },
   text = z.string().trim().min(1);
 const id = z.uuid(),
   basis = text.describe(
