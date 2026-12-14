@@ -37505,7 +37505,7 @@ test("担当NPCは相手の手持ちの品を買い取ると申し出られ、�
   expect((await readBelongings(ctx(), npc)).items).toContainEqual(
     expect.objectContaining({ label: "木札", count: 7 }),
   );
-  // 別々に持つ同じ呼称の品は、合計の個数で足りるかを決め、一度の承認で揃って移る（ADR-200）。
+  // 別々に持つ同じ呼称の品は、合計の個数で足りるかを決め、一度の承認で揃って移る（ADR-201）。
   const units = async (holder: string, label: string) =>
     (await readBelongings(ctx(), holder)).items
       .filter((item) => item.label === label)
@@ -43898,6 +43898,33 @@ test("登録済みの人物に起きることを名指しする作成は、本�
       instantNpcs: [{ name: "人物2", description: "旅装の若者" }],
     }),
   ).rejects.toMatchObject(refused);
+  // 呼び名を呼称に含む人物が1人だけなら、名前の一部でも断る。居場所は担当NPCだけを案内し、隠密中は伝えない。
+  const call = async (name: string) => {
+    named([]);
+    return f
+      .send(0, { command: "say", text: `${name}を呼ぶ`, instantNpcs: [name] })
+      .catch((error: { code: string; message: string }) => error);
+  };
+  const guide = "「人物2」は今、「離れた場所」";
+  expect(await call("物2")).toMatchObject({
+    ...refused,
+    message: expect.not.stringContaining(guide),
+  });
+  await setNpc(f, 2, "server");
+  expect(await call("物2")).toMatchObject({
+    ...refused,
+    message: expect.stringContaining(guide),
+  });
+  await isolated.databases.postgres.query(
+    "INSERT INTO bot_stealth(world_id,actor_id,id,place_id,discovered) VALUES($1,$2,$3,$4,$5)",
+    [f.world, f.actors[2], randomUUID(), f.far, []],
+  );
+  expect(await call("物2")).toMatchObject({
+    ...refused,
+    message: expect.not.stringContaining(guide),
+  });
+  expect(await f.status(0)).toMatchObject({ dailySp: { remaining } });
+  expect(await call("人物")).toMatchObject({ outcome: { success: true } });
   // 人物の呼称に一致しない名前と申請者本人は、これまでどおりダイスへ進む。
   named(["森の主", "人物0"]);
   const made = await f.send(0, create("森の主の牙"));
