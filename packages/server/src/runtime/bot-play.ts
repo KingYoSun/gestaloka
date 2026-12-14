@@ -16722,12 +16722,7 @@ ${input.text}`
               },
             }
           : {}),
-        // 持つ側の持ち物の行に成立時の経緯があれば、そちらに出るので重ねない（#1321）。
-        ...(origin?.text &&
-        origin.id !== held?.id &&
-        !judgmentBelongings
-          ?.get(held?.source ?? "")
-          ?.items.some((item) => item.id === id && "origin" in item)
+        ...(origin?.text && origin.id !== held?.id
           ? { origin: acquired(origin) }
           : {}),
         ...(node.kind === "existence"

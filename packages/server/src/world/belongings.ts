@@ -988,12 +988,18 @@ export async function readJudgmentScope(
     preview,
   );
   // 品に書かれた内容は、成立時の持つ関係の文にある。出し入れや受け渡しで今の関係が替わった品には、
-  // 移動の回数によらず成立時の1件を添える（#1321）。
+  // 移動の回数によらず成立時の1件を添える（#1321）。場所にある品は外から中身が見えるとは限らないので、
+  // 人物の手持ちと、本人が使える保管先の中身に限る。
+  const readable = new Set([
+    ...subjects,
+    ...storageIds,
+    ...[...registered.values()].flat().map((edge) => edge.target),
+  ]);
   const origins = new Map(
     preview
       ? await Promise.all(
-          [...holdings.values()]
-            .flat()
+          [...readable]
+            .flatMap((id) => holdings.get(id) ?? [])
             .filter(
               (edge) =>
                 !edge.role && nodes.get(edge.target)?.kind === "existence",
@@ -1014,7 +1020,7 @@ export async function readJudgmentScope(
   ) =>
     edges.flatMap((edge) => {
       const node = nodes.get(edge.target);
-      const first = onGround ? undefined : origins.get(edge.id);
+      const first = origins.get(edge.id);
       return node?.kind === "existence"
         ? [
             {
