@@ -22,6 +22,7 @@ import {
   renderDeployment,
   snapshotRoot,
 } from "./config.mjs";
+import { restoreStoryHolds } from "./story-review.mjs";
 import { Withdrawals } from "./withdrawal.mjs";
 
 const require = createRequire(
@@ -812,6 +813,7 @@ export class BackupEngine {
     if (checkedAuthority) {
       await this.step(job, "公開前に退会台帳を再適用");
       await this.withdrawals.apply(checkedAuthority, true);
+      await restoreStoryHolds(this, checkedAuthority, manifest.at);
       await rm(join(this.root, "withdrawal-restore-pending.json"), {
         force: true,
       });

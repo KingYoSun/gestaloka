@@ -261,7 +261,7 @@ const commands = {
   ],
   "promote-npc": [
     "--source <出現元の要求ID> --index <番号> --text <NPCの説明>",
-    "本人が見聞きした出現記録から1体を選び、ユニークNPCへの昇格を申請する。結果はpromotionsで確認できる。[NPCの出現・昇格・同行](npcs.md)",
+    "本人が見聞きした出現記録から1体を選び、ユニークNPCへの昇格を申請する。--text は審査のための説明で、昇格後の人物設定には登場時の人物像が引き継がれる。結果はpromotionsで確認できる。[NPCの出現・昇格・同行](npcs.md)",
     "promote-npc --source @12ab34cd --index 0 --text '小屋の留鳥'",
   ],
   friend: [

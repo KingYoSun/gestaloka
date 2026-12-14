@@ -3,6 +3,14 @@ export function ledgerStatements(sqlite) {
   const now = sqlite ? "strftime('%Y-%m-%dT%H:%M:%fZ','now')" : "now()";
   const uuid = sqlite ? "" : "::uuid";
   return {
+    storyDecision: `INSERT INTO story_review(authority,target,reason,suspended,decided_at)
+ VALUES($1,$2,$3,$4,${now}) ON CONFLICT(authority,target) DO UPDATE SET
+ reason=excluded.reason,suspended=excluded.suspended,decided_at=excluded.decided_at
+ RETURNING reason,suspended,decided_at`,
+    storyStatus:
+      "SELECT reason,suspended,decided_at FROM story_review WHERE authority=$1 AND target=$2",
+    storyHolds: `SELECT target FROM story_review WHERE authority=$1 AND target>$2
+ AND (suspended OR decided_at>$3) ORDER BY target LIMIT 50`,
     register:
       "INSERT INTO withdrawal_authority(source,id) VALUES($1,$2) ON CONFLICT DO NOTHING",
     lookup: "SELECT id FROM withdrawal_authority WHERE source=$1",

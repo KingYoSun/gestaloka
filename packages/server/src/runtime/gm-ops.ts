@@ -33,6 +33,8 @@ export const GmOp = z.discriminatedUnion("op", [
     op: z.literal("describe"),
     target: z.uuid(),
     ...StateText,
+    // 判定で使って変わる品に足す状態は、状態の使い切りと同じ条件で確定する（ADR-203）。
+    when: z.enum(["used", "success"]).optional(),
     while: ConditionExpression.optional(),
     mark: z.enum(["location", "route", "place-series", "part-of"]).optional(),
     about: z.array(z.uuid()).optional(),
@@ -70,7 +72,8 @@ export const opsPrompt =
 export type Item = { id: string; label: string; count?: number | undefined };
 // その判定でGMが触れてよい対象。判定の資料として渡したIDから作る。
 export type OpScope = {
-  // 判定で補助を使い切る人物の状態。
+  // 判定で使うと変わる記録。当事者と、その持つ品に属する資料から作る（ADR-203）。
+  // 状態の関係は終え、品には使った後の状態を足す。
   aids?: readonly string[];
   // 終えてよい状態の関係。
   states?: readonly string[];
@@ -143,8 +146,47 @@ export function usedAids(
       : [],
   );
 }
+// 行為が外れても残す、使った品の変化。
+export const usedStates = (ops: readonly SavedOp[] | undefined) =>
+  (ops ?? []).filter(
+    (op): op is Describe => op.op === "describe" && op.when === "used",
+  );
+// 判定で使うと変わる記録を、資料から決める。当事者と、資料に入ったその持ち物が対象で、
+// 状態はrelationIdの付いた関係、品はそのIDで指す。判定の種類によらずこの決め方だけを使う。
+export function usableRecords(
+  materials: readonly unknown[],
+  parties: readonly string[],
+) {
+  type Fact = {
+    node?: { id?: unknown };
+    states?: { relationId?: unknown }[];
+    belongings?: { items?: { id?: unknown }[] };
+  };
+  const facts = materials.filter(
+    (f): f is Fact => !!f && typeof f === "object" && "node" in f,
+  );
+  const owners = new Set<unknown>(parties);
+  const items = facts.flatMap((f) =>
+    owners.has(f.node?.id)
+      ? (f.belongings?.items ?? []).flatMap(({ id }) =>
+          typeof id === "string" ? [id] : [],
+        )
+      : [],
+  );
+  for (const id of items) owners.add(id);
+  return [
+    ...items,
+    ...facts.flatMap((f) =>
+      owners.has(f.node?.id)
+        ? (f.states ?? []).flatMap(({ relationId }) =>
+            typeof relationId === "string" ? [relationId] : [],
+          )
+        : [],
+    ),
+  ];
+}
 export const aidPrompt =
-  '判定を行う本人のstates（短い状態判定ではsupportingStates）と、pointedItemsの品のstates、行為を受ける側のstatesでrelationIdが付いたもののうち、今回実際に補助として用い、状態や技能の文面上それで使い切るものだけ、opsに{op:"end",id:その状態のrelationId,when:"used"}を返す。成功が消費条件のものはwhen:"success"。出目の成否はサーバーが照合する。受ける側の補助は、行為が外れても使ったなら使い切る。statesのreleaseは、その状態が解除される条件。継続する技能・状態、使わなかった補助、過去の経験は消費しない。現在の候補にない補助は申請に書かれていても上限の根拠にしない。';
+  '資料のうちrelationIdの付いた状態（短い状態判定ではsupportingStates）と、判定の当事者（行為者と行為を受ける側）が持つ品は、今回実際に補助として用い、状態・技能・品の説明の文面上それで使い切るか変わるものだけ、opsで変える。状態は{op:"end",id:その状態のrelationId,when:"used"}で終える。品の説明に書かれた効果は、{op:"describe",target:その品のID,text:使った後の品の様子,when:"used"}でその品に残す。textは、後からその品だけを調べた人が何が変わったかを読める文にする。成功が消費条件のものはwhen:"success"。出目の成否はサーバーが照合する。受ける側の補助は、行為が外れても使ったなら変える。node.idが持ち物の品のIDと同じ資料は、その品に今付いている状態で、品の説明より新しい。statesのreleaseは、その状態が解除される条件。継続する技能・状態、使わなかった補助、過去の経験は変えない。現在の資料にない補助は申請に書かれていても上限の根拠にしない。';
 export const stateOps = (ops: readonly SavedOp[] | undefined) =>
   (ops ?? []).filter(
     (op): op is Describe => op.op === "describe" && op.mark === undefined,
@@ -218,6 +260,14 @@ export function scopeOps(
       };
       if (Object.keys(revised).length && once("revise:" + op.id))
         result.push({ op: "revise", id: op.id, ...revised });
+    } else if (!op.mark && op.when) {
+      // 使った品には、使った後の状態を1件だけ足す。条件のない記述は、これまでの対象にだけ残す。
+      if (!scope.aids?.includes(op.target) || !once("used:" + op.target))
+        continue;
+      const state = { ...op };
+      delete state.about;
+      delete state.while;
+      result.push(state);
     } else if (op.mark === "location") {
       const { subjects, places } = scope.locate ?? {};
       if (!places || !subjects?.includes(op.target)) continue;

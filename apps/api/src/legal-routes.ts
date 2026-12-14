@@ -10,7 +10,7 @@ import {
   legalEdition,
   legalVersion,
   privacy,
-  publishedDisclosure,
+  serviceStartText,
   recordLegalConsent,
   spResetTimes,
   terms,
@@ -36,7 +36,7 @@ function articles(text: string, heading = "h3") {
       const body = paragraphs
         .map((p) => {
           if (p === "問い合わせ先 " + legalContact && legalContactUrl)
-            return `<p>問い合わせ先 <a href="${escape(legalContactUrl)}">${escape(legalContact)}</a></p>`;
+            return `<p${text === privacy ? ' id="contact"' : ""}>問い合わせ先 <a href="${escape(legalContactUrl)}">${escape(legalContact)}</a></p>`;
           return `<p>${escape(p)}</p>`;
         })
         .join("");
@@ -77,11 +77,13 @@ export function legalRoutes(
     "/auth/commerce",
     { schema: { hide: true } },
     async (_request, reply) => {
-      const disclosure =
-        operations && (await publishedDisclosure(operations.pool));
-      if (!disclosure)
+      const setting = await operations?.billing.setting();
+      if (!operations || !setting?.disclosed || !setting.configuration)
         return authPage(reply.code(404), "ページが見つかりません", "");
-      const resets = await spResetTimes(operations.pool);
+      const { configuration: disclosure, world_ids, open } = setting;
+      const resets = world_ids.length
+        ? await spResetTimes(operations.pool, world_ids)
+        : [];
       const email = `<a href="mailto:${escape(disclosure.email)}">${escape(disclosure.email)}</a>`;
       const onRequest = `ご請求があれば遅滞なくメールで開示します。請求先 ${email}`;
       const special: Record<string, string | undefined> = {
@@ -94,13 +96,15 @@ export function legalRoutes(
               `月額${plan.monthlyPriceYen.toLocaleString("ja-JP")}円（税込）: 1日${plan.paidDailySp} SP`,
           ),
           "1か月ごとのお支払いで、解約するまで自動で更新します。",
-          ...(resets.length
-            ? [
-                `SPは、無料参加・有料会員とも毎日${resets.join("・")}（日本時間${resets.length > 1 ? "、世界ごとの設定" : ""}）に更新します。`,
-              ]
-            : []),
+          ...resets.map(
+            ({ title, time }) =>
+              `${escape(title)}のSPは毎日${time}（日本時間）に更新します。`,
+          ),
         ].join("\n"),
-        freeDailySp: `${disclosure.freeDailySp} SP`,
+        serviceStart: escape(serviceStartText(disclosure.serviceStart)),
+        freeDailySp: world_ids.length
+          ? `${disclosure.freeDailySp} SP`
+          : `受付開始後の予定は${disclosure.freeDailySp} SPです。現在は各世界の設定が適用されます。`,
       };
       const rows = Object.entries(CommerceDisclosure.shape).map(
         ([key, field]) => {
@@ -114,7 +118,10 @@ export function legalRoutes(
       return authPage(
         reply,
         "特定商取引法に基づく表記",
-        `<dl class="commerce">${rows.join("")}</dl>`,
+        (open
+          ? ""
+          : "<p>現在、有料プランの新しい申込みは受け付けていません。</p>") +
+          `<dl class="commerce">${rows.join("")}</dl>`,
       );
     },
   );

@@ -9,11 +9,14 @@ export const escapeHtml = (text: unknown) =>
       ]!,
   );
 
-export function supportLink() {
+export function supportUrl() {
   const url = process.env.SUPPORT_URL?.trim();
-  return url && /^https?:\/\//i.test(url)
-    ? `<p><a href="${escapeHtml(url)}">お問い合わせ</a></p>`
-    : "";
+  return url && /^https?:\/\//i.test(url) ? url : undefined;
+}
+
+export function supportLink() {
+  const url = supportUrl();
+  return url ? `<p><a href="${escapeHtml(url)}">お問い合わせ</a></p>` : "";
 }
 
 export function authPage(

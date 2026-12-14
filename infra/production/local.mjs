@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Billing } from "@gestaloka/server/billing";
 import { BackupEngine, deploymentLock } from "./engine.mjs";
+import { reviewStory } from "./story-review.mjs";
 const input = JSON.parse(process.argv[2]),
   engine = new BackupEngine();
 await engine.initialize();
@@ -23,14 +24,19 @@ try {
       input.after ?? null,
     ]);
   } else if (
-    ["withdrawal-review", "withdrawal-confirm", "billing-reconcile"].includes(
-      input.action,
-    )
+    [
+      "story-review",
+      "withdrawal-review",
+      "withdrawal-confirm",
+      "billing-reconcile",
+    ].includes(input.action)
   ) {
     const lock = await deploymentLock("/deploy.lock", 10);
     if (!lock) throw Error("DEPLOYMENT_BUSY");
     try {
-      if (input.action === "billing-reconcile") {
+      if (input.action === "story-review") {
+        result = await reviewStory(engine, input);
+      } else if (input.action === "billing-reconcile") {
         if (await engine.load("withdrawal-restore-pending.json", null))
           throw Error("WITHDRAWAL_RESTORE_PENDING");
         const { rows } = await engine.pool.query(
