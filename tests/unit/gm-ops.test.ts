@@ -7,6 +7,8 @@ import {
   consumed,
   scopeOps,
   stateOps,
+  usableRecords,
+  usedStates,
 } from "../../packages/server/src/runtime/gm-ops.js";
 
 const ids = () => Array.from({ length: 6 }, () => randomUUID());
@@ -285,4 +287,49 @@ test("手持ちの品への呼称つきの改訂は、使って残る品の呼�
     { id: flask, label: "水の入った革袋", leaves: "空の革袋" },
     { id: bottles, label: "水の入った瓶", count: 1, leaves: "空の瓶" },
   ]);
+});
+
+test("使って変わる記録は、当事者とその持ち物に属する資料から決める", () => {
+  const [actor, target, bystander, charm, cloak, ward] = ids() as string[];
+  const [light, dust] = ids() as string[];
+  const materials = [
+    {
+      node: { id: actor },
+      states: [{ relationId: ward }, {}],
+      belongings: { items: [{ id: cloak, label: "外套" }] },
+    },
+    {
+      node: { id: target },
+      states: [],
+      belongings: { items: [{ id: charm }] },
+    },
+    // 資料に入った品に今付いている状態。
+    { node: { id: charm }, states: [{ relationId: light }] },
+    {
+      node: { id: bystander },
+      states: [{ relationId: dust }],
+      belongings: { items: [{ id: randomUUID() }] },
+    },
+    { experiencedBy: actor },
+  ];
+  expect(usableRecords(materials, [actor!, target!]).sort()).toEqual(
+    [cloak, charm, ward, light].sort(),
+  );
+  expect(usableRecords(materials, [])).toEqual([]);
+});
+
+test("使った品には使った後の状態を1件だけ足し、当事者の外の品への操作は捨てる", () => {
+  const [charm, cloak, other, person] = ids() as string[];
+  const ops: GmOp[] = [
+    { op: "describe", target: charm!, text: "光は消えている", when: "used" },
+    { op: "describe", target: charm!, text: "二つ目", when: "used" },
+    { op: "describe", target: cloak!, text: "裂けている", about: [other!] },
+    { op: "describe", target: other!, text: "外の品", when: "used" },
+    { op: "describe", target: person!, text: "座っている" },
+  ];
+  const scoped = scopeOps(ops, { aids: [charm!, cloak!], subjects: [person!] });
+  // 条件のない記述は、状態を付けてよい対象にだけ残す。
+  expect(scoped).toEqual([ops[0], ops[4]]);
+  // 行為が外れても残すのは、使うと変わるものだけ。
+  expect(usedStates(scoped)).toEqual([ops[0]]);
 });

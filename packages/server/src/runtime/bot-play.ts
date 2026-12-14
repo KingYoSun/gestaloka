@@ -353,6 +353,8 @@ import {
   GmOp,
   StateText,
   aidPrompt,
+  usableRecords,
+  usedStates,
   usedAids,
   consumeOp,
   consumed,
@@ -2740,6 +2742,8 @@ function selfStateClaim(actor: string, changes: Change) {
   )
     return node.text;
 }
+// 資料に入った品1つにつき、添える状態の上限。
+const itemStateLimit = 5;
 function stateRelations(
   facts: { node: { id: string }; states: { relationId?: string }[] }[],
   subjects: readonly string[],
@@ -10724,12 +10728,8 @@ export class BotPlay {
         };
       }),
     );
-    const aids = stateRelations(
-      materials
-        .filter((f) => f.node)
-        .map((f) => ({ node: f.node!, states: f.states })),
-      [action.actor],
-    );
+    // 隠密と捜索の判定は確定する変更を持たないので、状態の終了だけを受け取る。
+    const aids = usableRecords(materials, [action.actor]);
     const [evidence] = await this.#selectJudgment(
       request,
       context,
@@ -10767,7 +10767,7 @@ export class BotPlay {
       for (const [key, value] of Object.entries(settings)) {
         const ops = scopeOps(value.ops, {
           aids: key === "action" || key.startsWith("seek:") ? aids : [],
-        });
+        }).filter((op) => op.op === "end");
         if (ops.length) value.ops = ops;
         else delete value.ops;
       }
@@ -15163,9 +15163,10 @@ ${input.text}`
           return {
             aids: ending
               ? supportingStates.map((s) => s.relationId)
-              : stateRelations(selectedNodes, [
+              : usableRecords(selectedNodes, [
                   observe?.observerId ?? actor,
                   ...(pointed?.held ?? []),
+                  ...(stateTargets ?? []),
                 ]),
             items: directConsumable,
             states:
@@ -17190,9 +17191,79 @@ ${input.text}`
           screenExperiences: decideMaterials && !!model.decision,
         }),
     )) as (T[] | undefined)[];
-    return frame.supplementOnly
-      ? selected.map((rows) => [...materials, ...(rows ?? [])])
-      : selected;
+    return Promise.all(
+      selected.map(
+        (rows, i) =>
+          (frame.supplementOnly || rows) &&
+          this.#withItemStates(
+            context.worldId,
+            frame.supplementOnly ? [...materials, ...(rows ?? [])] : rows!,
+            requests[i]!.subjects,
+          ),
+      ),
+    );
+  }
+  // 資料に入った当事者の品に、今付いている状態を添える。使った後に足した状態を、
+  // 品の説明と並べて次の判定へ渡す（ADR-203）。確定の前提にはしない。
+  async #withItemStates<T>(
+    worldId: string,
+    rows: T[],
+    subjects: readonly string[],
+  ): Promise<T[]> {
+    const facts = rows as {
+      node?: { id: string };
+      belongings?: { items?: { id: string; label: string }[] };
+    }[];
+    const known = new Set(facts.flatMap((f) => (f.node ? [f.node.id] : [])));
+    const items = new Map(
+      facts.flatMap((f) =>
+        f.node && subjects.includes(f.node.id)
+          ? (f.belongings?.items ?? [])
+              .filter(({ id }) => !known.has(id))
+              .map(({ id, label }) => [id, label] as const)
+          : [],
+      ),
+    );
+    if (!items.size) return rows;
+    const context = this.store.context(worldId),
+      at = this.now().getTime();
+    const edges = await context.outgoingRelations(
+      [...items.keys()],
+      "status",
+      at,
+      at,
+      true,
+    );
+    const nodes = await context.nodes(
+      [...edges.values()].flat().map((edge) => edge.target),
+      true,
+    );
+    const added = [...items].flatMap(([id, text]) => {
+      const states = (edges.get(id) ?? [])
+        .flatMap((relation) => {
+          const node = nodes.get(relation.target);
+          return node && editableStatus(relation, node)
+            ? [
+                {
+                  node: { id: node.id, kind: node.kind, text: node.text },
+                  since: relation.period.from,
+                  ...(relation.period.until === undefined
+                    ? {}
+                    : { until: relation.period.until }),
+                  ...(relation.release ? { release: relation.release } : {}),
+                  relationId: relation.id,
+                  about: [],
+                },
+              ]
+            : [];
+        })
+        .sort((a, b) => a.since - b.since)
+        .slice(-itemStateLimit);
+      return states.length
+        ? [{ node: { id, kind: "existence", text }, states, omittedStates: 0 }]
+        : [];
+    });
+    return added.length ? [...rows, ...(added as T[])] : rows;
   }
   async #validate(
     context: WorldContext,
@@ -21228,6 +21299,10 @@ ${input.text}`
     setting?: SavedDice,
     success = false,
   ) {
+    // 行為が外れても、使った品にはその後の状態を残す（ADR-203）。成功時は操作の確定が残す。
+    if (!success)
+      for (const op of usedStates(setting?.ops))
+        addState(changes, `used:${op.target}:${at}`, op.target, at, op);
     const ids = usedAids(setting?.ops, success);
     if (!ids.length) return;
     // 使い切る状態は判定の範囲で絞ってあるので、手持ちの品や受ける側に付いた状態も終える（ADR-202）。
@@ -21879,12 +21954,10 @@ ${input.text}`
       states: stateEnds,
       // 行為を受ける側が使った補助も、行為者と同じ規則で使い切る（ADR-202）。
       aids: [
-        ...(typeof actor === "string" && Array.isArray(materials)
-          ? stateRelations(
-              materials.filter((f) => f?.node && Array.isArray(f.states)),
-              [actor],
-            )
-          : []),
+        ...usableRecords(Array.isArray(materials) ? materials : [], [
+          ...(typeof actor === "string" ? [actor] : []),
+          ...affected,
+        ]),
         ...stateEnds,
       ],
       items: consumable,
