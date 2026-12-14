@@ -171,7 +171,7 @@ test("普段の行為に引用を強制せず、手持ちと技能の本文は�
   ).toEqual({ settings: [roll, roll, roll, mismatch, mismatch, mismatch] });
 });
 
-test("未着の道具と未確認の結論を使う案だけを差し戻し、別の現物と今からの検証を認める", async () => {
+test("未着の道具を使う案だけを差し戻し、別の現物を使う案と、過去の観察で確かめられなかったことを今から試す案は主GMへ渡す", async () => {
   const role = "world-creation-dice",
     observation = "色が変わったが温度は測れなかった。";
   const pendingItems = [{ label: "検査器", dueAt: "2030-01-01T00:00:00Z" }];
@@ -189,7 +189,6 @@ test("未着の道具と未確認の結論を使う案だけを差し戻し、�
       proposals: [
         "注文中の検査器で測った",
         "手持ちの旧式で測る",
-        "色の変化で沸騰を実証済み",
         "色と温度の関係をこれから調べる",
       ].map((text) => ({ text })),
     }),
@@ -205,31 +204,23 @@ test("未着の道具と未確認の結論を使う案だけを差し戻し、�
         },
       });
       expect(questions).toHaveProperty("pendingUse0");
-      expect(questions).toHaveProperty("overclaim2");
-      return {
-        pendingUse0: 0.92,
-        pendingUse1: 0.1,
-        overclaim2: 0.95,
-        overclaim3: 0.05,
-      };
+      expect(Object.keys(questions).join()).not.toContain("overclaim");
+      return { pendingUse0: 0.92, pendingUse1: 0.1 };
     },
   );
   const roll = { successThrough: 12 },
     apply = { apply: true, ops: [] };
+  // 差し戻しを固定した案の理由に、以前の観察の未確認を無いことの根拠として挙げさせない。
+  expect(prepared[0]!.content).toContain("無いことの根拠に挙げない");
   expect(
     assembleDiceResult(
-      { settings: [apply, roll, roll, roll] },
+      { settings: [apply, roll, roll] },
       role,
       assembly,
       prepared,
     ),
   ).toEqual({
-    settings: [
-      { reject: expect.stringContaining("届いて") },
-      roll,
-      { reject: expect.stringContaining("結果") },
-      roll,
-    ],
+    settings: [{ reject: expect.stringContaining("届いて") }, roll, roll],
   });
 });
 
