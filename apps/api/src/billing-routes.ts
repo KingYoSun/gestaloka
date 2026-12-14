@@ -82,8 +82,9 @@ export function billingRoutes(
               : "<p>お支払いを確認できていません。契約の画面で、カードとお支払いの状況を確認してください。</p>") +
           form("portal", "1", "Stripeで契約の確認・プランの変更・解約")
         : "");
-    const showPlans = open && configuration && !contracted;
-    const usage = showPlans
+    const plans =
+      open && configuration && !contracted ? billing.plans(configuration) : [];
+    const usage = plans.length
       ? await Promise.all(
           worlds.map(async ({ id, title }) => ({
             title,
@@ -100,31 +101,31 @@ export function billingRoutes(
         })
         .join("") +
       "<p>SPは予約されません。申込中に外部BotなどがSPを使ったり、日次更新を迎えたりすると、残量は変わります。</p>";
-    const plans = showPlans
-      ? `<p><a href="/auth/commerce">特定商取引法に基づく表記</a></p>` +
-        billing
-          .plans(configuration)
-          .map(
-            (plan) =>
-              `<h2>月額${plan.monthlyPriceYen.toLocaleString("ja-JP")}円（税込）</h2><dl class="commerce">${Object.entries(
-                {
-                  内容: `${configuration.serviceName}の有料プラン。1日${plan.paidDailySp} SPを利用できます。`,
-                  請求額: `申込み時に${plan.monthlyPriceYen.toLocaleString("ja-JP")}円（税込）。以後1か月ごとに同額`,
-                  契約の月次更新:
-                    "申込日の1か月後。解約するまで自動で更新します。",
-                  支払い時期: configuration.paymentTiming,
-                  利用開始: serviceStartText(configuration.serviceStart),
-                  解約: configuration.cancellation,
-                  返金: configuration.refunds,
-                },
-              )
-                .map(([k, v]) => `<dt>${k}</dt><dd>${html(v)}</dd>`)
-                .join(
-                  "",
-                )}</dl>${preview(plan.paidDailySp)}${form("plan", plan.key, "このプランを申し込む（カードの入力へ進む）")}`,
-          )
-          .join("")
-      : "<p>有料プランの新しい申込みは受け付けていません。</p>";
+    const offers =
+      plans.length && configuration
+        ? `<p><a href="/auth/commerce">特定商取引法に基づく表記</a></p>` +
+          plans
+            .map(
+              (plan) =>
+                `<h2>月額${plan.monthlyPriceYen.toLocaleString("ja-JP")}円（税込）</h2><dl class="commerce">${Object.entries(
+                  {
+                    内容: `${configuration.serviceName}の有料プラン。1日${plan.paidDailySp} SPを利用できます。`,
+                    請求額: `申込み時に${plan.monthlyPriceYen.toLocaleString("ja-JP")}円（税込）。以後1か月ごとに同額`,
+                    契約の月次更新:
+                      "申込日の1か月後。解約するまで自動で更新します。",
+                    支払い時期: configuration.paymentTiming,
+                    利用開始: serviceStartText(configuration.serviceStart),
+                    解約: configuration.cancellation,
+                    返金: configuration.refunds,
+                  },
+                )
+                  .map(([k, v]) => `<dt>${k}</dt><dd>${html(v)}</dd>`)
+                  .join(
+                    "",
+                  )}</dl>${preview(plan.paidDailySp)}${form("plan", plan.key, "このプランを申し込む（カードの入力へ進む）")}`,
+            )
+            .join("")
+        : "<p>有料プランの新しい申込みは受け付けていません。</p>";
     return authPage(
       reply,
       "利用プラン",
@@ -132,7 +133,7 @@ export function billingRoutes(
         ? `<p>対象の世界: ${worlds.map((w) => html(w.title)).join("、")}</p>`
         : "") +
         status +
-        (contracted ? "" : plans) +
+        (contracted ? "" : offers) +
         "<p>申込みや変更の結果は、決済の確認後にこの画面へ反映します。</p>" +
         support(disclosed ? configuration?.email : undefined),
       stripeForms,
