@@ -15337,14 +15337,14 @@ ${input.text}`
                 }),
               };
             }
-            // 状態を付ける対象を示した判定で、その外に返した状態は、捨てずにGMに直させる（ADR-202）。
+            // 申請者の状態案のIDをtargetにした状態は、捨てずにGMに直させる（ADR-202）。
             if (
               scope.subjects &&
               value.ops?.some(
                 (op) =>
                   op.op === "describe" &&
                   !op.mark &&
-                  !scope.subjects!.includes(op.target),
+                  fresh[i]!.changes.nodes.some((n) => n.id === op.target),
               )
             )
               throw new SyntaxError(

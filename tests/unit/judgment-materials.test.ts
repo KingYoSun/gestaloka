@@ -1585,7 +1585,8 @@ test("申請がIDで指した記録の状態は、Jevの低評価でも対象ご
     directLimit: 0,
     budget: bytes(materials),
   });
-  const rows = packet as typeof materials;
+  type Row = { node: { id: string }; states: { node: { id: string } }[] };
+  const rows = packet as Row[];
   expect(
     rows.find((row) => row.node.id === "tome")!.states.map((s) => s.node.id),
   ).toEqual(["seal0", "seal1", "seal2", "seal3", "seal4"]);
@@ -1628,7 +1629,9 @@ test("名指しされて必須になった技能の名前を本文に含む主�
     directLimit: 0,
     budget: bytes(materials),
   });
-  expect((packet as typeof materials)[0]!.states.map((s) => s.node.id)).toEqual(
-    ["carved"],
-  );
+  expect(
+    (packet as { states: { node: { id: string } }[] }[])[0]!.states.map(
+      (s) => s.node.id,
+    ),
+  ).toEqual(["carved"]);
 });
