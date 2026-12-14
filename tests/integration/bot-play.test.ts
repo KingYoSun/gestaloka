@@ -51405,6 +51405,52 @@ test("申請文の短縮IDは、申請に添えた対応で品の状態とメモ
   expect(result.outcome).not.toHaveProperty("unreachedReferences");
 });
 
+test("CLIの say で呼び寄せる本文に短縮IDを書くと、その品の状態がGMへ渡る", async () => {
+  const { f, actor, item, seal } = await pointedFixture(1);
+  const app = await createApp(
+      access,
+      auth.identity,
+      undefined,
+      auth.operations,
+    ),
+    cli = await playerCli(app);
+  const run = (...args: string[]) =>
+    cli.run(join(cli.directory, "say-references.json"), ...args);
+  try {
+    const { userCode } = await run(
+      "connect",
+      "--server",
+      cli.base,
+      "--world",
+      f.world,
+    );
+    await cli.approve(f.people[0]!.cookie, userCode, `actor:${actor}`);
+    const short =
+      "@" + createHash("sha256").update(item).digest("hex").slice(0, 8);
+    expect(JSON.stringify(await run("search", "--kind", "self"))).toContain(
+      short,
+    );
+    f.calls.mockImplementationOnce(async (id, _role, messages) => {
+      const input = JSON.parse(String(messages[1]!.content));
+      expect(input.pointedItems).toEqual([item]);
+      expect(JSON.stringify(input.nodes)).toContain(seal);
+      return answer(id, sure);
+    });
+    const { result } = await run(
+      "say",
+      "--text",
+      `${short} の灯の印を目印に、鳥を呼ぶ`,
+      "--npc",
+      "鳥",
+    );
+    expect(result.instantNpcs).toEqual(["鳥"]);
+    expect(result.outcome).not.toHaveProperty("unreachedReferences");
+  } finally {
+    await cli.close();
+    await app.close();
+  }
+});
+
 test("物品への状態の申請は申請者の本文を残し、GMの期限・解除条件と必要な直しだけを加える", async () => {
   const { f, item, seal } = await pointedFixture(1);
   const node = (id: string) => f.store.context(f.graph).node(id);
