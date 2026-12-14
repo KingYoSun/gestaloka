@@ -46,7 +46,12 @@ const stripe: typeof fetch = async (input, options) => {
   }
   if (path === "POST customers")
     return Response.json({ id: `cus_${form.get("metadata[userId]")}` });
-  if (path === "GET subscriptions") return list(contract ? [contract] : []);
+  if (path === "GET subscriptions")
+    return list(
+      contract && contract.customer === url.searchParams.get("customer")
+        ? [contract]
+        : [],
+    );
   if (path === "GET checkout/sessions") return list([{ id: "cs_open" }]);
   if (path === "POST checkout/sessions")
     return Response.json({ url: "https://checkout.stripe.com/c/test" });
@@ -106,7 +111,10 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
       })
     ).id;
   const [billed, free] = [await create(), await create()];
-  await db.query("UPDATE world_construction SET daily_sp_limit=50");
+  await db.query(
+    "UPDATE world_construction SET daily_sp_limit=CASE WHEN id=$1 THEN 50 ELSE 70 END",
+    [billed],
+  );
   const join = async (user: string, world: string) => {
     const actor = randomUUID();
     await db.query(
@@ -147,10 +155,10 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
     });
   const page = (cookie = player.cookie) =>
     app.inject({ url: "/auth/plan", headers: { cookie } });
+  const token = async (who: typeof player) =>
+    (await page(who.cookie)).body.match(/name="csrf" value="([^"]+)"/)?.[1] ??
+    "";
   const submit = async (form: Record<string, string>, who = player) => {
-    const csrf = (await page(who.cookie)).body.match(
-      /name="csrf" value="([^"]+)"/,
-    )?.[1];
     return app.inject({
       method: "POST",
       url: "/auth/plan",
@@ -158,7 +166,10 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
         cookie: who.cookie,
         "content-type": "application/x-www-form-urlencoded",
       },
-      payload: new URLSearchParams({ csrf: csrf ?? "", ...form }).toString(),
+      payload: new URLSearchParams({
+        csrf: await token(who),
+        ...form,
+      }).toString(),
     });
   };
 
@@ -181,22 +192,20 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
     "Stripeの鍵（STRIPE_SECRET_KEYとSTRIPE_WEBHOOK_SECRET）",
   );
   await publish(true);
+  const { resetsAt } = await sp(billed, actor);
+  await db.query(
+    "INSERT INTO bot_request(id,actor_id,world_id,hash,sp_user,sp_reset,sp_amount) VALUES($1,$2,$3,'spent',$4,$5,4)",
+    [randomUUID(), actor, billed, player.id, resetsAt],
+  );
+  expect((await sp(billed, actor)).remaining).toBe(46);
   await put(true, [billed]);
-  expect((await sp(billed, actor)).limit).toBe(5);
+  expect(await sp(billed, actor)).toMatchObject({ limit: 5, remaining: 1 });
   expect((await sp(billed, npc)).limit).toBe(50);
-  expect((await sp(free, elsewhere)).limit).toBe(50);
+  expect((await sp(free, elsewhere)).limit).toBe(70);
 
   // 申込みの前に条件を示し、参加している人だけがStripeへ進める。
   const shown = (await page()).body;
-  for (const text of [
-    "無料参加（1日5 SP）",
-    "月額3,000円（税込）",
-    "1日60 SPを利用できます",
-    "申込日の1か月後",
-    disclosure.cancellation,
-    disclosure.refunds,
-  ])
-    expect(shown).toContain(text);
+  expect(shown).toContain("無料参加（1日5 SP）");
   const plan = { plan: "gestaloka_700yen_20sp" };
   expect((await submit(plan, outsider)).statusCode).toBe(403);
   expect((await submit({ ...plan, csrf: "x" })).statusCode).toBe(403);
@@ -208,14 +217,43 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect(unread.statusCode).toBe(403);
   expect(unread.body).toContain('href="/auth/legal"');
   await recordLegalConsent(db, player.id);
-  const applied = await submit(plan);
-  expect(applied.statusCode).toBe(303);
-  expect(applied.headers.location).toContain("checkout.stripe.com");
-  const checkout = sent.findLast(
-    (s) => s.path === "POST checkout/sessions",
-  )!.form;
-  expect(checkout.get("customer")).toBe(`cus_${player.id}`);
-  expect(checkout.get("line_items[0][price]")).toBe("price_0");
+  for (const { monthlyPriceYen, paidDailySp } of disclosure.plans) {
+    const key = `gestaloka_${monthlyPriceYen}yen_${paidDailySp}sp`,
+      amount = `${monthlyPriceYen.toLocaleString("ja-JP")}円（税込）`,
+      section = shown.split(`<h2>月額${amount}</h2>`)[1]!.split("</form>")[0];
+    for (const text of [
+      `1日${paidDailySp} SPを利用できます`,
+      `申込み時に${amount}。以後1か月ごとに同額`,
+      "申込日の1か月後。解約するまで自動で更新",
+      disclosure.paymentTiming,
+      disclosure.serviceStart,
+      disclosure.cancellation,
+      disclosure.refunds,
+      key,
+    ])
+      expect(section).toContain(text);
+    const applied = await submit({ plan: key });
+    expect(applied.statusCode).toBe(303);
+    expect(applied.headers.location).toContain("checkout.stripe.com");
+    const checkout = sent.findLast(
+      (s) => s.path === "POST checkout/sessions",
+    )!.form;
+    expect(checkout.get("customer")).toBe(`cus_${player.id}`);
+    const message = checkout.get("custom_text[submit][message]");
+    for (const term of [
+      "1か月ごとに自動で更新",
+      disclosure.cancellation,
+      disclosure.refunds,
+    ])
+      expect(message).toContain(term);
+    expect(
+      prices.find((p) => p.id === checkout.get("line_items[0][price]")),
+    ).toMatchObject({
+      lookup_key: key,
+      unit_amount: monthlyPriceYen,
+      metadata: { dailySp: String(paidDailySp) },
+    });
+  }
   expect(sent.some((s) => s.path.endsWith("cs_open/expire"))).toBe(true);
   expect((await sp(billed, actor)).limit).toBe(5);
 
@@ -242,6 +280,7 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   };
   const subscribe = (dailySp: number, paid: boolean, hours = 1, more = {}) => {
     contract = {
+      customer: `cus_${player.id}`,
       status: paid ? "active" : "past_due",
       cancel_at: null,
       ended_at: null,
@@ -260,11 +299,6 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
       ...more,
     };
   };
-  const { resetsAt } = await sp(billed, actor);
-  await db.query(
-    "INSERT INTO bot_request(id,actor_id,world_id,hash,sp_user,sp_reset,sp_amount) VALUES($1,$2,$3,'spent',$4,$5,4)",
-    [randomUUID(), actor, billed, player.id, resetsAt],
-  );
   subscribe(20, false);
   expect(await notify("checkout.session.completed")).toBe(204);
   expect((await sp(billed, actor)).limit).toBe(5);
@@ -346,7 +380,7 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   extra = [];
   for (let i = 0; i < 2; i++) expect(await notify("invoice.paid")).toBe(204);
   expect(await sp(billed, actor)).toMatchObject({ limit: 20, remaining: 16 });
-  expect((await sp(free, elsewhere)).limit).toBe(50);
+  expect((await sp(free, elsewhere)).limit).toBe(70);
   expect((await submit(plan)).statusCode).toBe(409);
 
   // 変更の差額や更新が未払いの間は、前に支払った条件と期限だけが残る。
@@ -362,6 +396,14 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   expect(
     (await auth.operations.billing.member(player.id))!.paid_until!.getTime(),
   ).toBeGreaterThan(end.getTime());
+  for (const { paidDailySp: limit } of disclosure.plans) {
+    subscribe(limit, true, 720);
+    expect(await notify("invoice.paid")).toBe(204);
+    expect(await sp(billed, actor)).toMatchObject({
+      limit,
+      remaining: limit - 4,
+    });
+  }
   subscribe(60, true, 720);
   await reconcile();
   expect(await sp(billed, actor)).toMatchObject({ limit: 60, remaining: 56 });
@@ -383,8 +425,15 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   await publish(false);
   expect((await submit(plan)).statusCode).toBe(409);
   await publish(true);
+  const newcomer = await join(outsider.id, billed);
+  expect((await submit(plan, outsider)).statusCode).toBe(303);
+  const csrf = await token(outsider);
+  const beforeStop = sent.length;
   await put(false, [billed]);
-  expect((await submit(plan)).statusCode).toBe(409);
+  expect((await submit({ ...plan, csrf }, outsider)).statusCode).toBe(409);
+  expect(sent).toHaveLength(beforeStop);
+  expect((await sp(billed, newcomer)).limit).toBe(5);
+  expect(await sp(billed, actor)).toMatchObject({ limit: 60, remaining: 56 });
   expect((await read()).contracts).toBe(1);
   expect((await page()).body).toContain("1日60 SP");
   const ban = (banned: boolean) =>
@@ -402,6 +451,12 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
   const portal = sent.find(
     (s) => s.path === "POST billing_portal/configurations",
   )!.form;
+  expect(portal.get("features[subscription_cancel][mode]")).toBe(
+    "at_period_end",
+  );
+  expect(portal.get("features[subscription_update][proration_behavior]")).toBe(
+    "always_invoice",
+  );
   expect(
     portal.get(
       "features[subscription_update][schedule_at_period_end][conditions][0][type]",

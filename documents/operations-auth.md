@@ -299,7 +299,7 @@ MCPや `POST /api/operations` では `commerceDisclosure.read`・`commerceDisclo
 2. StripeのWebhookの送信先に `<ORY_KRATOS_PUBLIC_URL>/api/stripe/webhook` を登録し、`checkout.session.completed`、`invoice.created`、`invoice.paid`、`invoice.payment_failed`、`customer.subscription.updated`、`customer.subscription.deleted` を選ぶ。
 3. 配備先の `deployment.env` に `STRIPE_SECRET_KEY` と、送信先の署名シークレット `STRIPE_WEBHOOK_SECRET` を設定し、APIを作り直す。鍵はリポジトリ・管理画面・チャットに書かない。
 4. 特商法表記を公開する。プランの料金とSPは表記の値を使い、商品・価格と契約管理画面の設定はサーバーがStripeに作る。
-5. 「特商法表記・販売条件」の「有料プランの受付と対象の世界を変更」で、対象の世界のIDを入れ、受付をONにする。足りない設定があれば、その名前を示して拒否する。
+5. [予告・開始・停止の手順](monthly-plan-launch.md)に従い、受付開始時に「特商法表記・販売条件」の「有料プランの受付と対象の世界を変更」で、対象の世界のIDと受付ONを一度に保存する。足りない設定があれば、その名前を示して拒否する。
 
 **対象にした世界では、保存と同時に、契約のない参加者の1日あたりSPが表記の無料枠になる。** 先に参加者へ知らせる。担当NPCと対象外の世界は、世界の `dailySpLimit` のまま動く。
 
