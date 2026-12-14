@@ -206,7 +206,6 @@ export async function renderDeployment(directory) {
     HTTP_PORT: env.CADDY_HTTP_PORT ?? String(config.httpPort),
     HTTPS_PORT: env.CADDY_HTTPS_PORT ?? String(config.httpsPort),
     ISOLATED_NETWORK: String(config.mode === "testing"),
-    CONFIG_ENV_FILE: join(root, "deployment.env").replaceAll("\\", "/"),
     ORY_APP_URL: `https://play.${config.domain}${port}`,
     ORY_ADMIN_APP_URL: `https://admin.${config.domain}${port}`,
     ORY_AUTH_URL: `${api}/auth`,
