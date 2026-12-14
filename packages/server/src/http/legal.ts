@@ -95,13 +95,20 @@ export async function publishedDisclosure(db: Database) {
     ).rows[0]?.configuration ?? null
   );
 }
-/** 公開中の世界で、その日のSPに切り替わる日本時間の時刻。 */
-export async function spResetTimes(db: Database) {
+export function serviceStartText(start: string) {
+  const rule =
+    "加入当日は、世界ごとにプランの上限から当日すでに使ったSPを差し引きます。使い残したSPは翌日に繰り越せません。";
+  return start.includes(rule) ? start : start + " " + rule;
+}
+
+/** 課金対象の公開世界と、各世界のSP更新時刻（日本時間）。 */
+export async function spResetTimes(db: Database, worlds: string[]) {
   return (
-    await db.query<{ time: string }>(
-      "SELECT DISTINCT left(daily_sp_reset::text,5) AS time FROM world_construction WHERE published ORDER BY time",
+    await db.query<{ title: string; time: string }>(
+      "SELECT public_title AS title, left(daily_sp_reset::text,5) AS time FROM world_construction WHERE published AND id=ANY($1::uuid[]) ORDER BY public_title",
+      [worlds],
     )
-  ).rows.map((row) => row.time);
+  ).rows;
 }
 export async function hasLegalConsent(db: Database, userId: string) {
   return (
