@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { Billing } from "@gestaloka/server/billing";
 import { BackupEngine, deploymentLock } from "./engine.mjs";
 const input = JSON.parse(process.argv[2]),
   engine = new BackupEngine();
@@ -22,15 +23,26 @@ try {
       input.after ?? null,
     ]);
   } else if (
-    ["withdrawal-review", "withdrawal-confirm"].includes(input.action)
+    ["withdrawal-review", "withdrawal-confirm", "billing-reconcile"].includes(
+      input.action,
+    )
   ) {
     const lock = await deploymentLock("/deploy.lock", 10);
     if (!lock) throw Error("DEPLOYMENT_BUSY");
     try {
-      result =
-        input.action === "withdrawal-review"
-          ? await engine.withdrawals.review(input)
-          : await engine.withdrawals.accept(input);
+      if (input.action === "billing-reconcile") {
+        if (await engine.load("withdrawal-restore-pending.json", null))
+          throw Error("WITHDRAWAL_RESTORE_PENDING");
+        const { rows } = await engine.pool.query(
+          "SELECT configuration FROM runtime_control WHERE singleton",
+        );
+        if (!rows[0]?.configuration.paused) throw Error("MAINTENANCE_REQUIRED");
+        result = await new Billing(engine.pool, fetch, engine.env).reconcile();
+      } else
+        result =
+          input.action === "withdrawal-review"
+            ? await engine.withdrawals.review(input)
+            : await engine.withdrawals.accept(input);
     } finally {
       await lock.close();
     }

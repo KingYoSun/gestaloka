@@ -2650,7 +2650,7 @@ const itemUsePrompt =
   "呼称と説明から中身が入っていると読めない入れ物と、中身がもう残っていない入れ物は、satisfiesを空配列にしてbuffを省き、leavesに今の呼称をそのまま返す。" +
   "itemのplaceがtrueなら、textの行為で、その場所に備わるものをその場で身に取り込んだときの効果を決める。備わらないものを取り込む行為なら、satisfiesを空配列にしてbuffを省く。場所に備わるものとは、" +
   placeSupply;
-// 身に付けた品が手持ち枠に足す枠数（ADR-199）。
+// 身に付けた品が手持ち枠に足す枠数（ADR-200）。
 const itemCarryFields =
   "1枠は、物品1つか、同じ小物をまとめた1束ぶん。枠を増やすのは、物を入れて運ぶための品だけ。呼称と説明から読み取れる大きさと用途に見合う数にする。" +
   "背負って運ぶ大きな入れ物はmaxに近い数、肩や腰に下げる中くらいの入れ物はmaxの半分ほど、小物だけが入る小さな入れ物はmaxの1〜2割にする。maxを超えない。" +
@@ -2987,6 +2987,11 @@ export class BotPlay {
       id uuid PRIMARY KEY,world_id uuid NOT NULL,actor_id uuid NOT NULL,created_at timestamptz NOT NULL,
       text text NOT NULL,read boolean NOT NULL DEFAULT false);
       CREATE INDEX IF NOT EXISTS player_notice_actor ON player_notice(world_id,actor_id,created_at);
+      CREATE TABLE IF NOT EXISTS player_appointment (
+      id uuid PRIMARY KEY,world_id uuid NOT NULL REFERENCES world_construction(id) ON DELETE CASCADE,
+      actor_id uuid NOT NULL,at timestamptz NOT NULL,text text NOT NULL,notified boolean NOT NULL DEFAULT false);
+      CREATE INDEX IF NOT EXISTS player_appointment_actor ON player_appointment(world_id,actor_id,at,id);
+      CREATE INDEX IF NOT EXISTS player_appointment_at ON player_appointment(at,id);
       ${receiptRecallSchema}`,
     );
     await this.applications.setup();
@@ -10329,6 +10334,7 @@ export class BotPlay {
     if (await RuntimeControl.isPaused(this.pool)) return;
     await this.blueprints.recover(world);
     await this.applications.expire(world);
+    await this.tools.remindAppointments(world);
     const now = this.now();
     const sessions = (
       await this.pool.query<Session>(
@@ -15383,7 +15389,7 @@ ${input.text}`
                             itemUseFields +
                             "道具や素材など、消費しても本人に作用しない物は返さない。"
                           : "") +
-                        // 身に付けたときに手持ち枠へ足す枠数（ADR-199）。
+                        // 身に付けたときに手持ち枠へ足す枠数（ADR-200）。
                         (inventory.enabled &&
                         selectedMaterial.some((p) => p.itemGeneration)
                           ? `itemGenerationがtrueの案で新しく作る物品が、人物が身に付けて物を入れて運ぶための品なら、opsに{op:'revise',id:物品ノードのID,carrySlots:1以上の整数}を加え、身に付けた人物が持ち運べる物の枠がいくつ増えるかを返す。maxは${inventory.limits.attachCarrySlots}。` +
@@ -15947,7 +15953,7 @@ ${input.text}`
       .join("\n");
     return { label: node.text, ...(description && { description }) };
   }
-  // 枠数が未定の物品を初めて身に付けるときに、GMが枠数を一度だけ決める（ADR-199）。
+  // 枠数が未定の物品を初めて身に付けるときに、GMが枠数を一度だけ決める（ADR-200）。
   async #itemCarry(
     context: WorldContext,
     actor: string,
@@ -22920,7 +22926,7 @@ ${input.text}`
       : undefined;
     if (action.attachedItemId && item?.kind !== "existence")
       reject("ATTACHMENT_REQUIRED", "本人が持つ着脱可能な物を指定してください");
-    // 身に付けられる数には上限がある。枠数が未定の品は、ここで一度だけ決めて品に残す（ADR-199）。
+    // 身に付けられる数には上限がある。枠数が未定の品は、ここで一度だけ決めて品に残す（ADR-200）。
     const inventory = item ? await context.inventorySettings() : undefined;
     const carried: Change["revisions"] = [];
     if (item?.kind === "existence" && inventory?.enabled) {

@@ -1244,7 +1244,7 @@ export async function readBelongings(
       : {
           capacity: {
             usedSlots,
-            // 身に付けた品の枠数を足す（ADR-199）。
+            // 身に付けた品の枠数を足す（ADR-200）。
             limitSlots: limits.carrySlots + carryBonus(attached, limits),
             attachedCount: attached.length,
             attachLimit: limits.attachSlots,

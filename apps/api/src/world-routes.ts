@@ -27,6 +27,9 @@ import {
   PlayerNotices,
   FriendCommand,
   FriendResult,
+  AppointmentCommand,
+  AppointmentResult,
+  Appointments,
   ViewersInput,
   ViewersResult,
   PlayerReportReceipt,
@@ -142,6 +145,7 @@ export async function worldRoutes(
         "/api/worlds/:id/notices",
         "/api/worlds/:id/viewers",
         "/api/worlds/:id/friends",
+        "/api/worlds/:id/appointments",
         "/api/worlds/:id/npc-promotions",
         "/api/worlds/:id/scene/records",
         "/api/worlds/:id/knowledge",
@@ -1084,6 +1088,40 @@ export async function worldRoutes(
     },
     async (request) =>
       service().friend(
+        await subject(request),
+        request.params.id,
+        request.body,
+        request.query.actorId,
+      ),
+  );
+  app.get(
+    "/api/worlds/:id/appointments",
+    {
+      schema: {
+        params: ResourceId,
+        querystring: ActorQuery,
+        response: { 200: Appointments, ...errors },
+      },
+    },
+    async (request) =>
+      service().appointments(
+        await subject(request),
+        request.params.id,
+        request.query.actorId,
+      ),
+  );
+  app.post(
+    "/api/worlds/:id/appointments",
+    {
+      schema: {
+        params: ResourceId,
+        querystring: ActorQuery,
+        body: AppointmentCommand,
+        response: { 200: AppointmentResult, ...errors },
+      },
+    },
+    async (request) =>
+      service().appointment(
         await subject(request),
         request.params.id,
         request.body,

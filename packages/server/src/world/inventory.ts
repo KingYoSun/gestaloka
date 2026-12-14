@@ -220,7 +220,7 @@ function snapshotTotals(
   return { total, bundles: [...bundles.values()], discounts };
 }
 
-// 本人が直接持って身に付けている品（ADR-199）。
+// 本人が直接持って身に付けている品（ADR-200）。
 export async function attachedItems(
   tx: ManagedTransaction,
   worldId: string,

@@ -3949,7 +3949,7 @@ export class WorldStore {
             // 消費して残った品へ呼称が改まったときだけ外し、次の消費で判定し直す（ADR-177）。
             if (original.use && node.text !== original.use.leaves)
               node.use = original.use;
-            // 身に付けたときの枠数も、実行側が一度だけ決める（ADR-199）。
+            // 身に付けたときの枠数も、実行側が一度だけ決める（ADR-200）。
             if (original.carrySlots !== undefined)
               node.carrySlots = original.carrySlots;
             if (
