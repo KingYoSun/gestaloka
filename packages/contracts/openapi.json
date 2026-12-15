@@ -10068,6 +10068,29 @@
                                       "type": "string",
                                       "minLength": 1
                                     },
+                                    "revisions": {
+                                      "description": "現在地の説明を変える場合の状態の関係IDと改訂後の全文",
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "id": {
+                                            "type": "string",
+                                            "format": "uuid",
+                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                          },
+                                          "text": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          }
+                                        },
+                                        "required": [
+                                          "id",
+                                          "text"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
                                     "method": {
                                       "description": "経験に残したい今回の工程。本文で試みる手段だけを短く書く",
                                       "type": "string",
@@ -10701,6 +10724,29 @@
                               "text": {
                                 "type": "string",
                                 "minLength": 1
+                              },
+                              "revisions": {
+                                "description": "現在地の説明を変える場合の状態の関係IDと改訂後の全文",
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string",
+                                      "format": "uuid",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                    },
+                                    "text": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "text"
+                                  ],
+                                  "additionalProperties": false
+                                }
                               },
                               "method": {
                                 "description": "経験に残したい今回の工程。本文で試みる手段だけを短く書く",
@@ -15671,6 +15717,29 @@
                                       "type": "string",
                                       "minLength": 1
                                     },
+                                    "revisions": {
+                                      "description": "現在地の説明を変える場合の状態の関係IDと改訂後の全文",
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "id": {
+                                            "type": "string",
+                                            "format": "uuid",
+                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                          },
+                                          "text": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          }
+                                        },
+                                        "required": [
+                                          "id",
+                                          "text"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
                                     "method": {
                                       "description": "経験に残したい今回の工程。本文で試みる手段だけを短く書く",
                                       "type": "string",
@@ -16304,6 +16373,29 @@
                               "text": {
                                 "type": "string",
                                 "minLength": 1
+                              },
+                              "revisions": {
+                                "description": "現在地の説明を変える場合の状態の関係IDと改訂後の全文",
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string",
+                                      "format": "uuid",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                    },
+                                    "text": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "text"
+                                  ],
+                                  "additionalProperties": false
+                                }
                               },
                               "method": {
                                 "description": "経験に残したい今回の工程。本文で試みる手段だけを短く書く",

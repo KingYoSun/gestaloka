@@ -13922,6 +13922,7 @@ ${input.text}`
       fumble?: CraftPlan["fumble"];
       method?: string | undefined;
       aids?: CraftPlan["aids"];
+      revisions?: CraftPlan["revisions"];
       operations?: BelongingOp[] | undefined;
       statusReview?: StatusReview | undefined;
       requestText?: string | undefined;
@@ -14690,6 +14691,7 @@ ${input.text}`
                 .flatMap((p) => [
                   ...judgmentReferences(p.changes),
                   ...(p.aids ?? []).map(({ id }) => id),
+                  ...(p.revisions ?? []).map(({ id }) => id),
                   ...(p.materials ?? []).map(({ id }) => id),
                   ...(p.operations ?? []).flatMap((op) =>
                     op.type === "learn" ? (op.consumeSkillIds ?? []) : [],
@@ -14823,7 +14825,7 @@ ${input.text}`
       );
       // 選別でも最終判定でも、同じ質問・案・資料でJevの入力を組み立てる。
       const craftInput = (i: number, facts: CraftFact[]) => {
-        const { text, operations, method, aids, fumble } = fresh[i]!;
+        const { text, operations, method, aids, fumble, revisions } = fresh[i]!;
         const product = operations?.[0];
         const increase = increases[i];
         const plan = proposalFor(i, judgmentLabels(facts));
@@ -14832,6 +14834,10 @@ ${input.text}`
           text,
           method,
           aids,
+          revisions,
+          fromPlace:
+            !!plan.fromPlace &&
+            (batch || (operations?.length ?? 0) > 1 || !!revisions?.length),
           fumble,
           facts,
           ...(increase
@@ -14892,6 +14898,7 @@ ${input.text}`
                 requiredIds: new Set([
                   ...(pointed?.states ?? []),
                   ...(p.aids ?? []).map(({ id }) => id),
+                  ...(p.revisions ?? []).map(({ id }) => id),
                   ...(supplied[i] ? supplyStates : []),
                   ...judgmentReferences(p.changes),
                   ...(p.materials ?? []).map(({ id }) => id),
@@ -15013,6 +15020,7 @@ ${input.text}`
             ...stripJudgmentPreview(packet),
             ...(proposal.fumble ? [{ fumble: proposal.fumble }] : []),
             ...(proposal.aids ? [{ aids: proposal.aids }] : []),
+            ...(proposal.revisions ? [{ revisions: proposal.revisions }] : []),
             ...judgmentConsumables(
               packet,
               work ? [...stock.values()] : consumable,
@@ -15834,9 +15842,23 @@ ${input.text}`
                 ? { op: "describe", target: id, text, when }
                 : { op: "end", id, when },
           );
-          const ops = scopeOps(aidOps, { aids: scopeOf(i).aids ?? [] });
+          const edits = (proposal.revisions ?? []).map(
+            ({ id, text }): GmOp => ({ op: "revise", id, text }),
+          );
+          const ops = scopeOps([...aidOps, ...edits], {
+            aids: scopeOf(i).aids ?? [],
+            texts: stateRelations(selectedNodes, locations),
+          });
+          if (ops.filter((op) => op.op === "revise").length !== edits.length) {
+            refusals.set(proposal.index, {
+              success: false,
+              reason: "ITEM_POLICY_REJECTED",
+              message: "revisionsには現在地の説明の関係IDを指定してください。",
+            });
+            continue;
+          }
           if (
-            ops.length !== aidOps.length ||
+            ops.length !== aidOps.length + edits.length ||
             proposal.aids?.some(
               (a) => !!a.text !== stock.has(a.id) || ended.has(a.id),
             )
@@ -18757,6 +18779,7 @@ ${input.text}`
               method: proposal.method,
               fumble: proposal.fumble,
               aids: proposal.aids,
+              revisions: proposal.revisions,
             }),
             operations:
               "operations" in proposal ? proposal.operations : undefined,
@@ -20388,6 +20411,8 @@ ${input.text}`
                 fumble: input.command === "update" ? input.fumble : undefined,
                 method: input.command === "update" ? input.method : undefined,
                 aids: input.command === "update" ? input.aids : undefined,
+                revisions:
+                  input.command === "update" ? input.revisions : undefined,
                 materials:
                   !input.endStateTargets &&
                   (input.command === "update" || input.command === "create")
@@ -23325,6 +23350,7 @@ ${input.text}`
         text: action.text,
         materials: action.materials,
         aids: action.aids,
+        revisions: action.revisions,
         method: action.method,
         fumble: action.fumble,
         operations: [{ type: "update", id: item.id, count: action.count }],

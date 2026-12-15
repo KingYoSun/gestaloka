@@ -108,6 +108,8 @@ type CraftInput = {
       }
     | undefined;
   aids?: CraftPlan["aids"];
+  revisions?: CraftPlan["revisions"];
+  fromPlace?: boolean | undefined;
   consume: Ingredient[];
   facts: readonly CraftFact[];
   rules: object;
@@ -167,6 +169,20 @@ function prepareCraft(input: CraftInput) {
     result && method && method !== text && performed.length <= 240;
   const questions = {
     ...craftQuestions,
+    ...(input.fromPlace && {
+      directSupply: q(
+        "現在地に備わるものを、そのまま手元に持てる分だけ取り分ける行為か。容器への移し替えは含む。購入、加工、手持ち品や既存の現物の取得、有限な供給を超える場合は除く。",
+        "現在地の記録だけで供給されるものを取り分ける。必要な容器はconsumeにある",
+        "加工・交換・ほかの現物が要るか、供給の裏付けがない",
+      ),
+    }),
+    ...(input.revisions?.length && {
+      revisionConflict: q(
+        "対象の場所の説明をrevisionsに改めると、成功した行為による変化以外の記録も変わるか。関係IDごとに元の状態と照合する。",
+        "本文と違う変更、余計な変更や必要な改訂の抜けがある",
+        "現在地から外れる物や、行為によって生じる変更だけが反映される",
+      ),
+    }),
     ...((!product || aids?.length) && {
       forbidden: q(
         "rules が今回の変更のいずれかを禁止しているか、記録が手段を直接否定しているか。技能の習得・発展は rules.skillCriteria の拒否条件を、元技能との組合せも含めて照合する。",
@@ -182,7 +198,7 @@ function prepareCraft(input: CraftInput) {
         ...craftQuestions.materialConflict,
         instructions:
           craftQuestions.materialConflict.instructions +
-          "今回実際に使う補助のうち、記録上使い切るか変わるものが aids にない場合も不一致。継続する補助は除く。",
+          "今回使い切る補助や変わる補助がaidsにない場合と、使い切る現物が現在地の説明に残るのにrevisionsがない場合も不一致。継続する補助は除く。",
       },
     }),
     ...(learning.length && {
@@ -229,6 +245,7 @@ function prepareCraft(input: CraftInput) {
     ...(learning.length && { learning }),
     ...(increase && { increase }),
     ...(aids?.length && { aids }),
+    ...(input.revisions?.length && { revisions: input.revisions }),
     consume,
     items: held?.items,
     skills: held?.skills,
@@ -308,6 +325,8 @@ export async function judgeCraft(
         "他の人物に働きかける場合は、技能の習得と分けて相手を指定してください。",
     };
   const conflicts = {
+    revisionConflict:
+      "現在地の説明の関係IDと、今回の変化だけを反映した改訂文をrevisionsに指定してください。",
     forbidden: `世界の制約や現在の状態で認められない${action}です。手段や対象を見直してください。`,
     overclaim:
       "本文と成果の説明を合わせ、今回の試みで成立する品・個数・技能だけを指定してください。",
@@ -321,13 +340,14 @@ export async function judgeCraft(
     if (key in questions && yes(key)) return refuse(message);
   if (
     !answers ||
-    [...Object.keys(conflicts), "risk", "personEffect"].some(
+    [...Object.keys(conflicts), "risk", "personEffect", "directSupply"].some(
       (k) => k in questions && !((answers?.[k] ?? 1) <= 0.2 || yes(k)),
     )
   )
     return unavailable(
       `${action}に必要な条件を照合できませんでした。抽選せずSPは消費していません。材料と手順を確認して再申請してください。`,
     );
+  const supply = input.fromPlace && yes("directSupply") && !yes("risk");
   if (yes("risk") && !fumble) {
     const template = increase
       ? "increase-count"
@@ -352,6 +372,7 @@ export async function judgeCraft(
   if (yes("scale")) adjust("効果の規模", -2);
   return {
     ...pool,
+    ...(supply && { apply: true as const }),
     successThrough: Math.max(
       pool.count,
       Math.min(pool.count * pool.sides - 1, limit),

@@ -250,6 +250,22 @@ test.each(["forbidden", "skillConflict", "aidConflict"])(
   },
 );
 
+test("取り分けでも、場所の改訂が不一致か未照合なら成立させない", async () => {
+  const judge = (revisionConflict: number) =>
+    judgeCraft(
+      model({ directSupply: 1, revisionConflict }),
+      "request",
+      defaultDice,
+      {
+        ...input,
+        fromPlace: true,
+        revisions: [{ id: "place", text: "鉱石が取り除かれた。" }],
+      },
+    );
+  expect(await judge(1)).toMatchObject({ reason: "ITEM_POLICY_REJECTED" });
+  expect(await judge(0.5)).toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
+});
+
 test("系列品は増加後の総数を渡し、払い出し元を確認する", async () => {
   const increase = {
     id: "token",

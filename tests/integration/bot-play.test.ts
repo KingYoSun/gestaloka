@@ -116,6 +116,8 @@ const sure = {
   successThrough: 17,
 };
 const craftScores = {
+  revisionConflict: 0,
+  directSupply: 0,
   forbidden: 0,
   materialConflict: 0,
   overclaim: 0,
@@ -45648,55 +45650,60 @@ test("場所の物が判定で外れると、GMが選んだ場所の説明を物
   });
   expect(await f.send(0, gather)).toEqual(gathered);
   expect(await relation(gone)).toBe(current);
-  // 一括製作でも、成功した案の改訂だけを確定する。失敗した案の改訂は確定しない。
-  const cleared = "炉の脇は片付いている。",
-    collapsed = "炉の跡も崩れている。";
-  f.calls.mockImplementationOnce(async (id) =>
-    answer(id, {
-      settings: [
-        {
-          ...sure,
-          requiredMaterials: [{ id: bellows }],
-          ops: [{ op: "revise", id: aside, text: cleared }],
-        },
-        {
-          ...sure,
-          successThrough: 3,
-          ops: [{ op: "revise", id: current, text: collapsed }],
-        },
-      ],
-    }),
-  );
-  const batch = await f.send(0, {
+  // 一括製作では、各案が申告した場所の改訂のうち成功した案だけを確定する。
+  const cleared = { id: aside, text: "炉の脇は片付いている。" },
+    collapsed = { id: current, text: "炉の跡も崩れている。" };
+  const decide = mockCraft();
+  f.calls.mockClear();
+  vi.mocked(diceRuntime.rollDice)
+    .mockReturnValueOnce(9)
+    .mockReturnValueOnce(18);
+  const craft = {
+    requestId: randomUUID(),
     command: "apply",
     expectedSp: 2,
     action: {
       type: "generate",
       plans: [
-        plan("古いふいごをばらして革袋にする", "革袋"),
-        plan("炉の石を一つ外して砥石にする", "砥石"),
+        {
+          ...plan("古いふいごをばらして革袋にする", "革袋"),
+          materials: [{ id: bellows }],
+          revisions: [cleared],
+        },
+        {
+          ...plan("炉の石を一つ外して砥石にする", "砥石"),
+          revisions: [collapsed],
+        },
       ],
     },
     dependencies: [],
-  });
+  };
+  const batch = await f.send(0, craft);
   expect(batch).toMatchObject({
+    spentSp: 2,
     outcome: {
       proposals: [
         {
           success: true,
+          roll: 9,
           setting: {
-            ops: expect.arrayContaining([
-              { op: "revise", id: aside, text: cleared },
-            ]),
+            ops: expect.arrayContaining([{ op: "revise", ...cleared }]),
           },
         },
-        { success: false },
+        { success: false, roll: 18 },
       ],
     },
   });
+  expect(await f.send(0, craft)).toEqual(batch);
+  expect(decide.mock.calls.map(([, , state]) => state)).toMatchObject([
+    { consume: [{ id: bellows }], revisions: [cleared] },
+    { revisions: [collapsed] },
+  ]);
+  expect(f.calls).not.toHaveBeenCalled();
   expect(await f.store.context(f.graph).holding(bellows)).toBeUndefined();
-  expect(await texts()).toEqual(expect.arrayContaining([gone, cleared]));
-  expect(await texts()).not.toContain(collapsed);
+  expect(await relation(cleared.text)).toBe(aside);
+  expect(await relation(gone)).toBe(current);
+  expect(await texts()).not.toContain(collapsed.text);
 });
 
 test("判定で付いた損傷のある乗り物は、GMが動けないと判断すれば運行できず、同行でも付いてこない", async () => {
@@ -49610,7 +49617,6 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
   expect(await balance()).toBe(before);
 
   // 取り分けた物を入れる手持ちの容器は、出目なしの成立でも案ごとに一度だけ減り、足りない案は断る（#1097）。
-  // GMが材料を省いた成立は、何も減らさずに成立させる。
   const { changes: held } = await f.apply([
     {
       type: "create",
@@ -49621,15 +49627,11 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
     },
   ]);
   const bag = held.nodes.find((n) => n.text === "空の水袋")!.id;
-  for (let i = 0; i < 4; i++)
-    f.calls.mockImplementationOnce(async (id, _role, messages) => {
-      expect(messages[0]!.content).toContain("requiredMaterials:[]}だけを返し");
-      const fill = { apply: true, ops: [], requiredMaterials: [{ id: bag }] };
-      return answer(id, {
-        settings: [i < 3 ? fill : { apply: true, ops: [] }],
-      });
-    });
-  const filled = await f.send(0, {
+  const decide = mockCraft({ directSupply: 1 });
+  const dice = vi.mocked(diceRuntime.rollDice).mockClear();
+  f.calls.mockClear();
+  const fill = {
+    requestId: randomUUID(),
     command: "apply",
     expectedSp: 4,
     dependencies: [],
@@ -49646,23 +49648,31 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
         },
       })),
     },
-  });
+  };
+  const filled = await f.send(0, fill);
   expect(filled).toMatchObject({
+    spentSp: 0,
     outcome: {
       proposals: [
         { success: true },
         { success: true },
         { success: false, reason: "MATERIAL_SHORTAGE" },
-        { success: true },
+        { success: false, reason: "MATERIAL_SHORTAGE" },
       ],
     },
     action: {
       message: expect.stringContaining("「空の水袋×1」を使い切りました。"),
     },
   });
+  expect(decide.mock.calls[0]![3]).toHaveProperty("directSupply");
+  const judgments = decide.mock.calls.length;
+  expect(await f.send(0, fill)).toEqual(filled);
+  expect(decide).toHaveBeenCalledTimes(judgments);
+  expect(dice).not.toHaveBeenCalled();
+  expect(f.calls).not.toHaveBeenCalled();
   const { items } = await readBelongings(ctx(), actor);
   expect(items.filter((item) => item.label === "水の入った水袋")).toHaveLength(
-    3,
+    2,
   );
   expect(await ctx().holding(bag)).toBeUndefined();
   expect(await balance()).toBe(before);

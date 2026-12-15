@@ -4086,6 +4086,12 @@ export interface paths {
                             type: "generate";
                             plans: {
                                 text: string;
+                                /** @description 現在地の説明を変える場合の状態の関係IDと改訂後の全文 */
+                                revisions?: {
+                                    /** Format: uuid */
+                                    id: string;
+                                    text: string;
+                                }[];
                                 /** @description 経験に残したい今回の工程。本文で試みる手段だけを短く書く */
                                 method?: string;
                                 aids?: {
@@ -4263,6 +4269,12 @@ export interface paths {
                             itemId: string;
                             count: number;
                             text: string;
+                            /** @description 現在地の説明を変える場合の状態の関係IDと改訂後の全文 */
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
                             /** @description 経験に残したい今回の工程。本文で試みる手段だけを短く書く */
                             method?: string;
                             aids?: {
@@ -5746,6 +5758,12 @@ export interface paths {
                             type: "generate";
                             plans: {
                                 text: string;
+                                /** @description 現在地の説明を変える場合の状態の関係IDと改訂後の全文 */
+                                revisions?: {
+                                    /** Format: uuid */
+                                    id: string;
+                                    text: string;
+                                }[];
                                 /** @description 経験に残したい今回の工程。本文で試みる手段だけを短く書く */
                                 method?: string;
                                 aids?: {
@@ -5923,6 +5941,12 @@ export interface paths {
                             itemId: string;
                             count: number;
                             text: string;
+                            /** @description 現在地の説明を変える場合の状態の関係IDと改訂後の全文 */
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
                             /** @description 経験に残したい今回の工程。本文で試みる手段だけを短く書く */
                             method?: string;
                             aids?: {

@@ -295,6 +295,10 @@ const GenerationOperation = z.union(
   ),
 );
 const craft = {
+  revisions: z
+    .array(z.strictObject({ id, text }))
+    .optional()
+    .describe("現在地の説明を変える場合の状態の関係IDと改訂後の全文"),
   method: text
     .optional()
     .describe("経験に残したい今回の工程。本文で試みる手段だけを短く書く"),
@@ -334,7 +338,7 @@ const craft = {
 export const hasCraftProposal = (
   plan: Pick<z.infer<typeof Generation>, keyof typeof craft>,
 ) =>
-  !!(plan.method || plan.aids || plan.fumble) ||
+  !!(plan.method || plan.aids || plan.fumble || plan.revisions) ||
   !!plan.materials?.some((m) => m.leaves !== undefined);
 const Generation = z.strictObject({
   text,
@@ -352,7 +356,7 @@ const craftOperations = (ops: BelongingOp[]) =>
   ops.length <= 5 &&
   ops.every((op) => op.type === "create" || op.type === "learn");
 const craftOnly =
-  "method、aids、材料のleaves、fumbleは、予約を伴わない本人の製作・技能習得・個数増加にだけ指定できます";
+  "method、aids、revisions、材料のleaves、fumbleは、予約を伴わない本人の製作・技能習得・個数増加にだけ指定できます";
 const PlaceItemReference = z.strictObject({
   relationId: id.describe("現在地の説明を指す状態の関係ID"),
   text: text.describe("描写のどの物を何に使いたいか"),
