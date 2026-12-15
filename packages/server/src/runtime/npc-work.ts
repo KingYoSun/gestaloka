@@ -35,14 +35,14 @@ export function promptSchema(
   type: z.ZodType,
   serverSet: string[] = [],
 ): JsonSchema {
-  const trim = (value: unknown): unknown =>
+  const trim = (value: unknown, omit = serverSet): unknown =>
     Array.isArray(value)
-      ? value.map(trim)
+      ? value.map((item) => trim(item, omit))
       : value && typeof value === "object"
         ? Object.fromEntries(
             Object.entries(value).flatMap(([key, item]) =>
               key === "$schema" ||
-              serverSet.includes(key) ||
+              omit.includes(key) ||
               (key === "pattern" && "format" in value)
                 ? []
                 : key === "pattern" &&
@@ -58,8 +58,14 @@ export function promptSchema(
                       [
                         key,
                         key === "required" && Array.isArray(item)
-                          ? item.filter((name) => !serverSet.includes(name))
-                          : trim(item),
+                          ? item.filter((name) => !omit.includes(name))
+                          : // aids の when は予約条件ではなく、補助を使い切る時点。
+                            trim(
+                              item,
+                              key === "aids"
+                                ? omit.filter((name) => name !== "when")
+                                : omit,
+                            ),
                       ],
                     ],
             ),

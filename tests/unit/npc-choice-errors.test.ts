@@ -269,6 +269,40 @@ test("発言で指定した宛先だけが候補外なら、発言を受理し�
   expect(() => speak(randomUUID(), "")).toThrow();
 });
 
+test("NPCの補助には予約条件を除いても使用時と成功時の指定が必須で残る", () => {
+  const command = {
+    command: "observe",
+    requestId: randomUUID(),
+    dependencies: [],
+    targetId: randomUUID(),
+    text: "灯りで照らして読む",
+  };
+  const id = randomUUID();
+  const accepts = (when?: string) =>
+    PlayerPlayCommand.safeParse({ ...command, aids: [{ id, when }] }).success;
+  expect(accepts("used")).toBe(true);
+  expect(accepts("success")).toBe(true);
+  expect(accepts()).toBe(false);
+  const schema = promptSchema(PlayerPlayCommand, [
+    "when",
+    "whenCondition",
+    "stages",
+  ]);
+  let aids = 0;
+  JSON.stringify(schema, (key, value) => {
+    if (key === "aids") {
+      aids++;
+      expect(value.items).toMatchObject({
+        properties: { when: { enum: ["used", "success"] } },
+        required: expect.arrayContaining(["when"]),
+      });
+    }
+    if (key === "when") expect(value.enum).toEqual(["used", "success"]);
+    return value;
+  });
+  expect(aids).toBeGreaterThan(0);
+});
+
 test("NPCの操作定義を参照から展開すると全コマンドと引数条件が元の定義に戻る", () => {
   const original = promptSchema(z.union(PlayerPlayCommand.options), [
     "requestId",

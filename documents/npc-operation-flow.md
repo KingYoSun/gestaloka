@@ -36,7 +36,8 @@ flowchart LR
     sourceCheck -->|はい| purpose["由来・参照ID・判断の目的を npcDecision に記録"]
     purpose -->|出現個体の一手| instantModel["world-instant-npc の行動選択"]
     instantModel --> lower
-    purpose -->|担当NPCの判断・出現個体の受領| model["world-server-npc の判断"]
+    purpose -->|担当NPCの判断・出現個体の受領| definitions["予約の条件を除き、補助を使い切る時点を残す"]
+    definitions --> model["world-server-npc の判断"]
     model --> actorRoute{"担当NPCの世界IDと人物IDに接続先の指定があるか"}
     actorRoute -->|ある| actorModel["指定された接続先・モデルで判断"]
     actorModel -->|OpenClawで推論先が利用不能| actorFallback["その人物に設定された代替モデルで同じ判断を行う"]
@@ -96,6 +97,7 @@ flowchart LR
 | 相手への作用                  | 相手が抵抗できる行為には `oppose_person` を使う。対象別に残る状態や終了する関係を提案し、サーバーが照合する。                                                                                                                            | 同席者の見える状態と、終えられる状態の関係IDを `nearby` に載せる。個体は `effect` で変化を提案する。行動選択の後、サーバーがJevの判定を使って成功上限を決める。 |
 | 手番をまたぐ記録              | タスク、記憶帳、行動指針、実行記録、確認依頼                                                                                                                                                                                             | セッションの同席者情報と履歴                                                                                                                                    |
 | 確定の経路                    | 通常のプレイ操作と同じ `BotPlay.submit`                                                                                                                                                                                                  | 専用の `#finishInstantTurn`                                                                                                                                     |
+| 操作の定義                    | 予約の `when` は除く。補助を指定する場合は `aids[].when` に使用時（`used`）か成功時（`success`）が必要。                                                                                                                                 |
 | 判断の呼び出し名              | `world-server-npc`                                                                                                                                                                                                                       | 行動選択は `world-instant-npc`、受領判断は `world-server-npc`                                                                                                   |
 | 生成の根拠                    | 現在の担当IDと管理者の操作、承認済みの昇格、または召喚の記録を確認する。                                                                                                                                                                 | 同席者の情報に残る出現イベントのID（`sourceEventId`）を使う。                                                                                                   |
 | 判断の目的                    | 手番の行動選択は `action`、受領は `receipt`。記憶の再照会後は `memory`、品の本文を読んだ後は `item`。                                                                                                                                    | 行動選択は `action`、受領は `receipt`。                                                                                                                         |
@@ -368,7 +370,7 @@ flowchart TD
 
 `commandSchema`・`workSchema`・操作の引数・出現個体の選択肢からはUUIDや日時の書式を表す正規表現を外し、書式の名前だけを残す。`commandSchema` からはサーバーが設定する `requestId`・`dependencies`（前提にした記録の版。応答を読むときに空で埋める。[ADR-162](adr/ADR-162-npc-reselects-after-refusal.md)）を外す。
 
-成立の条件 `when` と式 `whenCondition`、材料の必要数 `requirements`、プロフィールの指定 `profile`、予約を進める指定 `advances`、成長予約の指定 `growth` と段取り `stages` も `commandSchema` から外す（[ADR-144](adr/ADR-144-reserved-commits.md)・[ADR-185](adr/ADR-185-growth-reservation.md)）。育成の予約は `start_growth`・`continue_growth` と、`prepare_item`・`bring_own_item` の `growth` で扱う。`generate` には `waitMinutes` を示す。60分以上かけて用意する場合はプレイヤーと同じく2回振って低い方の出目を使う。
+補助を使い切る時点 `aids[].when` は、補助を指定する各操作に残す。予約の成立条件 `when` と式 `whenCondition`、材料の必要数 `requirements`、プロフィールの指定 `profile`、予約を進める指定 `advances`、成長予約の指定 `growth` と段取り `stages` も `commandSchema` から外す（[ADR-144](adr/ADR-144-reserved-commits.md)・[ADR-185](adr/ADR-185-growth-reservation.md)）。育成の予約は `start_growth`・`continue_growth` と、`prepare_item`・`bring_own_item` の `growth` で扱う。`generate` には `waitMinutes` を示す。60分以上かけて用意する場合はプレイヤーと同じく2回振って低い方の出目を使う。
 
 外した項目だけが使っていた定義も載せない。応答は元の定義で検証する。`commandSchema` には、その手番で必ず断られる操作を載せない。受領判断中は受領の返答と一度のコメントだけ、出現個体が同席していなければ `npc-action` なし、単独で用件を進める手番は `say` なし、コメント済みの手番は `comment` なし、出現個体を除く同席者がいなければ `offer-exchange` なしとする。[示す定義](../packages/server/src/runtime/npc-work.ts#L18)・[コマンドの絞り込み](../packages/server/src/runtime/bot-play.ts#L2849)
 
