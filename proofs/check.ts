@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { run, type Scenario, type Trial } from "./reference.js";
-
 import { draw, deferred, altered, handoff } from "./examples.js";
 
 const inputs: Scenario[] = [];
@@ -85,6 +84,24 @@ const afterDraw = {
 };
 check(afterDraw, [0, 1]);
 check({ ...afterDraw, steps: [...afterDraw.steps, handoff(1)] }, null);
+// 受け手が次の渡し手になる。先頭の所持者から引き続けてはならない。
+const onward = { from: 1, to: 2, count: 1 };
+check(
+  {
+    stock: [0, 0, 0],
+    reserved: [0, 0, 0],
+    steps: [
+      ...afterDraw.steps,
+      {
+        proposed: onward,
+        allowed: onward,
+        needsReceipt: true,
+        accepted: onward,
+      },
+    ],
+  },
+  [0, 0, 1],
+);
 
 const expected = inputs.map(run);
 const started = performance.now();
