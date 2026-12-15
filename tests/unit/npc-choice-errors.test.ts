@@ -341,7 +341,7 @@ test("即時の単案製作で残る品とファンブル時の本人の状態�
   const text = "瓶の中の蝋を溶かして封蝋を作る";
   const materials = [{ id, count: 1, leaves: "空き瓶" }];
   const fumble = { text: "指が熱を持つ", minutes: 5, release: "水で冷やす" };
-  const plan = { text, operation, materials, fumble };
+  const plan = { text, operation, materials, fumble, method: "蝋を溶かす" };
   const request = { requestId: randomUUID(), dependencies: [] };
   const generate = (...plans: unknown[]) => ({ type: "generate", plans });
   const command = {
@@ -371,6 +371,7 @@ test("即時の単案製作で残る品とファンブル時の本人の状態�
     { ...command.action, growth: true },
     generate({ text, materials, operation: [operation, operation] }),
     generate({ text, fumble, operation: learn }),
+    generate({ text, operation, method: plan.method }),
     generate({ ...plan, materials: [...materials, { id }] }),
     { type: "increase-count", itemId: holder, text, count: 1, materials },
     ...[{ through: 18 }, { targetId: id }, { minutes: 0 }].map((extra) =>

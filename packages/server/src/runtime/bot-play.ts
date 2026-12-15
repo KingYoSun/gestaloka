@@ -114,6 +114,7 @@ import {
   ReceiptResult,
   playActionMessage,
   planOperations,
+  hasCraftProposal,
   stateTargets,
   stateNote,
   durationText,
@@ -2614,9 +2615,6 @@ type CraftPlan = Extract<
   { type: "generate"; plans: unknown }
 >["plans"][number];
 type Material = NonNullable<CraftPlan["materials"]>[number];
-// leaves:null は「使い切る」という提案。残品の扱いを委ねる省略と区別する。
-const hasCraftProposal = (p: Pick<CraftPlan, "materials" | "fumble">) =>
-  !!p.fumble || !!p.materials?.some((m) => m.leaves !== undefined);
 const WorkDice = (pool: WorldDice) =>
   DiceSetting(pool, true).extend({ requiredMaterials: RequiredMaterials });
 const PolicyRefusal = z.strictObject({
@@ -13914,6 +13912,7 @@ ${input.text}`
       changes: Change;
       materials?: Material[] | undefined;
       fumble?: CraftPlan["fumble"];
+      method?: string | undefined;
       operations?: BelongingOp[] | undefined;
       statusReview?: StatusReview | undefined;
       requestText?: string | undefined;
@@ -15758,6 +15757,7 @@ ${input.text}`
               product,
               consume: declared ?? [],
               fumble: proposal.fumble,
+              method: proposal.method,
               facts: selectedNodes,
               rules: {
                 premise,
@@ -20278,6 +20278,7 @@ ${input.text}`
                   "operations" in input ? input.operations : undefined,
                 statusReview: selfStatus,
                 fumble: input.command === "update" ? input.fumble : undefined,
+                method: input.command === "update" ? input.method : undefined,
                 materials:
                   !input.endStateTargets &&
                   (input.command === "update" || input.command === "create")

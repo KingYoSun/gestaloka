@@ -52,6 +52,36 @@ test.each<[Record<string, number>, number]>([
   expect(result).toMatchObject({ successThrough });
 });
 
+test.each([
+  ["石を砕く", 0.8, true],
+  ["粉が百年変色しない", 0.1, false],
+  ["昔も石を砕いた", 0.5, false],
+  ["石を削る", undefined, false],
+  [input.text, 1, false],
+  [undefined, 1, false],
+] as const)(
+  "実演に残すのは今回の工程だけ（%s）",
+  async (method, score, saved) => {
+    const client = model(score === undefined ? {} : { methodSupported: score });
+    const result = await judgeCraft(client, "request", defaultDice, {
+      ...input,
+      method,
+    });
+    expect(client.decide).toHaveBeenCalledTimes(1);
+    const [, , state, questions] = client.decide.mock.calls[0]!;
+    if (method && method !== input.text) {
+      expect(state).toMatchObject({ method });
+      expect(questions).toHaveProperty("methodSupported");
+    }
+    expect(result).toMatchObject({
+      successThrough: 10,
+      performed:
+        "青い鉱石を加工して青い顔料を作った。" +
+        (saved ? "工程は「石を砕く」。" : ""),
+    });
+  },
+);
+
 test("材料を元のまま残品にも指定した申請は意味照合の前に差し戻す", async () => {
   const client = model({});
   const result = await judgeCraft(client, "request", defaultDice, {

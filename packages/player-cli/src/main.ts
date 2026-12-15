@@ -675,6 +675,7 @@ function craftTemplate(template: string) {
     const operation = { type: "create", holder, label, basis, count };
     const plan = {
       text,
+      ...(values.method !== undefined && { method: values.method }),
       materials,
       operation,
       ...(fumble && {
