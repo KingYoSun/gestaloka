@@ -548,7 +548,13 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
       })
     ).statusCode;
   };
-  const subscribe = (dailySp: number, paid: boolean, hours = 1, more = {}) => {
+  const subscribe = (
+    dailySp: number,
+    paid: boolean,
+    hours = 1,
+    more = {},
+    periodEnd = Math.floor(Date.now() / 1000) + hours * 3600,
+  ) => {
     contract = {
       customer: `cus_${player.id}`,
       status: paid ? "active" : "past_due",
@@ -562,7 +568,7 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
               (p) =>
                 (p.metadata as { dailySp: string }).dailySp === String(dailySp),
             ),
-            current_period_end: Math.floor(Date.now() / 1000) + hours * 3600,
+            current_period_end: periodEnd,
           },
         ],
       },
@@ -1021,11 +1027,17 @@ test("対象の世界だけで、支払いを確認した契約の枠が使え�
     );
     expect(form.get("custom_text[submit][message]")).toContain("日割り");
     const id = form.get("subscription_data[metadata][gestalokaUnit]");
-    subscribe(limit, true, 720, {
-      customer: customerId,
-      id: "sub_" + id,
-      metadata: { gestalokaUnit: id },
-    });
+    subscribe(
+      limit,
+      true,
+      720,
+      {
+        customer: customerId,
+        id: "sub_" + id,
+        metadata: { gestalokaUnit: id },
+      },
+      Number(form.get("subscription_data[billing_cycle_anchor]")),
+    );
     expect(await notify("invoice.paid", { customer: customerId })).toBe(204);
     expect((await sp(billed, target)).limit).toBe(limit);
     otherUnits.push(contract!);
