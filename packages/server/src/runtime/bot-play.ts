@@ -14936,12 +14936,7 @@ ${input.text}`
                 {
                   ref,
                   reason:
-                    pointed!.reasons.get(ref) ??
-                    (pointed!.targets.has(ref)
-                      ? "判定資料に選ばれませんでした"
-                      : ref.startsWith("@")
-                        ? "短縮IDを記録に結べませんでした。CLIを更新するか、完全なIDで書いてください"
-                        : "確定した記録が見つかりません"),
+                    pointed!.reasons.get(ref) ?? "判定資料に選ばれませんでした",
                 },
               ],
         );
@@ -16705,17 +16700,15 @@ ${input.text}`
         const full = short ? shortReferences.getStore()?.[ref] : ref;
         let found = full ? await anchor(full) : undefined;
         if (found === undefined) {
-          const receipts = await this.store.receipts(
-            context.worldId,
-            short
-              ? (
-                  await this.pool.query<{ id: string }>(
-                    `SELECT id FROM bot_request WHERE world_id=$1 AND actor_id=$2 AND left(encode(sha256(decode(id::text,'escape')),'hex'),8)=$3`,
-                    [world, actor, ref.slice(1)],
-                  )
-                ).rows.map((r) => r.id)
-              : [ref],
-          );
+          const ids = full
+            ? [full]
+            : (
+                await this.pool.query<{ id: string }>(
+                  `SELECT id FROM bot_request WHERE world_id=$1 AND actor_id=$2 AND left(encode(sha256(decode(id::text,'escape')),'hex'),8)=$3`,
+                  [world, actor, ref.slice(1)],
+                )
+              ).rows.map((r) => r.id);
+          const receipts = await this.store.receipts(context.worldId, ids);
           for (const { commitId, changes, at } of receipts) {
             if (at > through) continue;
             requests[index]!.push(commitId);
@@ -16738,6 +16731,13 @@ ${input.text}`
             for (const { id } of changes.nodes.slice(0, 4))
               found.push(...((await anchor(id)) || []));
           }
+          if (!found)
+            reasons.set(
+              ref,
+              ids.length
+                ? "確定した記録が見つかりません。受領待ちのメモや申請は、確定するまで渡せません"
+                : "短縮IDを記録に結べませんでした。CLIを更新するか、完全なIDで書いてください",
+            );
         }
         if (found) targets.set(ref, found);
         else if (found === false) reasons.set(ref, "本人には読めない記録です");

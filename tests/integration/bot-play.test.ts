@@ -52169,7 +52169,8 @@ test("申請がIDで指した品の状態・メモ・過去の申請・離れた
       { ref: foreign, reason: "本人には読めない記録です" },
       ...unknown.map((ref) => ({
         ref,
-        reason: "確定した記録が見つかりません",
+        reason:
+          "確定した記録が見つかりません。受領待ちのメモや申請は、確定するまで渡せません",
       })),
       { ref: late, reason: "1件の申請で必ず届ける参照は16件までです" },
     ],
@@ -52247,6 +52248,102 @@ test("申請文の短縮IDは、申請に添えた対応で品の状態とメモ
   const result = await send({ [short(item)]: item, [short(memo)]: memo });
   expect(result.outcome).toMatchObject({ success: true });
   expect(result.outcome).not.toHaveProperty("unreachedReferences");
+});
+
+test("短縮IDで指した相手の確定済みの申請は、本人が持つメモと関わった出来事をGMへ渡し、受領待ちのメモは理由を返す", async () => {
+  const { f, actor } = await pointedFixture(2);
+  const short = (id: string) =>
+    "@" + createHash("sha256").update(id).digest("hex").slice(0, 8);
+  const pending = randomUUID();
+  await f.send(0, {
+    command: "memo",
+    requestId: pending,
+    text: "写本の引き渡しは明日の朝にする。",
+    participants: [f.actors[1]],
+    deferredUntil: new Date(Date.now() + 60_000).toISOString(),
+    dependencies: [],
+  });
+  // 相手が申請し、本人も持ち主・当事者になった記録。
+  const received = randomUUID(),
+    memo = randomUUID(),
+    trade = randomUUID(),
+    at = Date.now();
+  const handed = "写本の代金として銀貨三枚を渡した。";
+  await f.store.commit(
+    await f.store.claim(f.graph, received),
+    f.store.context(f.graph),
+    {
+      commitId: received,
+      at,
+      changes: {
+        nodes: [
+          {
+            id: memo,
+            kind: "script",
+            type: "memo",
+            text: "代金は銀貨三枚で合意した。",
+          },
+          { id: trade, kind: "event", text: handed, period: { from: at } },
+        ],
+        revisions: [],
+        endEdges: [],
+        edges: f.actors.flatMap((source) => [
+          {
+            id: randomUUID(),
+            kind: "has" as const,
+            source,
+            target: memo,
+            period: { from: at },
+          },
+          {
+            id: randomUUID(),
+            kind: "happen" as const,
+            source,
+            target: trade,
+            text: "action-experience",
+            period: { from: at },
+          },
+        ]),
+      },
+    },
+  );
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    const input = JSON.parse(String(messages[1]!.content));
+    expect(
+      input.nodes.find((n: { node?: { id: string } }) => n.node?.id === memo)
+        .node.text,
+    ).toContain("銀貨三枚で合意");
+    expect(input.nodes).toContainEqual(
+      expect.objectContaining({
+        experienceRequest: received,
+        node: expect.objectContaining({ text: handed }),
+      }),
+    );
+    return answer(id, sure);
+  });
+  const result = await f.send(0, {
+    command: "apply",
+    requestId: randomUUID(),
+    expectedSp: 1,
+    dependencies: [],
+    references: { [short(received)]: received, [short(pending)]: pending },
+    action: {
+      type: "state",
+      targetId: actor,
+      text: `合意 ${short(received)} と約束 ${short(pending)} を読み返す`,
+      description: "合意を確かめた。",
+    },
+  });
+  expect(result.outcome).toMatchObject({
+    success: true,
+    unreachedReferences: [
+      {
+        ref: short(pending),
+        reason:
+          "確定した記録が見つかりません。受領待ちのメモや申請は、確定するまで渡せません",
+      },
+    ],
+  });
 });
 
 test("CLIの say で呼び寄せる本文に短縮IDを書くと、その品の状態がGMへ渡る", async () => {
