@@ -44153,7 +44153,28 @@ test("担当NPCの帳面の調べ直しは、伝える相手と交わしたメ�
     });
   });
   await access.botPlay.tickNpcs(f.world);
+  // 帳面が変わった後の再確認は、新しい問いを検索の文にする。
+  await write(Date.now(), [
+    { id: randomUUID(), text: "倉庫の鍵は受付にある。" },
+  ]);
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      operation: "recheck_for_recipient",
+      args: { question: "倉庫の鍵はどこか" },
+    }),
+  );
+  await access.botPlay.tickNpcs(f.world);
+  let rechecked: unknown;
+  f.calls.mockImplementationOnce(async (id, _role, messages) => {
+    rechecked = JSON.parse(String(messages[1]!.content)).task.query;
+    return answer(id, {
+      operation: "report_and_pass",
+      args: { finding: [], judgment: "受付にある", mode: "voice" },
+    });
+  });
+  await access.botPlay.tickNpcs(f.world);
   encoder.mockRestore();
+  expect(rechecked).toMatchObject({ kind: "memos", text: "倉庫の鍵はどこか" });
   expect(read).toEqual(expect.arrayContaining([withPeer, near]));
   expect(
     recent.filter((id) => read!.includes(id)).length,
