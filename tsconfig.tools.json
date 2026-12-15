@@ -9,6 +9,7 @@
   },
   "include": [
     "scripts/**/*.ts",
+    "proofs/**/*.ts",
     "tests/**/*.ts",
     "tests/**/*.tsx",
     "*.config.ts",
