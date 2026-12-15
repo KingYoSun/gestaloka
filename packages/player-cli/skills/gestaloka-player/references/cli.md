@@ -357,10 +357,13 @@ craft は --material の材料で --label の品を作ります。--basis に品
 learn は --skill に能力、--basis に根拠を指定します。成功時に置き換える元技能ごとに --consume-skill を付けます。
 increase-count は --id の物品を --count の合計個数まで増やします。
 消える補助は --aid-used（使用時）か --aid-success（成功時）に状態の関係IDを指定します。品に変化が残るなら「品ID=状態文」を指定します。
+身に付けるときは attach に --id を付け、枠が未定なら --carry-slots に希望枠数を指定します。入れ物以外は0です。
+consume は --id の品を --count 個消費します。飲食など本人に作用させるときは --on-self を付けます。--text に使い方を書き、効果が未定の品や現在地の飲食には --restore 欲求ID=回復手番数（複数回可）、--buff 状態文 と --turns 持続手番数、--use-leaves 残品名を必要に応じて添えます。作用も残品もない品は --no-effect。
+製作でも同じ効果案と追加枠数、--summons で召喚石が呼ぶ個体名を提案できます。--leaves は製作した直後、--use-leaves は完成品を後で消費した後の残品です。材料が代価なら --purpose payment、記録媒体なら medium、消費しない生産元なら source を指定します。
 JSONファイルの command に apply、action に型と対象、expectedSp に予定SPを書きます。direct の locate は所在を記録します。品を置く・渡すときは move の from に現在の所持者、to に置き先や受け取る相手のIDを指定します。正式改名の承認と対人対抗の新規抽選は各1 SPです。複数の操作を1案にまとめると成否は一緒で、新しく判定する案ごとに1 SPです。[世界への申請](commands.md) を参照してください。
 
 ```text
-gestaloka play --file <JSONファイル> [--quote] [--stealth] [--depart-alone-on-timeout] | --template [craft|craft-leaves|craft-fumble|learn|increase-count|state|treat|replace|end|oppose] [--target <人物ID>] [--state-id <状態の関係ID>] [--description <残る状態>] [--restrict <制限する操作>] [--performed <成立する行為>] [--failed <失敗時の文>] [--anonymous <匿名の文>] --text <試み> [--material <材料ID> [--material-count <消費数>] [--leaves <残る品名>]] [--label <品名>] [--skill <技能本文>] [--consume-skill <元技能ID>] [--basis <説明・根拠>] [--id <物品ID>] [--count <個数>] [--method <工程>] [--aid-used <ID>[=状態文]] [--aid-success <ID>[=状態文]] [--fumble <本人の状態> [--minutes <分数>] [--release <解除条件>]] [--quote | --expected-sp <SP>]
+gestaloka play --file <JSONファイル> [--quote] [--stealth] [--depart-alone-on-timeout] | --template [craft|craft-leaves|craft-fumble|learn|increase-count|attach|consume|state|treat|replace|end|oppose] [--target <人物ID>] [--state-id <状態の関係ID>] [--description <残る状態>] [--restrict <制限する操作>] [--performed <成立する行為>] [--failed <失敗時の文>] [--anonymous <匿名の文>] [--text <試み>] [--carry-slots <追加枠数>] [--summons <呼び出す個体名>] [--on-self] [--no-effect] [--restore <欲求ID>=<手番数>] [--buff <状態> --turns <手番数>] [--use-leaves <消費後の残品>] [--purpose payment|medium|source] [--material <材料ID> [--material-count <消費数>] [--leaves <残る品名>]] [--label <品名>] [--skill <技能本文>] [--consume-skill <元技能ID>] [--basis <説明・根拠>] [--id <物品ID>] [--count <個数>] [--method <工程>] [--aid-used <ID>[=状態文]] [--aid-success <ID>[=状態文]] [--fumble <本人の状態> [--minutes <分数>] [--release <解除条件>]] [--quote | --expected-sp <SP>]
 ```
 
 実行例 `gestaloka play --template craft-leaves --material "@12ab34cd" --text "桶の海水を煮詰めて塩を作る" --method "海水を煮詰める" --label "塩" --basis "海水から取った粗塩" --leaves "空の桶" --quote`

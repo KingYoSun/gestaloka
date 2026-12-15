@@ -110,7 +110,9 @@ Muse Ember 1.1の費用台帳は、無料期間を2026年12月16日0:00 UTCま�
 
 ## 判断モデル
 
-v9では、本人の即時申請のうち、製作テンプレートと同じ変化案を添えた製作、複数案・複数操作の製作、技能の習得・発展、個数増加にサーバー側のJevが必要です。人物の即時の状態変更、対抗、隠密・捜索、要求、探索、対象を指定する観察にも同じ設定を使います。OpenRouterのDecisions APIで使えるJevのモデル名を `LLM_DECISION_MODEL` に指定します。公開配置では管理画面にOpenRouterのキーを保存し、`deployment.env` にモデル名を設定して `api` と `worker` を作り直します。開発環境では `.env` にモデル名と `OPENROUTER_API_KEY` を設定します。
+v9では、本人がその場で申請する製作（単品の購入や召喚石も含む）、技能の習得・発展、個数増加にサーバー側のJevが必要です。人物の即時の状態変更、対抗、隠密・捜索、要求、探索、対象を指定する観察にも同じ設定を使います。改名・訂正、同行、設計図の着工、場所の描写と現物の対応、通行や運行の可否、未確定の携行枠や消費効果もJevで照合します。
+
+OpenRouterのDecisions APIで使えるJevのモデル名を `LLM_DECISION_MODEL` に指定します。公開配置では管理画面にOpenRouterのキーを保存し、`deployment.env` にモデル名を設定して `api` と `worker` を作り直します。開発環境では `.env` にモデル名と `OPENROUTER_API_KEY` を設定します。
 
 未設定、通信障害、必須の照合に回答がない場合は、理由を返し、抽選もSP消費も行いません。生成モデルへの切り替えはありません。判断モデルは[同じ手番の出し直し](adr/ADR-061-decision-model-and-repeated-applications.md)の照合にも使います。次は設定例です。
 
@@ -119,7 +121,7 @@ LLM_DECISION_MODEL=typesafe/jev-1.14
 LLM_DECISION_REPEAT_THRESHOLD=0.80
 ```
 
-従来の作成のダイス判定に Muse Ember を使うには、同じ配置で `LLM_DICE_MODEL=meta/muse-ember` を設定します。対抗・隠密・要求・人物の即時の状態変更・探索・対象観察はサーバーがJevで照合し、生成用のモデルには送りません。判定用のモデルは、モデル名から決まるプロバイダーへ送ります。生成の推論量は `LLM_DICE_REASONING_EFFORT` で選び、空欄では max です。たとえば `LLM_DICE_MODEL=gpt-6.1-terra` と `LLM_DICE_REASONING_EFFORT=medium` で、生成を OpenAI の Terra に任せます。空欄では既存の上位モデルを使います。参加時の世界更新と確定審査には上位モデルの設定を使います。
+予約など、生成が必要なダイス判定に Muse Ember を使うには、同じ配置で `LLM_DICE_MODEL=meta/muse-ember` を設定します。対抗・隠密・要求・人物の即時の状態変更・探索・対象観察はサーバーがJevで照合し、生成用のモデルには送りません。判定用のモデルは、モデル名から決まるプロバイダーへ送ります。生成の推論量は `LLM_DICE_REASONING_EFFORT` で選び、空欄では max です。たとえば `LLM_DICE_MODEL=gpt-6.1-terra` と `LLM_DICE_REASONING_EFFORT=medium` で、生成を OpenAI の Terra に任せます。空欄では既存の上位モデルを使います。参加時の世界更新と確定審査には上位モデルの設定を使います。
 
 ### 判定資料の選別
 

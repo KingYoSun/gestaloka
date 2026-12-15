@@ -686,6 +686,64 @@ function playTemplate(template: string) {
     release,
   } = values;
   const amount = (v?: string) => (v === undefined ? undefined : Number(v));
+  const carrySlots = amount(values["carry-slots"]);
+  if (template === "attach") {
+    if (!values.id) throw new Error("身に付ける品の --id を指定してください");
+    return () => ({
+      command: "apply",
+      dependencies: [],
+      action: { type: "attach", itemId: values.id, carrySlots },
+    });
+  }
+  const {
+    buff,
+    turns,
+    "use-leaves": useLeaves,
+    "no-effect": noEffect,
+  } = values;
+  if (!!buff !== !!turns)
+    throw new Error("--buff と --turns は一緒に指定してください");
+  if (noEffect && (buff || values.restore || useLeaves))
+    throw new Error("--no-effect は効果や残品の指定と併用できません");
+  const restore = Object.fromEntries(
+    (values.restore ?? []).map((entry) => {
+      const { id, text } = idAndText(entry);
+      return [id, Number(text)];
+    }),
+  );
+  const use =
+    noEffect || values.restore || buff || useLeaves
+      ? {
+          satisfies: Object.keys(restore),
+          restore: values.restore && restore,
+          buff: buff ? { text: buff, turns: amount(turns) } : undefined,
+          leaves: useLeaves,
+        }
+      : undefined;
+  const count = amount(values.count);
+  if (template === "consume") {
+    if (!values.id || !text)
+      throw new Error("消費には --id と --text が必要です");
+    if (leaves)
+      throw new Error("消費後の残品は --use-leaves に指定してください");
+    return () => ({
+      command: "apply",
+      dependencies: [],
+      action: {
+        type: "direct",
+        text,
+        operations: [
+          {
+            type: "consume",
+            id: values.id,
+            count,
+            onSelf: values["on-self"],
+            use,
+          },
+        ],
+      },
+    });
+  }
   if (["state", "treat", "replace", "end", "oppose"].includes(template)) {
     const { description, performed, target, restrict } = values;
     const endStateIds = values["state-id"];
@@ -744,6 +802,10 @@ function playTemplate(template: string) {
     craft = ["craft", "craft-leaves", "craft-fumble"].includes(template);
   if (!craft && !learn && !increase)
     throw new Error("gestaloka play --template で申請の種類を確認してください");
+  if (values.purpose === "source" && leaves)
+    throw new Error("生産元の品は消費しません。--leaves は外してください");
+  if (values.summons && (use || carrySlots !== undefined))
+    throw new Error("召喚石には使用効果や携行枠を指定できません");
   if (learn && (!text || !skill || !basis))
     throw new Error("習得には --text、--skill、--basis を指定してください");
   if (!learn && (skill || values["consume-skill"]))
@@ -778,7 +840,8 @@ function playTemplate(template: string) {
           {
             id: material,
             count: amount(values["material-count"]),
-            leaves: leaves ?? null,
+            purpose: values.purpose,
+            leaves: values.purpose === "source" ? undefined : (leaves ?? null),
           },
         ]
       : undefined,
@@ -786,7 +849,6 @@ function playTemplate(template: string) {
       ? { text: fumble, minutes: amount(minutes), release }
       : undefined,
   };
-  const count = amount(values.count);
   return (actor: string) => {
     const operation = learn
       ? {
@@ -796,7 +858,16 @@ function playTemplate(template: string) {
           basis,
           consumeSkillIds: values["consume-skill"],
         }
-      : { type: "create", holder: actor, label, basis, count };
+      : {
+          type: "create",
+          holder: actor,
+          label,
+          basis,
+          count,
+          use,
+          carrySlots,
+          summons: values.summons,
+        };
     return {
       command: "apply",
       dependencies: [],
@@ -1551,7 +1622,10 @@ async function run() {
             template
               ? // 見積もりでは本人を照会せず、型検査にだけ仮のIDを使う。
                 template(
-                  values.quote || values.template === "increase-count"
+                  values.quote ||
+                    ["increase-count", "consume", "attach"].includes(
+                      values.template!,
+                    )
                     ? id
                     : await playerActor(profile, "申請"),
                 )

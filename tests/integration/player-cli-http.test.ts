@@ -328,6 +328,103 @@ test("製作テンプレートと技能・個数増加の申請で、材料・�
         },
       },
     });
+    await run(
+      "play",
+      "--template",
+      "attach",
+      "--id",
+      short,
+      "--carry-slots",
+      "3",
+    );
+    expect(sent[11]).toMatchObject({
+      body: {
+        expectedSp: 0,
+        action: { type: "attach", itemId: id, carrySlots: 3 },
+      },
+    });
+    const effect = [
+      "--restore",
+      `${short}=2`,
+      "--buff",
+      "体が温まっている",
+      "--turns",
+      "3",
+      "--use-leaves",
+      "空の瓶",
+    ];
+    const use = {
+      satisfies: [id],
+      restore: { [id]: 2 },
+      buff: { text: "体が温まっている", turns: 3 },
+      leaves: "空の瓶",
+    };
+    await run(
+      "play",
+      "--template",
+      "consume",
+      "--id",
+      other,
+      "--on-self",
+      "--text",
+      "湯を飲む",
+      ...effect,
+    );
+    expect(sent[12]).toMatchObject({
+      body: {
+        expectedSp: 0,
+        action: {
+          type: "direct",
+          operations: [{ type: "consume", id: other, onSelf: true, use }],
+        },
+      },
+    });
+    await play(
+      "craft-leaves",
+      "--leaves",
+      "空の桶",
+      "--purpose",
+      "medium",
+      ...effect,
+    );
+    expect(sent[13]).toMatchObject({
+      body: {
+        action: {
+          plans: [
+            {
+              materials: [{ id, leaves: "空の桶", purpose: "medium" }],
+              operation: { use },
+            },
+          ],
+        },
+      },
+    });
+    await play("craft", "--summons", "イワナ", "--purpose", "source");
+    expect(sent[14]).toMatchObject({
+      body: {
+        action: {
+          plans: [
+            {
+              materials: [{ id, purpose: "source" }],
+              operation: { summons: "イワナ" },
+            },
+          ],
+        },
+      },
+    });
+    await play("craft", "--carry-slots", "2", "--purpose", "payment");
+    expect(sent[15]).toMatchObject({
+      body: {
+        action: {
+          plans: [
+            {
+              materials: [{ id, purpose: "payment" }],
+              operation: { carrySlots: 2 },
+            },
+          ],
+        },
+      },
+    });
   } finally {
     await cli.close();
     await app.close();

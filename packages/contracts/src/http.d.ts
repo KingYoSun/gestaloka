@@ -4042,6 +4042,23 @@ export interface paths {
                             } | {
                                 /** @enum {string} */
                                 type: "consume";
+                                /** @description 未確定のときだけ照合する消費効果の案。現在地を使うときは申請ごとに指定する */
+                                use?: {
+                                    /** @description 満たす欲求のID */
+                                    satisfies: string[];
+                                    /** @description 満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る */
+                                    restore?: {
+                                        [key: string]: number;
+                                    };
+                                    buff?: {
+                                        /** @description 消費した本人に残る状態の本文 */
+                                        text: string;
+                                        /** @description 状態が続く手番数 */
+                                        turns: number;
+                                    };
+                                    /** @description 消費した後に手元に残る品の呼称。全部が無くなる品では省く */
+                                    leaves?: string;
+                                };
                                 /**
                                  * Format: uuid
                                  * @description 物品または技能のID。onSelfなら現在地のIDも指定でき、泉や水瓶の水など、そこに備わるものをその場で飲み食いする。場所は減らない
@@ -4113,6 +4130,11 @@ export interface paths {
                                     /** Format: uuid */
                                     id: string;
                                     count?: number;
+                                    /**
+                                     * @description paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する
+                                     * @enum {string}
+                                     */
+                                    purpose?: "payment" | "medium" | "source";
                                     /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                     leaves?: string | null;
                                 }[];
@@ -4127,6 +4149,27 @@ export interface paths {
                                     /** @enum {string} */
                                     type: "create";
                                     label: string;
+                                    /** @description 召喚石として成立する場合、呼び出せる個体の呼称 */
+                                    summons?: string;
+                                    /** @description 完成品を消費したときに本人に生じる変化の案 */
+                                    use?: {
+                                        /** @description 満たす欲求のID */
+                                        satisfies: string[];
+                                        /** @description 満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る */
+                                        restore?: {
+                                            [key: string]: number;
+                                        };
+                                        buff?: {
+                                            /** @description 消費した本人に残る状態の本文 */
+                                            text: string;
+                                            /** @description 状態が続く手番数 */
+                                            turns: number;
+                                        };
+                                        /** @description 消費した後に手元に残る品の呼称。全部が無くなる品では省く */
+                                        leaves?: string;
+                                    };
+                                    /** @description 身に付けると手持ちに加わる枠数の案 */
+                                    carrySlots?: number;
                                     /** @description 個数。数えないまとまりなら省く */
                                     count?: number;
                                     /**
@@ -4161,6 +4204,27 @@ export interface paths {
                                     /** @enum {string} */
                                     type: "create";
                                     label: string;
+                                    /** @description 召喚石として成立する場合、呼び出せる個体の呼称 */
+                                    summons?: string;
+                                    /** @description 完成品を消費したときに本人に生じる変化の案 */
+                                    use?: {
+                                        /** @description 満たす欲求のID */
+                                        satisfies: string[];
+                                        /** @description 満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る */
+                                        restore?: {
+                                            [key: string]: number;
+                                        };
+                                        buff?: {
+                                            /** @description 消費した本人に残る状態の本文 */
+                                            text: string;
+                                            /** @description 状態が続く手番数 */
+                                            turns: number;
+                                        };
+                                        /** @description 消費した後に手元に残る品の呼称。全部が無くなる品では省く */
+                                        leaves?: string;
+                                    };
+                                    /** @description 身に付けると手持ちに加わる枠数の案 */
+                                    carrySlots?: number;
                                     /** @description 個数。数えないまとまりなら省く */
                                     count?: number;
                                     /**
@@ -4233,6 +4297,12 @@ export interface paths {
                                  * @description 対応する現物がすでに分かる場合の物品ID
                                  */
                                 itemId?: string;
+                                /** @description 初めて特定する物を区別できる現在の説明の連続した原文 */
+                                quote?: string;
+                                /** @description 初めて特定する現物の呼称 */
+                                label?: string;
+                                /** @description その物の記述だけを除く必要がある場合の改訂後の説明全文 */
+                                revision?: string;
                             };
                         } | {
                             /** @enum {string} */
@@ -4296,6 +4366,11 @@ export interface paths {
                                 /** Format: uuid */
                                 id: string;
                                 count?: number;
+                                /**
+                                 * @description paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する
+                                 * @enum {string}
+                                 */
+                                purpose?: "payment" | "medium" | "source";
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
@@ -4310,6 +4385,8 @@ export interface paths {
                             type: "attach";
                             /** Format: uuid */
                             itemId: string;
+                            /** @description この品で増える手持ち枠数の案。未確定のときだけ照合する。入れ物でない品は0 */
+                            carrySlots?: number;
                         } | {
                             /** @enum {string} */
                             type: "detach";
@@ -4492,6 +4569,11 @@ export interface paths {
                                 /** Format: uuid */
                                 id: string;
                                 count?: number;
+                                /**
+                                 * @description paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する
+                                 * @enum {string}
+                                 */
+                                purpose?: "payment" | "medium" | "source";
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
@@ -4572,6 +4654,11 @@ export interface paths {
                                 /** Format: uuid */
                                 id: string;
                                 count?: number;
+                                /**
+                                 * @description paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する
+                                 * @enum {string}
+                                 */
+                                purpose?: "payment" | "medium" | "source";
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
@@ -4870,6 +4957,8 @@ export interface paths {
                             /** Format: uuid */
                             keeperId: string;
                             description: string;
+                            /** @description 建屋か保管先を設置する設計図で、規模と用途に見合う希望の保管枠数 */
+                            storageLimitSlots?: number;
                             product?: {
                                 /** @description 完成品の名前。labelSourceId を指定するときは省く */
                                 label?: string;
@@ -5120,6 +5209,11 @@ export interface paths {
                                 /** Format: uuid */
                                 id: string;
                                 count?: number;
+                                /**
+                                 * @description paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する
+                                 * @enum {string}
+                                 */
+                                purpose?: "payment" | "medium" | "source";
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
@@ -5968,6 +6062,23 @@ export interface paths {
                             } | {
                                 /** @enum {string} */
                                 type: "consume";
+                                /** @description 未確定のときだけ照合する消費効果の案。現在地を使うときは申請ごとに指定する */
+                                use?: {
+                                    /** @description 満たす欲求のID */
+                                    satisfies: string[];
+                                    /** @description 満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る */
+                                    restore?: {
+                                        [key: string]: number;
+                                    };
+                                    buff?: {
+                                        /** @description 消費した本人に残る状態の本文 */
+                                        text: string;
+                                        /** @description 状態が続く手番数 */
+                                        turns: number;
+                                    };
+                                    /** @description 消費した後に手元に残る品の呼称。全部が無くなる品では省く */
+                                    leaves?: string;
+                                };
                                 /**
                                  * Format: uuid
                                  * @description 物品または技能のID。onSelfなら現在地のIDも指定でき、泉や水瓶の水など、そこに備わるものをその場で飲み食いする。場所は減らない
@@ -6039,6 +6150,11 @@ export interface paths {
                                     /** Format: uuid */
                                     id: string;
                                     count?: number;
+                                    /**
+                                     * @description paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する
+                                     * @enum {string}
+                                     */
+                                    purpose?: "payment" | "medium" | "source";
                                     /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                     leaves?: string | null;
                                 }[];
@@ -6053,6 +6169,27 @@ export interface paths {
                                     /** @enum {string} */
                                     type: "create";
                                     label: string;
+                                    /** @description 召喚石として成立する場合、呼び出せる個体の呼称 */
+                                    summons?: string;
+                                    /** @description 完成品を消費したときに本人に生じる変化の案 */
+                                    use?: {
+                                        /** @description 満たす欲求のID */
+                                        satisfies: string[];
+                                        /** @description 満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る */
+                                        restore?: {
+                                            [key: string]: number;
+                                        };
+                                        buff?: {
+                                            /** @description 消費した本人に残る状態の本文 */
+                                            text: string;
+                                            /** @description 状態が続く手番数 */
+                                            turns: number;
+                                        };
+                                        /** @description 消費した後に手元に残る品の呼称。全部が無くなる品では省く */
+                                        leaves?: string;
+                                    };
+                                    /** @description 身に付けると手持ちに加わる枠数の案 */
+                                    carrySlots?: number;
                                     /** @description 個数。数えないまとまりなら省く */
                                     count?: number;
                                     /**
@@ -6087,6 +6224,27 @@ export interface paths {
                                     /** @enum {string} */
                                     type: "create";
                                     label: string;
+                                    /** @description 召喚石として成立する場合、呼び出せる個体の呼称 */
+                                    summons?: string;
+                                    /** @description 完成品を消費したときに本人に生じる変化の案 */
+                                    use?: {
+                                        /** @description 満たす欲求のID */
+                                        satisfies: string[];
+                                        /** @description 満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る */
+                                        restore?: {
+                                            [key: string]: number;
+                                        };
+                                        buff?: {
+                                            /** @description 消費した本人に残る状態の本文 */
+                                            text: string;
+                                            /** @description 状態が続く手番数 */
+                                            turns: number;
+                                        };
+                                        /** @description 消費した後に手元に残る品の呼称。全部が無くなる品では省く */
+                                        leaves?: string;
+                                    };
+                                    /** @description 身に付けると手持ちに加わる枠数の案 */
+                                    carrySlots?: number;
                                     /** @description 個数。数えないまとまりなら省く */
                                     count?: number;
                                     /**
@@ -6159,6 +6317,12 @@ export interface paths {
                                  * @description 対応する現物がすでに分かる場合の物品ID
                                  */
                                 itemId?: string;
+                                /** @description 初めて特定する物を区別できる現在の説明の連続した原文 */
+                                quote?: string;
+                                /** @description 初めて特定する現物の呼称 */
+                                label?: string;
+                                /** @description その物の記述だけを除く必要がある場合の改訂後の説明全文 */
+                                revision?: string;
                             };
                         } | {
                             /** @enum {string} */
@@ -6222,6 +6386,11 @@ export interface paths {
                                 /** Format: uuid */
                                 id: string;
                                 count?: number;
+                                /**
+                                 * @description paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する
+                                 * @enum {string}
+                                 */
+                                purpose?: "payment" | "medium" | "source";
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
@@ -6236,6 +6405,8 @@ export interface paths {
                             type: "attach";
                             /** Format: uuid */
                             itemId: string;
+                            /** @description この品で増える手持ち枠数の案。未確定のときだけ照合する。入れ物でない品は0 */
+                            carrySlots?: number;
                         } | {
                             /** @enum {string} */
                             type: "detach";
@@ -6418,6 +6589,11 @@ export interface paths {
                                 /** Format: uuid */
                                 id: string;
                                 count?: number;
+                                /**
+                                 * @description paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する
+                                 * @enum {string}
+                                 */
+                                purpose?: "payment" | "medium" | "source";
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
@@ -6498,6 +6674,11 @@ export interface paths {
                                 /** Format: uuid */
                                 id: string;
                                 count?: number;
+                                /**
+                                 * @description paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する
+                                 * @enum {string}
+                                 */
+                                purpose?: "payment" | "medium" | "source";
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
@@ -6796,6 +6977,8 @@ export interface paths {
                             /** Format: uuid */
                             keeperId: string;
                             description: string;
+                            /** @description 建屋か保管先を設置する設計図で、規模と用途に見合う希望の保管枠数 */
+                            storageLimitSlots?: number;
                             product?: {
                                 /** @description 完成品の名前。labelSourceId を指定するときは省く */
                                 label?: string;
@@ -7046,6 +7229,11 @@ export interface paths {
                                 /** Format: uuid */
                                 id: string;
                                 count?: number;
+                                /**
+                                 * @description paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する
+                                 * @enum {string}
+                                 */
+                                purpose?: "payment" | "medium" | "source";
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];

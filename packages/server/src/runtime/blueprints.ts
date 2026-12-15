@@ -993,6 +993,12 @@ export class Blueprints {
       )
         return reject("利用できるテンプレートを指定してください");
       const template = record.data;
+      if (
+        !!(plan.building || template.installation) !== !!plan.storageLimitSlots
+      )
+        return reject(
+          "建屋か保管先を設置する設計図にだけ、希望の保管枠数を plan.storageLimitSlots に指定してください",
+        );
       const materials = template.materials ?? plan.building?.materials;
       if (
         plan.building &&

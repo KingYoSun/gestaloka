@@ -234,8 +234,8 @@ export async function planBelongings(
   requestedAt: number,
   // leaves は、消費しても手元に残る品の呼称（ADR-177）。
   ops: readonly (BelongingOp & {
-    summons?: string;
-    use?: ItemUse;
+    summons?: string | undefined;
+    use?: ItemUse | undefined;
     leaves?: string;
   })[],
   destinations?: Map<string, string>,
