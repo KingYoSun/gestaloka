@@ -51658,6 +51658,7 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     "計画保存前",
     "計画保存後",
     "グラフ確定後",
+    "グラフ確定後に手番終了",
     "呼称変更",
     "数量変更",
     "他者へ移転",
@@ -51683,7 +51684,7 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     t.decide.mockResolvedValue(safeCraft);
     t.dice.mockReturnValueOnce(12).mockReturnValue(13);
     const early = stage === "計画保存前";
-    const committed = stage === "グラフ確定後";
+    const committed = stage.startsWith("グラフ確定後");
     const query = db.query.bind(db),
       commit = f.store.commit.bind(f.store);
     const interrupted = early
@@ -51707,6 +51708,10 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     interrupted.mockRestore();
     expect(await row()).toEqual({ finished: false, planned: !early, roll: 12 });
     expect(!!(await f.store.receipt(f.graph, requestId))).toBe(committed);
+    if (stage === "グラフ確定後に手番終了") {
+      await f.send(0, { command: "end-turn" });
+      await access.botPlay.expire(f.world);
+    }
     expect(await balance()).toBe(before - 1);
 
     const restarted = new WorldAccess(runtime);
