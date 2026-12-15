@@ -51597,6 +51597,91 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     },
   );
   const safeCraft = { ...scores, materialConflict: 0, risk: 0 };
+  test("作った品を人に渡しても製作の実演は作り手に一度だけ残り、次の技能の資料に届く", async () => {
+    const { f, request, holder, decide, id } = await prepare(true, 2);
+    const peer = f.actors[1]!;
+    const plan = request.action.plans[0]!;
+    plan.text += "。この色が百年残るかを試す。";
+    decide.mockResolvedValue(safeCraft);
+    const result = await f.send(0, request);
+    expect(await f.send(0, request)).toEqual(result);
+    const item = (
+      await readBelongings(f.store.context(f.graph), holder)
+    ).items.find((x) => x.label === plan.operation.label)!;
+    const event = derivedId(request.requestId + ":experience");
+    const get = () => f.store.context(f.graph);
+    const performed = (await get().node(event))!.text;
+    expect(performed).toContain(plan.operation.label);
+    expect(performed).not.toContain("百年");
+    await f.send(1, { command: "contact", targetId: holder });
+    await giveTurn(f, 0);
+    const gift = await f.send(0, {
+      command: "apply",
+      expectedSp: 0,
+      dependencies: [],
+      action: {
+        type: "direct",
+        text: "インクを渡す",
+        operations: [
+          {
+            type: "move",
+            from: holder,
+            to: peer,
+            item: item.id,
+            basis: "試し書きに渡した",
+          },
+        ],
+      },
+    });
+    await f.send(1, {
+      command: "receive",
+      applicationId: gift.applicationId,
+      accept: true,
+    });
+    const hits = async (actor: string) =>
+      (
+        await get().relevantExperiences(
+          actor,
+          Number.MAX_SAFE_INTEGER,
+          "藍のインク",
+          [item.id, id],
+        )
+      ).filter((h) => h.id === event);
+    expect(await hits(peer)).toHaveLength(0);
+    expect(await hits(holder)).toHaveLength(1);
+    await giveTurn(f, 0);
+    f.calls.mockImplementationOnce(async (call, role, messages) => {
+      expect(role).toBe("world-creation-dice");
+      const { nodes } = JSON.parse(messages[1]!.content);
+      expect(nodes).toContainEqual(
+        expect.objectContaining({
+          experiencedBy: holder,
+          node: expect.objectContaining({ id: event, text: performed }),
+        }),
+      );
+      return answer(call, sure);
+    });
+    await f.send(0, {
+      command: "apply",
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "generate",
+        plans: [
+          {
+            text: "藍のインクを作った経験から調色を学ぶ",
+            operation: {
+              type: "learn",
+              person: holder,
+              text: "藍の調色",
+              basis: "インクの製作",
+            },
+          },
+        ],
+      },
+    });
+    expect(f.calls).toHaveBeenCalledTimes(1);
+  });
   test("確定した製作の結果と消費SPは本人だけが照会でき、言い換えと別の工程を区別する", async () => {
     const { f, request, holder, send, decide, dice, inventory } = await prepare(
       true,
