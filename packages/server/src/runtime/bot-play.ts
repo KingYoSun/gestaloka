@@ -9522,11 +9522,14 @@ export class BotPlay {
     // 画面は記録の件数によらず、指定位置より前の一定件数だけを読む。
     page?: { before?: string | undefined },
   ) {
+    const live =
+      !scene || page ? await this.current(world, actor, db) : undefined;
+    const liveScene = live?.data.members.find(
+      (m) => m.actorId === actor,
+    )?.sceneId;
     const selected =
       scene ??
-      (await this.current(world, actor, db))?.data.members.find(
-        (m) => m.actorId === actor,
-      )?.sceneId ??
+      liveScene ??
       (
         await db.query<{ id: string }>(
           "SELECT id FROM bot_scene WHERE world_id=$1 AND actor_id=$2 ORDER BY created_at DESC LIMIT 1",
@@ -9608,6 +9611,38 @@ export class BotPlay {
         [selected, actor],
       )
     ).rows;
+    // 手番の記録は手番の終わりに確定する。本人の画面には、進行中の手番の行動も最新の行として出す。
+    if (
+      page &&
+      !page.before &&
+      live?.data.turn === actor &&
+      liveScene === selected
+    ) {
+      const { entries: pending, comment, turnActivityAt } = live.data;
+      const actions = pending.filter(
+        (e) => e.actorId === actor && entryVisible(e, actor),
+      );
+      if (actions.length || comment)
+        entries.push({
+          id: String(BigInt(entries.at(-1)?.id ?? 0) + 1n),
+          recordedAt: turnActivityAt,
+          payload: {
+            entries: actions.map(
+              ({ actorId, input, result, applicationId }) => ({
+                actorId,
+                input,
+                result,
+                ...(applicationId ? { applicationId } : {}),
+              }),
+            ),
+            ...(comment ? { comment } : {}),
+            transition: {
+              at: turnActivityAt,
+              message: "手番の途中です。手番を終えると記録が確定します",
+            },
+          },
+        });
+    }
     const historyState =
       entries.length || legacy.length ? "available" : "empty";
     // CLIの取得の応答は変えず、画面の取得にだけ前の記録の位置を付ける。
