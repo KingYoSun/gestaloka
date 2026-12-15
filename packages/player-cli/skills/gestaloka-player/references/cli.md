@@ -453,7 +453,7 @@ gestaloka icon [--file <画像> | --clear]
 
 ## request-result
 
-本人の同席中の受領結果や、技能発展の成否とSP消費を照会する。手番後も使える。
+本人の同席中の受領結果、技能発展の成否とSP消費、製作テンプレートと同じ型付き変化案を使った製作の確定結果と消費SPを照会する。製作は確定後のみ。手番後も使える。
 
 ```text
 gestaloka request-result --request <要求ID>

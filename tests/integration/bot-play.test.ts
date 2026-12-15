@@ -1347,7 +1347,8 @@ test("状態の確定後・結果の保存前に同じ申請を再送しても�
     clients.push(client);
     client.query = async (...args: unknown[]) => {
       if (
-        args[0] === "UPDATE bot_request SET result=$2 WHERE id=$1" &&
+        typeof args[0] === "string" &&
+        args[0].startsWith("UPDATE bot_request SET result=$2") &&
         (args[1] as unknown[])[0] === request.requestId
       ) {
         reached();
@@ -51464,8 +51465,8 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     scale: 0.05,
     risk: 0.95,
   };
-  async function prepare(useUp = false) {
-    const f = await fixture(1),
+  async function prepare(useUp = false, players = 1) {
+    const f = await fixture(players),
       holder = f.actors[0]!;
     const create = { type: "create", holder, basis: "工房で用意した" };
     const { changes } = await f.apply([
@@ -51510,7 +51511,18 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
           ({ label, count }) => [label, count ?? 1],
         ),
       );
-    return { holder, send, config, decide, dice, inventory, generate: f.calls };
+    return {
+      f,
+      request,
+      id,
+      holder,
+      send,
+      config,
+      decide,
+      dice,
+      inventory,
+      generate: f.calls,
+    };
   }
   test("使い切る提案を残品の指定なしと区別し、材料1個だけを減らす", async () => {
     const { send, decide, inventory, generate } = await prepare(true);
@@ -51584,6 +51596,254 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
       expect(await inventory()).toEqual({ すり鉢: 1, 藍の染料入り瓶: 2 });
     },
   );
+  const safeCraft = { ...scores, materialConflict: 0, risk: 0 };
+  test("確定した製作の結果と消費SPは本人だけが照会でき、言い換えと別の工程を区別する", async () => {
+    const { f, request, holder, send, decide, dice, inventory } = await prepare(
+      true,
+      2,
+    );
+    const [me, other] = f.people;
+    const read = (user = me!.id, actor = holder) =>
+      access.playRequestResult(user, f.world, request.requestId, actor);
+    decide.mockImplementationOnce(async () => {
+      expect(await read()).toBeUndefined();
+      return safeCraft;
+    });
+    dice.mockReturnValueOnce(14).mockReturnValueOnce(13);
+    expect(await send()).toMatchObject({
+      spentSp: 1,
+      outcome: { success: false, roll: 14 },
+    });
+    expect(await read()).toMatchObject({
+      state: "confirmed",
+      outcome: { success: false, roll: 14 },
+      sp: { reserved: 0, spent: 1 },
+    });
+    expect(await read(other!.id, f.actors[1]!)).toBeUndefined();
+    const retry = (text: string) =>
+      f.send(0, {
+        ...request,
+        requestId: randomUUID(),
+        action: {
+          ...request.action,
+          plans: [{ ...request.action.plans[0], text }],
+        },
+      });
+    decide.mockResolvedValueOnce({ f0: 1 });
+    expect(
+      await retry("すり鉢を使い、瓶の藍を練ってインクにする"),
+    ).toMatchObject({
+      spentSp: 0,
+      outcome: { success: false, roll: 14, repeated: true },
+    });
+    expect(dice).toHaveBeenCalledTimes(1);
+    expect(await inventory()).toEqual({ すり鉢: 1, 藍の染料入り瓶: 2 });
+    decide.mockResolvedValueOnce({ f0: 0 }).mockResolvedValueOnce(safeCraft);
+    expect(
+      await retry("すり鉢を湯せんし、藍の染料1瓶分を温めながら練る"),
+    ).toMatchObject({ spentSp: 1, outcome: { success: true, roll: 13 } });
+    expect(decide.mock.calls.map((c) => c[1])).toEqual([
+      "world-dice-fields",
+      "world-creation-repeat",
+      "world-creation-repeat",
+      "world-dice-fields",
+    ]);
+    expect(await inventory()).toEqual({
+      すり鉢: 1,
+      藍の染料入り瓶: 1,
+      藍のインク: 1,
+    });
+  });
+  test.each([
+    "計画保存前",
+    "計画保存後",
+    "グラフ確定後",
+    "グラフ確定後に手番終了",
+    "呼称変更",
+    "数量変更",
+    "他者へ移転",
+  ])("製作の中断と再開（%s）", async (stage) => {
+    const t = await prepare(true, stage === "他者へ移転" ? 2 : 1);
+    const { f, request, id, holder } = t,
+      { requestId } = request;
+    const user = f.people[0]!.id;
+    const balance = async () =>
+      (await access.botPlay.dailySp(f.world, holder)).remaining;
+    const before = await balance();
+    const db = isolated.databases.postgres;
+    const row = async () =>
+      (
+        await db.query(
+          `SELECT result IS NOT NULL AS finished,
+           (SELECT plan IS NOT NULL FROM bot_plan WHERE id=$1) AS planned,
+           (SELECT roll FROM bot_dice WHERE request=$1) AS roll
+         FROM bot_request WHERE id=$1`,
+          [requestId],
+        )
+      ).rows[0];
+    t.decide.mockResolvedValue(safeCraft);
+    t.dice.mockReturnValueOnce(12).mockReturnValue(13);
+    const early = stage === "計画保存前";
+    const committed = stage.startsWith("グラフ確定後");
+    const query = db.query.bind(db),
+      commit = f.store.commit.bind(f.store);
+    const interrupted = early
+      ? vi.spyOn(db, "query").mockImplementation(((
+          sql: string,
+          args?: unknown[],
+        ) => {
+          if (
+            typeof sql === "string" &&
+            sql.startsWith("INSERT INTO bot_plan(id,plan)") &&
+            args?.[0] === requestId
+          )
+            throw new Error("製作を中断");
+          return query(sql, args);
+        }) as typeof db.query)
+      : vi.spyOn(f.store, "commit").mockImplementationOnce(async (...args) => {
+          if (committed) await commit(...args);
+          throw new Error("製作を中断");
+        });
+    await expect(t.send()).rejects.toThrow("製作を中断");
+    interrupted.mockRestore();
+    expect(await row()).toEqual({ finished: false, planned: !early, roll: 12 });
+    expect(!!(await f.store.receipt(f.graph, requestId))).toBe(committed);
+    if (stage === "グラフ確定後に手番終了") {
+      await f.send(0, { command: "end-turn" });
+      await access.botPlay.expire(f.world);
+    }
+    expect(await balance()).toBe(before - 1);
+
+    const restarted = new WorldAccess(runtime);
+    const resume = () =>
+      restarted.botCommand(
+        user,
+        f.world,
+        PlayerPlayCommand.parse(request),
+        holder,
+      );
+    const change =
+      stage === "呼称変更"
+        ? { type: "update", id, text: "水入り瓶" }
+        : stage === "数量変更"
+          ? { type: "update", id, count: 1 }
+          : stage === "他者へ移転"
+            ? {
+                type: "move",
+                item: id,
+                from: holder,
+                to: f.actors[1],
+                count: 2,
+                basis: "譲った",
+              }
+            : undefined;
+    if (change) {
+      await f.apply([change]);
+      const inventory = await t.inventory();
+      await expect(resume()).rejects.toMatchObject({ code: "WORLD_CHANGED" });
+      expect(await t.inventory()).toEqual(inventory);
+      expect(await f.store.receipt(f.graph, requestId)).toBeUndefined();
+      expect(await row()).toEqual({
+        finished: false,
+        planned: null,
+        roll: null,
+      });
+      expect(await balance()).toBe(before);
+    } else {
+      // 保存前だけは途中の出目を捨てる。保存後は計画と確定記録を引き継ぐ。
+      const roll = early ? 13 : 12;
+      const result = await resume();
+      expect(result).toMatchObject({
+        commitId: requestId,
+        spentSp: 1,
+        outcome: { success: true, roll },
+      });
+      expect(await t.send()).toEqual(result);
+      expect(
+        await restarted.playRequestResult(user, f.world, requestId),
+      ).toMatchObject({
+        state: "confirmed",
+        commitId: requestId,
+        sp: { reserved: 0, spent: 1 },
+        outcome: { success: true, roll },
+      });
+      expect(await row()).toEqual({ finished: true, planned: null, roll });
+      expect(await balance()).toBe(before - 1);
+      expect(await t.inventory()).toEqual({
+        すり鉢: 1,
+        藍の染料入り瓶: 1,
+        藍のインク: 1,
+      });
+    }
+    expect(t.dice).toHaveBeenCalledTimes(early ? 2 : 1);
+    expect(t.decide).toHaveBeenCalledTimes(early ? 2 : 1);
+    expect(new Set(t.decide.mock.calls.map(([call]) => call)).size).toBe(1);
+    expect(t.generate).not.toHaveBeenCalled();
+  });
+
+  test("同じ場所の最後の染料を二人が同時に使っても、片方の製作だけが成立する", async () => {
+    const { f, request, id, holder, decide, generate } = await prepare(true, 2);
+    const other = f.actors[1]!;
+    await f.apply([
+      {
+        type: "move",
+        item: id,
+        from: holder,
+        to: f.place,
+        count: 2,
+        basis: "共同の作業台に置く",
+      },
+      { type: "create", label: "すり鉢", holder: other, basis: "持参した" },
+    ]);
+    await f.apply([{ type: "update", id, count: 1 }]);
+    const plan = request.action.plans[0]!;
+    const requests = [
+      request,
+      {
+        ...request,
+        requestId: randomUUID(),
+        action: {
+          type: "generate",
+          plans: [{ ...plan, operation: { ...plan.operation, holder: other } }],
+        },
+      },
+    ];
+    // 両者が同じ在庫を確認してから判定を返す。
+    let release!: () => void;
+    const both = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    decide.mockImplementation(async () => {
+      if (decide.mock.calls.length === 2) release();
+      await both;
+      return safeCraft;
+    });
+    const send = (i: number) => f.send(i, requests[i]!);
+    const results = await Promise.allSettled([send(0), send(1)]);
+    const winner = results.findIndex(
+      (r) => r.status === "fulfilled" && r.value.spentSp === 1,
+    );
+    expect(winner).toBeGreaterThanOrEqual(0);
+    expect(await send(winner)).toMatchObject({
+      spentSp: 1,
+      outcome: { success: true },
+    });
+    expect(decide).toHaveBeenCalledTimes(2);
+    expect(generate).not.toHaveBeenCalled();
+    expect(await f.store.context(f.graph).holding(id)).toBeUndefined();
+    for (const [i, actor] of f.actors.entries()) {
+      const { items } = await readBelongings(f.store.context(f.graph), actor);
+      expect(items.map((item) => item.label).sort()).toEqual(
+        i === winner ? ["すり鉢", "藍のインク"] : ["すり鉢"],
+      );
+      expect((await access.botPlay.dailySp(f.world, actor)).remaining).toBe(
+        i === winner ? 99 : 100,
+      );
+      expect(!!(await f.store.receipt(f.graph, requests[i]!.requestId))).toBe(
+        i === winner,
+      );
+    }
+  });
   test("製作の照合を一度だけ送信し、再送後も同じ精算記録から根拠を追える", async () => {
     const { send, decide, generate } = await prepare();
     const db = isolated.databases.postgres;
