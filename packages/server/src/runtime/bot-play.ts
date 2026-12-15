@@ -2613,6 +2613,9 @@ type CraftPlan = Extract<
   { type: "generate"; plans: unknown }
 >["plans"][number];
 type Material = NonNullable<CraftPlan["materials"]>[number];
+// leaves:null は「使い切る」という提案。残品の扱いを委ねる省略と区別する。
+const hasCraftProposal = (p: Pick<CraftPlan, "materials" | "fumble">) =>
+  !!p.fumble || !!p.materials?.some((m) => m.leaves !== undefined);
 const WorkDice = (pool: WorldDice) =>
   DiceSetting(pool, true).extend({ requiredMaterials: RequiredMaterials });
 const PolicyRefusal = z.strictObject({
@@ -15713,11 +15716,8 @@ ${input.text}`
         const proposal = fresh[i]!,
           product = proposal.operations?.[0];
         const declared = selectedMaterial[0]!.declaredMaterials;
-        // leaves:null は「使い切る」という提案。残品の扱いを委ねる省略と区別する。
-        const typed =
-          proposal.fumble || declared?.some((m) => m.leaves !== undefined);
         let answers;
-        if (typed && product?.type === "create") {
+        if (hasCraftProposal(proposal) && product?.type === "create") {
           const missing = declared?.flatMap(
             ({ id, label, count = 1, available }) =>
               count > available
@@ -23068,8 +23068,7 @@ ${input.text}`
         operations: [operation].flat(),
       }));
       for (const p of proposals) {
-        if (!p.fumble && !p.materials?.some((m) => m.leaves !== undefined))
-          continue;
+        if (!hasCraftProposal(p)) continue;
         const op = p.operations[0];
         if (op?.type !== "create" || op.holder !== actor)
           reject(
@@ -23591,7 +23590,7 @@ ${input.text}`
       [request, world, actor, user],
     );
     if (!pending.rowCount)
-      return this.#skillRequestResult(world, actor, user, request);
+      return this.#creationRequestResult(world, actor, user, request);
     const receiptResult = (
       await this.#receiptDecisions(this.pool, world, actor, [request])
     ).get(request);
@@ -23599,7 +23598,7 @@ ${input.text}`
     return { requestId: request, state, receiptResult };
   }
 
-  async #skillRequestResult(
+  async #creationRequestResult(
     world: string,
     actor: string,
     user: string,
@@ -24609,10 +24608,15 @@ ${input.text}`
           action.message += "。ほかの人物には届いていません";
         }
         worldLockPhase("persist-response");
-        await db.query("UPDATE bot_request SET result=$2 WHERE id=$1", [
-          input.requestId,
-          result,
-        ]);
+        // 旧来の技能申請の照会フラグを共用する。製作は結果の保存と同時にだけ本人が照会できる。
+        await db.query(
+          "UPDATE bot_request SET result=$2,skill_request=CASE WHEN $3 THEN true ELSE skill_request END WHERE id=$1",
+          [
+            input.requestId,
+            result,
+            input.command === "update" && hasCraftProposal(input),
+          ],
+        );
         await db.query("DELETE FROM bot_plan WHERE id=$1", [input.requestId]);
         if (choice?.orchestration)
           await this.npcWork.complete(
