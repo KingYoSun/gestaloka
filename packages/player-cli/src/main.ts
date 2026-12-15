@@ -673,7 +673,7 @@ function explorationProposal() {
     }),
   };
 }
-function playTemplate(template: string) {
+async function playTemplate(template: string) {
   const {
     material,
     text,
@@ -684,7 +684,24 @@ function playTemplate(template: string) {
     fumble,
     minutes,
     release,
+    when,
+    "when-condition": condition,
+    stages,
   } = values;
+  if (
+    (when || condition) &&
+    (stages || !["state", "learn"].includes(template) || !when || !condition)
+  )
+    throw new Error(
+      "--when と --when-condition は state または learn に一緒に指定してください。--stages とは併用できません",
+    );
+  if (stages && !["state", "learn", "craft"].includes(template))
+    throw new Error("--stages は state、learn、craft のいずれかで使えます");
+  const reservation = stages
+    ? { growth: true, stages: JSON.parse(await readFile(stages, "utf8")) }
+    : condition
+      ? { when, whenCondition: JSON.parse(condition) }
+      : {};
   const amount = (v?: string) => (v === undefined ? undefined : Number(v));
   const carrySlots = amount(values["carry-slots"]);
   if (template === "attach") {
@@ -790,6 +807,7 @@ function playTemplate(template: string) {
                 description: description ?? performed,
                 performed,
                 effects,
+                ...reservation,
                 ...(template === "oppose"
                   ? { failed: values.failed, anonymous: values.anonymous }
                   : { minutes: amount(minutes) }),
@@ -812,9 +830,9 @@ function playTemplate(template: string) {
     throw new Error("--skill と --consume-skill は learn で指定してください");
   if (increase && (!values.id || !values.count || !text))
     throw new Error("個数の増加には --id、--count、--text を指定してください");
-  if (craft && (!material || !text || !label || !basis))
+  if (craft && ((!material && !stages) || !text || !label || !basis))
     throw new Error(
-      "製作には --material、--text、--label、--basis を指定してください",
+      "製作には --text、--label、--basis と、材料の --material または段取りの --stages を指定してください",
     );
   if (template === "craft-leaves" && !leaves)
     throw new Error("--leaves に加工後に残る品の名前を指定してください");
@@ -873,7 +891,7 @@ function playTemplate(template: string) {
       dependencies: [],
       action: increase
         ? { type: "increase-count", itemId: values.id, count, ...plan }
-        : { type: "generate", plans: [{ ...plan, operation }] },
+        : { type: "generate", plans: [{ ...plan, operation }], ...reservation },
     };
   };
 }
@@ -900,8 +918,17 @@ async function run() {
       "申請テンプレートは play で --file を付けずに使ってください",
     );
   if (values.template === "list") return { help: playerHelp("play") };
+  if (
+    !values.template &&
+    (values.when || values["when-condition"] || values.stages)
+  )
+    throw new Error(
+      "--when・--when-condition・--stages は play --template で指定してください",
+    );
   const template =
-    values.template !== undefined ? playTemplate(values.template) : undefined;
+    values.template !== undefined
+      ? await playTemplate(values.template)
+      : undefined;
   if (values.profile && values.instance)
     throw new Error("--instanceと--profileはどちらか一方を指定してください");
   const instance =

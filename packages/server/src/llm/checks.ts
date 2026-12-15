@@ -1,4 +1,8 @@
-import type { WorldDice } from "@gestaloka/contracts";
+import type {
+  WorldDice,
+  ConditionExpression,
+  ReservationStage,
+} from "@gestaloka/contracts";
 import { RuntimeStopped } from "../runtime/control.js";
 import { derivedId } from "../world/model.js";
 import { ModelCallInProgress } from "./budget.js";
@@ -12,6 +16,77 @@ export const q = (
   yes: string,
   no: string,
 ): DecisionQuestion => ({ instructions, criteria: { true: yes, false: no } });
+
+export type ReservationCheck = {
+  waitMinutes?: number | undefined;
+  when?: string | undefined;
+  whenCondition?: ConditionExpression | undefined;
+  stages?: ReservationStage[] | undefined;
+  requirements?: readonly object[] | undefined;
+  growth?: object | undefined;
+  advances?: readonly object[] | undefined;
+};
+
+// 立てる予約の内容と、今回の行為が進める要件は、行為自体の判定と同時に尋ねる。
+export function reservationQuestions(
+  plan?: ReservationCheck,
+): Record<string, DecisionQuestion> {
+  if (!plan) return {};
+  const questions: Record<string, DecisionQuestion> = {};
+  if (plan.waitMinutes || plan.when || plan.requirements || plan.growth)
+    questions.reservationConflict = q(
+      "予約の条件文whenと式whenCondition、各段のwhen.textとexpressionで意味が食い違うか。時間、品・行動の要件と成果に、試みと矛盾する変更や過剰な利益があるか。成長では始める行動を二重に数えない。今の可否と難易度は開始の行動だけで判断し、将来そろえる条件や納品物が今ないことだけでは不利にしない。待ち時間・段数の優遇はサーバーで処理する。",
+      "条件文と式に食い違いがあるか、要件や段ごとの成果が対象・行為・規模に合わない",
+      "指定された条件と成果だけが成立し、手順と対応している",
+    );
+  for (const i of plan.advances?.keys() ?? [])
+    questions["advance" + i] = q(
+      `今回の行為が成功すればadvances[${i}]のreservationとlabelにある行動を実際に1回行ったことになるか。時刻や頻度の表現は除く。進めたいという主張や番号だけは根拠にしない。`,
+      "必要な行為を実際に行う",
+      "要件と異なるか、回数を数えるための申告だけ",
+    );
+  return questions;
+}
+
+export function reservationResult(
+  plan: ReservationCheck | undefined,
+  answers: Record<string, number>,
+) {
+  if (!plan) return {};
+  const unknown = {
+    reason: "JUDGMENT_UNAVAILABLE" as const,
+    message:
+      "予約の条件や行動の対応を照合できませんでした。Jevの設定と申請内容を確認してください。",
+  };
+  if (plan.waitMinutes || plan.when || plan.requirements || plan.growth) {
+    const conflict = answers.reservationConflict;
+    if (conflict === undefined || (conflict > 0.2 && conflict < 0.8))
+      return unknown;
+    if (conflict >= 0.8)
+      return {
+        reason: "CONDITION_UNRESOLVED" as const,
+        message:
+          "予約の条件と式、行動・材料の要件、各段の成果を申請の内容に合わせてください。",
+      };
+  }
+  if (!plan.advances?.length) return {};
+  let best: number | null = null,
+    score = 0;
+  for (const i of plan.advances.keys()) {
+    const fit = answers["advance" + i];
+    if (fit === undefined || (fit > 0.2 && fit < 0.8)) return unknown;
+    if (fit >= 0.8 && fit > score) {
+      best = i + 1;
+      score = fit;
+    }
+  }
+  return {
+    advances: best,
+    advancesBasis: best
+      ? "今回の行動と要件が一致しました。"
+      : "今回の行動と一致する要件がありません。",
+  };
+}
 
 export async function askFixed(
   model: Judge,

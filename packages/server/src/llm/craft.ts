@@ -5,7 +5,14 @@ import type {
   WorldDice,
 } from "@gestaloka/contracts";
 import type { LlmClient } from "./client.js";
-import { askFixed, q, threshold } from "./checks.js";
+import {
+  askFixed,
+  q,
+  threshold,
+  reservationQuestions,
+  reservationResult,
+  type ReservationCheck,
+} from "./checks.js";
 import { decisionRequest, withinDecisionLimit } from "./decision-request.js";
 import { shortId } from "../runtime/judgment-materials.js";
 
@@ -96,6 +103,7 @@ const unavailable = (message: string) => ({
   message,
 });
 type CraftInput = {
+  reservation?: ReservationCheck | undefined;
   actor: string;
   text: string;
   storagePlace?: string | undefined;
@@ -174,6 +182,7 @@ function prepareCraft(input: CraftInput) {
   const checkMethod = (increase || label) && method && method !== text;
   const questions = {
     ...craftQuestions,
+    ...reservationQuestions(input.reservation),
     ...("strict" in rules &&
       typeof rules.strict === "string" && {
         strict: q(
@@ -311,6 +320,7 @@ function prepareCraft(input: CraftInput) {
     .filter(([, n]) => n > 1)
     .map(([text]) => text);
   const state = {
+    ...input.reservation,
     rules,
     revision: 1,
     instruction:
@@ -451,6 +461,8 @@ export async function judgeCraft(
       : unavailable(
           "申請内容の裏付けを照合できませんでした。SPは消費していません。",
         );
+  const reservation = reservationResult(input.reservation, answers);
+  if (reservation.reason) return reservation;
   const consume = [...state.consume];
   for (const [i, m] of candidates.entries())
     if (yes("consume" + i)) consume.push(m);
@@ -510,19 +522,24 @@ export async function judgeCraft(
       ]
         .filter(Boolean)
         .join("と");
-  const result = increase
-    ? `${increase.label}を${increase.count}個に増やした。`
-    : label &&
-      (purchase
-        ? `${purchase}と引き換えに${label}を得た。`
-        : supply ||
-            state.sources?.length ||
-            groundSources.some((_, i) => yes("pickup" + i))
-          ? `${label}を得た。`
-          : `${material ? material + "を加工して" : ""}${label}を作った。`);
+  const result = input.reservation?.growth
+    ? `${purpose}に向けて最初の手順を始めた。`
+    : input.reservation?.waitMinutes && label
+      ? `${purchase ? purchase + "を支払い、" : ""}${label}の準備を始めた。`
+      : increase
+        ? `${increase.label}を${increase.count}個に増やした。`
+        : label &&
+          (purchase
+            ? `${purchase}と引き換えに${label}を得た。`
+            : supply ||
+                state.sources?.length ||
+                groundSources.some((_, i) => yes("pickup" + i))
+              ? `${label}を得た。`
+              : `${material ? material + "を加工して" : ""}${label}を作った。`);
   const performed = `${result}工程は「${input.method}」。`;
   return {
     ...base,
+    ...reservation,
     ...(supply && { apply: true as const }),
     thresholdBasis: `${material ? material + "を使う" : ""}${purpose}。${base.thresholdBasis}。`,
     ...(yes("risk") &&

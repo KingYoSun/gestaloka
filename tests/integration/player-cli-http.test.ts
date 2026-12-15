@@ -29,6 +29,8 @@ test("製作テンプレートと技能・個数増加の申請で、材料・�
       "--method",
       "--leaves",
       "--fumble",
+      "--when-condition",
+      "--stages",
     ])
       expect(help).toContain(option);
     await writeFile(
@@ -421,6 +423,55 @@ test("製作テンプレートと技能・個数増加の申請で、材料・�
               materials: [{ id, purpose: "payment" }],
               operation: { carrySlots: 2 },
             },
+          ],
+        },
+      },
+    });
+    const when = "本人が作業場に着いたら";
+    const atPlace = (place: string) => ({
+      eq: ["$actor.directPlaceId", place],
+    });
+    expect((await learn("--when", when)).message).toContain("--when-condition");
+    await learn(
+      "--aid-success",
+      `${compass}=${state}`,
+      "--when",
+      when,
+      "--when-condition",
+      JSON.stringify(atPlace(short)),
+    );
+    expect(sent.at(-1)).toMatchObject({
+      body: { action: { when, whenCondition: atPlace(id), plans: [plan] } },
+    });
+    const stages = [
+      {
+        outcome: { kind: "item", text: "紙の束" },
+        needs: [{ by: "action", label: "紙をすく", count: 2 }],
+      },
+      { outcome: { kind: "item", text: "帳面" }, waitMinutes: 60 },
+    ];
+    await writeFile(file, JSON.stringify(stages));
+    await run(
+      "play",
+      "--template",
+      "craft",
+      "--text",
+      "紙をすいて帳面を綴じる",
+      "--label",
+      "帳面",
+      "--basis",
+      "揃えた紙を綴じる",
+      "--stages",
+      file,
+    );
+    expect(sent.at(-1)).toMatchObject({
+      body: {
+        expectedSp: 1,
+        action: {
+          growth: true,
+          stages,
+          plans: [
+            { operation: { type: "create", holder: actorId, label: "帳面" } },
           ],
         },
       },
