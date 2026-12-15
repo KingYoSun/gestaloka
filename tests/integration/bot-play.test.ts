@@ -35601,12 +35601,20 @@ test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉�
           availableOperations: { name: string }[];
         }
       | undefined;
-    f.calls.mockImplementation(async (id, role, messages) => {
-      if (role === "world-npc-recheck-request")
-        return answer(
-          id,
-          requestId ? { intent: "recheck", requestId } : { intent: "other" },
+    vi.spyOn(runtime.agent.model, "decide").mockImplementation(
+      async (_id, role, state) => {
+        if (role !== "world-npc-recheck-request") return;
+        const { statements } = state as { statements: { id: string }[] };
+        return Object.fromEntries(
+          statements.map(({ id }, i) => [
+            "recheck" + i,
+            id === requestId ? 0.8 : 0.15,
+          ]),
         );
+      },
+    );
+    f.calls.mockImplementation(async (id, role, messages) => {
+      expect(role).not.toBe("world-npc-recheck-request");
       context = JSON.parse(String(messages[1]!.content));
       return answer(id, {
         operation,
@@ -35789,6 +35797,14 @@ test("サーバーNPCは確認結果が相手の履歴に載ると用事を閉�
   )[0]!;
   const recheck = await choose("recheck_for_recipient", {}, requestEvidence);
   expect(recheck.completedWork.priorResult).toBe("unchanged");
+  expect(
+    vi
+      .mocked(runtime.agent.model.decide)
+      .mock.calls.some(([, role]) => role === "world-npc-recheck-request"),
+  ).toBe(true);
+  expect(
+    f.calls.mock.calls.some(([, role]) => role === "world-npc-recheck-request"),
+  ).toBe(false);
   expect(recheck.completedWork.recheckRequest).toEqual({
     id: requestEvidence,
     text: request,
@@ -35954,8 +35970,7 @@ test("サーバーNPCは相手の履歴の再確認に、場面で見た発言�
       | { completedWork?: { priorResult: string; changes?: unknown } }
       | undefined;
     f.calls.mockImplementation(async (id, role, messages) => {
-      if (role === "world-npc-recheck-request")
-        return answer(id, { intent: "other" });
+      expect(role).not.toBe("world-npc-recheck-request");
       context = JSON.parse(String(messages[1]!.content));
       return answer(id, { operation, args });
     });
@@ -36062,8 +36077,7 @@ test("867 NPCの確認後に渡した報酬は、直近の操作から外れて�
   const choose = async (operation: string, args: object) => {
     let context: Record<string, unknown> = {};
     f.calls.mockImplementation(async (id, role, messages) => {
-      if (role === "world-npc-recheck-request")
-        return answer(id, { intent: "other" });
+      expect(role).not.toBe("world-npc-recheck-request");
       if (role !== "world-server-npc") return answer(id, {});
       context = JSON.parse(String(messages[1]!.content));
       return answer(id, { operation, args });
