@@ -22615,7 +22615,7 @@ test("手番を終えるときに指定した同席者へ手番が回り、順�
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, { text: "羽を繕う" }),
   );
-  await access.botPlay.tickNpcs();
+  await access.botPlay.tickNpcs(f.world);
   expect((await f.status(0)).actorId).toBe(f.actors[0]);
   expect((await f.send(0, { command: "end-turn" })).actorId).toBe(f.actors[1]);
   const updates = await access.botPlay.turnFeed(f.world, f.actors[0]!, cursor);
@@ -22715,7 +22715,7 @@ test("判定で確定した対抗は成否によらず手番を終えて相手�
     }),
   );
   decide.mockResolvedValueOnce({ ...craftScores, s0OpposingSupport: 1 });
-  await access.botPlay.tickNpcs();
+  await access.botPlay.tickNpcs(f.world);
   expect(JSON.stringify(decide.mock.calls.at(-1)?.[2])).toContain(shield);
   const status = await f.status(0);
   expect(status.actorId).toBe(f.actors[0]);
@@ -23595,10 +23595,6 @@ test.each([
 );
 
 describe("現場材料", () => {
-  const lose = {
-    thresholdBasis: "経験した工程より細かな調整が必要になる。",
-    successThrough: 3,
-  };
   test("技能の判定中に同じ申請を再送すると確定を待ち、Jevを一度だけ呼ぶ", async () => {
     const f = await fixture(1),
       actor = f.actors[0]!,
@@ -24175,9 +24171,8 @@ describe("現場材料", () => {
   test("すべての技能に失敗しても移動はダイスなしで成立する", async () => {
     const f = await fixture(1),
       person = f.actors[0]!;
-    f.calls.mockResolvedValueOnce(
-      answer(randomUUID(), { settings: [lose, lose] }),
-    );
+    const decide = mockCraft();
+    vi.mocked(diceRuntime.rollDice).mockReturnValue(18);
     const result = await f.send(0, {
       command: "update",
       text: "稽古をしながら移動する",
@@ -24201,11 +24196,13 @@ describe("現場材料", () => {
     expect(result.outcome).toMatchObject({
       success: true,
       proposals: [
-        { roll: 9, success: false },
-        { roll: 9, success: false },
+        { roll: 18, success: false },
+        { roll: 18, success: false },
         { success: true },
       ],
     });
+    expect(decide).toHaveBeenCalledTimes(2);
+    expect(f.calls).not.toHaveBeenCalled();
     expect(
       (result.outcome as { proposals: object[] }).proposals[2],
     ).not.toHaveProperty("roll");
@@ -25069,21 +25066,8 @@ test("同じアカウントの2人が同時に各自のSPを消費し、再送�
   );
   const send = (i: number) =>
     access.botCommand(user, f.world, requests[i]!, f.actors[i]);
-  f.calls.mockImplementation(async (id, _role, messages) => {
-    const changes = JSON.parse(String(messages[1]!.content)).changes;
-    const i = Number(changes.nodes[0].text.slice(-1));
-    const setting = {
-      count: 3,
-      sides: 6,
-      thresholdBasis: "作成には細かな調整が必要になる。",
-      successThrough: 3,
-    };
-    await db.query("INSERT INTO bot_dice(id,setting,roll) VALUES($1,$2,4)", [
-      derivedId(requests[i]!.requestId + ":creation"),
-      setting,
-    ]);
-    return answer(id, setting);
-  });
+  const decide = mockCraft();
+  vi.mocked(diceRuntime.rollDice).mockReturnValue(18);
   const results = await Promise.all([send(0), send(1)]);
   for (const [i, remaining] of [0, 99].entries()) {
     expect(results[i]).toMatchObject({ spentSp: 1, dailySp: { remaining } });
@@ -25092,10 +25076,8 @@ test("同じアカウントの2人が同時に各自のSPを消費し、再送�
       dailySp: { remaining },
     });
   }
-  vi.spyOn(runtime.agent.model, "decision", "get").mockReturnValue(
-    decisionSettings({ LLM_DECISION_MODEL: "fixture/decide" }),
-  );
-  vi.spyOn(runtime.agent.model, "decide").mockResolvedValue({ f0: 1 });
+  expect(decide).toHaveBeenCalledTimes(2);
+  decide.mockResolvedValue({ ...craftScores, f0: 1 });
   const reused = await access.botCommand(
     user,
     f.world,
@@ -25105,9 +25087,9 @@ test("同じアカウントの2人が同時に各自のSPを消費し、再送�
   expect(reused).toMatchObject({
     spentSp: 0,
     dailySp: { remaining: 0 },
-    outcome: { repeated: true, roll: 4 },
+    outcome: { repeated: true, roll: 18 },
   });
-  expect(f.calls).toHaveBeenCalledTimes(2);
+  expect(f.calls).not.toHaveBeenCalled();
   const moved = await f.send(0, {
     command: "update",
     text: "移動",
