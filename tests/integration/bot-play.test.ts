@@ -38305,7 +38305,7 @@ test("サーバー担当NPCは断られた選択を同じ手番で選び直し�
   expect(await directPlaces(f.store.context(f.graph), npc)).toEqual([f.far]);
 });
 
-test("移行元の担当と相手を照合して待機を復元し、本人に届いた事象だけで再開する", async () => {
+test("移行元の担当と相手を照合して待機を復元し、相手の到達か期限で再開する", async () => {
   const f = await fixture(3);
   await setNpc(f, 0, "bot");
   const [actor, peer, other] = f.actors as [string, string, string];
@@ -38343,14 +38343,46 @@ test("移行元の担当と相手を照合して待機を復元し、本人に�
   await expect(restore("receipt", randomUUID())).rejects.toThrow();
   const visit = await restore("visit", peer),
     reply = await restore("reply", peer);
-  await NpcOrchestrator.event(db, f.world, "reply", other, {}, [actor]);
+  const dated = (
+    await db.query<{ wait: { kind: string; at: string }; next_at: Date }>(
+      "SELECT wait,next_at FROM npc_task WHERE id=ANY($1::uuid[])",
+      [[visit, reply]],
+    )
+  ).rows;
+  expect(dated).toHaveLength(2);
+  for (const { wait, next_at } of dated) {
+    expect(wait).toEqual({ kind: "time", at: next_at.toISOString() });
+    expect(Math.abs(+next_at - Date.now() - 7 * 86_400_000)).toBeLessThan(
+      60_000,
+    );
+  }
+  // 相手が現れず連絡もなければ、期限に再開する。
+  const lapsed = await restore("reply", other, other);
+  await db.query(
+    "UPDATE npc_task SET next_at=now()-interval '1 second' WHERE id=$1",
+    [lapsed],
+  );
+  await access.botPlay.npcWork.ready(
+    { world_id: f.world, actor_id: actor },
+    false,
+  );
+  expect(await state(lapsed)).toBe("ready");
+  // 期限の前でも、相手から届いた申請の決着か、相手との同席で再開する。
+  const answered = await restore("reply", other, other);
+  await NpcOrchestrator.event(
+    db,
+    f.world,
+    "receipt",
+    randomUUID(),
+    { outcome: "accepted" },
+    [other, actor],
+  );
+  expect(await state(answered)).toBe("ready");
   expect(await state(reply)).toBe("waiting");
   await f.send(0, { command: "contact", targetId: peer });
   expect(await state(visit)).toBe("ready");
-  expect(await state(reply)).toBe("waiting");
-  await giveTurn(f, 1);
-  await f.send(1, { command: "say", text: "結果を聞きに来ました" });
   expect(await state(reply)).toBe("ready");
+  expect(await state(await restore("reply", peer))).toBe("ready");
   await giveTurn(f, 0);
   const application = await f.send(0, locate(peer, f.far));
   const receipt = await restore("receipt", String(application.applicationId));
@@ -43591,7 +43623,7 @@ test("タスク、専用記憶と指針を別の人物や世界に混ぜない",
   ).toEqual({ items: [], next: null });
 }, 60_000);
 
-test("以前の版が保存した接触待ち・手動待ち・相談待ちの用件は、起動時に時刻待ちになって実行される", async () => {
+test("以前の版が保存した接触・手動・相談・来訪・返信を待つ用件は、起動時に時刻待ちになって実行される", async () => {
   const f = await serverNpcScene();
   const db = isolated.databases.postgres;
   const play = access.botPlay;
@@ -43600,7 +43632,9 @@ test("以前の版が保存した接触待ち・手動待ち・相談待ちの�
   for (let tick = 0; tick < 2; tick++) await play.tickNpcs(f.world);
   // 以前の版の行を作るため、いまの版の制約を外す。起動時の定義がもう一度付ける。
   await db.query("ALTER TABLE npc_task DROP CONSTRAINT npc_task_wait");
-  const [contact, manual, asked, consultation] = [
+  const [contact, manual, asked, consultation, visit, reply] = [
+    randomUUID(),
+    randomUUID(),
     randomUUID(),
     randomUUID(),
     randomUUID(),
@@ -43611,7 +43645,9 @@ test("以前の版が保存した接触待ち・手動待ち・相談待ちの�
      VALUES($1,$5,$6,'work','waiting','相手に会う','会う',$7),
            ($2,$5,$6,'work','waiting','確認を待つ','確認する','{"kind":"manual","reason":"確認を待つ"}'),
            ($3,$5,$6,'work','waiting','相談の結論を待つ','結論を得る',$8),
-           ($4,$5,$6,'consultation','waiting','運営に相談する','回答を得る','{"kind":"manual","reason":"回答を待つ"}')`,
+           ($4,$5,$6,'consultation','waiting','運営に相談する','回答を得る','{"kind":"manual","reason":"回答を待つ"}'),
+           ($9,$5,$6,'instruction','waiting','来訪を待つ','用を聞く',$11),
+           ($10,$5,$6,'instruction','waiting','返信を待つ','返事を得る',$12)`,
     [
       contact,
       manual,
@@ -43621,6 +43657,10 @@ test("以前の版が保存した接触待ち・手動待ち・相談待ちの�
       f.npc,
       { kind: "contact", id: f.peer },
       { kind: "consultation", id: consultation },
+      visit,
+      reply,
+      { kind: "visit", id: f.peer },
+      { kind: "reply", id: f.peer },
     ],
   );
   await play.npcWork.setup();
@@ -43631,9 +43671,10 @@ test("以前の版が保存した接触待ち・手動待ち・相談待ちの�
       wait: { kind: string; at: string } | null;
       next_at: Date | null;
     }>("SELECT id,state,wait,next_at FROM npc_task WHERE id=ANY($1::uuid[])", [
-      [contact, manual, asked, consultation],
+      [contact, manual, asked, consultation, visit, reply],
     ])
   ).rows;
+  expect(rows).toHaveLength(6);
   for (const row of rows)
     if (row.id === consultation)
       expect(row).toMatchObject({ state: "cancelled", wait: null });
@@ -43647,6 +43688,8 @@ test("以前の版が保存した接触待ち・手動待ち・相談待ちの�
     { kind: "contact", id: f.peer },
     { kind: "manual", reason: "確認を待つ" },
     { kind: "consultation", id: consultation },
+    { kind: "visit", id: f.peer },
+    { kind: "reply", id: f.peer },
   ]) {
     expect(NpcTaskWait.safeParse(wait).success).toBe(false);
     await expect(
@@ -43680,9 +43723,11 @@ test("以前の版が保存した接触待ち・手動待ち・相談待ちの�
       },
     });
   });
-  for (let tick = 0; tick < 8 && selected.length < 3; tick++)
+  for (let tick = 0; tick < 12 && selected.length < 5; tick++)
     await play.tickNpcs(f.world);
-  expect(selected.sort()).toEqual([contact, manual, asked].sort());
+  expect(selected.sort()).toEqual(
+    [contact, manual, asked, visit, reply].sort(),
+  );
 });
 
 test("ワーカー停止後は保存したNPCの要求を使い、同じ発言と記帳を重ねない", async () => {

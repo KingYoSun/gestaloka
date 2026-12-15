@@ -33,7 +33,7 @@ const replyDeadline = (now: Date) =>
 type MemoryChange = z.infer<typeof NpcMemoryChoice>;
 type Wait =
   | z.infer<typeof NpcTaskWait>
-  | { kind: "receipt" | "arrival" | "task" | "visit" | "reply"; id: string };
+  | { kind: "receipt" | "arrival" | "task"; id: string };
 type State = z.infer<typeof NpcTaskState>;
 type Kind = z.infer<typeof NpcTaskKind>;
 type OrderResult = {
@@ -333,13 +333,13 @@ export class NpcOrchestrator {
       CREATE INDEX IF NOT EXISTS npc_task_time ON npc_task(world_id,actor_id,next_at) WHERE next_at IS NOT NULL;
       CREATE INDEX IF NOT EXISTS npc_task_wait ON npc_task(world_id,(wait->>'kind'),(wait->>'id'),actor_id) WHERE state='waiting';
       DROP INDEX IF EXISTS npc_task_operator_notice;
-      -- 廃止した相談の用件は取り消し、接触・手動・相談を待つ用件は今の時刻の時刻待ちに移して一度ずつ実行させる（ADR-154）。
+      -- 廃止した相談の用件は取り消し、接触・手動・相談・来訪・返信を待つ用件は今の時刻の時刻待ちに移して一度ずつ実行させる（ADR-154）。
       UPDATE npc_task SET state='cancelled',wait=NULL,next_at=NULL,version=version+1
         WHERE kind='consultation' AND state IN ('ready','waiting');
       WITH moved AS (
         UPDATE npc_task SET wait=jsonb_build_object('kind','time','at',
             to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),next_at=now(),version=version+1
-          WHERE state='waiting' AND wait->>'kind' IN ('contact','manual','consultation')
+          WHERE state='waiting' AND wait->>'kind' IN ('contact','manual','consultation','visit','reply')
           RETURNING world_id,actor_id
       ) UPDATE bot_npc n SET work_due='-infinity' FROM moved m
           WHERE n.world_id=m.world_id AND n.actor_id=m.actor_id;
@@ -349,12 +349,12 @@ export class NpcOrchestrator {
           AND (n.work_due IS NULL OR n.work_due>c.wait_until);
       -- 待機中の用件は、再開の時刻か、受領・到着・子の用件のどれかに結び付く（ADR-154）。以前の行は検査しない。
       DO $$ BEGIN
-        IF EXISTS (SELECT FROM pg_constraint WHERE conname='npc_task_wait' AND conrelid='npc_task'::regclass AND position('visit' in pg_get_constraintdef(oid))=0) THEN
+        IF EXISTS (SELECT FROM pg_constraint WHERE conname='npc_task_wait' AND conrelid='npc_task'::regclass AND position('visit' in pg_get_constraintdef(oid))>0) THEN
           ALTER TABLE npc_task DROP CONSTRAINT npc_task_wait;
         END IF;
         IF NOT EXISTS (SELECT FROM pg_constraint WHERE conname='npc_task_wait' AND conrelid='npc_task'::regclass) THEN
           ALTER TABLE npc_task ADD CONSTRAINT npc_task_wait CHECK (state<>'waiting'
-            OR (wait->>'kind' IN ('receipt','arrival','task','visit','reply') AND wait ? 'id')
+            OR (wait->>'kind' IN ('receipt','arrival','task') AND wait ? 'id')
             OR (wait->>'kind'='time' AND next_at IS NOT NULL)) NOT VALID;
         END IF;
       END $$;
@@ -847,7 +847,7 @@ export class NpcOrchestrator {
   static async event(
     db: Db,
     world: string,
-    kind: "receipt" | "arrival" | "task" | "reply",
+    kind: "receipt" | "arrival" | "task",
     id: string,
     evidence: object,
     actors?: string[],
@@ -1023,7 +1023,7 @@ export class NpcOrchestrator {
          evidence=jsonb_build_object('kind','contact','id',counterpart_id,'sessionId',$3::text)
            || CASE WHEN evidence->>'note' IS NOT NULL
                    THEN jsonb_build_object('note',evidence->>'note') ELSE '{}'::jsonb END
-       WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND state='waiting' AND wait->>'kind' IN ('time','visit')
+       WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND state='waiting' AND wait->>'kind'='time'
          AND NOT wait ? 'scheduled'
          AND (recovery OR counterpart_id=ANY($2::uuid[])) RETURNING actor_id`,
       [world, actors, sessionId],
@@ -1283,23 +1283,23 @@ export class NpcOrchestrator {
         conflict("外部Bot担当からの移行中にだけ使えます");
     }
     if (command.action === "instruct" || command.action === "restore") {
-      let wait: Wait | undefined = command.wait;
-      if (command.action === "restore") {
-        const restored = command.wait;
-        if (restored.kind === "visit" || restored.kind === "reply") {
-          if (restored.id === actor || restored.id !== command.counterpartId)
+      let wait: Wait | undefined;
+      if (command.action === "instruct") wait = command.wait;
+      else {
+        const { kind, id } = command.wait;
+        if (kind === "visit" || kind === "reply") {
+          if (id === actor || id !== command.counterpartId)
             conflict("待機の相手と用件の相手を一致させてください");
-          if (restored.kind === "visit") {
-            const present = await db.query(
-              "SELECT 1 FROM bot_scene a JOIN bot_scene b ON b.world_id=a.world_id AND b.session_id=a.session_id WHERE a.world_id=$1 AND a.actor_id=$2 AND b.actor_id=$3 AND NOT a.closed AND NOT b.closed",
-              [world, actor, restored.id],
-            );
-            if (present.rowCount) wait = undefined;
-          }
-        } else if (restored.kind === "receipt") {
+          const present = await db.query(
+            "SELECT 1 FROM bot_scene a JOIN bot_scene b ON b.world_id=a.world_id AND b.session_id=a.session_id WHERE a.world_id=$1 AND a.actor_id=$2 AND b.actor_id=$3 AND NOT a.closed AND NOT b.closed",
+            [world, actor, id],
+          );
+          if (!present.rowCount)
+            wait = { kind: "time", at: replyDeadline(this.now()) };
+        } else if (kind === "receipt") {
           const pending = await db.query(
             "SELECT 1 FROM play_application WHERE world_id=$1 AND id=$2 AND sender=$3 AND $4::uuid=ANY(recipients) AND result IS NULL FOR UPDATE",
-            [world, restored.id, actor, command.counterpartId ?? null],
+            [world, id, actor, command.counterpartId ?? null],
           );
           if (!pending.rowCount) {
             const live = await db.query(
@@ -1307,16 +1307,17 @@ export class NpcOrchestrator {
                WHERE p.world_id=$1 AND p.actor_id=$3 AND NOT p.closed
                  AND s.data->'receiving'->>'id'=$2 AND s.data->'receiving'->>'sender'=$3::text
                  AND (s.data->'receiving'->'recipients') ? $4 FOR UPDATE OF s`,
-              [world, restored.id, actor, command.counterpartId ?? null],
+              [world, id, actor, command.counterpartId ?? null],
             );
             if (!live.rowCount)
               conflict("本人から相手に送った未決の申請を指定してください");
           }
         } else {
-          const prior = await this.#task(db, scope, restored.id);
+          const prior = await this.#task(db, scope, id);
           if (prior.state !== "ready" && prior.state !== "waiting")
             conflict("本人の未完了の先行用件を指定してください");
         }
+        if (kind === "receipt" || kind === "task") wait = { kind, id };
       }
       if (command.action === "restore" && command.existing) {
         const old = await this.#task(
