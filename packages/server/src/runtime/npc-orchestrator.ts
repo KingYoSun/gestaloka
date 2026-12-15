@@ -78,6 +78,8 @@ export type OrderAction =
     };
 export type NpcTaskRow = {
   recovery: boolean;
+  // 届いたメモへの対応を決める用件。終わりを相手に知らせない。
+  answering: boolean;
   demanded_at: string | null;
   id: string;
   world_id: string;
@@ -326,6 +328,7 @@ export class NpcOrchestrator {
       END $$;
       CREATE UNIQUE INDEX IF NOT EXISTS npc_task_recovery ON npc_task(world_id,actor_id) WHERE recovery;
       ALTER TABLE npc_task ADD COLUMN IF NOT EXISTS demanded_at timestamptz;
+      ALTER TABLE npc_task ADD COLUMN IF NOT EXISTS answering boolean NOT NULL DEFAULT false;
       DROP INDEX IF EXISTS npc_task_priority;
       CREATE INDEX IF NOT EXISTS npc_task_ready_priority ON npc_task(world_id,actor_id,demanded_at NULLS LAST,recovery DESC,id) WHERE state='ready';
       DROP INDEX IF EXISTS npc_task_ready;
@@ -741,7 +744,7 @@ export class NpcOrchestrator {
     text: string,
     closed: boolean,
   ) {
-    if (task.counterpart_id && (closed || task.demanded_at))
+    if (task.counterpart_id && !task.answering && (closed || task.demanded_at))
       await NpcOrchestrator.notice(
         db,
         task.world_id,
@@ -996,7 +999,7 @@ export class NpcOrchestrator {
         "cancelled",
         "相手が申請を断ったため取り消しました。",
       );
-      if (row.counterpart_id)
+      if (row.counterpart_id && !row.answering)
         await NpcOrchestrator.notice(
           db,
           world,
@@ -1015,6 +1018,55 @@ export class NpcOrchestrator {
         );
     }
     await this.wake(db, world, [...new Set(rows.map((r) => r.actor_id))]);
+  }
+
+  // 担当NPCに届いたメモに、応じるかを決める手番を開く（#1421）。送り手との実行可能な用件があれば、
+  // 判断中の一手も新しいメモを読んで選び直すよう版を進め、なければ対応を決める用件を作る。
+  // 担当NPCどうしの送り合いが続かないよう、一つの用件から続けて届いたメモでは一度だけ作り、
+  // メモへの対応として送られたメモでは作らない。
+  static async memoReceived(
+    db: Db,
+    world: string,
+    id: string,
+    sender: string,
+    recipients: string[],
+    text: string,
+  ) {
+    const source = (
+      await db.query<Pick<NpcTaskRow, "id" | "answering">>(
+        "SELECT t.id,t.answering FROM npc_task_step s JOIN npc_task t ON t.id=s.task_id WHERE s.id=$1",
+        [id],
+      )
+    ).rows[0];
+    const { rows } = await db.query<{ actor_id: string }>(
+      "SELECT actor_id FROM bot_npc WHERE world_id=$1 AND actor_id=ANY($2::uuid[]) AND controller='server'",
+      [world, recipients],
+    );
+    for (const { actor_id } of rows) {
+      const { rowCount } = await db.query(
+        `UPDATE npc_task SET version=version+1
+         WHERE world_id=$1 AND actor_id=$2 AND counterpart_id=$3 AND state='ready'`,
+        [world, actor_id, sender],
+      );
+      if (!rowCount && !source?.answering)
+        await db.query(
+          `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,counterpart_id,answering)
+           VALUES($1,$2,$3,'work','ready',$4,$5,$6,true) ON CONFLICT DO NOTHING`,
+          [
+            derivedId(`${source?.id ?? id}:npc-memo:${actor_id}`),
+            world,
+            actor_id,
+            `届いたメモ「${text.replace(/\s+/g, " ").slice(0, 80)}」にどう応じるかを決める`,
+            "返事や頼まれたことを済ませるか、応じないと決める",
+            sender,
+          ],
+        );
+    }
+    await this.wake(
+      db,
+      world,
+      rows.map((row) => row.actor_id),
+    );
   }
 
   async met(db: Db, world: string, sessionId: string, actors: string[]) {
