@@ -296,6 +296,9 @@ const GenerationOperation = z.union(
   ),
 );
 const craft = {
+  method: text
+    .optional()
+    .describe("製作の経験に残したい今回の工程。本文で試みる手段だけを短く書く"),
   materials: materialList(
     material.extend({
       leaves: ItemUse.shape.leaves
@@ -316,6 +319,10 @@ const craft = {
       "ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える",
     ),
 };
+// leaves:null は使い切りの提案。残品の扱いを委ねる省略と区別する。
+export const hasCraftProposal = (
+  plan: Pick<z.infer<typeof Generation>, "materials" | "fumble">,
+) => !!plan.fumble || !!plan.materials?.some((m) => m.leaves !== undefined);
 const Generation = z.strictObject({
   text,
   ...craft,
@@ -328,13 +335,10 @@ const Generation = z.strictObject({
 // 案の操作を配列で読む。1件の指定と配列の指定を同じに扱う。
 export const planOperations = (plan: z.infer<typeof Generation>) =>
   [plan.operation].flat();
-const proposedEffects = (
-  plan: Pick<z.infer<typeof Generation>, "materials" | "fumble">,
-) => !!plan.fumble || plan.materials?.some((m) => m.leaves !== undefined);
 const oneCreation = (ops?: BelongingOp[]) =>
   ops?.length === 1 && ops[0]!.type === "create";
 const craftOnly =
-  "materialsのleavesとfumbleは、予約を伴わずに本人の手元に物品を作る1案1操作の製作にだけ指定できます";
+  "materialsのleavesまたはfumbleは、予約を伴わずに本人の手元に物品を作る1案1操作の製作にだけ指定できます。methodはその製作に添えてください";
 const PlaceItemReference = z.strictObject({
   relationId: id.describe("現在地の説明を指す状態の関係ID"),
   text: text.describe("描写のどの物を何に使いたいか"),
@@ -389,8 +393,9 @@ export const WorldApplication = z.xor([
     })
     .refine(
       (value) =>
-        !value.plans.some(proposedEffects) ||
+        value.plans.every((p) => !p.method && !hasCraftProposal(p)) ||
         (value.plans.length === 1 &&
+          hasCraftProposal(value.plans[0]!) &&
           !value.growth &&
           !value.waitMinutes &&
           oneCreation(planOperations(value.plans[0]!))),
@@ -1111,8 +1116,9 @@ export const PlayCommand = z.discriminatedUnion("command", [
     )
     .refine(
       (v) =>
-        !proposedEffects(v) ||
-        (oneCreation(v.operations) &&
+        (!v.method && !hasCraftProposal(v)) ||
+        (hasCraftProposal(v) &&
+          oneCreation(v.operations) &&
           !v.waitMinutes &&
           !v.when &&
           !v.requirements &&
@@ -1337,7 +1343,7 @@ export const ApplyCommand = z
       !advances ||
       action.type !== "generate" ||
       !("plans" in action) ||
-      !action.plans.some(proposedEffects),
+      !action.plans.some(hasCraftProposal),
     craftOnly,
   );
 export const PlayerPlayCommand = z.discriminatedUnion("command", [

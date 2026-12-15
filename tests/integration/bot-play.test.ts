@@ -51602,7 +51602,9 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     const peer = f.actors[1]!;
     const plan = request.action.plans[0]!;
     plan.text += "。この色が百年残るかを試す。";
-    decide.mockResolvedValue(safeCraft);
+    const method = "すり鉢で練る";
+    Object.assign(plan, { method });
+    decide.mockResolvedValue({ ...safeCraft, methodSupported: 0.95 });
     const result = await f.send(0, request);
     expect(await f.send(0, request)).toEqual(result);
     const item = (
@@ -51611,6 +51613,8 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     const event = derivedId(request.requestId + ":experience");
     const get = () => f.store.context(f.graph);
     const performed = (await get().node(event))!.text;
+    expect(performed).toContain(method);
+    expect(performed).toContain("藍の染料入り瓶");
     expect(performed).toContain(plan.operation.label);
     expect(performed).not.toContain("百年");
     await f.send(1, { command: "contact", targetId: holder });

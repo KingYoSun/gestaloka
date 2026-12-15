@@ -4086,6 +4086,8 @@ export interface paths {
                             type: "generate";
                             plans: {
                                 text: string;
+                                /** @description 製作の経験に残したい今回の工程。本文で試みる手段だけを短く書く */
+                                method?: string;
                                 /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
                                 materials?: {
                                     /** Format: uuid */
@@ -5706,6 +5708,8 @@ export interface paths {
                             type: "generate";
                             plans: {
                                 text: string;
+                                /** @description 製作の経験に残したい今回の工程。本文で試みる手段だけを短く書く */
+                                method?: string;
                                 /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
                                 materials?: {
                                     /** Format: uuid */

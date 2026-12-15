@@ -21,6 +21,7 @@ test("製作テンプレートは送信時だけ本人を照会し、選んだ�
       "craft-leaves",
       "craft-fumble",
       "--material",
+      "--method",
       "--leaves",
       "--fumble",
     ])
@@ -52,7 +53,8 @@ test("製作テンプレートは送信時だけ本人を照会し、選んだ�
       },
     );
     const short = (await run("search", "--kind", "self")).result.material.id;
-    const text = `${short} の水で紙をすく`,
+    const method = "すき枠で紙をすく",
+      text = `${short} の水を使い、${method}`,
       label = "手すき紙",
       basis = "薄い紙";
     const play = (name: string, ...args: string[]) =>
@@ -70,7 +72,9 @@ test("製作テンプレートは送信時だけ本人を照会し、選んだ�
         basis,
         ...args,
       );
-    expect(await play("craft", "--quote")).toEqual({ expectedSp: 1 });
+    expect(await play("craft", "--method", method, "--quote")).toEqual({
+      expectedSp: 1,
+    });
     expect((await play("craft-leaves")).message).toContain("--leaves");
     expect((await play("craft", "--file", "action.json")).state).toBe("error");
     expect(checks).toBe(0);
@@ -92,6 +96,8 @@ test("製作テンプレートは送信時だけ本人を照会し、選んだ�
     await play("craft");
     await play(
       "craft-leaves",
+      "--method",
+      method,
       "--leaves",
       "空の桶",
       "--material-count",
@@ -101,6 +107,8 @@ test("製作テンプレートは送信時だけ本人を照会し、選んだ�
     );
     const last = await play(
       "craft-fumble",
+      "--method",
+      method,
       "--leaves",
       "空の桶",
       "--fumble",
@@ -116,6 +124,7 @@ test("製作テンプレートは送信時だけ本人を照会し、選んだ�
       { body: request({}), query: {} },
       {
         body: request({
+          method,
           materials: [{ id, count: 2, leaves: "空の桶" }],
           operation: { ...operation, count: 3 },
         }),
@@ -123,6 +132,7 @@ test("製作テンプレートは送信時だけ本人を照会し、選んだ�
       },
       {
         body: request({
+          method,
           materials: [{ id, leaves: "空の桶" }],
           fumble: { text: "手が冷える", minutes: 5, release: "温める" },
         }),

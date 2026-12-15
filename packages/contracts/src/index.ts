@@ -65,6 +65,7 @@ export {
   applicationSp,
   locatedIssues,
   planOperations,
+  hasCraftProposal,
   stateTargets,
   NpcAction,
   ItemOutcome,

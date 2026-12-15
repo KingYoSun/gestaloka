@@ -83,10 +83,12 @@
 材料1種類を使い、待ち時間や予約なしで自分の手元に品を作るときは、`gestaloka play --template` で次の3種類から選べます。材料のIDは `search --kind self` などで確認し、例の短縮IDを置き換えてください。本人のIDと予定SPはCLIが補います。
 
 ```sh
-gestaloka play --template craft --material "@12ab34cd" --material-count 2 --text "麻布二枚を縫い合わせる" --label "日よけ" --basis "継ぎ目を折り返した日よけ" --quote
+gestaloka play --template craft --material "@12ab34cd" --material-count 2 --text "麻布二枚の継ぎ目を折り返して縫い、日よけを作る" --method "継ぎ目を折り返して縫う" --label "日よけ" --basis "継ぎ目を折り返した日よけ" --quote
 gestaloka play --template craft-leaves --material "@23bc45de" --text "桶の海水を煮詰めて塩を作る" --label "塩" --basis "海水から取った粗塩" --leaves "空の桶" --quote
 gestaloka play --template craft-fumble --material "@34cd56ef" --text "糸を張って網を編む" --label "網" --basis "細かい目の網" --fumble "指先がしびれる" --minutes 5 --release "手を休める" --quote
 ```
+
+どのテンプレートでも、`--method` に `--text` で試みる工程を短く書けます。申請ファイルでは `action.plans[0].method` に当たります。未確認の仮説や過去の実績は含めません。製作に成功すると、Jevが裏付けを確認できた工程も本人の経験に残ります。省略したときは材料と結果だけを記録します。
 
 `--material-count` は使う材料の総数、`--count` は作る個数です。`--leaves` は成功時に材料から残る品の呼称です。`--fumble` はファンブル時に本人に生じる状態の案で、継続時間の分数と解除条件は省略できます。例はすべて予定SPの確認だけです。送るときは `--quote` を外し、確認した上限を指定するなら `--expected-sp 1` を付けます。
 
@@ -104,6 +106,7 @@ gestaloka play --template craft-fumble --material "@34cd56ef" --text "糸を張�
     "plans": [
       {
         "text": "桶の水で粘土をこね、指で器を形作る",
+        "method": "水で粘土をこねて指で形作る",
         "materials": [
           { "id": "@23bc45de", "leaves": "空の桶" },
           { "id": "@45de67fa", "count": 1, "leaves": null }
