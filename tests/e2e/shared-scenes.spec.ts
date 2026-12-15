@@ -500,9 +500,9 @@ test("実APIの手番・個別検索・チャット・本人の終了を狭い�
     });
     await field.dispatchEvent("compositionend");
     await page.getByRole("button", { name: "発言する", exact: true }).click();
-    await expect(page.getByLabel("セッションのチャット")).not.toContainText(
-      "次の観測を相談する",
-    );
+    // 本人の行動は、手番を終える前からチャットに出る。
+    await expect(log).toContainText("次の観測を相談する");
+    await expect(log).toContainText("手番の途中です");
     await field.fill("自分の考えを添える");
     await page
       .getByRole("button", { name: "ターンコメントを付ける", exact: true })
@@ -516,6 +516,7 @@ test("実APIの手番・個別検索・チャット・本人の終了を狭い�
     await expect(page.getByLabel("セッションのチャット")).toContainText(
       "自分の考えを添える",
     );
+    await expect(log).not.toContainText("手番の途中です");
     await expect(log.locator("time").last()).toHaveAttribute(
       "datetime",
       /^\d{4}-\d{2}-\d{2}T/,

@@ -30973,6 +30973,57 @@ test("プレイ画面は記録の件数によらず最新の50件を返し、前
   }
 });
 
+test("進行中の手番の行動は、手番を終える前から本人の画面にだけ出て、終えると1件の記録になる", async () => {
+  const f = await fixture(2);
+  await f.send(0, { command: "contact", targetId: f.actors[1]! });
+  const actor = (await f.status(0)).actorId;
+  const own = f.actors.findIndex((id) => id === actor),
+    peer = 1 - own;
+  await auth.operations.spectating(f.people[own]!.id, true);
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const read = async (i: number, path: string) => {
+    const response = await app.inject({
+      method: "GET",
+      url: `/api/worlds/${f.world}/${path}actorId=${f.actors[i]}`,
+      headers: { cookie: f.people[i]!.cookie },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json();
+  };
+  const shown = async (i: number, path = "session?view=screen&") =>
+    (await read(i, path)).entries
+      .map(({ payload }: { payload: { entries?: { input: string }[] } }) =>
+        (payload.entries ?? []).map(({ input }) => input),
+      )
+      // 合流などの記録は除き、この手番の発言を含む行だけを比べる。
+      .filter((inputs: string[]) => inputs.includes("火をおこす"));
+  try {
+    const before = (await read(own, "session?view=screen&")).entries;
+    await f.send(own, { command: "say", text: "火をおこす" });
+    await f.send(own, { command: "say", text: "鍋をかける" });
+    expect(await shown(own)).toEqual([["火をおこす", "鍋をかける"]]);
+    const live = (await read(own, "session?view=screen&")).entries.at(-1);
+    expect(BigInt(live.id)).toBeGreaterThan(BigInt(before.at(-1)?.id ?? 0));
+    expect(live.payload.transition.message).toContain("手番の途中です");
+    // 同席者と、本人のCLIへの応答は、手番が終わるまで変わらない。
+    expect(await shown(peer)).toEqual([]);
+    expect(await shown(own, "session?")).toEqual([]);
+    expect(JSON.stringify(await read(own, "spectate?"))).not.toContain(
+      "火をおこす",
+    );
+    await f.send(own, { command: "end-turn" });
+    for (const i of [own, peer])
+      expect(await shown(i)).toEqual([["火をおこす", "鍋をかける"]]);
+  } finally {
+    await app.close();
+  }
+});
+
 test("観戦は公開した人物の進行中の記録だけを本人の視点で読める", async () => {
   const f = await fixture(2);
   const [owner, participant] = f.people;
