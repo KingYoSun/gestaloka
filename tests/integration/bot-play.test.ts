@@ -92,6 +92,7 @@ import {
 import { vehicleOperator } from "../../packages/server/src/runtime/vehicles.js";
 
 import * as diceRuntime from "../../packages/server/dist/runtime/dice.js";
+import * as drawRuntime from "../../packages/server/dist/runtime/draw.js";
 
 const isolated = isolatedDatabases();
 let runtime: Awaited<ReturnType<typeof fixtureRuntime>>["runtime"],
@@ -26393,6 +26394,70 @@ async function fixedTableFixture() {
   };
 }
 
+test.each(["候補の保存直後", "計画の保存直前", "確定後に手番終了"])(
+  "試みを中断しても同じ要求では候補を選び直さない（%s）",
+  async (stage) => {
+    const f = await fixedTableFixture();
+    await f.settings("磯で貝を拾う");
+    await f.put(
+      { kind: "item", label: "巻き貝" },
+      { attempt: "波が引いた隙に拾う" },
+    );
+    await f.put({ kind: "message", text: "見つからなかった" });
+    f.approve();
+    const { versionId } = await f.publish();
+    const requestId = randomUUID();
+    const select = vi
+      .spyOn(drawRuntime, "drawEntry")
+      .mockImplementationOnce((t) => t.entries[0]!)
+      .mockImplementation((t) => t.entries[1]!);
+    const draw = () => f.send("draw", { versionId, requestId }, 1);
+    const db = isolated.databases.postgres,
+      query = db.query.bind(db);
+    const confirmed = stage === "確定後に手番終了";
+    const commit = f.store.commit.bind(f.store);
+    const interrupt = confirmed
+      ? vi.spyOn(f.store, "commit").mockImplementationOnce(async (...args) => {
+          await commit(...args);
+          throw new Error("当選後に中断");
+        })
+      : vi.spyOn(db, "query").mockImplementation((async (
+          sql: string,
+          args?: unknown[],
+        ) => {
+          if (args?.[0] === requestId && typeof sql === "string") {
+            if (
+              stage === "候補の保存直後" &&
+              (args[1] as { drawnEntryId?: string })?.drawnEntryId
+            ) {
+              await query(sql, args);
+              throw new Error("当選後に中断");
+            }
+            if (
+              stage === "計画の保存直前" &&
+              sql.startsWith("INSERT INTO bot_plan(id,plan)")
+            )
+              throw new Error("当選後に中断");
+          }
+          return query(sql, args);
+        }) as typeof db.query);
+    await expect(draw()).rejects.toThrow("当選後に中断");
+    interrupt.mockRestore();
+    expect(!!(await f.store.receipt(f.graph, requestId))).toBe(confirmed);
+    if (confirmed) await f.play(1, { command: "end-turn" });
+    const result = await draw();
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({
+      spentSp: 1,
+      reward: { kind: "item", label: "巻き貝" },
+      outcome: { success: true },
+      dice: [expect.stringContaining("成功")],
+    });
+    expect(await draw()).toEqual(result);
+    expect((await f.status(1)).dailySp.remaining).toBe(99);
+  },
+);
+
 test("試みのある候補は当たるたびに生成判定を一度振り、受取先のない代価の品は手元に残る", async () => {
   const f = await fixedTableFixture();
   const visitor = f.actors[1]!;
@@ -26452,7 +26517,7 @@ test("試みのある候補は当たるたびに生成判定を一度振り、�
     ).toMatchObject([{ attempt }]);
     return answer(id, { accepted: true, reason: "候補と説明が対応する" });
   });
-  const { versionId } = await f.publish();
+  let { versionId } = await f.publish();
   await expect(f.send("draw", { versionId }, 1)).rejects.toMatchObject({
     code: "DRAW_PAYMENT_REQUIRED",
   });
@@ -26506,6 +26571,29 @@ test("試みのある候補は当たるたびに生成判定を一度振り、�
   expect((await context.holding(pick))?.source).toBe(visitor);
   const { items } = await readBelongings(context, visitor);
   expect(items.filter(({ label }) => label === "水晶の原石")).toHaveLength(1);
+
+  // 同じ品を受取先のある代価に変えると、失敗しても支払いだけが一度成立する。
+  await f.apply([
+    { type: "grant", person: f.actors[0]!, storage: f.place, basis: "受取先" },
+  ]);
+  await f.edit(true);
+  await f.settings("使ったつるはしを返して岩壁から鉱石を得る", {
+    storageId: f.place,
+    paymentSeriesId: series,
+    paymentLabel: "つるはし",
+    count: 1,
+  });
+  f.approve();
+  ({ versionId } = await f.publish());
+  judge(3);
+  const paidRequest = randomUUID(),
+    before = (await f.status(1)).dailySp.remaining;
+  const paid = await draw(paidRequest);
+  expect(paid).toMatchObject({ spentSp: 1, outcome: { success: false } });
+  expect(paid).not.toHaveProperty("reward");
+  expect(await draw(paidRequest)).toEqual(paid);
+  expect((await f.status(1)).dailySp.remaining).toBe(before - 1);
+  expect((await f.store.context(f.graph).holding(pick))?.source).toBe(f.place);
 });
 
 test("試みの判定は題材と景品の種類によらず、技能の習得と在庫の受け渡しにも同じく働く", async () => {
