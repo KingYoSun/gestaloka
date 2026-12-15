@@ -395,6 +395,14 @@ async function recordedLocations(
   );
 }
 
+// 説明式の未選出候補は、検索・判定資料・受領の表示には渡さない。
+export function withoutDrawCandidates(node: WorldNode): WorldNode {
+  if (node.kind !== "script" || !node.drawCandidates) return node;
+  const visible = { ...node };
+  delete visible.drawCandidates;
+  return visible;
+}
+
 export class WorldContext {
   readonly #dependencies = new Map<string, number>();
   readonly #histories = new Map<string, WorldEdge[]>();
@@ -766,7 +774,7 @@ export class WorldContext {
         return new Map<string, JudgmentPreview<WorldNode>>(
           records.map((row) => {
             const node = parseJudgmentRecord(row, WorldNode);
-            return [node.id, node];
+            return [node.id, withoutDrawCandidates(node)];
           }),
         );
       },
@@ -774,7 +782,7 @@ export class WorldContext {
     for (const draft of this.drafts)
       for (const node of draft.changes.nodes)
         if (wanted.has(node.id) && !stored.has(node.id))
-          stored.set(node.id, node);
+          stored.set(node.id, withoutDrawCandidates(node));
     return stored;
   }
 
@@ -1066,6 +1074,16 @@ export class WorldContext {
   }
 
   async node(id: string, at?: number): Promise<WorldNode | undefined> {
+    const node = await this.#readNode(id, at);
+    return node && withoutDrawCandidates(node);
+  }
+
+  async drawCandidates(id: string) {
+    const node = await this.#readNode(id);
+    return node?.kind === "script" ? node.drawCandidates : undefined;
+  }
+
+  async #readNode(id: string, at?: number): Promise<WorldNode | undefined> {
     z.uuid().parse(id);
     if (at !== undefined) z.number().int().nonnegative().safe().parse(at);
     const stored = await this.#read(nodeKey(id), async (tx) => {

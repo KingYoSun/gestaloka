@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { z } from "zod";
 import {
   drawTableLimit,
   type DrawTable,
@@ -14,15 +13,11 @@ import type { WorldContext } from "../world/store.js";
 import { groundedAt } from "./search-appearances.js";
 
 const latest = Number.MAX_SAFE_INTEGER;
-const text = z.string().trim().min(1);
-
-export const DrawReview = z
-  .object({
-    accepted: z.boolean(),
-    reason: text,
-    summons: z.record(z.uuid(), text).optional(),
-  })
-  .strict();
+export const missingCandidates = {
+  code: "DRAW_CANDIDATES_REQUIRED",
+  message:
+    "設定者がdraw-configureで説明に合う非公開の候補をcandidatesに指定してください。SPは消費していません。",
+};
 type Db = Pick<pg.Pool, "query">;
 type Draft = Pick<DrawTable, "entries" | "price" | "lowStock"> & {
   description: string;
@@ -226,7 +221,13 @@ export async function drawTableCommand(
       revision: (draft?.revision ?? 0) + 1,
       baseVersionId: table?.versionId ?? null,
       description: source?.text ?? "",
-      entries: table?.entries ?? [],
+      entries:
+        table?.entries.map((entry) => {
+          const summons = table.summons?.[entry.entryId];
+          return summons && entry.result.kind === "item"
+            ? { ...entry, result: { ...entry.result, summons } }
+            : entry;
+        }) ?? [],
       price: table?.price ?? null,
       ...(table?.lowStock ? { lowStock: table.lowStock } : {}),
     };
@@ -266,6 +267,11 @@ export async function drawTableCommand(
         );
       if (input.command === "draw-table-remove") draft.entries.splice(index, 1);
       else {
+        if (input.fumble && !input.attempt)
+          drawReject(
+            "DRAW_TABLE_ATTEMPT_REQUIRED",
+            "失敗時の状態案は試みのある候補に指定してください",
+          );
         if (input.attempt && input.result.kind === "message")
           drawReject(
             "DRAW_TABLE_ATTEMPT_WITHOUT_REWARD",
@@ -275,7 +281,8 @@ export async function drawTableCommand(
           entryId,
           weight: input.weight ?? draft.entries[index]?.weight ?? 1,
           result: input.result,
-          ...(input.attempt ? { attempt: input.attempt } : {}),
+          ...(input.attempt && { attempt: input.attempt }),
+          ...(input.fumble && { fumble: input.fumble }),
         };
         changedEntry = { entryId, weight: entry.weight };
         if (index < 0 && draft.entries.length === drawTableLimit)

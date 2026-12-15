@@ -4138,7 +4138,7 @@ export interface paths {
                                     /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                     leaves?: string | null;
                                 }[];
-                                /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                                /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
                                 fumble?: {
                                     text: string;
                                     minutes?: number;
@@ -4374,7 +4374,7 @@ export interface paths {
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
-                            /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
                             fumble?: {
                                 text: string;
                                 minutes?: number;
@@ -4577,7 +4577,7 @@ export interface paths {
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
-                            /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
                             fumble?: {
                                 text: string;
                                 minutes?: number;
@@ -4662,7 +4662,7 @@ export interface paths {
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
-                            /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
                             fumble?: {
                                 text: string;
                                 minutes?: number;
@@ -4803,6 +4803,8 @@ export interface paths {
                             /** @enum {string} */
                             kind: "item";
                             label: string;
+                            /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                            summons?: string;
                         } | {
                             /** @enum {string} */
                             kind: "skill";
@@ -4820,8 +4822,14 @@ export interface paths {
                             itemId: string;
                             count: number;
                         };
-                        /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す */
+                        /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す */
                         attempt?: string;
+                        /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                        fumble?: {
+                            text: string;
+                            minutes?: number;
+                            release?: string;
+                        };
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -5217,7 +5225,7 @@ export interface paths {
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
-                            /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
                             fumble?: {
                                 text: string;
                                 minutes?: number;
@@ -5268,6 +5276,18 @@ export interface paths {
                         targetId: string;
                         /** @description この抽選器から繰り返し得られる結果の範囲 */
                         description: string;
+                        /** @description 説明式の抽選器で設定者が用意する非公開の景品候補。各候補を同じ確率で引く */
+                        candidates?: ({
+                            /** @enum {string} */
+                            kind: "item";
+                            label: string;
+                            /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                            summons?: string;
+                        } | {
+                            /** @enum {string} */
+                            kind: "skill";
+                            text: string;
+                        })[];
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -6158,7 +6178,7 @@ export interface paths {
                                     /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                     leaves?: string | null;
                                 }[];
-                                /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                                /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
                                 fumble?: {
                                     text: string;
                                     minutes?: number;
@@ -6394,7 +6414,7 @@ export interface paths {
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
-                            /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
                             fumble?: {
                                 text: string;
                                 minutes?: number;
@@ -6597,7 +6617,7 @@ export interface paths {
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
-                            /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
                             fumble?: {
                                 text: string;
                                 minutes?: number;
@@ -6682,7 +6702,7 @@ export interface paths {
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
-                            /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
                             fumble?: {
                                 text: string;
                                 minutes?: number;
@@ -6823,6 +6843,8 @@ export interface paths {
                             /** @enum {string} */
                             kind: "item";
                             label: string;
+                            /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                            summons?: string;
                         } | {
                             /** @enum {string} */
                             kind: "skill";
@@ -6840,8 +6862,14 @@ export interface paths {
                             itemId: string;
                             count: number;
                         };
-                        /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す */
+                        /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す */
                         attempt?: string;
+                        /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                        fumble?: {
+                            text: string;
+                            minutes?: number;
+                            release?: string;
+                        };
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -7237,7 +7265,7 @@ export interface paths {
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
-                            /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
                             fumble?: {
                                 text: string;
                                 minutes?: number;
@@ -7288,6 +7316,18 @@ export interface paths {
                         targetId: string;
                         /** @description この抽選器から繰り返し得られる結果の範囲 */
                         description: string;
+                        /** @description 説明式の抽選器で設定者が用意する非公開の景品候補。各候補を同じ確率で引く */
+                        candidates?: ({
+                            /** @enum {string} */
+                            kind: "item";
+                            label: string;
+                            /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                            summons?: string;
+                        } | {
+                            /** @enum {string} */
+                            kind: "skill";
+                            text: string;
+                        })[];
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -8191,6 +8231,8 @@ export interface paths {
                                                         /** @enum {string} */
                                                         kind: "item";
                                                         label: string;
+                                                        /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                                                        summons?: string;
                                                     } | {
                                                         /** @enum {string} */
                                                         kind: "skill";
@@ -8208,8 +8250,14 @@ export interface paths {
                                                         itemId: string;
                                                         count: number;
                                                     };
-                                                    /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す */
+                                                    /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す */
                                                     attempt?: string;
+                                                    /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                                                    fumble?: {
+                                                        text: string;
+                                                        minutes?: number;
+                                                        release?: string;
+                                                    };
                                                 }[];
                                                 /** @description 公開時に判定した景品ごとの召喚先 */
                                                 summons?: {
@@ -8229,6 +8277,18 @@ export interface paths {
                                                 /** @description 在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない */
                                                 lowStock?: number;
                                             };
+                                            /** @description 説明式の抽選器で設定者が用意する非公開の景品候補。各候補を同じ確率で引く */
+                                            drawCandidates?: ({
+                                                /** @enum {string} */
+                                                kind: "item";
+                                                label: string;
+                                                /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                                                summons?: string;
+                                            } | {
+                                                /** @enum {string} */
+                                                kind: "skill";
+                                                text: string;
+                                            })[];
                                             spawn?: {
                                                 /** @enum {string} */
                                                 kind: "instant-npc" | "existence" | "script" | "event";
@@ -8456,6 +8516,8 @@ export interface paths {
                                                         /** @enum {string} */
                                                         kind: "item";
                                                         label: string;
+                                                        /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                                                        summons?: string;
                                                     } | {
                                                         /** @enum {string} */
                                                         kind: "skill";
@@ -8473,8 +8535,14 @@ export interface paths {
                                                         itemId: string;
                                                         count: number;
                                                     };
-                                                    /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す */
+                                                    /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す */
                                                     attempt?: string;
+                                                    /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                                                    fumble?: {
+                                                        text: string;
+                                                        minutes?: number;
+                                                        release?: string;
+                                                    };
                                                 }[];
                                                 /** @description 公開時に判定した景品ごとの召喚先 */
                                                 summons?: {
@@ -8494,6 +8562,18 @@ export interface paths {
                                                 /** @description 在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない */
                                                 lowStock?: number;
                                             };
+                                            /** @description 説明式の抽選器で設定者が用意する非公開の景品候補。各候補を同じ確率で引く */
+                                            drawCandidates?: ({
+                                                /** @enum {string} */
+                                                kind: "item";
+                                                label: string;
+                                                /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                                                summons?: string;
+                                            } | {
+                                                /** @enum {string} */
+                                                kind: "skill";
+                                                text: string;
+                                            })[];
                                             spawn?: {
                                                 /** @enum {string} */
                                                 kind: "instant-npc" | "existence" | "script" | "event";
@@ -12549,6 +12629,8 @@ export interface paths {
                                                 /** @enum {string} */
                                                 kind: "item";
                                                 label: string;
+                                                /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                                                summons?: string;
                                             } | {
                                                 /** @enum {string} */
                                                 kind: "skill";
@@ -12566,8 +12648,14 @@ export interface paths {
                                                 itemId: string;
                                                 count: number;
                                             };
-                                            /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す */
+                                            /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す */
                                             attempt?: string;
+                                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                                            fumble?: {
+                                                text: string;
+                                                minutes?: number;
+                                                release?: string;
+                                            };
                                         }[];
                                         /** @description 公開時に判定した景品ごとの召喚先 */
                                         summons?: {
@@ -12587,6 +12675,18 @@ export interface paths {
                                         /** @description 在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない */
                                         lowStock?: number;
                                     };
+                                    /** @description 説明式の抽選器で設定者が用意する非公開の景品候補。各候補を同じ確率で引く */
+                                    drawCandidates?: ({
+                                        /** @enum {string} */
+                                        kind: "item";
+                                        label: string;
+                                        /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                                        summons?: string;
+                                    } | {
+                                        /** @enum {string} */
+                                        kind: "skill";
+                                        text: string;
+                                    })[];
                                     spawn?: {
                                         /** @enum {string} */
                                         kind: "instant-npc" | "existence" | "script" | "event";
@@ -12814,6 +12914,8 @@ export interface paths {
                                                 /** @enum {string} */
                                                 kind: "item";
                                                 label: string;
+                                                /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                                                summons?: string;
                                             } | {
                                                 /** @enum {string} */
                                                 kind: "skill";
@@ -12831,8 +12933,14 @@ export interface paths {
                                                 itemId: string;
                                                 count: number;
                                             };
-                                            /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す */
+                                            /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す */
                                             attempt?: string;
+                                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                                            fumble?: {
+                                                text: string;
+                                                minutes?: number;
+                                                release?: string;
+                                            };
                                         }[];
                                         /** @description 公開時に判定した景品ごとの召喚先 */
                                         summons?: {
@@ -12852,6 +12960,18 @@ export interface paths {
                                         /** @description 在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない */
                                         lowStock?: number;
                                     };
+                                    /** @description 説明式の抽選器で設定者が用意する非公開の景品候補。各候補を同じ確率で引く */
+                                    drawCandidates?: ({
+                                        /** @enum {string} */
+                                        kind: "item";
+                                        label: string;
+                                        /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                                        summons?: string;
+                                    } | {
+                                        /** @enum {string} */
+                                        kind: "skill";
+                                        text: string;
+                                    })[];
                                     spawn?: {
                                         /** @enum {string} */
                                         kind: "instant-npc" | "existence" | "script" | "event";
