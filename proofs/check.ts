@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { run, type Scenario, type Trial } from "./reference.js";
-import { draw, deferred, altered, handoff } from "./examples.js";
+import { draw, deferred, altered, handoff, refused } from "./examples.js";
 
 const inputs: Scenario[] = [];
 function check(input: Scenario, expected: number[] | null) {
@@ -62,7 +62,7 @@ check(
 check(deferred, [500, 350]);
 check(altered, null);
 const move = handoff(200);
-check({ ...deferred, steps: [{ ...move, accepted: null }] }, null);
+check(refused, null);
 check(
   { ...deferred, steps: [{ ...move, accepted: handoff(100).accepted }] },
   null,

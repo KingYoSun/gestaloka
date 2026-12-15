@@ -40,6 +40,7 @@ import {
   draw as approvedDraw,
   deferred as deferredExample,
   altered as alteredExample,
+  refused as refusedExample,
 } from "../../proofs/examples.js";
 import { run, type Scenario } from "../../proofs/reference.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
@@ -6219,6 +6220,7 @@ async function deferredHandoffFixture() {
   const checkAcceptance = async (
     id: unknown,
     example: Scenario,
+    agree: boolean,
     requestId = randomUUID(),
   ) => {
     const { rows } = await isolated.databases.postgres.query<{
@@ -6252,14 +6254,21 @@ async function deferredHandoffFixture() {
           },
           allowed,
           needsReceipt: recipients.length > 0,
-          accepted: recipients.includes(recipient) ? allowed : null,
+          accepted: agree && recipients.includes(recipient) ? allowed : null,
         },
       ],
     };
     expect(scenario).toEqual(example);
     const expected = run(scenario);
-    const result = await accept(id, requestId);
-    expect(result.state).toBe(expected ? "accepted" : "changed");
+    const result = await f.send(2, {
+      command: "receive",
+      applicationId: id,
+      accept: agree,
+      requestId,
+    });
+    expect(result.state).toBe(
+      expected ? "accepted" : agree ? "changed" : "rejected",
+    );
     expect(await amounts()).toEqual(expected ?? stock);
     return result;
   };
@@ -6279,6 +6288,12 @@ async function deferredHandoffFixture() {
   };
 }
 
+test("時間差の受領で本人が辞退したときは許可された品も移さない", async () => {
+  const f = await deferredHandoffFixture();
+  const { applicationId } = await f.request(10);
+  await f.checkAcceptance(applicationId, refusedExample, false);
+});
+
 test("時間差の受領は保存した受け渡しの数量を照合する", async () => {
   const f = await deferredHandoffFixture();
   const { applicationId } = await f.request(10);
@@ -6288,7 +6303,9 @@ test("時間差の受領は保存した受け渡しの数量を照合する", as
     [applicationId],
   );
   expect(changed.rowCount).toBe(1);
-  expect(await f.checkAcceptance(applicationId, alteredExample)).toMatchObject({
+  expect(
+    await f.checkAcceptance(applicationId, alteredExample, true),
+  ).toMatchObject({
     state: "changed",
   });
   expect(await f.amounts()).toEqual([1_000, 150]);
@@ -6318,7 +6335,7 @@ test("別の受け渡しで元の束が減っても、残数が足りれば時�
 
   const requestId = randomUUID();
   expect(
-    await f.checkAcceptance(applicationId, deferredExample, requestId),
+    await f.checkAcceptance(applicationId, deferredExample, true, requestId),
   ).toMatchObject({
     state: "accepted",
     commitId: applicationId,

@@ -30,3 +30,7 @@ export const altered: Scenario = {
   reserved: [0, 0],
   steps: [handoff(10, 12)],
 };
+export const refused: Scenario = {
+  ...altered,
+  steps: [{ ...handoff(10), accepted: null }],
+};
