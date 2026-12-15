@@ -33167,7 +33167,8 @@ test("掲示板は依頼の型から組ごとに依頼を貼り、行き先で�
     stack = randomUUID(),
     hall = randomUUID(),
     stall = randomUUID(),
-    crowd = randomUUID();
+    crowd = randomUUID(),
+    road = randomUUID();
   const sections = Array.from({ length: 21 }, () => randomUUID());
   const commission = {
     item: { label: "灰色狼の牙", count: 2 },
@@ -33254,6 +33255,7 @@ test("掲示板は依頼の型から組ごとに依頼を貼り、行き先で�
             seriesId: series,
             unitsPerSlot: "unlimited",
           },
+          { id: road, kind: "script", text: "広場の道" },
           { id: hall, kind: "existence", text: "集会所" },
           { id: stall, kind: "existence", text: "露店", commissionLimit: 3 },
           {
@@ -33275,6 +33277,8 @@ test("掲示板は依頼の型から組ごとに依頼を貼り、行き先で�
         revisions: [],
         endEdges: [],
         edges: [
+          // 道のある場所には、その場にいる人が品を置ける。
+          { ...content(f.place, road), text: "route" },
           content(f.place, pattern),
           about(pattern, f.far, "commission-at"),
           about(pattern, wolf, "commission-spawn"),
@@ -33387,6 +33391,36 @@ test("掲示板は依頼の型から組ごとに依頼を貼り、行き先で�
   ).toMatchObject({ pendingStates: [{ reservationId, claimantId: first }] });
   await expect(take(0, crowded[0]!.reservationId)).rejects.toThrow(/1件/);
   await f.move(0, f.place);
+  // 掲示板に品を置いただけでは納品にならない。応答で受注と納品の操作を伝える。
+  expect(
+    (
+      await f.send(0, {
+        command: "update",
+        text: "牙を置く",
+        dependencies: [],
+        operations: [
+          {
+            type: "move",
+            item: fangs[0],
+            from: first,
+            to: f.place,
+            basis: "牙を置く",
+          },
+        ],
+      })
+    ).action,
+  ).toMatchObject({
+    message: expect.stringContaining("provide で納めてください"),
+  });
+  await f.apply([
+    {
+      type: "move",
+      item: fangs[0],
+      from: f.place,
+      to: first,
+      basis: "牙を拾う",
+    },
+  ]);
   expect(await provide(0, fangs[0]!)).toMatchObject({
     missing: 1,
     paid: "報酬の「銀貨」を3個受け取りました。",
