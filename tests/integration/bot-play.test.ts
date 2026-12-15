@@ -28492,8 +28492,8 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
         effect: { targetId: pet, state: "羽が乱れる" },
       });
     });
-  await access.botPlay.tickNpcs();
-  await access.botPlay.tickNpcs();
+  await access.botPlay.tickNpcs(f.world);
+  await access.botPlay.tickNpcs(f.world);
   await f.send(0, { command: "end-turn" });
   const pending = await f.send(1, {
     command: "promote-npc",
