@@ -362,54 +362,84 @@ test("簡潔な終了・検索応答でも確定履歴と本人の依存版を�
       entries: [{ id: 1, payload: "出来事" }],
       legacy: ["記録"],
     };
+    const mark = randomUUID();
+    const observation = {
+      targetId: randomUUID(),
+      observerId: deviceId,
+      text: "一度きりの印を使い、巻紙を開いて読む",
+      finding: "紙の端は湿っている",
+      contents: "渡し船は日暮れまで運航する。",
+      aids: [{ id: mark, when: "used" }],
+    };
     let applied = 0;
-    app.post<{ Body: { command: string; dependencies?: unknown } }>(
-      "/api/worlds/:id/session",
-      async ({ body }) => {
-        if (body.command === "finish")
-          return {
-            sceneId,
-            result: archive,
-            action: { message: "終了" },
-            unreadNotices: 1,
-          };
-        if (body.command === "search")
-          return { material: { label: "観察" }, dependencies };
-        if (body.command === "observe") {
-          if ("query" in body) {
-            expect(body.query).toEqual({ kind: "seek" });
-            return { found: [], spentSp: 0 };
-          }
-          expect(body).toMatchObject({
-            targetId: actorId,
-            observerId: deviceId,
-            text: "新しい足跡があるかを見る",
-            dependencies: [],
-          });
-          return { state: "accepted", spentSp: 0 };
+    app.post<{
+      Body: {
+        command: string;
+        dependencies?: unknown;
+        action?: { type: string };
+      };
+    }>("/api/worlds/:id/session", async ({ body }) => {
+      if (body.command === "finish")
+        return {
+          sceneId,
+          result: archive,
+          action: { message: "終了" },
+          unreadNotices: 1,
+        };
+      if (body.command === "search")
+        return { material: { label: "観察" }, dependencies };
+      if (body.command === "observe") {
+        if ("query" in body) {
+          expect(body.query).toEqual({ kind: "seek" });
+          return { found: [], spentSp: 0 };
         }
-        expect(body.dependencies).toEqual(dependencies);
-        expect(body).not.toHaveProperty("dependencyRequestId");
-        applied++;
-        return { state: "accepted" };
-      },
-    );
+        expect(body).toMatchObject({ ...observation, dependencies: [] });
+        return { state: "accepted", spentSp: 0 };
+      }
+      if (body.action?.type === "observe") {
+        expect(body.action).toEqual({ type: "observe", ...observation });
+        return { state: "accepted", spentSp: 0 };
+      }
+      expect(body.dependencies).toEqual(dependencies);
+      expect(body).not.toHaveProperty("dependencyRequestId");
+      applied++;
+      return { state: "accepted" };
+    });
     const run = (...args: string[]) => cli.run(profile, ...args);
     expect(
       (
         await run(
           "observe",
           "--target",
-          actorId,
+          observation.targetId,
           "--observer",
           deviceId,
           "--text",
-          "新しい足跡があるかを見る",
+          observation.text,
+          "--finding",
+          observation.finding,
+          "--contents",
+          observation.contents,
+          "--aid-used",
+          mark,
         )
       ).result,
     ).toMatchObject({ state: "accepted", spentSp: 0 });
     expect((await run("observe", "--kind", "seek")).result).toMatchObject({
       found: [],
+      spentSp: 0,
+    });
+    await writeFile(
+      actionFile,
+      JSON.stringify({
+        command: "apply",
+        action: { type: "observe", ...observation },
+        expectedSp: 0,
+        dependencies: [],
+      }),
+    );
+    expect((await run("play", "--file", actionFile)).result).toEqual({
+      state: "accepted",
       spentSp: 0,
     });
     expect((await run("finish")).result.result).toEqual(archive);
@@ -613,13 +643,28 @@ test("セッションのCLI応答では世界の判定基準を省き、各判�
       learningReasons: ["繰り返した稽古が有利に働きました"],
       thresholdReasons: ["足場が安定しているため成功上限を上げました"],
     };
-    const entries = [{ payload: { entries: [{ result }] } }];
+    const fromId = randomUUID(),
+      toId = randomUUID(),
+      placeId = randomUUID();
+    const entries = [{ payload: { placeId, entries: [{ result }] } }];
     app.get("/api/player-device", async () => device);
     app.get("/api/worlds/:id/session", async () => ({ ...criteria, entries }));
-    app.post("/api/worlds/:id/session", async () => ({
-      ...criteria,
-      ...result,
-    }));
+    app.post("/api/worlds/:id/session", async ({ body }) => {
+      expect(body).toMatchObject({
+        command: "explore",
+        fromId,
+        toId,
+        geography: {
+          route: "石段を上る",
+          description: "鐘が一つ下がっている",
+          exit: "橋を渡って通りへ出る",
+          partOf: true,
+          series: "港町",
+          links: [{ targetId: placeId, text: "裏階段から中庭へ下りる" }],
+        },
+      });
+      return { ...criteria, ...result };
+    });
 
     for (const args of [
       ["status"],
@@ -633,15 +678,29 @@ test("セッションのCLI応答では世界の判定基準を省き、各判�
         entries,
       });
     }
+    const status = await cli.run(profile, "status");
     const action = await cli.run(
       profile,
       "explore",
       "--from",
-      randomUUID(),
+      fromId,
       "--label",
       "鐘楼",
       "--text",
       "通路の先を調べる",
+      "--route",
+      "石段を上る",
+      "--description",
+      "鐘が一つ下がっている",
+      "--part-of",
+      "--series",
+      "港町",
+      "--to",
+      toId,
+      "--exit",
+      "橋を渡って通りへ出る",
+      "--link",
+      `${status.entries[0].payload.placeId}=裏階段から中庭へ下りる`,
       "--expected-sp",
       "1",
     );

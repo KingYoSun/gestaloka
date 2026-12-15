@@ -448,7 +448,7 @@ test("根拠の引用がなければ一度だけ形式修復し、再送では�
   expect(calls).toBe(2);
 });
 
-test("旧対抗の形式修復と旧隠密の保存結果は、生成せず当時の内容で再生する", async () => {
+test("旧対抗の形式修復・隠密・探索・観察の保存結果は、生成せず当時の内容で再生する", async () => {
   const target = randomUUID(),
     id = randomUUID(),
     transport = vi.fn<typeof fetch>();
@@ -464,11 +464,12 @@ test("旧対抗の形式修復と旧隠密の保存結果は、生成せず当�
     role: string,
     reply: object,
     diceAssembly?: object,
+    sourceMessages = messages,
   ) => {
     const stored = {
       role,
-      sourceMessages: messages,
-      request: { messages },
+      sourceMessages,
+      request: { messages: sourceMessages },
       diceAssembly,
     };
     await client.ledger.reserve(key, hash(stored), 100, stored);
@@ -537,7 +538,32 @@ test("旧対抗の形式修復と旧隠密の保存結果は、生成せず当�
   await expect(
     client.complete(id, role, [{ role: "user", content: "{}" }]),
   ).rejects.toThrow("異なる要求");
-  for (const name of [role, "world-stealth-dice"]) {
+  const observation = { observation: "文字が一部かすれている。", ops: [] };
+  const observed = [
+    {
+      role: "user" as const,
+      content: JSON.stringify({
+        observerId: randomUUID(),
+        targetId: target,
+        nodes: [],
+      }),
+    },
+  ];
+  const observeId = randomUUID();
+  await saved(
+    observeId,
+    "world-creation-dice",
+    observation,
+    { inputHash: hash(observed), model: "fixture", fixed: [{}], batch: false },
+    observed,
+  );
+  expect(
+    JSON.parse(
+      (await client.complete(observeId, "world-creation-dice", observed))
+        .content,
+    ),
+  ).toEqual(observation);
+  for (const name of [role, "world-stealth-dice", "world-explore-dice"]) {
     const key = randomUUID();
     await saved(key, name, { ops: [] });
     expect(
@@ -550,7 +576,7 @@ test("旧対抗の形式修復と旧隠密の保存結果は、生成せず当�
   expect(transport).not.toHaveBeenCalled();
 });
 
-test("判定用のモデルを名前から決まるOpenAIへ送り、指定の推論量で探索を判定する", async () => {
+test("判定用のモデルを名前から決まるOpenAIへ送り、指定の推論量で従来の製作を判定する", async () => {
   const target = randomUUID();
   const sent: { url: string; effort?: string }[] = [];
   const transport = vi.fn<typeof fetch>(async (url, init) => {
@@ -567,7 +593,9 @@ test("判定用のモデルを名前から決まるOpenAIへ送り、指定の�
     if (String(url).endsWith("/input_tokens"))
       return Response.json({ input_tokens: 20 });
     sent.push({ url: String(url), effort: body.reasoning?.effort });
-    const value = { ops: [{ op: "describe", target, text: "丘の上の広場" }] };
+    const value = {
+      ops: [{ op: "describe", target, text: "行き先を表す標識" }],
+    };
     return Response.json({
       id: randomUUID(),
       model: body.model,
@@ -596,14 +624,14 @@ test("判定用のモデルを名前から決まるOpenAIへ送り、指定の�
   await client.ledger.setup();
   await client.complete(
     randomUUID(),
-    "world-explore-dice",
+    "world-creation-dice",
     [
       { role: "system", content: "JSONで返す" },
       {
         role: "user",
         content: JSON.stringify({
-          text: "丘の上の広場へ進む",
-          placeId: target,
+          text: "標識を作る",
+          changes: { nodes: [{ id: target, text: "標識" }] },
           nodes: [],
         }),
       },
@@ -1403,21 +1431,12 @@ test.each([
     "gpt-6.1-terra",
     "gestaloka-world-creation-dice",
   ],
-  [
-    "world-explore-dice",
-    "medium",
-    "gpt-6.1-terra",
-    "gestaloka-world-explore-dice",
-  ],
 ] as const)(
   "Meta直結の%sは推論量%sで呼び、HTTP 429なら%sへ一度切り替える",
   async (role, effort, fallback, cacheKey) => {
     const config = {
       ...environment(),
       LLM_CREATION_DICE_MODEL: "muse-ember-1.1",
-      ...(role === "world-explore-dice"
-        ? { LLM_DICE_PRIMARY_MODEL: "muse-ember-1.1" }
-        : {}),
       LLM_DICE_MODEL: "gpt-6.1-terra",
       LLM_RESOLUTION_MODEL:
         role === "world-creation-dice" ? "gpt-6.1-terra" : "gpt-6.1-sol",
@@ -1608,18 +1627,6 @@ test.each([
       });
     expect(await run(id)).toEqual(reply);
     expect(requested).toEqual(["muse-ember-1.1", "muse-ember-1.1", fallback]);
-    if (role === "world-creation-dice") {
-      await client.complete(
-        randomUUID(),
-        "world-explore-dice",
-        [
-          { role: "system", content: "JSONで答える" },
-          { role: "user", content: '{"text":"地形を調べる"}' },
-        ],
-        "dice",
-      );
-      expect(requested.at(-1)).toBe("gpt-6.1-terra");
-    }
   },
 );
 

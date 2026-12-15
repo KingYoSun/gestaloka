@@ -5,17 +5,12 @@ import { CommandRestrictions, ConditionExpression } from "@gestaloka/contracts";
 import type { ChatMessage } from "./client.js";
 import {
   decidePrompt,
-  explorePrompt,
   groundingPrompt,
   strictReviewPrompt,
   individualsPrompt,
   observationRecordPrompt,
   workMaterialPrompt,
 } from "./dice-instructions.js";
-
-export function isDiceRole(role: string) {
-  return role === "world-creation-dice" || role === "world-explore-dice";
-}
 
 type Restriction = z.infer<typeof CommandRestrictions>[number];
 type Question = {
@@ -43,7 +38,7 @@ export type DiceAssembly = {
   fixed: Fields[];
   batch: boolean;
   targetId?: string;
-  // 探索で作る場所。確定した値を操作として結合する先。
+  // 旧探索の保存結果を再生するとき、確定した操作を結び付ける場所。
   placeId?: string;
   requireOrigin?: number[];
   checkCosts?: boolean;
@@ -58,10 +53,8 @@ type Fact = {
   node?: NodeText;
   text?: string;
   states?: {
-    relationId?: string;
     node?: NodeText;
     text?: string;
-    since?: number;
   }[];
   belongings?: {
     items?: { id: string; label: string; count?: number; ground?: boolean }[];
@@ -101,17 +94,13 @@ type DiceInput = Proposal & {
   premise?: string;
   pendingItems?: { label: string; otherHeldId?: string }[];
   recentAttempts?: Record<string, { observation?: string }[]>;
-  observerId?: string;
   environment?: { place?: { description?: string[] } };
   when?: string;
   requirements?: unknown;
-  placeId?: string;
   actor?: string;
   affected?: string[];
   proposals?: Proposal[];
   nodes?: Fact[];
-  neighbors?: { id: string; label?: string }[];
-  placeSeriesByPlace?: Record<string, string>;
 };
 
 const recentObservations = (data: DiceInput) =>
@@ -126,26 +115,6 @@ const yes = (score: number | undefined) => score !== undefined && score >= 0.8;
 const no = (score: number | undefined) => score !== undefined && score <= 0.2;
 const object = z.record(z.string(), z.unknown());
 
-function exploreInstructions(fixed: Fields) {
-  return [
-    '探索が成功すると、以後も通行できる道と到着点が共有地図に残る。申請と場所の記録からその道を確かめ、保存する経路と到着点を探索の基準に照合する。未発見の道は地形と行為から通れる範囲で具体化する。一時的に見えるだけの場所から恒久的な道を作らない。基準上その経路を作れない場合は具体的な理由をrejectに返す。成立する場合はopsに、実際に通れる道を{op:"revise",id:routeId,text}で、その地点だけを後から調べて分かる説明を{op:"describe",target:placeId,text}で書く。placeIdは新しい場所、routeIdは道の記述のID。',
-    fixed.partOf === undefined
-      ? '到着点が接続元の内側にある物や区画なら、記録にあるかを問わず、説明のdescribeに mark:"part-of" を付ける。接続元の外へ出た場所には付けない。'
-      : "",
-    fixed.sameAs === undefined
-      ? "出発地・行き方・到着点を neighbors の記録と照合する。既知地点の入口や別称として既に記述された同じ到着点なら最上位の sameAs にそのID、それを経て別区画へ進むなら null。"
-      : "",
-    fixed.placeSeries === undefined
-      ? '世界設定、接続元・近隣の記録、placeSeriesByPlace を照合し、所属する既存の地理的範囲か区別できる新しい固有名が決まるなら {op:"describe",target:placeId,mark:"place-series",text:固有名} を加える。不明なら加えない。'
-      : "",
-    fixed.connects === undefined
-      ? '新地点から既知の隣接地へ直接通れる道ごとに {op:"describe",target:placeId,mark:"route",about:[隣接地のID],text:道} を加える。新地点が既知の道筋の途中なら、接続元からそこまでは道の本文、その先の隣接地までは通行条件とともにこの操作に残す。同じ方角・地理的範囲、道脇や接続元に一度戻るだけでは直接の道を作らない。該当がなければ加えない。'
-      : "",
-  ]
-    .filter(Boolean)
-    .join("");
-}
-
 function routeOrigin({ changes }: DiceInput) {
   return changes?.edges?.find(
     (e) => e.text === "route" && !changes.nodes?.some((n) => n.id === e.source),
@@ -153,7 +122,6 @@ function routeOrigin({ changes }: DiceInput) {
 }
 
 export async function prepareDiceAdjudication(
-  role: string,
   messages: ChatMessage[],
   model: string,
   inputHash: string,
@@ -166,18 +134,6 @@ export async function prepareDiceAdjudication(
   const proposals = data.proposals ?? [data],
     facts = data.nodes ?? [];
   const factById = new Map(facts.map((f) => [f.node?.id, f]));
-  const describe = (id: string) => {
-    const f = factById.get(id);
-    return {
-      id,
-      name: f?.node?.text ?? f?.text,
-      states: f?.states?.map((s) => ({
-        id: s.relationId,
-        text: s.node?.text ?? s.text,
-        since: s.since,
-      })),
-    };
-  };
   const fixed: Fields[] = proposals.map(() => ({})),
     hints: Record<string, unknown>[] = proposals.map(() => ({}));
   const questions: Questions = {},
@@ -223,13 +179,8 @@ export async function prepareDiceAdjudication(
     questions[key] = q;
     if (fact !== undefined) evidence[key] = fact;
   }
-  const known = data.neighbors ?? [],
-    series = [
-      ...new Set(Object.values(data.placeSeriesByPlace ?? {}).filter(Boolean)),
-    ];
-  const explore = role === "world-explore-dice";
   // 申請と、選別された正本・観察の本文を分ける。資料を途中で切って「裏付けなし」と判定しない。
-  const grounding = explore || system.includes(groundingPrompt);
+  const grounding = system.includes(groundingPrompt);
   const pending = data.pendingItems?.filter((item) => !item.otherHeldId);
   if (grounding) {
     const available = proposals.map(
@@ -262,7 +213,7 @@ export async function prepareDiceAdjudication(
         const scope =
           "proposals[" +
           i +
-          "] の結果（観察では探す仮説）について。" +
+          "] の結果について。" +
           (available[i]!.length
             ? `world.available[${i}]のavailable個は今使える確定現物。countは申請数。過去の観察で見えなくても今の存在を否定しない。効能や別の物は証明しない。`
             : "");
@@ -293,13 +244,6 @@ export async function prepareDiceAdjudication(
             "身近な素材の採集、場所に当然備わるものの取り分け、製作・加工や通常の取引",
           );
         }
-        if (explore)
-          ask(
-            "meaning",
-            "proposals[0].text または origin.states は、地名に含まれる語が何を指すか、何と関係ないかを明記しているか。地名の一部分の語義でもよい。成立の可否は問わない。",
-            "名称の意味を説明する語句や、別の解釈を否定する語句がある",
-            "名称・道順・外観・用途だけで語義の説明がない",
-          );
         ask(
           "technology" + i,
           scope +
@@ -307,7 +251,7 @@ export async function prepareDiceAdjudication(
           "特別な仕組みが実在する必要がある",
           "普通の営みや発見、呼称だけで成立する",
         );
-        if (!explore && !data.observerId && !proposals[i]!.itemGeneration)
+        if (!proposals[i]!.itemGeneration)
           ask(
             "history" + i,
             scope +
@@ -325,8 +269,7 @@ export async function prepareDiceAdjudication(
       }
     }
   }
-  const usesMaterials =
-    role === "world-creation-dice" && system.includes("requiredMaterials");
+  const usesMaterials = system.includes("requiredMaterials");
   const items = usesMaterials
     ? facts.flatMap((f) =>
         (f.belongings?.items ?? []).map(({ id, label, count }) => ({
@@ -349,216 +292,145 @@ export async function prepareDiceAdjudication(
         ),
     );
   });
-  if (explore && system.includes(explorePrompt)) {
-    const origin = routeOrigin(data);
-    const geography = {
-      origin: origin ? describe(origin) : undefined,
-      placeSeriesByPlace: data.placeSeriesByPlace,
-    };
-    Object.assign(context, geography);
-    bytes += Buffer.byteLength(JSON.stringify(geography));
-    ask(
-      "part",
-      "到着点は接続元の記録に既に含まれる物や内部区画か。",
-      "記録の中の物や内部区画",
-      "別の場所か根拠不足",
-    );
-    series.forEach((name, i) =>
+  for (const [i, p] of proposals.entries()) {
+    const scope = "proposals[" + i + "] について。";
+    if (system.includes(observationRecordPrompt))
       ask(
-        "series" + i,
-        "到着点はこの地理的範囲に属すると決められるか。",
-        "同じ地理的範囲",
-        "別の範囲または不明",
-        name,
-      ),
-    );
-    known.forEach((n, i) => {
-      const fact = { ...describe(n.id), label: n.label };
-      ask(
-        "same" + i,
-        "出発地・行き方・到着点から、この記録と同じ着地点そのものか。",
-        "同じ着地点が記述されている",
-        "別区画へ進む、または同一の根拠が不足",
-        fact,
+        "observe" + i,
+        scope + "既に得た観察結果を記す案だが保存本文に具体的な結果がないか。",
+        "完了報告や手順のみで結果がない",
+        "具体的な結果がある、または観察記録以外の案",
       );
-      ask(
-        "link" + i,
-        "独立した新地点が成立した場合、接続元に戻らずこの候補へ直接通れる根拠があるか。",
-        "道筋や記録に直接接続の根拠がある",
-        "その根拠がないか接続元に戻る",
-        fact,
+    if (usesMaterials) {
+      if (p.groundSources?.length)
+        ask(
+          "pickup" + i,
+          scope +
+            "groundSourcesの現物そのものを取得するか。直前の出来事で既に発生した品を同じ出来事から得る場合も含む。",
+          "既存の現物を拾う・受け取る・回収する",
+          "別の材料から製作、別の供給から新たに入手、または不明",
+        );
+      if (p.itemGeneration) {
+        if (proposals.length === 1 && p.changes?.nodes?.length === 1)
+          ask(
+            "conflict" + i,
+            scope +
+              "本文で試みることと、成功時に作る品・個数・所持の説明や消費材料の指定に食い違いがあるか。実験をしただけで仮説が正しいと決めたり、別の人の同意や次の行為まで成立させたりする場合を含む。",
+            "申請の範囲を超える結果や、本文と異なる材料・数量の指定がある",
+            "申請した範囲内。未観測や前例がないことだけでは食い違いとしない",
+            p.declaredMaterials,
+          );
+        ask(
+          "payment" + i,
+          scope +
+            "今回の品を得るため、今代金か交換品を渡すか。金額の明記がない買い物も含む。",
+          "有償で購入・仕入れ・物々交換する",
+          "贈与、支払済みの受取、自作、採集、報酬を受け取る側、または不明",
+        );
+        ask(
+          "medium" + i,
+          scope +
+            "今回文字や図などを書き込んで持ち運べる現物を作るため、既存の媒体を使う必要があるか。",
+          "書き込む素材が必要な記録物を作る",
+          "知識や状態の記録、練習、閲覧、媒体自体を生成する能力がある、その他",
+        );
+        if ("world" in context)
+          ask(
+            "missing" + i,
+            scope +
+              "譲渡できる現物を作るために不可欠な原料や媒体が不足しているか。内容を知ることと物を作ることを分ける。手持ち、現地の供給、採集や取引、技能が実際に生み出せる範囲を照合する。",
+            "現物に必須の材料がなく、今回それを得る手段もない",
+            "材料がある、行為自体で得られる、物を作らない、または不明",
+            { declared: p.declaredMaterials },
+          );
+      } else
+        ask(
+          "material" + i,
+          scope +
+            "手持ちや現場の既存物を減らしたり解体・加工したりせず、今回の成果を得られると言い切れるか。その場で新しく採集する成果と、その前に必要な原料を区別する。",
+          "成功前に必要な消費材料がない",
+          "既存物を消費・解体・加工するか、材料の要否が不明",
+          { declared: p.declaredMaterials, items: referenced[i] },
+        );
+      referenced[i]!.forEach((item, j) =>
+        ask(
+          "retain" + i + "x" + j,
+          scope +
+            "この現物を使っても、成功後に新しく作る物品とは別に、同じ現物が元のまま残るか。新しく作る物品がこの現物そのものに手を加えた物なら残らない。",
+          "道具や見本として元のまま残る",
+          "消費・加工される、新しく作る物品になる、不使用または不明",
+          item,
+        ),
       );
-    });
-  } else if (role === "world-creation-dice") {
-    for (const [i, p] of proposals.entries()) {
-      const scope = "proposals[" + i + "] について。";
-      if (system.includes(observationRecordPrompt))
-        ask(
-          "observe" + i,
-          scope +
-            "既に得た観察結果を記す案だが保存本文に具体的な結果がないか。",
-          "完了報告や手順のみで結果がない",
-          "具体的な結果がある、または観察記録以外の案",
-        );
-      if (usesMaterials) {
-        if (p.groundSources?.length)
-          ask(
-            "pickup" + i,
-            scope +
-              "groundSourcesの現物そのものを取得するか。直前の出来事で既に発生した品を同じ出来事から得る場合も含む。",
-            "既存の現物を拾う・受け取る・回収する",
-            "別の材料から製作、別の供給から新たに入手、または不明",
-          );
-        if (p.itemGeneration) {
-          if (proposals.length === 1 && p.changes?.nodes?.length === 1)
-            ask(
-              "conflict" + i,
-              scope +
-                "本文で試みることと、成功時に作る品・個数・所持の説明や消費材料の指定に食い違いがあるか。実験をしただけで仮説が正しいと決めたり、別の人の同意や次の行為まで成立させたりする場合を含む。",
-              "申請の範囲を超える結果や、本文と異なる材料・数量の指定がある",
-              "申請した範囲内。未観測や前例がないことだけでは食い違いとしない",
-              p.declaredMaterials,
-            );
-          ask(
-            "payment" + i,
-            scope +
-              "今回の品を得るため、今代金か交換品を渡すか。金額の明記がない買い物も含む。",
-            "有償で購入・仕入れ・物々交換する",
-            "贈与、支払済みの受取、自作、採集、報酬を受け取る側、または不明",
-          );
-          ask(
-            "medium" + i,
-            scope +
-              "今回文字や図などを書き込んで持ち運べる現物を作るため、既存の媒体を使う必要があるか。",
-            "書き込む素材が必要な記録物を作る",
-            "知識や状態の記録、練習、閲覧、媒体自体を生成する能力がある、その他",
-          );
-          if ("world" in context)
-            ask(
-              "missing" + i,
-              scope +
-                "譲渡できる現物を作るために不可欠な原料や媒体が不足しているか。内容を知ることと物を作ることを分ける。手持ち、現地の供給、採集や取引、技能が実際に生み出せる範囲を照合する。",
-              "現物に必須の材料がなく、今回それを得る手段もない",
-              "材料がある、行為自体で得られる、物を作らない、または不明",
-              { declared: p.declaredMaterials },
-            );
-        } else
-          ask(
-            "material" + i,
-            scope +
-              "手持ちや現場の既存物を減らしたり解体・加工したりせず、今回の成果を得られると言い切れるか。その場で新しく採集する成果と、その前に必要な原料を区別する。",
-            "成功前に必要な消費材料がない",
-            "既存物を消費・解体・加工するか、材料の要否が不明",
-            { declared: p.declaredMaterials, items: referenced[i] },
-          );
-        referenced[i]!.forEach((item, j) =>
-          ask(
-            "retain" + i + "x" + j,
-            scope +
-              "この現物を使っても、成功後に新しく作る物品とは別に、同じ現物が元のまま残るか。新しく作る物品がこの現物そのものに手を加えた物なら残らない。",
-            "道具や見本として元のまま残る",
-            "消費・加工される、新しく作る物品になる、不使用または不明",
-            item,
-          ),
-        );
-      }
-      if (system.includes(decidePrompt))
-        ask(
-          "detail" + i,
-          scope + "物品や技能の中身として追加で決める部分はないか。",
-          "すべて決まっているか取得物がない",
-          "委ねられた部分があるか不明",
-        );
-      if (system.includes("individuals:[{name,effect}]"))
-        ask(
-          "individual" + i,
-          scope +
-            "他の特定の個人そのものに今回新しく生じる作用はないと言い切れるか。",
-          "特定の個人への新たな作用はない",
-          "作用があり得るか不明",
-        );
     }
+    if (system.includes(decidePrompt))
+      ask(
+        "detail" + i,
+        scope + "物品や技能の中身として追加で決める部分はないか。",
+        "すべて決まっているか取得物がない",
+        "委ねられた部分があるか不明",
+      );
+    if (system.includes("individuals:[{name,effect}]"))
+      ask(
+        "individual" + i,
+        scope +
+          "他の特定の個人そのものに今回新しく生じる作用はないと言い切れるか。",
+        "特定の個人への新たな作用はない",
+        "作用があり得るか不明",
+      );
   }
   const asked = Object.keys(questions);
   const answers = asked.length ? await decide(context, questions) : undefined;
   const scores = Object.fromEntries(asked.map((key) => [key, answers?.[key]]));
-  const selected = (prefix: string, length: number) => {
-    const values = Array.from({ length }, (_, i) => scores[prefix + i]);
-    const i = values.findIndex(yes);
-    return i >= 0 && values.every((score, j) => i === j || no(score))
-      ? i
-      : undefined;
-  };
-  if (explore && system.includes(explorePrompt)) {
-    const f = fixed[0]!,
-      same = selected("same", known.length),
-      region = selected("series", series.length);
-    if (same !== undefined) f.sameAs = known[same]!.id;
-    if (region !== undefined) f.placeSeries = series[region]!;
-    if (yes(scores.part)) f.partOf = true;
-    const excluded = known
-      .filter((_, i) => no(scores["link" + i]))
-      .map((n) => n.id);
-    if (excluded.length && excluded.length === known.length) f.connects = [];
-    else if (excluded.length) hints[0]!.unsupportedLinks = excluded;
-    system = system.replace(explorePrompt, () => exploreInstructions(f));
-  } else if (!explore) {
-    fixed.forEach((f, i) => {
-      if (yes(scores["conflict" + i]))
-        f.reject =
-          "本文と作成する品・個数・材料を合わせ、今回の行為だけで成立する内容に直してください。";
-      if (yes(scores["detail" + i])) hints[i]!.contentsDecided = true;
-      if (yes(scores["individual" + i])) f.individuals = [];
-      if (yes(scores["payment" + i])) hints[i]!.requires = "payment";
-      else if (yes(scores["medium" + i])) hints[i]!.requires = "medium";
-      if (yes(scores["observe" + i])) hints[i]!.observationResultMissing = true;
-      const retained = referenced[i]!.filter((_, j) =>
-        yes(scores["retain" + i + "x" + j]),
-      ).map((item) => item.id);
-      // 申請に挙がる現物のうち、残ると判断しない物が一つでもあれば、減る材料は主GMが決める。
-      if (
-        !proposals[i]!.itemGeneration &&
-        yes(scores["material" + i]) &&
-        [...referenced[i]!, ...(proposals[i]!.declaredMaterials ?? [])].every(
-          (item) => retained.includes(item.id),
-        )
+  fixed.forEach((f, i) => {
+    if (yes(scores["conflict" + i]))
+      f.reject =
+        "本文と作成する品・個数・材料を合わせ、今回の行為だけで成立する内容に直してください。";
+    if (yes(scores["detail" + i])) hints[i]!.contentsDecided = true;
+    if (yes(scores["individual" + i])) f.individuals = [];
+    if (yes(scores["payment" + i])) hints[i]!.requires = "payment";
+    else if (yes(scores["medium" + i])) hints[i]!.requires = "medium";
+    if (yes(scores["observe" + i])) hints[i]!.observationResultMissing = true;
+    const retained = referenced[i]!.filter((_, j) =>
+      yes(scores["retain" + i + "x" + j]),
+    ).map((item) => item.id);
+    // 申請に挙がる現物のうち、残ると判断しない物が一つでもあれば、減る材料は主GMが決める。
+    if (
+      !proposals[i]!.itemGeneration &&
+      yes(scores["material" + i]) &&
+      [...referenced[i]!, ...(proposals[i]!.declaredMaterials ?? [])].every(
+        (item) => retained.includes(item.id),
       )
-        f.requiredMaterials = [];
-      if (retained.length) hints[i]!.retainedItems = retained;
-    });
-    for (const [key, prompt] of [
-      ["requiredMaterials", workMaterialPrompt],
-      ["individuals", individualsPrompt],
-    ] as const)
-      if (fixed.length && fixed.every((f) => Object.hasOwn(f, key)))
-        system = system.replace(prompt, "");
-    // 中身がすべて決まっている案には、本文を決める指示を出さない。
-    if (hints.length && hints.every((h) => h.contentsDecided)) {
-      system = system.replace(decidePrompt, "");
-      for (const h of hints) delete h.contentsDecided;
-    }
-    system = system.replace(
-      observationRecordPrompt,
-      "観察結果を記録する案ではchanges.nodesの保存予定の本文に、今回何をどう見分けたか、何が見えたかを確かめる。手順・実践の完了・過去の経験だけなら具体的に足りない内容をrejectに書き、既に得た結果にはrecord-observation、これからの観察にはobserveを案内する。技能の習得など別の案はその用途で判断する。",
-    );
-    if (usesMaterials && fixed.some((f) => f.requiredMaterials === undefined))
-      system +=
-        "\n材料をまだ決める案では、成功前からある現物を解体・加工して一部を得る場合、その元の現物をrequiredMaterialsに指定する。現場で得る成果自体は事前材料に含めない。元の現物の所持を確認できなくても、特定できる呼称と数量を返す。";
+    )
+      f.requiredMaterials = [];
+    if (retained.length) hints[i]!.retainedItems = retained;
+  });
+  for (const [key, prompt] of [
+    ["requiredMaterials", workMaterialPrompt],
+    ["individuals", individualsPrompt],
+  ] as const)
+    if (fixed.length && fixed.every((f) => Object.hasOwn(f, key)))
+      system = system.replace(prompt, "");
+  // 中身がすべて決まっている案には、本文を決める指示を出さない。
+  if (hints.length && hints.every((h) => h.contentsDecided)) {
+    system = system.replace(decidePrompt, "");
+    for (const h of hints) delete h.contentsDecided;
   }
+  system = system.replace(
+    observationRecordPrompt,
+    "観察結果を記録する案ではchanges.nodesの保存予定の本文に、今回何をどう見分けたか、何が見えたかを確かめる。手順・実践の完了・過去の経験だけなら具体的に足りない内容をrejectに書き、既に得た結果にはrecord-observation、これからの観察にはobserveを案内する。技能の習得など別の案はその用途で判断する。",
+  );
+  if (usesMaterials && fixed.some((f) => f.requiredMaterials === undefined))
+    system +=
+      "\n材料をまだ決める案では、成功前からある現物を解体・加工して一部を得る場合、その元の現物をrequiredMaterialsに指定する。現場で得る成果自体は事前材料に含めない。元の現物の所持を確認できなくても、特定できる呼称と数量を返す。";
   const requireOrigin: number[] = [];
   const pickup = proposals.flatMap((p, i) =>
     p.groundSources?.length && yes(scores["pickup" + i]) ? [i] : [],
   );
   const strict = system.includes(strictReviewPrompt);
-  // 地名の限定は採否を決めず、原文の確認だけを求める。
-  const requireMeaning = explore && (scores.meaning ?? 0) > 0.5;
   if (grounding) {
     for (const i of proposals.keys()) {
       if (yes(scores["pendingUse" + i])) {
-        if (data.observerId) {
-          hints[i]!.checkOrigin = true;
-          continue;
-        }
         fixed[i] = {
           reject:
             "今回必要な品はまだ届いていません。到着後に使うか、今使える別の現物を指定してください。",
@@ -596,9 +468,7 @@ export async function prepareDiceAdjudication(
         continue;
       }
       if (no(needs)) continue;
-      if (data.observerId) hints[i]!.checkOrigin = true;
-      else if (explore && !yes(needs)) continue;
-      else if (
+      if (
         (yes(needs) &&
           no(scores["support" + i]) &&
           !(exactStock && no(history) && no(scores["technology" + i] ?? 0))) ||
@@ -627,11 +497,9 @@ export async function prepareDiceAdjudication(
           hints[i]!.requireOrigin = "stock";
         } else {
           hints[i]!.requireOrigin =
-            !explore &&
             (strict
               ? no(stock) && no(history)
-              : !yes(stock) && !yes(history)) &&
-            yes(scores["technology" + i])
+              : !yes(stock) && !yes(history)) && yes(scores["technology" + i])
               ? "ability"
               : true;
         }
@@ -650,27 +518,15 @@ export async function prepareDiceAdjudication(
     if (data.pendingItems?.some((item) => item.otherHeldId))
       system +=
         "\npendingItemsのotherHeldIdは、予約品とは別に本人が今持っている同名の現物のID。その現物で足りるときは使える。予約中の分は加算しない。";
-    if (data.observerId && hints[0]?.checkOrigin)
-      system +=
-        "\ncheckOriginの観察では仮説の特殊な技術を裏付ける新事実を補わない。届いていない道具を使った結果は書かず、今の手段で分かったことと確認できない理由を示す。";
-    if (explore && facts.some((f) => f.node?.kind === "event"))
-      system +=
-        "\n申請で以前に確認したという物は、nodesのeventの観察本文と照合する。道と場所のopsには観察で見分けた形や位置を残す。材質・用途・仕組みは、観察本文や確定した場所の説明が明記した範囲に限る。形しか見分けていない物は形だけで表し、申請のtextやchangesから材質や機能を転記しない。";
-    if (explore)
-      system +=
-        "\n地名の意味を限定する場合は、申請textか接続元の説明から、何を指し何と異なるかを示す一節だけを原文どおり最上位のnameMeaningに返す。新しい設備や行為を含めない。サーバーが場所の説明に残す。" +
-        (requireMeaning
-          ? "この案はnameMeaningが必須。"
-          : "限定がなければ省く。");
   }
   const hasFields = fixed.some((f) => Object.keys(f).length);
   const hasHints = hints.some((h) => Object.keys(h).length);
   if (hasFields)
     system +=
-      "\nfieldJudgments.fixed は案順に確定した値。reject以外の確定キーを出力から省き、残る項目を返す。探索では、確定したsameAsを最上位から省き、partOf・placeSeries・connectsに当たる操作をopsから省く。サーバーが結合する。rejectまたはapplyの場合はその分岐だけを返す。";
+      "\nfieldJudgments.fixed は案順に確定した値。reject以外の確定キーを出力から省き、残る項目を返す。サーバーが結合する。rejectまたはapplyの場合はその分岐だけを返す。";
   if (hasHints)
     system +=
-      "\nfieldJudgments.hintsのrequiresがpaymentなら支払い、mediumなら媒体の材料指定が必要。その他は参考情報。保存本文、道筋、消費する現物は今回の資料を確認して判断する。contentsDecidedがtrueの案は中身がすべて決まっているので、本文の改訂を加えない。";
+      "\nfieldJudgments.hintsのrequiresがpaymentなら支払い、mediumなら媒体の材料指定が必要。その他は参考情報。保存本文、消費する現物は今回の資料を確認して判断する。contentsDecidedがtrueの案は中身がすべて決まっているので、本文の改訂を加えない。";
   const judgments = {
     ...(hasFields && { fixed }),
     ...(hasHints && { hints }),
@@ -690,11 +546,9 @@ export async function prepareDiceAdjudication(
     model,
     fixed,
     batch: Boolean(data.proposals),
-    ...(data.placeId && { placeId: data.placeId }),
     ...(requireOrigin.length && { requireOrigin }),
     ...(proposals.some((p) => p.groundSources?.length) && { pickup }),
     ...(proposals.some((p) => p.itemGeneration) && { checkCosts: true }),
-    ...(requireMeaning && { requireMeaning }),
   };
   return { messages: prepared, assembly };
 }

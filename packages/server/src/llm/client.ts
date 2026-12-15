@@ -36,7 +36,6 @@ import { npcMemosFirst, prepareNpcTurn } from "../runtime/npc-input.js";
 import { derivedId } from "../world/model.js";
 import {
   assembleDiceResult,
-  isDiceRole,
   prepareDiceAdjudication,
   preserveDiceStates,
   type DiceAssembly,
@@ -316,12 +315,8 @@ const ResponsesResponse = z.object({
 });
 const configurationScope = new AsyncLocalStorage<SettingsSnapshot | null>();
 function primaryDiceModel(env: NodeJS.ProcessEnv, role: string) {
-  if (!isDiceRole(role)) return undefined;
-  return (
-    (role === "world-creation-dice" && env.LLM_CREATION_DICE_MODEL) ||
-    env.LLM_DICE_PRIMARY_MODEL ||
-    undefined
-  );
+  if (role !== "world-creation-dice") return undefined;
+  return env.LLM_CREATION_DICE_MODEL || env.LLM_DICE_PRIMARY_MODEL || undefined;
 }
 // 担当NPCが実行予定から順番を待った秒数。
 export const npcWait = new AsyncLocalStorage<number>();
@@ -799,10 +794,12 @@ export class LlmClient {
         ),
       );
     let diceAssembly: DiceAssembly | undefined;
-    // 旧版の対抗・隠密は、修復分を含めて台帳からだけ再生する。
+    // 旧版の探索・対抗・隠密は、修復分を含めて台帳からだけ再生する。
     const replayOnly =
-      role === "world-opposition-dice" || role === "world-stealth-dice";
-    if (isDiceRole(role) || replayOnly) {
+      role === "world-explore-dice" ||
+      role === "world-opposition-dice" ||
+      role === "world-stealth-dice";
+    if (role === "world-creation-dice" || replayOnly) {
       const previous = (await this.ledger.input(id)) as StoredInput | undefined;
       if (replayOnly && !previous)
         throw new Error("旧判定の保存記録がありません");
@@ -838,7 +835,6 @@ export class LlmClient {
           }
         };
         const prepared = await prepareDiceAdjudication(
-          role,
           messages,
           this.settingsFor("dice").model,
           hash,
@@ -891,16 +887,7 @@ export class LlmClient {
       (role === "world-server-npc" && env.LLM_NPC_MODEL) ||
       undefined;
     const dicePrimary = primaryDiceModel(env, role);
-    const diceTarget =
-      diceAssembly ||
-      (role !== "world-creation-dice" &&
-        dicePrimary &&
-        this.environment.LLM_DICE_MODEL);
-    const fallbackRoute = dicePrimary
-      ? role === "world-creation-dice"
-        ? "creation"
-        : "dice"
-      : "npc";
+    const fallbackRoute = dicePrimary ? "creation" : "npc";
     const localNpc = !npcPrimary && !!npcModel && !!env.LLM_NPC_BASE_URL;
     const fallbackModel = npcPrimary
       ? env.LLM_NPC_MODEL
@@ -986,8 +973,8 @@ export class LlmClient {
                         ),
                     role,
                     input,
-                    diceTarget ? "dice" : upper ? "resolution" : target,
-                    diceTarget ? "dice" : upper ? "resolution" : effortTarget,
+                    diceAssembly ? "dice" : upper ? "resolution" : target,
+                    diceAssembly ? "dice" : upper ? "resolution" : effortTarget,
                     diceAssembly,
                     {
                       ...routes[routeIndex],
@@ -1141,11 +1128,8 @@ export class LlmClient {
       role === "world-server-npc" &&
       !!modelOverride &&
       modelOverride === env.LLM_NPC_PRIMARY_MODEL;
-    const primaryLabel = isDiceRole(role)
-      ? role === "world-creation-dice"
-        ? "生成判定のモデル"
-        : "ダイス判定のモデル"
-      : "NPCの判断モデル";
+    const primaryLabel =
+      role === "world-creation-dice" ? "生成判定のモデル" : "NPCの判断モデル";
     const npcModel = localNpc
       ? z.string().min(1).parse(env.LLM_NPC_MODEL)
       : undefined;
@@ -1257,13 +1241,10 @@ export class LlmClient {
       provider === "openai" &&
       api === "responses" &&
       openAiExplicitCache(model);
-    const dice = isDiceRole(role)
-      ? prepareDicePrompt(
-          wire,
-          explicitDiceCache,
-          role === "world-creation-dice",
-        )
-      : undefined;
+    const dice =
+      role === "world-creation-dice"
+        ? prepareDicePrompt(wire, explicitDiceCache)
+        : undefined;
     const prompt =
       dice ??
       (!localNpc && provider !== "deepseek"
@@ -1439,7 +1420,8 @@ export class LlmClient {
     const renderedMessages =
       rendered && ("input" in rendered ? rendered.input : rendered.messages);
     const sentRequest =
-      provider === "meta" && (role === "world-server-npc" || isDiceRole(role))
+      provider === "meta" &&
+      (role === "world-server-npc" || role === "world-creation-dice")
         ? {
             ...request,
             ...(memoFirst !== undefined &&

@@ -79,6 +79,7 @@ export async function readItemDescription(
   note?: (edge: WorldEdge) => Promise<string>,
   // 本人がいる場所に置かれ、手が届く品（ADR-178）と、登録した保管先・今いる場所。持ち主でなくても読める。
   readable = false,
+  readers: readonly string[] = [actor],
 ) {
   if (
     (!readable && (await context.holding(item))?.source !== actor) ||
@@ -108,7 +109,11 @@ export async function readItemDescription(
       )
         continue;
       const current = await context.node(edge.target);
-      if (!current || !visibleTo(current, actor, true)) continue;
+      if (
+        !current ||
+        !readers.every((reader) => visibleTo(current, reader, true))
+      )
+        continue;
       const node =
         source === item ? current : await context.node(edge.target, at);
       if (
@@ -118,7 +123,7 @@ export async function readItemDescription(
         node?.kind === "script" &&
         !node.type &&
         !node.spawn &&
-        visibleTo(node, actor, true)
+        readers.every((reader) => visibleTo(node, reader, true))
       ) {
         if (source === item)
           states.push(node.text + ((await note?.(edge)) ?? ""));

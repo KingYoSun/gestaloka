@@ -232,13 +232,15 @@ gestaloka search --kind <surroundings|self|history|subject|memos> [--target <ID>
 
 ## observe
 
-未知の情報を、その場で観察して確かめる。対象と調べ方を指定するとダイスで判定する。--kind surroundings、self、subject では該当する出現条件を確認し、seek では今いる場所に隠れている相手を捜索する。0 SP。結果は同席者全員に届き、全員の経験に残る。観察で分かった物を使うにはapplyのgenerateで取り出しを申請する。既知の情報はsearchで読む。別の同席者への観察依頼には本人の承認が必要。
+その場で対象を観察する。0 SP。--finding に今回見聞きできる内容を、物の中身を初めて読み取るときは --contents にその中身を提案する。必要な案がなければ再申請する。サーバーがJevで照合し、観察に成功したときだけ未確定の中身を記録する。既知の情報は search で読む。
+使い切る補助は --aid-used（使用時）か --aid-success（成功時）に状態の関係IDを指定する。別の同席者への観察依頼には本人の承認が必要。結果は同席者全員に届き、全員の経験に残る。観察で分かった物を使うには apply の generate で取り出しを申請する。
+--kind surroundings、self、subject では出現条件を確認し、seek では今いる場所に隠れている相手を捜索する。
 
 ```text
-gestaloka observe --target <対象ID> --text <調べ方と知りたいこと> [--observer <同席者ID>] | --kind <surroundings|self|subject|seek> [--target <ID>]
+gestaloka observe --target <対象ID> --text <調べ方と知りたいこと> [--finding <知覚する内容の案>] [--contents <物の中身の案>] [--aid-used <状態の関係ID>] [--aid-success <状態の関係ID>] [--observer <同席者ID>] | --kind <surroundings|self|subject|seek> [--target <ID>]
 ```
 
-実行例 `gestaloka observe --target @12ab34cd --text '窓の外を見て、新しい足跡があるか確かめる'`
+実行例 `gestaloka observe --target @12ab34cd --text '巻紙を開いて読む' --contents '渡し船は日暮れまで運航する。'`
 
 ## draw-configure
 
@@ -375,13 +377,15 @@ gestaloka memo --text <本文> [--participants <人物ID,人物ID>] [--deferred-
 
 ## explore
 
-新しい場所を申請。新たに抽選すると1 SPを使い、抽選前の差し戻しでは消費しない。探索と生成には、そのプレイヤーの日次SPを使う。上限はstatusのdailySp.limitで確認でき、世界ごとに決まった時刻に毎日上限まで回復する。次の回復時刻はdailySp.resetsAtで確認できる。--fromは接続元で、本人の現在の所在地にある場所を指定する。--textには場所の様子と接続元からの行き方を書く。GMが接続元から見た妥当性でダイスを設定し、サーバーが一度だけ振る。ダイスで失敗しても通常枠を1回使う。成功すると応答のplaceIdへ移動でき、接続元と新しい場所の双方から互いの名前とIDを調べられる。どちらの場所でも、surroundingsのroutesに相手が出る。既にある場所と同じ呼び名は申請できず、EXPLORE_NAME_TAKENと先にある場所のIDが返る。このときGMは呼ばれず、通常枠も使わない。接続元からつながる既知の場所と同じ場所だとGMが判断すると、EXPLORE_SAME_PLACEとその場所のIDが返り、ダイスは振らず通常枠も使わない。新しい場所から直接行ける既知の場所があれば、その行き来も一緒に作られる。外へ抜ける場所が1つだけの行き止まりでは、その場所（出口）から3か所先までしか探索できず、4か所目からはEXPLORE_BRANCH_LIMITで断られる。途中に脇道があっても、出口から数える。GMは呼ばれず、通常枠も使わない。もっと手前から探索するか、--toに新しい場所の先でつながる、行き止まりの外の場所を指定する。--toを指定すると、そこまで通れるかもダイスで判定され、成功すると新しい場所とその場所の行き来も作られる。
+新しい場所を申請する。本人の現在の所在地にある接続元を --from に指定し、そこから通る道を --route、到着地点の様子を --description に書く。接続元の中にある区画なら --part-of、所属する地域があれば --series を付ける。接続元の既知の隣接地への近道は --link で提案できる。
+既存の場所と呼び名が同じなら EXPLORE_NAME_TAKEN、つながっている既知の場所と同じなら EXPLORE_SAME_PLACE とその場所のIDが返る。外へ抜ける場所が一つなら、途中に脇道があっても出口から3か所先まで探索できる。その先は EXPLORE_BRANCH_LIMIT になる。行き止まりの外へ抜けるなら --to に既存の場所、--exit にそこまでの道を指定する。
+サーバーが道と場所を照合する。新しく判定すると成否にかかわらず1 SPと通常枠1回を使い、抽選前の差し戻しではどちらも使わない。日次SPの上限と回復時刻は status の dailySp.limit と dailySp.resetsAt で確認できる。成功すると双方の surroundings の routes に相手の名前とIDが出る。応答の placeId を使って移動できる。
 
 ```text
-gestaloka explore --from <場所ID> --label <場所の呼び名> (--text <説明> | --file <本文ファイル>) [--to <場所ID>] [--quote | --expected-sp <SP>]
+gestaloka explore --from <場所ID> --label <呼び名> (--text <探索の内容> | --file <本文ファイル>) --route <道の描写> --description <到着地点の描写> [--to <場所ID> --exit <その先への道>] [--part-of] [--series <地域名>] [--link <既知の場所ID>=<近道の描写>] [--quote | --expected-sp <SP>]
 ```
 
-実行例 `gestaloka explore --from @12ab34cd --label 森の奥の沢 --text 灯葉の森の小道を奥へ進むと浅い沢に出る`
+実行例 `gestaloka explore --from @12ab34cd --label 森の奥の沢 --text '水音を頼りに沢を探す' --route '小道を下り、岩の間を抜ける' --description '丸い石の間を浅い水が流れる。'`
 
 ## promote-npc
 
