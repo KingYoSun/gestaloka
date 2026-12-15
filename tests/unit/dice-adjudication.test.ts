@@ -623,6 +623,62 @@ test("確定した必要数を指定した現物の取り分けに、別の在�
   ).toEqual({ reject: expect.any(String) });
 });
 
+test("単案製作の本文・成果・材料を一度に照合し、範囲外の結果を成功や無判定で通さない", async () => {
+  const role = "world-creation-dice";
+  const material = { id: randomUUID(), label: "白紙", count: 1, available: 3 };
+  const product = {
+    id: randomUUID(),
+    kind: "existence",
+    text: "招待状",
+    count: 2,
+  };
+  const input = {
+    text: "白紙1枚に招待状を書く",
+    itemGeneration: true,
+    declaredMaterials: [material],
+    changes: {
+      nodes: [product],
+      edges: [
+        {
+          kind: "has",
+          target: product.id,
+          source: "actor",
+          text: "招待を全員が承諾した",
+        },
+      ],
+    },
+  };
+  const decide = vi.fn(async () => ({ conflict0: 0.95 }));
+  const plan = await prepareDiceAdjudication(
+    role,
+    messages(groundingPrompt + workMaterialPrompt, input),
+    "fixture",
+    "hash",
+    vi.fn(),
+    decide,
+  );
+  expect(decide).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      proposals: [
+        expect.objectContaining({
+          text: input.text,
+          proposed: [{ id: product.id, text: product.text, count: 2 }],
+          relations: input.changes.edges,
+        }),
+      ],
+      evidence: expect.objectContaining({ conflict0: [material] }),
+    }),
+    expect.objectContaining({
+      conflict0: expect.anything(),
+      missing0: expect.anything(),
+    }),
+  );
+  for (const result of [{ apply: true }, { successThrough: 15 }])
+    expect(
+      assembleDiceResult(result, role, plan.assembly, plan.messages),
+    ).toEqual({ reject: expect.stringContaining("本文") });
+});
+
 test("物品の生成では材料の確認を省かず、前提の不足を出目や即時反映で補わない", async () => {
   const role = "world-creation-dice";
   const plan = await prepareDiceAdjudication(
