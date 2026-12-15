@@ -43536,13 +43536,26 @@ test.each([0, 1, 2])(
     const original = model.transport.bind(model);
     vi.spyOn(model, "transport").mockImplementation(async (url, options) => {
       const request = options?.body && fixtureBody(options);
+      if (request?.state?.reportedQuestion) {
+        transport(request.state);
+        return Response.json({
+          id: randomUUID(),
+          model: request.model,
+          answers: Object.fromEntries(
+            Object.keys(request.questions).map((k) => [
+              k,
+              { type: "noul", noul: 0.1 },
+            ]),
+          ),
+          usage: { input_tokens: 100, output_tokens: 10, cost: 0.0000042 },
+        });
+      }
       const content = request?.messages?.find(
         (message: { role: string }) => message.role === "user",
       )?.content;
       if (
         typeof content !== "string" ||
-        (!content.includes('"availableOperations"') &&
-          !content.includes('"reportedQuestion"'))
+        !content.includes('"availableOperations"')
       )
         return original(url, options);
       return Response.json({
@@ -43568,6 +43581,10 @@ test.each([0, 1, 2])(
     await f.send(0, { command: "end-turn" });
     const handoff = await f.exhaust(remaining);
     transport.mockClear();
+    vi.spyOn(model, "decision", "get").mockReturnValue(
+      decisionSettings({ LLM_DECISION_MODEL: "fixture/decide" }),
+    );
+    vi.spyOn(model, "apiKey").mockResolvedValue("unused");
     const submit = vi.spyOn(access.botPlay, "submit");
     await access.botPlay.tickNpcs(f.world);
     expect((await f.status(0)).actorId).toBe(f.peer);
@@ -43847,10 +43864,7 @@ test("失敗した判定はファンブルを一度だけ振り、本人に残�
   expect(await self()).not.toContain(wound!.id);
   clock.mockRestore();
   // 期限の前に、本人が終了を申請できる。
-  f.calls.mockImplementationOnce(async (id, _role, messages) => {
-    expect(messages[1]!.content).toContain(wound!.id);
-    return answer(id, { ...sure, ops: [{ op: "end", id: wound!.id }] });
-  });
+  const judge = mockCraft().mockClear();
   const healed = await f.send(0, {
     command: "update",
     text: "傷口を洗って布で縛り、手当てを終える",
@@ -43858,6 +43872,7 @@ test("失敗した判定はファンブルを一度だけ振り、本人に残�
     dependencies: [],
   });
   expect(healed.outcome).toMatchObject({ success: true });
+  expect(JSON.stringify(judge.mock.calls.at(-1)![2])).toContain(wound!.id);
   expect(await states(0)).toEqual([]);
   expect(
     (await f.store.context(f.graph).edge(wound!.id))?.period.until,
@@ -46318,8 +46333,7 @@ test.each([
       await f.send(1, { command: "contact", targetId: actor });
       await giveTurn(f, 0);
     }
-    if (receiving) mockCraft();
-    else f.calls.mockImplementation(async (id) => answer(id, sure));
+    mockCraft();
     const requestId = randomUUID();
     const state = {
       command: "apply",
@@ -46331,7 +46345,7 @@ test.each([
         targetId,
         text,
         description,
-        ...(receiving && { performed: text }),
+        performed: text,
       },
     };
     if (receiving) {
