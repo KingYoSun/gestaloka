@@ -148,7 +148,10 @@ export const inventoryStackKey = (
             item.seriesId ?? null,
             unitsPerSlot(item, standard),
             ...(item.summons ? [item.summons] : []),
-            ...(item.use ? [item.use] : []),
+            // 本人に作用せず、残る品もない効果では分けない（#1389）。
+            ...(item.use?.satisfies.length || item.use?.buff || item.use?.leaves
+              ? [item.use]
+              : []),
           ]),
         )
         .digest("hex")
