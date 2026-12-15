@@ -92,8 +92,8 @@ function start(id: string) {
     ad_personalization: "denied",
     analytics_storage: "granted",
   });
-  gtag("js", new Date());
-  gtag("config", id, {
+  // Googleタグは読み込むと自分で初期化し、後の config の指定を使わない。js より前の set だけが効く。
+  gtag("set", {
     send_page_view: false,
     allow_google_signals: false,
     allow_ad_personalization_signals: false,
@@ -102,6 +102,7 @@ function start(id: string) {
     page_title: "GESTALOKA",
     page_referrer: "",
   });
+  gtag("js", new Date());
   frame.hidden = true;
   frame.referrerPolicy = "no-referrer";
   frame.src = "/analytics.html";
