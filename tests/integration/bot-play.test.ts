@@ -45142,12 +45142,7 @@ test("場所の描写を照合し、既存の現物と説明を更新した後�
   const result = await f.send(0, refer(source.id));
   expect(result.items).toEqual([{ itemId: bucket!.id, label: "手桶" }]);
   const second = "井戸端には水を汲む桶がある。";
-  f.calls.mockImplementationOnce(async (id) =>
-    answer(id, {
-      ...sure,
-      ops: [{ op: "revise", id: source.id, text: second }],
-    }),
-  );
+  mockCraft();
   await expect(
     f.send(0, {
       command: "apply",
@@ -45156,6 +45151,7 @@ test("場所の描写を照合し、既存の現物と説明を更新した後�
       action: {
         type: "remove-place-item",
         text: "欠けた皿を砕く",
+        revisions: [{ id: source.id, text: second }],
         placeId: f.place,
         itemId: plate!.id,
       },
