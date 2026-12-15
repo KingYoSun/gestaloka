@@ -1469,7 +1469,7 @@ export class LlmClient {
     const stored = {
       ...(npcDecision && { npcDecision }),
       ...(diceAssembly && { diceAssembly }),
-      ...(prompt || localNpc ? { sourceMessages: messages } : {}),
+      ...(prompt || localNpc || npc ? { sourceMessages: messages } : {}),
       role,
       requestedVersion: selected.version,
       pricingDate: selected.pricingDate,

@@ -101,6 +101,89 @@ function sharedArguments(defs: Fields, operations: Fields[]) {
   };
 }
 
+const schemaReadme =
+  '型の略記は文字列。"UUID"はUUID形式の文字列、"text"は長さ1以上の文字列。"$object"の値は追加項目不可のオブジェクトの各項目で、末尾に ? があれば任意、それ以外は必須。"$ref"は同じスキーマの定義を指す。';
+const scalar = new Map(
+  ["number", "string", "boolean", "null", "integer"].map((type) => [
+    encode({ type }),
+    type,
+  ]),
+);
+scalar.set(encode({ type: "string", format: "uuid" }), "UUID");
+scalar.set(encode({ type: "string", minLength: 1 }), "text");
+
+// 値や説明文はたどらず、スキーマの位置だけを略記する。
+function shortSchema(schema: Value): Value {
+  if (!schema || typeof schema !== "object" || Array.isArray(schema))
+    return schema;
+  const name = scalar.get(encode(schema));
+  if (name) return name;
+  const result = { ...schema };
+  for (const key of ["properties", "$defs"]) {
+    const dict = schema[key];
+    if (dict && typeof dict === "object")
+      result[key] = Object.fromEntries(
+        Object.entries(dict).map(([k, v]) => [k, shortSchema(v)]),
+      );
+  }
+  for (const key of [
+    "items",
+    "anyOf",
+    "oneOf",
+    "allOf",
+    "prefixItems",
+    "additionalProperties",
+    "propertyNames",
+    "not",
+  ]) {
+    const part = schema[key];
+    if (part)
+      result[key] = Array.isArray(part)
+        ? part.map(shortSchema)
+        : shortSchema(part);
+  }
+  const { type, properties, required, additionalProperties, ...rest } = result;
+  if (
+    type !== "object" ||
+    additionalProperties !== false ||
+    !properties ||
+    typeof properties !== "object"
+  )
+    return result;
+  const keys = Object.keys(properties);
+  const must = Array.isArray(required) ? required : [];
+  if (
+    keys.some((key) => key.endsWith("?")) ||
+    (required && !must.length) ||
+    encode(keys.filter((key) => must.includes(key))) !== encode(must)
+  )
+    return result;
+  return {
+    $object: Object.fromEntries(
+      Object.entries(properties).map(([key, v]) => [
+        must.includes(key) ? key : key + "?",
+        v,
+      ]),
+    ),
+    ...rest,
+  };
+}
+
+function shortTurn(input: object) {
+  const fields = { ...input } as Fields;
+  for (const key of ["commandSchema", "workSchema"])
+    if (fields[key]) fields[key] = shortSchema(fields[key]);
+  if (Array.isArray(fields.availableOperations))
+    fields.availableOperations = (fields.availableOperations as Fields[]).map(
+      (op) => ({
+        ...op,
+        parameters: shortSchema(op.parameters!),
+      }),
+    );
+  fields.schemaReadme = schemaReadme;
+  return encode(fields).length < encode(input).length ? fields : input;
+}
+
 export function prepareNpcTurn(
   message: ChatMessage,
   constrainRecipients = false,
@@ -120,7 +203,7 @@ export function prepareNpcTurn(
   const decisions = constrainRecipients ? recipientDecisions(input) : undefined;
   const fields = { ...common, ...turn, ...decisions?.input };
   const pack = (value: object) =>
-    npcTurnPrompt(value, Object.keys(common), firstContact);
+    npcTurnPrompt(shortTurn(value), Object.keys(common), firstContact);
   let packed = pack(fields);
   // 宛先と応答文法を決めてから、送信する引数だけを短くする。
   const defs = input.commandSchema?.$defs;
