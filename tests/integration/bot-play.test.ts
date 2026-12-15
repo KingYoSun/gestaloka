@@ -36,6 +36,13 @@ import {
 } from "@gestaloka/contracts";
 import { AccessError, WorldAccess } from "@gestaloka/server/access";
 import { LlmClient } from "@gestaloka/server/llm";
+import {
+  draw as approvedDraw,
+  deferred as deferredExample,
+  altered as alteredExample,
+  refused as refusedExample,
+} from "../../proofs/examples.js";
+import { run, type Scenario } from "../../proofs/reference.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
 import { decisionRequest } from "../../packages/server/src/llm/decision-request.js";
 import {
@@ -6209,6 +6216,62 @@ async function deferredHandoffFixture() {
     (await read(sender)).items.find((item) => item.id === source)?.count,
     (await read(recipient)).items.find((item) => item.id === target)?.count,
   ];
+  // 申請時に受領者に示した品と、承認時に再計画する操作を別々に読む。
+  const checkAcceptance = async (
+    id: unknown,
+    example: Scenario,
+    agree: boolean,
+    requestId = randomUUID(),
+  ) => {
+    const { rows } = await isolated.databases.postgres.query<{
+      recipients: string[];
+      item: ItemOutcome;
+      move: { from: string; to: string; item: string; count: number };
+    }>(
+      `SELECT recipients,share->'items'->0 AS item,
+              share#>'{handoff,operations,0}' AS move FROM play_application WHERE id=$1`,
+      [id],
+    );
+    const { recipients, item, move } = rows[0]!;
+    expect(item.itemId).toBe(target);
+    expect(move.item).toBe(source);
+    const slot = (holder: string) => [sender, recipient].indexOf(holder);
+    const allowed = {
+      from: slot(item.holding!.fromId!),
+      to: slot(item.holding!.toId),
+      count: item.count!,
+    };
+    const stock = (await amounts()).map((n) => n ?? 0);
+    const scenario: Scenario = {
+      stock,
+      reserved: [0, 0],
+      steps: [
+        {
+          proposed: {
+            from: slot(move.from),
+            to: slot(move.to),
+            count: move.count,
+          },
+          allowed,
+          needsReceipt: recipients.length > 0,
+          accepted: agree && recipients.includes(recipient) ? allowed : null,
+        },
+      ],
+    };
+    expect(scenario).toEqual(example);
+    const expected = run(scenario);
+    const result = await f.send(2, {
+      command: "receive",
+      applicationId: id,
+      accept: agree,
+      requestId,
+    });
+    expect(result.state).toBe(
+      expected ? "accepted" : agree ? "changed" : "rejected",
+    );
+    expect(await amounts()).toEqual(expected ?? stock);
+    return result;
+  };
   return {
     ...f,
     sender,
@@ -6219,10 +6282,17 @@ async function deferredHandoffFixture() {
     give,
     request,
     accept,
+    checkAcceptance,
     read,
     amounts,
   };
 }
+
+test("時間差の受領で本人が辞退したときは許可された品も移さない", async () => {
+  const f = await deferredHandoffFixture();
+  const { applicationId } = await f.request(10);
+  await f.checkAcceptance(applicationId, refusedExample, false);
+});
 
 test("時間差の受領は保存した受け渡しの数量を照合する", async () => {
   const f = await deferredHandoffFixture();
@@ -6233,7 +6303,11 @@ test("時間差の受領は保存した受け渡しの数量を照合する", as
     [applicationId],
   );
   expect(changed.rowCount).toBe(1);
-  expect(await f.accept(applicationId)).toMatchObject({ state: "changed" });
+  expect(
+    await f.checkAcceptance(applicationId, alteredExample, true),
+  ).toMatchObject({
+    state: "changed",
+  });
   expect(await f.amounts()).toEqual([1_000, 150]);
   expect(
     await f.store.receipt(f.graph, applicationId as string),
@@ -6260,7 +6334,9 @@ test("別の受け渡しで元の束が減っても、残数が足りれば時�
   await f.send(0, { command: "finish" });
 
   const requestId = randomUUID();
-  expect(await f.accept(applicationId, requestId)).toMatchObject({
+  expect(
+    await f.checkAcceptance(applicationId, deferredExample, true, requestId),
+  ).toMatchObject({
     state: "accepted",
     commitId: applicationId,
     items: [{ itemId: f.target, count: 200 }],
@@ -25434,11 +25510,23 @@ test("抽選器を審査し、別の人物が結果を受け取り、同席者�
     text: "看板の下を探る。幻の王冠が欲しい",
   };
   const beforeDraw = (await f.status(1)).callsUsed;
+  const stock = async () => [
+    (await readBelongings(f.store.context(f.graph), visitor!)).items
+      .filter((held) => held.label === hinge.label)
+      .reduce((sum, held) => sum + (held.count ?? 1), 0),
+  ];
+  const before = await stock();
+  const approved = await f.store
+    .context(f.graph)
+    .drawCandidates(drawRuntime.drawScriptId(request.targetId));
+  expect(approved).toEqual([hinge]);
   const commit = f.store.commit.bind(f.store);
-  vi.spyOn(f.store, "commit").mockImplementationOnce(async (...args) => {
-    await commit(...args);
-    throw new Error("グラフ確定後に接続が切れた");
-  });
+  const commits = vi
+    .spyOn(f.store, "commit")
+    .mockImplementationOnce(async (...args) => {
+      await commit(...args);
+      throw new Error("グラフ確定後に接続が切れた");
+    });
   await expect(f.send(1, request)).rejects.toThrow(
     "グラフ確定後に接続が切れた",
   );
@@ -25450,6 +25538,37 @@ test("抽選器を審査し、別の人物が結果を受け取り、同席者�
   });
   expect(item.callsUsed).toBe(Number(beforeDraw) + 1);
   expect(await f.send(1, request)).toEqual(item);
+  // 認めた唯一の景品、通信断の直前に渡した差分、再送後の実在庫を照合する。
+  const changes = commits.mock.calls[0]![2].changes as Change;
+  const prize = changes.nodes.find(
+    (node) => node.id === (item.reward as { id: string }).id,
+  );
+  if (prize?.kind !== "existence") throw new Error("抽選の景品がありません");
+  const holder = changes.edges.find(
+    (edge) => edge.kind === "has" && !edge.role && edge.target === prize.id,
+  )!.source;
+  const scenario: Scenario = {
+    stock: before,
+    reserved: [0],
+    steps: [
+      {
+        proposed: {
+          from: null,
+          to: holder === visitor ? 0 : -1,
+          count: prize.count ?? 1,
+        },
+        allowed: approved!.some(
+          (entry) => entry.kind === "item" && entry.label === prize.text,
+        )
+          ? { from: null, to: 0, count: 1 }
+          : null,
+        needsReceipt: false,
+        accepted: null,
+      },
+    ],
+  };
+  expect(scenario).toEqual(approvedDraw);
+  expect(await stock()).toEqual(run(scenario));
   const app = await createApp(
     access,
     auth.identity,
@@ -25513,6 +25632,30 @@ test("抽選器を審査し、別の人物が結果を受け取り、同席者�
   expect(witness).toContain("乾いた木材");
   expect(jev).not.toHaveBeenCalled();
   expect(f.calls).not.toHaveBeenCalled();
+  // 当たった品を本人が次の手番で渡し、相手が受け取れる。
+  await giveTurn(f, 1);
+  const offer = await f.send(1, {
+    command: "update",
+    text: "蝶番を渡す",
+    operations: [
+      {
+        type: "move",
+        item: prize.id,
+        from: visitor,
+        to: creator,
+        basis: "蝶番を渡す",
+      },
+    ],
+    dependencies: [],
+  });
+  await f.send(0, {
+    command: "receive",
+    applicationId: offer.applicationId,
+    accept: true,
+  });
+  expect((await f.store.context(f.graph).holding(prize.id))?.source).toBe(
+    creator,
+  );
 });
 
 describe("中断した技能発展のSP精算", () => {
