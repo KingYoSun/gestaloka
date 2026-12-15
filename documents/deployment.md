@@ -115,24 +115,13 @@ Muse Ember 1.1の費用台帳は、無料期間を2026年12月16日0:00 UTCま�
 ```dotenv
 LLM_DECISION_MODEL=typesafe/jev-1.14
 LLM_DECISION_REPEAT_THRESHOLD=0.80
-LLM_DECISION_MATERIAL_THRESHOLD=0.55
 ```
 
 作成・探索・対抗のダイス判定に Muse Ember を使うには、同じ配置で `LLM_DICE_MODEL=meta/muse-ember` を設定します。人物への対抗では、申請された状態を Ember minimal が意味ごとに分けます。Jev が各案の項目を判定し、Ember Max が JSON オブジェクトで残りを返します。サーバーが確定値を結合し、各ダイスの形式を検証します。判定用のモデルは、モデル名から決まるプロバイダーへ送ります。生成の推論量は `LLM_DICE_REASONING_EFFORT` で選び、空欄では max です。たとえば `LLM_DICE_MODEL=gpt-6.1-terra` と `LLM_DICE_REASONING_EFFORT=medium` で、生成を OpenAI の Terra に任せます。空欄では既存の上位モデルを使います。参加時の世界更新と確定審査には上位モデルの設定を使います。
 
-`LLM_DECISION_MATERIAL_THRESHOLD` は、対抗・生成で判定資料を選ぶ際に使うしきい値です。行動への適用と、成立可否や結果への影響の両方がこの値以上なら、主GMに渡す資料として優先します。出し直し判定のしきい値は別に設定します。
+### 判定資料の選別
 
-### 判定資料を1回にまとめる設定と観測
-
-対象世界の `world_build.world_id`（グラフID）を `LLM_JUDGMENT_MERGE_GRAPH_ID` に設定してAPIとワーカーへ反映する。空欄では無効。同じグラフIDのまま `LLM_JUDGMENT_MERGE_ENABLED=false` にして再配備すると、新規申請は元の分割に戻り、計測は続く。冒険都市の公開世界IDからは `SELECT world_id FROM world_build WHERE run_id = ...` で解決する。
-
-- 切替開始前と完了後を境に各3時間・6時間、前日の同時刻にも同じ [読取専用の集計SQL](../scripts/judgment-material-window.sql) を実行する。選別した応答100件あたりの全LLM費用は台帳計上額。申請種別の完了・未完了は受付時刻で集計し、境界をまたぐ処理は後から確定する。材料消費・状態変化・学習要因の違いは同じ申請種別の保存済みGM応答・確定記録と照合する。
-- APIとワーカーのJSONログで `judgment-material-ranking` を集め、`legacyCalls=2` の件数、`mode=merged` の件数、試行差 `legacyCalls-attempts` の合計を比較する。実課金・実呼び出し数はSQLを使う。ログは再送して保存済み回答を使った試行も含む。`over-limit` は容量等で従来分割、`separate-proposals` は申請群が異なる分割。`missingAnswers`・`retryCalls`・`unresolvedAnswers` は最初の不足・再試行・回復後も不足した質問を区別する。`selected` は選別器が返した資料内の状態・技能・物品・経緯等の件数で、補足資料だけを選ぶ経路では補足分を表す。`missingRequired` は容量内に収まらずパケットを返せなかった必須件数。
-- `judgment-material-result` の `requestId` と選別ログの `submissionId` を照合する。`command` 別に、`elapsedMs` の中央値・p95、`outcome=error` の件数を確認する。計時は申請処理の入口からサーバーでの返却または例外まで。旧版のログにこの値がなければ、旧期間の選別API所要時間はSQLで比較し、申請全体の過去値は欠測とする。未回復の回答不足・必須資料の欠落を検出したら該当申請を照合し、プレイ進行への影響を確認した場合は設定で戻す。
-
-判定資料の本文、取得・習得経緯はそれぞれ400文字以上で抜粋の対象になります。ワーカーは保存された資料と既存資料を順に処理し、評価する文をJevの質問に引用して、採用した原文の断片を保存します。準備中の資料は判定に残し、抜粋で選別した資料とあわせて正本を読みます。
-
-一括申請の資料選別は、再送を含む応答全体で最大2回です。主GM用に案の数だけ呼び出し枠を残します。各案の資料枠は24 KiBです。
+[判定資料](gm-judgment-material-flow.md)は申請の対象と確定記録から選びます。各案の資料枠は24 KiBです。資料の選別と長文のプレビューには判断APIを使いません。旧版の `LLM_DECISION_MATERIAL_THRESHOLD`、`LLM_JUDGMENT_MERGE_GRAPH_ID`、`LLM_JUDGMENT_MERGE_ENABLED` は参照しません。
 
 本人の過去の経験を意味検索でも補う場合は、APIとワーカーから到達できるローカルの埋め込みサービスを用意します。試験では `intfloat/multilingual-e5-small` を使いました。`JUDGMENT_EMBEDDING_URL` に384次元の正規化ベクトルを返す `/embed` のURL、`JUDGMENT_EMBEDDING_REVISION` にモデルと重みの版を設定します。本文の断片と申請文をこの接続先へ送ります。[サービスの起動と入出力](https://huggingface.co/docs/text-embeddings-inference/quick_tour)
 

@@ -1,7 +1,7 @@
 import {
   RuntimeMonitor,
   InspectionWorker,
-  JudgmentExcerptWorker,
+  indexJudgmentMaterials,
   connectDatabases,
 } from "@gestaloka/server";
 import { LlmClient } from "@gestaloka/server/llm";
@@ -65,14 +65,16 @@ try {
     process.env.OPERATIONS_TOKEN_SECRET!,
   );
   monitor.start();
-  const excerpts = new JudgmentExcerptWorker(construction.agent.store, model);
   stopPlay = await startPlayLoop(
     play,
     undefined,
     async () => {
       await Promise.all([
         play.npcWork.indexMemory().catch(console.error),
-        excerpts.tick().catch(console.error),
+        indexJudgmentMaterials(
+          construction.agent.store,
+          databases.postgres,
+        ).catch(console.error),
       ]);
     },
     workers,

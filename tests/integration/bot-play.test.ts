@@ -43,7 +43,6 @@ import {
   stalledReadme,
 } from "../../packages/server/src/runtime/scene-stall.js";
 import { prepareDicePrompt } from "../../packages/server/src/llm/dice-prompt.js";
-import { buildJudgmentExcerpts } from "../../packages/server/src/llm/judgment-excerpts.js";
 import { NpcOrchestrator } from "../../packages/server/src/runtime/npc-orchestrator.js";
 import { orderStatus } from "../../packages/server/src/runtime/npc-work.js";
 import { unrolledReasons } from "../../packages/server/src/runtime/play-dice-messages.js";
@@ -691,15 +690,7 @@ test("本人が観察する対象の確定経験を資料選別からGMへ渡す
   await f.move(0, f.far);
   await markPlace(f.far, "風見に布を掛ける", decoy);
   await f.move(0, f.place);
-  const model = runtime.agent.model;
-  vi.spyOn(model, "decision", "get").mockReturnValue(
-    decisionSettings({ LLM_DECISION_MODEL: "fixture/decision" }),
-  );
-  const selected = vi
-    .spyOn(model, "decide")
-    .mockImplementation(async (_id, _role, _state, questions) =>
-      Object.fromEntries(Object.keys(questions).map((key) => [key, 0.25])),
-    );
+  const decide = vi.spyOn(runtime.agent.model, "decide");
   const finding =
     "以前、自分で左端に鋲を打ち、右端に糸を張った。横から見ると、糸の下に細い影が伸びている。";
   let wire: Record<string, unknown> | undefined;
@@ -718,12 +709,8 @@ test("本人が観察する対象の確定経験を資料選別からGMへ渡す
       text: "横から表面を調べて、今の様子を確かめる",
     },
   });
-  const batches = selected.mock.calls
-    .filter(([, role]) => role === "world-judgment-materials")
-    .map(([, , state]) => JSON.stringify(state));
-  expect(batches.join("")).toContain(decoy);
+  expect(decide).not.toHaveBeenCalled();
   for (const mark of marks) {
-    expect(batches.join("")).toContain(mark);
     expect(wire?.nodes).toContainEqual(
       expect.objectContaining({
         experiencedBy: actor,
@@ -736,7 +723,14 @@ test("本人が観察する対象の確定経験を資料選別からGMへ渡す
   }
   expect(wire).not.toHaveProperty("observerId");
   expect(wire).not.toHaveProperty("changes");
-  expect(JSON.stringify(wire)).not.toContain(decoy);
+  expect(wire?.nodes).not.toContainEqual(
+    expect.objectContaining({
+      node: expect.objectContaining({ text: expect.stringContaining(decoy) }),
+      sharedReferences: expect.arrayContaining([
+        expect.objectContaining({ id: f.place, match: "sameId" }),
+      ]),
+    }),
+  );
   expect(observed.observation).toMatchObject({
     text: expect.stringContaining(finding),
   });
@@ -11640,29 +11634,7 @@ test("使用した物品を別の言い方で指定しても同じIDから古い
       },
     },
   );
-  const model = runtime.agent.model;
-  vi.spyOn(model, "decision", "get").mockReturnValue(
-    decisionSettings({ LLM_DECISION_MODEL: "fixture/decide" }),
-  );
-  const decide = vi
-    .spyOn(model, "decide")
-    .mockImplementation(async (_id, role, state, questions) => {
-      if (role !== "world-judgment-materials") return {};
-      const { candidates } = state as {
-        candidates: { key: string; evidence: unknown }[];
-      };
-      const contents = JSON.stringify(candidates);
-      expect(contents).toContain(decoy);
-      expect(contents).toContain(performed);
-      const scores = Object.fromEntries(
-        Object.keys(questions).map((key) => [key, 0]),
-      );
-      for (const { key, evidence } of candidates)
-        if (JSON.stringify(evidence).includes(performed))
-          scores[`r0${key}a`] = scores[`r0${key}e`] = 0.55;
-      return scores;
-    });
-
+  const decide = vi.spyOn(runtime.agent.model, "decide");
   const rephrased = "声を整えるため服薬する";
   const nextState = "発声が楽だ";
   expect(
@@ -11683,7 +11655,7 @@ test("使用した物品を別の言い方で指定しても同じIDから古い
     expect(nodes).toContainEqual(
       expect.objectContaining({ experiencedBy: actor, node: event }),
     );
-    expect(JSON.stringify(nodes)).not.toContain(decoy);
+    expect(JSON.stringify(nodes)).not.toContain("声を整えるため服薬した");
     return answer(id, {
       ...sure,
       performed: "声を調えるために服薬した",
@@ -11703,9 +11675,7 @@ test("使用した物品を別の言い方で指定しても同じIDから古い
   });
   expect(next.outcome).toMatchObject({ success: true });
   expect(await f.store.context(f.graph).holding(item)).toBeUndefined();
-  expect(
-    decide.mock.calls.filter(([, role]) => role === "world-judgment-materials"),
-  ).toHaveLength(1);
+  expect(decide).not.toHaveBeenCalled();
   expect(f.calls.mock.calls.map(([, role]) => role)).toEqual([
     "world-creation-dice",
   ]);
@@ -13794,7 +13764,7 @@ test("型付きの対人対抗は関係IDで状態を置き換え、期限と出
   expect(f.calls).toHaveBeenCalledTimes(1);
 });
 
-test("Jevの全回答が失敗し元資料が超過しても、必須資料で生成を抽選する", async () => {
+test("必須の技能を判定に使い、無関係な長文の技能は資料枠を圧迫しない", async () => {
   const f = await fixture(1);
   const actor = f.actors[0]!;
   const unrelated = "古い航海術の条件と効果。".repeat(900);
@@ -13807,16 +13777,7 @@ test("Jevの全回答が失敗し元資料が超過しても、必須資料で�
       basis: "練習で習得",
     },
   ]);
-  const [job] = await f.store.judgmentExcerptJobs(1, f.graph);
-  expect(
-    await f.store.finishJudgmentExcerpt(job!, "古い航海術の条件と効果。"),
-  ).toBe(true);
-  const decide = vi
-    .spyOn(runtime.agent.model, "decide")
-    .mockImplementation(async (_id, role) => {
-      expect(role).toBe("world-judgment-materials");
-      throw new Error("判断APIがHTTP 400を返しました");
-    });
+  const decide = vi.spyOn(runtime.agent.model, "decide");
   f.calls.mockImplementation(async (id, role, messages) => {
     expect(role).toBe("world-creation-dice");
     const { nodes } = JSON.parse(messages[1]!.content);
@@ -13861,7 +13822,7 @@ test("Jevの全回答が失敗し元資料が超過しても、必須資料で�
     dailySp: { remaining: 99 },
     outcome: { roll: expect.any(Number), success: true },
   });
-  expect(decide).toHaveBeenCalled();
+  expect(decide).not.toHaveBeenCalled();
   expect(f.calls).toHaveBeenCalledTimes(1);
 });
 
@@ -13877,19 +13838,6 @@ test("生成の必須資料が超過した案は抽選せず、独立した案�
     },
   ]);
   const { skills } = await readBelongings(f.store.context(f.graph), actor);
-  const [job] = await f.store.judgmentExcerptJobs(1, f.graph);
-  expect(job?.id).toBe(skills[0]!.id);
-  expect(
-    await f.store.finishJudgmentExcerpt(job!, "古い術の条件と効果。"),
-  ).toBe(true);
-  vi.spyOn(runtime.agent.model, "decide").mockImplementation(
-    async (_id, role, _state, questions) => {
-      expect(role).toBe("world-judgment-materials");
-      return Object.fromEntries(
-        Object.keys(questions).map((key) => [key, 0.1]),
-      );
-    },
-  );
   f.calls.mockImplementation(async (id, role, messages) => {
     expect(role).toBe("world-creation-dice");
     const input = JSON.parse(messages[1]!.content);
@@ -13944,7 +13892,7 @@ test("生成の必須資料が超過した案は抽選せず、独立した案�
   expect(f.calls).toHaveBeenCalledTimes(1);
 });
 
-test("長い5案を通常の一括作成で判定し、選別は応答全体で2回以内に収める", async () => {
+test("長い5案を通常の一括作成で判定し、資料の選別にはモデルを使わない", async () => {
   const f = await fixture(1),
     actor = f.actors[0]!;
   const seed = await f.apply([
@@ -13969,16 +13917,7 @@ test("長い5案を通常の一括作成で判定し、選別は応答全体で2
   vi.spyOn(runtime.agent.model, "decision", "get").mockReturnValue(
     decisionSettings({ LLM_DECISION_MODEL: "fixture/decide" }),
   );
-  const decide = vi
-    .spyOn(runtime.agent.model, "decide")
-    .mockImplementation(async (_id, _role, state, questions) => {
-      expect(
-        Buffer.byteLength(JSON.stringify({ state, questions })),
-      ).toBeLessThanOrEqual(30 * 1024);
-      return Object.fromEntries(
-        Object.keys(questions).map((key) => [key, 0.2]),
-      );
-    });
+  const decide = vi.spyOn(runtime.agent.model, "decide");
   f.calls.mockImplementation(async (id, role, msg) => {
     expect(role).toBe("world-creation-dice");
     const { proposals, nodes } = JSON.parse(msg[1]!.content);
@@ -14011,12 +13950,9 @@ test("長い5案を通常の一括作成で判定し、選別は応答全体で2
   expect(result.outcome).toMatchObject({
     proposals: Array.from({ length: 5 }, () => ({ roll: 9 })),
   });
-  expect(decide.mock.calls.length).toBeGreaterThan(0);
-  expect(decide.mock.calls.length).toBeLessThanOrEqual(2);
-  const count = decide.mock.calls.length,
-    gmCalls = f.calls.mock.calls.length;
+  const gmCalls = f.calls.mock.calls.length;
   expect((await f.send(0, request)).outcome).toEqual(result.outcome);
-  expect(decide).toHaveBeenCalledTimes(count);
+  expect(decide).not.toHaveBeenCalled();
   expect(f.calls).toHaveBeenCalledTimes(gmCalls);
   expect(
     (await readBelongings(f.store.context(f.graph), actor)).items.find(
@@ -14025,7 +13961,7 @@ test("長い5案を通常の一括作成で判定し、選別は応答全体で2
   ).toBe(5);
 });
 
-test("生成は保存済みの抜粋で選別してから原文と習得経緯を読み、圧縮して抽選する", async () => {
+test("生成は選別した技能の本文と習得経緯を復元し、材料の経緯を圧縮して抽選する", async () => {
   const f = await fixture(1);
   const actor = f.actors[0]!;
   const itemClause = "仕入時に水で強度が落ちないと確認した。";
@@ -14059,37 +13995,6 @@ test("生成は保存済みの抜粋で選別してから原文と習得経緯�
   const skillBasisId = seed.changes.edges.find(
     (edge) => edge.role === "skill" && edge.target === skillId,
   )!.id;
-  // 抜粋の導入前に保存された技能と習得経緯を再現する。
-  await isolated.databases.graph.executeQuery(
-    `MATCH ()-[e:has {worldId:$worldId,id:$edgeId}]->(n:WorldNode {worldId:$worldId,id:$skillId})
-     REMOVE n.judgmentLong,n.judgmentSourceHash,n.judgmentAvailableAt,
-            e.judgmentLong,e.judgmentSourceHash,e.judgmentAvailableAt`,
-    { worldId: f.graph, edgeId: skillBasisId, skillId },
-  );
-  const clauses = [itemClause, skillStart, condition, exception, training];
-  const jobs = await f.store.judgmentExcerptJobs(32, f.graph);
-  expect(jobs).toHaveLength(11);
-  let quoted = false;
-  const excerpts = await buildJudgmentExcerpts(
-    jobs.map(({ text }) => text),
-    async (_state, questions) =>
-      Object.fromEntries(
-        Object.entries(questions).map(([key, question]) => {
-          const relevant = clauses.some((clause) =>
-            question.instructions.includes(JSON.stringify(clause)),
-          );
-          quoted ||= relevant;
-          return [key, relevant ? 1 : 0];
-        }),
-      ),
-  );
-  expect(quoted).toBe(true);
-  expect(excerpts.get(skillText)).toContain(condition);
-  expect(excerpts.get(skillText)).toContain(exception);
-  for (const job of jobs)
-    expect(
-      await f.store.finishJudgmentExcerpt(job, excerpts.get(job.text)!),
-    ).toBe(true);
   const skillReads: boolean[] = [];
   const readNodes = WorldContext.prototype.nodes;
   vi.spyOn(WorldContext.prototype, "nodes").mockImplementation(function (
@@ -14102,9 +14007,6 @@ test("生成は保存済みの抜粋で選別してから原文と習得経緯�
     return readNodes.call(this, requested, preview);
   });
   const decide = vi.spyOn(runtime.agent.model, "decide");
-  let sawSkillPreview = false;
-  let sawTail = false;
-  let sawBasis = false;
   const readEdges = WorldContext.prototype.edges;
   const hydratedEdges = new Set<string>();
   vi.spyOn(WorldContext.prototype, "edges").mockImplementation(function (
@@ -14115,25 +14017,9 @@ test("生成は保存済みの抜粋で選別してから原文と習得経緯�
     for (const id of requested) hydratedEdges.add(id);
     return readEdges.call(this, requested);
   });
-  decide.mockImplementation(async (_id, role, state, questions) => {
-    expect(role).toBe("world-judgment-materials");
-    expect(skillReads).toContain(true);
-    expect(skillReads).not.toContain(false);
-    expect(hydratedEdges.has(skillBasisId)).toBe(false);
-    const preview = JSON.stringify(state);
-    sawSkillPreview ||= preview.includes(skillStart);
-    sawTail ||= preview.includes(condition) && preview.includes(exception);
-    sawBasis ||= preview.includes(training);
-    expect(preview).not.toContain(skillText);
-    expect(preview).not.toContain(skillBasis);
-    expect(preview).not.toContain(itemBasis);
-    return Object.fromEntries(Object.keys(questions).map((key) => [key, 1]));
-  });
   f.calls.mockImplementationOnce(async (id, role, messages) => {
     expect(role).toBe("world-creation-dice");
-    expect(sawSkillPreview).toBe(true);
-    expect(sawTail).toBe(true);
-    expect(sawBasis).toBe(true);
+    expect(skillReads[0]).toBe(true);
     expect(skillReads).toContain(false);
     expect(hydratedEdges.has(skillBasisId)).toBe(true);
     const input = JSON.parse(messages[1]!.content);
@@ -14186,12 +14072,12 @@ test("生成は保存済みの抜粋で選別してから原文と習得経緯�
     outcome: { success: true, roll: expect.any(Number) },
     items: [expect.objectContaining({ label: "布の覆い" })],
   });
-  expect(decide).toHaveBeenCalled();
+  expect(decide).not.toHaveBeenCalled();
   expect(f.calls).toHaveBeenCalledTimes(1);
 });
 
 test.each(["generate", "oppose"] as const)(
-  "同じ所持関係の取得経緯は一度評価し、所在と利用権の両経路に原文を残す（%s）",
+  "同じ所持関係の取得経緯は、所在と利用権の両経路に原文を残す（%s）",
   async (type) => {
     const f = await fixture(2);
     const [actor, target] = f.actors;
@@ -14201,18 +14087,14 @@ test.each(["generate", "oppose"] as const)(
     }
 
     const label = "溝付きの型板";
-    const excerpt = "深い溝を布の縁に合わせれば濡れた布が破れない。";
     const basis =
-      "受け渡した日付と棚の位置を帳面に控えた。".repeat(24) + excerpt;
+      "受け渡した日付と棚の位置を帳面に控えた。".repeat(24) +
+      "深い溝を布の縁に合わせれば濡れた布が破れない。";
     const seed = await f.apply([
       { type: "grant", person: actor, storage: f.place, basis: "共同利用" },
       { type: "create", holder: f.place, label, basis },
     ]);
     const item = seed.changes.nodes.find(({ text }) => text === label)!;
-    const [job] = await f.store.judgmentExcerptJobs(4, f.graph);
-    expect(job?.text).toBe(basis);
-    expect(await f.store.finishJudgmentExcerpt(job!, excerpt)).toBe(true);
-
     const notes: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
     for (let index = 0; index < 18; index++)
       mark(
@@ -14228,48 +14110,6 @@ test.each(["generate", "oppose"] as const)(
       { commitId, at: 0, changes: notes },
     );
 
-    const model = runtime.agent.model;
-    vi.spyOn(model, "decision", "get").mockReturnValue(
-      decisionSettings({ LLM_DECISION_MODEL: "fixture/decide" }),
-    );
-    const kinds: string[] = [];
-    vi.spyOn(model, "decide").mockImplementation(
-      async (_id, role, state, questions) => {
-        expect(role).toBe("world-judgment-materials");
-        const { candidates } = state as {
-          candidates: {
-            key: string;
-            kind: string;
-            evidence: { id?: string; basis?: unknown };
-            basisKeys?: { basis?: string };
-            holdingPaths?: unknown;
-          }[];
-        };
-        const scores = new Map<string, number>();
-        for (const row of candidates) {
-          if (row.evidence.id !== item.id) continue;
-          expect(row.holdingPaths).toEqual({
-            holder: { id: f.place, label: "広場" },
-            registeredUsers: [actor],
-          });
-          expect(row.evidence.basis).toBe(excerpt);
-          for (const [kind, key] of [
-            [row.kind, row.key],
-            ["basis", row.basisKeys?.basis],
-          ]) {
-            kinds.push(kind!);
-            const score = kind === "basis" && type === "oppose" ? 0.5 : 0.55;
-            for (const suffix of ["a", "e"]) {
-              expect(questions).toHaveProperty(`r0${key}${suffix}`);
-              scores.set(`r0${key}${suffix}`, score);
-            }
-          }
-        }
-        return Object.fromEntries(
-          Object.keys(questions).map((key) => [key, scores.get(key) ?? 0.1]),
-        );
-      },
-    );
     f.calls.mockImplementation(async (id, role, messages) => {
       expect(role).toBe(
         type === "generate" ? "world-creation-dice" : "world-opposition-dice",
@@ -14330,7 +14170,6 @@ test.each(["generate", "oppose"] as const)(
               },
       }),
     ).resolves.toMatchObject({ spentSp: 1 });
-    expect(kinds.sort()).toEqual(["basis", "item"]);
     expect(f.calls).toHaveBeenCalledTimes(1);
   },
 );
@@ -26383,19 +26222,6 @@ test("全文要約が索引上限を超える技能数でも、発展を確定�
     Buffer.byteLength(skills.map((skill) => skill.text).join("\n")),
   ).toBeGreaterThan(32_766);
   await f.apply(skills);
-  const excerpts = await f.store.judgmentExcerptJobs(
-    2 * skills.length,
-    f.graph,
-  );
-  expect(excerpts).toHaveLength(skills.length);
-  for (const job of excerpts)
-    expect(
-      await f.store.finishJudgmentExcerpt(job, "道具を調整しながら稽古した"),
-    ).toBe(true);
-  vi.spyOn(runtime.agent.model, "decide").mockImplementation(
-    async (_id, _role, _state, questions) =>
-      Object.fromEntries(Object.keys(questions).map((key) => [key, 0])),
-  );
   const list = () => readBelongings(f.store.context(f.graph), person);
   const [origin] = (await list()).skills;
   const requestId = randomUUID();
@@ -47456,7 +47282,7 @@ test("確定した販売と判定に成功した作成・状態・探索が、�
       node: expect.objectContaining({ text: wind }),
     }),
   );
-  // 選別モデルが動き、技能だけで質問枠が埋まる設定でも、売買の経験を1件残す。
+  // 全技能が資料枠に収まらないときも、関連する確定済みの販売を残す。
   await f.apply(
     Array.from({ length: 40 }, (_, i) => ({
       type: "learn",
@@ -47465,29 +47291,11 @@ test("確定した販売と判定に成功した作成・状態・探索が、�
       basis: "練習した",
     })),
   );
-  const model = runtime.agent.model;
-  vi.spyOn(model, "decision", "get").mockReturnValue(
-    decisionSettings({ LLM_DECISION_MODEL: "fixture/decide" }),
-  );
-  vi.spyOn(model, "decide").mockImplementation(
-    async (_id, _role, state, questions) => {
-      const { candidates = [] } = state as {
-        candidates?: { key: string; evidence: unknown }[];
-      };
-      const sold = candidates.find(({ evidence }) =>
-        JSON.stringify(evidence).includes(sale),
-      );
-      return Object.fromEntries(
-        Object.keys(questions).map((key) => [
-          key,
-          sold && key.startsWith(`r0${sold.key}`) ? 0.5 : 0.2,
-        ]),
-      );
-    },
-  );
   await learn("丸石や根菜の煮込みを売り歩く");
   expect(JSON.stringify(packets[3])).toContain(sale);
-  expect(JSON.stringify(packets[3])).not.toContain("丸石の技法39。");
+  expect(
+    JSON.stringify(packets[3]).match(/丸石の技法\d+。/gu)?.length ?? 0,
+  ).toBeLessThan(40);
 });
 
 test("状態を終了した人物にだけ終了経験が残り、成立時の本文と帰属も保つ", async () => {
@@ -50032,7 +49840,7 @@ test("個数の記録がない品は、count 1 で全部を消費できる", asy
   f.calls.mockRestore();
 });
 
-test("取り分ける場所の説明は、選別で関係が薄いとされても判定の資料に残る", async () => {
+test("資料枠を超えても、取り分ける場所の説明を判定の資料に残す", async () => {
   const f = await fixture(1);
   const actor = f.actors[0]!;
   const fixtureText = "壁ぎわに簡単な炊事場が付いている。";
@@ -50069,15 +49877,6 @@ test("取り分ける場所の説明は、選別で関係が薄いとされて�
       basis: "習った",
     })),
   );
-  const model = runtime.agent.model;
-  vi.spyOn(model, "decision", "get").mockReturnValue(
-    decisionSettings({ LLM_DECISION_MODEL: "fixture/decide" }),
-  );
-  const decide = vi
-    .spyOn(model, "decide")
-    .mockImplementation(async (_id, _role, _state, questions) =>
-      Object.fromEntries(Object.keys(questions).map((key) => [key, 0])),
-    );
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
     const input = String(messages[1]!.content);
     expect(input).toContain('"fromPlace":true');
@@ -50104,9 +49903,6 @@ test("取り分ける場所の説明は、選別で関係が薄いとされて�
     },
   });
   expect(result.outcome).toMatchObject({ success: true });
-  expect(decide.mock.calls.map(([, role]) => role)).toContain(
-    "world-judgment-materials",
-  );
 });
 
 test("新しく作る物品の効果はGMが作成の判定で決め、死亡は欲求の状態を終えてカウンタを戻す", async () => {

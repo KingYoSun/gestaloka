@@ -585,7 +585,7 @@ export class LlmClient {
     if (!model) return undefined;
     const request = decisionRequest(model, state, questions);
     if (
-      (role === "world-judgment-materials" || role === "world-dice-fields") &&
+      role === "world-dice-fields" &&
       Buffer.byteLength(JSON.stringify(request)) > 30 * 1024
     )
       return undefined;

@@ -1070,10 +1070,6 @@ const decidingRequest = new AsyncLocalStorage<{
 const npcJudgmentTiming = new AsyncLocalStorage<(stage: string) => void>();
 // 申請に添えられた、短縮IDと完全なIDの対応（ADR-202）。
 const shortReferences = new AsyncLocalStorage<Record<string, string>>();
-const rankedSubmission = new AsyncLocalStorage<{
-  graphId?: string;
-  requestId: string;
-}>();
 
 type PendingCreationRequest = {
   id: string;
@@ -3885,34 +3881,12 @@ export class BotPlay {
     timing?.mark("submitCommand");
     const submit = () =>
       this.submit(npc.world_id, npc.actor_id, command, npc.user_id, choice);
-    let result: Awaited<ReturnType<typeof submit>>;
-    const tracePreparation =
-      command.command === "apply" || command.command === "observe";
-    if (timing || tracePreparation) {
-      const started = performance.now();
-      let previous = started;
-      let reported = false;
-      const stages: Record<string, number> = {};
-      result = await npcJudgmentTiming.run((stage) => {
-        timing?.mark("submit." + stage);
-        if (!tracePreparation || reported) return;
-        const now = performance.now();
-        stages[stage] = (stages[stage] ?? 0) + Math.round(now - previous);
-        previous = now;
-        if (stage !== "prepareMaterialRanking") return;
-        reported = true;
-        const elapsedMs = Math.round(now - started);
-        if (elapsedMs >= 1000)
-          console.info(
-            JSON.stringify({
-              event: "npc-judgment-preparation",
-              command: command.command,
-              elapsedMs,
-              stages,
-            }),
-          );
-      }, submit);
-    } else result = await submit();
+    const result = timing
+      ? await npcJudgmentTiming.run(
+          (stage) => timing.mark("submit." + stage),
+          submit,
+        )
+      : await submit();
     timing?.mark("recordOutcome");
     await this.npcWork.recover(
       choice.orchestration!,
@@ -6273,7 +6247,6 @@ export class BotPlay {
           ? []
           : await this.#consumable(context, actorId, changes, !!judgment);
         const [selected] = await this.#selectJudgment(
-          request,
           context,
           materials,
           [
@@ -6293,7 +6266,6 @@ export class BotPlay {
             ranks: judgment?.ranks,
             scoped: judgment?.scoped,
             supplementOnly: !judgment,
-            decideMaterials: !!judgment,
           },
         );
         if (!selected)
@@ -10733,7 +10705,6 @@ export class BotPlay {
     // 隠密と捜索の判定は確定する変更を持たないので、状態の終了だけを受け取る。
     const aids = usableRecords(materials, [action.actor]);
     const [evidence] = await this.#selectJudgment(
-      request,
       context,
       materials,
       [],
@@ -10747,7 +10718,6 @@ export class BotPlay {
         actor: action.actor,
         consumable: [],
         supplementOnly: true,
-        decideMaterials: false,
         measure: (materials) =>
           Buffer.byteLength(
             JSON.stringify({ action, places, checks, materials }),
@@ -14780,7 +14750,6 @@ ${input.text}`
       const packets =
         judgment || exploreFrom
           ? await this.#selectJudgment<(typeof nodes)[number]>(
-              requestId,
               context,
               nodes,
               [actor, ...(judgment?.places ?? [exploreFrom!])],
@@ -14824,7 +14793,6 @@ ${input.text}`
                 ranks: judgment?.ranks,
                 scoped: judgment?.scoped,
                 supplementOnly: explore,
-                decideMaterials: !explore,
                 pointed,
                 action: (index, labels) => {
                   const proposal = proposalFor(index, labels);
@@ -16823,9 +16791,6 @@ ${input.text}`
         ...(judgment
           ? {
               judgmentEdgeId: edge.id,
-              ...("judgmentExcerptPending" in edge
-                ? { judgmentBasisPending: true }
-                : {}),
               ...("judgmentTruncated" in edge
                 ? { judgmentTruncated: true }
                 : {}),
@@ -16860,9 +16825,6 @@ ${input.text}`
                 ...(judgment && holder
                   ? {
                       judgmentNodeId: holder.id,
-                      ...("judgmentExcerptPending" in holder
-                        ? { judgmentTextPending: true }
-                        : {}),
                       ...("judgmentTruncated" in holder
                         ? { judgmentTruncated: true }
                         : {}),
@@ -16892,7 +16854,6 @@ ${input.text}`
     return result;
   }
   async #selectJudgment<T>(
-    requestId: string,
     context: WorldContext,
     materials: T[],
     requiredIds: readonly string[],
@@ -16911,7 +16872,6 @@ ${input.text}`
       ranks?: ReadonlyMap<string, number> | undefined;
       scoped?: boolean | undefined;
       supplementOnly?: boolean;
-      decideMaterials?: boolean;
       // 申請が指した過去の申請と、その確定した出来事（ADR-202）。
       pointed?:
         { requests: string[][]; events: Map<string, string>[] } | undefined;
@@ -16935,97 +16895,6 @@ ${input.text}`
       provider === "openai" &&
       api === "responses" &&
       openAiExplicitCache(modelId);
-    const decideMaterials = frame.decideMaterials !== false;
-    const rankingId = (batch: number, state: unknown, questions: unknown) =>
-      derivedId(
-        `${requestId}:judgment-materials:${batch}:${createHash("sha256")
-          .update(canonical([state, questions]))
-          .digest("hex")}`,
-      );
-    const monitored =
-      model.environment.LLM_JUDGMENT_MERGE_GRAPH_ID === context.worldId &&
-      !!model.decision &&
-      decideMaterials;
-    const submission = rankedSubmission.getStore();
-    if (monitored && submission) submission.graphId = context.worldId;
-    const started = performance.now();
-    const options: Parameters<typeof selectJudgmentMaterials>[0] = {
-      ...(monitored && {
-        mergeModel: model.decision!.model,
-        useMerged: async (first, merged) => {
-          // An in-flight retry keeps the request layout already reserved before a configuration change.
-          const enabled =
-            model.environment.LLM_JUDGMENT_MERGE_ENABLED !== "false";
-          const other = enabled ? first : merged;
-          const saved = await model.ledger.state(
-            rankingId(0, other.state, other.questions),
-          );
-          return saved ? !enabled : enabled;
-        },
-        report: (metrics) =>
-          console.info(
-            JSON.stringify({
-              event: "judgment-material-ranking",
-              submissionId: submission?.requestId,
-              operationId: ExecutionBudget.attribution.operationId,
-              requestId,
-              responseId: ExecutionBudget.id,
-              graphId: context.worldId,
-              elapsedMs: Math.round(performance.now() - started),
-              ...metrics,
-            }),
-          ),
-      }),
-      materials: frame.supplementOnly ? [] : materials,
-      requiredIds: new Set(requiredIds),
-      requests,
-      ...(creation ? { minimumPriority: 3 } : {}),
-      previewComplete: completeJudgmentPreview(materials),
-      hydrate: judgmentLoader(context),
-      ...(frame.onFiltered ? { onFiltered: frame.onFiltered } : {}),
-      measure: (rows, index, filtered) => {
-        const value = stripJudgmentPreview(
-          frame.supplementOnly ? [...materials, ...rows] : rows,
-        );
-        if (frame.measure) return frame.measure(value);
-        return measureDiceMaterials(
-          {
-            role: "user",
-            [diceJudgmentMaterials]: !creation || filtered,
-            [diceStoragePlace]: filtered ? undefined : frame.storagePlace,
-            content: JSON.stringify({
-              actor: frame.actor,
-              premise: frame.premise,
-              [creation ? "nodes" : "materials"]: value,
-              ...(frame.action?.(index, judgmentLabels(value)) ?? {
-                action: requests[index]!.text,
-                changes: requests[index]!.effect,
-              }),
-              consumable: judgmentConsumables(value, frame.consumable),
-            }),
-          },
-          cacheSkills,
-        );
-      },
-      ...(model.decision
-        ? { threshold: model.decision.materialThreshold }
-        : {}),
-      decide: async (state, questions, batch) => {
-        if (!decideMaterials) return undefined;
-        npcJudgmentTiming.getStore()?.("prepareMaterialRanking");
-        const decide = () =>
-          model.decide(
-            rankingId(batch, state, questions),
-            "world-judgment-materials",
-            state,
-            questions,
-          );
-        const timing = npcWorkerTiming.getStore();
-        return timing
-          ? timing.model("world-judgment-materials", decide)
-          : decide();
-      },
-    };
     const through = this.now().getTime();
     const matches = await Promise.all(
       requests.map(
@@ -17086,7 +16955,6 @@ ${input.text}`
       ]),
     );
     npcJudgmentTiming.getStore()?.("searchSemanticExperiences");
-    const ranks = new Map(frame.ranks);
     const evidence = matches.map(({ rows }, index) => {
       const unique = new Map(
         rows.map((row) => [row.state?.ref ?? row.id, row]),
@@ -17096,7 +16964,6 @@ ${input.text}`
         const key = typeof hit === "string" ? hit : hit.state.ref;
         if (unique.has(key)) continue;
         unique.set(key, { ...row, sharedReferences: [] });
-        ranks.set(row.id, 1);
       }
       return [...unique.values()];
     });
@@ -17167,17 +17034,41 @@ ${input.text}`
       }),
     );
     npcJudgmentTiming.getStore()?.("assembleExperienceRecords");
-    const selected = (await ExecutionBudget.withCallReserve(
-      requests.length,
-      () =>
-        selectJudgmentMaterials({
-          ...options,
-          ...(ranks.size ? { ranks } : {}),
-          ...(frame.scoped ? { wholeFiltered: true } : {}),
-          experiences,
-          screenExperiences: decideMaterials && !!model.decision,
-        }),
-    )) as (T[] | undefined)[];
+    const selected = (await selectJudgmentMaterials({
+      ...(frame.ranks?.size ? { ranks: frame.ranks } : {}),
+      ...(frame.scoped ? { wholeFiltered: true } : {}),
+      experiences,
+      materials: frame.supplementOnly ? [] : materials,
+      requiredIds: new Set(requiredIds),
+      requests,
+      previewComplete: completeJudgmentPreview(materials),
+      hydrate: judgmentLoader(context),
+      ...(frame.onFiltered ? { onFiltered: frame.onFiltered } : {}),
+      measure: (rows, index, filtered) => {
+        const value = stripJudgmentPreview(
+          frame.supplementOnly ? [...materials, ...rows] : rows,
+        );
+        if (frame.measure) return frame.measure(value);
+        return measureDiceMaterials(
+          {
+            role: "user",
+            [diceJudgmentMaterials]: !creation || filtered,
+            [diceStoragePlace]: filtered ? undefined : frame.storagePlace,
+            content: JSON.stringify({
+              actor: frame.actor,
+              premise: frame.premise,
+              [creation ? "nodes" : "materials"]: value,
+              ...(frame.action?.(index, judgmentLabels(value)) ?? {
+                action: requests[index]!.text,
+                changes: requests[index]!.effect,
+              }),
+              consumable: judgmentConsumables(value, frame.consumable),
+            }),
+          },
+          cacheSkills,
+        );
+      },
+    })) as (T[] | undefined)[];
     return Promise.all(
       selected.map(
         (rows, i) =>
@@ -17528,7 +17419,6 @@ ${input.text}`
         const action =
           "乗り物の専用操縦権を取得するため、指定された相手の所持または操縦に対抗する";
         const [materials] = await this.#selectJudgment(
-          contestId,
           context,
           facts,
           [],
@@ -17543,7 +17433,6 @@ ${input.text}`
             actor,
             consumable: items,
             supplementOnly: true,
-            decideMaterials: false,
           },
         );
         const roll = await this.#oppositionRoll(
@@ -17792,7 +17681,6 @@ ${input.text}`
       ...(offer && { offer: conversation(offer, turnTextLimit / 2) }),
     };
     const [materials] = await this.#selectJudgment(
-      requestId,
       context,
       facts,
       target.instant ? [actor] : parties,
@@ -17800,7 +17688,6 @@ ${input.text}`
       {
         actor,
         consumable: [],
-        decideMaterials: false,
         measure: (materials) =>
           Buffer.byteLength(JSON.stringify({ ...evidence, materials })),
       },
@@ -20555,7 +20442,6 @@ ${input.text}`
           judgment,
         );
         const [selected] = await this.#selectJudgment(
-          input.requestId,
           context,
           materials,
           [...participants, ...places.flat(), ...judgmentReferences(changes)],
@@ -23658,43 +23544,19 @@ ${input.text}`
     connectionId = `human:${user}`,
     expectedSp?: number,
   ) {
-    const work = () =>
-      shortReferences.run(
-        ("references" in submitted && submitted.references) || {},
-        () =>
-          this.#submit(
-            world,
-            actor,
-            submitted,
-            user,
-            assignment,
-            connectionId,
-            expectedSp,
-          ),
-      );
-    if (!this.construction.agent.model.environment.LLM_JUDGMENT_MERGE_GRAPH_ID)
-      return work();
-    const scope: { graphId?: string; requestId: string } = {
-      requestId: submitted.requestId,
-    };
-    const start = performance.now();
-    let outcome = "error";
-    try {
-      const result = await rankedSubmission.run(scope, work);
-      outcome = "returned";
-      return result;
-    } finally {
-      if (scope.graphId)
-        console.info(
-          JSON.stringify({
-            event: "judgment-material-result",
-            ...scope,
-            command: submitted.command,
-            outcome,
-            elapsedMs: Math.round(performance.now() - start),
-          }),
-        );
-    }
+    return shortReferences.run(
+      ("references" in submitted && submitted.references) || {},
+      () =>
+        this.#submit(
+          world,
+          actor,
+          submitted,
+          user,
+          assignment,
+          connectionId,
+          expectedSp,
+        ),
+    );
   }
   async #submit(
     world: string,
