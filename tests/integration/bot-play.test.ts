@@ -48672,16 +48672,31 @@ test("同席者のいないサーバー担当NPCは、期限内の本人宛て�
     },
     { players: access.players },
   );
+  const judged: string[] = [];
   f.calls.mockImplementation(async (id, role, messages) => {
     expect(role).toBe("world-server-npc");
     const { application } = JSON.parse(String(messages[1]!.content));
+    // 受け取ったメモに応じる手番は、受領の判断に数えない。
+    if (!application)
+      return answer(id, {
+        command: "end-turn",
+        work: {
+          task: {
+            action: "progress",
+            note: "応じることはない",
+            state: "completed",
+          },
+        },
+      });
+    judged.push(application.id);
     return answer(id, { accept: application.id === request.requestId });
   });
   // 期限を過ぎた申請は判断しない。残りの2件をそれぞれ一度だけ判断する。
+  const answered = [request.requestId, declined.applicationId].sort();
   const later = new BotPlay(runtime, () => new Date(Date.now() + 10_000));
   await later.tickNpcs(f.world);
   await later.tickNpcs(f.world);
-  expect(f.calls).toHaveBeenCalledTimes(2);
+  expect(judged.sort()).toEqual(answered);
   const context = () => f.store.context(f.graph);
   expect(await context().node(sent.memoId as string)).toMatchObject({
     type: "memo",
@@ -48690,7 +48705,7 @@ test("同席者のいないサーバー担当NPCは、期限内の本人宛て�
   for (const pending of [declined, lapsed])
     expect(await context().node(pending.memoId as string)).toBeUndefined();
   await later.tickNpcs(f.world);
-  expect(f.calls).toHaveBeenCalledTimes(2);
+  expect(judged.sort()).toEqual(answered);
 });
 
 // 3d6の出目は試験では9に固定されるので、上限0は発生せず、上限18は必ず発生する。
