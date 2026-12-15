@@ -31424,7 +31424,7 @@ test("時間をかける物品の作成は、届く時刻を過ぎてから成�
       { label: "道具", count: 870 },
     ]),
   );
-  const delivered = derivedId(`${commit}:0:node`);
+  const delivered = derivedId(`${first.requestId}:0:node`);
   expect((await f.store.context(f.graph).holding(delivered))?.source).toBe(
     f.place,
   );
@@ -50763,16 +50763,18 @@ test("新しく作る物品の効果はGMが作成の判定で決め、死亡は
   });
   expect(await ctx().node(itemId)).toMatchObject({ count: 2, use });
 
-  // 時間をかけて作った品にも、届くときに同じ効果が付く（#1276）。
+  // 時間をかけて作った品は、成立時に示したIDと、GMが決めた値のまま届く（#1276、#1390）。
   const waitedId = randomUUID();
+  const steamed = derivedId(waitedId + ":0:node");
   f.calls.mockImplementationOnce(async (id) =>
     answer(id, {
       ...sure,
       ops: [
         {
           op: "revise",
-          id: derivedId(waitedId + ":0:node"),
+          id: steamed,
           use: { ...use, leaves: null },
+          carrySlots: 2,
         },
       ],
     }),
@@ -50799,12 +50801,15 @@ test("新しく作る物品の効果はGMが作成の判定で決め、死亡は
       ],
     },
   });
+  expect(await ctx().node(steamed)).toBeUndefined();
   const due = new Date((waited.arrival as { dueAt: string }).dueAt);
   await new BotPlay(runtime, () => due).deliverReservations(f.world);
-  const steamed = (await readBelongings(ctx(), maker)).items.find(
-    ({ label }) => label === "蒸し菓子",
-  )!;
-  expect(await ctx().node(steamed.id)).toMatchObject({ count: 2, use });
+  expect(await ctx().node(steamed)).toMatchObject({
+    text: "蒸し菓子",
+    count: 2,
+    use,
+    carrySlots: 2,
+  });
 
   // 上限18の世界では、手番を終えた人物に欲求の状態が発生する。
   await f.send(0, { command: "end-turn" });
