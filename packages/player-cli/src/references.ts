@@ -226,6 +226,7 @@ export class PlayerReferences {
         );
       if (typeof v !== "string") return v;
       if (input && key === "deferredUntil") return utcTime(v);
+      if (key === "eq") return v.replace(/^[^.]+/, convertId);
       if (key === "key" && /^(node|edge|relations):/.test(v)) {
         const parts = v.split(":");
         parts[1] = convertId(parts[1]!);

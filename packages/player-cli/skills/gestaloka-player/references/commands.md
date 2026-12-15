@@ -209,7 +209,9 @@ gestaloka play --template oppose --target "@23cd45ef" --text "相手の足元に
 
 ### 物を使って何かを変える
 
-製作・習得は `command` に `apply`、`action.type` に `generate` を指定し、`action.plans` に案を入れます。必要な材料は案の `materials` に物品IDと個数を指定できます。独立した案を同じ申請で送っても、成否とSPは案ごとに扱います。製作時間を指定するときは案を1件にし、`action.waitMinutes` に分数を指定します。指定できるのは360分（6時間）までです。技能の習得案1件には、`action.waitMinutes` のほかに、成立の条件 `action.when`、材料の必要数 `action.requirements`、前提 `action.premises` も指定できます。同席している登録済みの人物1人の技能も、相手の受領で予約にできます。くわしくは[状態](states.md)の「技能を、時間・条件・材料をかけて身に付ける」と「ほかの人物を育てる」を参照してください。
+製作・習得は `command` に `apply`、`action.type` に `generate` を指定し、`action.plans` に案を入れます。材料が必要なら、案の `materials` に物品IDと個数を指定してください。独立した案を同じ申請で送っても、成否とSPは案ごとに扱います。
+
+製作時間を指定するときは案を1件にし、`action.waitMinutes` に分数を指定します。指定できるのは360分（6時間）までです。技能の習得案1件には `action.waitMinutes` のほかに、成立の条件を表す文 `action.when` と式 `action.whenCondition`、材料の必要数 `action.requirements`、前提 `action.premises` も指定できます。同席している登録済みの人物1人の技能も、相手の受領で予約にできます。くわしくは[状態](states.md)の「技能を、時間・条件・材料をかけて身に付ける」と「ほかの人物を育てる」を参照してください。
 
 ```json
 {
@@ -293,7 +295,9 @@ gestaloka play --template oppose --target "@23cd45ef" --text "相手の足元に
 
 状態を追加する `state` には、対象の `targetId`、行為の `text`、成立したときの `description` を指定します。人物にその場で残る変化を分けて提案する場合は、`effects` に対象ごとの `targetId` と `states` を入れ、終える状態があれば `endStateIds` に関係IDを並べます。`states` の各要素には `text` と、必要に応じて持続時間の `minutes`、解除条件の `release`、操作の制限の `commandRestrictions` を書きます。記録に残す行為は `performed` に書きます。成立した結果は `stateChanges` で確認できます。
 
-人物の状態を1件置き換える場合は、`stateId` に現在の関係ID（`material.states[].relation.id`）を指定できます。成立してからの長さを指定するには `action.minutes`（現実の分）を使います。時間をかけてから成立させる新しい状態には `waitMinutes`（360分まで）を、何かが起きたときに成立させる状態には、条件を文で書いた `when` を、成立する時点で続いている必要のある関係には `premises` を指定します。くわしくは[状態](states.md)を参照してください。`stateId` と一緒に `waitMinutes`・`when`・`requirements` を付けると、置き換えは成立の時に起きます。プロフィールの項目は、`"profile": true` を付けた予約で足し、`stateId` を付けた予約で置き換えます。
+人物の状態を1件置き換える場合は、`stateId` に現在の関係ID（`material.states[].relation.id`）を指定できます。成立してからの長さは `action.minutes`（現実の分）で指定してください。
+
+新しい状態が成立するまでの時間は `waitMinutes`（360分まで）、条件は文 `when` と式 `whenCondition` で指定します。成立する時点まで続いている必要のある関係は `premises` に書いてください。`stateId` と一緒に `waitMinutes`・`when`・`requirements` を付けると、置き換えは成立の時に起きます。プロフィールの項目は `"profile": true` を付けた予約で足し、`stateId` を付けた予約で置き換えます。くわしくは[状態](states.md)を参照してください。
 
 ほかの人物に着脱可能な物を付けるときは `attachedItemId` を指定できます。自分が直接持つ物を自分に身に付けるときは、`state` ではなく `attach` の `itemId` に物のIDを指定します。SPもダイスも使わず、「{品の呼び名}が付いている。」の状態が残ります。場所の効果を後の移動に反映させるときは `affectsMovement` を指定します。たとえば広場に霧を作る申請は広場に対して1 SPです。霧を後の移動条件として読んでも、術者への追加課金はありません。
 

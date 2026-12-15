@@ -365,7 +365,7 @@ test("種別を持たない選択肢を含む応答には、どの項目が余�
   expect(located({ text: "休む", command: "end-turn" })).toContain('"command"');
 });
 
-test("即時の製作・技能・個数増加で工程と変化案を案ごとに指定できる", () => {
+test("即時の製作・技能・個数増加と単段の予約で工程と変化案を指定できる", () => {
   const holder = randomUUID(),
     id = randomUUID();
   const operation = {
@@ -418,6 +418,12 @@ test("即時の製作・技能・個数増加で工程と変化案を案ごと�
       { text, aids, operation: learn },
     ),
     generate({ text, operation: learn, method: "蝋を溶かす" }),
+    { ...command.action, waitMinutes: 5 },
+    {
+      ...generate({ text, aids, operation: learn }),
+      when: "明かりが灯る",
+      whenCondition: { kind: "status", source: "$actor", named: "明かり" },
+    },
     increase,
   ]) {
     const input = { ...command, action };
@@ -426,6 +432,7 @@ test("即時の製作・技能・個数増加で工程と変化案を案ごと�
   const proposal = { ...effects, operations: [operation, learn] };
   for (const input of [
     update,
+    { ...update, waitMinutes: 5 },
     { ...update, operations: [{ type: "update", id: holder, count: 2 }] },
     {
       ...request,
@@ -435,9 +442,8 @@ test("即時の製作・技能・個数増加で工程と変化案を案ごと�
   ])
     expect(PlayCommand.parse(input)).toEqual(input);
   for (const action of [
-    { ...command.action, waitMinutes: 5 },
     { ...command.action, growth: true },
-    { ...generate({ text, aids, operation: learn }), when: "明かりが灯る" },
+    { ...generate({ text, operation: learn }), whenCondition: { id } },
     generate({
       ...plan,
       operation: { type: "grant", person: holder, storage: id, basis: text },
@@ -457,10 +463,7 @@ test("即時の製作・技能・個数増加で工程と変化案を案ごと�
       ...command,
       advances: { reservationId: id, requirement: 0 },
     }).success,
-  ).toBe(false);
-  expect(PlayCommand.safeParse({ ...update, waitMinutes: 5 }).success).toBe(
-    false,
-  );
+  ).toBe(true);
 });
 
 test("時間をかける製作は360分まで受け付け、超えると上限を示して断る", () => {

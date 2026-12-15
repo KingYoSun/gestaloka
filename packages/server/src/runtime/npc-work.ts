@@ -7,6 +7,7 @@ import {
   NpcAction,
   PlaySearch,
   planOperations,
+  ReservationStages,
   type NpcTaskChoice,
   type PlayerPlayCommand,
   type WorldApplication,
@@ -504,7 +505,7 @@ export function npcOperations(
             .max(growth.open.length)
             .optional()
             .describe(
-              `この行動が予約に向けた行動なら、進める予約の番号。${growthList}判定に成功すると1回と数える。予約と結び付かない行動には付けない`,
+              `この行動で進めたい予約の番号。${growthList}要件に合う行動が判定に成功したときだけ1回と数える。予約と結び付かない行動には付けない`,
             ),
         }
       : {};
@@ -564,10 +565,10 @@ export function npcOperations(
         ),
     );
     const materials = CraftMaterials.unwrap().describe(
-      "手持ちか、今いる場所の自分の保管先にある品。材料と代価のIDと個数を書く。本人の手元に即時に用意する場合だけ、代価にpurpose:paymentを付ける。不要なら空にする",
+      "手持ちか、今いる場所の自分の保管先にある品。材料と代価のIDと個数を書く。本人の手元に用意する場合と到着を予約する場合、代価にpurpose:paymentを付ける。不要なら空にする",
     );
     const product = ProductProposal.optional().describe(
-      "すぐに手元に用意する品に効果や携行枠がある場合の案。予約では省く",
+      "手元に用意する品や到着を予約する品の消費効果・携行枠の案。召喚石には呼び出す個体名を指定する",
     );
     if (orders && inventory && unmade.length)
       add(
@@ -1089,7 +1090,7 @@ ${orderStatus(row)}`,
     if (growth && peers.length)
       add(
         "start_growth",
-        "教える、鍛える、手当てを続ける、習慣を重ねるなど、何度も行動を重ねてから身に付く技能や変わっていく状態を、後から成立する予約として記録する。口で引き受けるだけでは何も残らず、相手の技能も状態も変わらない。同席者を対象にすると、相手が承認したときに予約になる。予約できるかは判定で決まり、成立までに重ねる行動と回数、段取りはGMが決める。予約ができたら、continue_growthで行動を重ねる。店や工房で、運搬・配達・買い出し・手伝いを頼みたいときは、自分か今いる場所を対象にrewardを付けると依頼になり、居合わせた人が行動を重ねるたび、品を納めるたびに、手持ちか保管先の品から報酬を払う。",
+        "教える、鍛える、手当てを続けるなど、行動を重ねて身に付く技能や変わる状態の段取りを提案する。口約束だけでは相手の技能や状態は変わらない。予約できるかは判定で決まり、同席者が対象なら相手の承認で予約になる。予約ができたらcontinue_growthで行動を重ねる。運搬・配達・買い出し・手伝いを頼みたいときは、自分か今いる場所を対象にrewardを付けると依頼になり、居合わせた人が要件を満たすたび、手持ちか保管先の品から報酬を払う。",
         z.object({
           targetId: z
             .enum([
@@ -1107,6 +1108,9 @@ ${orderStatus(row)}`,
           result: message.describe(
             "育った先で身に付く技能、または残る状態の文",
           ),
+          stages: ReservationStages.describe(
+            '2〜4段。それぞれの成果をoutcomeに、必要な行動と回数（by:"action"）や品と個数をneedsに書く。待つ時間はwaitMinutes、成立条件はwhenに条件文と対応する式を添える。各段に少なくとも一つ要件を付ける',
+          ),
           reward: z
             .object({
               itemId: z
@@ -1123,12 +1127,13 @@ ${orderStatus(row)}`,
               "依頼の報酬。自分か今いる場所を対象にしたときだけ付けられる",
             ),
         }),
-        ({ targetId, kind, text, result, reward }) => ({
+        ({ targetId, kind, text, result, stages, reward }) => ({
           action: apply(
             kind === "skill"
               ? {
                   type: "generate",
                   growth: true,
+                  stages,
                   ...(reward && { reward }),
                   plans: [
                     {
@@ -1149,6 +1154,7 @@ ${orderStatus(row)}`,
                   text,
                   description: result,
                   growth: true,
+                  stages,
                   ...(reward && { reward }),
                 },
           ),
@@ -1158,15 +1164,17 @@ ${orderStatus(row)}`,
     if (growth?.open.length)
       add(
         "continue_growth",
-        `予約に向けた行動を1回行う。${growthList}行動が判定に成功すると1回と数え、必要な回数に届くと予約が成立する。言葉で稽古や世話を約束するだけでは回数は進まない。注文の品や手元の品を用意する行動なら、prepare_item・bring_own_itemのgrowthに番号を付けてその操作で行い、同じ行動をここで重ねて申請しない。`,
+        `予約に向けた行動を1回行う。${growthList}指定した要件に合う行動が判定に成功したときだけ1回と数える。稽古や世話の約束だけでは進まない。品を用意する行動ならprepare_item・bring_own_itemのgrowthに番号を付け、同じ行動をここで重ねて申請しない。`,
         z.object({
           growth: z
             .int()
             .min(1)
             .max(growth.open.length)
             .describe("進める予約の番号"),
-          text: message.describe("今回、実際に行う行動"),
-          trace: message.describe("行動のあと、自分に残る様子"),
+          text: message.describe("今回、実際に行う行動。行動だけなら240字以内"),
+          trace: message
+            .optional()
+            .describe("行動のあと、自分に残る状態。行動だけで終わるときは省く"),
         }),
         (v) => ({
           action: advancing(
@@ -1174,7 +1182,11 @@ ${orderStatus(row)}`,
               type: "state",
               targetId: growth.actorId,
               text: v.text,
-              description: v.trace,
+              description: v.trace ?? v.text,
+              ...(!v.trace && {
+                performed: v.text,
+                effects: [{ targetId: growth.actorId, states: [] }],
+              }),
             }),
             v,
           ),

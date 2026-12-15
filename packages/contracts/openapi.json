@@ -10657,12 +10657,19 @@
                                 "minimum": 0,
                                 "exclusiveMinimum": true,
                                 "maximum": 360,
-                                "description": "物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って良い方を使う"
+                                "description": "物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って低い方の出目を使う"
                               },
                               "when": {
                                 "type": "string",
                                 "minLength": 1,
-                                "description": "成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる"
+                                "description": "成立の条件を文で書く（例「本人が山頂に着いたら」「鍵を手に入れたら」）。対応する式をwhenConditionに添える。Jevで照合できないときは抽選前に差し戻す"
+                              },
+                              "whenCondition": {
+                                "allOf": [
+                                  {
+                                    "$ref": "#/components/schemas/WorldConditionExpressionInput"
+                                  }
+                                ]
                               },
                               "requirements": {
                                 "minItems": 1,
@@ -10694,7 +10701,7 @@
                                   ],
                                   "additionalProperties": false
                                 },
-                                "description": "成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:\"action\" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、判定に成功した申請を、GMが行動の中身から見分けて1回と数える"
+                                "description": "成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:\"action\" を付けた要件には行動の呼び名と回数（20回まで）を書く。Jevで照合した行動に成功すると要件1件だけを1回進める"
                               },
                               "premises": {
                                 "minItems": 1,
@@ -10729,8 +10736,108 @@
                                 "additionalProperties": false,
                                 "description": "依頼の報酬（ADR-190）。growthと一緒に指定する。itemIdは本人の手持ちか、今いる場所の本人の保管先にある品、countは行動1回・品1個あたりに払う個数。予約が立つと、1回あたりの個数×全段の要件の合計が取り置かれる。依頼主以外の人の行動が数えられるたび、品が納められるたびに、その人へ払う。納められた品は報酬を取り置いた所に入り、消費されない。依頼を出した場所にいる人の申請では、対象が何であっても候補に載る。払わなかった分は、成立・取りやめ・取り下げで取り置きが解ける。他の人物を対象にした申請には付けられない"
                               },
+                              "stages": {
+                                "minItems": 2,
+                                "maxItems": 4,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "outcome": {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "state",
+                                            "skill",
+                                            "profile",
+                                            "item"
+                                          ]
+                                        },
+                                        "text": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 240
+                                        },
+                                        "count": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "exclusiveMinimum": true,
+                                          "maximum": 999
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "text"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "needs": {
+                                      "default": [],
+                                      "maxItems": 3,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "label": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 40
+                                          },
+                                          "count": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "exclusiveMinimum": true,
+                                            "maximum": 20
+                                          },
+                                          "by": {
+                                            "type": "string",
+                                            "enum": [
+                                              "action"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "label",
+                                          "count"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "waitMinutes": {
+                                      "default": 0,
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 360
+                                    },
+                                    "when": {
+                                      "type": "object",
+                                      "properties": {
+                                        "text": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 240
+                                        },
+                                        "expression": {
+                                          "$ref": "#/components/schemas/WorldConditionExpressionInput"
+                                        }
+                                      },
+                                      "required": [
+                                        "text",
+                                        "expression"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "required": [
+                                    "outcome"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
                               "growth": {
-                                "description": "多段の予約（ADR-190）。技能の習得か物品の製作の1案に付ける。案のtextに始める行為、操作に身に付く技能かできあがる品を書く。段取りはGMが決め、行動や品を重ねると段が進み、最後に技能か品が成立する。物を育てて品を得るときは、その物を対象にしたstateのgrowthを使う。waitMinutes・when・requirements・premisesとは一緒に指定できない",
+                                "description": "多段の予約（ADR-190）。技能の習得か物品の製作の1案に付ける。案のtextに始める行為、操作に身に付く技能かできあがる品、stagesに2〜4段の要件と成果を書く。物を育てて品を得るときは、その物を対象にしたstateのgrowthを使う。waitMinutes・when・requirements・premisesとは一緒に指定できない",
                                 "type": "boolean",
                                 "enum": [
                                   true
@@ -11339,12 +11446,19 @@
                                 "minimum": 0,
                                 "exclusiveMinimum": true,
                                 "maximum": 360,
-                                "description": "物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って良い方を使う"
+                                "description": "物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って低い方の出目を使う"
                               },
                               "when": {
                                 "type": "string",
                                 "minLength": 1,
-                                "description": "成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる"
+                                "description": "成立の条件を文で書く（例「本人が山頂に着いたら」「鍵を手に入れたら」）。対応する式をwhenConditionに添える。Jevで照合できないときは抽選前に差し戻す"
+                              },
+                              "whenCondition": {
+                                "allOf": [
+                                  {
+                                    "$ref": "#/components/schemas/WorldConditionExpressionInput"
+                                  }
+                                ]
                               },
                               "requirements": {
                                 "minItems": 1,
@@ -11376,7 +11490,7 @@
                                   ],
                                   "additionalProperties": false
                                 },
-                                "description": "成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:\"action\" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、判定に成功した申請を、GMが行動の中身から見分けて1回と数える"
+                                "description": "成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:\"action\" を付けた要件には行動の呼び名と回数（20回まで）を書く。Jevで照合した行動に成功すると要件1件だけを1回進める"
                               },
                               "premises": {
                                 "minItems": 1,
@@ -11411,8 +11525,108 @@
                                 "additionalProperties": false,
                                 "description": "依頼の報酬（ADR-190）。growthと一緒に指定する。itemIdは本人の手持ちか、今いる場所の本人の保管先にある品、countは行動1回・品1個あたりに払う個数。予約が立つと、1回あたりの個数×全段の要件の合計が取り置かれる。依頼主以外の人の行動が数えられるたび、品が納められるたびに、その人へ払う。納められた品は報酬を取り置いた所に入り、消費されない。依頼を出した場所にいる人の申請では、対象が何であっても候補に載る。払わなかった分は、成立・取りやめ・取り下げで取り置きが解ける。他の人物を対象にした申請には付けられない"
                               },
+                              "stages": {
+                                "minItems": 2,
+                                "maxItems": 4,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "outcome": {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "state",
+                                            "skill",
+                                            "profile",
+                                            "item"
+                                          ]
+                                        },
+                                        "text": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 240
+                                        },
+                                        "count": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "exclusiveMinimum": true,
+                                          "maximum": 999
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "text"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "needs": {
+                                      "default": [],
+                                      "maxItems": 3,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "label": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 40
+                                          },
+                                          "count": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "exclusiveMinimum": true,
+                                            "maximum": 20
+                                          },
+                                          "by": {
+                                            "type": "string",
+                                            "enum": [
+                                              "action"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "label",
+                                          "count"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "waitMinutes": {
+                                      "default": 0,
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 360
+                                    },
+                                    "when": {
+                                      "type": "object",
+                                      "properties": {
+                                        "text": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 240
+                                        },
+                                        "expression": {
+                                          "$ref": "#/components/schemas/WorldConditionExpressionInput"
+                                        }
+                                      },
+                                      "required": [
+                                        "text",
+                                        "expression"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "required": [
+                                    "outcome"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
                               "growth": {
-                                "description": "多段の予約（ADR-190）。対象を1つ（物、場所、本人、他の登録済みの人物）指定し、textに始める行為、descriptionに育った先の望みを書く。段取り（2〜4段。各段で成立する状態・技能・プロフィールの項目・物品、重ねる行動の呼び名と回数、納める品、かかる時間、成立の条件）はGMが決める。行動は、判定に成功した申請をGMが見分けて数え、誰の申請でも数える。そろうと次の段へ進む。profileを付けると、望みをプロフィールの項目として育てる。他の人物を対象にすると、その人物が受領で承認したときに予約になる。1つの対象に3件まで。waitMinutes・when・requirements・premises・stateId・minutes・付着・乗り物とは一緒に指定できない",
+                                "description": "多段の予約（ADR-190）。対象を1つ（物、場所、本人、他の登録済みの人物）指定し、textに始める行為、descriptionに育った先の望み、stagesに2〜4段の要件と成果を書く。Jevが照合した行動は誰の申請でも成功時に数える。profileを付けると、望みをプロフィールの項目として育てる。他の人物を対象にすると、その人物が受領で承認したときに予約になる。1つの対象に3件まで。waitMinutes・when・requirements・premises・stateId・minutes・付着・乗り物とは一緒に指定できない",
                                 "type": "boolean",
                                 "enum": [
                                   true
@@ -12255,7 +12469,7 @@
                         ]
                       },
                       "advances": {
-                        "description": "この申請で進める予約を1件に絞る。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。指定しなくても、申請の対象に立つ予約と本人を対象にした予約は、GMが行動の中身から見分けて数える。数えるのは、ダイスの判定に成功し、GMがその予約を進める行動と認めたとき。数えたかどうかと理由は、応答のadvancedのmessageに出る。ダイスで判定する1件の申請（状態、1案の製作・習得・取り寄せ）に指定でき、when・requirementsを付けた申請には指定できない",
+                        "description": "予約のID（pendingStatesのreservationId）と要件の番号（index）で、進める要件を1件に絞る。指定しなければ、Jevが行動に最も合うと判断した1件が対象。同点なら候補順で選ぶ。要件に合う行動がダイス判定に成功したときだけ1回と数える。数えたかどうかと理由はadvanced.messageに出る。状態、1案の製作・習得・取り寄せに指定でき、when・requirementsを付けた申請には指定できない",
                         "type": "object",
                         "properties": {
                           "reservationId": {
@@ -17578,12 +17792,19 @@
                                 "minimum": 0,
                                 "exclusiveMinimum": true,
                                 "maximum": 360,
-                                "description": "物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って良い方を使う"
+                                "description": "物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って低い方の出目を使う"
                               },
                               "when": {
                                 "type": "string",
                                 "minLength": 1,
-                                "description": "成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる"
+                                "description": "成立の条件を文で書く（例「本人が山頂に着いたら」「鍵を手に入れたら」）。対応する式をwhenConditionに添える。Jevで照合できないときは抽選前に差し戻す"
+                              },
+                              "whenCondition": {
+                                "allOf": [
+                                  {
+                                    "$ref": "#/components/schemas/WorldConditionExpressionInput"
+                                  }
+                                ]
                               },
                               "requirements": {
                                 "minItems": 1,
@@ -17615,7 +17836,7 @@
                                   ],
                                   "additionalProperties": false
                                 },
-                                "description": "成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:\"action\" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、判定に成功した申請を、GMが行動の中身から見分けて1回と数える"
+                                "description": "成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:\"action\" を付けた要件には行動の呼び名と回数（20回まで）を書く。Jevで照合した行動に成功すると要件1件だけを1回進める"
                               },
                               "premises": {
                                 "minItems": 1,
@@ -17650,8 +17871,108 @@
                                 "additionalProperties": false,
                                 "description": "依頼の報酬（ADR-190）。growthと一緒に指定する。itemIdは本人の手持ちか、今いる場所の本人の保管先にある品、countは行動1回・品1個あたりに払う個数。予約が立つと、1回あたりの個数×全段の要件の合計が取り置かれる。依頼主以外の人の行動が数えられるたび、品が納められるたびに、その人へ払う。納められた品は報酬を取り置いた所に入り、消費されない。依頼を出した場所にいる人の申請では、対象が何であっても候補に載る。払わなかった分は、成立・取りやめ・取り下げで取り置きが解ける。他の人物を対象にした申請には付けられない"
                               },
+                              "stages": {
+                                "minItems": 2,
+                                "maxItems": 4,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "outcome": {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "state",
+                                            "skill",
+                                            "profile",
+                                            "item"
+                                          ]
+                                        },
+                                        "text": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 240
+                                        },
+                                        "count": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "exclusiveMinimum": true,
+                                          "maximum": 999
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "text"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "needs": {
+                                      "default": [],
+                                      "maxItems": 3,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "label": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 40
+                                          },
+                                          "count": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "exclusiveMinimum": true,
+                                            "maximum": 20
+                                          },
+                                          "by": {
+                                            "type": "string",
+                                            "enum": [
+                                              "action"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "label",
+                                          "count"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "waitMinutes": {
+                                      "default": 0,
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 360
+                                    },
+                                    "when": {
+                                      "type": "object",
+                                      "properties": {
+                                        "text": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 240
+                                        },
+                                        "expression": {
+                                          "$ref": "#/components/schemas/WorldConditionExpressionInput"
+                                        }
+                                      },
+                                      "required": [
+                                        "text",
+                                        "expression"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "required": [
+                                    "outcome"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
                               "growth": {
-                                "description": "多段の予約（ADR-190）。技能の習得か物品の製作の1案に付ける。案のtextに始める行為、操作に身に付く技能かできあがる品を書く。段取りはGMが決め、行動や品を重ねると段が進み、最後に技能か品が成立する。物を育てて品を得るときは、その物を対象にしたstateのgrowthを使う。waitMinutes・when・requirements・premisesとは一緒に指定できない",
+                                "description": "多段の予約（ADR-190）。技能の習得か物品の製作の1案に付ける。案のtextに始める行為、操作に身に付く技能かできあがる品、stagesに2〜4段の要件と成果を書く。物を育てて品を得るときは、その物を対象にしたstateのgrowthを使う。waitMinutes・when・requirements・premisesとは一緒に指定できない",
                                 "type": "boolean",
                                 "enum": [
                                   true
@@ -18260,12 +18581,19 @@
                                 "minimum": 0,
                                 "exclusiveMinimum": true,
                                 "maximum": 360,
-                                "description": "物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って良い方を使う"
+                                "description": "物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って低い方の出目を使う"
                               },
                               "when": {
                                 "type": "string",
                                 "minLength": 1,
-                                "description": "成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる"
+                                "description": "成立の条件を文で書く（例「本人が山頂に着いたら」「鍵を手に入れたら」）。対応する式をwhenConditionに添える。Jevで照合できないときは抽選前に差し戻す"
+                              },
+                              "whenCondition": {
+                                "allOf": [
+                                  {
+                                    "$ref": "#/components/schemas/WorldConditionExpressionInput"
+                                  }
+                                ]
                               },
                               "requirements": {
                                 "minItems": 1,
@@ -18297,7 +18625,7 @@
                                   ],
                                   "additionalProperties": false
                                 },
-                                "description": "成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:\"action\" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、判定に成功した申請を、GMが行動の中身から見分けて1回と数える"
+                                "description": "成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:\"action\" を付けた要件には行動の呼び名と回数（20回まで）を書く。Jevで照合した行動に成功すると要件1件だけを1回進める"
                               },
                               "premises": {
                                 "minItems": 1,
@@ -18332,8 +18660,108 @@
                                 "additionalProperties": false,
                                 "description": "依頼の報酬（ADR-190）。growthと一緒に指定する。itemIdは本人の手持ちか、今いる場所の本人の保管先にある品、countは行動1回・品1個あたりに払う個数。予約が立つと、1回あたりの個数×全段の要件の合計が取り置かれる。依頼主以外の人の行動が数えられるたび、品が納められるたびに、その人へ払う。納められた品は報酬を取り置いた所に入り、消費されない。依頼を出した場所にいる人の申請では、対象が何であっても候補に載る。払わなかった分は、成立・取りやめ・取り下げで取り置きが解ける。他の人物を対象にした申請には付けられない"
                               },
+                              "stages": {
+                                "minItems": 2,
+                                "maxItems": 4,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "outcome": {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "enum": [
+                                            "state",
+                                            "skill",
+                                            "profile",
+                                            "item"
+                                          ]
+                                        },
+                                        "text": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 240
+                                        },
+                                        "count": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "exclusiveMinimum": true,
+                                          "maximum": 999
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "text"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "needs": {
+                                      "default": [],
+                                      "maxItems": 3,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "label": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 40
+                                          },
+                                          "count": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "exclusiveMinimum": true,
+                                            "maximum": 20
+                                          },
+                                          "by": {
+                                            "type": "string",
+                                            "enum": [
+                                              "action"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "label",
+                                          "count"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "waitMinutes": {
+                                      "default": 0,
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 360
+                                    },
+                                    "when": {
+                                      "type": "object",
+                                      "properties": {
+                                        "text": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 240
+                                        },
+                                        "expression": {
+                                          "$ref": "#/components/schemas/WorldConditionExpressionInput"
+                                        }
+                                      },
+                                      "required": [
+                                        "text",
+                                        "expression"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "required": [
+                                    "outcome"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
                               "growth": {
-                                "description": "多段の予約（ADR-190）。対象を1つ（物、場所、本人、他の登録済みの人物）指定し、textに始める行為、descriptionに育った先の望みを書く。段取り（2〜4段。各段で成立する状態・技能・プロフィールの項目・物品、重ねる行動の呼び名と回数、納める品、かかる時間、成立の条件）はGMが決める。行動は、判定に成功した申請をGMが見分けて数え、誰の申請でも数える。そろうと次の段へ進む。profileを付けると、望みをプロフィールの項目として育てる。他の人物を対象にすると、その人物が受領で承認したときに予約になる。1つの対象に3件まで。waitMinutes・when・requirements・premises・stateId・minutes・付着・乗り物とは一緒に指定できない",
+                                "description": "多段の予約（ADR-190）。対象を1つ（物、場所、本人、他の登録済みの人物）指定し、textに始める行為、descriptionに育った先の望み、stagesに2〜4段の要件と成果を書く。Jevが照合した行動は誰の申請でも成功時に数える。profileを付けると、望みをプロフィールの項目として育てる。他の人物を対象にすると、その人物が受領で承認したときに予約になる。1つの対象に3件まで。waitMinutes・when・requirements・premises・stateId・minutes・付着・乗り物とは一緒に指定できない",
                                 "type": "boolean",
                                 "enum": [
                                   true
@@ -19176,7 +19604,7 @@
                         ]
                       },
                       "advances": {
-                        "description": "この申請で進める予約を1件に絞る。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。指定しなくても、申請の対象に立つ予約と本人を対象にした予約は、GMが行動の中身から見分けて数える。数えるのは、ダイスの判定に成功し、GMがその予約を進める行動と認めたとき。数えたかどうかと理由は、応答のadvancedのmessageに出る。ダイスで判定する1件の申請（状態、1案の製作・習得・取り寄せ）に指定でき、when・requirementsを付けた申請には指定できない",
+                        "description": "予約のID（pendingStatesのreservationId）と要件の番号（index）で、進める要件を1件に絞る。指定しなければ、Jevが行動に最も合うと判断した1件が対象。同点なら候補順で選ぶ。要件に合う行動がダイス判定に成功したときだけ1回と数える。数えたかどうかと理由はadvanced.messageに出る。状態、1案の製作・習得・取り寄せに指定でき、when・requirementsを付けた申請には指定できない",
                         "type": "object",
                         "properties": {
                           "reservationId": {

@@ -64,6 +64,8 @@ export {
   ApplyCommand,
   WorldApplication,
   WaitMinutes,
+  ReservationStage,
+  ReservationStages,
   applicationSp,
   locatedIssues,
   planOperations,

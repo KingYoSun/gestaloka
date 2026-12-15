@@ -465,6 +465,7 @@ export async function planBelongings(
           text: op.label,
           ...(op.summons ? { summons: op.summons } : {}),
           ...(op.use ? { use: op.use } : {}),
+          ...(op.carrySlots !== undefined && { carrySlots: op.carrySlots }),
           ...(op.count ? { count: op.count } : {}),
         });
         has(`${index}:hold`, op.holder, node, undefined, op.basis);
