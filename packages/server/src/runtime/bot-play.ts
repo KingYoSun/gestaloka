@@ -27042,6 +27042,22 @@ ${input.text}`
             actor,
           )
         : "";
+      // 依頼の貼られた場所へ自分の品を置いても納品にならない。受注と納品の操作を本人に伝える（ADR-193）。
+      const placedAt = (
+        (result.items as ItemOutcome[] | undefined) ?? []
+      ).flatMap(({ holding }) =>
+        holding?.fromId === actor ? [holding.toId] : [],
+      );
+      const commissionNote =
+        placedAt.length &&
+        (
+          await db.query(
+            `SELECT 1 FROM bot_reservation WHERE world_id=$1 AND place_id=ANY($2::uuid[]) AND due>$3 AND ${commissionRow} LIMIT 1`,
+            [world, placedAt, this.now()],
+          )
+        ).rowCount
+          ? "ここには依頼が貼られています。品を置いただけでは納品にならず、報酬も出ません。search --kind surroundings の pendingStates で依頼の reservationId と要件の index を確かめ、start --reservation で受注してから、provide で納めてください。"
+          : "";
       const outcome = result.outcome as Partial<ProposalOutcome> | undefined;
       const dice = playDiceMessages(outcome);
       if (dice.length) result.dice = dice;
@@ -27084,6 +27100,7 @@ ${input.text}`
               owner,
               refusalMessages.length > 0,
             ),
+          commissionNote,
           consumedMessage(outcome),
           ...refusalMessages,
           ...skillResults,
