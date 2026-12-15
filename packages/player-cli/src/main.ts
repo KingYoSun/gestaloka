@@ -1761,7 +1761,12 @@ async function run() {
               }
             : {}),
           ...(command === "draw-configure"
-            ? { description: values.description }
+            ? {
+                description: values.description,
+                candidates: values.file
+                  ? JSON.parse(await readFile(values.file, "utf8"))
+                  : undefined,
+              }
             : {}),
           ...(command === "base-configure"
             ? {

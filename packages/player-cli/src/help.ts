@@ -227,8 +227,9 @@ const commands = {
     "observe --target @12ab34cd --text '巻紙を開いて読む' --contents '渡し船は日暮れまで運航する。'",
   ],
   "draw-configure": [
-    "--target <対象ID> --description <説明>",
-    "既存の場所・物品を抽選器にする申請。得られる結果の範囲を説明する。GMの審査は0 SP。必要な受領がそろうと公開される。",
+    "--target <対象ID> --description <説明> --file <候補のJSONファイル>",
+    '既存の場所・物品に説明式の抽選器を設定する。--file に非公開の候補を配列で指定する。例 [{"kind":"item","label":"小さな歯車"},{"kind":"skill","text":"歯車の摩耗を手触りで見分ける"}]。生物や召喚石には summons で呼び出す個体名を添える。Jevの審査は0 SP。必要な受領がそろうと説明が公開され、各候補を同じ確率で引ける。',
+    "draw-configure --target @12ab34cd --description '工作の材料か技能が一つ手に入る' --file prizes.json",
   ],
   draw: [
     "--target <対象ID> [--text <行動>] [--table-version <公開版ID> --payment <物品ID>] [--quote | --expected-sp <SP>]",

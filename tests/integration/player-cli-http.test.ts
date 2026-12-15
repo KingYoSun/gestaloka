@@ -431,6 +431,61 @@ test("製作テンプレートと技能・個数増加の申請で、材料・�
   }
 });
 
+test("説明式の候補と固定表の召喚対象・試み・ファンブルを申請できる", async () => {
+  const app = Fastify();
+  const cli = await playerCli(app);
+  try {
+    const profile = join(cli.directory, "profile.json"),
+      file = join(cli.directory, "prizes.json"),
+      targetId = randomUUID();
+    await writeFile(
+      profile,
+      JSON.stringify({
+        server: cli.base,
+        worldId: randomUUID(),
+        deviceId: randomUUID(),
+        secret: "local",
+      }),
+    );
+    const sent: unknown[] = [];
+    app.post("/api/worlds/:id/session", async ({ body }) => {
+      sent.push(body);
+      return { state: "accepted" };
+    });
+    const description = "森の生き物か、足跡を調べる技能を授ける",
+      result = { kind: "item", label: "ヤモリの召喚石", summons: "ヤモリ" },
+      candidates = [result, { kind: "skill", text: "足跡の深さを比べる" }];
+    await writeFile(file, JSON.stringify(candidates));
+    await cli.run(
+      profile,
+      "draw-configure",
+      "--target",
+      targetId,
+      "--description",
+      description,
+      "--file",
+      file,
+    );
+    const entry = {
+      command: "draw-table-put",
+      targetId,
+      revision: 2,
+      result,
+      attempt: "岩の隙間から石を取り出す",
+      fumble: { text: "指がしびれる", minutes: 5, release: "手を温める" },
+    };
+    await writeFile(file, JSON.stringify(entry));
+    await cli.run(profile, "play", "--file", file);
+    expect(sent).toMatchObject([
+      { command: "draw-configure", targetId, description, candidates },
+      entry,
+    ]);
+  } finally {
+    await cli.close();
+    await app.close();
+  }
+});
+
 test("簡潔な終了・検索応答でも確定履歴と本人の依存版を失わない", async () => {
   const app = Fastify();
   const cli = await playerCli(app);

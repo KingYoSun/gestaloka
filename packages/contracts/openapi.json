@@ -10225,7 +10225,6 @@
                                       }
                                     },
                                     "fumble": {
-                                      "description": "ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える",
                                       "type": "object",
                                       "properties": {
                                         "text": {
@@ -10246,7 +10245,8 @@
                                       "required": [
                                         "text"
                                       ],
-                                      "additionalProperties": false
+                                      "additionalProperties": false,
+                                      "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
                                     },
                                     "operation": {
                                       "anyOf": [
@@ -11040,7 +11040,6 @@
                                 }
                               },
                               "fumble": {
-                                "description": "ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える",
                                 "type": "object",
                                 "properties": {
                                   "text": {
@@ -11061,7 +11060,8 @@
                                 "required": [
                                   "text"
                                 ],
-                                "additionalProperties": false
+                                "additionalProperties": false,
+                                "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
                               }
                             },
                             "required": [
@@ -11849,7 +11849,6 @@
                                 }
                               },
                               "fumble": {
-                                "description": "ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える",
                                 "type": "object",
                                 "properties": {
                                   "text": {
@@ -11870,7 +11869,8 @@
                                 "required": [
                                   "text"
                                 ],
-                                "additionalProperties": false
+                                "additionalProperties": false,
+                                "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
                               },
                               "replacesStateId": {
                                 "type": "string",
@@ -12172,7 +12172,6 @@
                                 }
                               },
                               "fumble": {
-                                "description": "ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える",
                                 "type": "object",
                                 "properties": {
                                   "text": {
@@ -12193,7 +12192,8 @@
                                 "required": [
                                   "text"
                                 ],
-                                "additionalProperties": false
+                                "additionalProperties": false,
+                                "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
                               },
                               "operation": {
                                 "type": "object",
@@ -12695,6 +12695,11 @@
                               "label": {
                                 "type": "string",
                                 "minLength": 1
+                              },
+                              "summons": {
+                                "description": "生物や召喚石が景品なら、呼び出す個体の名前",
+                                "type": "string",
+                                "minLength": 1
                               }
                             },
                             "required": [
@@ -12780,9 +12785,33 @@
                         ]
                       },
                       "attempt": {
+                        "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す",
                         "type": "string",
-                        "minLength": 1,
-                        "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す"
+                        "minLength": 1
+                      },
+                      "fumble": {
+                        "type": "object",
+                        "properties": {
+                          "text": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "minutes": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "exclusiveMinimum": true,
+                            "maximum": 5256000
+                          },
+                          "release": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "text"
+                        ],
+                        "additionalProperties": false,
+                        "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
                       }
                     },
                     "required": [
@@ -14159,7 +14188,6 @@
                             }
                           },
                           "fumble": {
-                            "description": "ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える",
                             "type": "object",
                             "properties": {
                               "text": {
@@ -14180,7 +14208,8 @@
                             "required": [
                               "text"
                             ],
-                            "additionalProperties": false
+                            "additionalProperties": false,
+                            "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
                           },
                           "targetId": {
                             "anyOf": [
@@ -14322,6 +14351,60 @@
                         "type": "string",
                         "minLength": 1,
                         "description": "この抽選器から繰り返し得られる結果の範囲"
+                      },
+                      "candidates": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "item"
+                                  ]
+                                },
+                                "label": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "summons": {
+                                  "description": "生物や召喚石が景品なら、呼び出す個体の名前",
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "label"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "skill"
+                                  ]
+                                },
+                                "text": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "text"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "description": "説明式の抽選器で設定者が用意する非公開の景品候補。各候補を同じ確率で引く"
                       }
                     },
                     "required": [
@@ -17063,7 +17146,6 @@
                                       }
                                     },
                                     "fumble": {
-                                      "description": "ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える",
                                       "type": "object",
                                       "properties": {
                                         "text": {
@@ -17084,7 +17166,8 @@
                                       "required": [
                                         "text"
                                       ],
-                                      "additionalProperties": false
+                                      "additionalProperties": false,
+                                      "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
                                     },
                                     "operation": {
                                       "anyOf": [
@@ -17878,7 +17961,6 @@
                                 }
                               },
                               "fumble": {
-                                "description": "ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える",
                                 "type": "object",
                                 "properties": {
                                   "text": {
@@ -17899,7 +17981,8 @@
                                 "required": [
                                   "text"
                                 ],
-                                "additionalProperties": false
+                                "additionalProperties": false,
+                                "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
                               }
                             },
                             "required": [
@@ -18687,7 +18770,6 @@
                                 }
                               },
                               "fumble": {
-                                "description": "ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える",
                                 "type": "object",
                                 "properties": {
                                   "text": {
@@ -18708,7 +18790,8 @@
                                 "required": [
                                   "text"
                                 ],
-                                "additionalProperties": false
+                                "additionalProperties": false,
+                                "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
                               },
                               "replacesStateId": {
                                 "type": "string",
@@ -19010,7 +19093,6 @@
                                 }
                               },
                               "fumble": {
-                                "description": "ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える",
                                 "type": "object",
                                 "properties": {
                                   "text": {
@@ -19031,7 +19113,8 @@
                                 "required": [
                                   "text"
                                 ],
-                                "additionalProperties": false
+                                "additionalProperties": false,
+                                "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
                               },
                               "operation": {
                                 "type": "object",
@@ -19533,6 +19616,11 @@
                               "label": {
                                 "type": "string",
                                 "minLength": 1
+                              },
+                              "summons": {
+                                "description": "生物や召喚石が景品なら、呼び出す個体の名前",
+                                "type": "string",
+                                "minLength": 1
                               }
                             },
                             "required": [
@@ -19618,9 +19706,33 @@
                         ]
                       },
                       "attempt": {
+                        "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す",
                         "type": "string",
-                        "minLength": 1,
-                        "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す"
+                        "minLength": 1
+                      },
+                      "fumble": {
+                        "type": "object",
+                        "properties": {
+                          "text": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "minutes": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "exclusiveMinimum": true,
+                            "maximum": 5256000
+                          },
+                          "release": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "text"
+                        ],
+                        "additionalProperties": false,
+                        "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
                       }
                     },
                     "required": [
@@ -20997,7 +21109,6 @@
                             }
                           },
                           "fumble": {
-                            "description": "ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える",
                             "type": "object",
                             "properties": {
                               "text": {
@@ -21018,7 +21129,8 @@
                             "required": [
                               "text"
                             ],
-                            "additionalProperties": false
+                            "additionalProperties": false,
+                            "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
                           },
                           "targetId": {
                             "anyOf": [
@@ -21160,6 +21272,60 @@
                         "type": "string",
                         "minLength": 1,
                         "description": "この抽選器から繰り返し得られる結果の範囲"
+                      },
+                      "candidates": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "item"
+                                  ]
+                                },
+                                "label": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "summons": {
+                                  "description": "生物や召喚石が景品なら、呼び出す個体の名前",
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "label"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "skill"
+                                  ]
+                                },
+                                "text": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "text"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "description": "説明式の抽選器で設定者が用意する非公開の景品候補。各候補を同じ確率で引く"
                       }
                     },
                     "required": [
@@ -24087,6 +24253,11 @@
                                                             "label": {
                                                               "type": "string",
                                                               "minLength": 1
+                                                            },
+                                                            "summons": {
+                                                              "description": "生物や召喚石が景品なら、呼び出す個体の名前",
+                                                              "type": "string",
+                                                              "minLength": 1
                                                             }
                                                           },
                                                           "required": [
@@ -24172,9 +24343,33 @@
                                                       ]
                                                     },
                                                     "attempt": {
+                                                      "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す",
                                                       "type": "string",
-                                                      "minLength": 1,
-                                                      "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す"
+                                                      "minLength": 1
+                                                    },
+                                                    "fumble": {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "text": {
+                                                          "type": "string",
+                                                          "minLength": 1
+                                                        },
+                                                        "minutes": {
+                                                          "type": "integer",
+                                                          "minimum": 0,
+                                                          "exclusiveMinimum": true,
+                                                          "maximum": 5256000
+                                                        },
+                                                        "release": {
+                                                          "type": "string",
+                                                          "minLength": 1
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "text"
+                                                      ],
+                                                      "additionalProperties": false,
+                                                      "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
                                                     }
                                                   },
                                                   "required": [
@@ -24241,6 +24436,60 @@
                                               "price"
                                             ],
                                             "additionalProperties": false
+                                          },
+                                          "drawCandidates": {
+                                            "minItems": 1,
+                                            "type": "array",
+                                            "items": {
+                                              "oneOf": [
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "kind": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "item"
+                                                      ]
+                                                    },
+                                                    "label": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    "summons": {
+                                                      "description": "生物や召喚石が景品なら、呼び出す個体の名前",
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "kind",
+                                                    "label"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "kind": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "skill"
+                                                      ]
+                                                    },
+                                                    "text": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "kind",
+                                                    "text"
+                                                  ],
+                                                  "additionalProperties": false
+                                                }
+                                              ]
+                                            },
+                                            "description": "説明式の抽選器で設定者が用意する非公開の景品候補。各候補を同じ確率で引く"
                                           },
                                           "spawn": {
                                             "anyOf": [
@@ -25192,6 +25441,11 @@
                                                             "label": {
                                                               "type": "string",
                                                               "minLength": 1
+                                                            },
+                                                            "summons": {
+                                                              "description": "生物や召喚石が景品なら、呼び出す個体の名前",
+                                                              "type": "string",
+                                                              "minLength": 1
                                                             }
                                                           },
                                                           "required": [
@@ -25277,9 +25531,33 @@
                                                       ]
                                                     },
                                                     "attempt": {
+                                                      "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す",
                                                       "type": "string",
-                                                      "minLength": 1,
-                                                      "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す"
+                                                      "minLength": 1
+                                                    },
+                                                    "fumble": {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "text": {
+                                                          "type": "string",
+                                                          "minLength": 1
+                                                        },
+                                                        "minutes": {
+                                                          "type": "integer",
+                                                          "minimum": 0,
+                                                          "exclusiveMinimum": true,
+                                                          "maximum": 5256000
+                                                        },
+                                                        "release": {
+                                                          "type": "string",
+                                                          "minLength": 1
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "text"
+                                                      ],
+                                                      "additionalProperties": false,
+                                                      "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
                                                     }
                                                   },
                                                   "required": [
@@ -25346,6 +25624,60 @@
                                               "price"
                                             ],
                                             "additionalProperties": false
+                                          },
+                                          "drawCandidates": {
+                                            "minItems": 1,
+                                            "type": "array",
+                                            "items": {
+                                              "oneOf": [
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "kind": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "item"
+                                                      ]
+                                                    },
+                                                    "label": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    "summons": {
+                                                      "description": "生物や召喚石が景品なら、呼び出す個体の名前",
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "kind",
+                                                    "label"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "kind": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "skill"
+                                                      ]
+                                                    },
+                                                    "text": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "kind",
+                                                    "text"
+                                                  ],
+                                                  "additionalProperties": false
+                                                }
+                                              ]
+                                            },
+                                            "description": "説明式の抽選器で設定者が用意する非公開の景品候補。各候補を同じ確率で引く"
                                           },
                                           "spawn": {
                                             "anyOf": [
@@ -35099,6 +35431,11 @@
                                                           "label": {
                                                             "type": "string",
                                                             "minLength": 1
+                                                          },
+                                                          "summons": {
+                                                            "description": "生物や召喚石が景品なら、呼び出す個体の名前",
+                                                            "type": "string",
+                                                            "minLength": 1
                                                           }
                                                         },
                                                         "required": [
@@ -35184,9 +35521,33 @@
                                                     ]
                                                   },
                                                   "attempt": {
+                                                    "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す",
                                                     "type": "string",
-                                                    "minLength": 1,
-                                                    "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す"
+                                                    "minLength": 1
+                                                  },
+                                                  "fumble": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                      "text": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      },
+                                                      "minutes": {
+                                                        "type": "integer",
+                                                        "minimum": 0,
+                                                        "exclusiveMinimum": true,
+                                                        "maximum": 5256000
+                                                      },
+                                                      "release": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "text"
+                                                    ],
+                                                    "additionalProperties": false,
+                                                    "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
                                                   }
                                                 },
                                                 "required": [
@@ -35253,6 +35614,60 @@
                                             "price"
                                           ],
                                           "additionalProperties": false
+                                        },
+                                        "drawCandidates": {
+                                          "minItems": 1,
+                                          "type": "array",
+                                          "items": {
+                                            "oneOf": [
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "kind": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "item"
+                                                    ]
+                                                  },
+                                                  "label": {
+                                                    "type": "string",
+                                                    "minLength": 1
+                                                  },
+                                                  "summons": {
+                                                    "description": "生物や召喚石が景品なら、呼び出す個体の名前",
+                                                    "type": "string",
+                                                    "minLength": 1
+                                                  }
+                                                },
+                                                "required": [
+                                                  "kind",
+                                                  "label"
+                                                ],
+                                                "additionalProperties": false
+                                              },
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "kind": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "skill"
+                                                    ]
+                                                  },
+                                                  "text": {
+                                                    "type": "string",
+                                                    "minLength": 1
+                                                  }
+                                                },
+                                                "required": [
+                                                  "kind",
+                                                  "text"
+                                                ],
+                                                "additionalProperties": false
+                                              }
+                                            ]
+                                          },
+                                          "description": "説明式の抽選器で設定者が用意する非公開の景品候補。各候補を同じ確率で引く"
                                         },
                                         "spawn": {
                                           "anyOf": [
@@ -36204,6 +36619,11 @@
                                                           "label": {
                                                             "type": "string",
                                                             "minLength": 1
+                                                          },
+                                                          "summons": {
+                                                            "description": "生物や召喚石が景品なら、呼び出す個体の名前",
+                                                            "type": "string",
+                                                            "minLength": 1
                                                           }
                                                         },
                                                         "required": [
@@ -36289,9 +36709,33 @@
                                                     ]
                                                   },
                                                   "attempt": {
+                                                    "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す",
                                                     "type": "string",
-                                                    "minLength": 1,
-                                                    "description": "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す"
+                                                    "minLength": 1
+                                                  },
+                                                  "fumble": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                      "text": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      },
+                                                      "minutes": {
+                                                        "type": "integer",
+                                                        "minimum": 0,
+                                                        "exclusiveMinimum": true,
+                                                        "maximum": 5256000
+                                                      },
+                                                      "release": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "text"
+                                                    ],
+                                                    "additionalProperties": false,
+                                                    "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
                                                   }
                                                 },
                                                 "required": [
@@ -36358,6 +36802,60 @@
                                             "price"
                                           ],
                                           "additionalProperties": false
+                                        },
+                                        "drawCandidates": {
+                                          "minItems": 1,
+                                          "type": "array",
+                                          "items": {
+                                            "oneOf": [
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "kind": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "item"
+                                                    ]
+                                                  },
+                                                  "label": {
+                                                    "type": "string",
+                                                    "minLength": 1
+                                                  },
+                                                  "summons": {
+                                                    "description": "生物や召喚石が景品なら、呼び出す個体の名前",
+                                                    "type": "string",
+                                                    "minLength": 1
+                                                  }
+                                                },
+                                                "required": [
+                                                  "kind",
+                                                  "label"
+                                                ],
+                                                "additionalProperties": false
+                                              },
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "kind": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "skill"
+                                                    ]
+                                                  },
+                                                  "text": {
+                                                    "type": "string",
+                                                    "minLength": 1
+                                                  }
+                                                },
+                                                "required": [
+                                                  "kind",
+                                                  "text"
+                                                ],
+                                                "additionalProperties": false
+                                              }
+                                            ]
+                                          },
+                                          "description": "説明式の抽選器で設定者が用意する非公開の景品候補。各候補を同じ確率で引く"
                                         },
                                         "spawn": {
                                           "anyOf": [

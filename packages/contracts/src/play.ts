@@ -6,7 +6,7 @@ import {
   ItemUse,
   PickupKinds,
 } from "./world.js";
-import { DrawTableActions } from "./draw.js";
+import { DrawCandidates, DrawTableActions, FumbleProposal } from "./draw.js";
 import { NpcTaskProof } from "./npc-work.js";
 
 const request = {
@@ -354,16 +354,7 @@ const craft = {
         ),
     }),
   ),
-  fumble: z
-    .strictObject({
-      text,
-      minutes: count.max(5256000).optional(),
-      release: text.optional(),
-    })
-    .optional()
-    .describe(
-      "ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える",
-    ),
+  fumble: FumbleProposal.optional(),
 };
 export const CraftMaterials = craft.materials;
 // leaves:null は使い切りの提案。残品の扱いを委ねる省略と区別する。
@@ -1141,6 +1132,7 @@ export const PlayCommand = z.discriminatedUnion("command", [
       command: z.literal("draw-configure"),
       targetId: id,
       description: text.describe("この抽選器から繰り返し得られる結果の範囲"),
+      candidates: DrawCandidates.optional(),
     })
     .strict(),
   z

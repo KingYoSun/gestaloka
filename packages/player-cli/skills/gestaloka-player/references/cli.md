@@ -244,11 +244,13 @@ gestaloka observe --target <対象ID> --text <調べ方と知りたいこと> [-
 
 ## draw-configure
 
-既存の場所・物品を抽選器にする申請。得られる結果の範囲を説明する。GMの審査は0 SP。必要な受領がそろうと公開される。
+既存の場所・物品に説明式の抽選器を設定する。--file に非公開の候補を配列で指定する。例 [{"kind":"item","label":"小さな歯車"},{"kind":"skill","text":"歯車の摩耗を手触りで見分ける"}]。生物や召喚石には summons で呼び出す個体名を添える。Jevの審査は0 SP。必要な受領がそろうと説明が公開され、各候補を同じ確率で引ける。
 
 ```text
-gestaloka draw-configure --target <対象ID> --description <説明>
+gestaloka draw-configure --target <対象ID> --description <説明> --file <候補のJSONファイル>
 ```
+
+実行例 `gestaloka draw-configure --target @12ab34cd --description '工作の材料か技能が一つ手に入る' --file prizes.json`
 
 ## draw
 
