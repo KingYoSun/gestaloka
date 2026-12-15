@@ -4,6 +4,7 @@ import {
   CraftMaterials,
   ProductProposal,
   ItemUse,
+  InstantNpcProposal,
   NpcAction,
   PlaySearch,
   planOperations,
@@ -953,9 +954,11 @@ ${orderStatus(row)}`,
           text: message.describe("相手への声かけ"),
           mode,
           callees: z
-            .array(message.max(30))
+            .array(InstantNpcProposal)
             .min(1)
-            .describe("呼び込む相手の呼び名。見た目や役目で30字までに書く。"),
+            .describe(
+              "呼び込む相手を見た目や役目で30字までの呼び名にする。持ち物があればname、descriptionに呼び名と人物像、itemsに品ごとの呼称と個数を指定する。",
+            ),
         }),
         (v) => ({
           action: {

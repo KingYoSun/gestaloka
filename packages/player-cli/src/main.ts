@@ -911,6 +911,12 @@ async function run() {
   }
   if (values.help) return { help: playerHelp(command) };
   if (
+    values["npc-items"] &&
+    (command !== "say" ||
+      values["npc-items"].length > (values.npc?.length ?? 0))
+  )
+    throw new Error("--npc-items は say の --npc ごとに1つ指定できます");
+  if (
     values.template !== undefined &&
     (command !== "play" || values.file !== undefined)
   )
@@ -1782,6 +1788,14 @@ async function run() {
             ? {
                 instantNpcs: values.npc?.map((name, i) => {
                   const description = values["npc-profile"]?.[i];
+                  const items = values["npc-items"]?.[i];
+                  if (items !== undefined) {
+                    if (!description)
+                      throw new Error(
+                        "--npc-items には --npc-profile で人物像も指定してください",
+                      );
+                    return { name, description, items: JSON.parse(items) };
+                  }
                   return description ? { name, description } : name;
                 }),
                 ...(values.nonverbal ? { mode: "nonverbal" } : {}),
@@ -1852,6 +1866,9 @@ async function run() {
                 sourceRequestId: values.source,
                 npcIndex: Number(values.index),
                 description: values.text,
+                ...(values.file && {
+                  profile: JSON.parse(await readFile(values.file, "utf8")),
+                }),
               }
             : {}),
           ...(command === "receive"

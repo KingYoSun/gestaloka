@@ -107,7 +107,13 @@ type ModelRoute = {
   localNpc?: boolean;
   configuredModel?: FallbackModel;
 };
+export type NpcDecision = {
+  origin: "assignment" | "summon" | "promotion" | "appearance";
+  reference: string;
+  purpose: "action" | "receipt" | "memory" | "item";
+};
 type StoredInput = {
+  npcDecision?: NpcDecision;
   diceAssembly?: DiceAssembly;
   sourceMessages?: ChatMessage[];
   configurationVersion?: number;
@@ -778,6 +784,7 @@ export class LlmClient {
     // 指定しない呼び出し元は、未完了の応答を受け取って自分で保留する。
     retryCutOff = false,
     npc?: { world_id: string; actor_id: string },
+    npcDecision?: NpcDecision,
   ): Promise<SavedCompletion> {
     if (this.#configuration && configurationScope.getStore() === undefined)
       return this.run(id, () =>
@@ -791,6 +798,7 @@ export class LlmClient {
           validate,
           retryCutOff,
           npc,
+          npcDecision,
         ),
       );
     let diceAssembly: DiceAssembly | undefined;
@@ -982,6 +990,7 @@ export class LlmClient {
                       skipForWait: !!configured && waiting && routeIndex === 0,
                     },
                     env,
+                    npcDecision,
                   );
             break;
           } catch (error) {
@@ -1091,6 +1100,7 @@ export class LlmClient {
       skipForWait = false,
     }: ModelRoute & { canFailOver?: boolean; skipForWait?: boolean } = {},
     env = this.#baseEnvironment,
+    npcDecision?: NpcDecision,
   ): Promise<SavedCompletion> {
     z.uuid().parse(id);
     const cachedInput = await this.ledger.savedInput(id);
@@ -1457,6 +1467,7 @@ export class LlmClient {
           }),
     };
     const stored = {
+      ...(npcDecision && { npcDecision }),
       ...(diceAssembly && { diceAssembly }),
       ...(prompt || localNpc ? { sourceMessages: messages } : {}),
       role,

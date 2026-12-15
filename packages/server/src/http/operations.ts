@@ -517,6 +517,7 @@ export class Operations {
           input.worldId,
           input.promotionId,
           actor,
+          input.profile,
         );
       } catch (error) {
         if (error instanceof ModelCallInProgress)

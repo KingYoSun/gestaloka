@@ -26,6 +26,38 @@ const instantNpcName = text.max(
   30,
   "登場させる個体の呼び名は30字までです。人物像は {name, description} の description に書いてください",
 );
+export const InstantNpcProposal = z.union([
+  instantNpcName,
+  z.strictObject({
+    name: instantNpcName,
+    description: text,
+    items: z
+      .array(z.strictObject({ label: text.max(400), count }))
+      .max(6)
+      .optional()
+      .describe(
+        "登場時に持つ品の呼称と個数。申請者の手持ちと同じ呼称の系列品には同じ系列を使う",
+      ),
+  }),
+]);
+const groundedStatements = z.array(
+  z.strictObject({
+    text,
+    basis: text.describe(
+      "出現時の説明、本人の行動、観測した結果に含まれる根拠の原文",
+    ),
+  }),
+);
+export const PromotionProposal = z.strictObject({
+  additions: groundedStatements
+    .optional()
+    .describe("確定した公開情報として人物像に加える文の案"),
+  skills: groundedStatements
+    .optional()
+    .describe("本人が使える技能と適用範囲の案"),
+});
+export type PromotionProposal = z.infer<typeof PromotionProposal>;
+
 // 時間をかける製作と状態は、待たせる時間が長すぎないよう6時間までにする。
 export const WaitMinutes = count
   .max(360, "時間指定は360分（6時間）までです")
@@ -256,7 +288,15 @@ export const BelongingOp = z.discriminatedUnion("type", [
     .strict()
     .describe("物品を渡す・置く・預ける。物品は受け取った存在の物になる"),
   z
-    .object({ type: z.literal("grant"), person: id, storage: id, basis })
+    .object({
+      type: z.literal("grant"),
+      person: id,
+      storage: id,
+      basis,
+      limitSlots: count
+        .optional()
+        .describe("初めて登録する保管先の希望枠数。既存の枠数は変更しない"),
+    })
     .strict()
     .describe("家・場所を保管先として登録する"),
   z
@@ -1261,14 +1301,7 @@ export const PlayCommand = z.discriminatedUnion("command", [
       text,
       mode: z.enum(["voice", "nonverbal"]).optional(),
       // 呼び名は人物の名前、descriptionは人物像としてプロフィールに出る。文字列だけなら呼び名とみなす。
-      instantNpcs: z
-        .array(
-          z.union([
-            instantNpcName,
-            z.object({ name: instantNpcName, description: text }).strict(),
-          ]),
-        )
-        .default([]),
+      instantNpcs: z.array(InstantNpcProposal).default([]),
     })
     .strict(),
   z
@@ -1343,6 +1376,7 @@ export const PlayCommand = z.discriminatedUnion("command", [
       sourceRequestId: z.uuid(),
       npcIndex: z.number().int().nonnegative(),
       description: text,
+      profile: PromotionProposal.optional(),
     })
     .strict(),
   z

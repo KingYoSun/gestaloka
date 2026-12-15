@@ -4188,6 +4188,8 @@ export interface paths {
                                     storage: string;
                                     /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
                                     basis: string;
+                                    /** @description 初めて登録する保管先の希望枠数。既存の枠数は変更しない */
+                                    limitSlots?: number;
                                 } | {
                                     /** @enum {string} */
                                     type: "learn";
@@ -4243,6 +4245,8 @@ export interface paths {
                                     storage: string;
                                     /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
                                     basis: string;
+                                    /** @description 初めて登録する保管先の希望枠数。既存の枠数は変更しない */
+                                    limitSlots?: number;
                                 } | {
                                     /** @enum {string} */
                                     type: "learn";
@@ -5481,6 +5485,11 @@ export interface paths {
                         instantNpcs?: (string | {
                             name: string;
                             description: string;
+                            /** @description 登場時に持つ品の呼称と個数。申請者の手持ちと同じ呼称の系列品には同じ系列を使う */
+                            items?: {
+                                label: string;
+                                count: number;
+                            }[];
                         })[];
                     } | {
                         /** Format: uuid */
@@ -5511,6 +5520,20 @@ export interface paths {
                         sourceRequestId: string;
                         npcIndex: number;
                         description: string;
+                        profile?: {
+                            /** @description 確定した公開情報として人物像に加える文の案 */
+                            additions?: {
+                                text: string;
+                                /** @description 出現時の説明、本人の行動、観測した結果に含まれる根拠の原文 */
+                                basis: string;
+                            }[];
+                            /** @description 本人が使える技能と適用範囲の案 */
+                            skills?: {
+                                text: string;
+                                /** @description 出現時の説明、本人の行動、観測した結果に含まれる根拠の原文 */
+                                basis: string;
+                            }[];
+                        };
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -6272,6 +6295,8 @@ export interface paths {
                                     storage: string;
                                     /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
                                     basis: string;
+                                    /** @description 初めて登録する保管先の希望枠数。既存の枠数は変更しない */
+                                    limitSlots?: number;
                                 } | {
                                     /** @enum {string} */
                                     type: "learn";
@@ -6327,6 +6352,8 @@ export interface paths {
                                     storage: string;
                                     /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
                                     basis: string;
+                                    /** @description 初めて登録する保管先の希望枠数。既存の枠数は変更しない */
+                                    limitSlots?: number;
                                 } | {
                                     /** @enum {string} */
                                     type: "learn";
@@ -7565,6 +7592,11 @@ export interface paths {
                         instantNpcs?: (string | {
                             name: string;
                             description: string;
+                            /** @description 登場時に持つ品の呼称と個数。申請者の手持ちと同じ呼称の系列品には同じ系列を使う */
+                            items?: {
+                                label: string;
+                                count: number;
+                            }[];
                         })[];
                     } | {
                         /** Format: uuid */
@@ -7595,6 +7627,20 @@ export interface paths {
                         sourceRequestId: string;
                         npcIndex: number;
                         description: string;
+                        profile?: {
+                            /** @description 確定した公開情報として人物像に加える文の案 */
+                            additions?: {
+                                text: string;
+                                /** @description 出現時の説明、本人の行動、観測した結果に含まれる根拠の原文 */
+                                basis: string;
+                            }[];
+                            /** @description 本人が使える技能と適用範囲の案 */
+                            skills?: {
+                                text: string;
+                                /** @description 出現時の説明、本人の行動、観測した結果に含まれる根拠の原文 */
+                                basis: string;
+                            }[];
+                        };
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -13752,6 +13798,21 @@ export interface paths {
                             /** Format: uuid */
                             promotionId: string;
                             approve: boolean;
+                            /** @description 承認時に申請時の補足案を差し替える場合に指定する */
+                            profile?: {
+                                /** @description 確定した公開情報として人物像に加える文の案 */
+                                additions?: {
+                                    text: string;
+                                    /** @description 出現時の説明、本人の行動、観測した結果に含まれる根拠の原文 */
+                                    basis: string;
+                                }[];
+                                /** @description 本人が使える技能と適用範囲の案 */
+                                skills?: {
+                                    text: string;
+                                    /** @description 出現時の説明、本人の行動、観測した結果に含まれる根拠の原文 */
+                                    basis: string;
+                                }[];
+                            };
                             /**
                              * Format: uuid
                              * @description 昇格後の所在。省くと承認時の所在。今の同席者と別の場所なら、セッションを分ける
@@ -13775,6 +13836,20 @@ export interface paths {
                             sourceRequestId: string;
                             npcIndex: number;
                             description: string;
+                            profile?: {
+                                /** @description 確定した公開情報として人物像に加える文の案 */
+                                additions?: {
+                                    text: string;
+                                    /** @description 出現時の説明、本人の行動、観測した結果に含まれる根拠の原文 */
+                                    basis: string;
+                                }[];
+                                /** @description 本人が使える技能と適用範囲の案 */
+                                skills?: {
+                                    text: string;
+                                    /** @description 出現時の説明、本人の行動、観測した結果に含まれる根拠の原文 */
+                                    basis: string;
+                                }[];
+                            };
                             reason: string;
                         } | {
                             /** @enum {string} */

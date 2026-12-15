@@ -10383,6 +10383,13 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
+                                                },
+                                                "limitSlots": {
+                                                  "description": "初めて登録する保管先の希望枠数。既存の枠数は変更しない",
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "exclusiveMinimum": true,
+                                                  "maximum": 9007199254740991
                                                 }
                                               },
                                               "required": [
@@ -10580,6 +10587,13 @@
                                                     "type": "string",
                                                     "minLength": 1,
                                                     "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
+                                                  },
+                                                  "limitSlots": {
+                                                    "description": "初めて登録する保管先の希望枠数。既存の枠数は変更しない",
+                                                    "type": "integer",
+                                                    "minimum": 0,
+                                                    "exclusiveMinimum": true,
+                                                    "maximum": 9007199254740991
                                                   }
                                                 },
                                                 "required": [
@@ -15179,6 +15193,32 @@
                                 "description": {
                                   "type": "string",
                                   "minLength": 1
+                                },
+                                "items": {
+                                  "description": "登場時に持つ品の呼称と個数。申請者の手持ちと同じ呼称の系列品には同じ系列を使う",
+                                  "maxItems": 6,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "label": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 400
+                                      },
+                                      "count": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "exclusiveMinimum": true,
+                                        "maximum": 9007199254740991
+                                      }
+                                    },
+                                    "required": [
+                                      "label",
+                                      "count"
+                                    ],
+                                    "additionalProperties": false
+                                  }
                                 }
                               },
                               "required": [
@@ -15303,6 +15343,58 @@
                       "description": {
                         "type": "string",
                         "minLength": 1
+                      },
+                      "profile": {
+                        "type": "object",
+                        "properties": {
+                          "additions": {
+                            "description": "確定した公開情報として人物像に加える文の案",
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "text": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "basis": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "description": "出現時の説明、本人の行動、観測した結果に含まれる根拠の原文"
+                                }
+                              },
+                              "required": [
+                                "text",
+                                "basis"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "skills": {
+                            "description": "本人が使える技能と適用範囲の案",
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "text": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "basis": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "description": "出現時の説明、本人の行動、観測した結果に含まれる根拠の原文"
+                                }
+                              },
+                              "required": [
+                                "text",
+                                "basis"
+                              ],
+                              "additionalProperties": false
+                            }
+                          }
+                        },
+                        "additionalProperties": false
                       }
                     },
                     "required": [
@@ -17518,6 +17610,13 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
+                                                },
+                                                "limitSlots": {
+                                                  "description": "初めて登録する保管先の希望枠数。既存の枠数は変更しない",
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "exclusiveMinimum": true,
+                                                  "maximum": 9007199254740991
                                                 }
                                               },
                                               "required": [
@@ -17715,6 +17814,13 @@
                                                     "type": "string",
                                                     "minLength": 1,
                                                     "description": "この事実が成立した根拠。初期設定、または成立した出来事の内容"
+                                                  },
+                                                  "limitSlots": {
+                                                    "description": "初めて登録する保管先の希望枠数。既存の枠数は変更しない",
+                                                    "type": "integer",
+                                                    "minimum": 0,
+                                                    "exclusiveMinimum": true,
+                                                    "maximum": 9007199254740991
                                                   }
                                                 },
                                                 "required": [
@@ -22314,6 +22420,32 @@
                                 "description": {
                                   "type": "string",
                                   "minLength": 1
+                                },
+                                "items": {
+                                  "description": "登場時に持つ品の呼称と個数。申請者の手持ちと同じ呼称の系列品には同じ系列を使う",
+                                  "maxItems": 6,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "label": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 400
+                                      },
+                                      "count": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "exclusiveMinimum": true,
+                                        "maximum": 9007199254740991
+                                      }
+                                    },
+                                    "required": [
+                                      "label",
+                                      "count"
+                                    ],
+                                    "additionalProperties": false
+                                  }
                                 }
                               },
                               "required": [
@@ -22438,6 +22570,58 @@
                       "description": {
                         "type": "string",
                         "minLength": 1
+                      },
+                      "profile": {
+                        "type": "object",
+                        "properties": {
+                          "additions": {
+                            "description": "確定した公開情報として人物像に加える文の案",
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "text": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "basis": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "description": "出現時の説明、本人の行動、観測した結果に含まれる根拠の原文"
+                                }
+                              },
+                              "required": [
+                                "text",
+                                "basis"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "skills": {
+                            "description": "本人が使える技能と適用範囲の案",
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "text": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "basis": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "description": "出現時の説明、本人の行動、観測した結果に含まれる根拠の原文"
+                                }
+                              },
+                              "required": [
+                                "text",
+                                "basis"
+                              ],
+                              "additionalProperties": false
+                            }
+                          }
+                        },
+                        "additionalProperties": false
                       }
                     },
                     "required": [
@@ -40271,6 +40455,59 @@
                           "approve": {
                             "type": "boolean"
                           },
+                          "profile": {
+                            "description": "承認時に申請時の補足案を差し替える場合に指定する",
+                            "type": "object",
+                            "properties": {
+                              "additions": {
+                                "description": "確定した公開情報として人物像に加える文の案",
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "text": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    "basis": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "description": "出現時の説明、本人の行動、観測した結果に含まれる根拠の原文"
+                                    }
+                                  },
+                                  "required": [
+                                    "text",
+                                    "basis"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "skills": {
+                                "description": "本人が使える技能と適用範囲の案",
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "text": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    "basis": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "description": "出現時の説明、本人の行動、観測した結果に含まれる根拠の原文"
+                                    }
+                                  },
+                                  "required": [
+                                    "text",
+                                    "basis"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              }
+                            },
+                            "additionalProperties": false
+                          },
                           "placeId": {
                             "description": "昇格後の所在。省くと承認時の所在。今の同席者と別の場所なら、セッションを分ける",
                             "type": "string",
@@ -40325,6 +40562,58 @@
                           "description": {
                             "type": "string",
                             "minLength": 1
+                          },
+                          "profile": {
+                            "type": "object",
+                            "properties": {
+                              "additions": {
+                                "description": "確定した公開情報として人物像に加える文の案",
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "text": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    "basis": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "description": "出現時の説明、本人の行動、観測した結果に含まれる根拠の原文"
+                                    }
+                                  },
+                                  "required": [
+                                    "text",
+                                    "basis"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "skills": {
+                                "description": "本人が使える技能と適用範囲の案",
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "text": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    "basis": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "description": "出現時の説明、本人の行動、観測した結果に含まれる根拠の原文"
+                                    }
+                                  },
+                                  "required": [
+                                    "text",
+                                    "basis"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              }
+                            },
+                            "additionalProperties": false
                           },
                           "reason": {
                             "type": "string",
