@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Change, CommandRestrictions, PickupKinds } from "./world.js";
+import { Change, CommandRestrictions, ItemUse, PickupKinds } from "./world.js";
 import { DrawTableActions } from "./draw.js";
 import { NpcTaskProof } from "./npc-work.js";
 
@@ -65,16 +65,19 @@ export const Reward = z
 export const When = text.describe(
   "成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる",
 );
-const materials = z
-  .array(z.object({ id, count: count.optional() }).strict())
-  .refine(
-    (items) => new Set(items.map((item) => item.id)).size === items.length,
-    "同じ材料は必要数をまとめて指定してください",
-  )
-  .optional()
-  .describe(
-    "成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない",
-  );
+const material = z.strictObject({ id, count: count.optional() });
+const materialList = <T extends z.ZodType<{ id: string }>>(entry: T) =>
+  z
+    .array(entry)
+    .refine(
+      (items) => new Set(items.map((item) => item.id)).size === items.length,
+      "同じ材料は必要数をまとめて指定してください",
+    )
+    .optional()
+    .describe(
+      "成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない",
+    );
+const materials = materialList(material);
 export const ItemOutcome = z.object({
   itemId: id,
   label: z.string(),
@@ -292,9 +295,30 @@ const GenerationOperation = z.union(
     ["create", "learn", "grant"].includes(op.shape.type.value),
   ),
 );
+const craft = {
+  materials: materialList(
+    material.extend({
+      leaves: ItemUse.shape.leaves
+        .nullable()
+        .describe(
+          "製作に成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし",
+        ),
+    }),
+  ),
+  fumble: z
+    .strictObject({
+      text,
+      minutes: count.max(5256000).optional(),
+      release: text.optional(),
+    })
+    .optional()
+    .describe(
+      "ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える",
+    ),
+};
 const Generation = z.strictObject({
   text,
-  materials,
+  ...craft,
   operation: z
     .union([GenerationOperation, z.array(GenerationOperation).min(1).max(5)])
     .describe(
@@ -304,6 +328,13 @@ const Generation = z.strictObject({
 // 案の操作を配列で読む。1件の指定と配列の指定を同じに扱う。
 export const planOperations = (plan: z.infer<typeof Generation>) =>
   [plan.operation].flat();
+const proposedEffects = (
+  plan: Pick<z.infer<typeof Generation>, "materials" | "fumble">,
+) => !!plan.fumble || plan.materials?.some((m) => m.leaves !== undefined);
+const oneCreation = (ops?: BelongingOp[]) =>
+  ops?.length === 1 && ops[0]!.type === "create";
+const craftOnly =
+  "materialsのleavesとfumbleは、予約を伴わずに本人の手元に物品を作る1案1操作の製作にだけ指定できます";
 const PlaceItemReference = z.strictObject({
   relationId: id.describe("現在地の説明を指す状態の関係ID"),
   text: text.describe("描写のどの物を何に使いたいか"),
@@ -356,6 +387,15 @@ export const WorldApplication = z.xor([
           "多段の予約（ADR-190）。技能の習得か物品の製作の1案に付ける。案のtextに始める行為、操作に身に付く技能かできあがる品を書く。段取りはGMが決め、行動や品を重ねると段が進み、最後に技能か品が成立する。物を育てて品を得るときは、その物を対象にしたstateのgrowthを使う。waitMinutes・when・requirements・premisesとは一緒に指定できない",
         ),
     })
+    .refine(
+      (value) =>
+        !value.plans.some(proposedEffects) ||
+        (value.plans.length === 1 &&
+          !value.growth &&
+          !value.waitMinutes &&
+          oneCreation(planOperations(value.plans[0]!))),
+      craftOnly,
+    )
     .refine((value) => {
       const kinds = new Set(
         value.plans.flatMap(planOperations).map((op) => op.type),
@@ -1046,7 +1086,7 @@ export const PlayCommand = z.discriminatedUnion("command", [
       ...request,
       command: z.literal("update"),
       text,
-      materials,
+      ...craft,
       stealth: z.boolean().optional(),
       operations: z.array(BelongingOp).min(1).optional(),
       changes: Change.optional(),
@@ -1068,6 +1108,20 @@ export const PlayCommand = z.discriminatedUnion("command", [
     .refine(
       (v) => !!v.operations !== !!v.changes,
       "operationsかchangesの一方を指定してください",
+    )
+    .refine(
+      (v) =>
+        !proposedEffects(v) ||
+        (oneCreation(v.operations) &&
+          !v.waitMinutes &&
+          !v.when &&
+          !v.requirements &&
+          !v.premises &&
+          !v.deferredUntil &&
+          !v.resolvedState &&
+          !v.stealth &&
+          !v.departAloneOnTimeout),
+      craftOnly,
     ),
   z
     .object({
@@ -1261,22 +1315,31 @@ export const PlayCommand = z.discriminatedUnion("command", [
     })
     .strict(),
 ]);
-export const ApplyCommand = z.strictObject({
-  ...request,
-  command: z.literal("apply"),
-  action: WorldApplication,
-  advances: z
-    .strictObject({
-      reservationId: id,
-      requirement: z.number().int().nonnegative(),
-    })
-    .optional()
-    .describe(
-      "この申請で進める予約を1件に絞る。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。指定しなくても、申請の対象に立つ予約と本人を対象にした予約は、GMが行動の中身から見分けて数える。数えるのは、ダイスの判定に成功し、GMがその予約を進める行動と認めたとき。数えたかどうかと理由は、応答のadvancedのmessageに出る。ダイスで判定する1件の申請（状態、1案の製作・習得・取り寄せ）に指定でき、when・requirementsを付けた申請には指定できない",
-    ),
-  expectedSp: z.number().int().nonnegative(),
-  dependencies,
-});
+export const ApplyCommand = z
+  .strictObject({
+    ...request,
+    command: z.literal("apply"),
+    action: WorldApplication,
+    advances: z
+      .strictObject({
+        reservationId: id,
+        requirement: z.number().int().nonnegative(),
+      })
+      .optional()
+      .describe(
+        "この申請で進める予約を1件に絞る。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。指定しなくても、申請の対象に立つ予約と本人を対象にした予約は、GMが行動の中身から見分けて数える。数えるのは、ダイスの判定に成功し、GMがその予約を進める行動と認めたとき。数えたかどうかと理由は、応答のadvancedのmessageに出る。ダイスで判定する1件の申請（状態、1案の製作・習得・取り寄せ）に指定でき、when・requirementsを付けた申請には指定できない",
+      ),
+    expectedSp: z.number().int().nonnegative(),
+    dependencies,
+  })
+  .refine(
+    ({ action, advances }) =>
+      !advances ||
+      action.type !== "generate" ||
+      !("plans" in action) ||
+      !action.plans.some(proposedEffects),
+    craftOnly,
+  );
 export const PlayerPlayCommand = z.discriminatedUnion("command", [
   ApplyCommand,
   z

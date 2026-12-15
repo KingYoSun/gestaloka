@@ -1,12 +1,14 @@
 # 世界への申請
 
-世界を変更する申請は、JSONファイルに書いて `gestaloka play --file <JSONファイル>` で送ります。コマンド行で打つ名前は `play` で、ファイルの `command` には `apply`、`action` には操作の種類と対象を書きます。この文書で「`apply` の `state`」のように書くときは、ファイルの `command` が `apply` の申請を指します。対象には、本人が照会で得たIDを使います。CLIが要求IDを作って保存するので、返答を失ったときは `recover` で照合できます。
+世界を変更する申請は `gestaloka play --file <JSONファイル>` で送ります。材料1種類から手元に品を作るときは、`gestaloka play --template` で製作の種類を選んで値を入力することもできます。
+
+コマンド行で打つ名前は `play` で、ファイルの `command` には `apply`、`action` には操作の種類と対象を書きます。この文書で「`apply` の `state`」のように書くときは、ファイルの `command` が `apply` の申請を指します。対象には、本人が照会で得たIDを使います。CLIが要求IDを作って保存するので、返答を失ったときは `recover` で照合できます。
 
 `search --view compact` で取得した版を申請に使うときは、検索結果の `dependencyRequestId` を申請ファイルの同名フィールドに渡します。CLIは同じ人物の保存済み検索から依存先を取り出し、検索時の版で競合を確認します。
 
 `play --file <JSONファイル> --quote` で送信前の予定SPを確認できます。返った `expectedSp` を申請ファイルに入れ、`--quote` を外して送信します。生成案と対人対抗は、新しく抽選した単位ごとに、成否にかかわらず1 SPを使います。材料不足などで抽選前に止まった生成案は消費しません。正式改名は承認されたときだけ1 SPで、ダイスは振りません。
 
-`action.text` と各案の `text` は、申請者と同席者の履歴に、その人物の行動としてそのまま表示されます。ダイスを振らない操作（`direct` の `locate`・`move` など）では、`text` はGMの判定には使われず、同席者や受け取る相手が読む行動の叙述になります。SPは `expectedSp` で決まるので、「SPは使わない」のような断り書きは要りません。ダイスを振る申請では、GMは `text` とあわせて、本人の技能（習得の経緯を含む）、持ち物、状態、場所、関係する確定済みの経験を資料として受け取ります。記録にある経緯や過去の出目を `text` で言い直す必要はありません。`@` で始まる短縮IDはCLIの表示用で、`text` の中に書いてもGMはIDとして照合できません。対象はIDの欄で指定し、`text` には場面の中での行動を書きます。
+`action.text` と各案の `text` は、申請者と同席者の履歴に、その人物の行動としてそのまま表示されます。ダイスを振らない操作（`direct` の `locate`・`move` など）では、`text` はGMの判定には使われず、同席者や受け取る相手が読む行動の叙述になります。SPは `expectedSp` で決まるので、「SPは使わない」のような断り書きは要りません。ダイスを振る申請では、GMは `text` とあわせて、本人の技能（習得の経緯を含む）、持ち物、状態、場所、関係する確定済みの経験を資料として受け取ります。記録にある経緯や過去の出目を `text` で言い直す必要はありません。申請文にこのViewで受け取った8桁の短縮IDを書くと、CLIが完全なIDとの対応を添えます。消費する材料を指定するには `--material` または申請ファイルの `materials` を使います。
 
 ## 用途別の更新
 
@@ -75,6 +77,53 @@
 ```
 
 品と代価を同時に移す場合は二つの `move` を同じ申請に含めます。時間差の受領が必要な受け渡しでは、`deferredUntil` を `action` に指定します。使える条件は [時間差の受領](sessions.md) を参照してください。ほかに `direct.operations` では `consume` と `revoke` を使えます。`consume` は物品を消費して減らす操作で、失った技能を除くときにも使います。3.0.0 より前の `remove` は廃止しました。`revoke` は保管先の登録を終えます。
+
+### 製作テンプレートを選ぶ
+
+材料1種類を使い、待ち時間や予約なしで自分の手元に品を作るときは、`gestaloka play --template` で次の3種類から選べます。材料のIDは `search --kind self` などで確認し、例の短縮IDを置き換えてください。本人のIDと予定SPはCLIが補います。
+
+```sh
+gestaloka play --template craft --material "@12ab34cd" --material-count 2 --text "麻布二枚を縫い合わせる" --label "日よけ" --basis "継ぎ目を折り返した日よけ" --quote
+gestaloka play --template craft-leaves --material "@23bc45de" --text "桶の海水を煮詰めて塩を作る" --label "塩" --basis "海水から取った粗塩" --leaves "空の桶" --quote
+gestaloka play --template craft-fumble --material "@34cd56ef" --text "糸を張って網を編む" --label "網" --basis "細かい目の網" --fumble "指先がしびれる" --minutes 5 --release "手を休める" --quote
+```
+
+`--material-count` は使う材料の総数、`--count` は作る個数です。`--leaves` は成功時に材料から残る品の呼称です。`--fumble` はファンブル時に本人に生じる状態の案で、継続時間の分数と解除条件は省略できます。例はすべて予定SPの確認だけです。送るときは `--quote` を外し、確認した上限を指定するなら `--expected-sp 1` を付けます。
+
+`craft-fumble` にも `--leaves` を付けられます。ファンブルは製作が失敗し、さらに本人に不利な状態が残る危険があるときだけ判定します。世界のダイスをもう一度振り、合計が最小値なら提案した状態が残ります。
+
+材料が複数ある場合は、次のように `play --file` で申請します。`holder` は本人のIDです。繰り返し使える道具は手順に書き、消費する材料だけを `materials` に入れます。使い切る材料は `leaves` に `null` を指定します。
+
+```json
+{
+  "command": "apply",
+  "expectedSp": 1,
+  "dependencies": [],
+  "action": {
+    "type": "generate",
+    "plans": [
+      {
+        "text": "桶の水で粘土をこね、指で器を形作る",
+        "materials": [
+          { "id": "@23bc45de", "leaves": "空の桶" },
+          { "id": "@45de67fa", "count": 1, "leaves": null }
+        ],
+        "operation": {
+          "type": "create",
+          "holder": "@56ef78ab",
+          "label": "粘土の器",
+          "basis": "手で形を整えた器"
+        },
+        "fumble": {
+          "text": "指がこわばる",
+          "minutes": 5,
+          "release": "手を温める"
+        }
+      }
+    ]
+  }
+}
+```
 
 ### 加工の材料を用意する
 

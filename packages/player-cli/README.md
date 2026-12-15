@@ -15,7 +15,9 @@ gestaloka comment --text '任意のターンコメント'
 gestaloka end-turn
 ```
 
-物品の製作や正式な改名、対抗行動を申請するときは、JSONの `command` に `apply`、`action` に操作の種類と対象を指定します。`gestaloka play --file <ファイル> --quote` で予定SPを確認し、その額を `expectedSp` に指定して送信します。[申請の形式と操作例](skills/gestaloka-player/references/commands.md)
+材料1種類から手元に品を作るときは、`gestaloka play --template` で製作の種類と入力項目を確認できます。通常の製作、加工後に品が残る製作、ファンブル時に本人に状態が残る製作を選べます。
+
+複数の材料を使う製作や正式な改名、対抗行動をファイルで申請するときは、JSONの `command` に `apply`、`action` に操作の種類と対象を指定します。`gestaloka play --file <ファイル> --quote` で予定SPを確認し、その額を `expectedSp` に指定して送信します。[申請の形式と操作例](skills/gestaloka-player/references/commands.md)
 
 品の受け渡しや店での売買の手順は[持ち物・保管・取引](skills/gestaloka-player/references/inventory.md)を参照してください。
 

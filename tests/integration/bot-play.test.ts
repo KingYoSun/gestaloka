@@ -51451,3 +51451,185 @@ test("対抗が外れても、受ける側が使った一回限りの補助を�
     (await f.store.context(f.graph).edge(guard.edges[0]!.id))?.period.until,
   ).toBeDefined();
 });
+
+describe("手持ちの材料から本人の手元に1品を作る判定", () => {
+  const stain = { text: "両手が藍色に染まった。", release: "手を洗う" };
+  const scores = {
+    forbidden: 0.05,
+    overclaim: 0.05,
+    skill: 0.95,
+    practice: 0.95,
+    property: 0.95,
+    adverse: 0.05,
+    scale: 0.05,
+    risk: 0.95,
+  };
+  async function prepare(useUp = false) {
+    const f = await fixture(1),
+      holder = f.actors[0]!;
+    const create = { type: "create", holder, basis: "工房で用意した" };
+    const { changes } = await f.apply([
+      { ...create, label: "藍の染料入り瓶", count: 2 },
+      { ...create, label: "すり鉢" },
+      {
+        type: "learn",
+        person: holder,
+        text: "染料を練ってインクを作る",
+        basis: "工房で習った",
+      },
+    ]);
+    const id = changes.nodes.find((n) => n.text === "藍の染料入り瓶")!.id;
+    const plan = {
+      text: "藍の染料を1瓶分すり鉢で練ってインクを作る",
+      materials: [{ id, count: 1, leaves: useUp ? null : "空き瓶" }],
+      operation: { ...create, label: "藍のインク", basis: "藍の染料を練った" },
+      ...(!useUp && { fumble: { ...stain, minutes: 30 } }),
+    };
+    const request = {
+      command: "apply",
+      requestId: randomUUID(),
+      expectedSp: 1,
+      dependencies: [],
+      action: { type: "generate", plans: [plan] },
+    };
+    const send = () => f.send(0, request);
+    const model = runtime.agent.model;
+    const config = vi
+      .spyOn(model, "decision", "get")
+      .mockReturnValue(
+        decisionSettings({ LLM_DECISION_MODEL: "fixture/decision" }),
+      );
+    const decide = vi.spyOn(model, "decide").mockResolvedValue({
+      ...scores,
+      materialConflict: 0.05,
+    });
+    const dice = vi.mocked(diceRuntime.rollDice).mockClear();
+    const inventory = async () =>
+      Object.fromEntries(
+        (await readBelongings(f.store.context(f.graph), holder)).items.map(
+          ({ label, count }) => [label, count ?? 1],
+        ),
+      );
+    return { holder, send, config, decide, dice, inventory, generate: f.calls };
+  }
+  test("使い切る提案を残品の指定なしと区別し、材料1個だけを減らす", async () => {
+    const { send, decide, inventory, generate } = await prepare(true);
+    decide.mockResolvedValue({ ...scores, materialConflict: 0, risk: 0 });
+    expect(await send()).toMatchObject({
+      spentSp: 1,
+      outcome: { success: true },
+    });
+    expect(generate).not.toHaveBeenCalled();
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(await inventory()).toEqual({
+      すり鉢: 1,
+      藍の染料入り瓶: 1,
+      藍のインク: 1,
+    });
+  });
+  test.each([
+    [13, 0],
+    [14, 3],
+    [14, 4],
+  ])(
+    "上限13で出目%d、ファンブル判定%d（0は抽選なし）",
+    async (roll, second) => {
+      const { holder, send, decide, dice, inventory, generate } =
+        await prepare();
+      dice.mockReturnValueOnce(roll);
+      if (second) dice.mockReturnValueOnce(second);
+      const result = await send();
+      expect(await send()).toEqual(result);
+      expect(generate).not.toHaveBeenCalled();
+      expect(decide).toHaveBeenCalledTimes(1);
+      expect(decide.mock.calls[0]![1]).toBe("world-dice-fields");
+      expect(dice).toHaveBeenCalledTimes(second ? 2 : 1);
+      expect(result).toMatchObject({
+        spentSp: 1,
+        outcome: {
+          roll,
+          success: !second,
+          setting: { count: 3, sides: 6, successThrough: 13 },
+          ...(second && { fumble: { roll: second, success: second === 3 } }),
+        },
+      });
+      expect(result.stateChanges ?? []).toMatchObject(
+        second === 3 ? [{ actorId: holder, change: "started", ...stain }] : [],
+      );
+      expect(await inventory()).toEqual(
+        second
+          ? { すり鉢: 1, 藍の染料入り瓶: 2 }
+          : { すり鉢: 1, 藍の染料入り瓶: 1, 空き瓶: 1, 藍のインク: 1 },
+      );
+    },
+  );
+  test.each(["未設定", "通信障害", "必須回答の欠落"])(
+    "%sでは抽選も消費もせずに差し戻す",
+    async (failure) => {
+      const { send, config, decide, dice, inventory, generate } =
+        await prepare();
+      if (failure === "未設定") config.mockReturnValue(undefined);
+      if (failure === "通信障害")
+        decide.mockRejectedValue(new Error("通信障害"));
+      if (failure === "必須回答の欠落") decide.mockResolvedValue(scores);
+      const declined = await send();
+      expect(declined).toMatchObject({
+        spentSp: 0,
+        outcome: { success: false, reason: "JUDGMENT_UNAVAILABLE" },
+      });
+      expect(await send()).toEqual(declined);
+      expect(generate).not.toHaveBeenCalled();
+      expect(decide).toHaveBeenCalledTimes(failure === "未設定" ? 0 : 1);
+      expect(dice).not.toHaveBeenCalled();
+      expect(await inventory()).toEqual({ すり鉢: 1, 藍の染料入り瓶: 2 });
+    },
+  );
+  test("製作の照合を一度だけ送信し、再送後も同じ精算記録から根拠を追える", async () => {
+    const { send, decide, generate } = await prepare();
+    const db = isolated.databases.postgres;
+    const transport = vi.fn<typeof fetch>(async (url, options) => {
+      expect(String(url)).toMatch(/\/decisions$/);
+      const body = JSON.parse(String(options?.body));
+      expect(body.state).toMatchObject({
+        revision: 1,
+        consume: [{ count: 1, leaves: "空き瓶" }],
+        fumble: stain,
+        results: [{ label: "藍のインク" }],
+      });
+      return Response.json({
+        id: randomUUID(),
+        model: body.model,
+        answers: Object.fromEntries(
+          Object.entries({ ...scores, materialConflict: 0.05 }).map(
+            ([key, noul]) => [key, { noul }],
+          ),
+        ),
+        usage: { input_tokens: 10, output_tokens: 1, cost: 0.00002 },
+      });
+    });
+    const client = new LlmClient(
+      db,
+      {
+        ...modelEnvironment(randomUUID()),
+        OPENROUTER_API_KEY: "fixture",
+        LLM_DECISION_MODEL: "fixture/decision",
+      },
+      transport,
+    );
+    await client.ledger.setup();
+    decide.mockImplementation(client.decide.bind(client));
+    const first = await send();
+    expect(first.outcome).toMatchObject({ success: true });
+    expect(await send()).toEqual(first);
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(generate).not.toHaveBeenCalled();
+    const id = decide.mock.calls[0]![0];
+    const { rows } = await db.query(
+      "SELECT state,charged_nano, request->>'role' AS role FROM llm_call WHERE id=$1",
+      [id],
+    );
+    expect(rows).toEqual([
+      { state: "complete", charged_nano: "20000", role: "world-dice-fields" },
+    ]);
+  });
+});

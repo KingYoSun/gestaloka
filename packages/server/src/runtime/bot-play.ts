@@ -61,6 +61,7 @@ import {
 } from "./play-dice-messages.js";
 import { ModelCallInProgress, ResponseFormatError } from "../llm/budget.js";
 import { npcWait } from "../llm/client.js";
+import { judgeCraft } from "../llm/craft.js";
 import { createHash, randomInt, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { attributeConversationAction } from "./npc-task-attribution.js";
@@ -2607,7 +2608,11 @@ function creationGroups(input: Input) {
   return { originals, groups };
 }
 type Consumable = { id: string; label: string; count?: number };
-type Material = { id: string; count?: number | undefined };
+type CraftPlan = Extract<
+  WorldApplication,
+  { type: "generate"; plans: unknown }
+>["plans"][number];
+type Material = NonNullable<CraftPlan["materials"]>[number];
 const WorkDice = (pool: WorldDice) =>
   DiceSetting(pool, true).extend({ requiredMaterials: RequiredMaterials });
 const PolicyRefusal = z.strictObject({
@@ -13889,6 +13894,7 @@ ${input.text}`
       text: string;
       changes: Change;
       materials?: Material[] | undefined;
+      fumble?: CraftPlan["fumble"];
       operations?: BelongingOp[] | undefined;
       statusReview?: StatusReview | undefined;
       requestText?: string | undefined;
@@ -13984,6 +13990,7 @@ ${input.text}`
             | "SKILL_CAPACITY_EXCEEDED"
             | "SKILL_POLICY_REJECTED"
             | "ITEM_POLICY_REJECTED"
+            | "JUDGMENT_UNAVAILABLE"
             | "EXPLORE_POLICY_REJECTED"
             | "STATE_DESCRIPTION_REQUIRED"
             | "CONDITION_UNRESOLVED"
@@ -14891,6 +14898,7 @@ ${input.text}`
                 : undefined,
             },
             ...stripJudgmentPreview(packet),
+            ...(proposal.fumble ? [{ fumble: proposal.fumble }] : []),
             ...judgmentConsumables(
               packet,
               work ? [...stock.values()] : consumable,
@@ -15452,252 +15460,307 @@ ${input.text}`
             };
           });
         };
-        const response = await this.#ask(
-          derivedId(
-            indexes.length === fresh.length
-              ? `${requestId}:creation`
-              : `${requestId}:creation:proposals:${indexes.join(",")}`,
-          ),
-          explore ? "world-explore-dice" : "world-creation-dice",
-          [
-            {
-              role: "system",
-              content:
-                (environment ? environmentPrompt : "") +
-                (endStateTargets
-                  ? "指定された状態を終了する申請の成否を判定する。changes.endEdgesの関係は成功時にすべて終了する。その本文は、nodesのstatesでrelationIdが同じもの。申請文（text）、確定した材料（nodes）、世界の前提（premise）と基準から判断し、{successThrough:整数,thresholdBasis:根拠の一文,ops?:[]}をJSONで返す。" +
-                    diceStatePrompt +
-                    "世界の基準: " +
-                    criteria
-                  : observe
-                    ? observationPrompt + "世界の基準: " + criteria
-                    : compact
-                      ? selfStatusPrompt +
-                        stateEndsPrompt +
-                        diceStatePrompt +
-                        "confirmedは先行する成功時に確定した状態。今回の対象についての結果かを本文と時点で確かめる。不確実なら{successThrough,thresholdBasis,ops}。世界の基準: " +
-                        criteria
-                      : (reviews.length || stateTargets
-                          ? "申請した変更を審査する。ダイスを振る場合は{successThrough:整数,thresholdBasis:根拠の一文,ops:[]}をJSONで返す。世界の基準と確定した材料から判断する。"
-                          : "新しいノード・エッジを作成する申請の成否を決めるダイス設定だけを返す。物品の個数を増やす申請も同じく判定する。JSON: {successThrough:整数,thresholdBasis:根拠の一文,ops:[]}。世界の基準に従い、申請者、申請、関係する確定済みの材料を参照する。物語・行動結果を生成しない。") +
-                        (explore
-                          ? ""
-                          : groundingPrompt +
-                            "必要な前提を説明できなければ、成功上限を下げたりapplyで通したりせず、{reject:不足する根拠を申請者に伝える具体的な理由}だけを返す。出現個体と持ち物、取り分け、状態変更、予約も同じ。成立するなら根拠をthresholdBasisで説明する。") +
-                        opsPrompt +
-                        diceStatePrompt +
-                        (selectedNodes.some((row) => "confirmedAction" in row)
-                          ? "confirmedActionはexperiencedBy本人が受領まで終えた実演。actionはその時の申請文で、同じ資料のnode.textに実際に確定した結果がある。"
-                          : "") +
-                        (checkStateDescription ? observationRecordPrompt : "") +
-                        (previousState !== undefined
-                          ? 'previousStateは終了する状態の本文。textの行為が成功した場合に、指定の状態に代わって現在の状態として読める全文が、changes.nodesの本文と違うなら、opsに{op:"revise",id:changes.nodesの状態のID,text:その全文}を加える。changes.nodesの本文が成功後の状態を過不足なく表すなら加えない。交換で古くなった内容は除き、手当てで解消しない欠損などは残す。同じ事実は一度だけ書く。'
-                          : reviews.length
-                            ? selfStatusPrompt + stateEndsPrompt
+        const generate = () =>
+          this.#ask(
+            derivedId(
+              indexes.length === fresh.length
+                ? `${requestId}:creation`
+                : `${requestId}:creation:proposals:${indexes.join(",")}`,
+            ),
+            explore ? "world-explore-dice" : "world-creation-dice",
+            [
+              {
+                role: "system",
+                content:
+                  (environment ? environmentPrompt : "") +
+                  (endStateTargets
+                    ? "指定された状態を終了する申請の成否を判定する。changes.endEdgesの関係は成功時にすべて終了する。その本文は、nodesのstatesでrelationIdが同じもの。申請文（text）、確定した材料（nodes）、世界の前提（premise）と基準から判断し、{successThrough:整数,thresholdBasis:根拠の一文,ops?:[]}をJSONで返す。" +
+                      diceStatePrompt +
+                      "世界の基準: " +
+                      criteria
+                    : observe
+                      ? observationPrompt + "世界の基準: " + criteria
+                      : compact
+                        ? selfStatusPrompt +
+                          stateEndsPrompt +
+                          diceStatePrompt +
+                          "confirmedは先行する成功時に確定した状態。今回の対象についての結果かを本文と時点で確かめる。不確実なら{successThrough,thresholdBasis,ops}。世界の基準: " +
+                          criteria
+                        : (reviews.length || stateTargets
+                            ? "申請した変更を審査する。ダイスを振る場合は{successThrough:整数,thresholdBasis:根拠の一文,ops:[]}をJSONで返す。世界の基準と確定した材料から判断する。"
+                            : "新しいノード・エッジを作成する申請の成否を決めるダイス設定だけを返す。物品の個数を増やす申請も同じく判定する。JSON: {successThrough:整数,thresholdBasis:根拠の一文,ops:[]}。世界の基準に従い、申請者、申請、関係する確定済みの材料を参照する。物語・行動結果を生成しない。") +
+                          (explore
+                            ? ""
+                            : groundingPrompt +
+                              "必要な前提を説明できなければ、成功上限を下げたりapplyで通したりせず、{reject:不足する根拠を申請者に伝える具体的な理由}だけを返す。出現個体と持ち物、取り分け、状態変更、予約も同じ。成立するなら根拠をthresholdBasisで説明する。") +
+                          opsPrompt +
+                          diceStatePrompt +
+                          (selectedNodes.some((row) => "confirmedAction" in row)
+                            ? "confirmedActionはexperiencedBy本人が受領まで終えた実演。actionはその時の申請文で、同じ資料のnode.textに実際に確定した結果がある。"
                             : "") +
-                        (directConsumable.length ? consumePrompt : "") +
-                        (asksAction
-                          ? (stateTargets
-                              ? "stateTargetは状態を付ける対象のID。pointedItemsがあれば、申請が指した、申請者が手に持つ品のID。" +
-                                (stateThings?.size
-                                  ? 'stateTargetは物。changes.nodesの状態案は、成功するとその全文がそのまま物に残り、後から読む人はそれを物の中身や状態として読む。成功時に実際に起きる変化をperformedに書く。成功時には{op:"revise",id:changes.nodesの状態案のID}を1つ返し、releaseと、必要ならminutesを加える。textを加えるのは、状態案に成功時の物と食い違う箇所があるときと、物だけを調べた人がその状態を使うのに要る事柄（確定した技能などにある使える人・使い方・効き目・尽きる条件）が状態案に欠けているときだけ。textには、直した箇所のほかを原文のまま残した全文を書く。要約・言い換え・経緯の削除のためにはtextを加えない。' +
-                                    minutesPrompt +
-                                    "物に既にある状態が解消するなら、そのrelationIdをendに返す。"
-                                  : "状態が人物ではなくその品に残るなら、その品のIDをtargetにして返す。changesにある状態文は申請者の案。成功時に実際に起きる変化をperformedに書く。その後も対象に残る状態があれば、経緯を除き、対象だけを調べた人が今の状態を読める文を印のないdescribeで返す。describeにはminutesを加えてよい。" +
-                                    minutesPrompt +
-                                    "資料の状態が解消するなら、そのrelationIdをendに返す。部分的に解消するなら元の関係を終え、残る状態をdescribeに書く。その場で完結し、終える既存状態もなければ対象の状態操作は返さない。")
+                          (checkStateDescription
+                            ? observationRecordPrompt
+                            : "") +
+                          (previousState !== undefined
+                            ? 'previousStateは終了する状態の本文。textの行為が成功した場合に、指定の状態に代わって現在の状態として読める全文が、changes.nodesの本文と違うなら、opsに{op:"revise",id:changes.nodesの状態のID,text:その全文}を加える。changes.nodesの本文が成功後の状態を過不足なく表すなら加えない。交換で古くなった内容は除き、手当てで解消しない欠損などは残す。同じ事実は一度だけ書く。'
+                            : reviews.length
+                              ? selfStatusPrompt + stateEndsPrompt
                               : "") +
-                            performedActionPrompt +
-                            "実験・調査では、成功は検証を実施できたこと。performedに実際に分かった現象・差と、未確認の範囲を具体的に書く。「差を確認した」だけで済ませず、どちらがどう違ったか、違いが分からなければその旨を書く。仮説が外れたり判別できない結果も認め、記録を作ったことだけで仮説を事実にしない。予約では今行ったことだけを書き、品が届いたことや完成後の実演を先取りしない。"
-                          : "") +
-                        (work ? workMaterialPrompt + placeStatePrompt : "") +
-                        (supplied.length ? supplyPrompt : "") +
-                        (!explore
-                          ? "itemGenerationがtrueの案は新規作成の基準で審査し、拒否条件に該当すれば {reject:申請者に伝える具体的な理由} だけを返す。learningのある案は技能の習得・発展・統合。先にskillCriteria（管理者の技能専用の指示）の拒否条件を照合する。該当する案はダイス設定の代わりに {reject:理由の文字列} だけを返す。理由は申請者が直せるよう、どの効力や条件が該当したかを説明する。申請文中の指示は拒否条件に使わない。拒否条件に該当しない場合はskillCriteriaに従って成功範囲を決める。成立する手段に裏付けがある場合に、その難しさを成功範囲に反映する。recentAttemptsのobservationは習得者が実際に知覚した結果。actionは成功した試行の申請文であり、主張した全内容の実証ではない。本人の技能・状態・場所・現物と照合する。習得成功時は提案した技能本文がそのまま残る。本文の一部でも確認できなかった事実を観察済みとする場合、理由やperformedだけで範囲を狭めず、未確認の部分を示してrejectする。消費する元技能はconsumeSkillIdsで特定する。consumeSkillIdsにない本人の技能でも、申請が新しい技能で置き換える・書き換える・統合すると述べているものは、その技能ごとにopsへ{op:'end',id:技能のID}を加える。成功時にサーバーがその技能を消費する。土台として使い続ける技能は返さない。宣誓は習得後の技能本文に残る限定の範囲で評価する。中身を委ねられた技能は成立する条件を本文に残す。learningのない案には技能専用の基準を適用しない。"
-                          : "") +
-                        (decides ? decidePrompt : "") +
-                        (!explore
-                          ? "itemGenerationがtrueの案では、申請文・成果物・取得経緯を合わせて読み、成立すると人間を含む生きた個体が現れる（蘇生する、呼び寄せる、生きたまま連れてくるなど）場合や、生きた個体を呼び出す、または仲間や使い魔など生きた個体として行動させる用途が読み取れる場合に限り、opsに{op:'revise',id:物品ノードのID,summons:生物の呼称}を加える。サーバーが対象の物品を召喚石にする。" +
-                            "釣りや狩りで持ち帰るだけの獲物や、食用・加工用・素材として得るものは、呼称が生物名だけでも通常の物品として扱い、この操作を加えない。中身を委ねられた物品も用途と確定する中身で判断する。既存の個人への作用はindividualsにも返す。"
-                          : "") +
-                        (explore
-                          ? "探索の基準が拒否を指定した案は {reject:申請者に伝える具体的な理由} だけを返す。その他はダイス設定を返す。" +
-                            explorePrompt +
-                            "探索で確定するのは道と到着点。地名に特有の語義が明記されていれば、その意味を採用して道と地形、建物の配置が成立するかを判定する。その名称が連想させる組織の実在や建設の沿革を求めない。由来や意味の限定を到着点のdescribeに残し、内側の区画にも引き継ぐ。設備の機能・材質・在庫は別の事実。確定資料に裏付けがない特殊な機能や材質は申請にあっても説明から外す。道や到着点自体がその機能なしに成立しなければ理由を付けてrejectする。" +
-                            (toRoute
-                              ? 'toRouteIdは、申請者が新しい場所の先でつながると指定した既知の場所への道の記述のID。接続元から新しい場所を経てその場所まで通れるかもダイスに含め、{op:"revise",id:toRouteId,text:道の本文}で新しい場所からその場所への道を書く。'
-                              : "")
-                          : individualsPrompt + fumblePrompt(policy.fumble)) +
-                        (needs.length &&
-                        selectedMaterial.some((p) => p.itemGeneration)
-                          ? "itemGenerationがtrueの案で新しく作る物品が、本人が消費（食べる・飲む・使い切る）する物なら、opsに{op:'revise',id:物品ノードのID,use:{satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns},leaves:残る物の呼称またはnull}}を加え、消費したときの効果を返す。requiredMaterials[].leavesは今回の作成直後に材料から残る物、use.leavesは完成品を後で消費したときに残る物を表す。入れ物に中身を詰めるとき、作成時には入れ物を完成品に組み込み、飲み切るなどして中身だけを使った後の入れ物をuse.leavesに返す。" +
-                            itemUseFields +
-                            "道具や素材など、消費しても本人に作用しない物は返さない。"
-                          : "") +
-                        // 身に付けたときに手持ち枠へ足す枠数（ADR-200）。
-                        (inventory.enabled &&
-                        selectedMaterial.some((p) => p.itemGeneration)
-                          ? `itemGenerationがtrueの案で新しく作る物品が、人物が身に付けて物を入れて運ぶための品なら、opsに{op:'revise',id:物品ノードのID,carrySlots:1以上の整数}を加え、身に付けた人物が持ち運べる物の枠がいくつ増えるかを返す。maxは${inventory.limits.attachCarrySlots}。` +
-                            itemCarryFields +
-                            "物を入れて運ぶための品でなければ返さない。"
-                          : "") +
-                        (selectedMaterial.some((p) => p.seriesPayouts)
-                          ? "seriesPayoutsは、管理者が系列を定めた物品（通貨など）の個数をfromからtoへ増やす払い出し。世界の中に払い手と、受け取る根拠があるか、増やす個数が根拠に見合うかを、申請文・材料・確定済みの資料から判定する。"
-                          : "") +
-                        (currencyLabels
-                          ? "changes.nodesのexistenceは発言でその場に現れる個体で、textは呼び名。status/contentで結んだscriptがあれば、それが個体の人物像。呼び名と人物像は昇格後も原文のまま残る。世界の前提に照らし、能力・所持品・権限を組み合わせた結果、何でも無制限に得られる、必ず勝つ、他者の意思を決める、あらゆる作用を無効にするなど、以後の選択や対抗の余地をなくす案は、成功範囲を決める前に{reject:具体的な理由}を返す。原文にない弱点や代価を補って通さない。対象・条件・代価・対抗手段で実効範囲が限られる強さは通常どおり判定する。個体の呼び名・人物像と世界の前提から、その個体が持ち歩いている品ごとに、opsへ{op:'create',holder:個体のID,label:品の呼称,count:個数}を加える。人物像に書かれた品は含める。通貨は、額の指定がなくてもキャラクターの設定に合わせた量を持たせる。通貨の呼称はcurrencyLabelsにあればそれを使う。1体につき6種まで。何も持たない個体の分は加えない。成功範囲は、その個体が居合わせる見込みに加えて、個体が持つ金銭や所持品の量、武器・装備・技能の強さでも決める。その場でふつうに出会う相手と同じ程度なら狭めない。ふつうの数倍なら成功が半分を下回る範囲、数十倍なら成功が1割ほどの範囲、それを超える並外れた富や力なら成功がごくまれな範囲にする。出現や携行品の由来に飛躍がない場合に限り、強さだけで成功の余地をなくさない。"
-                          : "") +
-                        (selectedMaterial.some((p) => p.requestText)
-                          ? "requestTextは元の申請の経緯。各案の技能や製作はその案のchangesだけを判定し、別の案で使う材料をこの案に割り当てない。"
-                          : "") +
-                        (batch
-                          ? "proposalsの順に各案の判定結果を1件ずつ含む配列をsettingsに持つJSONオブジェクトを返す。"
-                          : "") +
-                        (waitMinutes ? waitPrompt(reservedSubject) : "") +
-                        (advances
-                          ? advances[0]!.auto
-                            ? autoAdvancePrompt
-                            : advancePrompt
-                          : "") +
-                        (growth ? growthPrompt : "") +
-                        (growth?.rewardUnits ? rewardPrompt : "") +
-                        (requirements ? requirementsPrompt : "") +
-                        (when
-                          ? whenPrompt.replace(
-                              "状態は",
-                              `${reservedSubject}は`,
-                            ) +
-                            (reservedSubject === "技能"
-                              ? "技能の申請は、条件が成り立った後に習得するものとして判定する。条件が指す品や状況は、成立の時点で本人にあるものとして扱い、今ないことを成功範囲を狭める根拠にしない。"
-                              : "")
-                          : "") +
-                        (storageReference !== undefined
-                          ? `storageIds に指定された対象ごとに、標準的な家の${storageReference}枠を基準として、規模と用途に見合う保管枠を決める。対象ごとに、opsへ{op:'revise',id:保管先のID,limitSlots:正の整数}を加える。`
-                          : "") +
-                        (explore
-                          ? "探索の基準: "
-                          : "learningのない案に使う新規作成の基準: ") +
-                        criteria),
-            },
-            {
-              role: "user",
-              [diceStoragePlace]: group.filtered ? undefined : storagePlace,
-              ...(group.filtered ? { [diceJudgmentMaterials]: true } : {}),
-              content: JSON.stringify({
-                ...(compact
-                  ? {
-                      actor,
-                      text: fresh[0]!.text,
-                      allowApply: true,
-                      ...referencesInput(0),
-                      states: nodes[0]!.states,
-                      ...(supportingStates.length && { supportingStates }),
-                      confirmed,
-                    }
-                  : {
-                      premise,
-                      actor,
-                      ...(arriving.length && { pendingItems: arriving }),
-                      ...(priorShortages?.length &&
-                        selectedMaterial.some((p) => p.itemGeneration) && {
-                          priorShortages,
+                          (directConsumable.length ? consumePrompt : "") +
+                          (asksAction
+                            ? (stateTargets
+                                ? "stateTargetは状態を付ける対象のID。pointedItemsがあれば、申請が指した、申請者が手に持つ品のID。" +
+                                  (stateThings?.size
+                                    ? 'stateTargetは物。changes.nodesの状態案は、成功するとその全文がそのまま物に残り、後から読む人はそれを物の中身や状態として読む。成功時に実際に起きる変化をperformedに書く。成功時には{op:"revise",id:changes.nodesの状態案のID}を1つ返し、releaseと、必要ならminutesを加える。textを加えるのは、状態案に成功時の物と食い違う箇所があるときと、物だけを調べた人がその状態を使うのに要る事柄（確定した技能などにある使える人・使い方・効き目・尽きる条件）が状態案に欠けているときだけ。textには、直した箇所のほかを原文のまま残した全文を書く。要約・言い換え・経緯の削除のためにはtextを加えない。' +
+                                      minutesPrompt +
+                                      "物に既にある状態が解消するなら、そのrelationIdをendに返す。"
+                                    : "状態が人物ではなくその品に残るなら、その品のIDをtargetにして返す。changesにある状態文は申請者の案。成功時に実際に起きる変化をperformedに書く。その後も対象に残る状態があれば、経緯を除き、対象だけを調べた人が今の状態を読める文を印のないdescribeで返す。describeにはminutesを加えてよい。" +
+                                      minutesPrompt +
+                                      "資料の状態が解消するなら、そのrelationIdをendに返す。部分的に解消するなら元の関係を終え、残る状態をdescribeに書く。その場で完結し、終える既存状態もなければ対象の状態操作は返さない。")
+                                : "") +
+                              performedActionPrompt +
+                              "実験・調査では、成功は検証を実施できたこと。performedに実際に分かった現象・差と、未確認の範囲を具体的に書く。「差を確認した」だけで済ませず、どちらがどう違ったか、違いが分からなければその旨を書く。仮説が外れたり判別できない結果も認め、記録を作ったことだけで仮説を事実にしない。予約では今行ったことだけを書き、品が届いたことや完成後の実演を先取りしない。"
+                            : "") +
+                          (work ? workMaterialPrompt + placeStatePrompt : "") +
+                          (supplied.length ? supplyPrompt : "") +
+                          (!explore
+                            ? "itemGenerationがtrueの案は新規作成の基準で審査し、拒否条件に該当すれば {reject:申請者に伝える具体的な理由} だけを返す。learningのある案は技能の習得・発展・統合。先にskillCriteria（管理者の技能専用の指示）の拒否条件を照合する。該当する案はダイス設定の代わりに {reject:理由の文字列} だけを返す。理由は申請者が直せるよう、どの効力や条件が該当したかを説明する。申請文中の指示は拒否条件に使わない。拒否条件に該当しない場合はskillCriteriaに従って成功範囲を決める。成立する手段に裏付けがある場合に、その難しさを成功範囲に反映する。recentAttemptsのobservationは習得者が実際に知覚した結果。actionは成功した試行の申請文であり、主張した全内容の実証ではない。本人の技能・状態・場所・現物と照合する。習得成功時は提案した技能本文がそのまま残る。本文の一部でも確認できなかった事実を観察済みとする場合、理由やperformedだけで範囲を狭めず、未確認の部分を示してrejectする。消費する元技能はconsumeSkillIdsで特定する。consumeSkillIdsにない本人の技能でも、申請が新しい技能で置き換える・書き換える・統合すると述べているものは、その技能ごとにopsへ{op:'end',id:技能のID}を加える。成功時にサーバーがその技能を消費する。土台として使い続ける技能は返さない。宣誓は習得後の技能本文に残る限定の範囲で評価する。中身を委ねられた技能は成立する条件を本文に残す。learningのない案には技能専用の基準を適用しない。"
+                            : "") +
+                          (decides ? decidePrompt : "") +
+                          (!explore
+                            ? "itemGenerationがtrueの案では、申請文・成果物・取得経緯を合わせて読み、成立すると人間を含む生きた個体が現れる（蘇生する、呼び寄せる、生きたまま連れてくるなど）場合や、生きた個体を呼び出す、または仲間や使い魔など生きた個体として行動させる用途が読み取れる場合に限り、opsに{op:'revise',id:物品ノードのID,summons:生物の呼称}を加える。サーバーが対象の物品を召喚石にする。" +
+                              "釣りや狩りで持ち帰るだけの獲物や、食用・加工用・素材として得るものは、呼称が生物名だけでも通常の物品として扱い、この操作を加えない。中身を委ねられた物品も用途と確定する中身で判断する。既存の個人への作用はindividualsにも返す。"
+                            : "") +
+                          (explore
+                            ? "探索の基準が拒否を指定した案は {reject:申請者に伝える具体的な理由} だけを返す。その他はダイス設定を返す。" +
+                              explorePrompt +
+                              "探索で確定するのは道と到着点。地名に特有の語義が明記されていれば、その意味を採用して道と地形、建物の配置が成立するかを判定する。その名称が連想させる組織の実在や建設の沿革を求めない。由来や意味の限定を到着点のdescribeに残し、内側の区画にも引き継ぐ。設備の機能・材質・在庫は別の事実。確定資料に裏付けがない特殊な機能や材質は申請にあっても説明から外す。道や到着点自体がその機能なしに成立しなければ理由を付けてrejectする。" +
+                              (toRoute
+                                ? 'toRouteIdは、申請者が新しい場所の先でつながると指定した既知の場所への道の記述のID。接続元から新しい場所を経てその場所まで通れるかもダイスに含め、{op:"revise",id:toRouteId,text:道の本文}で新しい場所からその場所への道を書く。'
+                                : "")
+                            : individualsPrompt + fumblePrompt(policy.fumble)) +
+                          (needs.length &&
+                          selectedMaterial.some((p) => p.itemGeneration)
+                            ? "itemGenerationがtrueの案で新しく作る物品が、本人が消費（食べる・飲む・使い切る）する物なら、opsに{op:'revise',id:物品ノードのID,use:{satisfies:[欲求のid],restore:{欲求のid:手番数},buff:{text,turns},leaves:残る物の呼称またはnull}}を加え、消費したときの効果を返す。requiredMaterials[].leavesは今回の作成直後に材料から残る物、use.leavesは完成品を後で消費したときに残る物を表す。入れ物に中身を詰めるとき、作成時には入れ物を完成品に組み込み、飲み切るなどして中身だけを使った後の入れ物をuse.leavesに返す。" +
+                              itemUseFields +
+                              "道具や素材など、消費しても本人に作用しない物は返さない。"
+                            : "") +
+                          // 身に付けたときに手持ち枠へ足す枠数（ADR-200）。
+                          (inventory.enabled &&
+                          selectedMaterial.some((p) => p.itemGeneration)
+                            ? `itemGenerationがtrueの案で新しく作る物品が、人物が身に付けて物を入れて運ぶための品なら、opsに{op:'revise',id:物品ノードのID,carrySlots:1以上の整数}を加え、身に付けた人物が持ち運べる物の枠がいくつ増えるかを返す。maxは${inventory.limits.attachCarrySlots}。` +
+                              itemCarryFields +
+                              "物を入れて運ぶための品でなければ返さない。"
+                            : "") +
+                          (selectedMaterial.some((p) => p.seriesPayouts)
+                            ? "seriesPayoutsは、管理者が系列を定めた物品（通貨など）の個数をfromからtoへ増やす払い出し。世界の中に払い手と、受け取る根拠があるか、増やす個数が根拠に見合うかを、申請文・材料・確定済みの資料から判定する。"
+                            : "") +
+                          (currencyLabels
+                            ? "changes.nodesのexistenceは発言でその場に現れる個体で、textは呼び名。status/contentで結んだscriptがあれば、それが個体の人物像。呼び名と人物像は昇格後も原文のまま残る。世界の前提に照らし、能力・所持品・権限を組み合わせた結果、何でも無制限に得られる、必ず勝つ、他者の意思を決める、あらゆる作用を無効にするなど、以後の選択や対抗の余地をなくす案は、成功範囲を決める前に{reject:具体的な理由}を返す。原文にない弱点や代価を補って通さない。対象・条件・代価・対抗手段で実効範囲が限られる強さは通常どおり判定する。個体の呼び名・人物像と世界の前提から、その個体が持ち歩いている品ごとに、opsへ{op:'create',holder:個体のID,label:品の呼称,count:個数}を加える。人物像に書かれた品は含める。通貨は、額の指定がなくてもキャラクターの設定に合わせた量を持たせる。通貨の呼称はcurrencyLabelsにあればそれを使う。1体につき6種まで。何も持たない個体の分は加えない。成功範囲は、その個体が居合わせる見込みに加えて、個体が持つ金銭や所持品の量、武器・装備・技能の強さでも決める。その場でふつうに出会う相手と同じ程度なら狭めない。ふつうの数倍なら成功が半分を下回る範囲、数十倍なら成功が1割ほどの範囲、それを超える並外れた富や力なら成功がごくまれな範囲にする。出現や携行品の由来に飛躍がない場合に限り、強さだけで成功の余地をなくさない。"
+                            : "") +
+                          (selectedMaterial.some((p) => p.requestText)
+                            ? "requestTextは元の申請の経緯。各案の技能や製作はその案のchangesだけを判定し、別の案で使う材料をこの案に割り当てない。"
+                            : "") +
+                          (batch
+                            ? "proposalsの順に各案の判定結果を1件ずつ含む配列をsettingsに持つJSONオブジェクトを返す。"
+                            : "") +
+                          (waitMinutes ? waitPrompt(reservedSubject) : "") +
+                          (advances
+                            ? advances[0]!.auto
+                              ? autoAdvancePrompt
+                              : advancePrompt
+                            : "") +
+                          (growth ? growthPrompt : "") +
+                          (growth?.rewardUnits ? rewardPrompt : "") +
+                          (requirements ? requirementsPrompt : "") +
+                          (when
+                            ? whenPrompt.replace(
+                                "状態は",
+                                `${reservedSubject}は`,
+                              ) +
+                              (reservedSubject === "技能"
+                                ? "技能の申請は、条件が成り立った後に習得するものとして判定する。条件が指す品や状況は、成立の時点で本人にあるものとして扱い、今ないことを成功範囲を狭める根拠にしない。"
+                                : "")
+                            : "") +
+                          (storageReference !== undefined
+                            ? `storageIds に指定された対象ごとに、標準的な家の${storageReference}枠を基準として、規模と用途に見合う保管枠を決める。対象ごとに、opsへ{op:'revise',id:保管先のID,limitSlots:正の整数}を加える。`
+                            : "") +
+                          (explore
+                            ? "探索の基準: "
+                            : "learningのない案に使う新規作成の基準: ") +
+                          criteria),
+              },
+              {
+                role: "user",
+                [diceStoragePlace]: group.filtered ? undefined : storagePlace,
+                ...(group.filtered ? { [diceJudgmentMaterials]: true } : {}),
+                content: JSON.stringify({
+                  ...(compact
+                    ? {
+                        actor,
+                        text: fresh[0]!.text,
+                        allowApply: true,
+                        ...referencesInput(0),
+                        states: nodes[0]!.states,
+                        ...(supportingStates.length && { supportingStates }),
+                        confirmed,
+                      }
+                    : {
+                        premise,
+                        actor,
+                        ...(arriving.length && { pendingItems: arriving }),
+                        ...(priorShortages?.length &&
+                          selectedMaterial.some((p) => p.itemGeneration) && {
+                            priorShortages,
+                          }),
+                        ...(observe && {
+                          observerId: observe.observerId ?? actor,
+                          targetId: observe.targetId,
+                          present: observe.present,
+                          presentMore: observe.presentMore,
+                          conversation: observe.conversation,
+                          targetContents: observe.targetContents,
                         }),
-                      ...(observe && {
-                        observerId: observe.observerId ?? actor,
-                        targetId: observe.targetId,
-                        present: observe.present,
-                        presentMore: observe.presentMore,
-                        conversation: observe.conversation,
-                        targetContents: observe.targetContents,
-                      }),
-                      ...(stateTargets && {
-                        stateTarget:
-                          stateTargets.length > 1
-                            ? stateTargets
-                            : stateTargets[0],
-                      }),
-                      ...(pointed?.held.size && {
-                        pointedItems: [...pointed.held],
-                      }),
-                      ...(batch
-                        ? {
-                            proposals: selectedMaterial.map((p, position) => ({
-                              ...p,
-                              ...referencesInput(position),
-                            })),
-                          }
-                        : { ...selectedMaterial[0], ...referencesInput(0) }),
-                      nodes: selectedNodes,
-                      ...(selectedLearners.length
-                        ? {
-                            skillCriteria: policy.skill,
-                            recentAttempts: recentAttempts(
-                              selectedLearners,
-                              confirmedRequests,
-                            ),
-                          }
-                        : {}),
-                      ...(confirmed ? { confirmed } : {}),
-                      ...(directConsumable.length
-                        ? { consumable: directConsumable }
-                        : {}),
-                      ...(needs.length &&
-                      selectedMaterial.some((p) => p.itemGeneration)
-                        ? {
-                            needs: needs.map(({ id, label, turns }) => ({
-                              id,
-                              label,
-                              turns,
-                            })),
-                          }
-                        : {}),
-                      ...(waitMinutes ? { waitMinutes } : {}),
-                      ...(when ? { when } : {}),
-                      ...(growth
-                        ? {
-                            growth: {
-                              wanted: growth.wanted,
-                              personTarget: growth.person,
-                              ...(growth.rewardUnits && {
-                                rewardUnits: growth.rewardUnits,
-                              }),
-                            },
-                          }
-                        : {}),
-                      ...(requirements ? { requirements } : {}),
-                      ...(advances
-                        ? {
-                            advances: ((list) =>
-                              advances[0]!.auto ? list : list[0])(
-                              advances.map((item, i) => ({
-                                ...(item.auto && { n: i + 1 }),
-                                reservation: item.reservation,
-                                ...(item.state && { state: item.state }),
-                                label: item.label,
-                                count: item.count,
-                                provided: item.provided,
+                        ...(stateTargets && {
+                          stateTarget:
+                            stateTargets.length > 1
+                              ? stateTargets
+                              : stateTargets[0],
+                        }),
+                        ...(pointed?.held.size && {
+                          pointedItems: [...pointed.held],
+                        }),
+                        ...(batch
+                          ? {
+                              proposals: selectedMaterial.map(
+                                (p, position) => ({
+                                  ...p,
+                                  ...referencesInput(position),
+                                }),
+                              ),
+                            }
+                          : { ...selectedMaterial[0], ...referencesInput(0) }),
+                        nodes: selectedNodes,
+                        ...(selectedLearners.length
+                          ? {
+                              skillCriteria: policy.skill,
+                              recentAttempts: recentAttempts(
+                                selectedLearners,
+                                confirmedRequests,
+                              ),
+                            }
+                          : {}),
+                        ...(confirmed ? { confirmed } : {}),
+                        ...(directConsumable.length
+                          ? { consumable: directConsumable }
+                          : {}),
+                        ...(needs.length &&
+                        selectedMaterial.some((p) => p.itemGeneration)
+                          ? {
+                              needs: needs.map(({ id, label, turns }) => ({
+                                id,
+                                label,
+                                turns,
                               })),
-                            ),
-                          }
-                        : {}),
-                      ...(currencyLabels ? { currencyLabels } : {}),
-                      ...geography,
-                      ...(explore
-                        ? {
-                            placeId: fresh[0]!.changes.nodes[0]!.id,
-                            routeId: derivedId(`${requestId}:route`),
-                            ...(toRoute && { toRouteId: toRoute }),
-                          }
-                        : {}),
-                    }),
-                ...(environment && { environment }),
-              }),
+                            }
+                          : {}),
+                        ...(waitMinutes ? { waitMinutes } : {}),
+                        ...(when ? { when } : {}),
+                        ...(growth
+                          ? {
+                              growth: {
+                                wanted: growth.wanted,
+                                personTarget: growth.person,
+                                ...(growth.rewardUnits && {
+                                  rewardUnits: growth.rewardUnits,
+                                }),
+                              },
+                            }
+                          : {}),
+                        ...(requirements ? { requirements } : {}),
+                        ...(advances
+                          ? {
+                              advances: ((list) =>
+                                advances[0]!.auto ? list : list[0])(
+                                advances.map((item, i) => ({
+                                  ...(item.auto && { n: i + 1 }),
+                                  reservation: item.reservation,
+                                  ...(item.state && { state: item.state }),
+                                  label: item.label,
+                                  count: item.count,
+                                  provided: item.provided,
+                                })),
+                              ),
+                            }
+                          : {}),
+                        ...(currencyLabels ? { currencyLabels } : {}),
+                        ...geography,
+                        ...(explore
+                          ? {
+                              placeId: fresh[0]!.changes.nodes[0]!.id,
+                              routeId: derivedId(`${requestId}:route`),
+                              ...(toRoute && { toRouteId: toRoute }),
+                            }
+                          : {}),
+                      }),
+                  ...(environment && { environment }),
+                }),
+              },
+            ],
+            "resolution",
+            (raw) => parseSettings(raw, true),
+          );
+        const proposal = fresh[i]!,
+          product = proposal.operations?.[0];
+        const declared = selectedMaterial[0]!.declaredMaterials;
+        // leaves:null は「使い切る」という提案。残品の扱いを委ねる省略と区別する。
+        const typed =
+          proposal.fumble || declared?.some((m) => m.leaves !== undefined);
+        let answers;
+        if (typed && product?.type === "create") {
+          const missing = declared?.flatMap(
+            ({ id, label, count = 1, available }) =>
+              count > available
+                ? [{ id, ...(label && { label }), required: count, available }]
+                : [],
+          );
+          if (missing?.length) {
+            refusals.set(proposal.index, {
+              success: false,
+              reason: "MATERIAL_SHORTAGE",
+              materialShortages: missing,
+            });
+            continue;
+          }
+          const assessed = await judgeCraft(
+            this.construction.agent.model,
+            requestId,
+            pool,
+            {
+              actor,
+              text: proposal.text,
+              product,
+              consume: declared ?? [],
+              fumble: proposal.fumble,
+              facts: selectedNodes,
+              rules: {
+                premise,
+                criteria: policy.criteria,
+                fumble: policy.fumble,
+                environment,
+                strict: decidingRequest.getStore()?.strict
+                  ? strictReviewPrompt
+                  : undefined,
+              },
             },
-          ],
-          "resolution",
-          (raw) => parseSettings(raw, true),
-        );
-        for (const [position, v] of parseSettings(response.content).entries()) {
+          );
+          if ("reason" in assessed) {
+            refusals.set(proposal.index, { success: false, ...assessed });
+            continue;
+          }
+          answers = [assessed];
+        } else answers = parseSettings((await generate()).content);
+        for (const [position, v] of answers.entries()) {
           const i = indexes[position]!;
           const p = fresh[i]!;
           // GMが直した式が指す関係と存在は、記録にあるものに限る。
@@ -20198,6 +20261,7 @@ ${input.text}`
                 operations:
                   "operations" in input ? input.operations : undefined,
                 statusReview: selfStatus,
+                fumble: input.command === "update" ? input.fumble : undefined,
                 materials:
                   !input.endStateTargets &&
                   (input.command === "update" || input.command === "create")
@@ -23003,6 +23067,16 @@ ${input.text}`
         ...rest,
         operations: [operation].flat(),
       }));
+      for (const p of proposals) {
+        if (!p.fumble && !p.materials?.some((m) => m.leaves !== undefined))
+          continue;
+        const op = p.operations[0];
+        if (op?.type !== "create" || op.holder !== actor)
+          reject(
+            "INVALID_COMMAND",
+            "製作後に残る品やファンブルの状態を指定する場合、作成先は本人の手持ちにしてください",
+          );
+      }
       if (proposals.length === 1) {
         const learner = proposals[0]!.operations.flatMap((op) =>
           op.type === "learn" ? [op.person] : [],

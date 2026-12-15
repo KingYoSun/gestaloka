@@ -5,6 +5,139 @@ import { join } from "node:path";
 import { expect, test } from "vitest";
 import { playerCli } from "../support/player-cli.js";
 
+test("製作テンプレートは送信時だけ本人を照会し、選んだ変化案と材料を同じ要求で再送する", async () => {
+  const app = Fastify();
+  const cli = await playerCli(app);
+  try {
+    const profile = join(cli.directory, "profile.json");
+    const worldId = randomUUID(),
+      deviceId = randomUUID(),
+      actorId = randomUUID(),
+      id = randomUUID();
+    const run = (...args: string[]) => cli.run(profile, ...args);
+    const { help } = await run("play", "--template");
+    for (const option of [
+      "craft",
+      "craft-leaves",
+      "craft-fumble",
+      "--material",
+      "--leaves",
+      "--fumble",
+    ])
+      expect(help).toContain(option);
+    await writeFile(
+      profile,
+      JSON.stringify({ server: cli.base, worldId, deviceId, secret: "local" }),
+    );
+    let checks = 0;
+    const sent: unknown[] = [];
+    app.get("/api/player-device", async () => {
+      checks++;
+      return {
+        id: deviceId,
+        worldId,
+        actorId,
+        state: "ready",
+        presetId: null,
+        presetVersion: null,
+        joinId: null,
+      };
+    });
+    app.post<{ Body: { command: string } }>(
+      "/api/worlds/:id/session",
+      async ({ body, query }) => {
+        if (body.command === "search") return { material: { id } };
+        sent.push({ body, query });
+        return { state: "accepted" };
+      },
+    );
+    const short = (await run("search", "--kind", "self")).result.material.id;
+    const text = `${short} の水で紙をすく`,
+      label = "手すき紙",
+      basis = "薄い紙";
+    const play = (name: string, ...args: string[]) =>
+      run(
+        "play",
+        "--template",
+        name,
+        "--material",
+        short,
+        "--text",
+        text,
+        "--label",
+        label,
+        "--basis",
+        basis,
+        ...args,
+      );
+    expect(await play("craft", "--quote")).toEqual({ expectedSp: 1 });
+    expect((await play("craft-leaves")).message).toContain("--leaves");
+    expect((await play("craft", "--file", "action.json")).state).toBe("error");
+    expect(checks).toBe(0);
+    expect(sent).toHaveLength(0);
+    const operation = { type: "create", holder: actorId, label, basis };
+    const request = (plan: object) => ({
+      command: "apply",
+      requestId: expect.any(String),
+      expectedSp: 1,
+      dependencies: [],
+      references: { [short]: id },
+      action: {
+        type: "generate",
+        plans: [
+          { text, materials: [{ id, leaves: null }], operation, ...plan },
+        ],
+      },
+    });
+    await play("craft");
+    await play(
+      "craft-leaves",
+      "--leaves",
+      "空の桶",
+      "--material-count",
+      "2",
+      "--count",
+      "3",
+    );
+    const last = await play(
+      "craft-fumble",
+      "--leaves",
+      "空の桶",
+      "--fumble",
+      "手が冷える",
+      "--minutes",
+      "5",
+      "--release",
+      "温める",
+      "--expected-sp",
+      "1",
+    );
+    expect(sent).toEqual([
+      { body: request({}), query: {} },
+      {
+        body: request({
+          materials: [{ id, count: 2, leaves: "空の桶" }],
+          operation: { ...operation, count: 3 },
+        }),
+        query: {},
+      },
+      {
+        body: request({
+          materials: [{ id, leaves: "空の桶" }],
+          fumble: { text: "手が冷える", minutes: 5, release: "温める" },
+        }),
+        query: { expectedSp: "1" },
+      },
+    ]);
+    expect(await run("recover")).toEqual(last);
+    expect(sent[3]).toEqual(sent[2]);
+    expect(checks).toBe(3);
+  } finally {
+    await cli.close();
+    await app.close();
+  }
+});
+
 test("簡潔な終了・検索応答でも確定履歴と本人の依存版を失わない", async () => {
   const app = Fastify();
   const cli = await playerCli(app);

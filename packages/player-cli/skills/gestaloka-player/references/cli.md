@@ -348,13 +348,18 @@ gestaloka finish [--view compact] [--text <コメント> | --file <本文ファ�
 
 ## play
 
-JSONファイルに書いた操作を1件送ります。コマンド行で打つ名前は play で、操作の種類はファイルの command に書きます。世界を変更する申請では、ファイルの command に apply、action に型と対象、expectedSp に予定SPを書きます。direct の locate は人物や品の所在を記録します。品を置く・渡すときは move の from に現在の所持者、to に置き先や受け取る相手のIDを指定します。play --file <JSONファイル> --quote は送信せず、ファイルをもとに最大SPを計算して返します。返った額をファイルの expectedSp に書き、--quote を外して送信してください。正式改名の承認と対人対抗の新規抽選は各1 SP、独立した生成案は新規抽選を行った案ごとに1 SPです。ファイルの書式と例は [世界への申請](commands.md) を参照してください。
+play --template で製作の選択肢を表示します。材料1種類から自分の手持ちに品を作ります。
+craft は通常の製作です。
+craft-leaves は加工後に残る品の名前を --leaves で指定します。
+craft-fumble はファンブル時に本人に残る状態を --fumble で指定します。期限は --minutes、解除条件は --release で指定できます。加工後に残る品があれば --leaves も付けられます。
+--quote で送信せずに予定SPを確認し、送るときは --quote を外します。テンプレートではCLIが本人のIDと予定SPを補います。
+JSONファイルで世界を変更する申請では、ファイルの command に apply、action に型と対象、expectedSp に予定SPを書きます。direct の locate は所在を記録します。品を置く・渡すときは move の from に現在の所持者、to に置き先や受け取る相手のIDを指定します。正式改名の承認と対人対抗の新規抽選は各1 SP、独立した生成案は新規抽選を行った案ごとに1 SPです。複数の材料を使う例は [世界への申請](commands.md) を参照してください。
 
 ```text
-gestaloka play --file <JSONファイル> [--quote] [--stealth] [--depart-alone-on-timeout]
+gestaloka play --file <JSONファイル> [--quote] [--stealth] [--depart-alone-on-timeout] | --template [craft|craft-leaves|craft-fumble] --material <材料ID> [--material-count <消費数>] --text <手順> --label <品名> [--count <完成数>] --basis <品の説明> [--leaves <残る品名>] [--fumble <本人の状態> [--minutes <分数>] [--release <解除条件>]] [--quote | --expected-sp <SP>]
 ```
 
-実行例 `gestaloka play --file action.json --quote`
+実行例 `gestaloka play --template craft-leaves --material "@12ab34cd" --text "桶の海水を煮詰めて塩を作る" --label "塩" --basis "海水から取った粗塩" --leaves "空の桶" --quote`
 
 ## memo
 
