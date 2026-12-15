@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { readBelongings } from "../world/belongings.js";
 import { skillHeading } from "../world/model.js";
 import type { ChatMessage } from "./client.js";
-import { preparePrompt, type PreparedPrompt } from "./prompt.js";
+import type { PreparedPrompt } from "./prompt.js";
 
 type Belongings = Awaited<ReturnType<typeof readBelongings>>;
 const environmentFields =
@@ -43,13 +43,13 @@ function compactDiceInput(input: ChatMessage, cacheSkills: boolean) {
     premise,
     actor,
     nodes: creation,
-    materials: opposition,
+    materials,
     consumable,
     skillCriteria,
     recentAttempts,
     ...action
   } = JSON.parse(input.content) as DiceInput;
-  const nodes = creation ?? opposition;
+  const nodes = creation ?? materials;
   if (!Array.isArray(nodes)) return;
   const factKey = creation ? "nodes" : "materials";
   const observation =
@@ -68,7 +68,7 @@ function compactDiceInput(input: ChatMessage, cacheSkills: boolean) {
     ) ||
     (label !== "" && request.includes(label));
   const shownBasis = (item: Item) =>
-    input[diceJudgmentMaterials] || opposition || mentions(item)
+    input[diceJudgmentMaterials] || materials || mentions(item)
       ? [item.origin?.basis, item.basis].filter(Boolean).join("\n") || null
       : null;
   const held = nodes.find(({ node }) => node?.id === actor)?.belongings;
@@ -236,37 +236,6 @@ function cachedRows(header: string, rows: unknown[], ends: number[]) {
     start = end;
     return { type: "text" as const, text, cacheBoundary: true as const };
   });
-}
-
-export function prepareStealthPrompt(messages: ChatMessage[]) {
-  const prompt = preparePrompt(messages, false);
-  const index = prompt.messages.findIndex((m) => m.role === "user");
-  const user = prompt.messages[index];
-  if (typeof user?.content !== "string") return prompt;
-  const { materials, ...action } = JSON.parse(user.content) as {
-    materials?: MaterialFact[];
-    [field: string]: unknown;
-  };
-  if (!materials?.length) return prompt;
-  const sorted = materials.sort((a, b) =>
-    (a.node?.id ?? "").localeCompare(b.node?.id ?? ""),
-  );
-  const ends = sorted.length >= 8 ? [4, 8] : [1];
-  const tail = sorted.slice(ends.at(-1)!);
-  prompt.messages[index] = {
-    ...user,
-    content: [
-      ...cachedRows('{"materials":[', sorted, ends),
-      {
-        type: "text",
-        text:
-          (tail.length ? "," + JSON.stringify(tail).slice(1, -1) : "") +
-          "]," +
-          JSON.stringify(action).slice(1),
-      },
-    ],
-  };
-  return prompt;
 }
 
 export function prepareDicePrompt(

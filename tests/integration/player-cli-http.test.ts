@@ -233,6 +233,101 @@ test("製作テンプレートと技能・個数増加の申請で、材料・�
       expectedSp: 2,
     });
     expect(checks).toBe(4);
+    const treat = (...args: string[]) =>
+      run(
+        "play",
+        "--template",
+        "treat",
+        "--text",
+        "傷口を洗って布を当てる",
+        "--target",
+        other,
+        "--state-id",
+        used,
+        "--performed",
+        "傷口に布を当てた",
+        ...args,
+      );
+    await treat(
+      "--description",
+      "指に布を巻いている",
+      "--minutes",
+      "30",
+      "--release",
+      "布を外す",
+      "--restrict",
+      "move",
+    );
+    expect(sent[7]).toMatchObject({
+      body: {
+        expectedSp: 1,
+        action: {
+          type: "state",
+          targetId: other,
+          performed: "傷口に布を当てた",
+          effects: [
+            {
+              targetId: other,
+              endStateIds: [used],
+              states: [
+                {
+                  text: "指に布を巻いている",
+                  minutes: 30,
+                  release: "布を外す",
+                  commandRestrictions: ["move"],
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    await treat();
+    expect(sent[8]).toMatchObject({
+      body: { action: { effects: [{ states: [], endStateIds: [used] }] } },
+    });
+    await run(
+      "play",
+      "--template",
+      "end",
+      "--text",
+      "包帯を外す",
+      "--state-id",
+      short,
+    );
+    expect(sent[9]).toMatchObject({
+      body: {
+        action: {
+          type: "state",
+          operation: "end",
+          targetId: actorId,
+          endStateIds: [id],
+        },
+      },
+    });
+    await run(
+      "play",
+      "--template",
+      "oppose",
+      "--target",
+      other,
+      "--text",
+      "通路をふさぐ",
+      "--description",
+      "足を止める",
+      "--failed",
+      "横を通られた",
+    );
+    expect(sent[10]).toMatchObject({
+      body: {
+        action: {
+          type: "oppose",
+          targetId: other,
+          failed: "横を通られた",
+          effects: [{ targetId: other, states: [{ text: "足を止める" }] }],
+        },
+      },
+    });
   } finally {
     await cli.close();
     await app.close();

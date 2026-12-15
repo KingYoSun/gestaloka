@@ -39,7 +39,6 @@ import {
   isDiceRole,
   prepareDiceAdjudication,
   preserveDiceStates,
-  splitInstructions,
   type DiceAssembly,
 } from "./dice-adjudication.js";
 import {
@@ -52,7 +51,6 @@ import {
   diceJudgmentMaterials,
   diceStoragePlace,
   prepareDicePrompt,
-  prepareStealthPrompt,
 } from "./dice-prompt.js";
 import {
   settings,
@@ -801,8 +799,13 @@ export class LlmClient {
         ),
       );
     let diceAssembly: DiceAssembly | undefined;
-    if (isDiceRole(role)) {
+    // 旧版の対抗・隠密は、修復分を含めて台帳からだけ再生する。
+    const replayOnly =
+      role === "world-opposition-dice" || role === "world-stealth-dice";
+    if (isDiceRole(role) || replayOnly) {
       const previous = (await this.ledger.input(id)) as StoredInput | undefined;
+      if (replayOnly && !previous)
+        throw new Error("旧判定の保存記録がありません");
       const hash = createHash("sha256")
         .update(canonical(messages))
         .digest("hex");
@@ -815,12 +818,10 @@ export class LlmClient {
           content: previous.sourceMessages![i]!.content,
         }));
       } else if (!previous && this.environment.LLM_DICE_MODEL) {
-        const stageId = (stage: string, data: unknown) =>
+        const fieldId = (data: unknown) =>
           derivedId(
             id +
-              ":" +
-              stage +
-              ":" +
+              ":fields:" +
               createHash("sha256").update(canonical(data)).digest("hex"),
           );
         const optional = async <T>(work: () => Promise<T>) => {
@@ -841,28 +842,10 @@ export class LlmClient {
           messages,
           this.settingsFor("dice").model,
           hash,
-          async (data) => {
-            const prompt: ChatMessage[] = [
-              { role: "system", content: splitInstructions },
-              { role: "user", content: JSON.stringify(data) },
-            ];
-            const split = await optional(() =>
-              this.#complete(
-                stageId("split", prompt),
-                "world-dice-state-candidates",
-                prompt,
-                "dice",
-                "dice",
-              ),
-            );
-            return split?.finishReason === "stop" && !split.formatError
-              ? split.content
-              : undefined;
-          },
           (state, questions) =>
             optional(() =>
               this.decide(
-                stageId("fields", [state, questions]),
+                fieldId([state, questions]),
                 "world-dice-fields",
                 state,
                 questions,
@@ -966,9 +949,6 @@ export class LlmClient {
                 role: "user",
                 content: JSON.stringify({
                   validationErrors: previous.message,
-                  ...(stateRepair?.expected.length && {
-                    preserveStates: stateRepair.expected,
-                  }),
                   instruction: repair
                     ? "直前の未表示の応答を、元の入力と出力形式に沿って再解釈してください。意味の評価や改善は行わず、指定のJSONだけを返してください。"
                     : "直前の未表示の応答は形式が不正です。元の入力と出力形式に沿ってJSONを返してください。",
@@ -983,6 +963,8 @@ export class LlmClient {
           attempt > formatAttempts
             ? await this.ledger.savedInput(call)
             : undefined;
+        if (replayOnly && previous && !frozen)
+          throw new Error("旧判定の修復記録がありません");
         // A repair written by an older worker retains its exact saved request.
         let response: SavedCompletion;
         for (;;) {
@@ -1225,17 +1207,10 @@ export class LlmClient {
       model = selected.model,
       provider = selected.provider,
       api = selected.api,
-      maxOutput =
-        role === "world-dice-state-candidates"
-          ? Math.min(4096, selected.maxOutput)
-          : selected.maxOutput;
+      maxOutput = selected.maxOutput;
     const effort =
       target === "dice"
-        ? role === "world-dice-state-candidates"
-          ? provider === "openrouter"
-            ? "minimal"
-            : "none"
-          : selected.effort
+        ? selected.effort
         : role === "initial-generation"
           ? selected.initialEffort
           : // 担当NPCの従来経路は、設定済みの推論量で送る。
@@ -1282,18 +1257,13 @@ export class LlmClient {
       provider === "openai" &&
       api === "responses" &&
       openAiExplicitCache(model);
-    const dice =
-      role === "world-creation-dice" ||
-      role === "world-explore-dice" ||
-      role === "world-opposition-dice"
-        ? prepareDicePrompt(
-            wire,
-            role !== "world-opposition-dice" && explicitDiceCache,
-            role === "world-creation-dice",
-          )
-        : role === "world-stealth-dice" && explicitDiceCache
-          ? prepareStealthPrompt(wire)
-          : undefined;
+    const dice = isDiceRole(role)
+      ? prepareDicePrompt(
+          wire,
+          explicitDiceCache,
+          role === "world-creation-dice",
+        )
+      : undefined;
     const prompt =
       dice ??
       (!localNpc && provider !== "deepseek"

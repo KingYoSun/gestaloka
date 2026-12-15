@@ -96,7 +96,18 @@ test("担当NPCの6操作では、提示した相手だけが初回の出力文�
       "oppose_person",
       "targetId",
       [next, other],
-      { text: "道をふさぐ", description: "立ち止まる", replacesStateId: null },
+      {
+        text: "道をふさぐ",
+        description: "立ち止まる",
+        replacesStateId: null,
+        effects: null,
+        performed: null,
+        failed: null,
+        anonymous: null,
+        aids: null,
+        materials: null,
+        fumble: null,
+      },
     ],
   ] as const;
   for (const [name, field, ids, args] of examples) {
@@ -131,6 +142,28 @@ test("担当NPCの6操作では、提示した相手だけが初回の出力文�
       ).toBe(false);
     }
   }
+  const effects = [
+    {
+      targetId: other,
+      states: [{ text: "立ち止まっている", minutes: 3, release: "道が開く" }],
+    },
+  ];
+  expect(
+    ops.read({
+      operation: "oppose_person",
+      args: {
+        targetId: other,
+        text: "道をふさぐ",
+        description: "立ち止まる",
+        effects,
+      },
+    }),
+  ).toMatchObject({
+    action: {
+      command: "apply",
+      action: { type: "oppose", targetId: other, effects },
+    },
+  });
   for (const [choice, endOnSuccess] of [
     ["communicate:next", true],
     ["communicate:continue", false],
@@ -251,13 +284,16 @@ test("NPCの操作定義を参照から展開すると全コマンドと引数�
       expect(Object.keys(value)).toEqual(["$ref"]);
       const key = value.$ref.replace(/^#\/\$defs\//, "");
       expect($defs?.[key]).toBeDefined();
+      if (original.$defs?.[key]) return value;
       return expand($defs?.[key]);
     }
     return Object.fromEntries(
       Object.entries(value).map(([key, child]) => [key, expand(child)]),
     );
   };
-  expect(expand(compacted)).toEqual(original);
+  const { $defs: originals, ...source } = original;
+  expect(expand(compacted)).toEqual(source);
+  if (originals) expect($defs).toMatchObject(originals);
   expect(JSON.stringify({ ...compacted, $defs }).length).toBeLessThan(
     JSON.stringify(original).length,
   );

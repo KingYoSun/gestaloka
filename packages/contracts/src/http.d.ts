@@ -4331,6 +4331,23 @@ export interface paths {
                             targetId: string | string[];
                             text: string;
                             description: string;
+                            /** @description 成立する行為だけを表す短い一文。未確認の結果や過去の実績は含めない */
+                            performed?: string;
+                            effects?: {
+                                /** Format: uuid */
+                                targetId: string;
+                                /** @description 対象に残る状態。何も残らないときは空配列 */
+                                states: {
+                                    text: string;
+                                    /** @description 持続時間（分）。自然終了しない場合はnull */
+                                    minutes?: number | null;
+                                    release?: string;
+                                    commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
+                                    while?: components["schemas"]["WorldConditionExpressionInput"];
+                                }[];
+                                /** @description その対象から消える状態の関係ID */
+                                endStateIds?: string[];
+                            }[];
                             /** Format: uuid */
                             stateId?: string;
                             /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
@@ -4407,11 +4424,75 @@ export interface paths {
                             /** @description 対抗の相手。1回の行動で複数の相手に、または同じ相手に続けて働きかけるときは配列に並べる（合計5件まで）。同じIDを並べた数が、その相手へ働きかける回数になる。判定は1回で、並べた数が多いほど厳しくなる */
                             targetId: string | string[];
                             description: string;
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
+                            /** @description 成立する行為だけを表す短い一文。未確認の結果や過去の実績は含めない */
+                            performed?: string;
+                            failed?: string;
+                            anonymous?: string;
+                            effects?: {
+                                /** Format: uuid */
+                                targetId: string;
+                                /** @description 対象に残る状態。何も残らないときは空配列 */
+                                states: {
+                                    text: string;
+                                    /** @description 持続時間（分）。自然終了しない場合はnull */
+                                    minutes?: number | null;
+                                    release?: string;
+                                    commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
+                                    while?: components["schemas"]["WorldConditionExpressionInput"];
+                                }[];
+                                /** @description その対象から消える状態の関係ID */
+                                endStateIds?: string[];
+                                fatal?: boolean;
+                                reduction?: number;
+                                separate?: number;
+                                stays?: boolean;
+                                /** Format: uuid */
+                                placeId?: string;
+                                placeName?: string;
+                            }[];
+                            aids?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                 */
+                                id: string;
+                                /**
+                                 * @description 使用時はused、成功時だけならsuccess
+                                 * @enum {string}
+                                 */
+                                when: "used" | "success";
+                                /** @description 品に残る変化。状態を終えるときは省く */
+                                text?: string;
+                            }[];
+                            /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
+                            materials?: {
+                                /** Format: uuid */
+                                id: string;
+                                count?: number;
+                                /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                leaves?: string | null;
+                            }[];
+                            /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            fumble?: {
+                                text: string;
+                                minutes?: number;
+                                release?: string;
+                            };
                             /** Format: uuid */
                             replacesStateId?: string;
                         } | {
                             /** @enum {string} */
                             type: "remove-place-item";
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
                             text: string;
                             /** Format: uuid */
                             placeId: string;
@@ -4423,6 +4504,65 @@ export interface paths {
                             /** @enum {string} */
                             type: "seize";
                             text: string;
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
+                            /** @description 成立する行為だけを表す短い一文。未確認の結果や過去の実績は含めない */
+                            performed?: string;
+                            failed?: string;
+                            anonymous?: string;
+                            effects?: {
+                                /** Format: uuid */
+                                targetId: string;
+                                /** @description 対象に残る状態。何も残らないときは空配列 */
+                                states: {
+                                    text: string;
+                                    /** @description 持続時間（分）。自然終了しない場合はnull */
+                                    minutes?: number | null;
+                                    release?: string;
+                                    commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
+                                    while?: components["schemas"]["WorldConditionExpressionInput"];
+                                }[];
+                                /** @description その対象から消える状態の関係ID */
+                                endStateIds?: string[];
+                                fatal?: boolean;
+                                reduction?: number;
+                                separate?: number;
+                                stays?: boolean;
+                                /** Format: uuid */
+                                placeId?: string;
+                                placeName?: string;
+                            }[];
+                            aids?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                 */
+                                id: string;
+                                /**
+                                 * @description 使用時はused、成功時だけならsuccess
+                                 * @enum {string}
+                                 */
+                                when: "used" | "success";
+                                /** @description 品に残る変化。状態を終えるときは省く */
+                                text?: string;
+                            }[];
+                            /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
+                            materials?: {
+                                /** Format: uuid */
+                                id: string;
+                                count?: number;
+                                /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                leaves?: string | null;
+                            }[];
+                            /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            fumble?: {
+                                text: string;
+                                minutes?: number;
+                                release?: string;
+                            };
                             operation: {
                                 /** @enum {string} */
                                 type: "move";
@@ -4894,6 +5034,65 @@ export interface paths {
                     } | {
                         text: string;
                         effect?: {
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
+                            /** @description 成立する行為だけを表す短い一文。未確認の結果や過去の実績は含めない */
+                            performed?: string;
+                            failed?: string;
+                            anonymous?: string;
+                            effects?: {
+                                /** Format: uuid */
+                                targetId: string;
+                                /** @description 対象に残る状態。何も残らないときは空配列 */
+                                states: {
+                                    text: string;
+                                    /** @description 持続時間（分）。自然終了しない場合はnull */
+                                    minutes?: number | null;
+                                    release?: string;
+                                    commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
+                                    while?: components["schemas"]["WorldConditionExpressionInput"];
+                                }[];
+                                /** @description その対象から消える状態の関係ID */
+                                endStateIds?: string[];
+                                fatal?: boolean;
+                                reduction?: number;
+                                separate?: number;
+                                stays?: boolean;
+                                /** Format: uuid */
+                                placeId?: string;
+                                placeName?: string;
+                            }[];
+                            aids?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                 */
+                                id: string;
+                                /**
+                                 * @description 使用時はused、成功時だけならsuccess
+                                 * @enum {string}
+                                 */
+                                when: "used" | "success";
+                                /** @description 品に残る変化。状態を終えるときは省く */
+                                text?: string;
+                            }[];
+                            /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
+                            materials?: {
+                                /** Format: uuid */
+                                id: string;
+                                count?: number;
+                                /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                leaves?: string | null;
+                            }[];
+                            /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            fumble?: {
+                                text: string;
+                                minutes?: number;
+                                release?: string;
+                            };
                             /** @description その場の存在、または同席している出現個体のID。複数に働きかけるときは配列 */
                             targetId: string | string[];
                             /** @description 後から対象を調べて観察できる状態 */
@@ -5244,6 +5443,7 @@ export interface paths {
                             itemLabel: string;
                             count: number;
                             paymentLabel: string;
+                            /** @description 会話で照合する代価の総数。売買の向きにかかわらず、申請時に指定する */
                             paymentCount?: number;
                             buy: boolean;
                             offerRecordId?: string;
@@ -6003,6 +6203,23 @@ export interface paths {
                             targetId: string | string[];
                             text: string;
                             description: string;
+                            /** @description 成立する行為だけを表す短い一文。未確認の結果や過去の実績は含めない */
+                            performed?: string;
+                            effects?: {
+                                /** Format: uuid */
+                                targetId: string;
+                                /** @description 対象に残る状態。何も残らないときは空配列 */
+                                states: {
+                                    text: string;
+                                    /** @description 持続時間（分）。自然終了しない場合はnull */
+                                    minutes?: number | null;
+                                    release?: string;
+                                    commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
+                                    while?: components["schemas"]["WorldConditionExpressionInput"];
+                                }[];
+                                /** @description その対象から消える状態の関係ID */
+                                endStateIds?: string[];
+                            }[];
                             /** Format: uuid */
                             stateId?: string;
                             /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
@@ -6079,11 +6296,75 @@ export interface paths {
                             /** @description 対抗の相手。1回の行動で複数の相手に、または同じ相手に続けて働きかけるときは配列に並べる（合計5件まで）。同じIDを並べた数が、その相手へ働きかける回数になる。判定は1回で、並べた数が多いほど厳しくなる */
                             targetId: string | string[];
                             description: string;
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
+                            /** @description 成立する行為だけを表す短い一文。未確認の結果や過去の実績は含めない */
+                            performed?: string;
+                            failed?: string;
+                            anonymous?: string;
+                            effects?: {
+                                /** Format: uuid */
+                                targetId: string;
+                                /** @description 対象に残る状態。何も残らないときは空配列 */
+                                states: {
+                                    text: string;
+                                    /** @description 持続時間（分）。自然終了しない場合はnull */
+                                    minutes?: number | null;
+                                    release?: string;
+                                    commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
+                                    while?: components["schemas"]["WorldConditionExpressionInput"];
+                                }[];
+                                /** @description その対象から消える状態の関係ID */
+                                endStateIds?: string[];
+                                fatal?: boolean;
+                                reduction?: number;
+                                separate?: number;
+                                stays?: boolean;
+                                /** Format: uuid */
+                                placeId?: string;
+                                placeName?: string;
+                            }[];
+                            aids?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                 */
+                                id: string;
+                                /**
+                                 * @description 使用時はused、成功時だけならsuccess
+                                 * @enum {string}
+                                 */
+                                when: "used" | "success";
+                                /** @description 品に残る変化。状態を終えるときは省く */
+                                text?: string;
+                            }[];
+                            /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
+                            materials?: {
+                                /** Format: uuid */
+                                id: string;
+                                count?: number;
+                                /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                leaves?: string | null;
+                            }[];
+                            /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            fumble?: {
+                                text: string;
+                                minutes?: number;
+                                release?: string;
+                            };
                             /** Format: uuid */
                             replacesStateId?: string;
                         } | {
                             /** @enum {string} */
                             type: "remove-place-item";
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
                             text: string;
                             /** Format: uuid */
                             placeId: string;
@@ -6095,6 +6376,65 @@ export interface paths {
                             /** @enum {string} */
                             type: "seize";
                             text: string;
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
+                            /** @description 成立する行為だけを表す短い一文。未確認の結果や過去の実績は含めない */
+                            performed?: string;
+                            failed?: string;
+                            anonymous?: string;
+                            effects?: {
+                                /** Format: uuid */
+                                targetId: string;
+                                /** @description 対象に残る状態。何も残らないときは空配列 */
+                                states: {
+                                    text: string;
+                                    /** @description 持続時間（分）。自然終了しない場合はnull */
+                                    minutes?: number | null;
+                                    release?: string;
+                                    commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
+                                    while?: components["schemas"]["WorldConditionExpressionInput"];
+                                }[];
+                                /** @description その対象から消える状態の関係ID */
+                                endStateIds?: string[];
+                                fatal?: boolean;
+                                reduction?: number;
+                                separate?: number;
+                                stays?: boolean;
+                                /** Format: uuid */
+                                placeId?: string;
+                                placeName?: string;
+                            }[];
+                            aids?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                 */
+                                id: string;
+                                /**
+                                 * @description 使用時はused、成功時だけならsuccess
+                                 * @enum {string}
+                                 */
+                                when: "used" | "success";
+                                /** @description 品に残る変化。状態を終えるときは省く */
+                                text?: string;
+                            }[];
+                            /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
+                            materials?: {
+                                /** Format: uuid */
+                                id: string;
+                                count?: number;
+                                /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                leaves?: string | null;
+                            }[];
+                            /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            fumble?: {
+                                text: string;
+                                minutes?: number;
+                                release?: string;
+                            };
                             operation: {
                                 /** @enum {string} */
                                 type: "move";
@@ -6566,6 +6906,65 @@ export interface paths {
                     } | {
                         text: string;
                         effect?: {
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
+                            /** @description 成立する行為だけを表す短い一文。未確認の結果や過去の実績は含めない */
+                            performed?: string;
+                            failed?: string;
+                            anonymous?: string;
+                            effects?: {
+                                /** Format: uuid */
+                                targetId: string;
+                                /** @description 対象に残る状態。何も残らないときは空配列 */
+                                states: {
+                                    text: string;
+                                    /** @description 持続時間（分）。自然終了しない場合はnull */
+                                    minutes?: number | null;
+                                    release?: string;
+                                    commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
+                                    while?: components["schemas"]["WorldConditionExpressionInput"];
+                                }[];
+                                /** @description その対象から消える状態の関係ID */
+                                endStateIds?: string[];
+                                fatal?: boolean;
+                                reduction?: number;
+                                separate?: number;
+                                stays?: boolean;
+                                /** Format: uuid */
+                                placeId?: string;
+                                placeName?: string;
+                            }[];
+                            aids?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                 */
+                                id: string;
+                                /**
+                                 * @description 使用時はused、成功時だけならsuccess
+                                 * @enum {string}
+                                 */
+                                when: "used" | "success";
+                                /** @description 品に残る変化。状態を終えるときは省く */
+                                text?: string;
+                            }[];
+                            /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
+                            materials?: {
+                                /** Format: uuid */
+                                id: string;
+                                count?: number;
+                                /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                leaves?: string | null;
+                            }[];
+                            /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            fumble?: {
+                                text: string;
+                                minutes?: number;
+                                release?: string;
+                            };
                             /** @description その場の存在、または同席している出現個体のID。複数に働きかけるときは配列 */
                             targetId: string | string[];
                             /** @description 後から対象を調べて観察できる状態 */
@@ -6916,6 +7315,7 @@ export interface paths {
                             itemLabel: string;
                             count: number;
                             paymentLabel: string;
+                            /** @description 会話で照合する代価の総数。売買の向きにかかわらず、申請時に指定する */
                             paymentCount?: number;
                             buy: boolean;
                             offerRecordId?: string;

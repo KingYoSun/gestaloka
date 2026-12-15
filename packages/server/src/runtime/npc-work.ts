@@ -1,6 +1,7 @@
 import {
   applicationSp,
   ConversationOffer,
+  NpcAction,
   PlaySearch,
   planOperations,
   type NpcTaskChoice,
@@ -93,11 +94,14 @@ function commandSubschemas(
 
 // 同じ定義を一つにまとめる。NPCが返した操作の検証には元のZod定義を使う。
 export function compactCommandSchema(schema: JsonSchema): JsonSchema {
-  if (schema.$defs) return schema;
+  // 継続条件など、元からある再帰参照は展開せず、追加する定義と名前を分ける。
   const definitions: Record<string, JsonSchema> = {};
   let root = schema;
+  let ordinal = 0;
   for (;;) {
-    const key = (Object.keys(definitions).length + 1).toString(36);
+    let key: string;
+    do key = (++ordinal).toString(36);
+    while (schema.$defs?.[key] !== undefined);
     const reference = { $ref: `#/$defs/${key}` };
     const referenceSize = JSON.stringify(reference).length;
     const candidates = new Map<string, { schema: JsonSchema; count: number }>();
@@ -128,7 +132,7 @@ export function compactCommandSchema(schema: JsonSchema): JsonSchema {
     }
     if (!best)
       return Object.keys(definitions).length
-        ? { ...root, $defs: definitions }
+        ? { ...root, $defs: { ...schema.$defs, ...definitions } }
         : root;
 
     const text = best.text;
@@ -944,23 +948,19 @@ ${orderStatus(row)}`,
     if (peers.length)
       add(
         "oppose_person",
-        "同席者が抵抗し得る行為を試み、結果を判定にかける。成立した場合に相手に起こる状態を指定する。判定が確定すると手番が終わり、次は相手の手番になる。",
-        z.object({
-          targetId: z.enum(peers),
-          text: message.describe(
-            "自分が試みる行為。相手の反応や判定は決めない。",
-          ),
-          description: message.describe("成功した場合に相手に生じる状態。"),
-          replacesStateId: z.uuid().optional(),
-        }),
-        ({ targetId, text, description, replacesStateId }) => {
-          const action = {
-            type: "oppose" as const,
-            targetId,
-            text,
-            description,
-            replacesStateId,
-          };
+        "同席者が抵抗し得る行為を試み、結果を判定にかける。descriptionには相手に起こる状態を指定する。期限、解除条件、制限や移動を伴うときは、同じ相手のeffectsに添える。判定が確定すると手番が終わり、次は相手の手番になる。",
+        NpcAction.shape.effect
+          .unwrap()
+          .omit({ state: true, revisions: true })
+          .extend({
+            targetId: z.enum(peers),
+            text: message.describe(
+              "自分が試みる行為。相手の反応や判定は決めない。",
+            ),
+            description: message.describe("成功した場合に相手に生じる状態。"),
+          }),
+        (proposal) => {
+          const action = { type: "oppose" as const, ...proposal };
           return {
             endOnSuccess: true,
             action: {

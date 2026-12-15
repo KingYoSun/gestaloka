@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { connectDatabases, ExecutionBudget } from "@gestaloka/server";
+import { derivedId } from "@gestaloka/server/world";
 import {
   BudgetUnavailable,
   LlmClient,
@@ -447,153 +448,109 @@ test("根拠の引用がなければ一度だけ形式修復し、再送では�
   expect(calls).toBe(2);
 });
 
-test("ダイス専用の分解・判断・最終生成を台帳に残し、形式修復と設定切替後の再送でも結合結果を保つ", async () => {
+test("旧対抗の形式修復と旧隠密の保存結果は、生成せず当時の内容で再生する", async () => {
   const target = randomUUID(),
     id = randomUUID(),
-    env = {
-      ...environment(),
-      OPENROUTER_API_KEY: "unused",
-      LLM_DECISION_MODEL: "fixture/decision",
-      LLM_DICE_MODEL: "meta/muse-ember",
-    };
-  const location = { eq: ["$actor.directPlaceId", "$target.directPlaceId"] };
-  const raw = {
-    ops: [
-      {
-        op: "describe",
-        target,
-        text: "帯でつなぎ止められている",
-        while: location,
-      },
-    ],
-    useStateCandidate: "s1",
-  };
-  const replies = [{ ...raw, unexpected: true }, { ops: [] }, raw];
-  const stages: string[] = [];
-  const transport = vi.fn<typeof fetch>(async (url, init) => {
-    const body = JSON.parse(String(init?.body));
-    if (String(url).endsWith("/decisions")) {
-      stages.push("jev");
-      expect(body.state.stateCandidates).toHaveLength(2);
-      const answers = Object.fromEntries(
-        Object.keys(body.questions).map((k) => [
-          k,
-          { noul: ["s1_move", "s1_bound"].includes(k) ? 0.95 : 0.1 },
-        ]),
-      );
-      return Response.json({
-        id: randomUUID(),
-        model: body.model,
-        answers,
-        usage: { input_tokens: 20, output_tokens: 2, cost: 0.0001 },
-      });
-    }
-    expect(body.response_format).toEqual({ type: "json_object" });
-    const effort = body.reasoning?.effort;
-    stages.push(effort ?? "legacy");
-    const split = effort === "minimal";
-    if (split) expect(body.max_tokens).toBe(4096);
-    if (effort) expect(body.model).toBe("meta/muse-ember");
-    const value = split
-      ? {
-          stateCandidates: [
-            {
-              sourceSpan: "帯でつなぎ止められ",
-              stateText: "帯でつなぎ止められている",
-            },
-            { sourceSpan: "膝をついている", stateText: "膝をついている" },
-          ],
-        }
-      : effort === "max"
-        ? replies.shift()
-        : { ops: [] };
-    return Response.json({
-      id: randomUUID(),
-      model: body.model,
-      choices: [
-        { message: { content: JSON.stringify(value) }, finish_reason: "stop" },
-      ],
-      usage: { prompt_tokens: 30, completion_tokens: 20, total_tokens: 50 },
-    });
-  });
-  const model = new LlmClient(databases.postgres, env, transport),
-    legacy = new LlmClient(
-      databases.postgres,
-      { ...env, LLM_DICE_MODEL: "" },
-      transport,
-    );
-  await model.ledger.setup();
+    transport = vi.fn<typeof fetch>();
+  const client = new LlmClient(databases.postgres, environment(), transport);
+  await client.ledger.setup();
+  const hash = (value: unknown) =>
+    createHash("sha256").update(canonical(value)).digest("hex");
   const messages = [
-    {
-      role: "system" as const,
-      content: '状態の条件は {id:"$effect"} と $actor.directPlaceId を使える。',
-    },
-    {
-      role: "user" as const,
-      content: JSON.stringify({
-        action: "帯を留める",
-        changes: {
-          targetId: target,
-          state: "帯でつなぎ止められ、膝をついている",
-        },
-        affected: [target],
-        materials: [],
-      }),
-    },
+    { role: "user" as const, content: JSON.stringify({ affected: [target] }) },
   ];
+  const saved = async (
+    key: string,
+    role: string,
+    reply: object,
+    diceAssembly?: object,
+  ) => {
+    const stored = {
+      role,
+      sourceMessages: messages,
+      request: { messages },
+      diceAssembly,
+    };
+    await client.ledger.reserve(key, hash(stored), 100, stored);
+    await client.ledger.settle(
+      key,
+      1,
+      {
+        id: key,
+        model: "fixture",
+        content: JSON.stringify(reply),
+        finishReason: "stop",
+        usage: {
+          prompt_tokens: 1,
+          completion_tokens: 1,
+          prompt_cache_hit_tokens: 0,
+          prompt_cache_miss_tokens: 1,
+        },
+      },
+      1,
+    );
+  };
+  const role = "world-opposition-dice";
+  const location = { eq: ["$actor.directPlaceId", "$target.directPlaceId"] };
+  const state = {
+    op: "describe",
+    target,
+    text: "帯でつなぎ止められている",
+    while: location,
+  };
+  const raw = { ops: [state], useStateCandidate: "s1" };
+  const plan = {
+    inputHash: hash(messages),
+    model: "fixture",
+    batch: false,
+    fixed: [{}],
+    targetId: target,
+    rules: [{ id: "s1", restrictions: ["move"], whileEffect: true }],
+  };
+  await saved(id, role, { ...raw, unexpected: true }, plan);
+  await saved(derivedId(id + ":format:1"), role, { ops: [] }, plan);
+  await saved(derivedId(id + ":format:2"), role, raw, plan);
   const validate = (body: string) =>
     z.strictObject({ ops: z.array(z.unknown()) }).parse(JSON.parse(body));
-  const result = await model.complete(
-    id,
-    "world-opposition-dice",
-    messages,
-    "resolution",
-    "resolution",
-    0,
-    validate,
-  );
-  expect(stages).toEqual(["minimal", "jev", "max", "max", "max"]);
+  const replay = () =>
+    client.complete(
+      id,
+      role,
+      messages,
+      "resolution",
+      "resolution",
+      0,
+      validate,
+    );
+  const result = await replay();
   expect(result.formatAttempts).toBe(2);
   expect(JSON.parse(result.content)).toEqual({
     ops: [
       {
-        op: "describe",
-        target,
-        text: "帯でつなぎ止められている",
+        ...state,
         while: { all: [{ id: "$effect" }, location] },
         commandRestrictions: ["move"],
       },
     ],
   });
-  const again = await legacy.complete(
-    id,
-    "world-opposition-dice",
-    messages,
-    "resolution",
-    "resolution",
-    0,
-    validate,
-  );
-  expect(again.content).toBe(result.content);
-  expect(transport).toHaveBeenCalledTimes(5);
+  expect(await replay()).toEqual(result);
   await expect(
-    legacy.complete(id, "world-opposition-dice", [
-      messages[0]!,
-      { role: "user", content: "{}" },
-    ]),
+    client.complete(id, role, [{ role: "user", content: "{}" }]),
   ).rejects.toThrow("異なる要求");
-  const oldId = randomUUID();
-  const old = await legacy.complete(oldId, "world-opposition-dice", messages);
-  expect(
-    (await model.complete(oldId, "world-opposition-dice", messages)).content,
-  ).toBe(old.content);
-  expect(stages).toEqual(["minimal", "jev", "max", "max", "max", "legacy"]);
-  for (const role of ["world-update", "world-commit"])
-    await model.complete(randomUUID(), role, messages, "resolution");
-  expect(stages.slice(6)).toEqual(["legacy", "legacy"]);
+  for (const name of [role, "world-stealth-dice"]) {
+    const key = randomUUID();
+    await saved(key, name, { ops: [] });
+    expect(
+      JSON.parse((await client.complete(key, name, messages)).content),
+    ).toEqual({ ops: [] });
+    await expect(client.complete(randomUUID(), name, messages)).rejects.toThrow(
+      "保存記録",
+    );
+  }
+  expect(transport).not.toHaveBeenCalled();
 });
 
-test("判定用のモデルを名前から決まるOpenAIへ送り、生成は指定の推論量、状態の分解は推論なしにする", async () => {
+test("判定用のモデルを名前から決まるOpenAIへ送り、指定の推論量で探索を判定する", async () => {
   const target = randomUUID();
   const sent: { url: string; effort?: string }[] = [];
   const transport = vi.fn<typeof fetch>(async (url, init) => {
@@ -610,15 +567,7 @@ test("判定用のモデルを名前から決まるOpenAIへ送り、生成は�
     if (String(url).endsWith("/input_tokens"))
       return Response.json({ input_tokens: 20 });
     sent.push({ url: String(url), effort: body.reasoning?.effort });
-    const value =
-      body.reasoning?.effort === "none"
-        ? {
-            stateCandidates: [
-              { sourceSpan: "帯で縛られ", stateText: "帯で縛られている" },
-              { sourceSpan: "膝をついている", stateText: "膝をついている" },
-            ],
-          }
-        : { ops: [{ op: "describe", target, text: "帯で縛られている" }] };
+    const value = { ops: [{ op: "describe", target, text: "丘の上の広場" }] };
     return Response.json({
       id: randomUUID(),
       model: body.model,
@@ -647,26 +596,21 @@ test("判定用のモデルを名前から決まるOpenAIへ送り、生成は�
   await client.ledger.setup();
   await client.complete(
     randomUUID(),
-    "world-opposition-dice",
+    "world-explore-dice",
     [
       { role: "system", content: "JSONで返す" },
       {
         role: "user",
         content: JSON.stringify({
-          action: "帯で縛る",
-          changes: { targetId: target, state: "帯で縛られ、膝をついている" },
-          affected: [target],
-          materials: [],
+          text: "丘の上の広場へ進む",
+          placeId: target,
+          nodes: [],
         }),
       },
     ],
     "resolution",
   );
   expect(sent).toEqual([
-    {
-      url: expect.stringMatching(/api\.openai\.com.*\/responses$/),
-      effort: "none",
-    },
     {
       url: expect.stringMatching(/api\.openai\.com.*\/responses$/),
       effort: "medium",
@@ -1465,19 +1409,13 @@ test.each([
     "gpt-6.1-terra",
     "gestaloka-world-explore-dice",
   ],
-  [
-    "world-opposition-dice",
-    "medium",
-    "gpt-6.1-terra",
-    "gestaloka-world-opposition-dice",
-  ],
 ] as const)(
   "Meta直結の%sは推論量%sで呼び、HTTP 429なら%sへ一度切り替える",
   async (role, effort, fallback, cacheKey) => {
     const config = {
       ...environment(),
       LLM_CREATION_DICE_MODEL: "muse-ember-1.1",
-      ...(role === "world-explore-dice" || role === "world-opposition-dice"
+      ...(role === "world-explore-dice"
         ? { LLM_DICE_PRIMARY_MODEL: "muse-ember-1.1" }
         : {}),
       LLM_DICE_MODEL: "gpt-6.1-terra",
@@ -1681,16 +1619,6 @@ test.each([
         "dice",
       );
       expect(requested.at(-1)).toBe("gpt-6.1-terra");
-    }
-    if (role === "world-explore-dice") {
-      unavailable = false;
-      const result = await client.complete(
-        randomUUID(),
-        "world-stealth-dice",
-        [{ role: "user", content: '{"text":"気づかれずに移動する"}' }],
-        "dice",
-      );
-      expect(result.model).toBe("gpt-6.1-terra");
     }
   },
 );

@@ -4,21 +4,9 @@ import type {
   WorldDice,
 } from "@gestaloka/contracts";
 import type { LlmClient } from "./client.js";
-import { canonical } from "./prompt.js";
-import { ModelCallInProgress } from "./budget.js";
-import { RuntimeStopped } from "../runtime/control.js";
-import { derivedId } from "../world/model.js";
-import {
-  decisionRequest,
-  withinDecisionLimit,
-  type DecisionQuestion,
-} from "./decision-request.js";
+import { askFixed, q, threshold } from "./checks.js";
+import { decisionRequest, withinDecisionLimit } from "./decision-request.js";
 
-const q = (
-  instructions: string,
-  yes: string,
-  no: string,
-): DecisionQuestion => ({ instructions, criteria: { true: yes, false: no } });
 const methodSupported = q(
   "method と attempt の二つの文を比較する。method の内容がすべて attempt に今回の製作の手順として明記されているか。語尾の違いや同じ操作の言い換えは一致とする。",
   "method は attempt にある手順の抜粋または同じ操作の言い換え",
@@ -307,16 +295,7 @@ export async function judgeCraft(
     return refuse(
       "材料そのものを消費後の残品に指定できません。中身だけを使うときは、残る容器の呼称を指定してください。",
     );
-  const id = derivedId(
-    requestId + ":" + canonical([model.decision.model, state, questions]),
-  );
-  let answers: Record<string, number> | undefined;
-  try {
-    answers = await model.decide(id, "world-dice-fields", state, questions);
-  } catch (e) {
-    if (e instanceof ModelCallInProgress || e instanceof RuntimeStopped)
-      throw e;
-  }
+  const answers = await askFixed(model, requestId, state, questions);
   const yes = (key: string) => (answers?.[key] ?? 0) >= 0.8;
   if (learning.length && yes("personEffect"))
     return {
@@ -358,26 +337,18 @@ export async function judgeCraft(
       `失敗時に本人に残り得る状態をfumbleに指定してください。play --template ${template} では --fumble を使います。`,
     );
   }
-  const factors: string[] = [];
-  let limit = Math.floor((pool.count * (pool.sides + 1)) / 2);
-  const adjust = (condition: string, points: number) => {
-    limit += points;
-    factors.push(condition + (points > 0 ? "+" : "") + points);
-  };
+  const { adjust, setting } = threshold(pool);
   if (held?.skills.length && yes("skill")) adjust("使える技能", 2);
   else if (state.practice.length && yes("practice"))
     adjust("同じ工程の実演", 2);
   if (yes("property")) adjust("材料の性質", 1);
   if (yes("adverse")) adjust("不利な状態", -1);
   if (yes("scale")) adjust("効果の規模", -2);
+  const base = setting();
   return {
-    ...pool,
+    ...base,
     ...(supply && { apply: true as const }),
-    successThrough: Math.max(
-      pool.count,
-      Math.min(pool.count * pool.sides - 1, limit),
-    ),
-    thresholdBasis: `${material ? material + "を使う" : ""}${purpose}。${factors.join("、") || "基本の難易度"}。`,
+    thresholdBasis: `${material ? material + "を使う" : ""}${purpose}。${base.thresholdBasis}。`,
     ...(yes("risk") &&
       fumble && {
         fumble: {

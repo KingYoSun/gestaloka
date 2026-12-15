@@ -7,7 +7,6 @@ import {
   environmentPrompt,
   measureDiceMaterials,
   prepareDicePrompt,
-  prepareStealthPrompt,
 } from "../../packages/server/src/llm/dice-prompt.js";
 import {
   cacheMessages,
@@ -168,43 +167,7 @@ test("環境の有無で生成判定の共通指示を変えず、今回の環�
   );
 });
 
-test.each([0, 1, 2, 7, 8, 10])(
-  "隠密資料%d件の送信順と境界を決め、環境と再送用の元入力を保つ",
-  (count) => {
-    const materials = Array.from({ length: count }, (_, i) => ({
-      node: { id: String(count - i).padStart(2, "0") },
-    }));
-    const action = {
-      action: { actor: "a" },
-      places: ["p"],
-      checks: [{ key: "action" }],
-      environment: { text: "雨", place: { name: "工房" } },
-    };
-    const source = JSON.stringify({ ...action, materials });
-    const messages = [{ role: "user" as const, content: source }];
-    const blocks = cacheMessages(prepareStealthPrompt(messages))[0]!.content;
-    const ends = blocks.filter((b) => b.cacheBoundary);
-    expect(ends).toHaveLength(count >= 8 ? 2 : Math.min(1, count));
-    for (const [i] of ends.entries()) {
-      expect(
-        JSON.parse(
-          ends
-            .slice(0, i + 1)
-            .map((b) => b.text)
-            .join("") + "]}",
-        ).materials,
-      ).toHaveLength((i + 1) * (count < 8 ? 1 : 4));
-    }
-    expect(JSON.parse(blocks.map((b) => b.text).join(""))).toEqual({
-      ...action,
-      materials: materials.toReversed(),
-    });
-    expect(blocks.at(-1)?.cacheBoundary).toBeUndefined();
-    expect(messages[0]?.content).toBe(source);
-  },
-);
-
-test("対抗の資料を圧縮しても、技能の正式名・根拠と地面の物品を区別できる", () => {
+test("対抗の選別で資料量を測る形でも、技能の正式名・根拠と地面の物品を区別できる", () => {
   const basis = "同じ修練記録に基づいて引き継いだ技能";
   const prompt = prepareDicePrompt(
     [
