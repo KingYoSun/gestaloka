@@ -1008,6 +1008,8 @@ type Plan = {
   items?: ItemOutcome[];
   // 時刻に成立させる状態（ADR-144）。申請時の確定からは外してある。
   reservedState?: Change;
+  // 時刻に届く物品。GMが決めた値を付けてあり、申請時の確定からは外してある。
+  arriving?: Change["nodes"];
   // 多段の予約の対象（ADR-190）。
   growthTarget?: string;
   // 依頼で取り置く報酬。予約と同時に取り置く（ADR-190）。
@@ -1557,20 +1559,12 @@ async function reservationSeed(
       live,
     );
   }
-  // 届く時刻に作る物品にも、GMが決めた召喚の呼称と消費の効果を引き継ぐ。
-  const operations = input.operations?.map((op, i) => {
-    const node = derivedId(`${input.requestId}:${i}:node`);
-    const made = (setting?.ops ?? []).find(
-      (o) => o.op === "revise" && o.id === node,
-    );
-    if (op.type !== "create" || made?.op !== "revise") return op;
-    const { summons, use } = made;
-    return {
-      ...op,
-      ...(summons && { label: stoneLabel(summons), summons }),
-      ...(use && { use }),
-    };
-  });
+  // 届く物品は、成立時のIDとGMが決めた値のまま、届く時刻に作る（#1390）。
+  const operations = plan.arriving?.map((node, i) => ({
+    ...(input.operations![i] as Extract<BelongingOp, { type: "create" }>),
+    label: node.text,
+    node,
+  }));
   return {
     text: input.text,
     waitMinutes: input.waitMinutes ?? 0,
@@ -17458,16 +17452,12 @@ ${input.text}`
       items = new Map<string, ItemOutcome>();
     for (const [index, op] of input.operations.entries()) {
       if (op.type === "create") {
-        const itemId = derivedId(`${input.requestId}:${index}:node`);
-        const node = changes.nodes.find((node) => node.id === itemId);
-        if (node?.kind !== "existence") continue;
-        const relations = changes.edges.filter(
-          (edge) => edge.kind === "has" && edge.target === itemId,
-        );
-        const holding = relations.find((edge) => !edge.role);
-        if (holding)
-          items.set(itemId, {
-            itemId,
+        const id = derivedId(`${input.requestId}:${index}:hold`);
+        const holding = changes.edges.find((edge) => edge.id === id);
+        const node = changes.nodes.find((node) => node.id === holding?.target);
+        if (holding && node?.kind === "existence")
+          items.set(node.id, {
+            itemId: node.id,
             label: node.text,
             ...(node.count ? { count: node.count } : {}),
             holding: { fromId: null, toId: holding.source },
@@ -20391,6 +20381,7 @@ ${input.text}`
     let outcome: unknown = roll && reported;
     const experienceReferences: NonNullable<Plan["experienceReferences"]> = [];
     let reservedState: Change | undefined;
+    let arriving: Change["nodes"] | undefined;
     let escrow: EscrowedReward | undefined;
     if (outcome) {
       const dice = outcome as Partial<CreationRoll> & {
@@ -20444,8 +20435,7 @@ ${input.text}`
           remaining: units * reward.count,
         };
       }
-      // 時間をかける申請の物品は届く時刻に成立させる。ここでは消費だけを確定する。
-      if ((wait || growth) && !waitState) changes = empty();
+      if ((wait || growth) && !waitState) arriving = [...changes.nodes];
       // ダイスを振らずに確定した転記は、申請者の状態文のまま残す。
       const replaced = dice.setting
         ? proposedStates.filter((edge) => !stateThings.has(edge.source))
@@ -20505,6 +20495,14 @@ ${input.text}`
           ...(advancing?.thing && { skip: (op) => !op.mark }),
         },
       );
+      // 時間をかける申請の物品は届く時刻に成立させる。ここでは消費だけを確定する。
+      if (arriving) {
+        const ids = arriving.map((node) => node.id);
+        changes.nodes = changes.nodes.filter((node) => !ids.includes(node.id));
+        changes.edges = changes.edges.filter(
+          (edge) => !ids.includes(edge.target),
+        );
+      }
       const found = changes.nodes.find(
         (node) => node.id === derivedId(`${input.requestId}:place`),
       );
@@ -20879,6 +20877,7 @@ ${input.text}`
       ...(vehicleResult ? { vehicleResult } : {}),
       ...(fatal.length ? { fatal } : {}),
       ...(reservedState && { reservedState }),
+      ...(arriving && { arriving }),
       ...(growth && { growthTarget: growth.target }),
       ...(escrow && { reward: escrow }),
       spUseProhibitionGrants,

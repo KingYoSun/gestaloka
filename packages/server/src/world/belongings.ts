@@ -227,10 +227,12 @@ export async function planBelongings(
   context: WorldContext,
   commitId: string,
   requestedAt: number,
-  // leaves は、消費しても手元に残る品の呼称（ADR-177）。
+  // leaves は、消費しても手元に残る品の呼称（ADR-177）。node は、成立時に決まった届く物品。
+  // use は、node を持たない旧版の予約からだけ届く。
   ops: readonly (BelongingOp & {
     summons?: string;
     use?: ItemUse;
+    node?: WorldNode;
     leaves?: string;
   })[],
   destinations?: Map<string, string>,
@@ -420,7 +422,7 @@ export async function planBelongings(
       }
       case "create":
       case "learn": {
-        const node = derivedId(`${commitId}:${index}:node`);
+        const node = op.node?.id ?? derivedId(`${commitId}:${index}:node`);
         if (op.type === "learn") {
           for (const id of op.consumeSkillIds ?? []) {
             const skill = (await incoming(id)).find(
@@ -454,14 +456,16 @@ export async function planBelongings(
           has(`${index}:skill`, op.person, node, "skill", op.basis);
           break;
         }
-        change.nodes.push({
-          id: node,
-          kind: "existence",
-          text: op.label,
-          ...(op.summons ? { summons: op.summons } : {}),
-          ...(op.use ? { use: op.use } : {}),
-          ...(op.count ? { count: op.count } : {}),
-        });
+        change.nodes.push(
+          op.node ?? {
+            id: node,
+            kind: "existence",
+            text: op.label,
+            ...(op.summons ? { summons: op.summons } : {}),
+            ...(op.use ? { use: op.use } : {}),
+            ...(op.count ? { count: op.count } : {}),
+          },
+        );
         has(`${index}:hold`, op.holder, node, undefined, op.basis);
         break;
       }
