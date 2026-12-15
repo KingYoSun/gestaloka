@@ -767,7 +767,7 @@ test("判定の範囲には双方の技能と、指定範囲の物品・保管�
   expect(skill).toMatchObject({
     judgmentNodeId: active!.id,
     judgmentTruncated: true,
-    text: "水".repeat(399),
+    text: `${"水".repeat(399)}"`,
   });
   expect(skill.basis?.startsWith('"引用", \\記録\n')).toBe(true);
   expect(skill.basis).not.toContain("最後の根拠");
@@ -793,11 +793,11 @@ test("判定の範囲には双方の技能と、指定範囲の物品・保管�
   );
 });
 
-test("旧記録にも抜粋を保存し、本文が変わったら古い処理結果を受け付けない", async () => {
+test("判定候補は旧版の抜粋に左右されず、正本の先頭400文字を使う", async () => {
   const { worldId, ids, apply, read } = await world("作り手");
   const [actor] = ids as [string];
-  const text = "😀".repeat(400),
-    basis = "試".repeat(400),
+  const text = "😀".repeat(400) + "末尾",
+    basis = "試".repeat(400) + "末尾",
     short = '"'.repeat(399);
   await apply(1, [
     { type: "learn", person: actor, text, basis: "教本" },
@@ -806,49 +806,33 @@ test("旧記録にも抜粋を保存し、本文が変わったら古い処理�
   const rows = await read(actor);
   const skill = rows.skills[0]!.id,
     item = rows.items[0]!.id;
-  // 旧記録には抜粋用の属性がなかった。実際の起点と関係を使って埋め直す。
+  const preview = () => {
+    const context = store.context(worldId);
+    return Promise.all([
+      context.nodes([item, skill], true),
+      context.holding(item, false, true),
+    ]);
+  };
+  const [nodes, holding] = await preview();
+  expect(nodes.get(item)).toMatchObject({ text: short });
+  expect(nodes.get(skill)).toMatchObject({
+    text: "😀".repeat(400),
+    judgmentTruncated: true,
+  });
+  expect(holding).toMatchObject({
+    text: "試".repeat(400),
+    judgmentTruncated: true,
+  });
   await databases.graph.executeQuery(
     `MATCH (s:WorldNode {worldId:$worldId,id:$skill}),
       ()-[r:has]->(:WorldNode {worldId:$worldId,id:$item})
      WHERE r.role IS NULL
-     REMOVE s.judgmentLong,s.judgmentSourceHash,s.judgmentAvailableAt,
-       r.judgmentLong,r.judgmentSourceHash,r.judgmentAvailableAt`,
+     SET s.judgmentLong=true,s.judgmentExcerpt='旧技能の抜粋',
+         r.judgmentLong=true,r.judgmentExcerpt='旧取得条件の抜粋'`,
     { worldId, skill, item },
   );
-  const jobs = await store.judgmentExcerptJobs(8, worldId);
-  expect(jobs).toHaveLength(2);
-  const skillJob = jobs.find((job) => job.id === skill)!;
-  const holdingJob = jobs.find((job) => job.kind === "has")!;
-  expect(skillJob.text).toBe(text);
-  expect(holdingJob.text).toBe(basis);
-  expect(await store.judgmentExcerptJobs(8, worldId)).toEqual([]);
-  expect(await store.finishJudgmentExcerpt(holdingJob, "取得条件の抜粋")).toBe(
-    true,
-  );
-  const previews = await store.context(worldId).nodes([item, skill], true);
-  expect(previews.get(item)).toMatchObject({ text: short });
-  expect(previews.get(skill)).toMatchObject({ judgmentExcerptPending: true });
-  expect(await store.context(worldId).holding(item, false, true)).toMatchObject(
-    {
-      text: "取得条件の抜粋",
-    },
-  );
+  expect(await preview()).toEqual([nodes, holding]);
   expect((await store.context(worldId).holding(item))?.text).toBe(basis);
-
-  const revised = text + "改訂";
-  await apply(2, [
-    { type: "update", id: skill, text: revised, basis: "再確認" },
-  ]);
-  expect(await store.finishJudgmentExcerpt(skillJob, "古い抜粋")).toBe(false);
-  const [newJob] = await store.judgmentExcerptJobs(8, worldId);
-  expect(newJob).toMatchObject({ id: skill, text: revised });
-  expect(await store.finishJudgmentExcerpt(newJob!, null)).toBe(true);
-  expect(await store.judgmentExcerptJobs(8, worldId)).toEqual([]);
-  expect(
-    (await store.context(worldId).nodes([skill], true)).get(skill),
-  ).toMatchObject({
-    judgmentExcerptPending: true,
-  });
 });
 
 test("旧版が役割holdで記録した関係を、起動時に役割なしのhasへ書き換える", async () => {

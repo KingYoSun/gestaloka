@@ -5,11 +5,7 @@ import type { AddressInfo } from "node:net";
 import { createRequire } from "node:module";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { z } from "zod";
-import {
-  connectDatabases,
-  ExecutionBudget,
-  ExecutionLimit,
-} from "@gestaloka/server";
+import { connectDatabases, ExecutionBudget } from "@gestaloka/server";
 import {
   BudgetUnavailable,
   LlmClient,
@@ -23,7 +19,6 @@ import {
   canonical,
   stablePrefix,
 } from "../../packages/server/src/llm/prompt.js";
-import { selectJudgmentMaterials } from "../../packages/server/src/runtime/judgment-materials.js";
 import { groundingPrompt } from "../../packages/server/src/llm/dice-instructions.js";
 
 afterEach(() => {
@@ -260,7 +255,14 @@ test("担当NPCの判断は送信時に短縮し、返答の識別子を復元�
   expect(rows[0]?.messages[1]?.content).toBe(prompt);
 });
 
-test("判断APIの未送信・送信後切断・回答形式違反を台帳に記録し、次の選別へ進める", async () => {
+const paymentQuestion = {
+  payment0: {
+    instructions: "品を得るために代金か交換品を渡すか。",
+    criteria: { true: "代価を渡す", false: "代価を渡さない" },
+  },
+};
+
+test("判断APIの未送信・送信後切断・回答形式違反を区別し、次の判断へ進める", async () => {
   const reply = {
     id: "decision-fixture",
     model: "fixture/decision",
@@ -305,17 +307,7 @@ test("判断APIの未送信・送信後切断・回答形式違反を台帳に�
     });
     await client.ledger.setup();
     const decide = (id: string) =>
-      client.decide(
-        id,
-        "world-judgment-materials",
-        {},
-        {
-          relevant: {
-            instructions: "この資料が申請に関係するか。",
-            criteria: { true: "関係する", false: "無関係" },
-          },
-        },
-      );
+      client.decide(id, "world-dice-fields", {}, paymentQuestion);
     const row = async (id: string) =>
       (
         await databases.postgres.query(
@@ -335,7 +327,7 @@ test("判断APIの未送信・送信後切断・回答形式違反を台帳に�
 
     await listen(port);
     mode = "success";
-    expect(await decide(unsent)).toEqual({ relevant: 0.9 });
+    expect(await decide(unsent)).toEqual({ payment0: 0.9 });
 
     mode = "invalid";
     const invalid = randomUUID();
@@ -359,33 +351,8 @@ test("判断APIの未送信・送信後切断・回答形式違反を台帳に�
     expect(send).toHaveBeenCalledTimes(3);
 
     const disconnected = randomUUID();
-    const next = randomUUID();
-    const skill = { id: "fold", text: "紙を折って形を作る" };
-    const packets = await selectJudgmentMaterials({
-      materials: [
-        {
-          node: { id: "actor", kind: "existence", text: "細工師" },
-          belongings: { skills: [skill], items: [], storages: [] },
-        },
-      ],
-      requiredIds: new Set(["actor"]),
-      requests: ["紙札を作る", "紙袋を作る"].map((text) => ({
-        text,
-        subjects: ["actor"],
-        effect: "折り方の記録。".repeat(350),
-      })),
-      directLimit: 0,
-      wholeFiltered: true,
-      decide: (state, questions, batch) => {
-        mode = batch === 0 ? "disconnect" : "success";
-        return client.decide(
-          batch === 0 ? disconnected : next,
-          "world-judgment-materials",
-          state,
-          questions,
-        );
-      },
-    });
+    mode = "disconnect";
+    await expect(decide(disconnected)).rejects.toThrow("判断APIの応答");
     expect(await row(disconnected)).toMatchObject({
       state: "pending",
       delivery: "unknown",
@@ -400,11 +367,13 @@ test("判断APIの未送信・送信後切断・回答形式違反を台帳に�
       },
     });
 
+    mode = "success";
+    const next = randomUUID();
+    expect(await decide(next)).toEqual({ payment0: 0.9 });
     expect(await row(next)).toMatchObject({
       state: "complete",
       charged_nano: "100000",
     });
-    expect(packets[1]).toMatchObject([{ belongings: { skills: [skill] } }]);
     expect(send).toHaveBeenCalledTimes(5);
   } finally {
     vi.unstubAllGlobals();
@@ -735,17 +704,7 @@ test("OpenRouter Decisionsの400応答を呼び出しごとに台帳へ保存す
   const operationIds = [randomUUID(), randomUUID()];
   const ids = cases.map(() => randomUUID());
   const decide = (id: string, batch: number) =>
-    client.decide(
-      id,
-      "world-judgment-materials",
-      { batch },
-      {
-        relevant: {
-          instructions: "この資料が申請に関係するか。",
-          criteria: { true: "関係する", false: "無関係" },
-        },
-      },
-    );
+    client.decide(id, "world-dice-fields", { batch }, paymentQuestion);
   try {
     for (const [group, operationId] of operationIds.entries()) {
       await ExecutionBudget.run(databases.postgres, operationId, async () => {
@@ -755,9 +714,6 @@ test("OpenRouter Decisionsの400応答を呼び出しごとに台帳へ保存す
             "判断APIがHTTP 400を返しました",
           );
         }
-        await expect(decide(randomUUID(), first + 2)).rejects.toBeInstanceOf(
-          ExecutionLimit,
-        );
         await expect(decide(ids[first]!, first)).rejects.toThrow(
           "判断APIがHTTP 400を返しました",
         );
@@ -775,7 +731,7 @@ test("OpenRouter Decisionsの400応答を呼び出しごとに台帳へ保存す
         state: "complete",
         charged_nano: "0",
         request: {
-          role: "world-judgment-materials",
+          role: "world-dice-fields",
           request: { state: { batch } },
         },
       });

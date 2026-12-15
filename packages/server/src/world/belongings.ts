@@ -892,19 +892,8 @@ const judgmentDetail = (
 ) => ({
   ...(node ? { judgmentNodeId: node.id } : {}),
   ...(edge ? { judgmentEdgeId: edge.id } : {}),
-  ...(node?.judgmentExcerptPending ? { judgmentTextPending: true } : {}),
-  ...(edge?.judgmentExcerptPending ? { judgmentBasisPending: true } : {}),
-  ...(node?.judgmentTruncated
-    ? {
-        judgmentTruncated: true as const,
-        judgmentTextLength: node.judgmentTextLength,
-      }
-    : {}),
-  ...(edge?.judgmentTruncated
-    ? {
-        judgmentTruncated: true as const,
-        judgmentBasisLength: edge.judgmentTextLength,
-      }
+  ...(node?.judgmentTruncated || edge?.judgmentTruncated
+    ? { judgmentTruncated: true as const }
     : {}),
 });
 
