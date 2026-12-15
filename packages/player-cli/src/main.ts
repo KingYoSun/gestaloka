@@ -640,52 +640,89 @@ async function submit(
     await save(profilePath, { ...profile, lastRequestId: id });
   return send(profile, saved);
 }
-function craftTemplate(template: string) {
-  const { material, text, label, basis, leaves, fumble, minutes, release } =
-    values;
-  if (!["craft", "craft-leaves", "craft-fumble"].includes(template))
-    throw new Error("gestaloka play --template で製作の種類を確認してください");
-  if (!material || !text || !label || !basis)
+function playTemplate(template: string) {
+  const {
+    material,
+    text,
+    label,
+    skill,
+    basis,
+    leaves,
+    fumble,
+    minutes,
+    release,
+  } = values;
+  const learn = template === "learn",
+    increase = template === "increase-count",
+    craft = ["craft", "craft-leaves", "craft-fumble"].includes(template);
+  if (!craft && !learn && !increase)
+    throw new Error("gestaloka play --template で申請の種類を確認してください");
+  if (learn && (!text || !skill || !basis))
+    throw new Error("習得には --text、--skill、--basis を指定してください");
+  if (!learn && (skill || values["consume-skill"]))
+    throw new Error("--skill と --consume-skill は learn で指定してください");
+  if (increase && (!values.id || !values.count || !text))
+    throw new Error("個数の増加には --id、--count、--text を指定してください");
+  if (craft && (!material || !text || !label || !basis))
     throw new Error(
       "製作には --material、--text、--label、--basis を指定してください",
     );
   if (template === "craft-leaves" && !leaves)
     throw new Error("--leaves に加工後に残る品の名前を指定してください");
+  if (!material && (values["material-count"] || leaves))
+    throw new Error("材料の数や残る品を指定するときは --material が必要です");
   if (template === "craft" && leaves !== undefined)
     throw new Error(
       "--leaves は craft-leaves か craft-fumble で指定してください",
     );
   if (
-    (template === "craft-fumble") !== !!fumble ||
+    (craft && (template === "craft-fumble") !== !!fumble) ||
     (!fumble && (minutes !== undefined || release !== undefined))
   )
     throw new Error(
-      "状態を指定するときは craft-fumble に --fumble を付けてください",
+      "状態は --fumble に指定してください。製作では craft-fumble を使います",
     );
   const amount = (v?: string) => (v === undefined ? undefined : Number(v));
-  const materials = [
-    {
-      id: material,
-      count: amount(values["material-count"]),
-      leaves: leaves ?? null,
-    },
-  ];
+  const aids = (["used", "success"] as const).flatMap((when) =>
+    (values[`aid-${when}`] ?? []).map((entry) => {
+      const [id, ...state] = entry.split("=");
+      return { id, when, text: state.length ? state.join("=") : undefined };
+    }),
+  );
+  const plan = {
+    text,
+    method: values.method,
+    aids: aids.length ? aids : undefined,
+    materials: material
+      ? [
+          {
+            id: material,
+            count: amount(values["material-count"]),
+            leaves: leaves ?? null,
+          },
+        ]
+      : undefined,
+    fumble: fumble
+      ? { text: fumble, minutes: amount(minutes), release }
+      : undefined,
+  };
   const count = amount(values.count);
-  return (holder: string) => {
-    const operation = { type: "create", holder, label, basis, count };
-    const plan = {
-      text,
-      ...(values.method !== undefined && { method: values.method }),
-      materials,
-      operation,
-      ...(fumble && {
-        fumble: { text: fumble, minutes: amount(minutes), release },
-      }),
-    };
+  return (actor: string) => {
+    const operation = learn
+      ? {
+          type: "learn",
+          person: actor,
+          text: skill,
+          basis,
+          consumeSkillIds: values["consume-skill"],
+        }
+      : { type: "create", holder: actor, label, basis, count };
     return {
       command: "apply",
       dependencies: [],
-      action: { type: "generate", plans: [plan] },
+      action: increase
+        ? { type: "increase-count", itemId: values.id, count, ...plan }
+        : { type: "generate", plans: [{ ...plan, operation }] },
     };
   };
 }
@@ -709,11 +746,11 @@ async function run() {
     (command !== "play" || values.file !== undefined)
   )
     throw new Error(
-      "製作テンプレートは play で --file を付けずに使ってください",
+      "申請テンプレートは play で --file を付けずに使ってください",
     );
   if (values.template === "list") return { help: playerHelp("play") };
-  const craft =
-    values.template !== undefined ? craftTemplate(values.template) : undefined;
+  const template =
+    values.template !== undefined ? playTemplate(values.template) : undefined;
   if (values.profile && values.instance)
     throw new Error("--instanceと--profileはどちらか一方を指定してください");
   const instance =
@@ -1431,9 +1468,13 @@ async function run() {
     command === "play"
       ? z.record(z.string(), z.unknown()).parse(
           references.convert(
-            craft
-              ? // 見積もりは送信しない。本人を照会せず、所持者欄の型検査にだけ仮のIDを使う。
-                craft(values.quote ? id : await playerActor(profile, "製作"))
+            template
+              ? // 見積もりでは本人を照会せず、型検査にだけ仮のIDを使う。
+                template(
+                  values.quote || values.template === "increase-count"
+                    ? id
+                    : await playerActor(profile, "申請"),
+                )
               : JSON.parse(
                   await readFile(z.string().parse(values.file), "utf8"),
                 ),
@@ -1454,7 +1495,7 @@ async function run() {
         expectedSp: applicationSp(action),
         ...(action.type === "state" && stateDuration(action)),
       };
-    if (craft) fileInput.expectedSp = applicationSp(action);
+    if (template) fileInput.expectedSp = applicationSp(action);
     if (fileInput.dependencyRequestId !== undefined) {
       const source = z.uuid().parse(fileInput.dependencyRequestId);
       if (

@@ -2,6 +2,9 @@ export type DecisionQuestion = {
   instructions: string;
   criteria: { true: string; false: string };
 };
+export const withinDecisionLimit = (
+  request: ReturnType<typeof decisionRequest>,
+) => Buffer.byteLength(JSON.stringify(request)) <= 30 * 1024;
 export function decisionRequest(
   model: string,
   state: unknown,

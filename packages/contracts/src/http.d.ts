@@ -4086,14 +4086,34 @@ export interface paths {
                             type: "generate";
                             plans: {
                                 text: string;
-                                /** @description 製作の経験に残したい今回の工程。本文で試みる手段だけを短く書く */
+                                /** @description 現在地の説明を変える場合の状態の関係IDと改訂後の全文 */
+                                revisions?: {
+                                    /** Format: uuid */
+                                    id: string;
+                                    text: string;
+                                }[];
+                                /** @description 経験に残したい今回の工程。本文で試みる手段だけを短く書く */
                                 method?: string;
+                                aids?: {
+                                    /**
+                                     * Format: uuid
+                                     * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                     */
+                                    id: string;
+                                    /**
+                                     * @description 使用時はused、成功時だけならsuccess
+                                     * @enum {string}
+                                     */
+                                    when: "used" | "success";
+                                    /** @description 品に残る変化。状態を終えるときは省く */
+                                    text?: string;
+                                }[];
                                 /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
                                 materials?: {
                                     /** Format: uuid */
                                     id: string;
                                     count?: number;
-                                    /** @description 製作に成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                    /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                     leaves?: string | null;
                                 }[];
                                 /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
@@ -4249,12 +4269,42 @@ export interface paths {
                             itemId: string;
                             count: number;
                             text: string;
+                            /** @description 現在地の説明を変える場合の状態の関係IDと改訂後の全文 */
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
+                            /** @description 経験に残したい今回の工程。本文で試みる手段だけを短く書く */
+                            method?: string;
+                            aids?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                 */
+                                id: string;
+                                /**
+                                 * @description 使用時はused、成功時だけならsuccess
+                                 * @enum {string}
+                                 */
+                                when: "used" | "success";
+                                /** @description 品に残る変化。状態を終えるときは省く */
+                                text?: string;
+                            }[];
                             /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
                             materials?: {
                                 /** Format: uuid */
                                 id: string;
                                 count?: number;
+                                /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                leaves?: string | null;
                             }[];
+                            /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            fumble?: {
+                                text: string;
+                                minutes?: number;
+                                release?: string;
+                            };
                         } | {
                             /** @enum {string} */
                             type: "attach";
@@ -5708,14 +5758,34 @@ export interface paths {
                             type: "generate";
                             plans: {
                                 text: string;
-                                /** @description 製作の経験に残したい今回の工程。本文で試みる手段だけを短く書く */
+                                /** @description 現在地の説明を変える場合の状態の関係IDと改訂後の全文 */
+                                revisions?: {
+                                    /** Format: uuid */
+                                    id: string;
+                                    text: string;
+                                }[];
+                                /** @description 経験に残したい今回の工程。本文で試みる手段だけを短く書く */
                                 method?: string;
+                                aids?: {
+                                    /**
+                                     * Format: uuid
+                                     * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                     */
+                                    id: string;
+                                    /**
+                                     * @description 使用時はused、成功時だけならsuccess
+                                     * @enum {string}
+                                     */
+                                    when: "used" | "success";
+                                    /** @description 品に残る変化。状態を終えるときは省く */
+                                    text?: string;
+                                }[];
                                 /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
                                 materials?: {
                                     /** Format: uuid */
                                     id: string;
                                     count?: number;
-                                    /** @description 製作に成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                    /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                     leaves?: string | null;
                                 }[];
                                 /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
@@ -5871,12 +5941,42 @@ export interface paths {
                             itemId: string;
                             count: number;
                             text: string;
+                            /** @description 現在地の説明を変える場合の状態の関係IDと改訂後の全文 */
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
+                            /** @description 経験に残したい今回の工程。本文で試みる手段だけを短く書く */
+                            method?: string;
+                            aids?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                 */
+                                id: string;
+                                /**
+                                 * @description 使用時はused、成功時だけならsuccess
+                                 * @enum {string}
+                                 */
+                                when: "used" | "success";
+                                /** @description 品に残る変化。状態を終えるときは省く */
+                                text?: string;
+                            }[];
                             /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
                             materials?: {
                                 /** Format: uuid */
                                 id: string;
                                 count?: number;
+                                /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                leaves?: string | null;
                             }[];
+                            /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            fumble?: {
+                                text: string;
+                                minutes?: number;
+                                release?: string;
+                            };
                         } | {
                             /** @enum {string} */
                             type: "attach";

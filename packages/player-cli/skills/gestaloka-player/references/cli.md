@@ -348,16 +348,15 @@ gestaloka finish [--view compact] [--text <コメント> | --file <本文ファ�
 
 ## play
 
-play --template で製作の選択肢を表示します。材料1種類から自分の手持ちに品を作ります。
-craft は通常の製作です。
-craft-leaves は加工後に残る品の名前を --leaves で指定します。
-craft-fumble はファンブル時に本人に残る状態を --fumble で指定します。期限は --minutes、解除条件は --release で指定できます。加工後に残る品があれば --leaves も付けられます。
-どの製作でも --method に今回の工程を短く書けます。成功すると、裏付けのある工程が材料と結果とともに経験に残ります。省略すると材料と結果だけが残ります。
---quote で送信せずに予定SPを確認し、送るときは --quote を外します。テンプレートではCLIが本人のIDと予定SPを補います。
-JSONファイルで世界を変更する申請では、ファイルの command に apply、action に型と対象、expectedSp に予定SPを書きます。direct の locate は所在を記録します。品を置く・渡すときは move の from に現在の所持者、to に置き先や受け取る相手のIDを指定します。正式改名の承認と対人対抗の新規抽選は各1 SP、独立した生成案は新規抽選を行った案ごとに1 SPです。複数の材料を使う例は [世界への申請](commands.md) を参照してください。
+play --template で申請の種類を表示します。--text に試みを書くと、CLIが本人のIDと予定SPを補います。--quote で予定SPだけを確認し、送るときは --quote を外します。
+craft は --material の材料で --label の品を作ります。--basis に品の説明、--method に経験に残したい工程を書けます。加工後に品が残るなら craft-leaves に --leaves、ファンブル時に本人に状態が残るなら craft-fumble に --fumble を付けます。両方なら craft-fumble に --leaves も付けます。
+learn は --skill に能力、--basis に根拠を指定します。成功時に置き換える元技能ごとに --consume-skill を付けます。
+increase-count は --id の物品を --count の合計個数まで増やします。
+消える補助は --aid-used（使用時）か --aid-success（成功時）に状態の関係IDを指定します。品に変化が残るなら「品ID=状態文」を指定します。
+JSONファイルの command に apply、action に型と対象、expectedSp に予定SPを書きます。direct の locate は所在を記録します。品を置く・渡すときは move の from に現在の所持者、to に置き先や受け取る相手のIDを指定します。正式改名の承認と対人対抗の新規抽選は各1 SPです。複数の操作を1案にまとめると成否は一緒で、新しく判定する案ごとに1 SPです。[世界への申請](commands.md) を参照してください。
 
 ```text
-gestaloka play --file <JSONファイル> [--quote] [--stealth] [--depart-alone-on-timeout] | --template [craft|craft-leaves|craft-fumble] --material <材料ID> [--material-count <消費数>] --text <手順> [--method <工程>] --label <品名> [--count <完成数>] --basis <品の説明> [--leaves <残る品名>] [--fumble <本人の状態> [--minutes <分数>] [--release <解除条件>]] [--quote | --expected-sp <SP>]
+gestaloka play --file <JSONファイル> [--quote] [--stealth] [--depart-alone-on-timeout] | --template [craft|craft-leaves|craft-fumble|learn|increase-count] --text <試み> [--material <材料ID> [--material-count <消費数>] [--leaves <残る品名>]] [--label <品名>] [--skill <技能本文>] [--consume-skill <元技能ID>] [--basis <説明・根拠>] [--id <物品ID>] [--count <個数>] [--method <工程>] [--aid-used <ID>[=状態文]] [--aid-success <ID>[=状態文]] [--fumble <本人の状態> [--minutes <分数>] [--release <解除条件>]] [--quote | --expected-sp <SP>]
 ```
 
 実行例 `gestaloka play --template craft-leaves --material "@12ab34cd" --text "桶の海水を煮詰めて塩を作る" --method "海水を煮詰める" --label "塩" --basis "海水から取った粗塩" --leaves "空の桶" --quote`

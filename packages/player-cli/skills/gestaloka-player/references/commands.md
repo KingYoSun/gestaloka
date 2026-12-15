@@ -1,6 +1,6 @@
 # 世界への申請
 
-世界を変更する申請は `gestaloka play --file <JSONファイル>` で送ります。材料1種類から手元に品を作るときは、`gestaloka play --template` で製作の種類を選んで値を入力することもできます。
+世界を変更する申請は `gestaloka play --file <JSONファイル>` で送ります。製作・技能習得・個数増加の申請は `gestaloka play --template` で種類を選んで値を入力することもできます。
 
 コマンド行で打つ名前は `play` で、ファイルの `command` には `apply`、`action` には操作の種類と対象を書きます。この文書で「`apply` の `state`」のように書くときは、ファイルの `command` が `apply` の申請を指します。対象には、本人が照会で得たIDを使います。CLIが要求IDを作って保存するので、返答を失ったときは `recover` で照合できます。
 
@@ -78,49 +78,78 @@
 
 品と代価を同時に移す場合は二つの `move` を同じ申請に含めます。時間差の受領が必要な受け渡しでは、`deferredUntil` を `action` に指定します。使える条件は [時間差の受領](sessions.md) を参照してください。ほかに `direct.operations` では `consume` と `revoke` を使えます。`consume` は物品を消費して減らす操作で、失った技能を除くときにも使います。3.0.0 より前の `remove` は廃止しました。`revoke` は保管先の登録を終えます。
 
-### 製作テンプレートを選ぶ
+### 申請テンプレートを選ぶ
 
-材料1種類を使い、待ち時間や予約なしで自分の手元に品を作るときは、`gestaloka play --template` で次の3種類から選べます。材料のIDは `search --kind self` などで確認し、例の短縮IDを置き換えてください。本人のIDと予定SPはCLIが補います。
+本人がその場で行う製作や技能習得、個数増加を申請できます。サーバーはテンプレートと同じ形式の申請に加え、複数案・複数操作の製作や技能習得、個数増加もJevで照合します。Jevが未設定の場合や、必要な変更を照合できない場合は、該当する案を抽選前に差し戻し、SPを消費しません。
+
+例の短縮IDは `search --kind self` などで確認したIDに置き換えてください。テンプレートではCLIが本人のIDと予定SPを補います。例はすべて予定SPの確認だけです。送るときは `--quote` を外し、上限を指定するなら `--expected-sp 1` を付けます。
 
 ```sh
 gestaloka play --template craft --material "@12ab34cd" --material-count 2 --text "麻布二枚の継ぎ目を折り返して縫い、日よけを作る" --method "継ぎ目を折り返して縫う" --label "日よけ" --basis "継ぎ目を折り返した日よけ" --quote
 gestaloka play --template craft-leaves --material "@23bc45de" --text "桶の海水を煮詰めて塩を作る" --label "塩" --basis "海水から取った粗塩" --leaves "空の桶" --quote
 gestaloka play --template craft-fumble --material "@34cd56ef" --text "糸を張って網を編む" --label "網" --basis "細かい目の網" --fumble "指先がしびれる" --minutes 5 --release "手を休める" --quote
+gestaloka play --template learn --text "星を読む技能を羅針盤の光を頼りに発展させる" --skill "星から夜の航路を選べる" --basis "星の位置と針の向きを見比べてきた" --consume-skill "@45de67fa" --aid-used "@56ef78ab=羅針盤の光が消えた" --quote
+gestaloka play --template increase-count --id "@67fa89bc" --count 8 --text "紙すきの祝福を使い、手すき紙を二枚追加して八枚にする" --aid-success "@78ab90cd" --quote
 ```
 
-どのテンプレートでも、`--method` に `--text` で試みる工程を短く書けます。申請ファイルでは `action.plans[0].method` に当たります。未確認の仮説や過去の実績は含めません。製作に成功すると、Jevが裏付けを確認できた工程も本人の経験に残ります。省略したときは材料と結果だけを記録します。
+製作では `--method` に `--text` で試みる工程を短く書けます。申請ファイルでは `action.plans[0].method` に当たります。未確認の仮説や過去の実績は含めません。製作に成功すると、Jevが裏付けを確認できた工程も本人の経験に残ります。省略したときは材料と結果だけを記録します。
 
-`--material-count` は使う材料の総数、`--count` は作る個数です。`--leaves` は成功時に材料から残る品の呼称です。`--fumble` はファンブル時に本人に生じる状態の案で、継続時間の分数と解除条件は省略できます。例はすべて予定SPの確認だけです。送るときは `--quote` を外し、確認した上限を指定するなら `--expected-sp 1` を付けます。
+`--material-count` は使う材料の総数です。`--count` は製作では作る個数、`increase-count` では増加後の合計個数です。`--leaves` は成功時に材料から残る品の呼称です。`--fumble` はファンブル時に本人に生じる状態の案で、継続時間の分数と解除条件は省略できます。
 
 `craft-fumble` にも `--leaves` を付けられます。ファンブルは製作が失敗し、さらに本人に不利な状態が残る危険があるときだけ判定します。世界のダイスをもう一度振り、合計が最小値なら提案した状態が残ります。
 
-材料が複数ある場合は、次のように `play --file` で申請します。`holder` は本人のIDです。繰り返し使える道具は手順に書き、消費する材料だけを `materials` に入れます。使い切る材料は `leaves` に `null` を指定します。
+`learn` の `--skill` に新しく習得する能力、`--basis` にその根拠を書きます。成功時に置き換える元技能の数だけ `--consume-skill` を指定します。
+
+**使い切る補助**は、失敗しても使うなら `--aid-used`、成功時にだけ使うなら `--aid-success` で指定します。消える状態なら関係ID、品に変化が残るなら `品ID=残る状態文` を渡します。複数あるときは繰り返し指定します。ファイルでは案の `aids`（個数増加では `action.aids`）に `id` と `when`（`used` か `success`）、品の場合は `text` も書きます。
+
+### 操作と案をまとめて申請する
+
+材料や操作が複数ある場合は `play --file` で申請します。次の例では器と蓋を一緒に作り、技能の習得は別に判定します。両案とも新しく判定すると2 SPです。`holder` と `person` は本人のIDです。繰り返し使える道具は手順に書き、消費する材料だけを `materials` に入れます。使い切る材料は `leaves` に `null` を指定します。
 
 ```json
 {
   "command": "apply",
-  "expectedSp": 1,
+  "expectedSp": 2,
   "dependencies": [],
   "action": {
     "type": "generate",
     "plans": [
       {
-        "text": "桶の水で粘土をこね、指で器を形作る",
+        "text": "桶の水で粘土をこね、指で器と蓋を形作る",
         "method": "水で粘土をこねて指で形作る",
         "materials": [
           { "id": "@23bc45de", "leaves": "空の桶" },
           { "id": "@45de67fa", "count": 1, "leaves": null }
         ],
-        "operation": {
-          "type": "create",
-          "holder": "@56ef78ab",
-          "label": "粘土の器",
-          "basis": "手で形を整えた器"
-        },
+        "operation": [
+          {
+            "type": "create",
+            "holder": "@56ef78ab",
+            "label": "粘土の器",
+            "basis": "手で形を整えた器"
+          },
+          {
+            "type": "create",
+            "holder": "@56ef78ab",
+            "label": "粘土の蓋",
+            "basis": "器の口に合わせた蓋"
+          }
+        ],
         "fumble": {
           "text": "指がこわばる",
           "minutes": 5,
           "release": "手を温める"
+        }
+      },
+      {
+        "text": "一度きりの集中の印を使い、土の見分け方を発展させる",
+        "aids": [{ "id": "@67fa89bc", "when": "used" }],
+        "operation": {
+          "type": "learn",
+          "person": "@56ef78ab",
+          "text": "手触りで粘土の水分を見分けられる",
+          "basis": "水の量を変えて粘土をこね比べた",
+          "consumeSkillIds": ["@78ab90cd"]
         }
       }
     ]
@@ -140,6 +169,10 @@ gestaloka play --template craft-fumble --material "@34cd56ef" --text "糸を張�
 | 他人の持ち物、他人の保管先や店の在庫（納屋の作物、商品など）                         | 持ち主から受け取る。`direct` の `move` で `from` に持ち主、`to` に本人を指定し、持ち主の受領を待つ。店の品は `exchange` で受領する。                  | 受け取った品のIDと個数を `materials` に   |
 
 他人の物は、持ち主の許しを申請文に書いても材料になりません。案が `MATERIAL_ID_REQUIRED` か `MATERIAL_SHORTAGE` で止まったら、結果の文で材料名と、足りない個数か手元にないことを確かめてください。同じ場所にいる人が手に持っている材料なら、結果の文と `materialShortages[].holder` に持ち主の名前が出ます。その人から受け取ってから申請してください。
+
+現在地の説明にある物を材料に使い切るときは、`play --file` でその案の `action.plans[].revisions` に変更案を書きます。`search --kind subject --target <場所ID>` で説明を読み、`id` にその説明の関係ID（`material.states[].relation.id`）、`text` に変更後の全文を指定します。たとえば「石積みの炉と古い金床がある」場所で金床を使い切るなら、`"revisions": [{"id": "@89bc01de", "text": "石積みの炉がある"}]` と書きます。その案が成功したときだけ説明が変わります。
+
+泉の水を水袋にくむような[取り分け](dice.md#今いる場所に備わるもの)には、空の水袋のIDと個数をその案の `materials` に指定します。取り分けが0 SPで成立するときも、申告した容器は必要です。
 
 ### 取得の申請で増える品と減る品
 
@@ -209,7 +242,7 @@ gestaloka play --template craft-fumble --material "@34cd56ef" --text "糸を張�
 }
 ```
 
-技能の発展に使う元技能は、操作 `learn` の `consumeSkillIds` に指定します。指定を省いても、申請が置き換え・統合の対象として述べた本人の技能は、GMの判断で成功時に消費され、判定結果の `setting.ops` に `{op:"end",id:技能のID}` として出ます。元技能を使うのは発展が成功した場合です。
+本人の技能をその場で発展・統合するときは、置き換える元技能のIDを操作 `learn` の `consumeSkillIds` に指定します。元技能を消費するのは成功時だけです。
 
 `learn` に任意の `name` を書くと、習得に成功したときにその呼び名が技能の名前欄に入ります。能力の本文は `text` に書き、`text` の先頭に「名前：」と書いても名前欄には入りません。省くと名前欄は空のままです。名前欄が空の技能は、`text` の先頭の「名前：」「名前。」か、40字以下の `text` 全体を呼び名として申請文と照合し、申請文にその呼び名があれば判定の資料に入ります。
 

@@ -66,13 +66,12 @@ export const When = text.describe(
   "成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる",
 );
 const material = z.strictObject({ id, count: count.optional() });
+const uniqueIds = (items: { id: string }[]) =>
+  new Set(items.map((item) => item.id)).size === items.length;
 const materialList = <T extends z.ZodType<{ id: string }>>(entry: T) =>
   z
     .array(entry)
-    .refine(
-      (items) => new Set(items.map((item) => item.id)).size === items.length,
-      "同じ材料は必要数をまとめて指定してください",
-    )
+    .refine(uniqueIds, "同じ材料は必要数をまとめて指定してください")
     .optional()
     .describe(
       "成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない",
@@ -296,15 +295,31 @@ const GenerationOperation = z.union(
   ),
 );
 const craft = {
+  revisions: z
+    .array(z.strictObject({ id, text }))
+    .optional()
+    .describe("現在地の説明を変える場合の状態の関係IDと改訂後の全文"),
   method: text
     .optional()
-    .describe("製作の経験に残したい今回の工程。本文で試みる手段だけを短く書く"),
+    .describe("経験に残したい今回の工程。本文で試みる手段だけを短く書く"),
+  aids: z
+    .array(
+      z.strictObject({
+        id: id.describe("使い切る状態の関係ID、または使用後に変化が残る品のID"),
+        when: z
+          .enum(["used", "success"])
+          .describe("使用時はused、成功時だけならsuccess"),
+        text: text.optional().describe("品に残る変化。状態を終えるときは省く"),
+      }),
+    )
+    .refine(uniqueIds, "同じ補助は一度だけ指定してください")
+    .optional(),
   materials: materialList(
     material.extend({
       leaves: ItemUse.shape.leaves
         .nullable()
         .describe(
-          "製作に成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし",
+          "成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし",
         ),
     }),
   ),
@@ -321,8 +336,10 @@ const craft = {
 };
 // leaves:null は使い切りの提案。残品の扱いを委ねる省略と区別する。
 export const hasCraftProposal = (
-  plan: Pick<z.infer<typeof Generation>, "materials" | "fumble">,
-) => !!plan.fumble || !!plan.materials?.some((m) => m.leaves !== undefined);
+  plan: Pick<z.infer<typeof Generation>, keyof typeof craft>,
+) =>
+  !!(plan.method || plan.aids || plan.fumble || plan.revisions) ||
+  !!plan.materials?.some((m) => m.leaves !== undefined);
 const Generation = z.strictObject({
   text,
   ...craft,
@@ -335,10 +352,11 @@ const Generation = z.strictObject({
 // 案の操作を配列で読む。1件の指定と配列の指定を同じに扱う。
 export const planOperations = (plan: z.infer<typeof Generation>) =>
   [plan.operation].flat();
-const oneCreation = (ops?: BelongingOp[]) =>
-  ops?.length === 1 && ops[0]!.type === "create";
+const craftOperations = (ops: BelongingOp[]) =>
+  ops.length <= 5 &&
+  ops.every((op) => op.type === "create" || op.type === "learn");
 const craftOnly =
-  "materialsのleavesまたはfumbleは、予約を伴わずに本人の手元に物品を作る1案1操作の製作にだけ指定できます。methodはその製作に添えてください";
+  "method、aids、revisions、材料のleaves、fumbleは、予約を伴わない本人の製作・技能習得・個数増加にだけ指定できます";
 const PlaceItemReference = z.strictObject({
   relationId: id.describe("現在地の説明を指す状態の関係ID"),
   text: text.describe("描写のどの物を何に使いたいか"),
@@ -393,12 +411,16 @@ export const WorldApplication = z.xor([
     })
     .refine(
       (value) =>
-        value.plans.every((p) => !p.method && !hasCraftProposal(p)) ||
-        (value.plans.length === 1 &&
-          hasCraftProposal(value.plans[0]!) &&
-          !value.growth &&
-          !value.waitMinutes &&
-          oneCreation(planOperations(value.plans[0]!))),
+        value.plans.every(
+          (p) =>
+            !hasCraftProposal(p) ||
+            (!value.growth &&
+              !value.waitMinutes &&
+              !value.when &&
+              !value.requirements &&
+              !value.premises &&
+              craftOperations(planOperations(p))),
+        ),
       craftOnly,
     )
     .refine((value) => {
@@ -451,7 +473,7 @@ export const WorldApplication = z.xor([
     itemId: id,
     count,
     text,
-    materials,
+    ...craft,
   }),
   z
     .strictObject({ type: z.literal("attach"), itemId: id })
@@ -1114,21 +1136,26 @@ export const PlayCommand = z.discriminatedUnion("command", [
       (v) => !!v.operations !== !!v.changes,
       "operationsかchangesの一方を指定してください",
     )
-    .refine(
-      (v) =>
-        (!v.method && !hasCraftProposal(v)) ||
-        (hasCraftProposal(v) &&
-          oneCreation(v.operations) &&
-          !v.waitMinutes &&
-          !v.when &&
-          !v.requirements &&
-          !v.premises &&
-          !v.deferredUntil &&
-          !v.resolvedState &&
-          !v.stealth &&
-          !v.departAloneOnTimeout),
-      craftOnly,
-    ),
+    .refine((v) => {
+      if (!hasCraftProposal(v)) return true;
+      const op = v.operations?.length === 1 ? v.operations[0] : undefined;
+      const increase =
+        op?.type === "update" &&
+        op.count !== undefined &&
+        !op.text &&
+        !op.basis;
+      return (
+        (increase || (v.operations && craftOperations(v.operations))) &&
+        !v.waitMinutes &&
+        !v.when &&
+        !v.requirements &&
+        !v.premises &&
+        !v.deferredUntil &&
+        !v.resolvedState &&
+        !v.stealth &&
+        !v.departAloneOnTimeout
+      );
+    }, craftOnly),
   z
     .object({
       ...request,
@@ -1178,12 +1205,15 @@ export const PlayCommand = z.discriminatedUnion("command", [
           z.union([
             z.object({ text, materials, changes: Change }).strict(),
             z
-              .object({
+              .strictObject({
                 text,
-                materials,
+                ...craft,
                 operations: z.array(BelongingOp).min(1),
               })
-              .strict(),
+              .refine(
+                (p) => !hasCraftProposal(p) || craftOperations(p.operations),
+                craftOnly,
+              ),
           ]),
         )
         .min(1)
@@ -1341,9 +1371,11 @@ export const ApplyCommand = z
   .refine(
     ({ action, advances }) =>
       !advances ||
-      action.type !== "generate" ||
-      !("plans" in action) ||
-      !action.plans.some(hasCraftProposal),
+      (action.type === "increase-count"
+        ? !hasCraftProposal(action)
+        : action.type !== "generate" ||
+          !("plans" in action) ||
+          !action.plans.some(hasCraftProposal)),
     craftOnly,
   );
 export const PlayerPlayCommand = z.discriminatedUnion("command", [

@@ -110,7 +110,7 @@ Muse Ember 1.1の費用台帳は、無料期間を2026年12月16日0:00 UTCま�
 
 ## 判断モデル
 
-v9の製作テンプレートを使うには、OpenRouterのDecisions APIで使えるJevのモデル名を `LLM_DECISION_MODEL` に指定します。公開配置では管理画面にOpenRouterのキーを保存し、`deployment.env` にモデル名を設定して `api` と `worker` を作り直します。開発環境では `.env` にモデル名と `OPENROUTER_API_KEY` を設定します。
+v9では、本人の即時申請のうち、製作テンプレートと同じ変化案を添えた製作、複数案・複数操作の製作、技能の習得・発展、個数増加にサーバー側のJevが必要です。OpenRouterのDecisions APIで使えるJevのモデル名を `LLM_DECISION_MODEL` に指定します。公開配置では管理画面にOpenRouterのキーを保存し、`deployment.env` にモデル名を設定して `api` と `worker` を作り直します。開発環境では `.env` にモデル名と `OPENROUTER_API_KEY` を設定します。
 
 未設定、通信障害、必須の照合に回答がない場合は、理由を返し、抽選もSP消費も行いません。生成モデルへの切り替えはありません。判断モデルは[同じ手番の出し直し](adr/ADR-061-decision-model-and-repeated-applications.md)の照合にも使います。次は設定例です。
 

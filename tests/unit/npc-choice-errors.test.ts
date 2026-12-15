@@ -329,7 +329,7 @@ test("種別を持たない選択肢を含む応答には、どの項目が余�
   expect(located({ text: "休む", command: "end-turn" })).toContain('"command"');
 });
 
-test("即時の単案製作で残る品とファンブル時の本人の状態案だけを追加できる", () => {
+test("即時の製作・技能・個数増加で工程と変化案を案ごとに指定できる", () => {
   const holder = randomUUID(),
     id = randomUUID();
   const operation = {
@@ -341,7 +341,12 @@ test("即時の単案製作で残る品とファンブル時の本人の状態�
   const text = "瓶の中の蝋を溶かして封蝋を作る";
   const materials = [{ id, count: 1, leaves: "空き瓶" }];
   const fumble = { text: "指が熱を持つ", minutes: 5, release: "水で冷やす" };
-  const plan = { text, operation, materials, fumble, method: "蝋を溶かす" };
+  const aids = [
+    { id: randomUUID(), when: "used" },
+    { id: randomUUID(), when: "success", text: "火種が尽きた" },
+  ];
+  const effects = { text, materials, fumble, method: "蝋を溶かす", aids };
+  const plan = { ...effects, operation };
   const request = { requestId: randomUUID(), dependencies: [] };
   const generate = (...plans: unknown[]) => ({ type: "generate", plans });
   const command = {
@@ -353,27 +358,57 @@ test("即時の単案製作で残る品とファンブル時の本人の状態�
   const update = {
     ...request,
     command: "update",
-    text,
+    ...effects,
     operations: [operation],
-    materials,
-    fumble,
   };
-  expect(PlayerPlayCommand.parse(command)).toEqual(command);
-  expect(PlayCommand.parse(update)).toEqual(update);
-  const learn = { type: "learn", person: holder, text, basis: text };
-  const legacy = generate({ text, operation }, { text, operation: learn });
-  expect(
-    PlayerPlayCommand.safeParse({ ...command, action: legacy }).success,
-  ).toBe(true);
+  const learn = {
+    type: "learn",
+    person: holder,
+    text: "封蝋を調合する",
+    basis: text,
+    consumeSkillIds: [randomUUID()],
+  };
+  const increase = {
+    type: "increase-count",
+    itemId: holder,
+    count: 2,
+    ...effects,
+  };
   for (const action of [
-    generate({ text, operation }, plan),
+    command.action,
+    generate({ text, operation }, { text, operation: learn }),
+    generate(
+      { ...plan, operation: [operation, learn] },
+      { text, aids, operation: learn },
+    ),
+    generate({ text, operation: learn, method: "蝋を溶かす" }),
+    increase,
+  ]) {
+    const input = { ...command, action };
+    expect(PlayerPlayCommand.parse(input)).toEqual(input);
+  }
+  const proposal = { ...effects, operations: [operation, learn] };
+  for (const input of [
+    update,
+    { ...update, operations: [{ type: "update", id: holder, count: 2 }] },
+    {
+      ...request,
+      command: "create-batch",
+      proposals: [proposal, { text, operations: [learn] }],
+    },
+  ])
+    expect(PlayCommand.parse(input)).toEqual(input);
+  for (const action of [
     { ...command.action, waitMinutes: 5 },
     { ...command.action, growth: true },
-    generate({ text, materials, operation: [operation, operation] }),
-    generate({ text, fumble, operation: learn }),
-    generate({ text, operation, method: plan.method }),
+    { ...generate({ text, aids, operation: learn }), when: "明かりが灯る" },
+    generate({
+      ...plan,
+      operation: { type: "grant", person: holder, storage: id, basis: text },
+    }),
     generate({ ...plan, materials: [...materials, { id }] }),
-    { type: "increase-count", itemId: holder, text, count: 1, materials },
+    generate({ ...plan, aids: [aids[0], aids[0]] }),
+    { ...increase, aids: [{ id, when: "always" }] },
     ...[{ through: 18 }, { targetId: id }, { minutes: 0 }].map((extra) =>
       generate({ ...plan, fumble: { ...fumble, ...extra } }),
     ),

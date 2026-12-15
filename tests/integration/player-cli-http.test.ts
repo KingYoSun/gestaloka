@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect, test } from "vitest";
 import { playerCli } from "../support/player-cli.js";
 
-test("製作テンプレートは送信時だけ本人を照会し、選んだ変化案と材料を同じ要求で再送する", async () => {
+test("製作テンプレートと技能・個数増加の申請で、材料・元技能・補助を選び、同じ要求で再送する", async () => {
   const app = Fastify();
   const cli = await playerCli(app);
   try {
@@ -20,6 +20,11 @@ test("製作テンプレートは送信時だけ本人を照会し、選んだ�
       "craft",
       "craft-leaves",
       "craft-fumble",
+      "learn",
+      "increase-count",
+      "--aid-used",
+      "--aid-success",
+      "--consume-skill",
       "--material",
       "--method",
       "--leaves",
@@ -141,7 +146,93 @@ test("製作テンプレートは送信時だけ本人を照会し、選んだ�
     ]);
     expect(await run("recover")).toEqual(last);
     expect(sent[3]).toEqual(sent[2]);
-    expect(checks).toBe(3);
+    const used = randomUUID(),
+      other = randomUUID(),
+      compass = randomUUID(),
+      state = "方位を示す光が消えた";
+    const learn = (...args: string[]) =>
+      run(
+        "play",
+        "--template",
+        "learn",
+        "--text",
+        "星と潮の読み方を統合する",
+        "--skill",
+        "夜の航路を選べる",
+        "--basis",
+        "星と潮を見て航路を決めた",
+        "--consume-skill",
+        short,
+        "--consume-skill",
+        other,
+        "--aid-used",
+        used,
+        ...args,
+      );
+    expect(await learn("--quote")).toEqual({ expectedSp: 1 });
+    await learn("--aid-success", `${compass}=${state}`);
+    const plan = {
+      text: "星と潮の読み方を統合する",
+      aids: [
+        { id: used, when: "used" },
+        { id: compass, when: "success", text: state },
+      ],
+      operation: {
+        type: "learn",
+        person: actorId,
+        text: "夜の航路を選べる",
+        basis: "星と潮を見て航路を決めた",
+        consumeSkillIds: [id, other],
+      },
+    };
+    expect(sent[4]).toMatchObject({
+      body: { expectedSp: 1, action: { type: "generate", plans: [plan] } },
+    });
+    await run("recover");
+    expect(sent[5]).toEqual(sent[4]);
+    await run(
+      "play",
+      "--template",
+      "increase-count",
+      "--id",
+      short,
+      "--count",
+      "8",
+      "--text",
+      "追加分の紙をすく",
+      "--aid-used",
+      `${other}=${state}`,
+    );
+    expect(sent[6]).toMatchObject({
+      body: {
+        expectedSp: 1,
+        action: {
+          type: "increase-count",
+          itemId: id,
+          count: 8,
+          text: "追加分の紙をすく",
+          aids: [{ id: other, when: "used", text: state }],
+        },
+      },
+    });
+    const file = join(cli.directory, "plans.json");
+    await writeFile(
+      file,
+      JSON.stringify({
+        command: "apply",
+        action: {
+          type: "generate",
+          plans: [
+            { ...plan, operation: [operation, plan.operation] },
+            { text, operation },
+          ],
+        },
+      }),
+    );
+    expect(await run("play", "--file", file, "--quote")).toEqual({
+      expectedSp: 2,
+    });
+    expect(checks).toBe(4);
   } finally {
     await cli.close();
     await app.close();
