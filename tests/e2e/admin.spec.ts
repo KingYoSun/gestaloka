@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import sharp from "sharp";
 import { CommerceDisclosure, CommercePlan } from "@gestaloka/contracts";
 import { WorldAccess } from "@gestaloka/server/access";
+import { derivedId } from "@gestaloka/server/world";
 import { fixtureRuntime } from "../support/provider.js";
 import { fixtureAuth } from "../support/auth.js";
 import { isolatedDatabases } from "../support/isolated-db.js";
@@ -122,6 +123,14 @@ test("管理者が画面でNPC昇格を許可し、報告の3つの上限を変�
     actor,
   );
   const source = randomUUID();
+  // この試験では登場の成功を固定し、管理画面からの承認と記録の引き継ぎを確認する。
+  await isolated.databases.postgres.query(
+    "INSERT INTO bot_dice(id,setting,roll) VALUES($1,$2,9)",
+    [
+      derivedId(source + ":creation"),
+      { count: 3, sides: 6, successThrough: 10 },
+    ],
+  );
   await access.botCommand(
     admin,
     world,

@@ -8,7 +8,7 @@
 
 `play --file <JSONファイル> --quote` で送信前の予定SPを確認できます。返った `expectedSp` を申請ファイルに入れ、`--quote` を外して送信します。生成案と対人対抗は、新しく抽選した単位ごとに、成否にかかわらず1 SPを使います。材料不足などで抽選前に止まった生成案は消費しません。正式改名は承認されたときだけ1 SPで、ダイスは振りません。
 
-`action.text` と各案の `text` は、申請者と同席者の履歴に、その人物の行動としてそのまま表示されます。ダイスを振らない操作（`direct` の `locate`・`move` など）では、`text` はGMの判定には使われず、同席者や受け取る相手が読む行動の叙述になります。SPは `expectedSp` で決まるので、「SPは使わない」のような断り書きは要りません。ダイスを振る申請では、GMは `text` とあわせて、本人の技能（習得の経緯を含む）、持ち物、状態、場所、関係する確定済みの経験を資料として受け取ります。記録にある経緯や過去の出目を `text` で言い直す必要はありません。申請文にこのViewで受け取った8桁の短縮IDを書くと、CLIが完全なIDとの対応を添えます。消費する材料は申請ファイルの `materials` に書きます。製作・技能習得・個数増加のテンプレートでは `--material` で指定できます。
+`action.text` と各案の `text` は、申請者と同席者の履歴に、その人物の行動としてそのまま表示されます。ダイスを振らない操作（`direct` の `locate`・`move` など）では、`text` はGMの判定には使われず、同席者や受け取る相手が読む行動の叙述になります。SPは `expectedSp` で決まるので、「SPは使わない」のような断り書きは要りません。ダイスを振る申請では、サーバーは `text` とあわせて、本人の技能（習得の経緯を含む）、持ち物、状態、場所、関係する確定済みの経験を資料として受け取ります。記録にある経緯や過去の出目を `text` で言い直す必要はありません。申請文にこのViewで受け取った8桁の短縮IDを書くと、CLIが完全なIDとの対応を添えます。消費する材料は申請ファイルの `materials` に書きます。製作・技能習得・個数増加のテンプレートでは `--material` で指定できます。
 
 ## 用途別の更新
 
@@ -211,6 +211,8 @@ gestaloka play --template oppose --target "@23cd45ef" --text "相手の足元に
 
 製作・習得は `command` に `apply`、`action.type` に `generate` を指定し、`action.plans` に案を入れます。材料が必要なら、案の `materials` に物品IDと個数を指定してください。独立した案を同じ申請で送っても、成否とSPは案ごとに扱います。
 
+同席する相手に品を作る場合は `create` の `holder` に、技能を教える場合は `learn` の `person` に相手のIDを書きます。品の呼称は `label`、技能の内容と適用範囲は `text`、根拠はどちらも `basis` に指定します。消費する材料や残品も同じ案に添えてください。相手の受領が必要な申請は、判定に成功した後に承認を待ちます。複数人に技能を教える場合、同じ案の中で相手ごとに成否が分かれても、新しく判定した1案で使うのは計1 SPです。相手ごとに案を分けた場合は、新しく判定した案ごとに1 SPを使います。保管先の初回登録には [`grant` と保管枠数](inventory.md) を使います。
+
 製作時間を指定するときは案を1件にし、`action.waitMinutes` に分数を指定します。指定できるのは360分（6時間）までです。技能の習得案1件には `action.waitMinutes` のほかに、成立の条件を表す文 `action.when` と式 `action.whenCondition`、材料の必要数 `action.requirements`、前提 `action.premises` も指定できます。同席している登録済みの人物1人の技能も、相手の受領で予約にできます。くわしくは[状態](states.md)の「技能を、時間・条件・材料をかけて身に付ける」と「ほかの人物を育てる」を参照してください。
 
 ```json
@@ -293,9 +295,9 @@ gestaloka play --template oppose --target "@23cd45ef" --text "相手の足元に
 
 `rename` には対象IDと新しい `name` を指定します。技能の能力本文と習得根拠は同じ技能に残ります。名前欄が空の技能に初めて名前を付けるときはSPを使いません。見積もりと `expectedSp` は上限の1のままです。`clarify` で技能や状態の説明を訂正するときは、記述の `targetId` と新しい `text` を指定します。習得根拠を直すには技能IDを指定し、`basis` も渡します。訂正は確定済みの内容の範囲で行います。能力の追加や制約の変更は、新しい習得・発展を申請してください。
 
-状態を追加する `state` には、対象の `targetId`、行為の `text`、成立したときの `description` を指定します。人物にその場で残る変化を分けて提案する場合は、`effects` に対象ごとの `targetId` と `states` を入れ、終える状態があれば `endStateIds` に関係IDを並べます。`states` の各要素には `text` と、必要に応じて持続時間の `minutes`、解除条件の `release`、操作の制限の `commandRestrictions` を書きます。記録に残す行為は `performed` に書きます。成立した結果は `stateChanges` で確認できます。
+状態を追加する `state` には、対象の `targetId`、行為の `text`、成立したときの `description` を指定します。人物・物・場所に残る変化を分けて提案する場合は、`effects` に対象ごとの `targetId` と `states` を入れ、終える状態があれば `endStateIds` に関係IDを並べます。`states` の各要素には `text` と、必要に応じて持続時間の `minutes`、解除条件の `release`、操作の制限の `commandRestrictions` を書きます。記録に残す行為は `performed` に書きます。成立した結果は `stateChanges` で確認できます。
 
-人物の状態を1件置き換える場合は、`stateId` に現在の関係ID（`material.states[].relation.id`）を指定できます。成立してからの長さは `action.minutes`（現実の分）で指定してください。
+人物・物・場所の状態を1件置き換える場合は、`stateId` に現在の関係ID（`material.states[].relation.id`）を指定できます。成立してからの長さは `action.minutes`（現実の分）で指定してください。
 
 新しい状態が成立するまでの時間は `waitMinutes`（360分まで）、条件は文 `when` と式 `whenCondition` で指定します。成立する時点まで続いている必要のある関係は `premises` に書いてください。`stateId` と一緒に `waitMinutes`・`when`・`requirements` を付けると、置き換えは成立の時に起きます。プロフィールの項目は `"profile": true` を付けた予約で足し、`stateId` を付けた予約で置き換えます。くわしくは[状態](states.md)を参照してください。
 

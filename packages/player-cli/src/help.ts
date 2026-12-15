@@ -20,6 +20,7 @@ export const playerOptions = {
   text: { type: "string" },
   npc: { type: "string", multiple: true },
   "npc-profile": { type: "string", multiple: true },
+  "npc-items": { type: "string", multiple: true },
   nonverbal: { type: "boolean" },
   author: { type: "string" },
   title: { type: "string" },
@@ -244,8 +245,8 @@ const commands = {
     "contact --target @12ab34cd --text 'ねえねえ、何してるの？'",
   ],
   say: [
-    "(--text <本文> | --file <本文ファイル>) [--nonverbal] [--npc <呼び名> [--npc-profile <人物像>]]...",
-    "自分の発言と、世界を変えない行動の描写を記録。身振りや筆談など発声を伴わない行動には --nonverbal を指定する。発声が状態によって制限されているときは、エラーに原因の短縮IDと状態の本文が出る。物を取る・作る・渡す・使う・食べると述べても世界の物と持ち物は変わらないため、物を動かす・減らすときは play --file で申請する。ほかの人物を動かしたと述べても、その人物の居場所と行動は変わらない。--file指定時はファイルの本文を使用。--npcを付けると、その場に新しい人物や生き物を登場させる申請になり、1体ごとに繰り返し指定できる。--npcには名前として表示する呼び名を30字までで書き、外見・暮らし・持ち物などの人物像は--npc-profileに書く。n番目の--npc-profileはn番目の--npcの人物像になり、名前ではなく人物のプロフィールに表示される。30字を超える--npcだけの申請は断られる。登場した個体は、GMが人物像と世界の設定から決めた持ち物を持って現れる。通貨の額は人物像に合わせてGMが決める。GMが設定するダイスで判定し、新規抽選は1 SP。成功すると個体が同席者に加わり、応答のinstantNpcsに出る。失敗すると本文だけが記録される。[NPCの出現・昇格・同行](npcs.md)",
+    "(--text <本文> | --file <本文ファイル>) [--nonverbal] [--npc <呼び名> [--npc-profile <人物像> [--npc-items <持ち物のJSON配列>]]]...",
+    '自分の発言と、世界を変えない行動の描写を記録。身振りや筆談など発声を伴わない行動には --nonverbal を指定する。発声が状態によって制限されているときは、エラーに原因の短縮IDと状態の本文が出る。物を取る・作る・渡す・使う・食べると述べても世界の物と持ち物は変わらないため、物を動かす・減らすときは play --file で申請する。ほかの人物を動かしたと述べても、その人物の居場所と行動は変わらない。--file指定時はファイルの本文を使用。--npcを付けると、その場に新しい人物や生き物を登場させる申請になり、1体ごとに繰り返し指定できる。--npcには名前として表示する呼び名を30字までで書き、外見や暮らしは --npc-profile に書く。所持品があるときは --npc-items に品名と個数をJSON配列で指定する。例 [{"label":"銀貨","count":5}]。複数の個体には --npc の順に人物像と持ち物を指定し、手ぶらなら [] を使う。Jevが人物像と持ち物を照合する。新規抽選は1 SP。成功すると個体が同席者に加わり、応答のinstantNpcsに出る。失敗すると本文だけが記録される。[NPCの出現・昇格・同行](npcs.md)',
     "say --text '水盤に小鳥が降りてきた' --npc '白羽根の小鳥' --npc-profile '足に白い羽根のある小鳥。水盤に毎朝降りてくる'",
   ],
   comment: [
@@ -299,8 +300,8 @@ const commands = {
     "explore --from @12ab34cd --label 森の奥の沢 --text '水音を頼りに沢を探す' --route '小道を下り、岩の間を抜ける' --description '丸い石の間を浅い水が流れる。'",
   ],
   "promote-npc": [
-    "--source <出現元の要求ID> --index <番号> --text <NPCの説明>",
-    "本人が見聞きした出現記録から1体を選び、ユニークNPCへの昇格を申請する。--text は審査のための説明で、昇格後の人物設定には登場時の人物像が引き継がれる。結果はpromotionsで確認できる。[NPCの出現・昇格・同行](npcs.md)",
+    "--source <出現元の要求ID> --index <番号> --text <NPCの説明> [--file <補足案のJSONファイル>]",
+    "本人が見聞きした出現記録から1体を選び、ユニークNPCへの昇格を申請する。--text は審査のための説明。昇格後の人物設定には登場時の人物像が引き継がれる。補足する人物像は additions、技能は skills に入れ、各案に本文の text と根拠の原文 basis を添える。結果は promotions で確認できる。[NPCの出現・昇格・同行](npcs.md)",
     "promote-npc --source @12ab34cd --index 0 --text '小屋の留鳥'",
   ],
   friend: [

@@ -22,7 +22,22 @@
 | 手に持つ箱や袋               | 箱を持つ人物がどこでも出し入れできる。                                                                                                         |
 | 登録した家・場所             | 登録した人物は離れていても中身を読める。出し入れは現地で行う。他の人がそこへ預けるには登録者の受領が要り、取り出すときは登録者に渡してもらう。 |
 
-現地かどうかは、本人の直接の滞在先（`material.locations[].directPlaceId`）で決まる。家の前の道から家の中の在庫を動かして `STORAGE_NOT_HERE` が出たら、家へ移ってから出し入れする。未登録の家や場所を保管先にするには、現地で `apply` の `action.type` を `generate` にし、`action.plans` に登録の案を入れる。案の `operation.type` を `grant` にし、同じ操作の `person` に登録する人物、`storage` に場所、`basis` に根拠を書く。案の `text` に建てた・借りたなどの事情を書いてダイスで判定を受ける。本人が登録済みの保管先をほかの人物と共有するときは、`share-storage` で申請し、相手の受領を待つ。
+現地かどうかは、本人の直接の滞在先（`material.locations[].directPlaceId`）で決まる。家の前の道から家の中の在庫を動かして `STORAGE_NOT_HERE` が出たら、家へ移ってから出し入れする。未登録の家や場所を保管先にするには、現地で `apply` の `action.type` を `generate` にし、`action.plans` に登録の案を入れる。案の `operation.type` を `grant` にし、同じ操作の `person` に人物のID、`storage` に場所のID、`basis` に根拠を書く。初めて登録する場所では `limitSlots` に希望の保管枠数を正の整数で書く。サーバーが世界の基準や保管先の広さ、用途と照合してからダイスで判定する。たとえば小屋を借りた場合、次の案を `action.plans` に入れて `play --file` で送る。
+
+```json
+{
+  "text": "借りた小屋に、織り上げた布を保管する",
+  "operation": {
+    "type": "grant",
+    "person": "本人のID",
+    "storage": "小屋のID",
+    "basis": "借りた小屋に布を置く棚がある",
+    "limitSlots": 12
+  }
+}
+```
+
+再登録や共有には、すでに決まった枠数を使う。本人が登録済みの保管先をほかの人物と共有するときは、`share-storage` で申請し、相手の受領を待つ。
 
 ### 拠点の立ち入りの条件
 

@@ -6,6 +6,7 @@ import type {
   AppointmentCommand,
   BelongingOp,
   PlayerReportInput,
+  PromotionProposal,
 } from "@gestaloka/contracts";
 import { AccessError } from "../http/access.js";
 import type { WorldConstruction } from "./construction.js";
@@ -45,7 +46,8 @@ const appointmentView = ({ id, at, ...row }: AppointmentRow) => ({
 export type PromotionProfile = {
   description: string;
   memory: string;
-  items: { label: string; basis: string }[];
+  // 旧版で承認済み、まだ確定していない計画だけが持つ。
+  items?: { label: string; basis: string }[];
   skills: { text: string; basis: string }[];
   through: string;
   snapshot: string;
@@ -90,7 +92,7 @@ export class PlayerTools {
       id uuid PRIMARY KEY,world_id uuid NOT NULL,user_id uuid NOT NULL,actor_id uuid NOT NULL,
       source_request_id uuid NOT NULL,npc_index integer NOT NULL,label text NOT NULL,description text NOT NULL,source_text text NOT NULL,
       state text NOT NULL DEFAULT 'pending',npc_id uuid,created_at timestamptz NOT NULL,decided_by uuid);
-      ALTER TABLE npc_promotion ADD COLUMN IF NOT EXISTS auto_review jsonb, ADD COLUMN IF NOT EXISTS profile_chat_id bigint;
+      ALTER TABLE npc_promotion ADD COLUMN IF NOT EXISTS auto_review jsonb, ADD COLUMN IF NOT EXISTS profile_chat_id bigint, ADD COLUMN IF NOT EXISTS profile_proposal jsonb;
       -- 管理者が作った申請には申請者の人物がいない（#1105）。
       ALTER TABLE npc_promotion ALTER COLUMN actor_id DROP NOT NULL;
       CREATE TABLE IF NOT EXISTS npc_promotion_policy(world_id uuid PRIMARY KEY,condition text NOT NULL,version uuid NOT NULL,admin uuid NOT NULL);
@@ -480,13 +482,14 @@ export class PlayerTools {
       sourceRequestId: string;
       npcIndex: number;
       description: string;
+      profile?: PromotionProposal | undefined;
     },
     source: Awaited<ReturnType<PlayerTools["promotionSource"]>>,
   ) {
     const { label, eventText } = source;
     const inserted = await db.query(
-      `INSERT INTO npc_promotion(id,world_id,user_id,actor_id,source_request_id,npc_index,label,description,source_text,created_at)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`,
+      `INSERT INTO npc_promotion(id,world_id,user_id,actor_id,source_request_id,npc_index,label,description,source_text,created_at,profile_proposal)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING`,
       [
         input.requestId,
         world,
@@ -498,6 +501,7 @@ export class PlayerTools {
         input.description,
         eventText,
         this.now().toISOString(),
+        input.profile,
       ],
     );
     if (!inserted.rowCount) {
@@ -697,6 +701,7 @@ export class PlayerTools {
             id: memory,
             kind: "script",
             text: profile.memory,
+            viewers: [npc],
           });
           changes.edges.push(
             {
@@ -736,12 +741,16 @@ export class PlayerTools {
             aboutIds: [place],
           },
         ];
-        if (profile.items.length && !(await instantProfile(context, npc))) {
-          for (const { label, basis } of profile.items)
+        const initial = await instantProfile(context, npc);
+        if (!initial)
+          for (const { label, basis } of profile.items ?? [])
             operations.push({ type: "create", holder: npc, label, basis });
-        }
-        for (const { text, basis } of profile.skills)
+        const learned = new Set(initial?.skills.map((skill) => skill.text));
+        for (const { text, basis } of profile.skills) {
+          if (learned.has(text)) continue;
+          learned.add(text);
           operations.push({ type: "learn", person: npc, text, basis });
+        }
         const belongings = await planBelongings(
           context,
           commitId,

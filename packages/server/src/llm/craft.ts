@@ -107,9 +107,11 @@ type CraftInput = {
   actor: string;
   text: string;
   storagePlace?: string | undefined;
+  storageReference?: number | undefined;
   product?:
     | {
         label: string;
+        holder?: string | undefined;
         count?: number | undefined;
         basis: string;
         summons?: string | undefined;
@@ -158,11 +160,13 @@ function prepareCraft(input: CraftInput) {
   const products = product
     ? [product]
     : operations.filter((op) => op.type === "create");
+  const grants = operations.filter((op) => op.type === "grant");
   const consume = declared.filter((m) => m.purpose !== "source");
   const sources = declared.filter((m) => m.purpose === "source");
   const learning = operations
     .filter((op) => op.type === "learn")
-    .map(({ text, basis, consumeSkillIds }) => ({
+    .map(({ person, text, basis, consumeSkillIds }) => ({
+      ...(person !== actor && { person }),
       text,
       basis,
       consumeSkillIds,
@@ -182,6 +186,13 @@ function prepareCraft(input: CraftInput) {
   const checkMethod = (increase || label) && method && method !== text;
   const questions = {
     ...craftQuestions,
+    ...(grants.length && {
+      storageConflict: q(
+        "grants の保管先と利用者、取得の経緯が申請内容と合わないか。新しい枠数 limitSlots は世界の標準 storageReference と用途・規模を照合する。",
+        "対象や経緯が違うか枠数が過大",
+        "登録の根拠があり、指定枠数も用途に合う",
+      ),
+    }),
     ...reservationQuestions(input.reservation),
     ...("strict" in rules &&
       typeof rules.strict === "string" && {
@@ -207,7 +218,7 @@ function prepareCraft(input: CraftInput) {
     }),
     ...(products.length && {
       personEffect: q(
-        "attempt と results の由来から、今回、登録された他の人物本人の身体や状態、所持を直接変えたり、本人そのものを得る案か。同名の現物、似せた別の装備、初めて見つける生物や素材を除く。",
+        "attempt と results の由来から、今回、指定した所持先への品の追加以外で、登録された他の人物本人の身体や状態、所持を直接変えたり、本人そのものを得る案か。同名の現物、似せた別の装備、初めて見つける生物や素材を除く。",
         "特定の他人本人への作用・取得",
         "他の人物の変化を伴わない品の取得",
       ),
@@ -240,7 +251,7 @@ function prepareCraft(input: CraftInput) {
     ...(learning.length && {
       personEffect: q(
         "attempt と learning に、特定の他人本人に今回直接起きる変化があるか。同名の手持ち品を材料にするだけの場合と、人物本人に働きかける場合を区別する。",
-        "技能の習得に伴い、特定の他人本人の身体や状態、持ち物なども変える",
+        "技能の習得に伴い、指定された習得者以外の身体や状態、持ち物なども変える",
         "習得する本人の変化だけ。人物と同じ名前の現物を消費するだけの場合もこちら",
       ),
       skillConflict: q(
@@ -321,6 +332,7 @@ function prepareCraft(input: CraftInput) {
     .map(([text]) => text);
   const state = {
     ...input.reservation,
+    ...(grants.length && { grants, storageReference: input.storageReference }),
     rules,
     revision: 1,
     instruction:
@@ -328,7 +340,8 @@ function prepareCraft(input: CraftInput) {
     attempt: text,
     ...(checkMethod && { method }),
     results: products.map(
-      ({ label, count, basis, summons, use, carrySlots }) => ({
+      ({ label, holder, count, basis, summons, use, carrySlots }) => ({
+        ...(holder && holder !== actor && { holder }),
         label,
         count: count ?? 1,
         description: basis,
@@ -426,6 +439,8 @@ export async function judgeCraft(
         "他の人物に働きかける場合は、相手のIDを指定して受領のある申請かapplyのopposeを使ってください。",
     };
   const conflicts = {
+    storageConflict:
+      "保管先の利用者、登録の根拠と希望の枠数を確認してください。",
     productConflict:
       "召喚対象・消費後の効果・持ち運べる枠数を、今回の品と用途に合わせてください。",
     revisionConflict:

@@ -482,6 +482,99 @@ test("製作テンプレートと技能・個数増加の申請で、材料・�
   }
 });
 
+test("複数のNPCの初期品と、昇格時の人物像・技能の根拠を送れる", async () => {
+  const app = Fastify();
+  const cli = await playerCli(app);
+  try {
+    const profile = join(cli.directory, "profile.json"),
+      file = join(cli.directory, "proposal.json"),
+      source = randomUUID();
+    await writeFile(
+      profile,
+      JSON.stringify({
+        server: cli.base,
+        worldId: randomUUID(),
+        deviceId: randomUUID(),
+        secret: "local",
+      }),
+    );
+    const sent: unknown[] = [];
+    app.post("/api/worlds/:id/session", async ({ body }) => {
+      sent.push(body);
+      return { state: "accepted" };
+    });
+    const run = (...args: string[]) => cli.run(profile, ...args);
+    const items = [
+      { label: "銀貨", count: 5 },
+      { label: "干し網", count: 1 },
+    ];
+    const description = "干し網を細い糸で繕う商人。銀貨を5枚持つ。";
+    const say = (...options: string[]) =>
+      run(
+        "say",
+        "--text",
+        "市に商人たちが着いた",
+        "--npc",
+        "商人",
+        "--npc-items",
+        JSON.stringify(items),
+        ...options,
+      );
+    expect((await say()).state).toBe("error");
+    await say(
+      "--npc-profile",
+      description,
+      "--npc",
+      "売り子",
+      "--npc-profile",
+      "手ぶらの売り子",
+      "--npc",
+      "案内人",
+    );
+    const proposal = {
+      additions: [{ text: "自分を「うち」と呼ぶ。", basis: "うちに任せて" }],
+      skills: [
+        {
+          text: "細い糸で干し網の破れを繕える。",
+          basis: "干し網を細い糸で繕う",
+        },
+      ],
+    };
+    await writeFile(file, JSON.stringify(proposal));
+    await run(
+      "promote-npc",
+      "--source",
+      source,
+      "--index",
+      "0",
+      "--text",
+      "市の商人",
+      "--file",
+      file,
+    );
+    expect(sent).toMatchObject([
+      {
+        command: "say",
+        instantNpcs: [
+          { name: "商人", description, items },
+          { name: "売り子", description: "手ぶらの売り子" },
+          "案内人",
+        ],
+      },
+      {
+        command: "promote-npc",
+        sourceRequestId: source,
+        npcIndex: 0,
+        description: "市の商人",
+        profile: proposal,
+      },
+    ]);
+  } finally {
+    await cli.close();
+    await app.close();
+  }
+});
+
 test("説明式の候補と固定表の召喚対象・試み・ファンブルを申請できる", async () => {
   const app = Fastify();
   const cli = await playerCli(app);

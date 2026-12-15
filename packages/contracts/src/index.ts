@@ -8,7 +8,11 @@ import {
   RelationKind,
   StartingItem,
 } from "./world.js";
-import { BlueprintDraft, BlueprintPublication } from "./play.js";
+import {
+  BlueprintDraft,
+  BlueprintPublication,
+  PromotionProposal,
+} from "./play.js";
 import { StoryDates, StoryListQuery, StoryReadQuery } from "./stories.js";
 import {
   NpcGuidelines,
@@ -51,6 +55,7 @@ export {
   BlueprintProposal,
   CraftMaterials,
   ProductProposal,
+  PromotionProposal,
   type BlueprintAction,
   InstallationPolicy,
   type StorageAction,
@@ -72,6 +77,7 @@ export {
   hasCraftProposal,
   stateTargets,
   NpcAction,
+  InstantNpcProposal,
   ItemOutcome,
   PlaySearch,
   PlayResponse,
@@ -1658,6 +1664,9 @@ export const Operation = z.discriminatedUnion("operation", [
       worldId: z.uuid(),
       promotionId: z.uuid(),
       approve: z.boolean(),
+      profile: PromotionProposal.optional().describe(
+        "承認時に申請時の補足案を差し替える場合に指定する",
+      ),
       placeId: z
         .uuid()
         .optional()
@@ -1679,6 +1688,7 @@ export const Operation = z.discriminatedUnion("operation", [
       .describe("出現個体が現れた申請のID。npcs.promotions と同じ"),
     npcIndex: z.number().int().nonnegative(),
     description: z.string().trim().min(1),
+    profile: PromotionProposal.optional(),
     reason: operationReason,
   }),
   z.strictObject({
