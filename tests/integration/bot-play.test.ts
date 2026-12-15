@@ -36,7 +36,11 @@ import {
 } from "@gestaloka/contracts";
 import { AccessError, WorldAccess } from "@gestaloka/server/access";
 import { LlmClient } from "@gestaloka/server/llm";
-import { draw as approvedDraw } from "../../proofs/examples.js";
+import {
+  draw as approvedDraw,
+  deferred as deferredExample,
+  altered as alteredExample,
+} from "../../proofs/examples.js";
 import { run, type Scenario } from "../../proofs/reference.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
 import { decisionRequest } from "../../packages/server/src/llm/decision-request.js";
@@ -6211,6 +6215,54 @@ async function deferredHandoffFixture() {
     (await read(sender)).items.find((item) => item.id === source)?.count,
     (await read(recipient)).items.find((item) => item.id === target)?.count,
   ];
+  // 申請時に受領者に示した品と、承認時に再計画する操作を別々に読む。
+  const checkAcceptance = async (
+    id: unknown,
+    example: Scenario,
+    requestId = randomUUID(),
+  ) => {
+    const { rows } = await isolated.databases.postgres.query<{
+      recipients: string[];
+      item: ItemOutcome;
+      move: { from: string; to: string; item: string; count: number };
+    }>(
+      `SELECT recipients,share->'items'->0 AS item,
+              share#>'{handoff,operations,0}' AS move FROM play_application WHERE id=$1`,
+      [id],
+    );
+    const { recipients, item, move } = rows[0]!;
+    expect(item.itemId).toBe(target);
+    expect(move.item).toBe(source);
+    const slot = (holder: string) => [sender, recipient].indexOf(holder);
+    const allowed = {
+      from: slot(item.holding!.fromId!),
+      to: slot(item.holding!.toId),
+      count: item.count!,
+    };
+    const stock = (await amounts()).map((n) => n ?? 0);
+    const scenario: Scenario = {
+      stock,
+      reserved: [0, 0],
+      steps: [
+        {
+          proposed: {
+            from: slot(move.from),
+            to: slot(move.to),
+            count: move.count,
+          },
+          allowed,
+          needsReceipt: recipients.length > 0,
+          accepted: recipients.includes(recipient) ? allowed : null,
+        },
+      ],
+    };
+    expect(scenario).toEqual(example);
+    const expected = run(scenario);
+    const result = await accept(id, requestId);
+    expect(result.state).toBe(expected ? "accepted" : "changed");
+    expect(await amounts()).toEqual(expected ?? stock);
+    return result;
+  };
   return {
     ...f,
     sender,
@@ -6221,6 +6273,7 @@ async function deferredHandoffFixture() {
     give,
     request,
     accept,
+    checkAcceptance,
     read,
     amounts,
   };
@@ -6235,7 +6288,9 @@ test("時間差の受領は保存した受け渡しの数量を照合する", as
     [applicationId],
   );
   expect(changed.rowCount).toBe(1);
-  expect(await f.accept(applicationId)).toMatchObject({ state: "changed" });
+  expect(await f.checkAcceptance(applicationId, alteredExample)).toMatchObject({
+    state: "changed",
+  });
   expect(await f.amounts()).toEqual([1_000, 150]);
   expect(
     await f.store.receipt(f.graph, applicationId as string),
@@ -6262,7 +6317,9 @@ test("別の受け渡しで元の束が減っても、残数が足りれば時�
   await f.send(0, { command: "finish" });
 
   const requestId = randomUUID();
-  expect(await f.accept(applicationId, requestId)).toMatchObject({
+  expect(
+    await f.checkAcceptance(applicationId, deferredExample, requestId),
+  ).toMatchObject({
     state: "accepted",
     commitId: applicationId,
     items: [{ itemId: f.target, count: 200 }],
@@ -25480,7 +25537,7 @@ test("抽選器を審査し、別の人物が結果を受け取り、同席者�
       {
         proposed: {
           from: null,
-          to: [visitor!].indexOf(holder),
+          to: holder === visitor ? 0 : -1,
           count: prize.count ?? 1,
         },
         allowed: approved!.some(

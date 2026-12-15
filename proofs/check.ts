@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { run, type Scenario, type Trial } from "./reference.js";
 
-import { draw } from "./examples.js";
+import { draw, deferred, altered, handoff } from "./examples.js";
 
 const inputs: Scenario[] = [];
 function check(input: Scenario, expected: number[] | null) {
@@ -59,6 +59,32 @@ check(
   },
   null,
 );
+
+check(deferred, [500, 350]);
+check(altered, null);
+const move = handoff(200);
+check({ ...deferred, steps: [{ ...move, accepted: null }] }, null);
+check(
+  { ...deferred, steps: [{ ...move, accepted: handoff(100).accepted }] },
+  null,
+);
+check({ ...deferred, reserved: [501, 0] }, null);
+check({ ...deferred, reserved: [500, 0] }, [500, 350]);
+check(
+  {
+    ...deferred,
+    steps: [{ ...move, proposed: { ...move.proposed, from: null } }],
+  },
+  null,
+);
+// 景品を受領者に渡し、元の所持者にはもう残っていない。
+const afterDraw = {
+  stock: [0, 0],
+  reserved: [0, 0],
+  steps: [award, handoff(1)],
+};
+check(afterDraw, [0, 1]);
+check({ ...afterDraw, steps: [...afterDraw.steps, handoff(1)] }, null);
 
 const expected = inputs.map(run);
 const started = performance.now();
