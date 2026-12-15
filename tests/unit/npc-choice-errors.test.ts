@@ -5,6 +5,7 @@ import { recipientDecisions } from "../../packages/server/src/runtime/npc-recipi
 import {
   locatedIssues,
   NpcAction,
+  PlayCommand,
   PlayerPlayCommand,
 } from "../../packages/contracts/src/index.js";
 import {
@@ -326,6 +327,68 @@ test("種別を持たない選択肢を含む応答には、どの項目が余�
     ),
   ).toBe("✖ Invalid input");
   expect(located({ text: "休む", command: "end-turn" })).toContain('"command"');
+});
+
+test("即時の単案製作で残る品とファンブル時の本人の状態案だけを追加できる", () => {
+  const holder = randomUUID(),
+    id = randomUUID();
+  const operation = {
+    type: "create",
+    holder,
+    label: "封蝋",
+    basis: "蝋を溶かす",
+  };
+  const text = "瓶の中の蝋を溶かして封蝋を作る";
+  const materials = [{ id, count: 1, leaves: "空き瓶" }];
+  const fumble = { text: "指が熱を持つ", minutes: 5, release: "水で冷やす" };
+  const plan = { text, operation, materials, fumble };
+  const request = { requestId: randomUUID(), dependencies: [] };
+  const generate = (...plans: unknown[]) => ({ type: "generate", plans });
+  const command = {
+    ...request,
+    command: "apply",
+    expectedSp: 1,
+    action: generate(plan),
+  };
+  const update = {
+    ...request,
+    command: "update",
+    text,
+    operations: [operation],
+    materials,
+    fumble,
+  };
+  expect(PlayerPlayCommand.parse(command)).toEqual(command);
+  expect(PlayCommand.parse(update)).toEqual(update);
+  const learn = { type: "learn", person: holder, text, basis: text };
+  const legacy = generate({ text, operation }, { text, operation: learn });
+  expect(
+    PlayerPlayCommand.safeParse({ ...command, action: legacy }).success,
+  ).toBe(true);
+  for (const action of [
+    generate({ text, operation }, plan),
+    { ...command.action, waitMinutes: 5 },
+    { ...command.action, growth: true },
+    generate({ text, materials, operation: [operation, operation] }),
+    generate({ text, fumble, operation: learn }),
+    generate({ ...plan, materials: [...materials, { id }] }),
+    { type: "increase-count", itemId: holder, text, count: 1, materials },
+    ...[{ through: 18 }, { targetId: id }, { minutes: 0 }].map((extra) =>
+      generate({ ...plan, fumble: { ...fumble, ...extra } }),
+    ),
+  ])
+    expect(PlayerPlayCommand.safeParse({ ...command, action }).success).toBe(
+      false,
+    );
+  expect(
+    PlayerPlayCommand.safeParse({
+      ...command,
+      advances: { reservationId: id, requirement: 0 },
+    }).success,
+  ).toBe(false);
+  expect(PlayCommand.safeParse({ ...update, waitMinutes: 5 }).success).toBe(
+    false,
+  );
 });
 
 test("時間をかける製作は360分まで受け付け、超えると上限を示して断る", () => {

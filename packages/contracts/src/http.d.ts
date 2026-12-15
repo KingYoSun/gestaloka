@@ -4091,7 +4091,15 @@ export interface paths {
                                     /** Format: uuid */
                                     id: string;
                                     count?: number;
+                                    /** @description 製作に成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                    leaves?: string | null;
                                 }[];
+                                /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                                fumble?: {
+                                    text: string;
+                                    minutes?: number;
+                                    release?: string;
+                                };
                                 /** @description この案で成立させる操作。分解して部品を取り出すなど、一つの行為で複数の物を作るときは配列に並べる。案ごとに一回だけ判定し、成功すると全部成立して材料も一度だけ減る */
                                 operation: ({
                                     /** @enum {string} */
@@ -5703,7 +5711,15 @@ export interface paths {
                                     /** Format: uuid */
                                     id: string;
                                     count?: number;
+                                    /** @description 製作に成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                    leaves?: string | null;
                                 }[];
+                                /** @description ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                                fumble?: {
+                                    text: string;
+                                    minutes?: number;
+                                    release?: string;
+                                };
                                 /** @description この案で成立させる操作。分解して部品を取り出すなど、一つの行為で複数の物を作るときは配列に並べる。案ごとに一回だけ判定し、成功すると全部成立して材料も一度だけ減る */
                                 operation: ({
                                     /** @enum {string} */

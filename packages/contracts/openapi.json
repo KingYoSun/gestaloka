@@ -10084,6 +10084,13 @@
                                             "minimum": 0,
                                             "exclusiveMinimum": true,
                                             "maximum": 9007199254740991
+                                          },
+                                          "leaves": {
+                                            "nullable": true,
+                                            "description": "製作に成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし",
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 400
                                           }
                                         },
                                         "required": [
@@ -10091,6 +10098,30 @@
                                         ],
                                         "additionalProperties": false
                                       }
+                                    },
+                                    "fumble": {
+                                      "description": "ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える",
+                                      "type": "object",
+                                      "properties": {
+                                        "text": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        },
+                                        "minutes": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "exclusiveMinimum": true,
+                                          "maximum": 5256000
+                                        },
+                                        "release": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      },
+                                      "required": [
+                                        "text"
+                                      ],
+                                      "additionalProperties": false
                                     },
                                     "operation": {
                                       "anyOf": [
@@ -15551,6 +15582,13 @@
                                             "minimum": 0,
                                             "exclusiveMinimum": true,
                                             "maximum": 9007199254740991
+                                          },
+                                          "leaves": {
+                                            "nullable": true,
+                                            "description": "製作に成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし",
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 400
                                           }
                                         },
                                         "required": [
@@ -15558,6 +15596,30 @@
                                         ],
                                         "additionalProperties": false
                                       }
+                                    },
+                                    "fumble": {
+                                      "description": "ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える",
+                                      "type": "object",
+                                      "properties": {
+                                        "text": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        },
+                                        "minutes": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "exclusiveMinimum": true,
+                                          "maximum": 5256000
+                                        },
+                                        "release": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      },
+                                      "required": [
+                                        "text"
+                                      ],
+                                      "additionalProperties": false
                                     },
                                     "operation": {
                                       "anyOf": [

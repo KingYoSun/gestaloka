@@ -78,6 +78,13 @@ const SceneMembers = z.array(
 type Profile = z.infer<typeof Profile>;
 const parse = () =>
   parseArgs({
+    args: process.argv
+      .slice(2)
+      .map((arg, i, args) =>
+        arg === "--template" && (!args[i + 1] || args[i + 1]!.startsWith("--"))
+          ? "--template=list"
+          : arg,
+      ),
     allowPositionals: true,
     options: playerOptions,
   });
@@ -206,7 +213,7 @@ const deviceStatus = async (profile: Profile, welcome = false) =>
       welcome ? "/api/player-device?welcome=1" : "/api/player-device",
     ),
   );
-async function searchOwner(profile: Profile) {
+async function playerActor(profile: Profile, operation: string) {
   const device = await deviceStatus(profile);
   if (
     device.state !== "ready" ||
@@ -214,9 +221,11 @@ async function searchOwner(profile: Profile) {
     device.id !== profile.deviceId ||
     device.worldId !== profile.worldId
   )
-    throw new Error("検索の担当人物を確認できません");
-  return JSON.stringify([statusScope(profile), device.actorId]);
+    throw new Error(`${operation}の担当人物を確認できません`);
+  return device.actorId;
 }
+const searchOwner = async (profile: Profile) =>
+  JSON.stringify([statusScope(profile), await playerActor(profile, "検索")]);
 async function status(
   profile: Profile,
   after?: string,
@@ -631,6 +640,54 @@ async function submit(
     await save(profilePath, { ...profile, lastRequestId: id });
   return send(profile, saved);
 }
+function craftTemplate(template: string) {
+  const { material, text, label, basis, leaves, fumble, minutes, release } =
+    values;
+  if (!["craft", "craft-leaves", "craft-fumble"].includes(template))
+    throw new Error("gestaloka play --template で製作の種類を確認してください");
+  if (!material || !text || !label || !basis)
+    throw new Error(
+      "製作には --material、--text、--label、--basis を指定してください",
+    );
+  if (template === "craft-leaves" && !leaves)
+    throw new Error("--leaves に加工後に残る品の名前を指定してください");
+  if (template === "craft" && leaves !== undefined)
+    throw new Error(
+      "--leaves は craft-leaves か craft-fumble で指定してください",
+    );
+  if (
+    (template === "craft-fumble") !== !!fumble ||
+    (!fumble && (minutes !== undefined || release !== undefined))
+  )
+    throw new Error(
+      "状態を指定するときは craft-fumble に --fumble を付けてください",
+    );
+  const amount = (v?: string) => (v === undefined ? undefined : Number(v));
+  const materials = [
+    {
+      id: material,
+      count: amount(values["material-count"]),
+      leaves: leaves ?? null,
+    },
+  ];
+  const count = amount(values.count);
+  return (holder: string) => {
+    const operation = { type: "create", holder, label, basis, count };
+    const plan = {
+      text,
+      materials,
+      operation,
+      ...(fumble && {
+        fumble: { text: fumble, minutes: amount(minutes), release },
+      }),
+    };
+    return {
+      command: "apply",
+      dependencies: [],
+      action: { type: "generate", plans: [plan] },
+    };
+  };
+}
 async function run() {
   const parsed = parse();
   values = parsed.values;
@@ -646,6 +703,16 @@ async function run() {
     return { help: playerHelp(positionals[1]) };
   }
   if (values.help) return { help: playerHelp(command) };
+  if (
+    values.template !== undefined &&
+    (command !== "play" || values.file !== undefined)
+  )
+    throw new Error(
+      "製作テンプレートは play で --file を付けずに使ってください",
+    );
+  if (values.template === "list") return { help: playerHelp("play") };
+  const craft =
+    values.template !== undefined ? craftTemplate(values.template) : undefined;
   if (values.profile && values.instance)
     throw new Error("--instanceと--profileはどちらか一方を指定してください");
   const instance =
@@ -1361,14 +1428,17 @@ async function run() {
     throw new Error(playerHelp(command));
   const fileInput =
     command === "play"
-      ? z
-          .record(z.string(), z.unknown())
-          .parse(
-            references.convert(
-              JSON.parse(await readFile(z.string().parse(values.file), "utf8")),
-              true,
-            ),
-          )
+      ? z.record(z.string(), z.unknown()).parse(
+          references.convert(
+            craft
+              ? // 見積もりは送信しない。本人を照会せず、所持者欄の型検査にだけ仮のIDを使う。
+                craft(values.quote ? id : await playerActor(profile, "製作"))
+              : JSON.parse(
+                  await readFile(z.string().parse(values.file), "utf8"),
+                ),
+            true,
+          ),
+        )
       : undefined;
   if (fileInput?.command === "apply") {
     const action = WorldApplication.parse(fileInput.action);
@@ -1383,6 +1453,7 @@ async function run() {
         expectedSp: applicationSp(action),
         ...(action.type === "state" && stateDuration(action)),
       };
+    if (craft) fileInput.expectedSp = applicationSp(action);
     if (fileInput.dependencyRequestId !== undefined) {
       const source = z.uuid().parse(fileInput.dependencyRequestId);
       if (
