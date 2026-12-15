@@ -73,7 +73,7 @@ export type DiceAssembly = {
   rules: StateRule[];
 };
 
-type NodeText = { id: string; text?: string; kind?: string };
+type NodeText = { id: string; text?: string; kind?: string; count?: number };
 type Fact = {
   node?: NodeText;
   text?: string;
@@ -248,7 +248,11 @@ export async function prepareDiceAdjudication(
     proposals: proposals.map((p) => ({
       text: p.text ?? p.action,
       requestText: p.requestText,
-      proposed: p.changes?.nodes?.map(({ id, text }) => ({ id, text })),
+      proposed: p.changes?.nodes?.map(({ id, text, count }) => ({
+        id,
+        text,
+        count,
+      })),
       groundSources: p.groundSources,
       revisions: p.changes?.revisions,
       relations: p.changes?.edges?.map(({ kind, source, target, text }) => ({
@@ -537,6 +541,15 @@ export async function prepareDiceAdjudication(
             "別の材料から製作、別の供給から新たに入手、または不明",
           );
         if (p.itemGeneration) {
+          if (proposals.length === 1 && p.changes?.nodes?.length === 1)
+            ask(
+              "conflict" + i,
+              scope +
+                "本文で試みることと、成功時に作る品・個数・所持の説明や消費材料の指定に食い違いがあるか。実験をしただけで仮説が正しいと決めたり、別の人の同意や次の行為まで成立させたりする場合を含む。",
+              "申請の範囲を超える結果や、本文と異なる材料・数量の指定がある",
+              "申請した範囲内。未観測や前例がないことだけでは食い違いとしない",
+              p.declaredMaterials,
+            );
           ask(
             "payment" + i,
             scope +
@@ -622,6 +635,9 @@ export async function prepareDiceAdjudication(
     system = system.replace(explorePrompt, () => exploreInstructions(f));
   } else if (!opposition && !explore) {
     fixed.forEach((f, i) => {
+      if (yes(scores["conflict" + i]))
+        f.reject =
+          "本文と作成する品・個数・材料を合わせ、今回の行為だけで成立する内容に直してください。";
       if (yes(scores["detail" + i])) hints[i]!.contentsDecided = true;
       if (yes(scores["individual" + i])) f.individuals = [];
       if (yes(scores["payment" + i])) hints[i]!.requires = "payment";

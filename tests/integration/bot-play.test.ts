@@ -24036,7 +24036,7 @@ describe("現場材料", () => {
       ]),
     );
   });
-  async function workshop(hulls: number) {
+  async function workshop(hulls: number, boards = 2) {
     const f = await fixture(2);
     const seed = await f.apply([
       ...Array.from({ length: hulls }, () => ({
@@ -24048,7 +24048,7 @@ describe("現場材料", () => {
       {
         type: "create",
         label: "板材",
-        count: 2,
+        count: boards,
         holder: f.place,
         basis: "製材済み",
       },
@@ -24090,6 +24090,76 @@ describe("現場材料", () => {
     }
     return { f, ids, board, plan, inventory };
   }
+  test("単案製作は申告と異なる消費や同名の現物の取り違えを抽選前に差し戻す", async () => {
+    const { f, ids, board, inventory } = await workshop(2, 3);
+    const hull = { id: ids[0]! },
+      plank = { id: board, count: 1 };
+    const finish = "滑車で船体を1隻つり上げ、船底を磨いて交易船に仕上げる";
+    const repair = "滑車で船体を1隻つり上げ、板材1枚を張って交易船に仕上げる";
+    type Material = { id: string; count?: number };
+    const craft = (
+      text: string,
+      requiredMaterials: Material[],
+      materials?: Material[],
+    ) => {
+      f.calls.mockResolvedValueOnce(
+        answer(randomUUID(), { ...win, requiredMaterials }),
+      );
+      const operation = {
+        type: "create",
+        holder: f.actors[0],
+        label: "交易船",
+        basis: text,
+      };
+      return f.send(0, {
+        command: "apply",
+        expectedSp: 1,
+        dependencies: [],
+        action: { type: "generate", plans: [{ text, materials, operation }] },
+      });
+    };
+    // 在庫が足りても、申告数と違う消費や、申告外・成果物自体の消費は承認しない。
+    for (const result of [
+      await craft(repair, [hull, plank], [hull, { id: board, count: 3 }]),
+      await craft(repair, [hull, { id: board, count: 3 }], [hull]),
+      await craft(finish, [hull, plank], [hull]),
+      await craft(finish, [{ id: f.actors[0]! }]),
+    ])
+      expect(result).toMatchObject({
+        spentSp: 0,
+        outcome: { success: false, reason: "ITEM_POLICY_REJECTED" },
+        action: { message: expect.stringMatching(/(材料|板材).*materials/) },
+      });
+    expect(await craft(finish, [hull])).toMatchObject({
+      spentSp: 0,
+      outcome: { success: false, reason: "MATERIAL_ID_REQUIRED" },
+      action: {
+        message: expect.stringMatching(/「船体」.*同名.*IDをmaterialsに指定/),
+      },
+    });
+    expect(diceRuntime.rollDice).not.toHaveBeenCalled();
+    expect(await inventory()).toEqual({
+      ships: 0,
+      hulls: 2,
+      boards: 3,
+      tools: 1,
+    });
+    expect(await craft(repair, [hull, plank], [hull, plank])).toMatchObject({
+      spentSp: 1,
+      outcome: { success: true },
+    });
+    // 残る船体は1隻なので、同じ本文だけで使う現物と個数が決まる。
+    expect(await craft(finish, [{ id: ids[1]! }])).toMatchObject({
+      spentSp: 1,
+      outcome: { success: true },
+    });
+    expect(await inventory()).toEqual({
+      ships: 2,
+      hulls: 0,
+      boards: 2,
+      tools: 1,
+    });
+  });
   test.each([true, false])(
     "技能だけの申請では各出目を保存し、成功した技能だけGMの決定を反映する（成功あり %s）",
     async (learned) => {
@@ -49613,6 +49683,15 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
       },
     });
   // 取り分けるだけの作成は、GMがapplyを返せば出目もSPも使わない。
+  f.calls.mockResolvedValueOnce(
+    answer(randomUUID(), { apply: true, ops: [], requiredMaterials: null }),
+  );
+  const unknown = await create(randomUUID(), "泉の水");
+  expect(unknown).toMatchObject({
+    spentSp: 0,
+    outcome: { success: false, reason: "MATERIAL_ID_REQUIRED" },
+  });
+  expect(unknown.outcome).not.toHaveProperty("roll");
   const drawn = randomUUID();
   const water = derivedId(drawn + ":0:node");
   const use = { satisfies: [needId], restore: { [needId]: 1 } };

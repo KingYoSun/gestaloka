@@ -202,6 +202,7 @@ import {
   type BaseFee,
 } from "./base-policy.js";
 import { isNonCombatPlace, type CombatPolicy } from "../world/noncombat.js";
+import { namedIn } from "../world/judgment-semantic.js";
 import { canonical, parseOutput, stablePrefix } from "../llm/prompt.js";
 import { changeScope, matchesChangeScope } from "../world/change-scope.js";
 import {
@@ -15391,9 +15392,12 @@ ${input.text}`
               return {
                 apply: true as const,
                 ops,
-                // 省いた応答は、減らす材料がないものとして成立させる。
+                // 省略は消費なし。明示的な null は材料を特定できなかった回答。
                 ...(supplied[i] && {
-                  requiredMaterials: value.requiredMaterials ?? [],
+                  requiredMaterials:
+                    value.requiredMaterials === undefined
+                      ? []
+                      : value.requiredMaterials,
                 }),
               };
             }
@@ -15759,22 +15763,46 @@ ${input.text}`
           const unresolvedLabels = new Map<string, number>();
           const required = new Map<string, number>();
           const leaves = new Map<string, string>();
+          const operation = p.operations?.[0];
+          const immediate =
+            !batch &&
+            !waitMinutes &&
+            !when &&
+            !requirements &&
+            !growth &&
+            !independent &&
+            p.operations?.length === 1 &&
+            operation?.type === "create" &&
+            operation.holder === actor;
+          // 選別から落ちた同名品も含めて一意性を調べる。材料欄で現物を指定したときはその指定を優先する。
+          const matchingItems = async (label: string) => {
+            const declared = p.materials?.filter(
+              (m) => stock.get(m.id)?.label === label,
+            );
+            if (declared?.length) return declared.map((m) => m.id);
+            const ids = new Set(
+              (immediate ? consumable : selectedConsumable)
+                .filter((item) => item.label === label)
+                .map((item) => item.id),
+            );
+            for (const place of await currentPlaces()) {
+              for (const id of await context.materialIds(place, label))
+                ids.add(id);
+              if (immediate)
+                for (const id of await context.groundMaterialIds(
+                  place,
+                  label,
+                  Date.now(),
+                ))
+                  ids.add(id);
+            }
+            return [...ids];
+          };
           for (const m of requiredMaterials ?? []) {
             let id: string;
             if (m.label === undefined) id = m.id;
             else {
-              const ids = (p.materials ?? [])
-                .filter((item) => stock.get(item.id)?.label === m.label)
-                .map((item) => item.id);
-              if (!ids.length) {
-                ids.push(
-                  ...selectedConsumable
-                    .filter((item) => item.label === m.label)
-                    .map((item) => item.id),
-                );
-                for (const place of await currentPlaces())
-                  ids.push(...(await context.materialIds(place, m.label)));
-              }
+              const ids = await matchingItems(m.label);
               if (ids.length !== 1) {
                 unresolvedLabels.set(m.label, ids.length);
                 continue;
@@ -15784,17 +15812,14 @@ ${input.text}`
             required.set(id, Math.max(required.get(id) ?? 0, m.count ?? 1));
             if (m.leaves) leaves.set(id, m.leaves);
           }
-          if (
-            requiredMaterials === null ||
-            (p.materials?.length && requiredMaterials === undefined) ||
-            unresolvedLabels.size
-          )
-            unresolved.set(p.index, unresolvedLabels);
           const short: MaterialShortage[] = [];
           for (const [id, count] of required) {
             // 申請が状態などを付ける対象そのものと、現在地に備わるものは、材料に挙がっても消費しない。
-            if (touched.has(id) || (await currentPlaces()).includes(id))
+            if ((await currentPlaces()).includes(id)) {
+              required.delete(id);
               continue;
+            }
+            if (touched.has(id)) continue;
             const item = await readMaterial(id);
             const available = item ? (item.count ?? 1) : 0;
             const label = item?.label ?? (await shownLabel(id));
@@ -15810,12 +15835,66 @@ ${input.text}`
             else
               (setting.ops ??= []).push(consumeOp(item, count, leaves.get(id)));
           }
+          const spent = consumed(setting.ops);
+          if (immediate && !short.length && !unresolvedLabels.size) {
+            const text = p.text.normalize("NFKC").toLowerCase();
+            let mismatch = spent.length !== required.size;
+            for (const { id, label, count = 1 } of spent) {
+              mismatch ||= required.get(id) !== count;
+              const declared = p.materials?.find((m) => m.id === id);
+              if (declared) {
+                mismatch ||= (declared.count ?? 1) !== count;
+                continue;
+              }
+              const source = material[i]!.groundSources?.find((s) =>
+                s.candidates.some((c) => c.id === id),
+              );
+              const name = source?.label ?? label;
+              const normalized = name.normalize("NFKC").toLowerCase();
+              const ref = [id, shortId(id)].find((key) => text.includes(key));
+              // 本文で現物の直後に明記した個数も、材料欄と同じく消費予定と照合する。
+              const tail = text.split(ref ?? normalized);
+              const quantity =
+                tail.length === 2 &&
+                /^\s*(?:×|x|を)?\s*([0-9]+)(?![0-9.,])/u.exec(tail[1]!);
+              if (quantity) mismatch ||= Number(quantity[1]) !== count;
+              if (ref) continue;
+              if (
+                !namedIn(normalized, text) &&
+                !(normalized.length === 1 && text.includes(normalized))
+              ) {
+                mismatch = true;
+                continue;
+              }
+              // 同名品の取得では、拾った後の手持ちと、まだ現地に残っている品を区別する。
+              const matches = source
+                ? source.candidates.map((item) => item.id)
+                : await matchingItems(name);
+              if (matches.length > 1)
+                unresolvedLabels.set(name, matches.length);
+              else if (matches[0] !== id) mismatch = true;
+            }
+            if (mismatch) {
+              refusals.set(p.index, {
+                success: false,
+                reason: "ITEM_POLICY_REJECTED",
+                message:
+                  "使用する材料と消費予定が一致しません。消費する品のIDと個数をmaterialsに指定し、本文の材料と数量を合わせてください。",
+              });
+              continue;
+            }
+          }
+          if (
+            requiredMaterials === null ||
+            (p.materials?.length && requiredMaterials === undefined) ||
+            unresolvedLabels.size
+          )
+            unresolved.set(p.index, unresolvedLabels);
           // 実演に残す対価は実際に減る物と数量から確定する。場所や変更対象は支払いに使えない。
           const payments = (requiredMaterials ?? []).filter(
             (m) => "purpose" in m && m.purpose === "payment",
           );
           if (payments.length && !short.length && !unresolved.has(p.index)) {
-            const spent = consumed(setting.ops);
             if (
               apply ||
               payments.some(
