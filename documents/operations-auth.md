@@ -313,7 +313,7 @@ MCPや `POST /api/operations` では `commerceDisclosure.read`・`commerceDisclo
 
 ### 外部Bot担当の用件を引き継ぐ
 
-担当をサーバーに切り替える前に `npcs.tasks.put` の `command.action=restore` を使える。目的と完了条件に加え、`wait.kind` と `wait.id` で来訪（`visit`）、返信（`reply`）、未決の受領申請（`receipt`）、本人の先行用件（`task`）を指定する。来訪・返信のIDは `counterpartId` に一致させる。受領は申請IDと受領相手、先行用件は用件IDを照合する。[NPCの起床と再開条件](npc-operation-flow.md)を参照。
+担当をサーバーに切り替える前に `npcs.tasks.put` の `command.action=restore` を使える。目的と完了条件に加え、`wait.kind` と `wait.id` で来訪（`visit`）、返信（`reply`）、未決の受領申請（`receipt`）、本人の先行用件（`task`）を指定する。来訪・返信のIDは `counterpartId` に一致させる。どちらも7日後を期限とする時刻待ちとして保存し、相手と同席するか、相手から申請（メモ・物・交換）が届いて受領が決着すると、期限の前に再開する。受領は申請IDと受領相手、先行用件は用件IDを照合する。[NPCの起床と再開条件](npc-operation-flow.md)を参照。
 
 外部担当の台帳で既に終了した用件は、同じ操作の `command.action=reconcile` に元タスクID、現在版、終了状態、経過、照合した原記録（`source`）を指定する。本番の用件と実行記録に決着の根拠を残す。過去の完了・取消を再通知しない。新たに決まった完了・取消は通常の `progress` を使う。
 
