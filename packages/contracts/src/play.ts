@@ -165,12 +165,28 @@ const part = count
   .describe(
     "対象にする個数。2個以上ある物品では必須で、全部なら今の個数を書く。一部なら、その個数を別の物品として分ける",
   );
+export const ProductProposal = z.strictObject({
+  summons: text
+    .optional()
+    .describe("召喚石として成立する場合、呼び出せる個体の呼称"),
+  use: ItemUse.optional().describe(
+    "完成品を消費したときに本人に生じる変化の案",
+  ),
+  carrySlots: z
+    .number()
+    .int()
+    .nonnegative()
+    .safe()
+    .optional()
+    .describe("身に付けると手持ちに加わる枠数の案"),
+});
 export const BelongingOp = z.discriminatedUnion("type", [
   LocationOp,
   z
     .object({
       type: z.literal("create"),
       label: text,
+      ...ProductProposal.shape,
       count: count.optional().describe("個数。数えないまとまりなら省く"),
       holder: id.describe("物品を持つ存在。持つ存在の物になる"),
       basis: basis.describe(
@@ -248,6 +264,9 @@ export const BelongingOp = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("consume"),
+      use: ItemUse.optional().describe(
+        "未確定のときだけ照合する消費効果の案。現在地を使うときは申請ごとに指定する",
+      ),
       id: id.describe(
         "物品または技能のID。onSelfなら現在地のIDも指定でき、泉や水瓶の水など、そこに備わるものをその場で飲み食いする。場所は減らない",
       ),
@@ -322,6 +341,12 @@ const craft = {
     .optional(),
   materials: materialList(
     material.extend({
+      purpose: z
+        .enum(["payment", "medium", "source"])
+        .optional()
+        .describe(
+          "paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する",
+        ),
       leaves: ItemUse.shape.leaves
         .nullable()
         .describe(
@@ -340,12 +365,21 @@ const craft = {
       "ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える",
     ),
 };
+export const CraftMaterials = craft.materials;
 // leaves:null は使い切りの提案。残品の扱いを委ねる省略と区別する。
 export const hasCraftProposal = (
-  plan: Pick<z.infer<typeof Generation>, keyof typeof craft>,
+  plan: Pick<z.infer<typeof Generation>, keyof typeof craft> & {
+    operation?: BelongingOp | BelongingOp[] | undefined;
+    operations?: BelongingOp[] | undefined;
+  },
 ) =>
+  (plan.operations ?? (plan.operation ? [plan.operation].flat() : [])).some(
+    (op) =>
+      op.type === "create" &&
+      !!(op.use || op.summons || op.carrySlots !== undefined),
+  ) ||
   !!(plan.method || plan.aids || plan.fumble || plan.revisions) ||
-  !!plan.materials?.some((m) => m.leaves !== undefined);
+  !!plan.materials?.some((m) => m.leaves !== undefined || m.purpose);
 const Generation = z.strictObject({
   text,
   ...craft,
@@ -367,6 +401,13 @@ const PlaceItemReference = z.strictObject({
   relationId: id.describe("現在地の説明を指す状態の関係ID"),
   text: text.describe("描写のどの物を何に使いたいか"),
   itemId: id.optional().describe("対応する現物がすでに分かる場合の物品ID"),
+  quote: text
+    .optional()
+    .describe("初めて特定する物を区別できる現在の説明の連続した原文"),
+  label: text.optional().describe("初めて特定する現物の呼称"),
+  revision: text
+    .optional()
+    .describe("その物の記述だけを除く必要がある場合の改訂後の説明全文"),
 });
 const targetIds = z.union([id, z.array(id).min(1).max(5)]);
 const stateTargetId = targetIds.describe(
@@ -544,7 +585,19 @@ export const WorldApplication = z.xor([
     ...craft,
   }),
   z
-    .strictObject({ type: z.literal("attach"), itemId: id })
+    .strictObject({
+      type: z.literal("attach"),
+      itemId: id,
+      carrySlots: z
+        .number()
+        .int()
+        .nonnegative()
+        .safe()
+        .optional()
+        .describe(
+          "この品で増える手持ち枠数の案。未確定のときだけ照合する。入れ物でない品は0",
+        ),
+    })
     .describe("本人が手に持つ着脱可能な物を、本人に身に付ける"),
   z.strictObject({ type: z.literal("detach"), stateId: id }),
   z.strictObject({
@@ -844,6 +897,11 @@ export const BlueprintProposal = z
     placeId: id,
     keeperId: id,
     description: text,
+    storageLimitSlots: count
+      .optional()
+      .describe(
+        "建屋か保管先を設置する設計図で、規模と用途に見合う希望の保管枠数",
+      ),
     product: z
       .object({
         label: text

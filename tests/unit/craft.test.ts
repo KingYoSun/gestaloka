@@ -29,6 +29,7 @@ function model(scores: Record<string, number>) {
       .fn<Parameters<typeof judgeCraft>[0]["decide"]>()
       .mockResolvedValue({
         forbidden: 0,
+        personEffect: 0,
         overclaim: 0,
         materialConflict: 0,
         risk: 0,
@@ -82,6 +83,24 @@ test.each([
   },
 );
 
+test("支払った現物と数量は購入の経験になり、厳格審査で裏付けがなければ抽選しない", async () => {
+  const purchase = {
+    ...input,
+    text: "青い鉱石2個で顔料を買う",
+    consume: [{ ...item, count: 2, purpose: "payment" as const }],
+    rules: { strict: "独立した裏付けを求める" },
+  };
+  const judge = (scores: Record<string, number>) =>
+    judgeCraft(model(scores), "request", defaultDice, purchase);
+  expect(await judge({})).toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
+  expect(await judge({ strict: 0.2 })).toMatchObject({
+    reason: "ITEM_POLICY_REJECTED",
+  });
+  expect(await judge({ strict: 0.8 })).toMatchObject({
+    performed: "青い鉱石2個と引き換えに青い顔料を得た。",
+  });
+});
+
 test("材料を元のまま残品にも指定した申請は意味照合の前に差し戻す", async () => {
   const client = model({});
   const result = await judgeCraft(client, "request", defaultDice, {
@@ -118,6 +137,7 @@ test("照合と補正を一度に問い、本人向けの説明に内部資料�
     "forbidden",
     "materialConflict",
     "overclaim",
+    "personEffect",
     "practice",
     "property",
     "risk",

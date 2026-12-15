@@ -219,7 +219,10 @@ export class PlayerReferences {
       if (Array.isArray(v)) return v.map((x) => walk(x, key, parent));
       if (v && typeof v === "object")
         return Object.fromEntries(
-          Object.entries(v).map(([k, x]) => [k, walk(x, k, key)]),
+          Object.entries(v).map(([k, x]) => [
+            input && key === "restore" ? convertId(k) : k,
+            walk(x, k, key),
+          ]),
         );
       if (typeof v !== "string") return v;
       if (input && key === "deferredUntil") return utcTime(v);
@@ -230,6 +233,7 @@ export class PlayerReferences {
       }
       if (
         /(?:Id|Ids)$/.test(key) ||
+        (input && key === "satisfies") ||
         (!input && parent === "receiving" && key === "recipients") ||
         [
           "next",

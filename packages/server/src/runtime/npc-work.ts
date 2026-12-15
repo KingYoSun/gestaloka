@@ -1,6 +1,9 @@
 import {
   applicationSp,
   ConversationOffer,
+  CraftMaterials,
+  ProductProposal,
+  ItemUse,
   NpcAction,
   PlaySearch,
   planOperations,
@@ -522,8 +525,15 @@ export function npcOperations(
     const make = (
       label: string,
       count: number | undefined,
-      method: string,
-      materials: { id: string; count?: number | undefined }[] = [],
+      {
+        method,
+        materials = [],
+        product,
+      }: {
+        method: string;
+        materials?: z.infer<typeof CraftMaterials>;
+        product?: z.infer<typeof ProductProposal> | undefined;
+      },
       waitMinutes?: number,
       holder = orders!.actor,
     ) =>
@@ -536,6 +546,7 @@ export function npcOperations(
             materials,
             operation: {
               type: "create",
+              ...product,
               holder,
               label,
               basis: method,
@@ -552,11 +563,12 @@ export function npcOperations(
           o.row.order_record?.production?.requestId ?? "",
         ),
     );
-    const materials = z
-      .array(z.object({ id: z.uuid(), count: z.int().positive().optional() }))
-      .describe(
-        "使う材料と、買う・仕入れるときに払う品。手持ちか、今いる場所にある自分の保管先の品から選ぶ。どちらも要らなければ空にする",
-      );
+    const materials = CraftMaterials.unwrap().describe(
+      "手持ちか、今いる場所の自分の保管先にある品。材料と代価のIDと個数を書く。本人の手元に即時に用意する場合だけ、代価にpurpose:paymentを付ける。不要なら空にする",
+    );
+    const product = ProductProposal.optional().describe(
+      "すぐに手元に用意する品に効果や携行枠がある場合の案。予約では省く",
+    );
     if (orders && inventory && unmade.length)
       add(
         "prepare_item",
@@ -565,6 +577,7 @@ export function npcOperations(
           orderId: z.enum(unmade.map((o) => o.row.id)),
           method: message,
           materials,
+          product,
           waitMinutes: WaitMinutes.optional().describe(
             "作る・届くのに時間がかかる場合の分数。360分（6時間）まで",
           ),
@@ -580,8 +593,7 @@ export function npcOperations(
               make(
                 label,
                 count,
-                v.method,
-                v.materials,
+                v,
                 v.waitMinutes,
                 // 手持ちが満杯なら、今いる場所の自分の保管先に作る。
                 organize?.storages[0]?.id,
@@ -1179,13 +1191,11 @@ ${orderStatus(row)}`,
           count: z.int().positive().optional(),
           method: message.describe("品がどこにあり、どう手元へ持ってくるか"),
           materials: materials.optional(),
+          product,
           ...growthNumber,
         }),
         (v) => ({
-          action: advancing(
-            make(v.itemLabel, v.count, v.method, v.materials),
-            v,
-          ),
+          action: advancing(make(v.itemLabel, v.count, v), v),
           endOnSuccess: false,
         }),
       );
@@ -1209,6 +1219,9 @@ ${orderStatus(row)}`,
                     ...string[],
                   ])
                   .describe("手放す品の名前。同じ名前の品はまとめて選ぶ"),
+                use: ItemUse.optional().describe(
+                  "欲求のある世界で、消費時の効果が決まっていない品の効果案。消費後に容器などが残るならleavesも指定する",
+                ),
                 count: z
                   .int()
                   .positive()
@@ -1239,7 +1252,7 @@ ${orderStatus(row)}`,
             action: apply({
               type: "direct",
               text: "手持ちの品を整理して手を空ける",
-              operations: items.flatMap(({ label, count, to }) => {
+              operations: items.flatMap(({ label, count, to, use }) => {
                 let rest = count;
                 return loose.flatMap(
                   (
@@ -1256,7 +1269,14 @@ ${orderStatus(row)}`,
                     used.set(held.id, (used.get(held.id) ?? 0) + part);
                     const counted = held.count !== undefined && { count: part };
                     return to === "consume"
-                      ? [{ type: "consume" as const, id: held.id, ...counted }]
+                      ? [
+                          {
+                            type: "consume" as const,
+                            id: held.id,
+                            ...counted,
+                            use,
+                          },
+                        ]
                       : [
                           {
                             type: "move" as const,

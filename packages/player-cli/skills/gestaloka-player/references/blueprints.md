@@ -24,6 +24,8 @@
 
 建築・製作に使う材料と道具は、テンプレートの `materials` で確認する。材料指定のない建築テンプレートでは、発案者が `building.materials` に品ごとの `label`、必要数 `count`、用途 `usage` を書く。消費材は `consume`、使用後も残る道具は `tool` を指定する。
 
+建屋を建てる場合と、製作で保管先を設置する場合は、`plan.storageLimitSlots` に希望の保管枠数を正の整数で指定する。着工時にサーバーが世界の基準、規模、用途と照合する。既存の建屋で開店する場合や手元に品を作る場合は省く。
+
 たとえば、材料指定のある `build-and-open` で店を開く設計図は次の形になる。`stockCount` は店に用意する総数、`count` と `paymentCount` は1回の交換で渡す数と受け取る数。この例では焼き菓子を6個用意し、銅貨2枚につき1個を売る。
 
 ```json
@@ -35,6 +37,7 @@
     "keeperId": "店主の人物ID",
     "description": "広場に小さな店を建て、焼き菓子を売る",
     "building": { "label": "広場の菓子店" },
+    "storageLimitSlots": 28,
     "shop": {
       "stock": [
         {
@@ -56,7 +59,7 @@
 
 1. 発案者は申請結果の `quest.id` を控える。設計図を記入した時点の `quest.phase` は `draft`。以後の同意・着工・照会には、このIDを `questId` として使う。
 2. 別の人物を店主・管理者に指定した場合、その人物に通知が届く。引き受ける人は `{"command":"blueprint-show","questId":"今回のクエストID"}` で内容を読み、同じIDで `blueprint-consent` を送る。発案者自身が引き受ける場合は、記入時に同意済みになる。
-3. 発案者は現地で自分の通常手番に `blueprint-show` を確認し、`actions["blueprint-start"].allowed` が `true` なら、同じIDで `blueprint-start` を送る。GMが着工を認めると1 SPを使う。採用されれば最初の段階（`build`、`open`、`craft`）に進む。差し戻しは `rejected` となり、`quest.reason` で理由を読める。
+3. 発案者は現地で自分の通常手番に `blueprint-show` を確認し、`actions["blueprint-start"].allowed` が `true` なら、同じIDで `blueprint-start` を送る。Jevの審査で着工が認められると1 SPを使う。照合できないときは着工前の状態で再申請できる。採用されれば最初の段階（`build`、`open`、`craft`）に進む。差し戻しは `rejected` となり、`quest.reason` で理由を読める。
 
 ## 材料を提供する
 

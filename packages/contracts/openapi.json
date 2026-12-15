@@ -9948,6 +9948,62 @@
                                             "consume"
                                           ]
                                         },
+                                        "use": {
+                                          "description": "未確定のときだけ照合する消費効果の案。現在地を使うときは申請ごとに指定する",
+                                          "type": "object",
+                                          "properties": {
+                                            "satisfies": {
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string",
+                                                "format": "uuid",
+                                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                              },
+                                              "description": "満たす欲求のID"
+                                            },
+                                            "restore": {
+                                              "description": "満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る",
+                                              "type": "object",
+                                              "additionalProperties": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 100000
+                                              }
+                                            },
+                                            "buff": {
+                                              "type": "object",
+                                              "properties": {
+                                                "text": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "description": "消費した本人に残る状態の本文"
+                                                },
+                                                "turns": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "exclusiveMinimum": true,
+                                                  "maximum": 100000,
+                                                  "description": "状態が続く手番数"
+                                                }
+                                              },
+                                              "required": [
+                                                "text",
+                                                "turns"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "leaves": {
+                                              "description": "消費した後に手元に残る品の呼称。全部が無くなる品では省く",
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 400
+                                            }
+                                          },
+                                          "required": [
+                                            "satisfies"
+                                          ],
+                                          "additionalProperties": false
+                                        },
                                         "id": {
                                           "type": "string",
                                           "format": "uuid",
@@ -10145,6 +10201,15 @@
                                             "exclusiveMinimum": true,
                                             "maximum": 9007199254740991
                                           },
+                                          "purpose": {
+                                            "description": "paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する",
+                                            "type": "string",
+                                            "enum": [
+                                              "payment",
+                                              "medium",
+                                              "source"
+                                            ]
+                                          },
                                           "leaves": {
                                             "nullable": true,
                                             "description": "成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし",
@@ -10199,6 +10264,73 @@
                                                 "label": {
                                                   "type": "string",
                                                   "minLength": 1
+                                                },
+                                                "summons": {
+                                                  "description": "召喚石として成立する場合、呼び出せる個体の呼称",
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "use": {
+                                                  "description": "完成品を消費したときに本人に生じる変化の案",
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "satisfies": {
+                                                      "type": "array",
+                                                      "items": {
+                                                        "type": "string",
+                                                        "format": "uuid",
+                                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                      },
+                                                      "description": "満たす欲求のID"
+                                                    },
+                                                    "restore": {
+                                                      "description": "満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る",
+                                                      "type": "object",
+                                                      "additionalProperties": {
+                                                        "type": "integer",
+                                                        "minimum": 0,
+                                                        "maximum": 100000
+                                                      }
+                                                    },
+                                                    "buff": {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "text": {
+                                                          "type": "string",
+                                                          "minLength": 1,
+                                                          "description": "消費した本人に残る状態の本文"
+                                                        },
+                                                        "turns": {
+                                                          "type": "integer",
+                                                          "minimum": 0,
+                                                          "exclusiveMinimum": true,
+                                                          "maximum": 100000,
+                                                          "description": "状態が続く手番数"
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "text",
+                                                        "turns"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    },
+                                                    "leaves": {
+                                                      "description": "消費した後に手元に残る品の呼称。全部が無くなる品では省く",
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 400
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "satisfies"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                "carrySlots": {
+                                                  "description": "身に付けると手持ちに加わる枠数の案",
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 9007199254740991
                                                 },
                                                 "count": {
                                                   "description": "個数。数えないまとまりなら省く",
@@ -10329,6 +10461,73 @@
                                                   "label": {
                                                     "type": "string",
                                                     "minLength": 1
+                                                  },
+                                                  "summons": {
+                                                    "description": "召喚石として成立する場合、呼び出せる個体の呼称",
+                                                    "type": "string",
+                                                    "minLength": 1
+                                                  },
+                                                  "use": {
+                                                    "description": "完成品を消費したときに本人に生じる変化の案",
+                                                    "type": "object",
+                                                    "properties": {
+                                                      "satisfies": {
+                                                        "type": "array",
+                                                        "items": {
+                                                          "type": "string",
+                                                          "format": "uuid",
+                                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                        },
+                                                        "description": "満たす欲求のID"
+                                                      },
+                                                      "restore": {
+                                                        "description": "満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る",
+                                                        "type": "object",
+                                                        "additionalProperties": {
+                                                          "type": "integer",
+                                                          "minimum": 0,
+                                                          "maximum": 100000
+                                                        }
+                                                      },
+                                                      "buff": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                          "text": {
+                                                            "type": "string",
+                                                            "minLength": 1,
+                                                            "description": "消費した本人に残る状態の本文"
+                                                          },
+                                                          "turns": {
+                                                            "type": "integer",
+                                                            "minimum": 0,
+                                                            "exclusiveMinimum": true,
+                                                            "maximum": 100000,
+                                                            "description": "状態が続く手番数"
+                                                          }
+                                                        },
+                                                        "required": [
+                                                          "text",
+                                                          "turns"
+                                                        ],
+                                                        "additionalProperties": false
+                                                      },
+                                                      "leaves": {
+                                                        "description": "消費した後に手元に残る品の呼称。全部が無くなる品では省く",
+                                                        "type": "string",
+                                                        "minLength": 1,
+                                                        "maxLength": 400
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "satisfies"
+                                                    ],
+                                                    "additionalProperties": false
+                                                  },
+                                                  "carrySlots": {
+                                                    "description": "身に付けると手持ちに加わる枠数の案",
+                                                    "type": "integer",
+                                                    "minimum": 0,
+                                                    "maximum": 9007199254740991
                                                   },
                                                   "count": {
                                                     "description": "個数。数えないまとまりなら省く",
@@ -10572,6 +10771,21 @@
                                     "type": "string",
                                     "format": "uuid",
                                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  },
+                                  "quote": {
+                                    "description": "初めて特定する物を区別できる現在の説明の連続した原文",
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "label": {
+                                    "description": "初めて特定する現物の呼称",
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "revision": {
+                                    "description": "その物の記述だけを除く必要がある場合の改訂後の説明全文",
+                                    "type": "string",
+                                    "minLength": 1
                                   }
                                 },
                                 "required": [
@@ -10802,6 +11016,15 @@
                                       "exclusiveMinimum": true,
                                       "maximum": 9007199254740991
                                     },
+                                    "purpose": {
+                                      "description": "paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する",
+                                      "type": "string",
+                                      "enum": [
+                                        "payment",
+                                        "medium",
+                                        "source"
+                                      ]
+                                    },
                                     "leaves": {
                                       "nullable": true,
                                       "description": "成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし",
@@ -10862,6 +11085,12 @@
                                 "type": "string",
                                 "format": "uuid",
                                 "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              "carrySlots": {
+                                "description": "この品で増える手持ち枠数の案。未確定のときだけ照合する。入れ物でない品は0",
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
                               }
                             },
                             "required": [
@@ -11596,6 +11825,15 @@
                                       "exclusiveMinimum": true,
                                       "maximum": 9007199254740991
                                     },
+                                    "purpose": {
+                                      "description": "paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する",
+                                      "type": "string",
+                                      "enum": [
+                                        "payment",
+                                        "medium",
+                                        "source"
+                                      ]
+                                    },
                                     "leaves": {
                                       "nullable": true,
                                       "description": "成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし",
@@ -11909,6 +12147,15 @@
                                       "minimum": 0,
                                       "exclusiveMinimum": true,
                                       "maximum": 9007199254740991
+                                    },
+                                    "purpose": {
+                                      "description": "paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する",
+                                      "type": "string",
+                                      "enum": [
+                                        "payment",
+                                        "medium",
+                                        "source"
+                                      ]
                                     },
                                     "leaves": {
                                       "nullable": true,
@@ -13010,6 +13257,13 @@
                             "type": "string",
                             "minLength": 1
                           },
+                          "storageLimitSlots": {
+                            "description": "建屋か保管先を設置する設計図で、規模と用途に見合う希望の保管枠数",
+                            "type": "integer",
+                            "minimum": 0,
+                            "exclusiveMinimum": true,
+                            "maximum": 9007199254740991
+                          },
                           "product": {
                             "type": "object",
                             "properties": {
@@ -13880,6 +14134,15 @@
                                   "minimum": 0,
                                   "exclusiveMinimum": true,
                                   "maximum": 9007199254740991
+                                },
+                                "purpose": {
+                                  "description": "paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する",
+                                  "type": "string",
+                                  "enum": [
+                                    "payment",
+                                    "medium",
+                                    "source"
+                                  ]
                                 },
                                 "leaves": {
                                   "nullable": true,
@@ -16523,6 +16786,62 @@
                                             "consume"
                                           ]
                                         },
+                                        "use": {
+                                          "description": "未確定のときだけ照合する消費効果の案。現在地を使うときは申請ごとに指定する",
+                                          "type": "object",
+                                          "properties": {
+                                            "satisfies": {
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string",
+                                                "format": "uuid",
+                                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                              },
+                                              "description": "満たす欲求のID"
+                                            },
+                                            "restore": {
+                                              "description": "満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る",
+                                              "type": "object",
+                                              "additionalProperties": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 100000
+                                              }
+                                            },
+                                            "buff": {
+                                              "type": "object",
+                                              "properties": {
+                                                "text": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "description": "消費した本人に残る状態の本文"
+                                                },
+                                                "turns": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "exclusiveMinimum": true,
+                                                  "maximum": 100000,
+                                                  "description": "状態が続く手番数"
+                                                }
+                                              },
+                                              "required": [
+                                                "text",
+                                                "turns"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "leaves": {
+                                              "description": "消費した後に手元に残る品の呼称。全部が無くなる品では省く",
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 400
+                                            }
+                                          },
+                                          "required": [
+                                            "satisfies"
+                                          ],
+                                          "additionalProperties": false
+                                        },
                                         "id": {
                                           "type": "string",
                                           "format": "uuid",
@@ -16720,6 +17039,15 @@
                                             "exclusiveMinimum": true,
                                             "maximum": 9007199254740991
                                           },
+                                          "purpose": {
+                                            "description": "paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する",
+                                            "type": "string",
+                                            "enum": [
+                                              "payment",
+                                              "medium",
+                                              "source"
+                                            ]
+                                          },
                                           "leaves": {
                                             "nullable": true,
                                             "description": "成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし",
@@ -16774,6 +17102,73 @@
                                                 "label": {
                                                   "type": "string",
                                                   "minLength": 1
+                                                },
+                                                "summons": {
+                                                  "description": "召喚石として成立する場合、呼び出せる個体の呼称",
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "use": {
+                                                  "description": "完成品を消費したときに本人に生じる変化の案",
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "satisfies": {
+                                                      "type": "array",
+                                                      "items": {
+                                                        "type": "string",
+                                                        "format": "uuid",
+                                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                      },
+                                                      "description": "満たす欲求のID"
+                                                    },
+                                                    "restore": {
+                                                      "description": "満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る",
+                                                      "type": "object",
+                                                      "additionalProperties": {
+                                                        "type": "integer",
+                                                        "minimum": 0,
+                                                        "maximum": 100000
+                                                      }
+                                                    },
+                                                    "buff": {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "text": {
+                                                          "type": "string",
+                                                          "minLength": 1,
+                                                          "description": "消費した本人に残る状態の本文"
+                                                        },
+                                                        "turns": {
+                                                          "type": "integer",
+                                                          "minimum": 0,
+                                                          "exclusiveMinimum": true,
+                                                          "maximum": 100000,
+                                                          "description": "状態が続く手番数"
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "text",
+                                                        "turns"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    },
+                                                    "leaves": {
+                                                      "description": "消費した後に手元に残る品の呼称。全部が無くなる品では省く",
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 400
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "satisfies"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                "carrySlots": {
+                                                  "description": "身に付けると手持ちに加わる枠数の案",
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 9007199254740991
                                                 },
                                                 "count": {
                                                   "description": "個数。数えないまとまりなら省く",
@@ -16904,6 +17299,73 @@
                                                   "label": {
                                                     "type": "string",
                                                     "minLength": 1
+                                                  },
+                                                  "summons": {
+                                                    "description": "召喚石として成立する場合、呼び出せる個体の呼称",
+                                                    "type": "string",
+                                                    "minLength": 1
+                                                  },
+                                                  "use": {
+                                                    "description": "完成品を消費したときに本人に生じる変化の案",
+                                                    "type": "object",
+                                                    "properties": {
+                                                      "satisfies": {
+                                                        "type": "array",
+                                                        "items": {
+                                                          "type": "string",
+                                                          "format": "uuid",
+                                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                        },
+                                                        "description": "満たす欲求のID"
+                                                      },
+                                                      "restore": {
+                                                        "description": "満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る",
+                                                        "type": "object",
+                                                        "additionalProperties": {
+                                                          "type": "integer",
+                                                          "minimum": 0,
+                                                          "maximum": 100000
+                                                        }
+                                                      },
+                                                      "buff": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                          "text": {
+                                                            "type": "string",
+                                                            "minLength": 1,
+                                                            "description": "消費した本人に残る状態の本文"
+                                                          },
+                                                          "turns": {
+                                                            "type": "integer",
+                                                            "minimum": 0,
+                                                            "exclusiveMinimum": true,
+                                                            "maximum": 100000,
+                                                            "description": "状態が続く手番数"
+                                                          }
+                                                        },
+                                                        "required": [
+                                                          "text",
+                                                          "turns"
+                                                        ],
+                                                        "additionalProperties": false
+                                                      },
+                                                      "leaves": {
+                                                        "description": "消費した後に手元に残る品の呼称。全部が無くなる品では省く",
+                                                        "type": "string",
+                                                        "minLength": 1,
+                                                        "maxLength": 400
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "satisfies"
+                                                    ],
+                                                    "additionalProperties": false
+                                                  },
+                                                  "carrySlots": {
+                                                    "description": "身に付けると手持ちに加わる枠数の案",
+                                                    "type": "integer",
+                                                    "minimum": 0,
+                                                    "maximum": 9007199254740991
                                                   },
                                                   "count": {
                                                     "description": "個数。数えないまとまりなら省く",
@@ -17147,6 +17609,21 @@
                                     "type": "string",
                                     "format": "uuid",
                                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  },
+                                  "quote": {
+                                    "description": "初めて特定する物を区別できる現在の説明の連続した原文",
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "label": {
+                                    "description": "初めて特定する現物の呼称",
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "revision": {
+                                    "description": "その物の記述だけを除く必要がある場合の改訂後の説明全文",
+                                    "type": "string",
+                                    "minLength": 1
                                   }
                                 },
                                 "required": [
@@ -17377,6 +17854,15 @@
                                       "exclusiveMinimum": true,
                                       "maximum": 9007199254740991
                                     },
+                                    "purpose": {
+                                      "description": "paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する",
+                                      "type": "string",
+                                      "enum": [
+                                        "payment",
+                                        "medium",
+                                        "source"
+                                      ]
+                                    },
                                     "leaves": {
                                       "nullable": true,
                                       "description": "成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし",
@@ -17437,6 +17923,12 @@
                                 "type": "string",
                                 "format": "uuid",
                                 "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              "carrySlots": {
+                                "description": "この品で増える手持ち枠数の案。未確定のときだけ照合する。入れ物でない品は0",
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
                               }
                             },
                             "required": [
@@ -18171,6 +18663,15 @@
                                       "exclusiveMinimum": true,
                                       "maximum": 9007199254740991
                                     },
+                                    "purpose": {
+                                      "description": "paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する",
+                                      "type": "string",
+                                      "enum": [
+                                        "payment",
+                                        "medium",
+                                        "source"
+                                      ]
+                                    },
                                     "leaves": {
                                       "nullable": true,
                                       "description": "成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし",
@@ -18484,6 +18985,15 @@
                                       "minimum": 0,
                                       "exclusiveMinimum": true,
                                       "maximum": 9007199254740991
+                                    },
+                                    "purpose": {
+                                      "description": "paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する",
+                                      "type": "string",
+                                      "enum": [
+                                        "payment",
+                                        "medium",
+                                        "source"
+                                      ]
                                     },
                                     "leaves": {
                                       "nullable": true,
@@ -19585,6 +20095,13 @@
                             "type": "string",
                             "minLength": 1
                           },
+                          "storageLimitSlots": {
+                            "description": "建屋か保管先を設置する設計図で、規模と用途に見合う希望の保管枠数",
+                            "type": "integer",
+                            "minimum": 0,
+                            "exclusiveMinimum": true,
+                            "maximum": 9007199254740991
+                          },
                           "product": {
                             "type": "object",
                             "properties": {
@@ -20455,6 +20972,15 @@
                                   "minimum": 0,
                                   "exclusiveMinimum": true,
                                   "maximum": 9007199254740991
+                                },
+                                "purpose": {
+                                  "description": "paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する",
+                                  "type": "string",
+                                  "enum": [
+                                    "payment",
+                                    "medium",
+                                    "source"
+                                  ]
                                 },
                                 "leaves": {
                                   "nullable": true,

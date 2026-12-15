@@ -49,6 +49,8 @@ export {
   BlueprintDraft,
   BlueprintPublication,
   BlueprintProposal,
+  CraftMaterials,
+  ProductProposal,
   type BlueprintAction,
   InstallationPolicy,
   type StorageAction,
