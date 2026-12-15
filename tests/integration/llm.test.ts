@@ -193,68 +193,78 @@ test("担当NPCのMuse EmberをVertexへ直接送り、キャッシュと長文�
   }
 });
 
-test("担当NPCの判断は送信時に短縮し、返答の識別子を復元して再送に使う", async () => {
-  const item = randomUUID();
-  const prefix = { workSchema: {}, workRules: "", commandSchema: {} };
-  const entry = {
-    itemId: item,
-    text: "青い布に包んだ石を棚にしまった。".repeat(24),
-  };
-  const prompt = JSON.stringify({
-    ...prefix,
-    item: entry,
-    history: [entry],
-    pointer: item,
-  });
-  const messages = [
-    { role: "system" as const, content: "操作をJSONで選ぶ。" },
-    {
-      role: "user" as const,
-      content: prompt,
-      [stablePrefix]: JSON.stringify(prefix).length - 1,
-    },
-  ];
-  const transport = vi.fn<typeof fetch>(async (_url, init) => {
-    const sent = JSON.parse(String(init?.body)).messages[1].content;
-    const data = JSON.parse(sent);
-    expect(sent.length).toBeLessThan(prompt.length);
-    expect(data.inputIds).toEqual([item]);
-    return Response.json({
-      id: randomUUID(),
-      model: "meta/muse-ember",
-      choices: [
-        {
-          finish_reason: "stop",
-          message: {
-            content: '{"operation":"read_item_text","args":{"itemId":"~u0~"}}',
-          },
-        },
-      ],
-      usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 },
+test.each(["meta/muse-ember", "deepseek-flash"] as const)(
+  "%sの担当NPCの判断は送信時に短縮し、返答の識別子を復元して再送に使う",
+  async (model) => {
+    const item = randomUUID();
+    const prefix = { workSchema: {}, workRules: "", commandSchema: {} };
+    const entry = {
+      itemId: item,
+      text: "青い布に包んだ石を棚にしまった。".repeat(24),
+    };
+    const prompt = JSON.stringify({
+      ...prefix,
+      item: entry,
+      history: [entry],
+      pointer: item,
     });
-  });
-  const client = new LlmClient(
-    databases.postgres,
-    {
-      ...environment(),
-      LLM_MODEL: "meta/muse-ember",
-      OPENROUTER_API_KEY: "unused",
-    },
-    transport,
-  );
-  await client.ledger.setup();
-  const id = randomUUID();
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const answer = await client.complete(id, "world-server-npc", messages);
-    expect(JSON.parse(answer.content).args.itemId).toBe(item);
-  }
-  expect(transport).toHaveBeenCalledTimes(1);
-  const { rows } = await databases.postgres.query(
-    "SELECT request->'sourceMessages' AS messages FROM llm_call WHERE id=$1",
-    [id],
-  );
-  expect(rows[0]?.messages[1]?.content).toBe(prompt);
-});
+    const messages = [
+      { role: "system" as const, content: "操作をJSONで選ぶ。" },
+      {
+        role: "user" as const,
+        content: prompt,
+        [stablePrefix]: JSON.stringify(prefix).length - 1,
+      },
+    ];
+    const transport = vi.fn<typeof fetch>(async (_url, init) => {
+      const sent = JSON.parse(String(init?.body)).messages[1].content;
+      const data = JSON.parse(sent);
+      expect(sent.length).toBeLessThan(prompt.length);
+      expect(data.inputIds).toEqual([item]);
+      return Response.json({
+        id: randomUUID(),
+        model,
+        choices: [
+          {
+            finish_reason: "stop",
+            message: {
+              content:
+                '{"operation":"read_item_text","args":{"itemId":"~u0~"}}',
+            },
+          },
+        ],
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 10,
+          total_tokens: 110,
+          prompt_cache_hit_tokens: 0,
+          prompt_cache_miss_tokens: 100,
+        },
+      });
+    });
+    const client = new LlmClient(
+      databases.postgres,
+      {
+        ...environment(),
+        LLM_MODEL: model,
+        OPENROUTER_API_KEY: "unused",
+      },
+      transport,
+    );
+    await client.ledger.setup();
+    const id = randomUUID();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const answer = await client.complete(id, "world-server-npc", messages);
+      expect(JSON.parse(answer.content).args.itemId).toBe(item);
+    }
+    expect(transport).toHaveBeenCalledTimes(1);
+    const { rows } = await databases.postgres.query(
+      "SELECT request->'sourceMessages' AS messages FROM llm_call WHERE id=$1",
+      [id],
+    );
+    expect(rows[0]?.messages[1]?.content).toBe(prompt);
+  },
+);
 
 const paymentQuestion = {
   payment0: {
