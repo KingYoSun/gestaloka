@@ -13317,9 +13317,15 @@ ${input.text}`
           )
         ).rows[0]?.entry
       : undefined;
-    const { entryId, result, attempt } =
-      table.entries.find((entry) => entry.entryId === saved) ??
-      drawEntry(table);
+    const selected = saved
+      ? table.entries.find((entry) => entry.entryId === saved)
+      : drawEntry(table);
+    if (!selected)
+      reject(
+        "DRAW_TABLE_CHANGED",
+        "当選した候補の公開版を確認し直してください",
+      );
+    const { entryId, result, attempt } = selected;
     if (attempt && !saved)
       await this.pool.query("UPDATE bot_request SET outcome=$2 WHERE id=$1", [
         input.requestId,
@@ -13832,7 +13838,10 @@ ${input.text}`
         ? {
             commitId: receipt.commitId,
             ...(plan?.draw && plan.drawTargetId
-              ? drawResult(plan.draw, plan.drawTargetId, receipt.changes)
+              ? {
+                  ...drawResult(plan.draw, plan.drawTargetId, receipt.changes),
+                  ...(plan.outcome !== undefined && { outcome: plan.outcome }),
+                }
               : { outcome }),
             ...(dice.length ? { dice } : {}),
             ...(plan?.items?.length ? { items: plan.items } : {}),
@@ -24547,12 +24556,15 @@ ${input.text}`
         .catch(() => undefined);
     }
   }
-  // 申請の計画と、決める途中に書いた出目・判定結果・SPの記帳を消す。次の実行は決め直しになる。
+  // 判定を決め直すときも、抽選で選んだ候補は残す。判定後は同じIDがtableに入る。
   async #clearDecision(db: Db, request: string) {
     await db.query("DELETE FROM bot_dice WHERE request=$1", [request]);
     await db.query("DELETE FROM bot_plan WHERE id=$1", [request]);
     await db.query(
-      `UPDATE bot_request SET outcome=NULL,sp_user=NULL,sp_reset=NULL,sp_opposed=false,
+      `UPDATE bot_request SET outcome=CASE
+         WHEN outcome ? 'drawnEntryId' THEN outcome
+         WHEN outcome#>'{table,entryId}' IS NOT NULL THEN jsonb_build_object('drawnEntryId',outcome#>'{table,entryId}')
+       END,sp_user=NULL,sp_reset=NULL,sp_opposed=false,
        creation_rolls=NULL,creation_pending=NULL
        WHERE id=$1 AND result IS NULL`,
       [request],
