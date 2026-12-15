@@ -3,25 +3,32 @@ import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 const id = "G-TEST123",
   story = "10000000-0000-4000-8000-0000000000aa",
   secret = "SECRET";
-/** 実物のタグが読み取れる値（URL・題名・参照元・クリック・入力・離脱）を、すべて送ろうとする代役。 */
+/** 実物のタグが読み取れる値（URL・題名・参照元・クリック・入力・離脱）を、すべて送ろうとする代役。実物と同じく、js より前の set だけを設定に使い、イベントはためてから送る。ページが閉じる間に送った分はGA4に数えられないので、捨てる。 */
 const stub = `
+  const commands = [...window.dataLayer];
+  const config = Object.assign(
+    { page_location: location.href, page_title: document.title, page_referrer: document.referrer },
+    ...commands.slice(0, commands.findIndex((c) => c[0] === "js")).filter((c) => c[0] === "set").map((c) => c[1]),
+  );
   const send = (name, extra = "") => {
     if (window["ga-disable-${id}"]) return;
-    const config = [...window.dataLayer].find((c) => c[0] === "config")[2];
     navigator.sendBeacon("https://www.google-analytics.com/g/collect?" + new URLSearchParams({
       en: name, dl: config.page_location, dt: config.page_title, dr: config.page_referrer,
       real: location.href + document.title + document.referrer + extra,
     }), document.body?.innerText);
   };
+  if (config.send_page_view !== false) send("page_view");
   document.cookie = "_ga=GA1.1.1.1; path=/";
   document.cookie = "_ga_TEST123=GS1; path=/";
-  const handle = (c) => { if (c[0] === "event") send(c[1]); };
+  const batch = [];
+  const flush = () => batch.splice(0).forEach((name) => send(name));
+  const handle = (c) => { if (c[0] === "event") { batch.push(c[1]); setTimeout(flush, 1000); } };
   [...window.dataLayer].forEach(handle);
   window.dataLayer.push = (c) => { Array.prototype.push.call(window.dataLayer, c); handle(c); };
   addEventListener("click", (e) => send("click", e.target.outerHTML), true);
   addEventListener("input", (e) => send("form", e.target.value), true);
   addEventListener("popstate", () => send("page_view"));
-  addEventListener("pagehide", () => send("user_engagement"));
+  addEventListener("pagehide", (e) => { if (!e.isTrusted) flush(); send("user_engagement"); });
 `;
 async function site(
   context: BrowserContext,
@@ -149,7 +156,7 @@ test("許可した後の表示だけを1回ずつ数え、URLや本文を送ら�
   await read(page);
   await notice(page).getByRole("button", { name: "許可する" }).click();
   await expect.poll(() => cookies(context)).toHaveLength(2);
-  // 許可する前に開いた話は、後から送らない。
+  // 許可する前に開いた話は、後から送らない。タグが自分で数える page_view も出ない。
   expect(events()).toEqual([]);
 
   await page.getByRole("link", { name: "次の話" }).click();

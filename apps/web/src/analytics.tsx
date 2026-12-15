@@ -92,8 +92,8 @@ function start(id: string) {
     ad_personalization: "denied",
     analytics_storage: "granted",
   });
-  gtag("js", new Date());
-  gtag("config", id, {
+  // Googleタグは読み込むと自分で初期化し、後の config の指定を使わない。js より前の set だけが効く。
+  gtag("set", {
     send_page_view: false,
     allow_google_signals: false,
     allow_ad_personalization_signals: false,
@@ -102,6 +102,7 @@ function start(id: string) {
     page_title: "GESTALOKA",
     page_referrer: "",
   });
+  gtag("js", new Date());
   frame.hidden = true;
   frame.referrerPolicy = "no-referrer";
   frame.src = "/analytics.html";
@@ -131,7 +132,12 @@ function stop() {
 function send(event: View | Choice | "story_continue_read") {
   if (tag) gtag("event", event);
 }
-export const trackChoice = (event: Choice) => send(event);
+/** 別のページへ移るリンクの選択を数える。 */
+export function trackChoice(event: Choice) {
+  send(event);
+  // タグは送信をためる。ページが閉じる間に送るとGA4に数えられないので、移動が始まる前に送らせる。
+  tag?.frame.contentWindow?.dispatchEvent(new PageTransitionEvent("pagehide"));
+}
 
 /** 対象を表示できた後、画面が前面にあるときに1回だけ数える。更新や再描画では増えない。 */
 export function useView(
