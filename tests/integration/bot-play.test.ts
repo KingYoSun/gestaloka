@@ -50070,6 +50070,70 @@ test("同じ持ち主のもとにある呼称と中身が同じ品は、判定�
   f.calls.mockRestore();
 });
 
+test("一部を消費して作用しない効果が付いた束から分けた品は、効果の無い同じ品とまとまる", async () => {
+  const { f, actor, needId, item, consume } = await needFixture({}, 2);
+  const other = f.actors[1]!;
+  const ctx = () => f.store.context(f.graph);
+  const move = (item: string, from: string, to: string, count?: number) => ({
+    type: "move" as const,
+    item,
+    from,
+    to,
+    ...(count ? { count } : {}),
+    basis: "銅貨を移す",
+  });
+  const send = (operation: object) =>
+    f.send(0, {
+      command: "update",
+      text: "品を動かす",
+      operations: [operation],
+      dependencies: [],
+    });
+  await f.apply([
+    { type: "grant", person: actor, storage: f.place, basis: "保管先" },
+  ]);
+  const purse = await item("銅貨", 20);
+  const theirs = await item("銅貨", 30, undefined, other);
+  const stored = await item("銅貨", 5, undefined, f.place);
+  f.calls.mockImplementation(async (id, role) => {
+    expect(role).toBe("world-item-use");
+    return answer(id, { leaves: null, satisfies: [], restore: {} });
+  });
+  await consume(purse);
+  expect(await ctx().node(purse)).toMatchObject({
+    count: 19,
+    use: { satisfies: [], restore: {} },
+  });
+
+  // 受け手が持つ効果の無い束へ、そのまま足される（#1389）。
+  await f.apply([move(purse, actor, other, 4)]);
+  expect(await ctx().node(theirs)).toMatchObject({ count: 34 });
+  // 保管先の束へ預けて戻しても、1つの束に戻る。
+  await send(move(purse, actor, f.place, 3));
+  expect(await ctx().node(stored)).toMatchObject({ count: 8 });
+  await send(move(stored, f.place, actor, 8));
+  expect(await ctx().node(purse)).toMatchObject({ count: 20 });
+  // 別々に持っている品も、intoでまとめられる。
+  const { changes } = await f.apply([
+    { type: "create", label: "銅貨", holder: actor, basis: "拾った" },
+  ]);
+  const single = changes.nodes.find((n) => n.kind === "existence")!.id;
+  await send({ ...move(single, actor, actor), into: purse });
+  expect(await ctx().node(purse)).toMatchObject({ count: 21 });
+
+  // 本人に作用する効果が違う品は、別の束のまま残る。
+  const plain = await item("パン", 2);
+  const effective = await item("パン", 2, { satisfies: [needId] }, other);
+  await f.apply([move(effective, other, actor, 2)]);
+  await expect(
+    send({ ...move(effective, actor, actor, 2), into: plain }),
+  ).rejects.toMatchObject({ code: "UPDATE_REJECTED" });
+  expect(await ctx().node(plain)).toMatchObject({ count: 2 });
+  expect(await ctx().node(effective)).toMatchObject({ count: 2 });
+  expect(f.calls).toHaveBeenCalledTimes(1);
+  f.calls.mockRestore();
+});
+
 test.each([0, 2])("製作後、空の桶が%d個から1個増える", async (stock) => {
   const f = await fixture();
   const actor = f.actors[0]!;
