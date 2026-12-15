@@ -652,6 +652,60 @@ function playTemplate(template: string) {
     minutes,
     release,
   } = values;
+  const amount = (v?: string) => (v === undefined ? undefined : Number(v));
+  if (["state", "treat", "replace", "end", "oppose"].includes(template)) {
+    const { description, performed, target, restrict } = values;
+    const endStateIds = values["state-id"];
+    if (!text) throw new Error("--text に今回の行為を書いてください");
+    if (template === "oppose" && !target)
+      throw new Error("対抗する相手を --target で指定してください");
+    if ((template === "end" || template === "replace") && !endStateIds?.length)
+      throw new Error("--state-id に終える状態の関係IDを指定してください");
+    if (
+      template !== "end" &&
+      !description &&
+      !(template === "treat" && performed)
+    )
+      throw new Error(
+        "--description に残る状態を指定してください。手当てだけなら --performed に実際の行為を書いてください",
+      );
+    return (actor: string) => {
+      const targetId = target ?? actor;
+      const state = {
+        text: description,
+        minutes: amount(minutes) ?? null,
+        release,
+        commandRestrictions: restrict,
+      };
+      const effects =
+        template === "state" &&
+        !performed &&
+        !release &&
+        !restrict &&
+        !endStateIds &&
+        !minutes
+          ? undefined
+          : [{ targetId, states: description ? [state] : [], endStateIds }];
+      return {
+        command: "apply",
+        dependencies: [],
+        action:
+          template === "end"
+            ? { type: "state", operation: "end", targetId, text, endStateIds }
+            : {
+                type: template === "oppose" ? "oppose" : "state",
+                targetId,
+                text,
+                description: description ?? performed,
+                performed,
+                effects,
+                ...(template === "oppose"
+                  ? { failed: values.failed, anonymous: values.anonymous }
+                  : { minutes: amount(minutes) }),
+              },
+      };
+    };
+  }
   const learn = template === "learn",
     increase = template === "increase-count",
     craft = ["craft", "craft-leaves", "craft-fumble"].includes(template);
@@ -682,7 +736,6 @@ function playTemplate(template: string) {
     throw new Error(
       "状態は --fumble に指定してください。製作では craft-fumble を使います",
     );
-  const amount = (v?: string) => (v === undefined ? undefined : Number(v));
   const aids = (["used", "success"] as const).flatMap((when) =>
     (values[`aid-${when}`] ?? []).map((entry) => {
       const [id, ...state] = entry.split("=");

@@ -43,7 +43,6 @@ test("試作の判断だけでは手元の証拠を代用せず、完成品の�
       ),
       "fixture",
       "hash",
-      vi.fn(),
       async () => ({
         trial0: 1,
         stock0: 0.4,
@@ -102,7 +101,6 @@ test("普段の行為に引用を強制せず、手持ちと技能の本文は�
     }),
     "fixture",
     "hash",
-    vi.fn(),
     async () => ({
       stock0: 0.31,
       support0: 0.1,
@@ -194,7 +192,6 @@ test("未着の道具を使う案だけを差し戻し、別の現物を使う�
     }),
     "fixture",
     "hash",
-    vi.fn(),
     async (state, questions) => {
       expect(state).toMatchObject({
         pendingItems: ["検査器"],
@@ -239,7 +236,6 @@ test("厳格審査では曖昧な裏付けから在庫を認めず、自然な�
       }),
       "fixture",
       "hash",
-      vi.fn(),
       async () => ({
         stock0: 1,
         support0: 0.9,
@@ -286,7 +282,6 @@ test("Jevは世界と申請の主張を別に照合し、裏付けのない飛�
     }),
     "fixture",
     "hash",
-    vi.fn(),
     async (state, questions) => {
       expect(state).toMatchObject({
         world: {
@@ -341,7 +336,6 @@ test.each(["探索", "登場", "観察", "判断欠測"] as const)(
       }),
       "fixture",
       "hash",
-      vi.fn(),
       async () =>
         kind === "判断欠測"
           ? undefined
@@ -381,7 +375,6 @@ test("限定した地名の原文を場所の説明に残し、内側の区画�
       }),
       "fixture",
       "hash",
-      vi.fn(),
       async () => ({ meaning: 0.6, part: Number(part) }),
     );
     const ops = [{ op: "describe", target: placeId, text: "風が吹く。" }];
@@ -421,16 +414,15 @@ test("限定した地名の原文を場所の説明に残し、内側の区画�
 test("一括作成の確定値を該当する案だけに結合し、材料指定と差し戻しを保つ", async () => {
   const peg = randomUUID(),
     model = "meta/muse-ember";
-  const split = vi.fn(),
-    decide = vi.fn(async () => ({
-      material0: 0.98,
-      material1: 0.1,
-      material2: 0.96,
-      detail0: 0.92,
-      detail1: 0.93,
-      detail2: 0.96,
-      individual0: 1,
-    }));
+  const decide = vi.fn(async () => ({
+    material0: 0.98,
+    material1: 0.1,
+    material2: 0.96,
+    detail0: 0.92,
+    detail1: 0.93,
+    detail2: 0.96,
+    individual0: 1,
+  }));
   const { messages: prepared, assembly } = await prepareDiceAdjudication(
     "world-creation-dice",
     messages(workMaterialPrompt + decidePrompt, {
@@ -442,10 +434,8 @@ test("一括作成の確定値を該当する案だけに結合し、材料指�
     }),
     model,
     "hash",
-    split,
     decide,
   );
-  expect(split).not.toHaveBeenCalled();
   expect(decide).toHaveBeenCalledTimes(1);
   expect(prepared[0]?.content).not.toContain(decidePrompt);
   expect(JSON.parse(prepared[1]!.content).fieldJudgments.fixed).toEqual([
@@ -492,7 +482,6 @@ test("現物の取得だけを発見物に結び、別の製作や複数候補�
     messages(groundingPrompt + workMaterialPrompt, { proposals: inputs }),
     "fixture",
     "hash",
-    vi.fn(),
     async () => ({
       pickup0: 0.95,
       stock0: 0.9,
@@ -552,7 +541,6 @@ test("対価・媒体・出所・引用の不足は初回に全案分を返し�
     }),
     "fixture",
     "hash",
-    vi.fn(),
     async () => ({
       payment0: 0.93,
       medium1: 0.92,
@@ -601,7 +589,6 @@ test("確定した必要数を指定した現物の取り分けに、別の在�
     }),
     "fixture",
     "hash",
-    vi.fn(),
     async (state) => {
       expect(state).toMatchObject({
         world: { available: [[{ id, count: 3, available: 4 }]] },
@@ -654,7 +641,6 @@ test("単案製作の本文・成果・材料を一度に照合し、範囲外�
     messages(groundingPrompt + workMaterialPrompt, input),
     "fixture",
     "hash",
-    vi.fn(),
     decide,
   );
   expect(decide).toHaveBeenCalledExactlyOnceWith(
@@ -691,7 +677,6 @@ test("物品の生成では材料の確認を省かず、前提の不足を出�
     }),
     "fixture",
     "hash",
-    vi.fn(),
     async (_, q) => {
       expect(q).not.toHaveProperty("material0");
       return { missing0: 0.92, missing1: 0.12 };
@@ -748,7 +733,6 @@ test("材料なしは、申請に挙がる手持ちの品がすべて残ると�
     }),
     "meta/muse-ember",
     "hash",
-    vi.fn(),
     async () => ({
       material0: 0.87,
       retain0x0: 0.72,
@@ -786,7 +770,6 @@ test("探索は候補IDと系統を結合し、新地点から先へ通じる道
     }),
     "meta/muse-ember",
     "hash",
-    vi.fn(),
     async () => ({
       same0: 0.91,
       same1: 0.04,
@@ -822,55 +805,29 @@ test("探索は候補IDと系統を結合し、新地点から先へ通じる道
   });
 });
 
-test("状態欄以外から抜粋した候補は元の申請状態でJevに問い直し、未確定分を最終GMに渡す", async () => {
-  const targetId = randomUUID(),
-    proposedState = "対象は仕切りの中にいる",
-    action = "門を閉める";
-  const split = vi.fn(async () =>
-    JSON.stringify({
-      stateCandidates: [{ sourceSpan: action, stateText: "門が閉じている" }],
-    }),
-  );
-  const decide = vi.fn(async () => ({ s1_move: 0.49, s1_bound: 0.35 }));
-  const { assembly, messages: prepared } = await prepareDiceAdjudication(
+test("旧対抗の保存済み候補を当時の状態と継続条件に結合する", () => {
+  const targetId = randomUUID();
+  const state = { op: "describe", target: targetId, text: "仕切りの中にいる" };
+  const samePlace = { eq: ["$actor.directPlaceId", "$target.directPlaceId"] };
+  const answer = assembleDiceResult(
+    { ops: [{ ...state, while: samePlace }], useStateCandidate: "s1" },
     "world-opposition-dice",
-    messages('条件は{id:"$effect"}、$actor.directPlaceIdで同所を照合する。', {
-      action,
-      affected: [targetId],
-      changes: { targetId, state: proposedState },
-      materials: [{ node: { id: targetId, text: "対象" } }],
-    }),
-    "meta/muse-ember",
-    "hash",
-    split,
-    decide,
-  );
-  expect(split).toHaveBeenCalledWith({ target: "対象", action, proposedState });
-  expect(decide).toHaveBeenCalledTimes(1);
-  expect(
-    JSON.parse(prepared[1]!.content).fieldJudgments.stateCandidates,
-  ).toEqual([
     {
-      id: "s1",
-      sourceSpan: proposedState,
-      stateText: proposedState,
-      restrictions: [],
-      whileEffect: false,
+      model: "fixture",
+      inputHash: "hash",
+      batch: false,
+      fixed: [{}],
+      targetId,
+      rules: [{ id: "s1", restrictions: ["move"], whileEffect: true }],
     },
-  ]);
-  expect(prepared[0]?.content).toContain("振りほどく");
-  const own = {
+  );
+  expect(answer).toEqual({
     ops: [
       {
-        op: "describe",
-        target: targetId,
-        text: "仕切りの中にいる",
+        ...state,
         commandRestrictions: ["move"],
-        while: { id: "$effect" },
+        while: { all: [{ id: "$effect" }, samePlace] },
       },
     ],
-  };
-  expect(assembleDiceResult(own, "world-opposition-dice", assembly)).toEqual(
-    own,
-  );
+  });
 });

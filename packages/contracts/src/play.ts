@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { Change, CommandRestrictions, ItemUse, PickupKinds } from "./world.js";
+import {
+  Change,
+  CommandRestrictions,
+  ConditionExpression,
+  ItemUse,
+  PickupKinds,
+} from "./world.js";
 import { DrawTableActions } from "./draw.js";
 import { NpcTaskProof } from "./npc-work.js";
 
@@ -380,6 +386,55 @@ const observation = {
   text,
 };
 
+const remaining = z.strictObject({
+  text,
+  minutes: count
+    .max(5256000)
+    .nullable()
+    .optional()
+    .describe("持続時間（分）。自然終了しない場合はnull"),
+  release: text.optional(),
+  commandRestrictions: CommandRestrictions.optional(),
+  while: ConditionExpression.optional(),
+});
+const changeForTarget = z.strictObject({
+  targetId: id,
+  states: z
+    .array(remaining)
+    .describe("対象に残る状態。何も残らないときは空配列"),
+  endStateIds: z
+    .array(id)
+    .optional()
+    .describe("その対象から消える状態の関係ID"),
+});
+const performed = text
+  .max(240)
+  .optional()
+  .describe(
+    "成立する行為だけを表す短い一文。未確認の結果や過去の実績は含めない",
+  );
+const oppositionProposal = {
+  revisions: z.array(z.strictObject({ id, text })).optional(),
+  performed,
+  failed: text.max(240).optional(),
+  anonymous: text.max(240).optional(),
+  effects: z
+    .array(
+      changeForTarget.extend({
+        fatal: z.boolean().optional(),
+        reduction: count.optional(),
+        separate: count.optional(),
+        stays: z.boolean().optional(),
+        placeId: id.optional(),
+        placeName: text.optional(),
+      }),
+    )
+    .optional(),
+  aids: craft.aids,
+  materials: craft.materials,
+  fumble: craft.fumble,
+};
+
 export const WorldApplication = z.xor([
   z
     .strictObject({ type: z.literal("summon"), itemId: id })
@@ -491,6 +546,8 @@ export const WorldApplication = z.xor([
       targetId: stateTargetId,
       text,
       description: text,
+      performed,
+      effects: z.array(changeForTarget).optional(),
       stateId: id.optional(),
       materials,
       attachedItemId: id.optional(),
@@ -589,6 +646,7 @@ export const WorldApplication = z.xor([
       text,
       targetId: opposeTargetId,
       description: text,
+      ...oppositionProposal,
       replacesStateId: id.optional(),
     })
     .refine(
@@ -597,6 +655,7 @@ export const WorldApplication = z.xor([
     ),
   z.strictObject({
     type: z.literal("remove-place-item"),
+    revisions: oppositionProposal.revisions,
     text,
     placeId: id,
     itemId: id,
@@ -605,6 +664,7 @@ export const WorldApplication = z.xor([
   z.strictObject({
     type: z.literal("seize"),
     text,
+    ...oppositionProposal,
     operation: z.strictObject({
       type: z.literal("move"),
       item: id,
@@ -708,6 +768,7 @@ const dependencies = z.array(
 );
 const Effect = z
   .object({
+    ...oppositionProposal,
     targetId: targetIds.describe(
       "その場の存在、または同席している出現個体のID。複数に働きかけるときは配列",
     ),
@@ -1242,6 +1303,7 @@ export const PlayCommand = z.discriminatedUnion("command", [
       ...request,
       command: z.literal("oppose"),
       text,
+      ...oppositionProposal,
       stealth: z.boolean().optional(),
       operations: z.array(BelongingOp).min(1).optional(),
       changes: Change.optional(),
@@ -1303,7 +1365,11 @@ export const PlayCommand = z.discriminatedUnion("command", [
           itemLabel: text,
           count,
           paymentLabel: text,
-          paymentCount: count.optional(),
+          paymentCount: count
+            .optional()
+            .describe(
+              "会話で照合する代価の総数。売買の向きにかかわらず、申請時に指定する",
+            ),
           buy: z.boolean(),
           offerRecordId: z
             .string()
@@ -1468,9 +1534,12 @@ export function stateDuration(
   action: Extract<z.infer<typeof WorldApplication>, { type: "state" }>,
 ): Pick<PlayQuote, "stateDuration"> {
   if ("operation" in action || action.profile || action.growth) return {};
-  const treated = action.stateId
-    ? "人物の状態の手当てでは、手当て前の状態に期限があれば、その残り時間の半分までになる。"
-    : "";
+  if (action.effects && action.effects.every((e) => !e.states.length))
+    return {};
+  const treated =
+    action.stateId || action.effects?.some((e) => e.endStateIds?.length)
+      ? "人物の状態の手当てでは、手当て前の状態に期限があれば、その残り時間の半分までになる。"
+      : "";
   return {
     stateDuration: action.minutes
       ? {
@@ -1480,7 +1549,7 @@ export function stateDuration(
       : {
           maxMinutes: gmStateMinutes(5256000),
           message:
-            "人物に付く状態の期限はGMが決める。GMが見込んだ続く時間を、長さの順を保って6時間までに縮める（例: " +
+            "人物に付く状態ごとの見込み時間は、長さの順を保って6時間までに縮める（例: " +
             [60, 1440, 4320]
               .map(
                 (m) => `${durationText(m)}→${durationText(gmStateMinutes(m))}`,

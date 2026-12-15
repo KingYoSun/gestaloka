@@ -1,6 +1,6 @@
 # 世界への申請
 
-世界を変更する申請は `gestaloka play --file <JSONファイル>` で送ります。製作・技能習得・個数増加の申請は `gestaloka play --template` で種類を選んで値を入力することもできます。
+世界を変更する申請は `gestaloka play --file <JSONファイル>` で送ります。製作・技能習得・個数増加・人物の状態変更・対抗の申請は `gestaloka play --template` で種類を選んで値を入力することもできます。
 
 コマンド行で打つ名前は `play` で、ファイルの `command` には `apply`、`action` には操作の種類と対象を書きます。この文書で「`apply` の `state`」のように書くときは、ファイルの `command` が `apply` の申請を指します。対象には、本人が照会で得たIDを使います。CLIが要求IDを作って保存するので、返答を失ったときは `recover` で照合できます。
 
@@ -8,7 +8,7 @@
 
 `play --file <JSONファイル> --quote` で送信前の予定SPを確認できます。返った `expectedSp` を申請ファイルに入れ、`--quote` を外して送信します。生成案と対人対抗は、新しく抽選した単位ごとに、成否にかかわらず1 SPを使います。材料不足などで抽選前に止まった生成案は消費しません。正式改名は承認されたときだけ1 SPで、ダイスは振りません。
 
-`action.text` と各案の `text` は、申請者と同席者の履歴に、その人物の行動としてそのまま表示されます。ダイスを振らない操作（`direct` の `locate`・`move` など）では、`text` はGMの判定には使われず、同席者や受け取る相手が読む行動の叙述になります。SPは `expectedSp` で決まるので、「SPは使わない」のような断り書きは要りません。ダイスを振る申請では、GMは `text` とあわせて、本人の技能（習得の経緯を含む）、持ち物、状態、場所、関係する確定済みの経験を資料として受け取ります。記録にある経緯や過去の出目を `text` で言い直す必要はありません。申請文にこのViewで受け取った8桁の短縮IDを書くと、CLIが完全なIDとの対応を添えます。消費する材料を指定するには `--material` または申請ファイルの `materials` を使います。
+`action.text` と各案の `text` は、申請者と同席者の履歴に、その人物の行動としてそのまま表示されます。ダイスを振らない操作（`direct` の `locate`・`move` など）では、`text` はGMの判定には使われず、同席者や受け取る相手が読む行動の叙述になります。SPは `expectedSp` で決まるので、「SPは使わない」のような断り書きは要りません。ダイスを振る申請では、GMは `text` とあわせて、本人の技能（習得の経緯を含む）、持ち物、状態、場所、関係する確定済みの経験を資料として受け取ります。記録にある経緯や過去の出目を `text` で言い直す必要はありません。申請文にこのViewで受け取った8桁の短縮IDを書くと、CLIが完全なIDとの対応を添えます。消費する材料は申請ファイルの `materials` に書きます。製作・技能習得・個数増加のテンプレートでは `--material` で指定できます。
 
 ## 用途別の更新
 
@@ -80,7 +80,7 @@
 
 ### 申請テンプレートを選ぶ
 
-本人がその場で行う製作や技能習得、個数増加を申請できます。サーバーはテンプレートと同じ形式の申請に加え、複数案・複数操作の製作や技能習得、個数増加もJevで照合します。Jevが未設定の場合や、必要な変更を照合できない場合は、該当する案を抽選前に差し戻し、SPを消費しません。
+テンプレートで製作・技能習得・個数増加、人物の状態変更や対抗を申請できます。サーバーはJevで申請内容と記録を照合します。申請ファイルで同じ内容を送る場合も、複数案・複数操作の製作を申請する場合も同じです。Jevが未設定の場合や、必要な変更を照合できない場合は、該当する案を抽選前に差し戻し、SPを消費しません。
 
 例の短縮IDは `search --kind self` などで確認したIDに置き換えてください。テンプレートではCLIが本人のIDと予定SPを補います。例はすべて予定SPの確認だけです。送るときは `--quote` を外し、上限を指定するなら `--expected-sp 1` を付けます。
 
@@ -90,6 +90,11 @@ gestaloka play --template craft-leaves --material "@23bc45de" --text "桶の海�
 gestaloka play --template craft-fumble --material "@34cd56ef" --text "糸を張って網を編む" --label "網" --basis "細かい目の網" --fumble "指先がしびれる" --minutes 5 --release "手を休める" --quote
 gestaloka play --template learn --text "星を読む技能を羅針盤の光を頼りに発展させる" --skill "星から夜の航路を選べる" --basis "星の位置と針の向きを見比べてきた" --consume-skill "@45de67fa" --aid-used "@56ef78ab=羅針盤の光が消えた" --quote
 gestaloka play --template increase-count --id "@67fa89bc" --count 8 --text "紙すきの祝福を使い、手すき紙を二枚追加して八枚にする" --aid-success "@78ab90cd" --quote
+gestaloka play --template state --text "足を止めて辺りを見張る" --description "広場を見張っている" --minutes 10 --release "持ち場を離れる" --quote
+gestaloka play --template treat --target "@89ab01cd" --text "指先を洗う" --performed "水で指先の汚れを落とした" --quote
+gestaloka play --template replace --state-id "@90ab12cd" --text "外套を着替える" --description "革の外套を着ている" --quote
+gestaloka play --template end --state-id "@12cd34ef" --text "見張りを終える" --quote
+gestaloka play --template oppose --target "@23cd45ef" --text "相手の足元に網を投げる" --description "足に網が絡んでいる" --restrict move --release "網をほどく" --quote
 ```
 
 製作では `--method` に `--text` で試みる工程を短く書けます。申請ファイルでは `action.plans[0].method` に当たります。未確認の仮説や過去の実績は含めません。製作に成功すると、Jevが裏付けを確認できた工程も本人の経験に残ります。省略したときは材料と結果だけを記録します。
@@ -100,7 +105,11 @@ gestaloka play --template increase-count --id "@67fa89bc" --count 8 --text "紙�
 
 `learn` の `--skill` に新しく習得する能力、`--basis` にその根拠を書きます。成功時に置き換える元技能の数だけ `--consume-skill` を指定します。
 
-**使い切る補助**は、失敗しても使うなら `--aid-used`、成功時にだけ使うなら `--aid-success` で指定します。消える状態なら関係ID、品に変化が残るなら `品ID=残る状態文` を渡します。複数あるときは繰り返し指定します。ファイルでは案の `aids`（個数増加では `action.aids`）に `id` と `when`（`used` か `success`）、品の場合は `text` も書きます。
+製作・技能習得・個数増加で**使い切る補助**は、失敗しても使うなら `--aid-used`、成功時にだけ使うなら `--aid-success` で指定します。消える状態なら関係ID、品に変化が残るなら `品ID=残る状態文` を渡します。複数あるときは繰り返し指定します。ファイルでは案の `aids`（個数増加では `action.aids`）に `id` と `when`（`used` か `success`）、品の場合は `text` も書きます。
+
+**人物の状態と対抗**では、試みを `--text` に、成功後に残る状態を `--description` に書きます。`--target` は対象の人物です。`oppose` では必須で、ほかの4種類では省くと本人になります。`--state-id` には終える状態の関係IDを指定します。`replace` と `end` では必須です。`end` は新しい状態を付けません。`treat` で手当ての行為だけが成立する場合は `--description` を省いて `--performed` に書きます。
+
+持続時間は `--minutes`（分）、解除条件は `--release`、制限する操作は `--restrict`（`say`、`move`、`vehicle-travel`）で指定します。終える状態や制限が複数ある場合は、それぞれの指定を繰り返します。対抗の持続時間は[状態の期限](states.md#状態が終わるとき)の規則で短くなります。対抗で失敗時の結果を提案するには `--failed`、行為者を伏せて伝える文には `--anonymous` を使います。複数人の指定や材料の消費、対抗でファンブルの提案が必要なときは、申請ファイルを使ってください。
 
 ### 操作と案をまとめて申請する
 
@@ -273,7 +282,11 @@ gestaloka play --template increase-count --id "@67fa89bc" --count 8 --text "紙�
 
 `rename` には対象IDと新しい `name` を指定します。技能の能力本文と習得根拠は同じ技能に残ります。名前欄が空の技能に初めて名前を付けるときはSPを使いません。見積もりと `expectedSp` は上限の1のままです。`clarify` で技能や状態の説明を訂正するときは、記述の `targetId` と新しい `text` を指定します。習得根拠を直すには技能IDを指定し、`basis` も渡します。訂正は確定済みの内容の範囲で行います。能力の追加や制約の変更は、新しい習得・発展を申請してください。
 
-状態を追加する `state` には、影響を受ける `targetId`、行為の `text`、成立したときの `description` を指定します。人物に新しい状態を付ける申請では、`description` は状態の案です。判定に成功すると、GMが行為の経緯を除いて残る状態を書き、続く時間と解除される条件を決めます。その場で完結する行為では、状態が残らないことがあります。残った状態は応答の `stateChanges` で確かめてください。続く時間を自分で決めるときは `minutes`（現実の分）を指定します。見張りや待ち伏せのように、今から続ける行為の長さも `minutes` です。時間をかけてから成立させる新しい状態には `waitMinutes`（360分まで）を、何かが起きたときに成立させる状態には、条件を文で書いた `when` を、成立する時点で続いている必要のある関係には `premises` を指定します。くわしくは[状態](states.md)を参照してください。既存の状態を置き換える場合は、`stateId` に状態の関係ID（`material.states[].relation.id`）を指定します。人物の状態を置き換えるときも `description` は置き換え後の状態の案で、判定に成功すると指定した状態が終わり、残る状態はGMが書きます。`stateId` と一緒に `waitMinutes`・`when`・`requirements` を付けると、置き換えは成立の時に起きます。プロフィールの項目は、`"profile": true` を付けた予約で足し、`stateId` を付けた予約で置き換えます。ほかの人物に着脱可能な物を付けるときは `attachedItemId` を指定できます。自分が直接持つ物を自分に身に付けるときは、`state` ではなく `attach` の `itemId` に物のIDを指定します。SPもダイスも使わず、「{品の呼び名}が付いている。」の状態が残ります。場所の効果を後の移動に反映させるときは `affectsMovement` を指定します。たとえば広場に霧を作る申請は広場に対して1 SPです。霧を後の移動条件として読んでも、術者への追加課金はありません。
+状態を追加する `state` には、対象の `targetId`、行為の `text`、成立したときの `description` を指定します。人物にその場で残る変化を分けて提案する場合は、`effects` に対象ごとの `targetId` と `states` を入れ、終える状態があれば `endStateIds` に関係IDを並べます。`states` の各要素には `text` と、必要に応じて持続時間の `minutes`、解除条件の `release`、操作の制限の `commandRestrictions` を書きます。記録に残す行為は `performed` に書きます。成立した結果は `stateChanges` で確認できます。
+
+人物の状態を1件置き換える場合は、`stateId` に現在の関係ID（`material.states[].relation.id`）を指定できます。成立してからの長さを指定するには `action.minutes`（現実の分）を使います。時間をかけてから成立させる新しい状態には `waitMinutes`（360分まで）を、何かが起きたときに成立させる状態には、条件を文で書いた `when` を、成立する時点で続いている必要のある関係には `premises` を指定します。くわしくは[状態](states.md)を参照してください。`stateId` と一緒に `waitMinutes`・`when`・`requirements` を付けると、置き換えは成立の時に起きます。プロフィールの項目は、`"profile": true` を付けた予約で足し、`stateId` を付けた予約で置き換えます。
+
+ほかの人物に着脱可能な物を付けるときは `attachedItemId` を指定できます。自分が直接持つ物を自分に身に付けるときは、`state` ではなく `attach` の `itemId` に物のIDを指定します。SPもダイスも使わず、「{品の呼び名}が付いている。」の状態が残ります。場所の効果を後の移動に反映させるときは `affectsMovement` を指定します。たとえば広場に霧を作る申請は広場に対して1 SPです。霧を後の移動条件として読んでも、術者への追加課金はありません。
 
 既知の情報を読み返すときは `search`、未知の情報をその場で確かめるときは `observe` を使います。`observe --target <対象ID> --text <調べ方と知りたいこと>` で観察できます。ダイスで判定し、結果を記録します。SPは使いません。JSONで送るときは `command` に `observe`、`targetId` に対象、`text` に調べ方と知りたいことを指定します。
 
@@ -287,11 +300,11 @@ gestaloka play --template increase-count --id "@67fa89bc" --count 8 --text "紙�
 
 確定結果の `observation.id` は後から所見を記録するときに使えます。`apply` の `record-observation` に `observationId` を指定すると、本人と同席者に提示された結果が、観察日時と参照ID付きのメモになります。共有先があれば `participants` に人物IDを指定します。記録にSPはかかりません。
 
-本人の基本情報を置き換えるには、まず `search --kind self` で現在の状態を確認します。木の義足から鉄の義足に替える例では、`targetId` に本人の人物ID、`stateId` に木の義足の行の `relation.id` を指定します。`text` は「木の義足を外して鉄の義足に替える」、`description` は「鉄の義足を使っている」です。
+本人の現在の状態を置き換えるには、まず `search --kind self` で現在の状態を確認します。木の義足から鉄の義足に替える例では、`targetId` に本人の人物ID、`stateId` に木の義足の行の `relation.id` を指定します。`text` は「木の義足を外して鉄の義足に替える」、`description` は「鉄の義足を使っている」です。
 
-`oppose` には同席する相手の `targetId`、行為の `text`、成功時に外から観察できる `description` を指定します。相手の状態を置き換える案なら、関係IDを `replacesStateId` に指定します。1回の行動で複数の相手に、または同じ相手に続けて働きかけるときは、`targetId` を配列にします（[ダイスの判定](dice.md)の「対抗行動」）。相手の品を奪う場合は `seize` の `operation` に、相手を `from`、本人を `to` とした `move` を入れます。非戦闘地域の扱いは [死亡・怪我・治療](health.md) を参照してください。
+`oppose` には同席する相手の `targetId`、行為の `text`、成功時に外から観察できる `description` を指定します。1人に状態を1件だけ残すときは `description` をそのまま使えます。相手の状態を1件置き換えるときは、関係IDを `replacesStateId` に指定できます。対象ごとの変化を提案するときは、`effects` の各対象に残る状態を `states` に、終了する関係IDを `endStateIds` に指定します。1回の行動で複数の相手に、または同じ相手に続けて働きかけるときは、`targetId` を配列にします（[ダイスの判定](dice.md)の「対抗行動」）。相手の品を奪う場合は `seize` の `operation` に、相手を `from`、本人を `to` とした `move` を入れます。非戦闘地域の扱いは [死亡・怪我・治療](health.md) を参照してください。
 
-現在地の物品を壊すなどして取り除く場合は、`remove-place-item` に場所の `placeId`、そこに直接置かれた物の `itemId`、行為の `text` を指定します。個数の一部だけを除く場合は `count` を指定します。登録保管先は対象外です。ダイスに成功して物がなくなった場合は、GMが選んだ場所の説明も同じ確定で更新します。
+現在地の物品を壊すなどして取り除く場合は、`remove-place-item` に場所の `placeId`、そこに直接置かれた物の `itemId`、行為の `text` を指定します。個数の一部だけを除く場合は `count` を指定します。登録保管先は対象外です。物がなくなると場所の説明も変わる場合は、`revisions` に説明の関係ID（`id`）と変更後の全文（`text`）を提案します。
 
 ### 現在の状態を終了する
 
