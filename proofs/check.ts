@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { run, type Scenario, type Trial } from "./reference.js";
 
+import { draw } from "./examples.js";
+
 const inputs: Scenario[] = [];
 function check(input: Scenario, expected: number[] | null) {
   assert.deepEqual(run(input), expected, JSON.stringify(input));
@@ -44,6 +46,19 @@ for (let n = 0; n <= 6; n++)
         inputs.push({ stock, reserved, steps });
       }
     }
+
+check(draw, [1]);
+const award = draw.steps[0]!;
+check({ ...draw, steps: [{ ...award, allowed: null }] }, null);
+check({ ...draw, stock: [Number.MAX_SAFE_INTEGER] }, null);
+check(
+  {
+    stock: [0, 0],
+    reserved: [0, 0],
+    steps: [{ ...award, proposed: { ...award.proposed, to: 1 } }],
+  },
+  null,
+);
 
 const expected = inputs.map(run);
 const started = performance.now();
