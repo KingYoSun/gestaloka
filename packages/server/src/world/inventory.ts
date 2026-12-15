@@ -229,12 +229,14 @@ export async function attachedItems(
   worldId: string,
   holder: string,
 ) {
+  // 複合索引はidの条件がないと使われず、全世界の存在を読んでしまう。
   const { records } = await tx.run(
     `MATCH (:WorldNode {worldId:$worldId,id:$holder})-[s:status]->()
      WHERE (s.validTo IS NULL OR s.validTo>$now) AND s.data CONTAINS '"attachedItemId"'
      WITH collect(s.data) AS states
      MATCH (i:WorldNode {worldId:$worldId,inventoryHolder:$holder})
-     WHERE any(state IN states WHERE state CONTAINS '"attachedItemId":"'+i.id+'"')
+     USING INDEX i:WorldNode(worldId,inventoryHolder,id)
+     WHERE i.id>'' AND any(state IN states WHERE state CONTAINS '"attachedItemId":"'+i.id+'"')
      RETURN i.data AS data`,
     { worldId, holder, now: Date.now() },
   );

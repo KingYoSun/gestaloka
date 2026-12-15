@@ -9,6 +9,7 @@ import {
   readJudgmentScope,
   type BelongingOp,
 } from "@gestaloka/server/belongings";
+import { attachedItems } from "../../packages/server/src/world/inventory.js";
 import { summaryId } from "../../packages/server/src/world/model.js";
 import { locationRecords } from "../../packages/server/src/world/locations.js";
 
@@ -934,6 +935,72 @@ test("事実を追加登録し直しても、事実と要約が重複しない",
       text: `保持している物品\n- 折り畳み脚つきの写真機〔${camera}〕`,
     },
   ]);
+});
+
+test("身に付けた品は、ほかの存在の数によらず持ち主の品だけを読んで調べる", async () => {
+  const { worldId, ids, apply } = await world("A");
+  const [a] = ids as [string];
+  const { changes } = await apply(0, [
+    { type: "create", label: "背負い袋", holder: a, basis: "初期設定" },
+    { type: "create", label: "水袋", holder: a, basis: "初期設定" },
+  ]);
+  const bag = changes.nodes.find(({ text }) => text === "背負い袋")!.id;
+  const worn = randomUUID();
+  await store.commit(
+    await store.claim(worldId, randomUUID()),
+    store.context(worldId),
+    {
+      commitId: randomUUID(),
+      at: 1,
+      changes: {
+        nodes: [{ id: worn, kind: "script", text: "背負い袋を身に付けている" }],
+        revisions: [],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "status",
+            role: "content",
+            source: a,
+            target: worn,
+            period: { from: 1 },
+            stateOrigin: {
+              requestId: randomUUID(),
+              actorId: a,
+              attachedItemId: bag,
+            },
+          },
+        ],
+        endEdges: [],
+      },
+    },
+  );
+  const operators: string[] = [];
+  const session = databases.graph.session();
+  try {
+    const items = await session.executeRead((tx) =>
+      attachedItems(
+        {
+          run: async (query: string, parameters: object) => {
+            const result = await tx.run("PROFILE " + query, parameters);
+            const plans = [result.summary.profile];
+            for (const plan of plans) {
+              if (!plan) continue;
+              operators.push(plan.operatorType);
+              plans.push(...plan.children);
+            }
+            return result;
+          },
+        } as unknown as typeof tx,
+        worldId,
+        a,
+      ),
+    );
+    expect(items.map(({ id }) => id)).toEqual([bag]);
+  } finally {
+    await session.close();
+  }
+  expect(operators.join()).toContain("NodeIndexSeek");
+  expect(operators.join()).not.toContain("LabelScan");
 });
 
 test("個数つきの物品は一部を渡すと分かれ、渡した先の同じ物品へ足され、使い切ると持ち物から消える", async () => {
