@@ -66,6 +66,41 @@ export function npcMemosFirst(content: string) {
   return encode(Object.fromEntries(keys.map((k) => [k, order(fields[k]!)])));
 }
 
+// compactCommandSchema が付けた36進数の参照だけを展開し、名前付きの再帰条件は残す。
+function sharedArguments(defs: Fields, operations: Fields[]) {
+  const expand = (value: Value, path: string[]): Value =>
+    JSON.parse(encode(value), (_, child) => {
+      const key = /^#\/\$defs\/([0-9a-z]+)$/.exec(child?.$ref)?.[1];
+      return key &&
+        Object.keys(child).length === 1 &&
+        defs[key] &&
+        !path.includes(key)
+        ? expand(defs[key]!, [...path, key])
+        : child;
+    });
+  const names = new Map(
+    Object.entries(defs).map(([name, schema]) => [
+      encode(expand(schema, [name])),
+      name,
+    ]),
+  );
+  const availableOperations = operations.map((op) => ({
+    ...op,
+    parameters: JSON.parse(
+      encode(op.parameters, (_, value) => {
+        const name =
+          value && typeof value === "object" && names.get(encode(value));
+        return name ? { $c: name } : value;
+      }),
+    ),
+  }));
+  return {
+    availableOperations,
+    sharedReadme:
+      '操作の引数にある {"$c":キー} は commandSchema.$defs の同じキーの定義を参照する。',
+  };
+}
+
 export function prepareNpcTurn(
   message: ChatMessage,
   constrainRecipients = false,
@@ -83,11 +118,19 @@ export function prepareNpcTurn(
     input as Fields;
   const common = { premise, workRules, workSchema, commandSchema };
   const decisions = constrainRecipients ? recipientDecisions(input) : undefined;
-  const packed = npcTurnPrompt(
-    { ...common, ...turn, ...decisions?.input },
-    Object.keys(common),
-    firstContact,
-  );
+  const fields = { ...common, ...turn, ...decisions?.input };
+  const pack = (value: object) =>
+    npcTurnPrompt(value, Object.keys(common), firstContact);
+  let packed = pack(fields);
+  // 宛先と応答文法を決めてから、送信する引数だけを短くする。
+  const defs = input.commandSchema?.$defs;
+  const operations =
+    decisions?.input.availableOperations ?? input.availableOperations;
+  if (defs && operations?.length) {
+    const shared = pack({ ...fields, ...sharedArguments(defs, operations) });
+    if (shared.message.content.length < packed.message.content.length)
+      packed = shared;
+  }
   return {
     message: packed.message,
     recipientSchema: decisions?.schema,

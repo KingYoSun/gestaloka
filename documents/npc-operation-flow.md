@@ -37,7 +37,9 @@ flowchart LR
     purpose -->|出現個体の一手| instantModel["world-instant-npc の行動選択"]
     instantModel --> lower
     purpose -->|担当NPCの判断・出現個体の受領| definitions["予約の条件を除き、補助を使い切る時点を残す"]
-    definitions --> model["world-server-npc の判断"]
+    definitions --> recipients["接続先に応じて宛先の選択肢と応答形式を決める"]
+    recipients --> arguments["共通コマンドと同じ引数を参照で短くする"]
+    arguments --> model["world-server-npc の判断"]
     model --> actorRoute{"担当NPCの世界IDと人物IDに接続先の指定があるか"}
     actorRoute -->|ある| actorModel["指定された接続先・モデルで判断"]
     actorModel -->|OpenClawで推論先が利用不能| actorFallback["その人物に設定された代替モデルで同じ判断を行う"]
@@ -98,6 +100,7 @@ flowchart LR
 | 手番をまたぐ記録              | タスク、記憶帳、行動指針、実行記録、確認依頼                                                                                                                                                                                             | セッションの同席者情報と履歴                                                                                                                                    |
 | 確定の経路                    | 通常のプレイ操作と同じ `BotPlay.submit`                                                                                                                                                                                                  | 専用の `#finishInstantTurn`                                                                                                                                     |
 | 操作の定義                    | 予約の `when` は除く。補助を指定する場合は `aids[].when` に使用時（`used`）か成功時（`success`）が必要。                                                                                                                                 |
+| 引数の共有                    | 宛先を決めるための選択肢と応答形式を作った後に、送信用の入力が短くなる場合だけ共通の定義を参照する。                                                                                                                                     |
 | 判断の呼び出し名              | `world-server-npc`                                                                                                                                                                                                                       | 行動選択は `world-instant-npc`、受領判断は `world-server-npc`                                                                                                   |
 | 生成の根拠                    | 現在の担当IDと管理者の操作、承認済みの昇格、または召喚の記録を確認する。                                                                                                                                                                 | 同席者の情報に残る出現イベントのID（`sourceEventId`）を使う。                                                                                                   |
 | 判断の目的                    | 手番の行動選択は `action`、受領は `receipt`。記憶の再照会後は `memory`、品の本文を読んだ後は `item`。                                                                                                                                    | 行動選択は `action`、受領は `receipt`。                                                                                                                         |
@@ -374,7 +377,7 @@ flowchart TD
 
 外した項目だけが使っていた定義も載せない。応答は元の定義で検証する。`commandSchema` には、その手番で必ず断られる操作を載せない。受領判断中は受領の返答と一度のコメントだけ、出現個体が同席していなければ `npc-action` なし、単独で用件を進める手番は `say` なし、コメント済みの手番は `comment` なし、出現個体を除く同席者がいなければ `offer-exchange` なしとする。[示す定義](../packages/server/src/runtime/npc-work.ts#L18)・[コマンドの絞り込み](../packages/server/src/runtime/bot-play.ts#L2849)
 
-`commandSchema` で完全に一致する引数などの定義は、同じスキーマ内の `$defs` に一度だけ載せる。各 `$ref` はその定義を指す。[操作定義の参照](../packages/server/src/runtime/npc-work.ts#L75)
+`commandSchema` で完全に一致する引数などの定義は、同じスキーマ内の `$defs` に一度だけ載せる。各 `$ref` はその定義を指す。操作の引数 `availableOperations[].parameters` でも、展開して一致する部分は `{"$c":"キー"}` で `commandSchema.$defs` を参照する。宛先の候補と応答の検証には元の引数を使う。[操作定義の参照](../packages/server/src/runtime/npc-work.ts#L75)
 
 担当NPCの手番をモデルに送るときは、同じ値を参照で共有する。同じ列を持つ行は列名をまとめ、繰り返すUUIDには短い記号と対応表を付ける。送信前の入力は再送照合に用い、応答の短い記号はUUIDに戻してから操作と記帳を検証する。[入力の短縮](../packages/server/src/runtime/npc-input.ts)
 
