@@ -12,9 +12,9 @@ const q = (
   no: string,
 ): DecisionQuestion => ({ instructions, criteria: { true: yes, false: no } });
 const methodSupported = q(
-  "method 全体が、attempt に書かれた今回の製作に成功すれば本人が実際に行ったと言える工程だけを表すか。本文にない操作、過去の実績、他者の同意、未確認の効果や仮説は認めない。",
-  "本文の手順から直接確かめられる今回の工程だけ",
-  "工程が違うか、申請の目的や未確認の主張などが含まれる",
+  "method と attempt の二つの文を比較する。method の内容がすべて attempt に今回の製作の手順として明記されているか。語尾の違いや同じ操作の言い換えは一致とする。",
+  "method は attempt にある手順の抜粋または同じ操作の言い換え",
+  "本文にない操作や、過去の実績・他者の同意・未確認の効果・仮説など手順以外を含む",
 );
 const craftQuestions = {
   forbidden: q(
@@ -125,9 +125,17 @@ export async function judgeCraft(
   const result = `${material ? material + "を加工して" : ""}${product.label}を作った。`;
   const performed = `${result}工程は「${method}」。`;
   const checkMethod = method && method !== text && performed.length <= 240;
-  const questions = checkMethod
-    ? { ...craftQuestions, methodSupported }
-    : craftQuestions;
+  const questions = {
+    ...craftQuestions,
+    ...(!fumble && {
+      risk: q(
+        "rules.fumble に照らし、attempt の失敗時に本人に不利な状態が残る具体的な危険を、今回の手順・材料・本人の状態から特定できるか。どんな作業にもある一般的な可能性は除く。",
+        "失敗すれば本人にも害が及ぶ具体的な危険が手順や記録にある",
+        "失敗しても品ができないだけ。本人への害を示す具体的な根拠はない",
+      ),
+    }),
+    ...(checkMethod && { methodSupported }),
+  };
   const held = facts.find((f) => f.node.id === actor)?.belongings;
   const state = {
     rules,
