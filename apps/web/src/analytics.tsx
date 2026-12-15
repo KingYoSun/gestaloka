@@ -132,7 +132,12 @@ function stop() {
 function send(event: View | Choice | "story_continue_read") {
   if (tag) gtag("event", event);
 }
-export const trackChoice = (event: Choice) => send(event);
+/** 別のページへ移るリンクの選択を数える。 */
+export function trackChoice(event: Choice) {
+  send(event);
+  // タグは送信をためる。ページが閉じる間に送るとGA4に数えられないので、移動が始まる前に送らせる。
+  tag?.frame.contentWindow?.dispatchEvent(new PageTransitionEvent("pagehide"));
+}
 
 /** 対象を表示できた後、画面が前面にあるときに1回だけ数える。更新や再描画では増えない。 */
 export function useView(

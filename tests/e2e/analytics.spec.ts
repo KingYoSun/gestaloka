@@ -3,7 +3,7 @@ import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 const id = "G-TEST123",
   story = "10000000-0000-4000-8000-0000000000aa",
   secret = "SECRET";
-/** 実物のタグが読み取れる値（URL・題名・参照元・クリック・入力・離脱）を、すべて送ろうとする代役。実物と同じく、js より前の set だけを設定に使う。 */
+/** 実物のタグが読み取れる値（URL・題名・参照元・クリック・入力・離脱）を、すべて送ろうとする代役。実物と同じく、js より前の set だけを設定に使い、イベントはためてから送る。ページが閉じる間に送った分はGA4に数えられないので、捨てる。 */
 const stub = `
   const commands = [...window.dataLayer];
   const config = Object.assign(
@@ -20,13 +20,15 @@ const stub = `
   if (config.send_page_view !== false) send("page_view");
   document.cookie = "_ga=GA1.1.1.1; path=/";
   document.cookie = "_ga_TEST123=GS1; path=/";
-  const handle = (c) => { if (c[0] === "event") send(c[1]); };
+  const batch = [];
+  const flush = () => batch.splice(0).forEach((name) => send(name));
+  const handle = (c) => { if (c[0] === "event") { batch.push(c[1]); setTimeout(flush, 1000); } };
   [...window.dataLayer].forEach(handle);
   window.dataLayer.push = (c) => { Array.prototype.push.call(window.dataLayer, c); handle(c); };
   addEventListener("click", (e) => send("click", e.target.outerHTML), true);
   addEventListener("input", (e) => send("form", e.target.value), true);
   addEventListener("popstate", () => send("page_view"));
-  addEventListener("pagehide", () => send("user_engagement"));
+  addEventListener("pagehide", (e) => { if (!e.isTrusted) flush(); send("user_engagement"); });
 `;
 async function site(
   context: BrowserContext,
