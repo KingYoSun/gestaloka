@@ -10489,7 +10489,7 @@ test("作った物品は持つ人物の物になり、渡すと受け取った�
     a = f.actors[0]!,
     b = f.actors[1]!;
   await f.send(1, { command: "contact", targetId: a });
-  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  mockCraft();
   const update = (text: string, operations: unknown[]) =>
     f.send(0, { command: "update", text, operations, dependencies: [] });
   const make = (label: string) => ({
