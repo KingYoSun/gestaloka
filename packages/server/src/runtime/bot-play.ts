@@ -478,6 +478,8 @@ type ObservedScene = ObservationApplication & {
   presentMore?: true;
   // 対象の物に定まった中身。まだ無ければnull。物でなければ省く（ADR-196）。
   targetContents?: string | null;
+  // その物が成立したときの記録。中身の文面か、仕入れや発見の経緯かはGMが読み分ける（ADR-196）。
+  targetOrigin?: string;
   conversation?: Talk[];
 };
 // 観察のGMへ渡す、その場にいる人物と出現個体の上限。
@@ -2272,7 +2274,8 @@ const observationPrompt =
   "presentは観察時に対象の場所にいる人物と出現個体で、presentMoreがtrueなら一部だけ。申請文が挙げた人物がpresentになく、presentMoreもなければ、その場にいる者として描写しない。" +
   // 物の中身は1度だけ定める（ADR-196）。
   "targetContentsは、対象の物に定まっている中身（書かれた文や収めた物）。あれば中身はその記載のとおりに伝え、書き換えも付け足しもしない。" +
-  'targetContentsがnullの物は、中身がまだ定まっていない。帳面・手紙・箱のように中身を持つ物で、今回の方法で中身まで知覚できたなら、その中身をobservationに書き、同じ中身をopsに{op:"describe",target:targetIdの値,text:中身の全文}として1件だけ返す。以後、誰が読んでも同じ中身として残る。' +
+  "targetOriginは、その物が成立したときの記録。作った人が書いた中身のことも、仕入れ・売買・発見・作り方などの経緯だけのこともある。書かれた文面や記載そのものが入っていれば、それが定まった中身であり、targetContentsと同じように扱ってopsに返さない。経緯だけなら、その文を物に書かれた文として伝えない。" +
+  'targetContentsがnullで、targetOriginにも中身がない物は、中身がまだ定まっていない。帳面・手紙・箱のように中身を持つ物で、今回の方法で中身まで知覚できたなら、その中身をobservationに書き、同じ中身をopsに{op:"describe",target:targetIdの値,text:中身の全文}として1件だけ返す。この場合、記載が定まっていないことを理由に「確認できない」で終えず、対象の呼称・targetOrigin・資料に沿う具体的な中身をこの観察で定める。申請が探す特定の事柄が書かれているとは限らない。以後、誰が読んでも同じ中身として残る。' +
   "人が手にしている物でも、対象の物そのものを調べるならこのとおり扱う。targetContentsが入力にない観察（場所や人物を調べるとき）は、そこにある物や人が持つ物の中身（帳面の記載、箱の中身など）を定めず外見だけを書き、中身はその物を観察すれば確かめられると示す。";
 
 const newSelfStates = (changes: Change, actor: string) =>
@@ -15746,6 +15749,7 @@ ${input.text}`
                         presentMore: observe.presentMore,
                         conversation: observe.conversation,
                         targetContents: observe.targetContents,
+                        targetOrigin: observe.targetOrigin,
                       }),
                       ...(stateTargets && {
                         stateTarget:
@@ -18496,7 +18500,7 @@ ${input.text}`
           : undefined;
       const contents =
         described &&
-        [described.origin ?? "", ...described.states, ...described.inherited]
+        [...described.states, ...described.inherited]
           .join("\n")
           .trim()
           .slice(0, itemTextLimit);
@@ -18523,6 +18527,9 @@ ${input.text}`
           observe: {
             ...input.observe,
             ...((contents || blank) && { targetContents: contents || null }),
+            ...(described?.origin && {
+              targetOrigin: described.origin.slice(0, itemTextLimit),
+            }),
             present: present.slice(0, presentLimit),
             ...(present.length > presentLimit && { presentMore: true }),
             ...(talk.length && { conversation: talk }),
