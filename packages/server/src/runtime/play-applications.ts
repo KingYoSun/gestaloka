@@ -560,6 +560,21 @@ export class PlayApplications {
       },
       [row.sender, ...row.recipients],
     );
+    if (
+      row.share &&
+      result.state === "accepted" &&
+      [...row.share.changes.nodes, ...row.share.changes.revisions].some(
+        (node) => node.kind === "script" && node.type === "memo",
+      )
+    )
+      await NpcOrchestrator.memoReceived(
+        db,
+        row.world_id,
+        row.id,
+        row.sender,
+        row.recipients,
+        row.share.text,
+      );
     return outcome;
   }
 

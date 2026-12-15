@@ -40658,6 +40658,210 @@ test("担当NPC宛てのメモは、不在でも同席中でもサーバーが�
   expect(f.calls).not.toHaveBeenCalled();
 });
 
+// 担当NPCに届いたメモへの対応を決める用件。
+const answeringTasks = async (world: string, actor: string) =>
+  (
+    await isolated.databases.postgres.query<{
+      id: string;
+      state: string;
+      wait: { kind: string } | null;
+      counterpart_id: string;
+      purpose: string;
+    }>(
+      "SELECT id,state,wait,counterpart_id,purpose FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND answering ORDER BY id",
+      [world, actor],
+    )
+  ).rows;
+
+test("1421 一人で用件のない担当NPCにメモが届くと、対応を決める手番が開き、続けて届いたメモも読んで一件の用件で決める", async () => {
+  const f = await serverNpcScene();
+  const play = access.botPlay;
+  const db = isolated.databases.postgres;
+  await f.send(0, { command: "finish" });
+  await finishServerNpc(f);
+  await play.tickNpcs(f.world);
+  expect(await play.current(f.world, f.npc)).toBeUndefined();
+  await f.send(0, { command: "start" });
+  const memo = (text: string) =>
+    f.send(0, {
+      command: "memo",
+      text,
+      participants: [f.npc],
+      dependencies: [],
+    });
+  type Input = {
+    memos: unknown;
+    tasks: {
+      instruction: string;
+      selected: { id: string; counterpartId: string };
+    };
+  };
+  const inputs: Input[] = [];
+  const choose = (choice: object, during?: () => Promise<unknown>) =>
+    f.calls.mockImplementationOnce(async (id, _role, messages) => {
+      inputs.push(JSON.parse(String(messages[1]!.content)));
+      await during?.();
+      return answer(id, choice);
+    });
+  const close = (note: string) => ({
+    operation: "world_command",
+    args: { action: { command: "end-turn" }, endOnSuccess: true },
+    work: { task: { action: "progress", note, state: "completed" } },
+  });
+
+  await memo("革の手袋の見積もりをお願いします");
+  await memo("大きさは手のひらに合わせてください");
+  const [first, ...more] = await answeringTasks(f.world, f.npc);
+  expect(more).toEqual([]);
+  expect(first).toMatchObject({
+    state: "ready",
+    counterpart_id: f.peer,
+    purpose: expect.stringContaining("革の手袋の見積もり"),
+  });
+  // 一人の場を開き、届いたメモを読んで決める。判断中に届いたメモも、読んでから決め直す。
+  await play.tickNpcs(f.world);
+  choose(close("見積もりは受けない"), () => memo("色は黒を希望します"));
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  await play.tickNpcs(f.world);
+  logged.mockRestore();
+  expect(await answeringTasks(f.world, f.npc)).toMatchObject([
+    { id: first!.id, state: "ready" },
+  ]);
+  choose(close("手袋は今は受けない"));
+  await play.tickNpcs(f.world);
+  expect(inputs).toHaveLength(2);
+  expect(inputs[1]!.tasks.selected).toMatchObject({
+    id: first!.id,
+    counterpartId: f.peer,
+  });
+  expect(inputs[1]!.tasks.instruction).toContain(
+    "この用件の完了と取消は相手に通知されません",
+  );
+  for (const text of ["革の手袋", "手のひら", "色は黒"])
+    expect(JSON.stringify(inputs[1]!.memos)).toContain(text);
+  expect(await answeringTasks(f.world, f.npc)).toMatchObject([
+    { id: first!.id, state: "completed" },
+  ]);
+  // 対応を終えたことは送り手に知らせない。
+  expect(
+    (
+      await db.query(
+        "SELECT text FROM player_notice WHERE world_id=$1 AND actor_id=$2 AND text LIKE '%どう応じるか%'",
+        [f.world, f.peer],
+      )
+    ).rows,
+  ).toEqual([]);
+
+  // 返事を相手が受け取らないうちに次のメモが届いても、受領待ちの用件はそのままで、新しい用件で応じられる。
+  await memo("では帽子はどうですか");
+  const second = (await answeringTasks(f.world, f.npc)).find(
+    (task) => task.state === "ready",
+  )!;
+  for (let i = 0; i < 2 && !(await play.current(f.world, f.npc)); i++)
+    await play.tickNpcs(f.world);
+  choose({
+    operation: "tell",
+    args: { to: f.peer, text: "帽子なら作れます。大きさを教えてください" },
+    work: {
+      task: {
+        action: "progress",
+        note: "大きさを尋ねた",
+        state: "waiting",
+        wait: { kind: "counterpart" },
+      },
+    },
+  });
+  await play.tickNpcs(f.world);
+  await memo("頭まわりは五十八です");
+  const tasks = await answeringTasks(f.world, f.npc);
+  expect(tasks).toHaveLength(3);
+  expect(tasks.find((task) => task.id === second.id)).toMatchObject({
+    state: "waiting",
+    wait: { kind: "receipt" },
+  });
+  expect(tasks.filter((task) => task.state === "ready")).toMatchObject([
+    { purpose: expect.stringContaining("頭まわり") },
+  ]);
+});
+
+test("1421 担当NPCの用件から届いたメモにも一度だけ対応の用件を作り、返事のメモは元の用件で受け取る", async () => {
+  const f = await serverNpcScene(false, 4);
+  const play = access.botPlay;
+  const other = f.actors[3]!;
+  await f.send(0, { command: "finish" });
+  await finishServerNpc(f);
+  const op = async (input: z.infer<typeof Operation>) => {
+    const id = randomUUID();
+    await auth.operations.execute(f.admin.id, id, input, {
+      players: access.players,
+    });
+    return id;
+  };
+  await op({
+    operation: "npcs.put",
+    worldId: f.world,
+    actorId: other,
+    controller: "server",
+    reason: "メモの受け手",
+  });
+  const task = await op({
+    operation: "npcs.tasks.put",
+    worldId: f.world,
+    actorId: f.npc,
+    reason: "隔離試験",
+    command: {
+      action: "instruct",
+      purpose: "見積もりを聞く",
+      completion: "見積もりを受け取る",
+      counterpartId: other,
+    },
+  });
+  const said = new Map<string, number>();
+  f.calls.mockImplementation(async (id, _role, messages) => {
+    const { actorId, tasks } = JSON.parse(String(messages[1]!.content));
+    const count = (said.get(actorId) ?? 0) + 1;
+    said.set(actorId, count);
+    const asking = tasks.selected.id === task;
+    return answer(id, {
+      operation: "tell",
+      args: {
+        to: asking ? other : f.npc,
+        text: `${asking ? "見積もりを教えてください" : "銀貨三枚です"}（${count}通目）`,
+      },
+      work: {
+        task: asking
+          ? {
+              action: "progress",
+              note: "見積もりを尋ねた",
+              state: "waiting",
+              wait: { kind: "counterpart" },
+            }
+          : {
+              action: "progress",
+              note: "見積もりを答えた",
+              state: "completed",
+            },
+      },
+    });
+  });
+  for (let i = 0; i < 12; i++) await play.tickNpcs(f.world);
+  // 尋ねた用件は返事で再開して送り直すが、答え終えた相手には新しい用件ができず、送り合いが終わる。
+  expect(said.get(f.npc)).toBe(2);
+  expect(said.get(other)).toBe(1);
+  expect(await answeringTasks(f.world, other)).toMatchObject([
+    { state: "completed", counterpart_id: f.npc },
+  ]);
+  expect(await answeringTasks(f.world, f.npc)).toEqual([]);
+  expect(
+    (
+      await isolated.databases.postgres.query(
+        "SELECT state,wait->>'kind' AS wait FROM npc_task WHERE id=$1",
+        [task],
+      )
+    ).rows,
+  ).toEqual([{ state: "waiting", wait: "time" }]);
+});
+
 test("単独で用件を進めるNPCの操作が断られたら、用件は実行可能のまま理由を次の判断に渡し、伝えた後は相手の受領では起きず同席で再開する", async () => {
   const f = await serverNpcScene();
   const db = isolated.databases.postgres;
@@ -48468,16 +48672,31 @@ test("同席者のいないサーバー担当NPCは、期限内の本人宛て�
     },
     { players: access.players },
   );
+  const judged: string[] = [];
   f.calls.mockImplementation(async (id, role, messages) => {
     expect(role).toBe("world-server-npc");
     const { application } = JSON.parse(String(messages[1]!.content));
+    // 受け取ったメモに応じる手番は、受領の判断に数えない。
+    if (!application)
+      return answer(id, {
+        command: "end-turn",
+        work: {
+          task: {
+            action: "progress",
+            note: "応じることはない",
+            state: "completed",
+          },
+        },
+      });
+    judged.push(application.id);
     return answer(id, { accept: application.id === request.requestId });
   });
   // 期限を過ぎた申請は判断しない。残りの2件をそれぞれ一度だけ判断する。
+  const answered = [request.requestId, declined.applicationId].sort();
   const later = new BotPlay(runtime, () => new Date(Date.now() + 10_000));
   await later.tickNpcs(f.world);
   await later.tickNpcs(f.world);
-  expect(f.calls).toHaveBeenCalledTimes(2);
+  expect(judged.sort()).toEqual(answered);
   const context = () => f.store.context(f.graph);
   expect(await context().node(sent.memoId as string)).toMatchObject({
     type: "memo",
@@ -48486,7 +48705,7 @@ test("同席者のいないサーバー担当NPCは、期限内の本人宛て�
   for (const pending of [declined, lapsed])
     expect(await context().node(pending.memoId as string)).toBeUndefined();
   await later.tickNpcs(f.world);
-  expect(f.calls).toHaveBeenCalledTimes(2);
+  expect(judged.sort()).toEqual(answered);
 });
 
 // 3d6の出目は試験では9に固定されるので、上限0は発生せず、上限18は必ず発生する。
