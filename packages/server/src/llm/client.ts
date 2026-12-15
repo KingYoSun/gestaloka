@@ -1,4 +1,4 @@
-import { decisionRequest } from "./decision-request.js";
+import { decisionRequest, withinDecisionLimit } from "./decision-request.js";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Authority } from "../runtime/control.js";
@@ -584,10 +584,7 @@ export class LlmClient {
     const model = this.decision?.model;
     if (!model) return undefined;
     const request = decisionRequest(model, state, questions);
-    if (
-      role === "world-dice-fields" &&
-      Buffer.byteLength(JSON.stringify(request)) > 30 * 1024
-    )
+    if (role === "world-dice-fields" && !withinDecisionLimit(request))
       return undefined;
     const stored = {
       role,

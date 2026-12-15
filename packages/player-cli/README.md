@@ -15,7 +15,7 @@ gestaloka comment --text '任意のターンコメント'
 gestaloka end-turn
 ```
 
-材料1種類から手元に品を作るときは、`gestaloka play --template` で製作の種類と入力項目を確認できます。通常の製作、加工後に品が残る製作、ファンブル時に本人に状態が残る製作を選べます。
+`gestaloka play --template` で製作、技能習得、個数を増やす申請の入力項目を確認できます。置き換える元技能や、使うと消える補助も指定できます。
 
 複数の材料を使う製作や正式な改名、対抗行動をファイルで申請するときは、JSONの `command` に `apply`、`action` に操作の種類と対象を指定します。`gestaloka play --file <ファイル> --quote` で予定SPを確認し、その額を `expectedSp` に指定して送信します。[申請の形式と操作例](skills/gestaloka-player/references/commands.md)
 

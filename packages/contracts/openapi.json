@@ -10069,9 +10069,41 @@
                                       "minLength": 1
                                     },
                                     "method": {
-                                      "description": "製作の経験に残したい今回の工程。本文で試みる手段だけを短く書く",
+                                      "description": "経験に残したい今回の工程。本文で試みる手段だけを短く書く",
                                       "type": "string",
                                       "minLength": 1
+                                    },
+                                    "aids": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "id": {
+                                            "type": "string",
+                                            "format": "uuid",
+                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                            "description": "使い切る状態の関係ID、または使用後に変化が残る品のID"
+                                          },
+                                          "when": {
+                                            "type": "string",
+                                            "enum": [
+                                              "used",
+                                              "success"
+                                            ],
+                                            "description": "使用時はused、成功時だけならsuccess"
+                                          },
+                                          "text": {
+                                            "description": "品に残る変化。状態を終えるときは省く",
+                                            "type": "string",
+                                            "minLength": 1
+                                          }
+                                        },
+                                        "required": [
+                                          "id",
+                                          "when"
+                                        ],
+                                        "additionalProperties": false
+                                      }
                                     },
                                     "materials": {
                                       "description": "成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない",
@@ -10092,7 +10124,7 @@
                                           },
                                           "leaves": {
                                             "nullable": true,
-                                            "description": "製作に成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし",
+                                            "description": "成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし",
                                             "type": "string",
                                             "minLength": 1,
                                             "maxLength": 400
@@ -10670,6 +10702,43 @@
                                 "type": "string",
                                 "minLength": 1
                               },
+                              "method": {
+                                "description": "経験に残したい今回の工程。本文で試みる手段だけを短く書く",
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "aids": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string",
+                                      "format": "uuid",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                      "description": "使い切る状態の関係ID、または使用後に変化が残る品のID"
+                                    },
+                                    "when": {
+                                      "type": "string",
+                                      "enum": [
+                                        "used",
+                                        "success"
+                                      ],
+                                      "description": "使用時はused、成功時だけならsuccess"
+                                    },
+                                    "text": {
+                                      "description": "品に残る変化。状態を終えるときは省く",
+                                      "type": "string",
+                                      "minLength": 1
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "when"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
                               "materials": {
                                 "description": "成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない",
                                 "type": "array",
@@ -10686,6 +10755,13 @@
                                       "minimum": 0,
                                       "exclusiveMinimum": true,
                                       "maximum": 9007199254740991
+                                    },
+                                    "leaves": {
+                                      "nullable": true,
+                                      "description": "成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし",
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 400
                                     }
                                   },
                                   "required": [
@@ -10693,6 +10769,30 @@
                                   ],
                                   "additionalProperties": false
                                 }
+                              },
+                              "fumble": {
+                                "description": "ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える",
+                                "type": "object",
+                                "properties": {
+                                  "text": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "minutes": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "exclusiveMinimum": true,
+                                    "maximum": 5256000
+                                  },
+                                  "release": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  }
+                                },
+                                "required": [
+                                  "text"
+                                ],
+                                "additionalProperties": false
                               }
                             },
                             "required": [
@@ -15572,9 +15672,41 @@
                                       "minLength": 1
                                     },
                                     "method": {
-                                      "description": "製作の経験に残したい今回の工程。本文で試みる手段だけを短く書く",
+                                      "description": "経験に残したい今回の工程。本文で試みる手段だけを短く書く",
                                       "type": "string",
                                       "minLength": 1
+                                    },
+                                    "aids": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "id": {
+                                            "type": "string",
+                                            "format": "uuid",
+                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                            "description": "使い切る状態の関係ID、または使用後に変化が残る品のID"
+                                          },
+                                          "when": {
+                                            "type": "string",
+                                            "enum": [
+                                              "used",
+                                              "success"
+                                            ],
+                                            "description": "使用時はused、成功時だけならsuccess"
+                                          },
+                                          "text": {
+                                            "description": "品に残る変化。状態を終えるときは省く",
+                                            "type": "string",
+                                            "minLength": 1
+                                          }
+                                        },
+                                        "required": [
+                                          "id",
+                                          "when"
+                                        ],
+                                        "additionalProperties": false
+                                      }
                                     },
                                     "materials": {
                                       "description": "成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない",
@@ -15595,7 +15727,7 @@
                                           },
                                           "leaves": {
                                             "nullable": true,
-                                            "description": "製作に成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし",
+                                            "description": "成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし",
                                             "type": "string",
                                             "minLength": 1,
                                             "maxLength": 400
@@ -16173,6 +16305,43 @@
                                 "type": "string",
                                 "minLength": 1
                               },
+                              "method": {
+                                "description": "経験に残したい今回の工程。本文で試みる手段だけを短く書く",
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "aids": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string",
+                                      "format": "uuid",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                      "description": "使い切る状態の関係ID、または使用後に変化が残る品のID"
+                                    },
+                                    "when": {
+                                      "type": "string",
+                                      "enum": [
+                                        "used",
+                                        "success"
+                                      ],
+                                      "description": "使用時はused、成功時だけならsuccess"
+                                    },
+                                    "text": {
+                                      "description": "品に残る変化。状態を終えるときは省く",
+                                      "type": "string",
+                                      "minLength": 1
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "when"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
                               "materials": {
                                 "description": "成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない",
                                 "type": "array",
@@ -16189,6 +16358,13 @@
                                       "minimum": 0,
                                       "exclusiveMinimum": true,
                                       "maximum": 9007199254740991
+                                    },
+                                    "leaves": {
+                                      "nullable": true,
+                                      "description": "成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし",
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 400
                                     }
                                   },
                                   "required": [
@@ -16196,6 +16372,30 @@
                                   ],
                                   "additionalProperties": false
                                 }
+                              },
+                              "fumble": {
+                                "description": "ファンブル時に申請者本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える",
+                                "type": "object",
+                                "properties": {
+                                  "text": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "minutes": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "exclusiveMinimum": true,
+                                    "maximum": 5256000
+                                  },
+                                  "release": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  }
+                                },
+                                "required": [
+                                  "text"
+                                ],
+                                "additionalProperties": false
                               }
                             },
                             "required": [

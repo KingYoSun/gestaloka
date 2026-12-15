@@ -61,7 +61,7 @@ import {
 } from "./play-dice-messages.js";
 import { ModelCallInProgress, ResponseFormatError } from "../llm/budget.js";
 import { npcWait } from "../llm/client.js";
-import { judgeCraft } from "../llm/craft.js";
+import { craftFits, judgeCraft, type CraftFact } from "../llm/craft.js";
 import { createHash, randomInt, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { attributeConversationAction } from "./npc-task-attribution.js";
@@ -2543,7 +2543,13 @@ type CreationProposal = Extract<
   Input,
   { command: "create-batch" }
 >["proposals"][number];
-function creationGroups(input: Input) {
+const ownWork = (actor: string, ops: BelongingOp[]) =>
+  ops.every((op) =>
+    op.type === "create"
+      ? op.holder === actor
+      : op.type === "learn" && op.person === actor,
+  );
+function creationGroups(input: Input, actor: string) {
   let originals: CreationProposal[];
   if (input.command === "create-batch") {
     originals = input.proposals;
@@ -2552,7 +2558,8 @@ function creationGroups(input: Input) {
   } else if (
     input.command === "update" &&
     !input.waitMinutes &&
-    input.operations
+    input.operations &&
+    !ownWork(actor, input.operations)
   ) {
     originals = [
       {
@@ -2581,7 +2588,8 @@ function creationGroups(input: Input) {
     if (
       learnCount < 2 ||
       !("operations" in proposal) ||
-      proposal.operations.length === 1
+      proposal.operations.length === 1 ||
+      ownWork(actor, proposal.operations)
     )
       return [{ proposal, parent }];
     const skills = proposal.operations.filter((op) => op.type === "learn");
@@ -13913,6 +13921,7 @@ ${input.text}`
       materials?: Material[] | undefined;
       fumble?: CraftPlan["fumble"];
       method?: string | undefined;
+      aids?: CraftPlan["aids"];
       operations?: BelongingOp[] | undefined;
       statusReview?: StatusReview | undefined;
       requestText?: string | undefined;
@@ -14113,6 +14122,29 @@ ${input.text}`
         return result;
       });
     const batch = proposals.length > 1;
+    const direct = proposals.map(
+      (p) =>
+        !splitMode &&
+        !waitMinutes &&
+        !when &&
+        !requirements &&
+        !growth &&
+        !advances &&
+        !independent &&
+        !currencyLabels &&
+        !explore &&
+        !!p.operations?.length &&
+        ((ownWork(actor, p.operations) &&
+          (batch ||
+            p.operations.length > 1 ||
+            p.operations[0]!.type === "learn" ||
+            hasCraftProposal(p))) ||
+          (p.operations.length === 1 &&
+            p.operations[0]!.type === "update" &&
+            p.operations[0]!.count !== undefined &&
+            !p.operations[0]!.text &&
+            !p.operations[0]!.basis)),
+    );
     // 一括では先の案が成功したときだけ、その案が使った枠・空けた枠を次の案へ渡す。
     const deltas =
       batch &&
@@ -14297,13 +14329,12 @@ ${input.text}`
             ? !result.repeated && result.setting
             : "ops" in result && result;
         if (!judged) continue;
-        for (const op of judged.ops ?? [])
-          if (
-            op.op === "end" &&
-            !op.label &&
-            (result.success || op.when === "used")
-          )
-            ended.add(op.id);
+        for (const op of judged.ops ?? []) {
+          if (op.op !== "end" && op.op !== "describe") continue;
+          if (!result.success && op.when !== "used") continue;
+          if (op.op === "end" && !op.label) ended.add(op.id);
+          if (op.op === "describe" && op.when) ended.add(op.target);
+        }
         if (result.success)
           for (const c of consumed(judged.ops))
             used.set(c.id, (used.get(c.id) ?? 0) + (c.count ?? 1));
@@ -14641,7 +14672,8 @@ ${input.text}`
               ?.filter((m) => m.available > 0)
               .map((m) => m.id) ?? [],
         ),
-        ...fresh.flatMap(({ changes }) => [
+        ...fresh.flatMap(({ changes, aids }) => [
+          ...(aids ?? []).flatMap((a) => (a.text ? [a.id] : [])),
           ...changes.revisions.map((n) => n.id),
           ...changes.edges.flatMap((e) => [e.source, e.target]),
         ]),
@@ -14657,6 +14689,7 @@ ${input.text}`
               references: fresh
                 .flatMap((p) => [
                   ...judgmentReferences(p.changes),
+                  ...(p.aids ?? []).map(({ id }) => id),
                   ...(p.materials ?? []).map(({ id }) => id),
                   ...(p.operations ?? []).flatMap((op) =>
                     op.type === "learn" ? (op.consumeSkillIds ?? []) : [],
@@ -14771,6 +14804,62 @@ ${input.text}`
             }
           : proposal;
       };
+      const policy = await readDicePolicy(this.pool, world);
+      const decision = this.construction.agent.model.decision;
+      const increases = await Promise.all(
+        fresh.map(async (p) => {
+          const operation = p.operations?.[0];
+          if (!direct[p.index] || operation?.type !== "update") return;
+          const item = await context.node(operation.id);
+          if (item?.kind === "existence")
+            return {
+              id: item.id,
+              label: item.text,
+              before: item.count ?? 0,
+              count: operation.count!,
+              series: !!item.seriesId,
+            };
+        }),
+      );
+      // 選別でも最終判定でも、同じ質問・案・資料でJevの入力を組み立てる。
+      const craftInput = (i: number, facts: CraftFact[]) => {
+        const { text, operations, method, aids, fumble } = fresh[i]!;
+        const product = operations?.[0];
+        const increase = increases[i];
+        const plan = proposalFor(i, judgmentLabels(facts));
+        return {
+          actor,
+          text,
+          method,
+          aids,
+          fumble,
+          facts,
+          ...(increase
+            ? { increase }
+            : !batch && operations?.length === 1 && product?.type === "create"
+              ? { product }
+              : { operations }),
+          consume: plan.declaredMaterials ?? [],
+          rules: {
+            premise,
+            criteria: policy.criteria,
+            ...(plan.learning && {
+              skillCriteria: policy.skill,
+              recentAttempts: recentAttempts(
+                learnersOf([plan]),
+                confirmedExperiences(facts),
+              ),
+            }),
+            ...(priorShortages?.length &&
+              plan.itemGeneration && { priorShortages }),
+            fumble: policy.fumble,
+            environment,
+            strict: decidingRequest.getStore()?.strict
+              ? strictReviewPrompt
+              : undefined,
+          },
+        };
+      };
       const filtered = new Set<number>();
       npcJudgmentTiming.getStore()?.("readCurrentFacts");
       const packets =
@@ -14802,6 +14891,7 @@ ${input.text}`
                 }),
                 requiredIds: new Set([
                   ...(pointed?.states ?? []),
+                  ...(p.aids ?? []).map(({ id }) => id),
                   ...(supplied[i] ? supplyStates : []),
                   ...judgmentReferences(p.changes),
                   ...(p.materials ?? []).map(({ id }) => id),
@@ -14820,6 +14910,10 @@ ${input.text}`
                 scoped: judgment?.scoped,
                 supplementOnly: explore,
                 pointed,
+                fits: (rows, i) =>
+                  !decision ||
+                  !direct[fresh[i]!.index] ||
+                  craftFits(decision.model, craftInput(i, rows)),
                 action: (index, labels) => {
                   const proposal = proposalFor(index, labels);
                   return {
@@ -14862,12 +14956,13 @@ ${input.text}`
         if (missed.length) unreached.set(fresh[i]!.index, missed);
       }
       const sequential =
-        batch && packets.some((p) => p && stateRelations(p, [actor]).length);
+        batch &&
+        (direct.some(Boolean) ||
+          packets.some((p) => p && stateRelations(p, [actor]).length));
       const groups = new Map<
         string,
         { indexes: number[]; nodes: typeof nodes; filtered: boolean }
       >();
-      const policy = await readDicePolicy(this.pool, world);
       const needs = await worldNeeds(this.pool, world);
       const inventory = await context.inventorySettings();
       const storageReference = targets.some((ids) => ids.length)
@@ -14917,6 +15012,7 @@ ${input.text}`
             },
             ...stripJudgmentPreview(packet),
             ...(proposal.fumble ? [{ fumble: proposal.fumble }] : []),
+            ...(proposal.aids ? [{ aids: proposal.aids }] : []),
             ...judgmentConsumables(
               packet,
               work ? [...stock.values()] : consumable,
@@ -15070,7 +15166,7 @@ ${input.text}`
         const i = indexes[0]!;
         if (sequential) await drawThrough(fresh[i]!.index - 1);
         const selectedNodes = group.nodes.map((fact) => {
-          if (!ended.size || fact.node.id !== actor) return fact;
+          if (!ended.size) return fact;
           return {
             ...fact,
             states: fact.states.filter(
@@ -15728,11 +15824,31 @@ ${input.text}`
             "resolution",
             (raw) => parseSettings(raw, true),
           );
-        const proposal = fresh[i]!,
-          product = proposal.operations?.[0];
+        const proposal = fresh[i]!;
         const declared = selectedMaterial[0]!.declaredMaterials;
         let answers;
-        if (hasCraftProposal(proposal) && product?.type === "create") {
+        if (direct[proposal.index]) {
+          const aidOps = (proposal.aids ?? []).map(
+            ({ id, when, text }): GmOp =>
+              text
+                ? { op: "describe", target: id, text, when }
+                : { op: "end", id, when },
+          );
+          const ops = scopeOps(aidOps, { aids: scopeOf(i).aids ?? [] });
+          if (
+            ops.length !== aidOps.length ||
+            proposal.aids?.some(
+              (a) => !!a.text !== stock.has(a.id) || ended.has(a.id),
+            )
+          ) {
+            refusals.set(proposal.index, {
+              success: false,
+              reason: "ITEM_POLICY_REJECTED",
+              message:
+                "使える補助を確認してください。状態を終えるときは関係ID、品に変化を残すときは品のIDと状態文を指定してください。",
+            });
+            continue;
+          }
           const missing = declared?.flatMap(
             ({ id, label, count = 1, available }) =>
               count > available
@@ -15749,32 +15865,17 @@ ${input.text}`
           }
           const assessed = await judgeCraft(
             this.construction.agent.model,
-            requestId,
+            keys[proposal.index]!,
             pool,
-            {
-              actor,
-              text: proposal.text,
-              product,
-              consume: declared ?? [],
-              fumble: proposal.fumble,
-              method: proposal.method,
-              facts: selectedNodes,
-              rules: {
-                premise,
-                criteria: policy.criteria,
-                fumble: policy.fumble,
-                environment,
-                strict: decidingRequest.getStore()?.strict
-                  ? strictReviewPrompt
-                  : undefined,
-              },
-            },
+            craftInput(i, selectedNodes),
           );
-          if ("reason" in assessed) {
+          if (assessed.reason) {
+            if (assessed.reason === "PERSON_REFERENCE_REQUIRED")
+              reject(assessed.reason, assessed.message);
             refusals.set(proposal.index, { success: false, ...assessed });
             continue;
           }
-          answers = [assessed];
+          answers = [{ ...assessed, ops }];
         } else answers = parseSettings((await generate()).content);
         for (const [position, v] of answers.entries()) {
           const i = indexes[position]!;
@@ -17034,6 +17135,7 @@ ${input.text}`
       pointed?:
         { requests: string[][]; events: Map<string, string>[] } | undefined;
       measure?: (materials: unknown[]) => number;
+      fits?: (materials: T[], index: number) => boolean;
       action?: (index: number, labels: ReadonlyMap<string, string>) => object;
       onFiltered?: (index: number) => void;
     },
@@ -17207,6 +17309,7 @@ ${input.text}`
           frame.supplementOnly ? [...materials, ...rows] : rows,
         );
         if (frame.measure) return frame.measure(value);
+        if (frame.fits && !frame.fits(value as T[], index)) return Infinity;
         return measureDiceMaterials(
           {
             role: "user",
@@ -18268,7 +18371,7 @@ ${input.text}`
       ]);
       return plan;
     }
-    const batch = batchSize ? undefined : creationGroups(input);
+    const batch = batchSize ? undefined : creationGroups(input, actor);
     if (input.placeItem) {
       const { changes, item, ops } = await planPlaceItem(
         context,
@@ -18650,6 +18753,11 @@ ${input.text}`
             person,
             requestText: person ? originals[parent]!.text : undefined,
             materials: originals[parent]!.materials ?? [],
+            ...("operations" in proposal && {
+              method: proposal.method,
+              fumble: proposal.fumble,
+              aids: proposal.aids,
+            }),
             operations:
               "operations" in proposal ? proposal.operations : undefined,
           };
@@ -20279,6 +20387,7 @@ ${input.text}`
                 statusReview: selfStatus,
                 fumble: input.command === "update" ? input.fumble : undefined,
                 method: input.command === "update" ? input.method : undefined,
+                aids: input.command === "update" ? input.aids : undefined,
                 materials:
                   !input.endStateTargets &&
                   (input.command === "update" || input.command === "create")
@@ -23086,11 +23195,10 @@ ${input.text}`
       }));
       for (const p of proposals) {
         if (!hasCraftProposal(p)) continue;
-        const op = p.operations[0];
-        if (op?.type !== "create" || op.holder !== actor)
+        if (!ownWork(actor, p.operations))
           reject(
             "INVALID_COMMAND",
-            "製作後に残る品やファンブルの状態を指定する場合、作成先は本人の手持ちにしてください",
+            "製作と技能習得の変更を提案する場合、作成先や習得者は本人にしてください",
           );
       }
       if (proposals.length === 1) {
@@ -23216,6 +23324,9 @@ ${input.text}`
         command: "update",
         text: action.text,
         materials: action.materials,
+        aids: action.aids,
+        method: action.method,
+        fumble: action.fumble,
         operations: [{ type: "update", id: item.id, count: action.count }],
       };
     }
