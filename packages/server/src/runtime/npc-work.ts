@@ -40,14 +40,23 @@ export function promptSchema(
               serverSet.includes(key) ||
               (key === "pattern" && "format" in value)
                 ? []
-                : [
-                    [
-                      key,
-                      key === "required" && Array.isArray(item)
-                        ? item.filter((name) => !serverSet.includes(name))
-                        : trim(item),
+                : key === "pattern" &&
+                    typeof item === "string" &&
+                    item.endsWith("\\.directPlaceId$")
+                  ? [
+                      [
+                        "description",
+                        "存在のID、$actor、$target のいずれかに .directPlaceId を付ける",
+                      ],
+                    ]
+                  : [
+                      [
+                        key,
+                        key === "required" && Array.isArray(item)
+                          ? item.filter((name) => !serverSet.includes(name))
+                          : trim(item),
+                      ],
                     ],
-                  ],
             ),
           )
         : value;

@@ -32071,7 +32071,7 @@ test("多段の予約を進めた練習が前の段の成果を書き直して�
     expect(await centredStates()).toHaveLength(2);
     expect(await centredStates()).toContain(outcome);
     if (lost) {
-      f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+      mockCraft();
       await apply({
         type: "state",
         operation: "end",
@@ -35383,6 +35383,7 @@ test("サーバーNPCへ示すコマンドは、この手番で断られる操�
   expect(schemas[1]).not.toContain('"const":"comment"');
   for (const schema of schemas) {
     expect(schema).toContain('"format":"uuid"');
+    expect(schema).toContain(".directPlaceId");
     expect(schema).not.toContain("requestId");
     expect(schema).not.toContain("dependencies");
     expect(schema).not.toContain('"pattern"');
