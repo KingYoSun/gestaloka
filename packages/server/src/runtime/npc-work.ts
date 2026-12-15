@@ -1054,12 +1054,20 @@ ${orderStatus(row)}`,
     if (peers.length)
       add(
         "examine",
-        "今いる場所、道でつながる隣の場所、その場にある物、手持ちの品、同席者を自分の目で見て、そこに何があるかなど、記録にまだない今の様子を確かめる。分かることは判定で決まり、結果を見てから返事や次の操作を選べる。",
+        "今いる場所、道でつながる隣の場所、その場にある物、手持ちの品、同席者を自分の目で調べる。知覚できることの案を添え、確定した結果を見てから返事や次の操作を選べる。",
         z.object({
           targetId: z.uuid().describe("見る対象のID"),
-          text: message.describe(
-            "何をどう見て、何を確かめたいか。結果は書かない。",
-          ),
+          text: message.describe("何をどう見て、何を確かめたいか"),
+          finding: message
+            .max(1200)
+            .optional()
+            .describe(
+              "その方法で見分けられる特徴の案。仮説や解釈を事実にしない",
+            ),
+          contents: message
+            .max(1200)
+            .optional()
+            .describe("中身がまだ決まっていない物を読む場合だけ、記載の案"),
         }),
         (v) => ({
           action: { command: "observe", ...v, dependencies: [] },

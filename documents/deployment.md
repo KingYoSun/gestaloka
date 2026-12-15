@@ -96,7 +96,7 @@ Haikuを優先する場合は `LLM_NPC_MODEL=claude-haiku-5-5`、`LLM_NPC_FALLBA
 
 配置先の `deployment.env` に `META_API_KEY` を設定する。`LLM_NPC_PRIMARY_MODEL=muse-ember-1.1` を指定すると、担当NPCの主モデルは Meta Model API に `low` で送る。障害時や順番待ちが上限を超えたときは `LLM_NPC_MODEL` で指定した従来の専用モデルへ送り、その推論量は `LLM_NPC_REASONING_EFFORT` に従う。本番では `LLM_NPC_MODEL=claude-haiku-5-5` を使う。
 
-生成モデルを使う作成・探索の主モデルは `LLM_DICE_PRIMARY_MODEL=muse-ember-1.1`、推論量は `LLM_DICE_REASONING_EFFORT=medium` で指定する。`LLM_CREATION_DICE_MODEL` の指定がある場合は生成だけそちらを使う。接続失敗、HTTPエラー、受信断が起きるか、60秒のうちに応答を受け取り終えなければ、`LLM_DICE_MODEL=gpt-6.1-terra` で指定したモデルへ切り替わる。担当NPCの主モデルも、同じ条件で切り替わる。APIとワーカーをローリング配備して設定を反映する。
+生成モデルを使う作成の主モデルは `LLM_DICE_PRIMARY_MODEL=muse-ember-1.1`、推論量は `LLM_DICE_REASONING_EFFORT=medium` で指定する。`LLM_CREATION_DICE_MODEL` の指定がある場合は生成だけそちらを使う。接続失敗、HTTPエラー、受信断が起きるか、60秒のうちに応答を受け取り終えなければ、`LLM_DICE_MODEL=gpt-6.1-terra` で指定したモデルへ切り替わる。担当NPCの主モデルも、同じ条件で切り替わる。APIとワーカーをローリング配備して設定を反映する。
 
 Muse Ember 1.1の費用台帳は、無料期間を2026年12月16日0:00 UTCまでとして、以降はMetaの公開単価を適用する。
 
@@ -110,7 +110,7 @@ Muse Ember 1.1の費用台帳は、無料期間を2026年12月16日0:00 UTCま�
 
 ## 判断モデル
 
-v9では、本人の即時申請のうち、製作テンプレートと同じ変化案を添えた製作、複数案・複数操作の製作、技能の習得・発展、個数増加にサーバー側のJevが必要です。人物の即時の状態変更、対抗、隠密・捜索、要求の裁定にも同じ設定を使います。OpenRouterのDecisions APIで使えるJevのモデル名を `LLM_DECISION_MODEL` に指定します。公開配置では管理画面にOpenRouterのキーを保存し、`deployment.env` にモデル名を設定して `api` と `worker` を作り直します。開発環境では `.env` にモデル名と `OPENROUTER_API_KEY` を設定します。
+v9では、本人の即時申請のうち、製作テンプレートと同じ変化案を添えた製作、複数案・複数操作の製作、技能の習得・発展、個数増加にサーバー側のJevが必要です。人物の即時の状態変更、対抗、隠密・捜索、要求、探索、対象を指定する観察にも同じ設定を使います。OpenRouterのDecisions APIで使えるJevのモデル名を `LLM_DECISION_MODEL` に指定します。公開配置では管理画面にOpenRouterのキーを保存し、`deployment.env` にモデル名を設定して `api` と `worker` を作り直します。開発環境では `.env` にモデル名と `OPENROUTER_API_KEY` を設定します。
 
 未設定、通信障害、必須の照合に回答がない場合は、理由を返し、抽選もSP消費も行いません。生成モデルへの切り替えはありません。判断モデルは[同じ手番の出し直し](adr/ADR-061-decision-model-and-repeated-applications.md)の照合にも使います。次は設定例です。
 
@@ -119,7 +119,7 @@ LLM_DECISION_MODEL=typesafe/jev-1.14
 LLM_DECISION_REPEAT_THRESHOLD=0.80
 ```
 
-従来の作成や探索のダイス判定に Muse Ember を使うには、同じ配置で `LLM_DICE_MODEL=meta/muse-ember` を設定します。対抗・隠密・要求と人物の即時の状態変更はサーバーがJevで照合し、生成用のモデルには送りません。判定用のモデルは、モデル名から決まるプロバイダーへ送ります。生成の推論量は `LLM_DICE_REASONING_EFFORT` で選び、空欄では max です。たとえば `LLM_DICE_MODEL=gpt-6.1-terra` と `LLM_DICE_REASONING_EFFORT=medium` で、生成を OpenAI の Terra に任せます。空欄では既存の上位モデルを使います。参加時の世界更新と確定審査には上位モデルの設定を使います。
+従来の作成のダイス判定に Muse Ember を使うには、同じ配置で `LLM_DICE_MODEL=meta/muse-ember` を設定します。対抗・隠密・要求・人物の即時の状態変更・探索・対象観察はサーバーがJevで照合し、生成用のモデルには送りません。判定用のモデルは、モデル名から決まるプロバイダーへ送ります。生成の推論量は `LLM_DICE_REASONING_EFFORT` で選び、空欄では max です。たとえば `LLM_DICE_MODEL=gpt-6.1-terra` と `LLM_DICE_REASONING_EFFORT=medium` で、生成を OpenAI の Terra に任せます。空欄では既存の上位モデルを使います。参加時の世界更新と確定審査には上位モデルの設定を使います。
 
 ### 判定資料の選別
 

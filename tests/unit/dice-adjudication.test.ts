@@ -5,7 +5,6 @@ import {
   prepareDiceAdjudication,
 } from "../../packages/server/src/llm/dice-adjudication.js";
 import {
-  explorePrompt,
   groundingPrompt,
   strictReviewPrompt,
   workMaterialPrompt,
@@ -21,7 +20,6 @@ test("試作の判断だけでは手元の証拠を代用せず、完成品の�
   const role = "world-creation-dice";
   for (const strict of [true, false]) {
     const plan = await prepareDiceAdjudication(
-      role,
       messages(
         groundingPrompt +
           workMaterialPrompt +
@@ -74,7 +72,6 @@ test("普段の行為に引用を強制せず、手持ちと技能の本文は�
     tool = "織り枠",
     basis = "昔は織物屋の主人だった";
   const { assembly, messages: prepared } = await prepareDiceAdjudication(
-    role,
     messages(groundingPrompt, {
       actor: "本人",
       nodes: [
@@ -174,7 +171,6 @@ test("未着の道具を使う案だけを差し戻し、別の現物を使う�
     observation = "色が変わったが温度は測れなかった。";
   const pendingItems = [{ label: "検査器", dueAt: "2030-01-01T00:00:00Z" }];
   const { assembly, messages: prepared } = await prepareDiceAdjudication(
-    role,
     messages(groundingPrompt, {
       pendingItems,
       recentAttempts: { actor: [{ observation }] },
@@ -227,7 +223,6 @@ test("厳格審査では曖昧な裏付けから在庫を認めず、自然な�
   const roll = { successThrough: 12 };
   for (const strict of [false, true]) {
     const { messages: prepared, assembly } = await prepareDiceAdjudication(
-      role,
       messages(groundingPrompt + (strict ? strictReviewPrompt : ""), {
         premise,
         proposals: ["星図盤を受け取る", "浜で小枝を拾う", "二台目を探す"].map(
@@ -263,7 +258,6 @@ test("Jevは世界と申請の主張を別に照合し、裏付けのない飛�
   const premise = "航海には星と風を読む島々。";
   const observation = "箱の刻印は見えたが、中身は確かめられなかった。";
   const { assembly, messages: prepared } = await prepareDiceAdjudication(
-    role,
     messages(groundingPrompt + workMaterialPrompt, {
       premise,
       nodes: [
@@ -322,63 +316,56 @@ test("Jevは世界と申請の主張を別に照合し、裏付けのない飛�
   });
 });
 
-test.each(["探索", "登場", "観察", "判断欠測"] as const)(
+test.each(["登場", "判断欠測"] as const)(
   "由来の判定を案に適用する（%s）",
   async (kind) => {
-    const role = kind === "探索" ? "world-explore-dice" : "world-creation-dice";
+    const role = "world-creation-dice";
     const { assembly, messages: prepared } = await prepareDiceAdjudication(
-      role,
-      messages(groundingPrompt + (kind === "探索" ? explorePrompt : ""), {
+      messages(groundingPrompt, {
         premise: "星を読む島々",
         text: "空に浮かぶ港",
-        ...(kind === "観察" && { observerId: randomUUID() }),
         ...(kind === "登場" && { currencyLabels: [] }),
       }),
       "fixture",
       "hash",
       async () =>
-        kind === "判断欠測"
-          ? undefined
-          : { technology0: 1, support0: 0, part: 1 },
+        kind === "判断欠測" ? undefined : { technology0: 1, support0: 0 },
     );
     const roll = { successThrough: 8, ops: [] };
     const result = assembleDiceResult(roll, role, assembly);
-    if (kind === "登場" || kind === "探索") {
+    if (kind === "登場") {
       expect(result).toEqual({ reject: expect.any(String) });
       const refusal = { reject: "港の浮力を説明できない" };
       expect(assembleDiceResult(refusal, role, assembly)).toEqual(refusal);
     } else {
       expect(result).toEqual(roll);
       expect(prepared[0]?.content).toContain(groundingPrompt);
-      if (kind === "観察")
-        expect(prepared[1]?.content).toContain("checkOrigin");
     }
   },
 );
 
-test("限定した地名の原文を場所の説明に残し、内側の区画でも接続元から引用できる", async () => {
+test("旧探索の保存結果では地名の意味を申請本文か接続元の説明から引用する", () => {
   const role = "world-explore-dice",
     meaning = "星とは海辺の花を指す";
   let description = "";
   for (const part of [false, true]) {
     const placeId = randomUUID();
-    const { messages: input, assembly } = await prepareDiceAdjudication(
-      role,
-      messages(groundingPrompt + explorePrompt, {
-        placeId,
-        text: part ? "港の内側へ" : meaning + "。星の港へ進む。",
-        changes: { edges: [{ text: "route", source: "port" }] },
-        nodes: [
-          { node: { id: "port" }, states: [{ node: { text: description } }] },
-          { node: { id: "seen", kind: "event", text: "四角いくぼみを見た" } },
-        ],
-      }),
-      "fixture",
-      "hash",
-      async () => ({ meaning: 0.6, part: Number(part) }),
-    );
+    const input = messages("旧探索", {
+      text: part ? "港の内側へ" : meaning + "。星の港へ進む。",
+      changes: { edges: [{ text: "route", source: "port" }] },
+      nodes: [
+        { node: { id: "port" }, states: [{ node: { text: description } }] },
+      ],
+    });
+    const assembly = {
+      model: "fixture",
+      inputHash: "hash",
+      fixed: [part ? { partOf: true as const } : {}],
+      placeId,
+      requireMeaning: true,
+      batch: false,
+    };
     const ops = [{ op: "describe", target: placeId, text: "風が吹く。" }];
-    expect(input[0]?.content).toContain("観察本文と照合");
     expect(() => assembleDiceResult({ ops }, role, assembly, input)).toThrow(
       "nameMeaning",
     );
@@ -424,7 +411,6 @@ test("一括作成の確定値を該当する案だけに結合し、材料指�
     individual0: 1,
   }));
   const { messages: prepared, assembly } = await prepareDiceAdjudication(
-    "world-creation-dice",
     messages(workMaterialPrompt + decidePrompt, {
       proposals: [
         { text: "落ち葉を拾う" },
@@ -478,7 +464,6 @@ test("現物の取得だけを発見物に結び、別の製作や複数候補�
     }),
   );
   const plan = await prepareDiceAdjudication(
-    role,
     messages(groundingPrompt + workMaterialPrompt, { proposals: inputs }),
     "fixture",
     "hash",
@@ -513,7 +498,6 @@ test("対価・媒体・出所・引用の不足は初回に全案分を返し�
     cash = randomUUID(),
     paper = randomUUID();
   const plan = await prepareDiceAdjudication(
-    role,
     messages(groundingPrompt + workMaterialPrompt, {
       actor: "本人",
       nodes: [
@@ -580,7 +564,6 @@ test("確定した必要数を指定した現物の取り分けに、別の在�
   const role = "world-creation-dice",
     id = randomUUID();
   const plan = await prepareDiceAdjudication(
-    role,
     messages(groundingPrompt + workMaterialPrompt, {
       text: "取り分ける",
       itemGeneration: true,
@@ -637,7 +620,6 @@ test("単案製作の本文・成果・材料を一度に照合し、範囲外�
   };
   const decide = vi.fn(async () => ({ conflict0: 0.95 }));
   const plan = await prepareDiceAdjudication(
-    role,
     messages(groundingPrompt + workMaterialPrompt, input),
     "fixture",
     "hash",
@@ -668,7 +650,6 @@ test("単案製作の本文・成果・材料を一度に照合し、範囲外�
 test("物品の生成では材料の確認を省かず、前提の不足を出目や即時反映で補わない", async () => {
   const role = "world-creation-dice";
   const plan = await prepareDiceAdjudication(
-    role,
     messages(groundingPrompt + workMaterialPrompt, {
       proposals: ["布に図柄を染める", "布を買う"].map((text) => ({
         text,
@@ -703,7 +684,6 @@ test("材料なしは、申請に挙がる手持ちの品がすべて残ると�
     ladle = randomUUID(),
     stored = randomUUID();
   const { messages: prepared } = await prepareDiceAdjudication(
-    "world-creation-dice",
     messages(workMaterialPrompt, {
       nodes: [
         {
@@ -751,34 +731,18 @@ test("材料なしは、申請に挙がる手持ちの品がすべて残ると�
   });
 });
 
-test("探索は候補IDと系統を結合し、新地点から先へ通じる道はGMが記述する", async () => {
+test("旧探索で保存した候補IDと系統を、確定した道の操作に結合する", () => {
   const gate = randomUUID(),
     hill = randomUUID(),
     placeId = randomUUID(),
     routeId = randomUUID();
-  const { messages: prepared, assembly } = await prepareDiceAdjudication(
-    "world-explore-dice",
-    messages(explorePrompt, {
-      text: "丘への通路を調べる",
-      placeId,
-      routeId,
-      neighbors: [
-        { id: gate, label: "門" },
-        { id: hill, label: "丘" },
-      ],
-      placeSeriesByPlace: { [gate]: "丘陵" },
-    }),
-    "meta/muse-ember",
-    "hash",
-    async () => ({
-      same0: 0.91,
-      same1: 0.04,
-      series0: 0.92,
-      link0: 0.05,
-      link1: 0.92,
-    }),
-  );
-  expect(prepared[0]?.content).toContain("既知の道筋の途中");
+  const assembly = {
+    model: "fixture",
+    inputHash: "hash",
+    batch: false,
+    placeId,
+    fixed: [{ sameAs: gate, placeSeries: "丘陵" }],
+  };
   const path = {
     op: "describe",
     target: placeId,

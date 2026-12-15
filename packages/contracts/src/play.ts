@@ -384,6 +384,19 @@ const observation = {
   targetId: id,
   observerId: id.optional(),
   text,
+  finding: text
+    .max(1200)
+    .optional()
+    .describe(
+      "この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない",
+    ),
+  contents: text
+    .max(1200)
+    .optional()
+    .describe(
+      "対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案",
+    ),
+  aids: craft.aids,
 };
 
 const remaining = z.strictObject({
@@ -1287,6 +1300,19 @@ export const PlayCommand = z.discriminatedUnion("command", [
       ...request,
       command: z.literal("explore"),
       text: text.describe("新しい場所の様子と、接続元からの行き方"),
+      geography: z
+        .strictObject({
+          route: text.describe("出発地点から新しい場所へ通じる道の描写"),
+          description: text.describe("到着地点で初めて見える様子"),
+          exit: text.optional().describe("toId へ続く道を提案する場合の描写"),
+          partOf: z.boolean().optional().describe("接続元に含まれる場所か"),
+          series: text.optional().describe("所属する地域の系統名"),
+          links: z
+            .array(z.strictObject({ targetId: id, text }))
+            .optional()
+            .describe("隣接する既知の場所へ通じる近道と、その道の描写"),
+        })
+        .optional(),
       label: text.describe("新しい場所の呼び名"),
       fromId: z.uuid().describe("接続元の場所。本人の現在の所在地にある場所"),
       toId: z
@@ -1453,14 +1479,20 @@ export const PlayerPlayCommand = z.discriminatedUnion("command", [
       targetId: observation.targetId.optional(),
       observerId: observation.observerId,
       text: observation.text.optional(),
+      finding: observation.finding,
+      contents: observation.contents,
+      aids: observation.aids,
       query: ObservationQuery.optional(),
       dependencies,
     })
     .refine(
-      ({ query, targetId, observerId, text }) =>
+      ({ query, targetId, observerId, text, finding, contents, aids }) =>
         query
           ? targetId === undefined &&
             observerId === undefined &&
+            finding === undefined &&
+            contents === undefined &&
+            aids === undefined &&
             text === undefined
           : targetId !== undefined && text !== undefined,
       "観察の対象と調べ方、または観察の種類を指定してください",

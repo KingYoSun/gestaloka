@@ -4411,6 +4411,24 @@ export interface paths {
                             /** Format: uuid */
                             observerId?: string;
                             text: string;
+                            /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
+                            finding?: string;
+                            /** @description 対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案 */
+                            contents?: string;
+                            aids?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                 */
+                                id: string;
+                                /**
+                                 * @description 使用時はused、成功時だけならsuccess
+                                 * @enum {string}
+                                 */
+                                when: "used" | "success";
+                                /** @description 品に残る変化。状態を終えるときは省く */
+                                text?: string;
+                            }[];
                         } | {
                             /** @enum {string} */
                             type: "record-observation";
@@ -4603,6 +4621,24 @@ export interface paths {
                         /** Format: uuid */
                         observerId?: string;
                         text?: string;
+                        /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
+                        finding?: string;
+                        /** @description 対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案 */
+                        contents?: string;
+                        aids?: {
+                            /**
+                             * Format: uuid
+                             * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                             */
+                            id: string;
+                            /**
+                             * @description 使用時はused、成功時だけならsuccess
+                             * @enum {string}
+                             */
+                            when: "used" | "success";
+                            /** @description 品に残る変化。状態を終えるときは省く */
+                            text?: string;
+                        }[];
                         query?: {
                             /** @enum {string} */
                             kind: "surroundings";
@@ -5327,6 +5363,24 @@ export interface paths {
                         command: "explore";
                         /** @description 新しい場所の様子と、接続元からの行き方 */
                         text: string;
+                        geography?: {
+                            /** @description 出発地点から新しい場所へ通じる道の描写 */
+                            route: string;
+                            /** @description 到着地点で初めて見える様子 */
+                            description: string;
+                            /** @description toId へ続く道を提案する場合の描写 */
+                            exit?: string;
+                            /** @description 接続元に含まれる場所か */
+                            partOf?: boolean;
+                            /** @description 所属する地域の系統名 */
+                            series?: string;
+                            /** @description 隣接する既知の場所へ通じる近道と、その道の描写 */
+                            links?: {
+                                /** Format: uuid */
+                                targetId: string;
+                                text: string;
+                            }[];
+                        };
                         /** @description 新しい場所の呼び名 */
                         label: string;
                         /**
@@ -6283,6 +6337,24 @@ export interface paths {
                             /** Format: uuid */
                             observerId?: string;
                             text: string;
+                            /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
+                            finding?: string;
+                            /** @description 対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案 */
+                            contents?: string;
+                            aids?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                 */
+                                id: string;
+                                /**
+                                 * @description 使用時はused、成功時だけならsuccess
+                                 * @enum {string}
+                                 */
+                                when: "used" | "success";
+                                /** @description 品に残る変化。状態を終えるときは省く */
+                                text?: string;
+                            }[];
                         } | {
                             /** @enum {string} */
                             type: "record-observation";
@@ -6475,6 +6547,24 @@ export interface paths {
                         /** Format: uuid */
                         observerId?: string;
                         text?: string;
+                        /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
+                        finding?: string;
+                        /** @description 対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案 */
+                        contents?: string;
+                        aids?: {
+                            /**
+                             * Format: uuid
+                             * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                             */
+                            id: string;
+                            /**
+                             * @description 使用時はused、成功時だけならsuccess
+                             * @enum {string}
+                             */
+                            when: "used" | "success";
+                            /** @description 品に残る変化。状態を終えるときは省く */
+                            text?: string;
+                        }[];
                         query?: {
                             /** @enum {string} */
                             kind: "surroundings";
@@ -7199,6 +7289,24 @@ export interface paths {
                         command: "explore";
                         /** @description 新しい場所の様子と、接続元からの行き方 */
                         text: string;
+                        geography?: {
+                            /** @description 出発地点から新しい場所へ通じる道の描写 */
+                            route: string;
+                            /** @description 到着地点で初めて見える様子 */
+                            description: string;
+                            /** @description toId へ続く道を提案する場合の描写 */
+                            exit?: string;
+                            /** @description 接続元に含まれる場所か */
+                            partOf?: boolean;
+                            /** @description 所属する地域の系統名 */
+                            series?: string;
+                            /** @description 隣接する既知の場所へ通じる近道と、その道の描写 */
+                            links?: {
+                                /** Format: uuid */
+                                targetId: string;
+                                text: string;
+                            }[];
+                        };
                         /** @description 新しい場所の呼び名 */
                         label: string;
                         /**

@@ -640,6 +640,39 @@ async function submit(
     await save(profilePath, { ...profile, lastRequestId: id });
   return send(profile, saved);
 }
+function idAndText(entry: string) {
+  const [id, ...words] = entry.split("=");
+  return { id: id!, text: words.length ? words.join("=") : undefined };
+}
+function aidOptions() {
+  const aids = (["used", "success"] as const).flatMap((when) =>
+    (values[`aid-${when}`] ?? []).map((entry) => ({
+      ...idAndText(entry),
+      when,
+    })),
+  );
+  return aids.length ? aids : undefined;
+}
+function explorationProposal() {
+  const { route, description, exit, series, link, "part-of": partOf } = values;
+  if (
+    [route, description, exit, series, partOf, link].every(
+      (v) => v === undefined,
+    )
+  )
+    return;
+  return {
+    route,
+    description,
+    exit,
+    series,
+    partOf,
+    links: link?.map((entry) => {
+      const { id, text } = idAndText(entry);
+      return { targetId: references!.expand(id), text };
+    }),
+  };
+}
 function playTemplate(template: string) {
   const {
     material,
@@ -736,16 +769,10 @@ function playTemplate(template: string) {
     throw new Error(
       "状態は --fumble に指定してください。製作では craft-fumble を使います",
     );
-  const aids = (["used", "success"] as const).flatMap((when) =>
-    (values[`aid-${when}`] ?? []).map((entry) => {
-      const [id, ...state] = entry.split("=");
-      return { id, when, text: state.length ? state.join("=") : undefined };
-    }),
-  );
   const plan = {
     text,
     method: values.method,
-    aids: aids.length ? aids : undefined,
+    aids: aidOptions(),
     materials: material
       ? [
           {
@@ -1573,6 +1600,7 @@ async function run() {
   }
   // 申請文に書いた短縮IDの記録をGMへ届けるため、完全なIDとの対応を添える。
   const mentioned = fileInput ? references.mentioned(fileInput) : {};
+  const aids = command === "observe" ? aidOptions() : undefined;
   const body = PlayerPlayCommand.parse(
     command === "play"
       ? {
@@ -1641,7 +1669,13 @@ async function run() {
               }
             : {}),
           ...(command === "observe"
-            ? { observerId: values.observer, dependencies: [] }
+            ? {
+                observerId: values.observer,
+                finding: values.finding,
+                contents: values.contents,
+                aids: aids && references.convert(aids, true),
+                dependencies: [],
+              }
             : {}),
           ...(command === "say"
             ? {
@@ -1702,6 +1736,7 @@ async function run() {
             ? {
                 label: values.label,
                 fromId: values.from,
+                geography: explorationProposal(),
                 ...(values.to ? { toId: values.to } : {}),
                 dependencies: [],
               }
