@@ -511,10 +511,10 @@ test("製作では埋め込みなしでも古い技能・取得経緯と明示�
     .scopedJudgmentEdges(
       [items[4]!.id, items[5]!.id],
       "has",
-      ["置き場所を確かめて倉庫から取り出す"],
+      ["置き場所を確かめて倉庫から取り出す", "離れた場所の例"],
       Number.MAX_SAFE_INTEGER,
       [],
-      { learners: [] },
+      { learners: [], lookup: ["置き場所を確かめて倉庫から取り出す"] },
     ))!.edges;
   expect(stock.get(items[4]!.id)?.map((e) => e.target)).toEqual([items[6]!.id]);
   expect(stock.get(items[5]!.id)).toHaveLength(0);

@@ -2372,7 +2372,7 @@ type JudgmentScope = {
   participants: string[];
   places: string[];
   queries: string[];
-  craft?: { learners: readonly string[] };
+  craft?: { learners: readonly string[]; lookup: string[] };
   references?: string[];
   // 観察の対象と観察者。対象が持つ品の成立時の文を資料に含める。
   observed?: { target: string; viewers: string[] };
@@ -14476,25 +14476,25 @@ ${input.text}`
       ];
       const ending = compact ? actor : undefined;
       const participants = [...new Set([actor, ...learners])];
+      // 検索語には申請と変更案・材料名だけを使う。意味検索の補助文は名前の照合に使わない。
+      const queries = fresh.map((p, i) => {
+        const labels = direct[p.index]
+          ? material[i]!.declaredMaterials?.map((m) => m.label).filter(Boolean)
+          : [];
+        return judgmentQueries(
+          [p.text, ...(labels ?? [])].join("\n"),
+          p.changes,
+        );
+      });
       const judgment =
         !explore && !ending
           ? {
               actor,
               participants,
               ...(fresh.every((p) => !!direct[p.index]) && {
-                craft: { learners },
+                craft: { learners, lookup: queries.map(([text]) => text!) },
               }),
-              queries: fresh.flatMap((p, i) => {
-                const labels = direct[p.index]
-                  ? material[i]!.declaredMaterials?.map((m) => m.label).filter(
-                      Boolean,
-                    )
-                  : [];
-                return judgmentQueries(
-                  [p.text, ...(labels ?? [])].join("\n"),
-                  p.changes,
-                );
-              }),
+              queries: queries.flat(),
               references: fresh
                 .flatMap((p) => [
                   ...judgmentReferences(p.changes),

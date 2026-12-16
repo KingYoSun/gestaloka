@@ -939,7 +939,7 @@ export class WorldContext {
     texts: readonly string[],
     at: number,
     refs: readonly string[],
-    craft?: { learners: readonly string[] },
+    craft?: { learners: readonly string[]; lookup?: readonly string[] },
   ): Promise<
     | {
         edges: Map<string, JudgmentPreview<WorldEdge>[]>;
@@ -998,7 +998,8 @@ export class WorldContext {
     if (!frontier && !holdings) return;
     let candidates = frontier ?? [];
     let similarities: ReadonlyMap<string, number> | undefined;
-    const normalized = texts.map((text) =>
+    const lookup = (holdings && holdings.lookup) || texts;
+    const normalized = lookup.map((text) =>
       text.normalize("NFKC").toLowerCase(),
     );
     const exact = [
@@ -1046,7 +1047,7 @@ export class WorldContext {
     await this.#readMany(dependencies, async (tx) => {
       if (holdings && ranked) {
         // 語に出ない技能の応用も残す。意味索引の準備中や通信失敗時は直近の技能で補う。
-        const terms = experienceTerms(texts.join("\n"), true).slice(0, 64);
+        const terms = experienceTerms(lookup.join("\n"), true).slice(0, 64);
         const queries = terms.length
           ? anchors.flatMap((anchor) =>
               [true, false].map(
@@ -1118,6 +1119,7 @@ export class WorldContext {
              MATCH ()-[r:${kind}]->()
              USING RANGE INDEX r:${kind}(worldId,judgmentSemanticAnchor,judgmentSemanticPrefix,judgmentSemanticThrough)
              WHERE r.worldId=$world AND r.judgmentSemanticAnchor=anchor AND r.judgmentSemanticPrefix IN $prefixes
+               AND r.judgmentSemanticSuffix IN $prefixes
                AND r.judgmentSemanticThrough>$at
              RETURN r
              UNION
