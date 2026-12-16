@@ -4,7 +4,6 @@ import { expect, test, vi } from "vitest";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
 import { judgeCraft } from "../../packages/server/src/llm/craft.js";
 import { withExtension } from "../../packages/server/src/llm/checks.js";
-
 import { decisionRequest } from "../../packages/server/src/llm/decision-request.js";
 import { shortId } from "../../packages/server/src/runtime/judgment-materials.js";
 
@@ -197,6 +196,32 @@ test("照合と補正を一度に問い、本人向けの説明に内部資料�
   expect(m.decide.mock.calls[1]![0]).toBe(id);
   expect(m.decide.mock.calls[2]![0]).not.toBe(id);
 });
+
+test.each([true, false])(
+  "残品と失敗時の状態を指定する案だけに説明を添える（単品 %s）",
+  async (single) => {
+    const m = model({});
+    for (const leaves of [null, "空き袋", undefined]) {
+      await judgeCraft(m, "request", defaultDice, {
+        ...input,
+        ...(!single && {
+          product: undefined,
+          operations: [
+            { type: "create" as const, ...input.product, holder: input.actor },
+          ],
+        }),
+        consume: [{ ...item, leaves }],
+        ...(leaves && { fumble: { text: "手が染まる" } }),
+      });
+      const q = m.decide.mock.calls.at(-1)![3];
+      expect(q.materialConflict!.instructions.includes("leaves")).toBe(
+        leaves !== null,
+      );
+      expect(q.overclaim!.instructions.includes("fumble")).toBe(!!leaves);
+      expect(q.risk).toBeDefined();
+    }
+  },
+);
 
 test.each(["forbidden", "overclaim", "materialConflict", "risk"])(
   "失敗時の状態を提案していない案で、%s の肯定と判定不能を区別する",

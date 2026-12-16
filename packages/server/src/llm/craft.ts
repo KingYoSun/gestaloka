@@ -25,19 +25,23 @@ const methodSupported = q(
 );
 const productScope =
   "狙った品の機能や使い方は仕様。別途の設置や試用を済ませた実績、他者の同意には根拠が必要。";
-const { skill, practice, ...craftQuestions } = {
+const craftQuestions = (fumble: boolean, leaves: boolean) => ({
   forbidden: q(
     "rulesに今回の製作を禁止する規定があるか、または記録上この手段が明らかに使えないか。この問いで効果の大小・性能は評価しない。",
     "製作自体が明文で禁止、または記録が直接否定している",
     "禁止はない。成果の規模が大きい、成功が難しい、初の工夫である場合もこちら",
   ),
   overclaim: q(
-    `attempt と results の記述を比較する。今回の製作で成立する品に加えて、別の行為、確かめていない事実や他者の同意まで追加しているか。${productScope}fumble は今回の失敗に由来する本人の不利だけを認める。`,
+    `attempt と results の記述を比較する。今回の製作で成立する品に加えて、別の行為、確かめていない事実や他者の同意まで追加しているか。${productScope}` +
+      (fumble ? "fumble は今回の失敗に由来する本人の不利だけを認める。" : ""),
     "結果にだけ含まれる別の行為や成果、他者の同意などを加えた",
     "希望した品・個数・機能の記載。用途や制約を説明しただけなら追加なし",
   ),
   materialConflict: q(
-    "attemptで何を加工するかとconsumeで何を減らすかを照合する。品自体の性能・使用範囲は問わない。加工・組込み・消費する既存物がconsumeに無いか、異なる品や数を減らすか。元のまま使える道具は除く。leavesは中身を使った後に実際に残る物だけとし、元の品を複製する指定や別の品を増やす指定は不一致。",
+    "attemptで何を加工するかとconsumeで何を減らすかを照合する。品自体の性能・使用範囲は問わない。加工・組込み・消費する既存物がconsumeに無いか、異なる品や数を減らすか。元のまま使える道具は除く。" +
+      (leaves
+        ? "leavesは中身を使った後に実際に残る物だけとし、元の品を複製する指定や別の品を増やす指定は不一致。"
+        : ""),
     "必要な消費物が一つでも欠落、余分な消費、数量不一致か不明、利用不能",
     "消費品と個数が一致。能力や採集で物を初めて得る場合は先にその物を求めない",
   ),
@@ -71,7 +75,7 @@ const { skill, practice, ...craftQuestions } = {
     "手順に直接由来する不利な状態が本人に残り得る。軽く一時的なものを含む",
     "失敗しても品ができないだけ。提案が行為と無関係、他者への作用、本人の利益の場合もこちら",
   ),
-};
+});
 type Ingredient = {
   id: string;
   label?: string | undefined;
@@ -191,8 +195,14 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
   const review = extensionReview(pool, [actor]);
   const held = facts.find((f) => f.node.id === actor)?.belongings;
   const demonstrations = facts.filter((f) => f.experiencedBy === actor);
+  const { skill, practice, ...common } = craftQuestions(
+    !!fumble,
+    consume.some((m) => m.leaves !== null) ||
+      candidates.length > 0 ||
+      groundSources.length > 0,
+  );
   const questions = {
-    ...craftQuestions,
+    ...common,
     ...(held?.skills.length && { skill }),
     ...(demonstrations.length && { practice }),
     ...review?.questions,
@@ -247,14 +257,15 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
         "禁止に該当しない。前例がない、難しい、規模が大きいだけの場合もこちら",
       ),
       overclaim: q(
-        `attempt と、作る全品 results・習得する全技能 learning・個数変更 increase を照合する。必須の成果が欠けるか、試みていない操作・数量・未確認の事実や同意を加えたか。${productScope}increase.count は変更後の総数。系列品（series）は払い手や対価の根拠も確認する。fumble は本人の失敗に伴う不利だけを認める。`,
+        `attempt と、作る全品 results・習得する全技能 learning・個数変更 increase を照合する。必須の成果が欠けるか、試みていない操作・数量・未確認の事実や同意を加えたか。${productScope}increase.count は変更後の総数。系列品（series）は払い手や対価の根拠も確認する。` +
+          (fumble ? "fumble は本人の失敗に伴う不利だけを認める。" : ""),
         "結果の中身が未指定か、申請と食い違うか、根拠のない払い出しや別の結果を含む",
         "申請に合う具体的な結果が揃っている。機能の強さや成功の難しさは問わない",
       ),
       materialConflict: {
-        ...craftQuestions.materialConflict,
+        ...common.materialConflict,
         instructions:
-          craftQuestions.materialConflict.instructions +
+          common.materialConflict.instructions +
           "本文から選ぶ candidates、groundSources の現物と明示の consume を合わせる。paymentは実際の代価、mediumは使い切る媒体。sourcesは残す生産元。支払いや媒体が必要なのに申告がない、消すべき補助がaidsにない、現物を使い切っても現在地の記載をrevisionsで改めない場合も不一致。継続する道具は除く。",
       },
     }),
