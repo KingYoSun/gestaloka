@@ -11,7 +11,7 @@ import { RuntimeStopped } from "../runtime/control.js";
 import { derivedId } from "../world/model.js";
 import { ModelCallInProgress } from "./budget.js";
 import type { LlmClient } from "./client.js";
-import type { DecisionQuestion } from "./decision-request.js";
+import { craftReferences, type DecisionQuestion } from "./decision-request.js";
 import { canonical } from "./prompt.js";
 
 type Judge = Pick<LlmClient, "decision" | "decide">;
@@ -59,9 +59,11 @@ export async function askFixed(
   questions: Record<string, DecisionQuestion>,
 ) {
   if (!model.decision) return;
-  const id = derivedId(
-    requestId + ":" + canonical([model.decision.model, state, questions]),
-  );
+  // 短縮後に同じ形になる別の現物と、短縮前の送信記録を区別する。
+  const wire = questions.materialConflict ? craftReferences(state) : state;
+  const key: unknown[] = [model.decision.model, state, questions];
+  if (wire !== state) key.push(wire);
+  const id = derivedId(requestId + ":" + canonical(key));
   try {
     return await model.decide(id, "world-dice-fields", state, questions);
   } catch (e) {

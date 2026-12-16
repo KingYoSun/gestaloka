@@ -1,8 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { defaultDice } from "@gestaloka/contracts";
 import { expect, test, vi } from "vitest";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
 import { judgeCraft } from "../../packages/server/src/llm/craft.js";
 import { withExtension } from "../../packages/server/src/llm/checks.js";
+
+import { decisionRequest } from "../../packages/server/src/llm/decision-request.js";
+import { shortId } from "../../packages/server/src/runtime/judgment-materials.js";
 
 const item = { id: "ore", label: "青い鉱石", count: 1 };
 const input = {
@@ -38,6 +42,44 @@ function model(scores: Record<string, number>) {
       }),
   };
 }
+
+test("製作の照会だけ参照を短くし、本文の参照と再送の識別を保つ", async () => {
+  const id = randomUUID(),
+    place = randomUUID();
+  const client = model({});
+  const craft = async (material: string, text = input.text) => {
+    await judgeCraft(client, "same", defaultDice, {
+      ...input,
+      text,
+      consume: [{ ...item, id: material }],
+      facts: [
+        {
+          node: { id: input.actor },
+          states: [{ about: [place] }],
+          belongings: { items: [{ ...item, id: material }], skills: [] },
+        },
+        { node: { id: place } },
+      ],
+    });
+    const [requestId, , state, q] = client.decide.mock.calls.at(-1)!;
+    expect(state).toMatchObject({ consume: [{ id: material }] });
+    return { requestId, sent: decisionRequest("fixture", state, q).state };
+  };
+  const first = await craft(id);
+  expect(first.sent).toMatchObject({
+    consume: [{ id: "@1" }],
+    items: [{ id: "@1" }],
+    context: [{ states: [{ about: ["@2"] }] }, { node: { id: "@2" } }],
+  });
+  expect(await craft(id)).toEqual(first);
+  const second = await craft(randomUUID());
+  expect(second.sent).toEqual(first.sent);
+  expect(second.requestId).not.toBe(first.requestId);
+  for (const ref of [id, shortId(id), "@1"]) {
+    const { sent } = await craft(id, "材料は" + ref);
+    expect(sent).toMatchObject({ attempt: "材料は" + ref, consume: [{ id }] });
+  }
+});
 
 test.each<[Record<string, number>, number]>([
   [{}, 10],
