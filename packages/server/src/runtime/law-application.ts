@@ -10,6 +10,7 @@ import { AccessError } from "../http/access-error.js";
 import { canonical } from "../llm/prompt.js";
 import { activeLaw, getWorldLaws } from "./extension-laws.js";
 import { lean } from "./lean.js";
+import { judgmentStage } from "./request-stages.js";
 
 type Db = Pick<pg.Pool, "query">;
 type Submission = z.infer<typeof PlayerPlayCommand>;
@@ -119,28 +120,31 @@ export async function selectLaw(
 ): Promise<LawUse | undefined> {
   if (!("lawId" in input) || !input.lawId) return;
   const { lawId, lawRevision } = input;
-  const current = await activeLaw(db, world, lawId);
-  if (!current || (lawRevision && current.revision !== lawRevision)) changed();
-  const { law, revision } = current;
-  const worldLaws = await getWorldLaws(db, world);
-  const issue = await lean<string | null>({
-    kind: "application",
-    world: worldLaws,
-    law,
-    ...proposal(input, actor),
+  return judgmentStage("lawSelect", async () => {
+    const current = await activeLaw(db, world, lawId);
+    if (!current || (lawRevision && current.revision !== lawRevision))
+      changed();
+    const { law, revision } = current;
+    const worldLaws = await getWorldLaws(db, world);
+    const issue = await lean<string | null>({
+      kind: "application",
+      world: worldLaws,
+      law,
+      ...proposal(input, actor),
+    });
+    if (issue) {
+      const reason =
+        issue === "minutes"
+          ? `この法則では実時間で${law.minMinutes}分以上の waitMinutes が必要です。`
+          : issue === "count"
+            ? `この法則で認める1案の成果数は${law.maxOutput}までです。`
+            : issue === "scope"
+              ? "選んだ法則の適用範囲と行動が一致しません。"
+              : "この法則は現在の世界の委任範囲から外れています。";
+      throw new AccessError(409, "LAW_NOT_APPLICABLE", reason);
+    }
+    return { world, actor, lawId, law, revision, worldLaws };
   });
-  if (issue) {
-    const reason =
-      issue === "minutes"
-        ? `この法則では実時間で${law.minMinutes}分以上の waitMinutes が必要です。`
-        : issue === "count"
-          ? `この法則で認める1案の成果数は${law.maxOutput}までです。`
-          : issue === "scope"
-            ? "選んだ法則の適用範囲と行動が一致しません。"
-            : "この法則は現在の世界の委任範囲から外れています。";
-    throw new AccessError(409, "LAW_NOT_APPLICABLE", reason);
-  }
-  return { world, actor, lawId, law, revision, worldLaws };
 }
 
 async function policy(db: Db, world: string) {
@@ -154,12 +158,14 @@ async function policy(db: Db, world: string) {
 // 取得後にJevを呼ぶ間はロックしない。抽選と同じ取引で、世界→拡張の順に再照合する。
 export async function confirmLaw(db: Db, use: LawUse | undefined) {
   if (!use) return;
-  const laws = await policy(db, use.world);
-  const active = await activeLaw(db, use.world, use.lawId);
-  if (
-    !active ||
-    active.revision !== use.revision ||
-    canonical(laws) !== canonical(use.worldLaws)
-  )
-    changed();
+  return judgmentStage("lawConfirm", async () => {
+    const laws = await policy(db, use.world);
+    const active = await activeLaw(db, use.world, use.lawId);
+    if (
+      !active ||
+      active.revision !== use.revision ||
+      canonical(laws) !== canonical(use.worldLaws)
+    )
+      changed();
+  });
 }

@@ -4,6 +4,7 @@ import type {
   WorldApplication,
   WorldDice,
 } from "@gestaloka/contracts";
+import { judgmentStage } from "../runtime/request-stages.js";
 import type { LlmClient } from "./client.js";
 import {
   askFixed,
@@ -477,7 +478,9 @@ export async function judgeCraft(
     return refuse(
       "材料そのものを消費後の残品に指定できません。中身だけを使うときは、残る容器の呼称を指定してください。",
     );
-  const answers = await askFixed(model, requestId, state, questions);
+  const answers = await judgmentStage("jev", () =>
+    askFixed(model, requestId, state, questions),
+  );
   const unknown = (hint = unavailableReview) =>
     unavailable(hint + "抽選せずSPは消費していません。");
   if (!answers) return state.law ? lawUnavailable() : unknown();

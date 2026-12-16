@@ -101,6 +101,7 @@ services:
     <<: *app
     environment:
       <<: *app-env
+      GESTALOKA_JUDGMENT_TIMING: ${GESTALOKA_JUDGMENT_TIMING:-}
       # 契約・退会・復旧の要求はAPIだけが受け付ける。
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}

@@ -34,7 +34,11 @@ import {
   WaitingEvent,
   WorldNode as WorldNodeSchema,
 } from "@gestaloka/contracts";
-import { AccessError, WorldAccess } from "@gestaloka/server/access";
+import {
+  AccessError,
+  WorldAccess,
+  requestStages,
+} from "@gestaloka/server/access";
 import { LlmClient } from "@gestaloka/server/llm";
 import {
   draw as approvedDraw,
@@ -13872,7 +13876,16 @@ test("公開法則の委任、成果、改訂を抽選前に検査し、無効�
   });
   judge.mockResolvedValueOnce({ ...yes, overclaim: 0.21 });
   const ambiguous = cmd();
-  const returned = await f.send(0, ambiguous);
+  const declined: Record<string, number> = {};
+  const returned = await requestStages.run(declined, () =>
+    f.send(0, ambiguous),
+  );
+  expect(declined).toMatchObject({
+    "judgment.total": expect.any(Number),
+    "judgment.lawSelect": expect.any(Number),
+    "judgment.jev": expect.any(Number),
+  });
+  expect(declined).not.toHaveProperty(["judgment.roll"]);
   expect(returned).toMatchObject({
     spentSp: 0,
     action: { message: expect.stringContaining("後で設置や試用") },
@@ -13910,7 +13923,15 @@ test("公開法則の委任、成果、改訂を抽選前に検査し、無効�
       throw new Error("法則の判定後に中断");
     return execute(sql, args);
   }) as typeof db.query);
-  await expect(f.send(0, chosen)).rejects.toThrow("法則の判定後に中断");
+  const measured: Record<string, number> = {};
+  await expect(
+    requestStages.run(measured, () => f.send(0, chosen)),
+  ).rejects.toThrow("法則の判定後に中断");
+  expect(measured).toMatchObject({
+    "judgment.lawSelect": expect.any(Number),
+    "judgment.lawConfirm": expect.any(Number),
+    "judgment.roll": expect.any(Number),
+  });
   fault.mockRestore();
   const before = judge.mock.calls.length;
   await put(randomUUID(), { lawId, revision, disable: true });
@@ -13929,18 +13950,35 @@ test("公開法則の委任、成果、改訂を抽選前に検査し、無効�
   expect(judge.mock.calls.at(-1)![2]).toMatchObject({
     law: { condition: "繊維を縦横に交差させる" },
   });
-  await expect(f.send(0, chosen)).resolves.toEqual(result);
+  const replay: Record<string, number> = {};
+  await expect(
+    requestStages.run(replay, () => f.send(0, chosen)),
+  ).resolves.toEqual(result);
+  expect(replay).toEqual({ "judgment.total": expect.any(Number) });
   expect(await f.store.context(f.graph).node(fiber)).toMatchObject({
     count: 1,
   });
   await expect(f.send(0, cmd())).rejects.toMatchObject({ code: "LAW_CHANGED" });
   expect(dice).toHaveBeenCalledTimes(1);
   // 法則を選ばない申請では世界の基準だけを使い、過去の成功や無効になった補正を持ち越さない。
+  const plain: Record<string, number> = {};
   await expect(
-    f.send(0, { ...cmd(), lawId: undefined }),
+    requestStages.run(plain, () => f.send(0, { ...cmd(), lawId: undefined })),
   ).resolves.toMatchObject({
     outcome: { success: false, setting: { successThrough: 9 } },
   });
+  expect(Object.keys(plain).sort()).toEqual([
+    "judgment.commit",
+    "judgment.facts",
+    "judgment.jev",
+    "judgment.lean",
+    "judgment.roll",
+    "judgment.selection",
+    "judgment.total",
+  ]);
+  expect(Object.values(plain).every((n) => Number.isFinite(n) && n >= 0)).toBe(
+    true,
+  );
 });
 
 test("独立した生成案は抽選した案ごとに1 SPを使う", async () => {
