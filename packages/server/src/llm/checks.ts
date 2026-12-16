@@ -12,7 +12,7 @@ import { derivedId } from "../world/model.js";
 import { ModelCallInProgress } from "./budget.js";
 import type { LlmClient } from "./client.js";
 import {
-  craftReferences,
+  decisionState,
   decisionRequest,
   withinDecisionLimit,
   type DecisionQuestion,
@@ -69,7 +69,7 @@ export async function askFixed(
 ) {
   if (!model.decision) return;
   // 短縮後に同じ形になる別の現物と、短縮前の送信記録を区別する。
-  const wire = questions.materialConflict ? craftReferences(state) : state;
+  const wire = decisionState(state, questions);
   const key: unknown[] = [model.decision.model, state, questions];
   if (wire !== state) key.push(wire);
   const id = derivedId(requestId + ":" + canonical(key));

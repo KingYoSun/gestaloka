@@ -13,6 +13,37 @@ import {
 } from "../../packages/server/src/llm/decision-request.js";
 
 const decision = decisionSettings({ LLM_DECISION_MODEL: "fixture" });
+test("観察の送信時だけ対象と観察者を同じ短縮表記で結び、本文で指したIDは保持する", () => {
+  const actor = "12345678-1234-4123-8123-123456789012";
+  const target = "23456789-1234-4123-8123-123456789012";
+  const state = {
+    actor,
+    observerId: actor,
+    targetId: target,
+    checks: [{ actorId: actor }],
+    nodes: [{ node: { id: target }, states: [{ about: [actor, target] }] }],
+  };
+  const question = {
+    instructions: "見分けられるか",
+    criteria: { true: "可能", false: "不可能" },
+  };
+  const ask = (input: object) =>
+    decisionRequest("fixture", input, { observationConflict: question }).state;
+  expect(ask(state)).toEqual({
+    actor: "@1",
+    observerId: "@1",
+    targetId: "@2",
+    checks: [{ actorId: "@1" }],
+    nodes: [{ node: { id: "@2" }, states: [{ about: ["@1", "@2"] }] }],
+  });
+  for (const text of [target, "@12345678"]) {
+    const cited = { ...state, text };
+    expect(ask(cited)).toBe(cited);
+  }
+  expect(
+    decisionRequest("fixture", state, { stateConflict: question }).state,
+  ).toBe(state);
+});
 test.each(["observe", "state", "explore", "opposition"])(
   "%sでは世界設定と質問を含む送信量で再選別し、指定した状態を残す",
   async (key) => {
