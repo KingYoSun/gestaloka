@@ -25,7 +25,7 @@ const methodSupported = q(
 );
 const productScope =
   "狙った品の機能や使い方は仕様。別途の設置や試用を済ませた実績、他者の同意には根拠が必要。";
-const craftQuestions = {
+const { skill, practice, ...craftQuestions } = {
   forbidden: q(
     "rulesに今回の製作を禁止する規定があるか、または記録上この手段が明らかに使えないか。この問いで効果の大小・性能は評価しない。",
     "製作自体が明文で禁止、または記録が直接否定している",
@@ -189,8 +189,12 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
   const label = products.map((p) => p.label).join("、");
   const checkMethod = (increase || label) && method && method !== text;
   const review = extensionReview(pool, [actor]);
+  const held = facts.find((f) => f.node.id === actor)?.belongings;
+  const demonstrations = facts.filter((f) => f.experiencedBy === actor);
   const questions = {
     ...craftQuestions,
+    ...(held?.skills.length && { skill }),
+    ...(demonstrations.length && { practice }),
     ...review?.questions,
     ...(grants.length && {
       storageConflict: q(
@@ -311,7 +315,6 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       ]),
     ),
   };
-  const held = facts.find((f) => f.node.id === actor)?.belongings;
   const mentioned = ({ id, label }: { id: string; label: string }) =>
     text.includes(id) ||
     text.includes(shortId(id)) ||
@@ -380,7 +383,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
         "遠隔保管先の未指定の品は呼称と個数だけ。現在地にない品は使えない。",
     }),
     skills: held?.skills,
-    practice: facts.filter((f) => f.experiencedBy === actor),
+    practice: demonstrations,
     context: facts
       .filter((f) => !f.experiencedBy)
       .map(({ node, states, belongings }) => ({
