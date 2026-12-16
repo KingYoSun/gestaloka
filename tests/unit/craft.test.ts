@@ -230,7 +230,7 @@ test("材料の別名や数量差、同名の別物、個別の状態や由来�
 });
 
 test.each([true, false])(
-  "残品と失敗時の状態を指定する案だけに説明を添える（単品 %s）",
+  "使い切り・残品・未指定を区別し、失敗時の状態は提案した場合だけ説明する（単品 %s）",
   async (single) => {
     const m = model({});
     for (const leaves of [null, "空き袋", undefined]) {
@@ -247,9 +247,10 @@ test.each([true, false])(
       });
       const q = m.decide.mock.calls.at(-1)![3];
       expect(q.materialConflict!.instructions).toContain("束の残りの申告漏れ");
-      expect(q.materialConflict!.instructions.includes("leaves")).toBe(
-        leaves !== null,
+      expect(q.materialConflict!.instructions).toContain(
+        leaves === null ? "leaves:null" : leaves ? "残品名" : "未指定",
       );
+      expect(q.materialConflict!.instructions).toMatch(/count.*available/);
       expect(q.overclaim!.instructions.includes("fumble")).toBe(!!leaves);
       expect(q.risk).toBeDefined();
     }
@@ -326,6 +327,7 @@ test("新規習得でも置換の申告漏れを照合し、別の技能を加�
   const [, , state, questions] = m.decide.mock.calls[0]!;
   expect(state).toMatchObject({ learning: [{ consumeSkillIds: [] }] });
   expect(questions.skillConflict!.instructions).toContain("新規習得");
+  expect(questions.overclaim!.instructions).not.toContain("results");
   expect(questions.materialConflict!.instructions).not.toMatch(
     /candidates|groundSources|aids|revisions/,
   );
@@ -428,6 +430,10 @@ test("複数の成果と技能、補助の消費時点を一度に問い、製�
     aids,
     results: [{ label: "顔料" }, { label: "石粉" }],
   });
+  const questions = m.decide.mock.calls[0]![3];
+  for (const key of ["personEffect", "overclaim"])
+    expect(questions[key]!.instructions).toMatch(/results.*learning/);
+  expect(questions.materialConflict!.instructions).toContain("aids");
   expect(result).toMatchObject({
     performed: "青い鉱石を加工して顔料、石粉を作った。",
   });
