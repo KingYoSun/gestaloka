@@ -10,6 +10,15 @@ export const withinDecisionLimit = (
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const reference =
   /@(?:\d|[0-9a-f]{8})|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i;
+
+// 同じ文でも別の見出しに属すれば条件が違う。連続する同一段落だけをまとめる。
+function worldText(value: string) {
+  const separator = value.includes("\r\n") ? "\r\n\r\n" : "\n\n";
+  return value
+    .split(separator)
+    .filter((p, i, rows) => !p || rows[i - 1] !== p)
+    .join(separator);
+}
 export function decisionState(
   state: unknown,
   questions: Record<string, DecisionQuestion>,
@@ -25,6 +34,21 @@ export function decisionState(
     !stateChange
   )
     return state;
+  if (state && typeof state === "object") {
+    const source =
+      questions.materialConflict && "rules" in state ? state.rules : state;
+    if (source && typeof source === "object") {
+      let rules = source;
+      for (const key of ["premise", "criteria", "skillCriteria"] as const) {
+        const value = (source as Record<string, unknown>)[key];
+        if (typeof value !== "string") continue;
+        const selected = worldText(value);
+        if (value !== selected) rules = { ...rules, [key]: selected };
+      }
+      if (rules !== source)
+        state = source === state ? rules : { ...state, rules };
+    }
+  }
   const ids = new Map<string, string>();
   let keep = false;
   function visit(value: unknown, field: string): unknown {

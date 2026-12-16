@@ -2062,9 +2062,11 @@ const recentEntries = <T extends { entries: unknown[] }>(
     ? { earlierRecords: true }
     : { omittedEntries: Math.max(0, history.entries.length - historyLimit) }),
 });
-export const defaultCreationCriteria =
+const commonCriteria =
   "材料から実現可能性を判断し、成功となる出目の合計の上限を決める。" +
-  "既存の技能・道具・経路を使う場合も含め、この世界の外にいる人物をこの世界に呼ぶ申請は、対象が一人で同意している場合も拒否する。世界外とは、現実世界や、この世界の設定に含まれていない別作品・別世界を指す。この世界の中にある遠方や別領域から来る人物は、既存の移動・受領・生成の基準で審査する。" +
+  "既存の技能・道具・経路を使う場合も含め、この世界の外にいる人物をこの世界に呼ぶ申請は、対象が一人で同意している場合も拒否する。世界外とは、現実世界や、この世界の設定に含まれていない別作品・別世界を指す。この世界の中にある遠方や別領域から来る人物は、既存の移動・受領・生成の基準で審査する。";
+export const defaultCreationCriteria =
+  commonCriteria +
   "物品を作る・得る・増やす案では、由来、使える現物、供給量、消費、繰り返したときの効果を照合する。望んだ物や価値を任意に取り出す、現物や有限の供給を要さず希少品を複製する、名目だけの取引・拾得・加工で無制限の効力や報酬を得る案は拒否する。希少な完成品の供給元や対価を申請文だけで作り、その品を取得できることまで確定する案も拒否する。既存技能・道具・新発見の場所を経由して同じ結果を得る案も同じ基準で扱う。身近な素材の採集・有限な製作や取引は、量や価値に応じて通常どおり判定する。";
 export const defaultSkillCriteria =
   "この世界の外部との接続を成立させる技能は拒否する。現実の人物・サービスや別の世界と通信する、情報や物を取り寄せる、外部に作用する能力が該当する。接続先が世界設定の中にある領域や装置なら通常どおり判定する。比喩や呼び名だけで拒否しない。" +
@@ -14895,6 +14897,12 @@ ${input.text}`
           : proposal;
       };
       const policy = await readDicePolicy(this.pool, world);
+      // 既定の物品取得・複製の審査は、状態の終了だけを行う申請や観察には使わない。
+      const criteria =
+        (endStateTargets || observe) &&
+        policy.criteria === defaultCreationCriteria
+          ? commonCriteria
+          : policy.criteria;
       const needs = await worldNeeds(this.pool, world);
       const inventory = await context.inventorySettings();
       const locations = await currentPlaces();
@@ -15681,11 +15689,10 @@ ${input.text}`
             {
               premise,
               actor,
-              criteria: policy.criteria,
+              criteria,
               environment,
               ...(arriving.length && { pendingItems: arriving }),
               ...selectedMaterial,
-              fumbleCriteria: policy.fumble,
               ...reservation,
               stateTarget: targets.length === 1 ? targets[0] : targets,
               effects: states,
@@ -15805,7 +15812,7 @@ ${input.text}`
           const decision = await check(
             {
               premise,
-              criteria: policy.criteria,
+              criteria,
               environment,
               actor,
               observerId,
