@@ -38779,6 +38779,47 @@ test("移行元の担当と相手を照合して待機を復元し、相手の�
       )
     ).rows[0].source,
   ).toBe("旧台帳の受領記録1");
+  // 終わった後に開き直した用件ももう一度終えられ、記憶帳は最後の結末を次の版で残す。
+  const reopened = await db.query<{ version: number }>(
+    "UPDATE npc_task SET state='ready',version=version+1 WHERE id=$1 RETURNING version",
+    [receipt],
+  );
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    {
+      operation: "npcs.tasks.put",
+      ...scope,
+      reason: "開き直した用件を終える",
+      command: {
+        action: "progress",
+        taskId: receipt,
+        expectedVersion: reopened.rows[0]!.version,
+        state: "cancelled",
+        note: "依頼者が取り下げた",
+      },
+    },
+    { players: access.players },
+  );
+  expect(
+    (
+      await db.query(
+        "SELECT version,current,text FROM npc_memory WHERE id=$1 ORDER BY version",
+        [derivedId(`npc-task-end:${receipt}`)],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      version: 1,
+      current: false,
+      text: "「結果を伝える」は完了しました。移行元の受領と完了を照合した",
+    },
+    {
+      version: 2,
+      current: true,
+      text: "「結果を伝える」は取り消されました。依頼者が取り下げた",
+    },
+  ]);
   expect(
     (
       await db.query("SELECT id FROM player_notice WHERE id=$1", [

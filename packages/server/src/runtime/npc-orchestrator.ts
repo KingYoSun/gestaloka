@@ -1295,13 +1295,21 @@ export class NpcOrchestrator {
   ) {
     if (row.recovery || (state !== "completed" && state !== "cancelled"))
       return;
+    // 終わった後に開き直した用件は、前の結末を改訂して最後の結末を残す。
+    const key = [
+      row.world_id,
+      row.actor_id,
+      derivedId(`npc-task-end:${row.id}`),
+    ];
+    const prior = await db.query<{ version: number }>(
+      "UPDATE npc_memory SET current=false WHERE world_id=$1 AND actor_id=$2 AND id=$3 AND current RETURNING version",
+      key,
+    );
     await db.query(
-      `INSERT INTO npc_memory(world_id,actor_id,id,version,book,label,text,refs,links,source,at)
-       VALUES($1,$2,$3,1,'用件',$4,$5,$6,'{}',$7,COALESCE($8,now()))`,
+      `INSERT INTO npc_memory(world_id,actor_id,id,book,label,text,refs,links,source,at,version)
+       VALUES($1,$2,$3,'用件',$4,$5,$6,'{}',$7,COALESCE($8,now()),$9)`,
       [
-        row.world_id,
-        row.actor_id,
-        derivedId(`npc-task-end:${row.id}`),
+        ...key,
         row.purpose,
         `「${row.purpose}」${state === "completed" ? "は完了しました" : "は取り消されました"}。${note}`,
         [
@@ -1311,6 +1319,7 @@ export class NpcOrchestrator {
         ],
         { kind: "task", taskId: row.id },
         at ?? null,
+        (prior.rows[0]?.version ?? 0) + 1,
       ],
     );
   }
