@@ -29033,12 +29033,14 @@ test("発言で登場した個体が死亡すると、期限つきの死体が�
     text: "クマが足を止めた",
     instantNpcs: ["クマ"],
   });
+  const slain = "学者は物陰からの一撃で、クマを仕留めた。",
+    opposed = randomUUID();
   f.calls.mockImplementationOnce(async (id) =>
-    answer(id, { ...sure, fatal: [bear] }),
+    answer(id, { ...sure, fatal: [bear], performed: slain }),
   );
   const killed = await f.send(0, {
     command: "oppose",
-    requestId: randomUUID(),
+    requestId: opposed,
     text: "クマに対抗する",
     dependencies: [],
     effect: { targetId: bear, state: "クマが攻撃を受けた" },
@@ -29100,6 +29102,33 @@ test("発言で登場した個体が死亡すると、期限つきの死体が�
     (await readBelongings(f.store.context(f.graph), f.actors[0]!)).items,
   ).toContainEqual(expect.objectContaining({ label: "クマの毛皮" }));
   clock.mockRestore();
+  // 死体が残っても、対抗の記録は確定した実演として後の判定へ渡る。
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-creation-dice");
+    expect(JSON.parse(String(messages[1]!.content)).nodes).toContainEqual(
+      expect.objectContaining({
+        experienceRequest: opposed,
+        node: expect.objectContaining({
+          kind: "event",
+          text: expect.stringMatching(new RegExp("^" + slain)),
+        }),
+      }),
+    );
+    return answer(id, sure);
+  });
+  await f.send(0, {
+    command: "update",
+    text: "実戦の動きを型にする",
+    dependencies: [],
+    operations: [
+      {
+        type: "learn",
+        person: f.actors[0],
+        text: "物陰からの一撃",
+        basis: "対抗申請 " + opposed,
+      },
+    ],
+  });
 });
 test("人物への対抗行動で死亡と判定されると、対象はセッションから外れて設定された場所か最初の所在地へ移り、判定で付いた状態・期限のある状態・死亡で付いた状態が現在の状態から外れる", async () => {
   const f = await fixture(),

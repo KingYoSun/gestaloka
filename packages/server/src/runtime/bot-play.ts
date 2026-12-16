@@ -17263,8 +17263,11 @@ ${input.text}`
         return node && (state || node.kind === "event")
           ? [
               {
+                // 対抗の記録は、倒した相手の死体が現れても本文をGMが確定している。
                 node:
-                  node.kind === "event" && node.appearances?.length
+                  node.kind === "event" &&
+                  node.appearances?.length &&
+                  !node.instantTarget
                     ? {
                         id,
                         kind: node.kind,
