@@ -3357,6 +3357,55 @@ async function accompany(
   return sent;
 }
 
+// 受領を要する申請。もとの本文を共有しているメモの、本文の改訂。新しいメモは承認を待たずに届く（ADR-210）。
+const sharedText = "もとの本文";
+async function memoRevision(
+  f: Awaited<ReturnType<typeof fixture>>,
+  text: string,
+  holders: string[],
+  ms?: number,
+) {
+  const memoId = randomUUID(),
+    commitId = randomUUID(),
+    // 宛先は関係のID順に並ぶ。渡した順にそろえる。
+    links = holders.map(() => randomUUID()).sort();
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    {
+      commitId,
+      at: 0,
+      changes: {
+        nodes: [{ id: memoId, kind: "script", type: "memo", text: sharedText }],
+        edges: holders.map((source, i) => ({
+          id: links[i]!,
+          kind: "has",
+          source,
+          target: memoId,
+          period: { from: 0 },
+        })),
+        revisions: [],
+        endEdges: [],
+      },
+    },
+  );
+  return {
+    memoId,
+    request: {
+      command: "update",
+      requestId: randomUUID(),
+      text,
+      dependencies: [],
+      changes: {
+        nodes: [],
+        edges: [],
+        endEdges: [],
+        revisions: [{ id: memoId, kind: "script", type: "memo", text }],
+      },
+      ...(ms && { deferredUntil: new Date(Date.now() + ms).toISOString() }),
+    },
+  };
+}
 async function giveTurn(
   f: Awaited<ReturnType<typeof fixture>>,
   target: number,
@@ -4771,15 +4820,15 @@ test("他人への状態の受領は、判定資料の場所から同席者が�
 test("同席受領の確定では、申請時に許可した追加の内容を照合する", async () => {
   const f = await fixture();
   await f.send(1, { command: "contact", targetId: f.actors[0] });
-  const { applicationId, memoId } = await f.send(0, {
-    command: "memo",
-    text: "夕方に渡し場を見に行く",
-    participants: [f.actors[1]],
-    dependencies: [],
-  });
+  const { memoId, request } = await memoRevision(
+    f,
+    "夕方に渡し場を見に行く",
+    f.actors.slice(0, 2),
+  );
+  const { applicationId } = await f.send(0, request);
   const edited = await isolated.databases.postgres.query(
-    `UPDATE bot_session SET data=jsonb_set(data,'{receiving,changes,nodes,0,text}',to_jsonb($2::text),false)
-     WHERE data#>>'{receiving,id}'=$1 AND data#>>'{receiving,changes,nodes,0,id}'=$3
+    `UPDATE bot_session SET data=jsonb_set(data,'{receiving,changes,revisions,0,text}',to_jsonb($2::text),false)
+     WHERE data#>>'{receiving,id}'=$1 AND data#>>'{receiving,changes,revisions,0,id}'=$3
        AND data->'receiving'?'directScope'`,
     [applicationId, "承認を求めていない本文", memoId],
   );
@@ -4789,7 +4838,9 @@ test("同席受領の確定では、申請時に許可した追加の内容を�
   ).toMatchObject({
     application: { state: "rejected", code: "WORLD_CHANGED" },
   });
-  expect(await f.store.context(f.graph).node(memoId as string)).toBeUndefined();
+  expect(await f.store.context(f.graph).node(memoId)).toMatchObject({
+    text: sharedText,
+  });
 });
 
 test("設計図の着工だけがGMとSPを使い、建築・開店・不在時の購入を一度ずつ確定する", async () => {
@@ -5726,31 +5777,27 @@ test("生成を終えた世界のプレイの記録は、確定した現実の�
     (await f.store.context(f.graph).locations(f.actors[0]!)).latest,
   );
 });
-test("時間差のメモは退出後も受領でき、全員の承認で一度だけ確定する", async () => {
+test("時間差の申請は退出後も受領でき、全員の承認で一度だけ確定する", async () => {
   const f = await fixture();
-  const deferredUntil = new Date(Date.now() + 60_000).toISOString();
-  const requestId = randomUUID();
-  const input = {
-    command: "memo",
-    requestId,
-    text: "水位が下がったら渡し場を確認する",
-    participants: f.actors.slice(1),
-    deferredUntil,
-    dependencies: [],
-  };
-  const sent = await f.send(0, input);
-  const memoId = sent.memoId as string;
-  expect(sent).toMatchObject({
+  const { memoId, request: input } = await memoRevision(
+    f,
+    "水位が下がったら渡し場を確認する",
+    f.actors,
+    60_000,
+  );
+  const { requestId } = input;
+  expect(await f.send(0, input)).toMatchObject({
     applicationId: requestId,
     state: "pending",
-    memoIdState: "pending",
     receiving: null,
   });
   expect(await f.send(0, input)).toMatchObject({
     applicationId: requestId,
     state: "pending",
   });
-  expect(await f.store.context(f.graph).node(memoId)).toBeUndefined();
+  expect(await f.store.context(f.graph).node(memoId)).toMatchObject({
+    text: sharedText,
+  });
   await f.send(0, { command: "finish" });
   await f.send(2, { command: "finish" });
   expect(await f.send(2, { command: "applications" })).toMatchObject({
@@ -5770,7 +5817,9 @@ test("時間差のメモは退出後も受領でき、全員の承認で一度�
   });
   const accept = { command: "receive", applicationId: requestId, accept: true };
   expect(await f.send(2, accept)).toMatchObject({ state: "pending" });
-  expect(await f.store.context(f.graph).node(memoId)).toBeUndefined();
+  expect(await f.store.context(f.graph).node(memoId)).toMatchObject({
+    text: sharedText,
+  });
   const last = { ...accept, requestId: randomUUID() };
   expect(await f.send(1, last)).toMatchObject({
     state: "accepted",
@@ -5794,23 +5843,25 @@ test("時間差のメモは退出後も受領でき、全員の承認で一度�
 
 test("時間差の受領は申請時に許可した差分だけを確定する", async () => {
   const f = await fixture();
-  const { applicationId, memoId } = await f.send(0, {
-    command: "memo",
-    text: "水位が下がったら渡し場を確認する",
-    participants: [f.actors[1]],
-    deferredUntil: new Date(Date.now() + 60_000).toISOString(),
-    dependencies: [],
-  });
+  const { memoId, request } = await memoRevision(
+    f,
+    "水位が下がったら渡し場を確認する",
+    f.actors.slice(0, 2),
+    60_000,
+  );
+  const { applicationId } = await f.send(0, request);
   const changed = await isolated.databases.postgres.query(
-    `UPDATE play_application SET share=jsonb_set(share,'{changes,nodes,0,text}',to_jsonb($2::text),false)
-     WHERE id=$1 AND share#>>'{changes,nodes,0,id}'=$3 AND share?'directScope'`,
+    `UPDATE play_application SET share=jsonb_set(share,'{changes,revisions,0,text}',to_jsonb($2::text),false)
+     WHERE id=$1 AND share#>>'{changes,revisions,0,id}'=$3 AND share?'directScope'`,
     [applicationId, "申請で許可されていない本文", memoId],
   );
   expect(changed.rowCount).toBe(1);
   expect(
     await f.send(1, { command: "receive", applicationId, accept: true }),
   ).toMatchObject({ state: "changed" });
-  expect(await f.store.context(f.graph).node(memoId as string)).toBeUndefined();
+  expect(await f.store.context(f.graph).node(memoId)).toMatchObject({
+    text: sharedText,
+  });
   expect(
     await f.store.receipt(f.graph, applicationId as string),
   ).toBeUndefined();
@@ -5820,20 +5871,21 @@ test("時間差の申請は関係者にだけ届き、競合や期限切れや�
   const f = await fixture();
   const expires = Date.now() + 60_000;
   const deferredUntil = new Date(expires).toISOString();
-  const memo = (text: string) =>
-    f.send(0, {
-      command: "memo",
+  const propose = async (text: string) => {
+    const { memoId, request } = await memoRevision(
+      f,
       text,
-      participants: [f.actors[1]],
-      deferredUntil,
-      dependencies: [],
-    });
+      f.actors.slice(0, 2),
+    );
+    const { applicationId } = await f.send(0, { ...request, deferredUntil });
+    return { memoId, applicationId };
+  };
   const decision = (applicationId: unknown, accept = true) => ({
     command: "receive",
     applicationId,
     accept,
   });
-  const { memoId, applicationId } = await memo("共同メモ");
+  const { memoId, applicationId } = await propose("共同メモ");
   expect(await f.send(2, { command: "applications" })).toMatchObject({
     applications: [],
   });
@@ -5862,21 +5914,21 @@ test("時間差の申請は関係者にだけ届き、競合や期限切れや�
   expect(await f.send(1, decision(second.applicationId))).toMatchObject({
     state: "changed",
   });
-  expect(await f.store.context(f.graph).node(memoId as string)).toMatchObject({
+  expect(await f.store.context(f.graph).node(memoId)).toMatchObject({
     text: "先に確定する改訂",
   });
-  const declined = await memo("却下するメモ");
+  const declined = await propose("却下する改訂");
   expect(
     await f.send(1, decision(declined.applicationId, false)),
   ).toMatchObject({ state: "rejected" });
-  const withdrawn = await memo("取り下げるメモ");
+  const withdrawn = await propose("取り下げる改訂");
   expect(
     await f.send(0, {
       command: "withdraw",
       applicationId: withdrawn.applicationId,
     }),
   ).toMatchObject({ state: "withdrawn" });
-  const expired = await memo("期限が切れるメモ");
+  const expired = await propose("期限が切れる改訂");
   const later = new BotPlay(runtime, () => new Date(expires + 1));
   await later.expire(f.world);
   await later.expire(f.world);
@@ -5884,9 +5936,9 @@ test("時間差の申請は関係者にだけ届き、競合や期限切れや�
     state: "expired",
   });
   for (const pending of [declined, withdrawn, expired])
-    expect(
-      await f.store.context(f.graph).node(pending.memoId as string),
-    ).toBeUndefined();
+    expect(await f.store.context(f.graph).node(pending.memoId)).toMatchObject({
+      text: sharedText,
+    });
   const { notices } = await access.notices(
     f.people[0]!.id,
     f.world,
@@ -5900,17 +5952,11 @@ test("時間差の申請は関係者にだけ届き、競合や期限切れや�
 test("時間差の申請は期限を知らせ、期限の前に未回答の当事者へ一度だけ知らせ直す", async () => {
   const f = await fixture();
   const hour = 3_600_000;
-  const memo = (text: string, ms: number) =>
-    f.send(0, {
-      command: "memo",
-      text,
-      participants: f.actors.slice(1),
-      deferredUntil: new Date(Date.now() + ms).toISOString(),
-      dependencies: [],
-    });
-  const long = await memo("三日待つメモ", 72 * hour),
-    short = await memo("一分待つメモ", 60_000),
-    withdrawn = await memo("取り下げるメモ", 72 * hour);
+  const propose = async (text: string, ms: number) =>
+    f.send(0, (await memoRevision(f, text, f.actors, ms)).request);
+  const long = await propose("三日待つ改訂", 72 * hour),
+    short = await propose("一分待つ改訂", 60_000),
+    withdrawn = await propose("取り下げる改訂", 72 * hour);
   await f.send(2, {
     command: "receive",
     applicationId: long.applicationId,
@@ -6717,17 +6763,21 @@ test("手番APIの15操作が受付結果を返し、確定内容と一致する
       participants: [f.actors[1]],
       dependencies: [],
     },
-    "受領判断待ち",
+    "メモを確定しました",
   );
-  expect(memo.memoIdState).toBe("pending");
+  expect(memo.memoIdState).toBe("confirmed");
+  const revision = await f.send(
+    0,
+    (await memoRevision(f, "書き換えた本文", f.actors.slice(0, 2))).request,
+  );
   const done = await act(
     1,
-    { command: "receive", applicationId: memo.applicationId, accept: true },
+    { command: "receive", applicationId: revision.applicationId, accept: true },
     "申請は確定",
   );
   expect(done.application).toMatchObject({
     state: "confirmed",
-    applicationId: memo.applicationId,
+    applicationId: revision.applicationId,
   });
   expect(
     await f.store.context(f.graph).node(String(memo.memoId)),
@@ -9000,15 +9050,13 @@ test("バックグラウンドのlistenが待機を維持し、後から来た�
         ),
       ).toBe(true),
     );
-    const memo = await f.send(0, {
-      command: "memo",
-      text: "共有するメモ",
-      participants: [f.actors[1]],
-      dependencies: [],
-    });
+    const revision = await f.send(
+      0,
+      (await memoRevision(f, "共有する本文", f.actors.slice(0, 2))).request,
+    );
     await f.send(1, {
       command: "receive",
-      applicationId: memo.applicationId,
+      applicationId: revision.applicationId,
       accept: true,
     });
     const restored = await once;
@@ -9057,7 +9105,7 @@ test("バックグラウンドのlistenが待機を維持し、後から来た�
   }
 }, 60000);
 
-test("メモノードは自由な本文で作成し、共有と更新に関係者の受領を使う", async () => {
+test("メモノードは自由な本文で作成し、承認を待たずに届き、更新には関係者の受領を使う", async () => {
   const f = await fixture();
   await f.send(1, { command: "contact", targetId: f.actors[0] });
   const request = {
@@ -9066,48 +9114,50 @@ test("メモノードは自由な本文で作成し、共有と更新に関係�
     participants: [f.actors[1]],
     dependencies: [],
   };
-  const declined = await f.send(0, request);
-  expect((await f.status(1)).actorId).toBe(f.actors[1]);
-  expect(
-    await f.store.context(f.graph).node(declined.memoId as string),
-  ).toBeUndefined();
-  await f.send(1, {
-    command: "receive",
-    applicationId: declined.applicationId,
-    accept: false,
-  });
-  expect(
-    await f.store.context(f.graph).node(declined.memoId as string),
-  ).toBeUndefined();
-  // 同席していない相手へのメモは、相手が後で受け取れる申請になる。
-  const later = await f.send(0, { ...request, participants: [f.actors[2]] });
-  expect(later).toMatchObject({ state: "pending" });
-  await f.send(2, {
-    command: "receive",
-    applicationId: later.applicationId,
-    accept: false,
-  });
+  const unread = async (i: number) =>
+    (
+      await access.notices(f.people[i]!.id, f.world, f.actors[i])
+    ).notices.filter((n) => n.unread);
+  // 同席していても離れていても、承認を求めずに全員へ届き、送り手の手番は続く。
   const shared = await f.send(0, request);
-  await f.send(1, {
-    command: "receive",
-    applicationId: shared.applicationId,
-    accept: true,
-  });
+  const far = await f.send(0, { ...request, participants: f.actors.slice(1) });
+  for (const sent of [shared, far])
+    expect(sent).toMatchObject({
+      state: "accepted",
+      memoIdState: "confirmed",
+      actorId: f.actors[0],
+      receiving: null,
+    });
+  for (const [i, sent] of [
+    [1, [far, shared]],
+    [2, [far]],
+  ] as const) {
+    expect((await f.send(i, { command: "applications" })).applications).toEqual(
+      [],
+    );
+    // 一通につき一度だけ知らせ、承認したとは書かない。
+    const notices = await unread(i);
+    expect(notices).toHaveLength(sent.length);
+    for (const { memoId } of sent)
+      expect(notices.map((n) => n.text)).toContain(
+        `人物0からメモが届きました。「${request.text}」（メモID ${memoId}）`,
+      );
+  }
   const memo = await f.store.context(f.graph).node(shared.memoId as string);
   expect(memo).toMatchObject({
     kind: "script",
     type: "memo",
     text: request.text,
   });
+  await giveTurn(f, 1);
   expect(
     JSON.stringify(
-      (await f.send(0, { command: "search", query: { kind: "memos" } }))
+      (await f.send(1, { command: "search", query: { kind: "memos" } }))
         .material,
     ),
   ).toContain(request.text);
-  expect(
-    (await f.send(2, { command: "search", query: { kind: "memos" } })).material,
-  ).toEqual([]);
+  await giveTurn(f, 0);
+  // すでにあるメモの本文は、相手が承認するまで変わらない。
   const revised = await f.send(0, {
     command: "update",
     text: "観察ノートへ追記する",
@@ -20307,12 +20357,15 @@ test.each([
   }
   const pending =
     scenario === "同じ行き先"
-      ? await f.send(2, {
-          command: "memo",
-          text: "診療所の当番を記録する",
-          participants: [otherAnchor],
-          dependencies: [],
-        })
+      ? await f.send(
+          2,
+          (
+            await memoRevision(f, "診療所の当番を記録する", [
+              patient!,
+              otherAnchor!,
+            ])
+          ).request,
+        )
       : undefined;
   const request = await f.send(0, {
     command: "apply",
@@ -20506,12 +20559,10 @@ test("チームは別々に到着しても先着者の進行で続き、合流�
   const anchor = await f.status(2);
   await f.send(2, { command: "say", text: "合流前の話" });
   await f.send(2, { command: "comment", text: "合流前のコメント" });
-  const receipt = await f.send(2, {
-    command: "memo",
-    text: "合流前のメモ",
-    participants: [scout],
-    dependencies: [],
-  });
+  const receipt = await f.send(
+    2,
+    (await memoRevision(f, "合流前のメモ", [local, scout])).request,
+  );
   expect(await move(1)).toMatchObject({
     sessionId: anchor.sessionId,
     actorId: scout,
@@ -20543,12 +20594,10 @@ test("チーム合流は元の受領判断を待ち、残る人物の手番を�
   await f.send(2, { command: "contact", targetId: member });
   const first = await f.status(0);
   const second = await f.status(1);
-  const receipt = await f.send(1, {
-    command: "memo",
-    text: "橋の補修を手伝う",
-    participants: [local],
-    dependencies: [],
-  });
+  const receipt = await f.send(
+    1,
+    (await memoRevision(f, "橋の補修を手伝う", [member, local])).request,
+  );
   const teamId = randomUUID();
   await f.send(0, {
     command: "team-invite",
@@ -22131,9 +22180,13 @@ test("CLIは短縮IDを次の操作に使え、本人の未読手だけをアイ
     await writeFile(
       file,
       JSON.stringify({
-        command: "memo",
-        text: original,
-        participants: recipients,
+        command: "apply",
+        expectedSp: 0,
+        action: {
+          type: "revise-memo",
+          targetId: (await memoRevision(f, original, f.actors)).memoId,
+          text: original,
+        },
         dependencies: nearby.result.dependencies
           .filter((d: { key: string }) => d.key.startsWith("node:"))
           .slice(0, 1),
@@ -22141,11 +22194,11 @@ test("CLIは短縮IDを次の操作に使え、本人の未読手だけをアイ
     );
     const pending = await run("play", "--file", file);
     expect(pending.result.receiving.applicationId).toMatch(/^@/);
-    expect(pending.result.receiving.text).toBe(original);
+    expect(pending.result.receiving.changes.revisions[0].text).toBe(original);
     expect((await run("status")).receiving).toMatchObject({
       senderId: first.viewerId,
-      recipients,
-      text: original,
+      recipients: expect.arrayContaining(recipients),
+      changes: { revisions: [{ text: original }] },
     });
   } finally {
     await cli.close();
@@ -22234,12 +22287,10 @@ test("SSEは受領者だけに判断を知らせ、切断中に戻った元手�
     ).toBe(false);
     expect(b!.frames[0]!.actionable).toBe(false);
     expect(c!.frames[0]!.actionable).toBe(false);
-    const req = await f.send(0, {
-      command: "memo",
-      participants: [f.actors[1]],
-      dependencies: [],
-      text: "試験用の共有メモ",
-    });
+    const req = await f.send(
+      0,
+      (await memoRevision(f, "試験用の共有メモ", f.actors.slice(0, 2))).request,
+    );
     await vi.waitFor(() => expect(b!.frames.at(-1)?.state).toBe("receiving"));
     expect(b!.frames.at(-1)?.context).toMatchObject({
       actorId: f.actors[1],
@@ -22325,23 +22376,27 @@ test("メモ本文を未回答の宛先に渡し、申請者の復帰で承認�
       true,
     );
   const text = "現在の判断者だけに出す本文";
-  const apply = (...recipients: number[]) =>
-    f.send(0, {
-      command: "memo",
-      text,
-      participants: recipients.map((i) => f.actors[i]),
-      dependencies: [],
-    });
+  const apply = async (...recipients: number[]) =>
+    f.send(
+      0,
+      (
+        await memoRevision(
+          f,
+          text,
+          [0, ...recipients].map((i) => f.actors[i]!),
+        )
+      ).request,
+    );
   const first = await apply(1, 2);
   for (const i of [1, 2])
     expect(await f.status(i)).toMatchObject({
       viewerId: f.actors[i],
       actorId: f.actors[i],
       receiving: {
-        recipients: [f.actors[1], f.actors[2]],
+        recipients: expect.arrayContaining([f.actors[1], f.actors[2]]),
         text,
         changes: {
-          nodes: expect.arrayContaining([expect.objectContaining({ text })]),
+          revisions: [expect.objectContaining({ text })],
         },
       },
     });
@@ -22692,12 +22747,12 @@ test("受領期限切れのCLI履歴で判断の手番だった本人と同席�
     let now = new Date();
     vi.spyOn(access.botPlay, "now").mockImplementation(() => now);
     const recipients = f.actors.slice(1, 4);
-    const { applicationId, memoId } = await f.send(0, {
-      command: "memo",
-      text: "共同で調べる場所の候補",
-      participants: recipients,
-      dependencies: [],
-    });
+    const { memoId, request } = await memoRevision(
+      f,
+      "共同で調べる場所の候補",
+      f.actors.slice(0, 4),
+    );
+    const { applicationId } = await f.send(0, request);
     await f.send(3, { command: "receive", applicationId, accept: true });
     const { deadline } = (await f.status(2)).receiving!;
     now = new Date(Date.parse(deadline) + 1);
@@ -22758,9 +22813,9 @@ test("受領期限切れのCLI履歴で判断の手番だった本人と同席�
       expect(entry?.payload).toMatchObject({ decisionHolderId: f.actors[1] });
       expect(entry!.payload).not.toHaveProperty("viewerMessage");
     }
-    expect(
-      await f.store.context(f.graph).node(memoId as string),
-    ).toBeUndefined();
+    expect(await f.store.context(f.graph).node(memoId)).toMatchObject({
+      text: sharedText,
+    });
   } finally {
     await cli.close();
     await app.close();
@@ -22807,12 +22862,10 @@ test.each([
       for (let n = 0; n < 7; n++)
         await f.send(0, { command: "search", query: { kind: "self" } });
     }
-    const memo = await f.send(0, {
-      command: "memo",
-      text: "手番順の試験",
-      participants: [f.actors[1]],
-      dependencies: [],
-    });
+    const memo = await f.send(
+      0,
+      (await memoRevision(f, "手番順の試験", f.actors.slice(0, 2))).request,
+    );
     const receipt = (await f.status(1)).receiving!;
     expect(receipt.applicationId).toBe(memo.applicationId);
     if (end === "expired") {
@@ -23393,12 +23446,10 @@ test("受領と離席から戻った手番には無操作の期限を数え直�
   vi.spyOn(play, "now").mockImplementation(() => new Date(start + elapsed));
   const f = await fixture();
   await f.send(1, { command: "contact", targetId: f.actors[0] });
-  const memo = await f.send(0, {
-    command: "memo",
-    text: "受領判断の試験",
-    participants: [f.actors[1]],
-    dependencies: [],
-  });
+  const memo = await f.send(
+    0,
+    (await memoRevision(f, "受領判断の試験", f.actors.slice(0, 2))).request,
+  );
   elapsed = 599999;
   expect(await f.status(1)).toMatchObject({
     turn: 1,
@@ -23602,12 +23653,10 @@ test("受領中の手番には上限時間を当てず、受領が決着した�
   vi.spyOn(play, "now").mockImplementation(() => new Date(start + elapsed));
   const f = await fixture(2);
   await f.send(1, { command: "contact", targetId: f.actors[0] });
-  const memo = await f.send(0, {
-    command: "memo",
-    text: "受領判断の試験",
-    participants: [f.actors[1]],
-    dependencies: [],
-  });
+  const memo = await f.send(
+    0,
+    (await memoRevision(f, "受領判断の試験", f.actors.slice(0, 2))).request,
+  );
   await isolated.databases.postgres.query(
     "UPDATE bot_session SET data=jsonb_set(data,'{turnDeadline}',to_jsonb($2::text)) WHERE id=$1",
     [memo.sessionId, new Date(start).toISOString()],
@@ -28219,12 +28268,10 @@ test("管理操作で止まったセッションを一覧から見つけ、保�
         requestId,
       );
   await f.send(1, { command: "contact", targetId: f.actors[0] });
-  const memo = await f.send(0, {
-    command: "memo",
-    text: "期限切れの試験",
-    participants: [f.actors[1]],
-    dependencies: [],
-  });
+  const memo = await f.send(
+    0,
+    (await memoRevision(f, "期限切れの試験", f.actors.slice(0, 2))).request,
+  );
   const deadline = new Date(Date.now() - 1000).toISOString();
   await isolated.databases.postgres.query(
     "UPDATE bot_session SET data=jsonb_set(data,'{receiving,deadline}',to_jsonb($2::text)) WHERE id=$1",
@@ -35956,13 +36003,11 @@ test("追従の再開・シーンの再開で同席者の受領判断を取り�
   await f.send(2, { command: "contact", targetId: owner });
   await f.send(0, { command: "leave" });
   await giveTurn(f, 2);
-  const propose = () =>
-    f.send(2, {
-      command: "memo",
-      text: "港で会おう",
-      participants: [npc],
-      dependencies: [],
-    });
+  const propose = async () =>
+    f.send(
+      2,
+      (await memoRevision(f, "港で会おう", [f.actors[2]!, npc])).request,
+    );
   const pending = await propose();
   await expect(mode("follow")).rejects.toMatchObject({
     code: "COMPANION_RECEIVING",
@@ -36142,13 +36187,7 @@ test("担当NPCの受領資料は共有メモの同文を参照し、成立と�
     );
   const share = async (accept: boolean) => {
     await giveTurn(f, 0);
-    const request = {
-      command: "memo",
-      requestId: randomUUID(),
-      participants: [npc],
-      text,
-      dependencies: [],
-    };
+    const { memoId, request } = await memoRevision(f, text, [peer, npc]);
     const sent = await f.send(0, request);
     const decision = {
       command: "receive",
@@ -36158,17 +36197,17 @@ test("担当NPCの受領資料は共有メモの同文を参照し、成立と�
     };
     const result = await f.send(1, decision);
     expect(await f.send(1, decision)).toEqual(result);
-    return sent;
+    return { memoId, applicationId: sent.applicationId };
   };
   const first = await share(true);
   const denied = await share(false);
   const accepted = await share(true);
-  await expect(
-    f.store.context(f.graph).node(denied.memoId as string),
-  ).resolves.toBeUndefined();
+  expect(await f.store.context(f.graph).node(denied.memoId)).toMatchObject({
+    text: sharedText,
+  });
   const holds = await f.store
     .context(f.graph)
-    .relations(accepted.memoId as string, "has", "in", Number.MAX_SAFE_INTEGER);
+    .relations(accepted.memoId, "has", "in", Number.MAX_SAFE_INTEGER);
   expect(holds.map((edge) => edge.source).sort()).toEqual([peer, npc].sort());
 
   await giveTurn(f, 0);
@@ -37004,11 +37043,6 @@ test("用件のない共有メモにも次の手番と再会時に成立と拒�
     participants: [seller],
     text,
     dependencies: [],
-  });
-  await f.send(1, {
-    command: "receive",
-    applicationId: memo.applicationId,
-    accept: true,
   });
   const secondMemo = randomUUID(),
     copyRequest = randomUUID(),
@@ -41046,7 +41080,7 @@ test("1421 一人で用件のない担当NPCにメモが届くと、対応を決
     ).rows,
   ).toEqual([]);
 
-  // 返事を相手が受け取らないうちに次のメモが届いても、受領待ちの用件はそのままで、新しい用件で応じられる。
+  // 返事を伝えて待っている間に次のメモが届くと、同じ用件を再開して応じる。
   await memo("では帽子はどうですか");
   const second = (await answeringTasks(f.world, f.npc)).find(
     (task) => task.state === "ready",
@@ -41068,14 +41102,11 @@ test("1421 一人で用件のない担当NPCにメモが届くと、対応を決
   await play.tickNpcs(f.world);
   await memo("頭まわりは五十八です");
   const tasks = await answeringTasks(f.world, f.npc);
-  expect(tasks).toHaveLength(3);
+  expect(tasks).toHaveLength(2);
   expect(tasks.find((task) => task.id === second.id)).toMatchObject({
-    state: "waiting",
-    wait: { kind: "receipt" },
+    state: "ready",
+    wait: null,
   });
-  expect(tasks.filter((task) => task.state === "ready")).toMatchObject([
-    { purpose: expect.stringContaining("頭まわり") },
-  ]);
 });
 
 test("1421 担当NPCの用件から届いたメモにも一度だけ対応の用件を作り、返事のメモは元の用件で受け取る", async () => {
@@ -41156,7 +41187,7 @@ test("1421 担当NPCの用件から届いたメモにも一度だけ対応の用
   ).toEqual([{ state: "waiting", wait: "time" }]);
 });
 
-test("単独で用件を進めるNPCの操作が断られたら、用件は実行可能のまま理由を次の判断に渡し、伝えた後は相手の受領では起きず同席で再開する", async () => {
+test("単独で用件を進めるNPCの操作が断られたら、用件は実行可能のまま理由を次の判断に渡し、伝えた後は返事を待って同席で再開する", async () => {
   const f = await serverNpcScene();
   const db = isolated.databases.postgres;
   await f.send(0, { command: "finish" });
@@ -41313,7 +41344,7 @@ test("単独で用件を進めるNPCの操作が断られたら、用件は実�
       ),
     },
   });
-  // 断られた理由は次の判断の入力に載る。相手に伝えると、相手が後で受け取れる申請になる。
+  // 断られた理由は次の判断の入力に載る。伝えたメモは承認を待たずに届き、用件は起きずに返事を待つ（ADR-154、ADR-210）。
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
     const { tasks } = JSON.parse(String(messages[1]!.content));
     expect(JSON.stringify(tasks.selected)).toContain("DEFERRED_NOT_APPLICABLE");
@@ -41333,23 +41364,10 @@ test("単独で用件を進めるNPCの操作が断られたら、用件は実�
     });
   });
   await access.botPlay.tickNpcs(f.world);
-  const told = await read();
-  expect(told).toMatchObject({
-    state: "waiting",
-    wait: { kind: "receipt", id: expect.any(String) },
-  });
-  // 返事を待つメモを相手が受け取っても、用件は起きず、同じことを送り直さない（ADR-154）。
-  expect(
-    await f.send(0, {
-      command: "receive",
-      applicationId: told.wait.id,
-      accept: true,
-    }),
-  ).toMatchObject({ state: "accepted" });
   expect(await read()).toMatchObject({
     state: "waiting",
     wait: { kind: "time" },
-    evidence: { kind: "receipt", outcome: "accepted" },
+    evidence: { command: "memo", state: "accepted" },
   });
   const judged = f.calls.mock.calls.length;
   await access.botPlay.tickNpcs(f.world);
@@ -42718,18 +42736,26 @@ test("単独作業の途中報告を相手が読むまで、同じ用件では�
   expect(seen.slice(1)).toEqual(
     seen.slice(1).map(() => ({ tell: false, unread: true })),
   );
-  const [sent, ...repeated] = await memos();
-  expect(repeated).toEqual([]);
+  expect(await memos()).toHaveLength(1);
   // 相手が読むと、また伝えられる。
-  await f.send(0, {
-    command: "receive",
-    applicationId: sent!.id,
-    accept: true,
-  });
-  const read = seen.length;
+  await access.notices(f.people[0]!.id, f.world, f.peer);
+  let read = seen.length;
   await resume();
   expect(seen[read]).toEqual({ tell: true, unread: false });
+  expect(seen.at(-1)).toEqual({ tell: false, unread: true });
   expect(await memos()).toHaveLength(2);
+  // 通知を開かずに返事を送ったときも、読んだとみなす。
+  await f.send(0, { command: "start" });
+  await f.send(0, {
+    command: "memo",
+    text: "東の市も見てください。",
+    participants: [f.npc],
+    dependencies: [],
+  });
+  read = seen.length;
+  await resume();
+  expect(seen[read]).toEqual({ tell: true, unread: false });
+  expect(await memos()).toHaveLength(3);
 });
 
 test("判断に渡す関係の記憶は、書いた時刻の新しい順に選ぶ", async () => {
@@ -48851,15 +48877,6 @@ test("上限を超える本文は先頭だけを渡し、続きを読む操作�
   expect(f.calls).toHaveBeenCalledTimes(2);
 });
 
-const deferredMemo = (text: string, to: string, ms = 60_000) => ({
-  command: "memo",
-  requestId: randomUUID(),
-  text,
-  participants: [to],
-  deferredUntil: new Date(Date.now() + ms).toISOString(),
-  dependencies: [],
-});
-
 test("サーバー担当NPCは本人宛ての申請を先に判断し、手番では参加中のメモを読める", async () => {
   const f = await fixture(2);
   const [peer, npc] = f.actors as [string, string];
@@ -48894,8 +48911,13 @@ test("サーバー担当NPCは本人宛ての申請を先に判断し、手番�
       },
     },
   );
-  const request = deferredMemo("決まり書きの本文を共有します。", npc);
-  const sent = await f.send(0, request);
+  const { memoId, request } = await memoRevision(
+    f,
+    "決まり書きの本文を共有します。",
+    [peer, npc],
+    60_000,
+  );
+  await f.send(0, request);
   await f.send(0, { command: "contact", targetId: npc });
   await giveTurn(f, 1);
   await auth.operations.execute(
@@ -48928,9 +48950,10 @@ test("サーバー担当NPCは本人宛ての申請を先に判断し、手番�
     return answer(id, { operation: "pass_turn", args: {} });
   });
   await access.botPlay.tickNpcs(f.world);
-  expect(
-    await f.store.context(f.graph).node(sent.memoId as string),
-  ).toMatchObject({ type: "memo", text: request.text });
+  expect(await f.store.context(f.graph).node(memoId)).toMatchObject({
+    type: "memo",
+    text: request.text,
+  });
   await access.botPlay.tickNpcs(f.world);
   expect(JSON.parse(turns[0]!).memos).toEqual(
     expect.arrayContaining([
@@ -48946,13 +48969,14 @@ test("サーバー担当NPCは本人宛ての申請を先に判断し、手番�
 test("同席者のいないサーバー担当NPCは、期限内の本人宛ての申請を一度だけ判断する", async () => {
   const f = await fixture(2);
   const npc = f.actors[1]!;
-  const request = deferredMemo("留守の間の言伝です。", npc);
-  const sent = await f.send(0, request);
-  const declined = await f.send(0, deferredMemo("断られる言伝です。", npc));
-  const lapsed = await f.send(
-    0,
-    deferredMemo("期限を過ぎる言伝です。", npc, 5_000),
-  );
+  const propose = async (text: string, ms = 60_000) => {
+    const revision = await memoRevision(f, text, [f.actors[0]!, npc], ms);
+    await f.send(0, revision.request);
+    return revision;
+  };
+  const { memoId, request } = await propose("留守の間の言伝です。");
+  const declined = await propose("断られる言伝です。");
+  const lapsed = await propose("期限を過ぎる言伝です。", 5_000);
   await f.send(0, { command: "finish" });
   await auth.operations.execute(
     (await auth.person()).id,
@@ -48970,34 +48994,24 @@ test("同席者のいないサーバー担当NPCは、期限内の本人宛て�
   f.calls.mockImplementation(async (id, role, messages) => {
     expect(role).toBe("world-server-npc");
     const { application } = JSON.parse(String(messages[1]!.content));
-    // 受け取ったメモに応じる手番は、受領の判断に数えない。
-    if (!application)
-      return answer(id, {
-        command: "end-turn",
-        work: {
-          task: {
-            action: "progress",
-            note: "応じることはない",
-            state: "completed",
-          },
-        },
-      });
     judged.push(application.id);
     return answer(id, { accept: application.id === request.requestId });
   });
   // 期限を過ぎた申請は判断しない。残りの2件をそれぞれ一度だけ判断する。
-  const answered = [request.requestId, declined.applicationId].sort();
+  const answered = [request.requestId, declined.request.requestId].sort();
   const later = new BotPlay(runtime, () => new Date(Date.now() + 10_000));
   await later.tickNpcs(f.world);
   await later.tickNpcs(f.world);
   expect(judged.sort()).toEqual(answered);
   const context = () => f.store.context(f.graph);
-  expect(await context().node(sent.memoId as string)).toMatchObject({
+  expect(await context().node(memoId)).toMatchObject({
     type: "memo",
     text: request.text,
   });
   for (const pending of [declined, lapsed])
-    expect(await context().node(pending.memoId as string)).toBeUndefined();
+    expect(await context().node(pending.memoId)).toMatchObject({
+      text: sharedText,
+    });
   await later.tickNpcs(f.world);
   expect(judged.sort()).toEqual(answered);
 });
@@ -52657,19 +52671,18 @@ test("申請文の短縮IDは、申請に添えた対応で品の状態とメモ
   expect(result.outcome).not.toHaveProperty("unreachedReferences");
 });
 
-test("短縮IDで指した相手の確定済みの申請は、本人が持つメモと関わった出来事をGMへ渡し、受領待ちのメモは理由を返す", async () => {
+test("短縮IDで指した相手の確定済みの申請は、本人が持つメモと関わった出来事をGMへ渡し、受領待ちの申請は理由を返す", async () => {
   const { f, actor } = await pointedFixture(2);
   const short = (id: string) =>
     "@" + createHash("sha256").update(id).digest("hex").slice(0, 8);
-  const pending = randomUUID();
-  await f.send(0, {
-    command: "memo",
-    requestId: pending,
-    text: "写本の引き渡しは明日の朝にする。",
-    participants: [f.actors[1]],
-    deferredUntil: new Date(Date.now() + 60_000).toISOString(),
-    dependencies: [],
-  });
+  const { request } = await memoRevision(
+    f,
+    "写本の引き渡しは明日の朝にする。",
+    f.actors,
+    60_000,
+  );
+  const pending = request.requestId;
+  await f.send(0, request);
   // 相手が申請し、本人も持ち主・当事者になった記録。
   const received = randomUUID(),
     memo = randomUUID(),

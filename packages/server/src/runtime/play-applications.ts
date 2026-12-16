@@ -67,6 +67,8 @@ type HandoffItem = {
 };
 export type Handoff = { operations: HandoffOperation[]; items: HandoffItem[] };
 type Share = {
+  // 承認を求めずに届ける新しいメモ（ADR-210）。
+  memo?: true;
   stateEnd?: { actorId: string; ids: string[] };
   respawnHomeActor?: string;
   text: string;
@@ -368,6 +370,7 @@ export class PlayApplications {
     );
     ALTER TABLE play_application ADD COLUMN IF NOT EXISTS at timestamptz NOT NULL DEFAULT now();
     ALTER TABLE play_application ADD COLUMN IF NOT EXISTS reminded boolean NOT NULL DEFAULT false;
+    CREATE INDEX IF NOT EXISTS play_application_sent ON play_application(world_id,sender,at);
     CREATE INDEX IF NOT EXISTS play_application_sender ON play_application(world_id,sender) WHERE result IS NULL;
     CREATE INDEX IF NOT EXISTS play_application_recipients ON play_application USING gin(recipients) WHERE result IS NULL;
     CREATE INDEX IF NOT EXISTS play_application_place ON play_application(world_id,place) WHERE result IS NULL;
@@ -427,6 +430,7 @@ export class PlayApplications {
         this.now(),
       ],
     );
+    if (share.memo) return;
     await this.notice(
       db,
       world,
@@ -534,13 +538,22 @@ export class PlayApplications {
     db: Db,
     row: Row,
     result: Omit<Result, "applicationId">,
+    from?: string,
   ): Promise<Result> {
     const outcome = { applicationId: row.id, ...result };
     await db.query("UPDATE play_application SET result=$2 WHERE id=$1", [
       row.id,
       outcome,
     ]);
-    if (row.share)
+    if (row.share && from)
+      await this.notice(
+        db,
+        row.world_id,
+        `${row.id}:memo`,
+        row.recipients,
+        `${from}からメモが届きました。「${row.share.text}」（メモID ${row.share.changes.nodes[0]!.id}）`,
+      );
+    else if (row.share)
       await this.notice(
         db,
         row.world_id,
@@ -607,14 +620,23 @@ export class PlayApplications {
     commitId: string,
     items = row.share?.items,
   ) {
-    return this.#finish(db, row, {
-      state: "accepted",
-      commitId,
-      ...(items?.length ? { items } : {}),
-      message: items?.length
-        ? await itemOutcomeMessage(this.store.context(w.id), items)
-        : "全員が承認し、申請を確定しました",
-    });
+    const context = this.store.context(w.id),
+      memo = row.share?.memo;
+    return this.#finish(
+      db,
+      row,
+      {
+        state: "accepted",
+        commitId,
+        ...(items?.length ? { items } : {}),
+        message: items?.length
+          ? await itemOutcomeMessage(context, items)
+          : memo
+            ? "メモを届けました"
+            : "全員が承認し、申請を確定しました",
+      },
+      memo && ((await context.node(row.sender))?.text ?? "ほかの人物"),
+    );
   }
 
   async receive(

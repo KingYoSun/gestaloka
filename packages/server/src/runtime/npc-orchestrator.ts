@@ -1652,15 +1652,35 @@ export class NpcOrchestrator {
 
   // tell は宛先が一人。時間差の受領結果は申請側に記録される。
   async memoState(taskId: string, recipient: string) {
-    const { rows } = await this.pool.query<{ state: string | null }>(
-      `SELECT coalesce(a.result->>'state',s.result->>'state') AS state
+    const last = (
+      await this.pool.query<{
+        id: string;
+        sender: string;
+        state: string | null;
+      }>(
+        `SELECT s.id,s.actor_id AS sender,coalesce(a.result->>'state',s.result->>'state') AS state
        FROM npc_task_step s LEFT JOIN play_application a ON a.id=s.id
        WHERE s.task_id=$1 AND s.input->>'command'='memo' AND s.result ? 'applicationId'
          AND s.input#>>'{participants,0}'=$2
        ORDER BY s.at DESC,s.id DESC LIMIT 1`,
-      [taskId, recipient],
+        [taskId, recipient],
+      )
+    ).rows[0];
+    if (!last) return;
+    // 届いたメモは、通知を読むか、その後に申請を送ってくるまで、読んでいないとみなす（ADR-210）。
+    const { rowCount } = await this.pool.query(
+      `SELECT 1 FROM player_notice p WHERE p.id=$1 AND NOT p.read
+         AND NOT EXISTS (SELECT 1 FROM bot_npc n
+           WHERE n.world_id=p.world_id AND n.actor_id=p.actor_id AND n.controller='server')
+         AND NOT EXISTS (SELECT 1 FROM play_application r
+           WHERE r.world_id=p.world_id AND r.sender=p.actor_id AND r.at>p.created_at
+             AND r.recipients @> ARRAY[$2]::uuid[])`,
+      [derivedId(`application:${last.id}:memo:${recipient}`), last.sender],
     );
-    return rows[0]?.state;
+    return {
+      state: last.state,
+      unread: last.state === "pending" || !!rowCount,
+    };
   }
 
   // 本人が確定した操作の記録。新しい順に、手番をまたいで読む。
