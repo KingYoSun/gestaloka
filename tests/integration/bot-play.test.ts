@@ -1713,6 +1713,9 @@ afterAll(async () => {
   await isolated.close();
 }, 120000);
 
+const actionText = (result: Record<string, unknown>) =>
+  (result.action as { message: string }).message;
+
 async function fixture(playerCount = 3, combatMode: "pve" | "pvp" = "pvp") {
   const admin = await auth.person(),
     world = (
@@ -24160,7 +24163,7 @@ describe("現場材料", () => {
       setting: { ops: [{ id: cloth, used: 2 }] },
     });
     // 作った品も減った材料も、誰かの在庫から移した・誰かへ払ったと読めない文で返す。
-    expect((crafted.action as { message: string }).message).toContain(
+    expect(actionText(crafted)).toContain(
       "「雨よけ」を新しく作りました。\n「麻布」を2個使いました。残りは7個です。",
     );
     expect((await read()).items).toEqual(
@@ -24729,6 +24732,7 @@ describe("現場材料", () => {
       outcome: { success: false },
     });
     expect(await buy(thread)).toMatchObject({
+      action: { message: expect.not.stringContaining("設置や試用") },
       spentSp: 1,
       outcome: { success: true },
     });
@@ -24770,7 +24774,10 @@ describe("現場材料", () => {
       outcome: { success: false, reason: "JUDGMENT_UNAVAILABLE" },
     });
     expect(diceRuntime.rollDice).not.toHaveBeenCalled();
-    expect((await collect()).outcome).toMatchObject({ success: true });
+    expect(await collect()).toMatchObject({
+      outcome: { success: true },
+      action: { message: expect.not.stringContaining("設置や試用") },
+    });
     expect(decide.mock.calls.at(-1)![2]).toMatchObject({
       consume: [],
       sources: [expect.objectContaining({ id: hen })],
@@ -24793,7 +24800,7 @@ describe("現場材料", () => {
       ...plan(1, ids[0]),
       dependencies: [],
     });
-    expect(failed.action?.message).toContain("「船体」は消費していません。");
+    expect(actionText(failed)).toContain("「船体」は消費していません。");
     expect(await inventory()).toEqual({
       ships: 0,
       hulls: 1,
@@ -24839,10 +24846,10 @@ describe("現場材料", () => {
         ],
       },
     });
-    expect(result.action?.message).toContain(
+    expect(actionText(result)).toContain(
       "成功した案で「船体」を使い切りました。",
     );
-    expect(result.action?.message).not.toContain("消費していません");
+    expect(actionText(result)).not.toContain("消費していません");
     const missing = [2, 3, 4].map((i) =>
       derivedId(derivedId(requestId + ":proposal:" + i) + ":creation"),
     );
@@ -25227,6 +25234,7 @@ describe("現場材料", () => {
     expect(message.split("\n")).toEqual([
       expect.stringContaining("「交易船」を新しく作りました"),
       "「船体」を使い切りました。",
+      "品は手元にあります。設置や試用は別の行動として申請してください。",
       expect.stringContaining(`「${proposals[1]!.text}」は差し戻されました`),
     ]);
     expect(message).toContain("materials");
@@ -49899,9 +49907,8 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
       ),
     },
   });
-  expect(
-    (filled.action as { message: string }).message.match(/個使いました/g),
-  ).toHaveLength(1);
+  expect(actionText(filled).match(/個使いました/g)).toHaveLength(1);
+  expect(actionText(filled)).not.toContain("設置や試用");
   expect(decide.mock.calls[0]![3]).toHaveProperty("directSupply");
   const judgments = decide.mock.calls.length;
   expect(await f.send(0, fill)).toEqual(filled);
@@ -51667,6 +51674,7 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
           ...(second && { fumble: { roll: second, success: second === 3 } }),
         },
       });
+      expect(actionText(result).includes("設置や試用")).toBe(!second);
       expect(result.stateChanges ?? []).toMatchObject(
         second === 3 ? [{ actorId: holder, change: "started", ...stain }] : [],
       );
@@ -51736,6 +51744,7 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
         state: "receiving",
         action: { message: expect.not.stringContaining("個使いました") },
       });
+      expect(actionText(pending)).not.toContain("設置や試用");
       expect((await inventory()).藍の染料入り瓶).toBe(2);
       const received = await f.send(1, {
         command: "receive",
@@ -52015,6 +52024,7 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
           ),
         },
       });
+      expect(actionText(result)).toContain("設置や試用");
       expect(await t.send()).toEqual(result);
       expect(
         await restarted.playRequestResult(user, f.world, requestId),
