@@ -9773,6 +9773,18 @@
                           "apply"
                         ]
                       },
+                      "lawId": {
+                        "description": "本人が今回使う公開中の拡張法則ID。未指定なら通常の申請",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "lawRevision": {
+                        "description": "確認した内容の改訂を検出する値。旧版の指定には使えない",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
                       "action": {
                         "oneOf": [
                           {
@@ -12560,6 +12572,18 @@
                         "enum": [
                           "observe"
                         ]
+                      },
+                      "lawId": {
+                        "description": "本人が今回使う公開中の拡張法則ID。未指定なら通常の申請",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "lawRevision": {
+                        "description": "確認した内容の改訂を検出する値。旧版の指定には使えない",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                       },
                       "targetId": {
                         "type": "string",
@@ -15428,6 +15452,18 @@
                           "explore"
                         ]
                       },
+                      "lawId": {
+                        "description": "本人が今回使う公開中の拡張法則ID。未指定なら通常の申請",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "lawRevision": {
+                        "description": "確認した内容の改訂を検出する値。旧版の指定には使えない",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
                       "text": {
                         "type": "string",
                         "minLength": 1,
@@ -15838,6 +15874,18 @@
                         "enum": [
                           "demand"
                         ]
+                      },
+                      "lawId": {
+                        "description": "本人が今回使う公開中の拡張法則ID。未指定なら通常の申請",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "lawRevision": {
+                        "description": "確認した内容の改訂を検出する値。旧版の指定には使えない",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                       },
                       "targetId": {
                         "type": "string",
@@ -17000,6 +17048,18 @@
                           "apply"
                         ]
                       },
+                      "lawId": {
+                        "description": "本人が今回使う公開中の拡張法則ID。未指定なら通常の申請",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "lawRevision": {
+                        "description": "確認した内容の改訂を検出する値。旧版の指定には使えない",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
                       "action": {
                         "oneOf": [
                           {
@@ -19787,6 +19847,18 @@
                         "enum": [
                           "observe"
                         ]
+                      },
+                      "lawId": {
+                        "description": "本人が今回使う公開中の拡張法則ID。未指定なら通常の申請",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "lawRevision": {
+                        "description": "確認した内容の改訂を検出する値。旧版の指定には使えない",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                       },
                       "targetId": {
                         "type": "string",
@@ -22655,6 +22727,18 @@
                           "explore"
                         ]
                       },
+                      "lawId": {
+                        "description": "本人が今回使う公開中の拡張法則ID。未指定なら通常の申請",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "lawRevision": {
+                        "description": "確認した内容の改訂を検出する値。旧版の指定には使えない",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
                       "text": {
                         "type": "string",
                         "minLength": 1,
@@ -23065,6 +23149,18 @@
                         "enum": [
                           "demand"
                         ]
+                      },
+                      "lawId": {
+                        "description": "本人が今回使う公開中の拡張法則ID。未指定なら通常の申請",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "lawRevision": {
+                        "description": "確認した内容の改訂を検出する値。旧版の指定には使えない",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                       },
                       "targetId": {
                         "type": "string",
@@ -27286,6 +27382,37 @@
           {
             "schema": {
               "type": "string",
+              "enum": [
+                "1"
+              ]
+            },
+            "in": "query",
+            "name": "laws",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "in": "query",
+            "name": "lawId",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "in": "query",
+            "name": "before",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
               "format": "uuid",
               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
             },
@@ -27344,6 +27471,114 @@
                       "type": "integer",
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
+                    },
+                    "laws": {
+                      "type": "object",
+                      "properties": {
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "lawId": {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              "revision": {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              "law": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "scope": {
+                                    "type": "string",
+                                    "enum": [
+                                      "generate",
+                                      "learn",
+                                      "increase-count",
+                                      "state",
+                                      "observe",
+                                      "explore",
+                                      "oppose",
+                                      "seize",
+                                      "demand"
+                                    ]
+                                  },
+                                  "condition": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "この仕組みが使える条件。Jevが今回の手順と根拠を照合する"
+                                  },
+                                  "outcome": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "この条件で認める成果や変化の範囲"
+                                  },
+                                  "adjustment": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991,
+                                    "description": "成功上限に加える補正。基礎法則で出目の範囲に収める"
+                                  },
+                                  "maxOutput": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "exclusiveMinimum": true,
+                                    "maximum": 9007199254740991,
+                                    "description": "1案で認める成果数"
+                                  },
+                                  "requireSkill": {
+                                    "type": "boolean"
+                                  },
+                                  "requireMaterial": {
+                                    "type": "boolean"
+                                  },
+                                  "minMinutes": {
+                                    "description": "申請に必要な最小所要時間（実時間の分）",
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "exclusiveMinimum": true,
+                                    "maximum": 9007199254740991
+                                  }
+                                },
+                                "required": [
+                                  "name",
+                                  "scope",
+                                  "condition",
+                                  "outcome",
+                                  "adjustment",
+                                  "maxOutput"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "required": [
+                              "lawId",
+                              "revision",
+                              "law"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "next": {
+                          "nullable": true,
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        }
+                      },
+                      "required": [
+                        "items",
+                        "next"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -27584,6 +27819,74 @@
                   "text": {
                     "type": "string",
                     "minLength": 1
+                  },
+                  "law": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "scope": {
+                        "type": "string",
+                        "enum": [
+                          "generate",
+                          "learn",
+                          "increase-count",
+                          "state",
+                          "observe",
+                          "explore",
+                          "oppose",
+                          "seize",
+                          "demand"
+                        ]
+                      },
+                      "condition": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "この仕組みが使える条件。Jevが今回の手順と根拠を照合する"
+                      },
+                      "outcome": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "この条件で認める成果や変化の範囲"
+                      },
+                      "adjustment": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991,
+                        "description": "成功上限に加える補正。基礎法則で出目の範囲に収める"
+                      },
+                      "maxOutput": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "exclusiveMinimum": true,
+                        "maximum": 9007199254740991,
+                        "description": "1案で認める成果数"
+                      },
+                      "requireSkill": {
+                        "type": "boolean"
+                      },
+                      "requireMaterial": {
+                        "type": "boolean"
+                      },
+                      "minMinutes": {
+                        "description": "申請に必要な最小所要時間（実時間の分）",
+                        "type": "integer",
+                        "minimum": 0,
+                        "exclusiveMinimum": true,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "scope",
+                      "condition",
+                      "outcome",
+                      "adjustment",
+                      "maxOutput"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [
@@ -27667,6 +27970,114 @@
                       "type": "integer",
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
+                    },
+                    "laws": {
+                      "type": "object",
+                      "properties": {
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "lawId": {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              "revision": {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              "law": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "scope": {
+                                    "type": "string",
+                                    "enum": [
+                                      "generate",
+                                      "learn",
+                                      "increase-count",
+                                      "state",
+                                      "observe",
+                                      "explore",
+                                      "oppose",
+                                      "seize",
+                                      "demand"
+                                    ]
+                                  },
+                                  "condition": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "この仕組みが使える条件。Jevが今回の手順と根拠を照合する"
+                                  },
+                                  "outcome": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "この条件で認める成果や変化の範囲"
+                                  },
+                                  "adjustment": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991,
+                                    "description": "成功上限に加える補正。基礎法則で出目の範囲に収める"
+                                  },
+                                  "maxOutput": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "exclusiveMinimum": true,
+                                    "maximum": 9007199254740991,
+                                    "description": "1案で認める成果数"
+                                  },
+                                  "requireSkill": {
+                                    "type": "boolean"
+                                  },
+                                  "requireMaterial": {
+                                    "type": "boolean"
+                                  },
+                                  "minMinutes": {
+                                    "description": "申請に必要な最小所要時間（実時間の分）",
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "exclusiveMinimum": true,
+                                    "maximum": 9007199254740991
+                                  }
+                                },
+                                "required": [
+                                  "name",
+                                  "scope",
+                                  "condition",
+                                  "outcome",
+                                  "adjustment",
+                                  "maxOutput"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "required": [
+                              "lawId",
+                              "revision",
+                              "law"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "next": {
+                          "nullable": true,
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        }
+                      },
+                      "required": [
+                        "items",
+                        "next"
+                      ],
+                      "additionalProperties": false
                     },
                     "id": {
                       "type": "string",
@@ -41488,6 +41899,12 @@
                             "type": "string",
                             "format": "uuid",
                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          },
+                          "before": {
+                            "description": "公開中の法則の次のページ。extensions.next を指定する",
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                           }
                         },
                         "required": [
@@ -41509,6 +41926,211 @@
                             "type": "string",
                             "format": "uuid",
                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          },
+                          "laws": {
+                            "description": "世界の法則。省略時は現在の内容を維持する",
+                            "type": "object",
+                            "properties": {
+                              "baseAdjustment": {
+                                "default": 0,
+                                "description": "世界の判定の基本値への補正",
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "scopes": {
+                                "default": [],
+                                "description": "拡張の公開を許可する行動",
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "enum": [
+                                    "generate",
+                                    "learn",
+                                    "increase-count",
+                                    "state",
+                                    "observe",
+                                    "explore",
+                                    "oppose",
+                                    "seize",
+                                    "demand"
+                                  ]
+                                }
+                              },
+                              "maxAdjustment": {
+                                "default": 0,
+                                "description": "拡張の補正の絶対値の上限",
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "maxOutput": {
+                                "default": 0,
+                                "description": "拡張が認められる1案の成果数の上限",
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "extension": {
+                            "description": "承認は同じ世界のreportIdとscope、または運営者のlawを指定。改訂は現在のlawIdとrevisionを添える。無効化はlawId、revision、disable:trueを指定する",
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "reportId": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  },
+                                  "scope": {
+                                    "type": "string",
+                                    "enum": [
+                                      "generate",
+                                      "learn",
+                                      "increase-count",
+                                      "state",
+                                      "observe",
+                                      "explore",
+                                      "oppose",
+                                      "seize",
+                                      "demand"
+                                    ]
+                                  },
+                                  "lawId": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  },
+                                  "revision": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  }
+                                },
+                                "required": [
+                                  "reportId",
+                                  "scope"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "law": {
+                                    "type": "object",
+                                    "properties": {
+                                      "name": {
+                                        "type": "string",
+                                        "minLength": 1
+                                      },
+                                      "scope": {
+                                        "type": "string",
+                                        "enum": [
+                                          "generate",
+                                          "learn",
+                                          "increase-count",
+                                          "state",
+                                          "observe",
+                                          "explore",
+                                          "oppose",
+                                          "seize",
+                                          "demand"
+                                        ]
+                                      },
+                                      "condition": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "description": "この仕組みが使える条件。Jevが今回の手順と根拠を照合する"
+                                      },
+                                      "outcome": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "description": "この条件で認める成果や変化の範囲"
+                                      },
+                                      "adjustment": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991,
+                                        "description": "成功上限に加える補正。基礎法則で出目の範囲に収める"
+                                      },
+                                      "maxOutput": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "exclusiveMinimum": true,
+                                        "maximum": 9007199254740991,
+                                        "description": "1案で認める成果数"
+                                      },
+                                      "requireSkill": {
+                                        "type": "boolean"
+                                      },
+                                      "requireMaterial": {
+                                        "type": "boolean"
+                                      },
+                                      "minMinutes": {
+                                        "description": "申請に必要な最小所要時間（実時間の分）",
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "exclusiveMinimum": true,
+                                        "maximum": 9007199254740991
+                                      }
+                                    },
+                                    "required": [
+                                      "name",
+                                      "scope",
+                                      "condition",
+                                      "outcome",
+                                      "adjustment",
+                                      "maxOutput"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "lawId": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  },
+                                  "revision": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  }
+                                },
+                                "required": [
+                                  "law"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "disable": {
+                                    "type": "boolean",
+                                    "enum": [
+                                      true
+                                    ]
+                                  },
+                                  "lawId": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  },
+                                  "revision": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  }
+                                },
+                                "required": [
+                                  "disable",
+                                  "lawId",
+                                  "revision"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
                           },
                           "dice": {
                             "description": "世界の判定で振るダイス。既定は3d6。省略すると現在の設定を保つ",

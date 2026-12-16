@@ -27,6 +27,7 @@ import {
   PlayerIconInput,
   WorldPlayerPage,
   PlayerReportInput,
+  PlayerReportStatus,
   PlayerNotices,
   FriendCommand,
   AppointmentCommand,
@@ -120,6 +121,15 @@ function ownerConsent(profile: Profile) {
 }
 const statusScope = ({ server, worldId, deviceId }: Profile) =>
   JSON.stringify([new URL(server).origin, worldId, deviceId]);
+async function lawPage(profile: Profile, filter: Record<string, string>) {
+  const query = new URLSearchParams({ laws: "1", ...filter });
+  const result = PlayerReportStatus.parse(
+    await http(profile, `/api/worlds/${profile.worldId}/reports?${query}`),
+  );
+  if (!result.laws) throw new Error("この接続先では法則を照会できません");
+  references!.rememberLaws(statusScope(profile), result.laws.items);
+  return result;
+}
 const statusCursor = z
   .string()
   .regex(/^\d{1,19}$/)
@@ -911,6 +921,11 @@ async function run() {
   }
   if (values.help) return { help: playerHelp(command) };
   if (
+    values["law-id"] !== undefined &&
+    !["play", "observe", "explore"].includes(command)
+  )
+    throw new Error("--law-id は play、observe、explore で指定してください");
+  if (
     values["npc-items"] &&
     (command !== "say" ||
       values["npc-items"].length > (values.npc?.length ?? 0))
@@ -1016,6 +1031,7 @@ async function run() {
     "offer",
     "payment",
     "table-version",
+    "law-id",
     "request",
     "source",
     "before",
@@ -1405,13 +1421,33 @@ async function run() {
   }
   if (command === "report") {
     const path = `/api/worlds/${profile.worldId}/reports`;
-    if (values.text === undefined)
+    if (values.laws) {
+      if (values.text !== undefined || values.law !== undefined)
+        throw new Error(
+          "公開中の法則を読むときは --text と --law を外してください",
+        );
+      return {
+        state: "report",
+        ...(await lawPage(
+          profile,
+          values.before ? { before: z.uuid().parse(values.before) } : {},
+        )),
+      };
+    }
+    if (values.text === undefined && values.law === undefined)
       return { state: "report", ...(await http(profile, path)) };
     const id = randomUUID();
     return submit(
       profile,
       path,
-      PlayerReportInput.parse({ requestId: id, text: values.text }),
+      PlayerReportInput.parse({
+        requestId: id,
+        text: values.text,
+        law:
+          values.law === undefined
+            ? undefined
+            : references.convert(JSON.parse(values.law), true),
+      }),
       true,
       id,
     );
@@ -1705,6 +1741,32 @@ async function run() {
       delete fileInput.dependencyRequestId;
     }
   }
+  if (fileInput?.lawRevision !== undefined)
+    throw new Error(
+      "改訂の確認はCLIが行います。申請には lawId だけを指定してください",
+    );
+  if (
+    values["law-id"] &&
+    fileInput?.lawId !== undefined &&
+    values["law-id"] !== fileInput.lawId
+  )
+    throw new Error("申請ファイルの lawId と --law-id が一致しません");
+  const lawId = z
+    .uuid()
+    .optional()
+    .parse(values["law-id"] ?? fileInput?.lawId);
+  let selectedLaw: { lawId: string; lawRevision: string } | undefined;
+  if (lawId) {
+    // 一度見た内容の改訂はサーバーに知らせる。自動で最新版に読み替えて送らない。
+    const lawRevision =
+      references.lawRevision(statusScope(profile), lawId) ??
+      (await lawPage(profile, { lawId })).laws?.items[0]?.revision;
+    if (!lawRevision)
+      throw new Error(
+        "その法則は公開されていません。report --laws で確認してください",
+      );
+    selectedLaw = { lawId, lawRevision };
+  }
   // 申請文に書いた短縮IDの記録をGMへ届けるため、完全なIDとの対応を添える。
   const mentioned = fileInput ? references.mentioned(fileInput) : {};
   const aids = command === "observe" ? aidOptions() : undefined;
@@ -1712,12 +1774,14 @@ async function run() {
     command === "play"
       ? {
           ...fileInput,
+          ...selectedLaw,
           requestId: id,
           ...(Object.keys(mentioned).length && { references: mentioned }),
         }
       : {
           requestId: id,
           command: grouped ? `${command}-${action}` : command,
+          ...selectedLaw,
           ...(command === "team" && action === "join"
             ? { teamId: values.team }
             : {}),

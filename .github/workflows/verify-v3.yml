@@ -17,13 +17,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Install the pinned Lean toolchain
         run: |
-          tag=$(cut -d: -f2 proofs/lean-toolchain)
-          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/$tag/lean-${tag#v}-linux.tar.zst" -o "$RUNNER_TEMP/lean.tar.zst"
-          echo "b14f5e5159219dd1a1956c3b806813319f5e94ccd5bdfd56f54520609a5bb5ec  $RUNNER_TEMP/lean.tar.zst" | sha256sum --check
-          mkdir "$RUNNER_TEMP/lean"
-          tar --zstd -xf "$RUNNER_TEMP/lean.tar.zst" --strip-components=1 -C "$RUNNER_TEMP/lean"
+          sh scripts/install-lean.sh "$RUNNER_TEMP/lean"
           echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
       - run: pnpm test:proofs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lean-engine
+          path: packages/server/dist/lean
   recovery:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -51,6 +51,7 @@ jobs:
           echo "TEST_BTRFS_LIVE=$pool/live/" >> "$GITHUB_ENV"
       - run: pnpm test:recovery
   tests:
+    needs: proofs
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -70,6 +71,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: node tests/production/tls.mjs
+      - uses: actions/download-artifact@v8
+        with:
+          name: lean-engine
+          path: packages/server/dist/lean
+      - run: chmod +x packages/server/dist/lean/engine
       - if: matrix.suite == 'standard'
         run: pnpm check
       - if: matrix.suite == 'standard'

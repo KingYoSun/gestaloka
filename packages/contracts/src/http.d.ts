@@ -3990,6 +3990,16 @@ export interface paths {
                         };
                         /** @enum {string} */
                         command: "apply";
+                        /**
+                         * Format: uuid
+                         * @description 本人が今回使う公開中の拡張法則ID。未指定なら通常の申請
+                         */
+                        lawId?: string;
+                        /**
+                         * Format: uuid
+                         * @description 確認した内容の改訂を検出する値。旧版の指定には使えない
+                         */
+                        lawRevision?: string;
                         action: {
                             /** @enum {string} */
                             type: "summon";
@@ -4751,6 +4761,16 @@ export interface paths {
                         };
                         /** @enum {string} */
                         command: "observe";
+                        /**
+                         * Format: uuid
+                         * @description 本人が今回使う公開中の拡張法則ID。未指定なら通常の申請
+                         */
+                        lawId?: string;
+                        /**
+                         * Format: uuid
+                         * @description 確認した内容の改訂を検出する値。旧版の指定には使えない
+                         */
+                        lawRevision?: string;
                         /** Format: uuid */
                         targetId?: string;
                         /** Format: uuid */
@@ -5542,6 +5562,16 @@ export interface paths {
                         };
                         /** @enum {string} */
                         command: "explore";
+                        /**
+                         * Format: uuid
+                         * @description 本人が今回使う公開中の拡張法則ID。未指定なら通常の申請
+                         */
+                        lawId?: string;
+                        /**
+                         * Format: uuid
+                         * @description 確認した内容の改訂を検出する値。旧版の指定には使えない
+                         */
+                        lawRevision?: string;
                         /** @description 新しい場所の様子と、接続元からの行き方 */
                         text: string;
                         geography?: {
@@ -5669,6 +5699,16 @@ export interface paths {
                         };
                         /** @enum {string} */
                         command: "demand";
+                        /**
+                         * Format: uuid
+                         * @description 本人が今回使う公開中の拡張法則ID。未指定なら通常の申請
+                         */
+                        lawId?: string;
+                        /**
+                         * Format: uuid
+                         * @description 確認した内容の改訂を検出する値。旧版の指定には使えない
+                         */
+                        lawRevision?: string;
                         /** Format: uuid */
                         targetId: string;
                         text: string;
@@ -6097,6 +6137,16 @@ export interface paths {
                         };
                         /** @enum {string} */
                         command: "apply";
+                        /**
+                         * Format: uuid
+                         * @description 本人が今回使う公開中の拡張法則ID。未指定なら通常の申請
+                         */
+                        lawId?: string;
+                        /**
+                         * Format: uuid
+                         * @description 確認した内容の改訂を検出する値。旧版の指定には使えない
+                         */
+                        lawRevision?: string;
                         action: {
                             /** @enum {string} */
                             type: "summon";
@@ -6858,6 +6908,16 @@ export interface paths {
                         };
                         /** @enum {string} */
                         command: "observe";
+                        /**
+                         * Format: uuid
+                         * @description 本人が今回使う公開中の拡張法則ID。未指定なら通常の申請
+                         */
+                        lawId?: string;
+                        /**
+                         * Format: uuid
+                         * @description 確認した内容の改訂を検出する値。旧版の指定には使えない
+                         */
+                        lawRevision?: string;
                         /** Format: uuid */
                         targetId?: string;
                         /** Format: uuid */
@@ -7649,6 +7709,16 @@ export interface paths {
                         };
                         /** @enum {string} */
                         command: "explore";
+                        /**
+                         * Format: uuid
+                         * @description 本人が今回使う公開中の拡張法則ID。未指定なら通常の申請
+                         */
+                        lawId?: string;
+                        /**
+                         * Format: uuid
+                         * @description 確認した内容の改訂を検出する値。旧版の指定には使えない
+                         */
+                        lawRevision?: string;
                         /** @description 新しい場所の様子と、接続元からの行き方 */
                         text: string;
                         geography?: {
@@ -7776,6 +7846,16 @@ export interface paths {
                         };
                         /** @enum {string} */
                         command: "demand";
+                        /**
+                         * Format: uuid
+                         * @description 本人が今回使う公開中の拡張法則ID。未指定なら通常の申請
+                         */
+                        lawId?: string;
+                        /**
+                         * Format: uuid
+                         * @description 確認した内容の改訂を検出する値。旧版の指定には使えない
+                         */
+                        lawRevision?: string;
                         /** Format: uuid */
                         targetId: string;
                         text: string;
@@ -9007,6 +9087,9 @@ export interface paths {
             parameters: {
                 query?: {
                     actorId?: string;
+                    laws?: "1";
+                    lawId?: string;
+                    before?: string;
                 };
                 header?: never;
                 path: {
@@ -9032,6 +9115,33 @@ export interface paths {
                             sent: number;
                             allowance: number;
                             available: number;
+                            laws?: {
+                                items: {
+                                    /** Format: uuid */
+                                    lawId: string;
+                                    /** Format: uuid */
+                                    revision: string;
+                                    law: {
+                                        name: string;
+                                        /** @enum {string} */
+                                        scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand";
+                                        /** @description この仕組みが使える条件。Jevが今回の手順と根拠を照合する */
+                                        condition: string;
+                                        /** @description この条件で認める成果や変化の範囲 */
+                                        outcome: string;
+                                        /** @description 成功上限に加える補正。基礎法則で出目の範囲に収める */
+                                        adjustment: number;
+                                        /** @description 1案で認める成果数 */
+                                        maxOutput: number;
+                                        requireSkill?: boolean;
+                                        requireMaterial?: boolean;
+                                        /** @description 申請に必要な最小所要時間（実時間の分） */
+                                        minMinutes?: number;
+                                    };
+                                }[];
+                                /** Format: uuid */
+                                next: string | null;
+                            };
                         };
                     };
                 };
@@ -9149,6 +9259,23 @@ export interface paths {
                             [key: string]: string;
                         };
                         text: string;
+                        law?: {
+                            name: string;
+                            /** @enum {string} */
+                            scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand";
+                            /** @description この仕組みが使える条件。Jevが今回の手順と根拠を照合する */
+                            condition: string;
+                            /** @description この条件で認める成果や変化の範囲 */
+                            outcome: string;
+                            /** @description 成功上限に加える補正。基礎法則で出目の範囲に収める */
+                            adjustment: number;
+                            /** @description 1案で認める成果数 */
+                            maxOutput: number;
+                            requireSkill?: boolean;
+                            requireMaterial?: boolean;
+                            /** @description 申請に必要な最小所要時間（実時間の分） */
+                            minMinutes?: number;
+                        };
                     };
                 };
             };
@@ -9169,6 +9296,33 @@ export interface paths {
                             sent: number;
                             allowance: number;
                             available: number;
+                            laws?: {
+                                items: {
+                                    /** Format: uuid */
+                                    lawId: string;
+                                    /** Format: uuid */
+                                    revision: string;
+                                    law: {
+                                        name: string;
+                                        /** @enum {string} */
+                                        scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand";
+                                        /** @description この仕組みが使える条件。Jevが今回の手順と根拠を照合する */
+                                        condition: string;
+                                        /** @description この条件で認める成果や変化の範囲 */
+                                        outcome: string;
+                                        /** @description 成功上限に加える補正。基礎法則で出目の範囲に収める */
+                                        adjustment: number;
+                                        /** @description 1案で認める成果数 */
+                                        maxOutput: number;
+                                        requireSkill?: boolean;
+                                        requireMaterial?: boolean;
+                                        /** @description 申請に必要な最小所要時間（実時間の分） */
+                                        minMinutes?: number;
+                                    };
+                                }[];
+                                /** Format: uuid */
+                                next: string | null;
+                            };
                             /** Format: uuid */
                             id: string;
                             /** Format: date-time */
@@ -14072,11 +14226,79 @@ export interface paths {
                             operation: "creationPolicy.read";
                             /** Format: uuid */
                             worldId: string;
+                            /**
+                             * Format: uuid
+                             * @description 公開中の法則の次のページ。extensions.next を指定する
+                             */
+                            before?: string;
                         } | {
                             /** @enum {string} */
                             operation: "creationPolicy.put";
                             /** Format: uuid */
                             worldId: string;
+                            /** @description 世界の法則。省略時は現在の内容を維持する */
+                            laws?: {
+                                /**
+                                 * @description 世界の判定の基本値への補正
+                                 * @default 0
+                                 */
+                                baseAdjustment?: number;
+                                /**
+                                 * @description 拡張の公開を許可する行動
+                                 * @default []
+                                 */
+                                scopes?: ("generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand")[];
+                                /**
+                                 * @description 拡張の補正の絶対値の上限
+                                 * @default 0
+                                 */
+                                maxAdjustment?: number;
+                                /**
+                                 * @description 拡張が認められる1案の成果数の上限
+                                 * @default 0
+                                 */
+                                maxOutput?: number;
+                            };
+                            /** @description 承認は同じ世界のreportIdとscope、または運営者のlawを指定。改訂は現在のlawIdとrevisionを添える。無効化はlawId、revision、disable:trueを指定する */
+                            extension?: {
+                                /** Format: uuid */
+                                reportId: string;
+                                /** @enum {string} */
+                                scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand";
+                                /** Format: uuid */
+                                lawId?: string;
+                                /** Format: uuid */
+                                revision?: string;
+                            } | {
+                                law: {
+                                    name: string;
+                                    /** @enum {string} */
+                                    scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand";
+                                    /** @description この仕組みが使える条件。Jevが今回の手順と根拠を照合する */
+                                    condition: string;
+                                    /** @description この条件で認める成果や変化の範囲 */
+                                    outcome: string;
+                                    /** @description 成功上限に加える補正。基礎法則で出目の範囲に収める */
+                                    adjustment: number;
+                                    /** @description 1案で認める成果数 */
+                                    maxOutput: number;
+                                    requireSkill?: boolean;
+                                    requireMaterial?: boolean;
+                                    /** @description 申請に必要な最小所要時間（実時間の分） */
+                                    minMinutes?: number;
+                                };
+                                /** Format: uuid */
+                                lawId?: string;
+                                /** Format: uuid */
+                                revision?: string;
+                            } | {
+                                /** @enum {boolean} */
+                                disable: true;
+                                /** Format: uuid */
+                                lawId: string;
+                                /** Format: uuid */
+                                revision: string;
+                            };
                             /** @description 世界の判定で振るダイス。既定は3d6。省略すると現在の設定を保つ */
                             dice?: {
                                 /** @description 振るダイスの個数 */

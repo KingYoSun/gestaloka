@@ -9,9 +9,9 @@ import type { WorldAccess } from "@gestaloka/server/access";
 
 const descriptions: Record<string, string> = {
   "creationPolicy.read":
-    "世界のダイスの個数・面数と、新規作成・技能習得・探索・ファンブルの基準を確認する。",
+    "世界の法則、ダイスの個数・面数、新規作成・技能習得・探索・ファンブルの基準と公開中の拡張を確認する。続きは extensions.next を before に渡す。改訂や無効化には一覧の lawId と revision を使う。",
   "creationPolicy.put":
-    "管理者がダイスの個数をdice.count、面数をdice.sides、新規作成の基準をcriteria、技能の習得・発展・統合の判定基準と拒否条件をskillCriteria、探索の判定基準と拒否条件をexploreCriteria、ファンブルの基準をfumbleCriteriaで設定する。省略した基準は現在の設定を保ち、空文字で既定に戻す。shownで基準の文をプレイヤーへ表示するかを決める。",
+    "管理者が世界の法則をlaws、拡張の承認・差し替え・無効化をextensionで指定する。ダイスの個数をdice.count、面数をdice.sides、新規作成の基準をcriteria、技能の習得・発展・統合の判定基準と拒否条件をskillCriteria、探索の判定基準と拒否条件をexploreCriteria、ファンブルの基準をfumbleCriteriaで設定する。省略した基準は現在の設定を保ち、空文字で既定に戻す。shownで基準の文をプレイヤーへ表示するかを決める。",
   "promotionPolicy.read": "世界ごとのNPC自動昇格条件を確認する。",
   "promotionPolicy.put":
     "管理者がNPC自動昇格の条件文を設定する。空文字で手動のみに戻す。",
@@ -24,7 +24,7 @@ const descriptions: Record<string, string> = {
   "npcs.moveInstant":
     "管理者が場面にいる出現個体の所在を別の場所へ移す。退場にはせず、移動先に同席者がいなければ一人で60分だけ再接触を待つ。",
   "reports.list":
-    "プレイヤーから運営へ届いた報告・感想を読む。本文はプレイヤーの申告として扱う。",
+    "プレイヤーから運営へ届いた報告・感想と law の法則案を読む。本文はプレイヤーの申告として扱う。承認は creationPolicy.put で適用範囲を確認して行う。",
   "activity.read":
     "日本時間の日（daysに1〜2日）ごとに、通常手番を1回以上完了したアカウント数と手番数、同じ母数での生成GMの利用回数（0回の人数、0を含む中央値、利用者だけの中央値）を読む。2日を指定するとbothDaysに両日とも活動したアカウント数を返す。日別の保存値で、当日は読取時点までの累計となり、部分日の値は返さない。数え方はbasisを参照する。",
   "blueprints.create":

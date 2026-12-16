@@ -237,7 +237,7 @@ gestaloka search --kind <surroundings|self|history|subject|memos> [--target <ID>
 --kind surroundings、self、subject では出現条件を確認し、seek では今いる場所に隠れている相手を捜索する。
 
 ```text
-gestaloka observe --target <対象ID> --text <調べ方と知りたいこと> [--finding <知覚する内容の案>] [--contents <物の中身の案>] [--aid-used <状態の関係ID>] [--aid-success <状態の関係ID>] [--observer <同席者ID>] | --kind <surroundings|self|subject|seek> [--target <ID>]
+gestaloka observe --target <対象ID> --text <調べ方と知りたいこと> [--finding <知覚する内容の案>] [--contents <物の中身の案>] [--aid-used <状態の関係ID>] [--aid-success <状態の関係ID>] [--observer <同席者ID>] [--law-id <法則ID>] | --kind <surroundings|self|subject|seek> [--target <ID>]
 ```
 
 実行例 `gestaloka observe --target @12ab34cd --text '巻紙を開いて読む' --contents '渡し船は日暮れまで運航する。'`
@@ -366,7 +366,7 @@ consume は --id の品を --count 個消費します。飲食など本人に作
 JSONファイルの command に apply、action に型と対象、expectedSp に予定SPを書きます。direct の locate は所在を記録します。品を置く・渡すときは move の from に現在の所持者、to に置き先や受け取る相手のIDを指定します。正式改名の承認と対人対抗の新規抽選は各1 SPです。複数の操作を1案にまとめると成否は一緒で、新しく判定する案ごとに1 SPです。[世界への申請](commands.md) を参照してください。
 
 ```text
-gestaloka play --file <JSONファイル> [--quote] [--stealth] [--depart-alone-on-timeout] | --template [craft|craft-leaves|craft-fumble|learn|increase-count|attach|consume|state|treat|replace|end|oppose] [--when <条件の文> --when-condition <条件式JSON> | --stages <段取りのJSONファイル>] [--target <人物ID>] [--state-id <状態の関係ID>] [--description <残る状態>] [--restrict <制限する操作>] [--performed <成立する行為>] [--failed <失敗時の文>] [--anonymous <匿名の文>] [--text <試み>] [--carry-slots <追加枠数>] [--summons <呼び出す個体名>] [--on-self] [--no-effect] [--restore <欲求ID>=<手番数>] [--buff <状態> --turns <手番数>] [--use-leaves <消費後の残品>] [--purpose payment|medium|source] [--material <材料ID> [--material-count <消費数>] [--leaves <残る品名>]] [--label <品名>] [--skill <技能本文>] [--consume-skill <元技能ID>] [--basis <説明・根拠>] [--id <物品ID>] [--count <個数>] [--method <工程>] [--aid-used <ID>[=状態文]] [--aid-success <ID>[=状態文]] [--fumble <本人の状態> [--minutes <分数>] [--release <解除条件>]] [--quote | --expected-sp <SP>]
+gestaloka play --file <JSONファイル> [--law-id <法則ID>] [--quote] [--stealth] [--depart-alone-on-timeout] | --template [craft|craft-leaves|craft-fumble|learn|increase-count|attach|consume|state|treat|replace|end|oppose] [--law-id <法則ID>] [--when <条件の文> --when-condition <条件式JSON> | --stages <段取りのJSONファイル>] [--target <人物ID>] [--state-id <状態の関係ID>] [--description <残る状態>] [--restrict <制限する操作>] [--performed <成立する行為>] [--failed <失敗時の文>] [--anonymous <匿名の文>] [--text <試み>] [--carry-slots <追加枠数>] [--summons <呼び出す個体名>] [--on-self] [--no-effect] [--restore <欲求ID>=<手番数>] [--buff <状態> --turns <手番数>] [--use-leaves <消費後の残品>] [--purpose payment|medium|source] [--material <材料ID> [--material-count <消費数>] [--leaves <残る品名>]] [--label <品名>] [--skill <技能本文>] [--consume-skill <元技能ID>] [--basis <説明・根拠>] [--id <物品ID>] [--count <個数>] [--method <工程>] [--aid-used <ID>[=状態文]] [--aid-success <ID>[=状態文]] [--fumble <本人の状態> [--minutes <分数>] [--release <解除条件>]] [--quote | --expected-sp <SP>]
 ```
 
 実行例 `gestaloka play --template craft-leaves --material "@12ab34cd" --text "桶の海水を煮詰めて塩を作る" --method "海水を煮詰める" --label "塩" --basis "海水から取った粗塩" --leaves "空の桶" --quote`
@@ -388,7 +388,7 @@ gestaloka memo --text <本文> [--participants <人物ID,人物ID>] [--deferred-
 サーバーが道と場所を照合する。新しく判定すると成否にかかわらず1 SPと通常枠1回を使い、抽選前の差し戻しではどちらも使わない。日次SPの上限と回復時刻は status の dailySp.limit と dailySp.resetsAt で確認できる。成功すると双方の surroundings の routes に相手の名前とIDが出る。応答の placeId を使って移動できる。
 
 ```text
-gestaloka explore --from <場所ID> --label <呼び名> (--text <探索の内容> | --file <本文ファイル>) --route <道の描写> --description <到着地点の描写> [--to <場所ID> --exit <その先への道>] [--part-of] [--series <地域名>] [--link <既知の場所ID>=<近道の描写>] [--quote | --expected-sp <SP>]
+gestaloka explore --from <場所ID> --label <呼び名> (--text <探索の内容> | --file <本文ファイル>) --route <道の描写> --description <到着地点の描写> [--to <場所ID> --exit <その先への道>] [--part-of] [--series <地域名>] [--link <既知の場所ID>=<近道の描写>] [--law-id <法則ID>] [--quote | --expected-sp <SP>]
 ```
 
 実行例 `gestaloka explore --from @12ab34cd --label 森の奥の沢 --text '水音を頼りに沢を探す' --route '小道を下り、岩の間を抜ける' --description '丸い石の間を浅い水が流れる。'`
@@ -435,10 +435,10 @@ gestaloka promotions [--before <ID>]
 
 ## report
 
-本文なしで運営への報告枠を照会。--textで報告を送信。
+引数なしで運営への報告枠を照会。--text で送る報告に --law で法則案を添えられる。提案は報告の送信枠を1件使い、運営の承認後に有効になる。--laws で公開中の法則と lawId を読み、続きは laws.next を --before に指定する。照会には送信枠を使わない。
 
 ```text
-gestaloka report [--text <本文>]
+gestaloka report [--text <本文> [--law <JSON>] | --laws [--before <ID>]]
 ```
 
 実行例 `gestaloka report --text '試遊の感想'`
@@ -485,6 +485,7 @@ gestaloka recover [--request <要求ID>]
 
 ## 共通オプション
 
+- --law-id <法則ID> は report --laws で読んだ法則を play、observe、explore に指定する。play --file の最上位の lawId でも指定できる。改訂を知らされたら現在の内容を読み直し、改めて申請する。
 - --instance <View ID> は人物ごとの認可・接続先・要求記録を分離する。GESTALOKA_INSTANCEでも指定できる。
 - --profile <ファイル> は本人の保存先を明示する。--instanceとは併用できない。
 - --full-ids は完全なUUIDを出力する。短縮IDはそのView内で再利用できる。

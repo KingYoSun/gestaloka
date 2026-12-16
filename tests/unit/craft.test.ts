@@ -2,6 +2,7 @@ import { defaultDice } from "@gestaloka/contracts";
 import { expect, test, vi } from "vitest";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
 import { judgeCraft } from "../../packages/server/src/llm/craft.js";
+import { withExtension } from "../../packages/server/src/llm/checks.js";
 
 const item = { id: "ore", label: "青い鉱石", count: 1 };
 const input = {
@@ -284,6 +285,139 @@ test("取り分けでも、場所の改訂が不一致か未照合なら成立�
     );
   expect(await judge(1)).toMatchObject({ reason: "ITEM_POLICY_REJECTED" });
   expect(await judge(0.5)).toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
+});
+
+test("取り分けの現物を重ねて消費せず、曖昧な候補と個数の不一致を区別する", async () => {
+  const other = { ...item, id: "other" };
+  const judge = (candidates: (typeof item)[], consume: (typeof item)[] = []) =>
+    judgeCraft(
+      model({ directSupply: 0.8, pickup0: 0.8 }),
+      "request",
+      defaultDice,
+      {
+        ...input,
+        fromPlace: true,
+        consume,
+        groundSources: [{ label: item.label, count: 2, candidates }],
+      },
+    );
+  expect(await judge([item])).toMatchObject({
+    apply: true,
+    requiredMaterials: [{ id: item.id, count: 2 }],
+  });
+  expect(await judge([item, other])).toMatchObject({
+    reason: "MATERIAL_ID_REQUIRED",
+  });
+  expect(await judge([item, other], [item])).toMatchObject({
+    reason: "ITEM_POLICY_REJECTED",
+  });
+  expect(await judge([item, other], [item, other])).toMatchObject({
+    apply: true,
+    requiredMaterials: [{ id: item.id }, { id: other.id }],
+  });
+});
+
+test("取り分けでも、本文で選ばれた支払いか危険があれば出目を使う", async () => {
+  const judge = (consume0: number, risk: number) =>
+    judgeCraft(
+      model({ directSupply: 1, consume0, risk }),
+      "request",
+      defaultDice,
+      {
+        ...input,
+        fromPlace: true,
+        consume: [],
+        candidates: [{ ...item, purpose: "payment" }],
+        fumble: { text: "指を擦りむく" },
+      },
+    );
+  expect(await judge(0.2, 0.2)).toMatchObject({
+    apply: true,
+    requiredMaterials: [],
+  });
+  expect(await judge(0.8, 0.2)).not.toHaveProperty("apply");
+  expect(await judge(0.2, 0.8)).not.toHaveProperty("apply");
+  expect(await judge(0.5, 0.2)).toMatchObject({
+    reason: "JUDGMENT_UNAVAILABLE",
+  });
+});
+
+const blend = {
+  name: "練り上げ",
+  scope: "generate" as const,
+  condition: "鉱石を砕く",
+  outcome: "顔料を得る",
+  maxOutput: 1,
+  adjustment: 3,
+};
+test("製作には本人の有効な拡張補正だけを付け、却下条件を変えない", async () => {
+  const judge = (actor: string, adjustment: number, forbidden = 0) =>
+    judgeCraft(
+      model({ forbidden, lawCondition: 1, lawOutcome: 1 }),
+      "request",
+      withExtension(defaultDice, { ...blend, adjustment }, actor),
+      input,
+    );
+  expect(await judge("actor", 3)).toMatchObject({
+    successThrough: 13,
+    thresholdBasis: expect.stringContaining("練り上げ+3"),
+  });
+  expect(await judge("actor", 0)).toMatchObject({
+    successThrough: 10,
+    thresholdBasis: expect.not.stringContaining("練り上げ"),
+  });
+  expect(await judge("other", 3)).toMatchObject({
+    successThrough: 10,
+    thresholdBasis: expect.not.stringContaining("練り上げ"),
+  });
+  expect(await judge("actor", 3, 1)).toMatchObject({
+    reason: "ITEM_POLICY_REJECTED",
+  });
+});
+
+test("製作の拡張は同じ照会で条件・成果と必須の技能・材料を照合し、不明なら抽選前に止める", async () => {
+  const pool = withExtension(
+    defaultDice,
+    { ...blend, requireSkill: true, requireMaterial: true },
+    input.actor,
+  );
+  const matches = {
+    lawCondition: 1,
+    lawOutcome: 1,
+    lawSkill: 1,
+    lawMaterial: 1,
+  };
+  const client = model(matches);
+  expect(await judgeCraft(client, "x", pool, input)).toMatchObject({
+    successThrough: 13,
+  });
+  expect(client.decide).toHaveBeenCalledTimes(1);
+  expect(client.decide.mock.calls[0]![2]).toHaveProperty(
+    "law.condition",
+    blend.condition,
+  );
+  expect(Object.keys(client.decide.mock.calls[0]![3])).toEqual(
+    expect.arrayContaining(Object.keys(matches)),
+  );
+  for (const key of Object.keys(matches)) {
+    const judge = (n: number) =>
+      judgeCraft(model({ ...matches, [key]: n }), "x", pool, input);
+    await expect(judge(0.2)).rejects.toMatchObject({
+      code: "LAW_CONDITION_UNMET",
+    });
+    await expect(judge(0.5)).rejects.toMatchObject({
+      code: "JUDGMENT_UNAVAILABLE",
+    });
+  }
+  for (const belongings of [
+    { skills: [], items: [item] },
+    { skills: [{ id: "stone" }], items: [] },
+  ]) {
+    const facts = [{ node: { id: input.actor }, belongings }];
+    await expect(
+      judgeCraft(model(matches), "x", pool, { ...input, facts }),
+    ).rejects.toMatchObject({ code: "LAW_CONDITION_UNMET" });
+  }
 });
 
 test("系列品は増加後の総数を渡し、払い出し元を確認する", async () => {

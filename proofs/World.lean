@@ -134,11 +134,3 @@ theorem sound (x : Scenario) (z : List Nat) (ok : run x = some z) :
   split at ok
   next h => exact go _ _ ((loaded_iff _ _).mp h) ok
   next => contradiction
-
-#print axioms sound
-
-def main : IO Unit := do
-  let input ← (← IO.getStdin).readToEnd
-  let cases ← IO.ofExcept <| Lean.Json.parse input >>= Lean.fromJson? (α := Array Lean.Json)
-  IO.println <| Lean.Json.compress <| Lean.toJson <| cases.map fun j =>
-    (Lean.fromJson? (α := Scenario) j).toOption.bind run

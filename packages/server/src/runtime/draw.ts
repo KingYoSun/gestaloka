@@ -1,3 +1,4 @@
+import { lean } from "./lean.js";
 import { randomBytes } from "node:crypto";
 import {
   drawTableLimit,
@@ -48,14 +49,18 @@ export const drawSkillCapacity = (
     ? context.skillCapacityError(actor)
     : undefined;
 
-export function drawEntry(table: DrawTable) {
+export async function drawEntry(table: DrawTable) {
   const total = totalWeight(table.entries);
   const limit = ((1n << 64n) / total) * total;
   let value: bigint;
   do value = randomBytes(8).readBigUInt64BE();
   while (value >= limit);
-  let offset = value % total;
-  return table.entries.find(({ weight }) => (offset -= BigInt(weight)) < 0n)!;
+  const selected = await lean<number>({
+    kind: "pick",
+    weights: table.entries.map((entry) => entry.weight),
+    offset: String(value % total),
+  });
+  return table.entries[selected]!;
 }
 
 function tableView(table: Pick<Draft, "entries" | "price" | "lowStock">) {

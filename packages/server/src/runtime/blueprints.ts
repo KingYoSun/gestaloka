@@ -1756,7 +1756,7 @@ export class Blueprints {
       const table = labelSourceId
         ? (await drawSource(context, labelSourceId))?.drawTable
         : undefined;
-      const drawn = table ? drawEntry(table).result : undefined;
+      const drawn = table ? (await drawEntry(table)).result : undefined;
       const text = label ?? (drawn?.kind === "item" ? drawn.label : undefined);
       if (!text) return reject("完成品の名前を引く固定表を確認してください");
       const shared = drawSourceId

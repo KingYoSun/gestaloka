@@ -10194,6 +10194,137 @@ test("報告は当日の通常手番で枠を得て、文字数・再送・並�
   expect(f.calls).not.toHaveBeenCalled();
 });
 
+test("法則案は報告枠を使い、承認後は現在の内容だけを公開する。改訂前の情報では変更や無効化ができない", async () => {
+  const f = await fixture(1),
+    other = await fixture(1);
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const cli = await playerCli(app);
+  const profile = join(cli.directory, "laws.json");
+  const run = (...args: string[]) =>
+    cli.run(profile, "report", "--full-ids", ...args);
+  const admin = (input: z.infer<typeof Operation>, id = randomUUID()) =>
+    auth.operations.execute(f.admin.id, id, input, { players: access.players });
+  const put = {
+    operation: "creationPolicy.put",
+    worldId: f.world,
+    reason: "紙作りの法則を検証",
+  } as const;
+  const read = { operation: "creationPolicy.read", worldId: f.world } as const;
+  const law = {
+    name: "繊維の重ね合わせ",
+    scope: "generate" as const,
+    condition: "繊維を交差させる",
+    outcome: "強い紙を作る",
+    adjustment: 1,
+    maxOutput: 1,
+  };
+  const laws = {
+    scopes: [law.scope],
+    maxAdjustment: 1,
+    maxOutput: 1,
+    baseAdjustment: 0,
+  };
+  try {
+    const connected = await cli.run(
+      profile,
+      "connect",
+      "--server",
+      cli.base,
+      "--world",
+      f.world,
+    );
+    const user = f.people[0]!;
+    expect(
+      (
+        await cli.approve(
+          user.cookie,
+          connected.userCode,
+          `actor:${f.actors[0]}`,
+        )
+      ).statusCode,
+    ).toBe(302);
+    const text = "報告にだけ残す相談";
+    const sent = await run("--text", text, "--law", JSON.stringify(law));
+    const reportId = sent.requestId;
+    expect(sent.result).toMatchObject({ id: reportId, sent: 1, available: 0 });
+    expect(
+      await cli.run(profile, "recover", "--full-ids", "--request", reportId),
+    ).toEqual(sent);
+    await expect(
+      access.report(
+        user.id,
+        f.world,
+        { requestId: reportId, text, law: { ...law, adjustment: 0 } },
+        f.actors[0],
+      ),
+    ).rejects.toMatchObject({ code: "REQUEST_CONFLICT" });
+    expect(
+      (await admin({ operation: "reports.list", worldId: f.world })).items,
+    ).toContainEqual(expect.objectContaining({ id: reportId, text, law }));
+    const visible = async () => (await run("--laws")).laws;
+    expect(await visible()).toEqual({ items: [], next: null });
+    const extension = { reportId, scope: law.scope };
+    await expect(
+      admin({ ...put, worldId: other.world, laws, extension }),
+    ).rejects.toMatchObject({ code: "LAW_PROPOSAL_NOT_FOUND" });
+    await expect(
+      admin({ ...put, laws, extension: { ...extension, scope: "learn" } }),
+    ).rejects.toMatchObject({ code: "LAW_SCOPE_MISMATCH" });
+    await expect(
+      admin({ ...put, laws, extension: { law: { ...law, adjustment: 2 } } }),
+    ).rejects.toMatchObject({ code: "LAW_DELEGATION_DENIED" });
+    expect(await visible()).toEqual({ items: [], next: null });
+    const first = randomUUID(),
+      second = randomUUID(),
+      disabled = randomUUID();
+    await admin({ ...put, laws, extension }, first);
+    const current = { lawId: first, revision: first };
+    const page = { items: [{ ...current, law }], next: null };
+    expect(await visible()).toEqual(page);
+    expect((await admin(read)).extensions).toEqual(page);
+    expect((await run("--laws", "--before", first)).laws).toEqual({
+      items: [],
+      next: null,
+    });
+    const replacement = { ...law, adjustment: 0 };
+    await expect(
+      admin({ ...put, extension: { law: replacement } }),
+    ).rejects.toMatchObject({ code: "LAW_NAME_IN_USE" });
+    await admin(
+      { ...put, extension: { law: replacement, ...current } },
+      second,
+    );
+    expect(await visible()).toEqual({
+      items: [{ lawId: first, revision: second, law: replacement }],
+      next: null,
+    });
+    await expect(
+      admin({ ...put, extension: { ...current, law } }),
+    ).rejects.toMatchObject({ code: "LAW_CHANGED" });
+    await expect(
+      admin({ ...put, extension: { ...current, disable: true } }),
+    ).rejects.toMatchObject({ code: "LAW_CHANGED" });
+    await admin(
+      { ...put, extension: { lawId: first, revision: second, disable: true } },
+      disabled,
+    );
+    await admin({ ...put, laws, extension }, first);
+    expect(await visible()).toEqual({ items: [], next: null });
+    expect((await admin(read)).extensions).toEqual({ items: [], next: null });
+    expect(
+      (await admin({ operation: "reports.list", worldId: f.world })).items,
+    ).toContainEqual(expect.objectContaining({ id: reportId, text, law }));
+  } finally {
+    await cli.close();
+    await app.close();
+  }
+}, 60000);
+
 test("報告の日次枠は日本時間で切り替わり、管理者が3つの上限を即時に変えられる", async () => {
   const f = await fixture(),
     admin = await auth.person(),
@@ -13622,6 +13753,159 @@ test("発展で消費した元技能を根拠に既存の能力を0 SPで明文�
     originSkills: [{ id: origin.id, text: origin.text }],
   });
   expect(f.calls).not.toHaveBeenCalled();
+});
+
+test("公開法則の委任、成果、改訂を抽選前に検査し、無効化しても確定した申請は再計算しない", async () => {
+  const f = await fixture(1),
+    actor = f.actors[0]!;
+  const law = {
+    name: "繊維の重ね合わせ",
+    scope: "generate" as const,
+    condition: "繊維を交差させる",
+    outcome: "紙を作る",
+    adjustment: 2,
+    maxOutput: 1,
+  };
+  const laws = {
+    scopes: [law.scope],
+    maxAdjustment: 2,
+    maxOutput: 1,
+    baseAdjustment: -1,
+  };
+  const put = (
+    id: string,
+    extension: NonNullable<
+      Extract<
+        z.infer<typeof Operation>,
+        { operation: "creationPolicy.put" }
+      >["extension"]
+    >,
+  ) =>
+    auth.operations.execute(
+      f.admin.id,
+      id,
+      {
+        operation: "creationPolicy.put",
+        worldId: f.world,
+        laws,
+        extension,
+        reason: "拡張の改訂と再送を照合",
+      },
+      { players: access.players },
+    );
+  const lawId = randomUUID(),
+    revision = randomUUID();
+  await put(lawId, { law });
+  const cmd = (count = 1) => ({
+    command: "apply",
+    requestId: randomUUID(),
+    lawId,
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "generate",
+      plans: [
+        {
+          text: "繊維を交差させて厚紙を作る",
+          operation: {
+            type: "create",
+            label: "厚紙",
+            count,
+            holder: actor,
+            basis: "繊維を重ねた",
+          },
+        },
+      ],
+    },
+  });
+  const dice = vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(11);
+  const yes = { ...craftScores, lawCondition: 1, lawOutcome: 1 };
+  const judge = mockCraft(yes);
+  await expect(f.send(0, cmd(2))).rejects.toMatchObject({
+    code: "LAW_NOT_APPLICABLE",
+  });
+  const growth = cmd();
+  await expect(
+    f.send(0, {
+      ...growth,
+      action: {
+        ...growth.action,
+        growth: true,
+        stages: [
+          { outcome: { kind: "state", text: "紙を乾燥中" }, waitMinutes: 1 },
+          { outcome: { kind: "item", text: "厚紙", count: 2 }, waitMinutes: 1 },
+        ],
+      },
+    }),
+  ).rejects.toMatchObject({ code: "LAW_NOT_APPLICABLE" });
+  await expect(
+    f.send(0, {
+      ...cmd(),
+      action: {
+        type: "observe",
+        targetId: f.place,
+        text: "広場を見渡す",
+        finding: "広場の端が見えた",
+      },
+    }),
+  ).rejects.toMatchObject({ code: "LAW_NOT_APPLICABLE" });
+  expect(judge).not.toHaveBeenCalled();
+  judge.mockResolvedValueOnce({ ...yes, lawOutcome: 0.5 });
+  await expect(f.send(0, cmd())).rejects.toMatchObject({
+    code: "JUDGMENT_UNAVAILABLE",
+  });
+  judge.mockImplementationOnce(async () => {
+    await put(revision, {
+      law: { ...law, condition: "繊維を縦横に交差させる" },
+      lawId,
+      revision: lawId,
+    });
+    return yes;
+  });
+  await expect(f.send(0, cmd())).rejects.toMatchObject({ code: "LAW_CHANGED" });
+  await expect(
+    f.send(0, { ...cmd(), lawRevision: lawId }),
+  ).rejects.toMatchObject({ code: "LAW_CHANGED" });
+  expect(dice).not.toHaveBeenCalled();
+  const chosen = { ...cmd(), lawRevision: revision };
+  // 出目の確定直後、計画を書き終える前に停止。無効化しても選んだ結果で再開する。
+  const db = isolated.databases.postgres,
+    execute = db.query.bind(db);
+  const fault = vi.spyOn(db, "query").mockImplementation((async (
+    sql: string,
+    args?: unknown[],
+  ) => {
+    if (
+      typeof sql === "string" &&
+      sql.startsWith("INSERT INTO bot_plan(id,plan)") &&
+      args?.[0] === chosen.requestId
+    )
+      throw new Error("法則の判定後に中断");
+    return execute(sql, args);
+  }) as typeof db.query);
+  await expect(f.send(0, chosen)).rejects.toThrow("法則の判定後に中断");
+  fault.mockRestore();
+  const before = judge.mock.calls.length;
+  await put(randomUUID(), { lawId, revision, disable: true });
+  const result = await f.send(0, chosen);
+  expect(judge).toHaveBeenCalledTimes(before);
+  expect(result).toMatchObject({
+    spentSp: 1,
+    dailySp: { remaining: 99 },
+    outcome: { success: true, roll: 11, setting: { successThrough: 11 } },
+  });
+  expect(judge.mock.calls.at(-1)![2]).toMatchObject({
+    law: { condition: "繊維を縦横に交差させる" },
+  });
+  await expect(f.send(0, chosen)).resolves.toEqual(result);
+  await expect(f.send(0, cmd())).rejects.toMatchObject({ code: "LAW_CHANGED" });
+  expect(dice).toHaveBeenCalledTimes(1);
+  // 法則を選ばない申請では世界の基準だけを使い、過去の成功や無効になった補正を持ち越さない。
+  await expect(
+    f.send(0, { ...cmd(), lawId: undefined }),
+  ).resolves.toMatchObject({
+    outcome: { success: false, setting: { successThrough: 9 } },
+  });
 });
 
 test("独立した生成案は抽選した案ごとに1 SPを使う", async () => {
@@ -25735,10 +26019,10 @@ describe("中断した技能発展のSP精算", () => {
       expect(finished).toMatchObject({
         commitId: t.request.requestId,
         spentSp: 1,
-        // 計画の保存より前に中断した申請は決め直すので、出目は引き継がない。
+        // v10は、出目の保存と差分計画の保存の間に止まっても抽選を引き継ぐ。
         outcome: {
           success: true,
-          ...(planned ? { roll: pending.creation_rolls[0].roll } : {}),
+          roll: pending.creation_rolls[0].roll,
         },
       });
       expect(await t.f.send(0, t.request)).toEqual(finished);
@@ -25750,8 +26034,7 @@ describe("中断した技能発展のSP精算", () => {
       expect((await t.skills()).map((s) => s.text)).toEqual([
         "庭で六歩を数えられる",
       ]);
-      // 計画があればJevを呼び直さない。計画の保存より前の中断は決め直す。
-      expect(t.decide).toHaveBeenCalledTimes(planned ? 1 : 2);
+      expect(t.decide).toHaveBeenCalledTimes(1);
     },
   );
 
@@ -26537,8 +26820,8 @@ test.each(["候補の保存直後", "計画の保存直前", "確定後に手番
     const requestId = randomUUID();
     const select = vi
       .spyOn(drawRuntime, "drawEntry")
-      .mockImplementationOnce((t) => t.entries[0]!)
-      .mockImplementation((t) => t.entries[1]!);
+      .mockImplementationOnce(async (t) => t.entries[0]!)
+      .mockImplementation(async (t) => t.entries[1]!);
     const draw = () => f.send("draw", { versionId, requestId }, 1);
     const db = isolated.databases.postgres,
       query = db.query.bind(db);
@@ -33319,7 +33602,7 @@ test("他の人物を育てる予約は本人の受領で作られ、育てら�
   const receive = (applicationId: string, accept: boolean) =>
     f.send(1, { command: "receive", applicationId, accept });
   // 本人が断ると、予約は作られない。
-  mockCraft({ advance0: 1 });
+  mockCraft({ advance0: 1, lawCondition: 1, lawOutcome: 1 });
   const refused = teach("受けの型を手ほどきする");
   expect(await f.send(0, refused)).toMatchObject({ state: "receiving" });
   const view = (await f.status(1)).receiving?.preview?.join("\n");
@@ -33330,8 +33613,48 @@ test("他の人物を育てる予約は本人の受領で作られ、育てら�
   expect(await pendings(0)).toBeUndefined();
   // 承認すると予約になり、育てる側にも育てられる側にも見える。技能はまだ付かない。
   await giveTurn(f, 0);
-  const offered = teach("受けの型を、打ち込みながら教える");
-  expect(await f.send(0, offered)).toMatchObject({ state: "receiving" });
+  const lawId = randomUUID();
+  const policy = {
+    operation: "creationPolicy.put",
+    worldId: f.world,
+    reason: "承認待ちと予約を保つ",
+  } as const;
+  await auth.operations.execute(
+    f.admin.id,
+    lawId,
+    {
+      ...policy,
+      laws: {
+        scopes: ["learn"],
+        maxAdjustment: 1,
+        maxOutput: 1,
+        baseAdjustment: 0,
+      },
+      extension: {
+        law: {
+          name: "対面の稽古",
+          scope: "learn",
+          condition: "相手の前で型を教える",
+          outcome: "稽古を経て技能を習得する",
+          maxOutput: 1,
+          adjustment: 1,
+        },
+      },
+    },
+    { players: access.players },
+  );
+  const offered = { ...teach("受けの型を、打ち込みながら教える"), lawId };
+  expect(await f.send(0, offered)).toMatchObject({
+    state: "receiving",
+    dice: [expect.stringContaining("成功は 11 以下")],
+  });
+  // 抽選が済んでから拡張を無効化しても、受領と後の稽古には保存した条件を使う。
+  await auth.operations.execute(
+    f.admin.id,
+    randomUUID(),
+    { ...policy, extension: { disable: true, lawId, revision: lawId } },
+    { players: access.players },
+  );
   await receive(offered.requestId, true);
   expect(await f.send(0, offered)).toMatchObject({
     state: "accepted",
@@ -51463,8 +51786,8 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
       });
       expect(await balance()).toBe(before);
     } else {
-      // 保存前だけは途中の出目を捨てる。保存後は計画と確定記録を引き継ぐ。
-      const roll = early ? 13 : 12;
+      // 出目を保存した時点から、判定をやり直さない。
+      const roll = 12;
       const result = await resume();
       expect(result).toMatchObject({
         commitId: requestId,
@@ -51488,8 +51811,8 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
         藍のインク: 1,
       });
     }
-    expect(t.dice).toHaveBeenCalledTimes(early ? 2 : 1);
-    expect(t.decide).toHaveBeenCalledTimes(early ? 2 : 1);
+    expect(t.dice).toHaveBeenCalledTimes(1);
+    expect(t.decide).toHaveBeenCalledTimes(1);
     expect(new Set(t.decide.mock.calls.map(([call]) => call)).size).toBe(1);
     expect(t.generate).not.toHaveBeenCalled();
   });

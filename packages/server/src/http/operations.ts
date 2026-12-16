@@ -24,6 +24,11 @@ import { Billing, setupBilling } from "./billing.js";
 import { Stories } from "./stories.js";
 import { hasLegalConsent, requireLegalConsent } from "./legal.js";
 import { PlayerTools } from "../runtime/player-tools.js";
+import {
+  getWorldLaws,
+  publishLaw,
+  publishedLaws,
+} from "../runtime/extension-laws.js";
 import type { WorldPlayers } from "../runtime/players.js";
 import { ModelLimits } from "../llm/limits.js";
 import { WorldBudget } from "../llm/world-budget.js";
@@ -1107,9 +1112,15 @@ export class Operations {
       case "creationPolicy.read":
       case "creationPolicy.put": {
         await this.#access(context).botPlay.construction.get(input.worldId);
-        if (input.operation === "creationPolicy.put")
+        if (input.operation === "creationPolicy.put") {
           await db.query(
-            "INSERT INTO creation_policy(world_id,criteria,version,admin,shown,fumble_criteria,skill_criteria,explore_criteria,dice) VALUES($1,coalesce($2,''),$3,$4,coalesce($5,false),coalesce($6,''),coalesce($7,''),coalesce($8,''),$9) ON CONFLICT(world_id) DO UPDATE SET criteria=coalesce($2,creation_policy.criteria),version=EXCLUDED.version,admin=EXCLUDED.admin,shown=coalesce($5,creation_policy.shown),fumble_criteria=coalesce($6,creation_policy.fumble_criteria),skill_criteria=coalesce($7,creation_policy.skill_criteria),explore_criteria=coalesce($8,creation_policy.explore_criteria),dice=coalesce($9,creation_policy.dice)",
+            `INSERT INTO creation_policy(world_id,criteria,version,admin,shown,fumble_criteria,skill_criteria,explore_criteria,dice,laws)
+              VALUES($1,coalesce($2,''),$3,$4,coalesce($5,false),coalesce($6,''),coalesce($7,''),coalesce($8,''),$9,$10)
+              ON CONFLICT(world_id) DO UPDATE SET criteria=coalesce($2,creation_policy.criteria),
+                version=EXCLUDED.version,admin=EXCLUDED.admin,shown=coalesce($5,creation_policy.shown),
+                fumble_criteria=coalesce($6,creation_policy.fumble_criteria),skill_criteria=coalesce($7,creation_policy.skill_criteria),
+                explore_criteria=coalesce($8,creation_policy.explore_criteria),dice=coalesce($9,creation_policy.dice),
+                laws=coalesce($10,creation_policy.laws)`,
             [
               input.worldId,
               input.criteria ?? null,
@@ -1120,8 +1131,10 @@ export class Operations {
               input.skillCriteria ?? null,
               input.exploreCriteria ?? null,
               input.dice ?? null,
+              input.laws ?? null,
             ],
           );
+        }
         return {
           ...((
             await db.query(
@@ -1141,6 +1154,23 @@ export class Operations {
           defaultFumbleCriteria,
           defaultSkillCriteria,
           defaultExploreCriteria,
+          laws: await getWorldLaws(db, input.worldId),
+          ...(input.operation === "creationPolicy.read"
+            ? {
+                extensions: await publishedLaws(
+                  db,
+                  input.worldId,
+                  input.before,
+                ),
+              }
+            : input.extension && {
+                extension: await publishLaw(
+                  db,
+                  input.worldId,
+                  requestId,
+                  input.extension,
+                ),
+              }),
         };
       }
       case "npcs.promotions":
