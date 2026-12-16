@@ -969,6 +969,7 @@ export type Session = {
       menu?: Omit<Menu, "id">;
       text: string;
       preview?: string[];
+      senderConsumption?: string;
       // 所在の変更だけの申請では、却下した同行者を除いて確定する。
       locates?: Locate[];
       mixedMoves?: Locate[];
@@ -8670,9 +8671,11 @@ export class BotPlay {
           rejectedBy,
           message: `${rejectedBy.name}が却下したため、${memo ? "メモ" : "申請"}は成立しませんでした`,
         }
-      : result;
+      : state === "accepted" && r.senderConsumption
+        ? { ...result, message: `${result.message}\n${r.senderConsumption}` }
+        : result;
     session.data.lastReceipt = { sender: r.sender, result: forSender };
-    if (rejectedBy) {
+    if (forSender !== result) {
       await this.#record(db, session, { receiptResult: forSender }, [r.sender]);
       await this.#record(db, session, { receiptResult: result }, r.recipients);
     } else {
@@ -13654,7 +13657,12 @@ ${input.text}`
       action: {
         command: row.command,
         message: receipt
-          ? "保存済みの確定結果を回収しました"
+          ? [
+              "保存済みの確定結果を回収しました",
+              consumedMessage(outcome, receipt.changes),
+            ]
+              .filter(Boolean)
+              .join("\n")
           : "申請した手番が終了したため、未確定の申請を取り消しました",
       },
     };
@@ -25255,6 +25263,7 @@ ${input.text}`
           await this.#expire(db, session);
       }
       let result: Record<string, unknown> = {};
+      let consumption = "";
       let teamArrival: TeamArrival | undefined;
       const continuing = !!session;
       let endedTurn:
@@ -26385,12 +26394,16 @@ ${input.text}`
               } else if (plan.recipients.length) {
                 if (plan.seriesExchange) await plan.context.validate();
                 const dice = playDiceMessages(plan.outcome);
+                // この差分が受領で確定したときにだけ、申請者へ残数を知らせる。
+                const senderConsumption =
+                  !plan.demand && consumedMessage(plan.outcome, plan.changes);
                 await this.#openReceipt(
                   db,
                   session,
                   {
                     id: input.requestId,
                     sender: plan.demand?.sellerId ?? actor,
+                    ...(senderConsumption && { senderConsumption }),
                     recipients: plan.recipients,
                     parallel: {
                       departAloneOnTimeout:
@@ -26528,6 +26541,7 @@ ${input.text}`
                     : [],
                 );
                 confirmedChanges = receipt.changes;
+                consumption = consumedMessage(plan.outcome, receipt.changes);
                 if (saved.creation_pending) {
                   await this.#saveCreationHistory(
                     db,
@@ -27058,7 +27072,7 @@ ${input.text}`
               owner,
               refusalMessages.length > 0,
             ),
-          consumedMessage(outcome),
+          consumption,
           ...refusalMessages,
           ...skillResults,
           result.observation &&

@@ -1,9 +1,12 @@
 import { z } from "zod";
+import type { Change } from "@gestaloka/contracts";
 
 // 現物を減らす操作には、呼称と減る個数が付く。
 const ConsumingOps = z
   .array(
     z.object({
+      op: z.string().optional(),
+      id: z.string().optional(),
       label: z.string().optional(),
       used: z.number().optional(),
       leaves: z.string().optional(),
@@ -67,11 +70,15 @@ const AppliedOutcome = z.object({
   ops: ConsumingOps,
 });
 
-// 成功した判定で減った品。誰かへの支払いと読めないよう、使い切ったことだけを示す。
-// 出目なしで成立した案も、同じ文で伝える（#1097）。使っても残った品は、その呼称を伝える（ADR-177）。
-export function consumedMessage(outcome: unknown) {
-  const { proposals } = (outcome ?? {}) as { proposals?: unknown };
-  return [
+// 出目の有無を問わず、成功した案の消費を現物ごとに合算する。
+// 再送でも同じ残数を伝えるため、確定時の差分を読む。
+export function consumedMessage(outcome: unknown, changes: Change) {
+  const { proposals, success } = (outcome ?? {}) as {
+    proposals?: unknown;
+    success?: boolean;
+  };
+  if (success === false) return "";
+  const ops = [
     ...playedDice(outcome)
       .filter(
         ({ roll, setting, success }) =>
@@ -81,14 +88,27 @@ export function consumedMessage(outcome: unknown) {
     ...(Array.isArray(proposals) ? proposals : [outcome]).flatMap(
       (p) => AppliedOutcome.safeParse(p).data?.ops ?? [],
     ),
-  ]
-    .flatMap(({ label, used, leaves }) =>
-      label === undefined
-        ? []
-        : [
-            `「${label}${used ? `×${used}` : ""}」を使い${leaves ? `、「${leaves}」が残りました。` : "切りました。"}`,
-          ],
-    )
+  ];
+  const materials = new Map<string, (typeof ops)[number]>();
+  for (const op of ops) {
+    if (!op.id || !op.label || (op.op !== "end" && op.op !== "revise"))
+      continue;
+    const prior = materials.get(op.id);
+    if (prior?.used && op.used) {
+      prior.used += op.used;
+      prior.leaves ??= op.leaves;
+    } else materials.set(op.id, op);
+  }
+  return [...materials.values()]
+    .map(({ id, label, used, leaves }) => {
+      if (used === undefined)
+        return `「${label}」を使い${leaves ? `、「${leaves}」が残りました。` : "切りました。"}`;
+      const rest = changes.revisions.find(
+        (n) => n.id === id && n.text !== leaves,
+      );
+      const remaining = rest?.kind === "existence" ? (rest.count ?? 0) : 0;
+      return `「${label}」を${used}個使いました。残りは${remaining}個です。${leaves ? `「${leaves}」が残りました。` : ""}`;
+    })
     .join("");
 }
 
