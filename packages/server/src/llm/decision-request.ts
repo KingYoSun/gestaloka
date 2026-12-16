@@ -28,6 +28,8 @@ export function craftReferences(state: unknown) {
     } else if (Array.isArray(value)) {
       return value.map((item) => visit(item, field));
     } else if (value && typeof value === "object") {
+      // recentAttempts など、人物IDをキーとする記録は対応を保つ。
+      if (Object.keys(value).some((key) => reference.test(key))) keep = true;
       return Object.fromEntries(
         Object.entries(value).map(([k, v]) => [k, visit(v, k)]),
       );

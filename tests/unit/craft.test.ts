@@ -74,6 +74,15 @@ test("製作の照会だけ参照を短くし、本文の参照と再送の識�
   const second = await craft(randomUUID());
   expect(second.sent).toEqual(first.sent);
   expect(second.requestId).not.toBe(first.requestId);
+  const history = {
+    rules: {
+      recentAttempts: { [id]: [{ action: "石を砕いた", success: true }] },
+    },
+    context: [{ node: { id } }],
+  };
+  expect(
+    decisionRequest("fixture", history, client.decide.mock.calls[0]![3]).state,
+  ).toEqual(history);
   for (const ref of [id, shortId(id), "@1"]) {
     const { sent } = await craft(id, "材料は" + ref);
     expect(sent).toMatchObject({ attempt: "材料は" + ref, consume: [{ id }] });
