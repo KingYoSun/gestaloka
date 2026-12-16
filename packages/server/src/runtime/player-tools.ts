@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { canonical } from "../llm/prompt.js";
 import type pg from "pg";
 import type { z } from "zod";
 import type {
@@ -48,7 +47,6 @@ export type PromotionProfile = {
   items: { label: string; basis: string }[];
   skills: { text: string; basis: string }[];
   through: string;
-  snapshot: string;
 };
 type Db = Pick<pg.Pool, "query">;
 const reject = (code: string, message: string): never => {
@@ -582,11 +580,6 @@ export class PlayerTools {
         return reject(
           "PROFILE_REQUIRED",
           "人物設定をまとめてから承認してください",
-        );
-      if (profile.snapshot !== canonical(session?.data ?? null))
-        reject(
-          "WORLD_CHANGED",
-          "人物設定の作成中に同席状況が変わりました。もう一度承認してください",
         );
       const currentSession =
         playingSession && playingSession.id === session?.id
