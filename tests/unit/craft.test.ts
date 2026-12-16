@@ -426,6 +426,31 @@ test("製作の拡張は同じ照会で条件・成果と必須の技能・材�
   }
 });
 
+test("公開法則による許可で、申請外の行為や他者の同意を補わない", async () => {
+  const pool = withExtension(defaultDice, blend, input.actor);
+  const check = (overclaim: number, lawOutcome: number) =>
+    judgeCraft(
+      model({ lawCondition: 1, lawOutcome, overclaim }),
+      "proposal",
+      pool,
+      input,
+    );
+  await expect(check(0.2, 0.8)).resolves.toMatchObject({ successThrough: 13 });
+  await expect(check(0.8, 1)).resolves.toMatchObject({
+    reason: "ITEM_POLICY_REJECTED",
+  });
+  await expect(check(0.21, 1)).resolves.toMatchObject({
+    reason: "JUDGMENT_UNAVAILABLE",
+    message: expect.stringContaining("成果の範囲"),
+  });
+  await expect(check(0, 0.2)).rejects.toMatchObject({
+    code: "LAW_CONDITION_UNMET",
+  });
+  await expect(check(0, 0.79)).rejects.toMatchObject({
+    code: "JUDGMENT_UNAVAILABLE",
+  });
+});
+
 test("系列品は増加後の総数を渡し、払い出し元を確認する", async () => {
   const increase = {
     id: "token",
