@@ -40724,6 +40724,34 @@ const answeringTasks = async (world: string, actor: string) =>
     )
   ).rows;
 
+test("担当NPCの判断には、手番の始まった時刻を日本時間の差つきで渡し、時間をおいた再送でも同じ入力にする", async () => {
+  const f = await serverNpcScene();
+  const { turnStartedAt } = (await access.botPlay.current(f.world, f.npc))!
+    .data;
+  const sent: { id: string; content: string }[] = [];
+  f.calls.mockImplementation(async (id, _role, messages) => {
+    sent.push({ id, content: String(messages[1]!.content) });
+    if (sent.length === 1) throw new Error("応答の確定前に停止");
+    return answer(id, {
+      operation: "world_command",
+      args: { action: { command: "end-turn" }, endOnSuccess: true },
+    });
+  });
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  await access.botPlay.tickNpcs(f.world);
+  const later = new Date(Date.now() + 90_000);
+  vi.spyOn(access.botPlay, "now").mockImplementation(() => later);
+  await access.botPlay.tickNpcs(f.world);
+  logged.mockRestore();
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toEqual(sent[0]);
+  const { now } = JSON.parse(sent[0]!.content);
+  expect(now).toMatch(/\+09:00$/);
+  expect(Date.parse(now)).toBe(
+    Math.floor(Date.parse(turnStartedAt!) / 1000) * 1000,
+  );
+});
+
 test("1421 一人で用件のない担当NPCにメモが届くと、対応を決める手番が開き、続けて届いたメモも読んで一件の用件で決める", async () => {
   const f = await serverNpcScene();
   const play = access.botPlay;

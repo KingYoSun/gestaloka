@@ -250,7 +250,7 @@ import {
   rollAppearanceNeeds,
   worldNeeds,
 } from "./needs.js";
-import { japanTime, stateLifetimes } from "./state-lifetime.js";
+import { japanIso, japanTime, stateLifetimes } from "./state-lifetime.js";
 import {
   addFounder,
   isHandoffOperation,
@@ -5397,6 +5397,10 @@ export class BotPlay {
                 ...(ownOffers.length && { ownOffers }),
                 memos: promptMemos.length ? promptMemos : undefined,
                 guidelines: claim.guidelines,
+                // 同じ判断の再送で入力が変わらないよう、手番の始まった時刻を現在の時刻として渡す。
+                now:
+                  current.data.turnStartedAt &&
+                  japanIso(current.data.turnStartedAt),
                 tasks: {
                   ...(taskNames.length && { names: taskNames }),
                   ...workContext,
