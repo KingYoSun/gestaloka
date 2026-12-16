@@ -379,10 +379,18 @@ test("現在地が持つ物と、道でつながる隣の場所だけをその�
         finding: "表面に光が反射して見えた。",
       },
     });
-  for (const target of [hearth, shed])
+  for (const target of [hearth, shed]) {
     await expect(observe(0, target)).resolves.toMatchObject({
       observation: { text: expect.stringContaining("見えた。") },
     });
+    expect(decide.mock.calls.at(-1)![2]).toMatchObject({
+      nodes: expect.arrayContaining([
+        expect.objectContaining({
+          node: expect.objectContaining({ id: target }),
+        }),
+      ]),
+    });
+  }
   expect(decide).toHaveBeenCalledTimes(2);
   // 道を2つ先へたどる場所と、別の場所にいる者から見た炉は、その場から調べられない。
   for (const [i, target] of [
@@ -685,6 +693,15 @@ test("観察のJevへ、対象の場所に今いて観察者に見える人物�
 test("同じ会話の相手を観察するとき、双方に届いた発言をJevへ渡し、相手が新しく動けば前回の失敗を使い回さない", async () => {
   const f = await fixture(2);
   const target = f.actors[1]!;
+  const privateItem = "封筒にしまった日記";
+  await f.apply([
+    {
+      type: "create",
+      holder: target,
+      label: privateItem,
+      basis: "自分で書いた",
+    },
+  ]);
   await f.send(0, { command: "contact", targetId: target });
   await giveTurn(f, 1);
   await f.send(1, { command: "say", text: "木剣を振り下ろして止める" });
@@ -713,6 +730,14 @@ test("同じ会話の相手を観察するとき、双方に届いた発言をJe
       text: "木剣を振り下ろして止める",
     }),
   );
+  expect(inputs()[0]).toMatchObject({
+    nodes: expect.arrayContaining([
+      expect.objectContaining({
+        node: expect.objectContaining({ id: target }),
+      }),
+    ]),
+  });
+  expect(JSON.stringify(inputs()[0])).not.toContain(privateItem);
   // 相手がその後に何もしていなければ、同じ観察は前回の失敗を返す。
   await expect(observe()).resolves.toMatchObject({
     outcome: { repeated: true },

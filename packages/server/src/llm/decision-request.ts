@@ -10,15 +10,22 @@ export const withinDecisionLimit = (
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const reference =
   /@(?:\d|[0-9a-f]{8})|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i;
-export function craftReferences(state: unknown) {
+export function decisionState(
+  state: unknown,
+  questions: Record<string, DecisionQuestion>,
+) {
+  if (!questions.materialConflict && !questions.observationConflict)
+    return state;
   const ids = new Map<string, string>();
   let keep = false;
   function visit(value: unknown, field: string): unknown {
     if (typeof value === "string") {
       if (
-        /^(?:id|actor|experiencedBy|about|holder|person|storage|consumeSkillIds|relationId)$/.test(
+        (/^(?:id|actor|experiencedBy|about|holder|person|storage|consumeSkillIds|relationId)$/.test(
           field,
-        ) &&
+        ) ||
+          (questions.observationConflict &&
+            /^(?:actorId|observerId|targetId|seriesId)$/.test(field))) &&
         uuid.test(value)
       ) {
         if (!ids.has(value)) ids.set(value, "@" + (ids.size + 1));
@@ -47,7 +54,7 @@ export function decisionRequest(
 ) {
   return {
     model,
-    state: questions.materialConflict ? craftReferences(state) : state,
+    state: decisionState(state, questions),
     questions: Object.fromEntries(
       Object.entries(questions).map(([key, q]) => [
         key,
