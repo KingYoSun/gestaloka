@@ -22549,7 +22549,7 @@ ${input.text}`
     label: string,
     experience: Awaited<ReturnType<BotPlay["profileExperience"]>>,
   ): Promise<PromotionProfile> {
-    const { evidence, through, snapshot } = experience;
+    const { evidence, through } = experience;
     const brief = {
       label,
       appearance: evidence.appearance,
@@ -22649,7 +22649,6 @@ ${input.text}`
       items: items.filter(established),
       skills: skills.filter(established),
       through,
-      snapshot,
     };
   }
   async prepareManualProfile(world: string, id: string, admin: string) {
