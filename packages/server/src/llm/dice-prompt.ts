@@ -61,12 +61,12 @@ function compactDiceInput(input: ChatMessage, cacheSkills: boolean) {
   const request = JSON.stringify(action, (key, value: unknown) =>
     key === "learningReferences" ? undefined : value,
   );
+  const cited = (id: string) =>
+    [id, "@" + createHash("sha256").update(id).digest("hex").slice(0, 8)].find(
+      (ref) => request.includes(ref),
+    );
   const mentions = ({ id, label }: Pick<Item, "id" | "label">) =>
-    request.includes(id) ||
-    request.includes(
-      "@" + createHash("sha256").update(id).digest("hex").slice(0, 8),
-    ) ||
-    (label !== "" && request.includes(label));
+    cited(id) !== undefined || (label !== "" && request.includes(label));
   const shownBasis = (item: Item) =>
     input[diceJudgmentMaterials] || opposition || mentions(item)
       ? [item.origin?.basis, item.basis].filter(Boolean).join("\n") || null
@@ -146,8 +146,13 @@ function compactDiceInput(input: ChatMessage, cacheSkills: boolean) {
       }),
     ];
   };
-  const packedNodes = nodes.map(({ belongings, ...facts }) => {
-    delete facts.experienceRequest;
+  const packedNodes = nodes.map(({ belongings, ...rest }) => {
+    // 申請が指した要求IDだけを、申請と同じ書き方で残す。GMがどの申請の記録かを照合できる。
+    const facts = {
+      ...rest,
+      experienceRequest:
+        rest.experienceRequest && cited(rest.experienceRequest),
+    };
     return belongings
       ? {
           ...facts,

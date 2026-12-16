@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "vitest";
 import {
   preparePrompt,
@@ -457,6 +458,45 @@ test("探索では観察本文と技能を残し、触れていない技能の�
   expect(wire).toContain("機織り");
   expect(wire).not.toContain("布を織った");
   expect(measureDiceMaterials(input)).toBeLessThan(24 * 1024);
+});
+
+test("経験の要求IDは、申請が指したものだけを申請と同じ書き方で送る", () => {
+  const [full, short, other] = [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222",
+    "33333333-3333-4333-8333-333333333333",
+  ] as const;
+  const hash =
+    "@" + createHash("sha256").update(short).digest("hex").slice(0, 8);
+  const prompt = prepareDicePrompt(
+    [
+      {
+        role: "user",
+        content: JSON.stringify({
+          actor: "a",
+          text: `対抗申請 ${full} と ${hash} の実戦を型にする`,
+          nodes: [
+            ...[full, short, other].map((experienceRequest) => ({
+              node: { id: "event" },
+              experiencedBy: "a",
+              experienceRequest,
+            })),
+            { node: { id: "a" } },
+          ],
+        }),
+      },
+    ],
+    false,
+  )!;
+  const { nodes } = JSON.parse(String(prompt.messages[0]!.content)) as {
+    nodes: { experienceRequest?: string }[];
+  };
+  expect(nodes.map((row) => row.experienceRequest)).toEqual([
+    full,
+    hash,
+    undefined,
+    undefined,
+  ]);
 });
 
 test("本文の先頭に固定部分を示した入力は、その末尾を書込境界にし、本文は変えない", () => {
