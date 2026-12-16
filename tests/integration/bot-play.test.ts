@@ -24173,6 +24173,45 @@ describe("現場材料", () => {
     expect((await read()).items.find((i) => i.id === cloth)?.count).toBe(5);
     expect(f.calls).not.toHaveBeenCalled();
   });
+  test("製作では無関係な手持ちと現場の品を除き、未指定の品の現在の不利を残す", async () => {
+    const f = await fixture(1),
+      holder = f.actors[0]!;
+    const { changes } = await f.apply([
+      { type: "create", holder, label: "半紙", basis: "折りやすい", count: 2 },
+      { type: "create", holder, label: "腕輪", basis: "古い記念品" },
+      { type: "create", holder, label: "絵葉書", basis: "旅先でもらった" },
+      {
+        type: "create",
+        holder: f.place,
+        label: "記念硬貨",
+        basis: "旅行の土産",
+      },
+    ]);
+    const id = (label: string) =>
+      changes.nodes.find((n) => n.text === label)!.id;
+    const note: Change = { nodes: [], edges: [], revisions: [], endEdges: [] };
+    const adverse = "指がかじかみ、細かい作業が難しい。";
+    mark(note, id("腕輪"), adverse);
+    await f.store.commit(
+      await f.store.claim(f.graph, randomUUID()),
+      f.store.context(f.graph),
+      { commitId: randomUUID(), at: 0, changes: note },
+    );
+    const decide = mockCraft();
+    await f.send(0, {
+      command: "update",
+      text: "半紙を一枚折って鶴を作る",
+      operations: [
+        { type: "create", label: "折り鶴", holder, basis: "半紙を折った" },
+      ],
+      materials: [{ id: id("半紙"), count: 1 }],
+      dependencies: [],
+    });
+    const packet = JSON.stringify(decide.mock.calls.at(-1)![2]);
+    expect(packet).toContain(adverse);
+    expect(packet).toContain("腕輪");
+    expect(packet).not.toMatch(/絵葉書|記念硬貨|judgmentNodeId|judgmentEdgeId/);
+  });
   test("生成判定は現在地と明示した保管先の明細を残し、遠隔の明細は呼称と個数を渡す", async () => {
     const f = await fixture(1),
       actor = f.actors[0]!;

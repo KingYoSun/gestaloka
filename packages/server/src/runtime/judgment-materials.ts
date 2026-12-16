@@ -5,6 +5,7 @@ import { skillHeading } from "../world/model.js";
 type RecordValue = Record<string, unknown>;
 type Request = {
   text: string;
+  craft?: boolean;
   effect?: unknown;
   subjects?: readonly string[];
   requiredIds?: ReadonlySet<string>;
@@ -287,6 +288,13 @@ function requiredRows(
         )
       )
         return true;
+      if (
+        request.craft &&
+        kind === "item" &&
+        name.length === 1 &&
+        normalize(request.text).includes(name)
+      )
+        return true;
       const found = namedIn(name, input);
       if (found !== "tail") return found;
       tails.set(owner, (tails.get(owner) ?? 0) + 1);
@@ -336,8 +344,19 @@ function shortlist(
 ) {
   const effect = record(request.effect);
   const nodes = [...array(effect.nodes), ...array(effect.revisions)];
+  const withState = new Set(
+    candidates.filter((c) => c.kind === "state").map((c) => c.owner),
+  );
+  const materialNames = new Set(
+    request.craft
+      ? [...pinned]
+          .filter((c) => c.kind === "item" && c.name)
+          .map((c) => c.name)
+      : [],
+  );
   const input = [
     request.text,
+    ...materialNames,
     string(effect.state),
     ...[...nodes, ...array(effect.edges)].map((value) =>
       string(record(value).text),
@@ -385,6 +404,12 @@ function shortlist(
           (id) => typeof id === "string" && request.requiredIds?.has(id),
         ) ||
         (row.kind === "state" && [effect.targetId].flat().includes(row.owner));
+      const material =
+        request.craft &&
+        row.kind === "item" &&
+        (row.parent?.kind === "storage" ||
+          materialNames.has(row.name) ||
+          row.ids.some((id) => withState.has(id)));
       const series = shared.some((ref) => record(ref).match === "sameSeries");
       const text = normalize(JSON.stringify(candidate.evidence));
       const matches = words.filter((word) => text.includes(word)).length;
@@ -398,6 +423,7 @@ function shortlist(
         candidate.kind === "basis" && (pinned.has(row) || groups.has(row));
       if (
         !direct &&
+        !material &&
         !series &&
         !matches &&
         !similarity &&
@@ -474,6 +500,7 @@ export async function selectJudgmentMaterials({
       return measure(full, i, filtered) <= budget ? full : undefined;
     };
     if (
+      !request.craft &&
       previewComplete &&
       !wholeFiltered &&
       !ranks?.size &&
@@ -497,16 +524,24 @@ export async function selectJudgmentMaterials({
       if (measure(packet, i, true) > budget) return;
       return previewComplete ? packet : restore(packet, true);
     };
+    const ranked = shortlist(candidates, request, pinned, groups, ranks);
+    if (request.craft && previewComplete && !wholeFiltered && !ranks?.size) {
+      // 枠に余裕がある場合も、製作に無関係な手持ちと現場の品を取り除く。
+      const selected = withParents(
+        [...pinned, ...ranked.map((c) => c.candidate)],
+        groups,
+      );
+      const preview = await fit(selected);
+      const complete = preview && (await restore(preview, true));
+      if (complete) {
+        packets.push(complete);
+        continue;
+      }
+    }
     let chosen = pinned;
     let packet = await fit(chosen);
     if (packet) {
-      for (const { candidate } of shortlist(
-        candidates,
-        request,
-        pinned,
-        groups,
-        ranks,
-      )) {
+      for (const { candidate } of ranked) {
         if (chosen.has(candidate)) continue;
         const next = withParents([...chosen, candidate], groups);
         const trial = await fit(next);

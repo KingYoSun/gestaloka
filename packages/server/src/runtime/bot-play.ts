@@ -14722,6 +14722,7 @@ ${input.text}`
               nodes,
               [actor, ...(judgment?.places ?? [exploreFrom!])],
               fresh.map((p, i) => ({
+                craft: !!direct[p.index],
                 text: p.text,
                 effect:
                   observe && (observe.observerId ?? actor) === actor
@@ -16922,6 +16923,7 @@ ${input.text}`
       effect?: unknown;
       subjects: readonly string[];
       requiredIds?: ReadonlySet<string>;
+      craft?: boolean;
       practiceWorld?: string;
     }[],
     frame: {
@@ -17096,10 +17098,24 @@ ${input.text}`
       }),
     );
     npcJudgmentTiming.getStore()?.("assembleExperienceRecords");
+    // 未指定の道具でも現在の状態が作業を妨げ得る。製作では計量と選別の前に読む。
+    const craftSubjects = requests.flatMap((r) => (r.craft ? r.subjects : []));
+    const itemStates = craftSubjects.length
+      ? (
+          await this.#withItemStates(
+            context.worldId,
+            materials,
+            craftSubjects,
+            frame.readers,
+          )
+        ).slice(materials.length)
+      : [];
     const selected = (await selectJudgmentMaterials({
       ...(frame.ranks?.size ? { ranks: frame.ranks } : {}),
       ...(frame.scoped ? { wholeFiltered: true } : {}),
-      experiences,
+      experiences: experiences.map((rows, i) =>
+        requests[i]!.craft ? [...rows, ...itemStates] : rows,
+      ),
       materials: frame.supplementOnly ? [] : materials,
       requiredIds: new Set(requiredIds),
       requests,
@@ -17133,15 +17149,16 @@ ${input.text}`
       },
     })) as (T[] | undefined)[];
     return Promise.all(
-      selected.map(
-        (rows, i) =>
-          (frame.supplementOnly || rows) &&
-          this.#withItemStates(
-            context.worldId,
-            frame.supplementOnly ? [...materials, ...(rows ?? [])] : rows!,
-            requests[i]!.subjects,
-            frame.readers,
-          ),
+      selected.map((rows, i) =>
+        requests[i]!.craft
+          ? rows
+          : (frame.supplementOnly || rows) &&
+            this.#withItemStates(
+              context.worldId,
+              frame.supplementOnly ? [...materials, ...(rows ?? [])] : rows!,
+              requests[i]!.subjects,
+              frame.readers,
+            ),
       ),
     );
   }
