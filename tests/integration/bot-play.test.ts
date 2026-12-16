@@ -24788,11 +24788,12 @@ describe("現場材料", () => {
       ...craftScores,
       scale: 1,
     });
-    await f.send(0, {
+    const failed = await f.send(0, {
       command: "update",
       ...plan(1, ids[0]),
       dependencies: [],
     });
+    expect(failed.action?.message).toContain("「船体」は消費していません。");
     expect(await inventory()).toEqual({
       ships: 0,
       hulls: 1,
@@ -24838,6 +24839,10 @@ describe("現場材料", () => {
         ],
       },
     });
+    expect(result.action?.message).toContain(
+      "成功した案で「船体」を使い切りました。",
+    );
+    expect(result.action?.message).not.toContain("消費していません");
     const missing = [2, 3, 4].map((i) =>
       derivedId(derivedId(requestId + ":proposal:" + i) + ":creation"),
     );
@@ -51648,7 +51653,9 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
         spentSp: 1,
         action: {
           message: second
-            ? expect.not.stringContaining("個使いました")
+            ? expect.stringContaining(
+                "「藍の染料入り瓶」は消費していません。残りは2個です。",
+              )
             : expect.stringContaining(
                 "「藍の染料入り瓶」を1個使いました。残りは1個です。「空き瓶」が残りました。",
               ),
@@ -51700,7 +51707,7 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
             : "時間を置いて";
     const { message } = declined.action as { message: string };
     expect(message).toContain(hint);
-    expect(message).not.toContain("個使いました");
+    expect(message).not.toMatch(/個使いました|残りは2個/);
     expect(declined).toMatchObject({
       spentSp: 0,
       outcome: { success: false, reason: "JUDGMENT_UNAVAILABLE" },

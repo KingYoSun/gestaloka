@@ -61,37 +61,53 @@ const AppliedOutcome = z.object({
   ops: ConsumingOps,
 });
 
-function successfulOps(outcome: unknown): z.infer<typeof ConsumptionOp>[] {
-  const { proposals, success } = (outcome ?? {}) as {
-    proposals?: unknown;
-    success?: boolean;
-  };
-  if (success === false) return [];
-  if (Array.isArray(proposals)) return proposals.flatMap(successfulOps);
+type Unused = Map<string, { label: string; remaining?: number }>;
+function successfulOps(
+  outcome: unknown,
+  unused: Unused,
+): z.infer<typeof ConsumptionOp>[] {
+  const { proposals } = (outcome ?? {}) as { proposals?: unknown };
+  if (Array.isArray(proposals))
+    return proposals.flatMap((p) => successfulOps(p, unused));
   return (
     AppliedOutcome.safeParse(outcome).data?.ops ??
-    playedDice(outcome)
-      .filter(
-        ({ roll, setting, success }) =>
-          success ?? roll <= setting.successThrough,
-      )
-      .flatMap(({ setting }) => setting.ops ?? [])
+    playedDice(outcome).flatMap(({ roll, setting, success }) => {
+      if (success ?? roll <= setting.successThrough) return setting.ops ?? [];
+      // 失敗した案の操作は未適用。予定した消費数と消費後の数から当時の個数を戻す。
+      for (const { op, id, label, used, count } of setting.ops ?? []) {
+        if (!id || label === undefined || (op !== "end" && op !== "revise"))
+          continue;
+        unused.set(id, {
+          label,
+          ...(used !== undefined && { remaining: used + (count ?? 0) }),
+        });
+      }
+      return [];
+    })
   );
 }
 
 // 再送でも同じ残数を伝えるため、確定時の差分を読む。
 export function consumedMessage(outcome: unknown, changes: Change) {
-  return consumptionByItem(successfulOps(outcome))
-    .map(({ id, label, count: used, leaves }) => {
+  const unused: Unused = new Map();
+  const messages = consumptionByItem(successfulOps(outcome, unused)).map(
+    ({ id, label, count: used, leaves }) => {
+      const part = unused.delete(id) ? "成功した案で" : "";
       if (used === undefined)
-        return `「${label}」を使い${leaves ? `、「${leaves}」が残りました。` : "切りました。"}`;
+        return `${part}「${label}」を使い${leaves ? `、「${leaves}」が残りました。` : "切りました。"}`;
       const rest = changes.revisions.find(
         (n) => n.id === id && n.text !== leaves,
       );
       const remaining = rest?.kind === "existence" ? (rest.count ?? 0) : 0;
-      return `「${label}」を${used}個使いました。残りは${remaining}個です。${leaves ? `「${leaves}」が残りました。` : ""}`;
-    })
-    .join("");
+      return `${part}「${label}」を${used}個使いました。残りは${remaining}個です。${leaves ? `「${leaves}」が残りました。` : ""}`;
+    },
+  );
+  for (const { label, remaining } of unused.values()) {
+    messages.push(
+      `「${label}」は消費していません。${remaining === undefined ? "" : `残りは${remaining}個です。`}`,
+    );
+  }
+  return messages.join("");
 }
 
 const OTHERS_MATERIAL =
