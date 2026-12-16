@@ -232,6 +232,7 @@ export const labels: Record<string, string> = {
   combatMode: "戦闘モード",
   nonCombatAreas: "非戦闘地域",
   nonCombatPlaceSeries: "非戦闘にする場所の系統",
+  waitlistUrl: "招待待ちのGoogleフォームの回答用URL（未設定で受付なし）",
   settings: "生成用の設定本文",
   presetId: "プレイヤー設定ID",
   calculatedNanoUsd: "計算済み額",

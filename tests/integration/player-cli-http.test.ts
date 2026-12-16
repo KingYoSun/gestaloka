@@ -5,6 +5,714 @@ import { join } from "node:path";
 import { expect, test } from "vitest";
 import { playerCli } from "../support/player-cli.js";
 
+test("CLIは法則を初回に1件照会し、読み直すまでは改訂前の確認値で申請する", async () => {
+  const app = Fastify();
+  const cli = await playerCli(app);
+  try {
+    const profile = join(cli.directory, "profile.json");
+    const file = join(cli.directory, "observe.json");
+    const worldId = randomUUID(),
+      targetId = randomUUID(),
+      lawId = randomUUID(),
+      updated = randomUUID();
+    await writeFile(
+      profile,
+      JSON.stringify({
+        server: cli.base,
+        worldId,
+        deviceId: randomUUID(),
+        secret: "local",
+      }),
+    );
+    const queries: unknown[] = [],
+      sent: unknown[] = [];
+    let revision = lawId;
+    app.get("/api/worlds/:id/reports", async (request) => {
+      queries.push(request.query);
+      const law = {
+        name: "透かし",
+        scope: "observe",
+        condition: "光に透かす",
+        outcome: "模様を読む",
+        adjustment: 1,
+        maxOutput: 1,
+      };
+      return {
+        date: "2026-12-16",
+        dailyLimit: 10,
+        turnsPerReport: 3,
+        maxCharacters: 1200,
+        version: 1,
+        turns: 0,
+        sent: 0,
+        allowance: 1,
+        available: 1,
+        laws: { items: [{ lawId, revision, law }], next: null },
+      };
+    });
+    app.post("/api/worlds/:id/session", async (request) => {
+      sent.push(request.body);
+      return { state: "accepted" };
+    });
+    const run = (...args: string[]) => cli.run(profile, ...args);
+    await run(
+      "observe",
+      "--target",
+      targetId,
+      "--text",
+      "光に透かす",
+      "--law-id",
+      lawId,
+    );
+    revision = updated;
+    await writeFile(
+      file,
+      JSON.stringify({
+        command: "observe",
+        text: "光に透かす",
+        targetId,
+        dependencies: [],
+        lawId,
+      }),
+    );
+    await run("play", "--file", file);
+    const page = await run("report", "--laws");
+    await run("play", "--file", file, "--law-id", page.laws.items[0].lawId);
+    expect(queries).toEqual([{ laws: "1", lawId }, { laws: "1" }]);
+    expect(sent).toMatchObject(
+      [lawId, lawId, updated].map((lawRevision) => ({ lawId, lawRevision })),
+    );
+  } finally {
+    await cli.close();
+    await app.close();
+  }
+});
+
+test("製作テンプレートと技能・個数増加の申請で、材料・元技能・補助を選び、同じ要求で再送する", async () => {
+  const app = Fastify();
+  const cli = await playerCli(app);
+  try {
+    const profile = join(cli.directory, "profile.json");
+    const worldId = randomUUID(),
+      deviceId = randomUUID(),
+      actorId = randomUUID(),
+      id = randomUUID();
+    const run = (...args: string[]) => cli.run(profile, ...args);
+    const { help } = await run("play", "--template");
+    for (const option of [
+      "craft",
+      "craft-leaves",
+      "craft-fumble",
+      "learn",
+      "increase-count",
+      "--aid-used",
+      "--aid-success",
+      "--consume-skill",
+      "--material",
+      "--method",
+      "--leaves",
+      "--fumble",
+      "--when-condition",
+      "--stages",
+    ])
+      expect(help).toContain(option);
+    await writeFile(
+      profile,
+      JSON.stringify({ server: cli.base, worldId, deviceId, secret: "local" }),
+    );
+    let checks = 0;
+    const sent: unknown[] = [];
+    app.get("/api/player-device", async () => {
+      checks++;
+      return {
+        id: deviceId,
+        worldId,
+        actorId,
+        state: "ready",
+        presetId: null,
+        presetVersion: null,
+        joinId: null,
+      };
+    });
+    app.post<{ Body: { command: string } }>(
+      "/api/worlds/:id/session",
+      async ({ body, query }) => {
+        if (body.command === "search") return { material: { id } };
+        sent.push({ body, query });
+        return { state: "accepted" };
+      },
+    );
+    const short = (await run("search", "--kind", "self")).result.material.id;
+    const method = "すき枠で紙をすく",
+      text = `${short} の水を使い、${method}`,
+      label = "手すき紙",
+      basis = "薄い紙";
+    const play = (name: string, ...args: string[]) =>
+      run(
+        "play",
+        "--template",
+        name,
+        "--material",
+        short,
+        "--text",
+        text,
+        "--label",
+        label,
+        "--basis",
+        basis,
+        ...args,
+      );
+    expect(await play("craft", "--method", method, "--quote")).toEqual({
+      expectedSp: 1,
+    });
+    expect((await play("craft-leaves")).message).toContain("--leaves");
+    expect((await play("craft", "--file", "action.json")).state).toBe("error");
+    expect(checks).toBe(0);
+    expect(sent).toHaveLength(0);
+    const operation = { type: "create", holder: actorId, label, basis };
+    const request = (plan: object) => ({
+      command: "apply",
+      requestId: expect.any(String),
+      expectedSp: 1,
+      dependencies: [],
+      references: { [short]: id },
+      action: {
+        type: "generate",
+        plans: [
+          { text, materials: [{ id, leaves: null }], operation, ...plan },
+        ],
+      },
+    });
+    await play("craft");
+    await play(
+      "craft-leaves",
+      "--method",
+      method,
+      "--leaves",
+      "空の桶",
+      "--material-count",
+      "2",
+      "--count",
+      "3",
+    );
+    const last = await play(
+      "craft-fumble",
+      "--method",
+      method,
+      "--leaves",
+      "空の桶",
+      "--fumble",
+      "手が冷える",
+      "--minutes",
+      "5",
+      "--release",
+      "温める",
+      "--expected-sp",
+      "1",
+    );
+    expect(sent).toEqual([
+      { body: request({}), query: {} },
+      {
+        body: request({
+          method,
+          materials: [{ id, count: 2, leaves: "空の桶" }],
+          operation: { ...operation, count: 3 },
+        }),
+        query: {},
+      },
+      {
+        body: request({
+          method,
+          materials: [{ id, leaves: "空の桶" }],
+          fumble: { text: "手が冷える", minutes: 5, release: "温める" },
+        }),
+        query: { expectedSp: "1" },
+      },
+    ]);
+    expect(await run("recover")).toEqual(last);
+    expect(sent[3]).toEqual(sent[2]);
+    const used = randomUUID(),
+      other = randomUUID(),
+      compass = randomUUID(),
+      state = "方位を示す光が消えた";
+    const learn = (...args: string[]) =>
+      run(
+        "play",
+        "--template",
+        "learn",
+        "--text",
+        "星と潮の読み方を統合する",
+        "--skill",
+        "夜の航路を選べる",
+        "--basis",
+        "星と潮を見て航路を決めた",
+        "--consume-skill",
+        short,
+        "--consume-skill",
+        other,
+        "--aid-used",
+        used,
+        ...args,
+      );
+    expect(await learn("--quote")).toEqual({ expectedSp: 1 });
+    await learn("--aid-success", `${compass}=${state}`);
+    const plan = {
+      text: "星と潮の読み方を統合する",
+      aids: [
+        { id: used, when: "used" },
+        { id: compass, when: "success", text: state },
+      ],
+      operation: {
+        type: "learn",
+        person: actorId,
+        text: "夜の航路を選べる",
+        basis: "星と潮を見て航路を決めた",
+        consumeSkillIds: [id, other],
+      },
+    };
+    expect(sent[4]).toMatchObject({
+      body: { expectedSp: 1, action: { type: "generate", plans: [plan] } },
+    });
+    await run("recover");
+    expect(sent[5]).toEqual(sent[4]);
+    await run(
+      "play",
+      "--template",
+      "increase-count",
+      "--id",
+      short,
+      "--count",
+      "8",
+      "--text",
+      "追加分の紙をすく",
+      "--aid-used",
+      `${other}=${state}`,
+    );
+    expect(sent[6]).toMatchObject({
+      body: {
+        expectedSp: 1,
+        action: {
+          type: "increase-count",
+          itemId: id,
+          count: 8,
+          text: "追加分の紙をすく",
+          aids: [{ id: other, when: "used", text: state }],
+        },
+      },
+    });
+    const file = join(cli.directory, "plans.json");
+    await writeFile(
+      file,
+      JSON.stringify({
+        command: "apply",
+        action: {
+          type: "generate",
+          plans: [
+            { ...plan, operation: [operation, plan.operation] },
+            { text, operation },
+          ],
+        },
+      }),
+    );
+    expect(await run("play", "--file", file, "--quote")).toEqual({
+      expectedSp: 2,
+    });
+    expect(checks).toBe(4);
+    const treat = (...args: string[]) =>
+      run(
+        "play",
+        "--template",
+        "treat",
+        "--text",
+        "傷口を洗って布を当てる",
+        "--target",
+        other,
+        "--state-id",
+        used,
+        "--performed",
+        "傷口に布を当てた",
+        ...args,
+      );
+    await treat(
+      "--description",
+      "指に布を巻いている",
+      "--minutes",
+      "30",
+      "--release",
+      "布を外す",
+      "--restrict",
+      "move",
+    );
+    expect(sent[7]).toMatchObject({
+      body: {
+        expectedSp: 1,
+        action: {
+          type: "state",
+          targetId: other,
+          performed: "傷口に布を当てた",
+          effects: [
+            {
+              targetId: other,
+              endStateIds: [used],
+              states: [
+                {
+                  text: "指に布を巻いている",
+                  minutes: 30,
+                  release: "布を外す",
+                  commandRestrictions: ["move"],
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    await treat();
+    expect(sent[8]).toMatchObject({
+      body: { action: { effects: [{ states: [], endStateIds: [used] }] } },
+    });
+    await run(
+      "play",
+      "--template",
+      "end",
+      "--text",
+      "包帯を外す",
+      "--state-id",
+      short,
+    );
+    expect(sent[9]).toMatchObject({
+      body: {
+        action: {
+          type: "state",
+          operation: "end",
+          targetId: actorId,
+          endStateIds: [id],
+        },
+      },
+    });
+    await run(
+      "play",
+      "--template",
+      "oppose",
+      "--target",
+      other,
+      "--text",
+      "通路をふさぐ",
+      "--description",
+      "足を止める",
+      "--failed",
+      "横を通られた",
+    );
+    expect(sent[10]).toMatchObject({
+      body: {
+        action: {
+          type: "oppose",
+          targetId: other,
+          failed: "横を通られた",
+          effects: [{ targetId: other, states: [{ text: "足を止める" }] }],
+        },
+      },
+    });
+    await run(
+      "play",
+      "--template",
+      "attach",
+      "--id",
+      short,
+      "--carry-slots",
+      "3",
+    );
+    expect(sent[11]).toMatchObject({
+      body: {
+        expectedSp: 0,
+        action: { type: "attach", itemId: id, carrySlots: 3 },
+      },
+    });
+    const effect = [
+      "--restore",
+      `${short}=2`,
+      "--buff",
+      "体が温まっている",
+      "--turns",
+      "3",
+      "--use-leaves",
+      "空の瓶",
+    ];
+    const use = {
+      satisfies: [id],
+      restore: { [id]: 2 },
+      buff: { text: "体が温まっている", turns: 3 },
+      leaves: "空の瓶",
+    };
+    await run(
+      "play",
+      "--template",
+      "consume",
+      "--id",
+      other,
+      "--on-self",
+      "--text",
+      "湯を飲む",
+      ...effect,
+    );
+    expect(sent[12]).toMatchObject({
+      body: {
+        expectedSp: 0,
+        action: {
+          type: "direct",
+          operations: [{ type: "consume", id: other, onSelf: true, use }],
+        },
+      },
+    });
+    await play(
+      "craft-leaves",
+      "--leaves",
+      "空の桶",
+      "--purpose",
+      "medium",
+      ...effect,
+    );
+    expect(sent[13]).toMatchObject({
+      body: {
+        action: {
+          plans: [
+            {
+              materials: [{ id, leaves: "空の桶", purpose: "medium" }],
+              operation: { use },
+            },
+          ],
+        },
+      },
+    });
+    await play("craft", "--summons", "イワナ", "--purpose", "source");
+    expect(sent[14]).toMatchObject({
+      body: {
+        action: {
+          plans: [
+            {
+              materials: [{ id, purpose: "source" }],
+              operation: { summons: "イワナ" },
+            },
+          ],
+        },
+      },
+    });
+    await play("craft", "--carry-slots", "2", "--purpose", "payment");
+    expect(sent[15]).toMatchObject({
+      body: {
+        action: {
+          plans: [
+            {
+              materials: [{ id, purpose: "payment" }],
+              operation: { carrySlots: 2 },
+            },
+          ],
+        },
+      },
+    });
+    const when = "本人が作業場に着いたら";
+    const atPlace = (place: string) => ({
+      eq: ["$actor.directPlaceId", place],
+    });
+    expect((await learn("--when", when)).message).toContain("--when-condition");
+    await learn(
+      "--aid-success",
+      `${compass}=${state}`,
+      "--when",
+      when,
+      "--when-condition",
+      JSON.stringify(atPlace(short)),
+    );
+    expect(sent.at(-1)).toMatchObject({
+      body: { action: { when, whenCondition: atPlace(id), plans: [plan] } },
+    });
+    const stages = [
+      {
+        outcome: { kind: "item", text: "紙の束" },
+        needs: [{ by: "action", label: "紙をすく", count: 2 }],
+      },
+      { outcome: { kind: "item", text: "帳面" }, waitMinutes: 60 },
+    ];
+    await writeFile(file, JSON.stringify(stages));
+    await run(
+      "play",
+      "--template",
+      "craft",
+      "--text",
+      "紙をすいて帳面を綴じる",
+      "--label",
+      "帳面",
+      "--basis",
+      "揃えた紙を綴じる",
+      "--stages",
+      file,
+    );
+    expect(sent.at(-1)).toMatchObject({
+      body: {
+        expectedSp: 1,
+        action: {
+          growth: true,
+          stages,
+          plans: [
+            { operation: { type: "create", holder: actorId, label: "帳面" } },
+          ],
+        },
+      },
+    });
+  } finally {
+    await cli.close();
+    await app.close();
+  }
+});
+
+test("複数のNPCの初期品と、昇格時の人物像・技能の根拠を送れる", async () => {
+  const app = Fastify();
+  const cli = await playerCli(app);
+  try {
+    const profile = join(cli.directory, "profile.json"),
+      file = join(cli.directory, "proposal.json"),
+      source = randomUUID();
+    await writeFile(
+      profile,
+      JSON.stringify({
+        server: cli.base,
+        worldId: randomUUID(),
+        deviceId: randomUUID(),
+        secret: "local",
+      }),
+    );
+    const sent: unknown[] = [];
+    app.post("/api/worlds/:id/session", async ({ body }) => {
+      sent.push(body);
+      return { state: "accepted" };
+    });
+    const run = (...args: string[]) => cli.run(profile, ...args);
+    const items = [
+      { label: "銀貨", count: 5 },
+      { label: "干し網", count: 1 },
+    ];
+    const description = "干し網を細い糸で繕う商人。銀貨を5枚持つ。";
+    const say = (...options: string[]) =>
+      run(
+        "say",
+        "--text",
+        "市に商人たちが着いた",
+        "--npc",
+        "商人",
+        "--npc-items",
+        JSON.stringify(items),
+        ...options,
+      );
+    expect((await say()).state).toBe("error");
+    await say(
+      "--npc-profile",
+      description,
+      "--npc",
+      "売り子",
+      "--npc-profile",
+      "手ぶらの売り子",
+      "--npc",
+      "案内人",
+    );
+    const proposal = {
+      additions: [{ text: "自分を「うち」と呼ぶ。", basis: "うちに任せて" }],
+      skills: [
+        {
+          text: "細い糸で干し網の破れを繕える。",
+          basis: "干し網を細い糸で繕う",
+        },
+      ],
+    };
+    await writeFile(file, JSON.stringify(proposal));
+    await run(
+      "promote-npc",
+      "--source",
+      source,
+      "--index",
+      "0",
+      "--text",
+      "市の商人",
+      "--file",
+      file,
+    );
+    expect(sent).toMatchObject([
+      {
+        command: "say",
+        instantNpcs: [
+          { name: "商人", description, items },
+          { name: "売り子", description: "手ぶらの売り子" },
+          "案内人",
+        ],
+      },
+      {
+        command: "promote-npc",
+        sourceRequestId: source,
+        npcIndex: 0,
+        description: "市の商人",
+        profile: proposal,
+      },
+    ]);
+  } finally {
+    await cli.close();
+    await app.close();
+  }
+});
+
+test("説明式の候補と固定表の召喚対象・試み・ファンブルを申請できる", async () => {
+  const app = Fastify();
+  const cli = await playerCli(app);
+  try {
+    const profile = join(cli.directory, "profile.json"),
+      file = join(cli.directory, "prizes.json"),
+      targetId = randomUUID();
+    await writeFile(
+      profile,
+      JSON.stringify({
+        server: cli.base,
+        worldId: randomUUID(),
+        deviceId: randomUUID(),
+        secret: "local",
+      }),
+    );
+    const sent: unknown[] = [];
+    app.post("/api/worlds/:id/session", async ({ body }) => {
+      sent.push(body);
+      return { state: "accepted" };
+    });
+    const description = "森の生き物か、足跡を調べる技能を授ける",
+      result = { kind: "item", label: "ヤモリの召喚石", summons: "ヤモリ" },
+      candidates = [result, { kind: "skill", text: "足跡の深さを比べる" }];
+    await writeFile(file, JSON.stringify(candidates));
+    await cli.run(
+      profile,
+      "draw-configure",
+      "--target",
+      targetId,
+      "--description",
+      description,
+      "--file",
+      file,
+    );
+    const entry = {
+      command: "draw-table-put",
+      targetId,
+      revision: 2,
+      result,
+      attempt: "岩の隙間から石を取り出す",
+      fumble: { text: "指がしびれる", minutes: 5, release: "手を温める" },
+    };
+    await writeFile(file, JSON.stringify(entry));
+    await cli.run(profile, "play", "--file", file);
+    expect(sent).toMatchObject([
+      { command: "draw-configure", targetId, description, candidates },
+      entry,
+    ]);
+  } finally {
+    await cli.close();
+    await app.close();
+  }
+});
+
 test("簡潔な終了・検索応答でも確定履歴と本人の依存版を失わない", async () => {
   const app = Fastify();
   const cli = await playerCli(app);
@@ -33,54 +741,84 @@ test("簡潔な終了・検索応答でも確定履歴と本人の依存版を�
       entries: [{ id: 1, payload: "出来事" }],
       legacy: ["記録"],
     };
+    const mark = randomUUID();
+    const observation = {
+      targetId: randomUUID(),
+      observerId: deviceId,
+      text: "一度きりの印を使い、巻紙を開いて読む",
+      finding: "紙の端は湿っている",
+      contents: "渡し船は日暮れまで運航する。",
+      aids: [{ id: mark, when: "used" }],
+    };
     let applied = 0;
-    app.post<{ Body: { command: string; dependencies?: unknown } }>(
-      "/api/worlds/:id/session",
-      async ({ body }) => {
-        if (body.command === "finish")
-          return {
-            sceneId,
-            result: archive,
-            action: { message: "終了" },
-            unreadNotices: 1,
-          };
-        if (body.command === "search")
-          return { material: { label: "観察" }, dependencies };
-        if (body.command === "observe") {
-          if ("query" in body) {
-            expect(body.query).toEqual({ kind: "seek" });
-            return { found: [], spentSp: 0 };
-          }
-          expect(body).toMatchObject({
-            targetId: actorId,
-            observerId: deviceId,
-            text: "新しい足跡があるかを見る",
-            dependencies: [],
-          });
-          return { state: "accepted", spentSp: 0 };
+    app.post<{
+      Body: {
+        command: string;
+        dependencies?: unknown;
+        action?: { type: string };
+      };
+    }>("/api/worlds/:id/session", async ({ body }) => {
+      if (body.command === "finish")
+        return {
+          sceneId,
+          result: archive,
+          action: { message: "終了" },
+          unreadNotices: 1,
+        };
+      if (body.command === "search")
+        return { material: { label: "観察" }, dependencies };
+      if (body.command === "observe") {
+        if ("query" in body) {
+          expect(body.query).toEqual({ kind: "seek" });
+          return { found: [], spentSp: 0 };
         }
-        expect(body.dependencies).toEqual(dependencies);
-        expect(body).not.toHaveProperty("dependencyRequestId");
-        applied++;
-        return { state: "accepted" };
-      },
-    );
+        expect(body).toMatchObject({ ...observation, dependencies: [] });
+        return { state: "accepted", spentSp: 0 };
+      }
+      if (body.action?.type === "observe") {
+        expect(body.action).toEqual({ type: "observe", ...observation });
+        return { state: "accepted", spentSp: 0 };
+      }
+      expect(body.dependencies).toEqual(dependencies);
+      expect(body).not.toHaveProperty("dependencyRequestId");
+      applied++;
+      return { state: "accepted" };
+    });
     const run = (...args: string[]) => cli.run(profile, ...args);
     expect(
       (
         await run(
           "observe",
           "--target",
-          actorId,
+          observation.targetId,
           "--observer",
           deviceId,
           "--text",
-          "新しい足跡があるかを見る",
+          observation.text,
+          "--finding",
+          observation.finding,
+          "--contents",
+          observation.contents,
+          "--aid-used",
+          mark,
         )
       ).result,
     ).toMatchObject({ state: "accepted", spentSp: 0 });
     expect((await run("observe", "--kind", "seek")).result).toMatchObject({
       found: [],
+      spentSp: 0,
+    });
+    await writeFile(
+      actionFile,
+      JSON.stringify({
+        command: "apply",
+        action: { type: "observe", ...observation },
+        expectedSp: 0,
+        dependencies: [],
+      }),
+    );
+    expect((await run("play", "--file", actionFile)).result).toEqual({
+      state: "accepted",
       spentSp: 0,
     });
     expect((await run("finish")).result.result).toEqual(archive);
@@ -284,13 +1022,28 @@ test("セッションのCLI応答では世界の判定基準を省き、各判�
       learningReasons: ["繰り返した稽古が有利に働きました"],
       thresholdReasons: ["足場が安定しているため成功上限を上げました"],
     };
-    const entries = [{ payload: { entries: [{ result }] } }];
+    const fromId = randomUUID(),
+      toId = randomUUID(),
+      placeId = randomUUID();
+    const entries = [{ payload: { placeId, entries: [{ result }] } }];
     app.get("/api/player-device", async () => device);
     app.get("/api/worlds/:id/session", async () => ({ ...criteria, entries }));
-    app.post("/api/worlds/:id/session", async () => ({
-      ...criteria,
-      ...result,
-    }));
+    app.post("/api/worlds/:id/session", async ({ body }) => {
+      expect(body).toMatchObject({
+        command: "explore",
+        fromId,
+        toId,
+        geography: {
+          route: "石段を上る",
+          description: "鐘が一つ下がっている",
+          exit: "橋を渡って通りへ出る",
+          partOf: true,
+          series: "港町",
+          links: [{ targetId: placeId, text: "裏階段から中庭へ下りる" }],
+        },
+      });
+      return { ...criteria, ...result };
+    });
 
     for (const args of [
       ["status"],
@@ -304,15 +1057,29 @@ test("セッションのCLI応答では世界の判定基準を省き、各判�
         entries,
       });
     }
+    const status = await cli.run(profile, "status");
     const action = await cli.run(
       profile,
       "explore",
       "--from",
-      randomUUID(),
+      fromId,
       "--label",
       "鐘楼",
       "--text",
       "通路の先を調べる",
+      "--route",
+      "石段を上る",
+      "--description",
+      "鐘が一つ下がっている",
+      "--part-of",
+      "--series",
+      "港町",
+      "--to",
+      toId,
+      "--exit",
+      "橋を渡って通りへ出る",
+      "--link",
+      `${status.entries[0].payload.placeId}=裏階段から中庭へ下りる`,
       "--expected-sp",
       "1",
     );

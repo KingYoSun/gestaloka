@@ -1,7 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { Health, HealthEvent } from "@gestaloka/contracts";
 import { createApp } from "../../apps/api/src/app.js";
-import { requestStages } from "@gestaloka/server/access";
+import { requestStages, stage } from "@gestaloka/server/access";
 
 const apps: Awaited<ReturnType<typeof createApp>>[] = [];
 afterEach(async () => {
@@ -40,6 +40,60 @@ test("SSEを受け付けないクライアントには明示的に406を返す",
     headers: { accept: "application/json" },
   });
   expect(response.statusCode).toBe(406);
+});
+
+test("同一要求で繰り返した判定の時間はミリ秒未満も累計する", async () => {
+  const clock = vi.spyOn(performance, "now");
+  const record: Record<string, number> = {};
+  try {
+    clock
+      .mockReturnValueOnce(1)
+      .mockReturnValueOnce(1.25)
+      .mockReturnValueOnce(2)
+      .mockReturnValueOnce(2.5);
+    await requestStages.run(record, async () => {
+      await stage("judgment.lean", async () => 1);
+      await stage("judgment.lean", async () => 2);
+    });
+    expect(record).toEqual({ "judgment.lean": 0.75 });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("製作の計測は任意で短い要求も集計し、処理名と時間だけを記録する", async () => {
+  const app = await createApp();
+  apps.push(app);
+  const log = vi.spyOn(console, "info").mockImplementation(() => {});
+  const parse = vi.spyOn(Health, "parse");
+  const request = () =>
+    parse.mockImplementationOnce((value) => {
+      Object.assign(requestStages.getStore()!, {
+        "judgment.total": 23,
+        "judgment.lean": 0.2,
+        other: 32,
+      });
+      return value as never;
+    });
+  try {
+    vi.stubEnv("GESTALOKA_JUDGMENT_TIMING", "0");
+    request();
+    await app.inject("/api/health");
+    vi.stubEnv("GESTALOKA_JUDGMENT_TIMING", "1");
+    await app.inject("/api/health");
+    expect(log).not.toHaveBeenCalled();
+    request();
+    await app.inject("/api/health");
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(log.mock.calls[0]![0]))).toEqual({
+      event: "judgment-timing",
+      stages: { "judgment.total": 23, "judgment.lean": 0.2 },
+    });
+  } finally {
+    vi.unstubAllEnvs();
+    parse.mockRestore();
+    log.mockRestore();
+  }
 });
 
 test("1秒以上かかった要求を経路と所要時間つきで記録する", async () => {

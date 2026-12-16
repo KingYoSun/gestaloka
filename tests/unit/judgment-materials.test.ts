@@ -1,8 +1,7 @@
-import { createHash } from "node:crypto";
 import { expect, test, vi } from "vitest";
 import { measureDiceMaterials } from "../../packages/server/src/llm/dice-prompt.js";
 import {
-  judgmentPriority,
+  shortId,
   selectJudgmentMaterials,
 } from "../../packages/server/src/runtime/judgment-materials.js";
 import { stripJudgmentPreview } from "../../packages/server/src/runtime/judgment-records.js";
@@ -20,225 +19,125 @@ const material = (
   belongings: { skills, items: extra.items ?? [], storages: [] },
 });
 
-type QuestionRow = {
-  key: string;
-  kind: string;
-  evidence: { id?: string; basis?: unknown; node?: { id: string } };
-  basisKeys?: Record<string, string>;
-  holdingPaths?: unknown;
-};
-
-// Each question row scores its body and every acquisition note it carries.
-const scoredRows = (state: unknown) =>
-  (state as { candidates: QuestionRow[] }).candidates.flatMap((row) => {
-    const id = row.evidence.id ?? row.evidence.node?.id;
-    return [
-      { key: row.key, id, basis: false, row },
-      ...Object.values(row.basisKeys ?? {}).map((key) => ({
-        key,
-        id,
-        basis: true,
-        row,
-      })),
-    ];
-  });
-
-test("判定点・関係・確定事実・情報の区別を同じ0〜10点にまとめる", () => {
-  expect(judgmentPriority(0, 0, 0)).toBe(0);
-  expect(judgmentPriority(10, 3, 2.5)).toBe(10);
-  expect(judgmentPriority(5.4, 0.7, 1.6, 0.8)).toBe(3.8);
-});
-
-test("少量の材料は選別せず、そのままGMへ渡す", async () => {
-  const materials = [
-    material("actor", [
-      { id: "skill", text: "紙を折る。", basis: "教わった手順を覚えた。" },
-    ]),
-  ];
-  const decide = vi.fn();
-  expect(
-    await selectJudgmentMaterials({
-      materials,
-      requiredIds: new Set(),
-      requests: [{ text: "花を渡す" }],
-      decide,
-      minimumPriority: 3,
-    }),
-  ).toEqual([materials]);
-  expect(decide).not.toHaveBeenCalled();
-});
-
-test("技能の経緯が資料枠を占めても、関連する受領済みの実演を確定結果と一緒に渡す", async () => {
-  const skills = Array.from({ length: 30 }, (_, i) => ({
-    id: "skill" + i,
-    text: "装置の調節",
-    basis: "器具を並べて整えた。".repeat(60),
-  }));
-  const experience = (action: string) => ({
-    node: { id: action, kind: "script", text: "広場で状態が成立した" },
-    experiencedBy: "actor",
-    confirmedAction: { action, roll: 9, success: true },
-  });
-  const practice = experience("水門の流量を調節した");
-  const [packet] = await selectJudgmentMaterials({
-    materials: [material("actor", skills)],
-    experiences: [[experience("紙に文字を書いた"), practice]],
+const state = (id: string, text: string) => ({ node: { id, text } });
+const select = (materials: unknown[], text: string, budget?: number) =>
+  selectJudgmentMaterials({
+    materials,
     requiredIds: new Set(["actor"]),
-    requests: [{ text: "水門の流量を調節する技術", subjects: ["actor"] }],
-    minimumPriority: 3,
-    budget: 1200,
-    directLimit: 0,
-    decide: async (_state, questions) =>
-      Object.fromEntries(Object.keys(questions).map((k) => [k, 0])),
+    requests: [{ text, subjects: ["actor"] }],
+    wholeFiltered: true,
+    ...(budget === undefined ? {} : { budget }),
   });
-  expect(packet).toContainEqual(practice);
-  expect(bytes(packet)).toBeLessThanOrEqual(1200);
+test("助詞だけの一致では品を選ばず、かなの手掛かりと明示した名前を残す", async () => {
+  const post = {
+    id: "postcard",
+    label: "絵葉書",
+    basis: "旅先でもらった記念品",
+  };
+  const tool = { id: "spool", label: "糸巻き", basis: "ひもを巻ける" };
+  const actor = material("actor", [], { items: [post, tool] });
+  const [night, named] = await selectJudgmentMaterials({
+    materials: [actor],
+    requiredIds: new Set(["actor"]),
+    requests: ["霧の夜でもひもを結ぶ", "絵葉書を包む"].map((text) => ({
+      craft: { learners: [] },
+      text,
+      subjects: ["actor"],
+    })),
+  });
+  expect(night).toMatchObject([{ belongings: { items: [tool] } }]);
+  expect(named).toMatchObject([{ belongings: { items: [post] } }]);
 });
 
-test.each(["実績", "同じ場所", "参照なし"])(
-  "技能で質問枠が埋まるときに先に聞く経験と、低評価でも残す実演を区別する（%s）",
-  async (kind) => {
-    const practiced = kind === "実績";
-    const skills = Array.from({ length: 40 }, (_, i) => ({
-      id: "skill" + i,
-      text: `紙の技法${i}。` + "手順を詳しく書き留めた。".repeat(20),
-    }));
-    const happened = (id: string, text: string) => ({
-      node: { id, kind: "event", text },
-      experiencedBy: "actor",
-    });
-    const sold = {
-      ...happened("sold", "本人が客に「丸石×1」を渡した。"),
-      ...(kind === "同じ場所" && {
-        sharedReferences: [{ id: "place", match: "sameId" }],
-      }),
-    };
-    const gave = happened("gave", "本人が客に「縄×1」を渡した。");
-    const asked = new Set<string>();
-    const [packet] = await selectJudgmentMaterials({
-      materials: [material("actor", skills)],
-      experiences: [[gave, sold]],
-      requiredIds: new Set(["actor"]),
-      requests: [
-        {
-          text: "値段を見立てる",
-          subjects: ["actor"],
-          ...(practiced ? { practiceWorld: "world" } : {}),
-        },
-      ],
-      minimumPriority: 3,
-      directLimit: 0,
-      decide: async (state) => {
-        const { candidates } = state as {
-          candidates: { key: string; evidence: { node?: { id: string } } }[];
-        };
-        return Object.fromEntries(
-          candidates.flatMap(({ key, evidence }) => {
-            const id = evidence.node?.id;
-            if (id) asked.add(id);
-            // 同じ場所の経験でも合計3点に届かない。実績を見る場合だけ優先枠で残る。
-            const score = id === "sold" ? 0.4 : 0.2;
-            return [
-              [`r0${key}a`, score],
-              [`r0${key}e`, score],
-            ];
-          }),
-        );
+test("製作は枠に収まっても手持ちと現地の品を選び、明示・同名・由来の手掛かりを保つ", async () => {
+  const other = { id: "postcard", label: "旅の絵葉書", basis: "旅行の記念" };
+  const source = { id: "ore", label: "鉱石", basis: "青い鉱脈から採れた" };
+  const tool = {
+    id: "board",
+    label: "型板",
+    basis: "鉱石を砕く台として使える",
+  };
+  const paper = { id: "paper", label: "紙" };
+  const actor = material("actor", [], { items: [source, other, paper] });
+  const twin = { ...source, id: "another" };
+  const place = material("place", [], {
+    items: [tool, twin, { ...other, id: "souvenir" }],
+  });
+  const hydrate = vi.fn(async (rows: unknown[]) => rows);
+  const [selected] = await selectJudgmentMaterials({
+    hydrate,
+    previewComplete: true,
+    materials: [actor, place],
+    requiredIds: new Set(["actor", "place"]),
+    requests: [
+      {
+        craft: { learners: [] },
+        text: "青い鉱脈の塊を砕いて紙に塗る",
+        requiredIds: new Set(["ore"]),
+        subjects: ["actor", "place"],
       },
-    });
-    expect(asked.has("sold")).toBe(kind !== "参照なし");
-    const found = [sold, gave].filter((row) =>
-      packet!.some((p) => JSON.stringify(p) === JSON.stringify(row)),
-    );
-    expect(found).toEqual(practiced ? [sold] : []);
-  },
-);
-
-test("受領済み実演の優先枠は語の一致数より適用・影響の小さい方を優先する", async () => {
-  const experience = (id: string, action: string) => ({
-    node: { id, text: action },
-    experiencedBy: "actor",
-    confirmedAction: { action, success: true, roll: 9 },
+    ],
   });
-  const opened = experience("opened", "銅板の亀裂を開く");
-  const closed = experience("closed", "穴の両縁を寄せ合わせた");
-  const [packet] = await selectJudgmentMaterials({
-    materials: [material("actor", [])],
-    experiences: [[opened, closed]],
-    requiredIds: new Set(["actor"]),
-    requests: [{ text: "銅板の亀裂を閉じる", subjects: ["actor"] }],
-    minimumPriority: 3,
-    directLimit: 0,
-    decide: async (state) => {
-      const { candidates } = state as {
-        candidates: { key: string; evidence: { node: { id: string } } }[];
-      };
-      return Object.fromEntries(
-        candidates.flatMap(({ key, evidence }) => {
-          const [a, e] =
-            evidence.node.id === "closed" ? [0.33, 0.35] : [0.42, 0.18];
-          return [
-            [`r0${key}a`, a],
-            [`r0${key}e`, e],
-          ];
-        }),
-      );
+  expect(hydrate).toHaveBeenCalledTimes(1);
+  expect(selected).toMatchObject([
+    { belongings: { items: [source, paper] } },
+    { belongings: { items: [tool, twin] } },
+  ]);
+});
+
+test("操作制限・所在と明示対象は必須で、収まらない案だけを差し戻す", async () => {
+  const stuck = {
+    ...state("stuck", "足元が固まる"),
+    commandRestrictions: ["move"],
+  };
+  const place = { ...state("where", "作業場"), judgmentLocation: true };
+  const tired = state("tired", "指がかじかむ");
+  const item = { id: "2b36d703-21b4-4133-a870-36e68f866356", label: "木槌" };
+  const actor = material("actor", [], {
+    states: [tired, stuck, place],
+    items: [item],
+  });
+  const required = { ...actor, states: [stuck, place], omittedStates: 1 };
+  const target = material("target", [], { states: [stuck] });
+  const actual = await selectJudgmentMaterials({
+    materials: [actor, target],
+    requiredIds: new Set(),
+    budget: bytes([required]),
+    requests: [
+      { text: shortId(item.id), subjects: ["actor"] },
+      {
+        text: "相手を調べる",
+        subjects: ["actor"],
+        requiredIds: new Set(["target"]),
+      },
+    ],
+  });
+  expect(actual).toEqual([[required], undefined]);
+  expect(stripJudgmentPreview(actual[0]!)).not.toEqual(actual[0]);
+  expect(await select([actor], item.id, bytes([required]) - 1)).toEqual([
+    undefined,
+  ]);
+});
+
+test("自由文の不利な状態を申告しなくても技能や経緯より先に残す。収まらなければほかの候補を試す", async () => {
+  const hand = state("hand", "指先が冷えて力が入らない。");
+  const note = state("old", "倉庫の帳面の記録。".repeat(900));
+  const skills = [
+    {
+      id: "skill",
+      text: "染料を作れる。",
+      basis: "作業台で覚えた。".repeat(50),
     },
-  });
-  expect(packet).toContainEqual(closed);
-  expect(packet).not.toContainEqual(opened);
+  ];
+  const actor = material("actor", skills, { states: [note, hand] });
+  const wanted = {
+    ...material("actor", [], { states: [hand] }),
+    omittedStates: 1,
+  };
+  expect(
+    await select([actor], "発光草をすり潰して染料を作る", bytes([wanted])),
+  ).toEqual([[wanted]]);
 });
-
-test.each([0, 3])(
-  "Priorityの下限が%d点のときに主判定へ渡す資料",
-  async (minimumPriority) => {
-    const skills = [
-      { id: "below", text: "紙を一定の幅に裁つ" },
-      { id: "boundary", text: "紙を型に合わせて折る" },
-      { id: "explicit", text: "紙を綴じて冊子にする" },
-    ];
-    const experience = {
-      node: { id: "practice", kind: "event", text: "水にぬれた紙を乾かした" },
-      experiencedBy: "actor",
-    };
-    const scores: Record<string, [number, number]> = {
-      below: [0.86, 0.54],
-      boundary: [0.89, 0.54],
-      practice: [0.55, 0.55],
-    };
-    const [packet] = await selectJudgmentMaterials({
-      materials: [material("actor", skills)],
-      experiences: [[experience]],
-      requiredIds: new Set(["actor", "explicit"]),
-      requests: [{ text: "紙の容器を作る", subjects: ["actor"] }],
-      directLimit: 0,
-      threshold: 0.55,
-      minimumPriority,
-      decide: async (state) => {
-        const { candidates } = state as {
-          candidates: {
-            key: string;
-            evidence: { id?: string; node?: { id: string } };
-          }[];
-        };
-        return Object.fromEntries(
-          candidates.flatMap(({ key, evidence }) => {
-            const [applicable, effect] =
-              scores[evidence.id ?? evidence.node!.id]!;
-            return [
-              [`r0${key}a`, applicable],
-              [`r0${key}e`, effect],
-            ];
-          }),
-        );
-      },
-    });
-    expect(packet).toEqual([
-      material("actor", minimumPriority ? skills.slice(1) : skills),
-      experience,
-    ]);
-  },
-);
 
 test("本人と現在地の状態が資料枠を超えても、申請に関わる状態だけを主判定へ渡す", async () => {
   const practiced = {
@@ -253,21 +152,9 @@ test("本人と現在地の状態が資料枠を超えても、申請に関わ�
     material("studio", [], { states: [...noise, prepared] }),
   ];
   expect(bytes(materials)).toBeGreaterThan(24 * 1024);
-  const decide = vi.fn(async (value: unknown) => {
-    const { candidates } = value as {
-      candidates: { key: string; evidence: typeof practiced }[];
-    };
-    return Object.fromEntries(
-      candidates.flatMap(({ key, evidence }) => {
-        const score = evidence.node.id === practiced.node.id ? 0.9 : 0.1;
-        return [
-          [`r0${key}a`, score],
-          [`r0${key}e`, score],
-        ];
-      }),
-    );
-  });
-  const [packet] = await selectJudgmentMaterials({
+
+  const load = vi.fn(async (rows: unknown[]) => rows);
+  const options = {
     materials,
     requiredIds: new Set(["actor", "studio"]),
     requests: [
@@ -277,565 +164,88 @@ test("本人と現在地の状態が資料枠を超えても、申請に関わ�
         subjects: ["actor"],
       },
     ],
-    decide,
-  });
-  expect(packet).toEqual([
-    { ...materials[0], states: [practiced], omittedStates: noise.length },
-    { ...materials[1], states: [prepared], omittedStates: noise.length },
+    hydrate: load,
+    previewComplete: true,
+  };
+  const [packet] = await selectJudgmentMaterials(options);
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(packet).toMatchObject([
+    { states: expect.arrayContaining([practiced]) },
+    { states: expect.arrayContaining([prepared]) },
   ]);
-  expect(decide.mock.calls.length).toBeLessThanOrEqual(2);
+  expect(bytes(packet)).toBeLessThanOrEqual(24 * 1024);
+  expect(await selectJudgmentMaterials(options)).toEqual([packet]);
 });
 
-test.each([
-  {
-    name: "名前を出さずに指した樹脂の効能",
-    request:
-      "仕上げ油と昨日拾ったものを使い、水に沈めてもほどけない留め具を作る。",
-    change: "水中用の留め具を作る。",
-    label: "樹脂の小瓶",
-    basis: "昨日の採取。この樹脂は水中でも硬化する。",
-    basisScore: [0.79, 0.66] as const,
-    itemScore: [0.46, 0.6] as const,
-  },
-  {
-    name: "別の品の取得経緯にある在庫切れの反証",
-    request: "粉と甘露で焼き菓子を作る。",
-    change: "甘露を加えて生地を整える。",
-    label: "空の盆",
-    basis: "保管棚の掃除をした。甘露は昨日使い切り、在庫はない。",
-    basisScore: [0.16, 0.86] as const,
-    itemScore: [0.17, 0.51] as const,
-  },
-])(
-  "索引候補が多くても関連する経緯を評価し、無関係な状態を補わない $name",
-  async ({ request, change, label, basis, basisScore, itemScore }) => {
-    const item = { id: "evidence-item", label, basis };
-    const shelves = Array.from({ length: 105 }, (_, i) => ({
-      node: {
-        id: `shelf-${i}`,
-        text: `棚札${i}。` + "北側の棚板の幅を測り、台帳に書いた。".repeat(5),
-      },
-    }));
-    const materials = [
-      material("actor", [], { items: [item] }),
-      material("workshop", [], { states: shelves }),
-    ];
-    const ranks = new Map(shelves.map(({ node }, i) => [node.id, 1 / (i + 1)]));
-    ranks.set(item.id, 1 / (shelves.length + 1));
-    let basisAsked = false;
-    const decide = vi.fn(
-      async (value: unknown, questions: Record<string, unknown>) => {
-        const scores: Record<string, number> = {};
-        for (const { key, basis: note, row } of scoredRows(value)) {
-          const applicable = `r0${key}a`;
-          const effect = `r0${key}e`;
-          if (!(applicable in questions) || !(effect in questions)) continue;
-          const relevant = note && row.evidence.basis === basis;
-          basisAsked ||= relevant;
-          const [a, e] = relevant
-            ? basisScore
-            : row.kind === "item" && !note
-              ? itemScore
-              : ([0.12, 0.26] as const);
-          scores[applicable] = a;
-          scores[effect] = e;
-        }
-        return scores;
-      },
-    );
-    expect(bytes(materials)).toBeGreaterThan(24 * 1024);
-
-    const [selected] = await selectJudgmentMaterials({
-      materials,
-      ranks,
-      requiredIds: new Set(["actor", "workshop"]),
-      requests: [
-        {
-          text: request,
-          effect: { nodes: [{ text: change }] },
-          subjects: ["actor"],
-        },
-      ],
-      decide,
-      threshold: 0.55,
-    });
-
-    expect(decide.mock.calls.length).toBeLessThanOrEqual(2);
-    expect(basisAsked).toBe(true);
-    expect(selected).toMatchObject([
-      { node: { id: "actor" }, belongings: { items: [item] } },
-      { node: { id: "workshop" }, states: [] },
-    ]);
-    expect(bytes(selected)).toBeLessThan(24 * 1024);
-  },
-);
-
-test("持ち物の長い経緯が質問枠を埋めても、申請と語が重なる場所の説明を尋ねて渡す", async () => {
-  const words = ["灯り", "工房", "炉", "薪", "鉄", "火床", "炭", "鍛造"];
-  const skills = Array.from({ length: 14 }, (_, i) => ({
-    id: "skill" + i,
-    text: `技能${i}: ${words[i % words.length]}を扱う。`,
-    basis: words.map((word) => `${word}を使う稽古を重ねた。`).join(""),
-  }));
-  const hearth = {
-    node: { id: "hearth", text: "工房の奥に火床があり、炉の熱が残っている。" },
-  };
-  const asked: string[] = [];
-  const [selected] = await selectJudgmentMaterials({
-    materials: [
-      material("actor", skills),
-      material("workshop", [], { states: [hearth] }),
-    ],
-    requiredIds: new Set(["actor", "workshop"]),
-    requests: [
-      {
-        text: "工房の火床で炉の炭を起こし、鉄を鍛造する。",
-        subjects: ["actor"],
-      },
-    ],
-    minimumPriority: 3,
-    budget: 6000,
-    directLimit: 0,
-    decide: async (state, questions) => {
-      for (const { evidence } of (state as { candidates: QuestionRow[] })
-        .candidates)
-        asked.push(evidence.id ?? evidence.node?.id ?? "");
-      return Object.fromEntries(Object.keys(questions).map((k) => [k, 0.7]));
-    },
+test("同一対象の実演・同系列・ほかの経験を案ごとに選び、過去の出目や成功回数を優先順位に使わない", async () => {
+  const actor = material("actor", []);
+  const event = (id: string, match: string, roll: number) => ({
+    node: { id, kind: "event", text: "糊で本を繕った。" },
+    confirmedAction: { roll, success: true },
+    experiencedBy: "actor",
+    sharedReferences: [{ match }],
   });
-
-  expect(asked.indexOf("hearth")).toBeLessThan(asked.indexOf("skill1"));
-  expect(selected).toContainEqual(
-    expect.objectContaining({
-      node: expect.objectContaining({ id: "workshop" }),
-      states: [hearth],
-    }),
-  );
-});
-
-test("型付きの生成対象が一字でも、Jevの低評価でその現況を落とさない", async () => {
-  const hen = { id: "hen", label: "庭の鶏" };
-  const egg = { node: { id: "egg-present", text: "敷物の上に卵がある。" } };
-  const unrelated = { node: { id: "broom", text: "箒は戸棚に入っている。" } };
-  const decide = vi.fn(async (_state, questions: Record<string, unknown>) =>
-    Object.fromEntries(Object.keys(questions).map((key) => [key, 0.05])),
-  );
-
-  const [selected] = await selectJudgmentMaterials({
-    materials: [
-      material("actor", [], { items: [hen] }),
-      material("yard", [], { states: [egg, unrelated] }),
-    ],
-    requiredIds: new Set(["actor", "yard"]),
-    requests: [
-      {
-        text: "庭で鶏が残したものを一つ拾う。",
-        effect: {
-          nodes: [{ id: "created-item", kind: "existence", text: "卵" }],
-        },
-        subjects: ["actor"],
-        requiredIds: new Set([hen.id]),
-      },
-    ],
-    directLimit: 0,
-    decide,
-  });
-
-  expect(JSON.stringify(decide.mock.calls)).toContain(egg.node.id);
-  expect(selected).toMatchObject([
-    { node: { id: "actor" }, belongings: { items: [hen] } },
-    { node: { id: "yard" }, states: [egg], omittedStates: 1 },
-  ]);
-});
-
-test("明示した対抗相手の状態はJevの低評価でも判定資料に残る", async () => {
-  const carrying = {
-    node: { id: "carrying", text: "片手に水桶を抱えている。" },
-  };
-  const unseen = {
-    node: { id: "unseen", text: "袖の裏に補強板がある。", viewers: [] },
-  };
-  const unrelated = {
-    node: { id: "not-opponent", text: "古い帽子を布で補修した。" },
-  };
-  const decide = vi.fn(async (_state, questions: Record<string, unknown>) =>
-    Object.fromEntries(Object.keys(questions).map((key) => [key, 0.05])),
-  );
-
-  const [selected] = await selectJudgmentMaterials({
-    materials: [
-      material("actor", [], { states: [unrelated] }),
-      material("opponent", [], { states: [carrying, unseen] }),
-    ],
-    requiredIds: new Set(["actor", "opponent"]),
-    requests: [
-      {
-        text: "道具部屋へ進もうとする相手を戸口で止める。",
-        effect: { targetId: "opponent", state: "戸口の外へ一歩退く。" },
-        subjects: ["actor", "opponent"],
-      },
-    ],
-    directLimit: 0,
-    decide,
-  });
-
-  const reviewed = JSON.stringify(decide.mock.calls);
-  expect(reviewed).toContain(carrying.node.id);
-  expect(reviewed).toContain(unseen.node.id);
-  expect(selected).toMatchObject([
-    { node: { id: "actor" }, states: [], omittedStates: 1 },
-    { node: { id: "opponent" }, states: [carrying, unseen] },
-  ]);
-});
-
-test("参照した抜粋待ちの本文と経緯は残し、無関係な抜粋待ちの資料は除く", async () => {
-  const text = {
-    id: "pending-skill",
-    text: "作成中の本文",
-    judgmentTextPending: true,
-  };
-  const basis = {
-    id: "pending-basis",
-    text: "座って整える。",
-    basis: "作成中の習得記録",
-    judgmentBasisPending: true,
-  };
-  const ordinary = { id: "ordinary", text: "布を切る。" };
-  const unrelated = {
-    id: "unrelated",
-    text: "魚の記録の抜粋を準備中。",
-    judgmentTextPending: true,
-  };
-  const materials = [material("actor", [text, basis, ordinary, unrelated])];
-  const questionsSent: string[] = [];
-  const inputs: string[] = [];
-  const [selected] = await selectJudgmentMaterials({
-    materials,
-    requiredIds: new Set(),
-    requests: [
-      {
-        text: "揺れている板を支える",
-        subjects: ["actor"],
-        requiredIds: new Set([text.id, basis.id]),
-      },
-    ],
-    directLimit: 0,
-    decide: async (state, questions) => {
-      questionsSent.push(...Object.keys(questions));
-      inputs.push(JSON.stringify(state));
-      return Object.fromEntries(Object.keys(questions).map((key) => [key, 0]));
-    },
-  });
-  expect(questionsSent).toHaveLength(2);
-  for (const input of inputs) {
-    expect(input).not.toContain(text.text);
-    expect(input).not.toContain(basis.basis);
-    expect(input).not.toContain(unrelated.text);
-  }
-  expect(selected).toEqual([material("actor", [text, basis])]);
-});
-
-test("多数の技能から当事者ごとに選び、2回以内に相手の受動技能を判定に得る", async () => {
-  const defense = {
-    id: "old-defense",
-    text: "熱を通さない皮膚。外からの火傷を防ぐ。",
-    basis: "継続中の古い技能",
-  };
-  const materials = [
-    material(
-      "actor",
-      Array.from({ length: 70 }, (_, i) => ({
-        id: `ability-${i}`,
-        text: `織物の模様を変える技能 ${i}` + "長い記録。".repeat(20),
-      })),
-    ),
-    material("target", [defense]),
-  ];
-  const seen = new Set<string>();
-  const decide = vi.fn(
-    async (
-      value: unknown,
-      questions: Record<string, unknown>,
-      batch: number,
-    ) => {
-      const state = value as {
-        participants: { id: string }[];
-        candidates: QuestionRow[];
-      };
-      expect(bytes({ state, questions })).toBeLessThanOrEqual(30 * 1024);
-      expect(state.participants.map(({ id }) => id)).toEqual([
-        "actor",
-        "target",
-      ]);
-      expect(state.candidates.every(({ key }) => !seen.has(key))).toBe(true);
-      expect(batch).toBe(decide.mock.calls.length - 1);
-      const score: Record<string, number> = {};
-      for (const { key, id } of scoredRows(state)) {
-        seen.add(key);
-        const p = id === defense.id ? 0.99 : 0.05;
-        score[`r0${key}a`] = p;
-        score[`r0${key}e`] = p;
-      }
-      return score;
-    },
-  );
-  expect(
-    await selectJudgmentMaterials({
-      materials,
-      requiredIds: new Set(),
-      requests: [{ text: "相手に炎を浴びせる", subjects: ["actor", "target"] }],
-      decide,
-      directLimit: 0,
-    }),
-  ).toMatchObject([[{ node: { id: "actor" } }, material("target", [defense])]]);
-  expect(decide.mock.calls.length).toBeLessThanOrEqual(2);
-});
-
-test("多数の技能の経緯が質問枠を埋めても、名前の出ない耐性技能の本体を評価して渡す", async () => {
-  const resistance = {
-    id: "heat-hide",
-    text: "焼けない毛皮：熱した金属や炎に触れても、毛皮と皮膚が焼けない。",
-    basis:
-      "炉の事故で溶けた銅を前足に浴びたが、焼けなかった。" +
-      "記録を整えた。".repeat(100),
-  };
-  const skills = [
-    ...Array.from({ length: 30 }, (_, i) => ({
-      id: `labor-${i}`,
-      text: `坑道の仕事${i}：鉱石を砕いて運ぶ。`,
-      basis: "前足で鉱石を運んだ。".repeat(100),
-    })),
-    resistance,
-  ];
-  const scored = new Set<string>();
-  const decide = vi.fn(
-    async (value: unknown, questions: Record<string, unknown>) =>
-      Object.fromEntries(
-        scoredRows(value).flatMap(({ key, id, basis }) => {
-          if (!(`r0${key}a` in questions)) return [];
-          scored.add(basis ? `basis:${id}` : id!);
-          const [a, e] =
-            id !== resistance.id
-              ? [0.1, 0.1]
-              : basis
-                ? [0.62, 0.51]
-                : [0.9, 0.8];
-          return [
-            [`r0${key}a`, a],
-            [`r0${key}e`, e],
-          ];
-        }),
-      ),
-  );
-  const [packet] = await selectJudgmentMaterials({
-    materials: [material("actor", skills)],
+  const same = event("A", "sameId", 3),
+    series = event("B", "sameSeries", 9),
+    other = event("C", "sameSeries", 7);
+  const input = {
+    materials: [actor],
     requiredIds: new Set(["actor"]),
     requests: [
-      {
-        text: "炉から流れ出た溶けた銅の中へ前足を沈める",
-        subjects: ["actor"],
-      },
+      { text: "製本", subjects: ["actor"] },
+      { text: "紙の修繕", subjects: ["actor"] },
     ],
-    decide,
-    threshold: 0.55,
-    minimumPriority: 3,
-    directLimit: 0,
-  });
-  expect(decide.mock.calls.length).toBeLessThanOrEqual(2);
-  expect(scored).toContain(resistance.id);
-  expect(packet).toMatchObject([
-    {
-      node: { id: "actor" },
-      belongings: { skills: [{ id: resistance.id, text: resistance.text }] },
-    },
+    experiences: [[series, same], [other]],
+    budget: bytes([actor, series]),
+  };
+  expect(await selectJudgmentMaterials(input)).toEqual([
+    [actor, same],
+    [actor, other],
   ]);
 });
-
-test("明示した根拠とJevの重要資料を保護し、修正量だけに関わる候補は人物の資料を優先する", async () => {
-  const named = {
-    id: "named",
-    name: "暗夜の指先",
-    text: "細い隙間に指が届く。",
-  };
-  const legacy = { id: "old-skill", text: "遠見：離れた場所の形を見る。" };
-  // 名前欄が空で「名前。説明」と書いた技能も、本文先頭の呼称で照合する。
-  const sentence = {
-    id: "sentence-skill",
-    text: "結び解き。固い結び目を解く。",
-  };
-  const identified = {
-    id: "4465db6b-1fcd-448c-8849-e24e19cc16e9",
-    text: "装飾を見つける。",
-  };
-  const short = {
-    id: "f26a8042-667b-4418-b070-89327864c0dc",
-    text: "板の厚さを測る。",
-  };
-  const shortId =
-    "@" + createHash("sha256").update(short.id).digest("hex").slice(0, 8);
-  const vital = {
-    id: "critical",
-    text: "この操作は熱がこもると成立しない。",
-    basis: "以前の確定結果。",
-  };
-  const modifier = { id: "modifier", text: "手の震えが少なくなる。" };
-  const optionalItem = {
-    id: "optional-item",
-    label: "補助台",
-    basis: "入手の記録。".repeat(20),
-  };
-  const oldRestriction = {
-    relationId: "command-restriction",
-    node: { id: "restriction", text: "発声できない。" },
-    commandRestrictions: ["say"],
-  };
-  const editable = {
-    relationId: "edit-me",
-    node: { id: "old-state", text: "机に向かっている。" },
-  };
-  const materials = [
-    material(
-      "actor",
-      [named, legacy, sentence, identified, short, vital, modifier],
-      {
-        states: [oldRestriction, editable],
-        items: [optionalItem],
-      },
-    ),
-  ];
-  const wanted = [
-    material(
-      "actor",
-      [named, legacy, sentence, identified, short, vital, modifier],
-      {
-        states: [oldRestriction, editable],
-      },
-    ),
-  ];
-  const reviewed = new Set<string>();
-  const decide = vi.fn(
-    async (value: unknown, questions: Record<string, unknown>) =>
-      Object.fromEntries(
-        scoredRows(value).flatMap(({ key, id, basis }) => {
-          if (!(`r0${key}a` in questions)) return [];
-          reviewed.add(basis ? `basis:${id}` : id!);
-          return [
-            [`r0${key}a`, 0.99],
-            [`r0${key}e`, id === vital.id ? 0.99 : 0.2],
-          ];
-        }),
-      ),
-  );
+test("意味索引の近さが同じときはIDで採否を決める", async () => {
+  const a = { id: "a", label: "A" },
+    b = { id: "b", label: "B" },
+    z = { id: "z", label: "Z" };
+  const expected = [material("actor", [], { items: [a] })];
+  for (const items of [
+    [b, a, z],
+    [a, z, b],
+  ]) {
+    expect(
+      await selectJudgmentMaterials({
+        materials: [material("actor", [], { items })],
+        requiredIds: new Set(["actor"]),
+        requests: [{ text: "実験" }],
+        ranks: new Map([
+          ["a", 0.9],
+          ["b", 0.9],
+          ["z", 0.5],
+        ]),
+        budget: bytes(expected),
+      }),
+    ).toEqual([expected]);
+  }
+});
+test("変更案の一字の対象を手掛かりに現場の状態を選ぶ", async () => {
+  const egg = state("egg", "敷物の上に卵がある。");
+  const yard = material("yard", [], {
+    states: [state("broom", "箒は戸棚に入っている。"), egg],
+  });
+  const expected = [{ ...yard, states: [egg], omittedStates: 1 }];
   expect(
     await selectJudgmentMaterials({
-      materials,
-      requiredIds: new Set(["edit-me"]),
+      materials: [yard],
+      requiredIds: new Set(["yard"]),
       requests: [
         {
-          text: `暗夜の指先と遠見と結び解きを使う ${identified.id} ${shortId}`,
-          subjects: ["actor"],
+          text: "庭で鶏が残したものを拾う",
+          effect: { nodes: [{ text: "卵" }] },
         },
       ],
-      decide,
-      directLimit: 0,
-      budget: bytes(wanted),
+      budget: bytes(expected),
     }),
-  ).toEqual([wanted]);
-  expect(reviewed).toEqual(
-    new Set([
-      "critical",
-      "basis:critical",
-      "modifier",
-      "optional-item",
-      "basis:optional-item",
-    ]),
-  );
-});
-
-test("明示した物品と技能は、長い取得経緯を個別に評価して本文を残す", async () => {
-  const item = {
-    id: "item",
-    label: "机の板",
-    basis: "入手の記録。".repeat(160),
-    // 出し入れで今の経緯が替わった品の、成立時の経緯。
-    origin: { basis: "成立の記録。".repeat(160) },
-  };
-  const skill = {
-    id: "skill",
-    name: "手仕事",
-    text: "紙を裁てる。",
-    basis: "習得の記録。".repeat(160),
-  };
-  const original = [material("actor", [skill], { items: [item] })];
-  const wanted = [
-    {
-      ...original[0]!,
-      belongings: {
-        ...original[0]!.belongings,
-        skills: [{ ...skill, basis: null }],
-        items: [{ ...item, basis: null, origin: { basis: null } }],
-      },
-    },
-  ];
-  const select = (decision: number, budget: number) =>
-    selectJudgmentMaterials({
-      materials: original,
-      requiredIds: new Set(),
-      requests: [{ text: "手仕事で机の板を加工する" }],
-      decide: async (state, questions) => {
-        expect(state).toMatchObject({
-          candidates: [
-            { kind: "skill", evidence: skill, basisKeys: { basis: "c2" } },
-            {
-              kind: "item",
-              evidence: item,
-              basisKeys: { basis: "c4", origin: "c5" },
-            },
-          ],
-        });
-        expect(Object.keys(questions)).toEqual([
-          "r0c2a",
-          "r0c2e",
-          "r0c4a",
-          "r0c4e",
-          "r0c5a",
-          "r0c5e",
-        ]);
-        return Object.fromEntries(
-          Object.keys(questions).map((key) => [key, decision]),
-        );
-      },
-      directLimit: 0,
-      budget,
-    });
-  expect(await select(0.05, bytes(wanted))).toEqual([wanted]);
-  expect(await select(0.99, bytes(wanted))).toEqual([undefined]);
-  expect(await select(0.99, bytes(original))).toEqual([original]);
-});
-
-test("索引の順が逆でも、結果の種類に影響し得る技能を確率補正だけの技能より先に残す", async () => {
-  const modifier = { id: "modifier", text: "命中の補助。" };
-  const uncertain = { id: "uncertain", text: "隠れた反応。" };
-  const wanted = [material("actor", [uncertain])];
-  expect(
-    await selectJudgmentMaterials({
-      materials: [material("actor", [modifier, uncertain])],
-      requiredIds: new Set(),
-      requests: [{ text: "相手を止める", subjects: ["actor"] }],
-      ranks: new Map([
-        [modifier.id, 1],
-        [uncertain.id, 0.01],
-      ]),
-      decide: async () => ({
-        r0c1a: 0.99,
-        r0c1e: 0.05,
-        r0c2a: 0.8,
-        r0c2e: 0.99,
-      }),
-      directLimit: 0,
-      budget: bytes(wanted),
-    }),
-  ).toEqual([wanted]);
+  ).toEqual([expected]);
 });
 
 test("各案の必須資料を分け、必須資料が収まらない案から結果を作らない", async () => {
@@ -851,193 +261,12 @@ test("各案の必須資料を分け、必須資料が収まらない案から�
         { text: "折り紙", requiredIds: new Set([first.id]) },
         { text: "別案", requiredIds: new Set([second.id]) },
       ],
-      decide: async (_state, questions) =>
-        Object.fromEntries(Object.keys(questions).map((key) => [key, 0.05])),
-      directLimit: 0,
       budget: bytes(wanted) + 2,
     }),
   ).toEqual([wanted, undefined]);
 });
 
-test("別の案が参照する大きな対象は、無関係な案の予算を圧迫しない", async () => {
-  const actor = material("actor", []);
-  const target = {
-    node: { id: "target", kind: "existence", text: "長い設定。".repeat(130) },
-    states: [
-      {
-        node: { id: "silence", text: "発声できない" },
-        commandRestrictions: ["say"],
-      },
-    ],
-  };
-  const location = {
-    node: { id: "location", text: "工作場" },
-    judgmentLocation: true,
-  };
-  actor.states.push(location);
-  const decide = vi.fn(async (_state, questions) =>
-    Object.fromEntries(Object.keys(questions).map((key) => [key, 0.05])),
-  );
-  expect(
-    await selectJudgmentMaterials({
-      materials: [actor, target],
-      requiredIds: new Set(),
-      requests: [
-        { text: "木の札を作る", subjects: ["actor"] },
-        {
-          text: "対象を調べる",
-          subjects: ["actor"],
-          requiredIds: new Set(["target"]),
-        },
-      ],
-      decide,
-      previewComplete: false,
-      hydrate: async (packet) => packet,
-      directLimit: 0,
-      budget: bytes([actor]),
-    }),
-  ).toEqual([[actor], undefined]);
-  expect(decide.mock.calls.length).toBeLessThanOrEqual(2);
-});
-
-test("現在地は選別で保持し、GMへは判定内部の印を渡さない", async () => {
-  const state = {
-    node: { id: "location", text: "工作場" },
-    since: 1,
-    about: ["place"],
-  };
-  const materials = [
-    material("actor", [{ id: "skill", text: "紙を折る。" }], {
-      states: [{ ...state, judgmentLocation: true }],
-    }),
-  ];
-  const decide = vi.fn(async (_state, questions) =>
-    Object.fromEntries(Object.keys(questions).map((key) => [key, 0])),
-  );
-  expect(
-    await selectJudgmentMaterials({
-      materials,
-      requiredIds: new Set(),
-      requests: [{ text: "紙を切る", subjects: ["actor"] }],
-      decide,
-      directLimit: 0,
-      hydrate: async (selected) => stripJudgmentPreview(selected),
-    }),
-  ).toEqual([[material("actor", [], { states: [state] })]]);
-  expect(Object.keys(decide.mock.calls[0]![1])).toHaveLength(2);
-});
-
-test("抜粋待ちの対象は参照した案で正本を確認し、無関係な保管品は読まない", async () => {
-  const actor = material("actor", [{ id: "ordinary", text: "紙を折る。" }]);
-  const target = {
-    node: {
-      id: "target",
-      kind: "existence",
-      text: "作成中の本文",
-      judgmentExcerptPending: true,
-    },
-    belongings: {
-      items: [],
-      skills: [],
-      storages: [
-        {
-          id: "shelf",
-          label: "棚",
-          items: [
-            {
-              id: "tool",
-              label: "小物",
-              basis: "作成中の取得経緯",
-              judgmentBasisPending: true,
-            },
-          ],
-        },
-      ],
-    },
-  };
-  const independent = [material("actor", [])];
-  const hydratedTargetFor = new Set<number>();
-  const hydratedStorageIds = new Set<string>();
-  const hydrate = vi.fn(async (packet: unknown[], i: number) =>
-    (packet as (typeof actor | typeof target)[]).map((fact) => {
-      if (fact.node.id !== target.node.id) return fact;
-      hydratedTargetFor.add(i);
-      for (const storage of (fact as typeof target).belongings.storages)
-        hydratedStorageIds.add(storage.id);
-      return {
-        ...fact,
-        node: { ...fact.node, text: "長い設定。".repeat(130) },
-      };
-    }),
-  );
-  const inputs: string[] = [];
-  expect(
-    await selectJudgmentMaterials({
-      materials: [actor, target],
-      requiredIds: new Set(),
-      requests: [
-        { text: "木の札を作る", subjects: ["actor"] },
-        {
-          text: "対象を調べる",
-          subjects: ["actor"],
-          requiredIds: new Set(["target"]),
-        },
-      ],
-      decide: async (state, questions) => {
-        inputs.push(JSON.stringify(state));
-        return Object.fromEntries(
-          Object.keys(questions).map((key) => [key, 0.05]),
-        );
-      },
-      hydrate,
-      directLimit: 0,
-      budget: bytes(independent),
-    }),
-  ).toEqual([independent, undefined]);
-  expect(hydratedTargetFor).toEqual(new Set([1]));
-  expect(hydratedStorageIds.size).toBe(0);
-  for (const input of inputs) expect(input).not.toContain("作成中の");
-});
-
-test("高関連の資料が収まらないときも、先に必要な資料を確保して次の候補を試す", async () => {
-  const proof = {
-    id: "essential",
-    text: "この証拠には長い適用条件がある。".repeat(100),
-  };
-  const next = { id: "short", text: "手元に作業台がある。" };
-  const materials = [material("actor", [proof, next])];
-  expect(
-    await selectJudgmentMaterials({
-      materials,
-      requiredIds: new Set(),
-      requests: [{ text: "材料を切る" }],
-      decide: async (_state, questions) =>
-        Object.fromEntries(Object.keys(questions).map((key) => [key, 0.99])),
-      directLimit: 0,
-      budget: 500,
-    }),
-  ).toEqual([[material("actor", [next])]]);
-});
-
-test("回答が不足した案には予算内の元資料を使い、元資料が超過すれば必須資料を使う", async () => {
-  const materials = [material("actor", [{ id: "skill", text: "糸を巻く。" }])];
-  const args = {
-    materials,
-    requiredIds: new Set<string>(),
-    // 技能の呼称（本文の先頭の文）とは一致させず、選別を通す。
-    requests: [{ text: "糸を扱う" }],
-    decide: async () => ({ r0c1a: 0.8 }),
-    directLimit: 0,
-  };
-  expect(
-    await selectJudgmentMaterials({ ...args, budget: bytes(materials) }),
-  ).toEqual([materials]);
-  expect(
-    await selectJudgmentMaterials({ ...args, budget: bytes(materials) - 1 }),
-  ).toEqual([[material("actor", [])]]);
-});
-
-test("単独で送信枠を超す候補を送らず、正本が収まる次の資料を残す", async () => {
+test("資料枠を超すプレビューを復元せず、正本が収まる次の資料を残す", async () => {
   const required = {
     id: "required",
     name: "作業の手順",
@@ -1047,18 +276,6 @@ test("単独で送信枠を超す候補を送らず、正本が収まる次の�
   const large = { id: "large", text: "長い技能の抜粋。" };
   const short = { id: "short", text: "仕上げを助ける技能。" };
   const materials = [material("actor", [required, unknown, large, short])];
-  const decide = vi.fn(
-    async (_state, questions: Record<string, unknown>, batch) => {
-      expect(batch).toBe(0);
-      expect(JSON.stringify(_state)).not.toContain(unknown.text);
-      return Object.fromEntries(
-        Object.keys(questions).map((key) => [
-          key,
-          key.startsWith("r0c3") ? 0.99 : 0.9,
-        ]),
-      );
-    },
-  );
   const hydrate = vi.fn(async (packet: unknown[]) =>
     JSON.parse(
       JSON.stringify(packet).replace(large.text, "y".repeat(25 * 1024)),
@@ -1078,12 +295,11 @@ test("単独で送信枠を超す候補を送らず、正本が収まる次の�
     materials,
     requiredIds: new Set([required.id]),
     requests: [{ text: "木の板を加工する", subjects: ["actor"] }],
-    decide,
     hydrate,
     measure,
     onFiltered,
   });
-  expect(decide).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(hydrate.mock.calls)).not.toContain(unknown.id);
   expect(onFiltered).toHaveBeenCalledExactlyOnceWith(0);
   expect(hydrate).toHaveBeenCalledWith(
     [material("actor", [required, large])],
@@ -1093,7 +309,7 @@ test("単独で送信枠を超す候補を送らず、正本が収まる次の�
   expect(measure(selected!)).toBeLessThanOrEqual(24 * 1024);
 });
 
-test("元のJSONが24KiBを超えていても、圧縮後に収まる元資料で選別不能時の判定を続けられる", async () => {
+test("元のJSONが24KiBを超えていても、圧縮後に収まる資料は一度だけ正本を確認する", async () => {
   const basis = "同じ習得の記録。".repeat(850);
   const materials = [
     material(
@@ -1113,9 +329,8 @@ test("元のJSONが24KiBを超えていても、圧縮後に収まる元資料�
   expect(bytes(materials)).toBeGreaterThan(24 * 1024);
   expect(measure(materials)).toBeGreaterThan(12 * 1024);
   expect(measure(materials)).toBeLessThan(24 * 1024);
-  const decide = vi.fn(async () => undefined);
+
   const hydrate = vi.fn(async (packet: unknown[]) => {
-    expect(decide).toHaveBeenCalled();
     return packet;
   });
   expect(
@@ -1123,96 +338,11 @@ test("元のJSONが24KiBを超えていても、圧縮後に収まる元資料�
       materials,
       requiredIds: new Set(),
       requests: [{ text: "木を仕上げる" }],
-      decide,
+      previewComplete: true,
       hydrate,
       measure,
     }),
   ).toEqual([materials]);
-  expect(hydrate).toHaveBeenCalledExactlyOnceWith(materials, 0);
-});
-
-test("本文が一部しかない資料は選別してから必要な技能と根拠だけを読み出す", async () => {
-  const skill = {
-    id: "selected",
-    text: "皮をなめす。",
-    basis: { preview: "習得の経緯", marker: 1 },
-  };
-  const excluded = {
-    id: "excluded",
-    text: "海を読む。",
-    basis: { preview: "海での経験", marker: 2 },
-  };
-  const canonical = {
-    ...skill,
-    text: "なめす手順と使える条件。",
-    basis: "本人が確かに習得した経緯。",
-  };
-  const materials = [
-    {
-      ...material("actor", []),
-      belongings: { skills: [skill, excluded], items: [], storages: [] },
-    },
-  ];
-  const decide = vi.fn(async (value: unknown) => {
-    expect(
-      scoredRows(value).find(({ id, basis }) => basis && id === "selected")?.row
-        .evidence.basis,
-    ).toBe("習得の経緯");
-    return Object.fromEntries(
-      scoredRows(value).flatMap(({ key, id }) => {
-        return [
-          [`r0${key}a`, id === "selected" ? 0.99 : 0.1],
-          [`r0${key}e`, id === "selected" ? 0.99 : 0.1],
-        ];
-      }),
-    );
-  });
-  const hydratedSkills = new Set<string>();
-  const hydratedBases = new Set<string>();
-  const hydrate = vi.fn(async (packet: unknown[]) => {
-    expect(decide).toHaveBeenCalled();
-    return (packet as typeof materials).map((fact) => ({
-      ...fact,
-      belongings: {
-        ...fact.belongings,
-        skills: fact.belongings.skills.map((current) => {
-          hydratedSkills.add(current.id);
-          if (current.basis) hydratedBases.add(current.basis.preview);
-          return current.id === skill.id
-            ? { ...canonical, basis: current.basis ? canonical.basis : null }
-            : current;
-        }),
-      },
-    }));
-  });
-  expect(
-    await selectJudgmentMaterials({
-      materials,
-      requiredIds: new Set(),
-      requests: [{ text: "皮を加工する", subjects: ["actor"] }],
-      decide,
-      hydrate,
-    }),
-  ).toEqual([[material("actor", [canonical])]]);
-  expect(hydratedSkills).toEqual(new Set([skill.id]));
-  expect(hydratedBases).toEqual(new Set([skill.basis.preview]));
-});
-
-test("全資料と分かる小さな入力は一度だけ正本を確認し、選別を省く", async () => {
-  const materials = [material("actor", [])];
-  const decide = vi.fn();
-  const hydrate = vi.fn(async (packet: unknown[]) => packet);
-  expect(
-    await selectJudgmentMaterials({
-      materials,
-      requiredIds: new Set(),
-      requests: [{ text: "紙を折る" }],
-      decide,
-      hydrate,
-      previewComplete: true,
-    }),
-  ).toEqual([materials]);
-  expect(decide).not.toHaveBeenCalled();
   expect(hydrate).toHaveBeenCalledExactlyOnceWith(materials, 0);
 });
 
@@ -1242,115 +372,20 @@ const holdingMaterials = (stored: HeldItem[], local = stored) => {
   ];
 };
 
-test("同じ所持関係を一度だけ評価し、採用した物品に限って経緯を案ごとに1件補う", async () => {
-  const first = heldItem("first");
-  const second = heldItem("second");
-  const excluded = heldItem("excluded");
-  const distinct = heldItem("distinct");
-  const other = heldItem("distinct", "other-edge");
-  const materials = holdingMaterials(
-    [first, second, excluded, distinct],
-    [first, second, excluded, other],
-  );
-  const decide = vi.fn(
-    async (value: unknown, questions: Record<string, unknown>) => {
-      const { candidates } = value as { candidates: QuestionRow[] };
-      expect(
-        candidates.filter(({ holdingPaths }) => holdingPaths),
-      ).toHaveLength(3);
-      for (const row of candidates.filter(({ holdingPaths }) => holdingPaths)) {
-        expect(row.holdingPaths).toEqual({
-          holder: { id: "workshop", label: "workshopのプロフィール" },
-          registeredUsers: ["actor"],
-        });
-      }
-      expect(
-        scoredRows(value).filter(({ id }) => id === distinct.id),
-      ).toHaveLength(4);
-      const scores: Record<string, number> = {};
-      for (const { key, id, basis } of scoredRows(value)) {
-        for (const proposal of [0, 1]) {
-          const [applicable, effect] = !basis
-            ? id === excluded.id
-              ? [0.54, 0.54]
-              : [0.55, 0.55]
-            : id === (proposal === 0 ? first.id : second.id)
-              ? [0.5, 0.54]
-              : [0.54, 0.53];
-          scores[`r${proposal}${key}a`] = applicable;
-          scores[`r${proposal}${key}e`] = effect;
-        }
-      }
-      expect(Object.keys(questions).sort()).toEqual(Object.keys(scores).sort());
-      return scores;
-    },
-  );
-  const expected = (withBasis: HeldItem) =>
-    [first, second].map((item) => ({
-      ...item,
-      basis: item === withBasis ? item.basis : null,
-    }));
-  const [firstPlan, secondPlan] = await selectJudgmentMaterials({
-    materials,
-    requiredIds: new Set(["workshop"]),
-    requests: ["湿った生地を伸ばす", "布地の端を揃える"].map((text) => ({
-      text,
-      subjects: ["actor"],
-    })),
-    directLimit: 0,
-    threshold: 0.55,
-    decide,
-  });
-  for (const [packet, basis] of [
-    [firstPlan, first],
-    [secondPlan, second],
-  ] as const) {
-    expect(packet).toEqual(
-      holdingMaterials(
-        [...expected(basis), { ...distinct, basis: null }],
-        [...expected(basis), { ...other, basis: null }],
-      ),
-    );
-  }
-  expect(decide).toHaveBeenCalledTimes(1);
-});
-
-test("追加する取得経緯が正本復元後の予算に収まらなければ物品本体を残す", async () => {
-  const item = heldItem("board");
+test("同じ所持関係の説明は手持ちと保管先の両方に残す。異なる関係はまとめない", async () => {
+  const item = heldItem("plate");
   const materials = holdingMaterials([item]);
-  const withoutBasis = holdingMaterials([{ ...item, basis: null }]);
-  const budget = bytes(materials);
-  const hydrate = vi.fn(
-    async (packet: unknown[]) =>
-      JSON.parse(
-        JSON.stringify(packet).replaceAll(item.basis, "原文".repeat(budget)),
-      ) as unknown[],
-  );
-  const decide = vi.fn(async (value: unknown) => {
-    return Object.fromEntries(
-      scoredRows(value).flatMap(({ key, basis }) => {
-        const p = basis ? 0.5 : 0.55;
-        return [
-          [`r0${key}a`, p],
-          [`r0${key}e`, p],
-        ];
-      }),
-    );
+  expect(await select(materials, "型板を使う")).toEqual([materials]);
+  const unrelated = heldItem("unused", "other");
+  const actor = holdingMaterials([unrelated], [item]);
+  const [packet] = await selectJudgmentMaterials({
+    materials: actor,
+    requiredIds: new Set(["actor", "workshop", "plate"]),
+    requests: [{ text: "形を確かめる" }],
+    wholeFiltered: true,
   });
-  expect(
-    await selectJudgmentMaterials({
-      materials,
-      requiredIds: new Set(["workshop"]),
-      requests: [{ text: "湿った生地を伸ばす", subjects: ["actor"] }],
-      directLimit: 0,
-      threshold: 0.55,
-      budget,
-      decide,
-      hydrate,
-    }),
-  ).toEqual([withoutBasis]);
-  expect(hydrate).toHaveBeenCalledWith(materials, 0);
-  expect(decide).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(packet)).not.toContain(unrelated.id);
+  expect(JSON.stringify(packet)).toContain(item.basis);
 });
 
 test("名前は全文のほか、先頭と末尾の2字が名前の長さ以内に順に並ぶ言い換えでも指したと見る", () => {
@@ -1396,250 +431,53 @@ test("名前の後ろ側だけで当たった手持ちの品は、持ち主ご�
       ],
     }),
   ];
-  const asked = new Set<string | undefined>();
-  await selectJudgmentMaterials({
-    materials,
-    requiredIds: new Set(),
-    requests: [
-      {
-        text: "手持ちの木の盾を2枚重ねて構え、干物をかじる",
-        subjects: ["actor"],
-      },
-    ],
-    decide: async (state, questions) => {
-      for (const { key, id, basis } of scoredRows(state))
-        if (`r0${key}a` in questions && !basis) asked.add(id);
-      return Object.fromEntries(Object.keys(questions).map((key) => [key, 0]));
-    },
-    directLimit: 0,
-    budget: bytes(materials),
+  const wanted = material("actor", [], {
+    items: (materials[0]!.belongings.items as { id: string; label: string }[])
+      .slice(0, 6)
+      .map((item) => ({ ...item, basis: null })),
   });
-  expect(asked).toEqual(new Set(["fish4", "fish5"]));
-});
-
-test("申請文が言い換えて指した手持ちの品は、Jevの評価なしに本体を判定資料に残す", async () => {
-  const held = (id: string, label: string) => ({
-    id,
-    label,
-    basis: "自室の作業台で作った。".repeat(40),
-  });
-  const materials = [
-    material("actor", [], {
-      items: [
-        held("spear", "鉄の穂先を付けた長槍"),
-        held("shavings", "鉄の穂先の研ぎかす"),
-      ],
-    }),
-  ];
-  const asked: { id: string | undefined; basis: boolean }[] = [];
-  await selectJudgmentMaterials({
-    materials,
-    requiredIds: new Set(),
-    requests: [{ text: "鉄の穂先の長槍で突く", subjects: ["actor"] }],
-    decide: async (state, questions) => {
-      const rows = scoredRows(state);
-      asked.push(
-        ...rows
-          .filter(({ key }) => `r0${key}a` in questions)
-          .map(({ id, basis }) => ({ id, basis })),
-      );
-      return Object.fromEntries(Object.keys(questions).map((key) => [key, 0]));
-    },
-    directLimit: 0,
-    budget: bytes(materials),
-  });
-  expect(asked).toContainEqual({ id: "shavings", basis: false });
-  expect(asked).toContainEqual({ id: "spear", basis: true });
-  expect(asked).not.toContainEqual({ id: "spear", basis: false });
-});
-
-test("統合は同一の全候補と採点基準を送り、不足した質問だけ再取得する", async () => {
-  const materials = [
-    material(
-      "actor",
-      Array.from({ length: 24 }, (_, i) => ({
-        id: "s" + i,
-        text: "技能" + i,
-        basis: "習得の根拠" + i,
-      })),
+  expect(
+    await select(
+      materials,
+      "手持ちの木の盾を2枚重ねて構え、干物をかじる",
+      bytes([wanted]),
     ),
-  ];
-  const base = {
-    materials,
-    requests: [{ text: "技能を使う" }],
-    requiredIds: new Set(["actor"]),
-    directLimit: 0,
+  ).toEqual([[wanted]]);
+});
+
+test("名指しした技能と結びつく本人の状態を優先し、保管先から取り出した物の元の説明と移動経緯を残す", async () => {
+  const item = {
+    id: "horn",
+    label: "角笛",
+    basis: "棚から取り出す",
+    origin: { basis: "向きによって音色が変わる。" },
   };
-  const fullQuestions: Record<
-    string,
-    { instructions: string; criteria: { true: string; false: string } }
-  > = {};
-  const originalCandidates: unknown[] = [];
-  const legacy = await selectJudgmentMaterials({
-    ...base,
-    decide: async (state, questions) => {
-      Object.assign(fullQuestions, questions);
-      originalCandidates.push(
-        ...(state as { candidates: unknown[] }).candidates,
-      );
-      return Object.fromEntries(Object.keys(questions).map((k) => [k, 0.9]));
-    },
-  });
-  const report = vi.fn();
-  let omitted = "";
-  const selected = await selectJudgmentMaterials({
-    ...base,
-    mergeModel: "test/decision",
-    report,
-    decide: async (state, questions, batch) => {
-      const input = state as {
-        rules: (typeof fullQuestions)[string][];
-        candidates: unknown[];
-      };
-      expect(input.candidates).toEqual(originalCandidates);
-      if (batch === 0) {
-        expect(Object.keys(questions).sort()).toEqual(
-          Object.keys(fullQuestions).sort(),
-        );
-        for (const [k, q] of Object.entries(questions)) {
-          const [index, candidate, rule] = q.instructions.split("/");
-          const i = Number(rule);
-          expect(q.criteria).toEqual({ true: "+", false: "-" });
-          expect(input.rules[i]!.criteria).toEqual(fullQuestions[k]!.criteria);
-          expect(fullQuestions[k]!.instructions).toBe(
-            "participants と requests[" +
-              index +
-              "] と candidates の " +
-              candidate +
-              " を参照する。" +
-              input.rules[i]!.instructions,
-          );
-        }
-        omitted = Object.keys(questions)[0]!;
-        return Object.fromEntries(
-          Object.keys(questions)
-            .filter((k) => k !== omitted)
-            .map((k) => [k, 0.9]),
-        );
-      }
-      expect(Object.keys(questions)).toEqual([omitted]);
-      return { [omitted]: 0.9 };
-    },
-  });
-  expect(report).toHaveBeenCalledWith(
-    expect.objectContaining({
-      legacyCalls: 2,
-      mode: "merged",
-      attempts: 2,
-      retryCalls: 1,
-      unresolvedAnswers: 0,
-      missingRequired: 0,
-    }),
+  const skill = { id: "skill", text: "音合わせ。音の高さを測る。" };
+  const active = state("active", "音合わせが今は使えない。");
+  const actor = material("actor", [skill], { items: [item], states: [active] });
+  expect(await select([actor], "音合わせで角笛を調べる")).toEqual([[actor]]);
+  const needed = { ...actor, belongings: { ...actor.belongings, items: [] } };
+  expect(await select([actor], "音合わせを試す", bytes([needed]) - 1)).toEqual([
+    undefined,
+  ]);
+});
+test("記録をIDで指すと、対象の現行状態は5件まで必須になる", async () => {
+  const states = Array.from({ length: 7 }, (_, i) =>
+    state("seal" + i, "封印" + i),
   );
-  expect(selected).toEqual(legacy);
-  for (const [model, mode] of [
-    ["test/decision", "split"],
-    ["x".repeat(30720), "over-limit"],
-  ] as const) {
-    const control = vi.fn(
-      async (_state: unknown, questions: Record<string, unknown>) =>
-        Object.fromEntries(Object.keys(questions).map((k) => [k, 0.9])),
-    );
-    const result = await selectJudgmentMaterials({
-      ...base,
-      mergeModel: model,
-      useMerged: async () => false,
-      report,
-      decide: control,
-    });
-    expect(result).toEqual(legacy);
-    expect(control).toHaveBeenCalledTimes(2);
-    expect(report).toHaveBeenLastCalledWith(
-      expect.objectContaining({ mode, legacyCalls: 2, retryCalls: 0 }),
-    );
-  }
-});
-
-test("申請がIDで指した記録の状態は、Jevの低評価でも対象ごとに5件まで判定資料に残す", async () => {
-  const state = (id: string, text: string) => ({
-    node: { id, kind: "script", text },
-    since: 0,
-    about: [],
-  });
-  const materials = [
-    material("actor", [], {
-      states: [state("tired", "長旅で足が重い。")],
-    }),
-    {
-      node: { id: "tome", kind: "existence", text: "革表紙の写本" },
-      states: Array.from({ length: 7 }, (_, i) =>
-        state(`seal${i}`, `表紙に${i}番目の封が押してある。`),
-      ),
-      omittedStates: 0,
-    },
-  ];
-  const [packet] = await selectJudgmentMaterials({
-    materials,
-    requiredIds: new Set(),
+  const tome = material("tome", [], { states });
+  const expected = [{ ...tome, states: states.slice(0, 5), omittedStates: 2 }];
+  const opts = {
+    materials: [tome],
     requests: [
-      {
-        text: "写本を開いて読み上げる",
-        subjects: ["actor"],
-        pointed: new Set(["tome"]),
-      },
+      { text: "写本を開く", subjects: [], pointed: new Set(["tome"]) },
     ],
-    decide: async (_state, questions) =>
-      Object.fromEntries(Object.keys(questions).map((key) => [key, 0])),
-    directLimit: 0,
-    budget: bytes(materials),
-  });
-  type Row = { node: { id: string }; states: { node: { id: string } }[] };
-  const rows = packet as Row[];
+    requiredIds: new Set<string>(),
+  };
   expect(
-    rows.find((row) => row.node.id === "tome")!.states.map((s) => s.node.id),
-  ).toEqual(["seal0", "seal1", "seal2", "seal3", "seal4"]);
-  expect(rows.find((row) => row.node.id === "actor")!.states).toEqual([]);
-});
-
-test("名指しされて必須になった技能の名前を本文に含む主体の状態は、Jevの低評価でも判定資料に残す", async () => {
-  const state = (id: string, text: string) => ({
-    node: { id, kind: "script", text },
-    since: 0,
-    about: [],
-  });
-  const materials = [
-    material(
-      "actor",
-      [
-        {
-          id: "skill",
-          name: "灯の刻み",
-          text: "灯の刻み。品に一度だけ働く灯を刻む。",
-          basis: "師の手元を見て覚えた。".repeat(40),
-        },
-      ],
-      {
-        states: [
-          state("carved", "手帳に、まだ働いていない灯の刻みが一つ付いている。"),
-          state("tired", "長旅で足が重い。"),
-        ],
-      },
-    ),
-  ];
-  const [packet] = await selectJudgmentMaterials({
-    materials,
-    requiredIds: new Set(),
-    requests: [
-      { text: "灯の刻みを働かせて、暗い棚の字を読む", subjects: ["actor"] },
-    ],
-    decide: async (_state, questions) =>
-      Object.fromEntries(Object.keys(questions).map((key) => [key, 0])),
-    directLimit: 0,
-    budget: bytes(materials),
-  });
+    await selectJudgmentMaterials({ ...opts, budget: bytes(expected) }),
+  ).toEqual([expected]);
   expect(
-    (packet as { states: { node: { id: string } }[] }[])[0]!.states.map(
-      (s) => s.node.id,
-    ),
-  ).toEqual(["carved"]);
+    await selectJudgmentMaterials({ ...opts, budget: bytes(expected) - 1 }),
+  ).toEqual([undefined]);
 });

@@ -17,6 +17,7 @@ import { directPlaces } from "../world/locations.js";
 import { derivedId } from "../world/model.js";
 import type { WorldContext, WorldStore } from "../world/store.js";
 import { respawned } from "./death-policy.js";
+import { passed, outcomes } from "./rules.js";
 import { rollDice } from "./dice.js";
 import { startedLifetime } from "./state-lifetime.js";
 import { editableStatus } from "./status-changes.js";
@@ -280,7 +281,7 @@ export const stateEffectText = (effect: StateEffect, name: string) =>
         "。";
 
 // 現れた個体に、欲求ごとに一度だけ抽選して状態を付ける。
-export function rollAppearanceNeeds(
+export async function rollAppearanceNeeds(
   changes: Change,
   key: string,
   person: string,
@@ -289,7 +290,7 @@ export function rollAppearanceNeeds(
   dice: WorldDice,
 ) {
   for (const need of needs)
-    if (rollDice(dice) <= need.instantThrough)
+    if (await passed(rollDice(dice), need.instantThrough))
       addMarked(
         changes,
         `${key}:need:${need.id}`,
@@ -322,7 +323,7 @@ export const dispositions = {
 export const opposedInstruction =
   "直前に同席者があなたへ対抗行動を取りました。それがあなたを傷つける、捕らえる、奪うなどの攻撃なら、逃げるか反撃するかを選んでください。反撃するなら、textに結果を書かず、effectにその相手のIDと、成功したとき相手に残る傷や状態を指定します。effectのない反撃は相手に何も起こしません。あなたが受け入れた働きかけや害のない働きかけなら、これまでどおり一手を選んでください。";
 // 出現時の設定の基準で、構えを一度だけ抽選する。
-export function rollAppearanceDisposition(
+export async function rollAppearanceDisposition(
   changes: Change,
   key: string,
   person: string,
@@ -332,8 +333,8 @@ export function rollAppearanceDisposition(
 ) {
   const { hostileThrough = -1, waryThrough = -1 } = profile ?? {};
   const roll = rollDice(dice);
-  const kind =
-    roll <= hostileThrough ? "hostile" : roll <= waryThrough ? "wary" : null;
+  const [hostile, wary] = await outcomes(roll, hostileThrough, waryThrough);
+  const kind = hostile ? "hostile" : wary ? "wary" : null;
   if (!kind) return;
   const { mark, text, release } = dispositions[kind];
   addMarked(changes, `${key}:disposition`, person, at, mark, text, {
@@ -462,7 +463,9 @@ export async function endTurnNeeds(
     }
     const left = Math.max(0, remaining - 1);
     next.set(need.id, { remaining: left, active: false, seen });
-    if (rollDice(dice!) <= (left ? need.through : need.throughAtZero)) {
+    if (
+      await passed(rollDice(dice!), left ? need.through : need.throughAtZero)
+    ) {
       onsets.add(need.id);
       addMarked(
         changes,

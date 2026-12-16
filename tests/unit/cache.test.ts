@@ -8,7 +8,6 @@ import {
   environmentPrompt,
   measureDiceMaterials,
   prepareDicePrompt,
-  prepareStealthPrompt,
 } from "../../packages/server/src/llm/dice-prompt.js";
 import {
   cacheMessages,
@@ -87,7 +86,7 @@ test("技能を追加しても以前の技能の境界を再利用でき、判�
     since: index,
     ...(index === 0 ? { name: "あとから付けた呼称" } : {}),
   }));
-  const skillInput = (length: number, partition: boolean) =>
+  const skillInput = (length: number) =>
     cacheMessages(
       prepareDicePrompt(
         [
@@ -112,13 +111,11 @@ test("技能を追加しても以前の技能の境界を再利用でき、判�
           },
         ],
         true,
-        partition,
       )!,
     );
-  const contents = (length: number, partition: boolean) =>
-    skillInput(length, partition).at(-1)!.content;
-  const first = contents(4, true),
-    appended = contents(12, true);
+  const contents = (length: number) => skillInput(length).at(-1)!.content;
+  const first = contents(4),
+    appended = contents(12);
   expect(first.filter(({ cacheBoundary }) => cacheBoundary)).toHaveLength(2);
   expect(first[0]?.text).not.toContain('"id":"skill-1"');
   expect(appended.slice(0, 2)).toEqual(first.slice(0, 2));
@@ -126,14 +123,19 @@ test("技能を追加しても以前の技能の境界を再利用でき、判�
   expect(appended.filter(({ cacheBoundary }) => cacheBoundary)).toHaveLength(3);
   expect(appended.at(-1)).not.toHaveProperty("cacheBoundary");
   expect(appended[0]?.text).toContain('"name":"あとから付けた呼称"');
-  expect(appended.map(({ text }) => text).join("")).toBe(
-    contents(12, false)
-      .map(({ text }) => text)
-      .join(""),
-  );
-  expect(skillInput(12, true)[0]!.content[0]?.cacheBoundary).toBe(true);
-  const long = contents(29, true);
-  expect(long.slice(0, 3)).toEqual(contents(28, true).slice(0, 3));
+  const [prefix, current] = appended
+    .map(({ text }) => text)
+    .join("")
+    .split("\n");
+  expect(JSON.parse(prefix!)).toEqual({
+    premise: "世界の前提",
+    actor: "actor",
+    actorSkills: skills.slice(0, 12),
+  });
+  expect(JSON.parse(current!)).toMatchObject({ text: "技能を使う" });
+  expect(skillInput(12)[0]!.content[0]?.cacheBoundary).toBe(true);
+  const long = contents(29);
+  expect(long.slice(0, 3)).toEqual(contents(28).slice(0, 3));
   expect(long.filter(({ cacheBoundary }) => cacheBoundary)).toHaveLength(4);
 });
 
@@ -155,7 +157,6 @@ test("環境の有無で生成判定の共通指示を変えず、今回の環�
         },
       ],
       true,
-      true,
     )!;
   const withEnvironment = prepare(true),
     plain = prepare(false);
@@ -169,43 +170,7 @@ test("環境の有無で生成判定の共通指示を変えず、今回の環�
   );
 });
 
-test.each([0, 1, 2, 7, 8, 10])(
-  "隠密資料%d件の送信順と境界を決め、環境と再送用の元入力を保つ",
-  (count) => {
-    const materials = Array.from({ length: count }, (_, i) => ({
-      node: { id: String(count - i).padStart(2, "0") },
-    }));
-    const action = {
-      action: { actor: "a" },
-      places: ["p"],
-      checks: [{ key: "action" }],
-      environment: { text: "雨", place: { name: "工房" } },
-    };
-    const source = JSON.stringify({ ...action, materials });
-    const messages = [{ role: "user" as const, content: source }];
-    const blocks = cacheMessages(prepareStealthPrompt(messages))[0]!.content;
-    const ends = blocks.filter((b) => b.cacheBoundary);
-    expect(ends).toHaveLength(count >= 8 ? 2 : Math.min(1, count));
-    for (const [i] of ends.entries()) {
-      expect(
-        JSON.parse(
-          ends
-            .slice(0, i + 1)
-            .map((b) => b.text)
-            .join("") + "]}",
-        ).materials,
-      ).toHaveLength((i + 1) * (count < 8 ? 1 : 4));
-    }
-    expect(JSON.parse(blocks.map((b) => b.text).join(""))).toEqual({
-      ...action,
-      materials: materials.toReversed(),
-    });
-    expect(blocks.at(-1)?.cacheBoundary).toBeUndefined();
-    expect(messages[0]?.content).toBe(source);
-  },
-);
-
-test("対抗の資料を圧縮しても、技能の正式名・根拠と地面の物品を区別できる", () => {
+test("対抗の選別で資料量を測る形でも、技能の正式名・根拠と地面の物品を区別できる", () => {
   const basis = "同じ修練記録に基づいて引き継いだ技能";
   const prompt = prepareDicePrompt(
     [
@@ -269,78 +234,6 @@ test("対抗の資料を圧縮しても、技能の正式名・根拠と地面�
     ],
   });
   expect(prompt.system[0]?.text).toContain("成立時点,名称(任意)");
-});
-
-test("観察は技能を別にキャッシュしても共通の指示を再利用し、本人と依頼先を区別する", () => {
-  const skill = {
-    id: "skill",
-    text: "表面の変色と傷を区別する技能。".repeat(80),
-    basis: "修理の経験",
-    since: 1,
-  };
-  const assemble = (observerId: string, cacheSkills: boolean) =>
-    cacheMessages(
-      prepareDicePrompt(
-        [
-          { role: "system", content: "観察した結果を返す" },
-          {
-            role: "user",
-            content: JSON.stringify({
-              actor: "actor",
-              observerId,
-              targetId: "target",
-              text: "斜めに光を当てて傷の向きを見る",
-              changes: { nodes: [], edges: [], endEdges: [], revisions: [] },
-              learningReferences: ["state:light"],
-              nodes: [
-                {
-                  node: { id: "actor" },
-                  belongings: { items: [], storages: [], skills: [skill] },
-                },
-                { node: { id: "target" }, states: [{ relationId: "light" }] },
-              ],
-            }),
-          },
-        ],
-        cacheSkills,
-        true,
-      )!,
-    );
-  const read = (content: { text: string }[]) =>
-    JSON.parse(
-      content
-        .map(({ text }) => text)
-        .join("")
-        .split("\n")
-        .at(-1)!,
-    );
-
-  for (const cacheSkills of [false, true]) {
-    const own = assemble("actor", cacheSkills);
-    const delegated = assemble("partner", cacheSkills);
-    expect(own[0]).toEqual(delegated[0]);
-    expect(own[0]?.content[0]).toMatchObject({
-      cacheBoundary: true,
-      text: expect.stringContaining("observerIdが省略されていればactor本人"),
-    });
-    const input = read(own[1]!.content);
-    expect(input).toMatchObject({
-      targetId: "target",
-      text: "斜めに光を当てて傷の向きを見る",
-      learningReferences: ["state:light"],
-      nodes: [
-        expect.anything(),
-        { node: { id: "target" }, states: [{ relationId: "light" }] },
-      ],
-    });
-    expect(input).not.toHaveProperty("observerId");
-    expect(input).not.toHaveProperty("changes");
-    expect(read(delegated[1]!.content)).toEqual({
-      ...input,
-      observerId: "partner",
-    });
-    if (cacheSkills) expect(own[1]!.content[0]?.cacheBoundary).toBe(true);
-  }
 });
 
 test("判定根拠の候補にある物品IDは申請者が指定した材料として扱わない", () => {
@@ -416,7 +309,7 @@ test("資料の計測は重複した根拠とキャッシュ部分を含む実�
     }),
   };
   for (const cache of [false, true]) {
-    const prompt = prepareDicePrompt([input], cache, true)!;
+    const prompt = prepareDicePrompt([input], cache)!;
     const wire = cacheMessages(prompt).find(
       ({ role }) => role === "user",
     )!.content;
@@ -427,37 +320,6 @@ test("資料の計測は重複した根拠とキャッシュ部分を含む実�
       length - Buffer.byteLength(JSON.stringify(base)),
     );
   }
-});
-
-test("探索では観察本文と技能を残し、触れていない技能の習得経緯を計量と送信の両方から省く", () => {
-  const input = {
-    role: "user" as const,
-    content: JSON.stringify({
-      actor: "a",
-      placeId: "p",
-      text: "読図で進む",
-      nodes: [
-        {
-          node: { id: "a" },
-          belongings: {
-            items: [],
-            storages: [],
-            skills: [
-              { id: "1", text: "読図：道を読む", basis: "地図を習った" },
-              { id: "2", text: "機織り", basis: "布を織った".repeat(2000) },
-            ],
-          },
-        },
-        { node: { id: "event", text: "床の段差を見た" }, experiencedBy: "a" },
-      ],
-    }),
-  };
-  const wire = JSON.stringify(prepareDicePrompt([input], false));
-  expect(wire).toContain("床の段差を見た");
-  expect(wire).toContain("地図を習った");
-  expect(wire).toContain("機織り");
-  expect(wire).not.toContain("布を織った");
-  expect(measureDiceMaterials(input)).toBeLessThan(24 * 1024);
 });
 
 test("経験の要求IDは、申請が指したものだけを申請と同じ書き方で送る", () => {

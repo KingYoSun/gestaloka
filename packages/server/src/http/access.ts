@@ -2,6 +2,7 @@ export { TurnSignals } from "./turn-signals.js";
 export { AccessError } from "./access-error.js";
 import { AccessError } from "./access-error.js";
 import { npcReport } from "../runtime/npc-mode.js";
+import { publishedLaws } from "../runtime/extension-laws.js";
 import { BotPlay } from "../runtime/bot-play.js";
 import { requestStages, stage } from "../runtime/request-stages.js";
 import {
@@ -1186,9 +1187,20 @@ export class WorldAccess {
     id: string,
     actorId?: string,
     deviceId?: string,
+    laws?: { before?: string | undefined; lawId?: string | undefined },
   ) {
     await this.reportActor(subject, id, actorId, deviceId, this.pool);
-    return this.botPlay.tools.reportStatus(this.pool, subject, id);
+    const status = await this.botPlay.tools.reportStatus(
+      this.pool,
+      subject,
+      id,
+    );
+    return laws
+      ? {
+          ...status,
+          laws: await publishedLaws(this.pool, id, laws.before, laws.lawId),
+        }
+      : status;
   }
   async waiting(
     subject: string,
@@ -1240,6 +1252,7 @@ export class WorldAccess {
       actorId: actor,
       requestId: input.requestId,
       text: input.text,
+      law: input.law,
     };
     return this.#accept(
       subject,
@@ -1359,6 +1372,7 @@ export class WorldAccess {
         description: row.public_description,
         published: row.published,
         accepting: row.accepting,
+        waitlistUrl: row.waitlist_url,
         playerList: row.player_list,
         instantNpcMultiplier: row.instant_npc_multiplier,
         freePlayerLimit: row.free_player_limit,

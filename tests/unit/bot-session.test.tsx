@@ -21,6 +21,11 @@ import { http, HttpResponse } from "msw";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { App, createAppRouter } from "../../apps/web/src/App.js";
 import { resetSession } from "../../apps/web/src/api.js";
+import { useView } from "../../apps/web/src/analytics.js";
+vi.mock("../../apps/web/src/analytics.js", async (original) => ({
+  ...(await original<object>()),
+  useView: vi.fn(),
+}));
 const user = "00000000-0000-4000-8000-000000000001",
   world = "00000000-0000-4000-8000-000000000002",
   actor = "00000000-0000-4000-8000-000000000003",
@@ -431,6 +436,7 @@ test("観戦画面で進行中のセッションの記録を前後に移動し�
   );
   show(watchPath);
   await screen.findByRole("button", { name: "観測者のプロフィール（手番中）" });
+  expect(useView).toHaveBeenLastCalledWith("other_player_view", actor);
   screen.getByLabelText(/^手番の経過時間 01:0\d$/);
   await open("渡し守のプロフィール");
   const profile = screen.getByRole("dialog");
@@ -509,6 +515,7 @@ test("プレイ画面は最新の記録だけを読み、前の記録へ移っ�
   );
   show();
   await screen.findByText("最近の行動");
+  expect(useView).toHaveBeenLastCalledWith("own_player_view", world);
   await open("前の記録を表示");
   await screen.findByText("以前の行動");
   expect(screen.queryByText("最近の行動")).toBeNull();

@@ -993,6 +993,12 @@ export class Blueprints {
       )
         return reject("利用できるテンプレートを指定してください");
       const template = record.data;
+      if (
+        !!(plan.building || template.installation) !== !!plan.storageLimitSlots
+      )
+        return reject(
+          "建屋か保管先を設置する設計図にだけ、希望の保管枠数を plan.storageLimitSlots に指定してください",
+        );
       const materials = template.materials ?? plan.building?.materials;
       if (
         plan.building &&
@@ -1750,7 +1756,7 @@ export class Blueprints {
       const table = labelSourceId
         ? (await drawSource(context, labelSourceId))?.drawTable
         : undefined;
-      const drawn = table ? drawEntry(table).result : undefined;
+      const drawn = table ? (await drawEntry(table)).result : undefined;
       const text = label ?? (drawn?.kind === "item" ? drawn.label : undefined);
       if (!text) return reject("完成品の名前を引く固定表を確認してください");
       const shared = drawSourceId

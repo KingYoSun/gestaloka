@@ -4,6 +4,26 @@ on:
   push:
     branches: [main]
 jobs:
+  proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.23.5"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install the pinned Lean toolchain
+        run: |
+          sh scripts/install-lean.sh "$RUNNER_TEMP/lean"
+          echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
+      - run: pnpm test:proofs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lean-engine
+          path: packages/server/dist/lean
   recovery:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -31,6 +51,7 @@ jobs:
           echo "TEST_BTRFS_LIVE=$pool/live/" >> "$GITHUB_ENV"
       - run: pnpm test:recovery
   tests:
+    needs: proofs
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -50,6 +71,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: node tests/production/tls.mjs
+      - uses: actions/download-artifact@v8
+        with:
+          name: lean-engine
+          path: packages/server/dist/lean
+      - run: chmod +x packages/server/dist/lean/engine
       - if: matrix.suite == 'standard'
         run: pnpm check
       - if: matrix.suite == 'standard'
@@ -82,7 +108,7 @@ jobs:
         run: pnpm auth:stop
   verify:
     runs-on: ubuntu-latest
-    needs: tests
+    needs: [tests, proofs]
     if: always()
     steps:
-      - run: test '${{ needs.tests.result }}' = success
+      - run: test '${{ needs.tests.result }}' = success && test '${{ needs.proofs.result }}' = success

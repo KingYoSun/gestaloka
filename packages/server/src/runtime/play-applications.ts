@@ -15,7 +15,7 @@ import { japanTime } from "./state-lifetime.js";
 import { changeScope } from "../world/change-scope.js";
 import {
   assertDirectChanges,
-  assertPlayScope,
+  receiptDecision,
   commitPlayChange,
   directChangeScope,
   PlayScopeConflict,
@@ -652,14 +652,18 @@ export class PlayApplications {
     if (!row?.share || !row.recipients.includes(actor)) return;
     const settled = await this.#settled(db, w, row);
     if (settled) return settled;
-    const approved = [...new Set([...row.approved, actor])];
-    if (
-      row.approved.includes(actor) ||
-      (accept && approved.length < row.recipients.length)
-    ) {
+    const share = row.share;
+    const decision = await receiptDecision(
+      { ...share, recipients: row.recipients, decided: row.approved },
+      { actor, accept },
+      share.handoffScope
+        ? [share.handoffScope, share.handoff ?? null]
+        : undefined,
+    );
+    if (decision.state === "waiting") {
       await db.query("UPDATE play_application SET approved=$2 WHERE id=$1", [
         id,
-        approved,
+        decision.decided,
       ]);
       return {
         applicationId: id,
@@ -667,21 +671,18 @@ export class PlayApplications {
         message: "ほかの受領者の判断を待っています",
       } satisfies Result;
     }
-    if (!accept)
+    if (decision.state === "rejected")
       return this.#finish(db, row, {
         state: "rejected",
         message: "受領者が申請を却下しました",
       });
-    const share = row.share;
     const storedScope = share.directScope ?? directChangeScope(share.changes);
     let items = share.items;
     // 受け渡しと交換は、承認の時点の状態で計画し直す。
     const replanned = !!(share.handoff ?? share.trade ?? share.seriesExchange);
     for (let attempt = 0; ; attempt++) {
       try {
-        if (replanned) assertDirectChanges(storedScope, share.changes);
-        if (share.handoffScope)
-          assertPlayScope(share.handoffScope, share.handoff ?? null);
+        if (decision.state !== "ready") throw new PlayScopeConflict();
         const plan = replanned
           ? await replan({
               sender: row.sender,

@@ -15,7 +15,7 @@ import { IdentityError, type OryIdentity } from "@gestaloka/server/identity";
 import type { Operations } from "@gestaloka/server/operations";
 import { spAllowance } from "@gestaloka/server/billing";
 import { imagePath } from "@gestaloka/server/images";
-import { authPage, escapeHtml as escape } from "./auth-page.js";
+import { authPage, escapeHtml as escape, waitlistLink } from "./auth-page.js";
 
 export async function playerDeviceRoutes(
   instance: FastifyInstance,
@@ -250,6 +250,12 @@ export async function playerDeviceRoutes(
           : world.joinBlock === "PLAYER_LIMIT_REACHED"
             ? "<p>この世界の無料プレイヤー枠に空きがありません。</p>"
             : "";
+      const waitlist =
+        world.canJoin ||
+        world.joinBlock === "PLAYER_LIMIT_REACHED" ||
+        people.items.length
+          ? ""
+          : await waitlistLink(operations, world.id);
       if (proposed)
         choices.unshift(
           `<section><h2>AIが用意した人物</h2>${device.icon_key ? `<img src="${imagePath(device.icon_key)}" width="96" alt="AIが用意した人物のアイコン">` : ""}<p>${escape(device.character!).replaceAll("\n", "<br>")}</p><input type="hidden" name="choice" value="character"></section>`,
@@ -265,7 +271,7 @@ export async function playerDeviceRoutes(
       return authPage(
         reply,
         "AIにプレイを許可する",
-        `<p>${escape(world.title || world.id)}</p><p>${escape(world.description)}</p><p>AIから届いた確認のことばが <strong>${code}</strong> と同じか確かめてください。</p><p>${proposed ? "表示されている人物として遊び、顔の画像を変え、その人物が知っていることを読むのを許可します。" : "選んだ村民として遊び、顔の画像を変え、その村民が知っていることを読むのを許可します。新しく参加する場合は、その一人だけに許可します。"}</p><p>この世界の STORIES に物語や続話を公開することも許可します。</p>${joinNotice}<form method="post" action="/auth/player">${csrf}<input type="hidden" name="code" value="${code}">${choices.join("<br>")}${respawnChoice}${choices.length ? "<button>この人物のプレイを許可する</button>" : "<p>選択できる人物・参加設定がありません。</p>"}</form>${people.next ? `<a href="?code=${code}&before=${people.next}${presetsBefore ? `&presetsBefore=${presetsBefore}` : ""}">次の人物へ</a>` : ""}${presets.next ? `<a href="?code=${code}&presetsBefore=${presets.next}${before ? `&before=${before}` : ""}">次の参加設定へ</a>` : ""}`,
+        `<p>${escape(world.title || world.id)}</p><p>${escape(world.description)}</p><p>AIから届いた確認のことばが <strong>${code}</strong> と同じか確かめてください。</p><p>${proposed ? "表示されている人物として遊び、顔の画像を変え、その人物が知っていることを読むのを許可します。" : "選んだ村民として遊び、顔の画像を変え、その村民が知っていることを読むのを許可します。新しく参加する場合は、その一人だけに許可します。"}</p><p>この世界の STORIES に物語や続話を公開することも許可します。</p>${joinNotice}${waitlist}<form method="post" action="/auth/player">${csrf}<input type="hidden" name="code" value="${code}">${choices.join("<br>")}${respawnChoice}${choices.length ? "<button>この人物のプレイを許可する</button>" : "<p>選択できる人物・参加設定がありません。</p>"}</form>${people.next ? `<a href="?code=${code}&before=${people.next}${presetsBefore ? `&presetsBefore=${presetsBefore}` : ""}">次の人物へ</a>` : ""}${presets.next ? `<a href="?code=${code}&presetsBefore=${presets.next}${before ? `&before=${before}` : ""}">次の参加設定へ</a>` : ""}`,
       );
     },
   );

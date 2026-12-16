@@ -5,13 +5,53 @@ import {
   GmItemUse,
   GmOp,
   consumed,
+  consumptionByItem,
+  consumeOp,
   scopeOps,
   stateOps,
   usableRecords,
   usedStates,
 } from "../../packages/server/src/runtime/gm-ops.js";
 
+import { consumedMessage } from "../../packages/server/src/runtime/play-dice-messages.js";
+
 const ids = () => Array.from({ length: 6 }, () => randomUUID());
+
+test("同じ材料を使った案は個数を合計し、最後に指定した残品を残す", () => {
+  const item = { id: randomUUID(), label: "水入りの瓶", count: 3 };
+  expect(
+    consumptionByItem([
+      consumeOp(item, 1, "空き瓶"),
+      consumeOp(item, 1, "中身が空の瓶"),
+      consumeOp(item, 1),
+    ]),
+  ).toEqual([{ ...item, leaves: "中身が空の瓶" }]);
+});
+
+test("失敗した案の消費予定は重ねて引かず、成功分の残数を優先する", () => {
+  const item = { id: randomUUID(), label: "布", count: 3 };
+  const setting = { sides: 6, successThrough: 10, ops: [consumeOp(item, 3)] };
+  const failed = { roll: 15, setting };
+  const changes = { nodes: [], edges: [], endEdges: [], revisions: [] };
+  expect(consumedMessage({ proposals: [failed, failed] }, changes)).toBe(
+    "「布」は消費していません。残りは3個です。",
+  );
+  const success = {
+    roll: 9,
+    setting: { ...setting, ops: [consumeOp(item, 1)] },
+  };
+  expect(
+    consumedMessage(
+      { proposals: [failed, success] },
+      {
+        ...changes,
+        revisions: [
+          { kind: "existence", id: item.id, text: item.label, count: 2 },
+        ],
+      },
+    ),
+  ).toBe("成功した案で「布」を1個使いました。残りは2個です。");
+});
 
 test("初回消費の判定では使い切りの明示が必要で、保存時はnullを残さない", () => {
   const use = { satisfies: [randomUUID()] };
