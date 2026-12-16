@@ -43,12 +43,12 @@ export function recipientDecisions(turn: Turn) {
     { operation: string; fixed: Record<string, unknown>; args: string[] }
   >();
   const branches: Schema[] = [];
-  const other = ["recall"];
+  const jsonChoices = ["recall"];
   const availableOperations = operations
     .map((op) => {
       const field = fields[op.name];
       if (!field) {
-        other.push(op.name);
+        jsonChoices.push(op.name);
         return op;
       }
       const props = { ...op.parameters.properties };
@@ -63,22 +63,27 @@ export function recipientDecisions(turn: Turn) {
       const speaking = op.name === "communicate";
       if (speaking) delete props.endOnSuccess;
       const required = op.parameters.required ?? [];
-      const args = Object.fromEntries(
-        Object.entries(props).map(([key, schema]): [string, Schema] => {
-          // 通常の操作検証は値の範囲と形式を引き続き照合する。
-          if (typeof schema !== "object" || !schema.type)
-            throw new Error(`操作引数の型がありません: ${op.name}.${key}`);
-          const basic: Schema = schema.enum
-            ? { type: schema.type, enum: schema.enum }
-            : { type: schema.type };
-          return [
-            key,
-            required.includes(key)
-              ? basic
-              : { anyOf: [basic, { type: "null" }] },
-          ];
-        }),
-      );
+      // 配列やオブジェクトは型名だけでは厳格な出力文法にならない。
+      // 宛先は同じ選択肢に固定し、残りの引数をまとめて通常の操作検証に渡す。
+      const args: Record<string, Schema> = {};
+      let argsJson = false;
+      for (const [key, schema] of Object.entries(props)) {
+        if (
+          typeof schema !== "object" ||
+          typeof schema.type !== "string" ||
+          schema.type === "array" ||
+          schema.type === "object"
+        ) {
+          argsJson = true;
+          break;
+        }
+        const basic: Schema = schema.enum
+          ? { type: schema.type, enum: schema.enum }
+          : { type: schema.type };
+        args[key] = required.includes(key)
+          ? basic
+          : { anyOf: [basic, { type: "null" }] };
+      }
       const choices: { choice: string; meaning: string }[] = [];
       const bind = (
         choice: string,
@@ -89,7 +94,7 @@ export function recipientDecisions(turn: Turn) {
         bindings.set(choice, {
           operation: op.name,
           fixed,
-          args: Object.keys(args),
+          args: Object.keys(props),
         });
       };
       if (speaking) {
@@ -110,10 +115,12 @@ export function recipientDecisions(turn: Turn) {
           { [field]: id, ...(speaking && { endOnSuccess: true }) },
         );
       }
-      if (choices.length)
+      const values = choices.map((c) => c.choice);
+      if (argsJson) jsonChoices.push(...values);
+      else if (choices.length)
         branches.push(
           object({
-            choice: strings(choices.map((c) => c.choice)),
+            choice: strings(values),
             args: object(args),
           }),
         );
@@ -121,6 +128,7 @@ export function recipientDecisions(turn: Turn) {
         name: op.name,
         description: op.description,
         choices,
+        ...(argsJson && { argsJson: true }),
         parameters: {
           ...op.parameters,
           properties: props,
@@ -130,7 +138,7 @@ export function recipientDecisions(turn: Turn) {
     })
     .filter((op) => !("choices" in op) || op.choices.length > 0);
   branches.push(
-    object({ choice: strings(other), argsJson: { type: "string" } }),
+    object({ choice: strings(jsonChoices), argsJson: { type: "string" } }),
   );
   const schema = object({
     decision: { anyOf: branches },
@@ -155,9 +163,11 @@ export function recipientDecisions(turn: Turn) {
     decode(raw: string) {
       const { decision, workJson } = JSON.parse(raw);
       const binding = bindings.get(decision.choice);
-      const args = binding ? decision.args : JSON.parse(decision.argsJson);
-      if (!binding && !other.includes(decision.choice))
-        throw new Error("提示した操作を選んでください");
+      const json = jsonChoices.includes(decision.choice);
+      if (!binding && !json) throw new Error("提示した操作を選んでください");
+      const args = json ? JSON.parse(decision.argsJson) : decision.args;
+      if (!args || typeof args !== "object" || Array.isArray(args))
+        throw new Error("操作の引数はオブジェクトで指定してください");
       if (binding && Object.keys(args).some((k) => !binding.args.includes(k)))
         throw new Error("選択肢以外の引数を指定できません");
       if (decision.choice === "recall") return JSON.stringify({ recall: args });
@@ -165,9 +175,11 @@ export function recipientDecisions(turn: Turn) {
         operation: binding?.operation ?? decision.choice,
         args: binding
           ? {
-              ...Object.fromEntries(
-                Object.entries(args).filter(([, v]) => v !== null),
-              ),
+              ...(json
+                ? args
+                : Object.fromEntries(
+                    Object.entries(args).filter(([, v]) => v !== null),
+                  )),
               ...binding.fixed,
             }
           : args,
