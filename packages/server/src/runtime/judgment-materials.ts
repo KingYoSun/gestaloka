@@ -347,6 +347,21 @@ function shortlist(
   const withState = new Set(
     candidates.filter((c) => c.kind === "state").map((c) => c.owner),
   );
+  // 保管先を指す申請ではその中身も候補にする。現在地であるだけでは全品を採らない。
+  const namedStores = new Set(
+    request.craft
+      ? candidates.filter(
+          (c) =>
+            c.kind === "storage" &&
+            (namedIn(c.name, normalize(request.text)) ||
+              c.ids.some(
+                (id) =>
+                  request.text.includes(id) ||
+                  request.text.includes(shortId(id)),
+              )),
+        )
+      : [],
+  );
   const materialNames = new Set(
     request.craft
       ? [...pinned]
@@ -407,7 +422,8 @@ function shortlist(
       const material =
         request.craft &&
         row.kind === "item" &&
-        (row.parent?.kind === "storage" ||
+        ((row.parent && namedStores.has(row.parent)) ||
+          data.judgmentTruncated === true ||
           materialNames.has(row.name) ||
           row.ids.some((id) => withState.has(id)));
       const series = shared.some((ref) => record(ref).match === "sameSeries");
@@ -420,7 +436,8 @@ function shortlist(
       const experience = !!data.experiencedBy || !!data.confirmedAction;
       const state = candidate.kind === "state";
       const note =
-        candidate.kind === "basis" && (pinned.has(row) || groups.has(row));
+        candidate.kind === "basis" &&
+        (pinned.has(row) || (!request.craft && groups.has(row)));
       if (
         !direct &&
         !material &&
@@ -431,7 +448,7 @@ function shortlist(
         !note &&
         !experience &&
         row.kind !== "skill" &&
-        !groups.has(row)
+        (request.craft || !groups.has(row))
       )
         return [];
       // 自由文の状態は申請に書かれていない不利な条件も含めて先に試す。

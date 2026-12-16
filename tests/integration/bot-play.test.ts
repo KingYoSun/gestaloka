@@ -24212,7 +24212,7 @@ describe("現場材料", () => {
     expect(packet).toContain("腕輪");
     expect(packet).not.toMatch(/絵葉書|記念硬貨|judgmentNodeId|judgmentEdgeId/);
   });
-  test("生成判定は現在地と明示した保管先の明細を残し、遠隔の明細は呼称と個数を渡す", async () => {
+  test("製作は保管先でも必要な品を選び、名指しした倉庫の在庫と使用場所を区別する", async () => {
     const f = await fixture(1),
       actor = f.actors[0]!;
     const seed = await f.apply([
@@ -24273,7 +24273,7 @@ describe("現場材料", () => {
       return {
         result,
         declaredMaterials: sent.consume,
-        storages: sent.storages.map(({ id, label, items }) => [
+        storages: (sent.storages ?? []).map(({ id, label, items }) => [
           id,
           label,
           items.map((item) => [
@@ -24298,9 +24298,9 @@ describe("現場材料", () => {
           "広場",
           [[cloth, "織物", "荷覆い用に密に織った", expect.any(Number), 9]],
         ],
-        [f.far, "離れた場所", [[null, "厚板", null, null, 3]]],
       ]),
     );
+    expect(JSON.stringify(first.storages)).not.toContain("厚板");
     expect(first.result.outcome).toMatchObject({
       success: true,
       setting: { ops: [{ op: "revise", id: cloth, count: 7, used: 2 }] },
@@ -24321,19 +24321,18 @@ describe("現場材料", () => {
         waitMinutes: 30,
       },
     );
-    expect(delivery.storages).toContainEqual([
-      f.far,
-      "離れた場所",
-      [[null, "厚板", null, null, 3]],
-    ]);
+    expect(JSON.stringify(delivery.storages)).not.toMatch(/織物|厚板/);
     expect(decide.mock.calls.at(-1)![2]).toMatchObject({ waitMinutes: 30 });
     expect(delivery.result.outcome).toMatchObject({ success: true });
 
     await f.move(0, f.far);
-    const afterMove = await work("作業の手順に使う目印を作る", "手順の目印");
+    const afterMove = await work(
+      "厚板を見ながら作業の手順に使う目印を作る",
+      "手順の目印",
+    );
+    expect(JSON.stringify(afterMove.storages)).not.toContain("織物");
     expect(afterMove.storages).toEqual(
       expect.arrayContaining([
-        [f.place, "広場", [[null, "織物", null, null, 7]]],
         [
           f.far,
           "離れた場所",
