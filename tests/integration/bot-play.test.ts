@@ -3105,7 +3105,7 @@ test.each(["同席", "単独", "担当NPCのみ"])(
         });
       });
       await access.botPlay.tickNpcs(f.world);
-      // 報告は相手が後で受け取れる申請として届き、用件は受領を待たずに完了する。
+      // 報告はメモとして届き、用件は完了する。
       const db = isolated.databases.postgres;
       expect(
         (
@@ -3142,19 +3142,6 @@ test.each(["同席", "単独", "担当NPCのみ"])(
           source: { kind: "task", taskId: demandTask },
         },
       ]);
-      const [memo] = (
-        await db.query<{ id: string }>(
-          "SELECT id FROM play_application WHERE sender=$1 AND result IS NULL",
-          [targetId],
-        )
-      ).rows;
-      expect(
-        await f.send(0, {
-          command: "receive",
-          applicationId: memo!.id,
-          accept: true,
-        }),
-      ).toMatchObject({ state: "accepted" });
       return;
     }
     const report = "今朝見たとき、橋の西側は水に浸かっていました。";
@@ -31038,16 +31025,11 @@ test.each(["確定", "失敗"])(
       await f.apply([
         { type: "create", label: "古い鍵", holder: f.actors[0], basis: "検証" },
       ]);
-      const memo = await run(
-        "memo",
-        "--text",
-        "明日の待ち合わせ",
-        "--participants",
-        f.actors[1]!,
-        "--deferred-until",
-        new Date(Date.now() + 86400000).toISOString(),
+      const memo = await run("memo", "--text", "明日の待ち合わせ");
+      const { applicationId } = await f.send(
+        0,
+        (await memoRevision(f, "書き換えた本文", f.actors, 86400000)).request,
       );
-      const { applicationId } = memo.result;
       f.calls.mockClear();
       f.calls.mockImplementationOnce(async (id, role) => {
         expect(role).toBe("world-creation-dice");
@@ -42000,20 +41982,11 @@ test("単独作業で進まなかった用件は1時間後に再開し、進展�
   );
   for (let tick = 0; tick < 2; tick++) await access.botPlay.tickNpcs(f.world);
   const asked = await task(ids[0]!);
-  expect(asked).toMatchObject({ state: "waiting", wait: { kind: "receipt" } });
-  await f.send(0, {
-    command: "receive",
-    applicationId: asked.wait.id,
-    accept: true,
-  });
-  // 受け取られたメモでは起きない。再開の時刻を過ぎた状態にする。
-  expect(await task(ids[0]!)).toMatchObject({
-    state: "waiting",
-    wait: { kind: "time" },
-  });
+  // 届いたメモでは起きない。再開の時刻を過ぎた状態にする。
+  expect(asked).toMatchObject({ state: "waiting", wait: { kind: "time" } });
   await elapse(ids[0]!);
-  // 伝えた操作と同じ手番の終わりは、進展のあった手番に数える。
-  for (const note of ["返事を待つ", "返事がない", "返事がない"]) {
+  // 伝えた手番は、メモが届いた時点で終わる。その後の進展のない手番を数える。
+  for (const note of ["返事を待つ", "返事がない"]) {
     choose(ids[0]!, stay(note));
     await resume(ids[0]!);
   }
@@ -42520,7 +42493,7 @@ test("1241/1250 担当NPCは名前で指した人物を相手と報告先にし�
       counterpart_id: third,
       proof: { kind: "report", toId: third },
       state: "waiting",
-      wait: "receipt",
+      wait: "time",
     },
   ]);
   expect(
