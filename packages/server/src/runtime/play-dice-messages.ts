@@ -1,18 +1,9 @@
 import { z } from "zod";
 import type { Change } from "@gestaloka/contracts";
 
-// 現物を減らす操作には、呼称と減る個数が付く。
-const ConsumingOps = z
-  .array(
-    z.object({
-      op: z.string().optional(),
-      id: z.string().optional(),
-      label: z.string().optional(),
-      used: z.number().optional(),
-      leaves: z.string().optional(),
-    }),
-  )
-  .optional();
+import { ConsumptionOp, consumptionByItem } from "./gm-ops.js";
+
+const ConsumingOps = z.array(ConsumptionOp).optional();
 const DiceOutcome = z.object({
   success: z.boolean().optional(),
   roll: z.number().int(),
@@ -70,37 +61,28 @@ const AppliedOutcome = z.object({
   ops: ConsumingOps,
 });
 
-// 出目の有無を問わず、成功した案の消費を現物ごとに合算する。
-// 再送でも同じ残数を伝えるため、確定時の差分を読む。
-export function consumedMessage(outcome: unknown, changes: Change) {
+function successfulOps(outcome: unknown): z.infer<typeof ConsumptionOp>[] {
   const { proposals, success } = (outcome ?? {}) as {
     proposals?: unknown;
     success?: boolean;
   };
-  if (success === false) return "";
-  const ops = [
-    ...playedDice(outcome)
+  if (success === false) return [];
+  if (Array.isArray(proposals)) return proposals.flatMap(successfulOps);
+  return (
+    AppliedOutcome.safeParse(outcome).data?.ops ??
+    playedDice(outcome)
       .filter(
         ({ roll, setting, success }) =>
           success ?? roll <= setting.successThrough,
       )
-      .flatMap(({ setting }) => setting.ops ?? []),
-    ...(Array.isArray(proposals) ? proposals : [outcome]).flatMap(
-      (p) => AppliedOutcome.safeParse(p).data?.ops ?? [],
-    ),
-  ];
-  const materials = new Map<string, (typeof ops)[number]>();
-  for (const op of ops) {
-    if (!op.id || !op.label || (op.op !== "end" && op.op !== "revise"))
-      continue;
-    const prior = materials.get(op.id);
-    if (prior?.used && op.used) {
-      prior.used += op.used;
-      prior.leaves ??= op.leaves;
-    } else materials.set(op.id, op);
-  }
-  return [...materials.values()]
-    .map(({ id, label, used, leaves }) => {
+      .flatMap(({ setting }) => setting.ops ?? [])
+  );
+}
+
+// 再送でも同じ残数を伝えるため、確定時の差分を読む。
+export function consumedMessage(outcome: unknown, changes: Change) {
+  return consumptionByItem(successfulOps(outcome))
+    .map(({ id, label, count: used, leaves }) => {
       if (used === undefined)
         return `「${label}」を使い${leaves ? `、「${leaves}」が残りました。` : "切りました。"}`;
       const rest = changes.revisions.find(

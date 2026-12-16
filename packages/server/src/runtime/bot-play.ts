@@ -353,6 +353,7 @@ import {
   usedAids,
   consumeOp,
   consumed,
+  consumptionByItem,
   scopeOps,
   stateOps,
   stateUntil,
@@ -18619,8 +18620,7 @@ ${input.text}`
       const successful = proposals.filter((_, i) => results[i]!.success);
       // 案ごとの操作は、その案の変更に適用する。現物の消費は案をまたいで合算し、一度だけ確定する。
       let finalAt = at;
-      const amounts = new Map<string, number | undefined>();
-      const left = new Map<string, string>();
+      const materials: SavedOp[] = [];
       for (const [i, roll] of rolls.entries()) {
         if (!roll.success) continue;
         const proposal = rolledPlans[i]!,
@@ -18640,15 +18640,7 @@ ${input.text}`
           { actor, subjects: [actor, ...(review?.subjects ?? [])], review },
         );
         if (judged.ops) judged.ops = [...rest.ops, ...uses];
-        for (const c of consumed(uses)) {
-          amounts.set(
-            c.id,
-            c.count === undefined
-              ? undefined
-              : (amounts.get(c.id) ?? 0) + c.count,
-          );
-          if (c.leaves) left.set(c.id, c.leaves);
-        }
+        materials.push(...uses);
       }
       const changes = combine(successful);
       for (const [i, roll] of rolls.entries()) {
@@ -18662,11 +18654,11 @@ ${input.text}`
         input.requestId + ":consume",
         finalAt,
         changes,
-        [...amounts].map(([id, count]) => ({
+        consumptionByItem(materials).map(({ id, count, leaves }) => ({
           type: "consume",
           id,
           ...(count === undefined ? {} : { count }),
-          ...(left.has(id) ? { leaves: left.get(id)! } : {}),
+          ...(leaves ? { leaves } : {}),
         })),
       );
       const items = successful.flatMap((p) => p.items ?? []);

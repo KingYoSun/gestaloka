@@ -5,6 +5,8 @@ import {
   GmItemUse,
   GmOp,
   consumed,
+  consumptionByItem,
+  consumeOp,
   scopeOps,
   stateOps,
   usableRecords,
@@ -12,6 +14,17 @@ import {
 } from "../../packages/server/src/runtime/gm-ops.js";
 
 const ids = () => Array.from({ length: 6 }, () => randomUUID());
+
+test("同じ材料を使った案は個数を合計し、最後に指定した残品を残す", () => {
+  const item = { id: randomUUID(), label: "水入りの瓶", count: 3 };
+  expect(
+    consumptionByItem([
+      consumeOp(item, 1, "空き瓶"),
+      consumeOp(item, 1, "中身が空の瓶"),
+      consumeOp(item, 1),
+    ]),
+  ).toEqual([{ ...item, leaves: "中身が空の瓶" }]);
+});
 
 test("初回消費の判定では使い切りの明示が必要で、保存時はnullを残さない", () => {
   const use = { satisfies: [randomUUID()] };
