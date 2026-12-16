@@ -89,7 +89,12 @@ type CraftPlan = Extract<
   { type: "generate"; plans: unknown }
 >["plans"][number];
 export type CraftFact = {
-  node: { id: string; text?: string | undefined };
+  node: {
+    id: string;
+    text?: string | undefined;
+    kind?: string | undefined;
+    count?: number | undefined;
+  };
   states?: readonly unknown[];
   belongings?: {
     items: readonly unknown[];
@@ -343,8 +348,12 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     ),
   }));
   const counts = new Map<string, number>();
+  const materials = new Map<string, Ingredient>();
+  const consuming = new Set(consume.map((m) => m.id));
   for (const item of held?.items ?? []) {
-    const basis = (item as { basis?: string }).basis;
+    const row = item as Ingredient & { basis?: string };
+    const { basis } = row;
+    if (consuming.has(row.id)) materials.set(row.id, row);
     if (basis) counts.set(basis, (counts.get(basis) ?? 0) + 1);
   }
   const basisDictionary = [...counts]
@@ -396,7 +405,22 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     skills: held?.skills,
     practice: demonstrations,
     context: facts
-      .filter((f) => !f.experiencedBy)
+      .filter(({ node, states, belongings, experiencedBy }) => {
+        if (experiencedBy) return false;
+        const m = materials.get(node.id);
+        // 手持ちの材料と完全に重複する行だけを省く。固有の状態・由来は残す。
+        return (
+          !m ||
+          node.kind !== "existence" ||
+          m.label !== node.text ||
+          m.count !== node.count ||
+          states?.length !== 0 ||
+          !!belongings?.items.length ||
+          Object.keys(node).some(
+            (k) => !["id", "kind", "text", "count"].includes(k),
+          )
+        );
+      })
       .map(({ node, states, belongings }) => ({
         node,
         states,

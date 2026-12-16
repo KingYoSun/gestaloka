@@ -197,6 +197,29 @@ test("照合と補正を一度に問い、本人向けの説明に内部資料�
   expect(m.decide.mock.calls[2]![0]).not.toBe(id);
 });
 
+test("材料の別名や数量差、同名の別物、個別の状態や由来を判定資料に残す", async () => {
+  const client = model({});
+  const node = { id: item.id, kind: "existence", text: item.label, count: 1 };
+  const record = { node, states: [] };
+  const distinct = [
+    { ...record, node: { ...node, id: "another" } },
+    { ...record, node: { ...node, count: 2 } },
+    { ...record, node: { ...node, text: "別の呼称" } },
+    { ...record, node: { ...node, origin: "入手した経緯" } },
+    { node, states: [{ node: { text: "水に濡れている" } }] },
+  ];
+  await judgeCraft(client, "r", defaultDice, {
+    ...input,
+    facts: [...input.facts, record, ...distinct],
+  });
+  const state = client.decide.mock.calls[0]![2];
+  expect(state).toMatchObject({
+    consume: [item],
+    items: [item],
+    context: [{ node: { id: "actor" } }, ...distinct],
+  });
+});
+
 test.each([true, false])(
   "残品と失敗時の状態を指定する案だけに説明を添える（単品 %s）",
   async (single) => {
