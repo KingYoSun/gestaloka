@@ -34,7 +34,11 @@ import {
   WaitingEvent,
   WorldNode as WorldNodeSchema,
 } from "@gestaloka/contracts";
-import { AccessError, WorldAccess } from "@gestaloka/server/access";
+import {
+  AccessError,
+  WorldAccess,
+  requestStages,
+} from "@gestaloka/server/access";
 import { LlmClient } from "@gestaloka/server/llm";
 import {
   draw as approvedDraw,
@@ -1712,6 +1716,9 @@ afterAll(async () => {
     );
   await isolated.close();
 }, 120000);
+
+const actionText = (result: Record<string, unknown>) =>
+  (result.action as { message: string }).message;
 
 async function fixture(playerCount = 3, combatMode: "pve" | "pvp" = "pvp") {
   const admin = await auth.person(),
@@ -13869,7 +13876,16 @@ test("公開法則の委任、成果、改訂を抽選前に検査し、無効�
   });
   judge.mockResolvedValueOnce({ ...yes, overclaim: 0.21 });
   const ambiguous = cmd();
-  const returned = await f.send(0, ambiguous);
+  const declined: Record<string, number> = {};
+  const returned = await requestStages.run(declined, () =>
+    f.send(0, ambiguous),
+  );
+  expect(declined).toMatchObject({
+    "judgment.total": expect.any(Number),
+    "judgment.lawSelect": expect.any(Number),
+    "judgment.jev": expect.any(Number),
+  });
+  expect(declined).not.toHaveProperty(["judgment.roll"]);
   expect(returned).toMatchObject({
     spentSp: 0,
     action: { message: expect.stringContaining("後で設置や試用") },
@@ -13907,7 +13923,15 @@ test("公開法則の委任、成果、改訂を抽選前に検査し、無効�
       throw new Error("法則の判定後に中断");
     return execute(sql, args);
   }) as typeof db.query);
-  await expect(f.send(0, chosen)).rejects.toThrow("法則の判定後に中断");
+  const measured: Record<string, number> = {};
+  await expect(
+    requestStages.run(measured, () => f.send(0, chosen)),
+  ).rejects.toThrow("法則の判定後に中断");
+  expect(measured).toMatchObject({
+    "judgment.lawSelect": expect.any(Number),
+    "judgment.lawConfirm": expect.any(Number),
+    "judgment.roll": expect.any(Number),
+  });
   fault.mockRestore();
   const before = judge.mock.calls.length;
   await put(randomUUID(), { lawId, revision, disable: true });
@@ -13926,18 +13950,35 @@ test("公開法則の委任、成果、改訂を抽選前に検査し、無効�
   expect(judge.mock.calls.at(-1)![2]).toMatchObject({
     law: { condition: "繊維を縦横に交差させる" },
   });
-  await expect(f.send(0, chosen)).resolves.toEqual(result);
+  const replay: Record<string, number> = {};
+  await expect(
+    requestStages.run(replay, () => f.send(0, chosen)),
+  ).resolves.toEqual(result);
+  expect(replay).toEqual({ "judgment.total": expect.any(Number) });
   expect(await f.store.context(f.graph).node(fiber)).toMatchObject({
     count: 1,
   });
   await expect(f.send(0, cmd())).rejects.toMatchObject({ code: "LAW_CHANGED" });
   expect(dice).toHaveBeenCalledTimes(1);
   // 法則を選ばない申請では世界の基準だけを使い、過去の成功や無効になった補正を持ち越さない。
+  const plain: Record<string, number> = {};
   await expect(
-    f.send(0, { ...cmd(), lawId: undefined }),
+    requestStages.run(plain, () => f.send(0, { ...cmd(), lawId: undefined })),
   ).resolves.toMatchObject({
     outcome: { success: false, setting: { successThrough: 9 } },
   });
+  expect(Object.keys(plain).sort()).toEqual([
+    "judgment.commit",
+    "judgment.facts",
+    "judgment.jev",
+    "judgment.lean",
+    "judgment.roll",
+    "judgment.selection",
+    "judgment.total",
+  ]);
+  expect(Object.values(plain).every((n) => Number.isFinite(n) && n >= 0)).toBe(
+    true,
+  );
 });
 
 test("独立した生成案は抽選した案ごとに1 SPを使う", async () => {
@@ -24160,7 +24201,7 @@ describe("現場材料", () => {
       setting: { ops: [{ id: cloth, used: 2 }] },
     });
     // 作った品も減った材料も、誰かの在庫から移した・誰かへ払ったと読めない文で返す。
-    expect((crafted.action as { message: string }).message).toContain(
+    expect(actionText(crafted)).toContain(
       "「雨よけ」を新しく作りました。\n「麻布」を2個使いました。残りは7個です。",
     );
     expect((await read()).items).toEqual(
@@ -24729,6 +24770,7 @@ describe("現場材料", () => {
       outcome: { success: false },
     });
     expect(await buy(thread)).toMatchObject({
+      action: { message: expect.not.stringContaining("設置や試用") },
       spentSp: 1,
       outcome: { success: true },
     });
@@ -24770,7 +24812,10 @@ describe("現場材料", () => {
       outcome: { success: false, reason: "JUDGMENT_UNAVAILABLE" },
     });
     expect(diceRuntime.rollDice).not.toHaveBeenCalled();
-    expect((await collect()).outcome).toMatchObject({ success: true });
+    expect(await collect()).toMatchObject({
+      outcome: { success: true },
+      action: { message: expect.not.stringContaining("設置や試用") },
+    });
     expect(decide.mock.calls.at(-1)![2]).toMatchObject({
       consume: [],
       sources: [expect.objectContaining({ id: hen })],
@@ -24788,11 +24833,12 @@ describe("現場材料", () => {
       ...craftScores,
       scale: 1,
     });
-    await f.send(0, {
+    const failed = await f.send(0, {
       command: "update",
       ...plan(1, ids[0]),
       dependencies: [],
     });
+    expect(actionText(failed)).toContain("「船体」は消費していません。");
     expect(await inventory()).toEqual({
       ships: 0,
       hulls: 1,
@@ -24838,6 +24884,10 @@ describe("現場材料", () => {
         ],
       },
     });
+    expect(actionText(result)).toContain(
+      "成功した案で「船体」を使い切りました。",
+    );
+    expect(actionText(result)).not.toContain("消費していません");
     const missing = [2, 3, 4].map((i) =>
       derivedId(derivedId(requestId + ":proposal:" + i) + ":creation"),
     );
@@ -25222,6 +25272,7 @@ describe("現場材料", () => {
     expect(message.split("\n")).toEqual([
       expect.stringContaining("「交易船」を新しく作りました"),
       "「船体」を使い切りました。",
+      "品は手元にあります。設置や試用は別の行動として申請してください。",
       expect.stringContaining(`「${proposals[1]!.text}」は差し戻されました`),
     ]);
     expect(message).toContain("materials");
@@ -49894,9 +49945,8 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
       ),
     },
   });
-  expect(
-    (filled.action as { message: string }).message.match(/個使いました/g),
-  ).toHaveLength(1);
+  expect(actionText(filled).match(/個使いました/g)).toHaveLength(1);
+  expect(actionText(filled)).not.toContain("設置や試用");
   expect(decide.mock.calls[0]![3]).toHaveProperty("directSupply");
   const judgments = decide.mock.calls.length;
   expect(await f.send(0, fill)).toEqual(filled);
@@ -51648,7 +51698,9 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
         spentSp: 1,
         action: {
           message: second
-            ? expect.not.stringContaining("個使いました")
+            ? expect.stringContaining(
+                "「藍の染料入り瓶」は消費していません。残りは2個です。",
+              )
             : expect.stringContaining(
                 "「藍の染料入り瓶」を1個使いました。残りは1個です。「空き瓶」が残りました。",
               ),
@@ -51660,6 +51712,7 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
           ...(second && { fumble: { roll: second, success: second === 3 } }),
         },
       });
+      expect(actionText(result).includes("設置や試用")).toBe(!second);
       expect(result.stateChanges ?? []).toMatchObject(
         second === 3 ? [{ actorId: holder, change: "started", ...stain }] : [],
       );
@@ -51700,7 +51753,7 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
             : "時間を置いて";
     const { message } = declined.action as { message: string };
     expect(message).toContain(hint);
-    expect(message).not.toContain("個使いました");
+    expect(message).not.toMatch(/個使いました|残りは2個/);
     expect(declined).toMatchObject({
       spentSp: 0,
       outcome: { success: false, reason: "JUDGMENT_UNAVAILABLE" },
@@ -51729,6 +51782,7 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
         state: "receiving",
         action: { message: expect.not.stringContaining("個使いました") },
       });
+      expect(actionText(pending)).not.toContain("設置や試用");
       expect((await inventory()).藍の染料入り瓶).toBe(2);
       const received = await f.send(1, {
         command: "receive",
@@ -52008,6 +52062,7 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
           ),
         },
       });
+      expect(actionText(result)).toContain("設置や試用");
       expect(await t.send()).toEqual(result);
       expect(
         await restarted.playRequestResult(user, f.world, requestId),

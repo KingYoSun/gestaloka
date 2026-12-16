@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { Socket } from "node:net";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { judgmentStage } from "./request-stages.js";
 
 // src と dist のどちらから呼び出しても、同じサーバー用の実行ファイルを使う。
 const engine = fileURLToPath(
@@ -69,11 +70,13 @@ function start() {
 
 // 行に要求IDを足さずに、一度に一件だけ送る。失敗した要求は自動で再送しない。
 export async function lean<T>(request: object): Promise<T> {
-  const line = JSON.stringify(request) + "\n";
-  const result = tail.then(() => (send ??= start())(line));
-  tail = result.then(
-    () => {},
-    () => {},
-  );
-  return result as Promise<T>;
+  return judgmentStage("lean", () => {
+    const line = JSON.stringify(request) + "\n";
+    const result = tail.then(() => (send ??= start())(line));
+    tail = result.then(
+      () => {},
+      () => {},
+    );
+    return result as Promise<T>;
+  });
 }

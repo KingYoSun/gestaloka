@@ -452,6 +452,7 @@ test("製作では埋め込みなしでも古い技能・取得経緯と明示�
         ? { role: "use" as const }
         : {}),
     ...(node === items[1] ? { text: "船底の塗料で加工した" } : {}),
+    ...(node === items[3] ? { text: "旅先でもらった記念品" } : {}),
   }));
   const status = {
     id: randomUUID(),
@@ -484,7 +485,7 @@ test("製作では埋め込みなしでも古い技能・取得経緯と明示�
         [actor],
         "has",
         [
-          `水運の技を使い、糸と船底の塗料で加工したものと帯を扱う。${judgmentShortId(skills[1]!.id)} ${links[2]!.id}`,
+          `暗い霧の夜でも水運の技を使い、糸と船底の塗料で加工したものと帯を扱う。${judgmentShortId(skills[1]!.id)} ${links[2]!.id}`,
         ],
         Number.MAX_SAFE_INTEGER,
         [skills[3]!.id],

@@ -67,7 +67,7 @@ import { lean } from "./lean.js";
 import { selectLaw, confirmLaw, type LawUse } from "./law-application.js";
 import { applicable, passed } from "./rules.js";
 import { traceWorldCommand, worldLockPhase } from "./world-lock-trace.js";
-import { stage } from "./request-stages.js";
+import { stage, judgmentStage } from "./request-stages.js";
 import {
   acquireWorldLock,
   stealthPool,
@@ -988,6 +988,7 @@ export type Session = {
   };
 };
 type Plan = {
+  madeInHand?: true;
   // 相手が不在のため、サーバーが付けた受領期限。
   deferredUntil?: string;
   seriesExchange?: SeriesExchange;
@@ -2514,6 +2515,35 @@ type CraftPlan = Extract<
   { type: "generate"; plans: unknown }
 >["plans"][number];
 type Material = NonNullable<CraftPlan["materials"]>[number];
+// 抽選に成功して手元に新しく作る品だけを対象とする。受領や回収でも確定後に伝える。
+function madeInHand(
+  actor: string,
+  items: ItemOutcome[] | undefined,
+  materials: readonly Material[] | undefined,
+  result: { success: boolean } | undefined,
+) {
+  return (
+    result?.success &&
+    "roll" in result &&
+    !materials?.some(
+      (m) => m.purpose === "payment" || m.purpose === "source",
+    ) &&
+    items?.some((item) => item.created && item.holding?.toId === actor)
+  );
+}
+function creationMessage(
+  outcome: unknown,
+  changes: Change,
+  plan?: Pick<Plan, "madeInHand">,
+) {
+  return [
+    consumedMessage(outcome, changes),
+    plan?.madeInHand &&
+      "品は手元にあります。設置や試用は別の行動として申請してください。",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
 type OneOrMore<T> = T | T[];
 const many = <T>(value: OneOrMore<T> | undefined) =>
   value === undefined ? [] : ([value].flat() as T[]);
@@ -13662,7 +13692,7 @@ ${input.text}`
         message: receipt
           ? [
               "保存済みの確定結果を回収しました",
-              consumedMessage(outcome, receipt.changes),
+              creationMessage(outcome, receipt.changes, plan),
             ]
               .filter(Boolean)
               .join("\n")
@@ -14088,35 +14118,37 @@ ${input.text}`
         };
       }
       if (status) return status;
-      const id = derivedId(`${keys[i]}:creation`);
-      const pair = advantage
-        ? ([rollDice(setting), rollDice(setting)] as const)
-        : undefined;
-      const rolled = {
-        setting: pair ? { ...setting, advantage: pair } : setting,
-        roll: pair
-          ? await lean<number>({
-              kind: "better",
-              first: pair[0],
-              second: pair[1],
-            })
-          : rollDice(setting),
-      };
-      const die = db
-        ? await this.#rollIn(db, id, rolled.setting, undefined, rolled.roll)
-        : ((
-            await this.pool.query<{ setting: SavedDice; roll: number }>(
-              "SELECT setting,roll FROM bot_dice WHERE id=$1 AND roll IS NOT NULL",
-              [id],
-            )
-          ).rows[0] ?? rolled);
-      const success = await passed(die.roll, die.setting.successThrough);
-      const performed = success && performedActions.get(i);
-      return {
-        ...die,
-        success,
-        ...(performed && { performed }),
-      };
+      return judgmentStage("roll", async () => {
+        const id = derivedId(`${keys[i]}:creation`);
+        const pair = advantage
+          ? ([rollDice(setting), rollDice(setting)] as const)
+          : undefined;
+        const rolled = {
+          setting: pair ? { ...setting, advantage: pair } : setting,
+          roll: pair
+            ? await lean<number>({
+                kind: "better",
+                first: pair[0],
+                second: pair[1],
+              })
+            : rollDice(setting),
+        };
+        const die = db
+          ? await this.#rollIn(db, id, rolled.setting, undefined, rolled.roll)
+          : ((
+              await this.pool.query<{ setting: SavedDice; roll: number }>(
+                "SELECT setting,roll FROM bot_dice WHERE id=$1 AND roll IS NOT NULL",
+                [id],
+              )
+            ).rows[0] ?? rolled);
+        const success = await passed(die.roll, die.setting.successThrough);
+        const performed = success && performedActions.get(i);
+        return {
+          ...die,
+          success,
+          ...(performed && { performed }),
+        };
+      });
     };
     const drawThrough = async (last: number, db?: Db) => {
       while (rolls.length <= last) {
@@ -14544,20 +14576,22 @@ ${input.text}`
               ),
             },
           ]
-        : await this.#facts(
-            context,
-            [...touching, ...(work ? await currentPlaces() : [])],
-            // 材料を消費しうる場所は、説明の relationId を付けて渡し、GMが置き換えを選べるようにする。
-            [
-              ...reviews.flatMap((r) => r.subjects),
-              ...(stateTargets ?? []),
-              ...(work ? await currentPlaces() : []),
-              observe?.observerId ?? actor,
-              ...(pointed?.held ?? []),
-            ],
-            reviews.flatMap((r) => r.scripts),
-            judgment,
-            explore ? actor : undefined,
+        : await judgmentStage("facts", async () =>
+            this.#facts(
+              context,
+              [...touching, ...(work ? await currentPlaces() : [])],
+              // 材料を消費しうる場所は、説明の relationId を付けて渡し、GMが置き換えを選べるようにする。
+              [
+                ...reviews.flatMap((r) => r.subjects),
+                ...(stateTargets ?? []),
+                ...(work ? await currentPlaces() : []),
+                observe?.observerId ?? actor,
+                ...(pointed?.held ?? []),
+              ],
+              reviews.flatMap((r) => r.scripts),
+              judgment,
+              explore ? actor : undefined,
+            ),
           );
       // 送信時だけ使い、再送の呼出しIDと保存する元入力には含めない。
       const supportingStates = ending
@@ -14732,77 +14766,79 @@ ${input.text}`
       npcJudgmentTiming.getStore()?.("readCurrentFacts");
       const packets =
         judgment || exploreFrom
-          ? await this.#selectJudgment<(typeof nodes)[number]>(
-              context,
-              nodes,
-              [actor, ...(judgment?.places ?? [exploreFrom!])],
-              fresh.map((p, i) => ({
-                ...(direct[p.index] && {
-                  craft: { learners: learnersOf([material[i]!]) },
-                }),
-                text: p.text,
-                effect:
-                  observe && (observe.observerId ?? actor) === actor
-                    ? { observerId: actor, targetId: observe.targetId }
-                    : undated(p.changes),
-                ...(independent ||
-                material[i]!.learning?.some((op) => op.person === actor) ||
-                factClaim[i] !== undefined
-                  ? { practiceWorld: world }
-                  : {}),
-                subjects: [
+          ? await judgmentStage("selection", () =>
+              this.#selectJudgment<(typeof nodes)[number]>(
+                context,
+                nodes,
+                [actor, ...(judgment?.places ?? [exploreFrom!])],
+                fresh.map((p, i) => ({
+                  ...(direct[p.index] && {
+                    craft: { learners: learnersOf([material[i]!]) },
+                  }),
+                  text: p.text,
+                  effect:
+                    observe && (observe.observerId ?? actor) === actor
+                      ? { observerId: actor, targetId: observe.targetId }
+                      : undated(p.changes),
+                  ...(independent ||
+                  material[i]!.learning?.some((op) => op.person === actor) ||
+                  factClaim[i] !== undefined
+                    ? { practiceWorld: world }
+                    : {}),
+                  subjects: [
+                    actor,
+                    ...(exploreFrom ? [exploreFrom] : (judgment?.places ?? [])),
+                    ...(stateTargets ?? []),
+                    ...learnersOf([material[i]!]),
+                  ],
+                  ...(pointed && {
+                    pointed: new Set(
+                      [...pointed.anchors].filter((id) => id !== actor),
+                    ),
+                  }),
+                  requiredIds: new Set([
+                    ...(pointed?.states ?? []),
+                    ...(p.aids ?? []).map(({ id }) => id),
+                    ...(p.revisions ?? []).map(({ id }) => id),
+                    ...(supplied[i] ? supplyStates : []),
+                    ...judgmentReferences(p.changes),
+                    ...(p.materials ?? []).map(({ id }) => id),
+                    ...(p.statusReview?.scripts ?? []),
+                    ...(p.operations ?? []).flatMap((op) =>
+                      op.type === "learn" ? (op.consumeSkillIds ?? []) : [],
+                    ),
+                  ]),
+                })),
+                {
                   actor,
-                  ...(exploreFrom ? [exploreFrom] : (judgment?.places ?? [])),
-                  ...(stateTargets ?? []),
-                  ...learnersOf([material[i]!]),
-                ],
-                ...(pointed && {
-                  pointed: new Set(
-                    [...pointed.anchors].filter((id) => id !== actor),
-                  ),
-                }),
-                requiredIds: new Set([
-                  ...(pointed?.states ?? []),
-                  ...(p.aids ?? []).map(({ id }) => id),
-                  ...(p.revisions ?? []).map(({ id }) => id),
-                  ...(supplied[i] ? supplyStates : []),
-                  ...judgmentReferences(p.changes),
-                  ...(p.materials ?? []).map(({ id }) => id),
-                  ...(p.statusReview?.scripts ?? []),
-                  ...(p.operations ?? []).flatMap((op) =>
-                    op.type === "learn" ? (op.consumeSkillIds ?? []) : [],
-                  ),
-                ]),
-              })),
-              {
-                actor,
-                premise,
-                consumable: work ? [] : consumable,
-                storagePlace,
-                ranks: judgment?.ranks,
-                scoped: judgment?.scoped,
-                supplementOnly: explore,
-                readers: observe?.readers,
-                pointed,
-                fits: (rows, i) =>
-                  !decision ||
-                  !direct[fresh[i]!.index] ||
-                  craftFits(decision.model, craftInput(i, rows), policy.pool),
-                action: (index, labels) => {
-                  const proposal = proposalFor(index, labels);
-                  return {
-                    ...(priorShortages?.length &&
-                      proposal.itemGeneration && { priorShortages }),
-                    ...(batch ? { proposals: [proposal] } : proposal),
-                    ...(explore && {
-                      placeId: fresh[index]!.changes.nodes[0]!.id,
-                    }),
-                    ...(observe?.conversation && {
-                      conversation: observe.conversation,
-                    }),
-                  };
+                  premise,
+                  consumable: work ? [] : consumable,
+                  storagePlace,
+                  ranks: judgment?.ranks,
+                  scoped: judgment?.scoped,
+                  supplementOnly: explore,
+                  readers: observe?.readers,
+                  pointed,
+                  fits: (rows, i) =>
+                    !decision ||
+                    !direct[fresh[i]!.index] ||
+                    craftFits(decision.model, craftInput(i, rows), policy.pool),
+                  action: (index, labels) => {
+                    const proposal = proposalFor(index, labels);
+                    return {
+                      ...(priorShortages?.length &&
+                        proposal.itemGeneration && { priorShortages }),
+                      ...(batch ? { proposals: [proposal] } : proposal),
+                      ...(explore && {
+                        placeId: fresh[index]!.changes.nodes[0]!.id,
+                      }),
+                      ...(observe?.conversation && {
+                        conversation: observe.conversation,
+                      }),
+                    };
+                  },
                 },
-              },
+              ),
             )
           : fresh.map(() => nodes);
       // 届かなかった参照は、判定を進めたうえで理由とともに応答へ載せる（ADR-202）。
@@ -18775,6 +18811,9 @@ ${input.text}`
         experienceReferences,
         recipients: [...new Set(successful.flatMap((p) => p.recipients))],
         ...distribution,
+        ...(proposals.some((p, i) =>
+          madeInHand(actor, p.items, p.materials, results[i]),
+        ) && { madeInHand: true as const }),
       };
     }
     await context.validate();
@@ -20848,6 +20887,10 @@ ${input.text}`
       at,
       recipients: input.command === "oppose" ? [] : recipients,
       items,
+      ...(input.command === "update" &&
+        madeInHand(actor, items, input.materials, roll) && {
+          madeInHand: true as const,
+        }),
       outcome,
       experienceReferences,
       ...(stealth ? { stealth } : {}),
@@ -23813,19 +23856,23 @@ ${input.text}`
     connectionId = `human:${user}`,
     expectedSp?: number,
   ) {
-    return shortReferences.run(
-      ("references" in submitted && submitted.references) || {},
-      () =>
-        this.#submit(
-          world,
-          actor,
-          submitted,
-          user,
-          assignment,
-          connectionId,
-          expectedSp,
-        ),
-    );
+    const submit = () =>
+      shortReferences.run(
+        ("references" in submitted && submitted.references) || {},
+        () =>
+          this.#submit(
+            world,
+            actor,
+            submitted,
+            user,
+            assignment,
+            connectionId,
+            expectedSp,
+          ),
+      );
+    return submitted.command === "apply" && submitted.action.type === "generate"
+      ? stage("judgment.total", submit)
+      : submit();
   }
   async #submit(
     world: string,
@@ -26462,7 +26509,8 @@ ${input.text}`
                 const dice = playDiceMessages(plan.outcome);
                 // この差分が受領で確定したときにだけ、申請者へ残数を知らせる。
                 const senderConsumption =
-                  !plan.demand && consumedMessage(plan.outcome, plan.changes);
+                  !plan.demand &&
+                  creationMessage(plan.outcome, plan.changes, plan);
                 await this.#openReceipt(
                   db,
                   session,
@@ -26594,20 +26642,26 @@ ${input.text}`
                   );
                 }
                 worldLockPhase("commit-update-changes");
-                const receipt = await this.#commitMoves(
-                  db,
-                  world,
-                  w.id,
-                  actor,
-                  input.requestId,
-                  plan.locates ?? plan.mixedMoves ?? [],
-                  plan,
-                  input.command === "explore"
-                    ? [derivedId(`${input.requestId}:place`)]
-                    : [],
+                const receipt = await judgmentStage("commit", () =>
+                  this.#commitMoves(
+                    db,
+                    world,
+                    w.id,
+                    actor,
+                    input.requestId,
+                    plan.locates ?? plan.mixedMoves ?? [],
+                    plan,
+                    input.command === "explore"
+                      ? [derivedId(`${input.requestId}:place`)]
+                      : [],
+                  ),
                 );
                 confirmedChanges = receipt.changes;
-                consumption = consumedMessage(plan.outcome, receipt.changes);
+                consumption = creationMessage(
+                  plan.outcome,
+                  receipt.changes,
+                  plan,
+                );
                 if (saved.creation_pending) {
                   await this.#saveCreationHistory(
                     db,

@@ -1,5 +1,6 @@
 import {
   judgmentTailNames,
+  judgmentKeyword,
   namedIn,
   judgmentShortId as shortId,
 } from "../world/judgment-semantic.js";
@@ -401,7 +402,9 @@ function shortlist(
       Array.from(searchWords.segment(normalize(input)))
         .filter(
           ({ isWordLike, segment }) =>
-            isWordLike && (segment.length > 1 || named.has(segment)),
+            isWordLike &&
+            judgmentKeyword(segment) &&
+            (segment.length > 1 || named.has(segment)),
         )
         .map(({ segment }) => segment),
     ),

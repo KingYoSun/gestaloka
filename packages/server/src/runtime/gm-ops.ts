@@ -127,6 +127,7 @@ export const ConsumptionOp = z.object({
   id: z.string().optional(),
   label: z.string().optional(),
   used: z.number().optional(),
+  count: z.number().optional(),
   leaves: z.string().optional(),
 });
 type ConsumptionOp = z.infer<typeof ConsumptionOp>;

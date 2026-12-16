@@ -28,6 +28,27 @@ const select = (materials: unknown[], text: string, budget?: number) =>
     wholeFiltered: true,
     ...(budget === undefined ? {} : { budget }),
   });
+test("助詞だけの一致では品を選ばず、かなの手掛かりと明示した名前を残す", async () => {
+  const post = {
+    id: "postcard",
+    label: "絵葉書",
+    basis: "旅先でもらった記念品",
+  };
+  const tool = { id: "spool", label: "糸巻き", basis: "ひもを巻ける" };
+  const actor = material("actor", [], { items: [post, tool] });
+  const [night, named] = await selectJudgmentMaterials({
+    materials: [actor],
+    requiredIds: new Set(["actor"]),
+    requests: ["霧の夜でもひもを結ぶ", "絵葉書を包む"].map((text) => ({
+      craft: { learners: [] },
+      text,
+      subjects: ["actor"],
+    })),
+  });
+  expect(night).toMatchObject([{ belongings: { items: [tool] } }]);
+  expect(named).toMatchObject([{ belongings: { items: [post] } }]);
+});
+
 test("製作は枠に収まっても手持ちと現地の品を選び、明示・同名・由来の手掛かりを保つ", async () => {
   const other = { id: "postcard", label: "旅の絵葉書", basis: "旅行の記念" };
   const source = { id: "ore", label: "鉱石", basis: "青い鉱脈から採れた" };
