@@ -99,14 +99,6 @@ test("担当NPCの6操作では、提示した相手だけが初回の出力文�
       {
         text: "道をふさぐ",
         description: "立ち止まる",
-        replacesStateId: null,
-        effects: null,
-        performed: null,
-        failed: null,
-        anonymous: null,
-        aids: null,
-        materials: null,
-        fumble: null,
       },
     ],
   ] as const;
@@ -123,7 +115,11 @@ test("担当NPCの6操作では、提示した相手だけが初回の出力文�
         : bound,
     );
     for (const [index, choice] of bound.entries()) {
-      const value = { decision: { choice, args }, workJson: null };
+      const payload =
+        name === "oppose_person"
+          ? { argsJson: JSON.stringify(args) }
+          : { args };
+      const value = { decision: { choice, ...payload }, workJson: null };
       expect(grammar.safeParse(value).success).toBe(true);
       expect(JSON.parse(spec.decode(JSON.stringify(value))).args[field]).toBe(
         ids[index],
@@ -137,7 +133,7 @@ test("担当NPCの6操作では、提示した相手だけが初回の出力文�
       expect(
         grammar.safeParse({
           ...value,
-          decision: { choice: name + ":p999", args },
+          decision: { choice: name + ":p999", ...payload },
         }).success,
       ).toBe(false);
     }
@@ -148,22 +144,38 @@ test("担当NPCの6操作では、提示した相手だけが初回の出力文�
       states: [{ text: "立ち止まっている", minutes: 3, release: "道が開く" }],
     },
   ];
-  expect(
-    ops.read({
-      operation: "oppose_person",
-      args: {
-        targetId: other,
-        text: "道をふさぐ",
-        description: "立ち止まる",
-        effects,
-      },
-    }),
-  ).toMatchObject({
+  const args = {
+    text: "道をふさぐ",
+    description: "立ち止まる",
+    effects,
+    aids: [{ id: randomUUID(), when: "used" }],
+    materials: [{ id: randomUUID(), count: 1, leaves: null }],
+    fumble: { text: "足がもつれる", minutes: 1 },
+  };
+  const choice = "oppose_person:" + ref(other);
+  const encoded = (value: unknown) =>
+    JSON.stringify({
+      decision: { choice, argsJson: JSON.stringify(value) },
+      workJson: null,
+    });
+  const decoded = JSON.parse(spec.decode(encoded(args)));
+  expect(decoded).toEqual({
+    operation: "oppose_person",
+    args: { ...args, targetId: other },
+  });
+  expect(ops.read(decoded)).toMatchObject({
     action: {
       command: "apply",
-      action: { type: "oppose", targetId: other, effects },
+      action: { type: "oppose", targetId: other, ...args },
     },
   });
+  expect(() => spec.decode(encoded({ ...args, targetId: next }))).toThrow();
+  expect(() =>
+    spec.decode(encoded(args).replace(choice, "oppose_person:p999")),
+  ).toThrow();
+  expect(() =>
+    ops.read(JSON.parse(spec.decode(encoded({ ...args, effects: "invalid" })))),
+  ).toThrow();
   for (const [choice, endOnSuccess] of [
     ["communicate:next", true],
     ["communicate:continue", false],
