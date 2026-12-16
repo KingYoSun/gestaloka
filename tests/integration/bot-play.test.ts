@@ -29021,6 +29021,187 @@ test("一団へのダイスが分離と死亡を確定し、分けた個体を�
   expect((await carried()).sort()).toEqual([1, 6]);
   clock.mockRestore();
 });
+test("倒した個体の死体に、倒した行為の記録と刺さったままの状態を付け、材料に指定した判定で終えられる", async () => {
+  const f = await fixture(),
+    source = randomUUID(),
+    bear = derivedId(source + ":manual:0"),
+    lodged = "脇腹に短槍が刺さっている",
+    release = "短槍を抜くと終わる",
+    slain = "学者は倒れ込むクマの喉を突き、仕留めた。";
+  await f.send(1, { command: "contact", targetId: f.actors[0] });
+  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "クマが足を止めた",
+    instantNpcs: ["クマ"],
+  });
+  const oppose = async (setting: object) => {
+    await giveTurn(f, 0);
+    f.calls.mockImplementationOnce(async (id) =>
+      answer(id, { ...sure, ...setting }),
+    );
+    return f.send(0, {
+      command: "oppose",
+      text: "クマに短槍で挑む",
+      dependencies: [],
+      effect: { targetId: bear, state: "クマが攻撃を受けた" },
+    });
+  };
+  await oppose({
+    ops: [{ op: "describe", target: bear, text: lodged, release }],
+  });
+  // 同じ場所にいる間だけ続く状態は、死体に付かない。
+  await oppose({
+    ops: [
+      {
+        op: "describe",
+        target: bear,
+        text: "学者に押さえ込まれている",
+        while: { eq: ["$actor.directPlaceId", "$target.directPlaceId"] },
+      },
+    ],
+  });
+  const [body] = (await oppose({ fatal: [bear], performed: slain }))
+    .appearances as { id: string; until: number }[];
+  const clock = vi.spyOn(Date, "now").mockReturnValue(body!.until - 1);
+  const states = async () => {
+    const context = f.store.context(f.graph);
+    return Promise.all(
+      (await context.relations(body!.id, "status", "out", Date.now())).map(
+        async ({ target, release }) => ({
+          text: (await context.node(target))!.text,
+          ...(release ? { release } : {}),
+        }),
+      ),
+    );
+  };
+  expect(await states()).toHaveLength(2);
+  expect(await states()).toEqual(
+    expect.arrayContaining([{ text: lodged, release }, { text: slain }]),
+  );
+  await giveTurn(f, 0);
+  f.calls.mockImplementationOnce(async (id, role, messages) => {
+    expect(role).toBe("world-creation-dice");
+    const { nodes } = JSON.parse(String(messages[1]!.content)) as {
+      nodes: {
+        node: { id: string };
+        states?: { relationId?: string; node: { text: string } }[];
+      }[];
+    };
+    const given = nodes.find(({ node }) => node.id === body!.id)!.states!;
+    expect(given.map(({ node }) => node.text).sort()).toEqual(
+      [lodged, slain].sort(),
+    );
+    return answer(id, {
+      ...sure,
+      requiredMaterials: [],
+      ops: [
+        {
+          op: "end",
+          id: given.find(({ node }) => node.text === lodged)!.relationId,
+          when: "used",
+        },
+      ],
+    });
+  });
+  expect(
+    await f.send(0, {
+      command: "update",
+      text: "クマの死体に刺さった短槍を抜き取る",
+      operations: [
+        {
+          type: "create",
+          holder: f.actors[0],
+          label: "短槍",
+          basis: "死体から抜いた",
+        },
+      ],
+      materials: [{ id: body!.id, count: 1 }],
+      dependencies: [],
+    }),
+  ).toMatchObject({ outcome: { success: true } });
+  expect(await states()).toEqual([{ text: slain }]);
+  clock.mockRestore();
+});
+test("隠れて倒した個体の死体には、行為者の分かる文を残さない", async () => {
+  const f = await fixture(),
+    [actor, caller] = f.actors as [string, string],
+    source = randomUUID(),
+    bear = derivedId(source + ":manual:0"),
+    arrival = randomUUID(),
+    requestId = randomUUID();
+  await f.move(0, f.far);
+  stealthGm(f);
+  await stealthRolls(arrival, { ["arrival:" + caller]: 1 });
+  await f.send(0, {
+    requestId: arrival,
+    command: "update",
+    stealth: true,
+    text: "隠密で広場へ行く",
+    operations: [
+      { type: "locate", subjectId: actor, text: "広場", aboutIds: [f.place] },
+    ],
+    dependencies: [],
+  });
+  await f.send(1, { command: "contact", targetId: actor });
+  await giveTurn(f, 1);
+  f.calls.mockImplementationOnce(async (id) => answer(id, sure));
+  await f.send(1, {
+    command: "say",
+    requestId: source,
+    text: "クマが足を止めた",
+    instantNpcs: ["クマ"],
+  });
+  await giveTurn(f, 0);
+  await stealthRolls(requestId, { ["attempt:" + caller]: 6 });
+  const slain = "人物0は物陰からクマを射抜いた。";
+  f.calls.mockImplementation(async (id, role, messages) => {
+    if (role === "world-creation-dice") return answer(id, sure);
+    const { perception } = JSON.parse(String(messages[1]!.content)) as {
+      perception: { states: string[]; observers: string[] };
+    };
+    return answer(id, {
+      ...sure,
+      fatal: [bear],
+      performed: slain,
+      perception: {
+        states: Object.fromEntries(
+          perception.states.map((state) => [state, "矢が刺さっている"]),
+        ),
+        about: [],
+        observation: slain,
+        witnesses: Object.fromEntries(
+          perception.observers.map((viewer) => [
+            viewer,
+            {
+              sides: 6,
+              thresholdBasis: "物陰からは手元を見通しにくい。",
+              successThrough: 3,
+            },
+          ]),
+        ),
+      },
+    });
+  });
+  const [body] = (
+    await f.send(0, {
+      requestId,
+      command: "oppose",
+      text: "人物0が物陰からクマを射る",
+      dependencies: [],
+      effect: { targetId: bear, state: "クマが攻撃を受けた" },
+    })
+  ).appearances as { id: string }[];
+  const context = f.store.context(f.graph);
+  expect(
+    await Promise.all(
+      (await context.relations(body!.id, "status", "out", Date.now())).map(
+        async ({ target }) => (await context.node(target))!.text,
+      ),
+    ),
+  ).toEqual(["クマが倒されて残った。"]);
+});
 test("発言で登場した個体が死亡すると、期限つきの死体がその場の発見物として残り、拾わずに材料にできる", async () => {
   const f = await fixture(),
     source = randomUUID(),
