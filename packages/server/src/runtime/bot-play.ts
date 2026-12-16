@@ -22676,9 +22676,10 @@ ${input.text}`
       application: { applicant: string; npcIndex: number; description: string };
     },
   ) {
-    const present = appearance
-      ? await this.current(world, appearance.id)
-      : undefined;
+    const present =
+      review && appearance
+        ? await this.current(world, appearance.id)
+        : undefined;
     const member = present?.data.members.find(
       (m) => m.actorId === appearance?.id,
     );
@@ -22803,7 +22804,6 @@ ${input.text}`
         .join("\n"),
       skills: skills.filter((_, i) => yes("skill" + i)),
       through: String(records.at(-1)?.id ?? "0"),
-      snapshot: canonical(present?.data ?? null),
     };
     const decision = yes("promote")
       ? {
@@ -22819,7 +22819,11 @@ ${input.text}`
             match: "uncertain",
             reason: "昇格条件を照合できなかったため管理者の判断待ちです。",
           };
-    return { profile, decision };
+    return {
+      profile,
+      decision,
+      sceneSnapshot: review ? canonical(present?.data ?? null) : undefined,
+    };
   }
   async prepareManualProfile(
     world: string,
@@ -22877,7 +22881,7 @@ ${input.text}`
     ).rows[0];
     if (!policy?.condition) return { source };
     try {
-      const { profile, decision } = await this.#profile(
+      const { profile, decision, sceneSnapshot } = await this.#profile(
         world,
         policy.admin,
         input.requestId,
@@ -22899,7 +22903,7 @@ ${input.text}`
         source,
         policy,
         decision,
-        sceneSnapshot: profile.snapshot,
+        sceneSnapshot,
         profile: decision.match === "clear" ? profile : undefined,
       };
     } catch (error) {

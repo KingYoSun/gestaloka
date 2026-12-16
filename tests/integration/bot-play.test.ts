@@ -9628,6 +9628,73 @@ test("管理者が出現個体の昇格を申請し、所在とホームを指�
   ).toEqual([]);
 });
 
+test("人物設定の作成中に会話が進み、個体の所在が変わっても、1回の承認で今の場所に昇格する（#1465）", async () => {
+  const f = await fixture(1),
+    source = randomUUID();
+  const npc = derivedId(source + ":manual:0");
+  const run = (input: z.infer<typeof Operation>) =>
+    auth.operations.execute(f.admin.id, randomUUID(), input, {
+      players: access.players,
+    });
+  const decide = mockCraft();
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "広場で陶片を並べる人に声をかけた",
+    instantNpcs: ["陶片拾い"],
+  });
+  const pending = await f.send(0, {
+    command: "promote-npc",
+    sourceRequestId: source,
+    npcIndex: 0,
+    description: "広場の陶片拾い",
+    profile: {
+      additions: [{ text: "陶片を拾い集めている。", basis: "陶片拾い" }],
+    },
+  });
+  const later = "明日も来ると伝えた";
+  decide.mockImplementationOnce(async (_id, _model, state) => {
+    expect(JSON.stringify(state)).not.toContain(later);
+    await f.send(0, { command: "say", text: later });
+    await f.send(0, { command: "end-turn" });
+    await run({
+      operation: "npcs.moveInstant",
+      worldId: f.world,
+      actorId: npc,
+      placeId: f.far,
+      reason: "承認の途中で離れた場所へ移す",
+    });
+    return { addition0: 1 };
+  });
+  expect(
+    await run({
+      operation: "npcs.decidePromotion",
+      worldId: f.world,
+      promotionId: String(pending.promotionId),
+      approve: true,
+      reason: "再訪できる人物にする",
+    }),
+  ).toMatchObject({ state: "approved", npcId: npc });
+  const context = f.store.context(f.graph);
+  expect(await directPlaces(context, npc)).toEqual([f.far]);
+  expect((await respawnHomePlace(context, npc))?.id).toBe(f.far);
+  const current = (await access.botPlay.current(f.world, npc))!;
+  expect(current.data.members).toHaveLength(1);
+  expect(current.data.members[0]).not.toHaveProperty("instant");
+  // 人物設定に入らなかった会話は、昇格した本人の履歴として残る。
+  const { profile_chat_id: through } = (
+    await isolated.databases.postgres.query(
+      "SELECT profile_chat_id FROM npc_promotion WHERE id=$1",
+      [pending.promotionId],
+    )
+  ).rows[0];
+  expect(
+    JSON.stringify(
+      await access.botPlay.history(f.world, npc, npc, undefined, through),
+    ),
+  ).toContain(later);
+});
+
 test("管理者が移した出現個体は退場せず、移動先で再接触を待つ（#1105）", async () => {
   const f = await fixture(1),
     source = randomUUID();
