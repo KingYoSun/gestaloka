@@ -25017,6 +25017,7 @@ describe("現場材料", () => {
         expect.objectContaining({ id: thread, count: 2, purpose: "payment" }),
       ],
     });
+    expect(decide.mock.calls.at(-1)![3]).not.toHaveProperty("directSupply");
     expect(f.calls).not.toHaveBeenCalled();
     expect(await f.store.context(f.graph).node(thread)).toMatchObject({
       count: 1,

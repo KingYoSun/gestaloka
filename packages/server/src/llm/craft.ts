@@ -273,13 +273,14 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
           "根拠が足りないか本人の申告だけ",
         ),
       }),
-    ...(input.fromPlace && {
-      directSupply: q(
-        "attemptはcontextの現在地に量として備わるものを、そのまま取り分けてresultsを得るだけか。",
-        "現在地にあるものをそのまま分ける。容器が必要な場合はconsumeに申告して移し替える",
-        "加工・捕獲・購入・交換・個別の現物の取得を伴うか、供給の裏付けがない",
-      ),
-    }),
+    ...(input.fromPlace &&
+      !consume.some((m) => m.purpose === "payment") && {
+        directSupply: q(
+          "attemptはcontextの現在地に量として備わるものを、そのまま取り分けてresultsを得るだけか。",
+          "現在地にあるものをそのまま分ける。容器が必要な場合はconsumeに申告して移し替える",
+          "加工・捕獲・購入・交換・個別の現物の取得を伴うか、供給の裏付けがない",
+        ),
+      }),
     ...(input.revisions?.length && {
       revisionConflict: q(
         "対象の場所の説明をrevisionsに改めると、成功した行為による変化以外の記録も変わるか。関係IDごとに元の状態と照合する。",

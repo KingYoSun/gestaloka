@@ -503,6 +503,25 @@ test("取り分けの現物を重ねて消費せず、曖昧な候補と個数�
   });
 });
 
+test("明示した代価は取り分けを尋ねず、数量と成果を照合して通常判定に進める", async () => {
+  const paid = { ...item, purpose: "payment" as const };
+  const plan = { ...input, fromPlace: true, consume: [paid] };
+  const m = model({});
+  const result = await judgeCraft(m, "purchase", defaultDice, plan);
+  const [, , state, questions] = m.decide.mock.calls[0]!;
+  expect(questions).not.toHaveProperty("directSupply");
+  expect(questions.materialConflict!.instructions).toContain("payment");
+  expect(state).toMatchObject({ consume: [paid] });
+  expect(result).toMatchObject({
+    successThrough: 10,
+    requiredMaterials: [{ id: item.id, count: 1, purpose: "payment" }],
+  });
+  expect(result).not.toHaveProperty("apply");
+  for (const key of ["overclaim", "materialConflict", "forbidden"])
+    expect(
+      await judgeCraft(model({ [key]: 0.5 }), "purchase", defaultDice, plan),
+    ).toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
+});
 test("取り分けでも、本文で選ばれた支払いか危険があれば出目を使う", async () => {
   const judge = (
     consume0: number,
