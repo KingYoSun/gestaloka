@@ -14,7 +14,16 @@ export function decisionState(
   state: unknown,
   questions: Record<string, DecisionQuestion>,
 ) {
-  if (!questions.materialConflict && !questions.observationConflict)
+  const stateChange =
+    questions.stateConflict &&
+    state &&
+    typeof state === "object" &&
+    "stateTarget" in state;
+  if (
+    !questions.materialConflict &&
+    !questions.observationConflict &&
+    !stateChange
+  )
     return state;
   const ids = new Map<string, string>();
   let keep = false;
@@ -24,8 +33,12 @@ export function decisionState(
         (/^(?:id|actor|experiencedBy|about|holder|person|storage|consumeSkillIds|relationId)$/.test(
           field,
         ) ||
-          (questions.observationConflict &&
-            /^(?:actorId|observerId|targetId|seriesId)$/.test(field))) &&
+          ((questions.observationConflict || stateChange) &&
+            /^(?:actorId|observerId|targetId|seriesId)$/.test(field)) ||
+          (stateChange &&
+            /^(?:stateTarget|endEdges|endStateIds|requestId|source|target|pointedItems)$/.test(
+              field,
+            ))) &&
         uuid.test(value)
       ) {
         if (!ids.has(value)) ids.set(value, "@" + (ids.size + 1));

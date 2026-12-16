@@ -509,6 +509,12 @@ test("中身の無い物だけを観察で1度だけ書き足し、以後はだ�
   });
   expect(decide.mock.calls[2]![2]).toMatchObject({ targetContents: page });
   expect(decide.mock.calls[2]![2]).not.toHaveProperty("contents");
+  const review = (i: number) =>
+    decide.mock.calls[i]![3].observationConflict!.instructions;
+  expect(review(1)).toContain("contents");
+  expect(review(1)).not.toContain("targetContents");
+  expect(review(2)).toContain("targetContents");
+  expect(review(2)).not.toMatch(/finding|\bcontents\b/);
   expect(await contents(book)).toEqual([page]);
   // 観察者に読めない中身はJevにも渡さない。外見を見られても書き足せない。
   const hidden = await observe(0, letter, {
@@ -15919,6 +15925,9 @@ test("現在地の現行状態は説明なしで終了でき、異なる対象�
     text: "掲示を外す",
     changes: { endEdges: [current] },
   });
+  const check = decide.mock.calls[0]![3].stateConflict!.instructions;
+  expect(check).toContain("relationId");
+  expect(check).not.toMatch(/performed|minutes|pendingItems|recorded/);
   expect(input.nodes).toContainEqual(
     expect.objectContaining({
       node: expect.objectContaining({ id: f.place }),

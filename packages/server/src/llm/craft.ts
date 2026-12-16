@@ -28,14 +28,15 @@ const productScope =
   "品の用途・技能の応用例は仕様。後の設置や試用の完了は別の行為。";
 const craftQuestions = (
   fumble: boolean,
-  materials: "none" | "all" | "remainder",
+  materials: string,
   learning: boolean,
   increase: boolean,
 ) => ({
   forbidden: q(
-    "rulesが今回の行為を禁じるか、記録が手段を直接否定するか。技能は元技能とrules.skillCriteriaも確認。難易度は問わない。",
-    "禁止、記録との矛盾、未確認の実績・他者の同意の断定",
-    "規則や記録に反しない試み。用途や可能性の説明だけなら断定ではない",
+    "attemptを試みること自体がrulesの禁止や確定記録と矛盾するか。成功の難しさは別に判定する。" +
+      (learning ? "技能は元技能とrules.skillCriteriaも確認。" : ""),
+    "明確な禁止、手段を否定する記録、未確認の実績や他者の同意の断定がある",
+    "試みは規則や記録に反しない。前例のない試み、用途や可能性の説明だけの場合も含む",
   ),
   overclaim: q(
     `attemptで試みたこととresultsの品・個数が食い違うか。${productScope}` +
@@ -50,15 +51,11 @@ const craftQuestions = (
     "希望した品・個数・機能の記載。用途や制約を説明しただけなら追加なし",
   ),
   materialConflict: q(
-    (materials === "none"
-      ? "今回のattemptに、申告のない既存品の消費が必要か。道具の使用、採集で新しく得る品、技能の練習はそれ自体では消費に当たらない。"
-      : "attemptで既存品を使い切る・加工する指定とconsumeを比較。") +
-      "消費する品・数の過不足や不明、容器や束の残りの申告漏れは不一致。" +
-      (materials === "remainder"
-        ? "leavesは消費後の残品だけ。複製や別の品の追加は不一致。"
-        : ""),
-    "どの既存品を失うかが申告と違う、曖昧、または利用不能",
-    "一致。初めて得る成果と繰り返し使う道具は消費不要。他に減らす品がなければ空でよい",
+    "今回のattemptで失う既存品と申告に食い違いがあるか。" +
+      materials +
+      "容器や束の残りの申告漏れも確認する。",
+    "品や数の過不足・不明・利用不能、代価や媒体、消す補助、現物の改訂、残品の申告漏れがある",
+    "申告と一致する。練習、道具の使用、新しく得る品だけなら消費は不要",
   ),
   skill: q(
     "skills の記録だけを見て、本人の習得済みの技能に今回の手順に応用できるものがあるか。実演や自称だけは除く。",
@@ -85,11 +82,20 @@ const craftQuestions = (
     "必要な規模が根拠に比べて過大",
     "具体的な規模の超過はない",
   ),
-  risk: q(
-    "rules.fumbleと今回の手順を照合する。失敗した場合に、作れないことに加えて本人に変化が残る具体的な危険があるか。fumble案があるときはその状態が手順から自然に生じ得るかを判定する。発生の頻度はダイスで決める。",
-    "手順に直接由来する不利な状態が本人に残り得る。軽く一時的なものを含む",
-    "失敗しても品ができないだけ。提案が行為と無関係、他者への作用、本人の利益の場合もこちら",
-  ),
+  risk: fumble
+    ? q(
+        "rules.fumbleと今回の手順を照合する。失敗した場合に、作れないことに加えて本人に変化が残る具体的な危険があるか。fumble案があるときはその状態が手順から自然に生じ得るかを判定する。発生の頻度はダイスで決める。",
+        "手順に直接由来する不利な状態が本人に残り得る。軽く一時的なものを含む",
+        "失敗しても品ができないだけ。提案が行為と無関係、他者への作用、本人の利益の場合もこちら",
+      )
+    : q(
+        "rules.fumble に照らし、attempt の失敗時に本人に不利な状態が残る具体的な危険を、今回の手順・材料・本人の状態から特定できるか。どんな作業にもある一般的な可能性は除く。",
+        "失敗すれば本人にも害が及ぶ具体的な危険が手順や記録にある",
+        (learning
+          ? "失敗しても習得できないだけ。"
+          : "失敗しても品ができないだけ。") +
+          "本人への害を示す具体的な根拠はない",
+      ),
 });
 type Ingredient = {
   id: string;
@@ -197,7 +203,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       ...(person !== actor && { person }),
       text,
       basis,
-      consumeSkillIds,
+      consumeSkillIds: consumeSkillIds ?? [],
     }));
   const refuse = (message: string) => ({
     reason: learning.length
@@ -217,11 +223,21 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
   const demonstrations = facts.filter((f) => f.experiencedBy === actor);
   const { skill, practice, ...common } = craftQuestions(
     !!fumble,
-    !consume.length && !groundSources.length
-      ? "none"
-      : consume.some((m) => m.leaves !== null) || groundSources.length
-        ? "remainder"
-        : "all",
+    (consume.length
+      ? "consumeは使い切る品・加工する品。"
+      : "consumeは空。未申告の消費を確認する。") +
+      (candidates.length ? "本文からの消費候補candidatesも含める。" : "") +
+      (aids?.length
+        ? "補助の消費はaidsに申告する。consumeとの二重記載は不要。"
+        : "") +
+      (groundSources.length ? "groundSourcesは現物の候補。" : "") +
+      (sources.length ? "sourcesは消費しない。" : "") +
+      (consume.some((m) => m.purpose)
+        ? "paymentは代価、mediumは消費媒体。"
+        : "") +
+      (consume.some((m) => m.leaves !== null) || groundSources.length
+        ? "leavesは消費後の残品だけ。複製や別の品の追加は不一致。"
+        : ""),
     !!learning.length,
     !!increase,
   );
@@ -248,9 +264,9 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       }),
     ...(input.fromPlace && {
       directSupply: q(
-        "現在地に量として備わるものを、そのまま取り分けるだけか。移し替えを含む。捕獲・加工・購入・現物の取得は除く。",
-        "現在地の記録だけで供給されるものを取り分ける。必要な容器はconsumeにある",
-        "加工・交換・ほかの現物が要るか、供給の裏付けがない",
+        "attemptはcontextの現在地に量として備わるものを、そのまま取り分けてresultsを得るだけか。",
+        "現在地にあるものをそのまま分ける。容器が必要な場合はconsumeに申告して移し替える",
+        "加工・捕獲・購入・交換・個別の現物の取得を伴うか、供給の裏付けがない",
       ),
     }),
     ...(input.revisions?.length && {
@@ -267,45 +283,29 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
         "他の人物の変化を伴わない品の取得",
       ),
     }),
-    ...((!product ||
-      aids?.length ||
-      candidates.length ||
-      groundSources.length ||
-      declared.some((m) => m.purpose) ||
-      products.some(
-        (p) => p.summons || p.use || p.carrySlots !== undefined,
-      )) && {
-      materialConflict: {
-        ...common.materialConflict,
-        instructions:
-          common.materialConflict.instructions +
-          "本文からの消費候補candidates・現物groundSourcesも含める。paymentは代価、mediumは消費媒体、sourcesは残る。支払い・媒体・消す補助aids・現物を使い切る際の改訂revisionsの漏れも不一致。",
-      },
-    }),
     ...(learning.length && {
       personEffect: q(
         "attempt と learningで習得者以外への作用や他者の同意を勝手に確定するか。同名の品と本人を区別する。",
         "習得者以外の身体・状態・持ち物・同意を変更",
         "習得する本人の変化だけ。人物と同じ名前の現物を消費するだけの場合もこちら",
       ),
-      skillConflict: q(
-        "attempt で置換・統合する元技能と learning の consumeSkillIds に過不足があるか。skills にある本人の技能だけを元技能にできる。使い続ける技能や、単に今回の手順に役立つ技能は消費しない。",
-        "消える元技能の指定漏れ、別の技能の消費、習得していない技能の指定がある",
-        "消費する元技能の指定が一致する。消費しない新規習得もこちら",
-      ),
+      skillConflict: learning.some((l) => l.consumeSkillIds.length)
+        ? q(
+            "attemptとlearningの各技能を照合する。置換・統合で失う元技能とconsumeSkillIdsに過不足があるか。元技能はskillsにある本人の技能に限る。",
+            "元技能の指定漏れ、別の技能の消費、未習得の技能の指定がある",
+            "失う元技能と指定が一致する。既存技能を残す新規習得の指定は空",
+          )
+        : q(
+            "learningのconsumeSkillIdsは全て空で、新規習得の申告。attemptやlearningに既存技能を置換・統合して失う指定があるか。",
+            "既存技能を失うのに元技能の指定がない",
+            "既存技能は失わない。持っている技能を応用・練習して別の技能を加える場合も含む",
+          ),
     }),
     ...(aids?.length && {
       aidConflict: q(
         "aids の各対象が今回使う補助か、記録の消費条件に合うかを確認する。used は成否によらず使用時、success は成功時だけ。状態は relationId で終了し、品は ID で使用後の変化だけを text に記す。品の現在の状態を当初の説明より優先する。不一致はあるか。",
         "対象、消費時点、残る状態が記録と違うか、使わないもの・継続するものを変える",
         "実際に使う補助の記録に即した変更だけ",
-      ),
-    }),
-    ...(!fumble && {
-      risk: q(
-        "rules.fumble に照らし、attempt の失敗時に本人に不利な状態が残る具体的な危険を、今回の手順・材料・本人の状態から特定できるか。どんな作業にもある一般的な可能性は除く。",
-        "失敗すれば本人にも害が及ぶ具体的な危険が手順や記録にある",
-        "失敗しても品ができないだけ。本人への害を示す具体的な根拠はない",
       ),
     }),
     ...(checkMethod && { methodSupported }),
