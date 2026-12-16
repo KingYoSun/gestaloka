@@ -221,15 +221,24 @@ test("状態・観察は空き枠があっても現在地が同じだけの経�
   const request = {
     text: "開く",
     subjects: ["person", "market"],
-    targets: ["book"],
+    targets: ["person", "book"],
     requiredIds: new Set(["cited"]),
     effect: { targetId: "book", state: "筆跡" },
   };
   const rows = [actor, place, target, early, cited, related];
   for (const wholeFiltered of [false, true]) {
+    const stock = {
+      id: "remote",
+      label: "山の倉庫",
+      items: [{ id: "dish", label: "皿" }],
+    };
     const [packet] = await selectJudgmentMaterials({
       requests: [request],
-      materials: [...rows, other],
+      materials: [
+        { ...actor, belongings: { ...actor.belongings, storages: [stock] } },
+        ...rows.slice(1),
+        other,
+      ],
       requiredIds: new Set(["person", "market", "book"]),
       wholeFiltered,
     });

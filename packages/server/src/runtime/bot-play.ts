@@ -15049,18 +15049,26 @@ ${input.text}`
                   ...(observe
                     ? {
                         targets: [
+                          actor,
                           observe.targetId,
-                          observe.observerId ?? actor,
+                          ...(observe.observerId ? [observe.observerId] : []),
                         ],
                         effect: {
                           observerId: observe.observerId ?? actor,
                           targetId: observe.targetId,
-                          state: observe.finding,
+                          state: observe.targetContents
+                            ? undefined
+                            : [
+                                observe.finding,
+                                observe.targetContents === null
+                                  ? observe.contents
+                                  : undefined,
+                              ].join("\n"),
                         },
                       }
                     : stateProposal
                       ? {
-                          targets: stateProposal.targets,
+                          targets: [actor, ...stateProposal.targets],
                           effect: {
                             ...undated(p.changes),
                             state: [

@@ -358,7 +358,11 @@ function shortlist(
   const focus = new Set(request.targets);
   if (request.targets) {
     for (const c of candidates) {
-      if (c.kind === "item" && request.targets.includes(c.owner))
+      if (
+        c.kind === "item" &&
+        c.parent?.kind === "root" &&
+        request.targets.includes(c.owner)
+      )
         focus.add(string(record(c.evidence).id));
     }
   }
@@ -448,7 +452,9 @@ function shortlist(
         ) ||
         (row.kind === "state" &&
           [effect.targetId].flat().includes(row.owner)) ||
-        focus.has(row.owner);
+        (focus.has(row.owner) &&
+          row.kind !== "storage" &&
+          row.parent?.kind !== "storage");
       const material =
         request.craft &&
         row.kind === "item" &&
