@@ -6717,6 +6717,50 @@ export class BotPlay {
       }
       link({ kind: "status", source: state, target: event, role: "about" });
     }
+    // 死体には、倒した行為の記録と、ほかの存在の作用で個体に付いていた状態を付ける（ADR-209）。
+    for (const { id, key, victim, remains, reduction } of hits) {
+      if (!remains) continue;
+      const record = derivedId(key + ":remains");
+      changes.nodes.push({
+        id: record,
+        kind: "script",
+        text: concealed
+          ? `${victim!.name}が倒されて残った。`
+          : (narrated ?? `${action.text}。その結果、死亡した。`),
+      });
+      link({ kind: "status", source: record, target: event, role: "about" });
+      link({
+        kind: "status",
+        source: remains.id,
+        target: record,
+        role: "content",
+        text: judged,
+      });
+      const inflicted: WorldEdge[] = [];
+      for (const edge of [
+        ...(await this.#states(context, id)).map(({ relation }) => relation),
+        // この行為で付いた状態は、生き残りがいれば生き残りの状態として読む。
+        ...(reduction?.remaining
+          ? []
+          : changes.edges.filter((e) => e.source === id)),
+      ]) {
+        // 継続条件や残り手番のある状態は、個体がいなくなれば続かない。
+        const condition = derivedId(edge.id + ":condition");
+        if (
+          edge.stateOrigin &&
+          edge.stateOrigin.actorId !== id &&
+          edge.turns === undefined &&
+          !changes.endEdges.includes(edge.id) &&
+          !changes.nodes.some((node) => node.id === condition) &&
+          !(await context.node(condition))
+        )
+          inflicted.push(edge);
+      }
+      for (const edge of inflicted
+        .sort((a, b) => a.period.from - b.period.from)
+        .slice(1 - itemStateLimit))
+        link({ ...edge, source: remains.id }, edge.period.until);
+    }
     const death = await this.#applyDeathPolicy(
       session,
       context,
@@ -14779,18 +14823,20 @@ ${input.text}`
                 ].join("\n"),
               ),
             );
+      // 材料に指定した物の状態は、持ち主によらず、使った後に終えられる（ADR-209）。
+      const declared = material.map(
+        (p) =>
+          p.declaredMaterials
+            ?.filter((m) => m.available > 0)
+            .map((m) => m.id) ?? [],
+      );
       // 申請が参照する対象。その記録をGMへ渡す。
       const touching = [
         actor,
         ...(pointed?.anchors ?? []),
         ...neighbors.map((n) => n.id),
         ...reviews.flatMap((r) => r.subjects),
-        ...material.flatMap(
-          (p) =>
-            p.declaredMaterials
-              ?.filter((m) => m.available > 0)
-              .map((m) => m.id) ?? [],
-        ),
+        ...declared.flat(),
         ...fresh.flatMap(({ changes }) => [
           ...changes.revisions.map((n) => n.id),
           ...changes.edges.flatMap((e) => [e.source, e.target]),
@@ -14861,6 +14907,7 @@ ${input.text}`
               ...(work ? await currentPlaces() : []),
               observe?.observerId ?? actor,
               ...(pointed?.held ?? []),
+              ...declared.flat(),
             ],
             reviews.flatMap((r) => r.scripts),
             judgment,
@@ -15295,6 +15342,7 @@ ${input.text}`
                   observe?.observerId ?? actor,
                   ...(pointed?.held ?? []),
                   ...(stateTargets ?? []),
+                  ...declared[i]!,
                 ]),
             items: directConsumable,
             states:
