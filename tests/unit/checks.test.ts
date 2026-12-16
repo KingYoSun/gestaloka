@@ -13,6 +13,46 @@ import {
 } from "../../packages/server/src/llm/decision-request.js";
 
 const decision = decisionSettings({ LLM_DECISION_MODEL: "fixture" });
+test("世界の制約と例外、申請が指した背景、拡張の条件はJevへの送信時にも残る", () => {
+  const rule =
+    "世界外からの移動は禁じられている。ただし本人と保護者が同意した帰還だけは認める。";
+  const background = "港の灯台には青い屋根がある。";
+  const premise = [rule, background, "境界では時の流れが異なる。"].join("\n\n");
+  const criteria =
+    "観察では相手の同意が必要。ほかの申請にもこの制約を適用する。";
+  const law = { condition: "満潮の間に限る", outcome: "灯りが点く" };
+  const text = "港の灯台を調べる";
+  const question = {
+    instructions: "照合",
+    criteria: { true: "矛盾", false: "整合" },
+  };
+  for (const [state, questions] of [
+    [
+      { text, stateTarget: "actor", premise, criteria, law },
+      { stateConflict: question },
+    ],
+    [
+      { text, targetId: "place", premise, criteria, law },
+      { observationConflict: question },
+    ],
+    [
+      { attempt: text, rules: { premise, criteria }, law },
+      { materialConflict: question },
+    ],
+  ] as const) {
+    expect(decisionRequest("fixture", state, questions).state).toEqual(state);
+  }
+  const repeated = {
+    text,
+    premise: [rule, rule, background].join("\n\n"),
+    criteria,
+  };
+  expect(
+    decisionRequest("fixture", repeated, { observationConflict: question })
+      .state,
+  ).toEqual({ text, premise: [rule, background].join("\n\n"), criteria });
+  expect(repeated.premise).toBe([rule, rule, background].join("\n\n"));
+});
 test("観察と状態変更の送信時に対象・既存状態・終了先を同じ短縮表記で結び、本文で指したIDは保持する", () => {
   const actor = "12345678-1234-4123-8123-123456789012";
   const target = "23456789-1234-4123-8123-123456789012";

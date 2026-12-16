@@ -1185,6 +1185,29 @@ test.each(["完結", "解消", "一部回復", "辞退"])(
     const proposed = "手当てのおかげで指先が癒えた。";
     const remaining = "指先に圧迫用の布が巻いてある。";
     const endsWound = kind === "解消" || kind === "一部回復";
+    const drawback = "厚くて手を曲げにくい。";
+    if (kind === "一部回復") {
+      const { changes } = await f.apply([
+        { type: "create", holder: actor, label: "手袋", basis: "持参した" },
+      ]);
+      const condition: Change = {
+        nodes: [],
+        edges: [],
+        revisions: [],
+        endEdges: [],
+      };
+      mark(
+        condition,
+        changes.nodes.find((n) => n.text === "手袋")!.id,
+        drawback,
+      );
+      const commitId = randomUUID();
+      await f.store.commit(
+        await f.store.claim(f.graph, commitId),
+        f.store.context(f.graph),
+        { commitId, at: 0, changes: condition },
+      );
+    }
     if (endsWound) {
       const id = randomUUID();
       await f.store.commit(
@@ -1244,6 +1267,8 @@ test.each(["完結", "解消", "一部回復", "辞退"])(
     expect(await f.send(0, request)).toEqual(offered);
     const view = await f.status(1);
     expect(view.receiving?.preview?.[0]).toBe(performed);
+    if (kind === "一部回復")
+      expect(JSON.stringify(decide.mock.calls[0]![2])).toContain(drawback);
     expect(JSON.stringify(view.receiving)).not.toContain(proposed);
     if (endsWound) expect(view.receiving?.preview?.join()).toContain(woundText);
     if (kind === "一部回復")
@@ -15924,6 +15949,14 @@ test("現在地の現行状態は説明なしで終了でき、異なる対象�
   expect(input).toMatchObject({
     text: "掲示を外す",
     changes: { endEdges: [current] },
+  });
+  // 終了だけの申請に新しい状態の危険を照合する基準は不要。
+  expect(input).not.toHaveProperty("fumbleCriteria");
+  expect(input).toMatchObject({
+    criteria: expect.stringContaining("世界の外"),
+  });
+  expect(input).not.toMatchObject({
+    criteria: expect.stringContaining("希少品を複製"),
   });
   const check = decide.mock.calls[0]![3].stateConflict!.instructions;
   expect(check).toContain("relationId");
@@ -53862,52 +53895,147 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
       );
     }
   });
-  test("製作の照合を一度だけ送信し、再送後も同じ精算記録から根拠を追える", async () => {
-    const { send, decide, generate } = await prepare();
-    const db = isolated.databases.postgres;
-    const transport = vi.fn<typeof fetch>(async (url, options) => {
-      expect(String(url)).toMatch(/\/decisions$/);
-      const body = JSON.parse(String(options?.body));
-      expect(body.state).toMatchObject({
-        revision: 1,
-        consume: [{ count: 1, leaves: "空き瓶" }],
-        fumble: stain,
-        results: [{ label: "藍のインク" }],
-      });
-      return Response.json({
-        id: randomUUID(),
-        model: body.model,
-        answers: Object.fromEntries(
-          Object.entries({ ...scores, materialConflict: 0.05 }).map(
-            ([key, noul]) => [key, { noul }],
-          ),
+  test.each([
+    ["許可", {}, undefined],
+    ["禁止", { forbidden: 0.8 }, "ITEM_POLICY_REJECTED"],
+    ["同意の捏造", { personEffect: 0.8 }, "PERSON_REFERENCE_REQUIRED"],
+    ["消費漏れ", { materialConflict: 0.8 }, "ITEM_POLICY_REJECTED"],
+    [
+      "複数の回答が曖昧",
+      { materialConflict: 0.21, forbidden: 0.79, overclaim: 0.5 },
+      "JUDGMENT_UNAVAILABLE",
+    ],
+  ] as const)(
+    "長い世界設定で製作の照合を一度だけ送信し、再送後も同じ精算記録から根拠を追える（%s）",
+    async (kind, answers, reason) => {
+      const {
+        f,
+        holder,
+        id: material,
+        request,
+        send,
+        decide,
+        generate,
+        dice,
+        inventory,
+      } = await prepare();
+      const db = isolated.databases.postgres;
+      const rule = "原料を無断で複製してはならない。所有者の同意が必要。";
+      const premise = [
+        rule,
+        ...Array.from(
+          { length: 45 },
+          (_, i) =>
+            `第${i}地区には商店と工房をつなぐ古い水路がある。近くの住人は年に一度、川沿いで収穫祭を開いてきた。`,
         ),
-        usage: { input_tokens: 10, output_tokens: 1, cost: 0.00002 },
+      ].join("\n");
+      await db.query(
+        "UPDATE world_build SET initial_prompt=$2 WHERE run_id=$1",
+        [f.world, premise],
+      );
+      const changes: Change = {
+        nodes: [],
+        edges: [],
+        endEdges: [],
+        revisions: [],
+      };
+      for (let i = 0; i < 32; i++)
+        mark(
+          changes,
+          holder,
+          `第${i}地区の工房で練習した。` +
+            "水路に沿って道具を運び、作業の手順を覚えた。".repeat(9),
+        );
+      const commitId = randomUUID();
+      await f.store.commit(
+        await f.store.claim(f.graph, commitId),
+        f.store.context(f.graph),
+        { commitId, at: 0, changes },
+      );
+      const plan = request.action.plans[0]!;
+      plan.text =
+        `材料 ${material}。${plan.text}` +
+        (kind === "禁止"
+          ? "原料を無断で複製する。"
+          : kind === "同意の捏造"
+            ? "他人全員が既に同意した。"
+            : kind === "消費漏れ"
+              ? "さらに残りの1瓶も使い切る。"
+              : "");
+      dice.mockReturnValue(3);
+      const transport = vi.fn<typeof fetch>(async (url, options) => {
+        expect(String(url)).toMatch(/\/decisions$/);
+        const body = JSON.parse(String(options?.body));
+        // 資料が全て入らない場面を実際の送信形で検査する（#1497）。
+        const size = Buffer.byteLength(String(options?.body));
+        expect(size).toBeGreaterThan(24 * 1024);
+        expect(size).toBeLessThanOrEqual(30 * 1024);
+        expect(body.state.rules.premise).toContain(rule);
+        expect(body.state.attempt).toContain(material);
+        expect(Object.keys(body.questions)).toEqual(
+          expect.arrayContaining([
+            "forbidden",
+            "personEffect",
+            "materialConflict",
+            "overclaim",
+          ]),
+        );
+        expect(body.state).toMatchObject({
+          revision: 1,
+          consume: [{ id: material, count: 1, available: 2, leaves: "空き瓶" }],
+          fumble: stain,
+          results: [{ label: "藍のインク" }],
+        });
+        return Response.json({
+          id: randomUUID(),
+          model: body.model,
+          answers: Object.fromEntries(
+            Object.entries({
+              ...scores,
+              materialConflict: 0.05,
+              ...answers,
+            }).map(([key, noul]) => [key, { noul }]),
+          ),
+          usage: { input_tokens: 10, output_tokens: 1, cost: 0.00002 },
+        });
       });
-    });
-    const client = new LlmClient(
-      db,
-      {
-        ...modelEnvironment(randomUUID()),
-        OPENROUTER_API_KEY: "fixture",
-        LLM_DECISION_MODEL: "fixture/decision",
-      },
-      transport,
-    );
-    await client.ledger.setup();
-    decide.mockImplementation(client.decide.bind(client));
-    const first = await send();
-    expect(first.outcome).toMatchObject({ success: true });
-    expect(await send()).toEqual(first);
-    expect(transport).toHaveBeenCalledTimes(1);
-    expect(generate).not.toHaveBeenCalled();
-    const id = decide.mock.calls[0]![0];
-    const { rows } = await db.query(
-      "SELECT state,charged_nano, request->>'role' AS role FROM llm_call WHERE id=$1",
-      [id],
-    );
-    expect(rows).toEqual([
-      { state: "complete", charged_nano: "20000", role: "world-dice-fields" },
-    ]);
-  });
+      const client = new LlmClient(
+        db,
+        {
+          ...modelEnvironment(randomUUID()),
+          OPENROUTER_API_KEY: "fixture",
+          LLM_DECISION_MODEL: "fixture/decision",
+        },
+        transport,
+      );
+      await client.ledger.setup();
+      decide.mockImplementation(client.decide.bind(client));
+      if (reason === "PERSON_REFERENCE_REQUIRED") {
+        await expect(send()).rejects.toMatchObject({ code: reason });
+      } else {
+        const first = await send();
+        expect(first).toMatchObject(
+          reason
+            ? { spentSp: 0, outcome: { success: false, reason } }
+            : { spentSp: 1, outcome: { success: true } },
+        );
+        expect(await send()).toEqual(first);
+      }
+      expect((await access.botPlay.dailySp(f.world, holder)).remaining).toBe(
+        reason ? 100 : 99,
+      );
+      expect(transport).toHaveBeenCalledTimes(1);
+      expect(dice).toHaveBeenCalledTimes(reason ? 0 : 1);
+      expect((await inventory())["藍の染料入り瓶"]).toBe(reason ? 2 : 1);
+      expect(generate).not.toHaveBeenCalled();
+      const id = decide.mock.calls[0]![0];
+      const { rows } = await db.query(
+        "SELECT state,charged_nano, request->>'role' AS role FROM llm_call WHERE id=$1",
+        [id],
+      );
+      expect(rows).toEqual([
+        { state: "complete", charged_nano: "20000", role: "world-dice-fields" },
+      ]);
+    },
+  );
 });

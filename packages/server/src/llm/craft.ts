@@ -24,38 +24,34 @@ const methodSupported = q(
   "method は attempt にある手順の抜粋または同じ操作の言い換え",
   "本文にない操作や、過去の実績・他者の同意・未確認の効果・仮説など手順以外を含む",
 );
-const productScope =
-  "品の用途・技能の応用例は仕様。後の設置や試用の完了は別の行為。";
 const craftQuestions = (
   fumble: boolean,
   materials: string,
+  outcomes: string,
   learning: boolean,
   increase: boolean,
 ) => ({
   forbidden: q(
-    "attemptを試みること自体がrulesの禁止や確定記録と矛盾するか。成功の難しさは別に判定する。" +
+    "世界の前提・規則でattemptは禁止か。過去の不足、難易度や危険だけでは禁止にならない。" +
       (learning ? "技能は元技能とrules.skillCriteriaも確認。" : ""),
     "明確な禁止、手段を否定する記録、未確認の実績や他者の同意の断定がある",
-    "試みは規則や記録に反しない。前例のない試み、用途や可能性の説明だけの場合も含む",
+    "規則・記録に反しない。前例のない試みも含む",
   ),
   overclaim: q(
-    `attemptで試みたこととresultsの品・個数が食い違うか。${productScope}` +
-      (learning
-        ? "learningは習得する技術の記述。技術の説明や元技能の応用は別の成果に数えない。申請にない技能を加えたか。"
-        : "") +
+    `attemptの成功時に${outcomes}は申請の範囲を超えるか。設置や試用の完了は別の行為。` +
       (increase
         ? "increase.countは変更後の総数。系列品の払い手と対価も確認。"
         : "") +
       (fumble ? "fumble は今回の失敗に由来する本人の不利だけを認める。" : ""),
     "結果に別の行為や成果を加えた",
-    "希望した品・個数・機能の記載。用途や制約を説明しただけなら追加なし",
+    "申請した成果だけ。用途や応用例の説明は仕様",
   ),
   materialConflict: q(
-    "今回のattemptで失う既存品と申告に食い違いがあるか。" +
+    "attemptに必要な既存品の消費と申告は食い違うか。" +
       materials +
-      "容器や束の残りの申告漏れも確認する。",
-    "品や数の過不足・不明・利用不能、代価や媒体、消す補助、現物の改訂、残品の申告漏れがある",
-    "申告と一致する。練習、道具の使用、新しく得る品だけなら消費は不要",
+      "容器や束の残りの申告漏れも不一致。",
+    "別の品、個数の違い、不明・不足、未申告の支払い・媒体・補助消費・現物改訂がある",
+    "使い切る品と数が一致。使うだけの道具、練習、成果の取得は消費不要",
   ),
   skill: q(
     "skills の記録だけを見て、本人の習得済みの技能に今回の手順に応用できるものがあるか。実演や自称だけは除く。",
@@ -221,11 +217,19 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
   const review = extensionReview(pool, [actor]);
   const held = facts.find((f) => f.node.id === actor)?.belongings;
   const demonstrations = facts.filter((f) => f.experiencedBy === actor);
+  const outcomes = [
+    products.length && "resultsの品・個数",
+    learning.length && "learningの技能",
+    increase && "increaseの増加分",
+    grants.length && "grantsの保管先",
+  ]
+    .filter(Boolean)
+    .join("、");
   const { skill, practice, ...common } = craftQuestions(
     !!fumble,
     (consume.length
-      ? "consumeは使い切る品・加工する品。"
-      : "consumeは空。未申告の消費を確認する。") +
+      ? "consumeのcountが使用数（省略時1）。availableは使用前の在庫で、多くても矛盾しない。"
+      : "consumeは空。技能の置換は品の消費に含めない。") +
       (candidates.length ? "本文からの消費候補candidatesも含める。" : "") +
       (aids?.length
         ? "補助の消費はaidsに申告する。consumeとの二重記載は不要。"
@@ -235,9 +239,16 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       (consume.some((m) => m.purpose)
         ? "paymentは代価、mediumは消費媒体。"
         : "") +
-      (consume.some((m) => m.leaves !== null) || groundSources.length
-        ? "leavesは消費後の残品だけ。複製や別の品の追加は不一致。"
+      (consume.some((m) => m.leaves === null)
+        ? "leaves:nullは消費分を使い切り、残品なし。"
+        : "") +
+      (consume.some((m) => m.leaves === undefined)
+        ? "leaves未指定は残品の提案なし。"
+        : "") +
+      (consume.some((m) => m.leaves) || groundSources.length
+        ? "leavesは加工後の残品名。複製や別の品の追加は不一致。"
         : ""),
+    outcomes,
     !!learning.length,
     !!increase,
   );
@@ -276,19 +287,14 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
         "現在地から外れる物や、行為によって生じる変更だけが反映される",
       ),
     }),
-    ...(products.length && {
+    ...((products.length || learning.length) && {
       personEffect: q(
-        "attemptとresultsで他人本人を取得するか、身体・状態・所持・同意を勝手に確定するか。同名の現物、初めて見つける生物や素材を除く。",
+        `attemptと${outcomes}で、他人の取得や身体・状態・所持・同意を勝手に確定するか。同名の現物や初めて見つける生物・素材は除く。`,
         "他者本人への作用・取得・同意の捏造",
-        "他の人物の変化を伴わない品の取得",
+        "指定した品の取得や習得者の技能の変化だけ",
       ),
     }),
     ...(learning.length && {
-      personEffect: q(
-        "attempt と learningで習得者以外への作用や他者の同意を勝手に確定するか。同名の品と本人を区別する。",
-        "習得者以外の身体・状態・持ち物・同意を変更",
-        "習得する本人の変化だけ。人物と同じ名前の現物を消費するだけの場合もこちら",
-      ),
       skillConflict: learning.some((l) => l.consumeSkillIds.length)
         ? q(
             "attemptとlearningの各技能を照合する。置換・統合で失う元技能とconsumeSkillIdsに過不足があるか。元技能はskillsにある本人の技能に限る。",
