@@ -515,6 +515,7 @@ export async function selectJudgmentMaterials({
     materials: unknown[],
     requestIndex: number,
     filtered: boolean,
+    requiredOnly?: boolean,
   ) => number;
   onFiltered?: (requestIndex: number) => void;
   hydrate?: (materials: unknown[], requestIndex: number) => Promise<unknown[]>;
@@ -525,9 +526,15 @@ export async function selectJudgmentMaterials({
     const all = experiences[i]?.length
       ? [...materials, ...experiences[i]!]
       : materials;
-    const restore = async (packet: unknown[], filtered: boolean) => {
+    const restore = async (
+      packet: unknown[],
+      filtered: boolean,
+      requiredOnly = false,
+    ) => {
       const full = hydrate ? await hydrate(packet, i) : packet;
-      return measure(full, i, filtered) <= budget ? full : undefined;
+      return measure(full, i, filtered, requiredOnly) <= budget
+        ? full
+        : undefined;
     };
     if (
       !request.craft &&
@@ -551,8 +558,8 @@ export async function selectJudgmentMaterials({
     // 必須行は一括で照合する。省略のない候補は選別を終えてから一度だけ正本を読む。
     const fit = async (rows: Set<Candidate>) => {
       const packet = pack(rows);
-      if (measure(packet, i, true) > budget) return;
-      return previewComplete ? packet : restore(packet, true);
+      if (measure(packet, i, true, rows === pinned) > budget) return;
+      return previewComplete ? packet : restore(packet, true, rows === pinned);
     };
     const ranked = shortlist(candidates, request, pinned, groups, ranks);
     if (request.craft && previewComplete && !wholeFiltered && !ranks?.size) {
