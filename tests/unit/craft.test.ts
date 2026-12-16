@@ -1,8 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { defaultDice } from "@gestaloka/contracts";
 import { expect, test, vi } from "vitest";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
 import { judgeCraft } from "../../packages/server/src/llm/craft.js";
 import { withExtension } from "../../packages/server/src/llm/checks.js";
+import { decisionRequest } from "../../packages/server/src/llm/decision-request.js";
+import { shortId } from "../../packages/server/src/runtime/judgment-materials.js";
 
 const item = { id: "ore", label: "青い鉱石", count: 1 };
 const input = {
@@ -38,6 +41,53 @@ function model(scores: Record<string, number>) {
       }),
   };
 }
+
+test("製作の照会だけ参照を短くし、本文の参照と再送の識別を保つ", async () => {
+  const id = randomUUID(),
+    place = randomUUID();
+  const client = model({});
+  const craft = async (material: string, text = input.text) => {
+    await judgeCraft(client, "same", defaultDice, {
+      ...input,
+      text,
+      consume: [{ ...item, id: material }],
+      facts: [
+        {
+          node: { id: input.actor },
+          states: [{ about: [place] }],
+          belongings: { items: [{ ...item, id: material }], skills: [] },
+        },
+        { node: { id: place } },
+      ],
+    });
+    const [requestId, , state, q] = client.decide.mock.calls.at(-1)!;
+    expect(state).toMatchObject({ consume: [{ id: material }] });
+    return { requestId, sent: decisionRequest("fixture", state, q).state };
+  };
+  const first = await craft(id);
+  expect(first.sent).toMatchObject({
+    consume: [{ id: "@1" }],
+    items: [{ id: "@1" }],
+    context: [{ states: [{ about: ["@2"] }] }, { node: { id: "@2" } }],
+  });
+  expect(await craft(id)).toEqual(first);
+  const second = await craft(randomUUID());
+  expect(second.sent).toEqual(first.sent);
+  expect(second.requestId).not.toBe(first.requestId);
+  const history = {
+    rules: {
+      recentAttempts: { [id]: [{ action: "石を砕いた", success: true }] },
+    },
+    context: [{ node: { id } }],
+  };
+  expect(
+    decisionRequest("fixture", history, client.decide.mock.calls[0]![3]).state,
+  ).toEqual(history);
+  for (const ref of [id, shortId(id), "@1"]) {
+    const { sent } = await craft(id, "材料は" + ref);
+    expect(sent).toMatchObject({ attempt: "材料は" + ref, consume: [{ id }] });
+  }
+});
 
 test.each<[Record<string, number>, number]>([
   [{}, 10],
@@ -155,6 +205,55 @@ test("照合と補正を一度に問い、本人向けの説明に内部資料�
   expect(m.decide.mock.calls[1]![0]).toBe(id);
   expect(m.decide.mock.calls[2]![0]).not.toBe(id);
 });
+
+test("材料の別名や数量差、同名の別物、個別の状態や由来を判定資料に残す", async () => {
+  const client = model({});
+  const node = { id: item.id, kind: "existence", text: item.label, count: 1 };
+  const record = { node, states: [] };
+  const distinct = [
+    { ...record, node: { ...node, id: "another" } },
+    { ...record, node: { ...node, count: 2 } },
+    { ...record, node: { ...node, text: "別の呼称" } },
+    { ...record, node: { ...node, origin: "入手した経緯" } },
+    { node, states: [{ node: { text: "水に濡れている" } }] },
+  ];
+  await judgeCraft(client, "r", defaultDice, {
+    ...input,
+    facts: [...input.facts, record, ...distinct],
+  });
+  const state = client.decide.mock.calls[0]![2];
+  expect(state).toMatchObject({
+    consume: [item],
+    items: [item],
+    context: [{ node: { id: "actor" } }, ...distinct],
+  });
+});
+
+test.each([true, false])(
+  "残品と失敗時の状態を指定する案だけに説明を添える（単品 %s）",
+  async (single) => {
+    const m = model({});
+    for (const leaves of [null, "空き袋", undefined]) {
+      await judgeCraft(m, "request", defaultDice, {
+        ...input,
+        ...(!single && {
+          product: undefined,
+          operations: [
+            { type: "create" as const, ...input.product, holder: input.actor },
+          ],
+        }),
+        consume: [{ ...item, leaves }],
+        ...(leaves && { fumble: { text: "手が染まる" } }),
+      });
+      const q = m.decide.mock.calls.at(-1)![3];
+      expect(q.materialConflict!.instructions.includes("leaves")).toBe(
+        leaves !== null,
+      );
+      expect(q.overclaim!.instructions.includes("fumble")).toBe(!!leaves);
+      expect(q.risk).toBeDefined();
+    }
+  },
+);
 
 test.each(["forbidden", "overclaim", "materialConflict", "risk"])(
   "失敗時の状態を提案していない案で、%s の肯定と判定不能を区別する",

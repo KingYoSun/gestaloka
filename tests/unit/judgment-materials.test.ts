@@ -28,6 +28,42 @@ const select = (materials: unknown[], text: string, budget?: number) =>
     wholeFiltered: true,
     ...(budget === undefined ? {} : { budget }),
   });
+test("製作は枠に収まっても手持ちと現地の品を選び、明示・同名・由来の手掛かりを保つ", async () => {
+  const other = { id: "postcard", label: "旅の絵葉書", basis: "旅行の記念" };
+  const source = { id: "ore", label: "鉱石", basis: "青い鉱脈から採れた" };
+  const tool = {
+    id: "board",
+    label: "型板",
+    basis: "鉱石を砕く台として使える",
+  };
+  const paper = { id: "paper", label: "紙" };
+  const actor = material("actor", [], { items: [source, other, paper] });
+  const twin = { ...source, id: "another" };
+  const place = material("place", [], {
+    items: [tool, twin, { ...other, id: "souvenir" }],
+  });
+  const hydrate = vi.fn(async (rows: unknown[]) => rows);
+  const [selected] = await selectJudgmentMaterials({
+    hydrate,
+    previewComplete: true,
+    materials: [actor, place],
+    requiredIds: new Set(["actor", "place"]),
+    requests: [
+      {
+        craft: { learners: [] },
+        text: "青い鉱脈の塊を砕いて紙に塗る",
+        requiredIds: new Set(["ore"]),
+        subjects: ["actor", "place"],
+      },
+    ],
+  });
+  expect(hydrate).toHaveBeenCalledTimes(1);
+  expect(selected).toMatchObject([
+    { belongings: { items: [source, paper] } },
+    { belongings: { items: [tool, twin] } },
+  ]);
+});
+
 test("操作制限・所在と明示対象は必須で、収まらない案だけを差し戻す", async () => {
   const stuck = {
     ...state("stuck", "足元が固まる"),

@@ -1,10 +1,14 @@
-import { createHash } from "node:crypto";
-import { judgmentTailNames, namedIn } from "../world/judgment-semantic.js";
+import {
+  judgmentTailNames,
+  namedIn,
+  judgmentShortId as shortId,
+} from "../world/judgment-semantic.js";
 import { skillHeading } from "../world/model.js";
 
 type RecordValue = Record<string, unknown>;
 type Request = {
   text: string;
+  craft?: { learners: readonly string[] };
   effect?: unknown;
   subjects?: readonly string[];
   requiredIds?: ReadonlySet<string>;
@@ -36,8 +40,7 @@ const string = (value: unknown) => (typeof value === "string" ? value : "");
 const array = (value: unknown): unknown[] =>
   Array.isArray(value) ? value : [];
 const normalize = (text: string) => text.normalize("NFKC").toLowerCase().trim();
-export const shortId = (id: string) =>
-  "@" + createHash("sha256").update(id).digest("hex").slice(0, 8);
+export { shortId };
 
 function setBasis(value: unknown, field: BasisField, basis: unknown) {
   const data = record(value);
@@ -287,6 +290,13 @@ function requiredRows(
         )
       )
         return true;
+      if (
+        request.craft &&
+        kind === "item" &&
+        name.length === 1 &&
+        normalize(request.text).includes(name)
+      )
+        return true;
       const found = namedIn(name, input);
       if (found !== "tail") return found;
       tails.set(owner, (tails.get(owner) ?? 0) + 1);
@@ -336,8 +346,34 @@ function shortlist(
 ) {
   const effect = record(request.effect);
   const nodes = [...array(effect.nodes), ...array(effect.revisions)];
+  const withState = new Set(
+    candidates.filter((c) => c.kind === "state").map((c) => c.owner),
+  );
+  // 保管先を指す申請ではその中身も候補にする。現在地であるだけでは全品を採らない。
+  const namedStores = new Set(
+    request.craft
+      ? candidates.filter(
+          (c) =>
+            c.kind === "storage" &&
+            ((c.name && normalize(request.text).includes(c.name)) ||
+              c.ids.some(
+                (id) =>
+                  request.text.includes(id) ||
+                  request.text.includes(shortId(id)),
+              )),
+        )
+      : [],
+  );
+  const materialNames = new Set(
+    request.craft
+      ? [...pinned]
+          .filter((c) => c.kind === "item" && c.name)
+          .map((c) => c.name)
+      : [],
+  );
   const input = [
     request.text,
+    ...materialNames,
     string(effect.state),
     ...[...nodes, ...array(effect.edges)].map((value) =>
       string(record(value).text),
@@ -385,6 +421,15 @@ function shortlist(
           (id) => typeof id === "string" && request.requiredIds?.has(id),
         ) ||
         (row.kind === "state" && [effect.targetId].flat().includes(row.owner));
+      const material =
+        request.craft &&
+        row.kind === "item" &&
+        ((row.parent && namedStores.has(row.parent)) ||
+          (row.parent?.kind === "root" &&
+            request.craft.learners.includes(row.owner)) ||
+          data.judgmentTruncated === true ||
+          materialNames.has(row.name) ||
+          row.ids.some((id) => withState.has(id)));
       const series = shared.some((ref) => record(ref).match === "sameSeries");
       const text = normalize(JSON.stringify(candidate.evidence));
       const matches = words.filter((word) => text.includes(word)).length;
@@ -395,9 +440,11 @@ function shortlist(
       const experience = !!data.experiencedBy || !!data.confirmedAction;
       const state = candidate.kind === "state";
       const note =
-        candidate.kind === "basis" && (pinned.has(row) || groups.has(row));
+        candidate.kind === "basis" &&
+        (pinned.has(row) || (!request.craft && groups.has(row)));
       if (
         !direct &&
+        !material &&
         !series &&
         !matches &&
         !similarity &&
@@ -405,7 +452,7 @@ function shortlist(
         !note &&
         !experience &&
         row.kind !== "skill" &&
-        !groups.has(row)
+        (request.craft || !groups.has(row))
       )
         return [];
       // 自由文の状態は申請に書かれていない不利な条件も含めて先に試す。
@@ -474,6 +521,7 @@ export async function selectJudgmentMaterials({
       return measure(full, i, filtered) <= budget ? full : undefined;
     };
     if (
+      !request.craft &&
       previewComplete &&
       !wholeFiltered &&
       !ranks?.size &&
@@ -497,16 +545,24 @@ export async function selectJudgmentMaterials({
       if (measure(packet, i, true) > budget) return;
       return previewComplete ? packet : restore(packet, true);
     };
+    const ranked = shortlist(candidates, request, pinned, groups, ranks);
+    if (request.craft && previewComplete && !wholeFiltered && !ranks?.size) {
+      // 枠に余裕がある場合も、製作に無関係な手持ちと現場の品を取り除く。
+      const selected = withParents(
+        [...pinned, ...ranked.map((c) => c.candidate)],
+        groups,
+      );
+      const preview = await fit(selected);
+      const complete = preview && (await restore(preview, true));
+      if (complete) {
+        packets.push(complete);
+        continue;
+      }
+    }
     let chosen = pinned;
     let packet = await fit(chosen);
     if (packet) {
-      for (const { candidate } of shortlist(
-        candidates,
-        request,
-        pinned,
-        groups,
-        ranks,
-      )) {
+      for (const { candidate } of ranked) {
         if (chosen.has(candidate)) continue;
         const next = withParents([...chosen, candidate], groups);
         const trial = await fit(next);

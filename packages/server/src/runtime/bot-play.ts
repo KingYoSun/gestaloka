@@ -138,6 +138,7 @@ import {
   isProtectedStatus,
   isStrictReview,
   withoutDrawCandidates,
+  experienceTerms,
   WorldContext,
   type Dependency,
   type ItemReservations,
@@ -2371,6 +2372,7 @@ type JudgmentScope = {
   participants: string[];
   places: string[];
   queries: string[];
+  craft?: { learners: readonly string[]; lookup: string[] };
   references?: string[];
   // 観察の対象と観察者。対象が持つ品の成立時の文を資料に含める。
   observed?: { target: string; viewers: string[] };
@@ -14474,12 +14476,25 @@ ${input.text}`
       ];
       const ending = compact ? actor : undefined;
       const participants = [...new Set([actor, ...learners])];
+      // 検索語には申請と変更案・材料名だけを使う。意味検索の補助文は名前の照合に使わない。
+      const queries = fresh.map((p, i) => {
+        const labels = direct[p.index]
+          ? material[i]!.declaredMaterials?.map((m) => m.label).filter(Boolean)
+          : [];
+        return judgmentQueries(
+          [p.text, ...(labels ?? [])].join("\n"),
+          p.changes,
+        );
+      });
       const judgment =
         !explore && !ending
           ? {
               actor,
               participants,
-              queries: fresh.flatMap((p) => judgmentQueries(p.text, p.changes)),
+              ...(fresh.every((p) => !!direct[p.index]) && {
+                craft: { learners, lookup: queries.map(([text]) => text!) },
+              }),
+              queries: queries.flat(),
               references: fresh
                 .flatMap((p) => [
                   ...judgmentReferences(p.changes),
@@ -14722,6 +14737,9 @@ ${input.text}`
               nodes,
               [actor, ...(judgment?.places ?? [exploreFrom!])],
               fresh.map((p, i) => ({
+                ...(direct[p.index] && {
+                  craft: { learners: learnersOf([material[i]!]) },
+                }),
                 text: p.text,
                 effect:
                   observe && (observe.observerId ?? actor) === actor
@@ -16690,6 +16708,7 @@ ${input.text}`
           judgment.queries,
           at,
           [...wanted, ...mentioned, ...(judgment.references ?? [])],
+          judgment.craft,
         );
         if (selected) {
           if (anchors.length) judgment.scoped = true;
@@ -16922,6 +16941,8 @@ ${input.text}`
       effect?: unknown;
       subjects: readonly string[];
       requiredIds?: ReadonlySet<string>;
+      craft?: { learners: readonly string[] };
+      pointed?: ReadonlySet<string>;
       practiceWorld?: string;
     }[],
     frame: {
@@ -17003,7 +17024,7 @@ ${input.text}`
           for (const id of events.keys())
             if (!rows.some((r) => r.id === id))
               rows.push({ id, sharedReferences: [] });
-          return { rows, events };
+          return { rows, events, search };
         },
       ),
     );
@@ -17048,6 +17069,44 @@ ${input.text}`
       frame.actor,
       practiceIds,
     );
+    // 同じ対象を参照しただけの実演が他の根拠を押し出さないよう、
+    // 語や意味の一致、明示、個数変化、系列・状態の記録を残し、残りは対象別に直近を補う。
+    for (const [i, rows] of evidence.entries()) {
+      const request = requests[i]!;
+      if (!request.craft || rows.length < 2) continue;
+      const match = matches[i]!;
+      const words = new Set(experienceTerms(match.search));
+      const hits = new Set(
+        semantic[i]!.map((h) => (typeof h === "string" ? h : h.id)),
+      );
+      const recent = new Map<string, { id: string; at: number }>();
+      const skip = new Set<string>();
+      for (const { id, state, sharedReferences: refs } of rows) {
+        const node = events.get(id);
+        if (
+          state ||
+          !refs.length ||
+          node?.kind !== "event" ||
+          match.events.has(id) ||
+          hits.has(id) ||
+          request.pointed?.has(id) ||
+          request.requiredIds?.has(id) ||
+          refs.some(
+            (r) => r.match !== "sameId" || r.countBefore !== undefined,
+          ) ||
+          experienceTerms(node.text).some((word) => words.has(word))
+        )
+          continue;
+        const key = refs.map((r) => r.id).join(":"),
+          last = recent.get(key),
+          at = node.period.from;
+        if (!last || at > last.at) {
+          if (last) skip.add(last.id);
+          recent.set(key, { id, at });
+        } else skip.add(id);
+      }
+      evidence[i] = rows.filter((r) => r.state || !skip.has(r.id));
+    }
     const experiences = evidence.map((rows, i) =>
       rows.flatMap(({ id, state, sharedReferences }) => {
         const receipt =
@@ -17096,10 +17155,24 @@ ${input.text}`
       }),
     );
     npcJudgmentTiming.getStore()?.("assembleExperienceRecords");
+    // 未指定の道具でも現在の状態が作業を妨げ得る。製作では計量と選別の前に読む。
+    const craftSubjects = requests.flatMap((r) => (r.craft ? r.subjects : []));
+    const itemStates = craftSubjects.length
+      ? (
+          await this.#withItemStates(
+            context.worldId,
+            materials,
+            craftSubjects,
+            frame.readers,
+          )
+        ).slice(materials.length)
+      : [];
     const selected = (await selectJudgmentMaterials({
       ...(frame.ranks?.size ? { ranks: frame.ranks } : {}),
       ...(frame.scoped ? { wholeFiltered: true } : {}),
-      experiences,
+      experiences: experiences.map((rows, i) =>
+        requests[i]!.craft ? [...rows, ...itemStates] : rows,
+      ),
       materials: frame.supplementOnly ? [] : materials,
       requiredIds: new Set(requiredIds),
       requests,
@@ -17133,15 +17206,16 @@ ${input.text}`
       },
     })) as (T[] | undefined)[];
     return Promise.all(
-      selected.map(
-        (rows, i) =>
-          (frame.supplementOnly || rows) &&
-          this.#withItemStates(
-            context.worldId,
-            frame.supplementOnly ? [...materials, ...(rows ?? [])] : rows!,
-            requests[i]!.subjects,
-            frame.readers,
-          ),
+      selected.map((rows, i) =>
+        requests[i]!.craft
+          ? rows
+          : (frame.supplementOnly || rows) &&
+            this.#withItemStates(
+              context.worldId,
+              frame.supplementOnly ? [...materials, ...(rows ?? [])] : rows!,
+              requests[i]!.subjects,
+              frame.readers,
+            ),
       ),
     );
   }

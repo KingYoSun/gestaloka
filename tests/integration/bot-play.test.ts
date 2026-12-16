@@ -53,6 +53,7 @@ import {
 import { NpcOrchestrator } from "../../packages/server/src/runtime/npc-orchestrator.js";
 import { orderStatus } from "../../packages/server/src/runtime/npc-work.js";
 import { unrolledReasons } from "../../packages/server/src/runtime/play-dice-messages.js";
+import { recordActionExperience } from "../../packages/server/src/runtime/play-applications.js";
 import { readPlayUsage } from "../../packages/server/src/runtime/play-usage.js";
 import { backfillNeedPlaces } from "../../packages/server/dist/runtime/needs.js";
 import {
@@ -24173,7 +24174,46 @@ describe("現場材料", () => {
     expect((await read()).items.find((i) => i.id === cloth)?.count).toBe(5);
     expect(f.calls).not.toHaveBeenCalled();
   });
-  test("生成判定は現在地と明示した保管先の明細を残し、遠隔の明細は呼称と個数を渡す", async () => {
+  test("製作では無関係な手持ちと現場の品を除き、未指定の品の現在の不利を残す", async () => {
+    const f = await fixture(1),
+      holder = f.actors[0]!;
+    const { changes } = await f.apply([
+      { type: "create", holder, label: "半紙", basis: "折りやすい", count: 2 },
+      { type: "create", holder, label: "腕輪", basis: "古い記念品" },
+      { type: "create", holder, label: "絵葉書", basis: "旅先でもらった" },
+      {
+        type: "create",
+        holder: f.place,
+        label: "記念硬貨",
+        basis: "旅行の土産",
+      },
+    ]);
+    const id = (label: string) =>
+      changes.nodes.find((n) => n.text === label)!.id;
+    const note: Change = { nodes: [], edges: [], revisions: [], endEdges: [] };
+    const adverse = "指がかじかみ、細かい作業が難しい。";
+    mark(note, id("腕輪"), adverse);
+    await f.store.commit(
+      await f.store.claim(f.graph, randomUUID()),
+      f.store.context(f.graph),
+      { commitId: randomUUID(), at: 0, changes: note },
+    );
+    const decide = mockCraft();
+    await f.send(0, {
+      command: "update",
+      text: "半紙を一枚折って鶴を作る",
+      operations: [
+        { type: "create", label: "折り鶴", holder, basis: "半紙を折った" },
+      ],
+      materials: [{ id: id("半紙"), count: 1 }],
+      dependencies: [],
+    });
+    const packet = JSON.stringify(decide.mock.calls.at(-1)![2]);
+    expect(packet).toContain(adverse);
+    expect(packet).toContain("腕輪");
+    expect(packet).not.toMatch(/絵葉書|記念硬貨|judgmentNodeId|judgmentEdgeId/);
+  });
+  test("製作は保管先でも必要な品を選び、名指しした倉庫の在庫と使用場所を区別する", async () => {
     const f = await fixture(1),
       actor = f.actors[0]!;
     const seed = await f.apply([
@@ -24234,7 +24274,7 @@ describe("現場材料", () => {
       return {
         result,
         declaredMaterials: sent.consume,
-        storages: sent.storages.map(({ id, label, items }) => [
+        storages: (sent.storages ?? []).map(({ id, label, items }) => [
           id,
           label,
           items.map((item) => [
@@ -24259,9 +24299,9 @@ describe("現場材料", () => {
           "広場",
           [[cloth, "織物", "荷覆い用に密に織った", expect.any(Number), 9]],
         ],
-        [f.far, "離れた場所", [[null, "厚板", null, null, 3]]],
       ]),
     );
+    expect(JSON.stringify(first.storages)).not.toContain("厚板");
     expect(first.result.outcome).toMatchObject({
       success: true,
       setting: { ops: [{ op: "revise", id: cloth, count: 7, used: 2 }] },
@@ -24282,19 +24322,18 @@ describe("現場材料", () => {
         waitMinutes: 30,
       },
     );
-    expect(delivery.storages).toContainEqual([
-      f.far,
-      "離れた場所",
-      [[null, "厚板", null, null, 3]],
-    ]);
+    expect(JSON.stringify(delivery.storages)).not.toMatch(/織物|厚板/);
     expect(decide.mock.calls.at(-1)![2]).toMatchObject({ waitMinutes: 30 });
     expect(delivery.result.outcome).toMatchObject({ success: true });
 
     await f.move(0, f.far);
-    const afterMove = await work("作業の手順に使う目印を作る", "手順の目印");
+    const afterMove = await work(
+      "厚板を見ながら作業の手順に使う目印を作る",
+      "手順の目印",
+    );
+    expect(JSON.stringify(afterMove.storages)).not.toContain("織物");
     expect(afterMove.storages).toEqual(
       expect.arrayContaining([
-        [f.place, "広場", [[null, "織物", null, null, 7]]],
         [
           f.far,
           "離れた場所",
@@ -47464,6 +47503,60 @@ test("状態を終了した人物にだけ終了経験が残り、成立時の�
   expect((await lookup(peer)).map((r) => r.state?.ref)).toEqual([
     `experience:stateEnd:${edge.id}`,
   ]);
+});
+
+test("製作の実演は工程や意味が合う記録と、同じ材料だけで拾った直近の記録を残す", async () => {
+  const f = await fixture(1),
+    holder = f.actors[0]!;
+  const { changes: seed } = await f.apply([
+    { type: "create", holder, label: "綿糸", count: 2, basis: "柔らかい" },
+  ]);
+  const material = seed.nodes.find((n) => n.text === "綿糸")!.id;
+  const changes: Change = { nodes: [], edges: [], revisions: [], endEdges: [] };
+  const events = [
+    "綿糸を固く結んだ",
+    "手探りで端を探し当てた",
+    "庭の梨を観察した",
+    "柿の枝を眺めた",
+  ].map((text, i) =>
+    recordActionExperience(changes, randomUUID(), holder, i + 1, text),
+  );
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    {
+      commitId: randomUUID(),
+      at: 5,
+      changes,
+      experienceReferences: events.map((eventId) => ({
+        eventId,
+        ids: [material],
+      })),
+    },
+  );
+  const decide = mockCraft({ practice: 1 });
+  const heard = vi
+    .spyOn(WorldContext.prototype, "supplementalExperiences")
+    .mockResolvedValueOnce([[events[1]!]]);
+  try {
+    await f.send(0, {
+      command: "update",
+      text: "綿糸を固く結んで目印を作る",
+      operations: [
+        { type: "create", holder, label: "目印", basis: "糸を結ぶ" },
+      ],
+      materials: [{ id: material, count: 1 }],
+      dependencies: [],
+    });
+    const { practice } = decide.mock.calls.at(-1)![2] as {
+      practice: { node: { id: string } }[];
+    };
+    expect(practice.map((e) => e.node.id).sort()).toEqual(
+      [events[0], events[1], events[3]].sort(),
+    );
+  } finally {
+    heard.mockRestore();
+  }
 });
 
 test("不成立を経験にせず、本人の確定した実演を製作と探索のJevへ渡す", async () => {
