@@ -399,13 +399,19 @@ test("製作の拡張は同じ照会で条件・成果と必須の技能・材�
   expect(Object.keys(client.decide.mock.calls[0]![3])).toEqual(
     expect.arrayContaining(Object.keys(matches)),
   );
-  for (const key of Object.keys(matches)) {
+  for (const [key, hint] of Object.entries({
+    lawCondition: "適用条件",
+    lawOutcome: "法則が認める成果",
+    lawSkill: "習得済みの技能",
+    lawMaterial: "必要な材料",
+  })) {
     const judge = (n: number) =>
       judgeCraft(model({ ...matches, [key]: n }), "x", pool, input);
     await expect(judge(0.2)).rejects.toMatchObject({
       code: "LAW_CONDITION_UNMET",
     });
     await expect(judge(0.5)).rejects.toMatchObject({
+      message: expect.stringContaining(hint),
       code: "JUDGMENT_UNAVAILABLE",
     });
   }

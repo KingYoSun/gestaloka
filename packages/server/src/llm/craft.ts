@@ -11,6 +11,7 @@ import {
   evaluate,
   extensionReview,
   lawUnavailable,
+  unavailableReview,
   reservationQuestions,
   type ReservationCheck,
 } from "./checks.js";
@@ -421,7 +422,8 @@ export async function judgeCraft(
     label,
     checkMethod,
   } = prepareCraft(input, pool);
-  if (!model.decision && state.law) lawUnavailable();
+  if (!model.decision && state.law)
+    lawUnavailable("運営者にJevの設定を依頼してください。");
   if (!model.decision)
     return unavailable(
       `${action}に必要な判断モデルが未設定です。運営者にJevの設定を依頼してください。`,
@@ -436,10 +438,8 @@ export async function judgeCraft(
       "材料そのものを消費後の残品に指定できません。中身だけを使うときは、残る容器の呼称を指定してください。",
     );
   const answers = await askFixed(model, requestId, state, questions);
-  const unknown = () =>
-    unavailable(
-      `${action}に必要な条件を照合できませんでした。抽選せずSPは消費していません。材料と手順を確認して再申請してください。`,
-    );
+  const unknown = (hint = unavailableReview) =>
+    unavailable(hint + "抽選せずSPは消費していません。");
   if (!answers) return state.law ? lawUnavailable() : unknown();
   const materialFact = ({ id, count = 1, leaves, purpose }: Ingredient) => ({
     id,
@@ -506,7 +506,7 @@ export async function judgeCraft(
   if (reservation.reason) return reservation;
   if (issue === "strictUnknown")
     return unavailable(
-      "申請内容の裏付けを照合できませんでした。SPは消費していません。",
+      "申請内容の裏付けを照合できませんでした。今回の手順を裏付ける確定済みの記録を確認してください。SPは消費していません。",
     );
   if (issue === "strict")
     return refuse("申請内容を裏付ける確定済みの記録を確認してください。");
@@ -527,6 +527,33 @@ export async function judgeCraft(
     return refuse(
       `失敗時に本人に残り得る状態をfumbleに指定してください。play --template ${template} では --fumble を使います。`,
     );
+  }
+  if (issue === "unknown") {
+    const key = decision.review;
+    if (!key) return unknown();
+    if (key === "overclaim")
+      return unknown(
+        learning.length
+          ? "習得する技能の範囲を確認できませんでした。今回身に付ける技術と、後で実際に使って得る結果を分けてください。"
+          : "今回の成果の範囲を確認できませんでした。作る品の個数と働き、後で設置や試用をして確かめる結果を分けて書いてください。",
+      );
+    if (key === "forbidden")
+      return unknown(
+        "この手段が使えるか確認できませんでした。世界の制約と今の状況に照らし、手順と対象を確認してください。",
+      );
+    if (key === "personEffect")
+      return unknown(
+        "本人が得る成果と、他の人物に働きかける行為を分け、相手と変更内容を確認してください。",
+      );
+    if (key === "risk")
+      return unknown(
+        "失敗時の危険を確認できませんでした。作業中の危険と、失敗したとき本人に残り得る状態を確認してください。",
+      );
+    if (key === "directSupply")
+      return unknown(
+        "その場の物を取り分けるだけか、加工や支払いを伴うか、手順を明記してください。",
+      );
+    return unknown(conflicts[key]);
   }
   if (issue) return conflicts[issue] ? refuse(conflicts[issue]!) : unknown();
   const consume = [

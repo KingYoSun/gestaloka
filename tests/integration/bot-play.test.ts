@@ -13853,7 +13853,19 @@ test("公開法則の委任、成果、改訂を抽選前に検査し、無効�
   judge.mockResolvedValueOnce({ ...yes, lawOutcome: 0.5 });
   await expect(f.send(0, cmd())).rejects.toMatchObject({
     code: "JUDGMENT_UNAVAILABLE",
+    message: expect.stringContaining("法則が認める成果"),
   });
+  judge.mockResolvedValueOnce({ ...yes, overclaim: 0.21 });
+  const ambiguous = cmd();
+  const returned = await f.send(0, ambiguous);
+  expect(returned).toMatchObject({
+    spentSp: 0,
+    action: { message: expect.stringContaining("後で設置や試用") },
+  });
+  expect(JSON.stringify(returned.outcome)).not.toMatch(
+    /overclaim|0\.21|lawOutcome/,
+  );
+  expect(await f.send(0, ambiguous)).toEqual(returned);
   judge.mockImplementationOnce(async () => {
     await put(revision, {
       law: { ...law, condition: "繊維を縦横に交差させる" },
@@ -51530,27 +51542,45 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
       );
     },
   );
-  test.each(["未設定", "通信障害", "必須回答の欠落"])(
-    "%sでは抽選も消費もせずに差し戻す",
-    async (failure) => {
-      const { send, config, decide, dice, inventory, generate } =
-        await prepare();
-      if (failure === "未設定") config.mockReturnValue(undefined);
-      if (failure === "通信障害")
-        decide.mockRejectedValue(new Error("通信障害"));
-      if (failure === "必須回答の欠落") decide.mockResolvedValue(scores);
-      const declined = await send();
-      expect(declined).toMatchObject({
-        spentSp: 0,
-        outcome: { success: false, reason: "JUDGMENT_UNAVAILABLE" },
+  test.each([
+    "未設定",
+    "通信障害",
+    "必須回答の欠落",
+    "成果の範囲が不明",
+    "消費する材料が不明",
+  ])("%sでは抽選も消費もせずに差し戻す", async (failure) => {
+    const { send, config, decide, dice, inventory, generate } = await prepare();
+    if (failure === "未設定") config.mockReturnValue(undefined);
+    if (failure === "通信障害") decide.mockRejectedValue(new Error("通信障害"));
+    if (failure === "必須回答の欠落") decide.mockResolvedValue(scores);
+    if (failure === "成果の範囲が不明")
+      decide.mockResolvedValue({
+        ...scores,
+        overclaim: 0.21,
+        materialConflict: 0,
       });
-      expect(await send()).toEqual(declined);
-      expect(generate).not.toHaveBeenCalled();
-      expect(decide).toHaveBeenCalledTimes(failure === "未設定" ? 0 : 1);
-      expect(dice).not.toHaveBeenCalled();
-      expect(await inventory()).toEqual({ すり鉢: 1, 藍の染料入り瓶: 2 });
-    },
-  );
+    if (failure === "消費する材料が不明")
+      decide.mockResolvedValue({ ...scores, materialConflict: 0.5 });
+    const declined = await send();
+    const hint =
+      failure === "未設定"
+        ? "未設定"
+        : failure === "成果の範囲が不明"
+          ? "後で設置や試用"
+          : failure === "消費する材料が不明"
+            ? "消費する品と数量"
+            : "時間を置いて";
+    expect(declined.action?.message).toContain(hint);
+    expect(declined).toMatchObject({
+      spentSp: 0,
+      outcome: { success: false, reason: "JUDGMENT_UNAVAILABLE" },
+    });
+    expect(await send()).toEqual(declined);
+    expect(generate).not.toHaveBeenCalled();
+    expect(decide).toHaveBeenCalledTimes(failure === "未設定" ? 0 : 1);
+    expect(dice).not.toHaveBeenCalled();
+    expect(await inventory()).toEqual({ すり鉢: 1, 藍の染料入り瓶: 2 });
+  });
   const safeCraft = { ...scores, materialConflict: 0, risk: 0 };
   test("作った品を人に渡しても製作の実演は作り手に一度だけ残り、次の技能の資料に届く", async () => {
     const { f, request, holder, decide, id } = await prepare(true, 2);

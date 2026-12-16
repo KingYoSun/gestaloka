@@ -138,11 +138,13 @@ export function extensionReview(
   };
 }
 
-export function lawUnavailable(): never {
+export const unavailableReview =
+  "判定に必要な回答を取得できませんでした。時間を置いて再申請し、続く場合は運営者に確認してください。";
+export function lawUnavailable(message = unavailableReview): never {
   throw new AccessError(
     409,
     "JUDGMENT_UNAVAILABLE",
-    "拡張の条件と成果を照合できませんでした。抽選せずSPは消費していません。",
+    message + "抽選せずSPは消費していません。",
   );
 }
 
@@ -180,6 +182,7 @@ type Decision = {
     factors: [keyof typeof reasons | "extension", number][];
   }[];
   issue: string | null;
+  review: string | null;
   advance: number | null;
   consume: number[];
   pickup: number[];
@@ -244,13 +247,27 @@ export async function evaluate(
     answers,
     ...input,
   });
-  if (result.issue === "lawUnknown") lawUnavailable();
-  if (result.issue === "lawUnmet")
+  if (result.issue === "lawUnknown" || result.issue === "lawUnmet") {
+    const guidance: Record<string, string> = {
+      lawCondition:
+        "選んだ法則の適用条件を満たす手順を、申請本文に具体的に書いてください。",
+      lawOutcome:
+        "選んだ法則が認める成果と、申請する対象・個数・効果を照らし合わせてください。",
+      lawSkill:
+        "選んだ法則に必要な習得済みの技能と、今回の手順での使い方を確認してください。",
+      lawMaterial:
+        "選んだ法則に必要な材料が手元にあるか、使う品と個数を確認してください。",
+    };
+    const hint = guidance[result.review ?? ""];
+    if (!hint) lawUnavailable();
+    if (result.issue === "lawUnknown")
+      lawUnavailable("拡張の適用を確認できませんでした。" + hint);
     throw new AccessError(
       409,
       "LAW_CONDITION_UNMET",
-      "拡張の条件・必要な技能や材料・成果の範囲を確認してください。抽選せずSPは消費していません。",
+      hint + "抽選せずSPは消費していません。",
     );
+  }
   const settings = result.settings.map(({ successThrough, factors }) => ({
     count: pool.count,
     sides: pool.sides,
@@ -320,7 +337,12 @@ export async function judgeChecks(
     { ...input, checks, ...review?.state },
     questions,
   );
-  if (!answers) return review ? lawUnavailable() : undefined;
+  if (!answers)
+    return review
+      ? lawUnavailable(
+          model.decision ? undefined : "運営者にJevの設定を依頼してください。",
+        )
+      : undefined;
   let evidence;
   if (review) {
     const { nodes, materials, declaredMaterials, proposal, consumable } =
