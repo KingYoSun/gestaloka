@@ -5397,10 +5397,8 @@ export class BotPlay {
                 ...(ownOffers.length && { ownOffers }),
                 memos: promptMemos.length ? promptMemos : undefined,
                 guidelines: claim.guidelines,
-                // 同じ判断の再送で入力が変わらないよう、手番の始まった時刻を現在の時刻として渡す。
-                now:
-                  current.data.turnStartedAt &&
-                  japanIso(current.data.turnStartedAt),
+                // 同じ判断の再送で入力が変わらないよう、この判断を最初に始めた時刻を現在の時刻として渡す。
+                now: japanIso(ExecutionBudget.startedAt),
                 tasks: {
                   ...(taskNames.length && { names: taskNames }),
                   ...workContext,

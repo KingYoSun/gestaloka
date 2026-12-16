@@ -40753,10 +40753,15 @@ const answeringTasks = async (world: string, actor: string) =>
     )
   ).rows;
 
-test("担当NPCの判断には、手番の始まった時刻を日本時間の差つきで渡し、時間をおいた再送でも同じ入力にする", async () => {
+test("担当NPCの判断には、その判断を始めた時刻を日本時間の差つきで渡し、時間をおいた再送でも同じ入力にする", async () => {
   const f = await serverNpcScene();
-  const { turnStartedAt } = (await access.botPlay.current(f.world, f.npc))!
-    .data;
+  // 手番を長く持ち続けている場でも、手番の始まった古い時刻は渡さない。
+  await isolated.databases.postgres.query(
+    `UPDATE bot_session SET data=jsonb_set(data,'{turnStartedAt}','"2020-01-01T00:00:00.000Z"')
+     WHERE id=$1`,
+    [(await access.botPlay.current(f.world, f.npc))!.id],
+  );
+  const before = Date.now();
   const sent: { id: string; content: string }[] = [];
   f.calls.mockImplementation(async (id, _role, messages) => {
     sent.push({ id, content: String(messages[1]!.content) });
@@ -40768,17 +40773,17 @@ test("担当NPCの判断には、手番の始まった時刻を日本時間の�
   });
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
   await access.botPlay.tickNpcs(f.world);
-  const later = new Date(Date.now() + 90_000);
-  vi.spyOn(access.botPlay, "now").mockImplementation(() => later);
+  const after = Date.now();
+  // 入力の時刻は秒までなので、再送の前に秒をまたぐ。
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
   await access.botPlay.tickNpcs(f.world);
   logged.mockRestore();
   expect(sent).toHaveLength(2);
   expect(sent[1]).toEqual(sent[0]);
   const { now } = JSON.parse(sent[0]!.content);
   expect(now).toMatch(/\+09:00$/);
-  expect(Date.parse(now)).toBe(
-    Math.floor(Date.parse(turnStartedAt!) / 1000) * 1000,
-  );
+  expect(Date.parse(now)).toBeGreaterThan(before - 5_000);
+  expect(Date.parse(now)).toBeLessThanOrEqual(after + 5_000);
 });
 
 test("1421 一人で用件のない担当NPCにメモが届くと、対応を決める手番が開き、続けて届いたメモも読んで一件の用件で決める", async () => {
