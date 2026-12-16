@@ -112,19 +112,18 @@ test("材料を元のまま残品にも指定した申請は意味照合の前�
   expect(client.decide).not.toHaveBeenCalled();
 });
 
-test("技能も本人の実演もない場合は肯定の回答だけで加点しない", async () => {
-  const result = await judgeCraft(
-    model({ skill: 1, practice: 1 }),
-    "request",
-    defaultDice,
-    {
-      ...input,
-      facts: [
-        { node: { id: "actor" }, belongings: { items: [item], skills: [] } },
-        { node: { id: "event", text: "石を砕いた" }, experiencedBy: "other" },
-      ],
-    },
-  );
+test("技能も本人の実演もなければ加点を尋ねず、肯定の回答だけで加点しない", async () => {
+  const client = model({ skill: 1, practice: 1 });
+  const result = await judgeCraft(client, "request", defaultDice, {
+    ...input,
+    facts: [
+      { node: { id: "actor" }, belongings: { items: [item], skills: [] } },
+      { node: { id: "event", text: "石を砕いた" }, experiencedBy: "other" },
+    ],
+  });
+  const questions = client.decide.mock.calls[0]![3];
+  expect(questions).not.toHaveProperty("skill");
+  expect(questions).not.toHaveProperty("practice");
   expect(result).toMatchObject({ successThrough: 10 });
 });
 
@@ -399,13 +398,19 @@ test("製作の拡張は同じ照会で条件・成果と必須の技能・材�
   expect(Object.keys(client.decide.mock.calls[0]![3])).toEqual(
     expect.arrayContaining(Object.keys(matches)),
   );
-  for (const key of Object.keys(matches)) {
+  for (const [key, hint] of Object.entries({
+    lawCondition: "適用条件",
+    lawOutcome: "法則が認める成果",
+    lawSkill: "習得済みの技能",
+    lawMaterial: "必要な材料",
+  })) {
     const judge = (n: number) =>
       judgeCraft(model({ ...matches, [key]: n }), "x", pool, input);
     await expect(judge(0.2)).rejects.toMatchObject({
       code: "LAW_CONDITION_UNMET",
     });
     await expect(judge(0.5)).rejects.toMatchObject({
+      message: expect.stringContaining(hint),
       code: "JUDGMENT_UNAVAILABLE",
     });
   }
@@ -418,6 +423,31 @@ test("製作の拡張は同じ照会で条件・成果と必須の技能・材�
       judgeCraft(model(matches), "x", pool, { ...input, facts }),
     ).rejects.toMatchObject({ code: "LAW_CONDITION_UNMET" });
   }
+});
+
+test("公開法則による許可で、申請外の行為や他者の同意を補わない", async () => {
+  const pool = withExtension(defaultDice, blend, input.actor);
+  const check = (overclaim: number, lawOutcome: number) =>
+    judgeCraft(
+      model({ lawCondition: 1, lawOutcome, overclaim }),
+      "proposal",
+      pool,
+      input,
+    );
+  await expect(check(0.2, 0.8)).resolves.toMatchObject({ successThrough: 13 });
+  await expect(check(0.8, 1)).resolves.toMatchObject({
+    reason: "ITEM_POLICY_REJECTED",
+  });
+  await expect(check(0.21, 1)).resolves.toMatchObject({
+    reason: "JUDGMENT_UNAVAILABLE",
+    message: expect.stringContaining("成果の範囲"),
+  });
+  await expect(check(0, 0.2)).rejects.toMatchObject({
+    code: "LAW_CONDITION_UNMET",
+  });
+  await expect(check(0, 0.79)).rejects.toMatchObject({
+    code: "JUDGMENT_UNAVAILABLE",
+  });
 });
 
 test("系列品は増加後の総数を渡し、払い出し元を確認する", async () => {

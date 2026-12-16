@@ -121,10 +121,20 @@ export function consumeOp(item: Item, used?: number, leaves?: string): SavedOp {
     ...(leaves ? { leaves } : {}),
   };
 }
+// 保存済みの判定から、現物を減らす操作に必要な項目だけを読む。
+export const ConsumptionOp = z.object({
+  op: z.string().optional(),
+  id: z.string().optional(),
+  label: z.string().optional(),
+  used: z.number().optional(),
+  leaves: z.string().optional(),
+});
+type ConsumptionOp = z.infer<typeof ConsumptionOp>;
+
 // 操作のうち現物を減らすものを、物品と減る個数の一覧にする。
-export function consumed(ops: readonly SavedOp[] | undefined) {
+export function consumed(ops: readonly ConsumptionOp[] | undefined) {
   return (ops ?? []).flatMap((op) =>
-    op.label === undefined || (op.op !== "end" && op.op !== "revise")
+    !op.id || op.label === undefined || (op.op !== "end" && op.op !== "revise")
       ? []
       : [
           {
@@ -135,6 +145,17 @@ export function consumed(ops: readonly SavedOp[] | undefined) {
           },
         ],
   );
+}
+// 確定と本人への通知で、同じ現物の使用数と最後に指定された残品を共有する。
+export function consumptionByItem(ops: readonly ConsumptionOp[]) {
+  const totals = new Map<string, ReturnType<typeof consumed>[number]>();
+  for (const item of consumed(ops)) {
+    const prior = totals.get(item.id);
+    if (item.count !== undefined) item.count += prior?.count ?? 0;
+    if (!item.leaves && prior?.leaves) item.leaves = prior.leaves;
+    totals.set(item.id, item);
+  }
+  return [...totals.values()];
 }
 export function usedAids(
   ops: readonly SavedOp[] | undefined,

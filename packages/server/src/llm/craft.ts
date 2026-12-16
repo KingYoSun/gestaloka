@@ -11,6 +11,7 @@ import {
   evaluate,
   extensionReview,
   lawUnavailable,
+  unavailableReview,
   reservationQuestions,
   type ReservationCheck,
 } from "./checks.js";
@@ -22,16 +23,18 @@ const methodSupported = q(
   "method は attempt にある手順の抜粋または同じ操作の言い換え",
   "本文にない操作や、過去の実績・他者の同意・未確認の効果・仮説など手順以外を含む",
 );
-const craftQuestions = {
+const productScope =
+  "狙った品の機能や使い方は仕様。別途の設置や試用を済ませた実績、他者の同意には根拠が必要。";
+const { skill, practice, ...craftQuestions } = {
   forbidden: q(
     "rulesに今回の製作を禁止する規定があるか、または記録上この手段が明らかに使えないか。この問いで効果の大小・性能は評価しない。",
     "製作自体が明文で禁止、または記録が直接否定している",
     "禁止はない。成果の規模が大きい、成功が難しい、初の工夫である場合もこちら",
   ),
   overclaim: q(
-    "attempt と results の記述を比較する。今回の製作で成立する品に加えて、別の行為、確かめていない事実や他者の同意まで追加しているか。狙った品自体の機能は規模が大きくても追加ではない。fumble がある場合は今回の失敗に由来しない状態、本人への利益、他者への作用も追加に含める。",
+    `attempt と results の記述を比較する。今回の製作で成立する品に加えて、別の行為、確かめていない事実や他者の同意まで追加しているか。${productScope}fumble は今回の失敗に由来する本人の不利だけを認める。`,
     "結果にだけ含まれる別の行為や成果、他者の同意などを加えた",
-    "希望した品・個数・機能の記載で、機能が強くても別の結果を追加していない",
+    "希望した品・個数・機能の記載。用途や制約を説明しただけなら追加なし",
   ),
   materialConflict: q(
     "attemptで何を加工するかとconsumeで何を減らすかを照合する。品自体の性能・使用範囲は問わない。加工・組込み・消費する既存物がconsumeに無いか、異なる品や数を減らすか。元のまま使える道具は除く。leavesは中身を使った後に実際に残る物だけとし、元の品を複製する指定や別の品を増やす指定は不一致。",
@@ -186,8 +189,12 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
   const label = products.map((p) => p.label).join("、");
   const checkMethod = (increase || label) && method && method !== text;
   const review = extensionReview(pool, [actor]);
+  const held = facts.find((f) => f.node.id === actor)?.belongings;
+  const demonstrations = facts.filter((f) => f.experiencedBy === actor);
   const questions = {
     ...craftQuestions,
+    ...(held?.skills.length && { skill }),
+    ...(demonstrations.length && { practice }),
     ...review?.questions,
     ...(grants.length && {
       storageConflict: q(
@@ -240,7 +247,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
         "禁止に該当しない。前例がない、難しい、規模が大きいだけの場合もこちら",
       ),
       overclaim: q(
-        "attempt と、作る全品 results・習得する全技能 learning・個数変更 increase を照合する。必須の成果が欠けるか、試みていない操作・数量・未確認の事実や同意を加えたか。increase.count は変更後の総数。系列品（series）は払い手や対価の根拠も確認する。fumble は本人の失敗に伴う不利だけを認める。",
+        `attempt と、作る全品 results・習得する全技能 learning・個数変更 increase を照合する。必須の成果が欠けるか、試みていない操作・数量・未確認の事実や同意を加えたか。${productScope}increase.count は変更後の総数。系列品（series）は払い手や対価の根拠も確認する。fumble は本人の失敗に伴う不利だけを認める。`,
         "結果の中身が未指定か、申請と食い違うか、根拠のない払い出しや別の結果を含む",
         "申請に合う具体的な結果が揃っている。機能の強さや成功の難しさは問わない",
       ),
@@ -308,7 +315,6 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       ]),
     ),
   };
-  const held = facts.find((f) => f.node.id === actor)?.belongings;
   const mentioned = ({ id, label }: { id: string; label: string }) =>
     text.includes(id) ||
     text.includes(shortId(id)) ||
@@ -377,7 +383,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
         "遠隔保管先の未指定の品は呼称と個数だけ。現在地にない品は使えない。",
     }),
     skills: held?.skills,
-    practice: facts.filter((f) => f.experiencedBy === actor),
+    practice: demonstrations,
     context: facts
       .filter((f) => !f.experiencedBy)
       .map(({ node, states, belongings }) => ({
@@ -421,7 +427,8 @@ export async function judgeCraft(
     label,
     checkMethod,
   } = prepareCraft(input, pool);
-  if (!model.decision && state.law) lawUnavailable();
+  if (!model.decision && state.law)
+    lawUnavailable("運営者にJevの設定を依頼してください。");
   if (!model.decision)
     return unavailable(
       `${action}に必要な判断モデルが未設定です。運営者にJevの設定を依頼してください。`,
@@ -436,10 +443,8 @@ export async function judgeCraft(
       "材料そのものを消費後の残品に指定できません。中身だけを使うときは、残る容器の呼称を指定してください。",
     );
   const answers = await askFixed(model, requestId, state, questions);
-  const unknown = () =>
-    unavailable(
-      `${action}に必要な条件を照合できませんでした。抽選せずSPは消費していません。材料と手順を確認して再申請してください。`,
-    );
+  const unknown = (hint = unavailableReview) =>
+    unavailable(hint + "抽選せずSPは消費していません。");
   if (!answers) return state.law ? lawUnavailable() : unknown();
   const materialFact = ({ id, count = 1, leaves, purpose }: Ingredient) => ({
     id,
@@ -506,7 +511,7 @@ export async function judgeCraft(
   if (reservation.reason) return reservation;
   if (issue === "strictUnknown")
     return unavailable(
-      "申請内容の裏付けを照合できませんでした。SPは消費していません。",
+      "申請内容の裏付けを照合できませんでした。今回の手順を裏付ける確定済みの記録を確認してください。SPは消費していません。",
     );
   if (issue === "strict")
     return refuse("申請内容を裏付ける確定済みの記録を確認してください。");
@@ -527,6 +532,33 @@ export async function judgeCraft(
     return refuse(
       `失敗時に本人に残り得る状態をfumbleに指定してください。play --template ${template} では --fumble を使います。`,
     );
+  }
+  if (issue === "unknown") {
+    const key = decision.review;
+    if (!key) return unknown();
+    if (key === "overclaim")
+      return unknown(
+        learning.length
+          ? "習得する技能の範囲を確認できませんでした。今回身に付ける技術と、後で実際に使って得る結果を分けてください。"
+          : "今回の成果の範囲を確認できませんでした。作る品の個数と働き、後で設置や試用をして確かめる結果を分けて書いてください。",
+      );
+    if (key === "forbidden")
+      return unknown(
+        "この手段が使えるか確認できませんでした。世界の制約と今の状況に照らし、手順と対象を確認してください。",
+      );
+    if (key === "personEffect")
+      return unknown(
+        "本人が得る成果と、他の人物に働きかける行為を分け、相手と変更内容を確認してください。",
+      );
+    if (key === "risk")
+      return unknown(
+        "失敗時の危険を確認できませんでした。作業中の危険と、失敗したとき本人に残り得る状態を確認してください。",
+      );
+    if (key === "directSupply")
+      return unknown(
+        "その場の物を取り分けるだけか、加工や支払いを伴うか、手順を明記してください。",
+      );
+    return unknown(conflicts[key]);
   }
   if (issue) return conflicts[issue] ? refuse(conflicts[issue]!) : unknown();
   const consume = [

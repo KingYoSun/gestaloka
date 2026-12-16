@@ -73,13 +73,15 @@ private def uncertain (a : Json) (key : String) : Bool :=
   | none => true
   | some n => decide (0.2 < n ∧ n < 0.8)
 
-def authorize (e : Extension) (a : Json) : Option String :=
+def authorize (e : Extension) (a : Json) : Option (String × String) :=
   let keys := ["lawCondition", "lawOutcome"] ++
     (if e.skill.isSome then ["lawSkill"] else []) ++
     (if e.material.isSome then ["lawMaterial"] else [])
-  if e.skill == some false || e.material == some false then some "lawUnmet"
-  else if keys.any (uncertain a) then some "lawUnknown"
-  else if keys.all (yes a) then none else some "lawUnmet"
+  if e.skill == some false then some ("lawUnmet", "lawSkill")
+  else if e.material == some false then some ("lawUnmet", "lawMaterial")
+  else if let some k := keys.find? (uncertain a) then some ("lawUnknown", k)
+  else if let some k := keys.find? (!yes a ·) then some ("lawUnmet", k)
+  else none
 
 theorem authorized (e : Extension) (a : Json) (ok : authorize e a = none) :
     yes a "lawCondition" ∧ yes a "lawOutcome" ∧
@@ -87,7 +89,9 @@ theorem authorized (e : Extension) (a : Json) (ok : authorize e a = none) :
     (e.material.isSome → e.material = some true ∧ yes a "lawMaterial") := by
   rcases e with ⟨_, _, skill, material⟩
   cases skill <;> cases material <;> simp [authorize] at ok ⊢
-  all_goals grind
+  all_goals
+    repeat' split at ok
+    all_goals first | contradiction | (simp at *; grind)
 
 structure Check where
   actor : String
@@ -132,6 +136,7 @@ structure Craft where
 structure Result where
   settings : List Setting := []
   issue : Option String := none
+  review : Option String := none
   advance : Option Nat := none
   consume : Array Nat := #[]
   pickup : Array Nat := #[]
@@ -172,7 +177,8 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
   for k in questions do
     if (conflicts.contains k || ["risk", "personEffect", "directSupply"].contains k ||
         k.startsWith "consume" || k.startsWith "pickup") && uncertain a k then
-      return { issue := some "unknown" }
+      let key := if k.startsWith "consume" || k.startsWith "pickup" then "materialConflict" else k
+      return { issue := some "unknown", review := (score a k).map fun _ => key }
   if questions.contains "strict" && !pos "strict" then
     return { issue := some (if uncertain a "strict" then "strictUnknown" else "strict") }
   let mut r := reservation a questions
@@ -220,7 +226,9 @@ def evaluate (j : Json) : Except String Json := do
   let checks ← if proposal.isSome then pure [] else j.getObjValAs? (List Check) "checks"
   if let some e := policy.extension then
     if proposal.any (·.actor == e.actor) || checks.any (·.actor == e.actor) then
-      if let some reason := authorize e answers then return toJson ({issue := some reason} : Result)
+      if let some (reason, key) := authorize e answers then
+        let review := if reason == "lawUnknown" && (score answers key).isNone then none else some key
+        return toJson ({issue := some reason, review} : Result)
   if let some c := proposal then return toJson (craft p policy answers questions c)
   return toJson { (reservation answers questions) with
     settings := checks.mapIdx (check p policy answers)

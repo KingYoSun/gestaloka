@@ -353,6 +353,7 @@ import {
   usedAids,
   consumeOp,
   consumed,
+  consumptionByItem,
   scopeOps,
   stateOps,
   stateUntil,
@@ -969,6 +970,7 @@ export type Session = {
       menu?: Omit<Menu, "id">;
       text: string;
       preview?: string[];
+      senderConsumption?: string;
       // 所在の変更だけの申請では、却下した同行者を除いて確定する。
       locates?: Locate[];
       mixedMoves?: Locate[];
@@ -8670,9 +8672,11 @@ export class BotPlay {
           rejectedBy,
           message: `${rejectedBy.name}が却下したため、${memo ? "メモ" : "申請"}は成立しませんでした`,
         }
-      : result;
+      : state === "accepted" && r.senderConsumption
+        ? { ...result, message: `${result.message}\n${r.senderConsumption}` }
+        : result;
     session.data.lastReceipt = { sender: r.sender, result: forSender };
-    if (rejectedBy) {
+    if (forSender !== result) {
       await this.#record(db, session, { receiptResult: forSender }, [r.sender]);
       await this.#record(db, session, { receiptResult: result }, r.recipients);
     } else {
@@ -13654,7 +13658,12 @@ ${input.text}`
       action: {
         command: row.command,
         message: receipt
-          ? "保存済みの確定結果を回収しました"
+          ? [
+              "保存済みの確定結果を回収しました",
+              consumedMessage(outcome, receipt.changes),
+            ]
+              .filter(Boolean)
+              .join("\n")
           : "申請した手番が終了したため、未確定の申請を取り消しました",
       },
     };
@@ -18611,8 +18620,7 @@ ${input.text}`
       const successful = proposals.filter((_, i) => results[i]!.success);
       // 案ごとの操作は、その案の変更に適用する。現物の消費は案をまたいで合算し、一度だけ確定する。
       let finalAt = at;
-      const amounts = new Map<string, number | undefined>();
-      const left = new Map<string, string>();
+      const materials: SavedOp[] = [];
       for (const [i, roll] of rolls.entries()) {
         if (!roll.success) continue;
         const proposal = rolledPlans[i]!,
@@ -18632,15 +18640,7 @@ ${input.text}`
           { actor, subjects: [actor, ...(review?.subjects ?? [])], review },
         );
         if (judged.ops) judged.ops = [...rest.ops, ...uses];
-        for (const c of consumed(uses)) {
-          amounts.set(
-            c.id,
-            c.count === undefined
-              ? undefined
-              : (amounts.get(c.id) ?? 0) + c.count,
-          );
-          if (c.leaves) left.set(c.id, c.leaves);
-        }
+        materials.push(...uses);
       }
       const changes = combine(successful);
       for (const [i, roll] of rolls.entries()) {
@@ -18654,11 +18654,11 @@ ${input.text}`
         input.requestId + ":consume",
         finalAt,
         changes,
-        [...amounts].map(([id, count]) => ({
+        consumptionByItem(materials).map(({ id, count, leaves }) => ({
           type: "consume",
           id,
           ...(count === undefined ? {} : { count }),
-          ...(left.has(id) ? { leaves: left.get(id)! } : {}),
+          ...(leaves ? { leaves } : {}),
         })),
       );
       const items = successful.flatMap((p) => p.items ?? []);
@@ -25255,6 +25255,7 @@ ${input.text}`
           await this.#expire(db, session);
       }
       let result: Record<string, unknown> = {};
+      let consumption = "";
       let teamArrival: TeamArrival | undefined;
       const continuing = !!session;
       let endedTurn:
@@ -26385,12 +26386,16 @@ ${input.text}`
               } else if (plan.recipients.length) {
                 if (plan.seriesExchange) await plan.context.validate();
                 const dice = playDiceMessages(plan.outcome);
+                // この差分が受領で確定したときにだけ、申請者へ残数を知らせる。
+                const senderConsumption =
+                  !plan.demand && consumedMessage(plan.outcome, plan.changes);
                 await this.#openReceipt(
                   db,
                   session,
                   {
                     id: input.requestId,
                     sender: plan.demand?.sellerId ?? actor,
+                    ...(senderConsumption && { senderConsumption }),
                     recipients: plan.recipients,
                     parallel: {
                       departAloneOnTimeout:
@@ -26528,6 +26533,7 @@ ${input.text}`
                     : [],
                 );
                 confirmedChanges = receipt.changes;
+                consumption = consumedMessage(plan.outcome, receipt.changes);
                 if (saved.creation_pending) {
                   await this.#saveCreationHistory(
                     db,
@@ -27058,7 +27064,7 @@ ${input.text}`
               owner,
               refusalMessages.length > 0,
             ),
-          consumedMessage(outcome),
+          consumption,
           ...refusalMessages,
           ...skillResults,
           result.observation &&

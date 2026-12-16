@@ -13796,6 +13796,16 @@ test("公開法則の委任、成果、改訂を抽選前に検査し、無効�
   const lawId = randomUUID(),
     revision = randomUUID();
   await put(lawId, { law });
+  const { changes } = await f.apply([
+    {
+      type: "create",
+      holder: actor,
+      label: "繊維",
+      count: 2,
+      basis: "紙の材料",
+    },
+  ]);
+  const fiber = changes.nodes.find((n) => n.text === "繊維")!.id;
   const cmd = (count = 1) => ({
     command: "apply",
     requestId: randomUUID(),
@@ -13807,6 +13817,7 @@ test("公開法則の委任、成果、改訂を抽選前に検査し、無効�
       plans: [
         {
           text: "繊維を交差させて厚紙を作る",
+          materials: [{ id: fiber, count: 1 }],
           operation: {
             type: "create",
             label: "厚紙",
@@ -13853,7 +13864,19 @@ test("公開法則の委任、成果、改訂を抽選前に検査し、無効�
   judge.mockResolvedValueOnce({ ...yes, lawOutcome: 0.5 });
   await expect(f.send(0, cmd())).rejects.toMatchObject({
     code: "JUDGMENT_UNAVAILABLE",
+    message: expect.stringContaining("法則が認める成果"),
   });
+  judge.mockResolvedValueOnce({ ...yes, overclaim: 0.21 });
+  const ambiguous = cmd();
+  const returned = await f.send(0, ambiguous);
+  expect(returned).toMatchObject({
+    spentSp: 0,
+    action: { message: expect.stringContaining("後で設置や試用") },
+  });
+  expect(JSON.stringify(returned.outcome)).not.toMatch(
+    /overclaim|0\.21|lawOutcome/,
+  );
+  expect(await f.send(0, ambiguous)).toEqual(returned);
   judge.mockImplementationOnce(async () => {
     await put(revision, {
       law: { ...law, condition: "繊維を縦横に交差させる" },
@@ -13893,11 +13916,19 @@ test("公開法則の委任、成果、改訂を抽選前に検査し、無効�
     spentSp: 1,
     dailySp: { remaining: 99 },
     outcome: { success: true, roll: 11, setting: { successThrough: 11 } },
+    action: {
+      message: expect.stringContaining(
+        "「繊維」を1個使いました。残りは1個です。",
+      ),
+    },
   });
   expect(judge.mock.calls.at(-1)![2]).toMatchObject({
     law: { condition: "繊維を縦横に交差させる" },
   });
   await expect(f.send(0, chosen)).resolves.toEqual(result);
+  expect(await f.store.context(f.graph).node(fiber)).toMatchObject({
+    count: 1,
+  });
   await expect(f.send(0, cmd())).rejects.toMatchObject({ code: "LAW_CHANGED" });
   expect(dice).toHaveBeenCalledTimes(1);
   // 法則を選ばない申請では世界の基準だけを使い、過去の成功や無効になった補正を持ち越さない。
@@ -24129,15 +24160,17 @@ describe("現場材料", () => {
     });
     // 作った品も減った材料も、誰かの在庫から移した・誰かへ払ったと読めない文で返す。
     expect((crafted.action as { message: string }).message).toContain(
-      "「雨よけ」を新しく作りました。\n「麻布×2」を使い切りました。",
+      "「雨よけ」を新しく作りました。\n「麻布」を2個使いました。残りは7個です。",
     );
-    expect(await f.send(0, craft)).toEqual(crafted);
     expect((await read()).items).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: cloth, count: 7 }),
         expect.objectContaining({ label: "雨よけ" }),
       ]),
     );
+    await f.apply([{ type: "update", id: cloth, count: 5 }]);
+    expect(await f.send(0, craft)).toEqual(crafted);
+    expect((await read()).items.find((i) => i.id === cloth)?.count).toBe(5);
     expect(f.calls).not.toHaveBeenCalled();
   });
   test("生成判定は現在地と明示した保管先の明細を残し、遠隔の明細は呼称と個数を渡す", async () => {
@@ -49459,7 +49492,9 @@ test.each([0, 2])("製作後、空の桶が%d個から1個増える", async (sto
     outcome: { success: true },
     action: {
       message: expect.stringContaining(
-        `「水の入った桶${stock ? "×1" : ""}」を使い、「空の桶」が残りました。`,
+        stock
+          ? "「水の入った桶」を1個使いました。残りは0個です。「空の桶」が残りました。"
+          : "「水の入った桶」を使い、「空の桶」が残りました。",
       ),
     },
   });
@@ -49761,9 +49796,14 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
       ],
     },
     action: {
-      message: expect.stringContaining("「空の水袋×1」を使い切りました。"),
+      message: expect.stringContaining(
+        "「空の水袋」を2個使いました。残りは0個です。",
+      ),
     },
   });
+  expect(
+    (filled.action as { message: string }).message.match(/個使いました/g),
+  ).toHaveLength(1);
   expect(decide.mock.calls[0]![3]).toHaveProperty("directSupply");
   const judgments = decide.mock.calls.length;
   expect(await f.send(0, fill)).toEqual(filled);
@@ -51513,6 +51553,13 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
       expect(dice).toHaveBeenCalledTimes(second ? 2 : 1);
       expect(result).toMatchObject({
         spentSp: 1,
+        action: {
+          message: second
+            ? expect.not.stringContaining("個使いました")
+            : expect.stringContaining(
+                "「藍の染料入り瓶」を1個使いました。残りは1個です。「空き瓶」が残りました。",
+              ),
+        },
         outcome: {
           roll,
           success: !second,
@@ -51530,28 +51577,90 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
       );
     },
   );
-  test.each(["未設定", "通信障害", "必須回答の欠落"])(
-    "%sでは抽選も消費もせずに差し戻す",
-    async (failure) => {
-      const { send, config, decide, dice, inventory, generate } =
-        await prepare();
-      if (failure === "未設定") config.mockReturnValue(undefined);
-      if (failure === "通信障害")
-        decide.mockRejectedValue(new Error("通信障害"));
-      if (failure === "必須回答の欠落") decide.mockResolvedValue(scores);
-      const declined = await send();
-      expect(declined).toMatchObject({
-        spentSp: 0,
-        outcome: { success: false, reason: "JUDGMENT_UNAVAILABLE" },
+  test.each([
+    "未設定",
+    "通信障害",
+    "必須回答の欠落",
+    "成果の範囲が不明",
+    "消費する材料が不明",
+  ])("%sでは抽選も消費もせずに差し戻す", async (failure) => {
+    const { send, config, decide, dice, inventory, generate } = await prepare();
+    if (failure === "未設定") config.mockReturnValue(undefined);
+    if (failure === "通信障害") decide.mockRejectedValue(new Error("通信障害"));
+    if (failure === "必須回答の欠落") decide.mockResolvedValue(scores);
+    if (failure === "成果の範囲が不明")
+      decide.mockResolvedValue({
+        ...scores,
+        overclaim: 0.21,
+        materialConflict: 0,
       });
-      expect(await send()).toEqual(declined);
-      expect(generate).not.toHaveBeenCalled();
-      expect(decide).toHaveBeenCalledTimes(failure === "未設定" ? 0 : 1);
-      expect(dice).not.toHaveBeenCalled();
-      expect(await inventory()).toEqual({ すり鉢: 1, 藍の染料入り瓶: 2 });
+    if (failure === "消費する材料が不明")
+      decide.mockResolvedValue({ ...scores, materialConflict: 0.5 });
+    const declined = await send();
+    const hint =
+      failure === "未設定"
+        ? "未設定"
+        : failure === "成果の範囲が不明"
+          ? "後で設置や試用"
+          : failure === "消費する材料が不明"
+            ? "消費する品と数量"
+            : "時間を置いて";
+    const { message } = declined.action as { message: string };
+    expect(message).toContain(hint);
+    expect(message).not.toContain("個使いました");
+    expect(declined).toMatchObject({
+      spentSp: 0,
+      outcome: { success: false, reason: "JUDGMENT_UNAVAILABLE" },
+    });
+    expect(await send()).toEqual(declined);
+    expect(generate).not.toHaveBeenCalled();
+    expect(decide).toHaveBeenCalledTimes(failure === "未設定" ? 0 : 1);
+    expect(dice).not.toHaveBeenCalled();
+    expect(await inventory()).toEqual({ すり鉢: 1, 藍の染料入り瓶: 2 });
+  });
+  const safeCraft = { ...scores, materialConflict: 0, risk: 0 };
+  test.each([true, false])(
+    "相手に作る品の消費は受領確定後、作り手にだけ伝える（承認 %s）",
+    async (accept) => {
+      const { f, request, holder, send, decide, inventory } = await prepare(
+        true,
+        2,
+      );
+      const peer = f.actors[1]!;
+      await f.send(1, { command: "contact", targetId: holder });
+      await giveTurn(f, 0);
+      request.action.plans[0]!.operation.holder = peer;
+      decide.mockResolvedValue({ ...craftScores, ...safeCraft });
+      const pending = await send();
+      expect(pending).toMatchObject({
+        state: "receiving",
+        action: { message: expect.not.stringContaining("個使いました") },
+      });
+      expect((await inventory()).藍の染料入り瓶).toBe(2);
+      const received = await f.send(1, {
+        command: "receive",
+        applicationId: request.requestId,
+        accept,
+      });
+      expect(JSON.stringify(received)).not.toContain("個使いました");
+      const message = "「藍の染料入り瓶」を1個使いました。残りは1個です。";
+      for (const viewer of [holder, peer]) {
+        const feed = await access.botPlay.turnFeed(f.world, viewer, "0");
+        expect(feed.receiptResults).toMatchObject([
+          {
+            receiptResult: {
+              applicationId: request.requestId,
+              message:
+                accept && viewer === holder
+                  ? expect.stringContaining(message)
+                  : expect.not.stringContaining(message),
+            },
+          },
+        ]);
+      }
+      expect((await inventory()).藍の染料入り瓶).toBe(accept ? 1 : 2);
     },
   );
-  const safeCraft = { ...scores, materialConflict: 0, risk: 0 };
   test("作った品を人に渡しても製作の実演は作り手に一度だけ残り、次の技能の資料に届く", async () => {
     const { f, request, holder, decide, id } = await prepare(true, 2);
     const peer = f.actors[1]!;
@@ -51800,6 +51909,11 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
         commitId: requestId,
         spentSp: 1,
         outcome: { success: true, roll },
+        action: {
+          message: expect.stringContaining(
+            "「藍の染料入り瓶」を1個使いました。残りは1個です。",
+          ),
+        },
       });
       expect(await t.send()).toEqual(result);
       expect(
