@@ -24,6 +24,8 @@ x-app: &app
     ORY_APP_URL: ${ORY_APP_URL}
     LEGAL_OPERATOR_NAME: ${LEGAL_OPERATOR_NAME:-}
     LEGAL_CONTACT: ${LEGAL_CONTACT:-}
+    SUPPORT_URL: ${SUPPORT_URL:-}
+    GA_MEASUREMENT_ID: ${GA_MEASUREMENT_ID:-}
     ORY_KRATOS_PUBLIC_URL: ${ORY_KRATOS_PUBLIC_URL}
     ORY_KRATOS_INTERNAL_URL: http://kratos:4433
     ORY_HYDRA_ADMIN_URL: http://hydra:4445
@@ -38,8 +40,6 @@ x-app: &app
     SCENE_BOT_ROUNDS: ${SCENE_BOT_ROUNDS:-10}
     SCENE_EXTRA_ROUNDS:
     # 判断モデル（ADR-061）。空欄なら判断APIを呼ばない。
-    LLM_JUDGMENT_MERGE_GRAPH_ID: ${LLM_JUDGMENT_MERGE_GRAPH_ID:-}
-    LLM_JUDGMENT_MERGE_ENABLED: ${LLM_JUDGMENT_MERGE_ENABLED:-true}
     LLM_DECISION_MODEL: ${LLM_DECISION_MODEL:-}
     # 担当NPCの判断モデル。LLM_NPC_BASE_URL があればそのサーバー、空欄ならモデル名から決まるAPIへ送る。
     LLM_NPC_MODEL: ${LLM_NPC_MODEL:-}
@@ -61,7 +61,6 @@ x-app: &app
     # 判定の生成の推論量。空欄なら max。
     LLM_DICE_REASONING_EFFORT: ${LLM_DICE_REASONING_EFFORT:-}
     LLM_DECISION_REPEAT_THRESHOLD: ${LLM_DECISION_REPEAT_THRESHOLD:-0.80}
-    LLM_DECISION_MATERIAL_THRESHOLD: ${LLM_DECISION_MATERIAL_THRESHOLD:-0.55}
     JUDGMENT_EMBEDDING_URL: ${JUDGMENT_EMBEDDING_URL:-}
     JUDGMENT_EMBEDDING_REVISION: ${JUDGMENT_EMBEDDING_REVISION:-}
     # 画像の保存先（S3互換、ADR-173）。
@@ -70,10 +69,8 @@ x-app: &app
     OBJECT_STORAGE_REGION: ${OBJECT_STORAGE_REGION:-auto}
     OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?画像の保存先を設定してください}
     OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?画像の保存先を設定してください}
-    BACKUP_CONTROLLER_URL: http://controller:3100
-    BACKUP_CONTROLLER_TOKEN: ${CONTROL_TOKEN}
   volumes:
-    - runtime-data:/runtime
+    - ${BACKUP_BTRFS_LIVE:-}runtime-data:/runtime
   networks: [private, egress]
   restart: unless-stopped
 
@@ -95,8 +92,8 @@ services:
         read_only: true
         volume:
           subpath: public
-      - caddy-data:/data
-      - caddy-config:/config
+      - ${BACKUP_BTRFS_LIVE:-}caddy-data:/data
+      - ${BACKUP_BTRFS_LIVE:-}caddy-config:/config
     networks: [private, ingress]
     restart: unless-stopped
 
@@ -104,9 +101,16 @@ services:
     <<: *app
     environment:
       <<: *app-env
+      GESTALOKA_JUDGMENT_TIMING: ${GESTALOKA_JUDGMENT_TIMING:-}
+      # 契約・退会・復旧の要求はAPIだけが受け付ける。
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_PORTAL_URL: ${STRIPE_PORTAL_URL:-}
+      BACKUP_CONTROLLER_URL: http://controller:3100
+      BACKUP_CONTROLLER_TOKEN: ${CONTROL_TOKEN}
       PLAYER_CLI_RELEASE_REGISTRY: /player-cli-releases
     volumes:
-      - runtime-data:/runtime
+      - ${BACKUP_BTRFS_LIVE:-}runtime-data:/runtime
       - player-cli-releases:/player-cli-releases
     depends_on:
       postgres: { condition: service_healthy }
@@ -131,8 +135,6 @@ services:
 
   worker:
     <<: *app
-    environment:
-      <<: *app-env
     command: [node, apps/worker/dist/main.js]
     # 起動時の定義を終えて手番の受け付けを始めたら、停止準備用のソケットができる。
     healthcheck:
@@ -147,9 +149,9 @@ services:
       context: ../..
       dockerfile: infra/production/Dockerfile
       target: controller
-    env_file: ${CONFIG_ENV_FILE:?}
-    environment:
-      CONFIG_ENV_FILE: /state/deployment.env
+    # 初期化と復旧で必要な設定は /state/deployment.env から読む。
+    labels:
+      gestaloka.controller.config: ${CONTROLLER_CONFIG_REVISION:-}
     volumes:
       - controller-state:/state
       - configuration:/configuration
@@ -169,7 +171,7 @@ services:
       POSTGRES_USER: gestaloka
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
-      - app-data:/var/lib/postgresql/data
+      - ${BACKUP_BTRFS_LIVE:-}app-data:/var/lib/postgresql/data
     networks: [private]
     healthcheck:
       test: [CMD, pg_isready, -U, gestaloka, -d, gestaloka]
@@ -185,7 +187,7 @@ services:
       POSTGRES_DB: ory
       POSTGRES_PASSWORD: ${ORY_DATABASE_PASSWORD}
     volumes:
-      - identity-data:/var/lib/postgresql/data
+      - ${BACKUP_BTRFS_LIVE:-}identity-data:/var/lib/postgresql/data
       - type: volume
         source: configuration
         target: /docker-entrypoint-initdb.d
@@ -209,7 +211,7 @@ services:
       NEO4J_server_memory_pagecache_size: 128m
       NEO4J_db_transaction_timeout: 2m
     volumes:
-      - graph-data:/data
+      - ${BACKUP_BTRFS_LIVE:-}graph-data:/data
     networks: [private]
     healthcheck:
       test:

@@ -1,6 +1,6 @@
 # ADR-110: 出現個体の死亡時に、期限で消える死体を残す
 
-状態: 採用。2026年12月2日のユーザー判断を記録する。Issue #806。[ADR-064](ADR-064-instant-npc-death-and-drops.md)の死亡とドロップに加える。
+状態: 採用。2026年12月2日のユーザー判断を記録する。Issue #806。死体に付ける経緯と状態は [ADR-209](ADR-209-corpse-keeps-battle-record.md) で加えた。[ADR-064](ADR-064-instant-npc-death-and-drops.md)の死亡とドロップに加える。
 
 ## 問題
 

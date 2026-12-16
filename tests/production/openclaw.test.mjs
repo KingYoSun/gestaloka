@@ -580,6 +580,127 @@ test("照会資料で決められるときは一度の裁定を保存し、再�
   );
 });
 
+test("渡す品と数が決まった裁定は用件の指示に渡す文を添え、運用AI本体が書いた裁定も同じ裁定にかけてそろえる", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "gestaloka-assessment-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, "keys"));
+  await writeFile(join(dir, "keys", "hook"), "test");
+  const hand =
+    "\nこの用件の中で、用件の相手へ銀貨を500渡す。結果は、渡すときに添える言葉で伝える。相手がその場にいなければ、後で受け取れる受け渡しで送る。";
+  const inquiry = {
+    id: "case",
+    version: 2,
+    book: "運用AI照会",
+    source: { caseTaskId: "task" },
+    label: "報奨",
+    text: "報奨はいくらか。この用件では支払わない",
+    fields: null,
+  };
+  let route, memory, task, reply, asked;
+  registerAssessment(
+    {
+      registerHttpRoute(r) {
+        route = r;
+      },
+      runtime: {
+        llm: {
+          async complete({ systemPrompt, messages }) {
+            assert.match(systemPrompt, /handOverに\{label,count\}を返す/);
+            assert.match(
+              systemPrompt,
+              /規程や先例が見つからないことは、確認の不足ではなく裁定の対象である/,
+            );
+            asked = JSON.parse(messages[0].content);
+            return { text: JSON.stringify(reply) };
+          },
+        },
+      },
+    },
+    {
+      operationsDirectory: dir,
+      worldId: "world",
+      actors: { resident: "actor" },
+      operationsAgent: "main",
+    },
+    async (op, args) => {
+      if (op === "npcs.memory.read")
+        return { items: [args.query.version === 2 ? inquiry : memory] };
+      if (op === "npcs.tasks.list") return { items: [task], steps: [] };
+      if (op === "npcs.tasks.put") {
+        task = { ...task, directive: args.command.note };
+        return { taskId: "task" };
+      }
+      assert.equal(op, "npcs.memory.put");
+      memory = { ...args.entry, version: 3, source: inquiry.source };
+      return { id: "case", version: 3 };
+    },
+  );
+  const invoke = async (params) => {
+    const req = Readable.from([
+      Buffer.from(
+        JSON.stringify({ worldId: "world", actorId: "actor", ...params }),
+      ),
+    ]);
+    req.method = "POST";
+    req.headers = { authorization: "Bearer test" };
+    let body;
+    await route.handler(req, {
+      writeHead() {},
+      end(data) {
+        body = JSON.parse(data);
+      },
+    });
+    return body.mode;
+  };
+  const start = (verdict) => {
+    memory = verdict
+      ? { ...inquiry, version: 3, book: "運用AI裁定", text: verdict }
+      : inquiry;
+    task = { id: "task", state: "ready", version: 1 };
+    asked = undefined;
+  };
+
+  // 窓口の裁定。記録には裁定の本文だけを残し、用件の指示に渡す文を添える。
+  start();
+  reply = {
+    mode: "decision",
+    answer: "報奨は500と決まった",
+    handOver: { label: "銀貨", count: 500 },
+  };
+  assert.equal(await invoke({ id: "case", version: 2 }), "decided");
+  assert.equal(memory.text, "報奨は500と決まった");
+  assert.equal(task.directive, "報奨は500と決まった" + hand);
+
+  // 運用AI本体が書いた裁定。本文を確かめた事実として同じ裁定にかけ、渡すものが決まっていれば次の手をそろえる。
+  start("報奨は500。この用件では支払わず、別に渡す");
+  reply = {
+    mode: "decision",
+    answer: "報奨は500。同じ用件で渡す",
+    handOver: { label: "銀貨", count: 500 },
+  };
+  assert.equal(
+    await invoke({ id: "case2", version: 2, finalize: true }),
+    "decided",
+  );
+  assert.equal(asked.question, inquiry.text);
+  assert.deepEqual(asked.verifiedRecords, {
+    照合で確かめた事実: "報奨は500。この用件では支払わず、別に渡す",
+  });
+  assert.equal(memory.text, "報奨は500。この用件では支払わず、別に渡す");
+  assert.equal(task.directive, "報奨は500。同じ用件で渡す" + hand);
+
+  // 渡すものが決まらない裁定と、数の形が崩れた返答では、本体が書いた裁定をそのまま用件へ渡す。
+  for (const [id, handOver] of [
+    ["case3", undefined],
+    ["case4", { label: "銀貨", count: "500" }],
+  ]) {
+    start("橋の使用は認めない");
+    reply = { mode: "decision", answer: "書き直した文", handOver };
+    assert.equal(await invoke({ id, version: 2, finalize: true }), "decided");
+    assert.equal(task.directive, "橋の使用は認めない");
+  }
+});
+
 test("人物の台帳操作は宛先を固定し、同じ直接指示を一つの要求・返送先につなぐ", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "gestaloka-claw-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

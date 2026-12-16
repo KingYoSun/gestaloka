@@ -3,13 +3,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createRequire } from "node:module";
-import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { z } from "zod";
-import {
-  connectDatabases,
-  ExecutionBudget,
-  ExecutionLimit,
-} from "@gestaloka/server";
+import { connectDatabases, ExecutionBudget } from "@gestaloka/server";
+import { derivedId } from "@gestaloka/server/world";
 import {
   BudgetUnavailable,
   LlmClient,
@@ -23,9 +20,11 @@ import {
   canonical,
   stablePrefix,
 } from "../../packages/server/src/llm/prompt.js";
-import { selectJudgmentMaterials } from "../../packages/server/src/runtime/judgment-materials.js";
 import { groundingPrompt } from "../../packages/server/src/llm/dice-instructions.js";
 
+afterEach(() => {
+  vi.useRealTimers();
+});
 const databases = connectDatabases();
 const budgets: string[] = [];
 const environment = () => {
@@ -194,70 +193,87 @@ test("担当NPCのMuse EmberをVertexへ直接送り、キャッシュと長文�
   }
 });
 
-test("担当NPCの判断は送信時に短縮し、返答の識別子を復元して再送に使う", async () => {
-  const item = randomUUID();
-  const prefix = { workSchema: {}, workRules: "", commandSchema: {} };
-  const entry = {
-    itemId: item,
-    text: "青い布に包んだ石を棚にしまった。".repeat(24),
-  };
-  const prompt = JSON.stringify({
-    ...prefix,
-    item: entry,
-    history: [entry],
-    pointer: item,
-  });
-  const messages = [
-    { role: "system" as const, content: "操作をJSONで選ぶ。" },
-    {
-      role: "user" as const,
-      content: prompt,
-      [stablePrefix]: JSON.stringify(prefix).length - 1,
-    },
-  ];
-  const transport = vi.fn<typeof fetch>(async (_url, init) => {
-    const sent = JSON.parse(String(init?.body)).messages[1].content;
-    const data = JSON.parse(sent);
-    expect(sent.length).toBeLessThan(prompt.length);
-    expect(data.inputIds).toEqual([item]);
-    return Response.json({
-      id: randomUUID(),
-      model: "meta/muse-ember",
-      choices: [
-        {
-          finish_reason: "stop",
-          message: {
-            content: '{"operation":"read_item_text","args":{"itemId":"~u0~"}}',
-          },
-        },
-      ],
-      usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 },
+test.each(["meta/muse-ember", "deepseek-flash"] as const)(
+  "%sの担当NPCの判断は送信時に短縮し、返答の識別子を復元して再送に使う",
+  async (model) => {
+    const item = randomUUID();
+    const prefix = { workSchema: {}, workRules: "", commandSchema: {} };
+    const entry = {
+      itemId: item,
+      text: "青い布に包んだ石を棚にしまった。".repeat(24),
+    };
+    const prompt = JSON.stringify({
+      ...prefix,
+      item: entry,
+      history: [entry],
+      pointer: item,
     });
-  });
-  const client = new LlmClient(
-    databases.postgres,
-    {
-      ...environment(),
-      LLM_MODEL: "meta/muse-ember",
-      OPENROUTER_API_KEY: "unused",
-    },
-    transport,
-  );
-  await client.ledger.setup();
-  const id = randomUUID();
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const answer = await client.complete(id, "world-server-npc", messages);
-    expect(JSON.parse(answer.content).args.itemId).toBe(item);
-  }
-  expect(transport).toHaveBeenCalledTimes(1);
-  const { rows } = await databases.postgres.query(
-    "SELECT request->'sourceMessages' AS messages FROM llm_call WHERE id=$1",
-    [id],
-  );
-  expect(rows[0]?.messages[1]?.content).toBe(prompt);
-});
+    const messages = [
+      { role: "system" as const, content: "操作をJSONで選ぶ。" },
+      {
+        role: "user" as const,
+        content: prompt,
+        [stablePrefix]: JSON.stringify(prefix).length - 1,
+      },
+    ];
+    const transport = vi.fn<typeof fetch>(async (_url, init) => {
+      const sent = JSON.parse(String(init?.body)).messages[1].content;
+      const data = JSON.parse(sent);
+      expect(sent.length).toBeLessThan(prompt.length);
+      expect(data.inputIds).toEqual([item]);
+      return Response.json({
+        id: randomUUID(),
+        model,
+        choices: [
+          {
+            finish_reason: "stop",
+            message: {
+              content:
+                '{"operation":"read_item_text","args":{"itemId":"~u0~"}}',
+            },
+          },
+        ],
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 10,
+          total_tokens: 110,
+          prompt_cache_hit_tokens: 0,
+          prompt_cache_miss_tokens: 100,
+        },
+      });
+    });
+    const client = new LlmClient(
+      databases.postgres,
+      {
+        ...environment(),
+        LLM_MODEL: model,
+        OPENROUTER_API_KEY: "unused",
+      },
+      transport,
+    );
+    await client.ledger.setup();
+    const id = randomUUID();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const answer = await client.complete(id, "world-server-npc", messages);
+      expect(JSON.parse(answer.content).args.itemId).toBe(item);
+    }
+    expect(transport).toHaveBeenCalledTimes(1);
+    const { rows } = await databases.postgres.query(
+      "SELECT request->'sourceMessages' AS messages FROM llm_call WHERE id=$1",
+      [id],
+    );
+    expect(rows[0]?.messages[1]?.content).toBe(prompt);
+  },
+);
 
-test("判断APIの未送信・送信後切断・回答形式違反を台帳に記録し、次の選別へ進める", async () => {
+const paymentQuestion = {
+  payment0: {
+    instructions: "品を得るために代金か交換品を渡すか。",
+    criteria: { true: "代価を渡す", false: "代価を渡さない" },
+  },
+};
+
+test("判断APIの未送信・送信後切断・回答形式違反を区別し、次の判断へ進める", async () => {
   const reply = {
     id: "decision-fixture",
     model: "fixture/decision",
@@ -302,17 +318,7 @@ test("判断APIの未送信・送信後切断・回答形式違反を台帳に�
     });
     await client.ledger.setup();
     const decide = (id: string) =>
-      client.decide(
-        id,
-        "world-judgment-materials",
-        {},
-        {
-          relevant: {
-            instructions: "この資料が申請に関係するか。",
-            criteria: { true: "関係する", false: "無関係" },
-          },
-        },
-      );
+      client.decide(id, "world-dice-fields", {}, paymentQuestion);
     const row = async (id: string) =>
       (
         await databases.postgres.query(
@@ -332,7 +338,7 @@ test("判断APIの未送信・送信後切断・回答形式違反を台帳に�
 
     await listen(port);
     mode = "success";
-    expect(await decide(unsent)).toEqual({ relevant: 0.9 });
+    expect(await decide(unsent)).toEqual({ payment0: 0.9 });
 
     mode = "invalid";
     const invalid = randomUUID();
@@ -356,33 +362,8 @@ test("判断APIの未送信・送信後切断・回答形式違反を台帳に�
     expect(send).toHaveBeenCalledTimes(3);
 
     const disconnected = randomUUID();
-    const next = randomUUID();
-    const skill = { id: "fold", text: "紙を折って形を作る" };
-    const packets = await selectJudgmentMaterials({
-      materials: [
-        {
-          node: { id: "actor", kind: "existence", text: "細工師" },
-          belongings: { skills: [skill], items: [], storages: [] },
-        },
-      ],
-      requiredIds: new Set(["actor"]),
-      requests: ["紙札を作る", "紙袋を作る"].map((text) => ({
-        text,
-        subjects: ["actor"],
-        effect: "折り方の記録。".repeat(350),
-      })),
-      directLimit: 0,
-      wholeFiltered: true,
-      decide: (state, questions, batch) => {
-        mode = batch === 0 ? "disconnect" : "success";
-        return client.decide(
-          batch === 0 ? disconnected : next,
-          "world-judgment-materials",
-          state,
-          questions,
-        );
-      },
-    });
+    mode = "disconnect";
+    await expect(decide(disconnected)).rejects.toThrow("判断APIの応答");
     expect(await row(disconnected)).toMatchObject({
       state: "pending",
       delivery: "unknown",
@@ -397,11 +378,13 @@ test("判断APIの未送信・送信後切断・回答形式違反を台帳に�
       },
     });
 
+    mode = "success";
+    const next = randomUUID();
+    expect(await decide(next)).toEqual({ payment0: 0.9 });
     expect(await row(next)).toMatchObject({
       state: "complete",
       charged_nano: "100000",
     });
-    expect(packets[1]).toMatchObject([{ belongings: { skills: [skill] } }]);
     expect(send).toHaveBeenCalledTimes(5);
   } finally {
     vi.unstubAllGlobals();
@@ -475,153 +458,135 @@ test("根拠の引用がなければ一度だけ形式修復し、再送では�
   expect(calls).toBe(2);
 });
 
-test("ダイス専用の分解・判断・最終生成を台帳に残し、形式修復と設定切替後の再送でも結合結果を保つ", async () => {
+test("旧対抗の形式修復・隠密・探索・観察の保存結果は、生成せず当時の内容で再生する", async () => {
   const target = randomUUID(),
     id = randomUUID(),
-    env = {
-      ...environment(),
-      OPENROUTER_API_KEY: "unused",
-      LLM_DECISION_MODEL: "fixture/decision",
-      LLM_DICE_MODEL: "meta/muse-ember",
-    };
-  const location = { eq: ["$actor.directPlaceId", "$target.directPlaceId"] };
-  const raw = {
-    ops: [
-      {
-        op: "describe",
-        target,
-        text: "帯でつなぎ止められている",
-        while: location,
-      },
-    ],
-    useStateCandidate: "s1",
-  };
-  const replies = [{ ...raw, unexpected: true }, { ops: [] }, raw];
-  const stages: string[] = [];
-  const transport = vi.fn<typeof fetch>(async (url, init) => {
-    const body = JSON.parse(String(init?.body));
-    if (String(url).endsWith("/decisions")) {
-      stages.push("jev");
-      expect(body.state.stateCandidates).toHaveLength(2);
-      const answers = Object.fromEntries(
-        Object.keys(body.questions).map((k) => [
-          k,
-          { noul: ["s1_move", "s1_bound"].includes(k) ? 0.95 : 0.1 },
-        ]),
-      );
-      return Response.json({
-        id: randomUUID(),
-        model: body.model,
-        answers,
-        usage: { input_tokens: 20, output_tokens: 2, cost: 0.0001 },
-      });
-    }
-    expect(body.response_format).toEqual({ type: "json_object" });
-    const effort = body.reasoning?.effort;
-    stages.push(effort ?? "legacy");
-    const split = effort === "minimal";
-    if (split) expect(body.max_tokens).toBe(4096);
-    if (effort) expect(body.model).toBe("meta/muse-ember");
-    const value = split
-      ? {
-          stateCandidates: [
-            {
-              sourceSpan: "帯でつなぎ止められ",
-              stateText: "帯でつなぎ止められている",
-            },
-            { sourceSpan: "膝をついている", stateText: "膝をついている" },
-          ],
-        }
-      : effort === "max"
-        ? replies.shift()
-        : { ops: [] };
-    return Response.json({
-      id: randomUUID(),
-      model: body.model,
-      choices: [
-        { message: { content: JSON.stringify(value) }, finish_reason: "stop" },
-      ],
-      usage: { prompt_tokens: 30, completion_tokens: 20, total_tokens: 50 },
-    });
-  });
-  const model = new LlmClient(databases.postgres, env, transport),
-    legacy = new LlmClient(
-      databases.postgres,
-      { ...env, LLM_DICE_MODEL: "" },
-      transport,
-    );
-  await model.ledger.setup();
+    transport = vi.fn<typeof fetch>();
+  const client = new LlmClient(databases.postgres, environment(), transport);
+  await client.ledger.setup();
+  const hash = (value: unknown) =>
+    createHash("sha256").update(canonical(value)).digest("hex");
   const messages = [
-    {
-      role: "system" as const,
-      content: '状態の条件は {id:"$effect"} と $actor.directPlaceId を使える。',
-    },
-    {
-      role: "user" as const,
-      content: JSON.stringify({
-        action: "帯を留める",
-        changes: {
-          targetId: target,
-          state: "帯でつなぎ止められ、膝をついている",
-        },
-        affected: [target],
-        materials: [],
-      }),
-    },
+    { role: "user" as const, content: JSON.stringify({ affected: [target] }) },
   ];
+  const saved = async (
+    key: string,
+    role: string,
+    reply: object,
+    diceAssembly?: object,
+    sourceMessages = messages,
+  ) => {
+    const stored = {
+      role,
+      sourceMessages,
+      request: { messages: sourceMessages },
+      diceAssembly,
+    };
+    await client.ledger.reserve(key, hash(stored), 100, stored);
+    await client.ledger.settle(
+      key,
+      1,
+      {
+        id: key,
+        model: "fixture",
+        content: JSON.stringify(reply),
+        finishReason: "stop",
+        usage: {
+          prompt_tokens: 1,
+          completion_tokens: 1,
+          prompt_cache_hit_tokens: 0,
+          prompt_cache_miss_tokens: 1,
+        },
+      },
+      1,
+    );
+  };
+  const role = "world-opposition-dice";
+  const location = { eq: ["$actor.directPlaceId", "$target.directPlaceId"] };
+  const state = {
+    op: "describe",
+    target,
+    text: "帯でつなぎ止められている",
+    while: location,
+  };
+  const raw = { ops: [state], useStateCandidate: "s1" };
+  const plan = {
+    inputHash: hash(messages),
+    model: "fixture",
+    batch: false,
+    fixed: [{}],
+    targetId: target,
+    rules: [{ id: "s1", restrictions: ["move"], whileEffect: true }],
+  };
+  await saved(id, role, { ...raw, unexpected: true }, plan);
+  await saved(derivedId(id + ":format:1"), role, { ops: [] }, plan);
+  await saved(derivedId(id + ":format:2"), role, raw, plan);
   const validate = (body: string) =>
     z.strictObject({ ops: z.array(z.unknown()) }).parse(JSON.parse(body));
-  const result = await model.complete(
-    id,
-    "world-opposition-dice",
-    messages,
-    "resolution",
-    "resolution",
-    0,
-    validate,
-  );
-  expect(stages).toEqual(["minimal", "jev", "max", "max", "max"]);
+  const replay = () =>
+    client.complete(
+      id,
+      role,
+      messages,
+      "resolution",
+      "resolution",
+      0,
+      validate,
+    );
+  const result = await replay();
   expect(result.formatAttempts).toBe(2);
   expect(JSON.parse(result.content)).toEqual({
     ops: [
       {
-        op: "describe",
-        target,
-        text: "帯でつなぎ止められている",
+        ...state,
         while: { all: [{ id: "$effect" }, location] },
         commandRestrictions: ["move"],
       },
     ],
   });
-  const again = await legacy.complete(
-    id,
-    "world-opposition-dice",
-    messages,
-    "resolution",
-    "resolution",
-    0,
-    validate,
-  );
-  expect(again.content).toBe(result.content);
-  expect(transport).toHaveBeenCalledTimes(5);
+  expect(await replay()).toEqual(result);
   await expect(
-    legacy.complete(id, "world-opposition-dice", [
-      messages[0]!,
-      { role: "user", content: "{}" },
-    ]),
+    client.complete(id, role, [{ role: "user", content: "{}" }]),
   ).rejects.toThrow("異なる要求");
-  const oldId = randomUUID();
-  const old = await legacy.complete(oldId, "world-opposition-dice", messages);
+  const observation = { observation: "文字が一部かすれている。", ops: [] };
+  const observed = [
+    {
+      role: "user" as const,
+      content: JSON.stringify({
+        observerId: randomUUID(),
+        targetId: target,
+        nodes: [],
+      }),
+    },
+  ];
+  const observeId = randomUUID();
+  await saved(
+    observeId,
+    "world-creation-dice",
+    observation,
+    { inputHash: hash(observed), model: "fixture", fixed: [{}], batch: false },
+    observed,
+  );
   expect(
-    (await model.complete(oldId, "world-opposition-dice", messages)).content,
-  ).toBe(old.content);
-  expect(stages).toEqual(["minimal", "jev", "max", "max", "max", "legacy"]);
-  for (const role of ["world-update", "world-commit"])
-    await model.complete(randomUUID(), role, messages, "resolution");
-  expect(stages.slice(6)).toEqual(["legacy", "legacy"]);
+    JSON.parse(
+      (await client.complete(observeId, "world-creation-dice", observed))
+        .content,
+    ),
+  ).toEqual(observation);
+  for (const name of [role, "world-stealth-dice", "world-explore-dice"]) {
+    const key = randomUUID();
+    await saved(key, name, { ops: [] });
+    expect(
+      JSON.parse((await client.complete(key, name, messages)).content),
+    ).toEqual({ ops: [] });
+    await expect(client.complete(randomUUID(), name, messages)).rejects.toThrow(
+      "保存記録",
+    );
+  }
+  expect(transport).not.toHaveBeenCalled();
 });
 
-test("判定用のモデルを名前から決まるOpenAIへ送り、生成は指定の推論量、状態の分解は推論なしにする", async () => {
+test("判定用のモデルを名前から決まるOpenAIへ送り、指定の推論量で従来の製作を判定する", async () => {
   const target = randomUUID();
   const sent: { url: string; effort?: string }[] = [];
   const transport = vi.fn<typeof fetch>(async (url, init) => {
@@ -638,15 +603,9 @@ test("判定用のモデルを名前から決まるOpenAIへ送り、生成は�
     if (String(url).endsWith("/input_tokens"))
       return Response.json({ input_tokens: 20 });
     sent.push({ url: String(url), effort: body.reasoning?.effort });
-    const value =
-      body.reasoning?.effort === "none"
-        ? {
-            stateCandidates: [
-              { sourceSpan: "帯で縛られ", stateText: "帯で縛られている" },
-              { sourceSpan: "膝をついている", stateText: "膝をついている" },
-            ],
-          }
-        : { ops: [{ op: "describe", target, text: "帯で縛られている" }] };
+    const value = {
+      ops: [{ op: "describe", target, text: "行き先を表す標識" }],
+    };
     return Response.json({
       id: randomUUID(),
       model: body.model,
@@ -675,26 +634,21 @@ test("判定用のモデルを名前から決まるOpenAIへ送り、生成は�
   await client.ledger.setup();
   await client.complete(
     randomUUID(),
-    "world-opposition-dice",
+    "world-creation-dice",
     [
       { role: "system", content: "JSONで返す" },
       {
         role: "user",
         content: JSON.stringify({
-          action: "帯で縛る",
-          changes: { targetId: target, state: "帯で縛られ、膝をついている" },
-          affected: [target],
-          materials: [],
+          text: "標識を作る",
+          changes: { nodes: [{ id: target, text: "標識" }] },
+          nodes: [],
         }),
       },
     ],
     "resolution",
   );
   expect(sent).toEqual([
-    {
-      url: expect.stringMatching(/api\.openai\.com.*\/responses$/),
-      effort: "none",
-    },
     {
       url: expect.stringMatching(/api\.openai\.com.*\/responses$/),
       effort: "medium",
@@ -732,17 +686,7 @@ test("OpenRouter Decisionsの400応答を呼び出しごとに台帳へ保存す
   const operationIds = [randomUUID(), randomUUID()];
   const ids = cases.map(() => randomUUID());
   const decide = (id: string, batch: number) =>
-    client.decide(
-      id,
-      "world-judgment-materials",
-      { batch },
-      {
-        relevant: {
-          instructions: "この資料が申請に関係するか。",
-          criteria: { true: "関係する", false: "無関係" },
-        },
-      },
-    );
+    client.decide(id, "world-dice-fields", { batch }, paymentQuestion);
   try {
     for (const [group, operationId] of operationIds.entries()) {
       await ExecutionBudget.run(databases.postgres, operationId, async () => {
@@ -752,9 +696,6 @@ test("OpenRouter Decisionsの400応答を呼び出しごとに台帳へ保存す
             "判断APIがHTTP 400を返しました",
           );
         }
-        await expect(decide(randomUUID(), first + 2)).rejects.toBeInstanceOf(
-          ExecutionLimit,
-        );
         await expect(decide(ids[first]!, first)).rejects.toThrow(
           "判断APIがHTTP 400を返しました",
         );
@@ -772,7 +713,7 @@ test("OpenRouter Decisionsの400応答を呼び出しごとに台帳へ保存す
         state: "complete",
         charged_nano: "0",
         request: {
-          role: "world-judgment-materials",
+          role: "world-dice-fields",
           request: { state: { batch } },
         },
       });
@@ -1340,9 +1281,11 @@ test("同一世界・人物の担当NPC判断だけを指定された接続先�
   ]);
 });
 
-test.each(["http", "disconnect", "stream", "context"])(
+test.each(["http", "disconnect", "stream", "context", "silence"])(
   "ローカルNPCの%s障害を精算し、同じ判断には一度だけMuse Emberを使う",
   async (failure) => {
+    if (failure === "silence")
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const config = {
       ...environment(),
       LLM_NPC_MODEL: "local-test",
@@ -1352,6 +1295,7 @@ test.each(["http", "disconnect", "stream", "context"])(
       OPENROUTER_API_KEY: "cloud-only",
     };
     let offline = true;
+    const aborted: boolean[] = [];
     const transport = vi.fn<typeof fetch>(async (url, init) => {
       const request = JSON.parse(String(init!.body));
       const key = new Headers(init!.headers).get("authorization");
@@ -1361,6 +1305,13 @@ test.each(["http", "disconnect", "stream", "context"])(
         if (offline) {
           if (failure === "context") return localContextResponse();
           if (failure === "http") return new Response(null, { status: 503 });
+          if (failure === "silence") {
+            const signal = init!.signal!;
+            for (const ms of [59_999, 1]) {
+              vi.advanceTimersByTime(ms);
+              aborted.push(signal.aborted);
+            }
+          }
           if (failure === "stream")
             return new Response(
               new ReadableStream({
@@ -1396,6 +1347,7 @@ test.each(["http", "disconnect", "stream", "context"])(
       client.complete(id, role, [{ role: "user", content: "JSONで答える" }]);
     const id = randomUUID();
     expect((await ask(id)).model).toBe(config.LLM_NPC_FALLBACK_MODEL);
+    expect(aborted).toEqual(failure === "silence" ? [false, true] : []);
     const calls = await databases.postgres.query(
       "SELECT request->'request'->>'model' AS model, charged_nano, response FROM llm_call WHERE budget_id=$1 ORDER BY charged_nano",
       [config.LLM_BUDGET_ID],
@@ -1489,27 +1441,12 @@ test.each([
     "gpt-6.1-terra",
     "gestaloka-world-creation-dice",
   ],
-  [
-    "world-explore-dice",
-    "medium",
-    "gpt-6.1-terra",
-    "gestaloka-world-explore-dice",
-  ],
-  [
-    "world-opposition-dice",
-    "medium",
-    "gpt-6.1-terra",
-    "gestaloka-world-opposition-dice",
-  ],
 ] as const)(
   "Meta直結の%sは推論量%sで呼び、HTTP 429なら%sへ一度切り替える",
   async (role, effort, fallback, cacheKey) => {
     const config = {
       ...environment(),
       LLM_CREATION_DICE_MODEL: "muse-ember-1.1",
-      ...(role === "world-explore-dice" || role === "world-opposition-dice"
-        ? { LLM_DICE_PRIMARY_MODEL: "muse-ember-1.1" }
-        : {}),
       LLM_DICE_MODEL: "gpt-6.1-terra",
       LLM_RESOLUTION_MODEL:
         role === "world-creation-dice" ? "gpt-6.1-terra" : "gpt-6.1-sol",
@@ -1544,7 +1481,10 @@ test.each([
       normalPassTo: peer,
     });
     const decision = {
-      decision: { choice: "hand_over", args: { itemLabel: "札", count: 1 } },
+      decision: {
+        choice: "hand_over",
+        args: { itemLabel: "札", count: 1, text: null },
+      },
       workJson: null,
     };
     const checkSchema = (schema: z.core.JSONSchema.JSONSchema) => {
@@ -1697,28 +1637,6 @@ test.each([
       });
     expect(await run(id)).toEqual(reply);
     expect(requested).toEqual(["muse-ember-1.1", "muse-ember-1.1", fallback]);
-    if (role === "world-creation-dice") {
-      await client.complete(
-        randomUUID(),
-        "world-explore-dice",
-        [
-          { role: "system", content: "JSONで答える" },
-          { role: "user", content: '{"text":"地形を調べる"}' },
-        ],
-        "dice",
-      );
-      expect(requested.at(-1)).toBe("gpt-6.1-terra");
-    }
-    if (role === "world-explore-dice") {
-      unavailable = false;
-      const result = await client.complete(
-        randomUUID(),
-        "world-stealth-dice",
-        [{ role: "user", content: '{"text":"気づかれずに移動する"}' }],
-        "dice",
-      );
-      expect(result.model).toBe("gpt-6.1-terra");
-    }
   },
 );
 
@@ -1874,7 +1792,8 @@ test.each([
   },
 );
 
-test("切り替え先がなくても専用モデルの入力長超過を0で精算し、受信断は未確定で残す", async () => {
+test("切り替え先がなければ専用モデルの入力長超過を0で精算し、60秒を過ぎても待ち、受信断は未確定で残す", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const config = {
     ...environment(),
     LLM_NPC_MODEL: "local-test",
@@ -1885,7 +1804,11 @@ test("切り替え先がなくても専用モデルの入力長超過を0で精�
   const transport = vi
     .fn<typeof fetch>()
     .mockImplementationOnce(async () => localContextResponse())
-    .mockRejectedValueOnce(new TypeError("connection reset"));
+    .mockImplementationOnce(async (_url, init) => {
+      vi.advanceTimersByTime(60_000);
+      init!.signal!.throwIfAborted();
+      throw new TypeError("connection reset");
+    });
   const client = new LlmClient(databases.postgres, config, transport);
   await client.ledger.setup();
   const ask = (id: string) =>

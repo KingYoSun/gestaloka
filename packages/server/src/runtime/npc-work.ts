@@ -1,8 +1,14 @@
 import {
   applicationSp,
   ConversationOffer,
+  CraftMaterials,
+  ProductProposal,
+  ItemUse,
+  InstantNpcProposal,
+  NpcAction,
   PlaySearch,
   planOperations,
+  ReservationStages,
   type NpcTaskChoice,
   type PlayerPlayCommand,
   type WorldApplication,
@@ -29,24 +35,39 @@ export function promptSchema(
   type: z.ZodType,
   serverSet: string[] = [],
 ): JsonSchema {
-  const trim = (value: unknown): unknown =>
+  const trim = (value: unknown, omit = serverSet): unknown =>
     Array.isArray(value)
-      ? value.map(trim)
+      ? value.map((item) => trim(item, omit))
       : value && typeof value === "object"
         ? Object.fromEntries(
             Object.entries(value).flatMap(([key, item]) =>
               key === "$schema" ||
-              serverSet.includes(key) ||
+              omit.includes(key) ||
               (key === "pattern" && "format" in value)
                 ? []
-                : [
-                    [
-                      key,
-                      key === "required" && Array.isArray(item)
-                        ? item.filter((name) => !serverSet.includes(name))
-                        : trim(item),
+                : key === "pattern" &&
+                    typeof item === "string" &&
+                    item.endsWith("\\.directPlaceId$")
+                  ? [
+                      [
+                        "description",
+                        "存在のID、$actor、$target のいずれかに .directPlaceId を付ける",
+                      ],
+                    ]
+                  : [
+                      [
+                        key,
+                        key === "required" && Array.isArray(item)
+                          ? item.filter((name) => !omit.includes(name))
+                          : // aids の when は予約条件ではなく、補助を使い切る時点。
+                            trim(
+                              item,
+                              key === "aids"
+                                ? omit.filter((name) => name !== "when")
+                                : omit,
+                            ),
+                      ],
                     ],
-                  ],
             ),
           )
         : value;
@@ -93,11 +114,14 @@ function commandSubschemas(
 
 // 同じ定義を一つにまとめる。NPCが返した操作の検証には元のZod定義を使う。
 export function compactCommandSchema(schema: JsonSchema): JsonSchema {
-  if (schema.$defs) return schema;
+  // 継続条件など、元からある再帰参照は展開せず、追加する定義と名前を分ける。
   const definitions: Record<string, JsonSchema> = {};
   let root = schema;
+  let ordinal = 0;
   for (;;) {
-    const key = (Object.keys(definitions).length + 1).toString(36);
+    let key: string;
+    do key = (++ordinal).toString(36);
+    while (schema.$defs?.[key] !== undefined);
     const reference = { $ref: `#/$defs/${key}` };
     const referenceSize = JSON.stringify(reference).length;
     const candidates = new Map<string, { schema: JsonSchema; count: number }>();
@@ -128,7 +152,7 @@ export function compactCommandSchema(schema: JsonSchema): JsonSchema {
     }
     if (!best)
       return Object.keys(definitions).length
-        ? { ...root, $defs: definitions }
+        ? { ...root, $defs: { ...schema.$defs, ...definitions } }
         : root;
 
     const text = best.text;
@@ -145,10 +169,15 @@ export function compactCommandSchema(schema: JsonSchema): JsonSchema {
 
 const query = PlaySearch;
 // self と surroundings は手番の入力に毎回入る。確認に選ぶと同じ資料の読み直しになる。
+// 帳面の絞り込みは、伝える相手と問いからサーバーが決めるので、選択肢には出さない（ADR-205）。
 const inspectable = z.union(
-  query.options.filter(
-    (q) => !["self", "surroundings"].includes(q.shape.kind.value),
-  ),
+  query.options
+    .filter((q) => !["self", "surroundings"].includes(q.shape.kind.value))
+    .map((q) =>
+      q.shape.kind.value === "memos"
+        ? z.strictObject({ kind: q.shape.kind })
+        : q,
+    ),
 );
 const message = z.string().trim().min(1);
 const mode = z.enum(["voice", "nonverbal"]);
@@ -178,6 +207,8 @@ type Decision = {
   > &
     Partial<z.infer<typeof ConversationOffer>> & {
       personal?: boolean | undefined;
+      // 渡すときに相手へ伝える言葉。申請文の前に添える。
+      text?: string | undefined;
     };
   // 買い取りは、出現個体の buy と同じく、代価を品として相手の品と入れ替える申し出にする（ADR-182）。
   buying?: true;
@@ -365,7 +396,8 @@ export function npcOperations(
     open: { reservationId: string; requirement: number; label: string }[];
   },
   // 同席者がいないか、相手がこの場にいない用件の手番。reach は、この場にいなくても届けられる用件の相手（ADR-154）。
-  errand?: { reach: string[] },
+  // unread は、この用件で先に送った伝言をまだ読んでいない相手。読まれるまで tell の宛先にしない。
+  errand?: { reach: string[]; unread?: string[] | undefined },
   // 今いる場所がホームと違うとき、その場所と今のホームの名前。
   settle?: { place: string; home?: string | undefined },
 ) {
@@ -486,7 +518,7 @@ export function npcOperations(
             .max(growth.open.length)
             .optional()
             .describe(
-              `この行動が予約に向けた行動なら、進める予約の番号。${growthList}判定に成功すると1回と数える。予約と結び付かない行動には付けない`,
+              `この行動で進めたい予約の番号。${growthList}要件に合う行動が判定に成功したときだけ1回と数える。予約と結び付かない行動には付けない`,
             ),
         }
       : {};
@@ -507,8 +539,15 @@ export function npcOperations(
     const make = (
       label: string,
       count: number | undefined,
-      method: string,
-      materials: { id: string; count?: number | undefined }[] = [],
+      {
+        method,
+        materials = [],
+        product,
+      }: {
+        method: string;
+        materials?: z.infer<typeof CraftMaterials>;
+        product?: z.infer<typeof ProductProposal> | undefined;
+      },
       waitMinutes?: number,
       holder = orders!.actor,
     ) =>
@@ -521,6 +560,7 @@ export function npcOperations(
             materials,
             operation: {
               type: "create",
+              ...product,
               holder,
               label,
               basis: method,
@@ -537,11 +577,12 @@ export function npcOperations(
           o.row.order_record?.production?.requestId ?? "",
         ),
     );
-    const materials = z
-      .array(z.object({ id: z.uuid(), count: z.int().positive().optional() }))
-      .describe(
-        "使う材料と、買う・仕入れるときに払う品。手持ちか、今いる場所にある自分の保管先の品から選ぶ。どちらも要らなければ空にする",
-      );
+    const materials = CraftMaterials.unwrap().describe(
+      "手持ちか、今いる場所の自分の保管先にある品。材料と代価のIDと個数を書く。本人の手元に用意する場合と到着を予約する場合、代価にpurpose:paymentを付ける。不要なら空にする",
+    );
+    const product = ProductProposal.optional().describe(
+      "手元に用意する品や到着を予約する品の消費効果・携行枠の案。召喚石には呼び出す個体名を指定する",
+    );
     if (orders && inventory && unmade.length)
       add(
         "prepare_item",
@@ -550,6 +591,7 @@ export function npcOperations(
           orderId: z.enum(unmade.map((o) => o.row.id)),
           method: message,
           materials,
+          product,
           waitMinutes: WaitMinutes.optional().describe(
             "作る・届くのに時間がかかる場合の分数。360分（6時間）まで",
           ),
@@ -565,8 +607,7 @@ export function npcOperations(
               make(
                 label,
                 count,
-                v.method,
-                v.materials,
+                v,
                 v.waitMinutes,
                 // 手持ちが満杯なら、今いる場所の自分の保管先に作る。
                 organize?.storages[0]?.id,
@@ -624,6 +665,7 @@ export function npcOperations(
           const { row, proof, item, from } = finished.find(
             (o) => o.row.id === orderId,
           )!;
+          // 受け取った品に残る経緯は、差し出したときの言葉にする。注文の条件は用意の前の約束で、見込みや内訳を含む。
           return {
             endOnSuccess: true,
             action: apply({
@@ -637,7 +679,7 @@ ${orderStatus(row)}`,
                   from,
                   to: proof.toId,
                   ...(item.count !== undefined && { count: proof.count ?? 1 }),
-                  basis: row.terms ?? row.purpose,
+                  basis: text,
                 },
               ],
               ...(payment && {
@@ -647,7 +689,7 @@ ${orderStatus(row)}`,
                   from: proof.toId,
                   to: row.actor_id,
                   count: payment.count,
-                  basis: row.terms ?? row.purpose,
+                  basis: text,
                 },
               }),
             }),
@@ -717,14 +759,19 @@ ${orderStatus(row)}`,
           ? "前回の確認からの変化が、元の問いへの答えや相手の今の判断に関わるときに、内容を調べる。"
           : "届いた再依頼を引き受け、同じ相手のために最新の結果を調べる。",
         z.object({ question: message.optional() }),
-        (v) => ({
-          inspect: task.parse({
-            ...earlier,
-            question: v.question ?? earlier.question,
-          }),
-          action: { command: "search", query: earlier.query },
-          endOnSuccess: false,
-        }),
+        (v) => {
+          // 帳面は問いに近いメモへ絞って読むので、問いが変われば検索の文も新しい問いにする。
+          const question = v.question ?? earlier.question;
+          const query =
+            earlier.query.kind === "memos"
+              ? { ...earlier.query, text: question }
+              : earlier.query;
+          return {
+            inspect: task.parse({ ...earlier, question, query }),
+            action: { command: "search", query },
+            endOnSuccess: false,
+          };
+        },
       );
     const offerInspection = () => {
       if (pending || !peers.length) return;
@@ -735,16 +782,21 @@ ${orderStatus(row)}`,
           : "引き受けた確認を、確定済みの記録を調べて実行する。記録にまだない今の様子は分からない。知りたいこと、調べる対象と、結果を伝える相手のIDを選ぶ。",
         task.extend({ recipient: z.enum(peers), query: inspectable }),
         (v) => {
+          // 帳面は、伝える相手と交わしたメモと、問いに近いメモへ絞って読む。問いが変われば読み直す。
+          const query =
+            v.query.kind === "memos"
+              ? { ...v.query, targetId: v.recipient, text: v.question }
+              : v.query;
           const prior =
             earlier?.recipient === v.recipient &&
-            canonical(earlier.query) === canonical(v.query) &&
+            canonical(earlier.query) === canonical(query) &&
             !recheck
               ? earlier
               : undefined;
           if (prior && !followup) return pass();
-          const inspect = task.parse(v);
+          const inspect = task.parse({ ...v, query });
           return {
-            action: { command: "search", query: v.query },
+            action: { command: "search", query },
             ...(prior
               ? {
                   reuseRead: {
@@ -800,24 +852,26 @@ ${orderStatus(row)}`,
       );
       add(
         "hand_over",
-        "手元の品や代金を相手に渡す。見返りは求めない。相手に受領判断が届き、承認されると相手へ移る。相手がこの場にいなくても申請でき、相手があとで受け取ると移る。",
+        "手元の品や代金を相手に渡す。見返りは求めない。渡すと決まった品や代金は、渡すと伝えるだけでは相手に届かないので、この操作で渡す。textに、渡す理由や内訳など相手に伝える言葉を添えられる。相手に受領判断が届き、承認されると相手へ移る。相手がこの場にいなくても申請でき、相手があとで受け取ると移る。",
         z.object({
           to: z.enum(partners),
           itemLabel: message.describe("渡す手持ちの品の呼称"),
           count: z.int().positive(),
+          text: message.optional().describe("渡すときに相手へ伝える言葉"),
         }),
-        ({ to, itemLabel, count }) => ({
-          offer: { buyerId: to, itemLabel, count },
+        ({ to, itemLabel, count, text }) => ({
+          offer: { buyerId: to, itemLabel, count, text },
           action: { command: "say", text: itemLabel, mode: "nonverbal" },
           endOnSuccess: true,
         }),
       );
     }
-    if (errand?.reach.length)
+    const tellable = errand?.reach.filter((id) => !errand.unread?.includes(id));
+    if (tellable?.length)
       add(
         "tell",
-        "用件の相手に、伝える・尋ねる・答える。相手がこの場にいなくても届き、相手はあとで読んで返事ができる。会うのを待たずに使う。用件の相手でない人物には、その人物を相手にした子の用件をwork.taskで作ると、その用件の手番で届けられる。",
-        z.object({ to: z.enum(errand.reach), text: message }),
+        "用件の相手に、伝える・尋ねる・答える。相手がこの場にいなくても届き、相手はあとで読んで返事ができる。会うのを待たずに使う。用件の相手でない人物には、その人物を相手にした子の用件をwork.taskで作ると、その用件の手番で届けられる。渡すと決まった品や代金があるときは、tellで予告せず、hand_overに言葉を添えて渡す。",
+        z.object({ to: z.enum(tellable), text: message }),
         ({ to, text }) => ({
           action: {
             command: "memo",
@@ -923,9 +977,11 @@ ${orderStatus(row)}`,
           text: message.describe("相手への声かけ"),
           mode,
           callees: z
-            .array(message.max(30))
+            .array(InstantNpcProposal)
             .min(1)
-            .describe("呼び込む相手の呼び名。見た目や役目で30字までに書く。"),
+            .describe(
+              "呼び込む相手を見た目や役目で30字までの呼び名にする。持ち物があればname、descriptionに呼び名と人物像、itemsに品ごとの呼称と個数を指定する。",
+            ),
         }),
         (v) => ({
           action: {
@@ -940,23 +996,19 @@ ${orderStatus(row)}`,
     if (peers.length)
       add(
         "oppose_person",
-        "同席者が抵抗し得る行為を試み、結果を判定にかける。成立した場合に相手に起こる状態を指定する。判定が確定すると手番が終わり、次は相手の手番になる。",
-        z.object({
-          targetId: z.enum(peers),
-          text: message.describe(
-            "自分が試みる行為。相手の反応や判定は決めない。",
-          ),
-          description: message.describe("成功した場合に相手に生じる状態。"),
-          replacesStateId: z.uuid().optional(),
-        }),
-        ({ targetId, text, description, replacesStateId }) => {
-          const action = {
-            type: "oppose" as const,
-            targetId,
-            text,
-            description,
-            replacesStateId,
-          };
+        "同席者が抵抗し得る行為を試み、結果を判定にかける。descriptionには相手に起こる状態を指定する。期限、解除条件、制限や移動を伴うときは、同じ相手のeffectsに添える。判定が確定すると手番が終わり、次は相手の手番になる。",
+        NpcAction.shape.effect
+          .unwrap()
+          .omit({ state: true, revisions: true })
+          .extend({
+            targetId: z.enum(peers),
+            text: message.describe(
+              "自分が試みる行為。相手の反応や判定は決めない。",
+            ),
+            description: message.describe("成功した場合に相手に生じる状態。"),
+          }),
+        (proposal) => {
+          const action = { type: "oppose" as const, ...proposal };
           return {
             endOnSuccess: true,
             action: {
@@ -1041,12 +1093,20 @@ ${orderStatus(row)}`,
     if (peers.length)
       add(
         "examine",
-        "今いる場所、道でつながる隣の場所、その場にある物、手持ちの品、同席者を自分の目で見て、そこに何があるかなど、記録にまだない今の様子を確かめる。分かることは判定で決まり、結果を見てから返事や次の操作を選べる。",
+        "今いる場所、道でつながる隣の場所、その場にある物、手持ちの品、同席者を自分の目で調べる。知覚できることの案を添え、確定した結果を見てから返事や次の操作を選べる。",
         z.object({
           targetId: z.uuid().describe("見る対象のID"),
-          text: message.describe(
-            "何をどう見て、何を確かめたいか。結果は書かない。",
-          ),
+          text: message.describe("何をどう見て、何を確かめたいか"),
+          finding: message
+            .max(1200)
+            .optional()
+            .describe(
+              "その方法で見分けられる特徴の案。仮説や解釈を事実にしない",
+            ),
+          contents: message
+            .max(1200)
+            .optional()
+            .describe("中身がまだ決まっていない物を読む場合だけ、記載の案"),
         }),
         (v) => ({
           action: { command: "observe", ...v, dependencies: [] },
@@ -1056,7 +1116,7 @@ ${orderStatus(row)}`,
     if (growth && peers.length)
       add(
         "start_growth",
-        "教える、鍛える、手当てを続ける、習慣を重ねるなど、何度も行動を重ねてから身に付く技能や変わっていく状態を、後から成立する予約として記録する。口で引き受けるだけでは何も残らず、相手の技能も状態も変わらない。同席者を対象にすると、相手が承認したときに予約になる。予約できるかは判定で決まり、成立までに重ねる行動と回数、段取りはGMが決める。予約ができたら、continue_growthで行動を重ねる。店や工房で、運搬・配達・買い出し・手伝いを頼みたいときは、自分か今いる場所を対象にrewardを付けると依頼になり、居合わせた人が行動を重ねるたび、品を納めるたびに、手持ちか保管先の品から報酬を払う。",
+        "教える、鍛える、手当てを続けるなど、行動を重ねて身に付く技能や変わる状態の段取りを提案する。口約束だけでは相手の技能や状態は変わらない。予約できるかは判定で決まり、同席者が対象なら相手の承認で予約になる。予約ができたらcontinue_growthで行動を重ねる。運搬・配達・買い出し・手伝いを頼みたいときは、自分か今いる場所を対象にrewardを付けると依頼になり、居合わせた人が要件を満たすたび、手持ちか保管先の品から報酬を払う。",
         z.object({
           targetId: z
             .enum([
@@ -1074,6 +1134,9 @@ ${orderStatus(row)}`,
           result: message.describe(
             "育った先で身に付く技能、または残る状態の文",
           ),
+          stages: ReservationStages.describe(
+            '2〜4段。それぞれの成果をoutcomeに、必要な行動と回数（by:"action"）や品と個数をneedsに書く。待つ時間はwaitMinutes、成立条件はwhenに条件文と対応する式を添える。各段に少なくとも一つ要件を付ける',
+          ),
           reward: z
             .object({
               itemId: z
@@ -1090,12 +1153,13 @@ ${orderStatus(row)}`,
               "依頼の報酬。自分か今いる場所を対象にしたときだけ付けられる",
             ),
         }),
-        ({ targetId, kind, text, result, reward }) => ({
+        ({ targetId, kind, text, result, stages, reward }) => ({
           action: apply(
             kind === "skill"
               ? {
                   type: "generate",
                   growth: true,
+                  stages,
                   ...(reward && { reward }),
                   plans: [
                     {
@@ -1116,6 +1180,7 @@ ${orderStatus(row)}`,
                   text,
                   description: result,
                   growth: true,
+                  stages,
                   ...(reward && { reward }),
                 },
           ),
@@ -1125,15 +1190,17 @@ ${orderStatus(row)}`,
     if (growth?.open.length)
       add(
         "continue_growth",
-        `予約に向けた行動を1回行う。${growthList}行動が判定に成功すると1回と数え、必要な回数に届くと予約が成立する。言葉で稽古や世話を約束するだけでは回数は進まない。注文の品や手元の品を用意する行動なら、prepare_item・bring_own_itemのgrowthに番号を付けてその操作で行い、同じ行動をここで重ねて申請しない。`,
+        `予約に向けた行動を1回行う。${growthList}指定した要件に合う行動が判定に成功したときだけ1回と数える。稽古や世話の約束だけでは進まない。品を用意する行動ならprepare_item・bring_own_itemのgrowthに番号を付け、同じ行動をここで重ねて申請しない。`,
         z.object({
           growth: z
             .int()
             .min(1)
             .max(growth.open.length)
             .describe("進める予約の番号"),
-          text: message.describe("今回、実際に行う行動"),
-          trace: message.describe("行動のあと、自分に残る様子"),
+          text: message.describe("今回、実際に行う行動。行動だけなら240字以内"),
+          trace: message
+            .optional()
+            .describe("行動のあと、自分に残る状態。行動だけで終わるときは省く"),
         }),
         (v) => ({
           action: advancing(
@@ -1141,7 +1208,11 @@ ${orderStatus(row)}`,
               type: "state",
               targetId: growth.actorId,
               text: v.text,
-              description: v.trace,
+              description: v.trace ?? v.text,
+              ...(!v.trace && {
+                performed: v.text,
+                effects: [{ targetId: growth.actorId, states: [] }],
+              }),
             }),
             v,
           ),
@@ -1158,13 +1229,11 @@ ${orderStatus(row)}`,
           count: z.int().positive().optional(),
           method: message.describe("品がどこにあり、どう手元へ持ってくるか"),
           materials: materials.optional(),
+          product,
           ...growthNumber,
         }),
         (v) => ({
-          action: advancing(
-            make(v.itemLabel, v.count, v.method, v.materials),
-            v,
-          ),
+          action: advancing(make(v.itemLabel, v.count, v), v),
           endOnSuccess: false,
         }),
       );
@@ -1188,6 +1257,9 @@ ${orderStatus(row)}`,
                     ...string[],
                   ])
                   .describe("手放す品の名前。同じ名前の品はまとめて選ぶ"),
+                use: ItemUse.optional().describe(
+                  "欲求のある世界で、消費時の効果が決まっていない品の効果案。消費後に容器などが残るならleavesも指定する",
+                ),
                 count: z
                   .int()
                   .positive()
@@ -1218,7 +1290,7 @@ ${orderStatus(row)}`,
             action: apply({
               type: "direct",
               text: "手持ちの品を整理して手を空ける",
-              operations: items.flatMap(({ label, count, to }) => {
+              operations: items.flatMap(({ label, count, to, use }) => {
                 let rest = count;
                 return loose.flatMap(
                   (
@@ -1235,7 +1307,14 @@ ${orderStatus(row)}`,
                     used.set(held.id, (used.get(held.id) ?? 0) + part);
                     const counted = held.count !== undefined && { count: part };
                     return to === "consume"
-                      ? [{ type: "consume" as const, id: held.id, ...counted }]
+                      ? [
+                          {
+                            type: "consume" as const,
+                            id: held.id,
+                            ...counted,
+                            use,
+                          },
+                        ]
                       : [
                           {
                             type: "move" as const,

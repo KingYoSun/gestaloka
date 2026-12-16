@@ -9,6 +9,7 @@ import {
   readJudgmentScope,
   type BelongingOp,
 } from "@gestaloka/server/belongings";
+import { attachedItems } from "../../packages/server/src/world/inventory.js";
 import { summaryId } from "../../packages/server/src/world/model.js";
 import { locationRecords } from "../../packages/server/src/world/locations.js";
 
@@ -631,6 +632,44 @@ test("旧技能要約を履歴に残し、長い技能の発展は個別技能�
   expect(await store.receipt(worldId, commitId)).toEqual(old);
 });
 
+test("保管先から取り出した品の判定資料には成立時の経緯を添え、動かしていない品には添えない", async () => {
+  const { worldId, ids, apply } = await world("A", "工房", "戸棚");
+  const [actor, place, storage] = ids as [string, string, string];
+  const made = await apply(1, [
+    { type: "grant", person: actor, storage, basis: "本人の戸棚" },
+    { type: "create", holder: actor, label: "角笛", basis: "魔獣を呼ぶ角笛。" },
+    { type: "create", holder: actor, label: "木槌", basis: "釘を打つ槌。" },
+  ]);
+  const horn = made.changes.nodes.find((node) => node.text === "角笛")!.id;
+  await apply(2, [
+    { type: "move", item: horn, from: actor, to: storage, basis: "しまう" },
+  ]);
+  await apply(3, [
+    { type: "move", item: horn, from: storage, to: actor, basis: "手に取る" },
+  ]);
+  const read = (preview: boolean) =>
+    readJudgmentScope(
+      store.context(worldId),
+      [actor],
+      [place],
+      [actor],
+      [],
+      preview,
+    ).then((facts) =>
+      Object.fromEntries(
+        facts.get(actor)!.items.map((item) => [item.label, item]),
+      ),
+    );
+  const items = await read(true);
+  expect(items["角笛"]).toMatchObject({
+    basis: "手に取る",
+    since: 3,
+    origin: { basis: "魔獣を呼ぶ角笛。", since: 1 },
+  });
+  expect(items["木槌"]).not.toHaveProperty("origin");
+  expect((await read(false))["角笛"]).not.toHaveProperty("origin");
+});
+
 test("判定の範囲には双方の技能と、指定範囲の物品・保管品を含める", async () => {
   const { worldId, ids, apply } = await world("A", "B", "工房", "倉庫", "戸棚");
   const [actor, target, place, storage, other] = ids as [
@@ -729,7 +768,7 @@ test("判定の範囲には双方の技能と、指定範囲の物品・保管�
   expect(skill).toMatchObject({
     judgmentNodeId: active!.id,
     judgmentTruncated: true,
-    text: "水".repeat(399),
+    text: `${"水".repeat(399)}"`,
   });
   expect(skill.basis?.startsWith('"引用", \\記録\n')).toBe(true);
   expect(skill.basis).not.toContain("最後の根拠");
@@ -755,11 +794,11 @@ test("判定の範囲には双方の技能と、指定範囲の物品・保管�
   );
 });
 
-test("旧記録にも抜粋を保存し、本文が変わったら古い処理結果を受け付けない", async () => {
+test("判定候補は旧版の抜粋に左右されず、正本の先頭400文字を使う", async () => {
   const { worldId, ids, apply, read } = await world("作り手");
   const [actor] = ids as [string];
-  const text = "😀".repeat(400),
-    basis = "試".repeat(400),
+  const text = "😀".repeat(400) + "末尾",
+    basis = "試".repeat(400) + "末尾",
     short = '"'.repeat(399);
   await apply(1, [
     { type: "learn", person: actor, text, basis: "教本" },
@@ -768,49 +807,33 @@ test("旧記録にも抜粋を保存し、本文が変わったら古い処理�
   const rows = await read(actor);
   const skill = rows.skills[0]!.id,
     item = rows.items[0]!.id;
-  // 旧記録には抜粋用の属性がなかった。実際の起点と関係を使って埋め直す。
+  const preview = () => {
+    const context = store.context(worldId);
+    return Promise.all([
+      context.nodes([item, skill], true),
+      context.holding(item, false, true),
+    ]);
+  };
+  const [nodes, holding] = await preview();
+  expect(nodes.get(item)).toMatchObject({ text: short });
+  expect(nodes.get(skill)).toMatchObject({
+    text: "😀".repeat(400),
+    judgmentTruncated: true,
+  });
+  expect(holding).toMatchObject({
+    text: "試".repeat(400),
+    judgmentTruncated: true,
+  });
   await databases.graph.executeQuery(
     `MATCH (s:WorldNode {worldId:$worldId,id:$skill}),
       ()-[r:has]->(:WorldNode {worldId:$worldId,id:$item})
      WHERE r.role IS NULL
-     REMOVE s.judgmentLong,s.judgmentSourceHash,s.judgmentAvailableAt,
-       r.judgmentLong,r.judgmentSourceHash,r.judgmentAvailableAt`,
+     SET s.judgmentLong=true,s.judgmentExcerpt='旧技能の抜粋',
+         r.judgmentLong=true,r.judgmentExcerpt='旧取得条件の抜粋'`,
     { worldId, skill, item },
   );
-  const jobs = await store.judgmentExcerptJobs(8, worldId);
-  expect(jobs).toHaveLength(2);
-  const skillJob = jobs.find((job) => job.id === skill)!;
-  const holdingJob = jobs.find((job) => job.kind === "has")!;
-  expect(skillJob.text).toBe(text);
-  expect(holdingJob.text).toBe(basis);
-  expect(await store.judgmentExcerptJobs(8, worldId)).toEqual([]);
-  expect(await store.finishJudgmentExcerpt(holdingJob, "取得条件の抜粋")).toBe(
-    true,
-  );
-  const previews = await store.context(worldId).nodes([item, skill], true);
-  expect(previews.get(item)).toMatchObject({ text: short });
-  expect(previews.get(skill)).toMatchObject({ judgmentExcerptPending: true });
-  expect(await store.context(worldId).holding(item, false, true)).toMatchObject(
-    {
-      text: "取得条件の抜粋",
-    },
-  );
+  expect(await preview()).toEqual([nodes, holding]);
   expect((await store.context(worldId).holding(item))?.text).toBe(basis);
-
-  const revised = text + "改訂";
-  await apply(2, [
-    { type: "update", id: skill, text: revised, basis: "再確認" },
-  ]);
-  expect(await store.finishJudgmentExcerpt(skillJob, "古い抜粋")).toBe(false);
-  const [newJob] = await store.judgmentExcerptJobs(8, worldId);
-  expect(newJob).toMatchObject({ id: skill, text: revised });
-  expect(await store.finishJudgmentExcerpt(newJob!, null)).toBe(true);
-  expect(await store.judgmentExcerptJobs(8, worldId)).toEqual([]);
-  expect(
-    (await store.context(worldId).nodes([skill], true)).get(skill),
-  ).toMatchObject({
-    judgmentExcerptPending: true,
-  });
 });
 
 test("旧版が役割holdで記録した関係を、起動時に役割なしのhasへ書き換える", async () => {
@@ -896,6 +919,72 @@ test("事実を追加登録し直しても、事実と要約が重複しない",
       text: `保持している物品\n- 折り畳み脚つきの写真機〔${camera}〕`,
     },
   ]);
+});
+
+test("身に付けた品は、ほかの存在の数によらず持ち主の品だけを読んで調べる", async () => {
+  const { worldId, ids, apply } = await world("A");
+  const [a] = ids as [string];
+  const { changes } = await apply(0, [
+    { type: "create", label: "背負い袋", holder: a, basis: "初期設定" },
+    { type: "create", label: "水袋", holder: a, basis: "初期設定" },
+  ]);
+  const bag = changes.nodes.find(({ text }) => text === "背負い袋")!.id;
+  const worn = randomUUID();
+  await store.commit(
+    await store.claim(worldId, randomUUID()),
+    store.context(worldId),
+    {
+      commitId: randomUUID(),
+      at: 1,
+      changes: {
+        nodes: [{ id: worn, kind: "script", text: "背負い袋を身に付けている" }],
+        revisions: [],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "status",
+            role: "content",
+            source: a,
+            target: worn,
+            period: { from: 1 },
+            stateOrigin: {
+              requestId: randomUUID(),
+              actorId: a,
+              attachedItemId: bag,
+            },
+          },
+        ],
+        endEdges: [],
+      },
+    },
+  );
+  const operators: string[] = [];
+  const session = databases.graph.session();
+  try {
+    const items = await session.executeRead((tx) =>
+      attachedItems(
+        {
+          run: async (query: string, parameters: object) => {
+            const result = await tx.run("PROFILE " + query, parameters);
+            const plans = [result.summary.profile];
+            for (const plan of plans) {
+              if (!plan) continue;
+              operators.push(plan.operatorType);
+              plans.push(...plan.children);
+            }
+            return result;
+          },
+        } as unknown as typeof tx,
+        worldId,
+        a,
+      ),
+    );
+    expect(items.map(({ id }) => id)).toEqual([bag]);
+  } finally {
+    await session.close();
+  }
+  expect(operators.join()).toContain("NodeIndexSeek");
+  expect(operators.join()).not.toContain("LabelScan");
 });
 
 test("個数つきの物品は一部を渡すと分かれ、渡した先の同じ物品へ足され、使い切ると持ち物から消える", async () => {

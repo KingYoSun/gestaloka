@@ -41,6 +41,8 @@ pnpm story:inspect --world <worldId> --manifest <manifestId> --semantic --config
 
 Node.js 22.23.4以上の22系または24.22.1以上の24系、pnpm 12.23.0、Linuxコンテナーを実行できるDocker Composeを使用します。
 
+APIとワーカーを手元でビルドするときは、[指定のLean 4.24.0](proofs/lean-toolchain)も必要です。`lean` と `leanc` を `PATH` に通すか、`LEAN_HOME` に配布版の `bin` の親ディレクトリを絶対パスで指定してください。`pnpm build:server` はルールの実行ファイルを作り、変更がなければ再利用します。プレイヤーCLIだけを使う場合や、`pnpm production build` でDockerイメージを作る場合は、ホストへのLeanの導入は不要です。
+
 ```powershell
 pnpm install --frozen-lockfile
 pnpm env:init

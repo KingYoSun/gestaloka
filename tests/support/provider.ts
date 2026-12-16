@@ -43,17 +43,7 @@ export async function fixtureRuntime(
         endEdges: [],
       });
       let content: unknown;
-      if (user.mode && user.requirements && user.keeper) {
-        content = {
-          accepted: !user.description.includes("月を持って来る"),
-          reason: user.description.includes("月を持って来る")
-            ? "月はこの材料から運べません"
-            : "場所と材料から実現できます",
-          ...(user.building || user.installation
-            ? { storageLimitSlots: 150 }
-            : {}),
-        };
-      } else if (user.label && user.experiences) {
+      if (user.label && user.experiences) {
         content = {
           memory: "小屋で観察者の声を聞いた。",
         };
@@ -88,7 +78,7 @@ export async function fixtureRuntime(
           ...(Array.isArray(proposal.declaredMaterials)
             ? {
                 requiredMaterials: proposal.declaredMaterials.map(
-                  ({ id, count }) => ({ id, count }),
+                  ({ id, count }) => ({ id, count, leaves: null }),
                 ),
               }
             : {}),

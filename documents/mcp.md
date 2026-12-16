@@ -41,6 +41,7 @@ callbackは接続するクライアントが指定する値に合わせる。ク
 | 人物の日次SPの補填         | `worlds.grantDailySp`                                                 | `worlds_grantDailySp`                                                 |
 | 費用・設定・上限           | `costs.read`、`models.put`、`worldBudgets.put`                        | `costs_read`、`models_put`、`worldBudgets_put`                        |
 | 特商法表記・公開の切替     | `commerceDisclosure.put`、`commerceDisclosure.publish`                | `commerceDisclosure_put`、`commerceDisclosure_publish`                |
+| 有料プランの受付と対象     | `billing.read`、`billing.put`、`billing.stop`                         | `billing_read`、`billing_put`、`billing_stop`                         |
 | ユーザー・任命・招待・監査 | `users.ban`、`users.role`、`invites.create`、`audit.list`             | `users_ban`、`users_role`、`invites_create`、`audit_list`             |
 | ジョブ・停止・監視・通知   | `jobs.resume`、`runtime.put`、`monitor.samples`、`monitorWebhook.put` | `jobs_resume`、`runtime_put`、`monitor_samples`、`monitorWebhook_put` |
 | バックアップ・復元         | `backups.create`、`backups.restore`、`backups.job`                    | `backups_create`、`backups_restore`、`backups_job`                    |
@@ -86,7 +87,7 @@ callbackは接続するクライアントが指定する値に合わせる。ク
 - 型から行き先の場所へ `status/about`、`text` は `commission-at`。行き先は複数置ける。
 - 型から、行き先で必ず現れる個体の発生用ノードへ `status/about`、`text` は `commission-spawn`。発生用ノードは確率0でもよい。品はその個体の死亡ドロップ（`spawn-death`）や取引（`spawn-trade`）で手に入るようにし、呼称を型の品とそろえる。死亡ドロップの品は「呼称：説明」の名前で現れ、「：」より前の呼称が型の品の呼称と同じなら納められる。死亡ドロップで品を得る依頼は、本文に「退治」のように倒すことを書く。「追い払う」と書くと、GMは攻撃を傷を負わせる行動と判定し、個体が死なないことがある。
 
-掲示板で誰かが周囲を検索すると、型と行き先の組のうち、依頼が開いていない組から20件まで貼られる。型を外すときは掲示板からの `status/content` を終える。貼られている依頼は24時間で消える。
+掲示板で誰かが周囲を検索すると、型と行き先の組のうち、依頼が開いていない組から20件まで貼られる。掲示板ごとに件数を変えるには、掲示板の場所の existence に `commissionLimit`（1〜20）を書く。型を外すときは掲示板からの `status/content` を終える。募集期限は掲載から24時間。先着1人が受注すると期限は受注から24時間に延び、本人だけが納品できる。1人が同時に受けられるのは世界ごとに1件まで。辞退すると残りの品を再募集する。完納した型と行き先の組は、その掲示板で6時間抽選から外れる。
 
 ## 失効と再開
 

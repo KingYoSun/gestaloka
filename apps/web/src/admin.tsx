@@ -299,6 +299,13 @@ function Results({
           ) : (
             <>
               <Data value={data.job ?? data} />
+              {operation === "billing.read" && onUse && (
+                <Button
+                  onClick={() => onUse({ ...data, operation: "billing.stop" })}
+                >
+                  対象の世界を残して新規受付を停止
+                </Button>
+              )}
               {onUse && (
                 <Button
                   variant="outline"
@@ -444,6 +451,13 @@ function OperationForm({
       ),
   });
   const data = readonly ? query.data : (result ?? object(receipt.data?.result));
+  const billing = useQuery({
+    queryKey: ["admin-operation", { operation: "billing.read" }],
+    enabled: name === "billing.put",
+    queryFn: ({ signal }) =>
+      operate({ operation: "billing.read" }, undefined, signal),
+    gcTime: 0,
+  });
   const completed =
     !!result || ["accepted", "failed"].includes(String(receipt.data?.state));
   const difference = name === "worlds.edit";
@@ -489,6 +503,20 @@ function OperationForm({
   }
   function submit() {
     try {
+      const protectedWorldIds =
+        billing.data?.protectedWorldIds ?? seed.protectedWorldIds;
+      if (
+        name === "billing.put" &&
+        Array.isArray(protectedWorldIds) &&
+        protectedWorldIds.some(
+          (id) =>
+            !Array.isArray(value.billedWorldIds) ||
+            !value.billedWorldIds.includes(id),
+        )
+      )
+        throw new Error(
+          "契約・申込みがある世界は外せません。受付だけを停止してください。",
+        );
       const command = schemas[name].parse(
         difference
           ? {
@@ -543,6 +571,16 @@ function OperationForm({
       >
         <h2>{catalog[name]}</h2>
         <p className="record-meta">{name}</p>
+        {name.startsWith("billing.") && (
+          <p>
+            新規受付を停止しても、無料枠と支払い済みの上限を維持し、更新請求と契約の確認・変更・解約は続きます。通常停止では発行済みの決済画面を引き続き使えます。
+          </p>
+        )}
+        {name === "billing.stop" && (
+          <p>
+            緊急停止後は受付状態を読み直し、未完了分と決済が成立した分を照合してください。
+          </p>
+        )}
         {name === "worlds.disableActorRespawn" && (
           <p>対象の人物が今後死亡したときに適用します。</p>
         )}
@@ -754,7 +792,8 @@ export function AdminOperations({ section }: { section: string }) {
     setSeed(v);
     setRevision((n) => n + 1);
     const target =
-      name.startsWith("inspection.") && typeof v.operation === "string"
+      (name.startsWith("inspection.") || v.operation === "billing.stop") &&
+      typeof v.operation === "string"
         ? v.operation
         : editAfterRead[name];
     if (target && target in group![1]) setSelected(target as Name);

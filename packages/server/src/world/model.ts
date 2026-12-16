@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Change, WorldNode, WorldEdge } from "@gestaloka/contracts";
+import { lean } from "../runtime/lean.js";
 export {
   Change,
   WorldNode,
@@ -128,6 +129,10 @@ export function requestedChange(change: Change, at: number): Change {
   };
 }
 
+export const connectionError = (edge: WorldEdge) =>
+  new Error(`接続形式が不正です: ${edge.kind}/${edge.role ?? ""}`);
+
+// 同期の下書き検査。確定時は接続と期間を変更分ごとにまとめてLeanで検査する。
 export function validateConnection(
   edge: WorldEdge,
   source: WorldNode,
@@ -162,8 +167,7 @@ export function validateConnection(
           : source.kind === "script";
     }
   })();
-  if (!valid)
-    throw new Error(`接続形式が不正です: ${edge.kind}/${edge.role ?? ""}`);
+  if (!valid) throw connectionError(edge);
 }
 
 export function bindingScripts(edges: readonly WorldEdge[]) {
@@ -182,7 +186,7 @@ export function bindingScripts(edges: readonly WorldEdge[]) {
   ];
 }
 
-export function validateBindings(
+export function bindingPeriods(
   kind: "interpret" | "status",
   id: string,
   edges: readonly WorldEdge[],
@@ -194,23 +198,81 @@ export function validateBindings(
   const abouts = edges.filter(
     (edge) => edge.kind === kind && edge.role === "about" && edge.source === id,
   );
-  if (abouts.length && !contents.length)
-    throw new Error(
+  // 状態の接続は有無だけを使い、解釈の接続では成立期間も使う。
+  const periods = (links: WorldEdge[]) =>
+    (kind === "status" ? links.slice(0, 1) : links).map((edge) => edge.period);
+  return { kind, contents: periods(contents), abouts: periods(abouts) };
+}
+
+type BindingIssue = "content" | "about" | "gap";
+export function bindingError(kind: string, id: string, issue: BindingIssue) {
+  if (issue === "content")
+    return new Error(
       `${kind}/aboutの記述に主体からのcontent接続がありません: ${id}`,
     );
+  if (issue === "about")
+    return new Error(`interpretには主体・内容・対象の接続が必要です: ${id}`);
+  return new Error(`解釈が成立する期間にabout接続の欠落があります: ${id}`);
+}
+
+export function validateBindings(
+  kind: "interpret" | "status",
+  id: string,
+  edges: readonly WorldEdge[],
+) {
+  const { contents, abouts } = bindingPeriods(kind, id, edges);
+  if (abouts.length && !contents.length)
+    throw bindingError(kind, id, "content");
   if (kind !== "interpret") return;
-  if (contents.length && !abouts.length)
-    throw new Error(`interpretには主体・内容・対象の接続が必要です: ${id}`);
-  const intervals = abouts
-    .map((edge) => edge.period)
-    .sort((a, b) => a.from - b.from);
+  if (contents.length && !abouts.length) throw bindingError(kind, id, "about");
+  const intervals = abouts.sort((a, b) => a.from - b.from);
   for (const content of contents) {
-    let cursor = content.period.from;
+    let cursor = content.from;
     for (const interval of intervals) {
       if (interval.from > cursor) break;
       cursor = Math.max(cursor, interval.until ?? Infinity);
     }
-    if (cursor < (content.period.until ?? Infinity))
-      throw new Error(`解釈が成立する期間にabout接続の欠落があります: ${id}`);
+    if (cursor < (content.until ?? Infinity))
+      throw bindingError(kind, id, "gap");
   }
+}
+
+export type CommitStock = {
+  held: number;
+  added: number[];
+  count: number;
+  before: string;
+  after: string;
+  moving: boolean;
+};
+
+export function checkGraph(
+  versions: number[],
+  stock: CommitStock[],
+  edges: WorldEdge[],
+  nodes: Map<string, WorldNode>,
+  bindings: ReturnType<typeof bindingPeriods>[],
+) {
+  const period = (p: WorldEdge["period"]) => [p.from, p.until ?? null];
+  return lean<{
+    fresh: boolean;
+    protectedStock: boolean;
+    invalidEdge: number | null;
+    invalidBinding: [number, BindingIssue] | null;
+  }>({
+    kind: "graph",
+    versions,
+    stock,
+    links: edges.map((edge) => ({
+      kind: edge.kind,
+      role: edge.role ?? "",
+      source: nodes.get(edge.source)?.kind ?? "",
+      target: nodes.get(edge.target)?.kind ?? "",
+    })),
+    bindings: bindings.map(({ kind, contents, abouts }) => ({
+      kind,
+      contents: contents.map(period),
+      abouts: abouts.map(period),
+    })),
+  });
 }

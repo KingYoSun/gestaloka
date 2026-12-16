@@ -1,4 +1,4 @@
-import { decisionRequest } from "./decision-request.js";
+import { decisionRequest, withinDecisionLimit } from "./decision-request.js";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Authority } from "../runtime/control.js";
@@ -36,10 +36,8 @@ import { npcMemosFirst, prepareNpcTurn } from "../runtime/npc-input.js";
 import { derivedId } from "../world/model.js";
 import {
   assembleDiceResult,
-  isDiceRole,
   prepareDiceAdjudication,
   preserveDiceStates,
-  splitInstructions,
   type DiceAssembly,
 } from "./dice-adjudication.js";
 import {
@@ -52,7 +50,6 @@ import {
   diceJudgmentMaterials,
   diceStoragePlace,
   prepareDicePrompt,
-  prepareStealthPrompt,
 } from "./dice-prompt.js";
 import {
   settings,
@@ -110,7 +107,13 @@ type ModelRoute = {
   localNpc?: boolean;
   configuredModel?: FallbackModel;
 };
+export type NpcDecision = {
+  origin: "assignment" | "summon" | "promotion" | "appearance";
+  reference: string;
+  purpose: "action" | "receipt" | "memory" | "item";
+};
 type StoredInput = {
+  npcDecision?: NpcDecision;
   diceAssembly?: DiceAssembly;
   sourceMessages?: ChatMessage[];
   configurationVersion?: number;
@@ -318,12 +321,8 @@ const ResponsesResponse = z.object({
 });
 const configurationScope = new AsyncLocalStorage<SettingsSnapshot | null>();
 function primaryDiceModel(env: NodeJS.ProcessEnv, role: string) {
-  if (!isDiceRole(role)) return undefined;
-  return (
-    (role === "world-creation-dice" && env.LLM_CREATION_DICE_MODEL) ||
-    env.LLM_DICE_PRIMARY_MODEL ||
-    undefined
-  );
+  if (role !== "world-creation-dice") return undefined;
+  return env.LLM_CREATION_DICE_MODEL || env.LLM_DICE_PRIMARY_MODEL || undefined;
 }
 // 担当NPCが実行予定から順番を待った秒数。
 export const npcWait = new AsyncLocalStorage<number>();
@@ -584,10 +583,7 @@ export class LlmClient {
     const model = this.decision?.model;
     if (!model) return undefined;
     const request = decisionRequest(model, state, questions);
-    if (
-      (role === "world-judgment-materials" || role === "world-dice-fields") &&
-      Buffer.byteLength(JSON.stringify(request)) > 30 * 1024
-    )
+    if (role === "world-dice-fields" && !withinDecisionLimit(request))
       return undefined;
     const stored = {
       role,
@@ -788,6 +784,7 @@ export class LlmClient {
     // 指定しない呼び出し元は、未完了の応答を受け取って自分で保留する。
     retryCutOff = false,
     npc?: { world_id: string; actor_id: string },
+    npcDecision?: NpcDecision,
   ): Promise<SavedCompletion> {
     if (this.#configuration && configurationScope.getStore() === undefined)
       return this.run(id, () =>
@@ -801,11 +798,19 @@ export class LlmClient {
           validate,
           retryCutOff,
           npc,
+          npcDecision,
         ),
       );
     let diceAssembly: DiceAssembly | undefined;
-    if (isDiceRole(role)) {
+    // 旧版の探索・対抗・隠密は、修復分を含めて台帳からだけ再生する。
+    const replayOnly =
+      role === "world-explore-dice" ||
+      role === "world-opposition-dice" ||
+      role === "world-stealth-dice";
+    if (role === "world-creation-dice" || replayOnly) {
       const previous = (await this.ledger.input(id)) as StoredInput | undefined;
+      if (replayOnly && !previous)
+        throw new Error("旧判定の保存記録がありません");
       const hash = createHash("sha256")
         .update(canonical(messages))
         .digest("hex");
@@ -818,12 +823,10 @@ export class LlmClient {
           content: previous.sourceMessages![i]!.content,
         }));
       } else if (!previous && this.environment.LLM_DICE_MODEL) {
-        const stageId = (stage: string, data: unknown) =>
+        const fieldId = (data: unknown) =>
           derivedId(
             id +
-              ":" +
-              stage +
-              ":" +
+              ":fields:" +
               createHash("sha256").update(canonical(data)).digest("hex"),
           );
         const optional = async <T>(work: () => Promise<T>) => {
@@ -840,32 +843,13 @@ export class LlmClient {
           }
         };
         const prepared = await prepareDiceAdjudication(
-          role,
           messages,
           this.settingsFor("dice").model,
           hash,
-          async (data) => {
-            const prompt: ChatMessage[] = [
-              { role: "system", content: splitInstructions },
-              { role: "user", content: JSON.stringify(data) },
-            ];
-            const split = await optional(() =>
-              this.#complete(
-                stageId("split", prompt),
-                "world-dice-state-candidates",
-                prompt,
-                "dice",
-                "dice",
-              ),
-            );
-            return split?.finishReason === "stop" && !split.formatError
-              ? split.content
-              : undefined;
-          },
           (state, questions) =>
             optional(() =>
               this.decide(
-                stageId("fields", [state, questions]),
+                fieldId([state, questions]),
                 "world-dice-fields",
                 state,
                 questions,
@@ -911,16 +895,7 @@ export class LlmClient {
       (role === "world-server-npc" && env.LLM_NPC_MODEL) ||
       undefined;
     const dicePrimary = primaryDiceModel(env, role);
-    const diceTarget =
-      diceAssembly ||
-      (role !== "world-creation-dice" &&
-        dicePrimary &&
-        this.environment.LLM_DICE_MODEL);
-    const fallbackRoute = dicePrimary
-      ? role === "world-creation-dice"
-        ? "creation"
-        : "dice"
-      : "npc";
+    const fallbackRoute = dicePrimary ? "creation" : "npc";
     const localNpc = !npcPrimary && !!npcModel && !!env.LLM_NPC_BASE_URL;
     const fallbackModel = npcPrimary
       ? env.LLM_NPC_MODEL
@@ -969,9 +944,6 @@ export class LlmClient {
                 role: "user",
                 content: JSON.stringify({
                   validationErrors: previous.message,
-                  ...(stateRepair?.expected.length && {
-                    preserveStates: stateRepair.expected,
-                  }),
                   instruction: repair
                     ? "直前の未表示の応答を、元の入力と出力形式に沿って再解釈してください。意味の評価や改善は行わず、指定のJSONだけを返してください。"
                     : "直前の未表示の応答は形式が不正です。元の入力と出力形式に沿ってJSONを返してください。",
@@ -986,6 +958,8 @@ export class LlmClient {
           attempt > formatAttempts
             ? await this.ledger.savedInput(call)
             : undefined;
+        if (replayOnly && previous && !frozen)
+          throw new Error("旧判定の修復記録がありません");
         // A repair written by an older worker retains its exact saved request.
         let response: SavedCompletion;
         for (;;) {
@@ -1007,8 +981,8 @@ export class LlmClient {
                         ),
                     role,
                     input,
-                    diceTarget ? "dice" : upper ? "resolution" : target,
-                    diceTarget ? "dice" : upper ? "resolution" : effortTarget,
+                    diceAssembly ? "dice" : upper ? "resolution" : target,
+                    diceAssembly ? "dice" : upper ? "resolution" : effortTarget,
                     diceAssembly,
                     {
                       ...routes[routeIndex],
@@ -1016,6 +990,7 @@ export class LlmClient {
                       skipForWait: !!configured && waiting && routeIndex === 0,
                     },
                     env,
+                    npcDecision,
                   );
             break;
           } catch (error) {
@@ -1125,6 +1100,7 @@ export class LlmClient {
       skipForWait = false,
     }: ModelRoute & { canFailOver?: boolean; skipForWait?: boolean } = {},
     env = this.#baseEnvironment,
+    npcDecision?: NpcDecision,
   ): Promise<SavedCompletion> {
     z.uuid().parse(id);
     const cachedInput = await this.ledger.savedInput(id);
@@ -1162,11 +1138,8 @@ export class LlmClient {
       role === "world-server-npc" &&
       !!modelOverride &&
       modelOverride === env.LLM_NPC_PRIMARY_MODEL;
-    const primaryLabel = isDiceRole(role)
-      ? role === "world-creation-dice"
-        ? "生成判定のモデル"
-        : "ダイス判定のモデル"
-      : "NPCの判断モデル";
+    const primaryLabel =
+      role === "world-creation-dice" ? "生成判定のモデル" : "NPCの判断モデル";
     const npcModel = localNpc
       ? z.string().min(1).parse(env.LLM_NPC_MODEL)
       : undefined;
@@ -1228,17 +1201,10 @@ export class LlmClient {
       model = selected.model,
       provider = selected.provider,
       api = selected.api,
-      maxOutput =
-        role === "world-dice-state-candidates"
-          ? Math.min(4096, selected.maxOutput)
-          : selected.maxOutput;
+      maxOutput = selected.maxOutput;
     const effort =
       target === "dice"
-        ? role === "world-dice-state-candidates"
-          ? provider === "openrouter"
-            ? "minimal"
-            : "none"
-          : selected.effort
+        ? selected.effort
         : role === "initial-generation"
           ? selected.initialEffort
           : // 担当NPCの従来経路は、設定済みの推論量で送る。
@@ -1286,17 +1252,9 @@ export class LlmClient {
       api === "responses" &&
       openAiExplicitCache(model);
     const dice =
-      role === "world-creation-dice" ||
-      role === "world-explore-dice" ||
-      role === "world-opposition-dice"
-        ? prepareDicePrompt(
-            wire,
-            role !== "world-opposition-dice" && explicitDiceCache,
-            role === "world-creation-dice",
-          )
-        : role === "world-stealth-dice" && explicitDiceCache
-          ? prepareStealthPrompt(wire)
-          : undefined;
+      role === "world-creation-dice"
+        ? prepareDicePrompt(wire, explicitDiceCache)
+        : undefined;
     const prompt =
       dice ??
       (!localNpc && provider !== "deepseek"
@@ -1472,7 +1430,8 @@ export class LlmClient {
     const renderedMessages =
       rendered && ("input" in rendered ? rendered.input : rendered.messages);
     const sentRequest =
-      provider === "meta" && (role === "world-server-npc" || isDiceRole(role))
+      provider === "meta" &&
+      (role === "world-server-npc" || role === "world-creation-dice")
         ? {
             ...request,
             ...(memoFirst !== undefined &&
@@ -1508,8 +1467,9 @@ export class LlmClient {
           }),
     };
     const stored = {
+      ...(npcDecision && { npcDecision }),
       ...(diceAssembly && { diceAssembly }),
-      ...(prompt || localNpc ? { sourceMessages: messages } : {}),
+      ...(prompt || localNpc || npc ? { sourceMessages: messages } : {}),
       role,
       requestedVersion: selected.version,
       pricingDate: selected.pricingDate,
@@ -1666,7 +1626,11 @@ export class LlmClient {
                 ? "responses"
                 : "chat/completions";
           quota.sent();
-          const deadline = responseDeadline(api === "messages");
+          // 次の候補があるモデルの無応答は、60秒で打ち切って候補へ送る。
+          const deadline = responseDeadline(
+            api === "messages",
+            canFailOver ? 60_000 : undefined,
+          );
           let received: unknown;
           let interrupted = false;
           let contextRejection:

@@ -50,6 +50,12 @@ const AdminOperations = lazy(() =>
 import { Button } from "./components/ui/button.js";
 import { Notice, Problem } from "./presentation.js";
 import { $api, api } from "./api.js";
+import {
+  AnalyticsNotice,
+  AnalyticsSettings,
+  configureAnalytics,
+  trackChoice,
+} from "./analytics.js";
 import { usePlayLogAudio } from "./play-log-sound.js";
 import {
   SurfaceContext,
@@ -123,19 +129,58 @@ function Brand() {
     </>
   );
 }
-function LegalLinks() {
-  const [disclosed, setDisclosed] = useState(false);
+const publicStoryPage = (path: string) =>
+  /^\/stories(?:\/(?!write\/?$)[^/]+)?\/?$/.test(path);
+
+function LegalLinks({
+  stories = false,
+  analytics = false,
+}: {
+  stories?: boolean;
+  analytics?: boolean;
+}) {
+  const [links, setLinks] = useState<{
+    disclosed: boolean;
+    supportUrl: string | undefined;
+  }>();
   useEffect(() => {
     api.GET("/api/commerce-disclosure").then(
-      ({ data }) => setDisclosed(!!data?.disclosure),
+      ({ data }) => {
+        setLinks({
+          disclosed: !!data?.disclosure,
+          supportUrl: data?.supportUrl,
+        });
+        if (analytics) configureAnalytics(data?.analyticsId);
+      },
       () => undefined,
     );
-  }, []);
+  }, [analytics]);
   return (
     <footer className="page flex flex-wrap gap-4">
       <a href="/auth/terms">利用規約</a>
       <a href="/auth/privacy">プライバシーポリシー</a>
-      {disclosed && <a href="/auth/commerce">特定商取引法に基づく表記</a>}
+      {links?.disclosed && (
+        <a href="/auth/commerce" onClick={() => trackChoice("pricing_view")}>
+          特定商取引法に基づく表記
+        </a>
+      )}
+      {analytics && <AnalyticsSettings />}
+      {stories && (
+        <details className="basis-full">
+          <summary>作品やゲームの紹介に関する権利侵害・個人情報の申出</summary>
+          <p>
+            会員でない方も、
+            <a
+              className="text-link"
+              href={links?.supportUrl ?? "/auth/privacy#contact"}
+            >
+              お問い合わせ
+            </a>
+            から掲載先のURL、対象箇所（話数や画像など）、申出の理由をお知らせください。
+            個人情報や証拠を公開Issueに投稿しないでください。
+          </p>
+        </details>
+      )}
     </footer>
   );
 }
@@ -144,7 +189,7 @@ function Shell() {
   const guest = !getSession().id;
   usePlayLogAudio(surface === "user" && !guest);
   const account = $api.useQuery("get", "/api/account", {}, { enabled: !guest });
-  const here = useLocation().href;
+  const { href: here, pathname } = useLocation();
   return (
     <>
       <header className="site-header">
@@ -192,6 +237,7 @@ function Shell() {
           <ThemeButton />
         </nav>
       </header>
+      {surface === "user" && <AnalyticsNotice />}
       <Suspense
         fallback={
           <main className="page">
@@ -201,7 +247,10 @@ function Shell() {
       >
         <Outlet />
       </Suspense>
-      <LegalLinks />
+      <LegalLinks
+        stories={publicStoryPage(pathname)}
+        analytics={surface === "user"}
+      />
     </>
   );
 }
@@ -473,9 +522,7 @@ export function App({
   const guest =
     surface === "user" &&
     !!state.error &&
-    /^\/stories(?:\/(?!write\/?$)[^/]+)?\/?$/.test(
-      navigation.state.location.pathname,
-    );
+    publicStoryPage(navigation.state.location.pathname);
   if (!state.id && !guest)
     return (
       <>

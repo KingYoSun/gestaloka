@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import sharp from "sharp";
@@ -446,6 +446,152 @@ test("一般公開の話だけ、画面のHTMLにOGPを入れて人物アイコ�
   ).toBe(404);
 });
 
+test("作品と各話の停止を独立に扱い、解除や復元で取下げや停止中の内容を公開しない", async () => {
+  // @ts-expect-error 運営用のNodeスクリプトには型宣言がない。
+  const moderation = await import("../../infra/production/story-review.mjs");
+  const { reviewStory, restoreStoryHolds } = moderation;
+  // @ts-expect-error 運営用のNodeスクリプトには型宣言がない。
+  const { Withdrawals } = await import("../../infra/production/withdrawal.mjs");
+  const pool = isolated.databases.postgres;
+  const authority = randomUUID();
+  const engine = {
+    pool,
+    env: { ...process.env, OPERATIONS_TOKEN_SECRET: randomUUID() },
+    load: async () => authority,
+  };
+  const withdrawals = new Withdrawals(engine);
+  await withdrawals.db.end();
+  withdrawals.db = pool;
+  await withdrawals
+    .authority(engine.env.OPERATIONS_TOKEN_SECRET, true)
+    .catch((e: Error) => {
+      if (e.message !== "WITHDRAWAL_LEDGER_UNAVAILABLE") throw e;
+    });
+  await withdrawals.query("register", [
+    createHash("sha256")
+      .update("withdrawal-ledger:" + engine.env.OPERATIONS_TOKEN_SECRET)
+      .digest("hex"),
+    authority,
+  ]);
+  const control = { ...engine, withdrawals };
+  const write = async (payload: Record<string, unknown>) => {
+    const res = await app.inject({
+      method: "POST",
+      url: `/api/worlds/${world}/stories`,
+      headers: { cookie: two.cookie, "x-gestaloka-request": "1" },
+      payload: { requestId: randomUUID(), ...payload },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json().storyId as string;
+  };
+  const image = await picture("#482036");
+  const data = {
+    title: "夜の波",
+    author: "水鳥",
+    body: "秘密の岸",
+    image,
+    public: true,
+  };
+  const storyId = await write(data);
+  await write({ storyId, body: "夜明け" });
+  const review = (decision: string, episode?: number) =>
+    reviewStory(control, {
+      action: "story-review",
+      storyId,
+      episode,
+      decision,
+      reason: "掲載範囲の確認",
+    });
+  const api = `/api/stories/${storyId}`;
+  const get = (url: string, cookie?: string) =>
+    app.inject({ url, headers: cookie ? { cookie } : {} });
+  const list = async (cookie?: string) =>
+    (await get("/api/stories", cookie))
+      .json()
+      .items.find((item: { id: string }) => item.id === storyId);
+  expect((await get("/auth/privacy")).body).toContain(
+    'id="contact">問い合わせ先 <a href="mailto:operator@example.test"',
+  );
+  const cover = (await list()).image;
+  const card = api + "/episodes/1/og.jpg";
+  expect((await get(cover)).headers["cdn-cache-control"]).toBe(
+    "public, max-age=86400",
+  );
+  expect((await get(card)).headers["cache-control"]).toBe("no-store");
+  const req = randomUUID();
+  await auth.operations.execute(one.id, req, {
+    operation: "stories.read",
+    storyId,
+    episode: "1",
+  });
+  const lookup = { operation: "requests.read" as const, id: req };
+  const lookupId = randomUUID();
+  await auth.operations.execute(one.id, lookupId, lookup);
+  await review("hold", 1);
+  for (const id of [lookupId, randomUUID()])
+    await expect(
+      auth.operations.execute(one.id, id, lookup),
+    ).rejects.toMatchObject({ status: 404 });
+  await expect(
+    auth.operations.execute(one.id, req, {
+      operation: "stories.read",
+      storyId,
+      episode: "1",
+    }),
+  ).rejects.toMatchObject({ status: 404 });
+  for (const cookie of [undefined, one.cookie]) {
+    expect(await list(cookie)).toMatchObject({ image: null, latestEpisode: 2 });
+    const page = await get(api, cookie);
+    expect(page.headers["cache-control"]).toContain("no-store");
+    expect(page.json()).toMatchObject({
+      episodes: [{ number: 2 }],
+      episode: { body: "夜明け" },
+      previousEpisode: null,
+    });
+    for (const url of [api + "?episode=1&image=1", card, cover]) {
+      const denied = await get(url, cookie);
+      expect(denied.statusCode).toBe(404);
+      expect(denied.headers["cache-control"]).toContain("no-store");
+    }
+  }
+  expect((await get(`/stories/${storyId}?episode=1`)).body).not.toContain(
+    "og:",
+  );
+  await review("hold");
+  for (const cookie of [undefined, one.cookie]) {
+    expect(await list(cookie)).toBeUndefined();
+    expect((await get(api, cookie)).statusCode).toBe(404);
+  }
+  expect(await list(two.cookie)).toBeDefined();
+  expect(
+    (await get(api + "?episode=1&image=1", two.cookie)).json().episode.image,
+  ).toBeTruthy();
+  await write({ operation: "edit", storyId, episode: 1, body: "修正済み" });
+  expect(await review("inspect", 1)).toMatchObject({
+    story: { body: "修正済み", episode_suspended: true },
+    latest: { suspended: true },
+  });
+  await review("release");
+  expect((await get(api + "?episode=1")).statusCode).toBe(404);
+  await review("release", 1);
+  expect((await get(api)).json().episode.body).toBe("修正済み");
+  expect((await get(cover)).statusCode).toBe(200);
+  await restoreStoryHolds(control, authority, "2000-01-01T00:00:00.000Z");
+  expect(await list()).toBeUndefined();
+  const other = await write({ ...data, title: "別作品" });
+  expect((await get(cover)).statusCode).toBe(200);
+  expect((await get("/api/stories/" + other)).statusCode).toBe(200);
+  await write({ operation: "delete", storyId, episode: 1 });
+  await write({ operation: "edit", storyId, public: false });
+  await review("release", 1);
+  await review("release");
+  expect(await list()).toBeUndefined();
+  expect((await get(api, one.cookie)).json().episode.number).toBe(2);
+  await review("hold");
+  await write({ operation: "delete", storyId });
+  await review("release");
+  expect(await list(two.cookie)).toBeUndefined();
+});
 test("名前を識別できる観測だけに顔を添え、未知・匿名・未観測の情報を返さない", async () => {
   expect(JSON.stringify((await knowledge(one, a.actor)).json())).not.toContain(
     c.icon,

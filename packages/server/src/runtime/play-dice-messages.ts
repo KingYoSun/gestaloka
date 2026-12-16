@@ -1,15 +1,9 @@
 import { z } from "zod";
+import type { Change } from "@gestaloka/contracts";
 
-// 現物を減らす操作には、呼称と減る個数が付く。
-const ConsumingOps = z
-  .array(
-    z.object({
-      label: z.string().optional(),
-      used: z.number().optional(),
-      leaves: z.string().optional(),
-    }),
-  )
-  .optional();
+import { ConsumptionOp, consumptionByItem } from "./gm-ops.js";
+
+const ConsumingOps = z.array(ConsumptionOp).optional();
 const DiceOutcome = z.object({
   success: z.boolean().optional(),
   roll: z.number().int(),
@@ -67,29 +61,53 @@ const AppliedOutcome = z.object({
   ops: ConsumingOps,
 });
 
-// 成功した判定で減った品。誰かへの支払いと読めないよう、使い切ったことだけを示す。
-// 出目なしで成立した案も、同じ文で伝える（#1097）。使っても残った品は、その呼称を伝える（ADR-177）。
-export function consumedMessage(outcome: unknown) {
+type Unused = Map<string, { label: string; remaining?: number }>;
+function successfulOps(
+  outcome: unknown,
+  unused: Unused,
+): z.infer<typeof ConsumptionOp>[] {
   const { proposals } = (outcome ?? {}) as { proposals?: unknown };
-  return [
-    ...playedDice(outcome)
-      .filter(
-        ({ roll, setting, success }) =>
-          success ?? roll <= setting.successThrough,
-      )
-      .flatMap(({ setting }) => setting.ops ?? []),
-    ...(Array.isArray(proposals) ? proposals : [outcome]).flatMap(
-      (p) => AppliedOutcome.safeParse(p).data?.ops ?? [],
-    ),
-  ]
-    .flatMap(({ label, used, leaves }) =>
-      label === undefined
-        ? []
-        : [
-            `「${label}${used ? `×${used}` : ""}」を使い${leaves ? `、「${leaves}」が残りました。` : "切りました。"}`,
-          ],
-    )
-    .join("");
+  if (Array.isArray(proposals))
+    return proposals.flatMap((p) => successfulOps(p, unused));
+  return (
+    AppliedOutcome.safeParse(outcome).data?.ops ??
+    playedDice(outcome).flatMap(({ roll, setting, success }) => {
+      if (success ?? roll <= setting.successThrough) return setting.ops ?? [];
+      // 失敗した案の操作は未適用。予定した消費数と消費後の数から当時の個数を戻す。
+      for (const { op, id, label, used, count } of setting.ops ?? []) {
+        if (!id || label === undefined || (op !== "end" && op !== "revise"))
+          continue;
+        unused.set(id, {
+          label,
+          ...(used !== undefined && { remaining: used + (count ?? 0) }),
+        });
+      }
+      return [];
+    })
+  );
+}
+
+// 再送でも同じ残数を伝えるため、確定時の差分を読む。
+export function consumedMessage(outcome: unknown, changes: Change) {
+  const unused: Unused = new Map();
+  const messages = consumptionByItem(successfulOps(outcome, unused)).map(
+    ({ id, label, count: used, leaves }) => {
+      const part = unused.delete(id) ? "成功した案で" : "";
+      if (used === undefined)
+        return `${part}「${label}」を使い${leaves ? `、「${leaves}」が残りました。` : "切りました。"}`;
+      const rest = changes.revisions.find(
+        (n) => n.id === id && n.text !== leaves,
+      );
+      const remaining = rest?.kind === "existence" ? (rest.count ?? 0) : 0;
+      return `${part}「${label}」を${used}個使いました。残りは${remaining}個です。${leaves ? `「${leaves}」が残りました。` : ""}`;
+    },
+  );
+  for (const { label, remaining } of unused.values()) {
+    messages.push(
+      `「${label}」は消費していません。${remaining === undefined ? "" : `残りは${remaining}個です。`}`,
+    );
+  }
+  return messages.join("");
 }
 
 const OTHERS_MATERIAL =

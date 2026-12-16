@@ -53,6 +53,7 @@ export type Construction = {
   current: Work | null;
   participant_id: string | null;
   public_title: string;
+  waitlist_url: string | null;
   public_description: string;
   published: boolean;
   accepting: boolean;
@@ -126,6 +127,7 @@ export class WorldConstruction {
       ADD COLUMN IF NOT EXISTS player_settings text NOT NULL DEFAULT '',
       ADD COLUMN IF NOT EXISTS published boolean NOT NULL DEFAULT false,
       ADD COLUMN IF NOT EXISTS accepting boolean NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS waitlist_url text,
       ADD COLUMN IF NOT EXISTS free_player_limit integer NOT NULL DEFAULT 1 CHECK (free_player_limit >= 0),
       ADD COLUMN IF NOT EXISTS player_list boolean NOT NULL DEFAULT false,
       ADD COLUMN IF NOT EXISTS instant_npc_multiplier integer NOT NULL DEFAULT 2,

@@ -174,6 +174,8 @@ export async function editBundle(
     );
     await tx.run(
       `MATCH (n:WorldNode {worldId:$worldId,inventoryBundleId:$bundleId})
+       USING INDEX n:WorldNode(worldId,inventoryBundleId,id)
+       WHERE n.id>''
        SET n.inventoryLooseHolder=$storageId REMOVE n.inventoryBundleId`,
       { ...args, ...members },
     );

@@ -45,6 +45,10 @@ export class PlayerReferences {
       "PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS refs(short TEXT PRIMARY KEY, full TEXT NOT NULL UNIQUE); CREATE TABLE IF NOT EXISTS progress(name TEXT PRIMARY KEY, cursor INTEGER NOT NULL)",
     );
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS law_revision (
+        scope TEXT NOT NULL, law TEXT NOT NULL, revision TEXT NOT NULL,
+        PRIMARY KEY (scope,law)
+      ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS speech (
         device TEXT NOT NULL,
         scene TEXT NOT NULL,
@@ -66,6 +70,18 @@ export class PlayerReferences {
         PRIMARY KEY (scope, actor, scene, id)
       ) WITHOUT ROWID;
     `);
+  }
+  rememberLaws(scope: string, laws: { lawId: string; revision: string }[]) {
+    const save = this.db.prepare(
+      "INSERT OR REPLACE INTO law_revision(scope,law,revision) VALUES(?,?,?)",
+    );
+    for (const law of laws) save.run(scope, law.lawId, law.revision);
+  }
+  lawRevision(scope: string, lawId: string) {
+    const row = this.db
+      .prepare("SELECT revision FROM law_revision WHERE scope=? AND law=?")
+      .get(scope, lawId);
+    return row && String(row.revision);
   }
   recordSpeech(
     device: string,
@@ -194,6 +210,16 @@ export class PlayerReferences {
       });
     return String(row.full);
   }
+  // 本文に書かれた短縮IDのうち、この対応表にあるものを完全なIDと組にして返す。
+  mentioned(value: unknown): Record<string, string> {
+    const found: Record<string, string> = {};
+    const find = this.db.prepare("SELECT full FROM refs WHERE short=?");
+    for (const [short] of JSON.stringify(value).matchAll(/@[a-f0-9]{8}\b/g)) {
+      const row = find.get(short);
+      if (row) found[short] = String(row.full);
+    }
+    return found;
+  }
   convert(value: unknown, input = false): unknown {
     const cache = new Map<string, string>();
     const convertId = (id: string) => {
@@ -209,10 +235,14 @@ export class PlayerReferences {
       if (Array.isArray(v)) return v.map((x) => walk(x, key, parent));
       if (v && typeof v === "object")
         return Object.fromEntries(
-          Object.entries(v).map(([k, x]) => [k, walk(x, k, key)]),
+          Object.entries(v).map(([k, x]) => [
+            input && key === "restore" ? convertId(k) : k,
+            walk(x, k, key),
+          ]),
         );
       if (typeof v !== "string") return v;
       if (input && key === "deferredUntil") return utcTime(v);
+      if (key === "eq") return v.replace(/^[^.]+/, convertId);
       if (key === "key" && /^(node|edge|relations):/.test(v)) {
         const parts = v.split(":");
         parts[1] = convertId(parts[1]!);
@@ -220,6 +250,7 @@ export class PlayerReferences {
       }
       if (
         /(?:Id|Ids)$/.test(key) ||
+        (input && key === "satisfies") ||
         (!input && parent === "receiving" && key === "recipients") ||
         [
           "next",

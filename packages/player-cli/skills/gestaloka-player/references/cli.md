@@ -192,6 +192,16 @@ gestaloka bundle --file <操作のJSON>
 gestaloka notices
 ```
 
+## appointment
+
+約束の日時と用件を、本人の予定として登録する。開始の30分前に、日時（日本時間）と用件が本人の notices に一度だけ届く。開始まで30分を切ってから登録した予定は、すぐに届く。知らせる時刻は応答と list の notifyAt で確かめられる。list は、これからの予定を時刻の近い順に返す。change で日時を変えると、新しい日時の30分前に知らせる。cancel で取り消した予定は知らせない。開始時刻を過ぎた予定は list から消える。過去の日時と、ZもUTCとの差もない日時は登録できない。用件は200字まで、これからの予定は1人20件まで。予定は本人だけが読め、約束の相手への連絡や、相手の承諾の確認は行わない。手番と通常枠は使わず、セッションの外でも使える。
+
+```text
+gestaloka appointment add --at <ZかUTCとの差を付けたISO日時> --text <用件> | list | change --id <予定ID> [--at <日時>] [--text <用件>] | cancel --id <予定ID>
+```
+
+実行例 `gestaloka appointment add --at 2026-01-31T21:00+09:00 --text '川岸でミナと落ち合う'`
+
 ## viewers
 
 本人の物・保管先・技能・状態を、ほかの参加者の誰が読めるかを決める。allはその場の全員、selfは本人だけ、人物IDは指定した相手だけ。設定しない物は、手にしている物と状態が全員、技能と保管先の中身が本人だけ。保管先を読めるようにすると中身の呼称と個数が、技能は本文が、相手のsearch --kind subjectのbelongingsに出る。読めなくした物はsurroundingsのheldに、状態はsubjectのstatesに出なくなる。設定した範囲はselfのbelongingsとstatesのviewersに出る。GMの判定は範囲に関係なく読む。本人の技能の一覧の並びもここで決める。--orderは技能を出したい順に並べ、書かなかった技能は後ろに続く。--groupは--targetの技能に好きな種類を付け、空の文字列で外す。種類を付けた技能は、その種類が最初に現れた位置にまとまって並ぶ。並びと種類は画面とselfのbelongings.skillsに同じ順で出て、種類はgroupに出る。新しく習得した技能は後ろに加わる。どれも世界内の行動ではなく、手番も通常枠も使わない。
@@ -204,39 +214,43 @@ gestaloka viewers --target <ID> [--to <all|self|人物ID,...>] [--group <種類>
 
 ## start
 
-本人の通常手番を単独で開始。
+本人の通常手番を単独で開始。--reservation を指定すると、手番を開始せずに掲示板の依頼を1件受注する。受注から24時間は本人だけが納品できる。
 
 ```text
-gestaloka start
+gestaloka start [--reservation <依頼ID>]
 ```
 
 ## search
 
-本人に読める既知の情報を検索する。selfだけは手番外やセッションの外でも読め、手番の回数を使わない。selfは本人の操作が判定中でも読め、judgingが付いた応答は確定済みの情報だけを示す。手番外のselfではrecentSpeechは返らない。subjectには対象IDを指定し、historyには必要に応じて相手を指定。historyは新しい順に12件をitemsに返し、続きがあればnextを--beforeに渡すと、それより古い観測を読める。手持ちの品をsubjectで調べると、material.descriptionに説明が出る。品の文面を読めるのは、その品を今持っている本人と、品が置かれた場所（保管先と乗り物を除く）にいる人。読めない品をsubjectで調べると、名前と存在に加えて、読めない理由がmaterial.descriptionUnavailableに出る。他の人に文面を読ませるには、品をmoveで渡すかその場に置く（受け取った人や、その場にいる人がsubjectで読める）か、memo --text <本文> --participants <人物ID,…> で共有する（参加者はsearch --kind memosで読める）。登録した保管先と今いる場所（乗車中は乗り物の現在地）をsubjectで調べると、material.descriptionのstatesに、その場所に付いている状態が出る。道の記述と終わった状態は出ない。descriptionのstatesの各文には、付いた時刻が添えられる。元の品から引き継いだ説明はinheritedに入る。description.nextがあれば、同じsubjectと対象IDに--afterで渡すと、手番を使わず続きだけ読める。selfのbelongingsに本人の持ち物・保管先の中身・技能が出る。attachで本人に身に付けている品にはitemsでattached: trueが付く。乗車中はrideに乗り物と現在地が出る。自分の同行NPCをsubjectで調べると、離れていても、そのNPCのstatesとbelongings（持ち物・保管先の中身・技能・使用枠）がselfと同じ形で出る。NPCが閲覧範囲を絞った記録も出る。surroundingsのsubjects[].heldには同じ場所の相手が手にしている物が出る。routesには現在地からの経路が出る。environmentには、今いる地域の名前（series）と、地勢と今の天候・明るさ（text）が出る。天候と明るさは時間とともに切り替わり、行動の判定でGMが資料にする。環境が決められていない地域では出ない。乗車中は乗り物の現在地から調べる。vehiclesとpassengersに続きがあれば、それぞれのnextを--vehicle-afterまたは--passenger-afterに渡す。
+本人に読める既知の情報を検索する。selfだけは手番外やセッションの外でも読め、手番の回数を使わない。selfは本人の操作が判定中でも読め、judgingが付いた応答は確定済みの情報だけを示す。手番外のselfではrecentSpeechは返らない。subjectには対象IDを指定し、historyには必要に応じて相手を指定。historyは新しい順に12件をitemsに返し、続きがあればnextを--beforeに渡すと、それより古い観測を読める。memosは本人が持つメモをすべて返す。memosに--target（人物）か--text（探す内容）を付けると、その相手と交わしたメモ、探す内容に近いメモ12件、新しいメモだけを返す。手持ちの品をsubjectで調べると、material.descriptionに説明が出る。品の文面を読めるのは、その品を今持っている本人と、品が置かれた場所（保管先と乗り物を除く）にいる人。読めない品をsubjectで調べると、名前と存在に加えて、読めない理由がmaterial.descriptionUnavailableに出る。他の人に文面を読ませるには、品をmoveで渡すかその場に置く（受け取った人や、その場にいる人がsubjectで読める）か、memo --text <本文> --participants <人物ID,…> で共有する（参加者はsearch --kind memosで読める）。登録した保管先と今いる場所（乗車中は乗り物の現在地）をsubjectで調べると、material.descriptionのstatesに、その場所に付いている状態が出る。道の記述と終わった状態は出ない。descriptionのstatesの各文には、付いた時刻が添えられる。元の品から引き継いだ説明はinheritedに入る。description.nextがあれば、同じsubjectと対象IDに--afterで渡すと、手番を使わず続きだけ読める。selfのbelongingsに本人の持ち物・保管先の中身・技能が出る。attachで本人に身に付けている品にはitemsでattached: trueが付く。乗車中はrideに乗り物と現在地が出る。自分の同行NPCをsubjectで調べると、離れていても、そのNPCのstatesとbelongings（持ち物・保管先の中身・技能・使用枠）がselfと同じ形で出る。NPCが閲覧範囲を絞った記録も出る。surroundingsのsubjects[].heldには同じ場所の相手が手にしている物が出る。routesには現在地からの経路が出る。environmentには、今いる地域の名前（series）と、地勢と今の天候・明るさ（text）が出る。天候と明るさは時間とともに切り替わり、行動の判定でGMが資料にする。環境が決められていない地域では出ない。乗車中は乗り物の現在地から調べる。vehiclesとpassengersに続きがあれば、それぞれのnextを--vehicle-afterまたは--passenger-afterに渡す。
 
 ```text
-gestaloka search --kind <surroundings|self|history|subject|memos> [--target <ID>] [--after <説明の続き>] [--before <ID>] [--vehicle-after <ID>] [--passenger-after <ID>] [--view compact]
+gestaloka search --kind <surroundings|self|history|subject|memos> [--target <ID>] [--text <探す内容>] [--after <説明の続き>] [--before <ID>] [--vehicle-after <ID>] [--passenger-after <ID>] [--view compact]
 ```
 
 実行例 `gestaloka search --kind subject --target @12ab34cd`
 
 ## observe
 
-未知の情報を、その場で観察して確かめる。対象と調べ方を指定するとダイスで判定する。--kind surroundings、self、subject では該当する出現条件を確認し、seek では今いる場所に隠れている相手を捜索する。0 SP。結果は同席者全員に届き、全員の経験に残る。観察で分かった物を使うにはapplyのgenerateで取り出しを申請する。既知の情報はsearchで読む。別の同席者への観察依頼には本人の承認が必要。
+その場で対象を観察する。0 SP。--finding に今回見聞きできる内容を、物の中身を初めて読み取るときは --contents にその中身を提案する。必要な案がなければ再申請する。サーバーがJevで照合し、観察に成功したときだけ未確定の中身を記録する。既知の情報は search で読む。
+使い切る補助は --aid-used（使用時）か --aid-success（成功時）に状態の関係IDを指定する。別の同席者への観察依頼には本人の承認が必要。結果は同席者全員に届き、全員の経験に残る。観察で分かった物を使うには apply の generate で取り出しを申請する。
+--kind surroundings、self、subject では出現条件を確認し、seek では今いる場所に隠れている相手を捜索する。
 
 ```text
-gestaloka observe --target <対象ID> --text <調べ方と知りたいこと> [--observer <同席者ID>] | --kind <surroundings|self|subject|seek> [--target <ID>]
+gestaloka observe --target <対象ID> --text <調べ方と知りたいこと> [--finding <知覚する内容の案>] [--contents <物の中身の案>] [--aid-used <状態の関係ID>] [--aid-success <状態の関係ID>] [--observer <同席者ID>] [--law-id <法則ID>] | --kind <surroundings|self|subject|seek> [--target <ID>]
 ```
 
-実行例 `gestaloka observe --target @12ab34cd --text '窓の外を見て、新しい足跡があるか確かめる'`
+実行例 `gestaloka observe --target @12ab34cd --text '巻紙を開いて読む' --contents '渡し船は日暮れまで運航する。'`
 
 ## draw-configure
 
-既存の場所・物品を抽選器にする申請。得られる結果の範囲を説明する。GMの審査は0 SP。必要な受領がそろうと公開される。
+既存の場所・物品に説明式の抽選器を設定する。--file に非公開の候補を配列で指定する。例 [{"kind":"item","label":"小さな歯車"},{"kind":"skill","text":"歯車の摩耗を手触りで見分ける"}]。生物や召喚石には summons で呼び出す個体名を添える。Jevの審査は0 SP。必要な受領がそろうと説明が公開され、各候補を同じ確率で引ける。
 
 ```text
-gestaloka draw-configure --target <対象ID> --description <説明>
+gestaloka draw-configure --target <対象ID> --description <説明> --file <候補のJSONファイル>
 ```
+
+実行例 `gestaloka draw-configure --target @12ab34cd --description '工作の材料か技能が一つ手に入る' --file prizes.json`
 
 ## draw
 
@@ -258,10 +272,10 @@ gestaloka contact --target <人物ID> [--text <コメント> | --file <本文フ
 
 ## say
 
-自分の発言と、世界を変えない行動の描写を記録。身振りや筆談など発声を伴わない行動には --nonverbal を指定する。発声が状態によって制限されているときは、エラーに原因の短縮IDと状態の本文が出る。物を取る・作る・渡す・使う・食べると述べても世界の物と持ち物は変わらないため、物を動かす・減らすときは play --file で申請する。ほかの人物を動かしたと述べても、その人物の居場所と行動は変わらない。--file指定時はファイルの本文を使用。--npcを付けると、その場に新しい人物や生き物を登場させる申請になり、1体ごとに繰り返し指定できる。--npcには名前として表示する呼び名を30字までで書き、外見・暮らし・持ち物などの人物像は--npc-profileに書く。n番目の--npc-profileはn番目の--npcの人物像になり、名前ではなく人物のプロフィールに表示される。30字を超える--npcだけの申請は断られる。登場した個体は、GMが人物像と世界の設定から決めた持ち物を持って現れる。通貨の額は人物像に合わせてGMが決める。GMが設定するダイスで判定し、新規抽選は1 SP。成功すると個体が同席者に加わり、応答のinstantNpcsに出る。失敗すると本文だけが記録される。[NPCの出現・昇格・同行](npcs.md)
+自分の発言と、世界を変えない行動の描写を記録。身振りや筆談など発声を伴わない行動には --nonverbal を指定する。発声が状態によって制限されているときは、エラーに原因の短縮IDと状態の本文が出る。物を取る・作る・渡す・使う・食べると述べても世界の物と持ち物は変わらないため、物を動かす・減らすときは play --file で申請する。ほかの人物を動かしたと述べても、その人物の居場所と行動は変わらない。--file指定時はファイルの本文を使用。--npcを付けると、その場に新しい人物や生き物を登場させる申請になり、1体ごとに繰り返し指定できる。--npcには名前として表示する呼び名を30字までで書き、外見や暮らしは --npc-profile に書く。所持品があるときは --npc-items に品名と個数をJSON配列で指定する。例 [{"label":"銀貨","count":5}]。複数の個体には --npc の順に人物像と持ち物を指定し、手ぶらなら [] を使う。Jevが人物像と持ち物を照合する。新規抽選は1 SP。成功すると個体が同席者に加わり、応答のinstantNpcsに出る。失敗すると本文だけが記録される。[NPCの出現・昇格・同行](npcs.md)
 
 ```text
-gestaloka say (--text <本文> | --file <本文ファイル>) [--nonverbal] [--npc <呼び名> [--npc-profile <人物像>]]...
+gestaloka say (--text <本文> | --file <本文ファイル>) [--nonverbal] [--npc <呼び名> [--npc-profile <人物像> [--npc-items <持ち物のJSON配列>]]]...
 ```
 
 実行例 `gestaloka say --text '水盤に小鳥が降りてきた' --npc '白羽根の小鳥' --npc-profile '足に白い羽根のある小鳥。水盤に毎朝降りてくる'`
@@ -296,7 +310,7 @@ gestaloka applications
 
 ## withdraw
 
-本人が出した未決の申請または公開中の交換条件を取り下げる。--contribution は provide で取り置いた本人の品を取り下げ、品は通常どおり使えるようになる。--reservation は、本人が立てた予約か本人を対象にした予約（search --kind self の pendingStates の reservationId）を取り下げる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る。
+本人が出した未決の申請または公開中の交換条件を取り下げる。--contribution は provide で取り置いた本人の品を取り下げ、品は通常どおり使えるようになる。--reservation で受注した掲示板の依頼を辞退できる。本人が立てた予約か本人を対象にした予約（search --kind self の pendingStates の reservationId）を取り下げる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る。
 
 ```text
 gestaloka withdraw --application <申請IDまたは交換ID> | --contribution <取り置きID> | --reservation <予約ID>
@@ -338,13 +352,24 @@ gestaloka finish [--view compact] [--text <コメント> | --file <本文ファ�
 
 ## play
 
-JSONファイルに書いた操作を1件送ります。コマンド行で打つ名前は play で、操作の種類はファイルの command に書きます。世界を変更する申請では、ファイルの command に apply、action に型と対象、expectedSp に予定SPを書きます。direct の locate は人物や品の所在を記録します。品を置く・渡すときは move の from に現在の所持者、to に置き先や受け取る相手のIDを指定します。play --file <JSONファイル> --quote は送信せず、ファイルをもとに最大SPを計算して返します。返った額をファイルの expectedSp に書き、--quote を外して送信してください。正式改名の承認と対人対抗の新規抽選は各1 SP、独立した生成案は新規抽選を行った案ごとに1 SPです。ファイルの書式と例は [世界への申請](commands.md) を参照してください。
+play --template で申請の種類を表示します。
+人物の状態には state、手当てには treat、置換には replace、終了には end、相手が抵抗する行為には oppose を使います。--target は対象の人物です。対抗以外は省くと本人になります。--description に残る状態、--state-id に終える状態の関係IDを指定します。手当ての行為だけが成立する場合は --performed に書きます。--minutes は持続時間、--release は解除条件、--restrict は制限する操作です。対抗では --failed に失敗したときの文、--anonymous に行為者を伏せた文を指定できます。
+--text に試みを書くと、CLIが本人のIDと予定SPを補います。--quote で予定SPだけを確認し、送るときは --quote を外します。
+state と learn の成立条件は --when に文、--when-condition に照合用の式をJSONで指定します。state・learn・craft の多段の予約には --stages で各段の要件と成果を並べたJSONファイルを指定します。多段の製作は材料を各段に書き、--material を省きます。[予約の例](states.md) を参照してください。
+craft は --material の材料で --label の品を作ります。--basis に品の説明、--method に経験に残したい工程を書けます。加工後に品が残るなら craft-leaves に --leaves、ファンブル時に本人に状態が残るなら craft-fumble に --fumble を付けます。両方なら craft-fumble に --leaves も付けます。
+learn は --skill に能力、--basis に根拠を指定します。成功時に置き換える元技能ごとに --consume-skill を付けます。
+increase-count は --id の物品を --count の合計個数まで増やします。
+消える補助は --aid-used（使用時）か --aid-success（成功時）に状態の関係IDを指定します。品に変化が残るなら「品ID=状態文」を指定します。
+身に付けるときは attach に --id を付け、枠が未定なら --carry-slots に希望枠数を指定します。入れ物以外は0です。
+consume は --id の品を --count 個消費します。飲食など本人に作用させるときは --on-self を付けます。--text に使い方を書き、効果が未定の品や現在地の飲食には --restore 欲求ID=回復手番数（複数回可）、--buff 状態文 と --turns 持続手番数、--use-leaves 残品名を必要に応じて添えます。作用も残品もない品は --no-effect。
+製作でも同じ効果案と追加枠数、--summons で召喚石が呼ぶ個体名を提案できます。--leaves は製作した直後、--use-leaves は完成品を後で消費した後の残品です。材料が代価なら --purpose payment、記録媒体なら medium、消費しない生産元なら source を指定します。
+JSONファイルの command に apply、action に型と対象、expectedSp に予定SPを書きます。direct の locate は所在を記録します。品を置く・渡すときは move の from に現在の所持者、to に置き先や受け取る相手のIDを指定します。正式改名の承認と対人対抗の新規抽選は各1 SPです。複数の操作を1案にまとめると成否は一緒で、新しく判定する案ごとに1 SPです。[世界への申請](commands.md) を参照してください。
 
 ```text
-gestaloka play --file <JSONファイル> [--quote] [--stealth] [--depart-alone-on-timeout]
+gestaloka play --file <JSONファイル> [--law-id <法則ID>] [--quote] [--stealth] [--depart-alone-on-timeout] | --template [craft|craft-leaves|craft-fumble|learn|increase-count|attach|consume|state|treat|replace|end|oppose] [--law-id <法則ID>] [--when <条件の文> --when-condition <条件式JSON> | --stages <段取りのJSONファイル>] [--target <人物ID>] [--state-id <状態の関係ID>] [--description <残る状態>] [--restrict <制限する操作>] [--performed <成立する行為>] [--failed <失敗時の文>] [--anonymous <匿名の文>] [--text <試み>] [--carry-slots <追加枠数>] [--summons <呼び出す個体名>] [--on-self] [--no-effect] [--restore <欲求ID>=<手番数>] [--buff <状態> --turns <手番数>] [--use-leaves <消費後の残品>] [--purpose payment|medium|source] [--material <材料ID> [--material-count <消費数>] [--leaves <残る品名>]] [--label <品名>] [--skill <技能本文>] [--consume-skill <元技能ID>] [--basis <説明・根拠>] [--id <物品ID>] [--count <個数>] [--method <工程>] [--aid-used <ID>[=状態文]] [--aid-success <ID>[=状態文]] [--fumble <本人の状態> [--minutes <分数>] [--release <解除条件>]] [--quote | --expected-sp <SP>]
 ```
 
-実行例 `gestaloka play --file action.json --quote`
+実行例 `gestaloka play --template craft-leaves --material "@12ab34cd" --text "桶の海水を煮詰めて塩を作る" --method "海水を煮詰める" --label "塩" --basis "海水から取った粗塩" --leaves "空の桶" --quote`
 
 ## memo
 
@@ -358,20 +383,22 @@ gestaloka memo --text <本文> [--participants <人物ID,人物ID>] [--deferred-
 
 ## explore
 
-新しい場所を申請。新たに抽選すると1 SPを使い、抽選前の差し戻しでは消費しない。探索と生成には、そのプレイヤーの日次SPを使う。上限はstatusのdailySp.limitで確認でき、世界ごとに決まった時刻に毎日上限まで回復する。次の回復時刻はdailySp.resetsAtで確認できる。--fromは接続元で、本人の現在の所在地にある場所を指定する。--textには場所の様子と接続元からの行き方を書く。GMが接続元から見た妥当性でダイスを設定し、サーバーが一度だけ振る。ダイスで失敗しても通常枠を1回使う。成功すると応答のplaceIdへ移動でき、接続元と新しい場所の双方から互いの名前とIDを調べられる。どちらの場所でも、surroundingsのroutesに相手が出る。既にある場所と同じ呼び名は申請できず、EXPLORE_NAME_TAKENと先にある場所のIDが返る。このときGMは呼ばれず、通常枠も使わない。接続元からつながる既知の場所と同じ場所だとGMが判断すると、EXPLORE_SAME_PLACEとその場所のIDが返り、ダイスは振らず通常枠も使わない。新しい場所から直接行ける既知の場所があれば、その行き来も一緒に作られる。外へ抜ける場所が1つだけの行き止まりでは、その場所（出口）から3か所先までしか探索できず、4か所目からはEXPLORE_BRANCH_LIMITで断られる。途中に脇道があっても、出口から数える。GMは呼ばれず、通常枠も使わない。もっと手前から探索するか、--toに新しい場所の先でつながる、行き止まりの外の場所を指定する。--toを指定すると、そこまで通れるかもダイスで判定され、成功すると新しい場所とその場所の行き来も作られる。
+新しい場所を申請する。本人の現在の所在地にある接続元を --from に指定し、そこから通る道を --route、到着地点の様子を --description に書く。接続元の中にある区画なら --part-of、所属する地域があれば --series を付ける。接続元の既知の隣接地への近道は --link で提案できる。
+既存の場所と呼び名が同じなら EXPLORE_NAME_TAKEN、つながっている既知の場所と同じなら EXPLORE_SAME_PLACE とその場所のIDが返る。探索でつながる先は戻り道を含め各場所12か所まで。上限に達した場合は EXPLORE_ROUTE_LIMIT の案内に従って接続先を選び直す。外へ抜ける場所が一つなら、途中に脇道があっても出口から3か所先まで探索できる。その先は EXPLORE_BRANCH_LIMIT になる。行き止まりの外へ抜けるなら --to に既存の場所、--exit にそこまでの道を指定する。
+サーバーが道と場所を照合する。新しく判定すると成否にかかわらず1 SPと通常枠1回を使い、抽選前の差し戻しではどちらも使わない。日次SPの上限と回復時刻は status の dailySp.limit と dailySp.resetsAt で確認できる。成功すると双方の surroundings の routes に相手の名前とIDが出る。応答の placeId を使って移動できる。
 
 ```text
-gestaloka explore --from <場所ID> --label <場所の呼び名> (--text <説明> | --file <本文ファイル>) [--to <場所ID>] [--quote | --expected-sp <SP>]
+gestaloka explore --from <場所ID> --label <呼び名> (--text <探索の内容> | --file <本文ファイル>) --route <道の描写> --description <到着地点の描写> [--to <場所ID> --exit <その先への道>] [--part-of] [--series <地域名>] [--link <既知の場所ID>=<近道の描写>] [--law-id <法則ID>] [--quote | --expected-sp <SP>]
 ```
 
-実行例 `gestaloka explore --from @12ab34cd --label 森の奥の沢 --text 灯葉の森の小道を奥へ進むと浅い沢に出る`
+実行例 `gestaloka explore --from @12ab34cd --label 森の奥の沢 --text '水音を頼りに沢を探す' --route '小道を下り、岩の間を抜ける' --description '丸い石の間を浅い水が流れる。'`
 
 ## promote-npc
 
-本人が見聞きした出現記録から1体を選び、ユニークNPCへの昇格を申請する。結果はpromotionsで確認できる。[NPCの出現・昇格・同行](npcs.md)
+本人が見聞きした出現記録から1体を選び、ユニークNPCへの昇格を申請する。--text は審査のための説明。昇格後の人物設定には登場時の人物像が引き継がれる。補足する人物像は additions、技能は skills に入れ、各案に本文の text と根拠の原文 basis を添える。結果は promotions で確認できる。[NPCの出現・昇格・同行](npcs.md)
 
 ```text
-gestaloka promote-npc --source <出現元の要求ID> --index <番号> --text <NPCの説明>
+gestaloka promote-npc --source <出現元の要求ID> --index <番号> --text <NPCの説明> [--file <補足案のJSONファイル>]
 ```
 
 実行例 `gestaloka promote-npc --source @12ab34cd --index 0 --text '小屋の留鳥'`
@@ -408,10 +435,10 @@ gestaloka promotions [--before <ID>]
 
 ## report
 
-本文なしで運営への報告枠を照会。--textで報告を送信。
+引数なしで運営への報告枠を照会。--text で送る報告に --law で法則案を添えられる。提案は報告の送信枠を1件使い、運営の承認後に有効になる。--laws で公開中の法則と lawId を読み、続きは laws.next を --before に指定する。照会には送信枠を使わない。
 
 ```text
-gestaloka report [--text <本文>]
+gestaloka report [--text <本文> [--law <JSON>] | --laws [--before <ID>]]
 ```
 
 実行例 `gestaloka report --text '試遊の感想'`
@@ -438,7 +465,7 @@ gestaloka icon [--file <画像> | --clear]
 
 ## request-result
 
-本人の同席中の受領結果や、技能発展の成否とSP消費を照会する。手番後も使える。
+本人の同席中の受領結果、技能発展の成否とSP消費、製作テンプレートと同じ型付き変化案を使った製作の確定結果と消費SPを照会する。製作は確定後のみ。手番後も使える。
 
 ```text
 gestaloka request-result --request <要求ID>
@@ -458,6 +485,7 @@ gestaloka recover [--request <要求ID>]
 
 ## 共通オプション
 
+- --law-id <法則ID> は report --laws で読んだ法則を play、observe、explore に指定する。play --file の最上位の lawId でも指定できる。改訂を知らされたら現在の内容を読み直し、改めて申請する。
 - --instance <View ID> は人物ごとの認可・接続先・要求記録を分離する。GESTALOKA_INSTANCEでも指定できる。
 - --profile <ファイル> は本人の保存先を明示する。--instanceとは併用できない。
 - --full-ids は完全なUUIDを出力する。短縮IDはそのView内で再利用できる。

@@ -27,6 +27,9 @@ import {
   PlayerNotices,
   FriendCommand,
   FriendResult,
+  AppointmentCommand,
+  AppointmentResult,
+  Appointments,
   ViewersInput,
   ViewersResult,
   PlayerReportReceipt,
@@ -142,6 +145,7 @@ export async function worldRoutes(
         "/api/worlds/:id/notices",
         "/api/worlds/:id/viewers",
         "/api/worlds/:id/friends",
+        "/api/worlds/:id/appointments",
         "/api/worlds/:id/npc-promotions",
         "/api/worlds/:id/scene/records",
         "/api/worlds/:id/knowledge",
@@ -401,11 +405,13 @@ export async function worldRoutes(
         request.params.id,
         request.params.number,
       );
-      if (!card)
+      if (!card) {
+        reply.header("Cache-Control", "no-store");
         throw new AccessError(404, "STORY_NOT_FOUND", "作品が見つかりません");
+      }
       return reply
         .type("image/jpeg")
-        .header("Cache-Control", "public, max-age=31536000, immutable")
+        .header("Cache-Control", "no-store")
         .send(await storyCardImage(card));
     },
   );
@@ -475,9 +481,13 @@ export async function worldRoutes(
       },
     },
     async (request, reply) => {
-      const image = await images().get(request.params.key.slice(0, 64));
-      if (!image)
+      const key = request.params.key.slice(0, 64);
+      const image =
+        (await service().stories.servesImage(key)) && (await images().get(key));
+      if (!image) {
+        reply.header("Cache-Control", "no-store");
         throw new AccessError(404, "IMAGE_NOT_FOUND", "画像が見つかりません");
+      }
       return reply
         .type("image/webp")
         .header("Cache-Control", "public, max-age=31536000, immutable")
@@ -978,7 +988,11 @@ export async function worldRoutes(
     {
       schema: {
         params: ResourceId,
-        querystring: ActorQuery,
+        querystring: ActorQuery.extend({
+          laws: z.literal("1").optional(),
+          lawId: z.uuid().optional(),
+          before: z.uuid().optional(),
+        }),
         response: { 200: PlayerReportStatus, ...errors },
       },
     },
@@ -988,6 +1002,7 @@ export async function worldRoutes(
         request.params.id,
         request.query.actorId,
         deviceIds.get(request),
+        request.query.laws ? request.query : undefined,
       ),
   );
   app.get(
@@ -1084,6 +1099,40 @@ export async function worldRoutes(
     },
     async (request) =>
       service().friend(
+        await subject(request),
+        request.params.id,
+        request.body,
+        request.query.actorId,
+      ),
+  );
+  app.get(
+    "/api/worlds/:id/appointments",
+    {
+      schema: {
+        params: ResourceId,
+        querystring: ActorQuery,
+        response: { 200: Appointments, ...errors },
+      },
+    },
+    async (request) =>
+      service().appointments(
+        await subject(request),
+        request.params.id,
+        request.query.actorId,
+      ),
+  );
+  app.post(
+    "/api/worlds/:id/appointments",
+    {
+      schema: {
+        params: ResourceId,
+        querystring: ActorQuery,
+        body: AppointmentCommand,
+        response: { 200: AppointmentResult, ...errors },
+      },
+    },
+    async (request) =>
+      service().appointment(
         await subject(request),
         request.params.id,
         request.body,

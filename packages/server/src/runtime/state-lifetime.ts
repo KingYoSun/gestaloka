@@ -12,6 +12,9 @@ const latest = Number.MAX_SAFE_INTEGER;
 export const japanTime = (at: string | number) =>
   new Date(at).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" }) +
   "（日本時間）";
+// 時刻を、日本時間の差（+09:00）を付けたISO形式にする。
+export const japanIso = (at: Date) =>
+  new Date(+at + 9 * 3_600_000).toISOString().slice(0, 19) + "+09:00";
 type Reader = {
   node: (id: string) => Promise<WorldNode | undefined>;
   edge: (id: string) => Promise<WorldEdge | undefined>;

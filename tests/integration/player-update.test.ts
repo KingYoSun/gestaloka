@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { expect, test } from "vitest";
 import { registerPlayerCliVersion } from "../../apps/api/src/player-cli-version.js";
 import { registerPlayerCliRelease } from "../../apps/api/src/player-distribution-routes.js";
+import { cliVersionHeader } from "../support/player-cli.js";
 
 const exec = promisify(execFile);
 test("同じ版の異なる配布物は同時公開でも片方だけを登録し、後の版を公開しても記録を維持する", async () => {
@@ -44,6 +45,33 @@ test("同じ版の異なる配布物は同時公開でも片方だけを登録�
     );
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+test("配布中のCLIは操作でき、9系は実行前に更新を求められる", async () => {
+  const app = Fastify();
+  registerPlayerCliVersion(app);
+  let operations = 0;
+  app.post("/api/operations", async () => ++operations);
+  const send = (version: string) =>
+    app.inject({
+      method: "POST",
+      url: "/api/operations",
+      headers: {
+        authorization: "Bearer test",
+        "x-gestaloka-cli-version": version,
+      },
+    });
+  try {
+    const previous = await send("9.0.0");
+    expect(previous.statusCode).toBe(426);
+    expect(previous.json().code).toBe("PLAYER_CLI_UPDATE_REQUIRED");
+    expect(previous.json().message).toContain("gestaloka update");
+    expect(operations).toBe(0);
+    const current = await send(cliVersionHeader["x-gestaloka-cli-version"]);
+    expect(current.statusCode).toBe(200);
+    expect(operations).toBe(1);
+  } finally {
+    await app.close();
   }
 });
 test("次のメジャーの公開で旧端末を止め、同じ起動先から更新してプレイを再開する", async () => {

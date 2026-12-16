@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DrawTable } from "./draw.js";
+import { DrawCandidates, DrawTable } from "./draw.js";
 
 const Time = z.number().int().nonnegative().safe();
 const Period = z
@@ -431,6 +431,24 @@ export const WorldNode = z.discriminatedUnion("kind", [
         .describe("召喚石を使うと現れる生物の呼称"),
       unitsPerSlot: UnitsPerSlot.optional(),
       storageLimitSlots: z.number().int().positive().safe().optional(),
+      commissionLimit: z
+        .number()
+        .int()
+        .min(1)
+        .max(20)
+        .optional()
+        .describe(
+          "掲示板の場所に同時に貼る依頼の上限。省くと20件。管理者だけが変える",
+        ),
+      carrySlots: z
+        .number()
+        .int()
+        .nonnegative()
+        .safe()
+        .optional()
+        .describe(
+          "身に付けている間、持ち主の手持ち枠に足す枠数。実行側だけが記録する",
+        ),
       use: ItemUse.optional().describe(
         "消費したときの効果。実行側だけが記録する",
       ),
@@ -459,6 +477,7 @@ export const WorldNode = z.discriminatedUnion("kind", [
       ),
       instantProfile: InstantProfile.optional(),
       drawTable: DrawTable.optional(),
+      drawCandidates: DrawCandidates.optional(),
       spawn: SpawnRule.optional(),
       placeItemReferences: z
         .array(
@@ -473,8 +492,11 @@ export const WorldNode = z.discriminatedUnion("kind", [
     })
     .strict()
     .refine(
-      (node) => !node.drawTable || node.type === "draw-source",
-      "固定表は抽選器に指定してください",
+      (node) =>
+        !(node.drawTable || node.drawCandidates) ||
+        (node.type === "draw-source" &&
+          !(node.drawTable && node.drawCandidates)),
+      "抽選器に固定表か説明式の候補のどちらかを指定してください",
     )
     .refine(
       (node) => !node.basePolicy === (node.type !== "base-policy"),

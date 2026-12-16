@@ -166,12 +166,21 @@ https://api.${config.domain} {
 `;
 }
 
+export function snapshotRoot(env) {
+  const path = env.BACKUP_BTRFS_LIVE;
+  if (path === undefined) return;
+  if (!/^\/(?:[\w-]+\/)+live\/$/.test(path))
+    throw new Error("INVALID_BACKUP_BTRFS_LIVE");
+  return resolve(path, "..");
+}
+
 export async function renderDeployment(directory) {
   const root = resolve(directory),
     config = Deployment.parse(
       JSON.parse(await readFile(join(root, "profile.json"), "utf8")),
     );
   const env = parseEnv(await readFile(join(root, "deployment.env"), "utf8"));
+  snapshotRoot(env);
   if (!env.DEPLOYMENT_LOCK_FILE) {
     const file = join(root, "deploy.lock");
     await writeFile(file, "", { flag: "a", mode: 0o600 });
@@ -197,7 +206,6 @@ export async function renderDeployment(directory) {
     HTTP_PORT: env.CADDY_HTTP_PORT ?? String(config.httpPort),
     HTTPS_PORT: env.CADDY_HTTPS_PORT ?? String(config.httpsPort),
     ISOLATED_NETWORK: String(config.mode === "testing"),
-    CONFIG_ENV_FILE: join(root, "deployment.env").replaceAll("\\", "/"),
     ORY_APP_URL: `https://play.${config.domain}${port}`,
     ORY_ADMIN_APP_URL: `https://admin.${config.domain}${port}`,
     ORY_AUTH_URL: `${api}/auth`,
@@ -278,6 +286,8 @@ export async function initializeDeployment(directory, input) {
     ...secrets,
     LEGAL_OPERATOR_NAME: "",
     LEGAL_CONTACT: "",
+    SUPPORT_URL: "",
+    GA_MEASUREMENT_ID: "",
     ORY_GOOGLE_CLIENT_ID: "",
     ORY_GOOGLE_CLIENT_SECRET: "",
     ORY_X_API_KEY: "",

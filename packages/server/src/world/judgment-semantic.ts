@@ -42,6 +42,11 @@ export function scopedSemanticConfig() {
   const config = semanticConfig();
   return config && { ...config, revision: config.revision + ":scoped-v2" };
 }
+// 分かち書きで独立した付属語だけを関連語から外す。名前やIDの照合には使わない。
+export const judgmentKeyword = (word: string) =>
+  !/^(?:でも|では|にも|には|とは|から|まで|より|だけ|など|って|なら|です|ます)$/u.test(
+    word,
+  );
 const hiragana = (text: string) => /^\p{scx=Hira}+$/u.test(text);
 // 起点ごと・持ち主ごとに、名前の後ろ側だけで当たった物を資料へ入れる数（ADR-173）。
 export const judgmentTailNames = 5;
@@ -111,31 +116,35 @@ export async function embed(config: Config, inputs: string[]) {
 }
 const partition = (owner: string, revision: string) => owner + ":" + revision;
 
+export async function setupJudgmentLookup(
+  driver: Driver,
+  kind: JudgmentEdgeKind,
+) {
+  for (const fields of [
+    "r.judgmentSemanticDue",
+    "r.worldId,r.judgmentSemanticAnchor,r.judgmentSemanticThrough",
+    "r.worldId,r.judgmentSemanticAnchor,r.judgmentSemanticThrough,r.judgmentSemanticDue",
+    ...[
+      "judgmentSemanticFixed",
+      "judgmentSemanticPrefix",
+      "judgmentSemanticSuffix",
+      "judgmentSemanticShortEdge",
+      "judgmentSemanticShortNode",
+    ].map(
+      (field) =>
+        `r.worldId,r.judgmentSemanticAnchor,r.${field},r.judgmentSemanticThrough`,
+    ),
+  ])
+    await driver.executeQuery(
+      `CREATE INDEX IF NOT EXISTS FOR ()-[r:${kind}]-() ON (${fields})`,
+    );
+}
 export async function setupSemantic(driver: Driver) {
   for (const kind of ["happen", "status"])
     await driver.executeQuery(
       `CREATE INDEX IF NOT EXISTS FOR ()-[r:${kind}]-() ON (r.semanticDue)`,
     );
-  for (const kind of ["has", "status"]) {
-    for (const fields of [
-      "r.judgmentSemanticDue",
-      "r.worldId,r.judgmentSemanticAnchor,r.judgmentSemanticThrough",
-      "r.worldId,r.judgmentSemanticAnchor,r.judgmentSemanticThrough,r.judgmentSemanticDue",
-      ...[
-        "judgmentSemanticFixed",
-        "judgmentSemanticPrefix",
-        "judgmentSemanticSuffix",
-        "judgmentSemanticShortEdge",
-        "judgmentSemanticShortNode",
-      ].map(
-        (field) =>
-          `r.worldId,r.judgmentSemanticAnchor,r.${field},r.judgmentSemanticThrough`,
-      ),
-    ])
-      await driver.executeQuery(
-        `CREATE INDEX IF NOT EXISTS FOR ()-[r:${kind}]-() ON (${fields})`,
-      );
-  }
+  await setupJudgmentLookup(driver, "status");
   for (const label of ["WorldExperiencePassage", "WorldJudgmentPassage"]) {
     await driver.executeQuery(
       `CREATE INDEX IF NOT EXISTS FOR (p:${label}) ON (p.worldId,p.edge)`,
@@ -311,6 +320,44 @@ function judgmentOwner(
   return partition(`${world}:${kind}:${anchor}`, revision);
 }
 
+// 同期の所持検索と非同期の意味索引で、同じ名前と参照先を使う。
+export function judgmentReferenceFields(
+  source: {
+    kind: string;
+    id: string;
+    role?: string | undefined;
+    text?: string | undefined;
+    commandRestrictions?: readonly string[] | undefined;
+  },
+  body: { id: string; name?: string | undefined; text?: string | undefined },
+) {
+  const name = (
+    source.kind === "status"
+      ? body.name
+      : source.role === "skill"
+        ? (body.name ?? skillHeading(body.text)?.[1])
+        : body.text
+  )
+    ?.normalize("NFKC")
+    .toLowerCase()
+    .trim();
+  return {
+    judgmentSemanticName: name || null,
+    judgmentSemanticPrefix: name ? [...name].slice(0, 2).join("") : null,
+    judgmentSemanticSuffix: name ? [...name].slice(-2).join("") : null,
+    judgmentSemanticShortEdge: judgmentShortId(source.id),
+    judgmentSemanticShortNode: judgmentShortId(body.id),
+    judgmentSemanticFixed:
+      source.kind === "has"
+        ? source.role === "use"
+        : source.role === "about" ||
+          ["location", "ground", "system:sp-use-prohibited"].includes(
+            source.text ?? "",
+          ) ||
+          !!source.commandRestrictions?.length,
+  };
+}
+
 export async function indexSemanticJudgmentEdge(
   driver: Driver,
   config: Config,
@@ -345,37 +392,12 @@ export async function indexSemanticJudgmentEdge(
     edge: string = job.get("edge"),
     edgeData: string = job.get("edgeData"),
     nodeData: string = job.get("nodeData");
-  const source = JSON.parse(edgeData) as {
-    role?: string;
-    text?: string;
-    commandRestrictions?: string[];
-  };
-  const body = JSON.parse(nodeData) as {
-    id: string;
-    text?: string;
-    name?: string;
-  };
-  const name = (
-    kind === "status"
-      ? body.name
-      : source.role === "skill"
-        ? (body.name ?? skillHeading(body.text)?.[1])
-        : body.text
-  )
-    ?.normalize("NFKC")
-    .toLowerCase()
-    .trim();
-  const fixed =
-    kind === "has"
-      ? source.role === "use"
-      : source.role === "about" ||
-        ["location", "ground", "system:sp-use-prohibited"].includes(
-          source.text ?? "",
-        ) ||
-        !!source.commandRestrictions?.length;
+  const source = JSON.parse(edgeData),
+    body = JSON.parse(nodeData);
+  const fields = judgmentReferenceFields(source, body);
   const until = job.get("until");
   const rows =
-    fixed || (until !== null && Number(until) <= now)
+    fields.judgmentSemanticFixed || (until !== null && Number(until) <= now)
       ? []
       : await passageRows(
           config,
@@ -389,10 +411,7 @@ export async function indexSemanticJudgmentEdge(
      SET r.judgmentSemanticLock=true REMOVE r.judgmentSemanticLock
      WITH s,r,n WHERE r.judgmentSemanticClaim=$claim AND r.data=$edgeData AND n.data=$nodeData
      CALL (r) { MATCH (old:WorldJudgmentPassage {worldId:r.worldId,edge:r.id}) DELETE old }
-     SET r.judgmentSemanticRevision=$revision,r.judgmentSemanticName=$name,
-         r.judgmentSemanticPrefix=$prefix,r.judgmentSemanticSuffix=right($name,2),
-         r.judgmentSemanticShortEdge=$shortEdge,r.judgmentSemanticShortNode=$shortNode,
-         r.judgmentSemanticFixed=$fixed,r.judgmentSemanticAnchor=s.id,
+     SET r += $fields, r.judgmentSemanticRevision=$revision,r.judgmentSemanticAnchor=s.id,
          r.judgmentSemanticThrough=coalesce(r.validTo,${judgmentOpenEnd})
      REMOVE r.judgmentSemanticDue,r.judgmentSemanticClaim
      WITH s,r,n UNWIND $rows AS row
@@ -404,11 +423,7 @@ export async function indexSemanticJudgmentEdge(
       edgeData,
       nodeData,
       claim,
-      fixed,
-      name: name || null,
-      prefix: name ? [...name].slice(0, 2).join("") : null,
-      shortEdge: judgmentShortId(edge),
-      shortNode: judgmentShortId(body.id),
+      fields,
       rows,
       revision: config.revision,
       owner: judgmentOwner(world, kind, anchor, config.revision),
@@ -416,7 +431,7 @@ export async function indexSemanticJudgmentEdge(
   );
 }
 
-const judgmentShortId = (id: string) =>
+export const judgmentShortId = (id: string) =>
   "@" + createHash("sha256").update(id).digest("hex").slice(0, 8);
 
 export async function semanticJudgmentEdgeScores(

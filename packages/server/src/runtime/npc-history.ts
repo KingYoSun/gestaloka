@@ -290,29 +290,65 @@ const retryableRefusals = [
   // 断られたのは用件の相手の名前で、操作の内容ではない。別の名前なら同じ操作で通る。
   "NPC_PERSON_UNKNOWN",
 ];
-const sameInput = (input: Record<string, unknown>, offer?: object) =>
-  canonical([{ ...input, requestId: undefined }, offer]);
-// 新しい順の実行記録から、同じ内容で断られた操作を返す。断られたあとに本人のほかの操作が
-// 成立していれば、状況が変わり得るので返さない。手番を渡す操作は数えない（ADR-161）。
+// 物品生成の申請は、作り方の文を除いて比べる。言い回しだけを変えた出し直しは同じ内容とする。
+const sameInput = (input: Record<string, unknown>, offer?: object) => {
+  const action = input.action as
+    { type?: string; plans?: { operation?: object }[] } | undefined;
+  return canonical([
+    {
+      ...input,
+      requestId: undefined,
+      ...(action?.type === "generate" && {
+        action: {
+          ...action,
+          plans: action.plans?.map((plan) => ({
+            ...plan,
+            text: undefined,
+            operation: { ...plan.operation, basis: undefined },
+          })),
+        },
+      }),
+    },
+    offer,
+  ]);
+};
+type Refusal = { code?: string; reason?: string | undefined };
+// 新しい順の実行記録から、同じ内容で断られた操作と、その種類・理由を返す。規則の拒否は手順の結果に、
+// 判定前の差し戻しは操作の応答に残る。断られたあとに本人のほかの操作が成立していれば、状況が変わり得る
+// ので返さない。セッションの開始と手番を渡す操作は数えない（ADR-161）。
 export function repeatedRefusal<
   Step extends {
     input: Record<string, unknown>;
-    outcome: { code?: string; offer?: object; succeeded?: boolean };
+    outcome: Refusal & { offer?: object; succeeded?: boolean };
+    result?: { outcome?: unknown } | null;
   },
 >(recent: Step[], input: Record<string, unknown>, offer?: object) {
-  const at = recent.findIndex(
-    (step) =>
-      step.outcome.code &&
-      !retryableRefusals.includes(step.outcome.code) &&
-      sameInput(step.input, step.outcome.offer) === sameInput(input, offer),
-  );
-  return recent
-    .slice(0, Math.max(at, 0))
-    .every(
-      (step) =>
-        !step.outcome.succeeded ||
-        ["end-turn", "finish"].includes(String(step.input.command)),
-    )
-    ? recent[at]
+  const refusal = ({ outcome, result }: Step): Refusal | undefined => {
+    if (outcome.code) return outcome;
+    const { reason, message } = (result?.outcome ?? {}) as {
+      reason?: string;
+      message?: string;
+    };
+    return !outcome.succeeded && reason
+      ? { code: reason, reason: message }
+      : undefined;
+  };
+  const at = recent.findIndex((step) => {
+    const code = refusal(step)?.code;
+    return (
+      code &&
+      !retryableRefusals.includes(code) &&
+      sameInput(step.input, step.outcome.offer) === sameInput(input, offer)
+    );
+  });
+  return at >= 0 &&
+    recent
+      .slice(0, at)
+      .every(
+        (step) =>
+          !step.outcome.succeeded ||
+          ["start", "end-turn", "finish"].includes(String(step.input.command)),
+      )
+    ? refusal(recent[at]!)
     : undefined;
 }

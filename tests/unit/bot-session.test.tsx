@@ -21,6 +21,11 @@ import { http, HttpResponse } from "msw";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { App, createAppRouter } from "../../apps/web/src/App.js";
 import { resetSession } from "../../apps/web/src/api.js";
+import { useView } from "../../apps/web/src/analytics.js";
+vi.mock("../../apps/web/src/analytics.js", async (original) => ({
+  ...(await original<object>()),
+  useView: vi.fn(),
+}));
 const user = "00000000-0000-4000-8000-000000000001",
   world = "00000000-0000-4000-8000-000000000002",
   actor = "00000000-0000-4000-8000-000000000003",
@@ -431,6 +436,7 @@ test("観戦画面で進行中のセッションの記録を前後に移動し�
   );
   show(watchPath);
   await screen.findByRole("button", { name: "観測者のプロフィール（手番中）" });
+  expect(useView).toHaveBeenLastCalledWith("other_player_view", actor);
   screen.getByLabelText(/^手番の経過時間 01:0\d$/);
   await open("渡し守のプロフィール");
   const profile = screen.getByRole("dialog");
@@ -509,6 +515,7 @@ test("プレイ画面は最新の記録だけを読み、前の記録へ移っ�
   );
   show();
   await screen.findByText("最近の行動");
+  expect(useView).toHaveBeenLastCalledWith("own_player_view", world);
   await open("前の記録を表示");
   await screen.findByText("以前の行動");
   expect(screen.queryByText("最近の行動")).toBeNull();
@@ -749,11 +756,16 @@ test("手動で操作する人物の待機を、下部のボタンから解除�
   expect(released).toEqual([{ actorId: actor, active: false }]);
 });
 
-test("欲求の残りを、どのタブでもプレイヤーの名前の下に示す", async () => {
+test("欲求とSPの残りを、どのタブでもプレイヤーの名前の下に示す", async () => {
   view.needs = [
     { id: peer, label: "空腹", turns: 150, remaining: 54, active: false },
     { id: scene, label: "渇き", turns: 100, remaining: 61, active: true },
   ];
+  view.dailySp = {
+    remaining: 99,
+    limit: 100,
+    resetsAt: "2026-12-14T19:00:00.000Z",
+  };
   show();
   const player = await screen.findByRole("complementary", {
     name: "プレイヤー情報",
@@ -762,9 +774,12 @@ test("欲求の残りを、どのタブでもプレイヤーの名前の下に�
   expect([...name.children].map((line) => line.textContent)).toEqual([
     "空腹 残り54/150",
     "渇き 残り61/100（発生中）",
+    "SP 残り99/100",
   ]);
   delete view.needs;
-  await waitFor(() => expect(name.children).toHaveLength(0), { timeout: 5000 });
+  await waitFor(() => expect(name.textContent).toBe("観測者SP 残り99/100"), {
+    timeout: 5000,
+  });
 });
 
 test("通知の未読をプレイヤー情報に示し、通知タブを開いたときだけ既読にする", async () => {

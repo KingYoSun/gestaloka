@@ -9,6 +9,7 @@ import {
   stateNote,
 } from "@gestaloka/contracts";
 import type { paths } from "@gestaloka/contracts/http";
+import { useView } from "./analytics.js";
 import { $api, ApiFailure, errorMessage, pendingKey } from "./api.js";
 import { usePending } from "./forms.js";
 import { Button } from "./components/ui/button.js";
@@ -465,6 +466,7 @@ export function BotSession({
   );
   const mutation = $api.useMutation("post", "/api/worlds/{id}/session"),
     view = query.data;
+  useView("own_player_view", view && id);
   // 取得時に既読になるため、プレイヤーが通知を読む操作で取得する。
   const waiting = $api.useMutation("post", "/api/worlds/{id}/waiting");
   const notices = $api.useMutation("get", "/api/worlds/{id}/notices", {
@@ -674,6 +676,7 @@ export function BotSession({
           world={id}
           player={player}
           needs={view.needs}
+          dailySp={view.dailySp}
           screen={view.screen}
           bundlePlay={{
             canTake: mine && !busy && !archive,

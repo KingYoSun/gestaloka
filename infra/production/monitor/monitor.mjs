@@ -354,7 +354,66 @@ const overdue = (s) =>
     !s.receiving && s.waiting && s.deadline,
   ].some((due) => due && new Date(due) <= now);
 
+// Stripeの鍵は稼働中のAPI内でだけ使う。失敗時も標準エラーを通知に渡さない。
+async function payments() {
+  const before = Math.floor(Date.now() / 1000) - 600;
+  const since = (state.billingSince ??= before - 3600);
+  let status;
+  try {
+    const slot = sh("docker", [
+      "exec",
+      "gestaloka-local2-caddy-1",
+      "wget",
+      "-qO-",
+      "-T",
+      "2",
+      "http://127.0.0.1:3000/",
+    ]);
+    if (!["api", "api-next"].includes(slot)) throw Error();
+    status = JSON.parse(
+      sh("docker", [
+        "exec",
+        `gestaloka-local2-${slot}-1`,
+        "node",
+        "--input-type=module",
+        "-e",
+        `import pg from 'pg';
+       import {Billing} from '@gestaloka/server/billing';
+       const pool = new pg.Pool({connectionString:process.env.DATABASE_URL});
+       try {
+         console.log(JSON.stringify(await new Billing(pool,fetch).checkPayments(...process.argv.slice(1).map(Number))));
+       } finally { await pool.end(); }`,
+        String(since),
+        String(before),
+      ]),
+    );
+  } catch {
+    status = { unavailable: true };
+  }
+  if (!status.unavailable && !status.pending && !status.mismatch)
+    state.billingSince = before;
+  const previous = (state.billing ??= {});
+  for (const [key, label] of Object.entries({
+    unavailable: "Stripeの照合処理",
+    pending: "決済通知の配信",
+    mismatch: "入金と契約・SPの照合",
+  })) {
+    if (status[key] === undefined && key !== "unavailable") continue;
+    if (!!previous[key] === !!status[key]) continue;
+    previous[key] = !!status[key];
+    await notify(
+      "billing",
+      `${label}を${status[key] ? "確認できません" : "再確認できました"}。`,
+      { since, before },
+    );
+  }
+}
+
 async function play() {
+  if (
+    sql("SELECT 1 FROM billing_setting WHERE cardinality(world_ids)>0").length
+  )
+    await payments();
   const baselineFile = "join-monitoring.json";
   const baseline = JSON.parse(readFileSync(DIR + baselineFile, "utf8"));
   const monitoringStart = Date.parse(baseline.startedAt);
@@ -660,8 +719,38 @@ async function hourly() {
 }
 
 try {
-  if (mode === "critical") await critical();
-  else if (mode === "play") await play();
+  if (mode === "critical") {
+    await critical();
+    if (!dry && existsSync(DIR + "keys/heartbeat.json")) {
+      try {
+        const target = read("keys/heartbeat.json", null);
+        if (!target.url.startsWith("https://") || !target.token) throw Error();
+        const body = sh("docker", [
+          "exec",
+          "gestaloka-local2-controller-1",
+          "node",
+          "-e",
+          `const fs=require('node:fs'), failure='/state/last-backup-failure.json';
+          const read=f=>JSON.parse(fs.readFileSync(f,'utf8'));
+          console.log(JSON.stringify({lastAt:Date.parse(read('/state/settings.json').lastAt),
+            failedAt:fs.existsSync(failure)?Date.parse(read(failure)):null}))`,
+        ]);
+        const response = await fetch(target.url, {
+          method: "POST",
+          redirect: "error",
+          signal: AbortSignal.timeout(10000),
+          headers: {
+            authorization: `Bearer ${target.token}`,
+            "content-type": "application/json",
+          },
+          body,
+        });
+        if (response.status !== 204) throw Error();
+      } catch {
+        log("監視報告を送信できませんでした");
+      }
+    }
+  } else if (mode === "play") await play();
   else if (mode === "hourly") await hourly();
   else throw new Error("mode must be critical, play or hourly");
   const operations = read("openclaw.json", null);

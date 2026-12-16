@@ -7,6 +7,8 @@ import {
 } from "@modelcontextprotocol/client";
 import type { z } from "zod";
 import { Operation } from "@gestaloka/contracts";
+import { decisionSettings } from "../../packages/server/src/llm/config.js";
+import * as diceRuntime from "../../packages/server/dist/runtime/dice.js";
 import { RuntimeControl } from "@gestaloka/server";
 import { WorldAccess } from "@gestaloka/server/access";
 import type { McpPrincipal } from "@gestaloka/server/mcp";
@@ -351,6 +353,13 @@ test("世界を限定したMCPでNPC昇格を許可し、報告を読み、対�
     actor,
   );
   const source = randomUUID();
+  vi.spyOn(runtime.agent.model, "decision", "get").mockReturnValue(
+    decisionSettings({ LLM_DECISION_MODEL: "fixture/decision" }),
+  );
+  const decide = vi
+    .spyOn(runtime.agent.model, "decide")
+    .mockResolvedValue({ appearanceConflict: 0 });
+  vi.spyOn(diceRuntime, "rollDice").mockReturnValue(9);
   await access.botCommand(
     admin,
     world,
@@ -362,6 +371,7 @@ test("世界を限定したMCPでNPC昇格を許可し、報告を読み、対�
     },
     actor,
   );
+  expect(decide.mock.calls.at(-1)?.[3]).toHaveProperty("appearanceConflict");
   const promotion = await access.botCommand(
     admin,
     world,
@@ -525,6 +535,42 @@ test("STORIESの作品・各話・投稿状況は、閲覧条件とMCPの対象�
   ).toMatchObject({ stories: 0, episodes: 0, players: 0 });
 });
 
+test("一般利用者、読取専用の許可、取消後の許可では課金設定を変更できない", async () => {
+  const run = (user: string, mcp?: McpPrincipal) =>
+    auth.operations.execute(
+      user,
+      randomUUID(),
+      {
+        operation: "billing.put",
+        acceptingPlans: false,
+        billedWorldIds: [],
+        expectedVersion: 1,
+        reason: "権限の確認",
+      },
+      mcp ? { mcp } : {},
+    );
+  const read = () =>
+    auth.operations.execute(admin, randomUUID(), { operation: "billing.read" });
+  const before = await read();
+  await expect(run((await auth.person("user")).id)).rejects.toMatchObject({
+    code: "ADMIN_REQUIRED",
+  });
+  const reader = await delegation(["billing.read"]);
+  await expect(run(admin, reader.principal)).rejects.toMatchObject({
+    code: "MCP_SCOPE_DENIED",
+  });
+  const writer = await delegation(["billing.put"]);
+  await auth.operations.execute(admin, randomUUID(), {
+    operation: "mcp.grants.revoke",
+    grantId: writer.principal.grantId,
+    reason: "紛失した端末の許可を取り消す",
+  });
+  await expect(run(admin, writer.principal)).rejects.toMatchObject({
+    code: "MCP_AUTH_REVOKED",
+  });
+  expect(await read()).toEqual(before);
+  await expect(run(admin)).resolves.toMatchObject({ version: 2 });
+});
 test("要求の受付照会にも元の操作のscopeが必要となる", async () => {
   const id = randomUUID();
   await auth.operations.execute(admin, id, { operation: "settings.read" });

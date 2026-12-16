@@ -20,9 +20,15 @@ import type pg from "pg";
 import { derivedId } from "../world/model.js";
 import { z } from "zod";
 import { AccessError, WorldAccess } from "./access.js";
+import { Billing, setupBilling } from "./billing.js";
 import { Stories } from "./stories.js";
 import { hasLegalConsent, requireLegalConsent } from "./legal.js";
 import { PlayerTools } from "../runtime/player-tools.js";
+import {
+  getWorldLaws,
+  publishLaw,
+  publishedLaws,
+} from "../runtime/extension-laws.js";
 import type { WorldPlayers } from "../runtime/players.js";
 import { ModelLimits } from "../llm/limits.js";
 import { WorldBudget } from "../llm/world-budget.js";
@@ -131,6 +137,7 @@ export async function requireMember(
 /** Shared by HTTP, local recovery, and the later MCP adapter. */
 export class Operations {
   readonly mcp: McpAuthorization;
+  readonly billing: Billing;
   readonly backups = new Backups();
   readonly models: ModelSettings;
   constructor(
@@ -145,9 +152,11 @@ export class Operations {
       );
     this.models = new ModelSettings(pool, tokenSecret, transport);
     this.mcp = new McpAuthorization(pool, mcpOptions);
+    this.billing = new Billing(pool, transport);
   }
   async setup() {
     await PlayerTools.setup(this.pool);
+    await setupBilling(this.pool);
     await ModelSettings.setup(this.pool);
     await ModelLimits.setup(this.pool);
     await ExecutionBudget.setup(this.pool);
@@ -161,12 +170,7 @@ export class Operations {
       turn_calls bigint NOT NULL DEFAULT 8 CHECK(turn_calls>0),
       receipt_timeout_seconds bigint NOT NULL DEFAULT 600 CHECK(receipt_timeout_seconds>0),
       version integer NOT NULL DEFAULT 1,updated_by uuid,updated_at timestamptz NOT NULL DEFAULT now());
-      INSERT INTO session_play_policy(singleton) VALUES(true) ON CONFLICT DO NOTHING;
-      CREATE TABLE IF NOT EXISTS commerce_disclosure (
-      singleton boolean PRIMARY KEY CHECK(singleton),configuration jsonb,
-      disclosed boolean NOT NULL DEFAULT false CHECK(NOT disclosed OR configuration IS NOT NULL),
-      version integer NOT NULL DEFAULT 1,updated_by uuid,updated_at timestamptz NOT NULL DEFAULT now());
-      INSERT INTO commerce_disclosure(singleton) VALUES(true) ON CONFLICT DO NOTHING;`,
+      INSERT INTO session_play_policy(singleton) VALUES(true) ON CONFLICT DO NOTHING;`,
     );
     await defineSchema(
       this.pool,
@@ -200,16 +204,39 @@ export class Operations {
       id uuid PRIMARY KEY,title text NOT NULL,description text NOT NULL,settings text NOT NULL,
       version integer NOT NULL DEFAULT 1,updated_by uuid NOT NULL REFERENCES app_identity(id),updated_at timestamptz NOT NULL DEFAULT now());`);
   }
-  /** 使えない招待なら、登録の手続きに入る前に本人へ見せる理由を返す。 */
+  /** 使えない招待なら、登録の手続きに入る前に本人へ見せる理由と、招待の対象の世界を返す。 */
   async invitationProblem(token: string) {
     const invite = (
-      await this.pool.query<{ open: boolean; free: boolean }>(
-        "SELECT NOT revoked AND expires_at>now() AS open,uses<max_uses AS free FROM app_invite WHERE token_hash=$1",
+      await this.pool.query<{
+        open: boolean;
+        free: boolean;
+        worldId: string | null;
+      }>(
+        `SELECT NOT revoked AND expires_at>now() AS open,uses<max_uses AS free,construction_id AS "worldId" FROM app_invite WHERE token_hash=$1`,
         [hash(token)],
       )
     ).rows[0];
     if (invite?.open && invite.free) return;
-    return `この招待URLは${invite?.open ? "招待枠が埋まったため" : ""}使えません。招待を送った人に確認してください。`;
+    return {
+      text: `この招待URLは${invite?.open ? "招待枠が埋まったため" : ""}使えません。招待を送った人に確認してください。`,
+      worldId: invite?.worldId,
+    };
+  }
+  /** 招待待ちの登録を受け付けている公開中の世界。 */
+  async waitlists(worldId?: string) {
+    return (
+      await this.pool.query<{
+        id: string;
+        title: string;
+        description: string;
+        accepting: boolean;
+        url: string;
+      }>(
+        `SELECT id,coalesce(nullif(public_title,''),id::text) AS title,public_description AS description,accepting,waitlist_url AS url
+       FROM world_construction WHERE published AND waitlist_url IS NOT NULL AND ($1::uuid IS NULL OR id=$1) ORDER BY id DESC`,
+        [worldId ?? null],
+      )
+    ).rows;
   }
   async invitationWorld(token: string) {
     return (
@@ -270,7 +297,7 @@ export class Operations {
     const account = await this.authorize(userId);
     const rows = (
       await this.pool.query(
-        `SELECT c.id,c.world_id,c.free_player_limit,c.public_title AS title,c.public_description AS description,c.player_settings AS "playerSettings",c.combat_mode AS "combatMode",c.accepting,
+        `SELECT c.id,c.world_id,c.free_player_limit,c.public_title AS title,c.public_description AS description,c.player_settings AS "playerSettings",c.combat_mode AS "combatMode",c.accepting,c.published AND c.waitlist_url IS NOT NULL AS waitlist,
       c.accepting AND c.published AND c.world_id IS NOT NULL AND c.state IN ('finished','playing','play_paused') AS "canJoin"
       FROM world_construction c WHERE ($2::uuid IS NULL OR c.id<$2) AND ($3::uuid IS NULL OR c.id=$3)
       AND (c.published OR EXISTS (SELECT 1 FROM world_access a JOIN world_subject s ON s.id=a.subject_id
@@ -495,6 +522,7 @@ export class Operations {
           input.worldId,
           input.promotionId,
           actor,
+          input.profile,
         );
       } catch (error) {
         if (error instanceof ModelCallInProgress)
@@ -602,6 +630,13 @@ export class Operations {
             profile,
           );
         }
+        if (completed || input.operation === "requests.read")
+          await this.#checkStoryReplay(
+            database,
+            requestId,
+            input.operation,
+            result,
+          );
       } catch (error) {
         if (
           !(error instanceof AccessError) &&
@@ -672,6 +707,14 @@ export class Operations {
       database.release();
     }
     if (failure) throw failure;
+    // 受付停止を先に確定し、Stripeの通信中は共通の操作ロックを保持しない。
+    if (input.operation === "billing.stop") {
+      await this.billing.inspectCheckouts(
+        Number(result.version),
+        input.expireOpen,
+      );
+      return { ...result, ...(await this.billing.summary(this.pool)) };
+    }
     if (
       ["backups.configure", "backups.create", "backups.restore"].includes(
         input.operation,
@@ -744,6 +787,37 @@ export class Operations {
       [request, actor, operation, outcome, JSON.stringify(details)],
     );
   }
+  // 過去の応答を一括更新せず、要求の再送と requests.read のどちらでも元の取得時点を照合する。
+  async #checkStoryReplay(
+    db: Database,
+    id: string,
+    operation: string,
+    result: Record<string, unknown>,
+  ) {
+    while (operation === "requests.read" && result.result) {
+      id = result.id as string;
+      operation = result.operation as string;
+      result = result.result as Record<string, unknown>;
+    }
+    if (operation !== "stories.read" && operation !== "stories.list") return;
+    const items = operation === "stories.read" ? [result.story] : result.items;
+    const ids = (items as { id: string }[]).map((item) => item.id);
+    if (
+      (
+        await db.query(
+          `SELECT 1 FROM player_story WHERE id=ANY($1::uuid[]) AND last_hold_at >=
+        (SELECT created_at FROM operation_request WHERE id=$2) LIMIT 1`,
+          [ids, id],
+        )
+      ).rowCount
+    )
+      throw new AccessError(
+        404,
+        "STORY_NOT_FOUND",
+        "作品の掲載状況が変わりました。読み直してください",
+      );
+  }
+
   async #perform(
     db: pg.PoolClient,
     actor: string | null,
@@ -1046,9 +1120,15 @@ export class Operations {
       case "creationPolicy.read":
       case "creationPolicy.put": {
         await this.#access(context).botPlay.construction.get(input.worldId);
-        if (input.operation === "creationPolicy.put")
+        if (input.operation === "creationPolicy.put") {
           await db.query(
-            "INSERT INTO creation_policy(world_id,criteria,version,admin,shown,fumble_criteria,skill_criteria,explore_criteria,dice) VALUES($1,coalesce($2,''),$3,$4,coalesce($5,false),coalesce($6,''),coalesce($7,''),coalesce($8,''),$9) ON CONFLICT(world_id) DO UPDATE SET criteria=coalesce($2,creation_policy.criteria),version=EXCLUDED.version,admin=EXCLUDED.admin,shown=coalesce($5,creation_policy.shown),fumble_criteria=coalesce($6,creation_policy.fumble_criteria),skill_criteria=coalesce($7,creation_policy.skill_criteria),explore_criteria=coalesce($8,creation_policy.explore_criteria),dice=coalesce($9,creation_policy.dice)",
+            `INSERT INTO creation_policy(world_id,criteria,version,admin,shown,fumble_criteria,skill_criteria,explore_criteria,dice,laws)
+              VALUES($1,coalesce($2,''),$3,$4,coalesce($5,false),coalesce($6,''),coalesce($7,''),coalesce($8,''),$9,$10)
+              ON CONFLICT(world_id) DO UPDATE SET criteria=coalesce($2,creation_policy.criteria),
+                version=EXCLUDED.version,admin=EXCLUDED.admin,shown=coalesce($5,creation_policy.shown),
+                fumble_criteria=coalesce($6,creation_policy.fumble_criteria),skill_criteria=coalesce($7,creation_policy.skill_criteria),
+                explore_criteria=coalesce($8,creation_policy.explore_criteria),dice=coalesce($9,creation_policy.dice),
+                laws=coalesce($10,creation_policy.laws)`,
             [
               input.worldId,
               input.criteria ?? null,
@@ -1059,8 +1139,10 @@ export class Operations {
               input.skillCriteria ?? null,
               input.exploreCriteria ?? null,
               input.dice ?? null,
+              input.laws ?? null,
             ],
           );
+        }
         return {
           ...((
             await db.query(
@@ -1080,6 +1162,23 @@ export class Operations {
           defaultFumbleCriteria,
           defaultSkillCriteria,
           defaultExploreCriteria,
+          laws: await getWorldLaws(db, input.worldId),
+          ...(input.operation === "creationPolicy.read"
+            ? {
+                extensions: await publishedLaws(
+                  db,
+                  input.worldId,
+                  input.before,
+                ),
+              }
+            : input.extension && {
+                extension: await publishLaw(
+                  db,
+                  input.worldId,
+                  requestId,
+                  input.extension,
+                ),
+              }),
         };
       }
       case "npcs.promotions":
@@ -1455,6 +1554,82 @@ export class Operations {
           updatedAt: row.updated_at.toISOString(),
         };
       }
+      case "billing.read":
+      case "billing.stop":
+      case "billing.put": {
+        let row = (
+          await db.query(
+            "SELECT * FROM billing_setting WHERE singleton FOR UPDATE",
+          )
+        ).rows[0];
+        if (
+          input.operation !== "billing.read" &&
+          row.version !== input.expectedVersion
+        )
+          throw new AccessError(
+            409,
+            "SETTINGS_CHANGED",
+            "現在の課金の設定版を読み直してください",
+          );
+        if (input.operation === "billing.stop") {
+          row = (
+            await db.query(
+              "UPDATE billing_setting SET accepting=false,version=version+1,updated_by=$1,updated_at=now() WHERE singleton RETURNING *",
+              [actor],
+            )
+          ).rows[0];
+        }
+        if (input.operation === "billing.put") {
+          const worlds = [...new Set(input.billedWorldIds)];
+          const { protectedWorldIds } = await this.billing.summary(db);
+          if (protectedWorldIds.some((id: string) => !worlds.includes(id)))
+            throw new AccessError(
+              409,
+              "BILLING_WORLD_IN_USE",
+              "契約・申込みがある世界は外せません。受付だけを停止してください。",
+            );
+          const { rows } = await db.query(
+            "SELECT id FROM world_construction WHERE id=ANY($1::uuid[])",
+            [worlds],
+          );
+          const { configuration, disclosed } = await this.billing.setting(db);
+          if (
+            rows.length !== worlds.length ||
+            (worlds.length && !configuration)
+          )
+            throw new AccessError(
+              409,
+              "BILLING_NOT_READY",
+              "対象の世界と、特商法表記の無料枠・プランの設定を確認してください",
+            );
+          const missing = this.billing.missing({
+            configuration,
+            disclosed,
+            world_ids: worlds,
+          });
+          if (input.acceptingPlans && missing.length)
+            throw new AccessError(
+              409,
+              "BILLING_NOT_READY",
+              `申込みを受け付けるには、次の設定が必要です: ${missing.join("、")}`,
+            );
+          row = (
+            await db.query(
+              "UPDATE billing_setting SET accepting=$1,world_ids=$2,version=version+1,updated_by=$3,updated_at=now() WHERE singleton RETURNING *",
+              [input.acceptingPlans, worlds, actor],
+            )
+          ).rows[0];
+        }
+        return {
+          acceptingPlans: row.accepting,
+          billedWorldIds: row.world_ids,
+          missing: (await this.billing.setting(db)).missing,
+          ...(await this.billing.summary(db)),
+          version: row.version,
+          updatedBy: row.updated_by,
+          updatedAt: row.updated_at.toISOString(),
+        };
+      }
       case "playPolicy.read":
       case "playPolicy.put":
       case "reportPolicy.read":
@@ -1696,8 +1871,8 @@ export class Operations {
       case "worlds.configure": {
         const row = (
           await db.query(
-            `UPDATE world_construction SET public_title=$2,public_description=$3,published=$4,accepting=$5,player_settings=coalesce($6,player_settings),player_list=coalesce($7,player_list),instant_npc_multiplier=coalesce($8,instant_npc_multiplier),starting_items=coalesce($13::jsonb,starting_items),daily_sp_limit=coalesce($14,daily_sp_limit),death_judgment=coalesce($9,death_judgment),death_criteria=coalesce($10,death_criteria),death_place_id=CASE WHEN $11 THEN $12 ELSE death_place_id END,respawn_enabled=coalesce($15,respawn_enabled),non_combat_areas=coalesce($16::jsonb,non_combat_areas),non_combat_place_series=coalesce($17::text[],non_combat_place_series),free_player_limit=coalesce($18,free_player_limit),combat_mode=coalesce($19,combat_mode),needs=coalesce($20::jsonb,needs),daily_sp_reset=coalesce($21::time,daily_sp_reset) WHERE id=$1
-          RETURNING id,public_title AS title,public_description AS description,player_settings AS "playerSettings",published,accepting,player_list AS "playerList",instant_npc_multiplier AS "instantNpcMultiplier",starting_items AS "startingItems",daily_sp_limit AS "dailySpLimit",to_char(daily_sp_reset,'HH24:MI') AS "dailySpResetTime",death_judgment AS "deathJudgment",death_criteria AS "deathCriteria",death_place_id AS "deathPlaceId",respawn_enabled AS "respawnEnabled",non_combat_areas AS "nonCombatAreas",non_combat_place_series AS "nonCombatPlaceSeries",combat_mode AS "combatMode",free_player_limit AS "freePlayerLimit",needs`,
+            `UPDATE world_construction SET public_title=$2,public_description=$3,published=$4,accepting=$5,player_settings=coalesce($6,player_settings),player_list=coalesce($7,player_list),instant_npc_multiplier=coalesce($8,instant_npc_multiplier),starting_items=coalesce($13::jsonb,starting_items),daily_sp_limit=coalesce($14,daily_sp_limit),death_judgment=coalesce($9,death_judgment),death_criteria=coalesce($10,death_criteria),death_place_id=CASE WHEN $11 THEN $12 ELSE death_place_id END,respawn_enabled=coalesce($15,respawn_enabled),non_combat_areas=coalesce($16::jsonb,non_combat_areas),non_combat_place_series=coalesce($17::text[],non_combat_place_series),free_player_limit=coalesce($18,free_player_limit),combat_mode=coalesce($19,combat_mode),needs=coalesce($20::jsonb,needs),daily_sp_reset=coalesce($21::time,daily_sp_reset),waitlist_url=CASE WHEN $22 THEN $23 ELSE waitlist_url END WHERE id=$1
+          RETURNING id,public_title AS title,public_description AS description,player_settings AS "playerSettings",published,accepting,waitlist_url AS "waitlistUrl",player_list AS "playerList",instant_npc_multiplier AS "instantNpcMultiplier",starting_items AS "startingItems",daily_sp_limit AS "dailySpLimit",to_char(daily_sp_reset,'HH24:MI') AS "dailySpResetTime",death_judgment AS "deathJudgment",death_criteria AS "deathCriteria",death_place_id AS "deathPlaceId",respawn_enabled AS "respawnEnabled",non_combat_areas AS "nonCombatAreas",non_combat_place_series AS "nonCombatPlaceSeries",combat_mode AS "combatMode",free_player_limit AS "freePlayerLimit",needs`,
             [
               input.worldId,
               input.title,
@@ -1722,6 +1897,8 @@ export class Operations {
               input.combatMode ?? null,
               input.needs ? JSON.stringify(input.needs) : null,
               input.dailySpResetTime ?? null,
+              input.waitlistUrl !== undefined,
+              input.waitlistUrl ?? null,
             ],
           )
         ).rows[0];

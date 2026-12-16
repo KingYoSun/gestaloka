@@ -5,11 +5,53 @@ import {
   GmItemUse,
   GmOp,
   consumed,
+  consumptionByItem,
+  consumeOp,
   scopeOps,
   stateOps,
+  usableRecords,
+  usedStates,
 } from "../../packages/server/src/runtime/gm-ops.js";
 
+import { consumedMessage } from "../../packages/server/src/runtime/play-dice-messages.js";
+
 const ids = () => Array.from({ length: 6 }, () => randomUUID());
+
+test("同じ材料を使った案は個数を合計し、最後に指定した残品を残す", () => {
+  const item = { id: randomUUID(), label: "水入りの瓶", count: 3 };
+  expect(
+    consumptionByItem([
+      consumeOp(item, 1, "空き瓶"),
+      consumeOp(item, 1, "中身が空の瓶"),
+      consumeOp(item, 1),
+    ]),
+  ).toEqual([{ ...item, leaves: "中身が空の瓶" }]);
+});
+
+test("失敗した案の消費予定は重ねて引かず、成功分の残数を優先する", () => {
+  const item = { id: randomUUID(), label: "布", count: 3 };
+  const setting = { sides: 6, successThrough: 10, ops: [consumeOp(item, 3)] };
+  const failed = { roll: 15, setting };
+  const changes = { nodes: [], edges: [], endEdges: [], revisions: [] };
+  expect(consumedMessage({ proposals: [failed, failed] }, changes)).toBe(
+    "「布」は消費していません。残りは3個です。",
+  );
+  const success = {
+    roll: 9,
+    setting: { ...setting, ops: [consumeOp(item, 1)] },
+  };
+  expect(
+    consumedMessage(
+      { proposals: [failed, success] },
+      {
+        ...changes,
+        revisions: [
+          { kind: "existence", id: item.id, text: item.label, count: 2 },
+        ],
+      },
+    ),
+  ).toBe("成功した案で「布」を1個使いました。残りは2個です。");
+});
 
 test("初回消費の判定では使い切りの明示が必要で、保存時はnullを残さない", () => {
   const use = { satisfies: [randomUUID()] };
@@ -81,6 +123,24 @@ test("その判定で触れてよい対象でない操作は捨てる", () => {
   expect(scopeOps(aids, { aids: [state], states: [other] })).toEqual([aids[0]]);
   expect(scopeOps(ops, {})).toEqual([]);
   expect(scopeOps(undefined, { states: [state] })).toEqual([]);
+});
+
+test("申請者の状態案への改訂は、本文・期限・解除の条件を通し、範囲の外の記述には通さない", () => {
+  const draft = randomUUID();
+  const revise = {
+    op: "revise" as const,
+    minutes: 60,
+    release: "外すと終わる。",
+  };
+  expect(
+    scopeOps(
+      [
+        GmOp.parse({ ...revise, id: draft }),
+        GmOp.parse({ ...revise, id: randomUUID() }),
+      ],
+      { texts: [draft] },
+    ),
+  ).toEqual([{ ...revise, id: draft }]);
 });
 
 test("個数の改訂は、資料に示した個数との差を消費として残す", () => {
@@ -199,7 +259,7 @@ test("探索の操作は新しい場所にだけ付き、道は既知の隣の�
   ];
   const scope = {
     texts: [route],
-    explore: { place, from, neighbors: [yard] },
+    explore: { place, from, neighbors: [yard], remaining: 1 },
   };
   const link = (to: string, text: string): GmOp => ({
     op: "describe",
@@ -267,4 +327,49 @@ test("手持ちの品への呼称つきの改訂は、使って残る品の呼�
     { id: flask, label: "水の入った革袋", leaves: "空の革袋" },
     { id: bottles, label: "水の入った瓶", count: 1, leaves: "空の瓶" },
   ]);
+});
+
+test("使って変わる記録は、当事者とその持ち物に属する資料から決める", () => {
+  const [actor, target, bystander, charm, cloak, ward] = ids() as string[];
+  const [light, dust] = ids() as string[];
+  const materials = [
+    {
+      node: { id: actor },
+      states: [{ relationId: ward }, {}],
+      belongings: { items: [{ id: cloak, label: "外套" }] },
+    },
+    {
+      node: { id: target },
+      states: [],
+      belongings: { items: [{ id: charm }] },
+    },
+    // 資料に入った品に今付いている状態。
+    { node: { id: charm }, states: [{ relationId: light }] },
+    {
+      node: { id: bystander },
+      states: [{ relationId: dust }],
+      belongings: { items: [{ id: randomUUID() }] },
+    },
+    { experiencedBy: actor },
+  ];
+  expect(usableRecords(materials, [actor!, target!]).sort()).toEqual(
+    [cloak, charm, ward, light].sort(),
+  );
+  expect(usableRecords(materials, [])).toEqual([]);
+});
+
+test("使った品には使った後の状態を1件だけ足し、当事者の外の品への操作は捨てる", () => {
+  const [charm, cloak, other, person] = ids() as string[];
+  const ops: GmOp[] = [
+    { op: "describe", target: charm!, text: "光は消えている", when: "used" },
+    { op: "describe", target: charm!, text: "二つ目", when: "used" },
+    { op: "describe", target: cloak!, text: "裂けている", about: [other!] },
+    { op: "describe", target: other!, text: "外の品", when: "used" },
+    { op: "describe", target: person!, text: "座っている" },
+  ];
+  const scoped = scopeOps(ops, { aids: [charm!, cloak!], subjects: [person!] });
+  // 条件のない記述は、状態を付けてよい対象にだけ残す。
+  expect(scoped).toEqual([ops[0], ops[4]]);
+  // 行為が外れても残すのは、使うと変わるものだけ。
+  expect(usedStates(scoped)).toEqual([ops[0]]);
 });

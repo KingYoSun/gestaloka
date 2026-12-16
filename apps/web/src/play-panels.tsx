@@ -49,6 +49,7 @@ const Item = z.object({
   totalSlots: z.number().optional(),
   states: z.array(z.string()).optional(),
   attached: z.literal(true).optional(),
+  carrySlots: z.number().optional(),
 });
 const Capacity = z.object({ usedSlots: z.number(), limitSlots: z.number() });
 const Storage = z.object({
@@ -71,7 +72,10 @@ const Storage = z.object({
 });
 export const Belongings = z.object({
   items: z.array(Item),
-  capacity: Capacity.optional(),
+  capacity: Capacity.extend({
+    attachedCount: z.number().optional(),
+    attachLimit: z.number().optional(),
+  }).optional(),
   skillCapacity: Capacity.optional(),
   storages: z.array(Storage),
   skills: z.array(
@@ -117,7 +121,11 @@ type Screen = z.infer<typeof PlayScreen>;
 type Character = z.infer<typeof PlayerCharacter>;
 export const itemText = (item: z.infer<typeof Item>) =>
   (item.count ? `${item.label} ×${item.count}` : item.label) +
-  (item.attached ? "（装備中）" : "");
+  (item.attached
+    ? item.carrySlots
+      ? `（装備中・手持ち枠+${item.carrySlots}）`
+      : "（装備中）"
+    : "");
 function inventoryItemUsage(item: z.infer<typeof Item>) {
   if (item.slots === undefined) return "";
   const total = item.totalSlots ?? item.slots;
@@ -1070,6 +1078,7 @@ export function PlayerPanel({
   world,
   player,
   needs,
+  dailySp,
   screen,
   history,
   sceneId,
@@ -1079,6 +1088,7 @@ export function PlayerPanel({
   world: string;
   player: Character;
   needs: z.infer<typeof Needs>;
+  dailySp: { remaining: number; limit: number } | undefined;
   screen: Screen;
   history: ReactNode;
   sceneId?: string;
@@ -1102,6 +1112,11 @@ export function PlayerPanel({
               {active && "（発生中）"}
             </span>
           ))}
+          {dailySp && (
+            <span className="play-need">
+              SP 残り{dailySp.remaining}/{dailySp.limit}
+            </span>
+          )}
         </CharacterBadge>
       </div>
       <Tabs.Root
@@ -1140,6 +1155,8 @@ export function PlayerPanel({
             <p className="muted">
               使用枠 {belongings.capacity.usedSlots}/
               {belongings.capacity.limitSlots}
+              {belongings.capacity.attachLimit !== undefined &&
+                ` ・ 装備 ${belongings.capacity.attachedCount}/${belongings.capacity.attachLimit}`}
             </p>
           )}
           <InventoryList

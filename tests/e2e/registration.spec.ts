@@ -79,6 +79,12 @@ test("本人の登録操作で初代管理者となって元の画面へ戻り�
     }
     const checkbox = page.getByRole("checkbox", { name: /利用規約/ });
     await expect(checkbox).not.toBeChecked();
+    await expect(page.getByRole("checkbox")).toHaveCount(1);
+    await expect(
+      page.getByText(
+        "有料プランの申込みとアクセス解析の許可は、この同意に含みません。",
+      ),
+    ).toBeVisible();
     await page.getByRole("button", { name: "同意して進む" }).click();
     await expect(checkbox).toBeFocused();
     let csrf = await page.locator('[name="csrf"]').inputValue();

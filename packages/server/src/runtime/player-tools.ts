@@ -1,7 +1,12 @@
-import { canonical } from "../llm/prompt.js";
+import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import type { z } from "zod";
-import type { BelongingOp, PlayerReportInput } from "@gestaloka/contracts";
+import type {
+  AppointmentCommand,
+  BelongingOp,
+  PlayerReportInput,
+  PromotionProposal,
+} from "@gestaloka/contracts";
 import { AccessError } from "../http/access.js";
 import type { WorldConstruction } from "./construction.js";
 import { derivedId, worldNow, type Change } from "../world/model.js";
@@ -22,14 +27,28 @@ import { PlayApplications } from "./play-applications.js";
 import { operatorDecision } from "./operator-decision.js";
 import { instantProfile } from "./search-appearances.js";
 import { defineSchema } from "../schema.js";
+import { RuntimeControl } from "./control.js";
+import { japanTime } from "./state-lifetime.js";
+
+// 予定を知らせる時刻は開始の30分前。1人が1つの世界に置ける、これからの予定は20件まで（ADR-199）。
+const appointmentLeadMinutes = 30,
+  appointmentLimit = 20;
+type AppointmentRow = { id: string; at: Date; text: string; notified: boolean };
+const appointmentView = ({ id, at, ...row }: AppointmentRow) => ({
+  appointmentId: id,
+  at: at.toISOString(),
+  text: row.text,
+  notifyAt: new Date(+at - appointmentLeadMinutes * 60000).toISOString(),
+  notified: row.notified,
+});
 
 export type PromotionProfile = {
   description: string;
   memory: string;
-  items: { label: string; basis: string }[];
+  // 旧版で承認済み、まだ確定していない計画だけが持つ。
+  items?: { label: string; basis: string }[];
   skills: { text: string; basis: string }[];
   through: string;
-  snapshot: string;
 };
 type Db = Pick<pg.Pool, "query">;
 const reject = (code: string, message: string): never => {
@@ -62,6 +81,7 @@ export class PlayerTools {
         question text NOT NULL, answer text, decided_by uuid, decided_at timestamptz,
         CHECK ((answer IS NULL) = (decided_by IS NULL) AND (answer IS NULL) = (decided_at IS NULL)));
       ALTER TABLE player_report
+        ADD COLUMN IF NOT EXISTS law jsonb,
         ADD COLUMN IF NOT EXISTS decision_id uuid REFERENCES operator_decision(id),
         ADD COLUMN IF NOT EXISTS issue_number integer CHECK(issue_number > 0);
       CREATE INDEX IF NOT EXISTS player_report_world_time ON player_report(world_id,created_at,id);
@@ -71,11 +91,16 @@ export class PlayerTools {
       id uuid PRIMARY KEY,world_id uuid NOT NULL,user_id uuid NOT NULL,actor_id uuid NOT NULL,
       source_request_id uuid NOT NULL,npc_index integer NOT NULL,label text NOT NULL,description text NOT NULL,source_text text NOT NULL,
       state text NOT NULL DEFAULT 'pending',npc_id uuid,created_at timestamptz NOT NULL,decided_by uuid);
-      ALTER TABLE npc_promotion ADD COLUMN IF NOT EXISTS auto_review jsonb, ADD COLUMN IF NOT EXISTS profile_chat_id bigint;
+      ALTER TABLE npc_promotion ADD COLUMN IF NOT EXISTS auto_review jsonb, ADD COLUMN IF NOT EXISTS profile_chat_id bigint, ADD COLUMN IF NOT EXISTS profile_proposal jsonb;
       -- 管理者が作った申請には申請者の人物がいない（#1105）。
       ALTER TABLE npc_promotion ALTER COLUMN actor_id DROP NOT NULL;
       CREATE TABLE IF NOT EXISTS npc_promotion_policy(world_id uuid PRIMARY KEY,condition text NOT NULL,version uuid NOT NULL,admin uuid NOT NULL);
       CREATE TABLE IF NOT EXISTS creation_policy(world_id uuid PRIMARY KEY,criteria text NOT NULL,version uuid NOT NULL,admin uuid NOT NULL);
+      ALTER TABLE creation_policy ADD COLUMN IF NOT EXISTS laws jsonb;
+      CREATE TABLE IF NOT EXISTS world_extension_law(
+        world_id uuid NOT NULL, law_id uuid NOT NULL, revision uuid NOT NULL, law jsonb NOT NULL,
+        report_id uuid, PRIMARY KEY(world_id,law_id));
+      CREATE UNIQUE INDEX IF NOT EXISTS world_extension_law_name ON world_extension_law(world_id,(law->>'name'));
       ALTER TABLE creation_policy ADD COLUMN IF NOT EXISTS shown boolean NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS fumble_criteria text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS skill_criteria text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS explore_criteria text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS dice jsonb;
       CREATE UNIQUE INDEX IF NOT EXISTS npc_promotion_active ON npc_promotion(world_id,source_request_id,npc_index) WHERE state<>'rejected';
       CREATE INDEX IF NOT EXISTS npc_promotion_world_time ON npc_promotion(world_id,created_at,id);
@@ -101,6 +126,115 @@ export class PlayerTools {
        ) SELECT pg_notify('gestaloka_turn',$2::text||':'||actor_id::text) FROM inserted`,
       [id, world, actor, this.now(), text],
     );
+  }
+  // 本人のこれからの予定を、時刻の近い順に返す（ADR-199）。
+  async appointments(world: string, actor: string) {
+    const { rows } = await this.construction.pool.query<AppointmentRow>(
+      "SELECT id,at,text,notified FROM player_appointment WHERE world_id=$1 AND actor_id=$2 AND at>$3 ORDER BY at,id",
+      [world, actor, this.now()],
+    );
+    return { appointments: rows.map(appointmentView) };
+  }
+  async appointment(
+    db: Db,
+    world: string,
+    actor: string,
+    input: z.infer<typeof AppointmentCommand>,
+  ) {
+    const now = this.now();
+    if (input.action !== "cancel" && input.at && new Date(input.at) <= now)
+      reject("APPOINTMENT_PAST", "予定の日時は未来の時刻を指定してください");
+    const columns = "RETURNING id,at,text,notified";
+    let row: AppointmentRow | undefined;
+    if (input.action === "add") {
+      row = (
+        await db.query<AppointmentRow>(
+          `INSERT INTO player_appointment(id,world_id,actor_id,at,text) SELECT $1,$2,$3,$4,$5
+           WHERE (SELECT count(*) FROM player_appointment WHERE world_id=$2 AND actor_id=$3 AND at>$6)<$7 ${columns}`,
+          [
+            derivedId(`${input.requestId}:appointment`),
+            world,
+            actor,
+            input.at,
+            input.text,
+            now,
+            appointmentLimit,
+          ],
+        )
+      ).rows[0];
+      if (!row)
+        reject(
+          "APPOINTMENT_LIMIT",
+          `これからの予定は${appointmentLimit}件まで登録できます。appointment cancel で不要な予定を取り消してください`,
+        );
+    } else {
+      const target = [input.appointmentId, world, actor, now],
+        where = "WHERE id=$1 AND world_id=$2 AND actor_id=$3 AND at>$4";
+      row = (
+        input.action === "cancel"
+          ? await db.query<AppointmentRow>(
+              `DELETE FROM player_appointment ${where} ${columns}`,
+              target,
+            )
+          : // 日時が変われば、知らせた予定も新しい日時で知らせ直す。
+            await db.query<AppointmentRow>(
+              `UPDATE player_appointment SET at=COALESCE($5,at),text=COALESCE($6,text),
+               notified=notified AND at=COALESCE($5,at) ${where} ${columns}`,
+              [...target, input.at ?? null, input.text ?? null],
+            )
+      ).rows[0];
+      if (!row)
+        reject(
+          "APPOINTMENT_NOT_FOUND",
+          "本人が登録した、これからの予定のIDを指定してください。appointment list で確かめられます",
+        );
+    }
+    const view = appointmentView(row!);
+    return {
+      ...view,
+      state:
+        input.action === "cancel"
+          ? ("cancelled" as const)
+          : ("scheduled" as const),
+      message:
+        input.action === "cancel"
+          ? "予定を取り消しました"
+          : view.notified
+            ? "予定を変更しました。この日時の知らせは届け済みです"
+            : new Date(view.notifyAt) <= now
+              ? `開始まで${appointmentLeadMinutes}分を切っているので、すぐに notices で知らせます`
+              : `開始の${appointmentLeadMinutes}分前の${japanTime(view.notifyAt)}に notices で知らせます`,
+    };
+  }
+  // 知らせる時刻になった予定を本人へ届け、届けたまま開始時刻を過ぎた予定を消す。
+  // 届けた印と通知を同じ取引で確定するので、処理をやり直しても二度届かない。
+  async remindAppointments(world?: string) {
+    await RuntimeControl.runWhenActive(this.construction.pool, async (db) => {
+      const now = this.now(),
+        due = `AND ($2::uuid IS NULL OR world_id=$2) ORDER BY at,id LIMIT 100 FOR UPDATE SKIP LOCKED`;
+      const { rows } = await db.query<
+        AppointmentRow & { world_id: string; actor_id: string }
+      >(
+        `UPDATE player_appointment SET notified=true WHERE id IN (
+           SELECT id FROM player_appointment WHERE NOT notified
+           AND at<=$1::timestamptz+make_interval(mins=>$3) ${due}
+         ) RETURNING *`,
+        [now, world ?? null, appointmentLeadMinutes],
+      );
+      for (const row of rows)
+        await this.playerNotice(
+          db,
+          row.world_id,
+          row.actor_id,
+          randomUUID(),
+          `登録した予定のお知らせです。${japanTime(+row.at)}「${row.text}」`,
+        );
+      await db.query(
+        `DELETE FROM player_appointment WHERE id IN (
+           SELECT id FROM player_appointment WHERE notified AND at<=$1 ${due})`,
+        [now, world ?? null],
+      );
+    });
   }
   // サーバー担当NPCの手番は、操作担当の管理者の通常手番に数えない。
   async completedTurn(db: Db, user: string, world: string, actor: string) {
@@ -245,8 +379,8 @@ export class PlayerTools {
       );
     const at = now.toISOString();
     await db.query(
-      "INSERT INTO player_report(id,world_id,user_id,actor_id,text,created_at) VALUES($1,$2,$3,$4,$5,$6)",
-      [input.requestId, world, user, actor, input.text, at],
+      "INSERT INTO player_report(id,world_id,user_id,actor_id,text,created_at,law) VALUES($1,$2,$3,$4,$5,$6,$7)",
+      [input.requestId, world, user, actor, input.text, at, input.law],
     );
     await db.query(
       "UPDATE player_report_usage SET sent=sent+1 WHERE user_id=$1 AND world_id=$2 AND day=$3",
@@ -261,7 +395,7 @@ export class PlayerTools {
   async reports(db: Db, world: string, before?: string, handled?: boolean) {
     const rows = (
       await db.query(
-        `SELECT id,world_id AS "worldId",user_id AS "userId",actor_id AS "actorId",text,created_at AS "createdAt",
+        `SELECT id,world_id AS "worldId",user_id AS "userId",actor_id AS "actorId",text,law,created_at AS "createdAt",
         issue_number AS "issueNumber",${operatorDecision} AS decision,(issue_number IS NOT NULL OR decision_id IS NOT NULL) AS handled
       FROM player_report t WHERE world_id=$1 AND ($2::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM player_report WHERE world_id=$1 AND id=$2))
         AND ($3::boolean IS NULL OR (issue_number IS NOT NULL OR decision_id IS NOT NULL)=$3)
@@ -352,13 +486,14 @@ export class PlayerTools {
       sourceRequestId: string;
       npcIndex: number;
       description: string;
+      profile?: PromotionProposal | undefined;
     },
     source: Awaited<ReturnType<PlayerTools["promotionSource"]>>,
   ) {
     const { label, eventText } = source;
     const inserted = await db.query(
-      `INSERT INTO npc_promotion(id,world_id,user_id,actor_id,source_request_id,npc_index,label,description,source_text,created_at)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`,
+      `INSERT INTO npc_promotion(id,world_id,user_id,actor_id,source_request_id,npc_index,label,description,source_text,created_at,profile_proposal)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING`,
       [
         input.requestId,
         world,
@@ -370,6 +505,7 @@ export class PlayerTools {
         input.description,
         eventText,
         this.now().toISOString(),
+        input.profile,
       ],
     );
     if (!inserted.rowCount) {
@@ -454,11 +590,6 @@ export class PlayerTools {
         return reject(
           "PROFILE_REQUIRED",
           "人物設定をまとめてから承認してください",
-        );
-      if (profile.snapshot !== canonical(session?.data ?? null))
-        reject(
-          "WORLD_CHANGED",
-          "人物設定の作成中に同席状況が変わりました。もう一度承認してください",
         );
       const currentSession =
         playingSession && playingSession.id === session?.id
@@ -569,6 +700,7 @@ export class PlayerTools {
             id: memory,
             kind: "script",
             text: profile.memory,
+            viewers: [npc],
           });
           changes.edges.push(
             {
@@ -608,12 +740,16 @@ export class PlayerTools {
             aboutIds: [place],
           },
         ];
-        if (profile.items.length && !(await instantProfile(context, npc))) {
-          for (const { label, basis } of profile.items)
+        const initial = await instantProfile(context, npc);
+        if (!initial)
+          for (const { label, basis } of profile.items ?? [])
             operations.push({ type: "create", holder: npc, label, basis });
-        }
-        for (const { text, basis } of profile.skills)
+        const learned = new Set(initial?.skills.map((skill) => skill.text));
+        for (const { text, basis } of profile.skills) {
+          if (learned.has(text)) continue;
+          learned.add(text);
           operations.push({ type: "learn", person: npc, text, basis });
+        }
         const belongings = await planBelongings(
           context,
           commitId,

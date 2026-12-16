@@ -18,6 +18,8 @@ export const defaultInventoryLimits = {
   storageSlots: 150,
   bundleSlots: 15,
   unitsPerSlot: 30,
+  attachSlots: 6,
+  attachCarrySlots: 15,
 };
 export type InventoryLimits = typeof defaultInventoryLimits;
 export const unitsPerSlot = (item: Item, standard: number) =>
@@ -146,7 +148,10 @@ export const inventoryStackKey = (
             item.seriesId ?? null,
             unitsPerSlot(item, standard),
             ...(item.summons ? [item.summons] : []),
-            ...(item.use ? [item.use] : []),
+            // 本人に作用せず、残る品もない効果では分けない（#1389）。
+            ...(item.use?.satisfies.length || item.use?.buff || item.use?.leaves
+              ? [item.use]
+              : []),
           ]),
         )
         .digest("hex")
@@ -218,6 +223,33 @@ function snapshotTotals(
   return { total, bundles: [...bundles.values()], discounts };
 }
 
+// 本人が直接持って身に付けている品（ADR-200）。
+export async function attachedItems(
+  tx: ManagedTransaction,
+  worldId: string,
+  holder: string,
+) {
+  // 複合索引はidの条件がないと使われず、全世界の存在を読んでしまう。
+  const { records } = await tx.run(
+    `MATCH (:WorldNode {worldId:$worldId,id:$holder})-[s:status]->()
+     WHERE (s.validTo IS NULL OR s.validTo>$now) AND s.data CONTAINS '"attachedItemId"'
+     WITH collect(s.data) AS states
+     MATCH (i:WorldNode {worldId:$worldId,inventoryHolder:$holder})
+     USING INDEX i:WorldNode(worldId,inventoryHolder,id)
+     WHERE i.id>'' AND any(state IN states WHERE state CONTAINS '"attachedItemId":"'+i.id+'"')
+     RETURN i.data AS data`,
+    { worldId, holder, now: Date.now() },
+  );
+  return records.map((row) => JSON.parse(row.get("data")) as Item);
+}
+// 身に付けた品が手持ち枠に足す枠数。
+export const carryBonus = (items: readonly Item[], limits: InventoryLimits) =>
+  items.reduce(
+    (sum, item) =>
+      sum + Math.min(item.carrySlots ?? 0, limits.attachCarrySlots),
+    0,
+  );
+
 export async function inventoryAudit(
   tx: ManagedTransaction,
   worldId: string,
@@ -236,24 +268,27 @@ export async function inventoryAudit(
   return {
     limits,
     enabled,
-    holders: [...items.values()]
-      .filter(({ item, storage }) => storage || people.has(item.id))
-      .map(({ item, storage }) => {
-        const limitSlots = storage
-          ? (item.storageLimitSlots ?? limits.storageSlots)
-          : limits.carrySlots;
-        const usedSlots =
-          (total.get(item.id) ?? 0) - (discounts.get(item.id) ?? 0);
-        return {
-          id: item.id,
-          label: item.text,
-          kind: storage ? "storage" : "person",
-          usedSlots,
-          limitSlots,
-          freeSlots: Math.max(0, limitSlots - usedSlots),
-          excessSlots: Math.max(0, usedSlots - limitSlots),
-        };
-      }),
+    holders: await Promise.all(
+      [...items.values()]
+        .filter(({ item, storage }) => storage || people.has(item.id))
+        .map(async ({ item, storage }) => {
+          const limitSlots = storage
+            ? (item.storageLimitSlots ?? limits.storageSlots)
+            : limits.carrySlots +
+              carryBonus(await attachedItems(tx, worldId, item.id), limits);
+          const usedSlots =
+            (total.get(item.id) ?? 0) - (discounts.get(item.id) ?? 0);
+          return {
+            id: item.id,
+            label: item.text,
+            kind: storage ? "storage" : "person",
+            usedSlots,
+            limitSlots,
+            freeSlots: Math.max(0, limitSlots - usedSlots),
+            excessSlots: Math.max(0, usedSlots - limitSlots),
+          };
+        }),
+    ),
     largeStacks: [...items.values()]
       .filter(({ item, parent }) => parent && (item.count ?? 0) >= minCount)
       .map(({ item, parent }) => ({
@@ -281,7 +316,8 @@ export async function inventoryState(tx: ManagedTransaction, worldId: string) {
        THEN null ELSE g.inventoryCacheUnits END AS cacheUnits,
        coalesce(g.inventoryEnabled,false) AS enabled,
        g.inventoryCarrySlots AS carrySlots,g.inventoryStorageSlots AS storageSlots,g.inventoryBundleSlots AS bundleSlots,
-       g.inventoryUnitsPerSlot AS unitsPerSlot,g.skillSlots AS skillSlots`,
+       g.inventoryUnitsPerSlot AS unitsPerSlot,g.skillSlots AS skillSlots,
+       g.inventoryAttachSlots AS attachSlots,g.inventoryAttachCarrySlots AS attachCarrySlots`,
     { worldId },
   );
   const row = records[0];
@@ -303,6 +339,12 @@ export async function inventoryState(tx: ManagedTransaction, worldId: string) {
       ),
       unitsPerSlot: Number(
         row?.get("unitsPerSlot") ?? defaultInventoryLimits.unitsPerSlot,
+      ),
+      attachSlots: Number(
+        row?.get("attachSlots") ?? defaultInventoryLimits.attachSlots,
+      ),
+      attachCarrySlots: Number(
+        row?.get("attachCarrySlots") ?? defaultInventoryLimits.attachCarrySlots,
       ),
     },
   };
@@ -507,7 +549,15 @@ export async function inventoryChange(
         old.storage || registering.has(holderId)
           ? (next?.storageLimitSlots ?? limits.storageSlots)
           : people.has(holderId)
-            ? limits.carrySlots
+            ? limits.carrySlots +
+              carryBonus(
+                // この変更で手放す品は数えない。
+                (await attachedItems(tx, worldId, holderId)).filter(
+                  (item) =>
+                    !parent.has(item.id) || parent.get(item.id) === holderId,
+                ),
+                limits,
+              )
             : undefined;
       const usedSlots = old.used - old.discount;
       const projectedSlots = usedSlots + delta;

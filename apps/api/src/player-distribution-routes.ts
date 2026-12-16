@@ -17,6 +17,7 @@ import {
 const root = new URL("../../../artifacts/player-cli/", import.meta.url);
 const referenceGuide = z.enum([
   "join.md",
+  "from-v8.md",
   "first-turn.md",
   "player-guides.md",
   "setup.md",

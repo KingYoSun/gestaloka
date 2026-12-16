@@ -1365,6 +1365,10 @@ export interface paths {
                                 storageSlots: number;
                                 /** @description バンドルに収められる通常枠の合計。既定は15 */
                                 bundleSlots?: number;
+                                /** @description 人物が同時に身に付けられる品の数。既定は6 */
+                                attachSlots?: number;
+                                /** @description 身に付けた品1つが手持ち枠に足せる枠数の上限。既定は15 */
+                                attachCarrySlots?: number;
                                 /** @description 物品の1枠あたりの標準個数 */
                                 unitsPerSlot: number;
                                 /** @description 人物の技能枠。既定は50。手持ち枠の有効・無効にかかわらず適用する */
@@ -1424,6 +1428,8 @@ export interface paths {
                                 accepting: boolean;
                                 /** @default 1 */
                                 freePlayerLimit: number;
+                                /** @default null */
+                                waitlistUrl: string | null;
                                 playerList: boolean;
                                 instantNpcMultiplier: number;
                                 deathJudgment: boolean;
@@ -1576,6 +1582,10 @@ export interface paths {
                                 storageSlots: number;
                                 /** @description バンドルに収められる通常枠の合計。既定は15 */
                                 bundleSlots?: number;
+                                /** @description 人物が同時に身に付けられる品の数。既定は6 */
+                                attachSlots?: number;
+                                /** @description 身に付けた品1つが手持ち枠に足せる枠数の上限。既定は15 */
+                                attachCarrySlots?: number;
                                 /** @description 物品の1枠あたりの標準個数 */
                                 unitsPerSlot: number;
                                 /** @description 人物の技能枠。既定は50。手持ち枠の有効・無効にかかわらず適用する */
@@ -1635,6 +1645,8 @@ export interface paths {
                                 accepting: boolean;
                                 /** @default 1 */
                                 freePlayerLimit: number;
+                                /** @default null */
+                                waitlistUrl: string | null;
                                 playerList: boolean;
                                 instantNpcMultiplier: number;
                                 deathJudgment: boolean;
@@ -1807,6 +1819,10 @@ export interface paths {
                                 storageSlots: number;
                                 /** @description バンドルに収められる通常枠の合計。既定は15 */
                                 bundleSlots?: number;
+                                /** @description 人物が同時に身に付けられる品の数。既定は6 */
+                                attachSlots?: number;
+                                /** @description 身に付けた品1つが手持ち枠に足せる枠数の上限。既定は15 */
+                                attachCarrySlots?: number;
                                 /** @description 物品の1枠あたりの標準個数 */
                                 unitsPerSlot: number;
                                 /** @description 人物の技能枠。既定は50。手持ち枠の有効・無効にかかわらず適用する */
@@ -1866,6 +1882,8 @@ export interface paths {
                                 accepting: boolean;
                                 /** @default 1 */
                                 freePlayerLimit: number;
+                                /** @default null */
+                                waitlistUrl: string | null;
                                 playerList: boolean;
                                 instantNpcMultiplier: number;
                                 deathJudgment: boolean;
@@ -3967,8 +3985,21 @@ export interface paths {
                     "application/json": {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "apply";
+                        /**
+                         * Format: uuid
+                         * @description 本人が今回使う公開中の拡張法則ID。未指定なら通常の申請
+                         */
+                        lawId?: string;
+                        /**
+                         * Format: uuid
+                         * @description 確認した内容の改訂を検出する値。旧版の指定には使えない
+                         */
+                        lawRevision?: string;
                         action: {
                             /** @enum {string} */
                             type: "summon";
@@ -4021,6 +4052,23 @@ export interface paths {
                             } | {
                                 /** @enum {string} */
                                 type: "consume";
+                                /** @description 未確定のときだけ照合する消費効果の案。現在地を使うときは申請ごとに指定する */
+                                use?: {
+                                    /** @description 満たす欲求のID */
+                                    satisfies: string[];
+                                    /** @description 満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る */
+                                    restore?: {
+                                        [key: string]: number;
+                                    };
+                                    buff?: {
+                                        /** @description 消費した本人に残る状態の本文 */
+                                        text: string;
+                                        /** @description 状態が続く手番数 */
+                                        turns: number;
+                                    };
+                                    /** @description 消費した後に手元に残る品の呼称。全部が無くなる品では省く */
+                                    leaves?: string;
+                                };
                                 /**
                                  * Format: uuid
                                  * @description 物品または技能のID。onSelfなら現在地のIDも指定でき、泉や水瓶の水など、そこに備わるものをその場で飲み食いする。場所は減らない
@@ -4065,17 +4113,73 @@ export interface paths {
                             type: "generate";
                             plans: {
                                 text: string;
+                                /** @description 現在地の説明を変える場合の状態の関係IDと改訂後の全文 */
+                                revisions?: {
+                                    /** Format: uuid */
+                                    id: string;
+                                    text: string;
+                                }[];
+                                /** @description 経験に残したい今回の工程。本文で試みる手段だけを短く書く */
+                                method?: string;
+                                aids?: {
+                                    /**
+                                     * Format: uuid
+                                     * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                     */
+                                    id: string;
+                                    /**
+                                     * @description 使用時はused、成功時だけならsuccess
+                                     * @enum {string}
+                                     */
+                                    when: "used" | "success";
+                                    /** @description 品に残る変化。状態を終えるときは省く */
+                                    text?: string;
+                                }[];
                                 /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
                                 materials?: {
                                     /** Format: uuid */
                                     id: string;
                                     count?: number;
+                                    /**
+                                     * @description paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する
+                                     * @enum {string}
+                                     */
+                                    purpose?: "payment" | "medium" | "source";
+                                    /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                    leaves?: string | null;
                                 }[];
+                                /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                                fumble?: {
+                                    text: string;
+                                    minutes?: number;
+                                    release?: string;
+                                };
                                 /** @description この案で成立させる操作。分解して部品を取り出すなど、一つの行為で複数の物を作るときは配列に並べる。案ごとに一回だけ判定し、成功すると全部成立して材料も一度だけ減る */
                                 operation: ({
                                     /** @enum {string} */
                                     type: "create";
                                     label: string;
+                                    /** @description 召喚石として成立する場合、呼び出せる個体の呼称 */
+                                    summons?: string;
+                                    /** @description 完成品を消費したときに本人に生じる変化の案 */
+                                    use?: {
+                                        /** @description 満たす欲求のID */
+                                        satisfies: string[];
+                                        /** @description 満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る */
+                                        restore?: {
+                                            [key: string]: number;
+                                        };
+                                        buff?: {
+                                            /** @description 消費した本人に残る状態の本文 */
+                                            text: string;
+                                            /** @description 状態が続く手番数 */
+                                            turns: number;
+                                        };
+                                        /** @description 消費した後に手元に残る品の呼称。全部が無くなる品では省く */
+                                        leaves?: string;
+                                    };
+                                    /** @description 身に付けると手持ちに加わる枠数の案 */
+                                    carrySlots?: number;
                                     /** @description 個数。数えないまとまりなら省く */
                                     count?: number;
                                     /**
@@ -4094,6 +4198,8 @@ export interface paths {
                                     storage: string;
                                     /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
                                     basis: string;
+                                    /** @description 初めて登録する保管先の希望枠数。既存の枠数は変更しない */
+                                    limitSlots?: number;
                                 } | {
                                     /** @enum {string} */
                                     type: "learn";
@@ -4110,6 +4216,27 @@ export interface paths {
                                     /** @enum {string} */
                                     type: "create";
                                     label: string;
+                                    /** @description 召喚石として成立する場合、呼び出せる個体の呼称 */
+                                    summons?: string;
+                                    /** @description 完成品を消費したときに本人に生じる変化の案 */
+                                    use?: {
+                                        /** @description 満たす欲求のID */
+                                        satisfies: string[];
+                                        /** @description 満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る */
+                                        restore?: {
+                                            [key: string]: number;
+                                        };
+                                        buff?: {
+                                            /** @description 消費した本人に残る状態の本文 */
+                                            text: string;
+                                            /** @description 状態が続く手番数 */
+                                            turns: number;
+                                        };
+                                        /** @description 消費した後に手元に残る品の呼称。全部が無くなる品では省く */
+                                        leaves?: string;
+                                    };
+                                    /** @description 身に付けると手持ちに加わる枠数の案 */
+                                    carrySlots?: number;
                                     /** @description 個数。数えないまとまりなら省く */
                                     count?: number;
                                     /**
@@ -4128,6 +4255,8 @@ export interface paths {
                                     storage: string;
                                     /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
                                     basis: string;
+                                    /** @description 初めて登録する保管先の希望枠数。既存の枠数は変更しない */
+                                    limitSlots?: number;
                                 } | {
                                     /** @enum {string} */
                                     type: "learn";
@@ -4142,11 +4271,12 @@ export interface paths {
                                     consumeSkillIds?: string[];
                                 })[];
                             }[];
-                            /** @description 物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って良い方を使う */
+                            /** @description 物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って低い方の出目を使う */
                             waitMinutes?: number;
-                            /** @description 成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる */
+                            /** @description 成立の条件を文で書く（例「本人が山頂に着いたら」「鍵を手に入れたら」）。対応する式をwhenConditionに添える。Jevで照合できないときは抽選前に差し戻す */
                             when?: string;
-                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、判定に成功した申請を、GMが行動の中身から見分けて1回と数える */
+                            whenCondition?: components["schemas"]["WorldConditionExpressionInput"];
+                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件には行動の呼び名と回数（20回まで）を書く。Jevで照合した行動に成功すると要件1件だけを1回進める */
                             requirements?: {
                                 label: string;
                                 count: number;
@@ -4161,8 +4291,29 @@ export interface paths {
                                 itemId: string;
                                 count: number;
                             };
+                            stages?: {
+                                outcome: {
+                                    /** @enum {string} */
+                                    kind: "state" | "skill" | "profile" | "item";
+                                    text: string;
+                                    count?: number;
+                                };
+                                /** @default [] */
+                                needs?: {
+                                    label: string;
+                                    count: number;
+                                    /** @enum {string} */
+                                    by?: "action";
+                                }[];
+                                /** @default 0 */
+                                waitMinutes?: number;
+                                when?: {
+                                    text: string;
+                                    expression: components["schemas"]["WorldConditionExpressionInput"];
+                                };
+                            }[];
                             /**
-                             * @description 多段の予約（ADR-190）。技能の習得か物品の製作の1案に付ける。案のtextに始める行為、操作に身に付く技能かできあがる品を書く。段取りはGMが決め、行動や品を重ねると段が進み、最後に技能か品が成立する。物を育てて品を得るときは、その物を対象にしたstateのgrowthを使う。waitMinutes・when・requirements・premisesとは一緒に指定できない
+                             * @description 多段の予約（ADR-190）。技能の習得か物品の製作の1案に付ける。案のtextに始める行為、操作に身に付く技能かできあがる品、stagesに2〜4段の要件と成果を書く。物を育てて品を得るときは、その物を対象にしたstateのgrowthを使う。waitMinutes・when・requirements・premisesとは一緒に指定できない
                              * @enum {boolean}
                              */
                             growth?: true;
@@ -4182,6 +4333,12 @@ export interface paths {
                                  * @description 対応する現物がすでに分かる場合の物品ID
                                  */
                                 itemId?: string;
+                                /** @description 初めて特定する物を区別できる現在の説明の連続した原文 */
+                                quote?: string;
+                                /** @description 初めて特定する現物の呼称 */
+                                label?: string;
+                                /** @description その物の記述だけを除く必要がある場合の改訂後の説明全文 */
+                                revision?: string;
                             };
                         } | {
                             /** @enum {string} */
@@ -4218,17 +4375,54 @@ export interface paths {
                             itemId: string;
                             count: number;
                             text: string;
+                            /** @description 現在地の説明を変える場合の状態の関係IDと改訂後の全文 */
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
+                            /** @description 経験に残したい今回の工程。本文で試みる手段だけを短く書く */
+                            method?: string;
+                            aids?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                 */
+                                id: string;
+                                /**
+                                 * @description 使用時はused、成功時だけならsuccess
+                                 * @enum {string}
+                                 */
+                                when: "used" | "success";
+                                /** @description 品に残る変化。状態を終えるときは省く */
+                                text?: string;
+                            }[];
                             /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
                             materials?: {
                                 /** Format: uuid */
                                 id: string;
                                 count?: number;
+                                /**
+                                 * @description paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する
+                                 * @enum {string}
+                                 */
+                                purpose?: "payment" | "medium" | "source";
+                                /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                leaves?: string | null;
                             }[];
+                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            fumble?: {
+                                text: string;
+                                minutes?: number;
+                                release?: string;
+                            };
                         } | {
                             /** @enum {string} */
                             type: "attach";
                             /** Format: uuid */
                             itemId: string;
+                            /** @description この品で増える手持ち枠数の案。未確定のときだけ照合する。入れ物でない品は0 */
+                            carrySlots?: number;
                         } | {
                             /** @enum {string} */
                             type: "detach";
@@ -4250,6 +4444,23 @@ export interface paths {
                             targetId: string | string[];
                             text: string;
                             description: string;
+                            /** @description 成立する行為だけを表す短い一文。未確認の結果や過去の実績は含めない */
+                            performed?: string;
+                            effects?: {
+                                /** Format: uuid */
+                                targetId: string;
+                                /** @description 対象に残る状態。何も残らないときは空配列 */
+                                states: {
+                                    text: string;
+                                    /** @description 持続時間（分）。自然終了しない場合はnull */
+                                    minutes?: number | null;
+                                    release?: string;
+                                    commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
+                                    while?: components["schemas"]["WorldConditionExpressionInput"];
+                                }[];
+                                /** @description その対象から消える状態の関係ID */
+                                endStateIds?: string[];
+                            }[];
                             /** Format: uuid */
                             stateId?: string;
                             /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
@@ -4266,11 +4477,12 @@ export interface paths {
                             commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
                             /** @enum {string} */
                             feature?: "vehicle";
-                            /** @description 物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って良い方を使う */
+                            /** @description 物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って低い方の出目を使う */
                             waitMinutes?: number;
-                            /** @description 成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる */
+                            /** @description 成立の条件を文で書く（例「本人が山頂に着いたら」「鍵を手に入れたら」）。対応する式をwhenConditionに添える。Jevで照合できないときは抽選前に差し戻す */
                             when?: string;
-                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、判定に成功した申請を、GMが行動の中身から見分けて1回と数える */
+                            whenCondition?: components["schemas"]["WorldConditionExpressionInput"];
+                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件には行動の呼び名と回数（20回まで）を書く。Jevで照合した行動に成功すると要件1件だけを1回進める */
                             requirements?: {
                                 label: string;
                                 count: number;
@@ -4285,8 +4497,29 @@ export interface paths {
                                 itemId: string;
                                 count: number;
                             };
+                            stages?: {
+                                outcome: {
+                                    /** @enum {string} */
+                                    kind: "state" | "skill" | "profile" | "item";
+                                    text: string;
+                                    count?: number;
+                                };
+                                /** @default [] */
+                                needs?: {
+                                    label: string;
+                                    count: number;
+                                    /** @enum {string} */
+                                    by?: "action";
+                                }[];
+                                /** @default 0 */
+                                waitMinutes?: number;
+                                when?: {
+                                    text: string;
+                                    expression: components["schemas"]["WorldConditionExpressionInput"];
+                                };
+                            }[];
                             /**
-                             * @description 多段の予約（ADR-190）。対象を1つ（物、場所、本人、他の登録済みの人物）指定し、textに始める行為、descriptionに育った先の望みを書く。段取り（2〜4段。各段で成立する状態・技能・プロフィールの項目・物品、重ねる行動の呼び名と回数、納める品、かかる時間、成立の条件）はGMが決める。行動は、判定に成功した申請をGMが見分けて数え、誰の申請でも数える。そろうと次の段へ進む。profileを付けると、望みをプロフィールの項目として育てる。他の人物を対象にすると、その人物が受領で承認したときに予約になる。1つの対象に3件まで。waitMinutes・when・requirements・premises・stateId・minutes・付着・乗り物とは一緒に指定できない
+                             * @description 多段の予約（ADR-190）。対象を1つ（物、場所、本人、他の登録済みの人物）指定し、textに始める行為、descriptionに育った先の望み、stagesに2〜4段の要件と成果を書く。Jevが照合した行動は誰の申請でも成功時に数える。profileを付けると、望みをプロフィールの項目として育てる。他の人物を対象にすると、その人物が受領で承認したときに予約になる。1つの対象に3件まで。waitMinutes・when・requirements・premises・stateId・minutes・付着・乗り物とは一緒に指定できない
                              * @enum {boolean}
                              */
                             growth?: true;
@@ -4313,6 +4546,24 @@ export interface paths {
                             /** Format: uuid */
                             observerId?: string;
                             text: string;
+                            /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
+                            finding?: string;
+                            /** @description 対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案 */
+                            contents?: string;
+                            aids?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                 */
+                                id: string;
+                                /**
+                                 * @description 使用時はused、成功時だけならsuccess
+                                 * @enum {string}
+                                 */
+                                when: "used" | "success";
+                                /** @description 品に残る変化。状態を終えるときは省く */
+                                text?: string;
+                            }[];
                         } | {
                             /** @enum {string} */
                             type: "record-observation";
@@ -4326,11 +4577,80 @@ export interface paths {
                             /** @description 対抗の相手。1回の行動で複数の相手に、または同じ相手に続けて働きかけるときは配列に並べる（合計5件まで）。同じIDを並べた数が、その相手へ働きかける回数になる。判定は1回で、並べた数が多いほど厳しくなる */
                             targetId: string | string[];
                             description: string;
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
+                            /** @description 成立する行為だけを表す短い一文。未確認の結果や過去の実績は含めない */
+                            performed?: string;
+                            failed?: string;
+                            anonymous?: string;
+                            effects?: {
+                                /** Format: uuid */
+                                targetId: string;
+                                /** @description 対象に残る状態。何も残らないときは空配列 */
+                                states: {
+                                    text: string;
+                                    /** @description 持続時間（分）。自然終了しない場合はnull */
+                                    minutes?: number | null;
+                                    release?: string;
+                                    commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
+                                    while?: components["schemas"]["WorldConditionExpressionInput"];
+                                }[];
+                                /** @description その対象から消える状態の関係ID */
+                                endStateIds?: string[];
+                                fatal?: boolean;
+                                reduction?: number;
+                                separate?: number;
+                                stays?: boolean;
+                                /** Format: uuid */
+                                placeId?: string;
+                                placeName?: string;
+                            }[];
+                            aids?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                 */
+                                id: string;
+                                /**
+                                 * @description 使用時はused、成功時だけならsuccess
+                                 * @enum {string}
+                                 */
+                                when: "used" | "success";
+                                /** @description 品に残る変化。状態を終えるときは省く */
+                                text?: string;
+                            }[];
+                            /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
+                            materials?: {
+                                /** Format: uuid */
+                                id: string;
+                                count?: number;
+                                /**
+                                 * @description paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する
+                                 * @enum {string}
+                                 */
+                                purpose?: "payment" | "medium" | "source";
+                                /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                leaves?: string | null;
+                            }[];
+                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            fumble?: {
+                                text: string;
+                                minutes?: number;
+                                release?: string;
+                            };
                             /** Format: uuid */
                             replacesStateId?: string;
                         } | {
                             /** @enum {string} */
                             type: "remove-place-item";
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
                             text: string;
                             /** Format: uuid */
                             placeId: string;
@@ -4342,6 +4662,70 @@ export interface paths {
                             /** @enum {string} */
                             type: "seize";
                             text: string;
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
+                            /** @description 成立する行為だけを表す短い一文。未確認の結果や過去の実績は含めない */
+                            performed?: string;
+                            failed?: string;
+                            anonymous?: string;
+                            effects?: {
+                                /** Format: uuid */
+                                targetId: string;
+                                /** @description 対象に残る状態。何も残らないときは空配列 */
+                                states: {
+                                    text: string;
+                                    /** @description 持続時間（分）。自然終了しない場合はnull */
+                                    minutes?: number | null;
+                                    release?: string;
+                                    commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
+                                    while?: components["schemas"]["WorldConditionExpressionInput"];
+                                }[];
+                                /** @description その対象から消える状態の関係ID */
+                                endStateIds?: string[];
+                                fatal?: boolean;
+                                reduction?: number;
+                                separate?: number;
+                                stays?: boolean;
+                                /** Format: uuid */
+                                placeId?: string;
+                                placeName?: string;
+                            }[];
+                            aids?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                 */
+                                id: string;
+                                /**
+                                 * @description 使用時はused、成功時だけならsuccess
+                                 * @enum {string}
+                                 */
+                                when: "used" | "success";
+                                /** @description 品に残る変化。状態を終えるときは省く */
+                                text?: string;
+                            }[];
+                            /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
+                            materials?: {
+                                /** Format: uuid */
+                                id: string;
+                                count?: number;
+                                /**
+                                 * @description paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する
+                                 * @enum {string}
+                                 */
+                                purpose?: "payment" | "medium" | "source";
+                                /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                leaves?: string | null;
+                            }[];
+                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            fumble?: {
+                                text: string;
+                                minutes?: number;
+                                release?: string;
+                            };
                             operation: {
                                 /** @enum {string} */
                                 type: "move";
@@ -4358,7 +4742,7 @@ export interface paths {
                             };
                             stealth?: boolean;
                         };
-                        /** @description この申請で進める予約を1件に絞る。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。指定しなくても、申請の対象に立つ予約と本人を対象にした予約は、GMが行動の中身から見分けて数える。数えるのは、ダイスの判定に成功し、GMがその予約を進める行動と認めたとき。数えたかどうかと理由は、応答のadvancedのmessageに出る。ダイスで判定する1件の申請（状態、1案の製作・習得・取り寄せ）に指定でき、when・requirementsを付けた申請には指定できない */
+                        /** @description 予約のID（pendingStatesのreservationId）と要件の番号（index）で、進める要件を1件に絞る。指定しなければ、Jevが行動に最も合うと判断した1件が対象。同点なら候補順で選ぶ。要件に合う行動がダイス判定に成功したときだけ1回と数える。数えたかどうかと理由はadvanced.messageに出る。状態、1案の製作・習得・取り寄せに指定でき、when・requirementsを付けた申請には指定できない */
                         advances?: {
                             /** Format: uuid */
                             reservationId: string;
@@ -4372,13 +4756,44 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "observe";
+                        /**
+                         * Format: uuid
+                         * @description 本人が今回使う公開中の拡張法則ID。未指定なら通常の申請
+                         */
+                        lawId?: string;
+                        /**
+                         * Format: uuid
+                         * @description 確認した内容の改訂を検出する値。旧版の指定には使えない
+                         */
+                        lawRevision?: string;
                         /** Format: uuid */
                         targetId?: string;
                         /** Format: uuid */
                         observerId?: string;
                         text?: string;
+                        /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
+                        finding?: string;
+                        /** @description 対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案 */
+                        contents?: string;
+                        aids?: {
+                            /**
+                             * Format: uuid
+                             * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                             */
+                            id: string;
+                            /**
+                             * @description 使用時はused、成功時だけならsuccess
+                             * @enum {string}
+                             */
+                            when: "used" | "success";
+                            /** @description 品に残る変化。状態を終えるときは省く */
+                            text?: string;
+                        }[];
                         query?: {
                             /** @enum {string} */
                             kind: "surroundings";
@@ -4456,6 +4871,8 @@ export interface paths {
                             /** @enum {string} */
                             kind: "item";
                             label: string;
+                            /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                            summons?: string;
                         } | {
                             /** @enum {string} */
                             kind: "skill";
@@ -4473,8 +4890,14 @@ export interface paths {
                             itemId: string;
                             count: number;
                         };
-                        /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す */
+                        /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す */
                         attempt?: string;
+                        /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                        fumble?: {
+                            text: string;
+                            minutes?: number;
+                            release?: string;
+                        };
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -4496,6 +4919,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "storage-list";
                         /** Format: uuid */
@@ -4503,6 +4929,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -4520,6 +4949,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -4529,6 +4961,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -4539,6 +4974,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -4548,6 +4986,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -4557,6 +4998,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -4566,6 +5010,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-templates";
                         /** Format: uuid */
@@ -4573,6 +5020,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-propose";
                         plan: {
@@ -4583,6 +5033,8 @@ export interface paths {
                             /** Format: uuid */
                             keeperId: string;
                             description: string;
+                            /** @description 建屋か保管先を設置する設計図で、規模と用途に見合う希望の保管枠数 */
+                            storageLimitSlots?: number;
                             product?: {
                                 /** @description 完成品の名前。labelSourceId を指定するときは省く */
                                 label?: string;
@@ -4626,6 +5078,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-list";
                         /** Format: uuid */
@@ -4633,6 +5088,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-show";
                         /** Format: uuid */
@@ -4640,6 +5098,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-consent";
                         /** Format: uuid */
@@ -4647,6 +5108,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-start";
                         /** Format: uuid */
@@ -4654,6 +5118,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "provide";
                         /**
@@ -4668,6 +5135,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-cancel";
                         /** Format: uuid */
@@ -4675,11 +5145,17 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "home-set";
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "base-configure";
                         /**
@@ -4714,6 +5190,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "vehicle-request-control";
                         /** Format: uuid */
@@ -4724,6 +5203,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "vehicle-board";
                         /** Format: uuid */
@@ -4731,6 +5213,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "vehicle-leave";
                         /** Format: uuid */
@@ -4738,6 +5223,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "vehicle-travel";
                         /** Format: uuid */
@@ -4747,6 +5235,70 @@ export interface paths {
                     } | {
                         text: string;
                         effect?: {
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
+                            /** @description 成立する行為だけを表す短い一文。未確認の結果や過去の実績は含めない */
+                            performed?: string;
+                            failed?: string;
+                            anonymous?: string;
+                            effects?: {
+                                /** Format: uuid */
+                                targetId: string;
+                                /** @description 対象に残る状態。何も残らないときは空配列 */
+                                states: {
+                                    text: string;
+                                    /** @description 持続時間（分）。自然終了しない場合はnull */
+                                    minutes?: number | null;
+                                    release?: string;
+                                    commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
+                                    while?: components["schemas"]["WorldConditionExpressionInput"];
+                                }[];
+                                /** @description その対象から消える状態の関係ID */
+                                endStateIds?: string[];
+                                fatal?: boolean;
+                                reduction?: number;
+                                separate?: number;
+                                stays?: boolean;
+                                /** Format: uuid */
+                                placeId?: string;
+                                placeName?: string;
+                            }[];
+                            aids?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                 */
+                                id: string;
+                                /**
+                                 * @description 使用時はused、成功時だけならsuccess
+                                 * @enum {string}
+                                 */
+                                when: "used" | "success";
+                                /** @description 品に残る変化。状態を終えるときは省く */
+                                text?: string;
+                            }[];
+                            /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
+                            materials?: {
+                                /** Format: uuid */
+                                id: string;
+                                count?: number;
+                                /**
+                                 * @description paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する
+                                 * @enum {string}
+                                 */
+                                purpose?: "payment" | "medium" | "source";
+                                /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                leaves?: string | null;
+                            }[];
+                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            fumble?: {
+                                text: string;
+                                minutes?: number;
+                                release?: string;
+                            };
                             /** @description その場の存在、または同席している出現個体のID。複数に働きかけるときは配列 */
                             targetId: string | string[];
                             /** @description 後から対象を調べて観察できる状態 */
@@ -4760,6 +5312,9 @@ export interface paths {
                         departs?: boolean;
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "npc-action";
                         /** Format: uuid */
@@ -4767,20 +5322,46 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "start";
+                        /**
+                         * Format: uuid
+                         * @description 掲示板で受注する依頼のID
+                         */
+                        reservationId?: string;
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "draw-configure";
                         /** Format: uuid */
                         targetId: string;
                         /** @description この抽選器から繰り返し得られる結果の範囲 */
                         description: string;
+                        /** @description 説明式の抽選器で設定者が用意する非公開の景品候補。各候補を同じ確率で引く */
+                        candidates?: ({
+                            /** @enum {string} */
+                            kind: "item";
+                            label: string;
+                            /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                            summons?: string;
+                        } | {
+                            /** @enum {string} */
+                            kind: "skill";
+                            text: string;
+                        })[];
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "draw";
                         /** Format: uuid */
@@ -4794,6 +5375,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "search";
                         query: ({
@@ -4809,6 +5393,9 @@ export interface paths {
                         } | {
                             /** @enum {string} */
                             kind: "memos";
+                            /** Format: uuid */
+                            targetId?: string;
+                            text?: string;
                         } | {
                             /** @enum {string} */
                             kind: "history";
@@ -4828,6 +5415,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "contact";
                         /** Format: uuid */
@@ -4837,6 +5427,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "team-invite" | "team-follow";
                         /** Format: uuid */
@@ -4844,6 +5437,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "team-join";
                         /** Format: uuid */
@@ -4851,11 +5447,17 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "team-status" | "team-leave" | "team-stay";
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "companion-request";
                         /** Format: uuid */
@@ -4864,6 +5466,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "companion-follow" | "companion-wait" | "companion-return" | "companion-dismiss";
                         /** Format: uuid */
@@ -4871,6 +5476,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "companion-move" | "companion-home";
                         /** Format: uuid */
@@ -4880,11 +5488,17 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "companion-status";
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "say";
                         text: string;
@@ -4894,10 +5508,18 @@ export interface paths {
                         instantNpcs?: (string | {
                             name: string;
                             description: string;
+                            /** @description 登場時に持つ品の呼称と個数。申請者の手持ちと同じ呼称の系列品には同じ系列を使う */
+                            items?: {
+                                label: string;
+                                count: number;
+                            }[];
                         })[];
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "memo";
                         text: string;
@@ -4912,29 +5534,77 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "promote-npc";
                         /** Format: uuid */
                         sourceRequestId: string;
                         npcIndex: number;
                         description: string;
+                        profile?: {
+                            /** @description 確定した公開情報として人物像に加える文の案 */
+                            additions?: {
+                                text: string;
+                                /** @description 出現時の説明、本人の行動、観測した結果に含まれる根拠の原文 */
+                                basis: string;
+                            }[];
+                            /** @description 本人が使える技能と適用範囲の案 */
+                            skills?: {
+                                text: string;
+                                /** @description 出現時の説明、本人の行動、観測した結果に含まれる根拠の原文 */
+                                basis: string;
+                            }[];
+                        };
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "explore";
+                        /**
+                         * Format: uuid
+                         * @description 本人が今回使う公開中の拡張法則ID。未指定なら通常の申請
+                         */
+                        lawId?: string;
+                        /**
+                         * Format: uuid
+                         * @description 確認した内容の改訂を検出する値。旧版の指定には使えない
+                         */
+                        lawRevision?: string;
                         /** @description 新しい場所の様子と、接続元からの行き方 */
                         text: string;
+                        geography?: {
+                            /** @description 出発地点から新しい場所へ通じる道の描写 */
+                            route: string;
+                            /** @description 到着地点で初めて見える様子 */
+                            description: string;
+                            /** @description toId へ続く道を提案する場合の描写 */
+                            exit?: string;
+                            /** @description 接続元に含まれる場所か */
+                            partOf?: boolean;
+                            /** @description 所属する地域の系統名 */
+                            series?: string;
+                            /** @description 隣接する既知の場所へ通じる近道と、その道の描写 */
+                            links?: {
+                                /** Format: uuid */
+                                targetId: string;
+                                text: string;
+                            }[];
+                        };
                         /** @description 新しい場所の呼び名 */
                         label: string;
                         /**
                          * Format: uuid
-                         * @description 接続元の場所。本人の現在の所在地にある場所
+                         * @description 接続元の場所。本人の現在の所在地にある場所。探索でつながる先は戻り道を含めて各場所12か所まで
                          */
                         fromId: string;
                         /**
                          * Format: uuid
-                         * @description 新しい場所の先で道がつながる既存の場所。行き止まりの奥から先へ進むときは、行き止まりの外の場所を指定する
+                         * @description 新しい場所の先で道がつながる既存の場所。既に12か所以上とつながる場所は指定できない。行き止まりの奥から先へ進むときは、行き止まりの外の場所を指定する
                          */
                         toId?: string;
                         dependencies: {
@@ -4944,6 +5614,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "receive";
                         /** Format: uuid */
@@ -4952,17 +5625,26 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "comment";
                         text: string;
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "applications";
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "withdraw";
                         /** Format: uuid */
@@ -4974,7 +5656,7 @@ export interface paths {
                         contributionId?: string;
                         /**
                          * Format: uuid
-                         * @description 取り下げる予約のID（pendingStatesのreservationId）。予約を立てた本人か、予約の対象の人物が指定できる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る
+                         * @description 辞退する掲示板の依頼または取り下げる予約のID（pendingStatesのreservationId）。予約を立てた本人か、予約の対象の人物が指定できる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る
                          */
                         reservationId?: string;
                     } | {
@@ -4993,6 +5675,9 @@ export interface paths {
                         text: string;
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "offer";
                     } | {
@@ -5004,13 +5689,29 @@ export interface paths {
                         itemLabel: string;
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "offer-exchange";
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "demand";
+                        /**
+                         * Format: uuid
+                         * @description 本人が今回使う公開中の拡張法則ID。未指定なら通常の申請
+                         */
+                        lawId?: string;
+                        /**
+                         * Format: uuid
+                         * @description 確認した内容の改訂を検出する値。旧版の指定には使えない
+                         */
+                        lawRevision?: string;
                         /** Format: uuid */
                         targetId: string;
                         text: string;
@@ -5020,6 +5721,7 @@ export interface paths {
                             itemLabel: string;
                             count: number;
                             paymentLabel: string;
+                            /** @description 会話で照合する代価の総数。売買の向きにかかわらず、申請時に指定する */
                             paymentCount?: number;
                             buy: boolean;
                             offerRecordId?: string;
@@ -5052,6 +5754,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "exchange";
                         /** Format: uuid */
@@ -5061,6 +5766,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "end-turn";
                         /** Format: uuid */
@@ -5068,6 +5776,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "leave" | "finish";
                         /** @description 残る同席者へ、退出と同時に届けるコメント */
@@ -5424,8 +6135,21 @@ export interface paths {
                     "application/json": {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "apply";
+                        /**
+                         * Format: uuid
+                         * @description 本人が今回使う公開中の拡張法則ID。未指定なら通常の申請
+                         */
+                        lawId?: string;
+                        /**
+                         * Format: uuid
+                         * @description 確認した内容の改訂を検出する値。旧版の指定には使えない
+                         */
+                        lawRevision?: string;
                         action: {
                             /** @enum {string} */
                             type: "summon";
@@ -5478,6 +6202,23 @@ export interface paths {
                             } | {
                                 /** @enum {string} */
                                 type: "consume";
+                                /** @description 未確定のときだけ照合する消費効果の案。現在地を使うときは申請ごとに指定する */
+                                use?: {
+                                    /** @description 満たす欲求のID */
+                                    satisfies: string[];
+                                    /** @description 満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る */
+                                    restore?: {
+                                        [key: string]: number;
+                                    };
+                                    buff?: {
+                                        /** @description 消費した本人に残る状態の本文 */
+                                        text: string;
+                                        /** @description 状態が続く手番数 */
+                                        turns: number;
+                                    };
+                                    /** @description 消費した後に手元に残る品の呼称。全部が無くなる品では省く */
+                                    leaves?: string;
+                                };
                                 /**
                                  * Format: uuid
                                  * @description 物品または技能のID。onSelfなら現在地のIDも指定でき、泉や水瓶の水など、そこに備わるものをその場で飲み食いする。場所は減らない
@@ -5522,17 +6263,73 @@ export interface paths {
                             type: "generate";
                             plans: {
                                 text: string;
+                                /** @description 現在地の説明を変える場合の状態の関係IDと改訂後の全文 */
+                                revisions?: {
+                                    /** Format: uuid */
+                                    id: string;
+                                    text: string;
+                                }[];
+                                /** @description 経験に残したい今回の工程。本文で試みる手段だけを短く書く */
+                                method?: string;
+                                aids?: {
+                                    /**
+                                     * Format: uuid
+                                     * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                     */
+                                    id: string;
+                                    /**
+                                     * @description 使用時はused、成功時だけならsuccess
+                                     * @enum {string}
+                                     */
+                                    when: "used" | "success";
+                                    /** @description 品に残る変化。状態を終えるときは省く */
+                                    text?: string;
+                                }[];
                                 /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
                                 materials?: {
                                     /** Format: uuid */
                                     id: string;
                                     count?: number;
+                                    /**
+                                     * @description paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する
+                                     * @enum {string}
+                                     */
+                                    purpose?: "payment" | "medium" | "source";
+                                    /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                    leaves?: string | null;
                                 }[];
+                                /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                                fumble?: {
+                                    text: string;
+                                    minutes?: number;
+                                    release?: string;
+                                };
                                 /** @description この案で成立させる操作。分解して部品を取り出すなど、一つの行為で複数の物を作るときは配列に並べる。案ごとに一回だけ判定し、成功すると全部成立して材料も一度だけ減る */
                                 operation: ({
                                     /** @enum {string} */
                                     type: "create";
                                     label: string;
+                                    /** @description 召喚石として成立する場合、呼び出せる個体の呼称 */
+                                    summons?: string;
+                                    /** @description 完成品を消費したときに本人に生じる変化の案 */
+                                    use?: {
+                                        /** @description 満たす欲求のID */
+                                        satisfies: string[];
+                                        /** @description 満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る */
+                                        restore?: {
+                                            [key: string]: number;
+                                        };
+                                        buff?: {
+                                            /** @description 消費した本人に残る状態の本文 */
+                                            text: string;
+                                            /** @description 状態が続く手番数 */
+                                            turns: number;
+                                        };
+                                        /** @description 消費した後に手元に残る品の呼称。全部が無くなる品では省く */
+                                        leaves?: string;
+                                    };
+                                    /** @description 身に付けると手持ちに加わる枠数の案 */
+                                    carrySlots?: number;
                                     /** @description 個数。数えないまとまりなら省く */
                                     count?: number;
                                     /**
@@ -5551,6 +6348,8 @@ export interface paths {
                                     storage: string;
                                     /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
                                     basis: string;
+                                    /** @description 初めて登録する保管先の希望枠数。既存の枠数は変更しない */
+                                    limitSlots?: number;
                                 } | {
                                     /** @enum {string} */
                                     type: "learn";
@@ -5567,6 +6366,27 @@ export interface paths {
                                     /** @enum {string} */
                                     type: "create";
                                     label: string;
+                                    /** @description 召喚石として成立する場合、呼び出せる個体の呼称 */
+                                    summons?: string;
+                                    /** @description 完成品を消費したときに本人に生じる変化の案 */
+                                    use?: {
+                                        /** @description 満たす欲求のID */
+                                        satisfies: string[];
+                                        /** @description 満たす欲求ごとに、カウンタを戻す手番数。載っていない欲求は最大値まで戻る */
+                                        restore?: {
+                                            [key: string]: number;
+                                        };
+                                        buff?: {
+                                            /** @description 消費した本人に残る状態の本文 */
+                                            text: string;
+                                            /** @description 状態が続く手番数 */
+                                            turns: number;
+                                        };
+                                        /** @description 消費した後に手元に残る品の呼称。全部が無くなる品では省く */
+                                        leaves?: string;
+                                    };
+                                    /** @description 身に付けると手持ちに加わる枠数の案 */
+                                    carrySlots?: number;
                                     /** @description 個数。数えないまとまりなら省く */
                                     count?: number;
                                     /**
@@ -5585,6 +6405,8 @@ export interface paths {
                                     storage: string;
                                     /** @description この事実が成立した根拠。初期設定、または成立した出来事の内容 */
                                     basis: string;
+                                    /** @description 初めて登録する保管先の希望枠数。既存の枠数は変更しない */
+                                    limitSlots?: number;
                                 } | {
                                     /** @enum {string} */
                                     type: "learn";
@@ -5599,11 +6421,12 @@ export interface paths {
                                     consumeSkillIds?: string[];
                                 })[];
                             }[];
-                            /** @description 物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って良い方を使う */
+                            /** @description 物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って低い方の出目を使う */
                             waitMinutes?: number;
-                            /** @description 成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる */
+                            /** @description 成立の条件を文で書く（例「本人が山頂に着いたら」「鍵を手に入れたら」）。対応する式をwhenConditionに添える。Jevで照合できないときは抽選前に差し戻す */
                             when?: string;
-                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、判定に成功した申請を、GMが行動の中身から見分けて1回と数える */
+                            whenCondition?: components["schemas"]["WorldConditionExpressionInput"];
+                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件には行動の呼び名と回数（20回まで）を書く。Jevで照合した行動に成功すると要件1件だけを1回進める */
                             requirements?: {
                                 label: string;
                                 count: number;
@@ -5618,8 +6441,29 @@ export interface paths {
                                 itemId: string;
                                 count: number;
                             };
+                            stages?: {
+                                outcome: {
+                                    /** @enum {string} */
+                                    kind: "state" | "skill" | "profile" | "item";
+                                    text: string;
+                                    count?: number;
+                                };
+                                /** @default [] */
+                                needs?: {
+                                    label: string;
+                                    count: number;
+                                    /** @enum {string} */
+                                    by?: "action";
+                                }[];
+                                /** @default 0 */
+                                waitMinutes?: number;
+                                when?: {
+                                    text: string;
+                                    expression: components["schemas"]["WorldConditionExpressionInput"];
+                                };
+                            }[];
                             /**
-                             * @description 多段の予約（ADR-190）。技能の習得か物品の製作の1案に付ける。案のtextに始める行為、操作に身に付く技能かできあがる品を書く。段取りはGMが決め、行動や品を重ねると段が進み、最後に技能か品が成立する。物を育てて品を得るときは、その物を対象にしたstateのgrowthを使う。waitMinutes・when・requirements・premisesとは一緒に指定できない
+                             * @description 多段の予約（ADR-190）。技能の習得か物品の製作の1案に付ける。案のtextに始める行為、操作に身に付く技能かできあがる品、stagesに2〜4段の要件と成果を書く。物を育てて品を得るときは、その物を対象にしたstateのgrowthを使う。waitMinutes・when・requirements・premisesとは一緒に指定できない
                              * @enum {boolean}
                              */
                             growth?: true;
@@ -5639,6 +6483,12 @@ export interface paths {
                                  * @description 対応する現物がすでに分かる場合の物品ID
                                  */
                                 itemId?: string;
+                                /** @description 初めて特定する物を区別できる現在の説明の連続した原文 */
+                                quote?: string;
+                                /** @description 初めて特定する現物の呼称 */
+                                label?: string;
+                                /** @description その物の記述だけを除く必要がある場合の改訂後の説明全文 */
+                                revision?: string;
                             };
                         } | {
                             /** @enum {string} */
@@ -5675,17 +6525,54 @@ export interface paths {
                             itemId: string;
                             count: number;
                             text: string;
+                            /** @description 現在地の説明を変える場合の状態の関係IDと改訂後の全文 */
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
+                            /** @description 経験に残したい今回の工程。本文で試みる手段だけを短く書く */
+                            method?: string;
+                            aids?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                 */
+                                id: string;
+                                /**
+                                 * @description 使用時はused、成功時だけならsuccess
+                                 * @enum {string}
+                                 */
+                                when: "used" | "success";
+                                /** @description 品に残る変化。状態を終えるときは省く */
+                                text?: string;
+                            }[];
                             /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
                             materials?: {
                                 /** Format: uuid */
                                 id: string;
                                 count?: number;
+                                /**
+                                 * @description paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する
+                                 * @enum {string}
+                                 */
+                                purpose?: "payment" | "medium" | "source";
+                                /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                leaves?: string | null;
                             }[];
+                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            fumble?: {
+                                text: string;
+                                minutes?: number;
+                                release?: string;
+                            };
                         } | {
                             /** @enum {string} */
                             type: "attach";
                             /** Format: uuid */
                             itemId: string;
+                            /** @description この品で増える手持ち枠数の案。未確定のときだけ照合する。入れ物でない品は0 */
+                            carrySlots?: number;
                         } | {
                             /** @enum {string} */
                             type: "detach";
@@ -5707,6 +6594,23 @@ export interface paths {
                             targetId: string | string[];
                             text: string;
                             description: string;
+                            /** @description 成立する行為だけを表す短い一文。未確認の結果や過去の実績は含めない */
+                            performed?: string;
+                            effects?: {
+                                /** Format: uuid */
+                                targetId: string;
+                                /** @description 対象に残る状態。何も残らないときは空配列 */
+                                states: {
+                                    text: string;
+                                    /** @description 持続時間（分）。自然終了しない場合はnull */
+                                    minutes?: number | null;
+                                    release?: string;
+                                    commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
+                                    while?: components["schemas"]["WorldConditionExpressionInput"];
+                                }[];
+                                /** @description その対象から消える状態の関係ID */
+                                endStateIds?: string[];
+                            }[];
                             /** Format: uuid */
                             stateId?: string;
                             /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
@@ -5723,11 +6627,12 @@ export interface paths {
                             commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
                             /** @enum {string} */
                             feature?: "vehicle";
-                            /** @description 物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。ダイスの材料になり、成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って良い方を使う */
+                            /** @description 物品のcreateだけの申請、技能の習得・発展の申請、状態の申請にかける実時間（分）。360分（6時間）まで。成功すると物品・技能・状態はこの時間の後に成立する。60分以上か、requirementsを付けた申請は、ダイスを2回振って低い方の出目を使う */
                             waitMinutes?: number;
-                            /** @description 成立の条件を文で書く（例：「本人が山頂に着いたら」「鍵を手に入れたら」「足の傷が治ったら」）。IDは書かない。判定のときにGMが記録の関係で照合する式に直し、応答とpendingStatesのwhenConditionに出る。式に直せない条件は断られる */
+                            /** @description 成立の条件を文で書く（例「本人が山頂に着いたら」「鍵を手に入れたら」）。対応する式をwhenConditionに添える。Jevで照合できないときは抽選前に差し戻す */
                             when?: string;
-                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件は品ではなく行動の呼び名と回数（20回まで）で、判定に成功した申請を、GMが行動の中身から見分けて1回と数える */
+                            whenCondition?: components["schemas"]["WorldConditionExpressionInput"];
+                            /** @description 成立に必要な品の呼称と個数。8件まで。現地にいる人が provide で同じ呼称の品を出し、そろうと成立して消費される。by:"action" を付けた要件には行動の呼び名と回数（20回まで）を書く。Jevで照合した行動に成功すると要件1件だけを1回進める */
                             requirements?: {
                                 label: string;
                                 count: number;
@@ -5742,8 +6647,29 @@ export interface paths {
                                 itemId: string;
                                 count: number;
                             };
+                            stages?: {
+                                outcome: {
+                                    /** @enum {string} */
+                                    kind: "state" | "skill" | "profile" | "item";
+                                    text: string;
+                                    count?: number;
+                                };
+                                /** @default [] */
+                                needs?: {
+                                    label: string;
+                                    count: number;
+                                    /** @enum {string} */
+                                    by?: "action";
+                                }[];
+                                /** @default 0 */
+                                waitMinutes?: number;
+                                when?: {
+                                    text: string;
+                                    expression: components["schemas"]["WorldConditionExpressionInput"];
+                                };
+                            }[];
                             /**
-                             * @description 多段の予約（ADR-190）。対象を1つ（物、場所、本人、他の登録済みの人物）指定し、textに始める行為、descriptionに育った先の望みを書く。段取り（2〜4段。各段で成立する状態・技能・プロフィールの項目・物品、重ねる行動の呼び名と回数、納める品、かかる時間、成立の条件）はGMが決める。行動は、判定に成功した申請をGMが見分けて数え、誰の申請でも数える。そろうと次の段へ進む。profileを付けると、望みをプロフィールの項目として育てる。他の人物を対象にすると、その人物が受領で承認したときに予約になる。1つの対象に3件まで。waitMinutes・when・requirements・premises・stateId・minutes・付着・乗り物とは一緒に指定できない
+                             * @description 多段の予約（ADR-190）。対象を1つ（物、場所、本人、他の登録済みの人物）指定し、textに始める行為、descriptionに育った先の望み、stagesに2〜4段の要件と成果を書く。Jevが照合した行動は誰の申請でも成功時に数える。profileを付けると、望みをプロフィールの項目として育てる。他の人物を対象にすると、その人物が受領で承認したときに予約になる。1つの対象に3件まで。waitMinutes・when・requirements・premises・stateId・minutes・付着・乗り物とは一緒に指定できない
                              * @enum {boolean}
                              */
                             growth?: true;
@@ -5770,6 +6696,24 @@ export interface paths {
                             /** Format: uuid */
                             observerId?: string;
                             text: string;
+                            /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
+                            finding?: string;
+                            /** @description 対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案 */
+                            contents?: string;
+                            aids?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                 */
+                                id: string;
+                                /**
+                                 * @description 使用時はused、成功時だけならsuccess
+                                 * @enum {string}
+                                 */
+                                when: "used" | "success";
+                                /** @description 品に残る変化。状態を終えるときは省く */
+                                text?: string;
+                            }[];
                         } | {
                             /** @enum {string} */
                             type: "record-observation";
@@ -5783,11 +6727,80 @@ export interface paths {
                             /** @description 対抗の相手。1回の行動で複数の相手に、または同じ相手に続けて働きかけるときは配列に並べる（合計5件まで）。同じIDを並べた数が、その相手へ働きかける回数になる。判定は1回で、並べた数が多いほど厳しくなる */
                             targetId: string | string[];
                             description: string;
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
+                            /** @description 成立する行為だけを表す短い一文。未確認の結果や過去の実績は含めない */
+                            performed?: string;
+                            failed?: string;
+                            anonymous?: string;
+                            effects?: {
+                                /** Format: uuid */
+                                targetId: string;
+                                /** @description 対象に残る状態。何も残らないときは空配列 */
+                                states: {
+                                    text: string;
+                                    /** @description 持続時間（分）。自然終了しない場合はnull */
+                                    minutes?: number | null;
+                                    release?: string;
+                                    commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
+                                    while?: components["schemas"]["WorldConditionExpressionInput"];
+                                }[];
+                                /** @description その対象から消える状態の関係ID */
+                                endStateIds?: string[];
+                                fatal?: boolean;
+                                reduction?: number;
+                                separate?: number;
+                                stays?: boolean;
+                                /** Format: uuid */
+                                placeId?: string;
+                                placeName?: string;
+                            }[];
+                            aids?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                 */
+                                id: string;
+                                /**
+                                 * @description 使用時はused、成功時だけならsuccess
+                                 * @enum {string}
+                                 */
+                                when: "used" | "success";
+                                /** @description 品に残る変化。状態を終えるときは省く */
+                                text?: string;
+                            }[];
+                            /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
+                            materials?: {
+                                /** Format: uuid */
+                                id: string;
+                                count?: number;
+                                /**
+                                 * @description paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する
+                                 * @enum {string}
+                                 */
+                                purpose?: "payment" | "medium" | "source";
+                                /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                leaves?: string | null;
+                            }[];
+                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            fumble?: {
+                                text: string;
+                                minutes?: number;
+                                release?: string;
+                            };
                             /** Format: uuid */
                             replacesStateId?: string;
                         } | {
                             /** @enum {string} */
                             type: "remove-place-item";
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
                             text: string;
                             /** Format: uuid */
                             placeId: string;
@@ -5799,6 +6812,70 @@ export interface paths {
                             /** @enum {string} */
                             type: "seize";
                             text: string;
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
+                            /** @description 成立する行為だけを表す短い一文。未確認の結果や過去の実績は含めない */
+                            performed?: string;
+                            failed?: string;
+                            anonymous?: string;
+                            effects?: {
+                                /** Format: uuid */
+                                targetId: string;
+                                /** @description 対象に残る状態。何も残らないときは空配列 */
+                                states: {
+                                    text: string;
+                                    /** @description 持続時間（分）。自然終了しない場合はnull */
+                                    minutes?: number | null;
+                                    release?: string;
+                                    commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
+                                    while?: components["schemas"]["WorldConditionExpressionInput"];
+                                }[];
+                                /** @description その対象から消える状態の関係ID */
+                                endStateIds?: string[];
+                                fatal?: boolean;
+                                reduction?: number;
+                                separate?: number;
+                                stays?: boolean;
+                                /** Format: uuid */
+                                placeId?: string;
+                                placeName?: string;
+                            }[];
+                            aids?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                 */
+                                id: string;
+                                /**
+                                 * @description 使用時はused、成功時だけならsuccess
+                                 * @enum {string}
+                                 */
+                                when: "used" | "success";
+                                /** @description 品に残る変化。状態を終えるときは省く */
+                                text?: string;
+                            }[];
+                            /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
+                            materials?: {
+                                /** Format: uuid */
+                                id: string;
+                                count?: number;
+                                /**
+                                 * @description paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する
+                                 * @enum {string}
+                                 */
+                                purpose?: "payment" | "medium" | "source";
+                                /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                leaves?: string | null;
+                            }[];
+                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            fumble?: {
+                                text: string;
+                                minutes?: number;
+                                release?: string;
+                            };
                             operation: {
                                 /** @enum {string} */
                                 type: "move";
@@ -5815,7 +6892,7 @@ export interface paths {
                             };
                             stealth?: boolean;
                         };
-                        /** @description この申請で進める予約を1件に絞る。予約のID（pendingStatesのreservationId）と要件の番号（index）を指定する。指定しなくても、申請の対象に立つ予約と本人を対象にした予約は、GMが行動の中身から見分けて数える。数えるのは、ダイスの判定に成功し、GMがその予約を進める行動と認めたとき。数えたかどうかと理由は、応答のadvancedのmessageに出る。ダイスで判定する1件の申請（状態、1案の製作・習得・取り寄せ）に指定でき、when・requirementsを付けた申請には指定できない */
+                        /** @description 予約のID（pendingStatesのreservationId）と要件の番号（index）で、進める要件を1件に絞る。指定しなければ、Jevが行動に最も合うと判断した1件が対象。同点なら候補順で選ぶ。要件に合う行動がダイス判定に成功したときだけ1回と数える。数えたかどうかと理由はadvanced.messageに出る。状態、1案の製作・習得・取り寄せに指定でき、when・requirementsを付けた申請には指定できない */
                         advances?: {
                             /** Format: uuid */
                             reservationId: string;
@@ -5829,13 +6906,44 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "observe";
+                        /**
+                         * Format: uuid
+                         * @description 本人が今回使う公開中の拡張法則ID。未指定なら通常の申請
+                         */
+                        lawId?: string;
+                        /**
+                         * Format: uuid
+                         * @description 確認した内容の改訂を検出する値。旧版の指定には使えない
+                         */
+                        lawRevision?: string;
                         /** Format: uuid */
                         targetId?: string;
                         /** Format: uuid */
                         observerId?: string;
                         text?: string;
+                        /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
+                        finding?: string;
+                        /** @description 対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案 */
+                        contents?: string;
+                        aids?: {
+                            /**
+                             * Format: uuid
+                             * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                             */
+                            id: string;
+                            /**
+                             * @description 使用時はused、成功時だけならsuccess
+                             * @enum {string}
+                             */
+                            when: "used" | "success";
+                            /** @description 品に残る変化。状態を終えるときは省く */
+                            text?: string;
+                        }[];
                         query?: {
                             /** @enum {string} */
                             kind: "surroundings";
@@ -5913,6 +7021,8 @@ export interface paths {
                             /** @enum {string} */
                             kind: "item";
                             label: string;
+                            /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                            summons?: string;
                         } | {
                             /** @enum {string} */
                             kind: "skill";
@@ -5930,8 +7040,14 @@ export interface paths {
                             itemId: string;
                             count: number;
                         };
-                        /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す */
+                        /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す */
                         attempt?: string;
+                        /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                        fumble?: {
+                            text: string;
+                            minutes?: number;
+                            release?: string;
+                        };
                     } | {
                         /** Format: uuid */
                         requestId: string;
@@ -5953,6 +7069,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "storage-list";
                         /** Format: uuid */
@@ -5960,6 +7079,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -5977,6 +7099,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -5986,6 +7111,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -5996,6 +7124,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -6005,6 +7136,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -6014,6 +7148,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** Format: uuid */
                         storageId: string;
                         /** @enum {string} */
@@ -6023,6 +7160,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-templates";
                         /** Format: uuid */
@@ -6030,6 +7170,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-propose";
                         plan: {
@@ -6040,6 +7183,8 @@ export interface paths {
                             /** Format: uuid */
                             keeperId: string;
                             description: string;
+                            /** @description 建屋か保管先を設置する設計図で、規模と用途に見合う希望の保管枠数 */
+                            storageLimitSlots?: number;
                             product?: {
                                 /** @description 完成品の名前。labelSourceId を指定するときは省く */
                                 label?: string;
@@ -6083,6 +7228,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-list";
                         /** Format: uuid */
@@ -6090,6 +7238,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-show";
                         /** Format: uuid */
@@ -6097,6 +7248,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-consent";
                         /** Format: uuid */
@@ -6104,6 +7258,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-start";
                         /** Format: uuid */
@@ -6111,6 +7268,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "provide";
                         /**
@@ -6125,6 +7285,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "blueprint-cancel";
                         /** Format: uuid */
@@ -6132,11 +7295,17 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "home-set";
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "base-configure";
                         /**
@@ -6171,6 +7340,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "vehicle-request-control";
                         /** Format: uuid */
@@ -6181,6 +7353,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "vehicle-board";
                         /** Format: uuid */
@@ -6188,6 +7363,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "vehicle-leave";
                         /** Format: uuid */
@@ -6195,6 +7373,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "vehicle-travel";
                         /** Format: uuid */
@@ -6204,6 +7385,70 @@ export interface paths {
                     } | {
                         text: string;
                         effect?: {
+                            revisions?: {
+                                /** Format: uuid */
+                                id: string;
+                                text: string;
+                            }[];
+                            /** @description 成立する行為だけを表す短い一文。未確認の結果や過去の実績は含めない */
+                            performed?: string;
+                            failed?: string;
+                            anonymous?: string;
+                            effects?: {
+                                /** Format: uuid */
+                                targetId: string;
+                                /** @description 対象に残る状態。何も残らないときは空配列 */
+                                states: {
+                                    text: string;
+                                    /** @description 持続時間（分）。自然終了しない場合はnull */
+                                    minutes?: number | null;
+                                    release?: string;
+                                    commandRestrictions?: ("say" | "move" | "vehicle-travel")[];
+                                    while?: components["schemas"]["WorldConditionExpressionInput"];
+                                }[];
+                                /** @description その対象から消える状態の関係ID */
+                                endStateIds?: string[];
+                                fatal?: boolean;
+                                reduction?: number;
+                                separate?: number;
+                                stays?: boolean;
+                                /** Format: uuid */
+                                placeId?: string;
+                                placeName?: string;
+                            }[];
+                            aids?: {
+                                /**
+                                 * Format: uuid
+                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
+                                 */
+                                id: string;
+                                /**
+                                 * @description 使用時はused、成功時だけならsuccess
+                                 * @enum {string}
+                                 */
+                                when: "used" | "success";
+                                /** @description 品に残る変化。状態を終えるときは省く */
+                                text?: string;
+                            }[];
+                            /** @description 成功時に組み込む手持ち・現在地の物品IDと必要数。個数の省略は1。繰り返し使う道具は含めない */
+                            materials?: {
+                                /** Format: uuid */
+                                id: string;
+                                count?: number;
+                                /**
+                                 * @description paymentは代価、mediumは書き込む媒体、sourceは消費せずに残る生産元。通常の消費材料は省略する
+                                 * @enum {string}
+                                 */
+                                purpose?: "payment" | "medium" | "source";
+                                /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
+                                leaves?: string | null;
+                            }[];
+                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            fumble?: {
+                                text: string;
+                                minutes?: number;
+                                release?: string;
+                            };
                             /** @description その場の存在、または同席している出現個体のID。複数に働きかけるときは配列 */
                             targetId: string | string[];
                             /** @description 後から対象を調べて観察できる状態 */
@@ -6217,6 +7462,9 @@ export interface paths {
                         departs?: boolean;
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "npc-action";
                         /** Format: uuid */
@@ -6224,20 +7472,46 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "start";
+                        /**
+                         * Format: uuid
+                         * @description 掲示板で受注する依頼のID
+                         */
+                        reservationId?: string;
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "draw-configure";
                         /** Format: uuid */
                         targetId: string;
                         /** @description この抽選器から繰り返し得られる結果の範囲 */
                         description: string;
+                        /** @description 説明式の抽選器で設定者が用意する非公開の景品候補。各候補を同じ確率で引く */
+                        candidates?: ({
+                            /** @enum {string} */
+                            kind: "item";
+                            label: string;
+                            /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                            summons?: string;
+                        } | {
+                            /** @enum {string} */
+                            kind: "skill";
+                            text: string;
+                        })[];
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "draw";
                         /** Format: uuid */
@@ -6251,6 +7525,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "search";
                         query: ({
@@ -6266,6 +7543,9 @@ export interface paths {
                         } | {
                             /** @enum {string} */
                             kind: "memos";
+                            /** Format: uuid */
+                            targetId?: string;
+                            text?: string;
                         } | {
                             /** @enum {string} */
                             kind: "history";
@@ -6285,6 +7565,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "contact";
                         /** Format: uuid */
@@ -6294,6 +7577,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "team-invite" | "team-follow";
                         /** Format: uuid */
@@ -6301,6 +7587,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "team-join";
                         /** Format: uuid */
@@ -6308,11 +7597,17 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "team-status" | "team-leave" | "team-stay";
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "companion-request";
                         /** Format: uuid */
@@ -6321,6 +7616,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "companion-follow" | "companion-wait" | "companion-return" | "companion-dismiss";
                         /** Format: uuid */
@@ -6328,6 +7626,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "companion-move" | "companion-home";
                         /** Format: uuid */
@@ -6337,11 +7638,17 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "companion-status";
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "say";
                         text: string;
@@ -6351,10 +7658,18 @@ export interface paths {
                         instantNpcs?: (string | {
                             name: string;
                             description: string;
+                            /** @description 登場時に持つ品の呼称と個数。申請者の手持ちと同じ呼称の系列品には同じ系列を使う */
+                            items?: {
+                                label: string;
+                                count: number;
+                            }[];
                         })[];
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "memo";
                         text: string;
@@ -6369,29 +7684,77 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "promote-npc";
                         /** Format: uuid */
                         sourceRequestId: string;
                         npcIndex: number;
                         description: string;
+                        profile?: {
+                            /** @description 確定した公開情報として人物像に加える文の案 */
+                            additions?: {
+                                text: string;
+                                /** @description 出現時の説明、本人の行動、観測した結果に含まれる根拠の原文 */
+                                basis: string;
+                            }[];
+                            /** @description 本人が使える技能と適用範囲の案 */
+                            skills?: {
+                                text: string;
+                                /** @description 出現時の説明、本人の行動、観測した結果に含まれる根拠の原文 */
+                                basis: string;
+                            }[];
+                        };
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "explore";
+                        /**
+                         * Format: uuid
+                         * @description 本人が今回使う公開中の拡張法則ID。未指定なら通常の申請
+                         */
+                        lawId?: string;
+                        /**
+                         * Format: uuid
+                         * @description 確認した内容の改訂を検出する値。旧版の指定には使えない
+                         */
+                        lawRevision?: string;
                         /** @description 新しい場所の様子と、接続元からの行き方 */
                         text: string;
+                        geography?: {
+                            /** @description 出発地点から新しい場所へ通じる道の描写 */
+                            route: string;
+                            /** @description 到着地点で初めて見える様子 */
+                            description: string;
+                            /** @description toId へ続く道を提案する場合の描写 */
+                            exit?: string;
+                            /** @description 接続元に含まれる場所か */
+                            partOf?: boolean;
+                            /** @description 所属する地域の系統名 */
+                            series?: string;
+                            /** @description 隣接する既知の場所へ通じる近道と、その道の描写 */
+                            links?: {
+                                /** Format: uuid */
+                                targetId: string;
+                                text: string;
+                            }[];
+                        };
                         /** @description 新しい場所の呼び名 */
                         label: string;
                         /**
                          * Format: uuid
-                         * @description 接続元の場所。本人の現在の所在地にある場所
+                         * @description 接続元の場所。本人の現在の所在地にある場所。探索でつながる先は戻り道を含めて各場所12か所まで
                          */
                         fromId: string;
                         /**
                          * Format: uuid
-                         * @description 新しい場所の先で道がつながる既存の場所。行き止まりの奥から先へ進むときは、行き止まりの外の場所を指定する
+                         * @description 新しい場所の先で道がつながる既存の場所。既に12か所以上とつながる場所は指定できない。行き止まりの奥から先へ進むときは、行き止まりの外の場所を指定する
                          */
                         toId?: string;
                         dependencies: {
@@ -6401,6 +7764,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "receive";
                         /** Format: uuid */
@@ -6409,17 +7775,26 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "comment";
                         text: string;
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "applications";
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "withdraw";
                         /** Format: uuid */
@@ -6431,7 +7806,7 @@ export interface paths {
                         contributionId?: string;
                         /**
                          * Format: uuid
-                         * @description 取り下げる予約のID（pendingStatesのreservationId）。予約を立てた本人か、予約の対象の人物が指定できる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る
+                         * @description 辞退する掲示板の依頼または取り下げる予約のID（pendingStatesのreservationId）。予約を立てた本人か、予約の対象の人物が指定できる。取り置き中の品は提供した人に戻り、成立済みの段はそのまま残る
                          */
                         reservationId?: string;
                     } | {
@@ -6450,6 +7825,9 @@ export interface paths {
                         text: string;
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "offer";
                     } | {
@@ -6461,13 +7839,29 @@ export interface paths {
                         itemLabel: string;
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "offer-exchange";
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "demand";
+                        /**
+                         * Format: uuid
+                         * @description 本人が今回使う公開中の拡張法則ID。未指定なら通常の申請
+                         */
+                        lawId?: string;
+                        /**
+                         * Format: uuid
+                         * @description 確認した内容の改訂を検出する値。旧版の指定には使えない
+                         */
+                        lawRevision?: string;
                         /** Format: uuid */
                         targetId: string;
                         text: string;
@@ -6477,6 +7871,7 @@ export interface paths {
                             itemLabel: string;
                             count: number;
                             paymentLabel: string;
+                            /** @description 会話で照合する代価の総数。売買の向きにかかわらず、申請時に指定する */
                             paymentCount?: number;
                             buy: boolean;
                             offerRecordId?: string;
@@ -6509,6 +7904,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "exchange";
                         /** Format: uuid */
@@ -6518,6 +7916,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "end-turn";
                         /** Format: uuid */
@@ -6525,6 +7926,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         command: "leave" | "finish";
                         /** @description 残る同席者へ、退出と同時に届けるコメント */
@@ -6940,6 +8344,10 @@ export interface paths {
                                             summons?: string;
                                             unitsPerSlot?: number | "unlimited";
                                             storageLimitSlots?: number;
+                                            /** @description 掲示板の場所に同時に貼る依頼の上限。省くと20件。管理者だけが変える */
+                                            commissionLimit?: number;
+                                            /** @description 身に付けている間、持ち主の手持ち枠に足す枠数。実行側だけが記録する */
+                                            carrySlots?: number;
                                             /** @description 消費したときの効果。実行側だけが記録する */
                                             use?: {
                                                 /** @description 満たす欲求のID */
@@ -7043,6 +8451,8 @@ export interface paths {
                                                         /** @enum {string} */
                                                         kind: "item";
                                                         label: string;
+                                                        /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                                                        summons?: string;
                                                     } | {
                                                         /** @enum {string} */
                                                         kind: "skill";
@@ -7060,8 +8470,14 @@ export interface paths {
                                                         itemId: string;
                                                         count: number;
                                                     };
-                                                    /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す */
+                                                    /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す */
                                                     attempt?: string;
+                                                    /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                                                    fumble?: {
+                                                        text: string;
+                                                        minutes?: number;
+                                                        release?: string;
+                                                    };
                                                 }[];
                                                 /** @description 公開時に判定した景品ごとの召喚先 */
                                                 summons?: {
@@ -7081,6 +8497,18 @@ export interface paths {
                                                 /** @description 在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない */
                                                 lowStock?: number;
                                             };
+                                            /** @description 説明式の抽選器で設定者が用意する非公開の景品候補。各候補を同じ確率で引く */
+                                            drawCandidates?: ({
+                                                /** @enum {string} */
+                                                kind: "item";
+                                                label: string;
+                                                /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                                                summons?: string;
+                                            } | {
+                                                /** @enum {string} */
+                                                kind: "skill";
+                                                text: string;
+                                            })[];
                                             spawn?: {
                                                 /** @enum {string} */
                                                 kind: "instant-npc" | "existence" | "script" | "event";
@@ -7201,6 +8629,10 @@ export interface paths {
                                             summons?: string;
                                             unitsPerSlot?: number | "unlimited";
                                             storageLimitSlots?: number;
+                                            /** @description 掲示板の場所に同時に貼る依頼の上限。省くと20件。管理者だけが変える */
+                                            commissionLimit?: number;
+                                            /** @description 身に付けている間、持ち主の手持ち枠に足す枠数。実行側だけが記録する */
+                                            carrySlots?: number;
                                             /** @description 消費したときの効果。実行側だけが記録する */
                                             use?: {
                                                 /** @description 満たす欲求のID */
@@ -7304,6 +8736,8 @@ export interface paths {
                                                         /** @enum {string} */
                                                         kind: "item";
                                                         label: string;
+                                                        /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                                                        summons?: string;
                                                     } | {
                                                         /** @enum {string} */
                                                         kind: "skill";
@@ -7321,8 +8755,14 @@ export interface paths {
                                                         itemId: string;
                                                         count: number;
                                                     };
-                                                    /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す */
+                                                    /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す */
                                                     attempt?: string;
+                                                    /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                                                    fumble?: {
+                                                        text: string;
+                                                        minutes?: number;
+                                                        release?: string;
+                                                    };
                                                 }[];
                                                 /** @description 公開時に判定した景品ごとの召喚先 */
                                                 summons?: {
@@ -7342,6 +8782,18 @@ export interface paths {
                                                 /** @description 在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない */
                                                 lowStock?: number;
                                             };
+                                            /** @description 説明式の抽選器で設定者が用意する非公開の景品候補。各候補を同じ確率で引く */
+                                            drawCandidates?: ({
+                                                /** @enum {string} */
+                                                kind: "item";
+                                                label: string;
+                                                /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                                                summons?: string;
+                                            } | {
+                                                /** @enum {string} */
+                                                kind: "skill";
+                                                text: string;
+                                            })[];
                                             spawn?: {
                                                 /** @enum {string} */
                                                 kind: "instant-npc" | "existence" | "script" | "event";
@@ -7641,6 +9093,9 @@ export interface paths {
             parameters: {
                 query?: {
                     actorId?: string;
+                    laws?: "1";
+                    lawId?: string;
+                    before?: string;
                 };
                 header?: never;
                 path: {
@@ -7666,6 +9121,33 @@ export interface paths {
                             sent: number;
                             allowance: number;
                             available: number;
+                            laws?: {
+                                items: {
+                                    /** Format: uuid */
+                                    lawId: string;
+                                    /** Format: uuid */
+                                    revision: string;
+                                    law: {
+                                        name: string;
+                                        /** @enum {string} */
+                                        scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand";
+                                        /** @description この仕組みが使える条件。Jevが今回の手順と根拠を照合する */
+                                        condition: string;
+                                        /** @description この条件で認める成果や変化の範囲 */
+                                        outcome: string;
+                                        /** @description 成功上限に加える補正。基礎法則で出目の範囲に収める */
+                                        adjustment: number;
+                                        /** @description 1案で認める成果数 */
+                                        maxOutput: number;
+                                        requireSkill?: boolean;
+                                        requireMaterial?: boolean;
+                                        /** @description 申請に必要な最小所要時間（実時間の分） */
+                                        minMinutes?: number;
+                                    };
+                                }[];
+                                /** Format: uuid */
+                                next: string | null;
+                            };
                         };
                     };
                 };
@@ -7779,7 +9261,27 @@ export interface paths {
                     "application/json": {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         text: string;
+                        law?: {
+                            name: string;
+                            /** @enum {string} */
+                            scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand";
+                            /** @description この仕組みが使える条件。Jevが今回の手順と根拠を照合する */
+                            condition: string;
+                            /** @description この条件で認める成果や変化の範囲 */
+                            outcome: string;
+                            /** @description 成功上限に加える補正。基礎法則で出目の範囲に収める */
+                            adjustment: number;
+                            /** @description 1案で認める成果数 */
+                            maxOutput: number;
+                            requireSkill?: boolean;
+                            requireMaterial?: boolean;
+                            /** @description 申請に必要な最小所要時間（実時間の分） */
+                            minMinutes?: number;
+                        };
                     };
                 };
             };
@@ -7800,6 +9302,33 @@ export interface paths {
                             sent: number;
                             allowance: number;
                             available: number;
+                            laws?: {
+                                items: {
+                                    /** Format: uuid */
+                                    lawId: string;
+                                    /** Format: uuid */
+                                    revision: string;
+                                    law: {
+                                        name: string;
+                                        /** @enum {string} */
+                                        scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand";
+                                        /** @description この仕組みが使える条件。Jevが今回の手順と根拠を照合する */
+                                        condition: string;
+                                        /** @description この条件で認める成果や変化の範囲 */
+                                        outcome: string;
+                                        /** @description 成功上限に加える補正。基礎法則で出目の範囲に収める */
+                                        adjustment: number;
+                                        /** @description 1案で認める成果数 */
+                                        maxOutput: number;
+                                        requireSkill?: boolean;
+                                        requireMaterial?: boolean;
+                                        /** @description 申請に必要な最小所要時間（実時間の分） */
+                                        minMinutes?: number;
+                                    };
+                                }[];
+                                /** Format: uuid */
+                                next: string | null;
+                            };
                             /** Format: uuid */
                             id: string;
                             /** Format: date-time */
@@ -8530,6 +10059,9 @@ export interface paths {
                     "application/json": {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         action: "propose" | "remove";
                         /** Format: uuid */
@@ -8537,6 +10069,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         action: "accept" | "decline" | "withdraw";
                         /** Format: uuid */
@@ -8544,6 +10079,9 @@ export interface paths {
                     } | {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /** @enum {string} */
                         action: "message";
                         /** Format: uuid */
@@ -8675,6 +10213,319 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/worlds/{id}/appointments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    actorId?: string;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Default Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            appointments: {
+                                /** Format: uuid */
+                                appointmentId: string;
+                                /** Format: date-time */
+                                at: string;
+                                text: string;
+                                /**
+                                 * Format: date-time
+                                 * @description 本人の notices へ知らせる時刻
+                                 */
+                                notifyAt: string;
+                                /** @description この日時の知らせを届けたか */
+                                notified: boolean;
+                            }[];
+                        };
+                    };
+                };
+                /** @description Default Response */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+            };
+        };
+        put?: never;
+        post: {
+            parameters: {
+                query?: {
+                    actorId?: string;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
+                        /** @enum {string} */
+                        action: "add";
+                        /** Format: date-time */
+                        at: string;
+                        text: string;
+                    } | {
+                        /** Format: uuid */
+                        requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
+                        /** @enum {string} */
+                        action: "change";
+                        /** Format: uuid */
+                        appointmentId: string;
+                        /** Format: date-time */
+                        at?: string;
+                        text?: string;
+                    } | {
+                        /** Format: uuid */
+                        requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
+                        /** @enum {string} */
+                        action: "cancel";
+                        /** Format: uuid */
+                        appointmentId: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Default Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** Format: uuid */
+                            appointmentId: string;
+                            /** Format: date-time */
+                            at: string;
+                            text: string;
+                            /**
+                             * Format: date-time
+                             * @description 本人の notices へ知らせる時刻
+                             */
+                            notifyAt: string;
+                            /** @description この日時の知らせを届けたか */
+                            notified: boolean;
+                            /** @enum {string} */
+                            state: "scheduled" | "cancelled";
+                            message: string;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+                /** @description Default Response */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            callsUsed?: number;
+                        };
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/worlds/{id}/viewers": {
         parameters: {
             query?: never;
@@ -8700,6 +10551,9 @@ export interface paths {
                     "application/json": {
                         /** Format: uuid */
                         requestId: string;
+                        references?: {
+                            [key: string]: string;
+                        };
                         /**
                          * Format: uuid
                          * @description 本人の物・保管先・技能・状態のID。orderとは一緒に使わない
@@ -8722,6 +10576,9 @@ export interface paths {
                     };
                     content: {
                         "application/json": {
+                            references?: {
+                                [key: string]: string;
+                            };
                             /**
                              * Format: uuid
                              * @description 本人の物・保管先・技能・状態のID。orderとは一緒に使わない
@@ -10267,6 +12124,11 @@ export interface paths {
                                     monthlyPriceYen: number;
                                     /** @description 1日あたりのSP */
                                     paidDailySp: number;
+                                    /**
+                                     * @description 1口で適用できるプレイヤー数
+                                     * @default 1
+                                     */
+                                    playersPerUnit: number;
                                 }[];
                                 /** @description 無料参加の1日あたりのSP */
                                 freeDailySp: number;
@@ -10278,15 +12140,33 @@ export interface paths {
                                 paymentTiming: string;
                                 /** @description 利用開始時期・加入当日のSP */
                                 serviceStart: string;
-                                /** @description 参加条件・動作環境 */
-                                requirements: string;
                                 /** @description 解約 */
                                 cancellation: string;
                                 /** @description 返金 */
                                 refunds: string;
+                                /** @description 参加条件・動作環境 */
+                                requirements: string;
+                                /** @description 決済用の短文（加入当日のSPと解約期限を含む） */
+                                checkoutTerms?: {
+                                    /** @description 支払い方法 */
+                                    paymentMethods: string;
+                                    /** @description 支払い時期 */
+                                    paymentTiming: string;
+                                    /** @description 利用開始時期・加入当日のSP */
+                                    serviceStart: string;
+                                    /** @description 解約 */
+                                    cancellation: string;
+                                    /** @description 返金 */
+                                    refunds: string;
+                                };
                                 /** @description 募集期限・販売数量 */
                                 offerPeriod: string | null;
                             } | null;
+                            supportUrl?: string;
+                            /** @description Webで許可を得てから使うGA4の測定ID */
+                            analyticsId?: string;
+                            /** @description 課金の対象の世界があり、利用プランの画面を案内できる */
+                            billed: boolean;
                         };
                     };
                 };
@@ -10954,6 +12834,10 @@ export interface paths {
                                     summons?: string;
                                     unitsPerSlot?: number | "unlimited";
                                     storageLimitSlots?: number;
+                                    /** @description 掲示板の場所に同時に貼る依頼の上限。省くと20件。管理者だけが変える */
+                                    commissionLimit?: number;
+                                    /** @description 身に付けている間、持ち主の手持ち枠に足す枠数。実行側だけが記録する */
+                                    carrySlots?: number;
                                     /** @description 消費したときの効果。実行側だけが記録する */
                                     use?: {
                                         /** @description 満たす欲求のID */
@@ -11057,6 +12941,8 @@ export interface paths {
                                                 /** @enum {string} */
                                                 kind: "item";
                                                 label: string;
+                                                /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                                                summons?: string;
                                             } | {
                                                 /** @enum {string} */
                                                 kind: "skill";
@@ -11074,8 +12960,14 @@ export interface paths {
                                                 itemId: string;
                                                 count: number;
                                             };
-                                            /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す */
+                                            /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す */
                                             attempt?: string;
+                                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                                            fumble?: {
+                                                text: string;
+                                                minutes?: number;
+                                                release?: string;
+                                            };
                                         }[];
                                         /** @description 公開時に判定した景品ごとの召喚先 */
                                         summons?: {
@@ -11095,6 +12987,18 @@ export interface paths {
                                         /** @description 在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない */
                                         lowStock?: number;
                                     };
+                                    /** @description 説明式の抽選器で設定者が用意する非公開の景品候補。各候補を同じ確率で引く */
+                                    drawCandidates?: ({
+                                        /** @enum {string} */
+                                        kind: "item";
+                                        label: string;
+                                        /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                                        summons?: string;
+                                    } | {
+                                        /** @enum {string} */
+                                        kind: "skill";
+                                        text: string;
+                                    })[];
                                     spawn?: {
                                         /** @enum {string} */
                                         kind: "instant-npc" | "existence" | "script" | "event";
@@ -11215,6 +13119,10 @@ export interface paths {
                                     summons?: string;
                                     unitsPerSlot?: number | "unlimited";
                                     storageLimitSlots?: number;
+                                    /** @description 掲示板の場所に同時に貼る依頼の上限。省くと20件。管理者だけが変える */
+                                    commissionLimit?: number;
+                                    /** @description 身に付けている間、持ち主の手持ち枠に足す枠数。実行側だけが記録する */
+                                    carrySlots?: number;
                                     /** @description 消費したときの効果。実行側だけが記録する */
                                     use?: {
                                         /** @description 満たす欲求のID */
@@ -11318,6 +13226,8 @@ export interface paths {
                                                 /** @enum {string} */
                                                 kind: "item";
                                                 label: string;
+                                                /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                                                summons?: string;
                                             } | {
                                                 /** @enum {string} */
                                                 kind: "skill";
@@ -11335,8 +13245,14 @@ export interface paths {
                                                 itemId: string;
                                                 count: number;
                                             };
-                                            /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す */
+                                            /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す */
                                             attempt?: string;
+                                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                                            fumble?: {
+                                                text: string;
+                                                minutes?: number;
+                                                release?: string;
+                                            };
                                         }[];
                                         /** @description 公開時に判定した景品ごとの召喚先 */
                                         summons?: {
@@ -11356,6 +13272,18 @@ export interface paths {
                                         /** @description 在庫の景品の残りがこの回数分以下になった抽選で、管理者へお知らせを送る。省くと送らない */
                                         lowStock?: number;
                                     };
+                                    /** @description 説明式の抽選器で設定者が用意する非公開の景品候補。各候補を同じ確率で引く */
+                                    drawCandidates?: ({
+                                        /** @enum {string} */
+                                        kind: "item";
+                                        label: string;
+                                        /** @description 生物や召喚石が景品なら、呼び出す個体の名前 */
+                                        summons?: string;
+                                    } | {
+                                        /** @enum {string} */
+                                        kind: "skill";
+                                        text: string;
+                                    })[];
                                     spawn?: {
                                         /** @enum {string} */
                                         kind: "instant-npc" | "existence" | "script" | "event";
@@ -11864,6 +13792,11 @@ export interface paths {
                                     monthlyPriceYen: number;
                                     /** @description 1日あたりのSP */
                                     paidDailySp: number;
+                                    /**
+                                     * @description 1口で適用できるプレイヤー数
+                                     * @default 1
+                                     */
+                                    playersPerUnit?: number;
                                 }[];
                                 /** @description 無料参加の1日あたりのSP */
                                 freeDailySp: number;
@@ -11875,12 +13808,25 @@ export interface paths {
                                 paymentTiming: string;
                                 /** @description 利用開始時期・加入当日のSP */
                                 serviceStart: string;
-                                /** @description 参加条件・動作環境 */
-                                requirements: string;
                                 /** @description 解約 */
                                 cancellation: string;
                                 /** @description 返金 */
                                 refunds: string;
+                                /** @description 参加条件・動作環境 */
+                                requirements: string;
+                                /** @description 決済用の短文（加入当日のSPと解約期限を含む） */
+                                checkoutTerms?: {
+                                    /** @description 支払い方法 */
+                                    paymentMethods: string;
+                                    /** @description 支払い時期 */
+                                    paymentTiming: string;
+                                    /** @description 利用開始時期・加入当日のSP */
+                                    serviceStart: string;
+                                    /** @description 解約 */
+                                    cancellation: string;
+                                    /** @description 返金 */
+                                    refunds: string;
+                                };
                                 /** @description 募集期限・販売数量 */
                                 offerPeriod: string | null;
                             };
@@ -11890,6 +13836,22 @@ export interface paths {
                             /** @enum {string} */
                             operation: "commerceDisclosure.publish";
                             disclosed: boolean;
+                            expectedVersion: number;
+                            reason: string;
+                        } | {
+                            /** @enum {string} */
+                            operation: "billing.read";
+                        } | {
+                            /** @enum {string} */
+                            operation: "billing.stop";
+                            expireOpen: boolean;
+                            expectedVersion: number;
+                            reason: string;
+                        } | {
+                            /** @enum {string} */
+                            operation: "billing.put";
+                            acceptingPlans: boolean;
+                            billedWorldIds: string[];
                             expectedVersion: number;
                             reason: string;
                         } | {
@@ -12038,6 +14000,21 @@ export interface paths {
                             /** Format: uuid */
                             promotionId: string;
                             approve: boolean;
+                            /** @description 承認時に申請時の補足案を差し替える場合に指定する */
+                            profile?: {
+                                /** @description 確定した公開情報として人物像に加える文の案 */
+                                additions?: {
+                                    text: string;
+                                    /** @description 出現時の説明、本人の行動、観測した結果に含まれる根拠の原文 */
+                                    basis: string;
+                                }[];
+                                /** @description 本人が使える技能と適用範囲の案 */
+                                skills?: {
+                                    text: string;
+                                    /** @description 出現時の説明、本人の行動、観測した結果に含まれる根拠の原文 */
+                                    basis: string;
+                                }[];
+                            };
                             /**
                              * Format: uuid
                              * @description 昇格後の所在。省くと承認時の所在。今の同席者と別の場所なら、セッションを分ける
@@ -12061,6 +14038,20 @@ export interface paths {
                             sourceRequestId: string;
                             npcIndex: number;
                             description: string;
+                            profile?: {
+                                /** @description 確定した公開情報として人物像に加える文の案 */
+                                additions?: {
+                                    text: string;
+                                    /** @description 出現時の説明、本人の行動、観測した結果に含まれる根拠の原文 */
+                                    basis: string;
+                                }[];
+                                /** @description 本人が使える技能と適用範囲の案 */
+                                skills?: {
+                                    text: string;
+                                    /** @description 出現時の説明、本人の行動、観測した結果に含まれる根拠の原文 */
+                                    basis: string;
+                                }[];
+                            };
                             reason: string;
                         } | {
                             /** @enum {string} */
@@ -12283,11 +14274,79 @@ export interface paths {
                             operation: "creationPolicy.read";
                             /** Format: uuid */
                             worldId: string;
+                            /**
+                             * Format: uuid
+                             * @description 公開中の法則の次のページ。extensions.next を指定する
+                             */
+                            before?: string;
                         } | {
                             /** @enum {string} */
                             operation: "creationPolicy.put";
                             /** Format: uuid */
                             worldId: string;
+                            /** @description 世界の法則。省略時は現在の内容を維持する */
+                            laws?: {
+                                /**
+                                 * @description 世界の判定の基本値への補正
+                                 * @default 0
+                                 */
+                                baseAdjustment?: number;
+                                /**
+                                 * @description 拡張の公開を許可する行動
+                                 * @default []
+                                 */
+                                scopes?: ("generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand")[];
+                                /**
+                                 * @description 拡張の補正の絶対値の上限
+                                 * @default 0
+                                 */
+                                maxAdjustment?: number;
+                                /**
+                                 * @description 拡張が認められる1案の成果数の上限
+                                 * @default 0
+                                 */
+                                maxOutput?: number;
+                            };
+                            /** @description 承認は同じ世界のreportIdとscope、または運営者のlawを指定。改訂は現在のlawIdとrevisionを添える。無効化はlawId、revision、disable:trueを指定する */
+                            extension?: {
+                                /** Format: uuid */
+                                reportId: string;
+                                /** @enum {string} */
+                                scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand";
+                                /** Format: uuid */
+                                lawId?: string;
+                                /** Format: uuid */
+                                revision?: string;
+                            } | {
+                                law: {
+                                    name: string;
+                                    /** @enum {string} */
+                                    scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand";
+                                    /** @description この仕組みが使える条件。Jevが今回の手順と根拠を照合する */
+                                    condition: string;
+                                    /** @description この条件で認める成果や変化の範囲 */
+                                    outcome: string;
+                                    /** @description 成功上限に加える補正。基礎法則で出目の範囲に収める */
+                                    adjustment: number;
+                                    /** @description 1案で認める成果数 */
+                                    maxOutput: number;
+                                    requireSkill?: boolean;
+                                    requireMaterial?: boolean;
+                                    /** @description 申請に必要な最小所要時間（実時間の分） */
+                                    minMinutes?: number;
+                                };
+                                /** Format: uuid */
+                                lawId?: string;
+                                /** Format: uuid */
+                                revision?: string;
+                            } | {
+                                /** @enum {boolean} */
+                                disable: true;
+                                /** Format: uuid */
+                                lawId: string;
+                                /** Format: uuid */
+                                revision: string;
+                            };
                             /** @description 世界の判定で振るダイス。既定は3d6。省略すると現在の設定を保つ */
                             dice?: {
                                 /** @description 振るダイスの個数 */
@@ -12401,6 +14460,10 @@ export interface paths {
                                 storageSlots?: number;
                                 /** @description バンドルに収められる通常枠の合計。既定は15 */
                                 bundleSlots?: number;
+                                /** @description 人物が同時に身に付けられる品の数。既定は6 */
+                                attachSlots?: number;
+                                /** @description 身に付けた品1つが手持ち枠に足せる枠数の上限。既定は15 */
+                                attachCarrySlots?: number;
                                 /** @description 物品の1枠あたりの標準個数 */
                                 unitsPerSlot?: number;
                                 /** @description 人物の技能枠。既定は50。手持ち枠の有効・無効にかかわらず適用する */
@@ -12411,6 +14474,8 @@ export interface paths {
                             playerSettings?: string;
                             published: boolean;
                             accepting: boolean;
+                            /** @description 招待待ちを受け付けるGoogleフォームの回答用URL（https://docs.google.com/forms/d/e/…/viewform。末尾の?以降は付けない）。公開中の世界に設定すると、ログインしていない人も開ける案内ページに、世界の名称・説明とフォームへのリンクを出す。nullで受付を止め、省略すると現在の設定を保つ */
+                            waitlistUrl?: string | null;
                             /** @description いま出会えるフレンドと居場所の一覧（players）を参加者へ提供する。省略すると現在の設定を保つ */
                             playerList?: boolean;
                             /** @description 検索で出現した個体が同じ場所に同時に同席できる数を、発生用ノードの発生数（maxCount、旧形式はcount）の何倍までにするか。既定は2。省略すると現在の設定を保つ */
@@ -12912,6 +14977,8 @@ export interface paths {
                                 /** @enum {string} */
                                 combatMode: "pve" | "pvp";
                                 accepting: boolean;
+                                /** @description 招待待ちの登録を /auth/waitlist?world=<世界ID> で案内している */
+                                waitlist: boolean;
                                 canJoin: boolean;
                                 /** @enum {string} */
                                 joinBlock?: "WORLD_INVITATION_REQUIRED" | "PLAYER_LIMIT_REACHED";
@@ -13055,6 +15122,8 @@ export interface paths {
                             /** @enum {string} */
                             combatMode: "pve" | "pvp";
                             accepting: boolean;
+                            /** @description 招待待ちの登録を /auth/waitlist?world=<世界ID> で案内している */
+                            waitlist: boolean;
                             canJoin: boolean;
                             /** @enum {string} */
                             joinBlock?: "WORLD_INVITATION_REQUIRED" | "PLAYER_LIMIT_REACHED";

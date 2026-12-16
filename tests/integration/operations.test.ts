@@ -869,9 +869,6 @@ test("手番の初期設定は8回・600秒で、管理者だけが版を確認�
 test("特商法表記は公開中だけログインなしで読め、切り替えても内容を保つ", async () => {
   const admin = await founder(),
     user = await join(admin.id);
-  await db.postgres.query(
-    "CREATE TABLE world_construction(published boolean,daily_sp_reset time); INSERT INTO world_construction VALUES(true,'09:00'),(false,'12:00')",
-  );
   const [individual, corporate] = await Promise.all(
     ["individual", "corporate"].map(async (name) =>
       CommerceDisclosure.parse(
@@ -922,12 +919,13 @@ test("特商法表記は公開中だけログインなしで読め、切り替�
   for (const text of [
     individual!.seller,
     individual!.email,
-    "月額1,000円（税込）: 1日20 SP",
+    "月額700円（税込）: 1日20 SP",
     "月額3,000円（税込）: 1日60 SP",
-    "<dd>5 SP</dd>",
-    "毎日09:00（日本時間）",
+    "受付開始後の予定は5 SP",
+    "現在は各世界の設定が適用されます",
   ])
     expect(shown.body).toContain(text);
+  expect(shown.body).not.toContain("毎日09:00（日本時間）");
   expect(shown.body.match(/ご請求があれば遅滞なくメールで開示/g)).toHaveLength(
     2,
   );
@@ -949,6 +947,8 @@ test("特商法表記は公開中だけログインなしで読め、切り替�
     corporate!.phone!,
     corporate!.offerPeriod!,
     "月額980円（税込）: 1日80 SP",
+    "当日すでに使ったSPを差し引きます",
+    "翌日に繰り越せません",
   ])
     expect(company).toContain(text);
   expect(company).not.toContain("ご請求があれば");

@@ -5,6 +5,7 @@ import { recipientDecisions } from "../../packages/server/src/runtime/npc-recipi
 import {
   locatedIssues,
   NpcAction,
+  PlayCommand,
   PlayerPlayCommand,
 } from "../../packages/contracts/src/index.js";
 import {
@@ -66,7 +67,12 @@ test("担当NPCの6操作では、提示した相手だけが初回の出力文�
       [other],
       { text: "確認します", mode: "voice" },
     ],
-    ["hand_over", "to", [next, other, remote], { itemLabel: "札", count: 1 }],
+    [
+      "hand_over",
+      "to",
+      [next, other, remote],
+      { itemLabel: "札", count: 1, text: null },
+    ],
     ["tell", "to", [remote], { text: "確認します" }],
     [
       "offer_exchange",
@@ -90,7 +96,18 @@ test("担当NPCの6操作では、提示した相手だけが初回の出力文�
       "oppose_person",
       "targetId",
       [next, other],
-      { text: "道をふさぐ", description: "立ち止まる", replacesStateId: null },
+      {
+        text: "道をふさぐ",
+        description: "立ち止まる",
+        replacesStateId: null,
+        effects: null,
+        performed: null,
+        failed: null,
+        anonymous: null,
+        aids: null,
+        materials: null,
+        fumble: null,
+      },
     ],
   ] as const;
   for (const [name, field, ids, args] of examples) {
@@ -125,6 +142,28 @@ test("担当NPCの6操作では、提示した相手だけが初回の出力文�
       ).toBe(false);
     }
   }
+  const effects = [
+    {
+      targetId: other,
+      states: [{ text: "立ち止まっている", minutes: 3, release: "道が開く" }],
+    },
+  ];
+  expect(
+    ops.read({
+      operation: "oppose_person",
+      args: {
+        targetId: other,
+        text: "道をふさぐ",
+        description: "立ち止まる",
+        effects,
+      },
+    }),
+  ).toMatchObject({
+    action: {
+      command: "apply",
+      action: { type: "oppose", targetId: other, effects },
+    },
+  });
   for (const [choice, endOnSuccess] of [
     ["communicate:next", true],
     ["communicate:continue", false],
@@ -230,6 +269,40 @@ test("発言で指定した宛先だけが候補外なら、発言を受理し�
   expect(() => speak(randomUUID(), "")).toThrow();
 });
 
+test("NPCの補助には予約条件を除いても使用時と成功時の指定が必須で残る", () => {
+  const command = {
+    command: "observe",
+    requestId: randomUUID(),
+    dependencies: [],
+    targetId: randomUUID(),
+    text: "灯りで照らして読む",
+  };
+  const id = randomUUID();
+  const accepts = (when?: string) =>
+    PlayerPlayCommand.safeParse({ ...command, aids: [{ id, when }] }).success;
+  expect(accepts("used")).toBe(true);
+  expect(accepts("success")).toBe(true);
+  expect(accepts()).toBe(false);
+  const schema = promptSchema(PlayerPlayCommand, [
+    "when",
+    "whenCondition",
+    "stages",
+  ]);
+  let aids = 0;
+  JSON.stringify(schema, (key, value) => {
+    if (key === "aids") {
+      aids++;
+      expect(value.items).toMatchObject({
+        properties: { when: { enum: ["used", "success"] } },
+        required: expect.arrayContaining(["when"]),
+      });
+    }
+    if (key === "when") expect(value.enum).toEqual(["used", "success"]);
+    return value;
+  });
+  expect(aids).toBeGreaterThan(0);
+});
+
 test("NPCの操作定義を参照から展開すると全コマンドと引数条件が元の定義に戻る", () => {
   const original = promptSchema(z.union(PlayerPlayCommand.options), [
     "requestId",
@@ -245,13 +318,16 @@ test("NPCの操作定義を参照から展開すると全コマンドと引数�
       expect(Object.keys(value)).toEqual(["$ref"]);
       const key = value.$ref.replace(/^#\/\$defs\//, "");
       expect($defs?.[key]).toBeDefined();
+      if (original.$defs?.[key]) return value;
       return expand($defs?.[key]);
     }
     return Object.fromEntries(
       Object.entries(value).map(([key, child]) => [key, expand(child)]),
     );
   };
-  expect(expand(compacted)).toEqual(original);
+  const { $defs: originals, ...source } = original;
+  expect(expand(compacted)).toEqual(source);
+  if (originals) expect($defs).toMatchObject(originals);
   expect(JSON.stringify({ ...compacted, $defs }).length).toBeLessThan(
     JSON.stringify(original).length,
   );
@@ -321,6 +397,107 @@ test("種別を持たない選択肢を含む応答には、どの項目が余�
     ),
   ).toBe("✖ Invalid input");
   expect(located({ text: "休む", command: "end-turn" })).toContain('"command"');
+});
+
+test("即時の製作・技能・個数増加と単段の予約で工程と変化案を指定できる", () => {
+  const holder = randomUUID(),
+    id = randomUUID();
+  const operation = {
+    type: "create",
+    holder,
+    label: "封蝋",
+    basis: "蝋を溶かす",
+  };
+  const text = "瓶の中の蝋を溶かして封蝋を作る";
+  const materials = [{ id, count: 1, leaves: "空き瓶" }];
+  const fumble = { text: "指が熱を持つ", minutes: 5, release: "水で冷やす" };
+  const aids = [
+    { id: randomUUID(), when: "used" },
+    { id: randomUUID(), when: "success", text: "火種が尽きた" },
+  ];
+  const effects = { text, materials, fumble, method: "蝋を溶かす", aids };
+  const plan = { ...effects, operation };
+  const request = { requestId: randomUUID(), dependencies: [] };
+  const generate = (...plans: unknown[]) => ({ type: "generate", plans });
+  const command = {
+    ...request,
+    command: "apply",
+    expectedSp: 1,
+    action: generate(plan),
+  };
+  const update = {
+    ...request,
+    command: "update",
+    ...effects,
+    operations: [operation],
+  };
+  const learn = {
+    type: "learn",
+    person: holder,
+    text: "封蝋を調合する",
+    basis: text,
+    consumeSkillIds: [randomUUID()],
+  };
+  const increase = {
+    type: "increase-count",
+    itemId: holder,
+    count: 2,
+    ...effects,
+  };
+  for (const action of [
+    command.action,
+    generate({ text, operation }, { text, operation: learn }),
+    generate(
+      { ...plan, operation: [operation, learn] },
+      { text, aids, operation: learn },
+    ),
+    generate({ text, operation: learn, method: "蝋を溶かす" }),
+    { ...command.action, waitMinutes: 5 },
+    {
+      ...generate({ text, aids, operation: learn }),
+      when: "明かりが灯る",
+      whenCondition: { kind: "status", source: "$actor", named: "明かり" },
+    },
+    increase,
+  ]) {
+    const input = { ...command, action };
+    expect(PlayerPlayCommand.parse(input)).toEqual(input);
+  }
+  const proposal = { ...effects, operations: [operation, learn] };
+  for (const input of [
+    update,
+    { ...update, waitMinutes: 5 },
+    { ...update, operations: [{ type: "update", id: holder, count: 2 }] },
+    {
+      ...request,
+      command: "create-batch",
+      proposals: [proposal, { text, operations: [learn] }],
+    },
+  ])
+    expect(PlayCommand.parse(input)).toEqual(input);
+  for (const action of [
+    { ...command.action, growth: true },
+    { ...generate({ text, operation: learn }), whenCondition: { id } },
+    generate({
+      ...plan,
+      operation: { type: "grant", person: holder, storage: id, basis: text },
+    }),
+    generate({ ...plan, materials: [...materials, { id }] }),
+    generate({ ...plan, aids: [aids[0], aids[0]] }),
+    { ...increase, aids: [{ id, when: "always" }] },
+    ...[{ through: 18 }, { targetId: id }, { minutes: 0 }].map((extra) =>
+      generate({ ...plan, fumble: { ...fumble, ...extra } }),
+    ),
+  ])
+    expect(PlayerPlayCommand.safeParse({ ...command, action }).success).toBe(
+      false,
+    );
+  expect(
+    PlayerPlayCommand.safeParse({
+      ...command,
+      advances: { reservationId: id, requirement: 0 },
+    }).success,
+  ).toBe(true);
 });
 
 test("時間をかける製作は360分まで受け付け、超えると上限を示して断る", () => {

@@ -1,3 +1,4 @@
+import { ledgerStatements, remoteLedger } from "./withdrawal-ledger.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { readdir } from "node:fs/promises";
@@ -21,6 +22,12 @@ const originKey = (secret) =>
 export class Withdrawals {
   constructor(engine) {
     this.engine = engine;
+    const { WITHDRAWAL_LEDGER_D1_URL: url, WITHDRAWAL_LEDGER_D1_TOKEN: token } =
+      engine.env;
+    if (url !== undefined || token !== undefined) {
+      this.query = remoteLedger(url, token);
+      return;
+    }
     this.db = new Pool({
       connectionString:
         engine.env.WITHDRAWAL_LEDGER_DATABASE_URL ||
@@ -29,12 +36,19 @@ export class Withdrawals {
       allowExitOnIdle: true,
     });
     this.db.on("error", () => {});
+    const sql = ledgerStatements(false);
+    this.query = async (name, params) =>
+      (await this.db.query(sql[name], params)).rows;
   }
   async authority(secret, register = false) {
     const source = originKey(secret);
     if (register) {
-      await this.db.query(`CREATE TABLE IF NOT EXISTS withdrawal_authority (
+      if (this.db)
+        await this.db.query(`CREATE TABLE IF NOT EXISTS withdrawal_authority (
         source text PRIMARY KEY, id uuid UNIQUE NOT NULL, restore_after timestamptz);
+        CREATE TABLE IF NOT EXISTS story_review(
+          authority uuid REFERENCES withdrawal_authority(id), target text, reason text NOT NULL,
+          suspended boolean NOT NULL, decided_at timestamptz NOT NULL, PRIMARY KEY(authority,target));
         CREATE TABLE IF NOT EXISTS withdrawal_legacy_backup(authority uuid NOT NULL REFERENCES withdrawal_authority(id),
           job uuid NOT NULL, PRIMARY KEY(authority,job));
         CREATE TABLE IF NOT EXISTS withdrawal_receipt (
@@ -46,10 +60,7 @@ export class Withdrawals {
       const marker = `withdrawal-authority-${source}.json`;
       const expected = await this.engine.load(marker, null);
       if (!expected) {
-        await this.db.query(
-          "INSERT INTO withdrawal_authority(source,id) VALUES($1,$2) ON CONFLICT DO NOTHING",
-          [source, randomUUID()],
-        );
+        await this.query("register", [source, randomUUID()]);
       }
       const id = await this.authority(secret);
       if (expected && expected !== id)
@@ -61,21 +72,13 @@ export class Withdrawals {
           if (!name.endsWith(".json")) continue;
           const job = await this.engine.load("jobs/" + name, null);
           if (job?.operation === "backups.create" && job.state === "complete")
-            await this.db.query(
-              "INSERT INTO withdrawal_legacy_backup VALUES($1,$2) ON CONFLICT DO NOTHING",
-              [id, job.id],
-            );
+            await this.query("legacy", [id, job.id]);
         }
         await this.engine.save(marker, id);
       }
       return id;
     }
-    const id = (
-      await this.db.query(
-        "SELECT id FROM withdrawal_authority WHERE source=$1",
-        [source],
-      )
-    ).rows[0]?.id;
+    const id = (await this.query("lookup", [source]))[0]?.id;
     if (!id) throw new Error("WITHDRAWAL_LEDGER_UNAVAILABLE");
     return id;
   }
@@ -114,22 +117,15 @@ export class Withdrawals {
         throw new Error("LAST_ADMIN");
       const retention =
         (await this.engine.settings()).configuration?.retentionDays ?? 0;
-      const row = (
-        await this.db.query(
-          `INSERT INTO withdrawal_receipt(authority,receipt,user_id,identity_id,keep,retention_days,origin_host)
-      VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(authority,user_id) DO UPDATE SET user_id=excluded.user_id
-      RETURNING receipt,confirmed_at,retention_days,keep`,
-          [
-            authority,
-            randomUUID(),
-            user,
-            identity,
-            keep,
-            retention,
-            this.engine.project,
-          ],
-        )
-      ).rows[0];
+      const [row] = await this.query("accept", [
+        authority,
+        randomUUID(),
+        user,
+        identity,
+        keep,
+        retention,
+        this.engine.project,
+      ]);
       await this.hide(db, user, row.keep);
       await db.query("COMMIT");
       return row;
@@ -175,14 +171,34 @@ export class Withdrawals {
     );
   }
   async status(receipt) {
-    const { rows } = await this.db.query(
-      "SELECT confirmed_at,retention_days,structured_at,reviewed_at,erased_at,finished_at FROM withdrawal_receipt WHERE receipt=$1",
-      [z.uuid().parse(receipt)],
-    );
-    return rows[0] ?? {};
+    return (await this.query("status", [z.uuid().parse(receipt)]))[0] ?? {};
   }
   async checkRestore(secret, manifest, resume) {
     const id = await this.authority(secret);
+    if (!this.db) {
+      const params = [
+        id,
+        manifest.at,
+        manifest.withdrawalAuthority ?? null,
+        manifest.id ?? null,
+      ];
+      if (!resume) {
+        if (!(await this.query("eligible", params)).length)
+          throw Error("WITHDRAWAL_LEDGER_MISMATCH");
+        return;
+      }
+      const owner = randomUUID();
+      if (!(await this.query("acquire", [...params, owner])).length)
+        throw Error("WITHDRAWAL_LEDGER_MISMATCH");
+      let released;
+      try {
+        await resume(id);
+      } finally {
+        released = await this.query("release", [id, owner]);
+      }
+      if (!released.length) throw Error("WITHDRAWAL_LEDGER_UNAVAILABLE");
+      return;
+    }
     const db = await this.db.connect();
     try {
       await db.query("BEGIN");
@@ -225,12 +241,7 @@ export class Withdrawals {
     const authority = await this.authority(
       this.engine.env.OPERATIONS_TOKEN_SECRET,
     );
-    const row = (
-      await this.db.query(
-        "SELECT * FROM withdrawal_receipt WHERE authority=$1 AND receipt=$2 AND finished_at IS NULL",
-        [authority, receipt],
-      )
-    ).rows[0];
+    const [row] = await this.query("review", [authority, receipt]);
     if (!row?.structured_at) throw new Error("WITHDRAWAL_REVIEW_NOT_READY");
     const db = await this.engine.pool.connect();
     try {
@@ -240,10 +251,7 @@ export class Withdrawals {
         ...new Set([...row.rules, ...rules].map((r) => JSON.stringify(r))),
       ].map((s) => JSON.parse(s));
       // Commit the replay instructions first. A retry recognizes the edited hash.
-      await this.db.query(
-        "UPDATE withdrawal_receipt SET rules=$2,reviewed_at=now(),erased_at=NULL WHERE receipt=$1",
-        [receipt, JSON.stringify(allRules)],
-      );
+      await this.query("reviewed", [receipt, JSON.stringify(allRules)]);
       await db.query("COMMIT");
     } catch (error) {
       await db.query("ROLLBACK");
@@ -254,6 +262,12 @@ export class Withdrawals {
     return { receipt };
   }
   async finish(authority, oldestSnapshot) {
+    if (!this.db)
+      return this.query("finish", [
+        authority,
+        oldestSnapshot ?? "infinity",
+        this.engine.project,
+      ]);
     // After dropping the personal identifiers, refuse snapshots that would need them.
     await this.db.query(
       `WITH locked AS MATERIALIZED (SELECT id FROM withdrawal_authority WHERE id=$1 FOR UPDATE), finished AS (
@@ -266,6 +280,10 @@ export class Withdrawals {
   }
   async deadlines(authority, times) {
     if (!times.length) return [];
+    if (!this.db)
+      return (
+        await this.query("deadlines", [authority, times, this.engine.project])
+      ).map((r) => r.deadline);
     const { rows } = await this.db.query(
       `SELECT (SELECT min(confirmed_at + (30+retention_days)*interval '1 day')
       FROM withdrawal_receipt WHERE authority=$1 AND origin_host=$3 AND finished_at IS NULL AND retention_days>0
@@ -278,21 +296,11 @@ export class Withdrawals {
   async apply(authority, replay = false) {
     let after = null;
     for (;;) {
-      const rows = (
-        await this.db.query(
-          `SELECT * FROM withdrawal_receipt WHERE authority=$1
-        AND user_id IS NOT NULL AND ($2 OR structured_at IS NULL OR (reviewed_at IS NOT NULL AND erased_at IS NULL)) AND ($3::uuid IS NULL OR user_id>$3) ORDER BY user_id LIMIT 16`,
-          [authority, replay, after],
-        )
-      ).rows;
+      const rows = await this.query("page", [authority, replay, after]);
       for (const row of rows) {
         try {
           await this.erase(row, replay);
-          if (!replay)
-            await this.db.query(
-              "UPDATE withdrawal_receipt SET structured_at=coalesce(structured_at,now()),erased_at=CASE WHEN reviewed_at IS NOT NULL THEN coalesce(erased_at,now()) END WHERE receipt=$1",
-              [row.receipt],
-            );
+          if (!replay) await this.query("processed", [row.receipt]);
           if (replay && !row.reviewed_at)
             throw new Error("WITHDRAWAL_REVIEW_PENDING");
         } catch (error) {
@@ -379,11 +387,16 @@ export class Withdrawals {
         "player_report",
         "app_legal_consent",
         "mcp_grant",
+        "billing_member",
       ]) {
         await db.query(`DELETE FROM ${table} WHERE user_id=$1`, [user]);
       }
       await db.query(
         "DELETE FROM player_friend WHERE proposer=ANY($1::uuid[]) OR recipient=ANY($1::uuid[])",
+        [ids],
+      );
+      await db.query(
+        "DELETE FROM player_appointment WHERE actor_id=ANY($1::uuid[])",
         [ids],
       );
       await db.query(

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import childProcess, { execFileSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { randomUUID } from "node:crypto";
 import {
   copyFile,
@@ -105,6 +106,7 @@ test("未登録の参加要求は同じジョブの停止履歴で判定し、�
     ],
     {
       input: `
+      CREATE TABLE billing_setting (world_ids uuid[]);
       CREATE TABLE world_operation (id uuid, created_at timestamptz, commit_id uuid, state text);
       CREATE TABLE world_join (id uuid, operation_id uuid, state text);
       CREATE TABLE operation_audit (request_id int, operation text, outcome text, created_at timestamptz, details jsonb);
@@ -343,6 +345,56 @@ test("未登録の参加要求は同じジョブの停止履歴で判定し、�
         ],
       );
       sessions = [];
+    },
+  );
+
+  await t.test(
+    "決済の異常は継続中に再通知せず、照合できない間は復旧扱いにしない",
+    async (t) => {
+      execFileSync("docker", [
+        "exec",
+        container,
+        "psql",
+        "-U",
+        "monitor",
+        "-d",
+        "monitor",
+        "-c",
+        "INSERT INTO billing_setting VALUES(ARRAY[gen_random_uuid()])",
+      ]);
+      const { spawnSync } = childProcess;
+      let result = { pending: true, mismatch: true };
+      const mock = t.mock.method(
+        childProcess,
+        "spawnSync",
+        (cmd, args, options) => {
+          if (args[1] === "gestaloka-local2-caddy-1")
+            return { status: 0, stdout: "api-next" };
+          if (args[1] === "gestaloka-local2-api-next-1")
+            return result
+              ? { status: 0, stdout: JSON.stringify(result) }
+              : { status: 1, stderr: "private" };
+          return spawnSync(cmd, args, options);
+        },
+      );
+      syncBuiltinESMExports();
+      t.after(() => {
+        mock.mock.restore();
+        syncBuiltinESMExports();
+      });
+      const notices = () => notifications.filter((n) => n.kind === "billing");
+      await scan("billing");
+      await scan("billing-again");
+      assert.equal(notices().length, 2);
+      result = null;
+      await scan("billing-down");
+      assert.equal(notices().length, 3);
+      assert.doesNotMatch(JSON.stringify(notices()), /private/);
+      result = { pending: false, mismatch: false };
+      await scan("billing-recovered");
+      assert.equal(notices().length, 6);
+      for (const notice of notices().slice(3))
+        assert.match(notice.summary, /再確認できました/);
     },
   );
 

@@ -33,6 +33,8 @@ export const GmOp = z.discriminatedUnion("op", [
     op: z.literal("describe"),
     target: z.uuid(),
     ...StateText,
+    // 判定で使って変わる品に足す状態は、状態の使い切りと同じ条件で確定する（ADR-203）。
+    when: z.enum(["used", "success"]).optional(),
     while: ConditionExpression.optional(),
     mark: z.enum(["location", "route", "place-series", "part-of"]).optional(),
     about: z.array(z.uuid()).optional(),
@@ -46,10 +48,14 @@ export const GmOp = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("revise"),
     id: z.uuid(),
-    text: z.string().trim().min(1).optional(),
+    text: StateText.text.optional(),
+    // 申請者の状態案に付ける期限と解除の条件。
+    minutes: StateText.minutes,
+    release: StateText.release,
     count: z.number().int().nonnegative().safe().optional(),
     limitSlots: z.number().int().positive().safe().optional(),
     summons: z.string().trim().min(1).optional(),
+    carrySlots: z.number().int().nonnegative().safe().optional(),
     // 残る品の判断が抜けた効果は保存せず、初回消費で判定する。
     use: GmItemUse.or(ItemUse.transform(() => undefined)).optional(),
   }),
@@ -66,7 +72,8 @@ export const opsPrompt =
 export type Item = { id: string; label: string; count?: number | undefined };
 // その判定でGMが触れてよい対象。判定の資料として渡したIDから作る。
 export type OpScope = {
-  // 判定で補助を使い切る人物の状態。
+  // 判定で使うと変わる記録。当事者と、その持つ品に属する資料から作る（ADR-203）。
+  // 状態の関係は終え、品には使った後の状態を足す。
   aids?: readonly string[];
   // 終えてよい状態の関係。
   states?: readonly string[];
@@ -83,12 +90,17 @@ export type OpScope = {
   // 所在を変えてよい存在と、行き先の候補（IDと呼称）。
   locate?: { subjects: readonly string[]; places: ReadonlyMap<string, string> };
   // 探索で作る場所、接続元、道でつなげる既知の場所。
-  explore?: { place: string; from: string; neighbors: readonly string[] };
+  explore?: {
+    place: string;
+    from: string;
+    neighbors: readonly string[];
+    remaining: number;
+  };
   // 物を持たせてよい存在。
   holders?: readonly string[];
   // 本文を改訂してよいノード。
   texts?: readonly string[];
-  // 召喚石にしてよい物品。消費したときの効果も、この物品にだけ付けられる。
+  // 召喚石にしてよい物品。消費したときの効果と身に付けたときの枠数も、この物品にだけ付けられる。
   summonable?: readonly string[];
   // 枠数を決める保管先。
   storages?: readonly string[];
@@ -114,10 +126,21 @@ export function consumeOp(item: Item, used?: number, leaves?: string): SavedOp {
     ...(leaves ? { leaves } : {}),
   };
 }
+// 保存済みの判定から、現物を減らす操作に必要な項目だけを読む。
+export const ConsumptionOp = z.object({
+  op: z.string().optional(),
+  id: z.string().optional(),
+  label: z.string().optional(),
+  used: z.number().optional(),
+  count: z.number().optional(),
+  leaves: z.string().optional(),
+});
+type ConsumptionOp = z.infer<typeof ConsumptionOp>;
+
 // 操作のうち現物を減らすものを、物品と減る個数の一覧にする。
-export function consumed(ops: readonly SavedOp[] | undefined) {
+export function consumed(ops: readonly ConsumptionOp[] | undefined) {
   return (ops ?? []).flatMap((op) =>
-    op.label === undefined || (op.op !== "end" && op.op !== "revise")
+    !op.id || op.label === undefined || (op.op !== "end" && op.op !== "revise")
       ? []
       : [
           {
@@ -129,6 +152,17 @@ export function consumed(ops: readonly SavedOp[] | undefined) {
         ],
   );
 }
+// 確定と本人への通知で、同じ現物の使用数と最後に指定された残品を共有する。
+export function consumptionByItem(ops: readonly ConsumptionOp[]) {
+  const totals = new Map<string, ReturnType<typeof consumed>[number]>();
+  for (const item of consumed(ops)) {
+    const prior = totals.get(item.id);
+    if (item.count !== undefined) item.count += prior?.count ?? 0;
+    if (!item.leaves && prior?.leaves) item.leaves = prior.leaves;
+    totals.set(item.id, item);
+  }
+  return [...totals.values()];
+}
 export function usedAids(
   ops: readonly SavedOp[] | undefined,
   success: boolean,
@@ -139,8 +173,47 @@ export function usedAids(
       : [],
   );
 }
+// 行為が外れても残す、使った品の変化。
+export const usedStates = (ops: readonly SavedOp[] | undefined) =>
+  (ops ?? []).filter(
+    (op): op is Describe => op.op === "describe" && op.when === "used",
+  );
+// 判定で使うと変わる記録を、資料から決める。当事者と、資料に入ったその持ち物が対象で、
+// 状態はrelationIdの付いた関係、品はそのIDで指す。判定の種類によらずこの決め方だけを使う。
+export function usableRecords(
+  materials: readonly unknown[],
+  parties: readonly string[],
+) {
+  type Fact = {
+    node?: { id?: unknown };
+    states?: { relationId?: unknown }[];
+    belongings?: { items?: { id?: unknown }[] };
+  };
+  const facts = materials.filter(
+    (f): f is Fact => !!f && typeof f === "object" && "node" in f,
+  );
+  const owners = new Set<unknown>(parties);
+  const items = facts.flatMap((f) =>
+    owners.has(f.node?.id)
+      ? (f.belongings?.items ?? []).flatMap(({ id }) =>
+          typeof id === "string" ? [id] : [],
+        )
+      : [],
+  );
+  for (const id of items) owners.add(id);
+  return [
+    ...items,
+    ...facts.flatMap((f) =>
+      owners.has(f.node?.id)
+        ? (f.states ?? []).flatMap(({ relationId }) =>
+            typeof relationId === "string" ? [relationId] : [],
+          )
+        : [],
+    ),
+  ];
+}
 export const aidPrompt =
-  '判定を行う本人のstates（短い状態判定ではsupportingStates）のうち、今回実際に補助として用い、状態や技能の文面上それで使い切るものだけ、opsに{op:"end",id:その状態のrelationId,when:"used"}を返す。成功が消費条件のものはwhen:"success"。出目の成否はサーバーが照合する。継続する技能・状態、使わなかった補助、過去の経験は消費しない。現在の候補にない補助は申請に書かれていても上限の根拠にしない。';
+  '資料のうちrelationIdの付いた状態（短い状態判定ではsupportingStates）と、判定の当事者（行為者と行為を受ける側）が持つ品は、今回実際に補助として用い、状態・技能・品の説明の文面上それで使い切るか変わるものだけ、opsで変える。状態は{op:"end",id:その状態のrelationId,when:"used"}で終える。品の説明に書かれた効果は、{op:"describe",target:その品のID,text:使った後の品の様子,when:"used"}でその品に残す。textは、後からその品だけを調べた人が何が変わったかを読める文にする。成功が消費条件のものはwhen:"success"。出目の成否はサーバーが照合する。受ける側の補助は、行為が外れても使ったなら変える。node.idが持ち物の品のIDと同じ資料は、その品に今付いている状態で、品の説明より新しい。statesのreleaseは、その状態が解除される条件。継続する技能・状態、使わなかった補助、過去の経験は変えない。現在の資料にない補助は申請に書かれていても上限の根拠にしない。';
 export const stateOps = (ops: readonly SavedOp[] | undefined) =>
   (ops ?? []).filter(
     (op): op is Describe => op.op === "describe" && op.mark === undefined,
@@ -152,6 +225,7 @@ export function scopeOps(
   scope: OpScope,
 ): SavedOp[] {
   const result: SavedOp[] = [];
+  let remaining = scope.explore?.remaining ?? 0;
   const items = new Map(scope.items?.map((item) => [item.id, item])),
     touched = new Set<string>();
   const once = (key: string) => !touched.has(key) && !!touched.add(key);
@@ -190,8 +264,12 @@ export function scopeOps(
         continue;
       }
       const revised = {
-        ...(op.text !== undefined && scope.texts?.includes(op.id)
-          ? { text: op.text }
+        ...(scope.texts?.includes(op.id)
+          ? {
+              ...(op.text !== undefined && { text: op.text }),
+              ...(op.minutes !== undefined && { minutes: op.minutes }),
+              ...(op.release !== undefined && { release: op.release }),
+            }
           : {}),
         ...(op.summons !== undefined && scope.summonable?.includes(op.id)
           ? { summons: op.summons }
@@ -201,12 +279,23 @@ export function scopeOps(
         scope.summonable?.includes(op.id)
           ? { use: op.use }
           : {}),
+        ...(op.carrySlots !== undefined && scope.summonable?.includes(op.id)
+          ? { carrySlots: op.carrySlots }
+          : {}),
         ...(op.limitSlots !== undefined && scope.storages?.includes(op.id)
           ? { limitSlots: op.limitSlots }
           : {}),
       };
       if (Object.keys(revised).length && once("revise:" + op.id))
         result.push({ op: "revise", id: op.id, ...revised });
+    } else if (!op.mark && op.when) {
+      // 使った品には、使った後の状態を1件だけ足す。条件のない記述は、これまでの対象にだけ残す。
+      if (!scope.aids?.includes(op.target) || !once("used:" + op.target))
+        continue;
+      const state = { ...op };
+      delete state.about;
+      delete state.while;
+      result.push(state);
     } else if (op.mark === "location") {
       const { subjects, places } = scope.locate ?? {};
       if (!places || !subjects?.includes(op.target)) continue;
@@ -250,9 +339,11 @@ export function scopeOps(
         if (
           to &&
           op.about!.length === 1 &&
+          remaining > 0 &&
           explore.neighbors.includes(to) &&
           once("route:" + to)
-        )
+        ) {
+          remaining--;
           result.push({
             op: "describe",
             target: op.target,
@@ -260,6 +351,7 @@ export function scopeOps(
             text: op.text,
             about: [to],
           });
+        }
       }
     } else if (scope.explore?.place === op.target) {
       if (once("description"))
