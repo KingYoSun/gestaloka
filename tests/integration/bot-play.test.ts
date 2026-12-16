@@ -49128,7 +49128,7 @@ test.each([
           holder: actor,
           label: subject,
           count: 1,
-          basis: finding,
+          basis: `${subject}を受け取った。`,
         },
       ])
     ).changes.nodes[0]!.id;
@@ -49227,7 +49227,7 @@ test.each([
         );
       return answer(id, {
         operation: "examine",
-        args: { targetId: target, text: `${subject}を調べる。` },
+        args: { targetId: target, text: `${subject}を調べる。`, finding },
         ...(registered && { work: progress(workId, 1, source.ref) }),
       });
     });
@@ -51042,6 +51042,68 @@ test("詰め替えで使う瓶と、飲んだ後の瓶を区別し、残る品�
   f.calls.mockRestore();
 });
 
+test("束を分けた後の残品が未申告なら抽選せず、申告すると元のIDで残る（#1377）", async () => {
+  const f = await fixture(1);
+  const actor = f.actors[0]!;
+  const ctx = () => f.store.context(f.graph);
+  const { changes: tied } = await f.apply([
+    {
+      type: "create",
+      label: "麻糸の束（十二本）",
+      holder: actor,
+      basis: "買った",
+    },
+  ]);
+  const bundle = tied.nodes.find((n) => n.text === "麻糸の束（十二本）")!.id;
+  const part = (leaves?: string) =>
+    f.send(0, {
+      command: "apply",
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "generate",
+        plans: [
+          {
+            text: "麻糸の束から三本を抜いて手元に分ける",
+            materials: [{ id: bundle, count: 1, leaves }],
+            operation: {
+              type: "create",
+              label: "麻糸（三本）",
+              holder: actor,
+              basis: "束から三本を抜いた。残りの九本は束のまま残る",
+            },
+          },
+        ],
+      },
+    });
+  const decide = mockCraft();
+  const dice = vi.mocked(diceRuntime.rollDice).mockClear();
+  decide.mockResolvedValueOnce({ ...craftScores, materialConflict: 1 });
+  const missing = await part();
+  expect(missing).toMatchObject({
+    spentSp: 0,
+    outcome: { success: false, reason: "ITEM_POLICY_REJECTED" },
+  });
+  expect(dice).not.toHaveBeenCalled();
+  expect(await ctx().node(bundle)).toMatchObject({
+    text: "麻糸の束（十二本）",
+  });
+  expect((await part("麻糸の束（九本）")).outcome).toMatchObject({
+    success: true,
+  });
+  expect(await ctx().holding(bundle)).toMatchObject({ source: actor });
+  expect(
+    (await readBelongings(ctx(), actor)).items
+      .filter((item) => item.label.startsWith("麻糸"))
+      .map((item) => `${item.label}:${item.id === bundle}`)
+      .sort(),
+  ).toEqual(["麻糸の束（九本）:true", "麻糸（三本）:false"].sort());
+  expect(decide.mock.calls[1]![2]).toMatchObject({
+    consume: [{ id: bundle, leaves: "麻糸の束（九本）" }],
+  });
+  expect(f.calls).not.toHaveBeenCalled();
+});
+
 test("現在地に備わるものは、いつもの作成と消費で、SPも出目も使わずに飲める", async () => {
   const { f, actor, needId, self } = await needFixture();
   const ctx = () => f.store.context(f.graph);
@@ -51191,64 +51253,6 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
     2,
   );
   expect(await ctx().holding(bag)).toBeUndefined();
-  expect(await balance()).toBe(before);
-
-  // 個数の記録がない束から一部だけを取り分ける。残る分の判断（leaves）を省いた応答では何も確定せず、
-  // 残りの呼称を返した応答では、元の品がその呼称で持ち主に残る（#1377）。
-  const { changes: tied } = await f.apply([
-    {
-      type: "create",
-      label: "麻糸の束（十二本）",
-      holder: actor,
-      basis: "買った",
-    },
-  ]);
-  const bundle = tied.nodes.find((n) => n.text === "麻糸の束（十二本）")!.id;
-  const part = (leaves?: string) => {
-    f.calls.mockImplementationOnce(async (id) =>
-      answer(id, {
-        apply: true,
-        ops: [],
-        requiredMaterials: [
-          { id: bundle, count: 1, ...(leaves && { leaves }) },
-        ],
-      }),
-    );
-    return f.send(0, {
-      command: "apply",
-      expectedSp: 1,
-      dependencies: [],
-      action: {
-        type: "generate",
-        plans: [
-          {
-            text: "麻糸の束から三本を抜いて手元に分ける",
-            materials: [{ id: bundle, count: 1 }],
-            operation: {
-              type: "create",
-              label: "麻糸（三本）",
-              holder: actor,
-              basis: "束から三本を抜いた。残りの九本は束のまま残る",
-            },
-          },
-        ],
-      },
-    });
-  };
-  await expect(part()).rejects.toThrow("leavesを返してください");
-  expect(await ctx().node(bundle)).toMatchObject({
-    text: "麻糸の束（十二本）",
-  });
-  expect((await part("麻糸の束（九本）")).outcome).toMatchObject({
-    success: true,
-  });
-  expect(await ctx().holding(bundle)).toMatchObject({ source: actor });
-  expect(
-    (await readBelongings(ctx(), actor)).items
-      .filter((item) => item.label.startsWith("麻糸"))
-      .map((item) => `${item.label}:${item.id === bundle}`)
-      .sort(),
-  ).toEqual(["麻糸の束（九本）:true", "麻糸（三本）:false"].sort());
   expect(await balance()).toBe(before);
 
   // 場所のIDは、材料に挙がっても不足にならず、場所は減らない。
