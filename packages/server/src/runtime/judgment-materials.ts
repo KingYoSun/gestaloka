@@ -18,6 +18,12 @@ type Request = {
   // 申請文がIDで指した記録（ADR-202）。
   pointed?: ReadonlySet<string>;
 };
+export type JudgmentSelection = {
+  request: Request;
+  requiredIds: ReadonlySet<string>;
+  ranks?: ReadonlyMap<string, number> | undefined;
+  fixed?: number;
+};
 type BasisField = "basis" | "held" | "origin";
 type Candidate = {
   kind: "root" | "state" | "skill" | "item" | "storage" | "basis";

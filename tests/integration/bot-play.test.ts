@@ -13948,7 +13948,7 @@ test("公開法則の委任、成果、改訂を抽選前に検査し、無効�
     code: "JUDGMENT_UNAVAILABLE",
     message: expect.stringContaining("法則が認める成果"),
   });
-  judge.mockResolvedValueOnce({ ...yes, overclaim: 0.21 });
+  judge.mockResolvedValueOnce({ ...yes, overclaim: 0.21, forbidden: 0.21 });
   const ambiguous = cmd();
   const declined: Record<string, number> = {};
   const returned = await requestStages.run(declined, () =>
@@ -13962,10 +13962,10 @@ test("公開法則の委任、成果、改訂を抽選前に検査し、無効�
   expect(declined).not.toHaveProperty(["judgment.roll"]);
   expect(returned).toMatchObject({
     spentSp: 0,
-    action: { message: expect.stringContaining("後で設置や試用") },
+    action: { message: expect.stringContaining("世界の制約") },
   });
   expect(JSON.stringify(returned.outcome)).not.toMatch(
-    /overclaim|0\.21|lawOutcome/,
+    /forbidden|overclaim|0\.21|lawOutcome/,
   );
   expect(await f.send(0, ambiguous)).toEqual(returned);
   judge.mockImplementationOnce(async () => {
@@ -53145,11 +53145,18 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
   }
   test("使い切る提案を残品の指定なしと区別し、材料1個だけを減らす", async () => {
     const { send, decide, inventory, generate } = await prepare(true);
-    decide.mockResolvedValue({ ...scores, materialConflict: 0, risk: 0 });
-    expect(await send()).toMatchObject({
+    decide.mockResolvedValue({
+      ...scores,
+      overclaim: 0.4,
+      materialConflict: 0,
+      risk: 0,
+    });
+    const first = await send();
+    expect(first).toMatchObject({
       spentSp: 1,
       outcome: { success: true },
     });
+    expect(await send()).toEqual(first);
     expect(generate).not.toHaveBeenCalled();
     expect(decide).toHaveBeenCalledTimes(1);
     expect(await inventory()).toEqual({

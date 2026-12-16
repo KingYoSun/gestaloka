@@ -124,6 +124,7 @@ structure Source where
 
 structure Craft where
   actor : String
+  declaredOnly : Bool
   skill : Bool
   practice : Bool
   fromPlace : Bool
@@ -177,6 +178,9 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
   for k in questions do
     if (conflicts.contains k || ["risk", "personEffect", "directSupply"].contains k ||
         k.startsWith "consume" || k.startsWith "pickup") && uncertain a k then
+      -- 本人の品・技能だけなら範囲の曖昧さだけを許す。欠答と他の照合は免除しない。
+      if k == "overclaim" && c.declaredOnly && (score a k).isSome &&
+          !(c.fromPlace && pos "directSupply") then continue
       let key := if k.startsWith "consume" || k.startsWith "pickup" then "materialConflict" else k
       return { issue := some "unknown", review := (score a k).map fun _ => key }
   if questions.contains "strict" && !pos "strict" then

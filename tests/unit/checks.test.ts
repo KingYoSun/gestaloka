@@ -7,8 +7,66 @@ import {
   withWorldLaws,
 } from "../../packages/server/src/llm/checks.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
+import {
+  decisionRequest,
+  withinDecisionLimit,
+} from "../../packages/server/src/llm/decision-request.js";
 
 const decision = decisionSettings({ LLM_DECISION_MODEL: "fixture" });
+test.each(["observe", "state", "explore", "opposition"])(
+  "%sでは世界設定と質問を含む送信量で再選別し、指定した状態を残す",
+  async (key) => {
+    const decide = vi.fn().mockResolvedValue({});
+    const field = key === "opposition" ? "materials" : "nodes";
+    const required = {
+      relationId: "seal",
+      node: { id: "seal-script", text: "印が付いている" },
+    };
+    const rows = [
+      { node: { id: "target" }, states: [required] },
+      {
+        node: { id: "a" },
+        belongings: {
+          skills: Array.from({ length: 20 }, (_, i) => ({
+            id: "skill-" + i,
+            text: "風".repeat(300),
+          })),
+        },
+      },
+    ];
+    const premise = "設定".repeat(2000);
+    const ask = (premise: string) =>
+      judgeChecks(
+        { decision, decide },
+        "request",
+        defaultDice,
+        { premise, [field]: rows },
+        [{ key, actorId: "a" }],
+        {},
+        {
+          request: {
+            text: "印を確かめる",
+            subjects: ["a", "target"],
+            requiredIds: new Set(["seal"]),
+          },
+          requiredIds: new Set(["a", "target"]),
+        },
+      );
+    await ask(premise);
+    const [, , state, questions] = decide.mock.calls[0]!;
+    const fits = (s: object) =>
+      withinDecisionLimit(decisionRequest("fixture", s, questions));
+    expect(fits({ ...state, [field]: rows })).toBe(false);
+    expect(fits(state)).toBe(true);
+    expect(state.premise).toBe(premise);
+    expect(state[field][0].states).toEqual([required]);
+    expect(state[field][1].belongings.skills.length).toBeGreaterThan(0);
+    await expect(ask(premise.repeat(3))).rejects.toMatchObject({
+      code: "JUDGMENT_MATERIAL_LIMIT",
+    });
+    expect(decide).toHaveBeenCalledTimes(1);
+  },
+);
 test.each([
   [1, 11, "世界の基準+1"],
   [-1, 9, "世界の基準-1"],

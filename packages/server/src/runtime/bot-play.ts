@@ -328,7 +328,11 @@ import {
   materialLimit,
   selectStates,
 } from "./state-selection.js";
-import { selectJudgmentMaterials, shortId } from "./judgment-materials.js";
+import {
+  selectJudgmentMaterials,
+  shortId,
+  type JudgmentSelection,
+} from "./judgment-materials.js";
 import {
   factorMessages,
   recipientFactorMessages,
@@ -6212,7 +6216,9 @@ export class BotPlay {
           action.text,
           effect,
           selected,
-          judgment ? judgmentConsumables(selected, consumable) : consumable,
+          judgment
+            ? judgmentConsumables(selected.rows, consumable)
+            : consumable,
           targets.length > 1 || subjects.length || shielded.size
             ? undefined
             : { target: targets[0]!, source: effect.state },
@@ -6240,7 +6246,7 @@ export class BotPlay {
               )
             : undefined,
           subjects,
-          selected.flatMap((fact) =>
+          selected.rows.flatMap((fact) =>
             "node" in fact
               ? stateRelations([fact], subjects)
               : subjects.includes(fact.id)
@@ -10760,13 +10766,14 @@ export class BotPlay {
       {
         action,
         places,
-        materials: stripJudgmentPreview(evidence),
+        materials: stripJudgmentPreview(evidence.rows),
         environment,
         criteria:
           "actionは物品の移転、departure・arrival・attemptは出発・到着・試みの目撃、seekは捜索。各判定は独立。本人の経験は本人の行為にのみ使う。",
       },
       trials,
       extras,
+      evidence.selection,
     );
     if (!decision)
       reject("JUDGMENT_UNAVAILABLE", "隠密行動や捜索の条件を照合できません。");
@@ -15055,11 +15062,11 @@ ${input.text}`
                 },
               ),
             )
-          : fresh.map(() => nodes);
+          : fresh.map(() => ({ rows: nodes, selection: undefined }));
       // 届かなかった参照は、判定を進めたうえで理由とともに応答へ載せる（ADR-202）。
       for (const [i, packet] of packets.entries()) {
         const sent = new Set(
-          [...recordIds(packet)].flatMap((id) => [id, shortId(id)]),
+          [...recordIds(packet?.rows)].flatMap((id) => [id, shortId(id)]),
         );
         const missed = (pointed?.refs[i] ?? []).flatMap((ref) =>
           (pointed!.targets.get(ref) ?? [ref]).some((id) => sent.has(id))
@@ -15077,10 +15084,11 @@ ${input.text}`
       const sequential =
         batch &&
         (direct.some(Boolean) ||
-          packets.some((p) => p && stateRelations(p, [actor]).length));
+          packets.some((p) => p && stateRelations(p.rows, [actor]).length));
       const groups: { i: number; nodes: typeof nodes }[] = [];
 
-      for (const [i, packet] of packets.entries()) {
+      for (const [i, selected] of packets.entries()) {
+        const packet = selected?.rows;
         if (!packet) {
           overBudget.add(fresh[i]!.index);
           continue;
@@ -15314,11 +15322,22 @@ ${input.text}`
         const declared = selectedMaterial.declaredMaterials;
         const visibleFacts = () =>
           citedFacts(i, stripJudgmentPreview(selectedNodes));
-        if (appearances) {
-          const decision = await judgeChecks(
+        const check = (
+          input: object,
+          checks: Parameters<typeof judgeChecks>[4],
+          extra: Parameters<typeof judgeChecks>[5],
+        ) =>
+          judgeChecks(
             this.construction.agent.model,
             requestId,
             pool,
+            input,
+            checks,
+            extra,
+            packets[i]?.selection,
+          );
+        if (appearances) {
+          const decision = await check(
             {
               actor,
               text: proposal.text,
@@ -15375,10 +15394,7 @@ ${input.text}`
           continue;
         }
         if (independent) {
-          const decision = await judgeChecks(
-            this.construction.agent.model,
-            requestId,
-            pool,
+          const decision = await check(
             {
               actor,
               premise,
@@ -15464,10 +15480,7 @@ ${input.text}`
               "別の場所か、そこを経て進む別区画",
             );
           const nodes = visibleFacts();
-          const decision = await judgeChecks(
-            this.construction.agent.model,
-            requestId,
-            pool,
+          const decision = await check(
             {
               actor,
               premise,
@@ -15604,10 +15617,7 @@ ${input.text}`
               })),
             ),
           ];
-          const decision = await judgeChecks(
-            this.construction.agent.model,
-            requestId,
-            pool,
+          const decision = await check(
             {
               premise,
               actor,
@@ -15719,10 +15729,7 @@ ${input.text}`
             continue;
           }
           const nodes = visibleFacts();
-          const decision = await judgeChecks(
-            this.construction.agent.model,
-            requestId,
-            pool,
+          const decision = await check(
             {
               premise,
               criteria: policy.criteria,
@@ -15914,10 +15921,7 @@ ${input.text}`
           }
           answers = [{ ...assessed, ...(ops.length && { ops }) }];
         } else {
-          const result = await judgeChecks(
-            this.construction.agent.model,
-            requestId,
-            pool,
+          const result = await check(
             {
               actor,
               premise,
@@ -17429,6 +17433,7 @@ ${input.text}`
           )
         ).slice(materials.length)
       : [];
+    const required = new Set(requiredIds);
     const selected = (await selectJudgmentMaterials({
       ...(frame.ranks?.size ? { ranks: frame.ranks } : {}),
       ...(frame.scoped ? { wholeFiltered: true } : {}),
@@ -17436,7 +17441,7 @@ ${input.text}`
         requests[i]!.craft ? [...rows, ...itemStates] : rows,
       ),
       materials: frame.supplementOnly ? [] : materials,
-      requiredIds: new Set(requiredIds),
+      requiredIds: required,
       requests,
       previewComplete: completeJudgmentPreview(materials),
       hydrate: judgmentLoader(context),
@@ -17467,18 +17472,36 @@ ${input.text}`
         );
       },
     })) as (T[] | undefined)[];
+    // 正本に戻すと judgmentLocation が外れる。送信時の再選別でも所在地を必須にする。
+    for (const row of materials as {
+      states?: { judgmentLocation?: boolean; node?: { id: string } }[];
+    }[])
+      for (const state of row.states ?? [])
+        if (state.judgmentLocation && state.node) required.add(state.node.id);
     return Promise.all(
-      selected.map((rows, i) =>
-        requests[i]!.craft
-          ? rows
-          : (frame.supplementOnly || rows) &&
-            this.#withItemStates(
-              context.worldId,
-              frame.supplementOnly ? [...materials, ...(rows ?? [])] : rows!,
-              requests[i]!.subjects,
-              frame.readers,
-            ),
-      ),
+      selected.map(async (rows, i) => {
+        if (!rows && !frame.supplementOnly) return;
+        const request = requests[i]!;
+        const packet = frame.supplementOnly
+          ? [...materials, ...(rows ?? [])]
+          : rows!;
+        return {
+          rows: request.craft
+            ? packet
+            : await this.#withItemStates(
+                context.worldId,
+                packet,
+                request.subjects,
+                frame.readers,
+              ),
+          selection: {
+            request,
+            requiredIds: required,
+            ranks: frame.ranks,
+            fixed: frame.supplementOnly ? materials.length : 0,
+          },
+        };
+      }),
     );
   }
   // 資料に入った当事者の品に、今付いている状態を添える。使った後に足した状態を、
@@ -18097,7 +18120,7 @@ ${input.text}`
       pool,
       {
         ...evidence,
-        materials: stripJudgmentPreview(materials),
+        materials: stripJudgmentPreview(materials.rows),
         environment,
       },
       [{ key: "demand", actorId: actor, opponents: [targetId] }],
@@ -18108,6 +18131,7 @@ ${input.text}`
           "この条件で交渉できる。提示額への合意がまだなくても、値引きなどの提案はできる",
         ),
       },
+      materials.selection,
     );
     const conflict = decision?.verdicts.demandConflict;
     if (!decision || conflict == null)
@@ -20957,14 +20981,14 @@ ${input.text}`
           input.text,
           changes,
           selected,
-          judgmentConsumables(selected, consumable),
+          judgmentConsumables(selected.rows, consumable),
           undefined,
           ...this.#mortal(session, recipients, policy),
           undefined,
           undefined,
           perception,
           affected,
-          stateRelations(selected, stateSubjects),
+          stateRelations(selected.rows, stateSubjects),
           !protectedActor,
           opponents.length ? input.requestId : undefined,
           { actor: protectedActor, target: protectedTarget },
@@ -20972,7 +20996,7 @@ ${input.text}`
           {
             recordAction: !protectedTarget,
             reasonRecipients: opponents,
-            texts: stateRelations(selected, losing),
+            texts: stateRelations(selected.rows, losing),
             respawns,
           },
         );
@@ -22212,7 +22236,10 @@ ${input.text}`
     actor: string | ({ id: string } & Record<string, unknown>),
     action: string,
     changes: unknown,
-    materials: unknown[],
+    {
+      rows: materials,
+      selection,
+    }: { rows: unknown[]; selection: JudgmentSelection },
     consumable: Consumable[],
     // 人物と出現個体以外への作用で、対象に残る変化を申請の文から抜き出す対象とその文。
     observed?: NonNullable<OpScope["excerpt"]>,
@@ -22477,6 +22504,7 @@ ${input.text}`
         })),
       ],
       extras,
+      selection,
     );
     if (
       !decision ||

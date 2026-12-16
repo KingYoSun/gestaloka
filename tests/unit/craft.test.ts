@@ -256,7 +256,7 @@ test.each([true, false])(
   },
 );
 
-test.each(["forbidden", "overclaim", "materialConflict", "risk"])(
+test.each(["forbidden", "materialConflict", "risk"])(
   "失敗時の状態を提案していない案で、%s の肯定と判定不能を区別する",
   async (key) => {
     const judge = (score: number) =>
@@ -308,6 +308,53 @@ const lesson = {
   operations: [learn],
   rules: { skillCriteria: "触っていない物の加工は認めない" },
 };
+test("申告した品・技能だけなら範囲の曖昧さだけで抽選を止めない", async () => {
+  for (const plan of [input, lesson]) {
+    const judge = (answers: Record<string, number>) =>
+      judgeCraft(
+        model({ overclaim: 0.79, skillConflict: 0, ...answers }),
+        "limited",
+        defaultDice,
+        plan,
+      );
+    expect(await judge({})).toMatchObject({ successThrough: 10 });
+    for (const k of ["materialConflict", "forbidden", "personEffect", "risk"])
+      expect(await judge({ [k]: 0.21 })).toMatchObject({
+        reason: "JUDGMENT_UNAVAILABLE",
+      });
+    expect(await judge({ overclaim: 0.8 })).toMatchObject({
+      reason: plan === input ? "ITEM_POLICY_REJECTED" : "SKILL_POLICY_REJECTED",
+    });
+    expect(await judge({ personEffect: 1 })).toMatchObject({
+      reason: "PERSON_REFERENCE_REQUIRED",
+    });
+  }
+});
+test("成果の回答が欠ける場合や、別の作用・抽選なしの取得まで含む場合は範囲の確認を省かない", async () => {
+  const missing = model({});
+  missing.decide.mockResolvedValue({
+    forbidden: 0,
+    personEffect: 0,
+    materialConflict: 0,
+    risk: 0,
+  });
+  await expect(
+    judgeCraft(missing, "missing", defaultDice, input),
+  ).resolves.toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
+  const ambiguous = model({
+    overclaim: 0.4,
+    directSupply: 1,
+    productConflict: 0,
+  });
+  for (const plan of [
+    { ...input, fromPlace: true },
+    { ...input, product: { ...input.product, holder: "other" } },
+    { ...input, product: { ...input.product, carrySlots: 1 } },
+  ])
+    await expect(
+      judgeCraft(ambiguous, "restricted", defaultDice, plan),
+    ).resolves.toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
+});
 test("技能の発展で呼び名を除いた習得内容と元技能を照合し、習得だけを実演にしない", async () => {
   const m = model({ skillConflict: 0, personEffect: 0, skill: 1, practice: 1 });
   const result = await judgeCraft(m, "request", defaultDice, lesson);
@@ -538,9 +585,9 @@ test("公開法則による許可で、申請外の行為や他者の同意を�
   await expect(check(0.8, 1)).resolves.toMatchObject({
     reason: "ITEM_POLICY_REJECTED",
   });
-  await expect(check(0.21, 1)).resolves.toMatchObject({
-    reason: "JUDGMENT_UNAVAILABLE",
-    message: expect.stringContaining("成果の範囲"),
+  await expect(check(0.21, 1)).resolves.toMatchObject({ successThrough: 13 });
+  await expect(check(0.21, 0.79)).rejects.toMatchObject({
+    code: "JUDGMENT_UNAVAILABLE",
   });
   await expect(check(0, 0.2)).rejects.toMatchObject({
     code: "LAW_CONDITION_UNMET",
