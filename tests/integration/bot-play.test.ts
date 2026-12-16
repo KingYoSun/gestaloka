@@ -42056,7 +42056,7 @@ test("単独作業で進まなかった用件は1時間後に再開し、進展�
   ]);
 });
 
-test("メモと一緒に記帳した再開の時刻・完了・取り消しを、受領待ちより優先する", async () => {
+test("メモと一緒に記帳した再開の時刻・完了・取り消しを、そのまま用件に残す", async () => {
   const f = await serverNpcScene();
   const db = isolated.databases.postgres;
   await f.send(0, { command: "finish" });
@@ -42126,13 +42126,7 @@ test("メモと一緒に記帳した再開の時刻・完了・取り消しを�
         .replace("Z", "+09:00"),
     },
   });
-  expect(later).toMatchObject({ state: "waiting", wait: { kind: "time", at } });
-  await f.send(0, {
-    command: "receive",
-    applicationId: later.evidence.requestId,
-    accept: true,
-  });
-  expect(await task(bake)).toMatchObject({
+  expect(later).toMatchObject({
     state: "waiting",
     wait: { kind: "time", at },
     next_at: new Date(at),
@@ -42169,7 +42163,7 @@ test("メモと一緒に記帳した再開の時刻・完了・取り消しを�
     await tell(await instruct("鍋をもう一つ用意する", true), {
       state: "completed",
     }),
-  ).toMatchObject({ state: "waiting", wait: { kind: "receipt" } });
+  ).toMatchObject({ state: "ready", wait: null });
   const check = await instruct("仕入れ先を調べる");
   const ongoing = await tell(
     check,
@@ -42177,24 +42171,12 @@ test("メモと一緒に記帳した再開の時刻・完了・取り消しを�
     "仕入れ値を確認して、改めてご連絡します。",
   );
   expect(ongoing).toMatchObject({ state: "ready", wait: null });
-  await f.send(0, {
-    command: "receive",
-    applicationId: ongoing.evidence.requestId,
-    accept: true,
-  });
-  expect(await task(check)).toMatchObject({ state: "ready", wait: null });
-
   expect(await notices("仕入れ先を調べる")).toEqual([]);
+  // 相手が前のメモを読むと、続きを伝えられる。
+  await access.notices(f.people[0]!.id, f.world, f.peer);
   const quote = "一箱の仕入れ値は銀貨三枚です。";
   const result = await tell(check, { state: "completed" }, quote);
   expect(result.state).toBe("completed");
-  expect(
-    await f.send(0, {
-      command: "receive",
-      applicationId: result.evidence.requestId,
-      accept: true,
-    }),
-  ).toMatchObject({ state: "accepted" });
   expect(await notices("仕入れ先を調べる")).toEqual([
     { text: expect.stringContaining(quote) },
   ]);
