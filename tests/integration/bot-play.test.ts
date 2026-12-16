@@ -15950,7 +15950,7 @@ test("現在地の現行状態は説明なしで終了でき、異なる対象�
     text: "掲示を外す",
     changes: { endEdges: [current] },
   });
-  // 状態だけの照合ではファンブルを判定しない。
+  // 終了だけの申請に新しい状態の危険を照合する基準は不要。
   expect(input).not.toHaveProperty("fumbleCriteria");
   expect(input).toMatchObject({
     criteria: expect.stringContaining("世界の外"),

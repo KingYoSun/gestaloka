@@ -228,7 +228,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
   const { skill, practice, ...common } = craftQuestions(
     !!fumble,
     (consume.length
-      ? "consumeのcountだけ使う（省略時1）。availableは在庫総数。"
+      ? "consumeのcountが使用数（省略時1）。availableは使用前の在庫で、多くても矛盾しない。"
       : "consumeは空。技能の置換は品の消費に含めない。") +
       (candidates.length ? "本文からの消費候補candidatesも含める。" : "") +
       (aids?.length

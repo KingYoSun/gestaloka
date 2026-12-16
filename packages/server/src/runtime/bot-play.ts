@@ -15723,6 +15723,8 @@ ${input.text}`
               environment,
               ...(arriving.length && { pendingItems: arriving }),
               ...selectedMaterial,
+              ...(!endStateTargets &&
+                !claim && { fumbleCriteria: policy.fumble }),
               ...reservation,
               stateTarget: targets.length === 1 ? targets[0] : targets,
               effects: states,
