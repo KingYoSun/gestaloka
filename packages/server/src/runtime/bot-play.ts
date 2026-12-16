@@ -4231,11 +4231,40 @@ export class BotPlay {
           ),
         )
       ).some(Boolean);
-    // 接続している人がいない保留中のシーンと、用件の尽きた担当NPCだけの場からは退出する。
+    // 手番の人物が操作しないまま10分たてば、この場の外で進める用件のある担当NPCは退出する（ADR-208）。
+    // 同席者との用件と同行は、この場に残って続ける。
+    let stalled = false;
+    if (
+      external &&
+      current &&
+      !current.data.parked &&
+      !current.data.receiving &&
+      current.data.turn !== actor_id &&
+      !peers.some((m) => m.actorId === companion?.actor_id) &&
+      (
+        await this.pool.query(
+          `SELECT 1 FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND state='ready'
+            AND (counterpart_id IS NULL OR counterpart_id<>ALL($3::uuid[])) LIMIT 1`,
+          [world_id, actor_id, peers.map((m) => m.actorId)],
+        )
+      ).rowCount
+    ) {
+      const at = new Date(Date.parse(current.data.turnActivityAt) + turnIdleMs);
+      stalled = at <= this.now();
+      if (!stalled)
+        await NpcOrchestrator.wake(
+          this.pool,
+          world_id,
+          [actor_id],
+          at.toISOString(),
+        );
+    }
+    // 接続している人がいない保留中のシーンと、用件の尽きた担当NPCだけの場からも退出する。
     if (
       !current ||
       current.data.parked ||
       idle ||
+      stalled ||
       (solo &&
         current.data.npcTaskSession &&
         !selected &&

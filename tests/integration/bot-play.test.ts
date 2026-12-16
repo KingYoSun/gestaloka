@@ -49403,6 +49403,119 @@ test("担当NPCだけの場で回復も要求もなければ、判断を求め�
     expect(message).toMatch(/がその場の会話から離れました$/);
 });
 
+test.each([
+  { name: "メモの対応", counterpart: "absent", companion: false, leaves: true },
+  {
+    name: "相手のいない用件",
+    counterpart: "none",
+    companion: false,
+    leaves: true,
+  },
+  {
+    name: "同席者との用件だけ",
+    counterpart: "peer",
+    companion: false,
+    leaves: false,
+  },
+  {
+    name: "同行の相手が同席",
+    counterpart: "none",
+    companion: true,
+    leaves: false,
+  },
+] as const)(
+  "手番の人物が10分操作しない場の担当NPC（$name）の退出は$leaves",
+  async ({ counterpart, companion, leaves }) => {
+    const f = await serverNpcScene();
+    const play = access.botPlay,
+      db = isolated.databases.postgres;
+    const { user_id: user } = (
+      await db.query<{ user_id: string }>(
+        "SELECT user_id FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
+        [f.world, f.npc],
+      )
+    ).rows[0]!;
+    await play.submit(
+      f.world,
+      f.npc,
+      { command: "end-turn", requestId: randomUUID() },
+      user,
+    );
+    const session = (await play.current(f.world, f.npc))!;
+    expect(session.data.turn).toBe(f.peer);
+    if (companion)
+      await db.query(
+        "INSERT INTO bot_companion(world_id,npc_id,actor_id) VALUES($1,$2,$3)",
+        [f.world, f.npc, f.peer],
+      );
+    await db.query(
+      `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,counterpart_id)
+       VALUES($1,$2,$3,'work','ready','炉で鉱石を熱する','成分を確かめる',$4)`,
+      [
+        randomUUID(),
+        f.world,
+        f.npc,
+        { absent: randomUUID(), none: null, peer: f.peer }[counterpart],
+      ],
+    );
+    const members = async () =>
+      (await play.current(f.world, f.peer))!.data.members.map((m) => m.actorId);
+    const due = async () =>
+      (
+        await db.query<{ work_due: Date | null }>(
+          "SELECT work_due FROM bot_npc WHERE world_id=$1 AND actor_id=$2",
+          [f.world, f.npc],
+        )
+      ).rows[0]!.work_due;
+    const idleFrom = (at: string) =>
+      db.query(
+        "UPDATE bot_session SET data=jsonb_set(data,'{turnActivityAt}',to_jsonb($2::text)) WHERE id=$1",
+        [session.id, at],
+      );
+
+    // 操作から10分たつまでは残り、退出できる人物だけがその時刻に起きる予定を持つ。
+    const recent = new Date(Date.now() - 60_000).toISOString();
+    await idleFrom(recent);
+    await play.tickNpcs(f.world);
+    expect(await members()).toContain(f.npc);
+    expect((await due())?.toISOString()).toBe(
+      leaves ? new Date(Date.parse(recent) + 600_000).toISOString() : undefined,
+    );
+
+    await idleFrom(new Date(Date.now() - 601_000).toISOString());
+    await db.query(
+      "UPDATE bot_npc SET work_due=now()-interval '1 minute' WHERE world_id=$1 AND actor_id=$2",
+      [f.world, f.npc],
+    );
+    await play.tickNpcs(f.world);
+    expect((await members()).includes(f.npc)).toBe(!leaves);
+    // 手番の人物は外さず、残った側の記録に退出を出す。
+    expect((await play.current(f.world, f.peer))!.data.turn).toBe(f.peer);
+    expect(f.calls).not.toHaveBeenCalled();
+    const { rows } = await db.query<{ message: string }>(
+      `SELECT c.payload->'transition'->>'message' AS message FROM bot_chat c JOIN bot_record r ON r.chat_id=c.id
+       WHERE c.session_id=$1 AND r.actor_id=$2 AND c.payload->'transition'->>'reason'='finish'`,
+      [session.id, f.peer],
+    );
+    expect(rows).toEqual(
+      leaves
+        ? [{ message: expect.stringMatching(/がその場の会話から離れました$/) }]
+        : [],
+    );
+    if (!leaves) return;
+    // 一人になった担当NPCは、残していた用件を自分の手番で進める。
+    f.calls.mockImplementation(async (id) =>
+      answer(id, { operation: "pass_turn", args: {} }),
+    );
+    for (let i = 0; i < 3 && !f.calls.mock.calls.length; i++)
+      await play.tickNpcs(f.world);
+    expect(f.calls).toHaveBeenCalled();
+    expect(
+      (await play.current(f.world, f.npc))!.data.members.map((m) => m.actorId),
+    ).toEqual([f.npc]);
+  },
+);
+
 test("一人で回復する担当NPCは、手番を渡すだけの選択を選び直し、待機中も品が届けば再開する", async () => {
   const { f, actor, endTurn } = await needFixture();
   const db = isolated.databases.postgres,
