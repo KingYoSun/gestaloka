@@ -53,6 +53,7 @@ import {
 import { NpcOrchestrator } from "../../packages/server/src/runtime/npc-orchestrator.js";
 import { orderStatus } from "../../packages/server/src/runtime/npc-work.js";
 import { unrolledReasons } from "../../packages/server/src/runtime/play-dice-messages.js";
+import { recordActionExperience } from "../../packages/server/src/runtime/play-applications.js";
 import { readPlayUsage } from "../../packages/server/src/runtime/play-usage.js";
 import { backfillNeedPlaces } from "../../packages/server/dist/runtime/needs.js";
 import {
@@ -47502,6 +47503,60 @@ test("状態を終了した人物にだけ終了経験が残り、成立時の�
   expect((await lookup(peer)).map((r) => r.state?.ref)).toEqual([
     `experience:stateEnd:${edge.id}`,
   ]);
+});
+
+test("製作の実演は工程や意味が合う記録と、同じ材料だけで拾った直近の記録を残す", async () => {
+  const f = await fixture(1),
+    holder = f.actors[0]!;
+  const { changes: seed } = await f.apply([
+    { type: "create", holder, label: "綿糸", count: 2, basis: "柔らかい" },
+  ]);
+  const material = seed.nodes.find((n) => n.text === "綿糸")!.id;
+  const changes: Change = { nodes: [], edges: [], revisions: [], endEdges: [] };
+  const events = [
+    "綿糸を固く結んだ",
+    "手探りで端を探し当てた",
+    "庭の梨を観察した",
+    "柿の枝を眺めた",
+  ].map((text, i) =>
+    recordActionExperience(changes, randomUUID(), holder, i + 1, text),
+  );
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    {
+      commitId: randomUUID(),
+      at: 5,
+      changes,
+      experienceReferences: events.map((eventId) => ({
+        eventId,
+        ids: [material],
+      })),
+    },
+  );
+  const decide = mockCraft({ practice: 1 });
+  const heard = vi
+    .spyOn(WorldContext.prototype, "supplementalExperiences")
+    .mockResolvedValueOnce([[events[1]!]]);
+  try {
+    await f.send(0, {
+      command: "update",
+      text: "綿糸を固く結んで目印を作る",
+      operations: [
+        { type: "create", holder, label: "目印", basis: "糸を結ぶ" },
+      ],
+      materials: [{ id: material, count: 1 }],
+      dependencies: [],
+    });
+    const { practice } = decide.mock.calls.at(-1)![2] as {
+      practice: { node: { id: string } }[];
+    };
+    expect(practice.map((e) => e.node.id).sort()).toEqual(
+      [events[0], events[1], events[3]].sort(),
+    );
+  } finally {
+    heard.mockRestore();
+  }
 });
 
 test("不成立を経験にせず、本人の確定した実演を製作と探索のJevへ渡す", async () => {

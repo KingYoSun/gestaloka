@@ -50,7 +50,7 @@ test("製作は枠に収まっても手持ちと現地の品を選び、明示�
     requiredIds: new Set(["actor", "place"]),
     requests: [
       {
-        craft: true,
+        craft: { learners: [] },
         text: "青い鉱脈の塊を砕いて紙に塗る",
         requiredIds: new Set(["ore"]),
         subjects: ["actor", "place"],

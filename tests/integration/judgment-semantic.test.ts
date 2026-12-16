@@ -3,7 +3,10 @@ import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { WorldStore } from "@gestaloka/server/world";
 import { isolatedDatabases } from "../support/isolated-db.js";
 import { startPlayLoop } from "../../apps/worker/src/play-loop.js";
-import { setupSemantic } from "../../packages/server/src/world/judgment-semantic.js";
+import {
+  judgmentShortId,
+  setupSemantic,
+} from "../../packages/server/src/world/judgment-semantic.js";
 
 const isolated = isolatedDatabases();
 const world = randomUUID();
@@ -406,6 +409,132 @@ test("判定資料を起点の現行関係に絞り、旧い状態と索引待�
   }
 });
 
+test("製作では埋め込みなしでも古い技能・取得経緯と明示した現物を守り、任意の候補を絞る", async () => {
+  const actor = randomUUID(),
+    at = Date.now();
+  const skills = [
+    "水運の技：布を畳む",
+    "星を見る",
+    "額縁づくり",
+    "旅の工夫",
+    "帯を曲げる",
+    ...Array.from({ length: 24 }, (_, i) => `庭仕事の知識${i}`),
+  ].map((text) => ({ id: randomUUID(), kind: "script" as const, text }));
+  const items = [
+    "糸",
+    "古い札",
+    "鉢",
+    "絵はがき",
+    "倉庫",
+    "離れた場所",
+    "舵",
+    "笛",
+  ].map((text) => ({ id: randomUUID(), kind: "existence" as const, text }));
+  const state = {
+    id: randomUUID(),
+    kind: "script" as const,
+    text: "水を通さない",
+  };
+  const links = [...skills, ...items].map((node, i) => ({
+    id: randomUUID(),
+    kind: "has" as const,
+    source:
+      node === items[6]
+        ? items[4]!.id
+        : node === items[7]
+          ? items[5]!.id
+          : actor,
+    target: node.id,
+    period: { from: at - 100 + i },
+    ...(node.kind === "script"
+      ? { role: "skill" as const }
+      : node === items[4] || node === items[5]
+        ? { role: "use" as const }
+        : {}),
+    ...(node === items[1] ? { text: "船底の塗料で加工した" } : {}),
+  }));
+  const status = {
+    id: randomUUID(),
+    kind: "status" as const,
+    source: items[2]!.id,
+    target: state.id,
+    role: "content" as const,
+    period: { from: at },
+  };
+  const commit = randomUUID();
+  await store.commit(await store.claim(world, commit), store.context(world), {
+    commitId: commit,
+    at,
+    changes: {
+      nodes: [
+        { id: actor, kind: "existence", text: "船頭" },
+        ...skills,
+        ...items,
+        state,
+      ],
+      edges: [...links, status],
+      revisions: [],
+      endEdges: [],
+    },
+  });
+  const query = async () =>
+    (await store
+      .context(world)
+      .scopedJudgmentEdges(
+        [actor],
+        "has",
+        [
+          `水運の技を使い、糸と船底の塗料で加工したものと帯を扱う。${judgmentShortId(skills[1]!.id)} ${links[2]!.id}`,
+        ],
+        Number.MAX_SAFE_INTEGER,
+        [skills[3]!.id],
+        { learners: [] },
+      ))!.edges
+      .get(actor)!
+      .map((e) => e.target);
+  const picked = await query();
+  expect(picked).toEqual(
+    expect.arrayContaining(
+      [
+        ...skills.slice(0, 5),
+        ...skills.slice(-8),
+        ...items.slice(0, 3),
+        items[4]!,
+        items[5]!,
+      ].map((n) => n.id),
+    ),
+  );
+  expect(picked).not.toContain(items[3]!.id);
+  expect(picked.length).toBeLessThan(skills.length);
+  const stock = (await store
+    .context(world)
+    .scopedJudgmentEdges(
+      [items[4]!.id, items[5]!.id],
+      "has",
+      ["置き場所を確かめて倉庫から取り出す"],
+      Number.MAX_SAFE_INTEGER,
+      [],
+      { learners: [] },
+    ))!.edges;
+  expect(stock.get(items[4]!.id)?.map((e) => e.target)).toEqual([items[6]!.id]);
+  expect(stock.get(items[5]!.id)).toHaveLength(0);
+  const next = randomUUID();
+  await store.commit(await store.claim(world, next), store.context(world), {
+    commitId: next,
+    at: at + 1,
+    changes: {
+      nodes: [],
+      edges: [],
+      revisions: [{ ...items[3]!, text: "塗料" }],
+      endEdges: [status.id, links[0]!.id],
+    },
+  });
+  const changed = await query();
+  expect(changed).toContain(items[3]!.id);
+  expect(changed).not.toContain(skills[0]!.id);
+  expect(changed).not.toContain(items[2]!.id);
+});
+
 test("所持が20件を超えても、申請文が言い換えて指した品は埋め込みの近傍に入らなくても資料に読む", async () => {
   vi.stubEnv("JUDGMENT_EMBEDDING_URL", "http://127.0.0.1:1234/embed");
   vi.stubEnv("JUDGMENT_EMBEDDING_REVISION", "named-fixture");
@@ -462,6 +591,15 @@ test("所持が20件を超えても、申請文が言い換えて指した品は
       store
         .context(world)
         .scopedJudgmentEdges([actor], "has", ["鉄の穂先の長槍で突く"], at, []);
+    const craft = async () =>
+      (await store
+        .context(world)
+        .scopedJudgmentEdges([actor], "has", ["鉄の穂先の長槍で突く"], at, [], {
+          learners: [],
+        }))!.edges
+        .get(actor)!
+        .map((e) => e.id);
+    expect(await craft()).toContain(links[0]!.id);
     let result = await query();
     for (let i = 0; !result && i < 4 * links.length; i++) {
       await store.indexScopedJudgmentEdges(world);
@@ -472,6 +610,13 @@ test("所持が20件を超えても、申請文が言い換えて指した品は
     const read = result?.edges.get(actor)?.map(({ id }) => id);
     expect(read).toContain(links[0]!.id);
     expect(read).not.toContain(links[1]!.id);
+    const indexed = await craft();
+    expect(indexed).toContain(links[0]!.id);
+    expect(indexed.length).toBeLessThan(links.length);
+    encode.mockRejectedValueOnce(new Error("local encoder unavailable"));
+    const offline = await craft();
+    expect(offline).toContain(links[0]!.id);
+    expect(offline.length).toBeLessThan(links.length);
   } finally {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();

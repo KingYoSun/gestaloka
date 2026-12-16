@@ -1,11 +1,14 @@
-import { createHash } from "node:crypto";
-import { judgmentTailNames, namedIn } from "../world/judgment-semantic.js";
+import {
+  judgmentTailNames,
+  namedIn,
+  judgmentShortId as shortId,
+} from "../world/judgment-semantic.js";
 import { skillHeading } from "../world/model.js";
 
 type RecordValue = Record<string, unknown>;
 type Request = {
   text: string;
-  craft?: boolean;
+  craft?: { learners: readonly string[] };
   effect?: unknown;
   subjects?: readonly string[];
   requiredIds?: ReadonlySet<string>;
@@ -37,8 +40,7 @@ const string = (value: unknown) => (typeof value === "string" ? value : "");
 const array = (value: unknown): unknown[] =>
   Array.isArray(value) ? value : [];
 const normalize = (text: string) => text.normalize("NFKC").toLowerCase().trim();
-export const shortId = (id: string) =>
-  "@" + createHash("sha256").update(id).digest("hex").slice(0, 8);
+export { shortId };
 
 function setBasis(value: unknown, field: BasisField, basis: unknown) {
   const data = record(value);
@@ -353,7 +355,7 @@ function shortlist(
       ? candidates.filter(
           (c) =>
             c.kind === "storage" &&
-            (namedIn(c.name, normalize(request.text)) ||
+            ((c.name && normalize(request.text).includes(c.name)) ||
               c.ids.some(
                 (id) =>
                   request.text.includes(id) ||
@@ -423,6 +425,8 @@ function shortlist(
         request.craft &&
         row.kind === "item" &&
         ((row.parent && namedStores.has(row.parent)) ||
+          (row.parent?.kind === "root" &&
+            request.craft.learners.includes(row.owner)) ||
           data.judgmentTruncated === true ||
           materialNames.has(row.name) ||
           row.ids.some((id) => withState.has(id)));
