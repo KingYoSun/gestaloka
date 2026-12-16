@@ -15046,10 +15046,32 @@ ${input.text}`
                     craft: { learners: learnersOf([material[i]!]) },
                   }),
                   text: p.text,
-                  effect:
-                    observe && (observe.observerId ?? actor) === actor
-                      ? { observerId: actor, targetId: observe.targetId }
-                      : undated(p.changes),
+                  ...(observe
+                    ? {
+                        targets: [
+                          observe.targetId,
+                          observe.observerId ?? actor,
+                        ],
+                        effect: {
+                          observerId: observe.observerId ?? actor,
+                          targetId: observe.targetId,
+                          state: observe.finding,
+                        },
+                      }
+                    : stateProposal
+                      ? {
+                          targets: stateProposal.targets,
+                          effect: {
+                            ...undated(p.changes),
+                            state: [
+                              stateProposal.performed,
+                              ...(stateProposal.effects ?? []).flatMap((e) =>
+                                e.states.map((s) => s.text),
+                              ),
+                            ].join("\n"),
+                          },
+                        }
+                      : { effect: undated(p.changes) }),
                   ...(independent ||
                   material[i]!.learning?.some((op) => op.person === actor) ||
                   factClaim[i] !== undefined
@@ -17292,15 +17314,9 @@ ${input.text}`
     context: WorldContext,
     materials: T[],
     requiredIds: readonly string[],
-    requests: readonly {
-      text: string;
-      effect?: unknown;
+    requests: readonly (JudgmentSelection["request"] & {
       subjects: readonly string[];
-      requiredIds?: ReadonlySet<string>;
-      craft?: { learners: readonly string[] };
-      pointed?: ReadonlySet<string>;
-      practiceWorld?: string;
-    }[],
+    })[],
     frame: {
       actor: string;
       premise?: string;
@@ -17367,7 +17383,7 @@ ${input.text}`
             through,
             search,
             [
-              ...subjects,
+              ...(requests[index]!.targets ?? subjects),
               ...(references ?? []),
               ...[change?.targetId ?? []].flat(),
               ...(change?.edges ?? []).flatMap(({ source, target }) => [
