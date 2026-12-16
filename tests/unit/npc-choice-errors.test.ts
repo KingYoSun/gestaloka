@@ -58,6 +58,17 @@ test("担当NPCの6操作では、提示した相手だけが初回の出力文�
     },
   })!;
   const grammar = z.fromJSONSchema(spec.schema);
+  // 用件の相手は不在。再度重複した場合のみ、同席者への相談に加えて手番も渡せる。
+  const pass = { operation: "pass_turn", args: {} };
+  expect(ops.availableOperations.map((op) => op.name)).not.toContain(
+    "pass_turn",
+  );
+  expect(ops.replies.map((op) => op.name)).toEqual([
+    "communicate",
+    "pass_turn",
+  ]);
+  expect(() => ops.read(pass)).toThrow();
+  expect(ops.read(pass, true)?.action).toEqual({ command: "end-turn" });
   const ref = (id: string) =>
     spec.input.recipients.find((p) => p.id === id)!.ref;
   const examples = [

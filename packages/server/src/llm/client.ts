@@ -32,7 +32,11 @@ import {
   strictOutput,
   stablePrefix,
 } from "./prompt.js";
-import { npcMemosFirst, prepareNpcTurn } from "../runtime/npc-input.js";
+import {
+  npcMemosFirst,
+  NpcRefusal,
+  prepareNpcTurn,
+} from "../runtime/npc-input.js";
 import { derivedId } from "../world/model.js";
 import {
   assembleDiceResult,
@@ -1073,6 +1077,11 @@ export class LlmClient {
             : {}),
         };
       } catch (error) {
+        if (error instanceof NpcRefusal && !repair) {
+          messages = error.reselect(messages);
+          previous = undefined;
+          continue;
+        }
         if (!(error instanceof ResponseFormatError) || repair) throw error;
         const body =
           error.body ?? (typeof error.raw === "string" ? error.raw : undefined);
