@@ -13,7 +13,7 @@ import {
 } from "../../packages/server/src/llm/decision-request.js";
 
 const decision = decisionSettings({ LLM_DECISION_MODEL: "fixture" });
-test("観察の送信時だけ対象と観察者を同じ短縮表記で結び、本文で指したIDは保持する", () => {
+test("観察と状態変更の送信時に対象・既存状態・終了先を同じ短縮表記で結び、本文で指したIDは保持する", () => {
   const actor = "12345678-1234-4123-8123-123456789012";
   const target = "23456789-1234-4123-8123-123456789012";
   const state = {
@@ -43,6 +43,25 @@ test("観察の送信時だけ対象と観察者を同じ短縮表記で結び�
   expect(
     decisionRequest("fixture", state, { stateConflict: question }).state,
   ).toBe(state);
+  const relationId = "34567890-1234-4123-8123-123456789012";
+  const change = {
+    actor,
+    stateTarget: target,
+    effects: [{ targetId: target, endStateIds: [relationId] }],
+    changes: { endEdges: [relationId] },
+    nodes: [{ node: { id: target }, states: [{ relationId }] }],
+  };
+  const send = (input: object) =>
+    decisionRequest("fixture", input, { stateConflict: question }).state;
+  expect(send(change)).toEqual({
+    actor: "@1",
+    stateTarget: "@2",
+    effects: [{ targetId: "@2", endStateIds: ["@3"] }],
+    changes: { endEdges: ["@3"] },
+    nodes: [{ node: { id: "@2" }, states: [{ relationId: "@3" }] }],
+  });
+  const cited = { ...change, text: relationId };
+  expect(send(cited)).toBe(cited);
 });
 test.each(["observe", "state", "explore", "opposition"])(
   "%sでは世界設定と質問を含む送信量で再選別し、指定した状態を残す",

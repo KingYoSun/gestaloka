@@ -308,6 +308,39 @@ const lesson = {
   operations: [learn],
   rules: { skillCriteria: "触っていない物の加工は認めない" },
 };
+test("新規習得でも置換の申告漏れを照合し、別の技能を加えるだけなら消費しない", async () => {
+  const { type, person } = learn;
+  const plan = {
+    ...lesson,
+    text: "石を砕く技法を応用して粉の粒度の見分け方を学ぶ",
+    operations: [
+      { type, person, text: "粉の粒度を見分ける", basis: "砕いた石を見比べた" },
+    ],
+    consume: [],
+  };
+  const m = model({ skillConflict: 0.2 });
+  expect(await judgeCraft(m, "new", defaultDice, plan)).toMatchObject({
+    successThrough: 10,
+    requiredMaterials: [],
+  });
+  const [, , state, questions] = m.decide.mock.calls[0]!;
+  expect(state).toMatchObject({ learning: [{ consumeSkillIds: [] }] });
+  expect(questions.skillConflict!.instructions).toContain("新規習得");
+  expect(questions.materialConflict!.instructions).not.toMatch(
+    /candidates|groundSources|aids|revisions/,
+  );
+  for (const [skillConflict, reason] of [
+    [0.5, "JUDGMENT_UNAVAILABLE"],
+    [0.8, "SKILL_POLICY_REJECTED"],
+  ] as const) {
+    expect(
+      await judgeCraft(model({ skillConflict }), "replace", defaultDice, {
+        ...plan,
+        text: "石を砕く技法を粒度の見分け方に置き換える",
+      }),
+    ).toMatchObject({ reason });
+  }
+});
 test("申告した品・技能だけなら範囲の曖昧さだけで抽選を止めない", async () => {
   for (const plan of [input, lesson]) {
     const judge = (answers: Record<string, number>) =>
@@ -367,6 +400,7 @@ test("技能の発展で呼び名を除いた習得内容と元技能を照合�
   });
   expect(JSON.stringify(state)).not.toContain(learn.name);
   expect(questions.forbidden!.instructions).toContain("rules.skillCriteria");
+  expect(questions.skillConflict!.instructions).toContain("skills");
 });
 
 test("複数の成果と技能、補助の消費時点を一度に問い、製作品だけを実演に残す", async () => {
@@ -464,9 +498,9 @@ test("取り分けの現物を重ねて消費せず、曖昧な候補と個数�
 });
 
 test("取り分けでも、本文で選ばれた支払いか危険があれば出目を使う", async () => {
-  const judge = (consume0: number, risk: number) =>
+  const judge = (consume0: number, risk: number, directSupply = 1) =>
     judgeCraft(
-      model({ directSupply: 1, consume0, risk }),
+      model({ directSupply, consume0, risk }),
       "request",
       defaultDice,
       {
@@ -484,6 +518,9 @@ test("取り分けでも、本文で選ばれた支払いか危険があれば�
   expect(await judge(0.8, 0.2)).not.toHaveProperty("apply");
   expect(await judge(0.2, 0.8)).not.toHaveProperty("apply");
   expect(await judge(0.5, 0.2)).toMatchObject({
+    reason: "JUDGMENT_UNAVAILABLE",
+  });
+  expect(await judge(0.2, 0.2, 0.5)).toMatchObject({
     reason: "JUDGMENT_UNAVAILABLE",
   });
 });
