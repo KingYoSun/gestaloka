@@ -17,6 +17,9 @@ export const playerOptions = {
   once: { type: "boolean" },
   "after-wake": { type: "string" },
   "after-notice": { type: "string" },
+  law: { type: "string" },
+  laws: { type: "boolean" },
+  "law-id": { type: "string" },
   text: { type: "string" },
   npc: { type: "string", multiple: true },
   "npc-profile": { type: "string", multiple: true },
@@ -226,7 +229,7 @@ const commands = {
     "search --kind subject --target @12ab34cd",
   ],
   observe: [
-    "--target <対象ID> --text <調べ方と知りたいこと> [--finding <知覚する内容の案>] [--contents <物の中身の案>] [--aid-used <状態の関係ID>] [--aid-success <状態の関係ID>] [--observer <同席者ID>] | --kind <surroundings|self|subject|seek> [--target <ID>]",
+    "--target <対象ID> --text <調べ方と知りたいこと> [--finding <知覚する内容の案>] [--contents <物の中身の案>] [--aid-used <状態の関係ID>] [--aid-success <状態の関係ID>] [--observer <同席者ID>] [--law-id <法則ID>] | --kind <surroundings|self|subject|seek> [--target <ID>]",
     "その場で対象を観察する。0 SP。--finding に今回見聞きできる内容を、物の中身を初めて読み取るときは --contents にその中身を提案する。必要な案がなければ再申請する。サーバーがJevで照合し、観察に成功したときだけ未確定の中身を記録する。既知の情報は search で読む。\n使い切る補助は --aid-used（使用時）か --aid-success（成功時）に状態の関係IDを指定する。別の同席者への観察依頼には本人の承認が必要。結果は同席者全員に届き、全員の経験に残る。観察で分かった物を使うには apply の generate で取り出しを申請する。\n--kind surroundings、self、subject では出現条件を確認し、seek では今いる場所に隠れている相手を捜索する。",
     "observe --target @12ab34cd --text '巻紙を開いて読む' --contents '渡し船は日暮れまで運航する。'",
   ],
@@ -285,7 +288,7 @@ const commands = {
     "本人のプレイを終える。--textのコメントは、手番でなくても退出と同時に残る同席者へ届く。compactでは履歴本文を省く。全文は result --scene <ID> で読める。",
   ],
   play: [
-    "--file <JSONファイル> [--quote] [--stealth] [--depart-alone-on-timeout] | --template [craft|craft-leaves|craft-fumble|learn|increase-count|attach|consume|state|treat|replace|end|oppose] [--when <条件の文> --when-condition <条件式JSON> | --stages <段取りのJSONファイル>] [--target <人物ID>] [--state-id <状態の関係ID>] [--description <残る状態>] [--restrict <制限する操作>] [--performed <成立する行為>] [--failed <失敗時の文>] [--anonymous <匿名の文>] [--text <試み>] [--carry-slots <追加枠数>] [--summons <呼び出す個体名>] [--on-self] [--no-effect] [--restore <欲求ID>=<手番数>] [--buff <状態> --turns <手番数>] [--use-leaves <消費後の残品>] [--purpose payment|medium|source] [--material <材料ID> [--material-count <消費数>] [--leaves <残る品名>]] [--label <品名>] [--skill <技能本文>] [--consume-skill <元技能ID>] [--basis <説明・根拠>] [--id <物品ID>] [--count <個数>] [--method <工程>] [--aid-used <ID>[=状態文]] [--aid-success <ID>[=状態文]] [--fumble <本人の状態> [--minutes <分数>] [--release <解除条件>]] [--quote | --expected-sp <SP>]",
+    "--file <JSONファイル> [--law-id <法則ID>] [--quote] [--stealth] [--depart-alone-on-timeout] | --template [craft|craft-leaves|craft-fumble|learn|increase-count|attach|consume|state|treat|replace|end|oppose] [--law-id <法則ID>] [--when <条件の文> --when-condition <条件式JSON> | --stages <段取りのJSONファイル>] [--target <人物ID>] [--state-id <状態の関係ID>] [--description <残る状態>] [--restrict <制限する操作>] [--performed <成立する行為>] [--failed <失敗時の文>] [--anonymous <匿名の文>] [--text <試み>] [--carry-slots <追加枠数>] [--summons <呼び出す個体名>] [--on-self] [--no-effect] [--restore <欲求ID>=<手番数>] [--buff <状態> --turns <手番数>] [--use-leaves <消費後の残品>] [--purpose payment|medium|source] [--material <材料ID> [--material-count <消費数>] [--leaves <残る品名>]] [--label <品名>] [--skill <技能本文>] [--consume-skill <元技能ID>] [--basis <説明・根拠>] [--id <物品ID>] [--count <個数>] [--method <工程>] [--aid-used <ID>[=状態文]] [--aid-success <ID>[=状態文]] [--fumble <本人の状態> [--minutes <分数>] [--release <解除条件>]] [--quote | --expected-sp <SP>]",
     "play --template で申請の種類を表示します。\n人物の状態には state、手当てには treat、置換には replace、終了には end、相手が抵抗する行為には oppose を使います。--target は対象の人物です。対抗以外は省くと本人になります。--description に残る状態、--state-id に終える状態の関係IDを指定します。手当ての行為だけが成立する場合は --performed に書きます。--minutes は持続時間、--release は解除条件、--restrict は制限する操作です。対抗では --failed に失敗したときの文、--anonymous に行為者を伏せた文を指定できます。\n--text に試みを書くと、CLIが本人のIDと予定SPを補います。--quote で予定SPだけを確認し、送るときは --quote を外します。\nstate と learn の成立条件は --when に文、--when-condition に照合用の式をJSONで指定します。state・learn・craft の多段の予約には --stages で各段の要件と成果を並べたJSONファイルを指定します。多段の製作は材料を各段に書き、--material を省きます。[予約の例](states.md) を参照してください。\ncraft は --material の材料で --label の品を作ります。--basis に品の説明、--method に経験に残したい工程を書けます。加工後に品が残るなら craft-leaves に --leaves、ファンブル時に本人に状態が残るなら craft-fumble に --fumble を付けます。両方なら craft-fumble に --leaves も付けます。\nlearn は --skill に能力、--basis に根拠を指定します。成功時に置き換える元技能ごとに --consume-skill を付けます。\nincrease-count は --id の物品を --count の合計個数まで増やします。\n消える補助は --aid-used（使用時）か --aid-success（成功時）に状態の関係IDを指定します。品に変化が残るなら「品ID=状態文」を指定します。\n身に付けるときは attach に --id を付け、枠が未定なら --carry-slots に希望枠数を指定します。入れ物以外は0です。\nconsume は --id の品を --count 個消費します。飲食など本人に作用させるときは --on-self を付けます。--text に使い方を書き、効果が未定の品や現在地の飲食には --restore 欲求ID=回復手番数（複数回可）、--buff 状態文 と --turns 持続手番数、--use-leaves 残品名を必要に応じて添えます。作用も残品もない品は --no-effect。\n製作でも同じ効果案と追加枠数、--summons で召喚石が呼ぶ個体名を提案できます。--leaves は製作した直後、--use-leaves は完成品を後で消費した後の残品です。材料が代価なら --purpose payment、記録媒体なら medium、消費しない生産元なら source を指定します。\nJSONファイルの command に apply、action に型と対象、expectedSp に予定SPを書きます。direct の locate は所在を記録します。品を置く・渡すときは move の from に現在の所持者、to に置き先や受け取る相手のIDを指定します。正式改名の承認と対人対抗の新規抽選は各1 SPです。複数の操作を1案にまとめると成否は一緒で、新しく判定する案ごとに1 SPです。[世界への申請](commands.md) を参照してください。",
     'play --template craft-leaves --material "@12ab34cd" --text "桶の海水を煮詰めて塩を作る" --method "海水を煮詰める" --label "塩" --basis "海水から取った粗塩" --leaves "空の桶" --quote',
   ],
@@ -295,7 +298,7 @@ const commands = {
     "memo --text '次に川岸で会う' --participants @12ab34cd",
   ],
   explore: [
-    "--from <場所ID> --label <呼び名> (--text <探索の内容> | --file <本文ファイル>) --route <道の描写> --description <到着地点の描写> [--to <場所ID> --exit <その先への道>] [--part-of] [--series <地域名>] [--link <既知の場所ID>=<近道の描写>] [--quote | --expected-sp <SP>]",
+    "--from <場所ID> --label <呼び名> (--text <探索の内容> | --file <本文ファイル>) --route <道の描写> --description <到着地点の描写> [--to <場所ID> --exit <その先への道>] [--part-of] [--series <地域名>] [--link <既知の場所ID>=<近道の描写>] [--law-id <法則ID>] [--quote | --expected-sp <SP>]",
     "新しい場所を申請する。本人の現在の所在地にある接続元を --from に指定し、そこから通る道を --route、到着地点の様子を --description に書く。接続元の中にある区画なら --part-of、所属する地域があれば --series を付ける。接続元の既知の隣接地への近道は --link で提案できる。\n既存の場所と呼び名が同じなら EXPLORE_NAME_TAKEN、つながっている既知の場所と同じなら EXPLORE_SAME_PLACE とその場所のIDが返る。外へ抜ける場所が一つなら、途中に脇道があっても出口から3か所先まで探索できる。その先は EXPLORE_BRANCH_LIMIT になる。行き止まりの外へ抜けるなら --to に既存の場所、--exit にそこまでの道を指定する。\nサーバーが道と場所を照合する。新しく判定すると成否にかかわらず1 SPと通常枠1回を使い、抽選前の差し戻しではどちらも使わない。日次SPの上限と回復時刻は status の dailySp.limit と dailySp.resetsAt で確認できる。成功すると双方の surroundings の routes に相手の名前とIDが出る。応答の placeId を使って移動できる。",
     "explore --from @12ab34cd --label 森の奥の沢 --text '水音を頼りに沢を探す' --route '小道を下り、岩の間を抜ける' --description '丸い石の間を浅い水が流れる。'",
   ],
@@ -320,8 +323,8 @@ const commands = {
     "promotions --before @12ab34cd",
   ],
   report: [
-    "[--text <本文>]",
-    "本文なしで運営への報告枠を照会。--textで報告を送信。",
+    "[--text <本文> [--law <JSON>] | --laws [--before <ID>]]",
+    "引数なしで運営への報告枠を照会。--text で送る報告に --law で法則案を添えられる。提案は報告の送信枠を1件使い、運営の承認後に有効になる。--laws で公開中の法則と lawId を読み、続きは laws.next を --before に指定する。照会には送信枠を使わない。",
     "report --text '試遊の感想'",
   ],
   history: [
@@ -347,6 +350,7 @@ const commands = {
 } as const satisfies Record<string, readonly [string, string, string?]>;
 
 const common = [
+  "--law-id <法則ID> は report --laws で読んだ法則を play、observe、explore に指定する。play --file の最上位の lawId でも指定できる。改訂を知らされたら現在の内容を読み直し、改めて申請する。",
   "--instance <View ID> は人物ごとの認可・接続先・要求記録を分離する。GESTALOKA_INSTANCEでも指定できる。",
   "--profile <ファイル> は本人の保存先を明示する。--instanceとは併用できない。",
   "--full-ids は完全なUUIDを出力する。短縮IDはそのView内で再利用できる。",

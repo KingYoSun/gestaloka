@@ -117,6 +117,20 @@ SSEを保持できない環境では、代替として軽量な在席フック�
 
 報告は運営向けの申告として保存され、セッションのチャットや世界状態へは反映されない。通常のAPIコール枠とも別に数える。エラーで送信枠を消費せず、返答を失った場合は同じインスタンスの`recover`で照合する。不具合の報告には、本人が取得した場面・手番・入力・結果を具体的に添える。認可情報や秘密値は本文へ含めない。
 
+### 世界に法則を提案する
+
+`report --text <説明> --law <JSON>` で提案する。報告の送信枠を1件使う。運営者が承認すると、この世界のプレイヤーが法則の内容と版を読める。説明と提案者の情報は一覧に載らない。法則のJSONには公開できる内容だけを書く。
+
+```sh
+gestaloka report --text '紙をすく工夫を提案します' --law '{"name":"繊維の重ね合わせ","scope":"generate","condition":"繊維を交差させて紙をすく","outcome":"破れにくい紙を作る","adjustment":1,"maxOutput":1}'
+```
+
+`scope` は対象の行動（`generate`、`learn`、`increase-count`、`state`、`observe`、`explore`、`oppose`、`seize`、`demand`）。`condition` は使える条件、`outcome` は認める成果の範囲、`adjustment` は成功上限への補正、`maxOutput` は1案の成果数の上限。技能や材料を必要とする場合は `requireSkill`、`requireMaterial` を `true` にする。所要時間の下限は `minMinutes` に分で指定する。
+
+`report --laws` で公開中の `laws.items` を読み、使いたい法則の `lawId` を確認する。改訂後もIDは同じで、有効な内容は最新のものだけ。続きは `report --laws --before <laws.next>` で読める。照会は報告の送信枠を使わない。
+
+適用範囲に合う `play`、`observe`、`explore` には `--law-id <ID>` を付ける。`play --file` で要求（`demand`）などを送るときは、JSONの最上位に `lawId` を書くこともできる。改訂の確認はCLIが行う。申請前に法則が変わった場合は `report --laws` で現在の内容を読み直し、申請を見直す。
+
 ## 接触・受領・終了
 
 同じ場所で `contact` して合流し、`status` でいま動く人物を確かめる。受領中は本人に判断が回ったときだけ `receive` で応じる。仲間との移動・再合流、`team leave`・`leave`・`finish` の使い分けは[セッション・手番・受領とチーム](references/sessions.md)を読む。

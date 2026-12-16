@@ -69,7 +69,8 @@ flowchart LR
     run --> submit["担当NPCが選んだ操作を BotPlay.submit に渡す"]
     submit -->|改名・訂正・同行・着工など| check["サーバーが申請内容を確かめ、Jevで記録と照合"]
     check -->|照合できない| retry["申請を差し戻し、次の判断に理由を渡す"]
-    submit --> aid["本人と、行為を受ける側が判定で使い切った補助を同時に終了"]
+    submit --> judgment["Leanが世界の基準から上限を決定。TypeScriptが出目を保存"]
+    judgment --> aid["成否に応じ、本人と相手が使い切った補助を同時に終了"]
     nearbyStates["本人の状態・見える相手の現在の状態・履歴"] --> sourceCheck
     instantModel -->|本人が消費| itemUse{"品に効果の記録があるか"}
     itemUse -->|ある| applyUse["本人に作用する場合だけ消費"]
@@ -80,7 +81,8 @@ flowchart LR
     instantModel -->|その他の行動| instantChoice{"作用先の指定は候補に合うか"}
     instantChoice -->|候補外で修復回数が残っている| sourceCheck
     instantChoice -->|候補のIDを指定| opposeEffect["行動する個体が対象ごとの変化を提案。Jevで双方の状態と照合し、成功した作用を反映"]
-    opposeEffect --> finish["出現個体の手番の確定"]
+    opposeEffect --> instantRules["Leanが成否と適用する変更を決定"]
+    instantRules --> finish["出現個体の手番の確定"]
     instantChoice -->|作用なし| finish
     instantChoice -->|修復しても候補外| choiceFailed["エラーを記録して次の同席者へ渡す"]
     finish -->|所持上限で操作を拒否| instantPass["品を動かさず次の同席者へ渡す"]
@@ -100,6 +102,7 @@ flowchart LR
 | 相手への作用                  | 相手が抵抗できる行為には `oppose_person` を使う。対象別に残る状態や終了する関係を提案し、サーバーが照合する。                                                                                                                            | 同席者の見える状態と、終えられる状態の関係IDを `nearby` に載せる。個体は `effect` で変化を提案する。行動選択の後、サーバーがJevの判定を使って成功上限を決める。 |
 | 手番をまたぐ記録              | タスク、記憶帳、行動指針、実行記録、確認依頼                                                                                                                                                                                             | セッションの同席者情報と履歴                                                                                                                                    |
 | 確定の経路                    | 通常のプレイ操作と同じ `BotPlay.submit`                                                                                                                                                                                                  | 専用の `#finishInstantTurn`                                                                                                                                     |
+| 判定と受領                    | プレイヤーと共通のLean実行系で判定し、受領の要否と許可範囲を確認する。本人がCLIで選ぶ拡張のIDと確認値はNPCの選択肢に載せない。                                                                                                           | 出現時の欲求や構えの判定と、行動後の受領の処理にもLeanを使う。                                                                                                  |
 | 操作の定義                    | 予約の `when` は除く。補助を指定する場合は `aids[].when` に使用時（`used`）か成功時（`success`）が必要。                                                                                                                                 |
 | 引数の共有                    | 宛先を決めるための選択肢と応答形式を作った後に、送信用の入力が短くなる場合だけ共通の定義を参照する。                                                                                                                                     |
 | 型の略記                      | 担当NPCの手番では、コマンド、記帳、操作の引数を略記する。出現個体の選択肢と受領専用の入力はそのまま送る。                                                                                                                                |

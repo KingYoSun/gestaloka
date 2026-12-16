@@ -14,6 +14,7 @@ import {
   PromotionProposal,
 } from "./play.js";
 import { StoryDates, StoryListQuery, StoryReadQuery } from "./stories.js";
+import { ExtensionLaw, WorldLaws } from "./laws.js";
 import {
   NpcGuidelines,
   NpcMemoryChange,
@@ -23,6 +24,7 @@ import {
   NpcTaskState,
 } from "./npc-work.js";
 export * from "./stories.js";
+export * from "./laws.js";
 export * from "./npc-work.js";
 
 export const WorldDice = z
@@ -1759,12 +1761,49 @@ export const Operation = z.discriminatedUnion("operation", [
     })
     .strict(),
   z
-    .object({ operation: z.literal("creationPolicy.read"), worldId: z.uuid() })
+    .object({
+      operation: z.literal("creationPolicy.read"),
+      worldId: z.uuid(),
+      before: z
+        .uuid()
+        .optional()
+        .describe("公開中の法則の次のページ。extensions.next を指定する"),
+    })
     .strict(),
   z
     .object({
       operation: z.literal("creationPolicy.put"),
       worldId: z.uuid(),
+      laws: WorldLaws.optional().describe(
+        "世界の法則。省略時は現在の内容を維持する",
+      ),
+      extension: z
+        .union([
+          z.strictObject({
+            reportId: z.uuid(),
+            scope: ExtensionLaw.shape.scope,
+            lawId: z.uuid().optional(),
+            revision: z.uuid().optional(),
+          }),
+          z.strictObject({
+            law: ExtensionLaw,
+            lawId: z.uuid().optional(),
+            revision: z.uuid().optional(),
+          }),
+          z.strictObject({
+            disable: z.literal(true),
+            lawId: z.uuid(),
+            revision: z.uuid(),
+          }),
+        ])
+        .refine(
+          ({ lawId, revision }) => !!lawId === !!revision,
+          "変更には lawId と revision を一緒に指定してください",
+        )
+        .optional()
+        .describe(
+          "承認は同じ世界のreportIdとscope、または運営者のlawを指定。改訂は現在のlawIdとrevisionを添える。無効化はlawId、revision、disable:trueを指定する",
+        ),
       dice: WorldDice.optional().describe(
         "世界の判定で振るダイス。既定は3d6。省略すると現在の設定を保つ",
       ),

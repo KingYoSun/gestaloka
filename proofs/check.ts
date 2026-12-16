@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { join } from "node:path";
 import { run, type Scenario, type Trial } from "./reference.js";
 import { draw, deferred, altered, handoff, refused } from "./examples.js";
 
@@ -106,22 +107,31 @@ check(
 const expected = inputs.map(run);
 const started = performance.now();
 const proof = spawnSync(
-  "lean",
-  ["-DwarningAsError=true", "--run", "World.lean"],
+  process.env.LEAN_HOME ? join(process.env.LEAN_HOME, "bin", "lean") : "lean",
+  ["-DwarningAsError=true", "--run", "Check.lean"],
   {
     cwd: new URL(".", import.meta.url),
+    env: { ...process.env, LEAN_PATH: "dist" },
     input: JSON.stringify(inputs),
     encoding: "utf8",
   },
 );
 if (proof.error) throw proof.error;
 assert.equal(proof.status, 0, proof.stdout + proof.stderr);
-const [axioms, output] = proof.stdout.trim().split(/\r?\n/);
-assert.equal(
-  axioms,
-  "'sound' depends on axioms: [propext, Classical.choice, Quot.sound]",
-);
-assert.deepEqual(JSON.parse(output!), expected);
+const lines = proof.stdout.trim().split(/\r?\n/);
+const output = lines.pop()!;
+assert.equal(lines.length, 11);
+for (const line of lines) {
+  const match = line.match(/depends on axioms: \[([^\]]*)\]$/);
+  assert(match || line.includes("does not depend on any axioms"), line);
+  if (match)
+    for (const name of match[1]!.split(", "))
+      assert(
+        ["propext", "Classical.choice", "Quot.sound"].includes(name),
+        line,
+      );
+}
+assert.deepEqual(JSON.parse(output), expected);
 console.log(
   `LeanとTypeScriptで${inputs.length}件が一致。証明と照合 ${Math.round(performance.now() - started)}ms`,
 );

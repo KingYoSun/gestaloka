@@ -50,10 +50,11 @@ import { npcWait } from "../llm/client.js";
 import { craftFits, judgeCraft, type CraftFact } from "../llm/craft.js";
 import {
   askFixed,
-  judgeChecks,
+  judgeChecks as decideChecks,
+  withWorldLaws,
+  withExtension,
   q,
   reservationQuestions,
-  reservationResult,
   type ReservationCheck,
 } from "../llm/checks.js";
 import { createHash, randomInt, randomUUID } from "node:crypto";
@@ -62,6 +63,9 @@ import { attributeConversationAction } from "./npc-task-attribution.js";
 import { recallNpcMemory } from "./npc-memory-search.js";
 import type pg from "pg";
 import { NpcWorkerTiming, npcWorkerTiming } from "./npc-worker-timing.js";
+import { lean } from "./lean.js";
+import { selectLaw, confirmLaw, type LawUse } from "./law-application.js";
+import { applicable, passed } from "./rules.js";
 import { traceWorldCommand, worldLockPhase } from "./world-lock-trace.js";
 import { stage } from "./request-stages.js";
 import {
@@ -77,6 +81,7 @@ import {
   type Need,
   NpcMemoryQuery,
   type WorldDice,
+  WorldLaws,
   PlayCommand,
   PlayerPlayCommand,
   SkillRequestResult,
@@ -281,7 +286,9 @@ import { PlayCompanions, type CompanionCommand } from "./play-companions.js";
 import { planPlaceItem, type PlaceItemInput } from "./place-items.js";
 import {
   assertDirectChanges,
-  assertPlayScope,
+  receiptDecision,
+  PlayScopeConflict,
+  type ReceiptReply,
   commitPlayChange,
   directChangeScope,
   type DirectChangeScope,
@@ -1062,10 +1069,35 @@ type Decided = {
   seeking?: { dependencies: Dependency[]; results: SeekResult[] };
 };
 // 「決める」段階が、どの申請のために出目を振っているか。
+type CheckDecision = NonNullable<Awaited<ReturnType<typeof decideChecks>>>;
+type Checkpoint = {
+  dependencies?: Dependency[];
+  checks?: Record<string, CheckDecision>;
+};
 const decidingRequest = new AsyncLocalStorage<{
+  checks?: Record<string, CheckDecision>;
+  pending?:
+    | {
+        rolls: unknown[] | null;
+        checkpoint: Checkpoint | null;
+        draw: DrawOutcome | null;
+      }
+    | undefined;
   id: string;
+  extension?: LawUse | undefined;
   strict?: boolean;
 }>();
+// 抽選を保存してから計画が揃うまでの間だけ、照合結果を出目と同じ取引に残す。
+async function judgeChecks(...args: Parameters<typeof decideChecks>) {
+  const current = decidingRequest.getStore();
+  if (!current?.checks) return decideChecks(...args);
+  const key = canonical([args[1], args[4].map((c) => [c.key, c.actorId])]);
+  const saved = current.pending?.checkpoint?.checks?.[key];
+  if (saved) return saved;
+  const result = await decideChecks(...args);
+  if (result) current.checks[key] = result;
+  return result;
+}
 const npcJudgmentTiming = new AsyncLocalStorage<(stage: string) => void>();
 // 申請に添えられた、短縮IDと完全なIDの対応（ADR-202）。
 const shortReferences = new AsyncLocalStorage<Record<string, string>>();
@@ -2518,17 +2550,26 @@ export async function readDicePolicy(db: Db, world: string) {
   const row = (
     await db.query<{
       dice: WorldDice | null;
+      laws: WorldLaws | null;
       skill_criteria: string;
       explore_criteria: string;
       criteria: string;
       fumble_criteria: string;
     }>(
-      "SELECT dice,criteria,fumble_criteria,skill_criteria,explore_criteria FROM creation_policy WHERE world_id=$1",
+      "SELECT dice,laws,criteria,fumble_criteria,skill_criteria,explore_criteria FROM creation_policy WHERE world_id=$1",
       [world],
     )
   ).rows[0];
+  const laws = WorldLaws.parse(row?.laws ?? {});
+  const base = withWorldLaws(row?.dice ?? defaultDice, laws);
+  const extension = decidingRequest.getStore()?.extension;
   return {
-    pool: row?.dice ?? defaultDice,
+    pool:
+      extension?.world === world
+        ? withExtension(base, extension.law, extension.actor)
+        : base,
+    ...(laws.baseAdjustment && { baseAdjustment: laws.baseAdjustment }),
+    ...(extension && { lawId: extension.lawId, revision: extension.revision }),
     skill: row?.skill_criteria || defaultSkillCriteria,
     explore: row?.explore_criteria || defaultExploreCriteria,
     criteria: row?.criteria || defaultCreationCriteria,
@@ -2717,6 +2758,7 @@ export class BotPlay {
       CREATE TABLE IF NOT EXISTS bot_dice (
       id uuid PRIMARY KEY,setting jsonb NOT NULL,roll integer);
       CREATE TABLE IF NOT EXISTS bot_plan (id uuid PRIMARY KEY,plan jsonb,ended boolean NOT NULL DEFAULT false);
+      ALTER TABLE bot_plan ADD COLUMN IF NOT EXISTS checkpoint jsonb;
       CREATE INDEX IF NOT EXISTS bot_plan_ended ON bot_plan(id) WHERE ended;
       ALTER TABLE bot_dice ADD COLUMN IF NOT EXISTS request uuid;
       CREATE INDEX IF NOT EXISTS bot_dice_request ON bot_dice(request) WHERE request IS NOT NULL;
@@ -5023,6 +5065,8 @@ export class BotPlay {
               promptSchema(commands, [
                 "requestId",
                 "references",
+                "lawId",
+                "lawRevision",
                 "expectedSp",
                 "dependencies",
                 "when",
@@ -5613,7 +5657,7 @@ export class BotPlay {
       );
       // 現れた個体に、欲求ごとに一度だけ抽選して状態を付ける。
       const before = needStates.edges.length;
-      rollAppearanceNeeds(
+      await rollAppearanceNeeds(
         needStates,
         `${event}:${animal.id}`,
         animal.id,
@@ -5621,7 +5665,7 @@ export class BotPlay {
         needs,
         dice,
       );
-      rollAppearanceDisposition(
+      await rollAppearanceDisposition(
         needStates,
         `${event}:${animal.id}`,
         animal.id,
@@ -6180,7 +6224,7 @@ export class BotPlay {
         outcome = {
           setting: saved.setting,
           roll: saved.roll,
-          success: saved.roll <= saved.setting.successThrough,
+          success: await passed(saved.roll, saved.setting.successThrough),
           ...(saved.fumble ? { fumble: saved.fumble } : {}),
         };
         if (!outcome.success)
@@ -6676,26 +6720,17 @@ export class BotPlay {
                 message: failure.message,
               });
             let settled: Awaited<ReturnType<typeof reject>> | undefined;
-            if (!accept)
-              settled = await this.#settle(db, current, "rejected", {}, actor);
-            else
-              try {
-                receiving.decided.push(actor);
-                if (
-                  receiving.recipients.every((id) =>
-                    receiving.decided.includes(id),
-                  )
-                )
-                  ({ settled } = await this.#completeReceipt(
-                    db,
-                    current,
-                    actor,
-                  ));
-              } catch (error) {
-                const failure = playError(error);
-                if (!(failure instanceof AccessError)) throw error;
-                settled = await reject(failure);
-              }
+            try {
+              ({ settled } = await this.#completeReceipt(db, current, {
+                actor,
+                accept,
+                instant: true,
+              }));
+            } catch (error) {
+              const failure = playError(error);
+              if (!(failure instanceof AccessError)) throw error;
+              settled = await reject(failure);
+            }
             await this.#record(db, current, {
               entries: [
                 {
@@ -8698,7 +8733,7 @@ export class BotPlay {
   async #completeReceipt(
     db: Db,
     session: Session,
-    rejectingActor?: string,
+    reply?: ReceiptReply,
     beforeWrite?: () => Promise<void>,
   ) {
     worldLockPhase("validate-receipt");
@@ -8706,33 +8741,42 @@ export class BotPlay {
     const world = session.world_id;
     const w = await this.world(world, db);
     const prior = await this.store.receipt(w.id, r.id);
-    const timedOut = rejectingActor === undefined;
-    const unanswered = timedOut
-      ? r.recipients.filter((id) => awaitingReceipt(r, id))
-      : [];
+    const rejectingActor = reply?.actor;
+    // 確定後の復旧は、保存した結果を使い再判定しない。
+    const decision = prior
+      ? undefined
+      : await receiptDecision(
+          r,
+          reply,
+          r.moveScope
+            ? [r.moveScope, [r.locates ?? [], r.mixedMoves ?? []]]
+            : undefined,
+        );
+    if (decision) {
+      r.decided = decision.decided;
+      if (decision.declined.length) r.declined = decision.declined;
+      if (decision.state === "waiting") return { settled: undefined };
+    } else if (reply) {
+      r.decided.push(reply.actor);
+      if (!reply.accept) (r.declined ??= []).push(reply.actor);
+    }
+    const unanswered =
+      decision?.unanswered ??
+      (reply ? [] : r.recipients.filter((id) => awaitingReceipt(r, id)));
     const declined = r.declined ?? [];
     const staying = [...declined, ...unanswered];
     const ops = r.locates?.filter(
       (op) => op.type === "locate" && !staying.includes(op.subjectId),
     );
-    if (
-      !prior &&
-      timedOut &&
-      (!r.parallel ||
-        !ops?.length ||
-        (!r.parallel.departAloneOnTimeout &&
-          r.decided.length === declined.length))
-    ) {
+    if (decision?.state === "expired") {
       await beforeWrite?.();
       return { settled: await this.#settle(db, session, "expired") };
     }
-    if (
-      !prior &&
-      ((ops && !ops.length) ||
-        (r.perRecipient && declined.length === r.recipients.length))
-    ) {
+    if (decision?.state === "rejected") {
       await beforeWrite?.();
       return {
+        // 一人の拒否で申請全体が止まったときだけ、拒否後に手番を渡す。
+        refused: reply && decision.unanswered.includes(reply.actor),
         settled: await this.#settle(
           db,
           session,
@@ -8761,10 +8805,8 @@ export class BotPlay {
       // 承認時の前提は、変更が触る記録を今の状態で確かめ直したものだけにする（ADR-117）。
       const context = this.store.context(w.id);
       try {
+        if (decision?.state !== "ready") throw new PlayScopeConflict();
         const approved = r.directScope ?? directChangeScope(r.changes);
-        assertDirectChanges(approved, r.changes);
-        if (r.moveScope)
-          assertPlayScope(r.moveScope, [r.locates ?? [], r.mixedMoves ?? []]);
         for (const item of r.items ?? [])
           if (item.holding) await context.assertMovable(item.itemId);
         const plan = r.seriesExchange
@@ -10589,22 +10631,12 @@ export class BotPlay {
       reject("JUDGMENT_UNAVAILABLE", "隠密行動や捜索の条件を照合できません。");
     const ops: SavedOp[] = [];
     for (const [i, id] of aids.entries()) {
-      const used = decision.answers[`used${i}`];
-      const success = decision.answers[`success${i}`];
-      if (
-        used !== undefined &&
-        used <= 0.2 &&
-        success !== undefined &&
-        success <= 0.2
-      )
-        continue;
-      if (
-        used === undefined ||
-        success === undefined ||
-        !((used >= 0.8 && success <= 0.2) || (success >= 0.8 && used <= 0.2))
-      )
+      const used = decision.verdicts[`used${i}`];
+      const success = decision.verdicts[`success${i}`];
+      if (used === false && success === false) continue;
+      if (used == null || success == null || used === success)
         reject("JUDGMENT_UNAVAILABLE", "補助を使い切る条件を照合できません。");
-      ops.push({ op: "end", id, when: used >= 0.8 ? "used" : "success" });
+      ops.push({ op: "end", id, when: used ? "used" : "success" });
     }
     const settings: Record<string, SavedDice> = decision.settings;
     if (ops.length)
@@ -10699,7 +10731,10 @@ export class BotPlay {
         settings[key]!,
         victim && key === "action" ? input.requestId : undefined,
       );
-      return { ...saved, success: saved.roll <= saved.setting.successThrough };
+      return {
+        ...saved,
+        success: await passed(saved.roll, saved.setting.successThrough),
+      };
     };
     const outcome = victim ? await check("action") : { success: true };
     const { success } = outcome;
@@ -10808,7 +10843,7 @@ export class BotPlay {
       );
       const spent = usedAids(
         die.setting.ops,
-        die.roll <= die.setting.successThrough,
+        await passed(die.roll, die.setting.successThrough),
       );
       if (spent.length) {
         ended.push(...spent);
@@ -10999,7 +11034,7 @@ export class BotPlay {
           derivedId(`${request}:stealth:attempt:${viewer}`),
           setting,
         );
-        if (saved.roll <= saved.setting.successThrough)
+        if (await passed(saved.roll, saved.setting.successThrough))
           observations.push({
             viewer,
             text: perception.observation,
@@ -12805,7 +12840,13 @@ export class BotPlay {
     const { requestId, targetId } = input;
     let draw: DrawOutcome;
     let context = this.store.context(graph);
-    {
+    const recorded = decidingRequest.getStore()?.pending?.draw;
+    if (recorded && !recorded.table?.attempt) {
+      // 試みを伴わない抽選は景品と代価がこの段階で決まっている。
+      context.dependOn(recorded.dependencies);
+      await context.validate();
+      draw = recorded;
+    } else {
       const source = await this.#drawSourceInReach(context, actor, targetId);
       if (expectedSp !== undefined)
         requireSpQuote(
@@ -12998,10 +13039,13 @@ ${input.text}`
       draw.dependencies = context.dependencies;
       const spCost = table?.spCost ?? 1;
       if (table && spCost) await this.#reserveSp(world, actor, user, requestId);
+      // 試みの出目と一緒に記帳済みのSPは再送でもそのまま使う。新しい判定枠に再予約しない。
       const persisted = await this.pool.query(
-        `UPDATE bot_request r SET outcome=$2,sp_user=CASE WHEN $4 THEN a.sp_user END,sp_reset=CASE WHEN $4 THEN a.sp_reset END
+        `UPDATE bot_request r SET outcome=$2,
+           sp_user=CASE WHEN $4 THEN coalesce(r.sp_user,a.sp_user) END,
+           sp_reset=CASE WHEN $4 THEN coalesce(r.sp_reset,a.sp_reset) END
          FROM bot_adjudication a WHERE r.id=$1 AND a.world_id=r.world_id AND a.actor_id=r.actor_id
-         AND a.request_id=r.id AND a.expires_at>clock_timestamp() AND (NOT $4 OR a.sp_user=$3)`,
+         AND a.request_id=r.id AND a.expires_at>clock_timestamp() AND (NOT $4 OR coalesce(r.sp_user,a.sp_user)=$3)`,
         [requestId, draw, user, !!spCost],
       );
       if (!persisted.rowCount) rejectAdjudication();
@@ -13070,14 +13114,14 @@ ${input.text}`
       !table.summons || table.entries.some(({ attempt }) => attempt)
         ? (
             await this.pool.query<{ entry: string | null }>(
-              "SELECT outcome->>'drawnEntryId' AS entry FROM bot_request WHERE id=$1",
+              "SELECT coalesce(outcome->>'drawnEntryId',outcome#>>'{table,entryId}') AS entry FROM bot_request WHERE id=$1",
               [input.requestId],
             )
           ).rows[0]?.entry
         : undefined;
     const selected = saved
       ? table.entries.find((entry) => entry.entryId === saved)
-      : drawEntry(table);
+      : await drawEntry(table);
     if (!selected)
       reject(
         "DRAW_TABLE_CHANGED",
@@ -13864,6 +13908,14 @@ ${input.text}`
         if ("diceFactors" in result) delete result.diceFactors;
         return result;
       });
+    const pendingRolls = decidingRequest.getStore();
+    if (pendingRolls?.id === requestId && pendingRolls.pending?.rolls) {
+      const { rolls, checkpoint } = pendingRolls.pending;
+      if (rolls.length !== proposals.length)
+        throw new WorldConflict("保存済みの案の数が変わりました");
+      context.dependOn(checkpoint?.dependencies ?? []);
+      return publicRolls(rolls as Result[]);
+    }
     const batch = proposals.length > 1;
     const direct = proposals.map(
       (p) =>
@@ -13942,7 +13994,7 @@ ${input.text}`
           return {
             setting: known.setting,
             roll: known.roll,
-            success: known.roll <= known.setting.successThrough,
+            success: await passed(known.roll, known.setting.successThrough),
             ...(known.repeated ? { repeated: true } : {}),
           };
       }),
@@ -13952,9 +14004,13 @@ ${input.text}`
       repeated[i] ? [] : [{ ...p, index: i }],
     );
     const cost = (plans: typeof fresh) =>
-      observe ? 0 : new Set(plans.map((p) => p.parent ?? p.index)).size;
+      lean<number>({
+        kind: "charge",
+        free: !!observe,
+        parents: plans.map((p) => p.parent ?? p.index),
+      });
     const reserve = async (plans: typeof fresh) => {
-      const sp = cost(plans);
+      const sp = await cost(plans);
       if (sp) await this.#reserveSp(world, actor, user, requestId, sp);
     };
     const settings = new Map<number, SavedDice>();
@@ -14027,7 +14083,13 @@ ${input.text}`
         : undefined;
       const rolled = {
         setting: pair ? { ...setting, advantage: pair } : setting,
-        roll: pair ? Math.min(...pair) : rollDice(setting),
+        roll: pair
+          ? await lean<number>({
+              kind: "better",
+              first: pair[0],
+              second: pair[1],
+            })
+          : rollDice(setting),
       };
       const die = db
         ? await this.#rollIn(db, id, rolled.setting, undefined, rolled.roll)
@@ -14037,7 +14099,7 @@ ${input.text}`
               [id],
             )
           ).rows[0] ?? rolled);
-      const success = die.roll <= die.setting.successThrough;
+      const success = await passed(die.roll, die.setting.successThrough);
       const performed = success && performedActions.get(i);
       return {
         ...die,
@@ -14060,9 +14122,7 @@ ${input.text}`
             ? !result.repeated && result.setting
             : "ops" in result && result;
         if (!judged) continue;
-        for (const op of judged.ops ?? []) {
-          if (op.op !== "end" && op.op !== "describe") continue;
-          if (!result.success && op.when !== "used") continue;
+        for (const op of await applicable(judged.ops, result.success)) {
           if (op.op === "end" && !op.label) ended.add(op.id);
           if (op.op === "describe" && op.when) ended.add(op.target);
         }
@@ -14700,7 +14760,7 @@ ${input.text}`
                 fits: (rows, i) =>
                   !decision ||
                   !direct[fresh[i]!.index] ||
-                  craftFits(decision.model, craftInput(i, rows)),
+                  craftFits(decision.model, craftInput(i, rows), policy.pool),
                 action: (index, labels) => {
                   const proposal = proposalFor(index, labels);
                   return {
@@ -15008,12 +15068,8 @@ ${input.text}`
               ),
             },
           );
-          const conflict = decision?.answers.appearanceConflict;
-          if (
-            !decision ||
-            conflict === undefined ||
-            (conflict > 0.2 && conflict < 0.8)
-          ) {
+          const conflict = decision?.verdicts.appearanceConflict;
+          if (!decision || conflict == null) {
             refusals.set(proposal.index, {
               success: false,
               reason: "JUDGMENT_UNAVAILABLE",
@@ -15022,7 +15078,7 @@ ${input.text}`
             });
             continue;
           }
-          if (conflict >= 0.8) {
+          if (conflict) {
             refusals.set(proposal.index, {
               success: false,
               reason: "ITEM_POLICY_REJECTED",
@@ -15072,24 +15128,19 @@ ${input.text}`
               ),
             },
           );
-          const risk = decision?.answers.risk;
-          if (
-            !decision ||
-            risk === undefined ||
-            (risk > 0.2 && risk < 0.8) ||
-            (risk >= 0.8 && !proposal.fumble)
-          )
+          const risk = decision?.verdicts.risk;
+          if (!decision || risk == null || (risk && !proposal.fumble))
             reject(
               "JUDGMENT_UNAVAILABLE",
               "当選した候補の試みと危険を照合できません。Jevの設定と候補の状態案を確認してください。代価とSPは消費していません。",
             );
           settings.set(proposal.index, {
             ...decision.settings.draw!,
-            ...(risk >= 0.8 &&
+            ...(risk &&
               proposal.fumble && {
                 fumble: {
                   ...proposal.fumble,
-                  through: pool.count,
+                  through: decision.fumbleThrough!,
                   thresholdBasis: "当選した景品を得る試みの危険。",
                 },
               }),
@@ -15159,17 +15210,13 @@ ${input.text}`
             questions,
           );
           const same = neighbors.filter(
-            (_, n) => (decision?.answers["same" + n] ?? 0) >= 0.8,
+            (_, n) => decision?.verdicts["same" + n],
           );
           if (
             !decision ||
             same.length > 1 ||
             Object.keys(questions).some((key) => {
-              const score = decision?.answers[key];
-              return (
-                key !== "certain" &&
-                !(score !== undefined && (score <= 0.2 || score >= 0.8))
-              );
+              return key !== "certain" && decision.verdicts[key] == null;
             })
           ) {
             refusals.set(proposal.index, {
@@ -15185,7 +15232,7 @@ ${input.text}`
               "EXPLORE_SAME_PLACE",
               `「${same[0].label}」と同じ場所です（ID: ${same[0].id}）。その場所へ移動するか、別の場所を申請してください`,
             );
-          if (!plan || decision.answers.exploreConflict! >= 0.8) {
+          if (!plan || decision.verdicts.exploreConflict) {
             refuse(
               !plan
                 ? "新しい場所には --route で接続元からの道、--description で到着点の様子を添えてください。"
@@ -15231,8 +15278,8 @@ ${input.text}`
               });
           settings.set(proposal.index, {
             ...decision.settings.explore!,
-            ...((decision.answers.certain ?? 0) >= 0.8 && {
-              successThrough: pool.count * pool.sides,
+            ...(decision.certainThrough !== null && {
+              successThrough: decision.certainThrough,
               thresholdBasis: "現在地の記録と道筋から確実に到着できる。",
             }),
             ops: scopeOps(ops, scopeOf(i)),
@@ -15318,12 +15365,8 @@ ${input.text}`
               }),
             },
           );
-          const conflict = decision?.answers.stateConflict;
-          if (
-            !decision ||
-            conflict === undefined ||
-            !(conflict <= 0.2 || conflict >= 0.8)
-          ) {
+          const conflict = decision?.verdicts.stateConflict;
+          if (!decision || conflict == null) {
             refusals.set(proposal.index, {
               success: false,
               reason: "JUDGMENT_UNAVAILABLE",
@@ -15332,12 +15375,12 @@ ${input.text}`
             });
             continue;
           }
-          const progress = reservationResult(reservation, decision.answers);
+          const progress = decision.reservation;
           if (progress.reason) {
             refusals.set(proposal.index, { success: false, ...progress });
             continue;
           }
-          if (conflict >= 0.8 || (!ops.length && !performed)) {
+          if (conflict || (!ops.length && !performed)) {
             refusals.set(proposal.index, {
               success: false,
               reason: "STATE_DESCRIPTION_REQUIRED",
@@ -15346,7 +15389,7 @@ ${input.text}`
             });
             continue;
           }
-          if (claim && (decision.answers.recorded ?? 0) >= 0.85) {
+          if (claim && decision.verdicts.recorded) {
             applied.set(proposal.index, { success: true, ops: [] });
             continue;
           }
@@ -15437,15 +15480,10 @@ ${input.text}`
               }),
             },
           );
-          const conflict = decision?.answers.observationConflict;
+          const conflict = decision?.verdicts.observationConflict;
           const reads =
-            targetContents === null ? decision?.answers.needsContents : 0;
-          if (
-            !decision ||
-            [conflict, reads].some(
-              (n) => n === undefined || (n > 0.2 && n < 0.8),
-            )
-          ) {
+            targetContents === null ? decision?.verdicts.needsContents : false;
+          if (!decision || conflict == null || reads == null) {
             refusals.set(proposal.index, {
               success: false,
               reason: "JUDGMENT_UNAVAILABLE",
@@ -15454,15 +15492,14 @@ ${input.text}`
             });
             continue;
           }
-          const observation =
-            targetContents || ((reads ?? 0) >= 0.8 ? contents : finding);
-          if ((conflict ?? 1) >= 0.8 || !observation) {
+          const observation = targetContents || (reads ? contents : finding);
+          if (conflict || !observation) {
             revise(
               "観察の方法と結果を照合してください。見分けたことだけを finding に、初めて読む物の中身は contents に添えて再申請してください。抽選せず0 SPです。",
             );
             continue;
           }
-          if ((reads ?? 0) >= 0.8)
+          if (reads)
             ops.push(
               ...scopeOps(
                 [{ op: "describe", target: targetId, text: observation }],
@@ -15630,12 +15667,8 @@ ${input.text}`
               }),
             },
           );
-          const conflict = result?.answers.stateConflict;
-          if (
-            !result ||
-            conflict === undefined ||
-            (conflict > 0.2 && conflict < 0.8)
-          ) {
+          const conflict = result?.verdicts.stateConflict;
+          if (!result || conflict == null) {
             refusals.set(proposal.index, {
               success: false,
               reason: "JUDGMENT_UNAVAILABLE",
@@ -15644,7 +15677,7 @@ ${input.text}`
             });
             continue;
           }
-          if (conflict >= 0.8) {
+          if (conflict) {
             refusals.set(proposal.index, {
               success: false,
               reason: "STATE_DESCRIPTION_REQUIRED",
@@ -15663,7 +15696,7 @@ ${input.text}`
               }),
               requiredMaterials: declared ?? [],
               ...(allowApply[i] &&
-                (result.answers.recorded ?? 0) >= 0.85 && {
+                result.verdicts.recorded && {
                   apply: true as const,
                 }),
             },
@@ -15977,6 +16010,7 @@ ${input.text}`
         )
           reject("TURN_REQUIRED", "申請した手番は終了しました");
       }
+      await confirmLaw(db, decidingRequest.getStore()?.extension);
       await drawThrough(proposals.length - 1, db);
       const history: CreationHistoryWrite[] = [];
       for (const [i, result] of rolls.entries()) {
@@ -16008,7 +16042,7 @@ ${input.text}`
           factors: null,
         });
       }
-      const spent = cost(
+      const spent = await cost(
         fresh.filter((p) => !repeated[p.index] && "roll" in rolls[p.index]!),
       );
       const pending = recoverable && spent > 0;
@@ -16030,6 +16064,10 @@ ${input.text}`
         ],
       );
       if (!persisted.rowCount) rejectAdjudication();
+      await db.query("UPDATE bot_plan SET checkpoint=$2 WHERE id=$1", [
+        requestId,
+        { dependencies: context.dependencies },
+      ]);
       await db.query(
         "UPDATE bot_adjudication SET sp_amount=$2 WHERE request_id=$1 AND world_id=$3 AND actor_id=$4",
         [requestId, spent, world, actor],
@@ -17475,7 +17513,7 @@ ${input.text}`
           false,
           requestId,
         );
-        const success = roll.roll <= roll.setting.successThrough;
+        const success = await passed(roll.roll, roll.setting.successThrough);
         contests.push({
           opponentId,
           success,
@@ -17730,17 +17768,13 @@ ${input.text}`
         ),
       },
     );
-    const conflict = decision?.answers.demandConflict;
-    if (
-      !decision ||
-      conflict === undefined ||
-      (conflict > 0.2 && conflict < 0.8)
-    )
+    const conflict = decision?.verdicts.demandConflict;
+    if (!decision || conflict == null)
       reject(
         "JUDGMENT_UNAVAILABLE",
         "要求の条件を照合できません。抽選せずSPは消費していません。",
       );
-    if (conflict >= 0.8)
+    if (conflict)
       reject(
         "DEMAND_NOT_POSSIBLE",
         "この条件では要求を引き受けられません。相手との会話と要求内容を確認してください。",
@@ -17751,7 +17785,7 @@ ${input.text}`
       decision.settings.demand!,
       requestId,
     );
-    const success = roll <= setting.successThrough;
+    const success = await passed(roll, setting.successThrough);
     const offerOnly = terms.kind === "trade" && !terms.buy;
     const message = !success
       ? "要求は通りませんでした。"
@@ -18414,7 +18448,7 @@ ${input.text}`
       });
       const needs = await worldNeeds(db, world);
       if (needs.length)
-        rollAppearanceNeeds(
+        await rollAppearanceNeeds(
           planned.changes,
           `${input.requestId}:summon`,
           npc,
@@ -20236,7 +20270,12 @@ ${input.text}`
             {
               exploration: input.command === "explore" ? input : undefined,
               reservation,
-              advantage: !!needs || !!growth || (wait ?? 0) >= 60,
+              advantage: await lean<boolean>({
+                kind: "advantage",
+                requirements: !!needs,
+                growth: !!growth,
+                minutes: wait ?? 0,
+              }),
               recoverable:
                 input.command === "update" &&
                 !wait &&
@@ -20589,7 +20628,7 @@ ${input.text}`
             respawns,
           },
         );
-        success = saved.roll <= saved.setting.successThrough;
+        success = await passed(saved.roll, saved.setting.successThrough);
         failed = saved;
         if (saved.perception) {
           stealth = success
@@ -21253,10 +21292,11 @@ ${input.text}`
     success = false,
   ) {
     // 行為が外れても、使った品にはその後の状態を残す（ADR-203）。成功時は操作の確定が残す。
+    const selected = await applicable(setting?.ops, success);
     if (!success)
-      for (const op of usedStates(setting?.ops))
+      for (const op of usedStates(selected))
         addState(changes, `used:${op.target}:${at}`, op.target, at, op);
-    const ids = usedAids(setting?.ops, success);
+    const ids = usedAids(selected, true);
     if (!ids.length) return;
     // 使い切る状態は判定の範囲で絞ってあるので、手持ちの品や受ける側に付いた状態も終える（ADR-202）。
     const edges = await Promise.all(ids.map((id) => context.edge(id)));
@@ -21289,7 +21329,7 @@ ${input.text}`
       skip?: (op: Extract<SavedOp, { op: "describe" }>) => boolean;
     } = {},
   ) {
-    const ops = setting?.ops ?? [];
+    const ops = await applicable(setting?.ops, true);
     const proposed = (id: string) => changes.nodes.find((n) => n.id === id);
     const learned = changes.edges.filter((e) => e.role === "skill");
     const ends: string[] = [],
@@ -22087,16 +22127,13 @@ ${input.text}`
     );
     if (
       !decision ||
-      Object.keys(extras).some((k) => {
-        const score = decision.answers[k];
-        return score === undefined || (score > 0.2 && score < 0.8);
-      })
+      Object.keys(extras).some((k) => decision.verdicts[k] == null)
     )
       reject(
         "JUDGMENT_UNAVAILABLE",
         "対抗の条件を照合できません。抽選せずSPは消費していません。",
       );
-    const yes = (k: string) => (decision.answers[k] ?? 0) >= 0.8;
+    const yes = (k: string) => decision.verdicts[k] === true;
     if (respawns.length && yes("priorRemainsRequired"))
       reject(
         "OPPOSITION_PREVIOUS_BODY_REQUIRED",
@@ -22124,7 +22161,7 @@ ${input.text}`
         proposal.fumble && {
           fumble: {
             ...proposal.fumble,
-            through: pool.count,
+            through: decision.fumbleThrough!,
             thresholdBasis: "今回の行為に伴う本人への危険。",
           },
         }),
@@ -22175,6 +22212,7 @@ ${input.text}`
     const db = await this.pool.connect();
     try {
       await db.query("BEGIN");
+      await confirmLaw(db, decidingRequest.getStore()?.extension);
       const rolled = await this.#rollIn(db, id, setting, factors);
       const die = await this.#fumble(db, id, {
         ...rolled,
@@ -22201,6 +22239,12 @@ ${input.text}`
         )
           rejectAdjudication();
       }
+      const current = decidingRequest.getStore();
+      if (current?.checks && spRequest)
+        await db.query(
+          "UPDATE bot_plan SET checkpoint=coalesce(checkpoint,'{}'::jsonb)||$2::jsonb WHERE id=$1",
+          [current.id, { checks: current.checks }],
+        );
       await db.query("COMMIT");
       return { ...die, setting: publicDice(die.setting, die.fumble) };
     } catch (error) {
@@ -22220,7 +22264,11 @@ ${input.text}`
     },
   >(db: Db, id: string, die: T): Promise<T & { fumble?: Fumble }> {
     const { fumble, ...setting } = die.setting;
-    if (!fumble || die.repeated || die.roll <= setting.successThrough)
+    if (
+      !fumble ||
+      die.repeated ||
+      (await passed(die.roll, setting.successThrough))
+    )
       return { ...die, setting };
     const { roll } = await this.#rollIn(db, derivedId(`${id}:fumble`), {
       ...(setting.count === undefined ? {} : { count: setting.count }),
@@ -22228,7 +22276,10 @@ ${input.text}`
       successThrough: fumble.through,
       thresholdBasis: fumble.thresholdBasis,
     });
-    return { ...die, fumble: { roll, success: roll <= fumble.through } };
+    return {
+      ...die,
+      fumble: { roll, success: await passed(roll, fumble.through) },
+    };
   }
   async #rollIn(
     db: Db,
@@ -23876,6 +23927,7 @@ ${input.text}`
             owner,
             expectedSp,
             choice,
+            "lawId" in submitted && submitted.lawId ? submitted : undefined,
           ),
         );
       try {
@@ -24021,6 +24073,7 @@ ${input.text}`
     adjudicationOwner?: string,
     expectedSp?: number,
     choice?: NpcChoice,
+    lawInput?: z.infer<typeof PlayerPlayCommand>,
   ): Promise<Record<string, unknown>> {
     const w = await this.world(world);
     await this.#requireLivingActor(this.store.context(w.id), actor);
@@ -24030,21 +24083,36 @@ ${input.text}`
     let drawnObservation:
       { id: string; drawn: DrawnAppearance | null } | undefined;
     // 計画があれば決め直さず、その計画で確定と後処理をやり直す（ADR-114）。
-    const stored =
-      (
-        await this.pool.query<{ plan: Decided | null }>(
-          "SELECT plan FROM bot_plan WHERE id=$1",
-          [input.requestId],
-        )
-      ).rows[0]?.plan ?? undefined;
+    const {
+      rows: [savedPlan],
+    } = await this.pool.query<{
+      plan: Decided | null;
+      rolls: unknown[] | null;
+      checkpoint: Checkpoint | null;
+      opposed: boolean;
+      draw: DrawOutcome | null;
+    }>(
+      `SELECT p.plan,p.checkpoint,r.creation_rolls AS rolls,r.sp_opposed AS opposed,
+        CASE WHEN r.command='draw' AND r.outcome ? 'dependencies' THEN r.outcome END AS draw
+        FROM bot_plan p JOIN bot_request r ON r.id=p.id WHERE p.id=$1`,
+      [input.requestId],
+    );
+    const stored = savedPlan?.plan ?? undefined;
+    const pending =
+      adjudicationOwner &&
+      !stored &&
+      savedPlan &&
+      (savedPlan.rolls || savedPlan.opposed || savedPlan.draw)
+        ? savedPlan
+        : undefined;
     const current = stored?.format === planFormat;
     const confirmed =
       (!current || !stored) &&
       (stored || adjudicationOwner) &&
       !!(await this.store.receipt(w.id, input.requestId));
     const decided = current || confirmed ? stored : undefined;
-    // 決め直すときは、前回の途中の出目・判定結果・SPの記帳を使わない。
-    if (!decided && !confirmed) {
+    // 保存済みの抽選と消費SPを保ち、未判定の途中状態だけを片付ける。
+    if (!decided && !confirmed && !pending) {
       if (adjudicationOwner)
         await this.#clearDecision(this.pool, input.requestId);
       else if (stored)
@@ -24147,133 +24215,163 @@ ${input.text}`
         (await this.store
           .context(w.id)
           .strictReviewUntil(actor, this.now().getTime())) !== undefined;
+      const extension =
+        lawInput && !pending
+          ? await selectLaw(this.pool, world, actor, lawInput).catch(rejected)
+          : undefined;
       preparedPlan = await decidingRequest
-        .run({ id: input.requestId, strict }, () =>
-          ExecutionBudget.run(
-            this.pool,
-            input.requestId,
-            async () => {
-              npcJudgmentTiming.getStore()?.("loadPlanningState");
-              if (input.command === "blueprint-start")
-                blueprintDecision = await this.#judgeBlueprint(
-                  world,
-                  w,
-                  actor,
-                  user,
-                  input,
-                );
-              if (input.command === "provide")
-                materialFit = await this.blueprints.fit(world, w, actor, input);
-              if (input.command === "exchange") {
-                const fit = await this.applications.paymentFit(
-                  world,
-                  w,
-                  input.offerId,
-                  input.paymentItemId,
-                );
-                if (fit)
-                  materialFit = await this.blueprints.ask(input.requestId, fit);
-              }
-              if (input.command === "promote-npc")
-                promotion = await this.preparePromotion(world, actor, input);
-              if (input.command === "companion-request") {
-                const application = await this.#companionApplication(
-                  world,
-                  w,
-                  actor,
-                  input,
-                  prepared!,
-                );
-                if (application) return application;
-                companionDecision = await this.#judgeCompanion(
-                  world,
-                  w,
-                  actor,
-                  user,
-                  input,
-                  prepared!,
-                  expectedSp,
-                );
-              }
-              if (input.command === "say" && input.instantNpcs?.length) {
-                const changes = empty();
-                const appearances = input.instantNpcs.map(instantNpc);
-                // 呼び名を存在の本文に、人物像をその設定（status/content）にして判定へ渡す。
-                for (const [i, npc] of appearances.entries()) {
-                  const id = derivedId(input.requestId + ":manual:" + i);
-                  changes.nodes.push({ kind: "existence", id, text: npc.name });
-                  if (!npc.description) continue;
-                  const profile = derivedId(id + ":profile-description");
-                  changes.nodes.push({
-                    kind: "script",
-                    id: profile,
-                    text: npc.description,
-                  });
-                  changes.edges.push({
-                    id: derivedId(profile + ":status"),
-                    kind: "status",
-                    source: id,
-                    target: profile,
-                    role: "content",
-                    period: { from: w.at },
-                  });
-                }
-                const context = speechContext ?? this.store.context(w.id);
-                for (const { id } of (
-                  await readBelongings(context, actor, latest, undefined, false)
-                ).items) {
-                  const node = await context.node(id);
-                  if (node?.kind === "existence" && node.seriesId)
-                    currencies.push({
-                      label: node.text,
-                      seriesId: node.seriesId,
-                      unitsPerSlot: node.unitsPerSlot,
-                    });
-                }
-                const roll = (
-                  await this.#creation(
+        .run(
+          {
+            id: input.requestId,
+            strict,
+            extension,
+            pending,
+            checks: { ...pending?.checkpoint?.checks },
+          },
+          () =>
+            ExecutionBudget.run(
+              this.pool,
+              input.requestId,
+              async () => {
+                npcJudgmentTiming.getStore()?.("loadPlanningState");
+                if (input.command === "blueprint-start")
+                  blueprintDecision = await this.#judgeBlueprint(
                     world,
+                    w,
                     actor,
                     user,
-                    input.requestId,
-                    context,
-                    [{ text: input.text, changes }],
-                    [],
-                    {
-                      appearances,
-                      currencyLabels: currencies.map(({ label }) => label),
-                    },
-                  )
-                )[0];
-                appearing = roll;
-                if (roll && "setting" in roll)
-                  belongings = roll.setting?.ops?.filter(
-                    (op) => op.op === "create",
+                    input,
                   );
-              }
-              if (input.command === "observe" && input.query.kind === "seek")
-                seeking = await this.#prepareSeek(
+                if (input.command === "provide")
+                  materialFit = await this.blueprints.fit(
+                    world,
+                    w,
+                    actor,
+                    input,
+                  );
+                if (input.command === "exchange") {
+                  const fit = await this.applications.paymentFit(
+                    world,
+                    w,
+                    input.offerId,
+                    input.paymentItemId,
+                  );
+                  if (fit)
+                    materialFit = await this.blueprints.ask(
+                      input.requestId,
+                      fit,
+                    );
+                }
+                if (input.command === "promote-npc")
+                  promotion = await this.preparePromotion(world, actor, input);
+                if (input.command === "companion-request") {
+                  const application = await this.#companionApplication(
+                    world,
+                    w,
+                    actor,
+                    input,
+                    prepared!,
+                  );
+                  if (application) return application;
+                  companionDecision = await this.#judgeCompanion(
+                    world,
+                    w,
+                    actor,
+                    user,
+                    input,
+                    prepared!,
+                    expectedSp,
+                  );
+                }
+                if (input.command === "say" && input.instantNpcs?.length) {
+                  const changes = empty();
+                  const appearances = input.instantNpcs.map(instantNpc);
+                  // 呼び名を存在の本文に、人物像をその設定（status/content）にして判定へ渡す。
+                  for (const [i, npc] of appearances.entries()) {
+                    const id = derivedId(input.requestId + ":manual:" + i);
+                    changes.nodes.push({
+                      kind: "existence",
+                      id,
+                      text: npc.name,
+                    });
+                    if (!npc.description) continue;
+                    const profile = derivedId(id + ":profile-description");
+                    changes.nodes.push({
+                      kind: "script",
+                      id: profile,
+                      text: npc.description,
+                    });
+                    changes.edges.push({
+                      id: derivedId(profile + ":status"),
+                      kind: "status",
+                      source: id,
+                      target: profile,
+                      role: "content",
+                      period: { from: w.at },
+                    });
+                  }
+                  const context = speechContext ?? this.store.context(w.id);
+                  for (const { id } of (
+                    await readBelongings(
+                      context,
+                      actor,
+                      latest,
+                      undefined,
+                      false,
+                    )
+                  ).items) {
+                    const node = await context.node(id);
+                    if (node?.kind === "existence" && node.seriesId)
+                      currencies.push({
+                        label: node.text,
+                        seriesId: node.seriesId,
+                        unitsPerSlot: node.unitsPerSlot,
+                      });
+                  }
+                  const roll = (
+                    await this.#creation(
+                      world,
+                      actor,
+                      user,
+                      input.requestId,
+                      context,
+                      [{ text: input.text, changes }],
+                      [],
+                      {
+                        appearances,
+                        currencyLabels: currencies.map(({ label }) => label),
+                      },
+                    )
+                  )[0];
+                  appearing = roll;
+                  if (roll && "setting" in roll)
+                    belongings = roll.setting?.ops?.filter(
+                      (op) => op.op === "create",
+                    );
+                }
+                if (input.command === "observe" && input.query.kind === "seek")
+                  seeking = await this.#prepareSeek(
+                    world,
+                    w.id,
+                    actor,
+                    prepared!,
+                    input.requestId,
+                  );
+                if (input.command === "demand")
+                  return this.#planDemand(prepared!, actor, input);
+                return this.#plan(
                   world,
-                  w.id,
                   actor,
-                  prepared!,
-                  input.requestId,
+                  user,
+                  "dependencies" in input
+                    ? { ...input, dependencies: [] }
+                    : input,
+                  { expectedSp },
                 );
-              if (input.command === "demand")
-                return this.#planDemand(prepared!, actor, input);
-              return this.#plan(
-                world,
-                actor,
-                user,
-                "dependencies" in input
-                  ? { ...input, dependencies: [] }
-                  : input,
-                { expectedSp },
-              );
-            },
-            w.id,
-            user,
-          ),
+              },
+              w.id,
+              user,
+            ),
         )
         .catch(rejected);
       const { context, ...planned } = preparedPlan ?? ({} as Plan);
@@ -24309,7 +24407,7 @@ ${input.text}`
       if (Object.keys(saved).length)
         await this.pool.query(
           `INSERT INTO bot_plan(id,plan) VALUES($1,$2)
-           ON CONFLICT(id) DO UPDATE SET plan=EXCLUDED.plan WHERE bot_plan.plan IS NULL`,
+           ON CONFLICT(id) DO UPDATE SET plan=EXCLUDED.plan,checkpoint=NULL WHERE bot_plan.plan IS NULL`,
           [input.requestId, { ...saved, format: planFormat }],
         );
     }
@@ -25339,34 +25437,15 @@ ${input.text}`
               ),
               receiving.sender,
             );
-          let settled:
-            | {
-                items: ItemOutcome[] | undefined;
-                result: z.infer<typeof ReceiptResult>;
-              }
-            | undefined;
-          const refused =
-            !input.accept && !receiving.locates && !receiving.perRecipient;
-          if (refused) {
-            settled = await this.#settle(db, session, "rejected", {}, actor);
-          } else if (!settled) {
-            receiving.decided.push(actor);
-            if (!input.accept) (receiving.declined ??= []).push(actor);
-            if (
-              receiving.recipients.every((id) => receiving.decided.includes(id))
-            ) {
-              const completion = await this.#completeReceipt(
-                db,
-                session,
-                actor,
-              );
-              settled = completion.settled;
-              confirmedChanges = completion.changes;
-              if (completion.locateMessage)
-                result.action = { message: completion.locateMessage };
-              together = completion.together;
-            }
-          }
+          const completion = await this.#completeReceipt(db, session, {
+            actor,
+            accept: input.accept,
+          });
+          const { settled } = completion;
+          confirmedChanges = completion.changes;
+          if (completion.locateMessage)
+            result.action = { message: completion.locateMessage };
+          together = completion.together;
           worldLockPhase("record-receipt-decision");
           result.decision = {
             applicationId: receiving.id,
@@ -25424,7 +25503,7 @@ ${input.text}`
               },
             ],
           });
-          if (refused && receiving.passAfterRefusal) {
+          if (completion.refused && receiving.passAfterRefusal) {
             endedTurn = { number: d.number, reason: "explicit" };
             await this.#next(db, session, undefined, [], actor);
           } else if (
@@ -25478,7 +25557,10 @@ ${input.text}`
                     `${session.id}:${d.number}:seek:${attempt.stayId}`,
                   );
                   const die = await this.#rollIn(db, dieId, attempt.setting);
-                  attempt.found = die.roll <= die.setting.successThrough;
+                  attempt.found = await passed(
+                    die.roll,
+                    die.setting.successThrough,
+                  );
                   await this.#settleAids(
                     seeking.context,
                     w.at,

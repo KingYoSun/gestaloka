@@ -1,3 +1,4 @@
+import { balance } from "../runtime/rules.js";
 import { z } from "zod";
 import {
   derivedId,
@@ -282,14 +283,13 @@ export async function planBelongings(
   // 物品からcount個を取り分ける。全部を指すときはtrueを返し、物品そのものを扱わせる。
   const take = async (id: string, count: number | undefined) => {
     const node = await current(id);
-    if (
-      count === undefined ||
-      (node?.kind === "existence" && (node.count ?? 1) === count)
-    )
-      return true;
-    if (node?.kind !== "existence" || !node.count || count > node.count)
+    if (count === undefined) return true;
+    const left =
+      node?.kind === "existence" ? await balance(node.count ?? 1, count) : null;
+    if (left === null || node?.kind !== "existence")
       throw new BelongingRejected("指定した個数の物品がありません");
-    await revise({ ...node, count: node.count - count });
+    if (left === 0) return true;
+    await revise({ ...node, count: left });
     return false;
   };
   let stackSize: number | undefined;
@@ -341,7 +341,10 @@ export async function planBelongings(
     node: Extract<WorldNode, { kind: "existence" }>,
     count: number,
   ) => {
-    const grown = { ...node, count: (node.count ?? 1) + count };
+    const total = await balance(node.count ?? 1, count, true);
+    if (total === null)
+      throw new BelongingRejected("まとめた個数が扱える範囲を超えます");
+    const grown = { ...node, count: total };
     const added = change.nodes.findIndex((made) => made.id === node.id);
     if (added >= 0) change.nodes[added] = grown;
     else await revise(grown);

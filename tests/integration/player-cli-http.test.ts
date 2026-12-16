@@ -5,6 +5,89 @@ import { join } from "node:path";
 import { expect, test } from "vitest";
 import { playerCli } from "../support/player-cli.js";
 
+test("CLIは法則を初回に1件照会し、読み直すまでは改訂前の確認値で申請する", async () => {
+  const app = Fastify();
+  const cli = await playerCli(app);
+  try {
+    const profile = join(cli.directory, "profile.json");
+    const file = join(cli.directory, "observe.json");
+    const worldId = randomUUID(),
+      targetId = randomUUID(),
+      lawId = randomUUID(),
+      updated = randomUUID();
+    await writeFile(
+      profile,
+      JSON.stringify({
+        server: cli.base,
+        worldId,
+        deviceId: randomUUID(),
+        secret: "local",
+      }),
+    );
+    const queries: unknown[] = [],
+      sent: unknown[] = [];
+    let revision = lawId;
+    app.get("/api/worlds/:id/reports", async (request) => {
+      queries.push(request.query);
+      const law = {
+        name: "透かし",
+        scope: "observe",
+        condition: "光に透かす",
+        outcome: "模様を読む",
+        adjustment: 1,
+        maxOutput: 1,
+      };
+      return {
+        date: "2026-12-16",
+        dailyLimit: 10,
+        turnsPerReport: 3,
+        maxCharacters: 1200,
+        version: 1,
+        turns: 0,
+        sent: 0,
+        allowance: 1,
+        available: 1,
+        laws: { items: [{ lawId, revision, law }], next: null },
+      };
+    });
+    app.post("/api/worlds/:id/session", async (request) => {
+      sent.push(request.body);
+      return { state: "accepted" };
+    });
+    const run = (...args: string[]) => cli.run(profile, ...args);
+    await run(
+      "observe",
+      "--target",
+      targetId,
+      "--text",
+      "光に透かす",
+      "--law-id",
+      lawId,
+    );
+    revision = updated;
+    await writeFile(
+      file,
+      JSON.stringify({
+        command: "observe",
+        text: "光に透かす",
+        targetId,
+        dependencies: [],
+        lawId,
+      }),
+    );
+    await run("play", "--file", file);
+    const page = await run("report", "--laws");
+    await run("play", "--file", file, "--law-id", page.laws.items[0].lawId);
+    expect(queries).toEqual([{ laws: "1", lawId }, { laws: "1" }]);
+    expect(sent).toMatchObject(
+      [lawId, lawId, updated].map((lawRevision) => ({ lawId, lawRevision })),
+    );
+  } finally {
+    await cli.close();
+    await app.close();
+  }
+});
+
 test("製作テンプレートと技能・個数増加の申請で、材料・元技能・補助を選び、同じ要求で再送する", async () => {
   const app = Fastify();
   const cli = await playerCli(app);

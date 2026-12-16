@@ -54,9 +54,12 @@ import {
   RelationKind,
   WorldEdge,
   WorldNode,
-  validateConnection,
+  checkGraph,
+  connectionError,
+  type CommitStock,
   bindingScripts,
-  validateBindings,
+  bindingPeriods,
+  bindingError,
   normalizeChange,
   requestedChange,
   derivedId,
@@ -4156,13 +4159,6 @@ export class WorldStore {
           if (versions.get(dependency.key) !== dependency.version)
             throw new WorldConflict("判断に使用した文脈が変わりました");
         }
-        for (const key of [
-          ...changes.nodes.map((node) => nodeKey(node.id)),
-          ...changes.edges.map((edge) => edgeKey(edge.id)),
-        ]) {
-          if (versions.get(key) !== 0)
-            throw new WorldConflict("同じ同一性を重複作成できません");
-        }
         const moving = new Set(
           ended
             .filter((edge) => edge.kind === "has" && !edge.role)
@@ -4178,6 +4174,7 @@ export class WorldStore {
           ...moving,
           ...reservedItems,
         ]);
+        const stock: CommitStock[] = [];
         if (changedItems.size) {
           const { records } = await tx.run(
             `UNWIND $ids AS id
@@ -4194,26 +4191,84 @@ export class WorldStore {
           for (const row of records) {
             const id: string = row.get("id");
             const held = Number(row.get("reserved"));
-            const quantity =
-              held +
-              additions
-                .filter((a) => a.itemId === id)
-                .reduce((n, a) => n + a.count, 0);
-            if (!quantity) continue;
+            const added = additions
+              .filter((a) => a.itemId === id)
+              .map((a) => a.count);
+            if (!held && !added.length) continue;
             const before = WorldNode.parse(JSON.parse(row.get("data")));
             const after = revisions.get(id) ?? before;
-            if (
-              after.kind !== "existence" ||
-              (after.count ?? 1) < quantity ||
-              before.text !== after.text ||
-              // 同じ確定で保管先へ預けて取り置く品は動かせる。
-              (moving.has(id) && held)
-            )
-              throw new WorldConflict(
-                "クエストで取り置きした物品です。取り置きのない分だけ使えます",
-              );
+            stock.push({
+              held,
+              added,
+              count: after.kind === "existence" ? (after.count ?? 1) : 0,
+              before: before.text,
+              after: after.text,
+              moving: moving.has(id),
+            });
           }
         }
+        // 変更が触れる接続先と期間だけを読み、確定後の状態を組み立てる。
+        const endpointIds = [
+          ...new Set([
+            ...(parsed.experienceReferences ?? []).flatMap(({ ids }) => ids),
+            ...endedStates.flatMap((e) => [e.source, e.target]),
+            ...changes.edges.flatMap((edge) => [
+              edge.source,
+              edge.target,
+              ...(edge.observation?.sourceIds ?? []),
+            ]),
+          ]),
+        ];
+        const endpoints = await tx.run(
+          "MATCH (n:WorldNode) WHERE n.worldId = $worldId AND n.id IN $ids RETURN n.id AS id, n.data AS data",
+          { worldId, ids: endpointIds },
+        );
+        const nodes = new Map(
+          endpoints.records.map((row) => [
+            row.get("id") as string,
+            WorldNode.parse(JSON.parse(row.get("data"))),
+          ]),
+        );
+        for (const node of [...changes.nodes, ...changes.revisions])
+          nodes.set(node.id, node);
+        const ending = new Set(changes.endEdges);
+        const periods = [];
+        for (const binding of bindings) {
+          const result = await tx.run(
+            `MATCH(s:WorldNode {worldId:$worldId,id:$id})-[r:${binding.kind}]-(n:WorldNode)
+            WHERE r.worldId=$worldId RETURN DISTINCT r.data AS data`,
+            { worldId, id: binding.id },
+          );
+          const edges = result.records.map((record) => {
+            const edge = WorldEdge.parse(JSON.parse(record.get("data")));
+            if (ending.has(edge.id)) edge.period.until = at;
+            return edge;
+          });
+          periods.push(
+            bindingPeriods(
+              binding.kind,
+              binding.id,
+              edges.concat(changes.edges),
+            ),
+          );
+        }
+        // 同じ確定の規則は一括で評価する。エラーは従来の検査位置で返す。
+        const graph = await checkGraph(
+          [
+            ...changes.nodes.map((node) => versions.get(nodeKey(node.id))!),
+            ...changes.edges.map((edge) => versions.get(edgeKey(edge.id))!),
+          ],
+          stock,
+          changes.edges,
+          nodes,
+          periods,
+        );
+        if (!graph.fresh)
+          throw new WorldConflict("同じ同一性を重複作成できません");
+        if (!graph.protectedStock)
+          throw new WorldConflict(
+            "クエストで取り置きした物品です。取り置きのない分だけ使えます",
+          );
         if (reservations?.release.length)
           await tx.run(
             "UNWIND $ids AS id MATCH (r:WorldItemReservation {worldId:$worldId,id:id}) DELETE r",
@@ -4411,33 +4466,12 @@ export class WorldStore {
             }),
           };
         };
-        const endpointIds = [
-          ...new Set([
-            ...(parsed.experienceReferences ?? []).flatMap(({ ids }) => ids),
-            ...endedStates.flatMap((e) => [e.source, e.target]),
-            ...changes.edges.flatMap((edge) => [
-              edge.source,
-              edge.target,
-              ...(edge.observation?.sourceIds ?? []),
-            ]),
-          ]),
-        ];
-        const endpoints = await tx.run(
-          "MATCH (n:WorldNode) WHERE n.worldId = $worldId AND n.id IN $ids RETURN n.id AS id, n.data AS data",
-          { worldId, ids: endpointIds },
-        );
-        const nodes = new Map(
-          endpoints.records.map((row) => [
-            row.get("id") as string,
-            WorldNode.parse(JSON.parse(row.get("data"))),
-          ]),
-        );
-        for (const edge of changes.edges) {
+        for (const [index, edge] of changes.edges.entries()) {
           const source = nodes.get(edge.source),
             target = nodes.get(edge.target);
           if (!source || !target)
             throw new Error("同じ世界の接続先が見つかりません");
-          validateConnection(edge, source, target);
+          if (graph.invalidEdge === index) throw connectionError(edge);
           const requiredSubject =
             source.kind === "condition" ? edge.target : edge.source;
           await createEdge(
@@ -4630,19 +4664,10 @@ export class WorldStore {
           );
           canonicalEdges.push(canonical);
         }
-        for (const binding of bindings) {
-          const result = await tx.run(
-            `MATCH(s:WorldNode {worldId:$worldId,id:$id})-[r:${binding.kind}]-(n:WorldNode)
-            WHERE r.worldId=$worldId RETURN DISTINCT r.data AS data`,
-            { worldId, id: binding.id },
-          );
-          validateBindings(
-            binding.kind,
-            binding.id,
-            result.records.map((record) =>
-              WorldEdge.parse(JSON.parse(record.get("data"))),
-            ),
-          );
+        if (graph.invalidBinding) {
+          const [index, issue] = graph.invalidBinding;
+          const binding = bindings[index]!;
+          throw bindingError(binding.kind, binding.id, issue);
         }
         const receipt: Receipt = {
           ...(storageEffect ? { storageEffect } : {}),

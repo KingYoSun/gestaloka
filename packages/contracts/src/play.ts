@@ -8,7 +8,18 @@ import {
 } from "./world.js";
 import { DrawCandidates, DrawTableActions, FumbleProposal } from "./draw.js";
 import { NpcTaskProof } from "./npc-work.js";
+import { ExtensionLaw } from "./laws.js";
 
+const selectedLaw = {
+  lawId: z
+    .uuid()
+    .optional()
+    .describe("本人が今回使う公開中の拡張法則ID。未指定なら通常の申請"),
+  lawRevision: z
+    .uuid()
+    .optional()
+    .describe("確認した内容の改訂を検出する値。旧版の指定には使えない"),
+};
 const request = {
     requestId: z.uuid(),
     // 申請文に書いた短縮IDが指す完全なID。CLIが添え、サーバーは判定資料の起点に使う（ADR-202）。
@@ -1418,6 +1429,7 @@ export const PlayCommand = z.discriminatedUnion("command", [
     .object({
       ...request,
       command: z.literal("explore"),
+      ...selectedLaw,
       text: text.describe("新しい場所の様子と、接続元からの行き方"),
       geography: z
         .strictObject({
@@ -1501,6 +1513,7 @@ export const PlayCommand = z.discriminatedUnion("command", [
   z.strictObject({
     ...request,
     command: z.literal("demand"),
+    ...selectedLaw,
     targetId: id,
     text,
     terms: z.discriminatedUnion("kind", [
@@ -1566,6 +1579,7 @@ export const ApplyCommand = z
   .strictObject({
     ...request,
     command: z.literal("apply"),
+    ...selectedLaw,
     action: WorldApplication,
     advances: z
       .strictObject({
@@ -1592,6 +1606,7 @@ export const PlayerPlayCommand = z.discriminatedUnion("command", [
     .strictObject({
       ...request,
       command: z.literal("observe"),
+      ...selectedLaw,
       targetId: observation.targetId.optional(),
       observerId: observation.observerId,
       text: observation.text.optional(),
@@ -2083,7 +2098,11 @@ export const WaitingEvent = WaitingContextStatus.extend({
     .optional(),
 });
 
-export const PlayerReportInput = z.object({ ...request, text }).strict();
+export const PlayerReportInput = z.strictObject({
+  ...request,
+  text,
+  law: ExtensionLaw.optional(),
+});
 export const PlayerReportStatus = z.object({
   date: z.string(),
   version: z.number().int(),
@@ -2094,6 +2113,14 @@ export const PlayerReportStatus = z.object({
   sent: z.number().int(),
   allowance: z.number().int(),
   available: z.number().int(),
+  laws: z
+    .object({
+      items: z.array(
+        z.object({ lawId: z.uuid(), revision: z.uuid(), law: ExtensionLaw }),
+      ),
+      next: z.uuid().nullable(),
+    })
+    .optional(),
 });
 export const PlayerReportReceipt = PlayerReportStatus.extend({
   id: z.uuid(),

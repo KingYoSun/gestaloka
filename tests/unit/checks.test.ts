@@ -1,9 +1,131 @@
-import { defaultDice } from "@gestaloka/contracts";
+import { defaultDice, WorldLaws } from "@gestaloka/contracts";
 import { expect, test, vi } from "vitest";
-import { judgeChecks } from "../../packages/server/src/llm/checks.js";
+import {
+  judgeChecks,
+  reservationQuestions,
+  withExtension,
+  withWorldLaws,
+} from "../../packages/server/src/llm/checks.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
 
 const decision = decisionSettings({ LLM_DECISION_MODEL: "fixture" });
+test.each([
+  [1, 11, "世界の基準+1"],
+  [-1, 9, "世界の基準-1"],
+  [0, 10, "基本の難易度"],
+] as const)(
+  "世界の補正%sを適用し、公開する判定とJevの資料に設定を含めない",
+  async (baseAdjustment, successThrough, thresholdBasis) => {
+    const pool = withWorldLaws(
+      defaultDice,
+      WorldLaws.parse({ baseAdjustment }),
+    );
+    const decide = vi.fn().mockResolvedValue({});
+    const checks = [{ key: "move", actorId: "a" }];
+    const result = await judgeChecks(
+      { decision, decide },
+      "check",
+      pool,
+      {},
+      checks,
+    );
+    expect(result?.settings.move).toStrictEqual({
+      ...defaultDice,
+      successThrough,
+      thresholdBasis,
+    });
+    expect(Reflect.ownKeys({ ...pool })).toEqual(["count", "sides"]);
+    expect(decide.mock.calls[0]?.[2]).toStrictEqual({ checks });
+  },
+);
+
+const tide = {
+  name: "潮を読む",
+  scope: "explore" as const,
+  condition: "潮を読める",
+  outcome: "浅瀬へ出る",
+  maxOutput: 1,
+  adjustment: 2,
+};
+test("承認した拡張は使う本人だけに加算し、他者には名前も補正も出さない", async () => {
+  const base = withWorldLaws(
+    defaultDice,
+    WorldLaws.parse({ baseAdjustment: -1 }),
+  );
+  const pool = withExtension(base, tide, "a");
+  const decide = vi.fn().mockResolvedValue({
+    s0Skill: 1,
+    s0Practice: 1,
+    lawCondition: 0.8,
+    lawOutcome: 0.8,
+  });
+  const result = await judgeChecks({ decision, decide }, "check", pool, {}, [
+    { key: "action", actorId: "a" },
+    { key: "witness", actorId: "b" },
+  ]);
+  expect(result?.settings).toStrictEqual({
+    action: {
+      ...defaultDice,
+      successThrough: 13,
+      thresholdBasis: "使える技能+2、世界の基準-1、潮を読む+2",
+    },
+    witness: {
+      ...defaultDice,
+      successThrough: 9,
+      thresholdBasis: "世界の基準-1",
+    },
+  });
+  expect(Reflect.ownKeys({ ...pool })).toEqual(["count", "sides"]);
+  expect(JSON.stringify(pool)).toBe(JSON.stringify(defaultDice));
+  expect(decide).toHaveBeenCalledTimes(1);
+  expect(decide.mock.calls[0]![2].law).toEqual({
+    actor: "a",
+    name: tide.name,
+    condition: tide.condition,
+    outcome: tide.outcome,
+  });
+  expect(decide.mock.calls[0]![3]).not.toHaveProperty("lawSkill");
+  expect(decide.mock.calls[0]![3]).not.toHaveProperty("lawMaterial");
+  await judgeChecks({ decision, decide }, "other", pool, {}, [
+    { key: "witness", actorId: "b" },
+  ]);
+  expect(decide.mock.calls[1]![2]).not.toHaveProperty("law");
+  expect(decide.mock.calls[1]![3]).not.toHaveProperty("lawCondition");
+});
+
+test("技能や材料を要する拡張は、他人の所持や申請者の主張だけでは使えない", async () => {
+  const pool = withExtension(
+    defaultDice,
+    { ...tide, requireSkill: true, requireMaterial: true },
+    "a",
+  );
+  const decide = vi.fn().mockResolvedValue({
+    lawSkill: 1,
+    lawMaterial: 1,
+    lawCondition: 1,
+    lawOutcome: 1,
+  });
+  const ask = (id: string) =>
+    judgeChecks(
+      { decision, decide },
+      "test",
+      pool,
+      {
+        materials: [
+          {
+            node: { id },
+            belongings: { skills: [{ id: "tide" }], items: [{ id: "watch" }] },
+          },
+        ],
+      },
+      [{ key: "explore", actorId: "a" }],
+    );
+  await expect(ask("b")).rejects.toMatchObject({ code: "LAW_CONDITION_UNMET" });
+  expect(await ask("a")).toMatchObject({
+    settings: { explore: { successThrough: 12 } },
+  });
+});
+
 test("同じ資料で行為・相手・目撃者の補正を区別し、相手の名前や人数を理由に出さない", async () => {
   const decide = vi.fn().mockResolvedValue({
     s0Skill: 1,
@@ -29,7 +151,11 @@ test("同じ資料で行為・相手・目撃者の補正を区別し、相手�
   );
   expect(decide).toHaveBeenCalledTimes(1);
   expect(result?.settings).toMatchObject({
-    action: { successThrough: 8 },
+    action: {
+      successThrough: 8,
+      thresholdBasis:
+        "使える技能+2、道具や状況+1、不利な状態-1、効果の規模-2、相手側の技能や実演-2、相手側の道具や状況-1、相手側の不利+1",
+    },
     witness: { successThrough: 12 },
   });
   expect(result?.settings.action?.thresholdBasis).not.toMatch(
@@ -54,3 +180,30 @@ test.each([
     expect(result?.settings.action?.successThrough).toBe(limit);
   },
 );
+
+test("予約の進行には明確な肯定のうち最高点の候補を使い、同点なら先の候補を選ぶ", async () => {
+  const progress = async (first: number, second: number) =>
+    (
+      await judgeChecks(
+        {
+          decision,
+          decide: vi
+            .fn()
+            .mockResolvedValue({ advance0: first, advance1: second }),
+        },
+        "request",
+        defaultDice,
+        {},
+        [],
+        reservationQuestions({ advances: [{}, {}] }),
+      )
+    )?.reservation;
+  expect(await progress(0.8, 0.8)).toMatchObject({ advances: 1 });
+  expect(await progress(0.8, 0.8000000000000002)).toMatchObject({
+    advances: 2,
+  });
+  expect(await progress(0.2, 0)).toMatchObject({ advances: null });
+  expect(await progress(0.20000000000000004, 1)).toMatchObject({
+    reason: "JUDGMENT_UNAVAILABLE",
+  });
+});

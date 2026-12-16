@@ -8,9 +8,10 @@ import type { LlmClient } from "./client.js";
 import {
   askFixed,
   q,
-  threshold,
+  evaluate,
+  extensionReview,
+  lawUnavailable,
   reservationQuestions,
-  reservationResult,
   type ReservationCheck,
 } from "./checks.js";
 import { decisionRequest, withinDecisionLimit } from "./decision-request.js";
@@ -141,7 +142,7 @@ type CraftInput = {
   fumble?: CraftPlan["fumble"];
   method?: string | undefined;
 };
-function prepareCraft(input: CraftInput) {
+function prepareCraft(input: CraftInput, pool?: WorldDice) {
   const {
     actor,
     text,
@@ -184,8 +185,10 @@ function prepareCraft(input: CraftInput) {
       : "製作";
   const label = products.map((p) => p.label).join("、");
   const checkMethod = (increase || label) && method && method !== text;
+  const review = extensionReview(pool, [actor]);
   const questions = {
     ...craftQuestions,
+    ...review?.questions,
     ...(grants.length && {
       storageConflict: q(
         "grants の保管先と利用者、取得の経緯が申請内容と合わないか。新しい枠数 limitSlots は世界の標準 storageReference と用途・規模を照合する。",
@@ -331,6 +334,7 @@ function prepareCraft(input: CraftInput) {
     .filter(([, n]) => n > 1)
     .map(([text]) => text);
   const state = {
+    ...review?.state,
     ...input.reservation,
     ...(grants.length && { grants, storageReference: input.storageReference }),
     rules,
@@ -395,8 +399,8 @@ function prepareCraft(input: CraftInput) {
     checkMethod,
   };
 }
-export function craftFits(model: string, input: CraftInput) {
-  const { state, questions } = prepareCraft(input);
+export function craftFits(model: string, input: CraftInput, pool?: WorldDice) {
+  const { state, questions } = prepareCraft(input, pool);
   return withinDecisionLimit(decisionRequest(model, state, questions));
 }
 
@@ -416,7 +420,8 @@ export async function judgeCraft(
     held,
     label,
     checkMethod,
-  } = prepareCraft(input);
+  } = prepareCraft(input, pool);
+  if (!model.decision && state.law) lawUnavailable();
   if (!model.decision)
     return unavailable(
       `${action}に必要な判断モデルが未設定です。運営者にJevの設定を依頼してください。`,
@@ -431,14 +436,58 @@ export async function judgeCraft(
       "材料そのものを消費後の残品に指定できません。中身だけを使うときは、残る容器の呼称を指定してください。",
     );
   const answers = await askFixed(model, requestId, state, questions);
-  const yes = (key: string) => (answers?.[key] ?? 0) >= 0.8;
-  if (yes("personEffect"))
+  const unknown = () =>
+    unavailable(
+      `${action}に必要な条件を照合できませんでした。抽選せずSPは消費していません。材料と手順を確認して再申請してください。`,
+    );
+  if (!answers) return state.law ? lawUnavailable() : unknown();
+  const materialFact = ({ id, count = 1, leaves, purpose }: Ingredient) => ({
+    id,
+    count,
+    leaves: !!leaves,
+    payment: purpose === "payment",
+  });
+  const skill = !!held?.skills.length;
+  const decision = await evaluate(
+    pool,
+    questions,
+    answers,
+    {
+      craft: {
+        actor: input.actor,
+        skill,
+        practice: !!state.practice.length,
+        fromPlace: !!input.fromPlace,
+        fumble: !!fumble,
+        consume: state.consume.map(materialFact),
+        candidates: candidates.map(materialFact),
+        ground: groundSources.map((g) => ({
+          count: g.count,
+          candidates: g.candidates.map(materialFact),
+        })),
+      },
+    },
+    state.law && {
+      skill,
+      material:
+        [...input.consume, ...candidates].some((m) =>
+          m.available !== undefined
+            ? m.available >= (m.count ?? 1)
+            : held?.items.some((item) => (item as { id?: string }).id === m.id),
+        ) ||
+        groundSources.some((g) =>
+          g.candidates.some((m) => (m.count ?? 1) >= g.count),
+        ),
+    },
+  );
+  const { issue, reservation, apply: supply, fumbleThrough } = decision;
+  if (issue === "personEffect")
     return {
       reason: "PERSON_REFERENCE_REQUIRED" as const,
       message:
         "他の人物に働きかける場合は、相手のIDを指定して受領のある申請かapplyのopposeを使ってください。",
     };
-  const conflicts = {
+  const conflicts: Record<string, string> = {
     storageConflict:
       "保管先の利用者、登録の根拠と希望の枠数を確認してください。",
     productConflict:
@@ -454,56 +503,22 @@ export async function judgeCraft(
     aidConflict:
       "使う補助の対象・消費時点・使用後の状態をaidsで確認してください。",
   };
-  for (const [key, message] of Object.entries(conflicts))
-    if (key in questions && yes(key)) return refuse(message);
-  if (
-    !answers ||
-    [
-      ...Object.keys(conflicts),
-      "risk",
-      "personEffect",
-      "directSupply",
-      ...candidates.map((_, i) => "consume" + i),
-      ...groundSources.map((_, i) => "pickup" + i),
-    ].some((k) => k in questions && !((answers?.[k] ?? 1) <= 0.2 || yes(k)))
-  )
-    return unavailable(
-      `${action}に必要な条件を照合できませんでした。抽選せずSPは消費していません。材料と手順を確認して再申請してください。`,
-    );
-  if ("strict" in questions && !yes("strict"))
-    return (answers.strict ?? 1) <= 0.2
-      ? refuse("申請内容を裏付ける確定済みの記録を確認してください。")
-      : unavailable(
-          "申請内容の裏付けを照合できませんでした。SPは消費していません。",
-        );
-  const reservation = reservationResult(input.reservation, answers);
   if (reservation.reason) return reservation;
-  const consume = [...state.consume];
-  for (const [i, m] of candidates.entries())
-    if (yes("consume" + i)) consume.push(m);
-  for (const [i, g] of groundSources.entries()) {
-    if (!yes("pickup" + i)) continue;
-    const used = consume.filter(
-      (m) => g.candidates.some((c) => c.id === m.id) && !m.leaves,
+  if (issue === "strictUnknown")
+    return unavailable(
+      "申請内容の裏付けを照合できませんでした。SPは消費していません。",
     );
-    if (used.length) {
-      if (used.reduce((sum, m) => sum + (m.count ?? 1), 0) !== g.count)
-        return refuse("拾う現物と数量をmaterialsに指定してください。");
-    } else if (g.candidates.length === 1)
-      consume.push({ ...g.candidates[0]!, label: g.label, count: g.count });
-    else
-      return {
-        reason: "MATERIAL_ID_REQUIRED" as const,
-        unresolvedMaterialLabels: [g.label],
-        missingMaterialLabels: [],
-      };
-  }
-  const supply =
-    input.fromPlace &&
-    yes("directSupply") &&
-    !yes("risk") &&
-    !consume.some((m) => m.purpose === "payment");
-  if (yes("risk") && !fumble) {
+  if (issue === "strict")
+    return refuse("申請内容を裏付ける確定済みの記録を確認してください。");
+  if (issue === "quantity")
+    return refuse("拾う現物と数量をmaterialsに指定してください。");
+  if (decision.ambiguous !== null)
+    return {
+      reason: "MATERIAL_ID_REQUIRED" as const,
+      unresolvedMaterialLabels: [groundSources[decision.ambiguous]!.label],
+      missingMaterialLabels: [],
+    };
+  if (issue === "risk") {
     const template = increase
       ? "increase-count"
       : learning.length
@@ -513,14 +528,16 @@ export async function judgeCraft(
       `失敗時に本人に残り得る状態をfumbleに指定してください。play --template ${template} では --fumble を使います。`,
     );
   }
-  const { adjust, setting } = threshold(pool);
-  if (held?.skills.length && yes("skill")) adjust("使える技能", 2);
-  else if (state.practice.length && yes("practice"))
-    adjust("同じ工程の実演", 2);
-  if (yes("property")) adjust("材料の性質", 1);
-  if (yes("adverse")) adjust("不利な状態", -1);
-  if (yes("scale")) adjust("効果の規模", -2);
-  const base = setting();
+  if (issue) return conflicts[issue] ? refuse(conflicts[issue]!) : unknown();
+  const consume = [
+    ...state.consume,
+    ...decision.consume.map((i) => candidates[i]!),
+  ];
+  for (const i of decision.pickup) {
+    const g = groundSources[i]!;
+    consume.push({ ...g.candidates[0]!, label: g.label, count: g.count });
+  }
+  const base = decision.settings[0]!;
   const payment = consume.filter((m) => m.purpose === "payment");
   const material = consume
     .map((m) => m.label)
@@ -546,9 +563,7 @@ export async function judgeCraft(
         : label &&
           (purchase
             ? `${purchase}と引き換えに${label}を得た。`
-            : supply ||
-                state.sources?.length ||
-                groundSources.some((_, i) => yes("pickup" + i))
+            : supply || state.sources?.length || decision.gathered
               ? `${label}を得た。`
               : `${material ? material + "を加工して" : ""}${label}を作った。`);
   const performed = `${result}工程は「${input.method}」。`;
@@ -557,11 +572,11 @@ export async function judgeCraft(
     ...reservation,
     ...(supply && { apply: true as const }),
     thresholdBasis: `${material ? material + "を使う" : ""}${purpose}。${base.thresholdBasis}。`,
-    ...(yes("risk") &&
+    ...(fumbleThrough !== null &&
       fumble && {
         fumble: {
           ...fumble,
-          through: pool.count,
+          through: fumbleThrough,
           thresholdBasis: `${purpose}に伴う危険。`,
         },
       }),
@@ -573,7 +588,7 @@ export async function judgeCraft(
     })),
     ...(result && {
       performed:
-        checkMethod && performed.length <= 240 && yes("methodSupported")
+        checkMethod && performed.length <= 240 && decision.methodSupported
           ? performed
           : result.slice(0, 240),
     }),
