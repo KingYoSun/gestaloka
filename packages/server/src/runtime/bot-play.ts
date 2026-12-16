@@ -1,12 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { isProfile, npcSelf } from "./npc-input.js";
+import { isProfile, npcSelf, NpcRefusal } from "./npc-input.js";
 import { placeSupply, strictReviewPrompt } from "../llm/dice-instructions.js";
 import { conditionAnchors, instantPlaceEdge } from "../world/conditions.js";
 import {
   classifyNpcHistory,
   compactNpcTurnInput,
   type NpcMemory,
-  repeatedRefusal,
+  refusalLookup,
 } from "./npc-history.js";
 import {
   stalled,
@@ -4745,12 +4745,21 @@ export class BotPlay {
                   (row) => observations.has(row.id) && row.id === selected?.id,
                 );
           const workChoice = npcTurnUpdates(errand);
+          const repeatedRefusal = refusalLookup(recent);
+          let refusal: NpcRefusal | undefined;
           const readChoice = (raw: string) => {
             const { work, ...value } = z
               .looseObject({
                 work: workChoice.optional(),
               })
               .parse(parseOutput(raw));
+            if (
+              refusal?.replies &&
+              (work ||
+                "command" in value ||
+                !refusal.replies.some((op) => op.name === value.operation))
+            )
+              throw refusal;
             const proposedMemory = work?.remember;
             const heard =
               proposedMemory && "heard" in proposedMemory
@@ -4823,7 +4832,7 @@ export class BotPlay {
             }
             const updates = work && { task: work.task, remember };
             // Previously saved completions contain only the command.
-            const plan = operations.read(value);
+            const plan = operations.read(value, !!refusal?.replies);
             if (plan?.readItem) return { plan, updates };
             const input = plan?.action ?? value;
             const command = "command" in input ? input.command : undefined;
@@ -4912,18 +4921,17 @@ export class BotPlay {
               items: belongings.items,
             });
             const refusedBefore = repeatedRefusal(
-              recent,
               action,
               plan?.offer ?? plan?.menu,
             );
-            if (refusedBefore)
-              throw new z.ZodError([
-                {
-                  code: "custom",
-                  path: ["args"],
-                  message: `同じ内容の操作は${refusedBefore.code}で断られています${refusedBefore.reason ? `（${refusedBefore.reason}）` : ""}。言い回しではなく内容を変えるか、別の操作を選んでください`,
-                },
-              ]);
+            if (refusedBefore?.code) {
+              refusal = new NpcRefusal(
+                refusedBefore.code,
+                refusedBefore.reason,
+                refusal && operations.replies,
+              );
+              throw refusal;
+            }
             if (
               orderAction?.kind === "production" &&
               failed.includes(
@@ -5024,7 +5032,7 @@ export class BotPlay {
                     "相手待ちはtellで伝えるときか、この用件の相手に伝言が届いた後のend-turnで指定してください",
                 },
               ]);
-            if (errand) {
+            if (errand && !refusal?.replies) {
               const waits =
                 task?.action === "progress" && task.state === "waiting";
               if (
@@ -5160,24 +5168,29 @@ export class BotPlay {
                 : [],
             ),
           );
+          const recentWork = [...recent]
+            .reverse()
+            .flatMap(({ input, result, outcome, turn, at }) => {
+              const blocked = repeatedRefusal(input, outcome.offer);
+              if (pending && !blocked) return [];
+              return [
+                {
+                  at,
+                  thisTurn: turn === guard.turnKey,
+                  input: omit(input, ["requestId"]),
+                  receipt: receipts.get(String(input.applicationId)),
+                  ...(result && { result: recentResult(result, status) }),
+                  ...((!result || blocked) && {
+                    rejected: (blocked ?? outcome).code,
+                    reason: (blocked ?? outcome).reason,
+                    offer: outcome.offer,
+                  }),
+                  ...(blocked && { retryBlocked: true }),
+                },
+              ];
+            });
           const turnInput = compactNpcTurnInput(
-            pending
-              ? []
-              : [...recent]
-                  .reverse()
-                  .map(({ input, result, outcome, turn, at }) => ({
-                    at,
-                    thisTurn: turn === guard.turnKey,
-                    input: omit(input, ["requestId"]),
-                    receipt: receipts.get(String(input.applicationId)),
-                    ...(result
-                      ? { result: recentResult(result, status) }
-                      : {
-                          rejected: outcome.code,
-                          reason: outcome.reason,
-                          offer: outcome.offer,
-                        }),
-                  })),
+            recentWork,
             sessionLog,
             shownHistory.entries,
             sinceLastTurn,
@@ -5235,6 +5248,9 @@ export class BotPlay {
                       history: shownHistory,
                       status,
                       sinceLastTurn: turnInput.sinceLastTurn,
+                      ...(recentWork.length && {
+                        recentWork: turnInput.recentWork,
+                      }),
                     }
                   : {
                       actorId: npc.actor_id,
@@ -5350,6 +5366,10 @@ export class BotPlay {
                 }),
                 ...(sessionLog.length && { sessionLog: turnInput.sessionLog }),
                 ...(stall && { stalled: stalledFact }),
+                ...(recentWork.some((row) => row.retryBlocked) && {
+                  refusalRule:
+                    "recentWork の retryBlocked は同じ条件では成立しません。reason を確かめ、対象や材料などを変えるか別の操作を選びます。品の用意は注文と自分用を区別せず、品・個数・持ち主・材料・待ち時間が同じなら作り方の言い換えも同じ申請です。",
+                }),
                 availableOperations: operations.availableOperations,
                 normalPassTo,
                 ...(turnInput.reusedInput && {
@@ -5379,7 +5399,9 @@ export class BotPlay {
             [...messages],
             (raw) => {
               const look = recall.safeParse(parseOutput(raw));
-              return look.success ? look.data : readChoice(raw);
+              return look.success && !refusal?.replies
+                ? look.data
+                : readChoice(raw);
             },
             npc,
           );
@@ -5483,7 +5505,8 @@ export class BotPlay {
             ...(plan?.reportReadId && { reportReadId: plan.reportReadId }),
             ...guard,
             endOnSuccess:
-              !status.receiving && (!!plan?.endOnSuccess || !!clarification),
+              !status.receiving &&
+              (!!plan?.endOnSuccess || !!clarification || !!refusal?.replies),
             ...(plan?.passTo && { passTo: plan.passTo }),
             memory,
             orchestration: {
@@ -5499,8 +5522,12 @@ export class BotPlay {
           await this.#submitNpc(npc, command, choice);
         } catch (error) {
           // 選び直しを打ち切るときは、追加の生成をせず受領を断るか手番を渡す。
-          const rejected =
-            choice && error instanceof AccessError ? error.code : undefined;
+          const repeated = error instanceof NpcRefusal && !!error.replies;
+          const rejected = repeated
+            ? error.code
+            : choice && error instanceof AccessError
+              ? error.code
+              : undefined;
           // 担当・指針・手番の変化による拒否と判断の失敗。それ以外の拒否は規則によるもの。
           const unsettled =
             !rejected ||
@@ -5509,7 +5536,7 @@ export class BotPlay {
             rejected === "NPC_WORK_CHANGED";
           if (error instanceof ExecutionLimit) {
             await this.npcWork.discard(claim, requestId, "EXECUTION_LIMIT");
-          } else {
+          } else if (!repeated) {
             if (rejected)
               await this.npcWork.discard(
                 claim,
@@ -5576,7 +5603,9 @@ export class BotPlay {
                           expectedVersion: kept.expectedVersion,
                         }),
                         state: "ready" as const,
-                        note: `操作は${rejected}で断られ、成立していません：${refusalReason(error as AccessError, actor_id)}`,
+                        note: repeated
+                          ? error.message
+                          : `操作は${rejected}で断られ、成立していません：${refusalReason(error as AccessError, actor_id)}`,
                       },
                     },
                   }

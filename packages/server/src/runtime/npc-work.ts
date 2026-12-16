@@ -1356,13 +1356,13 @@ ${orderStatus(row)}`,
           endOnSuccess: false,
         }),
       );
-      add(
-        "pass_turn",
-        "応じることや自分から行うことがなければ、無言で手番を渡す。",
-        z.object({}),
-        pass,
-      );
     }
+    add(
+      "pass_turn",
+      "応じることや自分から行うことがなければ、無言で手番を渡す。",
+      z.object({}),
+      pass,
+    );
     if (earlier) offerInspection();
   }
   if (truncatedItems.length)
@@ -1389,18 +1389,34 @@ ${orderStatus(row)}`,
     worldCommand,
     (v) => v,
   );
+  const all = Array.from(operations, ([name, op]) => ({
+    name,
+    description: op.description,
+    parameters: promptSchema(op.parameters),
+  }));
+  // 同じ拒否が続いたときだけ、用件の相手が不在でも同席者への相談と手番渡しを選べる。
+  const replies =
+    peers.length && operations.has("communicate")
+      ? all.filter(({ name }) => name === "communicate" || name === "pass_turn")
+      : [];
+  const availableOperations = errand
+    ? all.filter(({ name }) => name !== "pass_turn")
+    : all;
   return {
-    availableOperations: Array.from(operations, ([name, op]) => ({
-      name,
-      description: op.description,
-      parameters: promptSchema(op.parameters),
-    })),
-    read(value: unknown): Decision | undefined {
+    availableOperations,
+    replies,
+    read(value: unknown, replyOnly = false): Decision | undefined {
       if (!value || typeof value !== "object" || "command" in value)
         return undefined;
       if (!("operation" in value)) return worldCommand.parse(value); // saved pre-operation plans
       const op = operations.get(z.string().parse(value.operation));
-      if (!op) throw new Error("この手番で選べる操作を指定してください");
+      if (
+        !op ||
+        !(replyOnly ? replies : availableOperations).some(
+          ({ name }) => name === value.operation,
+        )
+      )
+        throw new Error("この手番で選べる操作を指定してください");
       return op.decode("args" in value ? value.args : value);
     },
   };

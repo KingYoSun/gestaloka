@@ -3,6 +3,7 @@ import type { z } from "zod";
 type Schema = z.core.JSONSchema.JSONSchema;
 type Operation = { name: string; description: string; parameters: Schema };
 type Turn = {
+  replyOnly?: boolean;
   availableOperations?: Operation[];
   normalPassTo?: string;
   status?: { characters?: { actorId: string; name: string }[] };
@@ -43,7 +44,7 @@ export function recipientDecisions(turn: Turn) {
     { operation: string; fixed: Record<string, unknown>; args: string[] }
   >();
   const branches: Schema[] = [];
-  const jsonChoices = ["recall"];
+  const jsonChoices = turn.replyOnly ? [] : ["recall"];
   const availableOperations = operations
     .map((op) => {
       const field = fields[op.name];
@@ -98,9 +99,10 @@ export function recipientDecisions(turn: Turn) {
         });
       };
       if (speaking) {
-        bind("communicate:continue", "発言して手番を続ける", {
-          endOnSuccess: false,
-        });
+        if (!turn.replyOnly)
+          bind("communicate:continue", "発言して手番を続ける", {
+            endOnSuccess: false,
+          });
         bind("communicate:next", "発言して通常順に進む", {
           endOnSuccess: true,
         });
@@ -137,12 +139,15 @@ export function recipientDecisions(turn: Turn) {
       };
     })
     .filter((op) => !("choices" in op) || op.choices.length > 0);
-  branches.push(
-    object({ choice: strings(jsonChoices), argsJson: { type: "string" } }),
-  );
+  if (jsonChoices.length)
+    branches.push(
+      object({ choice: strings(jsonChoices), argsJson: { type: "string" } }),
+    );
   const schema = object({
     decision: { anyOf: branches },
-    workJson: { anyOf: [{ type: "string" }, { type: "null" }] },
+    workJson: turn.replyOnly
+      ? { type: "null" }
+      : { anyOf: [{ type: "string" }, { type: "null" }] },
   });
   return {
     schema,

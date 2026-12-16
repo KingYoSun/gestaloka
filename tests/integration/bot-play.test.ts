@@ -38854,6 +38854,94 @@ test.each([false, true])(
   },
 );
 
+test("担当NPCは同じ拒否を繰り返したら相談か手番渡しを選び、保存済みの失敗で手番を打ち切らない", async () => {
+  const f = await serverNpcScene();
+  const action = { command: "vehicle-board", vehicleId: randomUUID() };
+  const proposal = {
+    operation: "world_command",
+    args: { endOnSuccess: true, action },
+  };
+  f.calls.mockImplementationOnce(async (id) => answer(id, proposal));
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await access.botPlay.tickNpcs(f.world);
+    const requests: string[] = [];
+    const choices: string[][] = [];
+    const model = new LlmClient(
+      isolated.databases.postgres,
+      {
+        ...modelEnvironment(randomUUID()),
+        LLM_NPC_PRIMARY_MODEL: "muse-ember-1.1",
+        META_API_KEY: "meta-fixture",
+      },
+      async (_, init) => {
+        const request = JSON.parse(String(init!.body));
+        const turn = request.messages[1].content as string;
+        requests.push(turn);
+        const schema = request.response_format.json_schema.schema;
+        const names = schema.properties.decision.anyOf.flatMap(
+          (b: { properties: { choice: { enum: string[] } } }) =>
+            b.properties.choice.enum,
+        );
+        choices.push(names);
+        const content = {
+          decision: names.includes("world_command")
+            ? {
+                choice: "world_command",
+                argsJson: JSON.stringify(proposal.args),
+              }
+            : {
+                choice: "communicate:next",
+                args: {
+                  text: "このままでは乗れません。別の道を相談できますか。",
+                  mode: "voice",
+                },
+              },
+          workJson: null,
+        };
+        return Response.json({
+          id: randomUUID(),
+          model: request.model,
+          choices: [
+            {
+              finish_reason: "stop",
+              message: { content: JSON.stringify(content) },
+            },
+          ],
+          usage: {
+            prompt_tokens: 1000,
+            completion_tokens: 40,
+            total_tokens: 1040,
+          },
+        });
+      },
+    );
+    await model.ledger.setup();
+    f.calls.mockImplementation((...args) => model.complete(...args));
+    for (let i = 0; i < 3; i++) await access.botPlay.tickNpcs(f.world);
+    expect(requests).toHaveLength(3);
+    expect(requests[0]).toContain("retryBlocked");
+    expect(requests[1]).toContain("選び直");
+    expect(choices[1]).toContain("world_command");
+    expect(choices[2]).toEqual(["communicate:next", "pass_turn"]);
+    expect(requests[2]).not.toContain("world_command");
+    expect(
+      logged.mock.calls.filter(([s]) => String(s).includes("打ち切")),
+    ).toHaveLength(0);
+    expect((await f.status(0)).actorId).toBe(f.peer);
+    const steps = await access.botPlay.npcWork.recent(
+      { world_id: f.world, actor_id: f.npc },
+      6,
+    );
+    expect(
+      steps.filter((s) => s.input.command === "vehicle-board"),
+    ).toHaveLength(1);
+    expect(steps.filter((s) => s.input.command === "say")).toHaveLength(1);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
 test("サーバー担当NPCは断られた選択を同じ手番で選び直し、受領判断中は返答と一度のコメントだけを選べる", async () => {
   const f = await fixture();
   const npc = f.actors[1]!;

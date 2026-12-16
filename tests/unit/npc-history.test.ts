@@ -2,7 +2,7 @@ import { expect, test, vi } from "vitest";
 import {
   classifyNpcHistory,
   compactNpcTurnInput,
-  repeatedRefusal,
+  refusalLookup,
 } from "../../packages/server/src/runtime/npc-history.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
 
@@ -220,20 +220,16 @@ test("断られた操作と同じ内容は、ほかの操作が成立するま�
     outcome: { succeeded: true },
   };
   const moved = { input: { command: "apply" }, outcome: { succeeded: true } };
+  const repeat = refusalLookup([passed, refused]);
   const again = { ...say, requestId: "2" };
   // 新しい順。手番を渡しただけなら、同じ内容は出し直しになる。
-  expect(repeatedRefusal([passed, refused], again, offer)).toBe(
-    refused.outcome,
-  );
+  expect(repeat(again, offer)).toBe(refused.outcome);
   // 個数を変えた申し出と、ほかの操作が成立したあとの同じ申し出は受け付ける。
-  expect(
-    repeatedRefusal([passed, refused], again, { ...offer, count: 5 }),
-  ).toBeUndefined();
-  expect(repeatedRefusal([moved, refused], again, offer)).toBeUndefined();
+  expect(repeat(again, { ...offer, count: 5 })).toBeUndefined();
+  expect(refusalLookup([moved, refused])(again, offer)).toBeUndefined();
   // 手番や世界の変化による拒否は、同じ内容で出し直せる。
   expect(
-    repeatedRefusal(
-      [{ ...refused, outcome: { code: "WORLD_CHANGED", offer } }],
+    refusalLookup([{ ...refused, outcome: { code: "WORLD_CHANGED", offer } }])(
       again,
       offer,
     ),
@@ -273,23 +269,21 @@ test("判定前に差し戻された物品生成は、作り方の文だけを�
   };
   const reworded = make("作り置きの布を取り出して用意する");
   // セッションを始め直しただけでは、言い回しを変えた申請は同じ内容になる。理由は差し戻しの文。
-  expect(repeatedRefusal([started, returned], reworded)).toEqual({
+  expect(refusalLookup([started, returned])(reworded)).toEqual({
     code: "ITEM_POLICY_REJECTED",
     reason: "現物を確認できません",
   });
   // 材料を変えた申請と、ほかの操作が成立したあとの申請は受け付ける。
   expect(
-    repeatedRefusal(
-      [started, returned],
+    refusalLookup([started, returned])(
       make("糸から布を織る", [{ id: "thread", count: 1 }]),
     ),
   ).toBeUndefined();
-  expect(repeatedRefusal([observed, returned], reworded)).toBeUndefined();
+  expect(refusalLookup([observed, returned])(reworded)).toBeUndefined();
   // 出目で失敗した申請は差し戻しではなく、この検査では止めない。
   expect(
-    repeatedRefusal(
-      [{ ...returned, result: { outcome: { roll: 9, success: false } } }],
-      reworded,
-    ),
+    refusalLookup([
+      { ...returned, result: { outcome: { roll: 9, success: false } } },
+    ])(reworded),
   ).toBeUndefined();
 });
