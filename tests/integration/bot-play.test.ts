@@ -14349,6 +14349,103 @@ test("必須の技能を判定に使い、無関係な長文の技能は資料�
   expect(f.calls).not.toHaveBeenCalled();
 });
 
+test.each([2, 22])(
+  "技能の発展で直近の試行が%d件でも元技能と指定した実演を残す（#1485）",
+  async (count) => {
+    const f = await fixture(1);
+    const actor = f.actors[0]!;
+    const learn = { type: "learn" as const, person: actor };
+    await f.apply([
+      { ...learn, text: "織り目をそろえる", basis: "機織りの練習" },
+    ]);
+    const read = () => readBelongings(f.store.context(f.graph), actor);
+    const origin = (await read()).skills[0]!;
+    const decide = mockCraft({ practice: 1 });
+    const source = randomUUID();
+    const action = "杼を通して糸の張りを整える";
+    await f.send(0, {
+      command: "apply",
+      requestId: source,
+      expectedSp: 1,
+      dependencies: [],
+      action: {
+        type: "state",
+        text: action,
+        targetId: actor,
+        description: "縦糸の張りが指に伝わる",
+      },
+    });
+    const premise = "山間の町では谷ごとに異なる染め方を伝えている。".repeat(
+      110,
+    );
+    const db = isolated.databases.postgres;
+    await db.query("UPDATE world_build SET initial_prompt=$2 WHERE run_id=$1", [
+      f.world,
+      premise,
+    ]);
+    const entries = Array.from({ length: count }, (_, i) => ({
+      actorId: actor,
+      input:
+        `第${i}区画の手入れ。` + "水の流れに沿って畑の土をならす。".repeat(22),
+      result: { commitId: randomUUID(), outcome: { success: true, roll: 9 } },
+    }));
+    await db.query(
+      `WITH scene AS (
+       SELECT id,session_id FROM bot_scene WHERE world_id=$1 AND actor_id=$2 AND NOT closed
+     ), chat AS (
+       INSERT INTO bot_chat(session_id,payload,recorded_at)
+       SELECT session_id,$3::jsonb,now() FROM scene RETURNING id
+     )
+     INSERT INTO bot_record(scene_id,actor_id,chat_id)
+     SELECT scene.id,$2,chat.id FROM scene CROSS JOIN chat`,
+      [f.world, actor, { entries }],
+    );
+    decide.mockClear();
+    const text = "糸の張りを指で確かめて織り目をそろえる";
+    const request = {
+      requestId: randomUUID(),
+      command: "update",
+      text: `申請 ${source} の実演から技能を発展させる`,
+      dependencies: [],
+      operations: [
+        { ...learn, text, basis: action, consumeSkillIds: [origin.id] },
+      ],
+    };
+    const result = await f.send(0, request);
+    expect(result).toMatchObject({ spentSp: 1, outcome: { success: true } });
+    expect(result.outcome).not.toHaveProperty("unreachedReferences");
+    expect(await f.send(0, request)).toEqual(result);
+    expect(decide).toHaveBeenCalledTimes(1);
+    const [, , state, questions] = decide.mock.calls[0]!;
+    expect(state).toMatchObject({
+      rules: { premise },
+      skills: [{ id: origin.id }],
+      practice: [{ experienceRequest: source, experiencedBy: actor }],
+    });
+    const recent = (
+      state as {
+        rules: { recentAttempts: Record<string, { action: string }[]> };
+      }
+    ).rules.recentAttempts[actor]!;
+    expect(recent.length).toBeGreaterThan(0);
+    if (count === 2) expect(recent).toHaveLength(count);
+    else expect(recent.length).toBeLessThan(count);
+    // 実演と重ねず、選んだ試行は一つずつ全文を残す。
+    expect(recent.map((row) => row.action)).toEqual(
+      entries
+        .toReversed()
+        .slice(0, recent.length)
+        .map((entry) => entry.input),
+    );
+    expect(
+      Buffer.byteLength(
+        JSON.stringify(decisionRequest("fixture/decision", state, questions)),
+      ),
+    ).toBeLessThanOrEqual(30 * 1024);
+    expect((await read()).skills).toMatchObject([{ text }]);
+  },
+);
+
 test("生成の必須資料が超過した案は抽選せず、独立した案を判定する", async () => {
   const f = await fixture(1);
   const actor = f.actors[0]!;
@@ -31817,8 +31914,10 @@ test("技能の根拠には、成功した観察の申請文に代えて見分�
     actor = f.actors[0]!;
   const observation = "赤い光が見えた。石が熱を蓄えるかは分からなかった。";
   const claim = "石の中に熱が蓄えられるのを見届けた";
+  const requestId = randomUUID();
   const decide = mockCraft();
   await f.send(0, {
+    requestId,
     command: "observe",
     dependencies: [],
     targetId: f.place,
@@ -31839,13 +31938,17 @@ test("技能の根拠には、成功した観察の申請文に代えて見分�
             type: "learn",
             person: actor,
             text: "蓄熱を読み取る",
-            basis: "直前の観察",
+            basis: `直前の観察 ${requestId}`,
           },
         },
       ],
     },
   });
-  const packet = JSON.stringify(decide.mock.calls[0]![2]);
+  const input = decide.mock.calls[0]![2];
+  expect(input).toMatchObject({
+    practice: [expect.objectContaining({ experienceRequest: requestId })],
+  });
+  const packet = JSON.stringify(input);
   expect(packet.split(observation)).toHaveLength(2);
   expect(packet).not.toContain(claim);
   expect(r.outcome).toMatchObject({

@@ -14601,7 +14601,15 @@ ${input.text}`
                     action: attemptAction(p.text),
                     observation,
                     commitId,
-                    proposalIndex: index,
+                    eventId:
+                      observation?.id ??
+                      (commitId &&
+                        derivedId(
+                          index === undefined
+                            ? `${commitId}:experience`
+                            : `${commitId}:proposal:${index}:experience`,
+                        )),
+                    batch: index !== undefined,
                   },
                 ];
               });
@@ -14610,38 +14618,38 @@ ${input.text}`
           }),
         ),
       );
-      const attemptsFor = (person: string, confirmed?: ReadonlySet<string>) =>
-        (experience.get(person) ?? []).filter(
-          (a) =>
-            !a.commitId ||
-            a.proposalIndex !== undefined ||
-            !confirmed?.has(a.observation?.id ?? a.commitId),
-        );
-      const confirmedExperiences = (
+      // 必須資料と直近の試行が一緒に入らない案だけ、採用する試行を決め直す。
+      const omitted = new Map<number, Set<object>>();
+      const recentAttempts = (
+        i: number,
         packet: readonly { node: { id: string } }[],
-      ) =>
-        new Set(
-          packet.map((row) =>
+      ) => {
+        const confirmed = new Set(
+          packet.flatMap((row) =>
             "experienceRequest" in row &&
             typeof row.experienceRequest === "string"
-              ? row.experienceRequest
-              : row.node.id,
+              ? [row.node.id, row.experienceRequest]
+              : [row.node.id],
           ),
         );
-      const recentAttempts = (
-        people: string[],
-        confirmed?: ReadonlySet<string>,
-      ) =>
-        Object.fromEntries(
-          people.map((person) => [
+        return Object.fromEntries(
+          learnersOf([material[i]!]).map((person) => [
             person,
-            attemptsFor(person, confirmed).map(({ action, observation }) =>
-              observation
-                ? { observation: observation.text }
-                : { action, success: true },
-            ),
+            (experience.get(person) ?? [])
+              .filter(
+                (a) =>
+                  !omitted.get(i)?.has(a) &&
+                  !(a.eventId && confirmed.has(a.eventId)) &&
+                  !(!a.batch && a.commitId && confirmed.has(a.commitId)),
+              )
+              .map(({ action, observation }) =>
+                observation
+                  ? { observation: observation.text }
+                  : { action, success: true },
+              ),
           ]),
         );
+      };
       const reviews = fresh.flatMap((p) =>
         p.statusReview ? [p.statusReview] : [],
       );
@@ -14972,10 +14980,7 @@ ${input.text}`
             ...(pendingItems.length && { pendingItems }),
             ...(plan.learning && {
               skillCriteria: policy.skill,
-              recentAttempts: recentAttempts(
-                learnersOf([plan]),
-                confirmedExperiences(facts),
-              ),
+              recentAttempts: recentAttempts(i, facts),
             }),
             ...(priorShortages?.length &&
               plan.itemGeneration && { priorShortages }),
@@ -15047,10 +15052,33 @@ ${input.text}`
                   supplementOnly: explore,
                   readers: observe?.readers,
                   pointed,
-                  fits: (rows, i) =>
-                    !decision ||
-                    !direct[fresh[i]!.index] ||
-                    craftFits(decision.model, craftInput(i, rows), policy.pool),
+                  fits: (rows, i, requiredOnly) => {
+                    if (!decision || !direct[fresh[i]!.index]) return true;
+                    const fits = () =>
+                      craftFits(
+                        decision.model,
+                        craftInput(i, rows),
+                        policy.pool,
+                      );
+                    if (fits()) return true;
+                    if (!requiredOnly || !material[i]!.learning) return false;
+                    // 明示した要求は残す。その他は新しい順に、収まる試行を丸ごと戻す。
+                    const cited = new Set(pointed?.requests[i]);
+                    const optional = learnersOf([material[i]!]).flatMap(
+                      (person) =>
+                        (experience.get(person) ?? []).filter(
+                          (a) => !a.commitId || !cited.has(a.commitId),
+                        ),
+                    );
+                    const skip = new Set<object>(optional);
+                    omitted.set(i, skip);
+                    if (!fits()) return false;
+                    for (const attempt of optional) {
+                      skip.delete(attempt);
+                      if (!fits()) skip.add(attempt);
+                    }
+                    return true;
+                  },
                   action: (index, labels) => {
                     const proposal = proposalFor(index, labels);
                     return {
@@ -15167,10 +15195,7 @@ ${input.text}`
             ...(material[i]!.learning
               ? [
                   {
-                    recentAttempts: recentAttempts(
-                      learnersOf([material[i]!]),
-                      confirmedExperiences(packet),
-                    ),
+                    recentAttempts: recentAttempts(i, packet),
                   },
                 ]
               : []),
@@ -17236,7 +17261,7 @@ ${input.text}`
       pointed?:
         { requests: string[][]; events: Map<string, string>[] } | undefined;
       measure?: (materials: unknown[]) => number;
-      fits?: (materials: T[], index: number) => boolean;
+      fits?: (materials: T[], index: number, requiredOnly?: boolean) => boolean;
       action?: (index: number, labels: ReadonlyMap<string, string>) => object;
       onFiltered?: (index: number) => void;
     },
@@ -17461,12 +17486,13 @@ ${input.text}`
       previewComplete: completeJudgmentPreview(materials),
       hydrate: judgmentLoader(context),
       ...(frame.onFiltered ? { onFiltered: frame.onFiltered } : {}),
-      measure: (rows, index, filtered) => {
+      measure: (rows, index, filtered, requiredOnly) => {
         const value = stripJudgmentPreview(
           frame.supplementOnly ? [...materials, ...rows] : rows,
         );
         if (frame.measure) return frame.measure(value);
-        if (frame.fits && !frame.fits(value as T[], index)) return Infinity;
+        if (frame.fits && !frame.fits(value as T[], index, requiredOnly))
+          return Infinity;
         return measureDiceMaterials(
           {
             role: "user",
