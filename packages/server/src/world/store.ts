@@ -13,6 +13,7 @@ import {
   indexSemanticJudgmentEdge,
   judgmentEdgeFilter,
   judgmentOpenEnd,
+  judgmentKeyword,
   judgmentQueryVectors,
   judgmentReferenceFields,
   judgmentShortId,
@@ -255,6 +256,7 @@ export function experienceTerms(text: string, singleKanji = false) {
     .filter(
       ({ isWordLike, segment }) =>
         isWordLike &&
+        judgmentKeyword(segment) &&
         (segment.length > 1 ||
           (singleKanji && /^\p{Script=Han}$/u.test(segment))),
     )

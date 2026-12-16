@@ -42,6 +42,11 @@ export function scopedSemanticConfig() {
   const config = semanticConfig();
   return config && { ...config, revision: config.revision + ":scoped-v2" };
 }
+// 分かち書きで独立した付属語だけを関連語から外す。名前やIDの照合には使わない。
+export const judgmentKeyword = (word: string) =>
+  !/^(?:でも|では|にも|には|とは|から|まで|より|だけ|など|って|なら|です|ます)$/u.test(
+    word,
+  );
 const hiragana = (text: string) => /^\p{scx=Hira}+$/u.test(text);
 // 起点ごと・持ち主ごとに、名前の後ろ側だけで当たった物を資料へ入れる数（ADR-173）。
 export const judgmentTailNames = 5;
