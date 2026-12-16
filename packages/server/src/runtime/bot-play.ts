@@ -1077,7 +1077,12 @@ type Checkpoint = {
 const decidingRequest = new AsyncLocalStorage<{
   checks?: Record<string, CheckDecision>;
   pending?:
-    { rolls: unknown[] | null; checkpoint: Checkpoint | null } | undefined;
+    | {
+        rolls: unknown[] | null;
+        checkpoint: Checkpoint | null;
+        draw: DrawOutcome | null;
+      }
+    | undefined;
   id: string;
   extension?: LawUse | undefined;
   strict?: boolean;
@@ -12835,7 +12840,13 @@ export class BotPlay {
     const { requestId, targetId } = input;
     let draw: DrawOutcome;
     let context = this.store.context(graph);
-    {
+    const recorded = decidingRequest.getStore()?.pending?.draw;
+    if (recorded && !recorded.table?.attempt) {
+      // 試みを伴わない抽選は景品と代価がこの段階で決まっている。
+      context.dependOn(recorded.dependencies);
+      await context.validate();
+      draw = recorded;
+    } else {
       const source = await this.#drawSourceInReach(context, actor, targetId);
       if (expectedSp !== undefined)
         requireSpQuote(
@@ -13028,10 +13039,13 @@ ${input.text}`
       draw.dependencies = context.dependencies;
       const spCost = table?.spCost ?? 1;
       if (table && spCost) await this.#reserveSp(world, actor, user, requestId);
+      // 試みの出目と一緒に記帳済みのSPは再送でもそのまま使う。新しい判定枠に再予約しない。
       const persisted = await this.pool.query(
-        `UPDATE bot_request r SET outcome=$2,sp_user=CASE WHEN $4 THEN a.sp_user END,sp_reset=CASE WHEN $4 THEN a.sp_reset END
+        `UPDATE bot_request r SET outcome=$2,
+           sp_user=CASE WHEN $4 THEN coalesce(r.sp_user,a.sp_user) END,
+           sp_reset=CASE WHEN $4 THEN coalesce(r.sp_reset,a.sp_reset) END
          FROM bot_adjudication a WHERE r.id=$1 AND a.world_id=r.world_id AND a.actor_id=r.actor_id
-         AND a.request_id=r.id AND a.expires_at>clock_timestamp() AND (NOT $4 OR a.sp_user=$3)`,
+         AND a.request_id=r.id AND a.expires_at>clock_timestamp() AND (NOT $4 OR coalesce(r.sp_user,a.sp_user)=$3)`,
         [requestId, draw, user, !!spCost],
       );
       if (!persisted.rowCount) rejectAdjudication();
@@ -13100,7 +13114,7 @@ ${input.text}`
       !table.summons || table.entries.some(({ attempt }) => attempt)
         ? (
             await this.pool.query<{ entry: string | null }>(
-              "SELECT outcome->>'drawnEntryId' AS entry FROM bot_request WHERE id=$1",
+              "SELECT coalesce(outcome->>'drawnEntryId',outcome#>>'{table,entryId}') AS entry FROM bot_request WHERE id=$1",
               [input.requestId],
             )
           ).rows[0]?.entry
@@ -24076,8 +24090,10 @@ ${input.text}`
       rolls: unknown[] | null;
       checkpoint: Checkpoint | null;
       opposed: boolean;
+      draw: DrawOutcome | null;
     }>(
-      `SELECT p.plan,p.checkpoint,r.creation_rolls AS rolls,r.sp_opposed AS opposed
+      `SELECT p.plan,p.checkpoint,r.creation_rolls AS rolls,r.sp_opposed AS opposed,
+        CASE WHEN r.command='draw' AND r.outcome ? 'dependencies' THEN r.outcome END AS draw
         FROM bot_plan p JOIN bot_request r ON r.id=p.id WHERE p.id=$1`,
       [input.requestId],
     );
@@ -24086,7 +24102,7 @@ ${input.text}`
       adjudicationOwner &&
       !stored &&
       savedPlan &&
-      (savedPlan.rolls || savedPlan.opposed)
+      (savedPlan.rolls || savedPlan.opposed || savedPlan.draw)
         ? savedPlan
         : undefined;
     const current = stored?.format === planFormat;
