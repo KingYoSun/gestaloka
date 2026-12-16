@@ -51,6 +51,97 @@ describe("担当NPCの判断入力の短縮", () => {
     expect(prefix).not.toContain("00000000");
     expect(prefix).not.toContain("発言");
   });
+  test("宛先の選択肢を作った後で一致する引数だけを共有し、元の操作に戻す", () => {
+    const to = "00000000-0000-4000-8000-000000000001";
+    const text = {
+      type: "string",
+      description: "相手に伝える内容。".repeat(40),
+    };
+    const other = { ...text, minLength: 1 };
+    const commandSchema = {
+      $defs: {
+        a: text,
+        b: { type: "array", items: { $ref: "#/$defs/a" } },
+        condition: { items: { $ref: "#/$defs/condition" } },
+      },
+    };
+    const turn = {
+      commandSchema,
+      availableOperations: [
+        {
+          name: "tell",
+          parameters: { properties: { to: { enum: [to] }, text, other } },
+        },
+        { name: "list", parameters: { type: "array", items: text } },
+      ],
+    };
+    const raw = JSON.stringify(turn);
+    const { message, resolve, recipientSchema } = prepareNpcTurn(
+      {
+        role: "user",
+        content: raw,
+        [stablePrefix]: 0,
+      },
+      true,
+    );
+    const input = JSON.parse(message.content);
+    expect(input.commandSchema).toEqual(commandSchema);
+    expect(input.availableOperations[0].parameters.properties).toEqual({
+      text: { $c: "a" },
+      other,
+    });
+    expect(input.availableOperations[1].parameters).toEqual({ $c: "b" });
+    expect(input.sharedReadme).toContain("commandSchema.$defs");
+    expect(JSON.stringify(recipientSchema)).not.toContain("$c");
+    expect(
+      JSON.parse(
+        resolve(
+          JSON.stringify({
+            decision: {
+              choice: "tell",
+              args: { text: "届けます", other: null },
+            },
+          }),
+        ),
+      ),
+    ).toEqual({ operation: "tell", args: { to, text: "届けます" } });
+  });
+
+  test("選択肢の略記は必須項目・上限・説明・補助の消費時点を区別する", () => {
+    const item = {
+      type: "object",
+      properties: {
+        id: { type: "string", format: "uuid" },
+        when: { type: "string", enum: ["used", "success"] },
+        text: { type: "string", minLength: 1 },
+        count: { type: "integer", maximum: 3 },
+      },
+      required: ["id", "when"],
+      additionalProperties: false,
+      description: "text",
+    };
+    const input = { commandSchema: item, workSchema: item, history: item };
+    const raw = JSON.stringify(input);
+    const {
+      message: { content },
+    } = prepareNpcTurn({ role: "user", content: raw, [stablePrefix]: 0 });
+    expect(content.length).toBeLessThan(raw.length);
+    const { commandSchema, workSchema, history, schemaReadme } =
+      JSON.parse(content);
+    expect(schemaReadme).toContain("必須");
+    expect(history).toEqual(item);
+    expect(workSchema).toEqual(commandSchema);
+    expect(commandSchema).toEqual({
+      $object: {
+        id: "UUID",
+        when: item.properties.when,
+        "text?": "text",
+        "count?": item.properties.count,
+      },
+      description: "text",
+    });
+  });
+
   test("メモを前に移しても本文・出典・履歴の順序と返答の参照を保つ", () => {
     const first = "00000000-0000-4000-8000-000000000001";
     const second = "00000000-0000-4000-8000-000000000002";

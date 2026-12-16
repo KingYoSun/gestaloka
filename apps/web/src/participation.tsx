@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { JoinWorld } from "@gestaloka/contracts";
+import { trackChoice } from "./analytics.js";
 import { $api, pendingKey } from "./api.js";
 import { usePending } from "./forms.js";
 import { Notice, Problem } from "./presentation.js";
@@ -458,6 +459,20 @@ export function Participation({ id }: { id: string }) {
               : "現在、新しい参加は受け付けていません。参加済みの人物は引き続き開けます。"}
         </Notice>
       )}
+      {world.data?.waitlist &&
+        !world.data.canJoin &&
+        world.data.joinBlock !== "PLAYER_LIMIT_REACHED" &&
+        players.data?.items.length === 0 && (
+          <p>
+            <a
+              className="text-link"
+              href={`/auth/waitlist?world=${id}`}
+              onClick={() => trackChoice("waitlist_click")}
+            >
+              招待待ちの案内を見る
+            </a>
+          </p>
+        )}
       {join.error && <Problem error={join.error} />}
       {resume.error && <Problem error={resume.error} />}
       {presets.error && <Problem error={presets.error} />}

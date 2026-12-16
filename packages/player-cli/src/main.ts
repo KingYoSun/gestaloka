@@ -27,6 +27,7 @@ import {
   PlayerIconInput,
   WorldPlayerPage,
   PlayerReportInput,
+  PlayerReportStatus,
   PlayerNotices,
   FriendCommand,
   AppointmentCommand,
@@ -78,6 +79,13 @@ const SceneMembers = z.array(
 type Profile = z.infer<typeof Profile>;
 const parse = () =>
   parseArgs({
+    args: process.argv
+      .slice(2)
+      .map((arg, i, args) =>
+        arg === "--template" && (!args[i + 1] || args[i + 1]!.startsWith("--"))
+          ? "--template=list"
+          : arg,
+      ),
     allowPositionals: true,
     options: playerOptions,
   });
@@ -113,6 +121,15 @@ function ownerConsent(profile: Profile) {
 }
 const statusScope = ({ server, worldId, deviceId }: Profile) =>
   JSON.stringify([new URL(server).origin, worldId, deviceId]);
+async function lawPage(profile: Profile, filter: Record<string, string>) {
+  const query = new URLSearchParams({ laws: "1", ...filter });
+  const result = PlayerReportStatus.parse(
+    await http(profile, `/api/worlds/${profile.worldId}/reports?${query}`),
+  );
+  if (!result.laws) throw new Error("この接続先では法則を照会できません");
+  references!.rememberLaws(statusScope(profile), result.laws.items);
+  return result;
+}
 const statusCursor = z
   .string()
   .regex(/^\d{1,19}$/)
@@ -206,7 +223,7 @@ const deviceStatus = async (profile: Profile, welcome = false) =>
       welcome ? "/api/player-device?welcome=1" : "/api/player-device",
     ),
   );
-async function searchOwner(profile: Profile) {
+async function playerActor(profile: Profile, operation: string) {
   const device = await deviceStatus(profile);
   if (
     device.state !== "ready" ||
@@ -214,9 +231,11 @@ async function searchOwner(profile: Profile) {
     device.id !== profile.deviceId ||
     device.worldId !== profile.worldId
   )
-    throw new Error("検索の担当人物を確認できません");
-  return JSON.stringify([statusScope(profile), device.actorId]);
+    throw new Error(`${operation}の担当人物を確認できません`);
+  return device.actorId;
 }
+const searchOwner = async (profile: Profile) =>
+  JSON.stringify([statusScope(profile), await playerActor(profile, "検索")]);
 async function status(
   profile: Profile,
   after?: string,
@@ -631,6 +650,261 @@ async function submit(
     await save(profilePath, { ...profile, lastRequestId: id });
   return send(profile, saved);
 }
+function idAndText(entry: string) {
+  const [id, ...words] = entry.split("=");
+  return { id: id!, text: words.length ? words.join("=") : undefined };
+}
+function aidOptions() {
+  const aids = (["used", "success"] as const).flatMap((when) =>
+    (values[`aid-${when}`] ?? []).map((entry) => ({
+      ...idAndText(entry),
+      when,
+    })),
+  );
+  return aids.length ? aids : undefined;
+}
+function explorationProposal() {
+  const { route, description, exit, series, link, "part-of": partOf } = values;
+  if (
+    [route, description, exit, series, partOf, link].every(
+      (v) => v === undefined,
+    )
+  )
+    return;
+  return {
+    route,
+    description,
+    exit,
+    series,
+    partOf,
+    links: link?.map((entry) => {
+      const { id, text } = idAndText(entry);
+      return { targetId: references!.expand(id), text };
+    }),
+  };
+}
+async function playTemplate(template: string) {
+  const {
+    material,
+    text,
+    label,
+    skill,
+    basis,
+    leaves,
+    fumble,
+    minutes,
+    release,
+    when,
+    "when-condition": condition,
+    stages,
+  } = values;
+  if (
+    (when || condition) &&
+    (stages || !["state", "learn"].includes(template) || !when || !condition)
+  )
+    throw new Error(
+      "--when と --when-condition は state または learn に一緒に指定してください。--stages とは併用できません",
+    );
+  if (stages && !["state", "learn", "craft"].includes(template))
+    throw new Error("--stages は state、learn、craft のいずれかで使えます");
+  const reservation = stages
+    ? { growth: true, stages: JSON.parse(await readFile(stages, "utf8")) }
+    : condition
+      ? { when, whenCondition: JSON.parse(condition) }
+      : {};
+  const amount = (v?: string) => (v === undefined ? undefined : Number(v));
+  const carrySlots = amount(values["carry-slots"]);
+  if (template === "attach") {
+    if (!values.id) throw new Error("身に付ける品の --id を指定してください");
+    return () => ({
+      command: "apply",
+      dependencies: [],
+      action: { type: "attach", itemId: values.id, carrySlots },
+    });
+  }
+  const {
+    buff,
+    turns,
+    "use-leaves": useLeaves,
+    "no-effect": noEffect,
+  } = values;
+  if (!!buff !== !!turns)
+    throw new Error("--buff と --turns は一緒に指定してください");
+  if (noEffect && (buff || values.restore || useLeaves))
+    throw new Error("--no-effect は効果や残品の指定と併用できません");
+  const restore = Object.fromEntries(
+    (values.restore ?? []).map((entry) => {
+      const { id, text } = idAndText(entry);
+      return [id, Number(text)];
+    }),
+  );
+  const use =
+    noEffect || values.restore || buff || useLeaves
+      ? {
+          satisfies: Object.keys(restore),
+          restore: values.restore && restore,
+          buff: buff ? { text: buff, turns: amount(turns) } : undefined,
+          leaves: useLeaves,
+        }
+      : undefined;
+  const count = amount(values.count);
+  if (template === "consume") {
+    if (!values.id || !text)
+      throw new Error("消費には --id と --text が必要です");
+    if (leaves)
+      throw new Error("消費後の残品は --use-leaves に指定してください");
+    return () => ({
+      command: "apply",
+      dependencies: [],
+      action: {
+        type: "direct",
+        text,
+        operations: [
+          {
+            type: "consume",
+            id: values.id,
+            count,
+            onSelf: values["on-self"],
+            use,
+          },
+        ],
+      },
+    });
+  }
+  if (["state", "treat", "replace", "end", "oppose"].includes(template)) {
+    const { description, performed, target, restrict } = values;
+    const endStateIds = values["state-id"];
+    if (!text) throw new Error("--text に今回の行為を書いてください");
+    if (template === "oppose" && !target)
+      throw new Error("対抗する相手を --target で指定してください");
+    if ((template === "end" || template === "replace") && !endStateIds?.length)
+      throw new Error("--state-id に終える状態の関係IDを指定してください");
+    if (
+      template !== "end" &&
+      !description &&
+      !(template === "treat" && performed)
+    )
+      throw new Error(
+        "--description に残る状態を指定してください。手当てだけなら --performed に実際の行為を書いてください",
+      );
+    return (actor: string) => {
+      const targetId = target ?? actor;
+      const state = {
+        text: description,
+        minutes: amount(minutes) ?? null,
+        release,
+        commandRestrictions: restrict,
+      };
+      const effects =
+        template === "state" &&
+        !performed &&
+        !release &&
+        !restrict &&
+        !endStateIds &&
+        !minutes
+          ? undefined
+          : [{ targetId, states: description ? [state] : [], endStateIds }];
+      return {
+        command: "apply",
+        dependencies: [],
+        action:
+          template === "end"
+            ? { type: "state", operation: "end", targetId, text, endStateIds }
+            : {
+                type: template === "oppose" ? "oppose" : "state",
+                targetId,
+                text,
+                description: description ?? performed,
+                performed,
+                effects,
+                ...reservation,
+                ...(template === "oppose"
+                  ? { failed: values.failed, anonymous: values.anonymous }
+                  : { minutes: amount(minutes) }),
+              },
+      };
+    };
+  }
+  const learn = template === "learn",
+    increase = template === "increase-count",
+    craft = ["craft", "craft-leaves", "craft-fumble"].includes(template);
+  if (!craft && !learn && !increase)
+    throw new Error("gestaloka play --template で申請の種類を確認してください");
+  if (values.purpose === "source" && leaves)
+    throw new Error("生産元の品は消費しません。--leaves は外してください");
+  if (values.summons && (use || carrySlots !== undefined))
+    throw new Error("召喚石には使用効果や携行枠を指定できません");
+  if (learn && (!text || !skill || !basis))
+    throw new Error("習得には --text、--skill、--basis を指定してください");
+  if (!learn && (skill || values["consume-skill"]))
+    throw new Error("--skill と --consume-skill は learn で指定してください");
+  if (increase && (!values.id || !values.count || !text))
+    throw new Error("個数の増加には --id、--count、--text を指定してください");
+  if (craft && ((!material && !stages) || !text || !label || !basis))
+    throw new Error(
+      "製作には --text、--label、--basis と、材料の --material または段取りの --stages を指定してください",
+    );
+  if (template === "craft-leaves" && !leaves)
+    throw new Error("--leaves に加工後に残る品の名前を指定してください");
+  if (!material && (values["material-count"] || leaves))
+    throw new Error("材料の数や残る品を指定するときは --material が必要です");
+  if (template === "craft" && leaves !== undefined)
+    throw new Error(
+      "--leaves は craft-leaves か craft-fumble で指定してください",
+    );
+  if (
+    (craft && (template === "craft-fumble") !== !!fumble) ||
+    (!fumble && (minutes !== undefined || release !== undefined))
+  )
+    throw new Error(
+      "状態は --fumble に指定してください。製作では craft-fumble を使います",
+    );
+  const plan = {
+    text,
+    method: values.method,
+    aids: aidOptions(),
+    materials: material
+      ? [
+          {
+            id: material,
+            count: amount(values["material-count"]),
+            purpose: values.purpose,
+            leaves: values.purpose === "source" ? undefined : (leaves ?? null),
+          },
+        ]
+      : undefined,
+    fumble: fumble
+      ? { text: fumble, minutes: amount(minutes), release }
+      : undefined,
+  };
+  return (actor: string) => {
+    const operation = learn
+      ? {
+          type: "learn",
+          person: actor,
+          text: skill,
+          basis,
+          consumeSkillIds: values["consume-skill"],
+        }
+      : {
+          type: "create",
+          holder: actor,
+          label,
+          basis,
+          count,
+          use,
+          carrySlots,
+          summons: values.summons,
+        };
+    return {
+      command: "apply",
+      dependencies: [],
+      action: increase
+        ? { type: "increase-count", itemId: values.id, count, ...plan }
+        : { type: "generate", plans: [{ ...plan, operation }], ...reservation },
+    };
+  };
+}
 async function run() {
   const parsed = parse();
   values = parsed.values;
@@ -646,6 +920,36 @@ async function run() {
     return { help: playerHelp(positionals[1]) };
   }
   if (values.help) return { help: playerHelp(command) };
+  if (
+    values["law-id"] !== undefined &&
+    !["play", "observe", "explore"].includes(command)
+  )
+    throw new Error("--law-id は play、observe、explore で指定してください");
+  if (
+    values["npc-items"] &&
+    (command !== "say" ||
+      values["npc-items"].length > (values.npc?.length ?? 0))
+  )
+    throw new Error("--npc-items は say の --npc ごとに1つ指定できます");
+  if (
+    values.template !== undefined &&
+    (command !== "play" || values.file !== undefined)
+  )
+    throw new Error(
+      "申請テンプレートは play で --file を付けずに使ってください",
+    );
+  if (values.template === "list") return { help: playerHelp("play") };
+  if (
+    !values.template &&
+    (values.when || values["when-condition"] || values.stages)
+  )
+    throw new Error(
+      "--when・--when-condition・--stages は play --template で指定してください",
+    );
+  const template =
+    values.template !== undefined
+      ? await playTemplate(values.template)
+      : undefined;
   if (values.profile && values.instance)
     throw new Error("--instanceと--profileはどちらか一方を指定してください");
   const instance =
@@ -727,6 +1031,7 @@ async function run() {
     "offer",
     "payment",
     "table-version",
+    "law-id",
     "request",
     "source",
     "before",
@@ -1116,13 +1421,33 @@ async function run() {
   }
   if (command === "report") {
     const path = `/api/worlds/${profile.worldId}/reports`;
-    if (values.text === undefined)
+    if (values.laws) {
+      if (values.text !== undefined || values.law !== undefined)
+        throw new Error(
+          "公開中の法則を読むときは --text と --law を外してください",
+        );
+      return {
+        state: "report",
+        ...(await lawPage(
+          profile,
+          values.before ? { before: z.uuid().parse(values.before) } : {},
+        )),
+      };
+    }
+    if (values.text === undefined && values.law === undefined)
       return { state: "report", ...(await http(profile, path)) };
     const id = randomUUID();
     return submit(
       profile,
       path,
-      PlayerReportInput.parse({ requestId: id, text: values.text }),
+      PlayerReportInput.parse({
+        requestId: id,
+        text: values.text,
+        law:
+          values.law === undefined
+            ? undefined
+            : references.convert(JSON.parse(values.law), true),
+      }),
       true,
       id,
     );
@@ -1361,14 +1686,24 @@ async function run() {
     throw new Error(playerHelp(command));
   const fileInput =
     command === "play"
-      ? z
-          .record(z.string(), z.unknown())
-          .parse(
-            references.convert(
-              JSON.parse(await readFile(z.string().parse(values.file), "utf8")),
-              true,
-            ),
-          )
+      ? z.record(z.string(), z.unknown()).parse(
+          references.convert(
+            template
+              ? // 見積もりでは本人を照会せず、型検査にだけ仮のIDを使う。
+                template(
+                  values.quote ||
+                    ["increase-count", "consume", "attach"].includes(
+                      values.template!,
+                    )
+                    ? id
+                    : await playerActor(profile, "申請"),
+                )
+              : JSON.parse(
+                  await readFile(z.string().parse(values.file), "utf8"),
+                ),
+            true,
+          ),
+        )
       : undefined;
   if (fileInput?.command === "apply") {
     const action = WorldApplication.parse(fileInput.action);
@@ -1383,6 +1718,7 @@ async function run() {
         expectedSp: applicationSp(action),
         ...(action.type === "state" && stateDuration(action)),
       };
+    if (template) fileInput.expectedSp = applicationSp(action);
     if (fileInput.dependencyRequestId !== undefined) {
       const source = z.uuid().parse(fileInput.dependencyRequestId);
       if (
@@ -1405,15 +1741,44 @@ async function run() {
       delete fileInput.dependencyRequestId;
     }
   }
+  if (fileInput?.lawRevision !== undefined)
+    throw new Error(
+      "改訂の確認はCLIが行います。申請には lawId だけを指定してください",
+    );
+  if (
+    values["law-id"] &&
+    fileInput?.lawId !== undefined &&
+    values["law-id"] !== fileInput.lawId
+  )
+    throw new Error("申請ファイルの lawId と --law-id が一致しません");
+  const lawId = z
+    .uuid()
+    .optional()
+    .parse(values["law-id"] ?? fileInput?.lawId);
+  let selectedLaw: { lawId: string; lawRevision: string } | undefined;
+  if (lawId) {
+    // 一度見た内容の改訂はサーバーに知らせる。自動で最新版に読み替えて送らない。
+    const lawRevision =
+      references.lawRevision(statusScope(profile), lawId) ??
+      (await lawPage(profile, { lawId })).laws?.items[0]?.revision;
+    if (!lawRevision)
+      throw new Error(
+        "その法則は公開されていません。report --laws で確認してください",
+      );
+    selectedLaw = { lawId, lawRevision };
+  }
+  const aids = command === "observe" ? aidOptions() : undefined;
   const input =
     command === "play"
       ? {
           ...fileInput,
+          ...selectedLaw,
           requestId: id,
         }
       : {
           requestId: id,
           command: grouped ? `${command}-${action}` : command,
+          ...selectedLaw,
           ...(command === "team" && action === "join"
             ? { teamId: values.team }
             : {}),
@@ -1475,19 +1840,38 @@ async function run() {
               }
             : {}),
           ...(command === "observe"
-            ? { observerId: values.observer, dependencies: [] }
+            ? {
+                observerId: values.observer,
+                finding: values.finding,
+                contents: values.contents,
+                aids: aids && references.convert(aids, true),
+                dependencies: [],
+              }
             : {}),
           ...(command === "say"
             ? {
                 instantNpcs: values.npc?.map((name, i) => {
                   const description = values["npc-profile"]?.[i];
+                  const items = values["npc-items"]?.[i];
+                  if (items !== undefined) {
+                    if (!description)
+                      throw new Error(
+                        "--npc-items には --npc-profile で人物像も指定してください",
+                      );
+                    return { name, description, items: JSON.parse(items) };
+                  }
                   return description ? { name, description } : name;
                 }),
                 ...(values.nonverbal ? { mode: "nonverbal" } : {}),
               }
             : {}),
           ...(command === "draw-configure"
-            ? { description: values.description }
+            ? {
+                description: values.description,
+                candidates: values.file
+                  ? JSON.parse(await readFile(values.file, "utf8"))
+                  : undefined,
+              }
             : {}),
           ...(command === "base-configure"
             ? {
@@ -1536,6 +1920,7 @@ async function run() {
             ? {
                 label: values.label,
                 fromId: values.from,
+                geography: explorationProposal(),
                 ...(values.to ? { toId: values.to } : {}),
                 dependencies: [],
               }
@@ -1545,6 +1930,9 @@ async function run() {
                 sourceRequestId: values.source,
                 npcIndex: Number(values.index),
                 description: values.text,
+                ...(values.file && {
+                  profile: JSON.parse(await readFile(values.file, "utf8")),
+                }),
               }
             : {}),
           ...(command === "receive"

@@ -5,6 +5,7 @@ import type {
   AppointmentCommand,
   BelongingOp,
   PlayerReportInput,
+  PromotionProposal,
 } from "@gestaloka/contracts";
 import { AccessError } from "../http/access.js";
 import type { WorldConstruction } from "./construction.js";
@@ -44,7 +45,8 @@ const appointmentView = ({ id, at, ...row }: AppointmentRow) => ({
 export type PromotionProfile = {
   description: string;
   memory: string;
-  items: { label: string; basis: string }[];
+  // 旧版で承認済み、まだ確定していない計画だけが持つ。
+  items?: { label: string; basis: string }[];
   skills: { text: string; basis: string }[];
   through: string;
 };
@@ -79,6 +81,7 @@ export class PlayerTools {
         question text NOT NULL, answer text, decided_by uuid, decided_at timestamptz,
         CHECK ((answer IS NULL) = (decided_by IS NULL) AND (answer IS NULL) = (decided_at IS NULL)));
       ALTER TABLE player_report
+        ADD COLUMN IF NOT EXISTS law jsonb,
         ADD COLUMN IF NOT EXISTS decision_id uuid REFERENCES operator_decision(id),
         ADD COLUMN IF NOT EXISTS issue_number integer CHECK(issue_number > 0);
       CREATE INDEX IF NOT EXISTS player_report_world_time ON player_report(world_id,created_at,id);
@@ -88,11 +91,16 @@ export class PlayerTools {
       id uuid PRIMARY KEY,world_id uuid NOT NULL,user_id uuid NOT NULL,actor_id uuid NOT NULL,
       source_request_id uuid NOT NULL,npc_index integer NOT NULL,label text NOT NULL,description text NOT NULL,source_text text NOT NULL,
       state text NOT NULL DEFAULT 'pending',npc_id uuid,created_at timestamptz NOT NULL,decided_by uuid);
-      ALTER TABLE npc_promotion ADD COLUMN IF NOT EXISTS auto_review jsonb, ADD COLUMN IF NOT EXISTS profile_chat_id bigint;
+      ALTER TABLE npc_promotion ADD COLUMN IF NOT EXISTS auto_review jsonb, ADD COLUMN IF NOT EXISTS profile_chat_id bigint, ADD COLUMN IF NOT EXISTS profile_proposal jsonb;
       -- 管理者が作った申請には申請者の人物がいない（#1105）。
       ALTER TABLE npc_promotion ALTER COLUMN actor_id DROP NOT NULL;
       CREATE TABLE IF NOT EXISTS npc_promotion_policy(world_id uuid PRIMARY KEY,condition text NOT NULL,version uuid NOT NULL,admin uuid NOT NULL);
       CREATE TABLE IF NOT EXISTS creation_policy(world_id uuid PRIMARY KEY,criteria text NOT NULL,version uuid NOT NULL,admin uuid NOT NULL);
+      ALTER TABLE creation_policy ADD COLUMN IF NOT EXISTS laws jsonb;
+      CREATE TABLE IF NOT EXISTS world_extension_law(
+        world_id uuid NOT NULL, law_id uuid NOT NULL, revision uuid NOT NULL, law jsonb NOT NULL,
+        report_id uuid, PRIMARY KEY(world_id,law_id));
+      CREATE UNIQUE INDEX IF NOT EXISTS world_extension_law_name ON world_extension_law(world_id,(law->>'name'));
       ALTER TABLE creation_policy ADD COLUMN IF NOT EXISTS shown boolean NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS fumble_criteria text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS skill_criteria text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS explore_criteria text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS dice jsonb;
       CREATE UNIQUE INDEX IF NOT EXISTS npc_promotion_active ON npc_promotion(world_id,source_request_id,npc_index) WHERE state<>'rejected';
       CREATE INDEX IF NOT EXISTS npc_promotion_world_time ON npc_promotion(world_id,created_at,id);
@@ -371,8 +379,8 @@ export class PlayerTools {
       );
     const at = now.toISOString();
     await db.query(
-      "INSERT INTO player_report(id,world_id,user_id,actor_id,text,created_at) VALUES($1,$2,$3,$4,$5,$6)",
-      [input.requestId, world, user, actor, input.text, at],
+      "INSERT INTO player_report(id,world_id,user_id,actor_id,text,created_at,law) VALUES($1,$2,$3,$4,$5,$6,$7)",
+      [input.requestId, world, user, actor, input.text, at, input.law],
     );
     await db.query(
       "UPDATE player_report_usage SET sent=sent+1 WHERE user_id=$1 AND world_id=$2 AND day=$3",
@@ -387,7 +395,7 @@ export class PlayerTools {
   async reports(db: Db, world: string, before?: string, handled?: boolean) {
     const rows = (
       await db.query(
-        `SELECT id,world_id AS "worldId",user_id AS "userId",actor_id AS "actorId",text,created_at AS "createdAt",
+        `SELECT id,world_id AS "worldId",user_id AS "userId",actor_id AS "actorId",text,law,created_at AS "createdAt",
         issue_number AS "issueNumber",${operatorDecision} AS decision,(issue_number IS NOT NULL OR decision_id IS NOT NULL) AS handled
       FROM player_report t WHERE world_id=$1 AND ($2::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM player_report WHERE world_id=$1 AND id=$2))
         AND ($3::boolean IS NULL OR (issue_number IS NOT NULL OR decision_id IS NOT NULL)=$3)
@@ -478,13 +486,14 @@ export class PlayerTools {
       sourceRequestId: string;
       npcIndex: number;
       description: string;
+      profile?: PromotionProposal | undefined;
     },
     source: Awaited<ReturnType<PlayerTools["promotionSource"]>>,
   ) {
     const { label, eventText } = source;
     const inserted = await db.query(
-      `INSERT INTO npc_promotion(id,world_id,user_id,actor_id,source_request_id,npc_index,label,description,source_text,created_at)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`,
+      `INSERT INTO npc_promotion(id,world_id,user_id,actor_id,source_request_id,npc_index,label,description,source_text,created_at,profile_proposal)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING`,
       [
         input.requestId,
         world,
@@ -496,6 +505,7 @@ export class PlayerTools {
         input.description,
         eventText,
         this.now().toISOString(),
+        input.profile,
       ],
     );
     if (!inserted.rowCount) {
@@ -690,6 +700,7 @@ export class PlayerTools {
             id: memory,
             kind: "script",
             text: profile.memory,
+            viewers: [npc],
           });
           changes.edges.push(
             {
@@ -729,12 +740,16 @@ export class PlayerTools {
             aboutIds: [place],
           },
         ];
-        if (profile.items.length && !(await instantProfile(context, npc))) {
-          for (const { label, basis } of profile.items)
+        const initial = await instantProfile(context, npc);
+        if (!initial)
+          for (const { label, basis } of profile.items ?? [])
             operations.push({ type: "create", holder: npc, label, basis });
-        }
-        for (const { text, basis } of profile.skills)
+        const learned = new Set(initial?.skills.map((skill) => skill.text));
+        for (const { text, basis } of profile.skills) {
+          if (learned.has(text)) continue;
+          learned.add(text);
           operations.push({ type: "learn", person: npc, text, basis });
+        }
         const belongings = await planBelongings(
           context,
           commitId,

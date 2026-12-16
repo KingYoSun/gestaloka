@@ -7,6 +7,8 @@ import {
 } from "@modelcontextprotocol/client";
 import type { z } from "zod";
 import { Operation } from "@gestaloka/contracts";
+import { decisionSettings } from "../../packages/server/src/llm/config.js";
+import * as diceRuntime from "../../packages/server/dist/runtime/dice.js";
 import { RuntimeControl } from "@gestaloka/server";
 import { WorldAccess } from "@gestaloka/server/access";
 import type { McpPrincipal } from "@gestaloka/server/mcp";
@@ -351,6 +353,13 @@ test("世界を限定したMCPでNPC昇格を許可し、報告を読み、対�
     actor,
   );
   const source = randomUUID();
+  vi.spyOn(runtime.agent.model, "decision", "get").mockReturnValue(
+    decisionSettings({ LLM_DECISION_MODEL: "fixture/decision" }),
+  );
+  const decide = vi
+    .spyOn(runtime.agent.model, "decide")
+    .mockResolvedValue({ appearanceConflict: 0 });
+  vi.spyOn(diceRuntime, "rollDice").mockReturnValue(9);
   await access.botCommand(
     admin,
     world,
@@ -362,6 +371,7 @@ test("世界を限定したMCPでNPC昇格を許可し、報告を読み、対�
     },
     actor,
   );
+  expect(decide.mock.calls.at(-1)?.[3]).toHaveProperty("appearanceConflict");
   const promotion = await access.botCommand(
     admin,
     world,

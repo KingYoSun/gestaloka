@@ -1,4 +1,5 @@
 import type { FastifyReply } from "fastify";
+import type { Operations } from "@gestaloka/server/operations";
 
 export const escapeHtml = (text: unknown) =>
   String(text).replace(
@@ -14,9 +15,29 @@ export function supportUrl() {
   return url && /^https?:\/\//i.test(url) ? url : undefined;
 }
 
+/** GA4の測定ID。未設定や形式の違う値では、解析を使わない。 */
+export function analyticsId() {
+  const id = process.env.GA_MEASUREMENT_ID?.trim();
+  return id && /^G-[A-Z0-9]+$/.test(id) ? id : undefined;
+}
+
 export function supportLink() {
   const url = supportUrl();
   return url ? `<p><a href="${escapeHtml(url)}">お問い合わせ</a></p>` : "";
+}
+
+/** 招待待ちを受け付けている世界があるときだけ、案内へのリンクを返す。 */
+export async function waitlistLink(operations?: Operations, worldId?: string) {
+  return (await operations?.waitlists(worldId))?.length
+    ? `<p><a href="/auth/waitlist${worldId ? `?world=${worldId}` : ""}">招待待ちの案内を見る</a></p>`
+    : "";
+}
+
+export async function invitationProblemBody(
+  operations: Operations,
+  { text, worldId }: { text: string; worldId?: string | null | undefined },
+) {
+  return `<p role="alert">${escapeHtml(text)}</p>${worldId ? await waitlistLink(operations, worldId) : ""}`;
 }
 
 export function authPage(

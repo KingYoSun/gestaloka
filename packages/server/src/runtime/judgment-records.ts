@@ -1,4 +1,23 @@
-import { WorldConflict, type WorldContext } from "../world/store.js";
+import type pg from "pg";
+import { semanticConfig } from "../world/judgment-semantic.js";
+import {
+  WorldConflict,
+  type WorldContext,
+  type WorldStore,
+} from "../world/store.js";
+import { RuntimeControl, RuntimeStopped } from "./control.js";
+
+export async function indexJudgmentMaterials(store: WorldStore, db: pg.Pool) {
+  if (!semanticConfig()) return;
+  try {
+    await RuntimeControl.check(db);
+  } catch (error) {
+    if (error instanceof RuntimeStopped && error.code === "MAINTENANCE") return;
+    throw error;
+  }
+  await store.indexJudgmentExperience().catch(console.error);
+  await store.indexScopedJudgmentEdges().catch(console.error);
+}
 
 type RecordValue = Record<string, unknown>;
 
@@ -45,11 +64,6 @@ function restore(
     return value.map((child) => restore(child, nodes, edges));
   const { judgmentNodeId, judgmentEdgeId, ...record } = value as RecordValue;
   delete record.judgmentTruncated;
-  delete record.judgmentTextLength;
-  delete record.judgmentBasisLength;
-  delete record.judgmentExcerptPending;
-  delete record.judgmentTextPending;
-  delete record.judgmentBasisPending;
   delete record.judgmentLocation;
   const node =
     typeof judgmentNodeId === "string" ? nodes.get(judgmentNodeId) : undefined;

@@ -150,6 +150,7 @@ test("ログインなしで公開中のCLIと一致する最新版情報・配�
     const linked = await app.inject("/api/player-cli/setup.md");
     expect(linked.body).toBe(setup.body);
     for (const [file, heading] of [
+      ["from-v8.md", "v8からの移行"],
       ["draw.md", "銅貨を受け取る福引を作る"],
       ["blueprints.md", "テンプレート・設計図・クエスト"],
       ["inventory.md", "持ち物・保管・取引"],

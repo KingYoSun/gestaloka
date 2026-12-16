@@ -154,7 +154,7 @@ test("別々の予算から同じプロバイダーの月次枠を並行予約�
   ]);
 });
 
-test.each(["world-server-npc", "world-explore-dice"])(
+test.each(["world-server-npc", "world-creation-dice"])(
   "%sの候補は接続失敗と月次枠で順に切り替わり、再送で同じ経路を使う",
   async (role) => {
     const pool = isolated.databases.postgres;

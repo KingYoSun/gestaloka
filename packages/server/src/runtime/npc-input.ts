@@ -66,6 +66,124 @@ export function npcMemosFirst(content: string) {
   return encode(Object.fromEntries(keys.map((k) => [k, order(fields[k]!)])));
 }
 
+// compactCommandSchema が付けた36進数の参照だけを展開し、名前付きの再帰条件は残す。
+function sharedArguments(defs: Fields, operations: Fields[]) {
+  const expand = (value: Value, path: string[]): Value =>
+    JSON.parse(encode(value), (_, child) => {
+      const key = /^#\/\$defs\/([0-9a-z]+)$/.exec(child?.$ref)?.[1];
+      return key &&
+        Object.keys(child).length === 1 &&
+        defs[key] &&
+        !path.includes(key)
+        ? expand(defs[key]!, [...path, key])
+        : child;
+    });
+  const names = new Map(
+    Object.entries(defs).map(([name, schema]) => [
+      encode(expand(schema, [name])),
+      name,
+    ]),
+  );
+  const availableOperations = operations.map((op) => ({
+    ...op,
+    parameters: JSON.parse(
+      encode(op.parameters, (_, value) => {
+        const name =
+          value && typeof value === "object" && names.get(encode(value));
+        return name ? { $c: name } : value;
+      }),
+    ),
+  }));
+  return {
+    availableOperations,
+    sharedReadme:
+      '操作の引数にある {"$c":キー} は commandSchema.$defs の同じキーの定義を参照する。',
+  };
+}
+
+const schemaReadme =
+  '型の略記は文字列。"UUID"はUUID形式の文字列、"text"は長さ1以上の文字列。"$object"の値は追加項目不可のオブジェクトの各項目で、末尾に ? があれば任意、それ以外は必須。"$ref"は同じスキーマの定義を指す。';
+const scalar = new Map(
+  ["number", "string", "boolean", "null", "integer"].map((type) => [
+    encode({ type }),
+    type,
+  ]),
+);
+scalar.set(encode({ type: "string", format: "uuid" }), "UUID");
+scalar.set(encode({ type: "string", minLength: 1 }), "text");
+
+// 値や説明文はたどらず、スキーマの位置だけを略記する。
+function shortSchema(schema: Value): Value {
+  if (!schema || typeof schema !== "object" || Array.isArray(schema))
+    return schema;
+  const name = scalar.get(encode(schema));
+  if (name) return name;
+  const result = { ...schema };
+  for (const key of ["properties", "$defs"]) {
+    const dict = schema[key];
+    if (dict && typeof dict === "object")
+      result[key] = Object.fromEntries(
+        Object.entries(dict).map(([k, v]) => [k, shortSchema(v)]),
+      );
+  }
+  for (const key of [
+    "items",
+    "anyOf",
+    "oneOf",
+    "allOf",
+    "prefixItems",
+    "additionalProperties",
+    "propertyNames",
+    "not",
+  ]) {
+    const part = schema[key];
+    if (part)
+      result[key] = Array.isArray(part)
+        ? part.map(shortSchema)
+        : shortSchema(part);
+  }
+  const { type, properties, required, additionalProperties, ...rest } = result;
+  if (
+    type !== "object" ||
+    additionalProperties !== false ||
+    !properties ||
+    typeof properties !== "object"
+  )
+    return result;
+  const keys = Object.keys(properties);
+  const must = Array.isArray(required) ? required : [];
+  if (
+    keys.some((key) => key.endsWith("?")) ||
+    (required && !must.length) ||
+    encode(keys.filter((key) => must.includes(key))) !== encode(must)
+  )
+    return result;
+  return {
+    $object: Object.fromEntries(
+      Object.entries(properties).map(([key, v]) => [
+        must.includes(key) ? key : key + "?",
+        v,
+      ]),
+    ),
+    ...rest,
+  };
+}
+
+function shortTurn(input: object) {
+  const fields = { ...input } as Fields;
+  for (const key of ["commandSchema", "workSchema"])
+    if (fields[key]) fields[key] = shortSchema(fields[key]);
+  if (Array.isArray(fields.availableOperations))
+    fields.availableOperations = (fields.availableOperations as Fields[]).map(
+      (op) => ({
+        ...op,
+        parameters: shortSchema(op.parameters!),
+      }),
+    );
+  fields.schemaReadme = schemaReadme;
+  return encode(fields).length < encode(input).length ? fields : input;
+}
+
 export function prepareNpcTurn(
   message: ChatMessage,
   constrainRecipients = false,
@@ -83,11 +201,19 @@ export function prepareNpcTurn(
     input as Fields;
   const common = { premise, workRules, workSchema, commandSchema };
   const decisions = constrainRecipients ? recipientDecisions(input) : undefined;
-  const packed = npcTurnPrompt(
-    { ...common, ...turn, ...decisions?.input },
-    Object.keys(common),
-    firstContact,
-  );
+  const fields = { ...common, ...turn, ...decisions?.input };
+  const pack = (value: object) =>
+    npcTurnPrompt(shortTurn(value), Object.keys(common), firstContact);
+  let packed = pack(fields);
+  // 宛先と応答文法を決めてから、送信する引数だけを短くする。
+  const defs = input.commandSchema?.$defs;
+  const operations =
+    decisions?.input.availableOperations ?? input.availableOperations;
+  if (defs && operations?.length) {
+    const shared = pack({ ...fields, ...sharedArguments(defs, operations) });
+    if (shared.message.content.length < packed.message.content.length)
+      packed = shared;
+  }
   return {
     message: packed.message,
     recipientSchema: decisions?.schema,
