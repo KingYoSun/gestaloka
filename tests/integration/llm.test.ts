@@ -1487,8 +1487,31 @@ test.each([
       },
       workJson: null,
     };
+    const args = {
+      text: "布を広げて道をふさぐ",
+      description: "立ち止まる",
+      aids: [{ id: randomUUID(), when: "success" }],
+      fumble: { text: "足がもつれる", minutes: 1 },
+    };
+    const opposed = {
+      decision: { choice: "oppose_person", argsJson: JSON.stringify(args) },
+      workJson: null,
+    };
     const checkSchema = (schema: z.core.JSONSchema.JSONSchema) => {
+      // 選ばなかった操作の定義も送信時に検査される（#1487）。
+      const incomplete: unknown[] = [];
+      JSON.stringify(schema, (_, node) => {
+        if (
+          (node?.type === "object" &&
+            (!node.properties || node.additionalProperties !== false)) ||
+          (node?.type === "array" && !node.items)
+        )
+          incomplete.push(node);
+        return node;
+      });
+      expect(incomplete).toEqual([]);
       const grammar = z.fromJSONSchema(schema);
+      expect(grammar.safeParse(opposed).success).toBe(true);
       expect(grammar.safeParse(decision).success).toBe(true);
       expect(
         grammar.safeParse({
@@ -1536,7 +1559,7 @@ test.each([
               message: {
                 content:
                   role === "world-server-npc"
-                    ? JSON.stringify(decision)
+                    ? JSON.stringify(opposed)
                     : '{"ok":true}',
               },
             },
@@ -1620,7 +1643,13 @@ test.each([
         role === "world-server-npc" ? "default" : "resolution",
       );
     const firstId = randomUUID();
-    expect((await run(firstId)).model).toBe("muse-ember-1.1");
+    const first = await run(firstId);
+    expect(first.model).toBe("muse-ember-1.1");
+    if (role === "world-server-npc")
+      expect(JSON.parse(first.content)).toEqual({
+        operation: "oppose_person",
+        args: { ...args, targetId: peer },
+      });
     const { rows } = await databases.postgres.query(
       "SELECT request #>> '{request,prompt_cache_key}' AS key FROM llm_call WHERE id=$1",
       [firstId],
