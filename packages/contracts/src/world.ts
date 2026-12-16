@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DrawTable } from "./draw.js";
+import { DrawCandidates, DrawTable } from "./draw.js";
 
 const Time = z.number().int().nonnegative().safe();
 const Period = z
@@ -477,6 +477,7 @@ export const WorldNode = z.discriminatedUnion("kind", [
       ),
       instantProfile: InstantProfile.optional(),
       drawTable: DrawTable.optional(),
+      drawCandidates: DrawCandidates.optional(),
       spawn: SpawnRule.optional(),
       placeItemReferences: z
         .array(
@@ -491,8 +492,11 @@ export const WorldNode = z.discriminatedUnion("kind", [
     })
     .strict()
     .refine(
-      (node) => !node.drawTable || node.type === "draw-source",
-      "固定表は抽選器に指定してください",
+      (node) =>
+        !(node.drawTable || node.drawCandidates) ||
+        (node.type === "draw-source" &&
+          !(node.drawTable && node.drawCandidates)),
+      "抽選器に固定表か説明式の候補のどちらかを指定してください",
     )
     .refine(
       (node) => !node.basePolicy === (node.type !== "base-policy"),

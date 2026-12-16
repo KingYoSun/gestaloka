@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { int, type Driver, type ManagedTransaction } from "neo4j-driver";
 import { z } from "zod";
@@ -13,12 +13,16 @@ import {
   indexSemanticJudgmentEdge,
   judgmentEdgeFilter,
   judgmentOpenEnd,
+  judgmentKeyword,
   judgmentQueryVectors,
+  judgmentReferenceFields,
+  judgmentShortId,
   judgmentTailNames,
   namedIn,
   scopedSemanticConfig,
   semanticJudgmentEdgeScores,
   semanticExperiences,
+  setupJudgmentLookup,
   type StateExperienceHit,
   type JudgmentEdgeKind,
 } from "./judgment-semantic.js";
@@ -54,9 +58,12 @@ import {
   RelationKind,
   WorldEdge,
   WorldNode,
-  validateConnection,
+  checkGraph,
+  connectionError,
+  type CommitStock,
   bindingScripts,
-  validateBindings,
+  bindingPeriods,
+  bindingError,
   normalizeChange,
   requestedChange,
   derivedId,
@@ -197,72 +204,24 @@ const edgesById = `UNWIND $ids AS id CALL (id) { ${RelationKind.options
   )
   .join(" UNION ALL ")} } RETURN data`;
 const judgmentTextKey = '"text":"';
-const excerptKinds = ["node", "has"] as const;
-type ExcerptKind = (typeof excerptKinds)[number];
 const evidenceKinds = ["status", "has"] as const;
 type EvidenceCursor = `evidence-${JudgmentEdgeKind}`;
-export type JudgmentExcerptJob = {
-  kind: ExcerptKind;
-  worldId: string;
-  id: string;
-  text: string;
-  claim: string;
-  sourceHash: string;
-};
-const excerptPatterns = {
-  experience: { match: "()-[v:happen]->()", identity: "v:happen(worldId,id)" },
-  "state-experience": {
-    match: "()-[v:status]->()",
-    identity: "v:status(worldId,id)",
-  },
-  "evidence-status": {
-    match: "()-[v:status]->()",
-    identity: "v:status(worldId,id)",
-  },
-  "evidence-has": {
-    match: "()-[v:has]->()",
-    identity: "v:has(worldId,id)",
-  },
-  node: {
-    match: "(v:WorldNode)",
-    identity: "v:WorldNode(worldId,id)",
-    ready: "v:WorldNode(judgmentAvailableAt)",
-  },
-  has: {
-    match: "()-[v:has]->()",
-    identity: "v:has(worldId,id)",
-    ready: "v:has(judgmentAvailableAt)",
-  },
-} as const;
-const excerptHash = (text: string) =>
-  createHash("sha256").update(text).digest("hex");
-function excerptProperties(text: string | undefined) {
-  const characters = (text ?? "")[Symbol.iterator]();
-  for (let count = 0; count < 400; count++)
-    if (characters.next().done)
-      return { long: false, hash: null, available: null };
-  return { long: true, hash: excerptHash(text!), available: Date.now() };
-}
-// 正本のJSONから本文の外側を保ち、準備済みの抜粋か、保護扱いの短い候補を返す。
-const judgmentProjection = `WITH id,data,excerptLong,excerpt,split(data,$textKey) AS fields
-  WITH id,data,excerptLong,excerpt,head(fields) AS prefix,
+// 旧版が保存した抜粋の有無にかかわらず正本から先頭400文字を読む。JSONエスケープは1文字で最大6字。
+const judgmentProjection = `WITH id,data,split(data,$textKey) AS fields
+  WITH id,data,head(fields) AS prefix,
        CASE WHEN size(fields)>1 THEN substring(data,size(head(fields))+size($textKey)) ELSE '' END AS rest
-  WITH id,data,excerptLong,excerpt,prefix,rest,head(split(rest,'","')) AS first
-  WITH id,data,excerptLong,excerpt,prefix,rest,
+  WITH id,data,prefix,rest,head(split(rest,'","')) AS first
+  WITH id,data,prefix,rest,
        CASE WHEN first=rest THEN left(first,CASE WHEN size(first)>2 THEN size(first)-2 ELSE 0 END) ELSE first END AS text
-  WITH id,data,excerpt,prefix,rest,text,coalesce(excerptLong,size(text)>=400) AS long
+  WITH id,data,prefix,rest,text,size(text)>400 AS long
   RETURN id,
     CASE WHEN long THEN null ELSE data END AS data,
     CASE WHEN long THEN prefix END AS prefix,
-    CASE WHEN long AND excerpt IS NULL THEN left(text,400) END AS preview,
-    CASE WHEN long THEN excerpt END AS excerpt,
-    CASE WHEN long THEN substring(rest,size(text)) END AS suffix,
-    size(text) AS textLength`;
+    CASE WHEN long THEN left(text,CASE WHEN left(text,400) CONTAINS '\\\\' THEN 2400 ELSE 401 END) END AS preview,
+    CASE WHEN long THEN substring(rest,size(text)) END AS suffix`;
 
 export type JudgmentPreview<T> = T & {
   judgmentTruncated?: true;
-  judgmentTextLength?: number;
-  judgmentExcerptPending?: true;
 };
 function parseJudgmentRecord<T extends object>(
   row: { get(key: string): unknown },
@@ -270,24 +229,16 @@ function parseJudgmentRecord<T extends object>(
 ): JudgmentPreview<T> {
   const data = row.get("data");
   if (typeof data === "string") return schema.parse(JSON.parse(data));
-  const excerpt = row.get("excerpt");
-  const ready = typeof excerpt === "string";
-  // JSONのエスケープ文字列の途中で切れたときは、最後の完結した文字まで戻す。
-  const complete = ready
-    ? JSON.stringify(excerpt).slice(1, -1)
-    : /^(?:[^"\\]|\\(?:["\\/bfnrt]|u[\da-f]{4}))*/iu.exec(
-        row.get("preview") as string,
-      )![0];
-  return {
-    ...schema.parse(
-      JSON.parse(
-        `${row.get("prefix")}${judgmentTextKey}${complete}${row.get("suffix")}`,
-      ),
+  const preview = row.get("preview") as string;
+  const complete = /^(?:[^"\\]|\\(?:["\\/bfnrt]|u[\da-f]{4})){0,400}/iu.exec(
+    preview,
+  )![0];
+  const value = schema.parse(
+    JSON.parse(
+      `${row.get("prefix")}${judgmentTextKey}${complete}${row.get("suffix")}`,
     ),
-    judgmentTruncated: true,
-    judgmentTextLength: Number(row.get("textLength")),
-    ...(!ready ? { judgmentExcerptPending: true as const } : {}),
-  };
+  );
+  return complete === preview ? value : { ...value, judgmentTruncated: true };
 }
 const relationKey = (id: string, kind: RelationKind, direction: Direction) =>
   `relations:${id}:${kind}:${direction}`;
@@ -299,12 +250,13 @@ const placeNameKey = (name: string) => `place-name:${experienceToken(name)}`;
 const experienceTime = (at: number) => String(at).padStart(16, "0");
 const experienceWords = new Intl.Segmenter("ja", { granularity: "word" });
 // 分かち書きで複合語の区切りが揺れる場合にも、隣り合う漢字で照合する。
-function experienceTerms(text: string, singleKanji = false) {
+export function experienceTerms(text: string, singleKanji = false) {
   const normalized = text.normalize("NFKC").toLowerCase();
   const terms = Array.from(experienceWords.segment(normalized))
     .filter(
       ({ isWordLike, segment }) =>
         isWordLike &&
+        judgmentKeyword(segment) &&
         (segment.length > 1 ||
           (singleKanji && /^\p{Script=Han}$/u.test(segment))),
     )
@@ -315,6 +267,74 @@ function experienceTerms(text: string, singleKanji = false) {
       terms.push(letters[i - 1]! + letters[i]);
   }
   return Array.from(new Set(terms), experienceToken);
+}
+
+// 製作に使う所持関係は、埋め込みがなくても技能の見出し・取得経緯・現物を引けるようにする。
+const holdingOwner = (world: string, holder: string, skill: boolean) =>
+  experienceToken(`${world}:${holder}:${skill ? "skill" : "item"}`);
+
+async function indexHoldings(
+  tx: ManagedTransaction,
+  targets: { worldId: string; id: string; stateOnly?: boolean }[],
+  byEdge = false,
+) {
+  const { records } = await tx.run(
+    `UNWIND $targets AS v
+     ${byEdge ? "MATCH ()-[r:has {worldId:v.worldId,id:v.id}]->(n)" : "MATCH ()-[r:has]->(n:WorldNode {worldId:v.worldId,id:v.id})"}
+     WHERE r.validTo IS NULL AND ${judgmentEdgeFilter("has", "r")}
+       AND (r.role IS NULL OR NOT coalesce(v.stateOnly,false))
+     SET r.judgmentSemanticLock=true REMOVE r.judgmentSemanticLock
+     WITH r,n WHERE r.validTo IS NULL
+     CALL (n) {
+       OPTIONAL MATCH ()-[first:has]->(n) WHERE first.role IS NULL AND n.kind='existence'
+       RETURN first.data AS origin ORDER BY first.validFrom,first.validTo LIMIT 1
+     }
+     CALL (n) {
+       MATCH (n)-[st:status]->()
+       WHERE n.kind='existence' AND st.role='content'
+       RETURN max(coalesce(st.validTo,${judgmentOpenEnd})) AS stateUntil
+     }
+     RETURN r.worldId AS world, r.data AS edge, n.data AS node, origin, stateUntil`,
+    { targets },
+  );
+  if (records.length)
+    await tx.run(
+      `UNWIND $rows AS row
+     MATCH ()-[r:has {worldId:row.world,id:row.id}]->()
+     SET r += row.fields, r.judgmentSemanticThrough=${judgmentOpenEnd}`,
+      {
+        rows: records.map((row) => {
+          const world: string = row.get("world"),
+            edge: WorldEdge = JSON.parse(row.get("edge")),
+            node: WorldNode = JSON.parse(row.get("node")),
+            fields = judgmentReferenceFields(edge, node);
+          const origin = row.get("origin");
+          return {
+            world,
+            id: edge.id,
+            fields: {
+              ...fields,
+              judgmentOwner: holdingOwner(
+                world,
+                edge.source,
+                edge.role === "skill",
+              ),
+              judgmentTerms: experienceTerms(
+                [
+                  fields.judgmentSemanticName,
+                  node.text,
+                  edge.text,
+                  origin && JSON.parse(origin).text,
+                ].join("\n"),
+                true,
+              ).join(" "),
+              judgmentStateUntil: row.get("stateUntil"),
+              judgmentSemanticAnchor: edge.source,
+            },
+          };
+        }),
+      },
+    );
 }
 
 function experienceIndexFields(
@@ -449,6 +469,14 @@ async function recordedLocations(
       },
     ]),
   );
+}
+
+// 説明式の未選出候補は、検索・判定資料・受領の表示には渡さない。
+export function withoutDrawCandidates(node: WorldNode): WorldNode {
+  if (node.kind !== "script" || !node.drawCandidates) return node;
+  const visible = { ...node };
+  delete visible.drawCandidates;
+  return visible;
 }
 
 export class WorldContext {
@@ -816,13 +844,13 @@ export class WorldContext {
         const { records } = await tx.run(
           `UNWIND $ids AS id MATCH (n:WorldNode {worldId:$worldId,id:id})
            WHERE n.skillSummaryUntil IS NULL
-           WITH id,n.data AS data ${preview ? ",n.judgmentLong AS excerptLong,n.judgmentExcerpt AS excerpt " + judgmentProjection : "RETURN data"}`,
+           WITH id,n.data AS data ${preview ? judgmentProjection : "RETURN data"}`,
           { worldId: this.worldId, ids: [...wanted], textKey: judgmentTextKey },
         );
         return new Map<string, JudgmentPreview<WorldNode>>(
           records.map((row) => {
             const node = parseJudgmentRecord(row, WorldNode);
-            return [node.id, node];
+            return [node.id, withoutDrawCandidates(node)];
           }),
         );
       },
@@ -830,7 +858,7 @@ export class WorldContext {
     for (const draft of this.drafts)
       for (const node of draft.changes.nodes)
         if (wanted.has(node.id) && !stored.has(node.id))
-          stored.set(node.id, node);
+          stored.set(node.id, withoutDrawCandidates(node));
     return stored;
   }
 
@@ -882,7 +910,7 @@ export class WorldContext {
           `UNWIND $subjects AS id MATCH (n:WorldNode {worldId:$worldId,id:id})
            MATCH (n)-[r:${kind}]->() WHERE r.worldId=$worldId AND r.validFrom<=$through
            AND (r.validTo IS NULL OR $at<r.validTo)
-           WITH id,r.data AS data ${preview && kind === "has" ? ",r.judgmentLong AS excerptLong,r.judgmentExcerpt AS excerpt " + judgmentProjection : "RETURN id,data"}`,
+           WITH id,r.data AS data ${preview && kind === "has" ? judgmentProjection : "RETURN id,data"}`,
           {
             worldId: this.worldId,
             subjects,
@@ -913,6 +941,7 @@ export class WorldContext {
     texts: readonly string[],
     at: number,
     refs: readonly string[],
+    craft?: { learners: readonly string[]; lookup?: readonly string[] },
   ): Promise<
     | {
         edges: Map<string, JudgmentPreview<WorldEdge>[]>;
@@ -923,20 +952,23 @@ export class WorldContext {
   > {
     const world = this.worldId;
     const config = scopedSemanticConfig();
+    const holdings = kind === "has" && craft;
     const anchors = [...new Set(ids)];
     const bySubject = new Map<string, JudgmentPreview<WorldEdge>[]>(
       anchors.map((id) => [id, []]),
     );
-    if (!config) return;
+    if (!config && !holdings) return;
     if (!anchors.length) return { edges: bySubject, ranked: false };
     const dependencies = anchors.flatMap((id) => [
       relationKey(id, kind, "out"),
       ...(kind === "status" ? [`source:${id}`] : []),
     ]);
-    const scope = { world, at, anchors, revision: config.revision };
-    const frontier = await this.#readMany(dependencies, async (tx) => {
-      const { records } = await tx.run(
-        `MATCH (cursor:WorldJudgmentExcerptCursor)
+    const scope = { world, at, anchors, revision: config?.revision ?? "" };
+    const frontier =
+      config &&
+      (await this.#readMany(dependencies, async (tx) => {
+        const { records } = await tx.run(
+          `MATCH (cursor:WorldJudgmentExcerptCursor)
          WHERE cursor.kind IN $cursors AND cursor.done AND cursor.revision=$revision
          RETURN NOT EXISTS {
            UNWIND $anchors AS anchor
@@ -946,29 +978,30 @@ export class WorldContext {
              AND r.judgmentSemanticDue IS NOT NULL
              AND r.validFrom<=$at AND (r.validTo IS NULL OR $at<r.validTo)
          } AS ready LIMIT 1`,
-        {
-          ...scope,
-          cursors: [`evidence-${kind}`, `evidence-${kind}:${world}`],
-        },
-      );
-      if (!records[0]?.get("ready")) return;
-      // Small anchors retain the current direct path and need no encoder call.
-      const small = await tx.run(
-        `UNWIND $anchors AS anchor CALL (anchor) {
+          {
+            ...scope,
+            cursors: [`evidence-${kind}`, `evidence-${kind}:${world}`],
+          },
+        );
+        if (!records[0]?.get("ready")) return;
+        // Small anchors retain the current direct path and need no encoder call.
+        const small = await tx.run(
+          `UNWIND $anchors AS anchor CALL (anchor) {
            MATCH ()-[r:${kind}]->() USING RANGE INDEX r:${kind}(worldId,judgmentSemanticAnchor,judgmentSemanticThrough)
            WHERE r.worldId=$world AND r.judgmentSemanticAnchor=anchor
              AND r.judgmentSemanticThrough>$at
              AND r.validFrom<=$at AND (r.validTo IS NULL OR $at<r.validTo)
            WITH r LIMIT 21 RETURN r.id AS id
          } RETURN id LIMIT 21`,
-        scope,
-      );
-      return small.records.map((row) => row.get("id") as string);
-    });
-    if (!frontier) return;
-    let candidates = frontier;
+          scope,
+        );
+        return small.records.map((row) => row.get("id") as string);
+      }));
+    if (!frontier && !holdings) return;
+    let candidates = frontier ?? [];
     let similarities: ReadonlyMap<string, number> | undefined;
-    const normalized = texts.map((text) =>
+    const lookup = (holdings && holdings.lookup) || texts;
+    const normalized = lookup.map((text) =>
       text.normalize("NFKC").toLowerCase(),
     );
     const exact = [
@@ -990,8 +1023,8 @@ export class WorldContext {
         if (characters[i + 1]) prefixes.add(character + characters[i + 1]);
       }
     }
-    const ranked = frontier.length > 20;
-    if (ranked) {
+    const ranked = !frontier || frontier.length > 20;
+    if (ranked && frontier && config) {
       const key = JSON.stringify([config.revision, texts]);
       let pending = this.#judgmentQueries.get(key);
       if (!pending) {
@@ -999,20 +1032,86 @@ export class WorldContext {
         this.#judgmentQueries.set(key, pending);
       }
       const queries = await pending;
-      if (!queries?.length) return;
-      similarities = await semanticJudgmentEdgeScores(
-        this.driver,
-        config,
-        world,
-        kind,
-        anchors,
-        at,
-        queries,
-      );
-      if (!similarities) return;
-      candidates = [...similarities.keys()];
+      if (queries?.length)
+        similarities = await semanticJudgmentEdgeScores(
+          this.driver,
+          config,
+          world,
+          kind,
+          anchors,
+          at,
+          queries,
+        );
+      if (!similarities && !holdings) return;
+      candidates = [...(similarities?.keys() ?? [])];
+      if (holdings) candidates = candidates.slice(0, 20);
     }
     await this.#readMany(dependencies, async (tx) => {
+      if (holdings && ranked) {
+        // 語に出ない技能の応用も残す。意味索引の準備中や通信失敗時は直近の技能で補う。
+        const terms = experienceTerms(lookup.join("\n"), true).slice(0, 64);
+        const queries = terms.length
+          ? anchors.flatMap((anchor) =>
+              [true, false].map(
+                (skill) =>
+                  `+judgmentOwner:${holdingOwner(world, anchor, skill)} +judgmentTerms:(${terms.join(" OR ")})`,
+              ),
+            )
+          : [];
+        const storages = (
+          await tx.run(
+            `UNWIND $anchors AS anchor MATCH (n:WorldNode {worldId:$world,id:anchor})
+           WHERE EXISTS {MATCH ()-[use:has {role:'use'}]->(n) WHERE use.validTo IS NULL}
+           RETURN n.data AS node`,
+            scope,
+          )
+        ).records.flatMap((row) => {
+          const n: WorldNode = JSON.parse(row.get("node"));
+          const name = n.text.normalize("NFKC").toLowerCase().trim();
+          return normalized.some(
+            (text) =>
+              text.includes(n.id) ||
+              text.includes(judgmentShortId(n.id)) ||
+              (name && text.includes(name)),
+          )
+            ? [n.id]
+            : [];
+        });
+        const extra = await tx.run(
+          `UNWIND $queries AS query
+           CALL db.index.fulltext.queryRelationships("WorldEdge_has_judgment",query,{limit:8})
+           YIELD relationship RETURN relationship.id AS id
+           UNION ALL
+           UNWIND $recent AS owner CALL (owner) {
+             MATCH ()-[r:has]->() USING RANGE INDEX r:has(judgmentOwner,validFrom,id)
+             WHERE r.judgmentOwner=owner AND r.validFrom<=$at AND r.id IS NOT NULL
+             RETURN r.id AS id ORDER BY r.judgmentOwner DESC,r.validFrom DESC,r.id DESC LIMIT 8
+           } RETURN id
+           UNION ALL
+           UNWIND $anchors AS anchor MATCH ()-[r:has]->()
+           USING RANGE INDEX r:has(worldId,judgmentSemanticAnchor,judgmentStateUntil)
+           WHERE r.worldId=$world AND r.judgmentSemanticAnchor=anchor AND r.judgmentStateUntil>$now
+           RETURN r.id AS id
+           UNION ALL
+           UNWIND $storages AS holder MATCH (:WorldNode {worldId:$world,id:holder})-[r:has]->()
+           WHERE r.role IS NULL AND r.validTo IS NULL RETURN r.id AS id`,
+          {
+            ...scope,
+            now: Date.now(),
+            queries,
+            storages,
+            recent: similarities?.size
+              ? []
+              : anchors.flatMap((anchor) => [
+                  holdingOwner(world, anchor, true),
+                  ...(holdings.learners.includes(anchor)
+                    ? [holdingOwner(world, anchor, false)]
+                    : []),
+                ]),
+          },
+        );
+        for (const row of extra.records) candidates.push(row.get("id"));
+      }
       // 名前の先頭2字か末尾2字が申請文に現れる関係を索引で絞り、申請文が名前を指すかは namedIn で決める。
       // 後ろ側だけで当たり、意味の近さの上位にも無い関係は、起点ごとに新しい順で上限まで読む（ADR-173）。
       const rows = (
@@ -1022,6 +1121,7 @@ export class WorldContext {
              MATCH ()-[r:${kind}]->()
              USING RANGE INDEX r:${kind}(worldId,judgmentSemanticAnchor,judgmentSemanticPrefix,judgmentSemanticThrough)
              WHERE r.worldId=$world AND r.judgmentSemanticAnchor=anchor AND r.judgmentSemanticPrefix IN $prefixes
+               AND r.judgmentSemanticSuffix IN $prefixes
                AND r.judgmentSemanticThrough>$at
              RETURN r
              UNION
@@ -1033,7 +1133,7 @@ export class WorldContext {
              RETURN r
            }
            RETURN r.id AS id,r.judgmentSemanticName AS name,r.judgmentSemanticAnchor AS anchor
-           ORDER BY r.validFrom DESC`,
+           ORDER BY r.validFrom DESC,r.id`,
           {
             ...scope,
             prefixes: [...prefixes],
@@ -1048,7 +1148,13 @@ export class WorldContext {
         tails = new Map<string, number>();
       const named = rows.flatMap(({ id, name, anchor }) => {
         const found = normalized.map((text) => namedIn(name!, text));
-        if (found.includes(true)) return [id!];
+        if (
+          found.includes(true) ||
+          (holdings &&
+            name?.length === 1 &&
+            normalized.some((text) => text.includes(name)))
+        )
+          return [id!];
         if (!found.includes("tail") || known.has(id!)) return [];
         tails.set(anchor!, (tails.get(anchor!) ?? 0) + 1);
         return tails.get(anchor!)! <= judgmentTailNames ? [id!] : [];
@@ -1085,12 +1191,7 @@ export class WorldContext {
          MATCH (s:WorldNode)-[r]->()
          WHERE s.id IN $anchors AND r.worldId=$world AND ${judgmentEdgeFilter(kind, "r")}
            AND r.validFrom<=$at AND (r.validTo IS NULL OR $at<r.validTo)
-         WITH s.id AS id,r.data AS data ${
-           kind === "has"
-             ? ",r.judgmentLong AS excerptLong,r.judgmentExcerpt AS excerpt " +
-               judgmentProjection
-             : " RETURN id,data"
-         }`,
+         WITH s.id AS id,r.data AS data ${kind === "has" ? judgmentProjection : "RETURN id,data"}`,
         {
           ...scope,
           edgeIds: [...new Set([...candidates, ...exact, ...named])],
@@ -1127,6 +1228,16 @@ export class WorldContext {
   }
 
   async node(id: string, at?: number): Promise<WorldNode | undefined> {
+    const node = await this.#readNode(id, at);
+    return node && withoutDrawCandidates(node);
+  }
+
+  async drawCandidates(id: string) {
+    const node = await this.#readNode(id);
+    return node?.kind === "script" ? node.drawCandidates : undefined;
+  }
+
+  async #readNode(id: string, at?: number): Promise<WorldNode | undefined> {
     z.uuid().parse(id);
     if (at !== undefined) z.number().int().nonnegative().safe().parse(at);
     const stored = await this.#read(nodeKey(id), async (tx) => {
@@ -1562,7 +1673,7 @@ export class WorldContext {
       const { records } = await tx.run(
         `MATCH ()-[h:has]->(:WorldNode {worldId:$world,id:$id})
          WHERE h.role IS NULL AND ($first OR h.validTo IS NULL)
-         WITH $id AS id,h.data AS data,h.judgmentLong AS excerptLong,h.judgmentExcerpt AS excerpt ORDER BY h.validFrom,h.validTo LIMIT 1
+         WITH $id AS id,h.data AS data ORDER BY h.validFrom,h.validTo LIMIT 1
          ${preview ? judgmentProjection : "RETURN data"}`,
         { world: this.worldId, id, first, textKey: judgmentTextKey },
       );
@@ -2158,12 +2269,13 @@ export class WorldContext {
         ];
         if (practiceRequests) {
           for (const p of ["stateStart", "stateEnd"]) {
-            lookups.push(`MATCH ()-[r:status]->() USING INDEX r:status(${p}Owner,${p}At) WHERE r.${p}Owner=$owner AND r.${p}At<=$at
-              WITH r ORDER BY r.${p}At DESC LIMIT 8 RETURN r AS relationship,'${p}' AS prefix`);
+            lookups.push(`MATCH ()-[r:status]->() USING INDEX r:status(${p}Owner,${p}At,id)
+              WHERE r.${p}Owner=$owner AND r.${p}At<=$at AND r.id IS NOT NULL
+              WITH r ORDER BY r.${p}Owner DESC,r.${p}At DESC,r.id DESC LIMIT 8 RETURN r AS relationship,'${p}' AS prefix`);
             if (practiceRequests.length)
               lookups.push(`UNWIND $requests AS id
               CALL (id) { MATCH ()-[r:status]->() USING INDEX r:status(${p}Owner,${p}Request) WHERE r.${p}Owner=$owner AND r.${p}Request=id
-                AND r.${p}At<=$at RETURN r LIMIT 8 } RETURN r AS relationship,'${p}' AS prefix`);
+                AND r.${p}At<=$at RETURN r ORDER BY r.id LIMIT 8 } RETURN r AS relationship,'${p}' AS prefix`);
           }
         }
         const result = await tx.run(
@@ -2171,7 +2283,8 @@ export class WorldContext {
            RETURN DISTINCT endNode(relationship).id AS id, relationship[prefix+'Refs'] AS refs,
            relationship.experienceCounts AS counts,
            CASE WHEN prefix <> 'experience' THEN {ref:'experience:'+prefix+':'+relationship.id,
-             text:relationship[prefix+'Text'],requestId:relationship[prefix+'Request'],subjectId:startNode(relationship).id} END AS state`,
+             text:relationship[prefix+'Text'],requestId:relationship[prefix+'Request'],subjectId:startNode(relationship).id} END AS state
+           ORDER BY coalesce(state.ref,id)`,
           {
             searches,
             owner,
@@ -2525,14 +2638,16 @@ export class WorldStore {
     await this.driver.executeQuery(
       "CREATE INDEX WorldEdge_has_role IF NOT EXISTS FOR ()-[r:has]-() ON (r.role)",
     );
+    await setupJudgmentLookup(this.driver, "has");
+    for (const index of [
+      "FULLTEXT INDEX WorldEdge_has_judgment IF NOT EXISTS FOR ()-[r:has]-() ON EACH [r.judgmentOwner,r.judgmentTerms]",
+      "INDEX IF NOT EXISTS FOR ()-[r:has]-() ON (r.judgmentOwner,r.validFrom,r.id)",
+      "INDEX IF NOT EXISTS FOR ()-[r:has]-() ON (r.worldId,r.judgmentSemanticAnchor,r.judgmentStateUntil)",
+    ])
+      await this.driver.executeQuery("CREATE " + index);
     await this.driver.executeQuery(
       "CREATE CONSTRAINT WorldJudgmentExcerptCursor_identity IF NOT EXISTS FOR (n:WorldJudgmentExcerptCursor) REQUIRE n.kind IS UNIQUE",
     );
-    for (const index of [
-      "FOR (n:WorldNode) ON (n.judgmentAvailableAt)",
-      "FOR ()-[r:has]-() ON (r.judgmentAvailableAt)",
-    ])
-      await this.driver.executeQuery("CREATE INDEX IF NOT EXISTS " + index);
     await this.driver.executeQuery(
       "CREATE INDEX WorldEdge_status_sp_subject IF NOT EXISTS FOR ()-[r:status]-() ON (r.worldId,r.spSubject,r.validTo)",
     );
@@ -2554,9 +2669,9 @@ export class WorldStore {
       "CREATE FULLTEXT INDEX WorldEdge_status_experience IF NOT EXISTS FOR ()-[r:status]-() ON EACH [r.stateStartOwner,r.stateStartAt,r.stateStartRefs,r.stateStartTerms,r.stateEndOwner,r.stateEndAt,r.stateEndRefs,r.stateEndTerms]",
     );
     for (const prefix of ["stateStart", "stateEnd"]) {
-      for (const field of ["At", "Request"]) {
+      for (const field of [`r.${prefix}At,r.id`, `r.${prefix}Request`]) {
         await this.driver.executeQuery(
-          `CREATE INDEX IF NOT EXISTS FOR ()-[r:status]-() ON (r.${prefix}Owner,r.${prefix}${field})`,
+          `CREATE INDEX IF NOT EXISTS FOR ()-[r:status]-() ON (r.${prefix}Owner,${field})`,
         );
       }
     }
@@ -2581,6 +2696,17 @@ export class WorldStore {
       `MATCH ()-[r:has {role:'hold'}]->() SET r.role = null, r.data = replace(r.data, ',"role":"hold"', '')`,
     );
     await this.#retireSkillSummaries();
+    const session = this.driver.session();
+    try {
+      for (;;) {
+        const done = await session.executeWrite((tx) =>
+          this.#backfillJudgmentIndex(tx, "holdings", undefined, "1"),
+        );
+        if (done) break;
+      }
+    } finally {
+      await session.close();
+    }
   }
 
   async #retireSkillSummaries() {
@@ -2826,11 +2952,11 @@ export class WorldStore {
   }
 
   // 旧記録は順序つきID索引から一定件数ずつ進め、同じ更新で位置と登録結果を保存する。
-  async #backfillJudgmentExcerpts(
+  async #backfillJudgmentIndex(
     tx: ManagedTransaction,
-    kind: ExcerptKind | "experience" | "state-experience" | EvidenceCursor,
-    scope?: string,
-    revision?: string,
+    kind: "experience" | "state-experience" | "holdings" | EvidenceCursor,
+    scope: string | undefined,
+    revision: string,
   ) {
     const key = [kind, scope].filter(Boolean).join(":");
     const cursor = (
@@ -2838,46 +2964,43 @@ export class WorldStore {
         `MERGE (cursor:WorldJudgmentExcerptCursor {kind:$key})
          ON CREATE SET cursor.lastWorldId=$scope,cursor.id='',cursor.done=false
          SET cursor.lock=true REMOVE cursor.lock
-         FOREACH (_ IN CASE WHEN $revision IS NOT NULL AND coalesce(cursor.revision,'')<>$revision THEN [1] ELSE [] END |
+         FOREACH (_ IN CASE WHEN coalesce(cursor.revision,'')<>$revision THEN [1] ELSE [] END |
            SET cursor.revision=$revision,cursor.lastWorldId=$scope,cursor.id='',cursor.done=false)
          RETURN cursor.lastWorldId AS worldId,cursor.id AS id,cursor.done AS done`,
-        { key, scope: scope ?? "", revision: revision ?? null },
+        { key, scope: scope ?? "", revision },
       )
     ).records[0]!;
-    if (cursor.get("done")) return;
-    const { match, identity } = excerptPatterns[kind];
+    if (cursor.get("done")) return true;
     const worldId: string = cursor.get("worldId");
     const id: string = cursor.get("id");
     const evidence = evidenceKinds.find((edge) => kind === `evidence-${edge}`);
-    const experienceEdge =
-      kind === "experience"
-        ? "happen"
-        : kind === "state-experience"
-          ? "status"
-          : undefined;
+    const holdings = kind === "holdings";
+    const edge =
+      evidence ??
+      (holdings ? "has" : kind === "experience" ? "happen" : "status");
     const eligible = evidence
       ? `${judgmentEdgeFilter(evidence, "v")} AND (v.validTo IS NULL OR v.validTo>$now)
          AND coalesce(v.judgmentSemanticRevision,'')<>$revision
          AND (v.judgmentSemanticDue IS NULL OR v.judgmentSemanticThrough IS NULL)`
-      : experienceEdge
-        ? `${experienceEdge === "happen" ? "v.experienceOwner IS NOT NULL" : "(v.stateStartOwner IS NOT NULL OR v.stateEndOwner IS NOT NULL)"} AND coalesce(v.semanticRevision,'')<>$revision AND v.semanticDue IS NULL`
-        : "v.judgmentLong IS NULL AND " +
-          (kind === "node"
-            ? "v.kind IN ['script','existence'] AND NOT EXISTS { MATCH ()-[:has {role:'summary'}]->(v) }"
-            : "(v.role IS NULL OR v.role='skill')");
+      : `${edge === "happen" ? "v.experienceOwner IS NOT NULL" : "(v.stateStartOwner IS NOT NULL OR v.stateEndOwner IS NOT NULL)"} AND coalesce(v.semanticRevision,'')<>$revision AND v.semanticDue IS NULL`;
+    const enqueue = evidence
+      ? `SET v.judgmentSemanticDue=0,v.judgmentSemanticAnchor=startNode(v).id,
+             v.judgmentSemanticThrough=coalesce(v.validTo,${judgmentOpenEnd})
+         REMOVE v.judgmentSemanticClaim`
+      : "SET v.semanticDue=0";
     const page = async (same: boolean, limit: number) =>
       (
         await tx.run(
-          `MATCH ${match} USING INDEX ${identity}
+          `MATCH ()-[v:${edge}]->() USING INDEX v:${edge}(worldId,id)
          WHERE ${same ? "v.worldId=$worldId AND v.id>$id" : "v.worldId>$worldId AND v.id IS NOT NULL"}
          WITH v ORDER BY v.worldId,v.id LIMIT $limit
-         RETURN v.worldId AS worldId,v.id AS id,
-           CASE WHEN ${eligible} THEN v.data END AS data`,
+         ${holdings ? "" : `FOREACH (_ IN CASE WHEN ${eligible} THEN [1] ELSE [] END | ${enqueue})`}
+         RETURN v.worldId AS worldId,v.id AS id ORDER BY worldId,id`,
           {
             worldId,
             id,
             limit: int(limit),
-            revision: revision ?? null,
+            revision,
             now: Date.now(),
           },
         )
@@ -2886,45 +3009,11 @@ export class WorldStore {
     const rows = worldId ? await page(true, limit) : [];
     if (!scope && rows.length < limit)
       rows.push(...(await page(false, limit - rows.length)));
-    const entries = rows.flatMap((row) => {
-      const data = row.get("data") as string | null;
-      if (!data) return [];
-      const text = JSON.parse(data).text as string | undefined;
-      return [
-        {
-          worldId: row.get("worldId"),
-          id: row.get("id"),
-          data,
-          ...excerptProperties(text),
-        },
-      ];
-    });
-    if (entries.length && evidence)
-      await tx.run(
-        `UNWIND $entries AS entry
-         MATCH (s)-[v:${evidence} {worldId:entry.worldId,id:entry.id}]->()
-         WHERE v.data=entry.data AND (v.judgmentSemanticDue IS NULL OR v.judgmentSemanticThrough IS NULL)
-           AND coalesce(v.judgmentSemanticRevision,'')<>$revision
-         SET v.judgmentSemanticDue=0,v.judgmentSemanticAnchor=s.id,
-             v.judgmentSemanticThrough=coalesce(v.validTo,${judgmentOpenEnd})
-         REMOVE v.judgmentSemanticClaim`,
-        { entries, revision },
-      );
-    else if (entries.length && experienceEdge)
-      await tx.run(
-        `UNWIND $entries AS entry MATCH ()-[v:${experienceEdge} {worldId:entry.worldId,id:entry.id}]->()
-        WHERE v.semanticDue IS NULL AND coalesce(v.semanticRevision,'')<>$revision SET v.semanticDue=0`,
-        { entries, revision },
-      );
-    else if (entries.length)
-      await tx.run(
-        `UNWIND $entries AS entry
-         MATCH ${match} USING INDEX ${identity}
-         WHERE v.worldId=entry.worldId AND v.id=entry.id AND v.judgmentLong IS NULL
-         SET v.judgmentLock=true REMOVE v.judgmentLock
-         WITH v,entry WHERE v.judgmentLong IS NULL AND v.data=entry.data
-         SET v.judgmentLong=entry.long,v.judgmentSourceHash=entry.hash,v.judgmentAvailableAt=entry.available`,
-        { entries },
+    if (holdings && rows.length)
+      await indexHoldings(
+        tx,
+        rows.map((row) => ({ worldId: row.get("worldId"), id: row.get("id") })),
+        true,
       );
     const last = rows.at(-1);
     await tx.run(
@@ -2937,6 +3026,7 @@ export class WorldStore {
         done: rows.length < limit,
       },
     );
+    return rows.length < limit;
   }
 
   async indexJudgmentExperience(worldId?: string) {
@@ -2946,12 +3036,7 @@ export class WorldStore {
     try {
       await session.executeWrite(async (tx) => {
         for (const kind of ["experience", "state-experience"] as const)
-          await this.#backfillJudgmentExcerpts(
-            tx,
-            kind,
-            worldId,
-            config.revision,
-          );
+          await this.#backfillJudgmentIndex(tx, kind, worldId, config.revision);
       });
     } finally {
       await session.close();
@@ -2967,7 +3052,7 @@ export class WorldStore {
     try {
       await session.executeWrite(async (tx) => {
         for (const kind of evidenceKinds)
-          await this.#backfillJudgmentExcerpts(
+          await this.#backfillJudgmentIndex(
             tx,
             `evidence-${kind}`,
             worldId,
@@ -2979,79 +3064,6 @@ export class WorldStore {
     }
     for (const kind of evidenceKinds)
       await indexSemanticJudgmentEdge(this.driver, config, kind, worldId);
-  }
-
-  async judgmentExcerptJobs(
-    limit: number,
-    worldId?: string,
-  ): Promise<JudgmentExcerptJob[]> {
-    z.number().int().min(1).max(64).parse(limit);
-    if (worldId) z.uuid().parse(worldId);
-    const session = this.driver.session();
-    try {
-      return await session.executeWrite(async (tx) => {
-        const claim = randomUUID();
-        const jobs: JudgmentExcerptJob[] = [];
-        for (const kind of excerptKinds) {
-          await this.#backfillJudgmentExcerpts(tx, kind, worldId);
-          const now = Date.now();
-          const { match, ready } = excerptPatterns[kind];
-          const { records } = await tx.run(
-            `MATCH ${match} USING INDEX ${ready}
-             WHERE v.judgmentAvailableAt<=$now AND ($worldId IS NULL OR v.worldId=$worldId)
-             WITH v ORDER BY v.judgmentAvailableAt LIMIT $limit
-             SET v.judgmentLock=true REMOVE v.judgmentLock
-             WITH v WHERE v.judgmentAvailableAt<=$now
-             SET v.judgmentAvailableAt=$until,v.judgmentClaim=$claim
-             RETURN v.worldId AS worldId,v.id AS id,v.data AS data,v.judgmentSourceHash AS sourceHash`,
-            {
-              now,
-              until: now + 5 * 60 * 1000,
-              worldId: worldId ?? null,
-              claim,
-              limit: int(
-                kind === "node" ? Math.ceil(limit / 2) : limit - jobs.length,
-              ),
-            },
-          );
-          for (const row of records)
-            jobs.push({
-              kind,
-              worldId: row.get("worldId"),
-              id: row.get("id"),
-              text: JSON.parse(row.get("data")).text,
-              claim,
-              sourceHash: row.get("sourceHash"),
-            });
-        }
-        return jobs;
-      });
-    } finally {
-      await session.close();
-    }
-  }
-
-  async finishJudgmentExcerpt(
-    job: JudgmentExcerptJob,
-    excerpt: string | null,
-  ): Promise<boolean> {
-    const { match, identity } = excerptPatterns[job.kind];
-    const result = await this.driver.executeQuery(
-      `MATCH ${match} USING INDEX ${identity}
-       WHERE v.worldId=$worldId AND v.id=$id AND v.judgmentClaim=$claim
-       SET v.judgmentLock=true REMOVE v.judgmentLock
-       WITH v WHERE v.judgmentClaim=$claim AND v.judgmentSourceHash=$sourceHash
-       SET v.judgmentExcerpt=$excerpt REMOVE v.judgmentClaim,v.judgmentAvailableAt
-       RETURN v.id AS id`,
-      {
-        worldId: job.worldId,
-        id: job.id,
-        claim: job.claim,
-        sourceHash: job.sourceHash,
-        excerpt: excerpt?.trim() || null,
-      },
-    );
-    return result.records.length > 0;
   }
 
   context(worldId: string, dependencies: readonly Dependency[] = []) {
@@ -4347,13 +4359,6 @@ export class WorldStore {
           if (versions.get(dependency.key) !== dependency.version)
             throw new WorldConflict("判断に使用した文脈が変わりました");
         }
-        for (const key of [
-          ...changes.nodes.map((node) => nodeKey(node.id)),
-          ...changes.edges.map((edge) => edgeKey(edge.id)),
-        ]) {
-          if (versions.get(key) !== 0)
-            throw new WorldConflict("同じ同一性を重複作成できません");
-        }
         const moving = new Set(
           ended
             .filter((edge) => edge.kind === "has" && !edge.role)
@@ -4369,6 +4374,7 @@ export class WorldStore {
           ...moving,
           ...reservedItems,
         ]);
+        const stock: CommitStock[] = [];
         if (changedItems.size) {
           const { records } = await tx.run(
             `UNWIND $ids AS id
@@ -4385,26 +4391,84 @@ export class WorldStore {
           for (const row of records) {
             const id: string = row.get("id");
             const held = Number(row.get("reserved"));
-            const quantity =
-              held +
-              additions
-                .filter((a) => a.itemId === id)
-                .reduce((n, a) => n + a.count, 0);
-            if (!quantity) continue;
+            const added = additions
+              .filter((a) => a.itemId === id)
+              .map((a) => a.count);
+            if (!held && !added.length) continue;
             const before = WorldNode.parse(JSON.parse(row.get("data")));
             const after = revisions.get(id) ?? before;
-            if (
-              after.kind !== "existence" ||
-              (after.count ?? 1) < quantity ||
-              before.text !== after.text ||
-              // 同じ確定で保管先へ預けて取り置く品は動かせる。
-              (moving.has(id) && held)
-            )
-              throw new WorldConflict(
-                "クエストで取り置きした物品です。取り置きのない分だけ使えます",
-              );
+            stock.push({
+              held,
+              added,
+              count: after.kind === "existence" ? (after.count ?? 1) : 0,
+              before: before.text,
+              after: after.text,
+              moving: moving.has(id),
+            });
           }
         }
+        // 変更が触れる接続先と期間だけを読み、確定後の状態を組み立てる。
+        const endpointIds = [
+          ...new Set([
+            ...(parsed.experienceReferences ?? []).flatMap(({ ids }) => ids),
+            ...endedStates.flatMap((e) => [e.source, e.target]),
+            ...changes.edges.flatMap((edge) => [
+              edge.source,
+              edge.target,
+              ...(edge.observation?.sourceIds ?? []),
+            ]),
+          ]),
+        ];
+        const endpoints = await tx.run(
+          "MATCH (n:WorldNode) WHERE n.worldId = $worldId AND n.id IN $ids RETURN n.id AS id, n.data AS data",
+          { worldId, ids: endpointIds },
+        );
+        const nodes = new Map(
+          endpoints.records.map((row) => [
+            row.get("id") as string,
+            WorldNode.parse(JSON.parse(row.get("data"))),
+          ]),
+        );
+        for (const node of [...changes.nodes, ...changes.revisions])
+          nodes.set(node.id, node);
+        const ending = new Set(changes.endEdges);
+        const periods = [];
+        for (const binding of bindings) {
+          const result = await tx.run(
+            `MATCH(s:WorldNode {worldId:$worldId,id:$id})-[r:${binding.kind}]-(n:WorldNode)
+            WHERE r.worldId=$worldId RETURN DISTINCT r.data AS data`,
+            { worldId, id: binding.id },
+          );
+          const edges = result.records.map((record) => {
+            const edge = WorldEdge.parse(JSON.parse(record.get("data")));
+            if (ending.has(edge.id)) edge.period.until = at;
+            return edge;
+          });
+          periods.push(
+            bindingPeriods(
+              binding.kind,
+              binding.id,
+              edges.concat(changes.edges),
+            ),
+          );
+        }
+        // 同じ確定の規則は一括で評価する。エラーは従来の検査位置で返す。
+        const graph = await checkGraph(
+          [
+            ...changes.nodes.map((node) => versions.get(nodeKey(node.id))!),
+            ...changes.edges.map((edge) => versions.get(edgeKey(edge.id))!),
+          ],
+          stock,
+          changes.edges,
+          nodes,
+          periods,
+        );
+        if (!graph.fresh)
+          throw new WorldConflict("同じ同一性を重複作成できません");
+        if (!graph.protectedStock)
+          throw new WorldConflict(
+            "クエストで取り置きした物品です。取り置きのない分だけ使えます",
+          );
         if (reservations?.release.length)
           await tx.run(
             "UNWIND $ids AS id MATCH (r:WorldItemReservation {worldId:$worldId,id:id}) DELETE r",
@@ -4433,10 +4497,10 @@ export class WorldStore {
             inventorySettings.enabled && !parsed.management,
           ));
         const fixedPlaces = new Set(parsed.newFixedPlaces);
-        const createNode = (node: WorldNode, summary = false) =>
+        const createNode = (node: WorldNode) =>
           tx.run(
             `CREATE (n:WorldNode {worldId: $worldId, id: $id, kind: $kind, data: $data, knownFrom: $at, recordedAt: datetime()})
-             SET n.fixedPlace=$fixed,n.judgmentLong=$long,n.judgmentSourceHash=$hash,n.judgmentAvailableAt=$available`,
+             SET n.fixedPlace=$fixed`,
             {
               worldId,
               id: node.id,
@@ -4447,16 +4511,12 @@ export class WorldStore {
                   : null,
               data: JSON.stringify(node),
               at,
-              ...excerptProperties(
-                !summary && node.kind !== "event" ? node.text : undefined,
-              ),
             },
           );
         const reviseNode = async (
           prior: { node: WorldNode; knownFrom: number },
           node: WorldNode,
           at: number,
-          summary = false,
         ) => {
           await tx.run(
             "CREATE (:WorldRevision {worldId: $worldId, nodeId: $id, version: $version, data: $data, knownFrom: $from, knownUntil: $at, recordedAt: datetime()})",
@@ -4471,19 +4531,12 @@ export class WorldStore {
           );
           await tx.run(
             `MATCH (n:WorldNode {worldId: $worldId, id: $id})
-             SET n.data=$data,n.knownFrom=$at
-             FOREACH (_ IN CASE WHEN $textChanged OR n.judgmentLong IS NULL THEN [1] ELSE [] END |
-               SET n.judgmentLong=$long,n.judgmentSourceHash=$hash,n.judgmentAvailableAt=$available
-               REMOVE n.judgmentExcerpt,n.judgmentClaim)`,
+             SET n.data=$data,n.knownFrom=$at`,
             {
               worldId,
               id: node.id,
               data: JSON.stringify(node),
               at,
-              textChanged: prior.node.text !== node.text,
-              ...excerptProperties(
-                !summary && node.kind !== "event" ? node.text : undefined,
-              ),
             },
           );
           if (node.kind === "event")
@@ -4523,7 +4576,7 @@ export class WorldStore {
                         r.judgmentSemanticThrough=coalesce($until,${judgmentOpenEnd}))`
                  : ""
              }
-             SET r.validTo = $until${edge.kind === "has" ? ", r.judgmentLong=$long,r.judgmentSourceHash=$hash,r.judgmentAvailableAt=$available" : ""}${isSpUseProhibition(edge) ? ", r.spSubject = $source, t.spUseProhibition = true" : ""}${isStrictReview(edge) ? ", r.reviewSubject = $source, t.reviewSubject = $source" : ""}${requiredSubject ? ", r.requiredSubject = $requiredSubject, r.requiredUntil = $restrictionUntil" : ""}${edge.commandRestrictions?.length ? ", r.restrictionUntil = $restrictionUntil" + edge.commandRestrictions.map((command) => `, r.${restrictionSubject[command]} = $source`).join("") : ""}`,
+             SET r.validTo = $until${isSpUseProhibition(edge) ? ", r.spSubject = $source, t.spUseProhibition = true" : ""}${isStrictReview(edge) ? ", r.reviewSubject = $source, t.reviewSubject = $source" : ""}${requiredSubject ? ", r.requiredSubject = $requiredSubject, r.requiredUntil = $restrictionUntil" : ""}${edge.commandRestrictions?.length ? ", r.restrictionUntil = $restrictionUntil" + edge.commandRestrictions.map((command) => `, r.${restrictionSubject[command]} = $source`).join("") : ""}`,
             {
               worldId,
               source: edge.source,
@@ -4560,11 +4613,6 @@ export class WorldStore {
                       )
                     : {},
               requiredSubject: requiredSubject ?? null,
-              ...excerptProperties(
-                edge.kind === "has" && (!edge.role || edge.role === "skill")
-                  ? edge.text
-                  : undefined,
-              ),
             },
           );
         for (const node of changes.nodes) await createNode(node);
@@ -4618,33 +4666,12 @@ export class WorldStore {
             }),
           };
         };
-        const endpointIds = [
-          ...new Set([
-            ...(parsed.experienceReferences ?? []).flatMap(({ ids }) => ids),
-            ...endedStates.flatMap((e) => [e.source, e.target]),
-            ...changes.edges.flatMap((edge) => [
-              edge.source,
-              edge.target,
-              ...(edge.observation?.sourceIds ?? []),
-            ]),
-          ]),
-        ];
-        const endpoints = await tx.run(
-          "MATCH (n:WorldNode) WHERE n.worldId = $worldId AND n.id IN $ids RETURN n.id AS id, n.data AS data",
-          { worldId, ids: endpointIds },
-        );
-        const nodes = new Map(
-          endpoints.records.map((row) => [
-            row.get("id") as string,
-            WorldNode.parse(JSON.parse(row.get("data"))),
-          ]),
-        );
-        for (const edge of changes.edges) {
+        for (const [index, edge] of changes.edges.entries()) {
           const source = nodes.get(edge.source),
             target = nodes.get(edge.target);
           if (!source || !target)
             throw new Error("同じ世界の接続先が見つかりません");
-          validateConnection(edge, source, target);
+          if (graph.invalidEdge === index) throw connectionError(edge);
           const requiredSubject =
             source.kind === "condition" ? edge.target : edge.source;
           await createEdge(
@@ -4665,6 +4692,7 @@ export class WorldStore {
           });
           await tx.run(
             `MATCH ()-[r:${edge.kind} {worldId: $worldId, id: $id}]->() SET r.validTo = $at, r.data = $data${endOrigin ? ", r += $endExperience" : ""}${edge.kind === "required" ? ", r.requiredUntil = $at" : ""}${edge.commandRestrictions?.length ? ", r.restrictionUntil = $at" : ""}
+             ${edge.kind === "has" ? "REMOVE r.judgmentOwner, r.judgmentTerms SET r.judgmentSemanticThrough=$at" : ""}
              ${
                this.#maintainJudgmentEvidence &&
                (edge.kind === "has" || edge.kind === "status")
@@ -4699,6 +4727,32 @@ export class WorldStore {
             },
           );
         }
+        // 件数のみの改訂は検索語を変えない。状態の増減は所持品に限って反映する。
+        const updatedHoldings = new Map<string, boolean>();
+        for (const e of [...changes.edges, ...ended])
+          if (e.kind === "status" && e.role === "content")
+            updatedHoldings.set(e.source, true);
+        for (const e of changes.edges)
+          if (e.kind === "has") updatedHoldings.set(e.target, false);
+        for (const [i, node] of changes.revisions.entries()) {
+          const prior = revised[i]!.node;
+          if (
+            node.text !== prior.text ||
+            (node.kind === "script" &&
+              prior.kind === "script" &&
+              node.name !== prior.name)
+          )
+            updatedHoldings.set(node.id, false);
+        }
+        if (updatedHoldings.size)
+          await indexHoldings(
+            tx,
+            Array.from(updatedHoldings, ([id, stateOnly]) => ({
+              worldId,
+              id,
+              stateOnly,
+            })),
+          );
         if (inventory) {
           await saveInventory(tx, worldId, inventory);
           await tx.run(
@@ -4768,7 +4822,7 @@ export class WorldStore {
           );
           const row = stored.records[0];
           if (!row) {
-            await createNode(node, true);
+            await createNode(node);
             await createEdge(edge);
             derived.nodes.push(node);
             derived.edges.push(edge);
@@ -4779,12 +4833,7 @@ export class WorldStore {
             };
             if (prior.node.text !== node.text) {
               // 要約は最新の確定状態を表す。以前より前の時点の確定でも記録時点は戻さない。
-              await reviseNode(
-                prior,
-                node,
-                Math.max(at, prior.knownFrom),
-                true,
-              );
+              await reviseNode(prior, node, Math.max(at, prior.knownFrom));
               derived.revisions.push(node);
             }
           }
@@ -4842,19 +4891,10 @@ export class WorldStore {
           );
           canonicalEdges.push(canonical);
         }
-        for (const binding of bindings) {
-          const result = await tx.run(
-            `MATCH(s:WorldNode {worldId:$worldId,id:$id})-[r:${binding.kind}]-(n:WorldNode)
-            WHERE r.worldId=$worldId RETURN DISTINCT r.data AS data`,
-            { worldId, id: binding.id },
-          );
-          validateBindings(
-            binding.kind,
-            binding.id,
-            result.records.map((record) =>
-              WorldEdge.parse(JSON.parse(record.get("data"))),
-            ),
-          );
+        if (graph.invalidBinding) {
+          const [index, issue] = graph.invalidBinding;
+          const binding = bindings[index]!;
+          throw bindingError(binding.kind, binding.id, issue);
         }
         const receipt: Receipt = {
           ...(storageEffect ? { storageEffect } : {}),

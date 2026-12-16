@@ -40,6 +40,21 @@ export async function createApp(
     const elapsedMs = Math.round(reply.elapsedTime);
     const record = stages.get(request) ?? {};
     if (
+      process.env.GESTALOKA_JUDGMENT_TIMING === "1" &&
+      record["judgment.total"] !== undefined
+    ) {
+      console.info(
+        JSON.stringify({
+          event: "judgment-timing",
+          stages: Object.fromEntries(
+            Object.entries(record).filter(([name]) =>
+              name.startsWith("judgment."),
+            ),
+          ),
+        }),
+      );
+    }
+    if (
       elapsedMs >= 1000 &&
       !String(reply.getHeader("content-type")).startsWith("text/event-stream")
     )

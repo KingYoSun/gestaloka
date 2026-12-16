@@ -5,9 +5,22 @@ const text = z.string().trim().min(1);
 const count = z.number().int().positive().safe();
 
 export const DrawReward = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("item"), label: text }).strict(),
+  z.strictObject({
+    kind: z.literal("item"),
+    label: text,
+    summons: text
+      .optional()
+      .describe("生物や召喚石が景品なら、呼び出す個体の名前"),
+  }),
   z.object({ kind: z.literal("skill"), text }).strict(),
 ]);
+export type DrawReward = z.infer<typeof DrawReward>;
+export const DrawCandidates = z
+  .array(DrawReward)
+  .min(1)
+  .describe(
+    "説明式の抽選器で設定者が用意する非公開の景品候補。各候補を同じ確率で引く",
+  );
 export const DrawTableResult = z.discriminatedUnion("kind", [
   ...DrawReward.options,
   z.object({ kind: z.literal("message"), text }).strict(),
@@ -28,15 +41,29 @@ const DrawPrice = z
   })
   .strict();
 const DrawWeight = count;
-const attempt = text.describe(
-  "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料に生成判定のダイスを振り、成功したときだけ景品を渡す",
-);
+export const FumbleProposal = z
+  .strictObject({
+    text,
+    minutes: count.max(5256000).optional(),
+    release: text.optional(),
+  })
+  .describe(
+    "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える",
+  );
+const prize = {
+  result: DrawTableResult,
+  attempt: text
+    .optional()
+    .describe(
+      "当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す",
+    ),
+  fumble: FumbleProposal.optional(),
+};
 const DrawEntry = z
   .object({
     entryId: id,
     weight: DrawWeight,
-    result: DrawTableResult,
-    attempt: attempt.optional(),
+    ...prize,
   })
   .strict();
 const lowStock = count.describe(
@@ -91,8 +118,7 @@ export const DrawTableActions = [
       command: z.literal("draw-table-put"),
       entryId: id.optional(),
       weight: DrawWeight.optional(),
-      result: DrawTableResult,
-      attempt: attempt.optional(),
+      ...prize,
     })
     .strict(),
   z

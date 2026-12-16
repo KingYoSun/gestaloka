@@ -1,3 +1,4 @@
+import { balance } from "../runtime/rules.js";
 import { z } from "zod";
 import {
   derivedId,
@@ -26,7 +27,7 @@ import {
 // useは家・場所の保管先の登録、skillは技能。要約と持つ存在の一意性は確定処理が保つ。
 // 所在地はlocate操作で同じ原子的確定を使い、statusのlocation記録として保存する。
 export { BelongingOp } from "@gestaloka/contracts";
-import { BelongingOp, type ItemUse } from "@gestaloka/contracts";
+import { BelongingOp } from "@gestaloka/contracts";
 export class BelongingRejected extends Error {}
 export const stoneLabel = (name: string) => name + "の召喚石";
 // モデルは操作を1件ずつJSON文字列で返す。操作の形を応答スキーマへ並べると、
@@ -79,6 +80,7 @@ export async function readItemDescription(
   note?: (edge: WorldEdge) => Promise<string>,
   // 本人がいる場所に置かれ、手が届く品（ADR-178）と、登録した保管先・今いる場所。持ち主でなくても読める。
   readable = false,
+  readers: readonly string[] = [actor],
 ) {
   if (
     (!readable && (await context.holding(item))?.source !== actor) ||
@@ -108,7 +110,11 @@ export async function readItemDescription(
       )
         continue;
       const current = await context.node(edge.target);
-      if (!current || !visibleTo(current, actor, true)) continue;
+      if (
+        !current ||
+        !readers.every((reader) => visibleTo(current, reader, true))
+      )
+        continue;
       const node =
         source === item ? current : await context.node(edge.target, at);
       if (
@@ -118,7 +124,7 @@ export async function readItemDescription(
         node?.kind === "script" &&
         !node.type &&
         !node.spawn &&
-        visibleTo(node, actor, true)
+        readers.every((reader) => visibleTo(node, reader, true))
       ) {
         if (source === item)
           states.push(node.text + ((await note?.(edge)) ?? ""));
@@ -228,10 +234,7 @@ export async function planBelongings(
   commitId: string,
   requestedAt: number,
   // leaves は、消費しても手元に残る品の呼称（ADR-177）。node は、成立時に決まった届く物品。
-  // use は、node を持たない旧版の予約からだけ届く。
   ops: readonly (BelongingOp & {
-    summons?: string;
-    use?: ItemUse;
     node?: WorldNode;
     leaves?: string;
   })[],
@@ -279,14 +282,13 @@ export async function planBelongings(
   // 物品からcount個を取り分ける。全部を指すときはtrueを返し、物品そのものを扱わせる。
   const take = async (id: string, count: number | undefined) => {
     const node = await current(id);
-    if (
-      count === undefined ||
-      (node?.kind === "existence" && (node.count ?? 1) === count)
-    )
-      return true;
-    if (node?.kind !== "existence" || !node.count || count > node.count)
+    if (count === undefined) return true;
+    const left =
+      node?.kind === "existence" ? await balance(node.count ?? 1, count) : null;
+    if (left === null || node?.kind !== "existence")
       throw new BelongingRejected("指定した個数の物品がありません");
-    await revise({ ...node, count: node.count - count });
+    if (left === 0) return true;
+    await revise({ ...node, count: left });
     return false;
   };
   let stackSize: number | undefined;
@@ -338,7 +340,10 @@ export async function planBelongings(
     node: Extract<WorldNode, { kind: "existence" }>,
     count: number,
   ) => {
-    const grown = { ...node, count: (node.count ?? 1) + count };
+    const total = await balance(node.count ?? 1, count, true);
+    if (total === null)
+      throw new BelongingRejected("まとめた個数が扱える範囲を超えます");
+    const grown = { ...node, count: total };
     const added = change.nodes.findIndex((made) => made.id === node.id);
     if (added >= 0) change.nodes[added] = grown;
     else await revise(grown);
@@ -463,6 +468,7 @@ export async function planBelongings(
             text: op.label,
             ...(op.summons ? { summons: op.summons } : {}),
             ...(op.use ? { use: op.use } : {}),
+            ...(op.carrySlots !== undefined && { carrySlots: op.carrySlots }),
             ...(op.count ? { count: op.count } : {}),
           },
         );
@@ -896,19 +902,8 @@ const judgmentDetail = (
 ) => ({
   ...(node ? { judgmentNodeId: node.id } : {}),
   ...(edge ? { judgmentEdgeId: edge.id } : {}),
-  ...(node?.judgmentExcerptPending ? { judgmentTextPending: true } : {}),
-  ...(edge?.judgmentExcerptPending ? { judgmentBasisPending: true } : {}),
-  ...(node?.judgmentTruncated
-    ? {
-        judgmentTruncated: true as const,
-        judgmentTextLength: node.judgmentTextLength,
-      }
-    : {}),
-  ...(edge?.judgmentTruncated
-    ? {
-        judgmentTruncated: true as const,
-        judgmentBasisLength: edge.judgmentTextLength,
-      }
+  ...(node?.judgmentTruncated || edge?.judgmentTruncated
+    ? { judgmentTruncated: true as const }
     : {}),
 });
 

@@ -22,7 +22,7 @@
    }
    ```
 
-3. `pnpm production init .deployments/production profile.json`を実行する。生成した`deployment.env`に公開環境専用のGoogle/Xの値を設定する。Googleは`https://api.example.com/self-service/methods/oidc/callback/google`、Xは同じパスの末尾を`twitter`とする。XはOAuth 1.0aのAPI Key/Secretを使う。画像の保存先（S3互換）の `OBJECT_STORAGE_ENDPOINT`・`OBJECT_STORAGE_BUCKET`・`OBJECT_STORAGE_ACCESS_KEY_ID`・`OBJECT_STORAGE_SECRET_ACCESS_KEY` も設定する。Cloudflare R2では `OBJECT_STORAGE_REGION` を省略（`auto`）し、トークンはそのバケットの読み書きだけに限る（[ADR-173](adr/ADR-173-object-storage-images.md)）。利用者向けのDiscordサーバーがあれば、招待URLを `DISCORD_INVITE_URL` に設定する。画面のヘッダーにDiscordのボタンが出る。値はWebのビルド時に埋め込むため、変えたら `caddy` を作り直す。
+3. `pnpm production init .deployments/production profile.json`を実行する。生成した`deployment.env`に公開環境専用のGoogle/Xの値を設定する。Googleは`https://api.example.com/self-service/methods/oidc/callback/google`、Xは同じパスの末尾を`twitter`とする。XはOAuth 1.0aのAPI Key/Secretを使う。画像の保存先（S3互換）の `OBJECT_STORAGE_ENDPOINT`・`OBJECT_STORAGE_BUCKET`・`OBJECT_STORAGE_ACCESS_KEY_ID`・`OBJECT_STORAGE_SECRET_ACCESS_KEY` も設定する。Cloudflare R2では `OBJECT_STORAGE_REGION` を省略（`auto`）し、トークンはそのバケットの読み書きだけに限る（[ADR-173](adr/ADR-173-object-storage-images.md)）。利用者向けのDiscordサーバーがあれば、招待URLを `DISCORD_INVITE_URL` に設定する。画面のヘッダーにDiscordのボタンが出る。値はWebのビルド時に埋め込むため、変えたら `caddy` を作り直す。GA4を使うときは[Webのアクセス解析](web-analytics.md)に従い、`GA_MEASUREMENT_ID` を設定する。
 4. `pnpm production build .deployments/production`、`pnpm production up .deployments/production`を実行する。Caddyが証明書を取得する。
 5. `https://api.example.com/auth/login`から本人がログインして利用登録する。最初の1人だけが初代管理者になり、その後は招待制となる。管理者はモデル、単価、上限、世界予算を設定する。開発費100ドルは公開環境の予算に流用しない。
 6. Google/X双方のログイン、ログアウト、管理者の権限、管理画面を確認する。公開するときは`profile.json`の`accessCidrs`を公開対象へ変更し、`pnpm production render .deployments/production`の後に同じ`up`を実行する。
@@ -96,7 +96,7 @@ Haikuを優先する場合は `LLM_NPC_MODEL=claude-haiku-5-5`、`LLM_NPC_FALLBA
 
 配置先の `deployment.env` に `META_API_KEY` を設定する。`LLM_NPC_PRIMARY_MODEL=muse-ember-1.1` を指定すると、担当NPCの主モデルは Meta Model API に `low` で送る。障害時や順番待ちが上限を超えたときは `LLM_NPC_MODEL` で指定した従来の専用モデルへ送り、その推論量は `LLM_NPC_REASONING_EFFORT` に従う。本番では `LLM_NPC_MODEL=claude-haiku-5-5` を使う。
 
-生成・探索・対抗の主モデルは `LLM_DICE_PRIMARY_MODEL=muse-ember-1.1`、推論量は `LLM_DICE_REASONING_EFFORT=medium` で指定する。`LLM_CREATION_DICE_MODEL` の指定がある場合は生成だけそちらを使う。接続失敗、HTTPエラー、受信断が起きるか、60秒のうちに応答を受け取り終えなければ、`LLM_DICE_MODEL=gpt-6.1-terra` で指定したモデルへ切り替わる。担当NPCの主モデルも、同じ条件で切り替わる。APIとワーカーをローリング配備して設定を反映する。
+生成モデルを使う作成の主モデルは `LLM_DICE_PRIMARY_MODEL=muse-ember-1.1`、推論量は `LLM_DICE_REASONING_EFFORT=medium` で指定する。`LLM_CREATION_DICE_MODEL` の指定がある場合は生成だけそちらを使う。接続失敗、HTTPエラー、受信断が起きるか、60秒のうちに応答を受け取り終えなければ、`LLM_DICE_MODEL=gpt-6.1-terra` で指定したモデルへ切り替わる。担当NPCの主モデルも、同じ条件で切り替わる。APIとワーカーをローリング配備して設定を反映する。
 
 Muse Ember 1.1の費用台帳は、無料期間を2026年12月16日0:00 UTCまでとして、以降はMetaの公開単価を適用する。
 
@@ -110,33 +110,43 @@ Muse Ember 1.1の費用台帳は、無料期間を2026年12月16日0:00 UTCま�
 
 ## 判断モデル
 
-同じ手番でダイスに失敗した申請の出し直しを見分けるには、配置先の `deployment.env` に判断モデルを設定し、`api` と `worker` を作り直します（[ADR-061](adr/ADR-061-decision-model-and-repeated-applications.md)）。キーは管理画面に保存したOpenRouterのキーを使います。空欄なら判断APIを呼びません。
+v9では、本人がその場で申請する製作（単品の購入や召喚石も含む）、技能の習得・発展、個数増加にサーバー側のJevが必要です。人物の即時の状態変更、対抗、隠密・捜索、要求、探索、対象を指定する観察にも同じ設定を使います。改名・訂正、同行、設計図の着工、場所の描写と現物の対応、通行や運行の可否、未確定の携行枠や消費効果もJevで照合します。抽選器では設定の審査、旧表の召喚先の確認、当選後の試みに使います。説明式の抽選器は設定者が非公開の候補を登録してから使えます。予約の開始と進行にもJevが必要です。新しい申請では条件文に対応する式を、多段の予約では各段の成果と要件を添えます。
+
+OpenRouterのDecisions APIで使えるJevのモデル名を `LLM_DECISION_MODEL` に指定します。公開配置では管理画面にOpenRouterのキーを保存し、`deployment.env` にモデル名を設定して `api` と `worker` を作り直します。開発環境では `.env` にモデル名と `OPENROUTER_API_KEY` を設定します。
+
+未設定、通信障害、必須の照合に回答がない場合は、理由を返し、抽選もSP消費も行いません。生成モデルへの切り替えはありません。判断モデルは[同じ手番の出し直し](adr/ADR-061-decision-model-and-repeated-applications.md)の照合にも使います。次は設定例です。
 
 ```dotenv
 LLM_DECISION_MODEL=typesafe/jev-1.14
 LLM_DECISION_REPEAT_THRESHOLD=0.80
-LLM_DECISION_MATERIAL_THRESHOLD=0.55
 ```
 
-作成・探索・対抗のダイス判定に Muse Ember を使うには、同じ配置で `LLM_DICE_MODEL=meta/muse-ember` を設定します。人物への対抗では、申請された状態を Ember minimal が意味ごとに分けます。Jev が各案の項目を判定し、Ember Max が JSON オブジェクトで残りを返します。サーバーが確定値を結合し、各ダイスの形式を検証します。判定用のモデルは、モデル名から決まるプロバイダーへ送ります。生成の推論量は `LLM_DICE_REASONING_EFFORT` で選び、空欄では max です。たとえば `LLM_DICE_MODEL=gpt-6.1-terra` と `LLM_DICE_REASONING_EFFORT=medium` で、生成を OpenAI の Terra に任せます。空欄では既存の上位モデルを使います。参加時の世界更新と確定審査には上位モデルの設定を使います。
+プレイ中のサーバーで文章生成を使うのは、管理者がサーバー担当に指定した人物、召喚・昇格の記録がある人物、出現した個体が行動や受領を決めるときです。呼び出しの台帳では `npcDecision` に根拠の種類・参照先と利用目的を記録します。昇格の自動審査、登場する個体の持ち物や数量、他者への製作や技能の申請、物や場所の状態もJevで照合します。世界構築と参加時の生成は別の処理です。
 
-`LLM_DECISION_MATERIAL_THRESHOLD` は、対抗・生成で判定資料を選ぶ際に使うしきい値です。行動への適用と、成立可否や結果への影響の両方がこの値以上なら、主GMに渡す資料として優先します。出し直し判定のしきい値は別に設定します。
+### 判定資料の選別
 
-### 判定資料を1回にまとめる設定と観測
-
-対象世界の `world_build.world_id`（グラフID）を `LLM_JUDGMENT_MERGE_GRAPH_ID` に設定してAPIとワーカーへ反映する。空欄では無効。同じグラフIDのまま `LLM_JUDGMENT_MERGE_ENABLED=false` にして再配備すると、新規申請は元の分割に戻り、計測は続く。冒険都市の公開世界IDからは `SELECT world_id FROM world_build WHERE run_id = ...` で解決する。
-
-- 切替開始前と完了後を境に各3時間・6時間、前日の同時刻にも同じ [読取専用の集計SQL](../scripts/judgment-material-window.sql) を実行する。選別した応答100件あたりの全LLM費用は台帳計上額。申請種別の完了・未完了は受付時刻で集計し、境界をまたぐ処理は後から確定する。材料消費・状態変化・学習要因の違いは同じ申請種別の保存済みGM応答・確定記録と照合する。
-- APIとワーカーのJSONログで `judgment-material-ranking` を集め、`legacyCalls=2` の件数、`mode=merged` の件数、試行差 `legacyCalls-attempts` の合計を比較する。実課金・実呼び出し数はSQLを使う。ログは再送して保存済み回答を使った試行も含む。`over-limit` は容量等で従来分割、`separate-proposals` は申請群が異なる分割。`missingAnswers`・`retryCalls`・`unresolvedAnswers` は最初の不足・再試行・回復後も不足した質問を区別する。`selected` は選別器が返した資料内の状態・技能・物品・経緯等の件数で、補足資料だけを選ぶ経路では補足分を表す。`missingRequired` は容量内に収まらずパケットを返せなかった必須件数。
-- `judgment-material-result` の `requestId` と選別ログの `submissionId` を照合する。`command` 別に、`elapsedMs` の中央値・p95、`outcome=error` の件数を確認する。計時は申請処理の入口からサーバーでの返却または例外まで。旧版のログにこの値がなければ、旧期間の選別API所要時間はSQLで比較し、申請全体の過去値は欠測とする。未回復の回答不足・必須資料の欠落を検出したら該当申請を照合し、プレイ進行への影響を確認した場合は設定で戻す。
-
-判定資料の本文、取得・習得経緯はそれぞれ400文字以上で抜粋の対象になります。ワーカーは保存された資料と既存資料を順に処理し、評価する文をJevの質問に引用して、採用した原文の断片を保存します。準備中の資料は判定に残し、抜粋で選別した資料とあわせて正本を読みます。
-
-一括申請の資料選別は、再送を含む応答全体で最大2回です。主GM用に案の数だけ呼び出し枠を残します。各案の資料枠は24 KiBです。
+[判定資料](gm-judgment-material-flow.md)は申請の対象と確定記録から選びます。各案の資料枠は24 KiBです。資料の選別と長文のプレビューには判断APIを使いません。旧版の `LLM_DECISION_MATERIAL_THRESHOLD`、`LLM_JUDGMENT_MERGE_GRAPH_ID`、`LLM_JUDGMENT_MERGE_ENABLED` は参照しません。
 
 本人の過去の経験を意味検索でも補う場合は、APIとワーカーから到達できるローカルの埋め込みサービスを用意します。試験では `intfloat/multilingual-e5-small` を使いました。`JUDGMENT_EMBEDDING_URL` に384次元の正規化ベクトルを返す `/embed` のURL、`JUDGMENT_EMBEDDING_REVISION` にモデルと重みの版を設定します。本文の断片と申請文をこの接続先へ送ります。[サービスの起動と入出力](https://huggingface.co/docs/text-embeddings-inference/quick_tour)
 
 ワーカーは、本人の出来事と、状態を成立・終了させた時点の記録を順次索引化します。更新前の記録にも同じ処理を適用します。モデルを替えるときは版も更新してください。意味検索の結果は、対象ID・同系列・検索語から得た資料と合わせて選別します。索引の準備中や埋め込みサービスの停止中も、既存の検索経路で判定を続けます。
+
+### 製作の判定時間を調べる
+
+APIの環境変数 `GESTALOKA_JUDGMENT_TIMING=1` を設定して起動すると、`apply` の `generate` で1秒未満の要求も含めて `judgment-timing` を標準出力に記録します。既定ではこの追加出力はありません。1秒以上の要求は従来どおり標準エラーの `slow-request` でも確認できます。
+
+`stages` の値はミリ秒で、同じ要求内の同じ項目は累計です。追加出力はイベント名と以下の時間だけを含みます。
+
+| 項目                                        | 計測範囲                                                                                              |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `judgment.total`                            | 製作の申請を受けてから、再送の確認や結果の保存を含めて処理を終えるまで。HTTPやCLIの往復は含みません。 |
+| `judgment.lawSelect`、`judgment.lawConfirm` | 指定した拡張の取得と適用範囲の確認、抽選前の再照合。通常の製作では記録しません。                      |
+| `judgment.facts`、`judgment.selection`      | 現在の資料の取得、経験の検索と資料の選別・復元。                                                      |
+| `judgment.jev`                              | 製作の固定質問の照会。通信や利用記録の処理を含みます。                                                |
+| `judgment.lean`                             | Lean実行系への要求から応答まで。待ち行列とプロセス間の通信を含みます。                                |
+| `judgment.roll`、`judgment.commit`          | 製作の抽選と成否の確認、申請中の世界の変更の確定処理。後日の受領待ち時間は含みません。                |
+
+通らなかった処理の項目はありません。例えば確定済みの申請の再送では合計だけが残ります。合計は各区間を含み、Leanの時間は法則の確認や抽選などにも含まれるので、項目を足して合計を求めることはできません。
 
 ## 秘密情報
 

@@ -1092,8 +1092,8 @@ test("ダイスの所持品を圧縮し、作成の共通指示と技能をキ�
   );
   await model.complete(
     randomUUID(),
-    "world-explore-dice",
-    input("探索", 2, skills[0]!.text + "変更"),
+    "world-creation-dice",
+    input("技能を変えて工作する", 2, skills[0]!.text + "変更"),
   );
   await model.complete(
     randomUUID(),
@@ -1112,9 +1112,9 @@ test("ダイスの所持品を圧縮し、作成の共通指示と技能をキ�
   const prefix = original.input[1].content[0];
   expect(original.input[0]).toEqual(next.input[0]);
   expect(prefix).toEqual(next.input[1].content[0]);
-  expect(JSON.parse(changed.input[1].content[0].text).actorSkills).toEqual([
-    { ...skills[0], text: skills[0]!.text + "変更" },
-  ]);
+  expect(
+    JSON.parse(changed.input[1].content[0].text + "]}").actorSkills,
+  ).toEqual([{ ...skills[0], text: skills[0]!.text + "変更" }]);
   expect(prefix.prompt_cache_breakpoint).toEqual({ mode: "explicit" });
   expect(original.input[0].content[0].prompt_cache_breakpoint).toEqual({
     mode: "explicit",

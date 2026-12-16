@@ -18,6 +18,7 @@ const content = [
   "LEGAL_OPERATOR_NAME=",
   "LEGAL_CONTACT=",
   "SUPPORT_URL=",
+  "GA_MEASUREMENT_ID=",
   "",
 ].join("\n");
 try {

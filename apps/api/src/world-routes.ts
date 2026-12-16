@@ -988,7 +988,11 @@ export async function worldRoutes(
     {
       schema: {
         params: ResourceId,
-        querystring: ActorQuery,
+        querystring: ActorQuery.extend({
+          laws: z.literal("1").optional(),
+          lawId: z.uuid().optional(),
+          before: z.uuid().optional(),
+        }),
         response: { 200: PlayerReportStatus, ...errors },
       },
     },
@@ -998,6 +1002,7 @@ export async function worldRoutes(
         request.params.id,
         request.query.actorId,
         deviceIds.get(request),
+        request.query.laws ? request.query : undefined,
       ),
   );
   app.get(

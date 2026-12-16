@@ -8,8 +8,13 @@ import {
   RelationKind,
   StartingItem,
 } from "./world.js";
-import { BlueprintDraft, BlueprintPublication } from "./play.js";
+import {
+  BlueprintDraft,
+  BlueprintPublication,
+  PromotionProposal,
+} from "./play.js";
 import { StoryDates, StoryListQuery, StoryReadQuery } from "./stories.js";
+import { ExtensionLaw, WorldLaws } from "./laws.js";
 import {
   NpcGuidelines,
   NpcMemoryChange,
@@ -19,6 +24,7 @@ import {
   NpcTaskState,
 } from "./npc-work.js";
 export * from "./stories.js";
+export * from "./laws.js";
 export * from "./npc-work.js";
 
 export const WorldDice = z
@@ -49,6 +55,9 @@ export {
   BlueprintDraft,
   BlueprintPublication,
   BlueprintProposal,
+  CraftMaterials,
+  ProductProposal,
+  PromotionProposal,
   type BlueprintAction,
   InstallationPolicy,
   type StorageAction,
@@ -62,11 +71,15 @@ export {
   ApplyCommand,
   WorldApplication,
   WaitMinutes,
+  ReservationStage,
+  ReservationStages,
   applicationSp,
   locatedIssues,
   planOperations,
+  hasCraftProposal,
   stateTargets,
   NpcAction,
+  InstantNpcProposal,
   ItemOutcome,
   PlaySearch,
   PlayResponse,
@@ -303,6 +316,7 @@ export const WorldStatus = z.object({
     published: z.boolean(),
     accepting: z.boolean(),
     freePlayerLimit: z.int32().nonnegative().default(1),
+    waitlistUrl: z.string().nullable().default(null),
     playerList: z.boolean(),
     instantNpcMultiplier: z.number().int().positive(),
     deathJudgment: z.boolean(),
@@ -790,6 +804,11 @@ export const WorldCatalogPage = z.object({
       playerSettings: z.string().optional(),
       combatMode: CombatMode,
       accepting: z.boolean(),
+      waitlist: z
+        .boolean()
+        .describe(
+          "招待待ちの登録を /auth/waitlist?world=<世界ID> で案内している",
+        ),
       canJoin: z.boolean(),
       joinBlock: z
         .enum(["WORLD_INVITATION_REQUIRED", "PLAYER_LIMIT_REACHED"])
@@ -1661,6 +1680,9 @@ export const Operation = z.discriminatedUnion("operation", [
       worldId: z.uuid(),
       promotionId: z.uuid(),
       approve: z.boolean(),
+      profile: PromotionProposal.optional().describe(
+        "承認時に申請時の補足案を差し替える場合に指定する",
+      ),
       placeId: z
         .uuid()
         .optional()
@@ -1682,6 +1704,7 @@ export const Operation = z.discriminatedUnion("operation", [
       .describe("出現個体が現れた申請のID。npcs.promotions と同じ"),
     npcIndex: z.number().int().nonnegative(),
     description: z.string().trim().min(1),
+    profile: PromotionProposal.optional(),
     reason: operationReason,
   }),
   z.strictObject({
@@ -1752,12 +1775,49 @@ export const Operation = z.discriminatedUnion("operation", [
     })
     .strict(),
   z
-    .object({ operation: z.literal("creationPolicy.read"), worldId: z.uuid() })
+    .object({
+      operation: z.literal("creationPolicy.read"),
+      worldId: z.uuid(),
+      before: z
+        .uuid()
+        .optional()
+        .describe("公開中の法則の次のページ。extensions.next を指定する"),
+    })
     .strict(),
   z
     .object({
       operation: z.literal("creationPolicy.put"),
       worldId: z.uuid(),
+      laws: WorldLaws.optional().describe(
+        "世界の法則。省略時は現在の内容を維持する",
+      ),
+      extension: z
+        .union([
+          z.strictObject({
+            reportId: z.uuid(),
+            scope: ExtensionLaw.shape.scope,
+            lawId: z.uuid().optional(),
+            revision: z.uuid().optional(),
+          }),
+          z.strictObject({
+            law: ExtensionLaw,
+            lawId: z.uuid().optional(),
+            revision: z.uuid().optional(),
+          }),
+          z.strictObject({
+            disable: z.literal(true),
+            lawId: z.uuid(),
+            revision: z.uuid(),
+          }),
+        ])
+        .refine(
+          ({ lawId, revision }) => !!lawId === !!revision,
+          "変更には lawId と revision を一緒に指定してください",
+        )
+        .optional()
+        .describe(
+          "承認は同じ世界のreportIdとscope、または運営者のlawを指定。改訂は現在のlawIdとrevisionを添える。無効化はlawId、revision、disable:trueを指定する",
+        ),
       dice: WorldDice.optional().describe(
         "世界の判定で振るダイス。既定は3d6。省略すると現在の設定を保つ",
       ),
@@ -1894,6 +1954,14 @@ export const Operation = z.discriminatedUnion("operation", [
       playerSettings: z.string().optional(),
       published: z.boolean(),
       accepting: z.boolean(),
+      waitlistUrl: z
+        .string()
+        .regex(/^https:\/\/docs\.google\.com\/forms\/d\/e\/[\w-]+\/viewform$/)
+        .nullable()
+        .optional()
+        .describe(
+          "招待待ちを受け付けるGoogleフォームの回答用URL（https://docs.google.com/forms/d/e/…/viewform。末尾の?以降は付けない）。公開中の世界に設定すると、ログインしていない人も開ける案内ページに、世界の名称・説明とフォームへのリンクを出す。nullで受付を止め、省略すると現在の設定を保つ",
+        ),
       playerList: z
         .boolean()
         .optional()
