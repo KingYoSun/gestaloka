@@ -11,6 +11,7 @@ const scope = new AsyncLocalStorage<{
   worldId?: string | undefined;
   userId?: string | undefined;
   operationId: string;
+  startedAt: Date;
   authority?: Authority | undefined;
   callReserve?: number;
 }>();
@@ -27,7 +28,8 @@ export class ExecutionBudget {
       id uuid PRIMARY KEY, llm_used integer NOT NULL DEFAULT 0,llm_limit integer NOT NULL DEFAULT 64);
       CREATE TABLE IF NOT EXISTS response_call_policy(singleton boolean PRIMARY KEY CHECK(singleton),
       calls integer NOT NULL DEFAULT 64,version integer NOT NULL DEFAULT 1,updated_by uuid,updated_at timestamptz NOT NULL DEFAULT now());
-      ALTER TABLE execution_budget ADD COLUMN IF NOT EXISTS user_id uuid, ADD COLUMN IF NOT EXISTS authority jsonb;
+      ALTER TABLE execution_budget ADD COLUMN IF NOT EXISTS user_id uuid, ADD COLUMN IF NOT EXISTS authority jsonb,
+        ADD COLUMN IF NOT EXISTS started_at timestamptz NOT NULL DEFAULT now();
       INSERT INTO response_call_policy(singleton) VALUES(true) ON CONFLICT DO NOTHING;`,
     );
   }
@@ -67,8 +69,12 @@ export class ExecutionBudget {
       ],
     );
     const saved = (
-      await pool.query<{ user_id: string | null; authority: Authority | null }>(
-        "SELECT user_id,authority FROM execution_budget WHERE id=$1",
+      await pool.query<{
+        user_id: string | null;
+        authority: Authority | null;
+        started_at: Date;
+      }>(
+        "SELECT user_id,authority,started_at FROM execution_budget WHERE id=$1",
         [id],
       )
     ).rows[0]!;
@@ -87,6 +93,7 @@ export class ExecutionBudget {
         id,
         worldId,
         operationId: id,
+        startedAt: saved.started_at,
         userId: saved.user_id ?? undefined,
         authority: authorityWithOrigin,
       },
@@ -126,6 +133,10 @@ export class ExecutionBudget {
   }
   static get id() {
     return scope.getStore()?.id;
+  }
+  /** この応答を最初に始めた時刻。同じIDの再送でも変わらない。 */
+  static get startedAt() {
+    return scope.getStore()!.startedAt;
   }
 
   static withCallReserve<T>(calls: number, work: () => T): T {
