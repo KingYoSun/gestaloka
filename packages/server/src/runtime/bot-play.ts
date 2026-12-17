@@ -14890,12 +14890,16 @@ ${input.text}`
         labels?: ReadonlyMap<string, string>,
       ) => {
         const proposal = material[index]!;
-        return proposal.declaredMaterials && labels
+        return proposal.declaredMaterials && (labels || used.size)
           ? {
               ...proposal,
               declaredMaterials: proposal.declaredMaterials.map((item) => ({
                 ...item,
-                label: labels.get(item.id) ?? item.label,
+                label: labels?.get(item.id) ?? item.label,
+                available: Math.max(
+                  0,
+                  item.available - (used.get(item.id) ?? 0),
+                ),
               })),
             }
           : proposal;
@@ -15006,6 +15010,7 @@ ${input.text}`
               ? { product }
               : { operations }),
           consume: plan.declaredMaterials ?? [],
+          locations,
           rules: {
             premise,
             criteria: policy.criteria,
@@ -15323,6 +15328,11 @@ ${input.text}`
       if (endStateTargets) await context.validate();
       const { pool } = policy;
       const named: string[] = [];
+      const invalidPayment = {
+        success: false,
+        reason: "ITEM_POLICY_REJECTED",
+        message: "代価の支払いに使える現物と数量を確認できません。",
+      } as const;
       for (const group of groups) {
         const { i } = group;
         if (sequential) await drawThrough(fresh[i]!.index - 1);
@@ -16008,6 +16018,16 @@ ${input.text}`
             });
             continue;
           }
+          if (
+            declared?.some(
+              (m) =>
+                m.purpose === "payment" &&
+                (m.leaves || locations.includes(m.id)),
+            )
+          ) {
+            refusals.set(proposal.index, invalidPayment);
+            continue;
+          }
           const products = proposal.operations!.filter(
             (op) => op.type === "create",
           );
@@ -16329,11 +16349,7 @@ ${input.text}`
                   ),
               )
             ) {
-              refusals.set(p.index, {
-                success: false,
-                reason: "ITEM_POLICY_REJECTED",
-                message: "代価の支払いに使える現物と数量を確認できません。",
-              });
+              refusals.set(p.index, invalidPayment);
               continue;
             }
           }

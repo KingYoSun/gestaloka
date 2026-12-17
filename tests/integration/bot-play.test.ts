@@ -25050,13 +25050,13 @@ describe("現場材料", () => {
     ]);
     const thread = stock.changes.nodes[0]!.id;
     const decide = mockCraft();
-    const buy = async (id: string) => {
+    const buy = async (id: string, leaves?: string) => {
       const request = {
         command: "update",
         requestId: randomUUID(),
         text: "染め糸2個と引き換えに陶器を買う",
         operations: [{ type: "create", holder, label: "陶器", basis: "交換" }],
-        materials: [{ id, count: 2, purpose: "payment" }],
+        materials: [{ id, count: 2, purpose: "payment", leaves }],
         dependencies: [],
       };
       const result = await f.send(0, request);
@@ -25067,6 +25067,11 @@ describe("現場材料", () => {
       spentSp: 0,
       outcome: { success: false },
     });
+    expect(await buy(thread, "糸巻き")).toMatchObject({
+      spentSp: 0,
+      outcome: { reason: "ITEM_POLICY_REJECTED" },
+    });
+    expect(decide).not.toHaveBeenCalled();
     expect(await buy(thread)).toMatchObject({
       action: { message: expect.not.stringContaining("設置や試用") },
       spentSp: 1,
@@ -25701,6 +25706,17 @@ test("探索と複数案の生成は日次SPを共有し、生成と素材消費
     ).rowCount,
   ).toBe(0);
   expect(await f.send(0, batch)).toEqual(created);
+  expect(
+    decide.mock.calls
+      .filter((c) => "materialConflict" in c[3])
+      .map((c) => c[2]),
+  ).toMatchObject(
+    [4, 3, 3].map((available) => ({
+      consume: [
+        { id: material, count: 1, available, remaining: available - 1 },
+      ],
+    })),
+  );
   const items = (await readBelongings(f.store.context(f.graph), holder)).items;
   expect(items.map((i) => i.label).sort()).toEqual(["布", "敷物", "袋"].sort());
   expect(items.find((i) => i.id === material)?.count).toBe(2);
@@ -51706,6 +51722,13 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
   expect((await create(cooked, "薬湯")).outcome).toMatchObject({
     success: true,
   });
+  expect(decide.mock.calls.at(-1)![2]).toMatchObject({
+    consume: [],
+    sources: [{ id: f.place, count: 3, purpose: "source" }],
+  });
+  expect(decide.mock.calls.at(-1)![2]).not.toHaveProperty(
+    "sources.0.available",
+  );
   expect(await ctx().holding(derivedId(cooked + ":0:node"))).toMatchObject({
     source: actor,
   });
@@ -53641,34 +53664,37 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
       );
     },
   );
-  test.each([
-    "未設定",
-    "通信障害",
-    "必須回答の欠落",
-    "成果の範囲が不明",
-    "消費する材料が不明",
-  ])("%sでは抽選も消費もせずに差し戻す", async (failure) => {
+  test.each<[string, string, Record<string, number>?]>([
+    ["未設定", "未設定"],
+    ["通信障害", "時間を置いて"],
+    ["必須回答の欠落", "時間を置いて", {}],
+    [
+      "成果の範囲が不明",
+      "後で設置や試用",
+      { overclaim: 0.21, materialConflict: 0 },
+    ],
+    ["消費する材料が不明", "消費する品と数量", { materialConflict: 0.5 }],
+    [
+      "材料・危険・他者への作用が不明",
+      "消費する品と数量",
+      { materialConflict: 0.21, risk: 0.79, personEffect: 0.21 },
+    ],
+    [
+      "危険・他者への作用が不明",
+      "失敗時の危険",
+      { materialConflict: 0.2, risk: 0.79, personEffect: 0.21 },
+    ],
+    [
+      "他者への作用が不明",
+      "他の人物に働きかける行為",
+      { materialConflict: 0.2, risk: 0.2, personEffect: 0.21 },
+    ],
+  ])("%sでは抽選も消費もせずに差し戻す", async (failure, hint, answers) => {
     const { send, config, decide, dice, inventory, generate } = await prepare();
     if (failure === "未設定") config.mockReturnValue(undefined);
     if (failure === "通信障害") decide.mockRejectedValue(new Error("通信障害"));
-    if (failure === "必須回答の欠落") decide.mockResolvedValue(scores);
-    if (failure === "成果の範囲が不明")
-      decide.mockResolvedValue({
-        ...scores,
-        overclaim: 0.21,
-        materialConflict: 0,
-      });
-    if (failure === "消費する材料が不明")
-      decide.mockResolvedValue({ ...scores, materialConflict: 0.5 });
+    if (answers) decide.mockResolvedValue({ ...scores, ...answers });
     const declined = await send();
-    const hint =
-      failure === "未設定"
-        ? "未設定"
-        : failure === "成果の範囲が不明"
-          ? "後で設置や試用"
-          : failure === "消費する材料が不明"
-            ? "消費する品と数量"
-            : "時間を置いて";
     const { message } = declined.action as { message: string };
     expect(message).toContain(hint);
     expect(message).not.toMatch(/個使いました|残りは2個/);

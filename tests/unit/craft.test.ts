@@ -242,17 +242,34 @@ test.each([true, false])(
             { type: "create" as const, ...input.product, holder: input.actor },
           ],
         }),
-        consume: [{ ...item, leaves }],
+        consume: [{ ...item, count: undefined, available: 3, leaves }],
         ...(leaves && { fumble: { text: "手が染まる" } }),
       });
-      const q = m.decide.mock.calls.at(-1)![3];
-      expect(q.materialConflict!.instructions).toContain("束の残りの申告漏れ");
+      const [, , state, q] = m.decide.mock.calls.at(-1)!;
+      expect(state).toMatchObject({
+        consume: [
+          {
+            count: 1,
+            available: 3,
+            remaining: 2,
+            leaves,
+            ...(leaves && { leavesCount: 1 }),
+          },
+        ],
+      });
+      expect(q.materialConflict!.criteria.true).toContain("束の残りの申告漏れ");
       expect(q.materialConflict!.instructions).toContain(
         leaves === null ? "leaves:null" : leaves ? "残品名" : "未指定",
       );
-      expect(q.materialConflict!.instructions).toMatch(/count.*available/);
+      expect(q.materialConflict!.instructions).toMatch(
+        /count.*available.*remaining/,
+      );
+      expect(q.materialConflict!.criteria.false).toMatch(/容器ごと.*空き容器/);
       expect(q.overclaim!.instructions.includes("fumble")).toBe(!!leaves);
-      expect(q.risk).toBeDefined();
+      expect(q.risk!.instructions).toContain("rules.fumble");
+      expect(q.risk!.instructions).toContain(
+        leaves ? "fumble案" : "作業の種類だけ",
+      );
     }
   },
 );
@@ -262,8 +279,12 @@ test.each(["forbidden", "materialConflict", "risk"])(
   async (key) => {
     const judge = (score: number) =>
       judgeCraft(model({ [key]: score }), "request", defaultDice, input);
-    expect(await judge(0.5)).toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
-    expect(await judge(1)).toMatchObject({ reason: "ITEM_POLICY_REJECTED" });
+    expect(await judge(0.2)).toMatchObject({ successThrough: 10 });
+    for (const score of [0.21, 0.79])
+      expect(await judge(score)).toMatchObject({
+        reason: "JUDGMENT_UNAVAILABLE",
+      });
+    expect(await judge(0.8)).toMatchObject({ reason: "ITEM_POLICY_REJECTED" });
   },
 );
 
@@ -352,11 +373,21 @@ test("申告した品・技能だけなら範囲の曖昧さだけで抽選を�
         defaultDice,
         plan,
       );
-    expect(await judge({})).toMatchObject({ successThrough: 10 });
+    expect(await judge({ materialConflict: 0.2, risk: 0.2 })).toMatchObject({
+      successThrough: 10,
+    });
     for (const k of ["materialConflict", "forbidden", "personEffect", "risk"])
       expect(await judge({ [k]: 0.21 })).toMatchObject({
         reason: "JUDGMENT_UNAVAILABLE",
       });
+    expect(await judge({ materialConflict: 0.21, risk: 0.79 })).toMatchObject({
+      reason: "JUDGMENT_UNAVAILABLE",
+      message: expect.stringContaining("消費する品と数量"),
+    });
+    expect(await judge({ materialConflict: 0.2, risk: 0.79 })).toMatchObject({
+      reason: "JUDGMENT_UNAVAILABLE",
+      message: expect.stringContaining("失敗時の危険"),
+    });
     expect(await judge({ overclaim: 0.8 })).toMatchObject({
       reason: plan === input ? "ITEM_POLICY_REJECTED" : "SKILL_POLICY_REJECTED",
     });
