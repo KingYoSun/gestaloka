@@ -25050,13 +25050,13 @@ describe("現場材料", () => {
     ]);
     const thread = stock.changes.nodes[0]!.id;
     const decide = mockCraft();
-    const buy = async (id: string) => {
+    const buy = async (id: string, leaves?: string) => {
       const request = {
         command: "update",
         requestId: randomUUID(),
         text: "染め糸2個と引き換えに陶器を買う",
         operations: [{ type: "create", holder, label: "陶器", basis: "交換" }],
-        materials: [{ id, count: 2, purpose: "payment" }],
+        materials: [{ id, count: 2, purpose: "payment", leaves }],
         dependencies: [],
       };
       const result = await f.send(0, request);
@@ -25067,6 +25067,11 @@ describe("現場材料", () => {
       spentSp: 0,
       outcome: { success: false },
     });
+    expect(await buy(thread, "糸巻き")).toMatchObject({
+      spentSp: 0,
+      outcome: { reason: "ITEM_POLICY_REJECTED" },
+    });
+    expect(decide).not.toHaveBeenCalled();
     expect(await buy(thread)).toMatchObject({
       action: { message: expect.not.stringContaining("設置や試用") },
       spentSp: 1,
@@ -25701,6 +25706,17 @@ test("探索と複数案の生成は日次SPを共有し、生成と素材消費
     ).rowCount,
   ).toBe(0);
   expect(await f.send(0, batch)).toEqual(created);
+  expect(
+    decide.mock.calls
+      .filter((c) => "materialConflict" in c[3])
+      .map((c) => c[2]),
+  ).toMatchObject(
+    [4, 3, 3].map((available) => ({
+      consume: [
+        { id: material, count: 1, available, remaining: available - 1 },
+      ],
+    })),
+  );
   const items = (await readBelongings(f.store.context(f.graph), holder)).items;
   expect(items.map((i) => i.label).sort()).toEqual(["布", "敷物", "袋"].sort());
   expect(items.find((i) => i.id === material)?.count).toBe(2);

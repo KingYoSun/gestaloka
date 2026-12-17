@@ -242,10 +242,21 @@ test.each([true, false])(
             { type: "create" as const, ...input.product, holder: input.actor },
           ],
         }),
-        consume: [{ ...item, leaves }],
+        consume: [{ ...item, count: undefined, available: 3, leaves }],
         ...(leaves && { fumble: { text: "手が染まる" } }),
       });
-      const q = m.decide.mock.calls.at(-1)![3];
+      const [, , state, q] = m.decide.mock.calls.at(-1)!;
+      expect(state).toMatchObject({
+        consume: [
+          {
+            count: 1,
+            available: 3,
+            remaining: 2,
+            leaves,
+            ...(leaves && { leavesCount: 1 }),
+          },
+        ],
+      });
       expect(q.materialConflict!.instructions).toContain("束の残りの申告漏れ");
       expect(q.materialConflict!.instructions).toContain(
         leaves === null ? "leaves:null" : leaves ? "残品名" : "未指定",

@@ -404,7 +404,14 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     ...(increase && { increase }),
     ...(aids?.length && { aids }),
     ...(input.revisions?.length && { revisions: input.revisions }),
-    consume,
+    consume: consume.map(({ count = 1, ...m }) => ({
+      ...m,
+      count,
+      ...(m.available !== undefined && {
+        remaining: Math.max(0, m.available - count),
+      }),
+      ...(m.leaves && { leavesCount: count }),
+    })),
     ...(sources.length && { sources }),
     ...(candidates.length && { candidates }),
     ...(groundSources.length && { groundSources }),
@@ -631,7 +638,7 @@ export async function judgeCraft(
     return unknown(conflicts[key]);
   }
   if (issue) return conflicts[issue] ? refuse(conflicts[issue]!) : unknown();
-  const consume = [
+  const consume: Ingredient[] = [
     ...state.consume,
     ...decision.consume.map((i) => candidates[i]!),
   ];
