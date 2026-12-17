@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import type { CommerceDisclosure } from "@gestaloka/contracts";
+import { CommerceDisclosure } from "@gestaloka/contracts";
 import type pg from "pg";
-import type { z } from "zod";
 import { AccessError } from "./access-error.js";
 
 export const legalEdition = "2026-11-30";
@@ -118,15 +117,14 @@ export const legalVersion =
     .slice(0, 16);
 
 type Database = Pick<pg.Pool, "query">;
-/** 公開中の特商法表記。非公開のときは内容を返さない。 */
+/** 公開中の特商法表記。古い版で保存した内容には、後から増えた項目の既定値を補う。 */
 export async function publishedDisclosure(db: Database) {
-  return (
-    (
-      await db.query<{ configuration: z.infer<typeof CommerceDisclosure> }>(
-        "SELECT configuration FROM commerce_disclosure WHERE disclosed",
-      )
-    ).rows[0]?.configuration ?? null
-  );
+  const row = (
+    await db.query(
+      "SELECT configuration FROM commerce_disclosure WHERE disclosed",
+    )
+  ).rows[0];
+  return row ? CommerceDisclosure.parse(row.configuration) : null;
 }
 export function serviceStartText(start: string) {
   const rule =

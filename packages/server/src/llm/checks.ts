@@ -11,7 +11,16 @@ import { RuntimeStopped } from "../runtime/control.js";
 import { derivedId } from "../world/model.js";
 import { ModelCallInProgress } from "./budget.js";
 import type { LlmClient } from "./client.js";
-import { craftReferences, type DecisionQuestion } from "./decision-request.js";
+import {
+  decisionState,
+  decisionRequest,
+  withinDecisionLimit,
+  type DecisionQuestion,
+} from "./decision-request.js";
+import {
+  selectJudgmentMaterials,
+  type JudgmentSelection,
+} from "../runtime/judgment-materials.js";
 import { canonical } from "./prompt.js";
 
 type Judge = Pick<LlmClient, "decision" | "decide">;
@@ -60,7 +69,7 @@ export async function askFixed(
 ) {
   if (!model.decision) return;
   // 短縮後に同じ形になる別の現物と、短縮前の送信記録を区別する。
-  const wire = questions.materialConflict ? craftReferences(state) : state;
+  const wire = decisionState(state, questions);
   const key: unknown[] = [model.decision.model, state, questions];
   if (wire !== state) key.push(wire);
   const id = derivedId(requestId + ":" + canonical(key));
@@ -300,6 +309,7 @@ export async function judgeChecks(
     strikes?: number;
   }[],
   extras: Record<string, DecisionQuestion> = {},
+  selection?: JudgmentSelection,
 ) {
   const review = extensionReview(
     pool,
@@ -333,12 +343,42 @@ export async function judgeChecks(
         "今回の件数をまとめてこなせる技能・道具・状態の裏付けがあるか",
       );
   }
-  const answers = await askFixed(
-    model,
-    requestId,
-    { ...input, checks, ...review?.state },
-    questions,
-  );
+  // 資料枠の計量後に加わった品の状態・環境・全質問も含めて照合する。
+  let state: object = { ...input, checks, ...review?.state };
+  const name = model.decision?.model;
+  const fits = (packet: object) =>
+    !name || withinDecisionLimit(decisionRequest(name, packet, questions));
+  if (!fits(state)) {
+    const { nodes, materials, text } = input as Evidence & { text?: string };
+    const key = nodes ? "nodes" : "materials";
+    const rows = nodes ?? materials ?? [];
+    const fixed = rows.slice(0, selection?.fixed ?? 0);
+    const packet = (facts: unknown[]) => ({
+      ...state,
+      [key]: [...fixed, ...facts],
+    });
+    const [filtered] = await selectJudgmentMaterials({
+      materials: rows.slice(fixed.length),
+      requiredIds: selection?.requiredIds ?? new Set<string>(),
+      requests: [
+        selection?.request ?? {
+          text: text ?? "",
+          subjects: checks.flatMap((c) => [c.actorId, ...(c.opponents ?? [])]),
+          effect: { ...input, [key]: undefined },
+        },
+      ],
+      ...(selection?.ranks && { ranks: selection.ranks }),
+      measure: (facts) => (fits(packet(facts)) ? 0 : Infinity),
+    });
+    if (!filtered)
+      throw new AccessError(
+        409,
+        "JUDGMENT_MATERIAL_LIMIT",
+        "判定に必要な資料が収まらないため抽選できません",
+      );
+    state = packet(filtered);
+  }
+  const answers = await askFixed(model, requestId, state, questions);
   if (!answers)
     return review
       ? lawUnavailable(
@@ -348,7 +388,7 @@ export async function judgeChecks(
   let evidence;
   if (review) {
     const { nodes, materials, declaredMaterials, proposal, consumable } =
-      input as Evidence;
+      state as Evidence;
     const held = (nodes ?? materials)?.find(
       (f) => f.node?.id === review.state.law.actor,
     )?.belongings;

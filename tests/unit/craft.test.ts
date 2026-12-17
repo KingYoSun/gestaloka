@@ -230,7 +230,7 @@ test("材料の別名や数量差、同名の別物、個別の状態や由来�
 });
 
 test.each([true, false])(
-  "残品と失敗時の状態を指定する案だけに説明を添える（単品 %s）",
+  "使い切り・残品・未指定を区別し、失敗時の状態は提案した場合だけ説明する（単品 %s）",
   async (single) => {
     const m = model({});
     for (const leaves of [null, "空き袋", undefined]) {
@@ -247,16 +247,17 @@ test.each([true, false])(
       });
       const q = m.decide.mock.calls.at(-1)![3];
       expect(q.materialConflict!.instructions).toContain("束の残りの申告漏れ");
-      expect(q.materialConflict!.instructions.includes("leaves")).toBe(
-        leaves !== null,
+      expect(q.materialConflict!.instructions).toContain(
+        leaves === null ? "leaves:null" : leaves ? "残品名" : "未指定",
       );
+      expect(q.materialConflict!.instructions).toMatch(/count.*available/);
       expect(q.overclaim!.instructions.includes("fumble")).toBe(!!leaves);
       expect(q.risk).toBeDefined();
     }
   },
 );
 
-test.each(["forbidden", "overclaim", "materialConflict", "risk"])(
+test.each(["forbidden", "materialConflict", "risk"])(
   "失敗時の状態を提案していない案で、%s の肯定と判定不能を区別する",
   async (key) => {
     const judge = (score: number) =>
@@ -308,6 +309,87 @@ const lesson = {
   operations: [learn],
   rules: { skillCriteria: "触っていない物の加工は認めない" },
 };
+test("新規習得でも置換の申告漏れを照合し、別の技能を加えるだけなら消費しない", async () => {
+  const { type, person } = learn;
+  const plan = {
+    ...lesson,
+    text: "石を砕く技法を応用して粉の粒度の見分け方を学ぶ",
+    operations: [
+      { type, person, text: "粉の粒度を見分ける", basis: "砕いた石を見比べた" },
+    ],
+    consume: [],
+  };
+  const m = model({ skillConflict: 0.2 });
+  expect(await judgeCraft(m, "new", defaultDice, plan)).toMatchObject({
+    successThrough: 10,
+    requiredMaterials: [],
+  });
+  const [, , state, questions] = m.decide.mock.calls[0]!;
+  expect(state).toMatchObject({ learning: [{ consumeSkillIds: [] }] });
+  expect(questions.skillConflict!.instructions).toContain("新規習得");
+  expect(questions.overclaim!.instructions).not.toContain("results");
+  expect(questions.materialConflict!.instructions).not.toMatch(
+    /candidates|groundSources|aids|revisions/,
+  );
+  for (const [skillConflict, reason] of [
+    [0.5, "JUDGMENT_UNAVAILABLE"],
+    [0.8, "SKILL_POLICY_REJECTED"],
+  ] as const) {
+    expect(
+      await judgeCraft(model({ skillConflict }), "replace", defaultDice, {
+        ...plan,
+        text: "石を砕く技法を粒度の見分け方に置き換える",
+      }),
+    ).toMatchObject({ reason });
+  }
+});
+test("申告した品・技能だけなら範囲の曖昧さだけで抽選を止めない", async () => {
+  for (const plan of [input, lesson]) {
+    const judge = (answers: Record<string, number>) =>
+      judgeCraft(
+        model({ overclaim: 0.79, skillConflict: 0, ...answers }),
+        "limited",
+        defaultDice,
+        plan,
+      );
+    expect(await judge({})).toMatchObject({ successThrough: 10 });
+    for (const k of ["materialConflict", "forbidden", "personEffect", "risk"])
+      expect(await judge({ [k]: 0.21 })).toMatchObject({
+        reason: "JUDGMENT_UNAVAILABLE",
+      });
+    expect(await judge({ overclaim: 0.8 })).toMatchObject({
+      reason: plan === input ? "ITEM_POLICY_REJECTED" : "SKILL_POLICY_REJECTED",
+    });
+    expect(await judge({ personEffect: 1 })).toMatchObject({
+      reason: "PERSON_REFERENCE_REQUIRED",
+    });
+  }
+});
+test("成果の回答が欠ける場合や、別の作用・抽選なしの取得まで含む場合は範囲の確認を省かない", async () => {
+  const missing = model({});
+  missing.decide.mockResolvedValue({
+    forbidden: 0,
+    personEffect: 0,
+    materialConflict: 0,
+    risk: 0,
+  });
+  await expect(
+    judgeCraft(missing, "missing", defaultDice, input),
+  ).resolves.toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
+  const ambiguous = model({
+    overclaim: 0.4,
+    directSupply: 1,
+    productConflict: 0,
+  });
+  for (const plan of [
+    { ...input, fromPlace: "place" },
+    { ...input, product: { ...input.product, holder: "other" } },
+    { ...input, product: { ...input.product, carrySlots: 1 } },
+  ])
+    await expect(
+      judgeCraft(ambiguous, "restricted", defaultDice, plan),
+    ).resolves.toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
+});
 test("技能の発展で呼び名を除いた習得内容と元技能を照合し、習得だけを実演にしない", async () => {
   const m = model({ skillConflict: 0, personEffect: 0, skill: 1, practice: 1 });
   const result = await judgeCraft(m, "request", defaultDice, lesson);
@@ -320,6 +402,7 @@ test("技能の発展で呼び名を除いた習得内容と元技能を照合�
   });
   expect(JSON.stringify(state)).not.toContain(learn.name);
   expect(questions.forbidden!.instructions).toContain("rules.skillCriteria");
+  expect(questions.skillConflict!.instructions).toContain("skills");
 });
 
 test("複数の成果と技能、補助の消費時点を一度に問い、製作品だけを実演に残す", async () => {
@@ -347,6 +430,10 @@ test("複数の成果と技能、補助の消費時点を一度に問い、製�
     aids,
     results: [{ label: "顔料" }, { label: "石粉" }],
   });
+  const questions = m.decide.mock.calls[0]![3];
+  for (const key of ["personEffect", "overclaim"])
+    expect(questions[key]!.instructions).toMatch(/results.*learning/);
+  expect(questions.materialConflict!.instructions).toContain("aids");
   expect(result).toMatchObject({
     performed: "青い鉱石を加工して顔料、石粉を作った。",
   });
@@ -378,7 +465,7 @@ test("取り分けでも、場所の改訂が不一致か未照合なら成立�
       defaultDice,
       {
         ...input,
-        fromPlace: true,
+        fromPlace: "place",
         revisions: [{ id: "place", text: "鉱石が取り除かれた。" }],
       },
     );
@@ -395,7 +482,7 @@ test("取り分けの現物を重ねて消費せず、曖昧な候補と個数�
       defaultDice,
       {
         ...input,
-        fromPlace: true,
+        fromPlace: "place",
         consume,
         groundSources: [{ label: item.label, count: 2, candidates }],
       },
@@ -416,15 +503,44 @@ test("取り分けの現物を重ねて消費せず、曖昧な候補と個数�
   });
 });
 
+test("明示した代価は取り分けを尋ねず、数量と成果を照合して通常判定に進める", async () => {
+  const paid = { ...item, purpose: "payment" as const };
+  const plan = { ...input, fromPlace: "place", consume: [paid] };
+  const m = model({});
+  const result = await judgeCraft(m, "purchase", defaultDice, plan);
+  const [, , state, questions] = m.decide.mock.calls[0]!;
+  expect(questions).not.toHaveProperty("directSupply");
+  expect(questions.materialConflict!.instructions).toContain("payment");
+  expect(state).toMatchObject({ consume: [paid] });
+  expect(result).toMatchObject({
+    successThrough: 10,
+    requiredMaterials: [{ id: item.id, count: 1, purpose: "payment" }],
+  });
+  expect(result).not.toHaveProperty("apply");
+  for (const key of ["overclaim", "materialConflict", "forbidden"])
+    expect(
+      await judgeCraft(model({ [key]: 0.5 }), "purchase", defaultDice, plan),
+    ).toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
+});
 test("取り分けでも、本文で選ばれた支払いか危険があれば出目を使う", async () => {
-  const judge = (consume0: number, risk: number) =>
+  const judge = (
+    consume0: number,
+    risk: number,
+    directSupply: number | null = 1,
+    extra: Record<string, number> = {},
+  ) =>
     judgeCraft(
-      model({ directSupply: 1, consume0, risk }),
+      model({
+        ...(directSupply !== null && { directSupply }),
+        consume0,
+        risk,
+        ...extra,
+      }),
       "request",
       defaultDice,
       {
         ...input,
-        fromPlace: true,
+        fromPlace: "place",
         consume: [],
         candidates: [{ ...item, purpose: "payment" }],
         fumble: { text: "指を擦りむく" },
@@ -434,9 +550,28 @@ test("取り分けでも、本文で選ばれた支払いか危険があれば�
     apply: true,
     requiredMaterials: [],
   });
-  expect(await judge(0.8, 0.2)).not.toHaveProperty("apply");
-  expect(await judge(0.2, 0.8)).not.toHaveProperty("apply");
+  for (const direct of [0.2, 0.21, 0.79, 0.8]) {
+    const paid = await judge(0.8, 0.2, direct);
+    expect(paid).toMatchObject({
+      successThrough: 10,
+      requiredMaterials: [{ id: item.id, purpose: "payment" }],
+    });
+    expect(paid).not.toHaveProperty("apply");
+    const risky = await judge(0.2, 0.8, direct);
+    expect(risky).toMatchObject({ successThrough: 10, fumble: { through: 3 } });
+    expect(risky).not.toHaveProperty("apply");
+  }
+  for (const outcome of [
+    judge(0.2, 0.8, null),
+    judge(0.2, 0.5, 0.5),
+    judge(0.2, 0.8, 0.5, { materialConflict: 0.5 }),
+    judge(0.2, 0.8, 0.5, { overclaim: 0.5 }),
+  ])
+    expect(await outcome).toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
   expect(await judge(0.5, 0.2)).toMatchObject({
+    reason: "JUDGMENT_UNAVAILABLE",
+  });
+  expect(await judge(0.2, 0.2, 0.5)).toMatchObject({
     reason: "JUDGMENT_UNAVAILABLE",
   });
 });
@@ -538,9 +673,9 @@ test("公開法則による許可で、申請外の行為や他者の同意を�
   await expect(check(0.8, 1)).resolves.toMatchObject({
     reason: "ITEM_POLICY_REJECTED",
   });
-  await expect(check(0.21, 1)).resolves.toMatchObject({
-    reason: "JUDGMENT_UNAVAILABLE",
-    message: expect.stringContaining("成果の範囲"),
+  await expect(check(0.21, 1)).resolves.toMatchObject({ successThrough: 13 });
+  await expect(check(0.21, 0.79)).rejects.toMatchObject({
+    code: "JUDGMENT_UNAVAILABLE",
   });
   await expect(check(0, 0.2)).rejects.toMatchObject({
     code: "LAW_CONDITION_UNMET",

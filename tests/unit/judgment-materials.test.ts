@@ -203,6 +203,48 @@ test("同一対象の実演・同系列・ほかの経験を案ごとに選び�
     [actor, other],
   ]);
 });
+test("状態・観察は空き枠があっても現在地が同じだけの経験を外し、対象・実演・明示参照を残す", async () => {
+  const actor = material("person", [], {
+    states: [state("hurt", "左手を動かせない")],
+  });
+  const place = material("market", []);
+  const target = material("book", [], { states: [state("old", "封がある")] });
+  const past = (id: string, ref: string, text: string) => ({
+    node: { id, kind: "event", text },
+    experiencedBy: "person",
+    sharedReferences: [{ id: ref, match: "sameId" }],
+  });
+  const early = past("seen", "book", "表紙を拭いた");
+  const cited = past("cited", "market", "朝市の花を見た");
+  const related = past("related", "market", "筆跡を確かめた");
+  const other = past("far", "market", "昨日は広場で踊った");
+  const request = {
+    text: "開く",
+    subjects: ["person", "market"],
+    targets: ["person", "book"],
+    requiredIds: new Set(["cited"]),
+    effect: { targetId: "book", state: "筆跡" },
+  };
+  const rows = [actor, place, target, early, cited, related];
+  for (const wholeFiltered of [false, true]) {
+    const stock = {
+      id: "remote",
+      label: "山の倉庫",
+      items: [{ id: "dish", label: "皿" }],
+    };
+    const [packet] = await selectJudgmentMaterials({
+      requests: [request],
+      materials: [
+        { ...actor, belongings: { ...actor.belongings, storages: [stock] } },
+        ...rows.slice(1),
+        other,
+      ],
+      requiredIds: new Set(["person", "market", "book"]),
+      wholeFiltered,
+    });
+    expect(packet).toEqual(rows);
+  }
+});
 test("意味索引の近さが同じときはIDで採否を決める", async () => {
   const a = { id: "a", label: "A" },
     b = { id: "b", label: "B" },

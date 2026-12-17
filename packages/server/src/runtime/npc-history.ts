@@ -316,13 +316,13 @@ type Refusal = { code?: string; reason?: string | undefined };
 // 新しい順の実行記録から、同じ内容で断られた操作と、その種類・理由を返す。規則の拒否は手順の結果に、
 // 判定前の差し戻しは操作の応答に残る。断られたあとに本人のほかの操作が成立していれば、状況が変わり得る
 // ので返さない。セッションの開始と手番を渡す操作は数えない（ADR-161）。
-export function repeatedRefusal<
+export function refusalLookup<
   Step extends {
     input: Record<string, unknown>;
     outcome: Refusal & { offer?: object; succeeded?: boolean };
     result?: { outcome?: unknown } | null;
   },
->(recent: Step[], input: Record<string, unknown>, offer?: object) {
+>(recent: Step[]) {
   const refusal = ({ outcome, result }: Step): Refusal | undefined => {
     if (outcome.code) return outcome;
     const { reason, message } = (result?.outcome ?? {}) as {
@@ -333,22 +333,19 @@ export function repeatedRefusal<
       ? { code: reason, reason: message }
       : undefined;
   };
-  const at = recent.findIndex((step) => {
-    const code = refusal(step)?.code;
-    return (
-      code &&
-      !retryableRefusals.includes(code) &&
-      sameInput(step.input, step.outcome.offer) === sameInput(input, offer)
-    );
-  });
-  return at >= 0 &&
-    recent
-      .slice(0, at)
-      .every(
-        (step) =>
-          !step.outcome.succeeded ||
-          ["start", "end-turn", "finish"].includes(String(step.input.command)),
-      )
-    ? refusal(recent[at]!)
-    : undefined;
+  const blocked = new Map<string, Refusal>();
+  for (const step of recent) {
+    const found = refusal(step);
+    if (found?.code && !retryableRefusals.includes(found.code)) {
+      const key = sameInput(step.input, step.outcome.offer);
+      if (!blocked.has(key)) blocked.set(key, found);
+    }
+    if (
+      step.outcome.succeeded &&
+      !["start", "end-turn", "finish"].includes(String(step.input.command))
+    )
+      break;
+  }
+  return (input: Record<string, unknown>, offer?: object) =>
+    blocked.size ? blocked.get(sameInput(input, offer)) : undefined;
 }

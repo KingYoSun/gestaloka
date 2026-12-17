@@ -32,7 +32,11 @@ import {
   strictOutput,
   stablePrefix,
 } from "./prompt.js";
-import { npcMemosFirst, prepareNpcTurn } from "../runtime/npc-input.js";
+import {
+  npcMemosFirst,
+  NpcRefusal,
+  prepareNpcTurn,
+} from "../runtime/npc-input.js";
 import { derivedId } from "../world/model.js";
 import {
   assembleDiceResult,
@@ -1073,6 +1077,11 @@ export class LlmClient {
             : {}),
         };
       } catch (error) {
+        if (error instanceof NpcRefusal && !repair) {
+          messages = error.reselect(messages);
+          previous = undefined;
+          continue;
+        }
         if (!(error instanceof ResponseFormatError) || repair) throw error;
         const body =
           error.body ?? (typeof error.raw === "string" ? error.raw : undefined);
@@ -1238,7 +1247,7 @@ export class LlmClient {
           ...message,
           content:
             message.content +
-            "\n送信形式は decision と workJson。decision.choice は availableOperations の choices から選ぶ。宛先は選択肢に結び付いている。choices のある操作は残りの引数を args に入れ、任意項目は不要なら null。ほかの操作は操作名を choice に、引数のJSONを文字列 argsJson に入れる。記憶の照会は choice が recall、argsJson が照会条件。記帳は work のJSONを文字列 workJson に入れ、記帳しない場合は null。",
+            "\n送信形式は decision と workJson。decision.choice は availableOperations の choices から選び、宛先は引数に書かない。choices がなければ操作名を選ぶ。argsJson が true の操作と choices のない操作では、引数のJSONを文字列 argsJson に入れ、不要な任意項目は省く。それ以外は args に入れ、不要な任意項目は null。記憶の照会は choice が recall、argsJson が照会条件。記帳は work のJSONを文字列 workJson に入れ、記帳しない場合は null。",
         };
       if (
         message.role === "assistant" &&

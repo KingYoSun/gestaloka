@@ -25,6 +25,43 @@ export function npcSelf(material: unknown) {
 
 type Value = null | boolean | number | string | Value[] | Fields;
 type Fields = { [key: string]: Value };
+
+// 断られた案はJSONを修復しても成立しない。元の手番の資料で操作を選び直す。
+export class NpcRefusal extends Error {
+  constructor(
+    readonly code: string,
+    readonly reason: string | undefined,
+    readonly replies?: { name: string }[],
+  ) {
+    super(
+      `同じ内容の操作は${code}で断られています${reason ? `（${reason}）` : ""}。`,
+    );
+  }
+
+  reselect(messages: ChatMessage[]) {
+    return messages.map((message) => {
+      if (message[stablePrefix] === undefined || message.role !== "user")
+        return message;
+      const turn = JSON.parse(message.content);
+      if (this.replies) {
+        // 同席者に伝える選択肢がなければ、追加の判断を求めず手番を渡す。
+        if (turn.replyOnly || !this.replies.length) throw this;
+        turn.availableOperations = this.replies;
+        turn.replyOnly = true;
+        delete turn.commandSchema;
+        delete turn.commandSchemaReadme;
+        delete turn.workSchema;
+        delete turn.workRules;
+      }
+      turn.reconsider =
+        this.message +
+        (this.replies
+          ? "用件は未完了のまま残ります。同席者に状況を説明して相談するか、手番を渡してください。記帳はしません。"
+          : "retryBlocked の操作を確かめ、対象・材料・個数などの条件を変えられるなら変え、難しければ別の操作を選び直してください。");
+      return { ...message, content: JSON.stringify(turn) };
+    });
+  }
+}
 const uuid =
   /(?<![0-9a-f])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9a-f])/gi;
 const alias = /~u([0-9]+)~/g;

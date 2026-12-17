@@ -12,11 +12,19 @@ type Request = {
   craft?: { learners: readonly string[] };
   effect?: unknown;
   subjects?: readonly string[];
+  // 現在地が同じだけの経験と、状態変更・観察の対象を直接指す経験を分ける。
+  targets?: readonly string[];
   requiredIds?: ReadonlySet<string>;
   // 本人の実績を裏付けに使う判定（技能の習得・発展など）。
   practiceWorld?: string;
   // 申請文がIDで指した記録（ADR-202）。
   pointed?: ReadonlySet<string>;
+};
+export type JudgmentSelection = {
+  request: Request;
+  requiredIds: ReadonlySet<string>;
+  ranks?: ReadonlyMap<string, number> | undefined;
+  fixed?: number;
 };
 type BasisField = "basis" | "held" | "origin";
 type Candidate = {
@@ -346,6 +354,18 @@ function shortlist(
   ranks?: ReadonlyMap<string, number>,
 ) {
   const effect = record(request.effect);
+  // 観察対象の持ち物のうち、閲覧確認を通って別行にも載った品には成立時の文がある。
+  const focus = new Set(request.targets);
+  if (request.targets) {
+    for (const c of candidates) {
+      if (
+        c.kind === "item" &&
+        c.parent?.kind === "root" &&
+        request.targets.includes(c.owner)
+      )
+        focus.add(string(record(c.evidence).id));
+    }
+  }
   const nodes = [...array(effect.nodes), ...array(effect.revisions)];
   const withState = new Set(
     candidates.filter((c) => c.kind === "state").map((c) => c.owner),
@@ -419,11 +439,22 @@ function shortlist(
       const data = record(row.evidence);
       const shared = array(data.sharedReferences);
       const direct =
-        shared.some((ref) => record(ref).match === "sameId") ||
+        shared.some(
+          (ref) =>
+            record(ref).match === "sameId" &&
+            (!request.targets ||
+              focus.has(string(record(ref).id)) ||
+              request.requiredIds?.has(string(record(ref).id)) ||
+              request.pointed?.has(string(record(ref).id))),
+        ) ||
         array(data.about).some(
           (id) => typeof id === "string" && request.requiredIds?.has(id),
         ) ||
-        (row.kind === "state" && [effect.targetId].flat().includes(row.owner));
+        (row.kind === "state" &&
+          [effect.targetId].flat().includes(row.owner)) ||
+        (focus.has(row.owner) &&
+          row.kind !== "storage" &&
+          row.parent?.kind !== "storage");
       const material =
         request.craft &&
         row.kind === "item" &&
@@ -441,6 +472,12 @@ function shortlist(
         ...row.ids.map((id) => ranks?.get(id) ?? 0),
       );
       const experience = !!data.experiencedBy || !!data.confirmedAction;
+      const evidence =
+        experience &&
+        (!request.targets ||
+          !shared.length ||
+          data.experienceRequest ||
+          shared.some((ref) => record(ref).countBefore !== undefined));
       const state = candidate.kind === "state";
       const note =
         candidate.kind === "basis" &&
@@ -453,7 +490,7 @@ function shortlist(
         !similarity &&
         !state &&
         !note &&
-        !experience &&
+        !evidence &&
         row.kind !== "skill" &&
         (request.craft || !groups.has(row))
       )
@@ -509,6 +546,7 @@ export async function selectJudgmentMaterials({
     materials: unknown[],
     requestIndex: number,
     filtered: boolean,
+    requiredOnly?: boolean,
   ) => number;
   onFiltered?: (requestIndex: number) => void;
   hydrate?: (materials: unknown[], requestIndex: number) => Promise<unknown[]>;
@@ -519,12 +557,19 @@ export async function selectJudgmentMaterials({
     const all = experiences[i]?.length
       ? [...materials, ...experiences[i]!]
       : materials;
-    const restore = async (packet: unknown[], filtered: boolean) => {
+    const restore = async (
+      packet: unknown[],
+      filtered: boolean,
+      requiredOnly = false,
+    ) => {
       const full = hydrate ? await hydrate(packet, i) : packet;
-      return measure(full, i, filtered) <= budget ? full : undefined;
+      return measure(full, i, filtered, requiredOnly) <= budget
+        ? full
+        : undefined;
     };
     if (
       !request.craft &&
+      !request.targets &&
       previewComplete &&
       !wholeFiltered &&
       !ranks?.size &&
@@ -545,8 +590,8 @@ export async function selectJudgmentMaterials({
     // 必須行は一括で照合する。省略のない候補は選別を終えてから一度だけ正本を読む。
     const fit = async (rows: Set<Candidate>) => {
       const packet = pack(rows);
-      if (measure(packet, i, true) > budget) return;
-      return previewComplete ? packet : restore(packet, true);
+      if (measure(packet, i, true, rows === pinned) > budget) return;
+      return previewComplete ? packet : restore(packet, true, rows === pinned);
     };
     const ranked = shortlist(candidates, request, pinned, groups, ranks);
     if (request.craft && previewComplete && !wholeFiltered && !ranks?.size) {

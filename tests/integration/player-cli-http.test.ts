@@ -109,6 +109,7 @@ test("製作テンプレートと技能・個数増加の申請で、材料・�
       "--aid-success",
       "--consume-skill",
       "--material",
+      "--intent",
       "--method",
       "--leaves",
       "--fumble",
@@ -167,6 +168,12 @@ test("製作テンプレートと技能・個数増加の申請で、材料・�
     });
     expect((await play("craft-leaves")).message).toContain("--leaves");
     expect((await play("craft", "--file", "action.json")).state).toBe("error");
+    expect((await play("craft", "--intent", "other")).message).toContain(
+      "--intent",
+    );
+    expect((await play("learn", "--intent", "supply")).message).toContain(
+      "--intent",
+    );
     expect(checks).toBe(0);
     expect(sent).toHaveLength(0);
     const operation = { type: "create", holder: actorId, label, basis };
@@ -186,6 +193,8 @@ test("製作テンプレートと技能・個数増加の申請で、材料・�
     await play("craft");
     await play(
       "craft-leaves",
+      "--intent",
+      "craft",
       "--method",
       method,
       "--leaves",
@@ -197,6 +206,8 @@ test("製作テンプレートと技能・個数増加の申請で、材料・�
     );
     const last = await play(
       "craft-fumble",
+      "--intent",
+      "craft",
       "--method",
       method,
       "--leaves",
@@ -214,6 +225,7 @@ test("製作テンプレートと技能・個数増加の申請で、材料・�
       { body: request({}), query: {} },
       {
         body: request({
+          intent: "craft",
           method,
           materials: [{ id, count: 2, leaves: "空の桶" }],
           operation: { ...operation, count: 3 },
@@ -222,6 +234,7 @@ test("製作テンプレートと技能・個数増加の申請で、材料・�
       },
       {
         body: request({
+          intent: "craft",
           method,
           materials: [{ id, leaves: "空の桶" }],
           fumble: { text: "手が冷える", minutes: 5, release: "温める" },
@@ -309,7 +322,7 @@ test("製作テンプレートと技能・個数増加の申請で、材料・�
           type: "generate",
           plans: [
             { ...plan, operation: [operation, plan.operation] },
-            { text, operation },
+            { text, operation, intent: "craft" },
           ],
         },
       }),
@@ -317,6 +330,9 @@ test("製作テンプレートと技能・個数増加の申請で、材料・�
     expect(await run("play", "--file", file, "--quote")).toEqual({
       expectedSp: 2,
     });
+    expect(
+      (await run("play", "--file", file, "--intent", "craft")).message,
+    ).toContain("--intent");
     expect(checks).toBe(4);
     const treat = (...args: string[]) =>
       run(
@@ -557,6 +573,25 @@ test("製作テンプレートと技能・個数増加の申請で、材料・�
             { operation: { type: "create", holder: actorId, label: "帳面" } },
           ],
         },
+      },
+    });
+    const sand = [
+      "play",
+      "--template",
+      "craft",
+      "--text",
+      "浜の砂を一握り取る",
+      "--label",
+      "砂",
+      "--basis",
+      "浜の砂",
+    ];
+    expect((await run(...sand, "--quote")).message).toContain("--material");
+    await run(...sand, "--intent", "supply");
+    expect(sent.at(-1)).toMatchObject({
+      body: {
+        expectedSp: 1,
+        action: { plans: [{ intent: "supply", operation: { label: "砂" } }] },
       },
     });
   } finally {

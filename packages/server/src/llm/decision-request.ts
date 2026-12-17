@@ -10,15 +10,59 @@ export const withinDecisionLimit = (
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const reference =
   /@(?:\d|[0-9a-f]{8})|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i;
-export function craftReferences(state: unknown) {
+
+// 同じ文でも別の見出しに属すれば条件が違う。連続する同一段落だけをまとめる。
+function worldText(value: string) {
+  const separator = value.includes("\r\n") ? "\r\n\r\n" : "\n\n";
+  return value
+    .split(separator)
+    .filter((p, i, rows) => !p || rows[i - 1] !== p)
+    .join(separator);
+}
+export function decisionState(
+  state: unknown,
+  questions: Record<string, DecisionQuestion>,
+) {
+  const stateChange =
+    questions.stateConflict &&
+    state &&
+    typeof state === "object" &&
+    "stateTarget" in state;
+  if (
+    !questions.materialConflict &&
+    !questions.observationConflict &&
+    !stateChange
+  )
+    return state;
+  if (state && typeof state === "object") {
+    const source =
+      questions.materialConflict && "rules" in state ? state.rules : state;
+    if (source && typeof source === "object") {
+      let rules = source;
+      for (const key of ["premise", "criteria", "skillCriteria"] as const) {
+        const value = (source as Record<string, unknown>)[key];
+        if (typeof value !== "string") continue;
+        const selected = worldText(value);
+        if (value !== selected) rules = { ...rules, [key]: selected };
+      }
+      if (rules !== source)
+        state = source === state ? rules : { ...state, rules };
+    }
+  }
   const ids = new Map<string, string>();
   let keep = false;
   function visit(value: unknown, field: string): unknown {
     if (typeof value === "string") {
       if (
-        /^(?:id|actor|experiencedBy|about|holder|person|storage|consumeSkillIds|relationId)$/.test(
+        (/^(?:id|actor|experiencedBy|about|holder|person|storage|consumeSkillIds|relationId)$/.test(
           field,
-        ) &&
+        ) ||
+          ((questions.observationConflict || stateChange) &&
+            /^(?:actorId|observerId|targetId|seriesId)$/.test(field)) ||
+          (stateChange &&
+            /^(?:stateTarget|endEdges|endStateIds|requestId|source|target|pointedItems)$/.test(
+              field,
+            ))) &&
         uuid.test(value)
       ) {
         if (!ids.has(value)) ids.set(value, "@" + (ids.size + 1));
@@ -47,7 +91,7 @@ export function decisionRequest(
 ) {
   return {
     model,
-    state: questions.materialConflict ? craftReferences(state) : state,
+    state: decisionState(state, questions),
     questions: Object.fromEntries(
       Object.entries(questions).map(([key, q]) => [
         key,

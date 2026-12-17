@@ -935,6 +935,10 @@ test("特商法表記は公開中だけログインなしで読め、切り替�
   await publish(false);
   expect((await page()).statusCode).toBe(404);
   expect(await published()).toBeNull();
+  // 項目が増える前の版で保存した内容は、既定値を補って返す。
+  await db.postgres.query(
+    "UPDATE commerce_disclosure SET configuration=configuration #- '{plans,0,playersPerUnit}'",
+  );
   await ops.setup();
   await publish(true);
   expect(await published()).toEqual(individual);

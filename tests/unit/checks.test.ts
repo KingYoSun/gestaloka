@@ -7,8 +7,156 @@ import {
   withWorldLaws,
 } from "../../packages/server/src/llm/checks.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
+import {
+  decisionRequest,
+  withinDecisionLimit,
+} from "../../packages/server/src/llm/decision-request.js";
 
 const decision = decisionSettings({ LLM_DECISION_MODEL: "fixture" });
+test("世界の制約と例外、申請が指した背景、拡張の条件はJevへの送信時にも残る", () => {
+  const rule =
+    "世界外からの移動は禁じられている。ただし本人と保護者が同意した帰還だけは認める。";
+  const background = "港の灯台には青い屋根がある。";
+  const premise = [rule, background, "境界では時の流れが異なる。"].join("\n\n");
+  const criteria =
+    "観察では相手の同意が必要。ほかの申請にもこの制約を適用する。";
+  const law = { condition: "満潮の間に限る", outcome: "灯りが点く" };
+  const text = "港の灯台を調べる";
+  const question = {
+    instructions: "照合",
+    criteria: { true: "矛盾", false: "整合" },
+  };
+  for (const [state, questions] of [
+    [
+      { text, stateTarget: "actor", premise, criteria, law },
+      { stateConflict: question },
+    ],
+    [
+      { text, targetId: "place", premise, criteria, law },
+      { observationConflict: question },
+    ],
+    [
+      { attempt: text, rules: { premise, criteria }, law },
+      { materialConflict: question },
+    ],
+  ] as const) {
+    expect(decisionRequest("fixture", state, questions).state).toEqual(state);
+  }
+  const repeated = {
+    text,
+    premise: [rule, rule, background].join("\n\n"),
+    criteria,
+  };
+  expect(
+    decisionRequest("fixture", repeated, { observationConflict: question })
+      .state,
+  ).toEqual({ text, premise: [rule, background].join("\n\n"), criteria });
+  expect(repeated.premise).toBe([rule, rule, background].join("\n\n"));
+});
+test("観察と状態変更の送信時に対象・既存状態・終了先を同じ短縮表記で結び、本文で指したIDは保持する", () => {
+  const actor = "12345678-1234-4123-8123-123456789012";
+  const target = "23456789-1234-4123-8123-123456789012";
+  const state = {
+    actor,
+    observerId: actor,
+    targetId: target,
+    checks: [{ actorId: actor }],
+    nodes: [{ node: { id: target }, states: [{ about: [actor, target] }] }],
+  };
+  const question = {
+    instructions: "見分けられるか",
+    criteria: { true: "可能", false: "不可能" },
+  };
+  const ask = (input: object) =>
+    decisionRequest("fixture", input, { observationConflict: question }).state;
+  expect(ask(state)).toEqual({
+    actor: "@1",
+    observerId: "@1",
+    targetId: "@2",
+    checks: [{ actorId: "@1" }],
+    nodes: [{ node: { id: "@2" }, states: [{ about: ["@1", "@2"] }] }],
+  });
+  for (const text of [target, "@12345678"]) {
+    const cited = { ...state, text };
+    expect(ask(cited)).toBe(cited);
+  }
+  expect(
+    decisionRequest("fixture", state, { stateConflict: question }).state,
+  ).toBe(state);
+  const relationId = "34567890-1234-4123-8123-123456789012";
+  const change = {
+    actor,
+    stateTarget: target,
+    effects: [{ targetId: target, endStateIds: [relationId] }],
+    changes: { endEdges: [relationId] },
+    nodes: [{ node: { id: target }, states: [{ relationId }] }],
+  };
+  const send = (input: object) =>
+    decisionRequest("fixture", input, { stateConflict: question }).state;
+  expect(send(change)).toEqual({
+    actor: "@1",
+    stateTarget: "@2",
+    effects: [{ targetId: "@2", endStateIds: ["@3"] }],
+    changes: { endEdges: ["@3"] },
+    nodes: [{ node: { id: "@2" }, states: [{ relationId: "@3" }] }],
+  });
+  const cited = { ...change, text: relationId };
+  expect(send(cited)).toBe(cited);
+});
+test.each(["observe", "state", "explore", "opposition"])(
+  "%sでは世界設定と質問を含む送信量で再選別し、指定した状態を残す",
+  async (key) => {
+    const decide = vi.fn().mockResolvedValue({});
+    const field = key === "opposition" ? "materials" : "nodes";
+    const required = {
+      relationId: "seal",
+      node: { id: "seal-script", text: "印が付いている" },
+    };
+    const rows = [
+      { node: { id: "target" }, states: [required] },
+      {
+        node: { id: "a" },
+        belongings: {
+          skills: Array.from({ length: 20 }, (_, i) => ({
+            id: "skill-" + i,
+            text: "風".repeat(300),
+          })),
+        },
+      },
+    ];
+    const premise = "設定".repeat(2000);
+    const ask = (premise: string) =>
+      judgeChecks(
+        { decision, decide },
+        "request",
+        defaultDice,
+        { premise, [field]: rows },
+        [{ key, actorId: "a" }],
+        {},
+        {
+          request: {
+            text: "印を確かめる",
+            subjects: ["a", "target"],
+            requiredIds: new Set(["seal"]),
+          },
+          requiredIds: new Set(["a", "target"]),
+        },
+      );
+    await ask(premise);
+    const [, , state, questions] = decide.mock.calls[0]!;
+    const fits = (s: object) =>
+      withinDecisionLimit(decisionRequest("fixture", s, questions));
+    expect(fits({ ...state, [field]: rows })).toBe(false);
+    expect(fits(state)).toBe(true);
+    expect(state.premise).toBe(premise);
+    expect(state[field][0].states).toEqual([required]);
+    expect(state[field][1].belongings.skills.length).toBeGreaterThan(0);
+    await expect(ask(premise.repeat(3))).rejects.toMatchObject({
+      code: "JUDGMENT_MATERIAL_LIMIT",
+    });
+    expect(decide).toHaveBeenCalledTimes(1);
+  },
+);
 test.each([
   [1, 11, "世界の基準+1"],
   [-1, 9, "世界の基準-1"],
