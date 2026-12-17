@@ -1032,17 +1032,8 @@ test("一括の技能判定で補助の消費条件を照合し、次の案に�
       })
     : undefined;
   await model?.ledger.setup();
-  const packets: string[][] = [];
   const decide = mockCraft();
-  decide.mockImplementation(async (...args) => {
-    const { context } = args[2] as {
-      context: { node: { id: string }; states: { node: { text: string } }[] }[];
-    };
-    packets.push(
-      context.find((f) => f.node.id === actor)!.states.map((s) => s.node.text),
-    );
-    return model ? model.decide(...args) : craftScores;
-  });
+  if (model) decide.mockImplementation((...args) => model.decide(...args));
   vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(18).mockReturnValue(3);
   const command = {
     command: "create-batch",
@@ -1069,11 +1060,14 @@ test("一括の技能判定で補助の消費条件を照合し、次の案に�
     proposals: [{ success: false }, { success: true }, { success: true }],
   });
   expect(
-    packets.map((p) => [
-      p.includes(once),
-      p.includes(light),
-      p.includes(lasting),
-    ]),
+    decide.mock.calls.map(([, , packet]) => {
+      const { self } = packet as {
+        self: { node: { id: string }; states: { node: { text: string } }[] };
+      };
+      expect(self.node.id).toBe(actor);
+      const texts = self.states.map((s) => s.node.text);
+      return [once, light, lasting].map((text) => texts.includes(text));
+    }),
   ).toEqual([
     [true, true, true],
     [false, true, true],
