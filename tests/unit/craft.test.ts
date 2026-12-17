@@ -2,8 +2,12 @@ import { randomUUID } from "node:crypto";
 import { defaultDice } from "@gestaloka/contracts";
 import { expect, test, vi } from "vitest";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
-import { judgeCraft } from "../../packages/server/src/llm/craft.js";
+import { craftFits, judgeCraft } from "../../packages/server/src/llm/craft.js";
 import { withExtension } from "../../packages/server/src/llm/checks.js";
+import {
+  selection,
+  type Evidence,
+} from "../../packages/server/src/llm/selection.js";
 import { decisionRequest } from "../../packages/server/src/llm/decision-request.js";
 import { shortId } from "../../packages/server/src/runtime/judgment-materials.js";
 
@@ -41,6 +45,75 @@ function model(scores: Record<string, number>) {
       }),
   };
 }
+
+test("製作では選んだ技能・経験・材料だけを加点に使い、不利と消費の照合は常に残す", async () => {
+  const m = model({ skill: 1, practice: 1, property: 1, adverse: 1 });
+  const ask = (evidence: Evidence) =>
+    selection.run({ actor: input.actor, picks: {}, evidence }, () =>
+      judgeCraft(m, "request", defaultDice, {
+        ...input,
+        facts: [
+          { ...input.facts[0]!, belongings: { items: [item], skills: [] } },
+        ],
+      }),
+    );
+  expect(await ask([])).toMatchObject({ successThrough: 9 });
+  const questions = m.decide.mock.calls[0]![3];
+  expect(questions).toHaveProperty("materialConflict");
+  for (const key of ["skill", "property", "practice"])
+    expect(questions).not.toHaveProperty(key);
+  expect(await ask([{ kind: "item", ...item }])).toMatchObject({
+    successThrough: 10,
+  });
+  for (const kind of ["skill", "experience"] as const) {
+    const skill = kind === "skill";
+    const id = skill ? "stone" : "event";
+    expect(await ask([{ id, kind, label: "石を砕く" }])).toMatchObject({
+      successThrough: 11,
+    });
+    const key = skill ? "skill" : "practice";
+    const [, , state, extra] = m.decide.mock.calls.at(-1)!;
+    expect(Object.keys(extra)).toEqual([key]);
+    expect(state).toMatchObject({ evidence: { id, kind } });
+    expect(m.decide.mock.calls.at(-2)).toEqual(m.decide.mock.calls[0]);
+  }
+  expect(await judgeCraft(m, "internal", defaultDice, input)).toMatchObject({
+    successThrough: 12,
+  });
+});
+test("習得の選別は題材の照合分を先に確保し、任意資料で主照合を変えない", async () => {
+  const evidence: Evidence = [
+    { kind: "item", id: item.id, label: item.label, detail: "青".repeat(1400) },
+  ];
+  const plan = {
+    ...input,
+    text: "青い鉱石の扱いを学ぶ",
+    product: undefined,
+    consume: [],
+    operations: [
+      {
+        type: "learn" as const,
+        person: input.actor,
+        text: "鉱石の扱い",
+        basis: "青い鉱石の扱いを学ぶ",
+      },
+    ],
+    rules: { premise: "x".repeat(22000) },
+  };
+  const fits = (mandatory: string[]) =>
+    selection.run({ actor: input.actor, picks: {}, evidence, mandatory }, () =>
+      craftFits("fixture", plan),
+    );
+  expect(fits([])).toBe(true);
+  expect(fits([item.id])).toBe(false);
+  const m = model({ skillConflict: 0 });
+  await expect(
+    selection.run({ actor: input.actor, picks: {}, evidence }, () =>
+      judgeCraft(m, "overflow", defaultDice, plan),
+    ),
+  ).rejects.toMatchObject({ code: "JUDGMENT_MATERIAL_LIMIT" });
+  expect(m.decide).not.toHaveBeenCalled();
+});
 
 test("製作の照会だけ参照を短くし、本文の参照と再送の識別を保つ", async () => {
   const id = randomUUID(),
@@ -868,6 +941,45 @@ test("製作の拡張は同じ照会で条件・成果と必須の技能・材�
   }
 });
 
+test("技能習得の法則では選んだ現物と技能だけを照合し、使い切る指定を補わない", async () => {
+  const pool = withExtension(
+    defaultDice,
+    { ...blend, scope: "learn", requireSkill: true, requireMaterial: true },
+    input.actor,
+  );
+  const m = model({
+    lawSkill: 1,
+    lawMaterial: 1,
+    lawCondition: 1,
+    lawOutcome: 1,
+    skillConflict: 0,
+  });
+  const ask = (lawMaterial: string, lawSkill: string) =>
+    selection.run(
+      { actor: input.actor, picks: { lawMaterial, lawSkill }, evidence: [] },
+      () =>
+        judgeCraft(m, "learn", pool, {
+          ...lesson,
+          consume: [],
+          facts: [
+            {
+              node: { id: input.actor },
+              belongings: {
+                skills: [{ id: "stone", text: "石を砕く" }],
+                items: [item, { ...item, id: "reserved", available: 0 }],
+              },
+            },
+          ],
+        }),
+    );
+  expect(await ask(item.id, "stone")).toMatchObject({ requiredMaterials: [] });
+  expect(m.decide.mock.calls[0]![2]).toMatchObject({
+    law: { skill: { id: "stone" }, material: { id: item.id } },
+  });
+  for (const denied of [ask("reserved", "stone"), ask(item.id, "absent")])
+    await expect(denied).rejects.toMatchObject({ code: "LAW_CONDITION_UNMET" });
+});
+
 test("公開法則による許可で、申請外の行為や他者の同意を補わない", async () => {
   const pool = withExtension(defaultDice, blend, input.actor);
   const check = (overclaim: number, lawOutcome: number) =>
@@ -911,6 +1023,7 @@ test("系列品は増加後の総数を渡し、払い出し元を確認する",
   });
   const [, , state, questions] = m.decide.mock.calls[0]!;
   expect(state).toMatchObject({ increase, results: [] });
+  expect(questions.overclaim!.instructions).toContain("追加の4個");
   expect(questions.overclaim!.instructions).toContain("払い手");
   expect(result).toMatchObject({ performed: "引換札を6個に増やした。" });
 });

@@ -442,10 +442,12 @@ select {
 }
 .play-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  gap: 4px 8px;
 }
 .play-toolbar h1 {
-  flex: 1;
+  flex: 1 1 auto;
   margin: 0;
   font-size: 1.25rem;
 }
@@ -683,6 +685,40 @@ select {
   border-radius: var(--radius);
   background: var(--card);
   color: var(--foreground);
+}
+.play-dialog:has(.play-book) {
+  width: min(760px, calc(100% - 32px));
+  height: min(780px, calc(100dvh - 32px));
+  display: flex;
+  flex-direction: column;
+}
+.play-dialog:has(.play-book) .play-dialog-heading h2 {
+  letter-spacing: 0.14em;
+  font-size: 1.25rem;
+  border-bottom: 2px solid var(--primary);
+}
+.play-book {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 160px;
+}
+.play-book > [role="region"] {
+  flex: 1;
+  min-height: 120px;
+  scrollbar-gutter: stable;
+}
+.play-book > :not([role="region"]) {
+  flex-shrink: 0;
+}
+@media (max-width: 480px) {
+  .play-toolbar h1 {
+    font-size: 1rem;
+    text-wrap: balance;
+  }
+  .play-book [data-slot="button"] {
+    font-size: 14px;
+  }
 }
 .play-dialog-heading {
   margin-bottom: 16px;

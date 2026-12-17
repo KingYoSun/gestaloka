@@ -15,9 +15,9 @@ gestaloka comment --text '任意のターンコメント'
 gestaloka end-turn
 ```
 
-`gestaloka play --template` で製作、技能習得、個数を増やす申請の入力項目を確認できます。置き換える元技能や、使うと消える補助も指定できます。
+世界を変える行動は `gestaloka play --template` で種類を確認します。たとえば `gestaloka play --template craft` で作り方の候補を読み、`--pick 項目=候補ID` で選びます。選んだ内容と予定SPを確認し、実行するときだけ `--submit` を付けます。[申請の手順](skills/gestaloka-player/references/commands.md)と[以前の版からの移行](skills/gestaloka-player/references/from-v8.md)を参照してください。
 
-複数の材料を使う製作や正式な改名、対抗行動をファイルで申請するときは、JSONの `command` に `apply`、`action` に操作の種類と対象を指定します。`gestaloka play --file <ファイル> --quote` で予定SPを確認し、その額を `expectedSp` に指定して送信します。[申請の形式と操作例](skills/gestaloka-player/references/commands.md)
+[BOOKで補足を探す](skills/gestaloka-player/references/commands.md#bookで補足を探して整理する)には同じ選択に `--query 検索語` を加えます。タグ・カテゴリ・ブックマークは人物ごとに非公開です。`--revise-definition` は他の人も参照する定義を改訂します。
 
 品の受け渡しや店での売買の手順は[持ち物・保管・取引](skills/gestaloka-player/references/inventory.md)を参照してください。
 

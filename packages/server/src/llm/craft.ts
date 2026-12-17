@@ -1,3 +1,4 @@
+import { incomplete, selection } from "./selection.js";
 import type {
   BelongingOp,
   ItemUse,
@@ -8,6 +9,8 @@ import { judgmentStage } from "../runtime/request-stages.js";
 import type { LlmClient } from "./client.js";
 import {
   askFixed,
+  bonusParts,
+  bonusRequests,
   preparation,
   riskQuestions,
   failureEffect,
@@ -15,6 +18,7 @@ import {
   q,
   evaluate,
   extensionReview,
+  selectedLawEvidence,
   lawUnavailable,
   unavailableReview,
   reservationQuestions,
@@ -36,7 +40,7 @@ const craftQuestions = (
   materials: string,
   outcomes: string,
   learning: boolean,
-  increase: boolean,
+  increase: CraftInput["increase"],
 ) => ({
   forbidden: q(
     "世界の前提・規則でattemptは禁止か。過去の不足、難易度や危険だけでは禁止にならない。" +
@@ -45,19 +49,17 @@ const craftQuestions = (
     "規則・記録に反しない。前例のない試みも含む",
   ),
   overclaim: q(
-    `attemptの成功時に${outcomes}は申請の範囲を超えるか。設置や試用の完了は別の行為。` +
-      (increase
-        ? "increase.countは変更後の総数。系列品の払い手と対価も確認。"
-        : ""),
+    increase
+      ? `attemptで求めた数と、追加の${increase.count - increase.before}個（現在${increase.before}個、合計${increase.count}個）に食い違いがあるか。手段の可否は別に判断。` +
+          (increase.series ? "系列品の払い手と対価も確認。" : "")
+      : `attemptの成功時に${outcomes}は申請の範囲を超えるか。設置や試用の完了は別の行為。`,
     "結果に別の行為や成果を加えた",
     "申請した成果だけ。用途や応用例の説明は仕様",
   ),
   materialConflict: q(
-    "今回のattemptとconsumeを照合する。" +
-      materials +
-      "消費する現物・使用数・使用分から残る品に食い違いがあるか。",
+    materials,
     "未申告の消費・支払い・現物改訂、別の品、不明な材料、数量違い、容器や束の残りの申告漏れや追加がある",
-    "申告どおりに使う。容器ごと成果に変える場合や空き容器を残す場合も本文と一致。使うだけの道具は消費しない",
+    "品を失わない、または申告どおりの消費だけ。容器ごと使う場合も空き容器を残す場合も本文と一致",
   ),
   skill: q(
     "skills の記録だけを見て、本人の習得済みの技能に今回の手順に応用できるものがあるか。実演や自称だけは除く。",
@@ -120,6 +122,7 @@ export type CraftFact = {
     }[];
   };
   experiencedBy?: string;
+  holder?: string;
 };
 const unavailable = (message: string) => ({
   reason: "JUDGMENT_UNAVAILABLE" as const,
@@ -231,7 +234,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     .map(({ person, text, basis, consumeSkillIds }) => ({
       ...(person !== actor && { person }),
       text,
-      basis,
+      ...(selection.getStore() && basis === input.text ? {} : { basis }),
       consumeSkillIds: consumeSkillIds ?? [],
     }));
   const refuse = (message: string) => ({
@@ -255,15 +258,17 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
   const outcomes = [
     products.length && "resultsの品・個数",
     learning.length && "learningの技能",
-    increase && "increaseの増加分",
     grants.length && "grantsの保管先",
   ]
     .filter(Boolean)
     .join("、");
   const { skill, practice, ...common } = craftQuestions(
     (consume.length
-      ? "各品の使用数はconsume.count。itemsの所持数やavailableは在庫。remainingは未使用分で残品に含めない。"
-      : "consumeは空。使うだけの道具、練習、技能の置換は品の消費に含めない。") +
+      ? "今回のattemptとconsumeで消費する現物・数量・残品が食い違うか。使用数はconsume.count。itemsやavailableは在庫。remainingは未使用分で残品に含めない。"
+      : "consume は空。今回のattemptで実際に失う物品や代価があるのに申告が抜けているか。練習や道具の利用だけなら消費はない。技能の置換、将来の納品は除く。") +
+      (increase
+        ? "increase は成果。増やす品の数は消費に含めず、別の現物を減らす記述だけを確認。"
+        : "") +
       (summary ? "申告の合計はconsumption。consumeはその内訳。" : "") +
       (candidates.length ? "本文からの消費候補candidatesも含める。" : "") +
       (aids?.length
@@ -285,7 +290,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
         : ""),
     outcomes,
     !!learning.length,
-    !!increase,
+    increase,
   );
   const questions = {
     ...common,
@@ -381,6 +386,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       ]),
     ),
   };
+  const bonuses = bonusParts(questions, text, [{ actorId: actor }], true);
   const mentioned = ({ id, label }: { id: string; label: string }) =>
     text.includes(id) ||
     text.includes(shortId(id)) ||
@@ -473,8 +479,9 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
           )
         );
       })
-      .map(({ node, states, belongings }) => ({
+      .map(({ node, states, belongings, holder }) => ({
         node,
+        ...(holder && { holder }),
         ...(supply && node.id === supply && { supplyPlace: true }),
         states,
         ...(node.id !== actor &&
@@ -485,6 +492,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
   return {
     state,
     consume,
+    bonuses,
     questions,
     learning,
     action,
@@ -495,8 +503,11 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
   };
 }
 export function craftFits(model: string, input: CraftInput, pool?: WorldDice) {
-  const { state, questions } = prepareCraft(input, pool);
-  return withinDecisionLimit(decisionRequest(model, state, questions));
+  const { state, questions, bonuses } = prepareCraft(input, pool);
+  return withinDecisionLimit(
+    decisionRequest(model, state, questions),
+    bonusRequests(model, bonuses, true),
+  );
 }
 
 export async function judgeCraft(
@@ -509,6 +520,7 @@ export async function judgeCraft(
   const {
     state,
     consume: declared,
+    bonuses,
     questions,
     learning,
     action,
@@ -533,7 +545,7 @@ export async function judgeCraft(
       "材料そのものを消費後の残品に指定できません。中身だけを使うときは、残る容器の呼称を指定してください。",
     );
   const answers = await judgmentStage("jev", () =>
-    askFixed(model, requestId, state, questions),
+    askFixed(model, requestId, state, questions, bonuses),
   );
   const unknown = (hint = unavailableReview) =>
     unavailable(hint + "抽選せずSPは消費していません。");
@@ -562,8 +574,10 @@ export async function judgeCraft(
       craft: {
         actor: input.actor,
         declaredOnly: selfOnly && !questions.productConflict,
-        skill,
-        practice: !!state.practice.length,
+        skill: skill || bonuses.some((b) => !!b.questions.skill),
+        practice:
+          !!state.practice.length ||
+          bonuses.some((b) => !!b.questions.practice),
         fromPlace: !!input.fromPlace,
         optionalProduct: selfOnly && !state.law && !learning.length,
         consume: declared.map(materialFact),
@@ -574,18 +588,21 @@ export async function judgeCraft(
         })),
       },
     },
-    state.law && {
-      skill,
-      material:
-        [...input.consume, ...candidates].some((m) =>
-          m.available !== undefined
-            ? m.available >= (m.count ?? 1)
-            : held?.items.some((item) => (item as { id?: string }).id === m.id),
-        ) ||
-        groundSources.some((g) =>
-          g.candidates.some((m) => (m.count ?? 1) >= g.count),
-        ),
-    },
+    state.law &&
+      (selectedLawEvidence(input.actor, held) ?? {
+        skill,
+        material:
+          [...input.consume, ...candidates].some((m) =>
+            m.available !== undefined
+              ? m.available >= (m.count ?? 1)
+              : held?.items.some(
+                  (item) => (item as { id?: string }).id === m.id,
+                ),
+          ) ||
+          groundSources.some((g) =>
+            g.candidates.some((m) => (m.count ?? 1) >= g.count),
+          ),
+      }),
   );
   const { issue, reservation, apply: supply, omitProduct } = decision;
   if (issue === "personEffect")
@@ -628,6 +645,20 @@ export async function judgeCraft(
   if (issue === "unknown") {
     const key = decision.review;
     if (!key) return unknown();
+    if (selection.getStore()?.summary) {
+      const causes: Record<string, string> = {
+        forbidden: "手段と世界の制約の整合性",
+        overclaim: "今回の成果の個数・効力と行為の範囲",
+        materialConflict: "使用数、在庫と加工後の残品の対応",
+        skillConflict: "失う元技能と新しい技能の対応",
+        aidConflict: "補助の使用時点と残る状態",
+        personEffect: "他者への作用と受領の要否",
+        productConflict: "完成品の用途と追加の効果",
+        storageConflict: "保管先の利用権と枠数",
+        revisionConflict: "現状と場所の改訂内容",
+      };
+      return unknown(incomplete(causes[key] ?? action, unavailableReview));
+    }
     if (key === "overclaim")
       return unknown(
         learning.length
@@ -643,6 +674,15 @@ export async function judgeCraft(
         "本人が得る成果と、他の人物に働きかける行為を分け、相手と変更内容を確認してください。",
       );
     return unknown(conflicts[key]);
+  }
+  if (issue && selection.getStore()?.summary && conflicts[issue]) {
+    const message =
+      issue === "materialConflict"
+        ? "選択した品・数量・残品が、加工または支払いに使う内容と一致しません。"
+        : issue === "skillConflict"
+          ? "失う技能と置き換える技能の対応が一致しません。"
+          : conflicts[issue];
+    return refuse(selection.getStore()!.summary + "。" + message);
   }
   if (issue) return conflicts[issue] ? refuse(conflicts[issue]!) : unknown();
   const consume: Ingredient[] = [

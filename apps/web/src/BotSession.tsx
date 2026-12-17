@@ -3,9 +3,12 @@ import { Check, Copy, Inbox, PenLine } from "lucide-react";
 import { z } from "zod";
 import { keepPreviousData } from "@tanstack/react-query";
 import {
+  ChooseCommand,
   ItemOutcome,
   PlayerPlayCommand,
   PlayerCharacter,
+  requiredTemplate,
+  type PlaySelection,
   stateNote,
 } from "@gestaloka/contracts";
 import type { paths } from "@gestaloka/contracts/http";
@@ -22,6 +25,7 @@ import { History, type HistoryHandle } from "./History.js";
 import { Link, useRouter } from "@tanstack/react-router";
 import {
   Belongings,
+  BookButton,
   itemText,
   inventoryItemText,
   Needs,
@@ -39,9 +43,10 @@ const TextNode = z.object({ text: z.string() });
 const DiceMessages = z.array(z.string());
 // 予約に結び付けた申請で、要件が進んだかどうかと理由（#1129）。文のない旧い記録は表示しない。
 const Advanced = z.object({ message: z.string() }).optional().catch(undefined);
-const PendingCommand = PlayerPlayCommand.or(
+const SessionCommand = PlayerPlayCommand.or(ChooseCommand);
+const PendingCommand = SessionCommand.or(
   z.object({
-    body: PlayerPlayCommand,
+    body: SessionCommand,
     expectedSp: z.number().int().nonnegative(),
   }),
 );
@@ -465,15 +470,17 @@ export function BotSession({
     },
   );
   const mutation = $api.useMutation("post", "/api/worlds/{id}/session"),
+    choices = $api.useMutation("post", "/api/worlds/{id}/session/choices"),
     view = query.data;
+  const [choiceError, setChoiceError] = useState<Error>();
   useView("own_player_view", view && id);
   // 取得時に既読になるため、プレイヤーが通知を読む操作で取得する。
   const waiting = $api.useMutation("post", "/api/worlds/{id}/waiting");
   const notices = $api.useMutation("get", "/api/worlds/{id}/notices", {
     onSuccess: () => void query.refetch(),
   });
-  const execute = async (
-    body: z.infer<typeof PlayerPlayCommand>,
+  const submit = async (
+    body: z.infer<typeof SessionCommand>,
     expectedSp?: number,
   ) => {
     save(expectedSp === undefined ? body : { body, expectedSp });
@@ -512,6 +519,62 @@ export function BotSession({
         error.status < 500
       )
         save(null);
+      return false;
+    }
+  };
+  const execute = async (
+    command: z.infer<typeof SessionCommand>,
+    expectedSp?: number,
+  ) => {
+    setChoiceError(undefined);
+    if (command.command === "choose") return submit(command, expectedSp);
+    const template = requiredTemplate(command);
+    if (template !== "direct" && template !== "travel")
+      return submit(command, expectedSp);
+    const selection: PlaySelection = {
+      template,
+      requestId: command.requestId,
+      evidence: [],
+      picks: {},
+    };
+    try {
+      if (template === "direct") selection.direct = command;
+      else {
+        const op =
+          command.command === "apply" &&
+          command.action.type === "direct" &&
+          command.action.operations.length === 1
+            ? command.action.operations[0]
+            : undefined;
+        const destination =
+          op?.type === "locate" && op.subjectId === view?.viewerId
+            ? (op.directPlaceId ?? op.aboutIds[0])
+            : undefined;
+        if (!destination) throw new Error("移動先を選び直してください。");
+        selection.picks.destination = destination;
+      }
+      const preview = await choices.mutateAsync({
+        params: { path: { id }, query: actorId ? { actorId } : {} },
+        body: selection as paths["/api/worlds/{id}/session/choices"]["post"]["requestBody"]["content"]["application/json"],
+      });
+      if (
+        preview.usedBytes > preview.limitBytes ||
+        preview.materialBytes > preview.materialLimitBytes
+      )
+        throw new Error("判定資料が上限を超えたため、申請していません。");
+      if (!preview.ready || !preview.revision)
+        throw new Error("候補を確認して、もう一度選んでください。");
+      if (
+        (preview.expectedSp ?? 0) > (expectedSp ?? 0) ||
+        (command.command === "draw" && command.versionId !== preview.versionId)
+      )
+        throw new Error("見積もりが変わりました。もう一度確認してください。");
+      return submit(
+        { ...selection, command: "choose", revision: preview.revision },
+        expectedSp ?? preview.expectedSp,
+      );
+    } catch (error) {
+      setChoiceError(new Error(errorMessage(error)));
       return false;
     }
   };
@@ -566,7 +629,7 @@ export function BotSession({
   const personName = (id: string) =>
     view.characters.find((c) => c.actorId === id)?.name ?? id;
   const mine = view.actorId === view.viewerId,
-    busy = mutation.isPending || pending !== null,
+    busy = mutation.isPending || choices.isPending || pending !== null,
     archive =
       !!sceneId &&
       sceneId !==
@@ -620,7 +683,9 @@ export function BotSession({
   const advanced = Advanced.parse(mutation.data?.advanced);
   const feedback = (
     <>
-      {mutation.error && <Problem error={mutation.error} />}
+      {(choiceError || mutation.error) && (
+        <Problem error={choiceError ?? mutation.error} />
+      )}
       {pending && !mutation.isPending && (
         <Button onClick={() => void send()}>保存した同じ要求で確認する</Button>
       )}
@@ -1088,17 +1153,17 @@ export function BotSession({
       </div>
       <PlayLog
         key={before ?? "latest"}
+        title={
+          archive
+            ? "過去のプレイログ"
+            : view.sessionId
+              ? `${view.members.length}人のセッション`
+              : view.result
+                ? "今回のプレイを終了しました"
+                : "セッションを始める"
+        }
         toolbar={
           <>
-            <h1>
-              {archive
-                ? "過去のプレイログ"
-                : view.sessionId
-                  ? `${view.members.length}人のセッション`
-                  : view.result
-                    ? "今回のプレイを終了しました"
-                    : "セッションを始める"}
-            </h1>
             {!archive && (
               <SpectatorShare
                 key={view.viewerId}
@@ -1106,6 +1171,7 @@ export function BotSession({
                 actor={view.viewerId}
               />
             )}
+            <BookButton worldId={id} actorId={view.viewerId} />
           </>
         }
         footer={

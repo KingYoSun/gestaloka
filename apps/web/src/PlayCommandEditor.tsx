@@ -2,6 +2,11 @@ import { useState } from "react";
 import { z } from "zod";
 import {
   PlayerPlayCommand,
+  requiredTemplate,
+  type PlaySelection,
+  type SelectionPreview,
+  type EvidenceOption,
+  type ChooseCommand,
   WorldApplication,
   applicationSp,
   playQuote,
@@ -10,6 +15,12 @@ import {
   type PlayerCharacter,
 } from "@gestaloka/contracts";
 import type { paths } from "@gestaloka/contracts/http";
+import {
+  BookBookmark,
+  BookForms,
+  bookKinds as kinds,
+  useBookEdit,
+} from "./BookEdit.js";
 import { $api } from "./api.js";
 import { Button } from "./components/ui/button.js";
 import { Input } from "./components/ui/input.js";
@@ -21,6 +32,31 @@ const CommandObject = z.record(z.string(), z.unknown());
 const Action = z.object({ message: z.string() });
 
 type Command = z.infer<typeof PlayerPlayCommand>;
+const templates = {
+  craft: "品を作る・買う・取り分ける",
+  consume: "品や現在地のものを使う",
+  "increase-count": "個数を増やす",
+  attach: "身に付ける",
+  learn: "技能を習得・発展させる",
+  state: "状態を付ける",
+  treat: "手当てする",
+  replace: "状態を置き換える",
+  end: "状態を終える",
+  oppose: "対抗する",
+  seize: "品を奪う",
+  demand: "条件を求める",
+  travel: "道を選んで移動する",
+  explore: "新しい場所を探す",
+  observe: "対象を観察する",
+  appear: "その場の相手を探す",
+  "npc-action": "個体の行動を申請する",
+  "promote-npc": "昇格を申請する",
+  "companion-request": "同行を頼む",
+  rename: "名前を変える",
+  clarify: "説明を訂正する",
+  "remove-place-item": "現地の品を取り除く",
+  "draw-configure": "抽選器を設定する",
+};
 
 function parseCommand(draft: string, requestId: string): Command {
   const input = CommandObject.parse(JSON.parse(draft));
@@ -42,6 +78,7 @@ const chargeConditions: Record<PlayQuote["chargeWhen"], string> = {
 };
 
 type Choice = { id: string; label: string };
+type Research = NonNullable<PlaySelection["research"]>;
 type Selection = {
   screen: z.infer<typeof PlayScreen>;
   characters: z.infer<typeof PlayerCharacter>[];
@@ -72,6 +109,290 @@ function TargetSelect({
   );
 }
 
+function Usage({
+  label,
+  used,
+  limit,
+}: {
+  label: string;
+  used: number;
+  limit: number;
+}) {
+  const left = limit - used;
+  return (
+    <div className="grid gap-1 text-sm">
+      <span>
+        {label} {used.toLocaleString()}/{limit.toLocaleString()} B（
+        {left >= 0 ? "残り" : "超過"} {Math.abs(left).toLocaleString()} B）
+      </span>
+      <progress
+        aria-label={label + "の使用量"}
+        value={Math.min(used, limit)}
+        max={limit}
+        className="h-2 w-full appearance-none rounded-full accent-primary [&::-webkit-progress-bar]:rounded-full [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-primary"
+      />
+    </div>
+  );
+}
+
+function EvidencePicker({
+  request,
+  panel,
+  loading,
+  change,
+  editor,
+}: {
+  request: PlaySelection;
+  panel: SelectionPreview | undefined;
+  loading: boolean;
+  change: (ids: string[], research?: Research) => void;
+  editor: ReturnType<typeof useBookEdit>;
+}) {
+  type Page = { filter?: Research | undefined; origin?: string | undefined };
+  const [trail, setTrail] = useState<Page[]>([]);
+  const { research, evidence } = request;
+  const feedback = editor.feedback;
+  const origin = trail.at(-1)?.origin;
+  const go = (next?: Research, label?: string) => {
+    setTrail([...trail, { filter: research, origin: label }]);
+    change(evidence, next);
+  };
+  const rows = panel?.evidence ?? [];
+  const selected = (e: EvidenceOption) =>
+    evidence.includes(e.id) || !!e.required;
+  const chosen = rows.filter(selected);
+  const editedSelection = chosen.some((e) => e.id === feedback.id);
+  const available = rows.filter((e) => !selected(e));
+  const categories = new Set(rows.flatMap((e) => e.category ?? []));
+  const tags = new Set(rows.flatMap((e) => e.tags ?? []));
+  const row = (e: EvidenceOption) => {
+    const { id, label } = e;
+    return (
+      <article
+        key={id}
+        className="grid min-w-0 gap-1 rounded-lg border bg-background p-3 break-words has-checked:border-primary"
+      >
+        <div className="flex items-start gap-2">
+          <label className="flex min-w-0 flex-1 items-start gap-2 font-medium">
+            <input
+              type="checkbox"
+              aria-label={label}
+              className="mt-1 size-4 shrink-0 accent-primary"
+              checked={selected(e)}
+              disabled={e.required}
+              onChange={(event) =>
+                change(
+                  event.target.checked
+                    ? [...evidence, id]
+                    : evidence.filter((x) => x !== id),
+                  research,
+                )
+              }
+            />
+            <span className="min-w-0">
+              {label}
+              {e.required && <span className="muted">（必須）</span>}
+            </span>
+          </label>
+          <BookBookmark entry={e} editor={editor} />
+        </div>
+        <span className="muted text-sm">
+          {[
+            e.kind && kinds[e.kind],
+            e.category,
+            ...(e.tags ?? []).map((t) => "#" + t),
+            e.reason,
+          ]
+            .filter(Boolean)
+            .join(" ・ ")}
+        </span>
+        {e.detail && e.detail !== label && (
+          <span className="whitespace-pre-wrap text-sm">{e.detail}</span>
+        )}
+        {e.cost && (
+          <span className="text-sm whitespace-pre-line tabular-nums">
+            {selected(e) ? "合計に含む" : "追加時の照合分"}
+            {"\n"}資料 {e.cost.materialBytes.toLocaleString()} B・全体{" "}
+            {e.cost.usedBytes.toLocaleString()} B
+          </span>
+        )}
+        <Button
+          type="button"
+          className="justify-self-start"
+          variant="outline"
+          size="sm"
+          onClick={() => go({ relatedTo: id }, label)}
+        >
+          関連を調べる
+        </Button>
+        <BookForms
+          entry={e}
+          editor={editor}
+          categoryList="evidence-categories"
+        />
+      </article>
+    );
+  };
+  return (
+    <details className="min-w-0">
+      <summary>BOOKから今回使う根拠を選ぶ（{chosen.length}件）</summary>
+      <fieldset disabled={loading} className="mt-2 grid min-w-0 gap-2">
+        <span className="muted text-sm">
+          絞り込んでも選んだ根拠は残ります。必須と選択中の照合分は下の見積もりに含まれます。
+        </span>
+        {chosen.length > 0 && (
+          <section className="grid min-w-0 gap-1" aria-label="選択中の根拠">
+            <h3 className="break-words">
+              選択中（{chosen.length}件）{chosen.map((e) => e.label).join("、")}
+            </h3>
+            <div className="grid max-h-64 min-w-0 gap-2 overflow-y-auto has-[details[open]]:max-h-96">
+              {chosen.map(row)}
+            </div>
+            {editedSelection && feedback.message}
+          </section>
+        )}
+        {trail.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 break-words">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                const previous = trail.at(-1)!;
+                setTrail(trail.slice(0, -1));
+                change(evidence, previous.filter);
+              }}
+            >
+              前の一覧へ戻る
+            </Button>
+            {origin && <span className="min-w-0">「{origin}」の関連</span>}
+          </div>
+        )}
+        <form
+          key={JSON.stringify(research)}
+          className="grid min-w-0 gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const form = new FormData(event.currentTarget);
+            const field = (k: string) =>
+              String(form.get(k) ?? "").trim() || undefined;
+            go(
+              {
+                query: field("query"),
+                kind: field("kind") as Research["kind"],
+                tag: field("tag"),
+                category: field("category"),
+                bookmarked: form.has("bookmarked") || undefined,
+                relatedTo: research?.relatedTo,
+              },
+              origin,
+            );
+          }}
+        >
+          <Input
+            type="search"
+            name="query"
+            aria-label="補足を検索"
+            placeholder="補足を検索"
+            defaultValue={research?.query}
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              className="min-w-32 flex-1"
+              name="kind"
+              aria-label="補足の種類"
+              defaultValue={research?.kind}
+            >
+              <option value="">すべての種類</option>
+              {Object.entries(kinds).map(([id, label]) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                name="bookmarked"
+                defaultChecked={research?.bookmarked}
+              />
+              ブックマークのみ
+            </label>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <Input
+              aria-label="カテゴリで絞り込む"
+              list="evidence-categories"
+              name="category"
+              placeholder="カテゴリ"
+              defaultValue={research?.category}
+            />
+            <Input
+              aria-label="タグで絞り込む"
+              list="evidence-tags"
+              name="tag"
+              placeholder="タグ"
+              defaultValue={research?.tag}
+            />
+            <datalist id="evidence-categories">
+              {[...categories].map((x) => (
+                <option key={x} value={x} />
+              ))}
+            </datalist>
+            <datalist id="evidence-tags">
+              {[...tags].map((x) => (
+                <option key={x} value={x} />
+              ))}
+            </datalist>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" variant="outline">
+              検索する
+            </Button>
+            {research && (
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  setTrail([]);
+                  change(evidence);
+                }}
+              >
+                絞り込みを解除
+              </Button>
+            )}
+          </div>
+        </form>
+        {panel && (
+          <>
+            <h3>追加できる補足（{available.length}件）</h3>
+            {available.length ? (
+              <div className="grid max-h-96 min-w-0 gap-2 overflow-y-auto">
+                {available.map(row)}
+              </div>
+            ) : (
+              <p role="status" className="muted text-sm">
+                該当する追加の補足がありません。
+              </p>
+            )}
+            {!editedSelection && feedback.message}
+            {panel.nextEvidence && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() =>
+                  go({ ...research, after: panel.nextEvidence }, origin)
+                }
+              >
+                次の候補を見る
+              </Button>
+            )}
+          </>
+        )}
+      </fieldset>
+    </details>
+  );
+}
+
 export function PlayCommandEditor({
   worldId,
   actorId,
@@ -85,10 +406,57 @@ export function PlayCommandEditor({
   disabled: boolean;
   selection: Selection | undefined;
   response: Record<string, unknown> | undefined;
-  execute: (command: Command, expectedSp?: number) => void;
+  execute: (command: Command | ChooseCommand, expectedSp?: number) => void;
 }) {
   const [draft, setDraft] = useState("");
-  const [sourceIds, setSourceIds] = useState<string[]>([]);
+  const [request, setRequest] = useState<PlaySelection>();
+  const choices = $api.useMutation("post", "/api/worlds/{id}/session/choices");
+  const editEvidence = useBookEdit(worldId, actorId, () => {
+    if (request)
+      preview(
+        request.template,
+        request.picks,
+        request.evidence,
+        request.research,
+        true,
+      );
+  });
+  function preview(
+    template: string,
+    picks: Record<string, string> = {},
+    evidence: string[] = [],
+    research?: Research,
+    saved = false,
+  ) {
+    choices.reset();
+    if (!saved) editEvidence.reset();
+    if (!template) {
+      setRequest(undefined);
+      return;
+    }
+    const next = {
+      template,
+      picks,
+      evidence,
+      requestId: crypto.randomUUID(),
+      ...(research && { research }),
+    };
+    setRequest(next);
+    choices.mutate({
+      params: { path: { id: worldId }, query: { actorId } },
+      body: next as paths["/api/worlds/{id}/session/choices"]["post"]["requestBody"]["content"]["application/json"],
+    });
+  }
+  const panel =
+    choices.variables?.params.path.id === worldId &&
+    choices.variables.params.query?.actorId === actorId &&
+    choices.variables.body.requestId === request?.requestId
+      ? choices.data
+      : undefined;
+  const over =
+    panel &&
+    (panel.usedBytes > panel.limitBytes ||
+      panel.materialBytes > panel.materialLimitBytes);
   const [error, setError] = useState<Error>();
   const quote = $api.useMutation("post", "/api/worlds/{id}/session/quote");
   const action = Action.safeParse(response?.action);
@@ -108,19 +476,23 @@ export function PlayCommandEditor({
   const cannotAct = disabled || !selection?.canAct;
   const holdings = selection?.screen.belongings;
   const capacity = holdings?.skillCapacity;
-  const skills =
-    holdings?.skills.flatMap((s) =>
-      s.id ? [{ id: s.id, text: s.text }] : [],
-    ) ?? [];
-  const sources = skills.filter((skill) => sourceIds.includes(skill.id));
+  const consumed = Object.keys(request?.picks ?? {}).filter((k) =>
+    k.startsWith("consumeSkill"),
+  ).length;
+  const full =
+    request?.template === "learn" &&
+    capacity &&
+    capacity.usedSlots >= capacity.limitSlots &&
+    !consumed;
   let parsed: Command | undefined;
   try {
     parsed = parseCommand(draft, actorId);
   } catch {
     // 入力の途中は価格を表示しない。
   }
-  const needsQuote =
-    parsed?.command === "draw" || parsed?.command === "companion-request";
+  const method = parsed && requiredTemplate(parsed);
+  const useMenu = method && method !== "direct";
+  const needsQuote = parsed?.command === "draw";
   const currentQuote =
     quote.variables?.params.path.id === worldId &&
     quote.variables.params.query?.actorId === actorId
@@ -128,11 +500,11 @@ export function PlayCommandEditor({
       : undefined;
   const price = needsQuote ? currentQuote : parsed && playQuote(parsed);
   function update(text: string, operation: BelongingOp) {
-    const action = WorldApplication.parse(
-      operation.type === "learn"
-        ? { type: "generate", plans: [{ text, operation }] }
-        : { type: "direct", text, operations: [operation] },
-    );
+    const action = WorldApplication.parse({
+      type: "direct",
+      text,
+      operations: [operation],
+    });
     execute(
       PlayerPlayCommand.parse({
         requestId: crypto.randomUUID(),
@@ -148,33 +520,24 @@ export function PlayCommandEditor({
     setError(undefined);
     quote.reset();
   }
-  function example(kind: "locate" | "move") {
-    const movingSelf = kind === "locate";
+  function example() {
     edit(
       JSON.stringify(
         {
           command: "apply",
           action: {
             type: "direct",
-            text: movingSelf ? "指定した場所へ移動する" : "物品を預ける",
+            text: "物品を預ける",
             operations: [
-              movingSelf
-                ? {
-                    type: "locate",
-                    subjectId: actorId,
-                    text: "移動先の説明",
-                    aboutIds: ["移動先のUUID"],
-                  }
-                : {
-                    type: "move",
-                    item: "物品のUUID",
-                    from: actorId,
-                    to: "預け先のUUID",
-                    basis: "保管先に預ける",
-                  },
+              {
+                type: "move",
+                item: "物品のUUID",
+                from: actorId,
+                to: "預け先のUUID",
+                basis: "保管先に預ける",
+              },
             ],
           },
-          expectedSp: 0,
           dependencies: [],
         },
         null,
@@ -186,87 +549,170 @@ export function PlayCommandEditor({
   return (
     <details className="rounded-lg border bg-secondary p-4">
       <summary>プレイコマンド</summary>
-      {capacity && (
-        <details className="mt-3">
-          <summary>
-            技能を習得する（{capacity.usedSlots}/{capacity.limitSlots}枠）
-          </summary>
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              const data = new FormData(event.currentTarget);
-              const text = String(data.get("skill")).trim();
-              const basis = String(data.get("basis")).trim();
-              const name = String(data.get("skillName")).trim();
-              if (cannotAct || !text || !basis) return;
-              update(basis, {
-                type: "learn",
-                person: actorId,
-                text,
-                ...(name ? { name } : {}),
-                basis,
-                ...(sources.length
-                  ? { consumeSkillIds: sources.map((s) => s.id) }
-                  : {}),
-              });
-            }}
+      <fieldset
+        className="mt-3 grid min-w-0 gap-3"
+        disabled={disabled || editEvidence.isPending}
+      >
+        <label className="grid gap-1">
+          判定を受ける操作
+          <select
+            value={request?.template ?? ""}
+            onChange={(e) => preview(e.target.value)}
           >
-            <fieldset disabled={cannotAct} className="mt-3 grid gap-3">
-              <label>
-                技能の名前（任意）
-                <Input name="skillName" />
-              </label>
-              <label>
-                習得する技能と使える範囲
-                <Textarea name="skill" required />
-              </label>
-              <label>
-                どのように身につけるか
-                <Textarea name="basis" required />
-              </label>
-              {skills.length > 0 && (
-                <fieldset className="grid gap-1">
-                  <legend>成功時に消費する技能（任意）</legend>
-                  {skills.map((skill) => (
-                    <label key={skill.id}>
-                      <input
-                        type="checkbox"
-                        checked={sourceIds.includes(skill.id)}
-                        onChange={(e) =>
-                          setSourceIds(
-                            e.target.checked
-                              ? [...sourceIds, skill.id]
-                              : sourceIds.filter((id) => id !== skill.id),
-                          )
+            <option value="">操作を選択</option>
+            {Object.entries(templates).map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        {choices.isPending && <p role="status">選べる内容を確認しています。</p>}
+        {choices.error && (
+          <>
+            <Problem error={choices.error} />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => preview(request?.template ?? "")}
+            >
+              候補を取り直す
+            </Button>
+          </>
+        )}
+        {request && panel && (
+          <>
+            {panel.fields.map(({ slot, label, options, optional }, index) => {
+              const selected = options.find(
+                (o) => o.id === request.picks[slot],
+              );
+              return (
+                <div key={slot} className="grid min-w-0 gap-1">
+                  <label className="grid min-w-0 gap-1">
+                    {label}
+                    <select
+                      aria-label={label}
+                      value={selected?.id ?? ""}
+                      onChange={(e) => {
+                        const picks: Record<string, string> = {};
+                        for (const f of panel.fields.slice(0, index)) {
+                          const chosen = request.picks[f.slot];
+                          if (chosen) picks[f.slot] = chosen;
                         }
-                      />{" "}
-                      {skill.text}
-                    </label>
-                  ))}
-                </fieldset>
-              )}
+                        if (e.target.value) picks[slot] = e.target.value;
+                        preview(
+                          request.template,
+                          picks,
+                          request.evidence,
+                          request.research,
+                        );
+                      }}
+                    >
+                      <option value="">
+                        {optional ? "選択しない" : "選択してください"}
+                      </option>
+                      {options.map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.label}
+                          {o.detail ? " · " + o.detail : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {selected?.detail && (
+                    <p className="muted break-words">{selected.detail}</p>
+                  )}
+                </div>
+              );
+            })}
+            {request.template === "learn" && capacity && (
               <p aria-live="polite">
-                成功後の使用枠 {capacity.usedSlots + 1 - sources.length}/
+                成功後の使用枠 {capacity.usedSlots + 1 - consumed}/
                 {capacity.limitSlots}
+                {full && "。満枠のため、消費する元技能を選んでください。"}
               </p>
-              {capacity.usedSlots >= capacity.limitSlots && !sources.length && (
-                <p>元技能を選ぶと、満枠でも発展・統合を申請できます。</p>
+            )}
+          </>
+        )}
+        {request && (
+          <EvidencePicker
+            key={worldId + actorId + request.template}
+            request={request}
+            panel={panel}
+            loading={choices.isPending}
+            editor={editEvidence}
+            change={(evidence, research) =>
+              preview(request.template, request.picks, evidence, research)
+            }
+          />
+        )}
+        {request && panel && (
+          <>
+            <div aria-live="polite" className="grid gap-1 break-words">
+              {panel.summary && <p>{panel.summary}</p>}
+              {(panel.ready || over) && (
+                <div className="grid gap-1">
+                  <Usage
+                    label="資料"
+                    used={panel.materialBytes}
+                    limit={panel.materialLimitBytes}
+                  />
+                  <Usage
+                    label="全体"
+                    used={panel.usedBytes}
+                    limit={panel.limitBytes}
+                  />
+                </div>
               )}
-              <p className="muted">
-                世界の技能基準で差し戻された場合も1 SPを消費します。
-              </p>
-              <Button
-                type="submit"
-                disabled={
-                  capacity.usedSlots >= capacity.limitSlots && !sources.length
-                }
-              >
-                習得を申請する（1 SP）
-              </Button>
-            </fieldset>
-          </form>
-        </details>
-      )}
+              {over && (
+                <p role="alert">
+                  判定資料の上限を超えています。申請していません。
+                </p>
+              )}
+              {panel.expectedSp !== undefined && (
+                <p>
+                  最大 {panel.expectedSp} SP。
+                  {panel.chargeWhen && chargeConditions[panel.chargeWhen]}
+                  {panel.stateDuration?.message}
+                </p>
+              )}
+            </div>
+            <Button
+              type="button"
+              disabled={
+                cannotAct || !panel.ready || !panel.revision || over || !!full
+              }
+              onClick={() => {
+                if (
+                  cannotAct ||
+                  !panel.revision ||
+                  !panel.ready ||
+                  over ||
+                  full
+                )
+                  return;
+                const { template, requestId, picks, evidence } = request;
+                execute(
+                  {
+                    command: "choose",
+                    requestId,
+                    template,
+                    picks,
+                    evidence,
+                    revision: panel.revision,
+                  },
+                  panel.expectedSp,
+                );
+                setRequest(undefined);
+                choices.reset();
+                editEvidence.reset();
+              }}
+            >
+              選択した内容で申請する
+            </Button>
+          </>
+        )}
+      </fieldset>
       {places.length > 0 && (
         <form
           onSubmit={(event) => {
@@ -335,7 +781,13 @@ export function PlayCommandEditor({
           className="mt-3 space-y-3"
           onSubmit={(event) => {
             event.preventDefault();
-            if (disabled || quote.isPending || (needsQuote && !price)) return;
+            if (
+              disabled ||
+              useMenu ||
+              quote.isPending ||
+              (needsQuote && !price)
+            )
+              return;
             try {
               const command = parseCommand(draft, crypto.randomUUID());
               setError(undefined);
@@ -357,22 +809,12 @@ export function PlayCommandEditor({
           }}
         >
           <p className="muted">
-            CLIの <code>play --file</code> と同じJSONを入力できます。
+            判定を伴う操作は上の候補から選びます。手渡しなどはCLIの{" "}
+            <code>play --file</code> と同じJSONを入力できます。
             「周囲の記録を見る」や「自分の情報」で調べた対象のUUIDと依存版は、直近の応答データで確認できます。
           </p>
           <div className="flex flex-wrap gap-3">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => example("locate")}
-            >
-              移動の入力例
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => example("move")}
-            >
+            <Button type="button" variant="outline" onClick={example}>
               物品操作の入力例
             </Button>
           </div>
@@ -386,6 +828,7 @@ export function PlayCommandEditor({
               aria-invalid={!!error}
             />
           </label>
+          {useMenu && <Notice>「判定を受ける操作」から選んでください。</Notice>}
           {error && <Problem error={error} />}
           {quote.error && <Problem error={quote.error} />}
           {price && (
@@ -418,6 +861,7 @@ export function PlayCommandEditor({
               type="submit"
               disabled={
                 disabled ||
+                !!useMenu ||
                 !draft.trim() ||
                 quote.isPending ||
                 (needsQuote && !price)

@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { acceptWorldInvite, test, expect, worldInvite } from "./fixtures.js";
 import { cliVersionHeader } from "../support/player-cli.js";
 import { connectDatabases } from "@gestaloka/server";
+import { changeBelongings } from "@gestaloka/server/belongings";
 import { derivedId, WorldStore } from "@gestaloka/server/world";
 import type { Page } from "@playwright/test";
 import { fixtureAuth } from "../support/auth.js";
@@ -106,6 +107,25 @@ async function village(page: Page, count = 1) {
   return { world, actors };
 }
 
+async function placeAtRoot(
+  store: WorldStore,
+  graph: string,
+  place: string,
+  actors: string[],
+) {
+  const commitId = randomUUID();
+  await changeBelongings(store, await store.claim(graph, commitId), {
+    commitId,
+    at: Date.now(),
+    ops: actors.map((subjectId) => ({
+      type: "locate",
+      subjectId,
+      text: "合流場所",
+      aboutIds: [place],
+    })),
+  });
+}
+
 test("アカウントの公開設定と共有URLで観戦し、非公開に戻すと閲覧が止まる", async ({
   page,
   browser,
@@ -149,23 +169,7 @@ test("アカウントの公開設定と共有URLで観戦し、非公開に戻�
     const place = row.root_ids[0] as string,
       series = derivedId(row.world_id + ":place-series:鐘の村"),
       store = new WorldStore(db.graph);
-    await send({
-      command: "apply",
-      expectedSp: 0,
-      action: {
-        type: "direct",
-        text: "鐘の広場へ移動する",
-        operations: [
-          {
-            type: "locate",
-            subjectId: actor,
-            text: "鐘の広場",
-            aboutIds: [place],
-          },
-        ],
-      },
-      dependencies: [],
-    });
+    await placeAtRoot(store, row.world_id, place, actors);
     await store.commit(
       await store.claim(row.world_id, randomUUID()),
       store.context(row.world_id),
@@ -329,25 +333,14 @@ async function group(page: Page) {
     expect(response.ok(), await response.text()).toBe(true);
     return response.json();
   };
+  await placeAtRoot(
+    new WorldStore(db.graph),
+    row.world_id,
+    row.root_ids[0],
+    actors,
+  );
   for (const actor of actors) {
     await call(actor, { command: "start" });
-    await call(actor, {
-      command: "apply",
-      expectedSp: 0,
-      action: {
-        type: "direct",
-        text: "合流場所へ移動する",
-        operations: [
-          {
-            type: "locate",
-            subjectId: actor,
-            text: "合流場所",
-            aboutIds: [row.root_ids[0]],
-          },
-        ],
-      },
-      dependencies: [],
-    });
     await call(actor, { command: "end-turn" });
   }
   await call(actors[1]!, { command: "contact", targetId: actors[0] });

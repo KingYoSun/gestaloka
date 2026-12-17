@@ -8,6 +8,7 @@ import type {
   StockExchangeOffer,
 } from "@gestaloka/contracts";
 import { AccessError } from "../http/access.js";
+import { Measured } from "../llm/selection.js";
 import { atTime, derivedId, type Change } from "../world/model.js";
 import { addRoute, directPlaces } from "../world/locations.js";
 import { planBelongings, type BelongingOp } from "../world/belongings.js";
@@ -1294,7 +1295,7 @@ export class Blueprints {
   }
 
   // 名前の合わない品は、ロックを取る前に、要件の材料に充てられるかを判断モデルへ尋ねる（ADR-156）。
-  async fit(world: string, w: World, actor: string, input: Provide) {
+  async fitInput(world: string, w: World, actor: string, input: Provide) {
     const target = await this.materials(this.pool, world, input.reservationId);
     if (!target || this.needsClaim(target, actor)) return;
     const requirement = target.requirements[input.requirement];
@@ -1306,15 +1307,24 @@ export class Blueprints {
       named(requirement.label, item.text)
     )
       return;
-    return this.ask(input.requestId, {
-      requirement: requirement.label,
-      item: item.text,
-    });
+    return { requirement: requirement.label, item: item.text };
+  }
+
+  async fit(world: string, w: World, actor: string, input: Provide) {
+    const fit = await this.fitInput(world, w, actor, input);
+    if (fit) return this.ask(input.requestId, fit);
   }
 
   // 名前の合わない組を判断モデルへ尋ね、「はい」が0.80以上なら組を返す。
   async ask(requestId: string, fit: MaterialFit) {
-    const score = await this.decide(requestId, fit).catch(() => 0);
+    const score = await this.decide(requestId, fit).catch((e) => {
+      if (
+        e instanceof Measured ||
+        (e instanceof AccessError && e.code === "JUDGMENT_MATERIAL_LIMIT")
+      )
+        throw e;
+      return 0;
+    });
     return (score ?? 0) >= 0.8 ? fit : undefined;
   }
 

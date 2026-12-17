@@ -1,0 +1,338 @@
+import type {
+  EvidenceEdit,
+  EvidenceOption,
+  PlaySelection,
+  WorldEdge,
+} from "@gestaloka/contracts";
+import { stateNote } from "@gestaloka/contracts";
+import type pg from "pg";
+import { AccessError } from "../http/access-error.js";
+import { actionExperience, isRespawnHome } from "../world/model.js";
+import { visibleTo } from "../world/belongings.js";
+import type { WorldContext } from "../world/store.js";
+import type { ChoiceFacts, ChoiceOption } from "./choice-actions.js";
+import { digest, evidenceRows } from "./choices.js";
+
+type Notes = Pick<EvidenceOption, "category" | "tags" | "bookmarked">;
+
+const fold = (value: string) => value.normalize("NFKC").toLowerCase();
+const words = new Intl.Segmenter("ja", { granularity: "word" });
+const tokens = (s: string) =>
+  new Set(
+    [...words.segment(fold(s))]
+      .filter((x) => x.isWordLike && x.segment.length > 1)
+      .map((x) => x.segment),
+  );
+const content = (e: EvidenceOption) => e.label + " " + (e.detail ?? "");
+
+export async function saveNote(
+  pool: Pick<pg.Pool, "query">,
+  world: string,
+  actor: string,
+  edit: EvidenceEdit,
+) {
+  const patch = {
+    tags: edit.tags && [...new Set(edit.tags)],
+    category: edit.category,
+    bookmarked: edit.bookmarked,
+  };
+  await pool.query(
+    `INSERT INTO player_evidence(world_id,actor_id,record_id,notes)
+     VALUES($1,$2,$3,jsonb_strip_nulls($4::jsonb))
+     ON CONFLICT (world_id,actor_id,record_id) DO UPDATE SET notes=jsonb_strip_nulls(player_evidence.notes||$4::jsonb)`,
+    [world, actor, edit.id, patch],
+  );
+}
+
+export type BookFacts = Pick<
+  ChoiceFacts,
+  "actor" | "items" | "skills" | "states" | "places"
+>;
+
+// BOOKの閲覧も申請も、現在本人からたどれる記録で候補を組み立て直す。整理情報は参照権を与えない。
+export async function researchChoices(
+  pool: pg.Pool,
+  world: string,
+  ctx: WorldContext,
+  at: number,
+  input: Pick<PlaySelection, "evidence" | "picks" | "research">,
+  facts: BookFacts,
+  experience: Map<string, ChoiceOption>,
+  definitions: Map<string, string>,
+  browse: boolean,
+) {
+  const { actor, items, skills, states, places } = facts;
+  const search = input.research;
+  const own = new Map(
+    [...items, ...skills, ...states, ...experience.values()].map((e) => [
+      e.id,
+      e,
+    ]),
+  );
+  const records = new Map<string, ChoiceOption>();
+  const links = new Map<string, string[]>();
+  const where = places[0];
+  for (const entry of where?.states ?? []) {
+    records.set(entry.id, {
+      id: entry.id,
+      label: where!.label + "の状況",
+      detail: entry.label,
+    });
+    links.set(entry.id, [where!.id]);
+  }
+  const requested = new Set(input.evidence);
+  if (search?.relatedTo) requested.add(search.relatedTo);
+  const notes = new Map<string, Notes>();
+  const list = async (ids: string[]) => {
+    const { rows } = await pool.query<{ record_id: string; notes: Notes }>(
+      `SELECT record_id,notes FROM player_evidence WHERE world_id=$1 AND actor_id=$2 AND record_id=ANY($3::uuid[])`,
+      [world, actor, ids],
+    );
+    for (const r of rows) notes.set(r.record_id, r.notes);
+  };
+  const filter =
+    search && (search.bookmarked || search.category || search.tag)
+      ? search
+      : undefined;
+  // ブックマークには通常の候補一覧から外れた過去の記録もある。参照先をページ単位で再確認する。
+  const limit = 50;
+  let more: string | undefined;
+  if (filter || browse) {
+    const { rows } = await pool.query<{ record_id: string; notes: Notes }>(
+      `SELECT record_id,notes FROM player_evidence WHERE world_id=$1 AND actor_id=$2
+    AND ($3::uuid IS NULL OR record_id>$3) AND notes @> $4::jsonb ORDER BY record_id LIMIT $5`,
+      [
+        world,
+        actor,
+        search?.after ?? null,
+        {
+          bookmarked: filter?.bookmarked || undefined,
+          category: filter?.category,
+          tags: filter?.tag ? [filter.tag] : undefined,
+        },
+        limit + 1,
+      ],
+    );
+    if (rows.length > limit) more = rows[limit - 1]!.record_id;
+    for (const row of rows.slice(0, limit)) {
+      requested.add(row.record_id);
+      notes.set(row.record_id, row.notes);
+    }
+  }
+  const held = new Map(items.map((i) => [i.id, i]));
+  const observation = (edge: WorldEdge) => {
+    const detail = edge.text || edge.observation?.aspect;
+    if (!detail) return;
+    records.set(edge.id, { id: edge.id, label: "本人が観測した記録", detail });
+    links.set(edge.id, [edge.target, ...(edge.observation?.sourceIds ?? [])]);
+  };
+  const itemState = async (edge: WorldEdge) => {
+    const parent = held.get(edge.source);
+    if (
+      !parent ||
+      edge.kind !== "status" ||
+      edge.role !== "content" ||
+      edge.text === "location" ||
+      isRespawnHome(edge) ||
+      edge.period.from > at ||
+      (edge.period.until !== undefined && edge.period.until <= at)
+    )
+      return;
+    const node = await ctx.node(edge.target);
+    if (
+      node?.kind !== "script" ||
+      node.type ||
+      node.spawn ||
+      !visibleTo(node, actor, true)
+    )
+      return;
+    records.set(edge.id, {
+      id: edge.id,
+      label: parent.label + "の状態",
+      detail: node.text + stateNote(edge),
+    });
+    links.set(edge.id, [parent.id]);
+  };
+  const origin = async (item: ChoiceOption) => {
+    const first = await ctx.holding(item.id, true);
+    if (
+      !first?.text ||
+      item.detail?.startsWith(first.text) ||
+      definitions.get(item.id) !== first.text
+    )
+      return;
+    records.set(first.id, {
+      id: first.id,
+      label: item.label + "の由来",
+      detail: first.text,
+    });
+    links.set(first.id, [item.id]);
+  };
+  const past = async (id: string) => {
+    if (own.has(id)) return;
+    const node = await ctx.node(id);
+    if (
+      node?.kind !== "event" ||
+      node.appearances?.length ||
+      !visibleTo(node, actor, true)
+    )
+      return;
+    const owners = await ctx.relations(id, "happen", "in", at);
+    if (!owners.some((e) => e.source === actor && e.text === actionExperience))
+      return;
+    const entry = { id, label: "本人の実演", detail: node.text };
+    experience.set(id, entry);
+    own.set(id, entry);
+  };
+  for (const id of requested) {
+    if (own.has(id) || records.has(id)) continue;
+    const edge = await ctx.edge(id);
+    if (!edge) await past(id);
+    else if (
+      edge.kind === "see" &&
+      edge.source === actor &&
+      edge.period.from <= at
+    )
+      observation(edge);
+    else if (edge.kind === "status") await itemState(edge);
+    else if (edge.kind === "has" && held.has(edge.target))
+      await origin(held.get(edge.target)!);
+  }
+  const anchor = search?.relatedTo;
+  const source = anchor && (own.get(anchor) ?? records.get(anchor));
+  if (anchor && !source)
+    throw new AccessError(
+      409,
+      "EVIDENCE_UNAVAILABLE",
+      "調べる起点が見つかりません。本人が読める候補を選び直してください。",
+    );
+  const focus = source
+    ? [source]
+    : Object.values(input.picks).flatMap((id) => own.get(id) ?? []);
+  const related = new Set(
+    focus.flatMap((e) => [e.id, ...(links.get(e.id) ?? [])]),
+  );
+  if (search) {
+    for (const item of focus.filter((e) => held.has(e.id))) {
+      await origin(item);
+      for (const edge of await ctx.relations(item.id, "status", "out", at, at))
+        await itemState(edge);
+    }
+    const query = search.query ?? focus.map(content).join(" ");
+    if (query || focus.length) {
+      const hits = await ctx.relevantExperiences(
+        actor,
+        at,
+        query,
+        focus.map((e) => e.id),
+      );
+      for (const hit of hits) {
+        if (hit.state) continue;
+        await past(hit.id);
+        if (hit.sharedReferences.length)
+          links.set(
+            hit.id,
+            hit.sharedReferences.map((r) => r.id),
+          );
+      }
+    }
+    if (!filter && (!search.kind || search.kind === "record")) {
+      if (search.query) {
+        const history = await ctx.sceneObservations(actor, at, search.query);
+        for (const { edge } of history.items) observation(edge);
+      }
+      for (const edge of await ctx.historyPage(
+        actor,
+        "see",
+        at,
+        undefined,
+        undefined,
+        anchor,
+      ))
+        observation(edge);
+    }
+  }
+  await list(
+    filter
+      ? [...input.evidence, ...Object.values(input.picks)].filter(
+          (id) => own.has(id) || records.has(id),
+        )
+      : [...own.keys(), ...records.keys()],
+  );
+  const experiences = [...experience.values()],
+    extra = [...records.values()];
+  return { experiences, records: extra, display };
+  function display(
+    rows: EvidenceOption[] = evidenceRows(facts, experiences, extra),
+    selected: readonly ChoiceOption[] = [],
+    mandatory: string[] = [],
+  ) {
+    const chosen = new Set(selected.map((x) => x.id));
+    const context = tokens(focus.map(content).join(" "));
+    const matches = rows.flatMap((raw) => {
+      // BOOKでは通常候補と保存済みの候補をID順に合流し、未読の整理情報を飛び越えない。
+      if (
+        browse &&
+        ((search?.after && raw.id <= search.after) || (more && raw.id > more))
+      )
+        return [];
+      const meta = notes.get(raw.id);
+      const required = mandatory.includes(raw.id);
+      const summarizableText = definitions.get(raw.id);
+      const e: EvidenceOption = {
+        ...raw,
+        ...meta,
+        sourceVersion: digest([raw, summarizableText]),
+        ...(summarizableText && { summarizableText }),
+        ...(required && { required }),
+      };
+      const pinned = chosen.has(e.id);
+      if (!pinned && filter && !notes.has(e.id)) return [];
+      if (
+        !pinned &&
+        search &&
+        ((search.kind && e.kind !== search.kind) ||
+          (search.bookmarked && !e.bookmarked) ||
+          (search.tag && !e.tags?.includes(search.tag)) ||
+          (search.category && e.category !== search.category) ||
+          (search.query &&
+            !fold(
+              [content(e), e.category, ...(e.tags ?? [])].join(" "),
+            ).includes(fold(search.query))))
+      )
+        return [];
+      const direct =
+        related.has(e.id) || links.get(e.id)?.some((id) => related.has(id));
+      const score = context.size
+        ? [...tokens(content(e))].filter((w) => context.has(w)).length
+        : 0;
+      if (!pinned && anchor && ((!direct && !score) || e.id === anchor))
+        return [];
+      if (direct || score)
+        e.reason = direct
+          ? "選んだ対象に結び付く記録"
+          : "説明に共通する語がある記録";
+      return [{ e, rank: direct ? Number.MAX_SAFE_INTEGER : score, pinned }];
+    });
+    const sorted = matches.sort(
+      (a, b) => (!browse && b.rank - a.rank) || a.e.id.localeCompare(b.e.id),
+    );
+    const rest = sorted.filter((r) => !r.pinned);
+    const offset =
+      !browse && !filter && search?.after
+        ? rest.findIndex((x) => x.e.id === search.after) + 1
+        : 0;
+    if (!browse && !filter && search?.after && !offset)
+      throw new AccessError(
+        409,
+        "CHOICE_CHANGED",
+        "一覧が変わりました。先頭から検索し直してください。",
+      );
+    const page = search ? rest.slice(offset, offset + limit) : rest;
+    const next = offset + page.length < rest.length ? page.at(-1)!.e.id : more;
+    return {
+      items: [...sorted.filter((r) => r.pinned), ...page].map((r) => r.e),
+      ...(next && { next }),
+    };
+  }
+}

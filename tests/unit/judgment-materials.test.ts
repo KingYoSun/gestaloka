@@ -1,5 +1,6 @@
 import { expect, test, vi } from "vitest";
 import { measureDiceMaterials } from "../../packages/server/src/llm/dice-prompt.js";
+import { selection } from "../../packages/server/src/llm/selection.js";
 import {
   shortId,
   selectJudgmentMaterials,
@@ -82,6 +83,40 @@ test("製作は枠に収まっても手持ちと現地の品を選び、明示�
   expect(selected).toMatchObject([
     { belongings: { items: [source, paper] } },
     { belongings: { items: [tool, twin] } },
+  ]);
+});
+
+test("選択式では題材・元技能・本人の不利と相手の抵抗を残し、他の所持品や経緯で枠を埋めない", async () => {
+  const tool = { id: "knife", label: "小刀", basis: "研いだ刃" };
+  const learned = { id: "carve", text: "彫刻", basis: "工房で練習した" };
+  const unrelated = { id: "hat", label: "帽子", basis: "工房で彫刻を見た" };
+  const cold = state("cold", "手がかじかんでいる");
+  const opponent = material("other", [{ id: "defend", text: "受け流し" }], {
+    items: [{ id: "shield", label: "盾" }],
+  });
+  const actor = material("actor", [learned], { states: [cold], items: [tool] });
+  const requests = { text: "彫刻の手順を試す", subjects: ["actor", "other"] };
+  const actual = await selection.run(
+    { actor: "actor", picks: { subject: "knife" }, evidence: [] },
+    () =>
+      selectJudgmentMaterials({
+        materials: [
+          material("actor", [learned], {
+            states: [cold],
+            items: [tool, unrelated],
+          }),
+          opponent,
+        ],
+        requiredIds: new Set(["actor", "other", "knife", "carve"]),
+        requests: [
+          { ...requests, craft: { learners: ["actor"] } },
+          { ...requests, opponents: ["other"] },
+        ],
+      }),
+  );
+  expect(actual).toEqual([
+    [actor, material("other", [])],
+    [actor, opponent],
   ]);
 });
 
