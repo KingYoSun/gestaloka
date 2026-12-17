@@ -876,7 +876,10 @@ export async function worldRoutes(
         querystring: ActorQuery.extend({
           expectedSp: z.coerce.number().int().nonnegative().optional(),
         }),
-        body: z.union([ChooseCommand, PlayerPlayCommand]),
+        body: z.discriminatedUnion("command", [
+          ChooseCommand,
+          PlayerPlayCommand,
+        ]),
         response: { 200: PlayResponse, ...errors, 409: PlayError },
       },
     },
