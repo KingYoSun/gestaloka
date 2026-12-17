@@ -123,7 +123,13 @@ gestaloka play --template oppose --target "@23cd45ef" --text "相手の足元に
 
 ### 操作と案をまとめて申請する
 
-材料や操作が複数ある場合は `play --file` で申請します。次の例では器と蓋を一緒に作り、技能の習得は別に判定します。両案とも新しく判定すると2 SPです。`holder` と `person` は本人のIDです。繰り返し使える道具は手順に書き、消費する材料だけを `materials` に入れます。使い切る材料は `leaves` に `null` を指定します。
+CLI 10.2.0以降では材料ごとに `--material` を指定できます。個数、用途、残品は対象の材料の後に指定してください。旧版で複数の材料を使うときは `play --file` を使い、すべての材料をファイル内の `materials` にまとめてください。例えば次の申請では紙を2枚と墨を1瓶使い、空き瓶を残します。
+
+```sh
+gestaloka play --template craft-leaves --material "@12ab34cd" --material-count 2 --material "@23bc45de" --leaves "空き瓶" --text "紙2枚と墨1瓶を使い切り、絵はがきを2枚作る。空き瓶は残す" --label "絵はがき" --count 2 --basis "墨で描いた絵はがき" --quote
+```
+
+複数の操作や案をまとめる場合は `play --file` で申請します。次の例では器と蓋を一緒に作り、技能の習得は別に判定します。両案とも新しく判定すると2 SPです。`holder` と `person` は本人のIDです。繰り返し使える道具は手順に書き、消費する材料だけを `materials` に入れます。使い切る材料は `leaves` に `null` を指定します。
 
 ```json
 {

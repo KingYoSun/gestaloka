@@ -526,6 +526,79 @@ test("製作テンプレートと技能・個数増加の申請で、材料・�
         },
       },
     });
+    const mixed = [
+      "--material-count",
+      "2",
+      "--purpose",
+      "medium",
+      "--leaves",
+      "空の桶",
+      "--material",
+      other,
+      "--material",
+      compass,
+      "--purpose",
+      "source",
+    ];
+    expect(await play("craft-leaves", ...mixed, "--quote")).toEqual({
+      expectedSp: 1,
+    });
+    const made = await play("craft-leaves", ...mixed);
+    expect(sent.at(-1)).toEqual({
+      body: request({
+        materials: [
+          { id, count: 2, purpose: "medium", leaves: "空の桶" },
+          { id: other, leaves: null },
+          { id: compass, purpose: "source" },
+        ],
+      }),
+      query: {},
+    });
+    expect(await run("recover")).toEqual(made);
+    expect(sent.at(-1)).toEqual(sent.at(-2));
+    const before = sent.length;
+    expect(
+      (await run("play", "--file", file, "--material", other)).message,
+    ).toContain("materials");
+    expect(
+      (await play("craft", "--material-count", "2", "--material-count", "1"))
+        .state,
+    ).toBe("error");
+    expect(
+      (
+        await play(
+          "craft-leaves",
+          "--leaves",
+          "桶",
+          "--purpose",
+          "source",
+          "--material",
+          other,
+        )
+      ).state,
+    ).toBe("error");
+    expect(
+      (
+        await run(
+          "play",
+          "--template",
+          "craft",
+          "--text",
+          text,
+          "--label",
+          label,
+          "--basis",
+          basis,
+          "--purpose",
+          "medium",
+          "--material",
+          short,
+          "--material",
+          other,
+        )
+      ).state,
+    ).toBe("error");
+    expect(sent).toHaveLength(before);
     const when = "本人が作業場に着いたら";
     const atPlace = (place: string) => ({
       eq: ["$actor.directPlaceId", place],

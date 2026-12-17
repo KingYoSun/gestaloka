@@ -47,11 +47,11 @@ const craftQuestions = (
     "申請した成果だけ。用途や応用例の説明は仕様",
   ),
   materialConflict: q(
-    "attemptに必要な既存品の消費と申告は食い違うか。" +
+    "今回のattemptとconsumeを照合する。" +
       materials +
-      "容器や束の残りの申告漏れも不一致。",
-    "別の品、個数の違い、不明・不足、未申告の支払い・媒体・補助消費・現物改訂がある",
-    "使い切る品と数が一致。使うだけの道具、練習、成果の取得は消費不要",
+      "消費する現物・使用数・使用分から残る品に食い違いがあるか。",
+    "未申告の消費・支払い・現物改訂、別の品、不明な材料、数量違い、容器や束の残りの申告漏れや追加がある",
+    "申告どおりに使う。容器ごと成果に変える場合や空き容器を残す場合も本文と一致。使うだけの道具は消費しない",
   ),
   skill: q(
     "skills の記録だけを見て、本人の習得済みの技能に今回の手順に応用できるものがあるか。実演や自称だけは除く。",
@@ -85,7 +85,7 @@ const craftQuestions = (
         "失敗しても品ができないだけ。提案が行為と無関係、他者への作用、本人の利益の場合もこちら",
       )
     : q(
-        "rules.fumble に照らし、attempt の失敗時に本人に不利な状態が残る具体的な危険を、今回の手順・材料・本人の状態から特定できるか。どんな作業にもある一般的な可能性は除く。",
+        "rules.fumble に照らし、今回のattemptに失敗すると、手順・使用物・本人の現状（self）から本人に残る具体的な不利益を特定できるか。作業の種類だけでは危険としない。contextの他者の体質や過去の失敗を本人の現状と混同しない。発生頻度はダイスで決める。",
         "失敗すれば本人にも害が及ぶ具体的な危険が手順や記録にある",
         (learning
           ? "失敗しても習得できないだけ。"
@@ -165,6 +165,7 @@ type CraftInput = {
   aids?: CraftPlan["aids"];
   revisions?: CraftPlan["revisions"];
   fromPlace?: string | undefined;
+  locations?: readonly string[];
   consume: Ingredient[];
   facts: readonly CraftFact[];
   rules: object;
@@ -179,7 +180,6 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     operations = [],
     increase,
     aids,
-    consume: declared,
     candidates = [],
     groundSources = [],
     facts,
@@ -191,6 +191,12 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     ? [product]
     : operations.filter((op) => op.type === "create");
   const grants = operations.filter((op) => op.type === "grant");
+  // 現在地は供給元。所在確認用の仮の在庫数は判定資料に含めない。
+  const declared = input.consume.map<Ingredient>((m) =>
+    input.locations?.includes(m.id) && m.purpose !== "payment"
+      ? { id: m.id, label: m.label, count: m.count, purpose: "source" }
+      : m,
+  );
   const consume = declared.filter((m) => m.purpose !== "source");
   const supply = consume.some((m) => m.purpose === "payment")
     ? undefined
@@ -218,7 +224,12 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
   const label = products.map((p) => p.label).join("、");
   const checkMethod = (increase || label) && method && method !== text;
   const review = extensionReview(pool, [actor]);
-  const held = facts.find((f) => f.node.id === actor)?.belongings;
+  const person = facts.find((f) => f.node.id === actor && !f.experiencedBy);
+  const held = person?.belongings;
+  const self =
+    !fumble && person
+      ? { node: person.node, states: person.states }
+      : undefined;
   const demonstrations = facts.filter((f) => f.experiencedBy === actor);
   const outcomes = [
     products.length && "resultsの品・個数",
@@ -231,28 +242,25 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
   const { skill, practice, ...common } = craftQuestions(
     !!fumble,
     (consume.length
-      ? "consumeのcountが使用数（省略時1）。availableは使用前の在庫で、多くても矛盾しない。"
-      : "consumeは空。技能の置換は品の消費に含めない。") +
+      ? "各品の使用数はconsume.count。itemsの所持数やavailableは在庫。remainingは未使用分で残品に含めない。"
+      : "consumeは空。使うだけの道具、練習、技能の置換は品の消費に含めない。") +
       (candidates.length ? "本文からの消費候補candidatesも含める。" : "") +
       (aids?.length
         ? "補助の消費はaidsに申告する。consumeとの二重記載は不要。"
         : "") +
       (groundSources.length ? "groundSourcesは現物の候補。" : "") +
       (sources.length ? "sourcesは消費しない。" : "") +
-      (supply && consume.length
-        ? "容器ごと成果に変える場合、元の空容器は残らない。"
-        : "") +
       (consume.some((m) => m.purpose)
         ? "paymentは代価、mediumは消費媒体。"
         : "") +
       (consume.some((m) => m.leaves === null)
-        ? "leaves:nullは消費分を使い切り、残品なし。"
+        ? "leaves:nullは使用分を使い切る申告。resultsの成果そのものは残品に数えない。"
         : "") +
       (consume.some((m) => m.leaves === undefined)
         ? "leaves未指定は残品の提案なし。"
         : "") +
       (consume.some((m) => m.leaves) || groundSources.length
-        ? "leavesは加工後の残品名。複製や別の品の追加は不一致。"
+        ? "leavesは使用分から残る残品名、leavesCountはその個数。複製は不一致。"
         : ""),
     outcomes,
     !!learning.length,
@@ -404,7 +412,14 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     ...(increase && { increase }),
     ...(aids?.length && { aids }),
     ...(input.revisions?.length && { revisions: input.revisions }),
-    consume,
+    consume: consume.map(({ count = 1, ...m }) => ({
+      ...m,
+      count,
+      ...(m.available !== undefined && {
+        remaining: Math.max(0, m.available - count),
+      }),
+      ...(m.leaves && { leavesCount: count }),
+    })),
     ...(sources.length && { sources }),
     ...(candidates.length && { candidates }),
     ...(groundSources.length && { groundSources }),
@@ -424,9 +439,10 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     }),
     skills: held?.skills,
     practice: demonstrations,
+    self,
     context: facts
       .filter(({ node, states, belongings, experiencedBy }) => {
-        if (experiencedBy) return false;
+        if (experiencedBy || node.id === self?.node.id) return false;
         const m = materials.get(node.id);
         // 手持ちの材料と完全に重複する行だけを省く。固有の状態・由来は残す。
         return (
@@ -631,7 +647,7 @@ export async function judgeCraft(
     return unknown(conflicts[key]);
   }
   if (issue) return conflicts[issue] ? refuse(conflicts[issue]!) : unknown();
-  const consume = [
+  const consume: Ingredient[] = [
     ...state.consume,
     ...decision.consume.map((i) => candidates[i]!),
   ];

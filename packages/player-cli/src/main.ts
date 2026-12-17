@@ -87,6 +87,7 @@ const parse = () =>
           : arg,
       ),
     allowPositionals: true,
+    tokens: true,
     options: playerOptions,
   });
 let values: ReturnType<typeof parse>["values"] = {};
@@ -684,9 +685,59 @@ function explorationProposal() {
   };
 }
 const craftTemplates = ["craft", "craft-leaves", "craft-fumble"];
-async function playTemplate(template: string) {
+function materialOptions(tokens: ReturnType<typeof parse>["tokens"]) {
+  // parseArgs の values は同名の指定を上書きする。材料の境界は入力順で読む。
+  type Options = Pick<
+    typeof values,
+    "material" | "material-count" | "purpose" | "leaves"
+  >;
+  const groups: Options[] = [];
+  let current: Options = {};
+  let leading = false;
+  for (const token of tokens) {
+    if (token.kind !== "option") continue;
+    const key = token.name;
+    if (key === "material") {
+      if (leading && groups.length)
+        throw new Error(
+          "材料が複数あるときは、個数・用途・残品を各 --material の後に指定してください",
+        );
+      if (groups.length) current = {};
+      groups.push(current);
+    } else {
+      if (key !== "material-count" && key !== "purpose" && key !== "leaves")
+        continue;
+      if (!groups.length) leading = true;
+      if (current[key] !== undefined)
+        throw new Error(`材料ごとに --${key} は1回だけ指定してください`);
+    }
+    current[key] = token.value;
+  }
+  if (!groups.length) {
+    if (leading)
+      throw new Error(
+        "材料の数や用途、残る品を指定するときは --material が必要です",
+      );
+    return;
+  }
+  return groups.map(
+    ({ material: id, "material-count": count, purpose, leaves }) => {
+      if (purpose === "source" && leaves)
+        throw new Error("生産元の品は消費しません。--leaves は外してください");
+      return {
+        id,
+        count: count === undefined ? undefined : Number(count),
+        purpose,
+        leaves: purpose === "source" ? undefined : (leaves ?? null),
+      };
+    },
+  );
+}
+async function playTemplate(
+  template: string,
+  tokens: ReturnType<typeof parse>["tokens"],
+) {
   const {
-    material,
     text,
     label,
     skill,
@@ -831,8 +882,7 @@ async function playTemplate(template: string) {
     craft = craftTemplates.includes(template);
   if (!craft && !learn && !increase)
     throw new Error("gestaloka play --template で申請の種類を確認してください");
-  if (values.purpose === "source" && leaves)
-    throw new Error("生産元の品は消費しません。--leaves は外してください");
+  const materials = materialOptions(tokens);
   if (values.summons && (use || carrySlots !== undefined))
     throw new Error("召喚石には使用効果や携行枠を指定できません");
   if (learn && (!text || !skill || !basis))
@@ -845,7 +895,7 @@ async function playTemplate(template: string) {
     throw new Error("製作には --text、--label、--basis を指定してください");
   if (
     craft &&
-    !material &&
+    !materials &&
     !stages &&
     (!values.intent || template === "craft-leaves")
   )
@@ -854,10 +904,6 @@ async function playTemplate(template: string) {
     );
   if (template === "craft-leaves" && !leaves)
     throw new Error("--leaves に加工後に残る品の名前を指定してください");
-  if (!material && (values["material-count"] || leaves || values.purpose))
-    throw new Error(
-      "材料の数や用途、残る品を指定するときは --material が必要です",
-    );
   if (template === "craft" && leaves !== undefined)
     throw new Error(
       "--leaves は craft-leaves か craft-fumble で指定してください",
@@ -874,16 +920,7 @@ async function playTemplate(template: string) {
     ...(values.intent && { intent: values.intent }),
     method: values.method,
     aids: aidOptions(),
-    materials: material
-      ? [
-          {
-            id: material,
-            count: amount(values["material-count"]),
-            purpose: values.purpose,
-            leaves: values.purpose === "source" ? undefined : (leaves ?? null),
-          },
-        ]
-      : undefined,
+    materials,
     fumble: fumble
       ? { text: fumble, minutes: amount(minutes), release }
       : undefined,
@@ -961,6 +998,17 @@ async function run() {
     );
   if (values.template === "list") return { help: playerHelp("play") };
   if (
+    command === "play" &&
+    values.file &&
+    (values.material ||
+      values["material-count"] ||
+      values.purpose ||
+      values.leaves)
+  )
+    throw new Error(
+      "play --file では材料を申請ファイルの materials にまとめて指定してください",
+    );
+  if (
     !values.template &&
     (values.when || values["when-condition"] || values.stages)
   )
@@ -969,7 +1017,7 @@ async function run() {
     );
   const template =
     values.template !== undefined
-      ? await playTemplate(values.template)
+      ? await playTemplate(values.template, parsed.tokens)
       : undefined;
   if (values.profile && values.instance)
     throw new Error("--instanceと--profileはどちらか一方を指定してください");

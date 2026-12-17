@@ -1032,17 +1032,8 @@ test("一括の技能判定で補助の消費条件を照合し、次の案に�
       })
     : undefined;
   await model?.ledger.setup();
-  const packets: string[][] = [];
   const decide = mockCraft();
-  decide.mockImplementation(async (...args) => {
-    const { context } = args[2] as {
-      context: { node: { id: string }; states: { node: { text: string } }[] }[];
-    };
-    packets.push(
-      context.find((f) => f.node.id === actor)!.states.map((s) => s.node.text),
-    );
-    return model ? model.decide(...args) : craftScores;
-  });
+  if (model) decide.mockImplementation((...args) => model.decide(...args));
   vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(18).mockReturnValue(3);
   const command = {
     command: "create-batch",
@@ -1069,11 +1060,14 @@ test("一括の技能判定で補助の消費条件を照合し、次の案に�
     proposals: [{ success: false }, { success: true }, { success: true }],
   });
   expect(
-    packets.map((p) => [
-      p.includes(once),
-      p.includes(light),
-      p.includes(lasting),
-    ]),
+    decide.mock.calls.map(([, , packet]) => {
+      const { self } = packet as {
+        self: { node: { id: string }; states: { node: { text: string } }[] };
+      };
+      expect(self.node.id).toBe(actor);
+      const texts = self.states.map((s) => s.node.text);
+      return [once, light, lasting].map((text) => texts.includes(text));
+    }),
   ).toEqual([
     [true, true, true],
     [false, true, true],
@@ -24798,6 +24792,12 @@ describe("現場材料", () => {
       spentSp: 1,
       outcome: { success: true },
     });
+    expect(decide.mock.calls.at(-1)![2]).toMatchObject({
+      consume: [
+        { ...hull, count: 1, remaining: 0 },
+        { ...plank, remaining: 2 },
+      ],
+    });
     // 残る船体は1隻なので、同じ本文だけで使う現物と個数が決まる。
     expect(await craft(finish)).toMatchObject({
       spentSp: 1,
@@ -25086,13 +25086,13 @@ describe("現場材料", () => {
     ]);
     const thread = stock.changes.nodes[0]!.id;
     const decide = mockCraft();
-    const buy = async (id: string) => {
+    const buy = async (id: string, leaves?: string) => {
       const request = {
         command: "update",
         requestId: randomUUID(),
         text: "染め糸2個と引き換えに陶器を買う",
         operations: [{ type: "create", holder, label: "陶器", basis: "交換" }],
-        materials: [{ id, count: 2, purpose: "payment" }],
+        materials: [{ id, count: 2, purpose: "payment", leaves }],
         dependencies: [],
       };
       const result = await f.send(0, request);
@@ -25103,6 +25103,11 @@ describe("現場材料", () => {
       spentSp: 0,
       outcome: { success: false },
     });
+    expect(await buy(thread, "糸巻き")).toMatchObject({
+      spentSp: 0,
+      outcome: { reason: "ITEM_POLICY_REJECTED" },
+    });
+    expect(decide).not.toHaveBeenCalled();
     expect(await buy(thread)).toMatchObject({
       action: { message: expect.not.stringContaining("設置や試用") },
       spentSp: 1,
@@ -25613,6 +25618,47 @@ describe("現場材料", () => {
     expect(message).toContain("materials");
     expect(await inventory()).toMatchObject({ ships: 1, hulls: 1 });
   });
+  test("複数材料の一括製作では申告と危険の照合がそろった案だけ振り、再送時に再消費しない", async () => {
+    const { f, ids, board, plan, inventory } = await workshop(1);
+    const complete = [{ id: ids[0] }, { id: board, count: 2 }];
+    const request = {
+      command: "create-batch",
+      requestId: randomUUID(),
+      dependencies: [],
+      proposals: [1, 2, 3].map((i) => ({
+        ...plan(i),
+        text: `組み方${i}で船体1隻と板材2枚を使い、滑車で組み上げる`,
+        materials: i === 1 ? complete.slice(1) : complete,
+      })),
+    };
+    const decide = mockCraft({ materialConflict: 0.2, risk: 0.2 })
+      .mockResolvedValueOnce({ ...craftScores, materialConflict: 0.8 })
+      .mockResolvedValueOnce({ ...craftScores, risk: 0.21 });
+    const dice = vi.mocked(diceRuntime.rollDice).mockClear();
+    const result = await f.send(0, request);
+    expect(result).toMatchObject({
+      spentSp: 1,
+      outcome: {
+        proposals: [
+          { reason: "ITEM_POLICY_REJECTED" },
+          {
+            reason: "JUDGMENT_UNAVAILABLE",
+            message: expect.stringContaining("失敗時の危険"),
+          },
+          { success: true, roll: 9 },
+        ],
+      },
+    });
+    expect(await f.send(0, request)).toEqual(result);
+    expect(decide).toHaveBeenCalledTimes(3);
+    expect(dice).toHaveBeenCalledTimes(1);
+    expect(await inventory()).toEqual({
+      ships: 1,
+      hulls: 0,
+      boards: 0,
+      tools: 1,
+    });
+  });
   test("旧形式の一括製作では案ごとに不足・同名の材料を案内する", () => {
     const reasons = unrolledReasons({
       proposals: [
@@ -25737,6 +25783,17 @@ test("探索と複数案の生成は日次SPを共有し、生成と素材消費
     ).rowCount,
   ).toBe(0);
   expect(await f.send(0, batch)).toEqual(created);
+  expect(
+    decide.mock.calls
+      .filter((c) => "materialConflict" in c[3])
+      .map((c) => c[2]),
+  ).toMatchObject(
+    [4, 3, 3].map((available) => ({
+      consume: [
+        { id: material, count: 1, available, remaining: available - 1 },
+      ],
+    })),
+  );
   const items = (await readBelongings(f.store.context(f.graph), holder)).items;
   expect(items.map((i) => i.label).sort()).toEqual(["布", "敷物", "袋"].sort());
   expect(items.find((i) => i.id === material)?.count).toBe(2);
@@ -51675,6 +51732,13 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
   expect((await create(cooked, "薬湯")).outcome).toMatchObject({
     success: true,
   });
+  expect(decide.mock.calls.at(-1)![2]).toMatchObject({
+    consume: [],
+    sources: [{ id: f.place, count: 3, purpose: "source" }],
+  });
+  expect(decide.mock.calls.at(-1)![2]).not.toHaveProperty(
+    "sources.0.available",
+  );
   expect(await ctx().holding(derivedId(cooked + ":0:node"))).toMatchObject({
     source: actor,
   });
@@ -53609,34 +53673,37 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
       );
     },
   );
-  test.each([
-    "未設定",
-    "通信障害",
-    "必須回答の欠落",
-    "成果の範囲が不明",
-    "消費する材料が不明",
-  ])("%sでは抽選も消費もせずに差し戻す", async (failure) => {
+  test.each<[string, string, Record<string, number>?]>([
+    ["未設定", "未設定"],
+    ["通信障害", "時間を置いて"],
+    ["必須回答の欠落", "時間を置いて", {}],
+    [
+      "成果の範囲が不明",
+      "後で設置や試用",
+      { overclaim: 0.21, materialConflict: 0 },
+    ],
+    ["消費する材料が不明", "消費する品と数量", { materialConflict: 0.5 }],
+    [
+      "材料・危険・他者への作用が不明",
+      "消費する品と数量",
+      { materialConflict: 0.21, risk: 0.79, personEffect: 0.21 },
+    ],
+    [
+      "危険・他者への作用が不明",
+      "失敗時の危険",
+      { materialConflict: 0.2, risk: 0.79, personEffect: 0.21 },
+    ],
+    [
+      "他者への作用が不明",
+      "他の人物に働きかける行為",
+      { materialConflict: 0.2, risk: 0.2, personEffect: 0.21 },
+    ],
+  ])("%sでは抽選も消費もせずに差し戻す", async (failure, hint, answers) => {
     const { send, config, decide, dice, inventory, generate } = await prepare();
     if (failure === "未設定") config.mockReturnValue(undefined);
     if (failure === "通信障害") decide.mockRejectedValue(new Error("通信障害"));
-    if (failure === "必須回答の欠落") decide.mockResolvedValue(scores);
-    if (failure === "成果の範囲が不明")
-      decide.mockResolvedValue({
-        ...scores,
-        overclaim: 0.21,
-        materialConflict: 0,
-      });
-    if (failure === "消費する材料が不明")
-      decide.mockResolvedValue({ ...scores, materialConflict: 0.5 });
+    if (answers) decide.mockResolvedValue({ ...scores, ...answers });
     const declined = await send();
-    const hint =
-      failure === "未設定"
-        ? "未設定"
-        : failure === "成果の範囲が不明"
-          ? "後で設置や試用"
-          : failure === "消費する材料が不明"
-            ? "消費する品と数量"
-            : "時間を置いて";
     const { message } = declined.action as { message: string };
     expect(message).toContain(hint);
     expect(message).not.toMatch(/個使いました|残りは2個/);
