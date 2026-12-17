@@ -164,6 +164,7 @@ type CraftInput = {
   aids?: CraftPlan["aids"];
   revisions?: CraftPlan["revisions"];
   fromPlace?: string | undefined;
+  locations?: readonly string[];
   consume: Ingredient[];
   facts: readonly CraftFact[];
   rules: object;
@@ -178,7 +179,6 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     operations = [],
     increase,
     aids,
-    consume: declared,
     candidates = [],
     groundSources = [],
     facts,
@@ -190,6 +190,12 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     ? [product]
     : operations.filter((op) => op.type === "create");
   const grants = operations.filter((op) => op.type === "grant");
+  // 現在地は供給元。所在確認用の仮の在庫数は判定資料に含めない。
+  const declared = input.consume.map<Ingredient>((m) =>
+    input.locations?.includes(m.id) && m.purpose !== "payment"
+      ? { id: m.id, label: m.label, count: m.count, purpose: "source" }
+      : m,
+  );
   const consume = declared.filter((m) => m.purpose !== "source");
   const supply = consume.some((m) => m.purpose === "payment")
     ? undefined

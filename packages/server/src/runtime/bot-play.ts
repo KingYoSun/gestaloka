@@ -15009,12 +15009,8 @@ ${input.text}`
             : !batch && operations?.length === 1 && product?.type === "create"
               ? { product }
               : { operations }),
-          consume:
-            plan.declaredMaterials?.map((m) =>
-              locations.includes(m.id) && m.purpose !== "payment"
-                ? { ...m, purpose: "source" as const }
-                : m,
-            ) ?? [],
+          consume: plan.declaredMaterials ?? [],
+          locations,
           rules: {
             premise,
             criteria: policy.criteria,

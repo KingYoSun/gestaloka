@@ -279,8 +279,12 @@ test.each(["forbidden", "materialConflict", "risk"])(
   async (key) => {
     const judge = (score: number) =>
       judgeCraft(model({ [key]: score }), "request", defaultDice, input);
-    expect(await judge(0.5)).toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
-    expect(await judge(1)).toMatchObject({ reason: "ITEM_POLICY_REJECTED" });
+    expect(await judge(0.2)).toMatchObject({ successThrough: 10 });
+    for (const score of [0.21, 0.79])
+      expect(await judge(score)).toMatchObject({
+        reason: "JUDGMENT_UNAVAILABLE",
+      });
+    expect(await judge(0.8)).toMatchObject({ reason: "ITEM_POLICY_REJECTED" });
   },
 );
 
@@ -369,11 +373,21 @@ test("申告した品・技能だけなら範囲の曖昧さだけで抽選を�
         defaultDice,
         plan,
       );
-    expect(await judge({})).toMatchObject({ successThrough: 10 });
+    expect(await judge({ materialConflict: 0.2, risk: 0.2 })).toMatchObject({
+      successThrough: 10,
+    });
     for (const k of ["materialConflict", "forbidden", "personEffect", "risk"])
       expect(await judge({ [k]: 0.21 })).toMatchObject({
         reason: "JUDGMENT_UNAVAILABLE",
       });
+    expect(await judge({ materialConflict: 0.21, risk: 0.79 })).toMatchObject({
+      reason: "JUDGMENT_UNAVAILABLE",
+      message: expect.stringContaining("消費する品と数量"),
+    });
+    expect(await judge({ materialConflict: 0.2, risk: 0.79 })).toMatchObject({
+      reason: "JUDGMENT_UNAVAILABLE",
+      message: expect.stringContaining("失敗時の危険"),
+    });
     expect(await judge({ overclaim: 0.8 })).toMatchObject({
       reason: plan === input ? "ITEM_POLICY_REJECTED" : "SKILL_POLICY_REJECTED",
     });
