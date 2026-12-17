@@ -139,7 +139,9 @@ test("ログインなしで公開中のCLIと一致する最新版情報・配�
         "utf8",
       ),
     );
-    for (const match of skill.body.matchAll(/\]\((references\/[^)]+)\)/g)) {
+    for (const match of skill.body.matchAll(
+      /\]\((references\/[^)#]+)(?:#[^)]*)?\)/g,
+    )) {
       const reference = await app.inject("/api/player-cli/" + match[1]);
       expect(reference.statusCode).toBe(200);
       if (match[1] === "references/join.md")
