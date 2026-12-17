@@ -2139,7 +2139,7 @@ test.each([false, true])(
     const controller = new AbortController();
     const requestId = randomUUID();
     const db = isolated.databases.postgres;
-    let diceCalls = 0;
+    const diceCalls: string[][] = [];
     const ledger = async () =>
       (
         await db.query(
@@ -2157,7 +2157,7 @@ test.each([false, true])(
       async (url, options) => {
         expect(String(url)).toMatch(/\/decisions$/);
         const body = JSON.parse(String(options?.body));
-        diceCalls++;
+        diceCalls.push(Object.keys(body.questions));
         start();
         await modelReply;
         return Response.json({
@@ -2260,8 +2260,10 @@ test.each([false, true])(
       ).rows[0]?.result;
       expect(saved).toMatchObject({ state: "accepted" });
       const settled = await ledger();
+      // 製作の必須照合と、手段として選んだ木板の加点照合をそれぞれ精算する。
       expect(settled).toEqual([
-        { state: "complete", charged_nano: expect.any(String) },
+        { state: "complete", charged_nano: "20000" },
+        { state: "complete", charged_nano: "20000" },
       ]);
       const replay = await replacement.inject({
         method: "POST",
@@ -2277,7 +2279,10 @@ test.each([false, true])(
       });
       if (!disconnect) expect(replay.json()).toEqual(initialResult);
       expect(await ledger()).toEqual(settled);
-      expect(diceCalls).toBe(1);
+      expect(diceCalls).toEqual([
+        expect.arrayContaining(["materialConflict"]),
+        ["property"],
+      ]);
       expect((await replacement.inject(probe)).json()).toEqual({ pending: 0 });
       const afterDrain = await replacement.inject({
         method: "POST",
@@ -15944,17 +15949,26 @@ test("CLIで複数の短縮IDを指定すると、その状態だけを新しい
               expect.objectContaining({ relationId: id }),
             ),
           ),
-          belongings: expect.objectContaining({
-            skills: expect.arrayContaining([
-              expect.objectContaining({ text: "布を継ぐ" }),
-            ]),
-            items: expect.arrayContaining([
-              expect.objectContaining({ label: "手持ちの針" }),
-            ]),
-          }),
+          belongings: expect.objectContaining({ skills: [], items: [] }),
         }),
       ]),
     });
+    expect(decide.mock.calls.slice(1).map((call) => call[2])).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          evidence: expect.objectContaining({
+            kind: "skill",
+            label: "布を継ぐ",
+          }),
+        }),
+        expect.objectContaining({
+          evidence: expect.objectContaining({
+            kind: "item",
+            label: "手持ちの針",
+          }),
+        }),
+      ]),
+    );
     expect(played.result).toMatchObject({
       state: "accepted",
       spentSp: 1,
@@ -15968,7 +15982,7 @@ test("CLIで複数の短縮IDを指定すると、その状態だけを新しい
     expect(
       (await run("recover", "--request", played.requestId)).result,
     ).toEqual(played.result);
-    expect(decide).toHaveBeenCalledTimes(1);
+    expect(decide).toHaveBeenCalledTimes(3);
     expect(f.calls).not.toHaveBeenCalled();
     expect((await read()).map(({ relation }) => relation.id).sort()).toEqual(
       before
@@ -28681,7 +28695,7 @@ test("ダイスの出目と成功範囲を申請者と同席プレイヤーがCL
     const basis = "効果の規模-2";
     mockCraft({ s0Scale: 1 });
     const text =
-      "「広場」の周囲を見渡し、足元を確かめながら奥へ進む。「広場の奥」への道を探す。";
+      "「広場」から、元の場所まで引き返せる道を確かめながら奥へ進む。「広場の奥」への道を探す。";
     const { result } = await cli.run(
       owner,
       "play",
@@ -28827,8 +28841,8 @@ test("新しい場所は接続元を指定して申請し、ダイスの成否�
     );
     const decide = mockCraft({ certain: 1 });
     const geography = {
-      route: "「広場」の周囲を見渡し、足元を確かめながら奥へ進む。",
-      description: "「広場」を振り返れる小さな足場がある。",
+      route: "「広場」から、元の場所まで引き返せる道を確かめながら奥へ進む。",
+      description: "「広場の奥」から来た道を振り返ると「広場」が見える。",
     };
     const found = await run(
       "play",
