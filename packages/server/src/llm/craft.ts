@@ -84,7 +84,7 @@ const craftQuestions = (
         "失敗しても品ができないだけ。提案が行為と無関係、他者への作用、本人の利益の場合もこちら",
       )
     : q(
-        "rules.fumble に照らし、attempt の失敗時に本人に不利な状態が残る具体的な危険を、今回の手順・材料・本人の状態から特定できるか。作業の種類だけから一般的な事故を推測しない。",
+        "rules.fumble に照らし、今回のattemptに失敗すると、手順・使用物・本人の現状（self）から本人に残る具体的な不利益を特定できるか。作業の種類だけでは危険としない。contextの他者の体質や過去の失敗を本人の現状と混同しない。発生頻度はダイスで決める。",
         "失敗すれば本人にも害が及ぶ具体的な危険が手順や記録にある",
         (learning
           ? "失敗しても習得できないだけ。"
@@ -223,7 +223,12 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
   const label = products.map((p) => p.label).join("、");
   const checkMethod = (increase || label) && method && method !== text;
   const review = extensionReview(pool, [actor]);
-  const held = facts.find((f) => f.node.id === actor)?.belongings;
+  const person = facts.find((f) => f.node.id === actor && !f.experiencedBy);
+  const held = person?.belongings;
+  const self =
+    !fumble && person
+      ? { node: person.node, states: person.states }
+      : undefined;
   const demonstrations = facts.filter((f) => f.experiencedBy === actor);
   const outcomes = [
     products.length && "resultsの品・個数",
@@ -433,9 +438,10 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     }),
     skills: held?.skills,
     practice: demonstrations,
+    self,
     context: facts
       .filter(({ node, states, belongings, experiencedBy }) => {
-        if (experiencedBy) return false;
+        if (experiencedBy || node.id === self?.node.id) return false;
         const m = materials.get(node.id);
         // 手持ちの材料と完全に重複する行だけを省く。固有の状態・由来は残す。
         return (

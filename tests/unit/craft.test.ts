@@ -68,7 +68,8 @@ test("製作の照会だけ参照を短くし、本文の参照と再送の識�
   expect(first.sent).toMatchObject({
     consume: [{ id: "@1" }],
     items: [{ id: "@1" }],
-    context: [{ states: [{ about: ["@2"] }] }, { node: { id: "@2" } }],
+    self: { states: [{ about: ["@2"] }] },
+    context: [{ node: { id: "@2" } }],
   });
   expect(await craft(id)).toEqual(first);
   const second = await craft(randomUUID());
@@ -206,6 +207,34 @@ test("照合と補正を一度に問い、本人向けの説明に内部資料�
   expect(m.decide.mock.calls[2]![0]).not.toBe(id);
 });
 
+test("失敗時の状態案がない製作は、同席者や過去の実演と今回の本人を区別する", async () => {
+  const m = model({ risk: 0.21 });
+  const rules = { fumble: "失敗すると本人に残る負傷を対象とする" };
+  const result = await judgeCraft(m, "risk", defaultDice, {
+    ...input,
+    rules,
+    facts: [
+      {
+        node: { id: "other" },
+        states: [{ node: { text: "手に切り傷がある" } }],
+      },
+      ...input.facts,
+    ],
+  });
+  expect(result).toMatchObject({
+    reason: "JUDGMENT_UNAVAILABLE",
+    message: expect.stringContaining("失敗時の危険"),
+  });
+  const [, , state, q] = m.decide.mock.calls[0]!;
+  expect(state).toMatchObject({
+    rules,
+    self: { node: { id: input.actor }, states: input.facts[0]!.states },
+    context: [{ node: { id: "other" } }],
+    practice: [{ experiencedBy: input.actor }],
+  });
+  expect(q.risk!.instructions).toMatch(/self.*ダイス/);
+});
+
 test("材料の別名や数量差、同名の別物、個別の状態や由来を判定資料に残す", async () => {
   const client = model({});
   const node = { id: item.id, kind: "existence", text: item.label, count: 1 };
@@ -225,7 +254,8 @@ test("材料の別名や数量差、同名の別物、個別の状態や由来�
   expect(state).toMatchObject({
     consume: [item],
     items: [item],
-    context: [{ node: { id: "actor" } }, ...distinct],
+    self: { node: { id: "actor" } },
+    context: distinct,
   });
 });
 
