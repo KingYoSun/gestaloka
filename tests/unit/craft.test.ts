@@ -234,6 +234,10 @@ test("失敗時の状態案がない製作は、同席者や過去の実演と�
     practice: [{ experiencedBy: input.actor }],
   });
   expect(q.risk!.instructions).toMatch(/self.*ダイス/);
+  for (const question of [q.riskMinor!, q.riskSevere!]) {
+    expect(question.instructions).toContain("害が特定できる場合に限り");
+    expect(question.criteria.false).toContain("危険なし");
+  }
 });
 
 test("材料の別名や数量差、同名の別物、個別の状態や由来を判定資料に残す", async () => {
@@ -430,6 +434,8 @@ test("危険の曖昧さは追加状態なし。工夫は本文から一度だ�
   for (const risk of [0.2, 0.21, 0.79]) {
     const result = await judge({
       risk,
+      riskSevere: 1,
+      riskMinor: 0,
       preparation: 0.8,
       skill: 1,
       practice: 1,
