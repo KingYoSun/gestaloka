@@ -8,6 +8,7 @@ import {
   withWorldLaws,
 } from "../../packages/server/src/llm/checks.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
+import { skillReplacement } from "../../packages/server/src/runtime/choice-actions.js";
 import {
   evidenceBytes,
   selection,
@@ -67,6 +68,53 @@ test("本人の状態と相手の抵抗は分割しても全件を照合し、�
 });
 
 const decision = decisionSettings({ LLM_DECISION_MODEL: "fixture" });
+test("技能の置換元を複数選んでも、照合文だけの重複を除き、ID・名前・由来を保つ", async () => {
+  const skills = Array.from({ length: 32 }, (_, i) => ({
+    id: "skill-" + i,
+    text: "繕い方" + i + "糸の張りを保つ。".repeat(21),
+    basis: "修繕を実演した",
+  }));
+  const lost = skills.toReversed();
+  const ids = lost.map((s) => s.id);
+  const picks = Object.fromEntries(
+    ids.map((id, i) => ["consumeSkill" + (i ? i + 1 : ""), id]),
+  );
+  const prefix = "縫い合わせる手順を練習する。";
+  const attempt = prefix + skillReplacement(lost.map((s) => s.text));
+  const input = {
+    attempt,
+    learning: [{ text: "縫い合わせ", consumeSkillIds: ids }],
+    skills,
+    rules: { premise: "港町" },
+  };
+  const q = {
+    instructions: "置換元を照合",
+    criteria: { true: "不一致", false: "一致" },
+  };
+  const decide = vi
+    .fn()
+    .mockResolvedValue({ blocked: 0, skillConflict: 0, forbidden: 0 });
+  await selection.run({ actor: "a", picks, evidence: [] }, () =>
+    askFixed({ decision, decide }, "learn", input, {
+      skillConflict: q,
+      forbidden: q,
+    }),
+  );
+  const main = decide.mock.calls[0]![2];
+  expect(main.attempt).toContain(prefix);
+  expect(main.attempt).toContain("consumeSkillIds");
+  expect(main.learning[0].consumeSkillIds).toEqual(ids);
+  expect(main.skills).toEqual(
+    skills.map(({ id, text }) => ({ id, name: text })),
+  );
+  expect(
+    decide.mock.calls.flatMap(
+      ([, , s]) => s.records?.map((r: { skill: unknown }) => r.skill) ?? [],
+    ),
+  ).toEqual(skills);
+  expect(input.attempt).toBe(attempt);
+  expect(input.skills).toEqual(skills);
+});
 test("長い状態の一括終了では照会ごとに終了IDと本文を対応させる", async () => {
   const states = Array.from({ length: 42 }, (_, i) => ({
     relationId: "effect-" + i,

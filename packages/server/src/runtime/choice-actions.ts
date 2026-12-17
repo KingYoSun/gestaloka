@@ -10,6 +10,10 @@ import type { z } from "zod";
 
 export type NativeCommand = z.infer<typeof PlayerPlayCommand>;
 export const selfStateTextLimit = 200;
+export const skillReplacement = (names: string[]) =>
+  names.length
+    ? `${names.map((name) => "「" + name + "」").join("、")}を失い、新しい技能に置き換える。`
+    : "今の技能は残す。";
 export type ChoiceOption = { id: string; label: string; detail?: string };
 export type PickChoice = <T extends ChoiceOption>(
   slot: string,
@@ -940,9 +944,7 @@ export function choiceAction(
     const timing = schedule("skill", skill);
     if (!timing) return;
     const consume = many("consumeSkill", "発展・統合で失う元技能", skills);
-    const replacement = consume.length
-      ? `${consume.map((s) => "「" + s.label + "」").join("、")}を失い、新しい技能に置き換える。`
-      : "今の技能は残す。";
+    const replacement = skillReplacement(consume.map((s) => s.label));
     const text = `「${source.label}」を題材に、手順を一つずつ確かめて繰り返し練習する。新たに身につけるのは「${skill}」。${replacement}`;
     return apply({
       type: "generate",

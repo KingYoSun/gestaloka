@@ -12,6 +12,7 @@ import type {
   ReservationStage,
 } from "@gestaloka/contracts";
 import { lean } from "../runtime/lean.js";
+import { skillReplacement } from "../runtime/choice-actions.js";
 import { AccessError } from "../http/access-error.js";
 import { RuntimeStopped } from "../runtime/control.js";
 import { derivedId } from "../world/model.js";
@@ -311,6 +312,27 @@ export function serverReviews(
       facts.push({ owner: { id: scope.actor }, skill });
       return { id: skill.id, name: skill.name ?? skill.text };
     });
+    // 元技能名の列挙と構造化された置換元が一致する場合だけ、照合文の重複を除く。
+    // 申請原文と履歴、消費するIDの順序、各技能の定義は変えない。
+    const ids = rows(main.learning)[0]?.consumeSkillIds;
+    if (
+      Array.isArray(ids) &&
+      ids.length > 1 &&
+      typeof main.attempt === "string" &&
+      !fits(parts[0]!)
+    ) {
+      const names = new Map(
+        rows(main.skills).map((s) => [s.id, s.name || s.text]),
+      );
+      const labels = ids.map((id: unknown) => names.get(id));
+      if (labels.every((label): label is string => typeof label === "string")) {
+        const suffix = skillReplacement(labels);
+        if (main.attempt.endsWith(suffix))
+          main.attempt =
+            main.attempt.slice(0, -suffix.length) +
+            `learning の consumeSkillIds で指定した元技能${ids.length}件を失い、新しい技能に置き換える。`;
+      }
+    }
   }
   if (!facts.length) return [full];
   // 長い技能定義を題材・成果・置換元に重ねて展開する場合、規則の審査は別に行う。
@@ -325,7 +347,7 @@ export function serverReviews(
       state: {
         rules: main.rules,
         attempt: main.attempt,
-        // 置換元の名称は attempt、ID と個々の照合は主照会に残る。
+        // 規則と照合する題材を残し、置換元のIDと名称は主照会で確認する。
         skills: main.learning
           ? rows(main.skills).filter((s) => s.id === scope.picks.subject)
           : main.skills,
@@ -369,7 +391,7 @@ export function serverReviews(
   }
   const context = {
     actor: scope.actor,
-    attempt: main.attempt ?? main.text ?? main.action ?? main.request,
+    attempt: (state as Row).attempt ?? main.text ?? main.action ?? main.request,
     checks: main.checks,
   };
   split(facts, (records) => ({
