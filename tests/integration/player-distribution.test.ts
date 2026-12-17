@@ -79,9 +79,14 @@ test("ログインなしで公開中のCLIと一致する最新版情報・配�
     expect(await individual("help", "status")).toContain(
       "--view <wait|joins|cached>",
     );
-    expect(await individual("help", "play")).toContain(
+    const play = await individual("help", "play");
+    for (const entry of [
+      "--pick",
+      "--evidence",
+      "--submit",
       "ファイルの command に apply",
-    );
+    ])
+      expect(play).toContain(entry);
     const apply = await promisify(execFile)(
       process.execPath,
       [join(folder, "package/dist/main.js"), "apply", "--file", "action.json"],

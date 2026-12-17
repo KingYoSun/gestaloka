@@ -238,7 +238,7 @@ function SpectatorLog({
   return (
     <PlayLog
       key={before ?? "latest"}
-      toolbar={<h1>{title}</h1>}
+      title={title}
       footer={
         (previous || before) && (
           <div className="flex flex-wrap gap-3">

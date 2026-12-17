@@ -1,0 +1,449 @@
+import { choices } from "../../packages/server/src/runtime/choices.js";
+import { randomUUID } from "node:crypto";
+import {
+  PlayerPlayCommand,
+  applicationSp,
+  playQuote,
+} from "@gestaloka/contracts";
+import { expect, test } from "vitest";
+import {
+  choiceAction,
+  type ChoiceFacts,
+  type PickChoice,
+} from "../../packages/server/src/runtime/choice-actions.js";
+const option = (label: string) => ({ id: randomUUID(), label });
+const material = { ...option("のりの瓶"), count: 4 },
+  place = option("工房"),
+  next = option("広場");
+const need = { ...option("渇き"), turns: 17 },
+  skill = option("折り方");
+const npc = {
+  ...option("職人"),
+  server: true,
+  items: [{ ...option("飾り"), count: 5 }],
+};
+const group = {
+  ...option("一団"),
+  instant: true,
+  count: 3,
+  npcIndex: 0,
+  sourceRequestId: randomUUID(),
+};
+const facts: ChoiceFacts = {
+  template: "",
+  actor: randomUUID(),
+  requestId: randomUUID(),
+  items: [material, { ...option("紐"), count: 2 }],
+  people: [npc, group],
+  places: [place, next],
+  states: [option("疲れ"), option("泥汚れ")],
+  skills: [skill],
+  needs: [need],
+  laws: [],
+  nearby: [{ ...option("端材"), count: 2, placeId: place.id }],
+};
+function selected(
+  template: string,
+  picks: Record<string, string> = {},
+  extra: Partial<ChoiceFacts> = {},
+) {
+  const pick: PickChoice = (slot, _label, options, optional) => {
+    if (picks[slot]) return options.find((o) => o.id === picks[slot]);
+    return optional ? undefined : options[0];
+  };
+  const command = choiceAction({ ...facts, ...extra, template }, pick);
+  expect(PlayerPlayCommand.parse(command)).toEqual(command);
+  if (command?.command === "apply")
+    expect(command.expectedSp).toBe(applicationSp(command.action));
+  return command;
+}
+
+test("必須の選択がそろったときだけ既存の手番操作に変換する", () => {
+  for (const template of "consume craft learn increase-count state treat replace end oppose appear observe companion-request explore travel demand rename clarify attach seize npc-action draw-configure remove-place-item promote-npc".split(
+    " ",
+  )) {
+    expect(
+      choiceAction({ ...facts, template }, () => undefined),
+    ).toBeUndefined();
+    selected(template);
+  }
+});
+test("初回は量に応じて切り捨て・最小1、定義済みの作用には提案を足さない", () => {
+  for (const [restore, n] of Object.entries({ 10: 1, 25: 4, 50: 8, 100: 17 })) {
+    expect(selected("consume", { item: place.id, restore })).toMatchObject({
+      action: {
+        operations: [
+          {
+            id: place.id,
+            onSelf: true,
+            use: { satisfies: [need.id], restore: { [need.id]: n } },
+          },
+        ],
+      },
+    });
+  }
+  expect(
+    selected("consume", { restore: "10" }, { needs: [{ ...need, turns: 2 }] }),
+  ).toMatchObject({
+    action: { operations: [{ use: { restore: { [need.id]: 1 } } }] },
+  });
+  const held = selected(
+    "consume",
+    {},
+    {
+      items: [
+        {
+          ...material,
+          use: { satisfies: [need.id], restore: { [need.id]: 11 } },
+        },
+      ],
+    },
+  );
+  expect(held).toMatchObject({
+    action: { operations: [{ id: material.id, count: 1 }] },
+  });
+  expect(held).not.toHaveProperty("action.operations.0.use");
+});
+
+test("支払う品と個数、消える状態、対抗の対象と作用を選んだIDに結び付ける", () => {
+  expect(selected("craft", { method: "buy", quantity: "2" })).toMatchObject({
+    action: {
+      plans: [
+        { materials: [{ id: material.id, purpose: "payment", count: 2 }] },
+      ],
+    },
+  });
+  expect(selected("increase-count", { quantity: "2" })).toMatchObject({
+    action: { itemId: material.id, count: 6 },
+  });
+  expect(selected("end", { state2: facts.states[1]!.id })).toMatchObject({
+    action: { endStateIds: facts.states.map((s) => s.id) },
+  });
+  expect(
+    selected("oppose", { target: group.id, effect: "defeat" }),
+  ).toMatchObject({
+    action: { effects: [{ targetId: group.id, reduction: 1 }] },
+  });
+  expect(selected("seize")).toMatchObject({
+    action: {
+      operation: { item: npc.items[0]!.id, from: npc.id, to: facts.actor },
+    },
+  });
+  expect(selected("demand", { method: "buy" })).toMatchObject({
+    terms: {
+      kind: "trade",
+      itemLabel: npc.items[0]!.label,
+      paymentLabel: material.label,
+    },
+  });
+});
+
+test("条件を式と組にし、多段の最後を申請の種類にそろえ、法則の版を保つ", () => {
+  const rule = {
+    ...option("手作業"),
+    revision: randomUUID(),
+    law: {
+      scope: "learn" as const,
+      name: "手作業",
+      condition: "練習する",
+      outcome: "扱い方",
+      adjustment: 1,
+      maxOutput: 2,
+      minMinutes: 5,
+    },
+  };
+  expect(
+    selected("learn", { plan: "when", law: rule.id }, { laws: [rule] }),
+  ).toMatchObject({
+    lawId: rule.id,
+    lawRevision: rule.revision,
+    action: {
+      waitMinutes: 5,
+      whenCondition: { eq: ["$actor.directPlaceId", next.id] },
+    },
+  });
+  for (const [template, kind] of Object.entries({
+    state: "state",
+    learn: "skill",
+    craft: "item",
+  })) {
+    expect(selected(template, { plan: "stages" })).toMatchObject({
+      action: { growth: true, stages: [{}, { outcome: { kind } }] },
+    });
+  }
+});
+test("材料ごとの個数と残品を在庫から分け、取り分け限定と技能での製作を区別する", () => {
+  const product = option("折り箱"),
+    second = facts.items[1]!;
+  const extra = {
+    products: [product],
+    skills: [{ ...skill, detail: "紙で折り箱を作る" }],
+  };
+  const made = selected(
+    "craft",
+    {
+      method: "process",
+      material: material.id,
+      quantity: "2",
+      leaves: "container",
+      material2: second.id,
+      quantity2: "1",
+      product: product.id,
+    },
+    extra,
+  );
+  expect(made).toMatchObject({
+    action: {
+      plans: [
+        {
+          operation: { label: product.label, count: 1 },
+          intent: "craft",
+          materials: [
+            { id: material.id, count: 2, leaves: "「のりの瓶」の空き容器" },
+            { id: second.id, count: 1, leaves: null },
+          ],
+        },
+      ],
+    },
+  });
+  const gathered = selected(
+    "craft",
+    { method: "supply", product: product.id },
+    extra,
+  );
+  expect(playQuote(gathered!).expectedSp).toBe(0);
+  expect(gathered).toMatchObject({
+    action: {
+      plans: [
+        {
+          intent: "supply",
+          materials: [{ id: place.id, purpose: "source", count: 1 }],
+        },
+      ],
+    },
+  });
+  const usingSkill = selected(
+    "craft",
+    { method: "skill", skill: skill.id },
+    extra,
+  );
+  expect(usingSkill).toMatchObject({
+    action: {
+      plans: [
+        {
+          operation: { label: product.label },
+          text: expect.stringContaining(skill.label),
+        },
+      ],
+    },
+  });
+  expect(selected("increase-count", { means: second.id })).toMatchObject({
+    action: { materials: [{ id: second.id, count: 1, leaves: null }] },
+  });
+});
+
+test("場所の説明から特定する品の引用と配置済みのIDを保ち、新規保管枠の数を選べる", () => {
+  const state = option("入口に「手桶」がある。奥に「麻布」がある。");
+  const bucket = { ...option("手桶"), placeId: place.id };
+  const extra = {
+    nearby: [bucket],
+    places: [
+      { ...place, detail: state.label, states: [state], registerable: true },
+    ],
+    storageSlots: 65,
+  };
+  expect(
+    selected(
+      "craft",
+      { method: "place-item", description: state.id, object: bucket.id },
+      extra,
+    ),
+  ).toMatchObject({
+    expectedSp: 0,
+    action: {
+      placeItem: {
+        relationId: state.id,
+        quote: "手桶",
+        label: "手桶",
+        itemId: bucket.id,
+      },
+    },
+  });
+  expect(
+    selected(
+      "craft",
+      { method: "grant", slots: "digits", slotsDigit1: "3", slotsDigit2: "4" },
+      extra,
+    ),
+  ).toMatchObject({
+    action: {
+      plans: [
+        {
+          operation: {
+            type: "grant",
+            storage: place.id,
+            person: facts.actor,
+            limitSlots: 34,
+          },
+        },
+      ],
+    },
+  });
+  expect(
+    selected("craft", { method: "supply", product: "record3" }, extra),
+  ).toMatchObject({ action: { plans: [{ operation: { label: "麻布" } }] } });
+});
+
+test("個数の記録がなければ0から加算し、習得で消費する元技能は指定したものだけ", () => {
+  const item = { ...material, count: 1, before: 0 };
+  expect(
+    selected(
+      "increase-count",
+      { means: place.id, quantity: "2" },
+      { items: [item] },
+    ),
+  ).toMatchObject({
+    action: { count: 2, materials: [{ id: place.id, purpose: "source" }] },
+  });
+  expect(selected("learn", { consumeSkill: skill.id })).toMatchObject({
+    action: { plans: [{ operation: { consumeSkillIds: [skill.id] } }] },
+  });
+});
+test("隠密は選んだ本人の移動と奪取だけに付け、乗り物は手の届く物を対象にする", () => {
+  for (const template of ["travel", "seize"]) {
+    expect(selected(template)).not.toHaveProperty("action.stealth");
+    expect(selected(template, { stealth: "yes" })).toMatchObject({
+      action: { stealth: true },
+    });
+  }
+  for (const target of [material.id, facts.nearby[0]!.id]) {
+    expect(selected("state", { target, effect: "vehicle" })).toMatchObject({
+      action: { type: "state", feature: "vehicle", targetId: target },
+    });
+  }
+});
+
+test("報酬は依頼者が明示的に選び、全段の必要数を取り置ける範囲に収める", () => {
+  const reward = { ...option("代価"), count: 8, reserved: 2 };
+  const extra = { items: [material, reward] };
+  const picks = { method: "process", quantity: "2", plan: "stages" };
+  expect(selected("craft", picks, extra)).not.toHaveProperty("action.reward");
+  expect(
+    selected("craft", { ...picks, reward: reward.id, rewardCount: "2" }, extra),
+  ).toMatchObject({
+    action: {
+      reward: { itemId: reward.id, count: 2 },
+      stages: [
+        { needs: [{ label: material.label, count: 2 }] },
+        { needs: [{ by: "action", count: 1 }] },
+      ],
+    },
+  });
+  const offered: string[] = [];
+  const take: PickChoice = (slot, _label, rows, optional) => {
+    if (slot === "rewardCount") {
+      offered.push(...rows.map((r) => r.id));
+      return;
+    }
+    const key: Record<string, string> = { ...picks, reward: reward.id };
+    return key[slot]
+      ? rows.find((r) => r.id === key[slot])
+      : optional
+        ? undefined
+        : rows[0];
+  };
+  expect(
+    choiceAction({ ...facts, ...extra, template: "craft" }, take),
+  ).toBeUndefined();
+  expect(offered).toEqual(["1", "2"]);
+  expect(
+    selected(
+      "state",
+      {
+        target: npc.id,
+        effect: "rest",
+        plan: "stages",
+        reward: reward.id,
+        rewardCount: "1",
+      },
+      extra,
+    ),
+  ).not.toHaveProperty("action.reward");
+  expect(
+    selected(
+      "state",
+      {
+        target: place.id,
+        effect: "repair",
+        plan: "stages",
+        reward: reward.id,
+        rewardCount: "3",
+      },
+      extra,
+    ),
+  ).toMatchObject({ action: { reward: { itemId: reward.id, count: 3 } } });
+});
+
+test("法則の前提を選ぶまで申請せず、材料を追加の根拠にも選んだときは一度だけ使う", () => {
+  const law = {
+    ...option("織り直し"),
+    revision: randomUUID(),
+    law: {
+      scope: "generate" as const,
+      name: "織り直し",
+      condition: "手編みの技能と紐を使う",
+      outcome: "紐の輪",
+      requireMaterial: true,
+      requireSkill: true,
+      maxOutput: 1,
+      adjustment: 1,
+    },
+  };
+  const source = { ...facts, template: "craft", laws: [law] };
+  const data = {
+    template: "craft",
+    requestId: facts.requestId,
+    evidence: [material.id],
+    picks: {
+      method: "process",
+      material: material.id,
+      quantity: "1",
+      law: law.id,
+      product: "law",
+      plan: "now",
+    },
+  };
+  const first = choices(data, source, []);
+  expect(first.command).toBeUndefined();
+  expect(first.preview.fields.map((x) => x.slot)).toEqual(
+    expect.arrayContaining(["lawSkill", "lawMaterial"]),
+  );
+  const picks = { ...data.picks, lawSkill: skill.id, lawMaterial: material.id };
+  const { command, selected } = choices({ ...data, picks }, source, []);
+  expect(command).toMatchObject({
+    command: "apply",
+    lawId: law.id,
+    lawRevision: law.revision,
+  });
+  expect(selected.map((x) => x.id)).toEqual([material.id, skill.id]);
+  const backwards = choices(
+    { ...data, picks, evidence: [skill.id, material.id] },
+    source,
+    [],
+  );
+  expect(backwards.selected).toEqual(selected);
+  expect(backwards.command).toEqual(command);
+  expect(() =>
+    choices({ ...data, picks: { ...picks, quantity: "8" } }, source, []),
+  ).toThrow(/使う個数.*8/);
+  expect(() =>
+    choices({ ...data, picks: { ...picks, action: "別の成果" } }, source, []),
+  ).toThrow(/action/);
+  expect(() =>
+    choices(
+      { ...data, picks: {}, template: "direct", direct: command! },
+      source,
+      [],
+    ),
+  ).toThrow(/テンプレート/);
+});

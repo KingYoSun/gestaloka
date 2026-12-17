@@ -19,6 +19,12 @@ import {
 import { setupServer } from "msw/node";
 import { http, HttpResponse } from "msw";
 import { createMemoryHistory } from "@tanstack/react-router";
+import {
+  ChooseCommand,
+  EvidenceEdit,
+  type EvidenceOption,
+  PlaySelection,
+} from "@gestaloka/contracts";
 import { App, createAppRouter } from "../../apps/web/src/App.js";
 import { resetSession } from "../../apps/web/src/api.js";
 import { useView } from "../../apps/web/src/analytics.js";
@@ -50,12 +56,17 @@ let entries: Entry[] = [],
   spectating = false;
 let view: Record<string, unknown>;
 const receipts = new Map<string, unknown>();
+const previews: PlaySelection[] = [];
+const chosen: ChooseCommand[] = [];
 const json = (value: unknown, status = 200) =>
   HttpResponse.json(value as never, {
     status,
     headers: { "X-Gestaloka-Subject": user },
   });
 const server = setupServer(
+  http.get("*/api/commerce-disclosure", () =>
+    HttpResponse.json({ disclosure: null }),
+  ),
   http.get("*/api/session", () => json({ id: user })),
   http.post("*/api/session", () => json({ id: user })),
   http.get("*/api/account", () =>
@@ -85,10 +96,29 @@ const server = setupServer(
         own: { actorId: actor, name: "観測者", profile: [], states: [] },
         people: [],
         neighbors: view.neighbors ?? [],
+        exchangeOffers: view.exchangeOffers ?? [],
         past: [],
         place: view.place,
         belongings: view.belongings,
       },
+    });
+  }),
+  http.post("*/api/worlds/:id/session/choices", async ({ request }) => {
+    const selection = PlaySelection.parse(await request.json());
+    previews.push(selection);
+    const draw =
+      selection.direct?.command === "draw" ? selection.direct : undefined;
+    return json({
+      fields: [],
+      evidence: [],
+      ready: true,
+      revision: selection.requestId,
+      expectedSp: draw?.versionId ? 1 : 0,
+      versionId: draw?.versionId,
+      usedBytes: 1200,
+      limitBytes: 30720,
+      materialBytes: 200,
+      materialLimitBytes: 24576,
     });
   }),
   http.post("*/api/worlds/:id/session", async ({ request }) => {
@@ -107,6 +137,9 @@ const server = setupServer(
       ...(body.to && { to: body.to }),
       actorId: new URL(request.url).searchParams.get("actorId"),
     });
+    const order =
+      body.command === "choose" ? ChooseCommand.parse(body) : undefined;
+    if (order) chosen.push(order);
     if (receipts.has(body.requestId)) return json(receipts.get(body.requestId));
     if (body.command === "companion-wait")
       view.departureFollowers = (
@@ -168,7 +201,7 @@ const server = setupServer(
       view.commentUsed = false;
       view.callsUsed = 0;
     }
-    if (body.command === "receive") {
+    if (order?.direct?.command === "receive") {
       view.receiving = null;
       view.actorId = peer;
     }
@@ -191,6 +224,8 @@ beforeEach(() => {
   localStorage.clear();
   resetSession();
   receipts.clear();
+  previews.length = 0;
+  chosen.length = 0;
   entries = [];
   comment = undefined;
   posted = [];
@@ -436,6 +471,7 @@ test("観戦画面で進行中のセッションの記録を前後に移動し�
   );
   show(watchPath);
   await screen.findByRole("button", { name: "観測者のプロフィール（手番中）" });
+  expect(screen.queryByRole("button", { name: "BOOK" })).toBeNull();
   expect(useView).toHaveBeenLastCalledWith("other_player_view", actor);
   screen.getByLabelText(/^手番の経過時間 01:0\d$/);
   await open("渡し守のプロフィール");
@@ -583,10 +619,16 @@ test("セッションの外で申請を開き、受領を確定する", async ()
       }),
     ),
     http.post("*/api/worlds/:id/session", async ({ request }) => {
-      expect(await request.json()).toMatchObject({
-        command: "receive",
-        applicationId: scene,
-        accept: true,
+      const order = ChooseCommand.parse(await request.json());
+      expect(order).toMatchObject({
+        command: "choose",
+        revision: order.requestId,
+        direct: {
+          command: "receive",
+          requestId: order.requestId,
+          applicationId: scene,
+          accept: true,
+        },
       });
       accepted = true;
       return json({ state: "accepted", message: "申請を確定しました" });
@@ -600,6 +642,41 @@ test("セッションの外で申請を開き、受領を確定する", async ()
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "承認する" })).toBeNull(),
   );
+});
+
+test("交換の応答を失っても見積もりをやり直さず、同じ選択と版を再送する", async () => {
+  view.belongings = {
+    items: [{ id: world, label: "銅貨", count: 3 }],
+    storages: [],
+    skills: [],
+  };
+  view.exchangeOffers = [
+    {
+      id: scene,
+      sellerId: peer,
+      itemLabel: "焼き菓子",
+      storageId: actor,
+      itemId: user,
+      count: 1,
+      paymentLabel: "銅貨",
+      paymentCount: 1,
+      text: "焼き菓子を銅貨1枚で交換します",
+    },
+  ];
+  show();
+  await open("受領と交換");
+  drop = true;
+  await open("交換する");
+  await open("保存した同じ要求で確認する");
+  await waitFor(() => expect(posted).toHaveLength(2));
+  expect(previews).toHaveLength(1);
+  expect(chosen[0]).toMatchObject({
+    template: "direct",
+    revision: previews[0]!.requestId,
+    direct: { command: "exchange", offerId: scene, paymentItemId: world },
+  });
+  expect(posted[0]).toEqual(posted[1]);
+  expect(chosen[0]).toEqual(chosen[1]);
 });
 
 test("出現した一団を一人分の同席枠に現在数つきで表示する", async () => {
@@ -1142,6 +1219,10 @@ test("受領判断を表示し、判断後は元の人物の通常手番へ戻�
   expect(screen.queryByRole("button", { name: "自分の情報" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "拒否する" }));
   await screen.findByText(/相手の手番を待っています/);
+  expect(chosen[0]?.direct).toMatchObject({
+    command: "receive",
+    accept: false,
+  });
   expect(screen.queryByRole("button", { name: "受け入れる" })).toBeNull();
 });
 
@@ -1180,6 +1261,50 @@ test("満枠から消費する技能を選び、成功後の使用枠を確か�
   };
   const submit = vi.fn();
   server.use(
+    http.post("*/api/worlds/:id/session/choices", async ({ request }) => {
+      const { picks, evidence } = (await request.json()) as {
+        picks: Record<string, string>;
+        evidence: string[];
+      };
+      return json({
+        fields: [
+          {
+            slot: "subject",
+            label: "練習の題材",
+            optional: false,
+            options: [{ id: peer, label: "星位を測る" }],
+          },
+          {
+            slot: "consumeSkill",
+            label: "元技能",
+            optional: true,
+            options: [{ id: peer, label: "星位を測る" }],
+          },
+          {
+            slot: "consumeSkill2",
+            label: "二つ目の元技能",
+            optional: true,
+            options: [{ id: user, label: "潮流を読む" }],
+          },
+        ],
+        evidence: [
+          {
+            id: actor,
+            label: "練習の材料",
+            required: true,
+            cost: { usedBytes: 240, materialBytes: 120 },
+          },
+          { id: peer, label: "観測の記録" },
+        ],
+        ready: !!picks.subject,
+        revision: "revision-1",
+        usedBytes: evidence.length ? 31000 : 700,
+        materialBytes: 200,
+        limitBytes: 30720,
+        materialLimitBytes: 24576,
+        expectedSp: 1,
+      });
+    }),
     http.post("*/api/worlds/:id/session", async ({ request }) => {
       submit(await request.json());
       return json({ state: "confirmed" });
@@ -1188,44 +1313,289 @@ test("満枠から消費する技能を選び、成功後の使用枠を確か�
   show();
   await open("操作");
   fireEvent.click(screen.getByText("プレイコマンド", { exact: true }));
-  fireEvent.click(screen.getByText("技能を習得する（2/2枠）"));
-  const button = screen.getByRole("button", {
-    name: "習得を申請する（1 SP）",
-  }) as HTMLButtonElement;
-  expect(button.disabled).toBe(true);
-  fireEvent.click(screen.getByLabelText("星位を測る"));
-  expect(screen.getByText("成功後の使用枠 2/2")).toBeTruthy();
-  fireEvent.click(screen.getByLabelText("潮流を読む"));
-  expect(screen.getByText("成功後の使用枠 1/2")).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("習得する技能と使える範囲"), {
-    target: { value: "夜の湾内で航路を選べる" },
+  const choose = async (name: string, value: string) =>
+    fireEvent.change(await screen.findByLabelText(name), { target: { value } });
+  await choose("判定を受ける操作", "learn");
+  await choose("練習の題材", peer);
+  const submitButton = () =>
+    screen.findByRole("button", { name: "選択した内容で申請する" });
+  expect(await submitButton()).toHaveProperty("disabled", true);
+  await choose("元技能", peer);
+  await screen.findByText("成功後の使用枠 2/2");
+  await choose("二つ目の元技能", user);
+  await screen.findByText("成功後の使用枠 1/2");
+  expect(screen.getByLabelText("練習の材料")).toMatchObject({
+    checked: true,
+    disabled: true,
   });
-  fireEvent.change(screen.getByLabelText("どのように身につけるか"), {
-    target: { value: "湾内で夜間観測を重ねる" },
-  });
+  expect(screen.getByText(/合計に含む.*資料 120 B・全体 240 B/)).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("観測の記録"));
+  await screen.findByText(/上限を超えています/);
+  expect(await submitButton()).toHaveProperty("disabled", true);
+  fireEvent.click(screen.getByLabelText("観測の記録"));
+  const button = await submitButton();
+  expect(button).toHaveProperty("disabled", false);
   fireEvent.click(button);
   await waitFor(() =>
     expect(submit).toHaveBeenCalledWith(
       expect.objectContaining({
-        command: "apply",
-        expectedSp: 1,
-        action: {
-          type: "generate",
-          plans: [
-            {
-              text: "湾内で夜間観測を重ねる",
-              operation: {
-                type: "learn",
-                person: actor,
-                text: "夜の湾内で航路を選べる",
-                basis: "湾内で夜間観測を重ねる",
-                consumeSkillIds: [peer, user],
-              },
-            },
-          ],
-        },
+        command: "choose",
+        template: "learn",
+        picks: { subject: peer, consumeSkill: peer, consumeSkill2: user },
+        revision: "revision-1",
+        evidence: [],
       }),
     ),
+  );
+});
+
+test("補足の絞り込み・関連・整理でも選択を保ち、共有定義の審査と行動を分ける", async () => {
+  const edit = vi.fn(),
+    submit = vi.fn(),
+    search = vi.fn();
+  const original = "ひびのない白い陶器の鉢。";
+  const option = {
+    id: peer,
+    label: "白い鉢",
+    kind: "item",
+    reason: "手持ち",
+    sourceVersion: "v1",
+    summarizableText: original,
+  };
+  const related = { id: scene, label: "焼いた経験", kind: "experience" };
+  const definitions = [
+    {
+      id: actor,
+      kind: "skill",
+      label: "ろくろ",
+      sourceVersion: "v1",
+      summarizableText: "土を回して器を作る。",
+    },
+    {
+      id: user,
+      kind: "state",
+      label: "集中",
+      sourceVersion: "v1",
+      summarizableText: "作業中だけ手元に集中する。",
+    },
+    { id: world, kind: "state", label: "他者からの祝福", sourceVersion: "v1" },
+  ];
+  let change = {};
+  const shortened = "白い陶器鉢、ひびなし";
+  let revised = false;
+  view.belongings = {
+    items: [{ id: peer, label: option.label }],
+    skills: [],
+    storages: [],
+  };
+  const description = vi.fn(() =>
+    json({
+      origin: original,
+      ...(revised && { definition: shortened }),
+      states: [],
+      inherited: [],
+      next: null,
+    }),
+  );
+  server.use(
+    http.get("*/api/worlds/:id/inventory/description", description),
+    http.post("*/api/worlds/:id/session/choices", async ({ request }) => {
+      const input = PlaySelection.parse(await request.json());
+      search(input);
+      const r = input.research;
+      return json({
+        fields: [],
+        evidence: [
+          {
+            ...option,
+            ...change,
+            cost: revised
+              ? { usedBytes: 12, materialBytes: 8 }
+              : { usedBytes: 24, materialBytes: 20 },
+          },
+          ...(r?.relatedTo || r?.after ? [related] : []),
+          ...(r?.relatedTo ? definitions : []),
+        ],
+        ...(!r?.relatedTo && !r?.after && { nextEvidence: scene }),
+        ready: true,
+        revision: revised ? "r2" : "r1",
+        expectedSp: 0,
+        usedBytes: 90,
+        materialBytes: revised ? 28 : 40,
+        limitBytes: 100,
+        materialLimitBytes: 60,
+      });
+    }),
+    http.post("*/api/worlds/:id/session/evidence", async ({ request }) => {
+      const body = (await request.json()) as {
+        summary?: string;
+        bookmarked?: boolean;
+      };
+      edit(body, new URL(request.url).searchParams.get("actorId"));
+      if (body.summary && body.summary !== shortened)
+        return json(
+          {
+            code: "EVIDENCE_MEANING_CHANGED",
+            message: "意味が変わるため改訂できません",
+          },
+          409,
+        );
+      if (body.summary) {
+        revised = true;
+        change = {
+          ...change,
+          sourceVersion: "v2",
+          summarizableText: shortened,
+        };
+      } else change = { ...change, ...body };
+      return json({ ...option, ...change });
+    }),
+    http.post("*/api/worlds/:id/session", async ({ request }) => {
+      submit(await request.json());
+      return json({ state: "accepted" });
+    }),
+  );
+  show();
+  const inventory = within(
+    await screen.findByRole("complementary", { name: "プレイヤー情報" }),
+  );
+  fireEvent.mouseDown(inventory.getByRole("tab", { name: "所持品" }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  fireEvent.click(await inventory.findByText(option.label));
+  fireEvent.click(inventory.getByText("説明を見る"));
+  await inventory.findByText(original);
+  expect(inventory.getByText("作成時の取得経緯")).toBeTruthy();
+  expect(inventory.queryByText("現在の説明")).toBeNull();
+  await open("操作");
+  fireEvent.click(screen.getByText("プレイコマンド", { exact: true }));
+  const set = (label: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  set("判定を受ける操作", "observe");
+  fireEvent.click(await screen.findByText(/今回使う根拠を選ぶ/));
+  await screen.findByText(/追加時の照合分.*資料 20 B・全体 24 B/);
+  fireEvent.click(await screen.findByLabelText("白い鉢"));
+  const selected = async () =>
+    expect(await screen.findByLabelText("白い鉢")).toHaveProperty(
+      "checked",
+      true,
+    );
+  await selected();
+  expect(screen.getByText(/合計に含む.*資料 20 B・全体 24 B/)).toBeTruthy();
+  set("補足を検索", "白");
+  set("補足の種類", "item");
+  set("カテゴリで絞り込む", "器");
+  set("タグで絞り込む", "工芸");
+  fireEvent.click(screen.getByLabelText("ブックマークのみ"));
+  const click = async (name: string) =>
+    fireEvent.click(await screen.findByRole("button", { name }));
+  await click("検索する");
+  await selected();
+  const filter = {
+    query: "白",
+    kind: "item",
+    category: "器",
+    tag: "工芸",
+    bookmarked: true,
+  };
+  expect(search.mock.calls.at(-1)?.[0]).toMatchObject({
+    research: filter,
+    evidence: [peer],
+  });
+  await click("関連を調べる");
+  await screen.findByText("焼いた経験");
+  expect(screen.getByText("選択中（1件）白い鉢")).toBeTruthy();
+  expect(screen.getByText("追加できる補足（4件）")).toBeTruthy();
+  for (const row of [option, ...definitions]) {
+    const article = screen.getByLabelText(row.label).closest("article")!;
+    expect(!!within(article).queryByText("共有定義を短くする")).toBe(
+      !!row.summarizableText,
+    );
+  }
+  await click("前の一覧へ戻る");
+  await selected();
+  expect(search.mock.calls.at(-1)?.[0].research).toEqual(filter);
+  await click("次の候補を見る");
+  await screen.findByText("焼いた経験");
+  expect(search.mock.calls.at(-1)?.[0].research).toEqual({
+    ...filter,
+    after: scene,
+  });
+  await click("前の一覧へ戻る");
+  await selected();
+  await click("白い鉢をブックマーク");
+  await waitFor(() =>
+    expect(
+      screen
+        .getByRole("button", { name: "白い鉢をブックマーク" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true"),
+  );
+  expect(edit.mock.calls[0]).toEqual([
+    {
+      requestId: expect.any(String),
+      id: peer,
+      sourceVersion: "v1",
+      bookmarked: true,
+    },
+    actor,
+  ]);
+  fireEvent.click(screen.getByText("本人用に整理する"));
+  set("カテゴリ", "器");
+  set("タグ（読点区切り）", "白、工芸");
+  await click("整理内容を保存");
+  await screen.findByText(/#白.*#工芸/);
+  await selected();
+  expect(edit.mock.calls[1]?.[0]).toMatchObject({
+    tags: ["白", "工芸"],
+    category: "器",
+  });
+  fireEvent.click(screen.getByText("共有定義を短くする"));
+  expect(
+    screen.getByText(
+      /習得した技能、直接所持する品の説明、自分で自分に付けた状態/,
+    ),
+  ).toBeTruthy();
+  expect(
+    screen.getByText(
+      /名前・所持数・期限・解除条件は変わりません。成立時の原文は履歴に残ります/,
+    ),
+  ).toBeTruthy();
+  set("短くした全文", "赤い鉢");
+  await click("共有定義の改訂を申請");
+  await screen.findByText("意味が変わるため改訂できません");
+  expect(edit.mock.calls[2]?.[0]).toEqual({
+    requestId: expect.any(String),
+    id: peer,
+    sourceVersion: "v1",
+    summary: "赤い鉢",
+  });
+  expect(screen.getByText(/原文.*ひびのない/)).toBeTruthy();
+  expect(screen.getByText(/残り 20 B/)).toBeTruthy();
+  expect(description).toHaveBeenCalledTimes(1);
+  set("短くした全文", shortened);
+  await click("共有定義の改訂を申請");
+  await screen.findByText("共有定義を改訂しました。");
+  await inventory.findByText(shortened);
+  expect(inventory.getByText("現在の説明")).toBeTruthy();
+  expect(inventory.getByText("成立時の原文（履歴）")).toBeTruthy();
+  expect(inventory.getByText(original)).toBeTruthy();
+  await selected();
+  expect(screen.getByText(/残り 32 B/)).toBeTruthy();
+  expect(screen.getByText(/合計に含む.*資料 8 B・全体 12 B/)).toBeTruthy();
+  expect(search.mock.calls.at(-1)?.[0].research).toEqual(filter);
+  expect(submit).not.toHaveBeenCalled();
+  await click("選択した内容で申請する");
+  await waitFor(() =>
+    expect(submit).toHaveBeenCalledWith({
+      requestId: expect.any(String),
+      command: "choose",
+      template: "observe",
+      picks: {},
+      evidence: [peer],
+      revision: "r2",
+    }),
   );
 });
 
@@ -1273,6 +1643,38 @@ test("技能は種類ごとの見出しで並び、種類の端から動かす�
     { requestId: expect.any(String), order: [scene, user, peer] },
     { requestId: expect.any(String), targetId: scene, group: "旅" },
   ]);
+});
+
+test("隣接地への移動は行き先だけを選び、上限を超えたら送信しない", async () => {
+  view.neighbors = [{ id: scene, label: "対岸" }];
+  show();
+  await open("操作");
+  fireEvent.click(screen.getByText("プレイコマンド", { exact: true }));
+  const go = () => {
+    fireEvent.change(screen.getByLabelText("移動先"), {
+      target: { value: scene },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "移動する" }));
+  };
+  server.use(
+    http.post(
+      "*/api/worlds/:id/session/choices",
+      () => json({ ready: false, usedBytes: 10, limitBytes: 9 }),
+      { once: true },
+    ),
+  );
+  go();
+  await screen.findByText(/判定資料が上限を超えた/);
+  expect(posted).toEqual([]);
+  go();
+  await waitFor(() => expect(chosen).toHaveLength(1));
+  expect(chosen[0]).toMatchObject({
+    command: "choose",
+    template: "travel",
+    revision: previews[0]!.requestId,
+    picks: { destination: scene },
+  });
+  expect(chosen[0]).not.toHaveProperty("direct");
 });
 
 test("移動前に追従するNPCを確認し、手番外でもその場に残せる", async () => {
@@ -1378,7 +1780,16 @@ test("抽選器を変更するとSP見積もりを消し、確認した額と公
   await waitFor(() =>
     expect(submit).toHaveBeenCalledWith(
       "1",
-      expect.objectContaining({ command: "draw", targetId: scene, versionId }),
+      expect.objectContaining({
+        command: "choose",
+        template: "direct",
+        revision: previews[0]!.requestId,
+        direct: expect.objectContaining({
+          command: "draw",
+          targetId: scene,
+          versionId,
+        }),
+      }),
     ),
   );
 });
@@ -1422,4 +1833,220 @@ test("定期更新に失敗してもログを保ち、次の更新で新しい�
   expect(rows.map((node) => node.dataset.fresh)).toEqual(["true", undefined]);
   expect(rows[0]!.textContent).toContain("次の記録");
   expect(rows[1]).toBe(shown);
+});
+
+test("BOOKは本人の手番を待つ間も開け、複数ページを一緒に絞り込み、関連情報から元の一覧へ戻れる", async () => {
+  view.actorId = peer;
+  const requests: URLSearchParams[] = [];
+  const row = {
+    id: scene,
+    label: "資料10",
+    kind: "item",
+    category: "仕立て",
+    tags: ["船具"],
+    bookmarked: true,
+    detail: "麻糸で補修した帆",
+  };
+  server.use(
+    http.get("*/api/worlds/:id/book", ({ request }) => {
+      const qs = new URL(request.url).searchParams;
+      requests.push(qs);
+      if (qs.has("relatedTo"))
+        return json({
+          items: [
+            {
+              id: peer,
+              kind: "record",
+              label: "倉庫の帳簿",
+              detail: "港で買った布",
+            },
+          ],
+        });
+      if (!qs.has("after"))
+        return json({
+          items: [
+            row,
+            { ...row, id: world, label: "資料3", category: "日用品" },
+            { ...row, id: user, label: "資料4", tags: ["修理"] },
+          ],
+          next: world,
+        });
+      if (qs.get("after") === world) return json({ items: [], next: user });
+      return json({
+        items: [
+          { ...row, id: actor, label: "資料2", bookmarked: false },
+          { ...row, id: peer, label: "資料1", detail: "絹糸で仕立てた服" },
+        ],
+      });
+    }),
+  );
+  show();
+  const trigger = await screen.findByRole("button", { name: "BOOK" });
+  expect(trigger.querySelector(".lucide-notebook-text")).toBeTruthy();
+  expect(trigger.nextElementSibling).toBe(
+    screen.getByRole("button", { name: "効果音設定" }),
+  );
+  expect(requests).toHaveLength(0);
+  fireEvent.click(trigger);
+  const book = within(await screen.findByRole("dialog", { name: "BOOK" }));
+  const rows = within(book.getByRole("region", { name: "BOOKの一覧" }));
+  const titles = () => rows.getAllByRole("heading").map((e) => e.textContent);
+  await rows.findByText("資料2");
+  expect(titles()).toEqual(["資料1", "資料2", "資料3", "資料4", "資料10"]);
+  const set = (field: string, value: string) =>
+    fireEvent.change(book.getByLabelText(field), { target: { value } });
+  set("並び順", "reverse");
+  expect(titles()[0]).toBe("資料10");
+  set("キーワード", "麻糸");
+  set("カテゴリ", "仕立て");
+  set("タグ", "船具");
+  expect(titles()).toEqual(["資料10", "資料2"]);
+  fireEvent.click(book.getByRole("button", { name: "ブックマークのみ" }));
+  expect(titles()).toEqual(["資料10"]);
+  await waitFor(() =>
+    expect(requests.some((q) => q.get("query") === "麻糸")).toBe(true),
+  );
+  fireEvent.click(rows.getByRole("button", { name: "関連を見る" }));
+  await book.findByText("倉庫の帳簿");
+  expect(requests.at(-1)?.get("relatedTo")).toBe(scene);
+  fireEvent.click(book.getByRole("button", { name: "前の一覧へ戻る" }));
+  await book.findByText("資料10");
+  expect(within(book.getByRole("region")).getAllByRole("heading")).toHaveLength(
+    1,
+  );
+  expect(
+    book
+      .getByRole("button", { name: "ブックマークのみ" })
+      .getAttribute("aria-pressed"),
+  ).toBe("true");
+  expect((book.getByLabelText("並び順") as HTMLSelectElement).value).toBe(
+    "reverse",
+  );
+  fireEvent.click(book.getByRole("button", { name: "絞り込みを解除" }));
+  await book.findByText("資料1");
+  expect(requests.every((q) => q.get("actorId") === actor)).toBe(true);
+  fireEvent.click(book.getByRole("button", { name: "閉じる" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(posted).toEqual([]);
+  expect(previews).toEqual([]);
+});
+
+test("BOOKで本人の整理情報を保存・解除し、要約は拒否後に書き直して共有の定義を更新できる", async () => {
+  view.actorId = peer;
+  const original = "細かな刃こぼれを直せる仕上げ用の砥石。粗研ぎには使えない。";
+  const shorter = "仕上げ砥石。小さな刃こぼれを直せる。粗研ぎ不可。";
+  let record: EvidenceOption = {
+    id: scene,
+    label: "砥石",
+    kind: "item",
+    detail: original,
+    summarizableText: original,
+    sourceVersion: "v1",
+  };
+  const edits: EvidenceEdit[] = [];
+  server.use(
+    http.get("*/api/worlds/:id/book", () =>
+      json({
+        items: [
+          record,
+          {
+            id: peer,
+            label: "他者からの祝福",
+            kind: "state",
+            sourceVersion: "v1",
+          },
+        ],
+      }),
+    ),
+    http.post("*/api/worlds/:id/session/evidence", async ({ request }) => {
+      expect(new URL(request.url).searchParams.get("actorId")).toBe(actor);
+      const edit = EvidenceEdit.parse(await request.json());
+      edits.push(edit);
+      const { summary, tags, category, bookmarked } = edit;
+      if (summary && summary !== shorter)
+        return json(
+          {
+            code: "EVIDENCE_MEANING_CHANGED",
+            message: "粗研ぎの制限が抜けています。",
+          },
+          409,
+        );
+      if (summary)
+        record = {
+          ...record,
+          summarizableText: summary,
+          detail: summary,
+          sourceVersion: "v2",
+        };
+      if (tags) record.tags = tags;
+      if (category !== undefined) record.category = category ?? undefined;
+      if (bookmarked !== undefined) record.bookmarked = bookmarked;
+      return json(record);
+    }),
+  );
+  show();
+  await open("BOOK");
+  const modal = within(await screen.findByRole("dialog", { name: "BOOK" }));
+  const row = () => within(modal.getByText("砥石").closest("article")!);
+  const mark = () => row().getByRole("button", { name: "砥石をブックマーク" });
+  const set = (name: string, value: string) =>
+    fireEvent.change(row().getByLabelText(name), { target: { value } });
+  await modal.findByText("砥石");
+  expect(modal.getAllByText("共有定義を短くする")).toHaveLength(1);
+  fireEvent.click(row().getByText("本人用に整理する"));
+  set("カテゴリ", "工具");
+  set("タグ（読点区切り）", " 研磨、金属, 研磨 ");
+  fireEvent.click(row().getByRole("button", { name: "整理内容を保存" }));
+  await row().findByText("#研磨");
+  expect(row().getByText(/持ち物.*工具/)).toBeTruthy();
+  expect(edits[0]).toEqual({
+    id: scene,
+    sourceVersion: "v1",
+    requestId: expect.any(String),
+    category: "工具",
+    tags: ["研磨", "金属"],
+  });
+  set("カテゴリ", "");
+  set("タグ（読点区切り）", "");
+  fireEvent.click(row().getByRole("button", { name: "整理内容を保存" }));
+  await waitFor(() => expect(row().queryByText("#研磨")).toBeNull());
+  expect(edits[1]).toMatchObject({ category: null, tags: [] });
+  fireEvent.click(mark());
+  await waitFor(() => expect(mark().getAttribute("aria-pressed")).toBe("true"));
+  const toggle = modal.getByRole("button", { name: "ブックマークのみ" });
+  fireEvent.click(toggle);
+  fireEvent.click(mark());
+  await modal.findByText("ブックマークを解除しました。");
+  expect(modal.queryByText("砥石")).toBeNull();
+  fireEvent.click(toggle);
+  expect(mark().getAttribute("aria-pressed")).toBe("false");
+  fireEvent.click(row().getByText("共有定義を短くする"));
+  set("短くした全文", "粗研ぎ可能。");
+  const send = () =>
+    fireEvent.click(
+      row().getByRole("button", { name: "共有定義の改訂を申請" }),
+    );
+  send();
+  await modal.findByText("粗研ぎの制限が抜けています。");
+  expect(row().getByLabelText("短くした全文")).toHaveProperty(
+    "value",
+    "粗研ぎ可能。",
+  );
+  expect(row().getByText(original)).toBeTruthy();
+  set("短くした全文", shorter);
+  send();
+  await modal.findByText("共有定義を改訂しました。");
+  expect(row().getByText(shorter)).toBeTruthy();
+  expect(row().queryByText(original)).toBeNull();
+  fireEvent.click(mark());
+  await waitFor(() =>
+    expect(edits.at(-1)).toMatchObject({
+      id: scene,
+      sourceVersion: "v2",
+      bookmarked: true,
+    }),
+  );
+  expect(new Set(edits.map((e) => e.requestId)).size).toBe(7);
+  expect(posted).toEqual([]);
+  expect(previews).toEqual([]);
 });

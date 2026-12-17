@@ -47,7 +47,7 @@ test("同じ版の異なる配布物は同時公開でも片方だけを登録�
     await rm(directory, { recursive: true, force: true });
   }
 });
-test("配布中のCLIは操作でき、9系は実行前に更新を求められる", async () => {
+test("配布中のCLIは操作でき、9系と10系は実行前に更新を求められる", async () => {
   const app = Fastify();
   registerPlayerCliVersion(app);
   let operations = 0;
@@ -62,10 +62,12 @@ test("配布中のCLIは操作でき、9系は実行前に更新を求められ�
       },
     });
   try {
-    const previous = await send("9.0.0");
-    expect(previous.statusCode).toBe(426);
-    expect(previous.json().code).toBe("PLAYER_CLI_UPDATE_REQUIRED");
-    expect(previous.json().message).toContain("gestaloka update");
+    for (const version of ["9.0.0", "10.3.0"]) {
+      const previous = await send(version);
+      expect(previous.statusCode).toBe(426);
+      expect(previous.json().code).toBe("PLAYER_CLI_UPDATE_REQUIRED");
+      expect(previous.json().message).toContain("gestaloka update");
+    }
     expect(operations).toBe(0);
     const current = await send(cliVersionHeader["x-gestaloka-cli-version"]);
     expect(current.statusCode).toBe(200);

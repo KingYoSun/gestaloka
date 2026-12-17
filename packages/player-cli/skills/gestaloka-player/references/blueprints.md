@@ -94,6 +94,6 @@
 小舟や荷車を皆で作って乗るときは、設置しない `craft` の設計図で物品を作り、完成後に乗り物として設定する。設計図に乗り物専用の項目はない。
 
 1. 発案者が `craft` の設計図を申請し、参加者が `provide` で材料を出す。完成した物は管理者の手元に入る。
-2. 管理者が、その物を対象に `apply` の `state` へ `"feature": "vehicle"` を付けて申請する。ダイスで判定し、1 SP を使う。書き方は[既存の物・NPC・プレイヤーの人物を乗り物として設定する](vehicles.md#既存の物npcプレイヤーの人物を乗り物として設定する)を参照。
+2. 管理者が `play --template state` で完成品を選び、`--pick effect=vehicle` を付けて乗り物の設定を申請する。乗り物としての状態が成立したら、乗降できる。[乗り物の設定と確認](vehicles.md#既存の物npcプレイヤーの人物を乗り物として設定する)も参照。
 3. 管理者が `gestaloka vehicle request-control --target <乗り物ID>` で操縦権を得る。自分の持ち物なので、対抗は要らない。
 4. 乗る人が `gestaloka vehicle board --target <乗り物ID>` で乗る。手元の乗り物は、乗る操作でその場所に出せる。操縦者が `gestaloka vehicle travel --target <乗り物ID> --place <行き先ID>` を送ると、乗客と積荷も一緒に移る。

@@ -1,10 +1,9 @@
+import { selection, fitsPacket } from "./selection.js";
 export type DecisionQuestion = {
   instructions: string;
   criteria: { true: string; false: string };
 };
-export const withinDecisionLimit = (
-  request: ReturnType<typeof decisionRequest>,
-) => Buffer.byteLength(JSON.stringify(request)) <= 30 * 1024;
+export { fitsPacket as withinDecisionLimit };
 // 照会内でだけ同一の現物・人物を同じ番号で参照する。
 // 自由文にIDや既存の短縮表記があれば、そこからの参照も含めて元の表記を保つ。
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -31,7 +30,8 @@ export function decisionState(
   if (
     !questions.materialConflict &&
     !questions.observationConflict &&
-    !stateChange
+    !stateChange &&
+    !selection.getStore()
   )
     return state;
   if (state && typeof state === "object") {
@@ -49,14 +49,30 @@ export function decisionState(
         state = source === state ? rules : { ...state, rules };
     }
   }
+  // 長い周辺資料の後で、照合する行為と変更案を質問の直前に並べる。
+  if (
+    selection.getStore() &&
+    state &&
+    typeof state === "object" &&
+    "action" in state &&
+    "changes" in state &&
+    "proposal" in state
+  ) {
+    const { action, changes, proposal, ...context } = state;
+    state = { ...context, action, changes, proposal };
+  }
   const ids = new Map<string, string>();
   let keep = false;
   function visit(value: unknown, field: string): unknown {
     if (typeof value === "string") {
       if (
-        (/^(?:id|actor|experiencedBy|about|holder|person|storage|consumeSkillIds|relationId)$/.test(
-          field,
-        ) ||
+        ((selection.getStore() &&
+          /^(?:actorId|observerId|targetId|fromId|toId|placeId|seriesId|stateTarget|endEdges|endStateIds|requestId|source|target|pointedItems|opponents|affected|mortal)$/.test(
+            field,
+          )) ||
+          /^(?:id|actor|experiencedBy|about|holder|person|storage|consumeSkillIds|relationId)$/.test(
+            field,
+          ) ||
           ((questions.observationConflict || stateChange) &&
             /^(?:actorId|observerId|targetId|seriesId)$/.test(field)) ||
           (stateChange &&
@@ -72,6 +88,19 @@ export function decisionState(
     } else if (Array.isArray(value)) {
       return value.map((item) => visit(item, field));
     } else if (value && typeof value === "object") {
+      // 対抗の移動先はIDをキーにしている。対象や所在地と同じ対応表で置き換える。
+      if (
+        selection.getStore() &&
+        questions.oppositionConflict &&
+        field === "destinations" &&
+        Object.keys(value).every((key) => uuid.test(key))
+      )
+        return Object.fromEntries(
+          Object.entries(value).map(([k, v]) => [
+            visit(k, "id") as string,
+            visit(v, k),
+          ]),
+        );
       // recentAttempts など、人物IDをキーとする記録は対応を保つ。
       if (Object.keys(value).some((key) => reference.test(key))) keep = true;
       return Object.fromEntries(

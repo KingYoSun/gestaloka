@@ -13,6 +13,14 @@ import {
   PlayError,
   describeBlockingStates,
   PlayerPlayCommand,
+  ChooseCommand,
+  PlaySelection,
+  EvidenceEdit,
+  BookQuery,
+  BookPage,
+  EvidenceOption,
+  SelectionPreview,
+  requiredTemplate,
   PlayQuote,
   PlayResponse,
   PlayRequestResult,
@@ -134,6 +142,9 @@ export async function worldRoutes(
         "/api/worlds/:id/scene",
         "/api/worlds/:id/session",
         "/api/worlds/:id/session/quote",
+        "/api/worlds/:id/session/choices",
+        "/api/worlds/:id/book",
+        "/api/worlds/:id/session/evidence",
         "/api/worlds/:id/session/requests/:requestId",
         "/api/worlds/:id/inventory/description",
         "/api/worlds/:id/inventory/contents",
@@ -865,13 +876,24 @@ export async function worldRoutes(
         querystring: ActorQuery.extend({
           expectedSp: z.coerce.number().int().nonnegative().optional(),
         }),
-        body: PlayerPlayCommand,
+        body: z.union([ChooseCommand, PlayerPlayCommand]),
         response: { 200: PlayResponse, ...errors, 409: PlayError },
       },
     },
     async (request) => {
       if (draining)
         throw new AccessError(503, "API_DRAINING", "APIを切り替えています");
+      if (request.body.command !== "choose") {
+        const template = requiredTemplate(request.body);
+        if (template)
+          throw new AccessError(
+            409,
+            "CHOICE_REQUIRED",
+            template === "direct"
+              ? "最新のCLIで候補と見積りを確認してください。"
+              : `play --template ${template} で候補を選び、申請してください。`,
+          );
+      }
       const application = subject(request).then((user) =>
         service().botCommand(
           user,
@@ -926,6 +948,57 @@ export async function worldRoutes(
         "照会できる申請が見つかりません",
       );
     },
+  );
+  app.get(
+    "/api/worlds/:id/book",
+    {
+      schema: {
+        params: ResourceId,
+        querystring: ActorQuery.extend(BookQuery.shape),
+        response: { 200: BookPage, ...errors, 409: PlayError },
+      },
+    },
+    async (request) => {
+      const owner = await subject(request);
+      const { actorId, ...query } = request.query;
+      return service().book(owner, request.params.id, query, actorId);
+    },
+  );
+  app.post(
+    "/api/worlds/:id/session/evidence",
+    {
+      schema: {
+        params: ResourceId,
+        querystring: ActorQuery,
+        body: EvidenceEdit,
+        response: { 200: EvidenceOption, ...errors, 409: PlayError },
+      },
+    },
+    async (request) =>
+      service().editEvidence(
+        await subject(request),
+        request.params.id,
+        request.body,
+        request.query.actorId,
+      ),
+  );
+  app.post(
+    "/api/worlds/:id/session/choices",
+    {
+      schema: {
+        params: ResourceId,
+        querystring: ActorQuery,
+        body: PlaySelection,
+        response: { 200: SelectionPreview, ...errors, 409: PlayError },
+      },
+    },
+    async (request) =>
+      service().botChoices(
+        await subject(request),
+        request.params.id,
+        request.body,
+        request.query.actorId,
+      ),
   );
   app.post(
     "/api/worlds/:id/session/quote",
@@ -1017,6 +1090,7 @@ export async function worldRoutes(
         response: {
           200: z.object({
             origin: z.string().nullable(),
+            definition: z.string().optional(),
             states: z.array(z.string()),
             inherited: z.array(z.string()),
             next: z.string().nullable(),

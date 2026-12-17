@@ -45,10 +45,6 @@ export class PlayerReferences {
       "PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS refs(short TEXT PRIMARY KEY, full TEXT NOT NULL UNIQUE); CREATE TABLE IF NOT EXISTS progress(name TEXT PRIMARY KEY, cursor INTEGER NOT NULL)",
     );
     this.db.exec(`
-      CREATE TABLE IF NOT EXISTS law_revision (
-        scope TEXT NOT NULL, law TEXT NOT NULL, revision TEXT NOT NULL,
-        PRIMARY KEY (scope,law)
-      ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS speech (
         device TEXT NOT NULL,
         scene TEXT NOT NULL,
@@ -70,18 +66,6 @@ export class PlayerReferences {
         PRIMARY KEY (scope, actor, scene, id)
       ) WITHOUT ROWID;
     `);
-  }
-  rememberLaws(scope: string, laws: { lawId: string; revision: string }[]) {
-    const save = this.db.prepare(
-      "INSERT OR REPLACE INTO law_revision(scope,law,revision) VALUES(?,?,?)",
-    );
-    for (const law of laws) save.run(scope, law.lawId, law.revision);
-  }
-  lawRevision(scope: string, lawId: string) {
-    const row = this.db
-      .prepare("SELECT revision FROM law_revision WHERE scope=? AND law=?")
-      .get(scope, lawId);
-    return row && String(row.revision);
   }
   recordSpeech(
     device: string,
@@ -250,10 +234,13 @@ export class PlayerReferences {
       }
       if (
         /(?:Id|Ids)$/.test(key) ||
+        (parent === "research" && (key === "relatedTo" || key === "after")) ||
         (input && key === "satisfies") ||
         (!input && parent === "receiving" && key === "recipients") ||
         [
           "next",
+          "nextEvidence",
+          "selectedEvidence",
           "id",
           "source",
           "target",

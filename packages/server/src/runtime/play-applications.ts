@@ -37,6 +37,7 @@ import {
 import {
   WorldConflict,
   FixedPlaceMovement,
+  ReservedStock,
   type Dependency,
   type WorldContext,
   type WorldStore,
@@ -698,14 +699,11 @@ export class PlayApplications {
         );
         break;
       } catch (error) {
-        if (
-          replanned &&
-          error instanceof WorldConflict &&
-          !(
-            error instanceof FixedPlaceMovement ||
-            error instanceof PlayScopeConflict
-          )
-        ) {
+        const blocked =
+          error instanceof FixedPlaceMovement ||
+          error instanceof PlayScopeConflict ||
+          error instanceof ReservedStock;
+        if (replanned && error instanceof WorldConflict && !blocked) {
           const result = await this.#settled(db, w, row);
           if (result) return result;
           if (attempt === 0) continue;
@@ -726,8 +724,7 @@ export class PlayApplications {
           message:
             error instanceof BelongingRejected ||
             error instanceof AccessError ||
-            error instanceof FixedPlaceMovement ||
-            error instanceof PlayScopeConflict
+            blocked
               ? `${error.message.replace(/。$/, "")}。対象を確認して申請し直してください`
               : "申請時の前提が変わりました。対象を確認して申請し直してください",
         });
