@@ -21,7 +21,11 @@ import {
   type ReservationCheck,
 } from "./checks.js";
 import { decisionRequest, withinDecisionLimit } from "./decision-request.js";
-import { mentionedCount, shortId } from "../runtime/judgment-materials.js";
+import {
+  mentionedCount,
+  normalizeMaterialText,
+  shortId,
+} from "../runtime/judgment-materials.js";
 
 const methodSupported = q(
   "method と attempt の二つの文を比較する。method の内容がすべて attempt に今回の製作の手順として明記されているか。語尾の違いや同じ操作の言い換えは一致とする。",
@@ -80,7 +84,7 @@ const craftQuestions = (
     "必要な規模が根拠に比べて過大",
     "具体的な規模の超過はない",
   ),
-  preparation,
+  preparation: preparation("attempt"),
 });
 type Ingredient = {
   id: string;
@@ -197,9 +201,10 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       ...(m.leaves && { leavesCount: count }),
     }));
   // Jevには本文順で見せる。消費を確定するIDと順序は変えない。
+  const body = normalizeMaterialText(text);
   const position = (name?: string) => {
-    const index = name ? text.indexOf(name) : -1;
-    return index < 0 ? text.length : index;
+    const index = name ? body.indexOf(normalizeMaterialText(name)) : -1;
+    return index < 0 ? body.length : index;
   };
   const usage = consume.toSorted(
     (a, b) => position(a.label) - position(b.label),
@@ -211,7 +216,10 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
   const summary =
     totals.size < consume.length &&
     consume.every((m) => m.label) &&
-    [...totals].every(([name, count]) => mentionedCount(text, name) === count)
+    [...totals].every(
+      ([name, count]) =>
+        mentionedCount(body, normalizeMaterialText(name)) === count,
+    )
       ? [...totals].map(([name, count]) => `${name}×${count}`).join("、")
       : undefined;
   const supply = consume.some((m) => m.purpose === "payment")

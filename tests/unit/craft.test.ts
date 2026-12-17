@@ -234,6 +234,7 @@ test("失敗時の状態案がない製作は、同席者や過去の実演と�
     practice: [{ experiencedBy: input.actor }],
   });
   expect(q.risk!.instructions).toMatch(/self.*ダイス/);
+  expect(q.preparation!.instructions).toContain("attempt");
   for (const question of [q.riskMinor!, q.riskSevere!]) {
     expect(question.instructions).toContain("害が特定できる場合に限り");
     expect(question.criteria.false).toContain("危険なし");
@@ -277,7 +278,7 @@ test("同名材料の使用数は合計と現物ごとの内訳を分け、生�
   const supplied = { id: item.id, label: item.label, available: 1 };
   const result = await judgeCraft(client, "split", defaultDice, {
     ...input,
-    text: "青い鉱石を3個加工し、2個から短い芯が残る",
+    text: "青い鉱石を３個加工し、2個から短い芯が残る",
     consume: [second, source, supplied],
   });
   expect(client.decide).toHaveBeenCalledTimes(1);
