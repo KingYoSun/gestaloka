@@ -14992,7 +14992,8 @@ ${input.text}`
           aids,
           revisions,
           reservation,
-          fromPlace: !!plan.fromPlace && fresh[i]!.intent !== "craft",
+          fromPlace:
+            plan.fromPlace && fresh[i]!.intent !== "craft" ? supply : undefined,
           storagePlace,
           storageReference,
           candidates,

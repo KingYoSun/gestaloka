@@ -91,6 +91,7 @@
 ```sh
 gestaloka play --template craft --intent craft --material "@12ab34cd" --material-count 2 --text "麻布二枚の継ぎ目を折り返して縫い、日よけを作る" --method "継ぎ目を折り返して縫う" --label "日よけ" --basis "継ぎ目を折り返した日よけ" --quote
 gestaloka play --template craft --intent supply --text "浜の砂を一握り取る" --label "砂" --basis "浜の砂を一握り" --quote
+gestaloka play --template craft --intent supply --material "@23bc45de" --material-count 1 --text "共同の泉で空の水筒1個に水をくむ。水入り水筒1個になり、空の水筒は別に残らない" --label "水入り水筒" --basis "泉で満たした水筒" --quote
 gestaloka play --template craft-leaves --material "@23bc45de" --text "桶の海水を煮詰めて塩を作る" --label "塩" --basis "海水から取った粗塩" --leaves "空の桶" --quote
 gestaloka play --template craft-fumble --material "@34cd56ef" --text "糸を張って網を編む" --label "網" --basis "細かい目の網" --fumble "指先がしびれる" --minutes 5 --release "手を休める" --quote
 gestaloka play --template learn --text "星を読む技能を羅針盤の光を頼りに発展させる" --skill "星から夜の航路を選べる" --basis "星の位置と針の向きを見比べてきた" --consume-skill "@45de67fa" --aid-used "@56ef78ab=羅針盤の光が消えた" --quote

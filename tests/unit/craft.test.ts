@@ -382,7 +382,7 @@ test("成果の回答が欠ける場合や、別の作用・抽選なしの取�
     productConflict: 0,
   });
   for (const plan of [
-    { ...input, fromPlace: true },
+    { ...input, fromPlace: "place" },
     { ...input, product: { ...input.product, holder: "other" } },
     { ...input, product: { ...input.product, carrySlots: 1 } },
   ])
@@ -465,7 +465,7 @@ test("取り分けでも、場所の改訂が不一致か未照合なら成立�
       defaultDice,
       {
         ...input,
-        fromPlace: true,
+        fromPlace: "place",
         revisions: [{ id: "place", text: "鉱石が取り除かれた。" }],
       },
     );
@@ -482,7 +482,7 @@ test("取り分けの現物を重ねて消費せず、曖昧な候補と個数�
       defaultDice,
       {
         ...input,
-        fromPlace: true,
+        fromPlace: "place",
         consume,
         groundSources: [{ label: item.label, count: 2, candidates }],
       },
@@ -505,7 +505,7 @@ test("取り分けの現物を重ねて消費せず、曖昧な候補と個数�
 
 test("明示した代価は取り分けを尋ねず、数量と成果を照合して通常判定に進める", async () => {
   const paid = { ...item, purpose: "payment" as const };
-  const plan = { ...input, fromPlace: true, consume: [paid] };
+  const plan = { ...input, fromPlace: "place", consume: [paid] };
   const m = model({});
   const result = await judgeCraft(m, "purchase", defaultDice, plan);
   const [, , state, questions] = m.decide.mock.calls[0]!;
@@ -540,7 +540,7 @@ test("取り分けでも、本文で選ばれた支払いか危険があれば�
       defaultDice,
       {
         ...input,
-        fromPlace: true,
+        fromPlace: "place",
         consume: [],
         candidates: [{ ...item, purpose: "payment" }],
         fumble: { text: "指を擦りむく" },
