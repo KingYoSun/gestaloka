@@ -24762,6 +24762,12 @@ describe("現場材料", () => {
       spentSp: 1,
       outcome: { success: true },
     });
+    expect(decide.mock.calls.at(-1)![2]).toMatchObject({
+      consume: [
+        { ...hull, count: 1, remaining: 0 },
+        { ...plank, remaining: 2 },
+      ],
+    });
     // 残る船体は1隻なので、同じ本文だけで使う現物と個数が決まる。
     expect(await craft(finish)).toMatchObject({
       spentSp: 1,
