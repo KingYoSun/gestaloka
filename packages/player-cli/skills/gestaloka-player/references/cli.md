@@ -353,10 +353,12 @@ gestaloka finish [--view compact] [--text <コメント> | --file <本文ファ�
 ## play
 
 play --template で申請の種類を表示します。
+--text にやりたいことを短く書いて試せます。具体的な手順や備えが今回の成功に役立つとJevが確認できれば、成功上限が1上がります。この加点は判定ごとに1回までです。通常の製作は新しく振る案ごとに1 SPです。
 人物の状態には state、手当てには treat、置換には replace、終了には end、相手が抵抗する行為には oppose を使います。--target は対象の人物です。対抗以外は省くと本人になります。--description に残る状態、--state-id に終える状態の関係IDを指定します。手当ての行為だけが成立する場合は --performed に書きます。--minutes は持続時間、--release は解除条件、--restrict は制限する操作です。対抗では --failed に失敗したときの文、--anonymous に行為者を伏せた文を指定できます。
---text に試みを書くと、CLIが本人のIDと予定SPを補います。--quote で予定SPだけを確認し、送るときは --quote を外します。
-state と learn の成立条件は --when に文、--when-condition に照合用の式をJSONで指定します。state・learn・craft の多段の予約には --stages で各段の要件と成果を並べたJSONファイルを指定します。多段の製作は材料を各段に書き、--material を省きます。[予約の例](states.md) を参照してください。
-craft は --label の品を作ります。材料ごとに --material を指定します。複数の材料を使うときは --material-count、--purpose、--leaves を対象の --material の後に各1回まで指定します。省略時の使用数は品ごとに1個です。craft、craft-leaves、craft-fumble では --intent craft で通常の製作、--intent supply で0 SPの取り分けだけを申請できます。取り分けが認められなければ抽選も消費もありません。省略時は従来どおり自動で判定します。--intent と --stages は併用できません。材料が不要なら craft か craft-fumble で --intent を指定して --material を省けます。--basis に品の説明、--method に経験に残したい工程を書けます。加工後に品が残るなら craft-leaves に --leaves、ファンブル時に本人に状態が残るなら craft-fumble に --fumble を付けます。両方なら craft-fumble に --leaves も付けます。
+テンプレートではCLIが本人のIDと予定SPを補います。--quote で予定SPだけを確認し、送るときは --quote を外します。
+state と learn の成立条件は --when に文、--when-condition に照合用の式をJSONで指定します。state・learn・craft の多段の予約には --stages で各段の要件と成果を並べたJSONファイルを指定します。多段の製作は材料を各段に書き、--material を省きます。予約の要件に合うかだけが曖昧なら、回数を進めずに行動を判定します。[予約の例](states.md) を参照してください。
+craft は --label の品を作ります。材料ごとに --material を指定します。複数の材料を使うときは --material-count、--purpose、--leaves を対象の --material の後に各1回まで指定します。省略時の使用数は品ごとに1個です。craft、craft-leaves、craft-fumble では --intent craft で通常の製作、--intent supply で0 SPの取り分けだけを申請できます。取り分けが認められなければ抽選も消費もありません。--intent を省くと自動で判定し、取り分けかどうかが曖昧でも通常の製作ができれば1 SPで振ります。--intent と --stages は併用できません。材料が不要なら craft か craft-fumble で --intent を指定して --material を省けます。--basis に品の説明、--method に経験に残したい工程を書けます。加工後に品が残るなら craft-leaves に --leaves を付けてください。使用後の効果や追加の携行枠だけが曖昧でも、自分の手元に作る通常の品は追加分を外して判定します。
+失敗時の状態案は任意です。製作で提案するなら craft-fumble に --fumble を付け、残品もあれば --leaves を添えます。ファンブルで本人に残る状態の持続時間は、提案の有無にかかわらず世界の基準と今回の行動から決まります。軽度5分、中度30分、重度120分で、程度が分からないときは中度です。--minutes では変更できません。--release で提案した解除条件が認められ、その条件を満たせば早めに回復できます。
 learn は --skill に能力、--basis に根拠を指定します。成功時に置き換える元技能ごとに --consume-skill を付けます。
 increase-count は --id の物品を --count の合計個数まで増やします。
 消える補助は --aid-used（使用時）か --aid-success（成功時）に状態の関係IDを指定します。品に変化が残るなら「品ID=状態文」を指定します。
