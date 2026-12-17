@@ -2,6 +2,7 @@ import { balance } from "../runtime/rules.js";
 import { z } from "zod";
 import {
   derivedId,
+  itemDefinitionId,
   isRespawnHome,
   type Change,
   type WorldEdge,
@@ -68,6 +69,36 @@ export async function belongingEdges(
   return false;
 }
 
+// 所持の開始・終了と説明の改訂は別の出来事。最初の改訂から現物が持つ
+// script に現在の本文を置く。所持の関係には取得時の文をそのまま残す。
+export function addItemDefinition(
+  changes: Change,
+  item: string,
+  text: string,
+  at: number,
+) {
+  const id = itemDefinitionId(item);
+  changes.nodes.push({ kind: "script", id, text });
+  changes.edges.push({
+    kind: "has",
+    id: derivedId(id + ":has"),
+    source: item,
+    role: "summary",
+    target: id,
+    period: { from: at },
+  });
+}
+
+async function revisedItems(context: WorldContext, ids: string[]) {
+  const scripts = await context.nodes(ids.map(itemDefinitionId));
+  return new Map(
+    ids.flatMap((id) => {
+      const script = scripts.get(itemDefinitionId(id));
+      return script?.kind === "script" ? [[id, script.text] as const] : [];
+    }),
+  );
+}
+
 // 分割元とその時点をたどる。ページごとに現在の所持と閲覧範囲を確認する。
 export type DescriptionCursor = { source: string; at: number; after?: string };
 
@@ -88,6 +119,7 @@ export async function readItemDescription(
   )
     return;
   const first = await context.holding(item, true);
+  const definition = await context.node(itemDefinitionId(item));
   const states: string[] = [],
     inherited: string[] = [];
   let next: DescriptionCursor | undefined = cursor ?? { source: item, at: now };
@@ -147,7 +179,13 @@ export async function readItemDescription(
       (await context.edge(first.splitDescription.originEdge))?.text
     : first?.text;
   await context.validate();
-  return { origin: origin ?? null, states, inherited, next };
+  return {
+    origin: origin ?? null,
+    ...(definition?.kind === "script" && { definition: definition.text }),
+    states,
+    inherited,
+    next,
+  };
 }
 
 // サーバーが動かす人物の手番に渡す、手持ちの品の本文の字数の上限。1品は書類1枚を
@@ -182,7 +220,9 @@ export async function readItemText(
     room -= part.length;
     return part;
   };
-  const origin = take(page ? "" : (description.origin ?? ""));
+  const origin = take(
+    page ? "" : (description.definition ?? description.origin ?? ""),
+  );
   const states = description.states.map(take).filter(Boolean);
   const inherited = description.inherited.map(take).filter(Boolean);
   if (!length && !description.next) return;
@@ -674,6 +714,11 @@ export async function planBelongings(
       const first = privatePayment
         ? undefined
         : await context.holding(part.item, true);
+      if (!privatePayment) {
+        const definition = await context.node(itemDefinitionId(part.item));
+        if (definition?.kind === "script")
+          addItemDefinition(change, node, definition.text, at);
+      }
       has(
         `${part.key}:hold`,
         part.to,
@@ -912,13 +957,16 @@ const itemFact = (
   edge: JudgmentPreview<WorldEdge>,
   ground = false,
   preview = false,
+  definition?: string,
 ) => ({
   id: node.id,
   ...labelled(node),
   ...(ground ? { ground: true as const } : {}),
-  basis: ground ? null : (edge.text ?? null),
+  basis: ground ? null : (definition ?? edge.text ?? null),
   since: edge.period.from,
-  ...(preview ? judgmentDetail(node, ground ? undefined : edge) : {}),
+  ...(preview
+    ? judgmentDetail(node, ground || definition ? undefined : edge)
+    : {}),
 });
 
 const skillFact = (
@@ -998,37 +1046,44 @@ export async function readJudgmentScope(
     ...storageIds,
     ...[...registered.values()].flat().map((edge) => edge.target),
   ]);
-  const origins = new Map(
-    preview
-      ? await Promise.all(
-          [...readable]
-            .flatMap((id) => holdings.get(id) ?? [])
-            .filter(
-              (edge) =>
-                !edge.role && nodes.get(edge.target)?.kind === "existence",
-            )
-            .map(
-              async (edge) =>
-                [
-                  edge.id,
-                  await context.holding(edge.target, true, true),
-                ] as const,
-            ),
-        )
-      : [],
+  const readableItems = [...readable]
+    .flatMap((id) => holdings.get(id) ?? [])
+    .filter((e) => !e.role && nodes.get(e.target)?.kind === "existence")
+    .map((e) => e.target);
+  const definitions = await revisedItems(context, readableItems);
+  const origins = await context.holdings(
+    readableItems.filter((id) => !definitions.has(id)),
+    true,
+    preview,
   );
+  // 分割した現物は、受け渡しではなく分割元の成立時の本文を短縮対象にする。
+  const sources = preview
+    ? undefined
+    : await context.edges(
+        [...origins.values()].flatMap(
+          (e) => e.splitDescription?.originEdge ?? [],
+        ),
+      );
   const items = (
     edges: readonly JudgmentPreview<WorldEdge>[],
     onGround = false,
   ) =>
     edges.flatMap((edge) => {
       const node = nodes.get(edge.target);
-      const first = origins.get(edge.id);
+      const initial = origins.get(edge.target);
+      const first =
+        sources && initial?.splitDescription
+          ? initial.splitDescription.originEdge
+            ? sources.get(initial.splitDescription.originEdge)
+            : undefined
+          : initial;
+      const definition = definitions.get(edge.target);
       return node?.kind === "existence"
         ? [
             {
-              ...itemFact(node, edge, onGround, preview),
-              ...(first?.text && first.id !== edge.id
+              ...itemFact(node, edge, onGround, preview, definition),
+              ...(!preview && { definition: definition ?? first?.text }),
+              ...(preview && first?.text && first.id !== edge.id
                 ? {
                     origin: {
                       basis: first.text,
@@ -1218,6 +1273,13 @@ export async function readBelongings(
         continue;
       held.push({ node, edge });
     }
+    const definitions =
+      at === LATEST
+        ? await revisedItems(
+            context,
+            held.map((x) => x.node.id),
+          )
+        : undefined;
     const totals = limits
       ? await context.inventorySlotTotals(holder, [
           holder,
@@ -1226,7 +1288,7 @@ export async function readBelongings(
       : undefined;
     return {
       items: held.map(({ node, edge }) => ({
-        ...itemFact(node, edge),
+        ...itemFact(node, edge, false, false, definitions?.get(node.id)),
         ...(limits
           ? itemUsage(node, limits.unitsPerSlot, totals?.get(node.id) ?? 0)
           : {}),

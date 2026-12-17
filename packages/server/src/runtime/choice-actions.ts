@@ -1,0 +1,1171 @@
+import {
+  applicationSp,
+  type ExtensionLaw,
+  type ItemUse,
+  type PlayerPlayCommand,
+  type ReservationStage,
+  type WorldApplication,
+} from "@gestaloka/contracts";
+import type { z } from "zod";
+
+export type NativeCommand = z.infer<typeof PlayerPlayCommand>;
+export type ChoiceOption = { id: string; label: string; detail?: string };
+export type PickChoice = <T extends ChoiceOption>(
+  slot: string,
+  label: string,
+  options: T[],
+  optional?: boolean,
+) => T | undefined;
+export type ChoiceFacts = {
+  actor: string;
+  requestId: string;
+  template: string;
+  items: (ChoiceOption & {
+    count: number;
+    before?: number;
+    reserved?: number;
+    use?: ItemUse;
+    carrySlots?: number;
+  })[];
+  maxCarrySlots?: number;
+  storageSlots?: number;
+  products?: ChoiceOption[];
+  skills: ChoiceOption[];
+  states: ChoiceOption[];
+  places: (ChoiceOption & {
+    states?: ChoiceOption[];
+    registerable?: boolean;
+  })[];
+  people: (ChoiceOption & {
+    instant?: boolean;
+    count?: number;
+    companion?: boolean;
+    server?: boolean;
+    sourceRequestId?: string;
+    npcIndex?: number;
+    items?: (ChoiceOption & { count: number })[];
+  })[];
+  nearby: (ChoiceOption & { placeId?: string; count?: number })[];
+  needs: (ChoiceOption & { turns: number })[];
+  laws: (ChoiceOption & { law: ExtensionLaw; revision?: string })[];
+};
+
+const options = (values: Record<string, string>) =>
+  Object.entries(values).map(([id, label]) => ({ id, label }));
+export function recoveryPortions(turns: number) {
+  return options({
+    10: "ひと口",
+    25: "一人前",
+    50: "十分な量",
+    100: "満量",
+  }).map(({ id, label: portion }) => {
+    const n = Math.max(1, Math.floor((turns * Number(id)) / 100));
+    return { id, n, portion, label: `${portion}（${id}%・${n}手番）` };
+  });
+}
+const amounts = (...values: number[]) =>
+  [...new Set(values)].map((n) => ({ id: String(n), label: String(n), n }));
+const unique = (options: ChoiceOption[]) => [
+  ...new Map(options.map((o) => [o.id, o])).values(),
+];
+// 記録の語は候補名にだけ使う。取り分けられるか、技能で作れるかは元の資料で照合する。
+function mentionedProducts(detail: string | undefined, owner: string) {
+  if (!detail) return [];
+  const names = Array.from(
+    detail.matchAll(
+      /「([^「」\n]+)」|[\p{Script=Han}\p{Script=Katakana}ー]+(?=[をがはのやにでとへも。、\s]|$)|\p{Script=Latin}+/gu,
+    ),
+    ([word, name]) => name ?? word,
+  );
+  return [...new Set(names)].map((label, i) => ({
+    id: "record" + i,
+    label,
+    detail: `「${owner}」の記述から`,
+  }));
+}
+const residue = (source: string, stock: ChoiceOption[]) =>
+  [
+    ...options({
+      container: `「${source}」の空き容器`,
+      part: `「${source}」の残り`,
+    }),
+    ...stock.filter((i) => i.label !== source),
+  ].filter((i) => i.label.length <= 400);
+const scope: Record<string, ExtensionLaw["scope"]> = {
+  craft: "generate",
+  learn: "learn",
+  "increase-count": "increase-count",
+  state: "state",
+  treat: "state",
+  replace: "state",
+  end: "state",
+  observe: "observe",
+  oppose: "oppose",
+  explore: "explore",
+  demand: "demand",
+  seize: "seize",
+};
+
+// 申請に書く文、対象、数量と変更は同じ選択から作る。根拠の選別と審査は通常の申請と共通。
+export function choiceAction(
+  f: ChoiceFacts,
+  pick: PickChoice,
+): NativeCommand | undefined {
+  const {
+    actor,
+    requestId,
+    template,
+    items,
+    skills,
+    states,
+    places,
+    people,
+    nearby,
+  } = f;
+  const here = places[0];
+  const free = (i: ChoiceFacts["items"][number]) => i.count - (i.reserved ?? 0);
+  const available = items.filter((i) => free(i) > 0);
+  const others = people.filter((p) => p.id !== actor);
+  const eligible = f.laws.filter(
+    ({ law }) =>
+      law.scope === scope[template] &&
+      (!law.requireSkill || skills.length) &&
+      (!law.requireMaterial || available.length) &&
+      (!law.minMinutes ||
+        (["state", "craft", "learn"].includes(template) &&
+          law.minMinutes <= 360)),
+  );
+  const selected = eligible.length
+    ? pick("law", "使う拡張法則", eligible, true)
+    : undefined;
+  const law = selected?.law;
+  const base = {
+    requestId,
+    ...(selected && { lawId: selected.id, lawRevision: selected.revision }),
+  };
+  const withDependencies = { ...base, dependencies: [] };
+  const apply = (action: WorldApplication): NativeCommand => ({
+    ...withDependencies,
+    command: "apply",
+    action,
+    expectedSp: applicationSp(action),
+  });
+  const menu = (slot: string, label: string, choices: Record<string, string>) =>
+    pick(slot, label, options(choices));
+  const subjects = unique([...items, ...nearby, ...places, ...others]);
+  const lawOutput = law ? [{ id: "law", label: law.outcome }] : [];
+  // 在庫に比例する数の候補を並べず、端数も選べるようにする。
+  const quantity = (limit: number, slot = "quantity", label = "個数") => {
+    const digits = Array.from({ length: 10 }, (_, n) => n);
+    const direct = amounts(
+      ...[
+        ...digits.slice(1),
+        ...(template === "increase-count" && !law ? [] : [limit]),
+      ].filter((n) => n <= limit && n > 0),
+    );
+    const count = pick(slot, label, [
+      ...direct,
+      ...(limit > 10 ? [{ id: "digits", label: "桁を選んで指定する" }] : []),
+    ]);
+    if (!count || count.id !== "digits")
+      return count ? Number(count.id) : undefined;
+    let n = 0;
+    for (let i = 1; ; i++) {
+      const choices = digits
+        .filter((d) => n * 10 + d > 0 && n * 10 + d <= limit)
+        .map((d) => ({ id: String(d), label: String(n * 10 + d) }));
+      if (!choices.length) return n;
+      const next = pick(slot + "Digit" + i, label, [
+        ...(n ? [{ id: "done", label: n + "で決定" }] : []),
+        ...choices,
+      ]);
+      if (!next) return;
+      if (next.id === "done") return n;
+      n = n * 10 + Number(next.id);
+    }
+  };
+  const many = (
+    slot: string,
+    label: string,
+    rows: ChoiceOption[],
+    first?: ChoiceOption,
+  ) => {
+    const chosen = first ? [first] : [];
+    while (chosen.length < rows.length) {
+      const next = pick(
+        slot + (chosen.length ? chosen.length + 1 : ""),
+        label,
+        rows.filter((o) => !chosen.some((c) => c.id === o.id)),
+        true,
+      );
+      if (!next) break;
+      chosen.push(next);
+    }
+    return chosen;
+  };
+  const stealth = () =>
+    pick(
+      "stealth",
+      "隠密行動",
+      [{ id: "yes", label: "気付かれないように行う" }],
+      true,
+    )
+      ? { stealth: true }
+      : {};
+  if (template === "travel") {
+    const place = pick("destination", "移動先", places.slice(1));
+    if (!place) return;
+    return apply({
+      type: "direct",
+      ...stealth(),
+      text: `「${place.label}」へ移動する。`,
+      operations: [
+        {
+          type: "locate",
+          subjectId: actor,
+          text: place.label,
+          aboutIds: [place.id],
+        },
+      ],
+    });
+  }
+  if (template === "remove-place-item") {
+    const item = pick(
+      "item",
+      "その場から取り除く品",
+      nearby.filter((i) => i.placeId && i.placeId === here?.id),
+    );
+    if (!item?.placeId) return;
+    const count = quantity(item.count ?? 1);
+    if (!count) return;
+    return apply({
+      type: template,
+      itemId: item.id,
+      placeId: item.placeId,
+      count,
+      text: `「${item.label}」を${count}個、置かれた場所から取り除く。`,
+    });
+  }
+  if (template === "seize" || template === "demand") {
+    const target = pick(
+      "target",
+      "相手",
+      others.filter(
+        (p) =>
+          p.items?.length || (template === "demand" && (p.instant || p.server)),
+      ),
+    );
+    if (!target) return;
+    const targetId = target.id;
+    if (template === "seize") {
+      const item = pick("item", "奪う品", target.items ?? []);
+      if (!item) return;
+      const count = quantity(
+        Math.min(item.count, law?.maxOutput ?? item.count),
+      );
+      if (!count) return;
+      const text = `「${target.label}」の隙を突き、「${item.label}」を${count}個奪い取る。`;
+      return apply({
+        type: "seize",
+        ...stealth(),
+        text,
+        operation: {
+          type: "move",
+          item: item.id,
+          from: targetId,
+          to: actor,
+          count,
+          basis: text,
+        },
+      });
+    }
+    const method = menu("method", "要求する内容", {
+      ...(target.server || target.instant
+        ? { action: "その場で道を空けてもらう" }
+        : {}),
+      ...(target.server && { work: "周辺を調べて報告してもらう" }),
+      ...(available.length && target.items?.length
+        ? { buy: "品を買う", sell: "品を売る" }
+        : {}),
+    });
+    if (!method) return;
+    const demand = { command: "demand" as const, ...base, targetId };
+    if (method.id === "action")
+      return {
+        ...demand,
+        text: "ここを通るため、道を空けてほしい。",
+        terms: { kind: "action", action: "通り道から退く" },
+      };
+    if (method.id === "work" && here) {
+      const purpose = `「${here.label}」の周辺を調べる`;
+      const completion = "確認できたことを依頼者に報告する";
+      return {
+        ...demand,
+        text: `${purpose}よう頼み、結果の報告を求める。`,
+        terms: { kind: "work", purpose, completion },
+      };
+    }
+    const buy = method.id === "buy";
+    const own = available.map((i) => ({ ...i, count: free(i) }));
+    const item = pick("item", "売買する品", buy ? (target.items ?? []) : own);
+    const payment = pick("payment", "代価", buy ? own : (target.items ?? []));
+    if (!item || !payment) return;
+    const count = quantity(Math.min(item.count, law?.maxOutput ?? item.count));
+    const paymentCount = quantity(
+      payment.count,
+      "paymentCount",
+      "代価の合計個数",
+    );
+    if (!count || !paymentCount) return;
+    return {
+      ...demand,
+      text: `「${item.label}」${count}個を「${payment.label}」合計${paymentCount}個で${buy ? "買い" : "売り"}たい。`,
+      terms: {
+        kind: "trade",
+        itemLabel: item.label,
+        count,
+        paymentLabel: payment.label,
+        paymentCount,
+        buy,
+      },
+    };
+  }
+  if (template === "promote-npc") {
+    const target = pick(
+      "target",
+      "昇格を申請する個体",
+      others.filter(
+        (p) => p.instant && p.sourceRequestId && p.npcIndex !== undefined,
+      ),
+    );
+    if (!target?.sourceRequestId || target.npcIndex === undefined) return;
+    return {
+      requestId,
+      command: template,
+      sourceRequestId: target.sourceRequestId,
+      npcIndex: target.npcIndex,
+      description: target.detail ?? target.label,
+    };
+  }
+  if (template === "npc-action") {
+    const npc = pick(
+      "npc",
+      "行動する個体",
+      others.filter((p) => p.instant),
+    );
+    if (!npc) return;
+    const action = menu("action", "行動", {
+      look: "周囲の様子をうかがう",
+      block: "進路に立ち、足を止めさせる",
+      leave: "この場から去る",
+    });
+    if (!action) return;
+    const input = {
+      requestId,
+      command: template as "npc-action",
+      npcId: npc.id,
+      text: action.label,
+    };
+    if (action.id !== "block")
+      return { ...input, departs: action.id === "leave" };
+    const target = pick("target", "作用する相手", [
+      { id: actor, label: "自分" },
+      ...others.filter((p) => p.id !== npc.id),
+    ]);
+    if (!target) return;
+    const state = "行く手を遮られて足が止まっている。";
+    return {
+      ...input,
+      effect: {
+        targetId: target.id,
+        state,
+        effects: [
+          {
+            targetId: target.id,
+            states: [{ text: state, minutes: 1, release: "進路を確保する。" }],
+          },
+        ],
+      },
+    };
+  }
+  if (template === "draw-configure") {
+    const target = pick("target", "抽選器にする物・場所", [
+      ...items,
+      ...places.slice(0, 1),
+    ]);
+    if (!target) return;
+    const prizes = items.filter((i) => i.id !== target.id);
+    const first = pick("prize", "景品の候補", prizes);
+    if (!first) return;
+    const second = pick(
+      "another",
+      "もう一つの景品候補",
+      prizes.filter((i) => i.label !== first.label),
+      true,
+    );
+    const candidates = (second ? [first, second] : [first]).map(
+      ({ label }) => ({ kind: "item" as const, label }),
+    );
+    return {
+      requestId,
+      command: template,
+      targetId: target.id,
+      description: `毎回、${candidates.map((c) => "「" + c.label + "」").join("、")}の候補から等確率で一つが当たる。`,
+      candidates,
+    };
+  }
+  if (template === "attach") {
+    const item = pick("item", "身に付ける品", items);
+    if (!item) return;
+    const max = f.maxCarrySlots ?? 0;
+    const carrySlots =
+      item.carrySlots ??
+      pick(
+        "carrySlots",
+        "追加する携帯枠",
+        amounts(0, ...[1, Math.ceil(max / 2), max].filter((n) => n <= max)),
+      )?.n;
+    if (carrySlots === undefined) return;
+    return apply({ type: template, itemId: item.id, carrySlots });
+  }
+  if (template === "rename" || template === "clarify") {
+    const subject = pick(
+      "target",
+      "変更する対象",
+      template === "clarify"
+        ? skills
+        : unique([...skills, ...items, ...places, ...others]),
+    );
+    if (!subject) return;
+    if (template === "clarify") {
+      const text = subject.detail ?? subject.label;
+      const note = menu("note", "明記する内容", {
+        name: `技能名：${subject.label}\n${text}`,
+        scope: `${text} 記載の手順と対象に限る。`,
+      });
+      if (!note) return;
+      return apply({ type: template, targetId: subject.id, text: note.label });
+    }
+    const name = pick("name", "新しい呼び名", [
+      ...places
+        .filter((p) => p.id !== subject.id)
+        .map((p) => ({ id: p.id, label: `${p.label}の${subject.label}` })),
+      ...options({
+        short: subject.label.split(/[（(・、。]/)[0]!,
+        ...(items.some((i) => i.id === subject.id) && {
+          personal: `愛用の${subject.label}`,
+        }),
+      }).filter((o) => o.label && o.label !== subject.label),
+    ]);
+    if (!name) return;
+    return apply({ type: template, targetId: subject.id, name: name.label });
+  }
+  if (template === "consume") {
+    const item = pick("item", "使う品、またはその場で利用する場所", [
+      ...available,
+      ...(here && f.needs.length ? [here] : []),
+    ]);
+    if (!item) return;
+    const atPlace = item.id === here?.id;
+    const held = items.find((i) => i.id === item.id);
+    const source = atPlace
+      ? pick("source", "その場で利用するもの（持ち帰らない）", [
+          ...options({
+            drink: "飲み水を飲む",
+            eat: "食事をとる",
+            use: "備え付けのものを使う",
+          }),
+          ...mentionedProducts(here?.detail, item.label).map((x) => ({
+            ...x,
+            label: `「${x.label}」を使う`,
+          })),
+        ])
+      : undefined;
+    if (atPlace && !source) return;
+    let use: ItemUse | undefined;
+    let text = source
+      ? `「${item.label}」で、そこにある${source.label}。`
+      : `「${item.label}」を一つ使う。`;
+    if (!held?.use && f.needs.length) {
+      const need = pick("need", "満たす欲求", f.needs);
+      if (!need) return;
+      const amount = pick(
+        "restore",
+        "量に見合う回復の目安",
+        recoveryPortions(need.turns),
+      );
+      if (!amount) return;
+      const rest = !atPlace
+        ? pick(
+            "leaves",
+            "使用後に残る品",
+            residue(item.label, unique([...(f.products ?? []), ...items])),
+            true,
+          )
+        : undefined;
+      use = {
+        satisfies: [need.id],
+        restore: { [need.id]: amount.n },
+        ...(rest && { leaves: rest.label }),
+      };
+      text +=
+        `${amount.portion}を目安に「${need.label}」を満たす。` +
+        (rest ? `「${rest.label}」は残す。` : "");
+    }
+    return apply({
+      type: "direct",
+      text,
+      operations: [
+        {
+          type: "consume",
+          id: item.id,
+          ...(!atPlace && { count: 1 }),
+          onSelf: true,
+          ...(use && { use }),
+        },
+      ],
+    });
+  }
+  if (template === "companion-request") {
+    const target = pick(
+      "target",
+      "同行を頼む相手",
+      others.filter((p) => !p.instant && p.companion !== false),
+    );
+    if (!target) return;
+    const reason = pick("reason", "一緒にしたいこと", [
+      ...places.map((p) => ({
+        id: p.id,
+        label: `「${p.label}」の周囲を一緒に調べる`,
+      })),
+      ...items.map((i) => ({
+        id: i.id,
+        label: `「${i.label}」の使い方を一緒に確かめる`,
+      })),
+      ...skills.map((s) => ({
+        id: s.id,
+        label: `「${s.label}」を一緒に練習する`,
+      })),
+    ]);
+    if (!reason) return;
+    return {
+      command: "companion-request",
+      requestId,
+      targetId: target.id,
+      text: `${reason.label}ために、同行をお願いする。`,
+    };
+  }
+  if (template === "appear") {
+    const role = menu("role", "周囲に探す相手", {
+      local: "この辺りに詳しい人",
+      passerby: "通りかかった人",
+      worker: "近くで作業する人",
+    });
+    if (!role || !here) return;
+    const subject = pick("subject", "話題", subjects);
+    if (!subject) return;
+    return {
+      command: "say",
+      requestId,
+      text: `「${subject.label}」について、お話を聞かせてもらえませんか。`,
+      instantNpcs: [
+        {
+          name: role.label,
+          description: `「${here.label}」に居合わせた${role.label}。`,
+        },
+      ],
+    };
+  }
+  if (template === "observe") {
+    const target = pick("target", "観察する対象", subjects);
+    if (!target) return;
+    const finding = pick(
+      "finding",
+      "確かめたい点",
+      [
+        { id: "appearance", label: `「${target.label}」の外見を見分けた。` },
+        ...(target.detail ? [{ id: "detail", label: target.detail }] : []),
+        ...lawOutput,
+      ].filter((o) => o.label.length <= 1200),
+    );
+    if (!finding) return;
+    return {
+      ...withDependencies,
+      command: "observe",
+      targetId: target.id,
+      text: `「${target.label}」を近くから目で確かめる。`,
+      finding: finding.label,
+    };
+  }
+  if (template === "explore") {
+    if (!here) return;
+    const to = pick("to", "その先につなぐ場所", places.slice(1), true);
+    const route = menu("route", "進み方", {
+      edge: "外縁をたどる",
+      across: "向こう側へ抜ける",
+      inside: "奥へ進む",
+    });
+    if (!route) return;
+    const label = to
+      ? `「${here.label}」から「${to.label}」への通り道`
+      : `${here.label}の${route.id === "edge" ? "外れ" : route.id === "across" ? "向こう側" : "奥"}`;
+    const path = `「${here.label}」から、元の場所まで引き返せる道を確かめながら${route.label}。`;
+    return {
+      ...withDependencies,
+      command: "explore",
+      fromId: here.id,
+      ...(to && { toId: to.id }),
+      label,
+      text: path + `「${label}」への道を探す。`,
+      geography: {
+        route: path,
+        description: `「${label}」から来た道を振り返ると「${here.label}」が見える。`,
+        ...(to && { exit: `足場から「${to.label}」へ道が続く。` }),
+      },
+    };
+  }
+  if (template === "oppose") {
+    const person = pick("target", "対抗する相手", others);
+    if (!person) return;
+    const aid = pick(
+      "means",
+      "使う技能・道具",
+      unique([...skills, ...items]),
+      true,
+    );
+    const attack = menu("effect", "試みる作用", {
+      block: "進路に立ち、足を止めさせる",
+      push: "押して体勢を崩す",
+      ...(person.instant && { defeat: "隙を突き、一体を倒す" }),
+    });
+    if (!attack) return;
+    const targetId = person.id;
+    const defeat = attack.id === "defeat";
+    const description = defeat
+      ? "一体が倒れる。"
+      : attack.id === "push"
+        ? "体勢が崩れている。"
+        : "行く手を遮られて足が止まっている。";
+    return apply({
+      type: "oppose",
+      text: `「${person.label}」に対し、${aid ? `「${aid.label}」を使って` : ""}${attack.label}。`,
+      targetId,
+      description,
+      effects: [
+        {
+          targetId,
+          ...(defeat
+            ? {
+                states: [],
+                ...(person.count === undefined
+                  ? { fatal: true }
+                  : { reduction: 1 }),
+              }
+            : {
+                states: [
+                  {
+                    text: description,
+                    minutes: 1,
+                    release: "体勢を整え、進路を確保する。",
+                  },
+                ],
+              }),
+        },
+      ],
+    });
+  }
+  if (template === "increase-count") {
+    const item = pick(
+      "item",
+      "増やす品",
+      items.filter(
+        (i) =>
+          (i.before ?? i.count) < (law?.maxOutput ?? Number.MAX_SAFE_INTEGER),
+      ),
+    );
+    if (!item) return;
+    const before = item.before ?? item.count;
+    const means = pick("means", "補充する手段", [
+      ...(!law?.requireMaterial
+        ? skills.map((s) => ({
+            id: s.id,
+            label: `「${s.label}」の手順を使い、見本と同じ形に仕上げる`,
+          }))
+        : []),
+      ...available
+        .filter((i) => i.id !== item.id)
+        .map((i) => ({ id: i.id, label: `「${i.label}」を1個使って作る` })),
+      ...(here && !law?.requireMaterial
+        ? [
+            {
+              id: here.id,
+              label: `「${here.label}」で見本と同じ種類のものを探し、見つけた分を手元の品に加える`,
+            },
+          ]
+        : []),
+    ]);
+    if (!means) return;
+    const material = items.find((i) => i.id === means.id);
+    const amount = quantity(
+      (law?.maxOutput ?? Number.MAX_SAFE_INTEGER) - before,
+      "quantity",
+      "追加する個数",
+    );
+    if (!amount) return;
+    const count = before + amount;
+    const leaves = material?.use?.leaves;
+    return apply({
+      type: "increase-count",
+      itemId: item.id,
+      count,
+      text:
+        `${means.label}。手元の「${item.label}」は${before ? before + "個" : "個数の記録なし"}。同じ品を${amount}個追加し、合計${count}個にする。` +
+        (leaves ? `「${leaves}」は手元に残す。` : ""),
+      ...(material
+        ? { materials: [{ id: material.id, count: 1, leaves: leaves ?? null }] }
+        : means.id === here?.id
+          ? { materials: [{ id: here.id, count: 1, purpose: "source" }] }
+          : {}),
+    });
+  }
+  if (["treat", "replace", "end"].includes(template)) {
+    const state = pick("state", "対象の状態", states);
+    if (!state) return;
+    const endStateIds = [state.id];
+    if (template === "end") {
+      const selected = many("state", "一緒に終える状態", states, state);
+      return apply({
+        type: "state",
+        operation: "end",
+        targetId: actor,
+        text: selected
+          .map((s) => `「${s.label}」を終える。` + (s.detail ?? ""))
+          .join(""),
+        endStateIds: selected.map((s) => s.id),
+      });
+    }
+    const treat = template === "treat";
+    const description = treat
+      ? `「${state.label}」の影響が和らぎ、軽い違和感だけが残っている。`
+      : `「${state.label}」の影響は軽くなり、普段の動きに戻りつつある。`;
+    const method = treat
+      ? "負担のかかる箇所を動かさずに支えて手当てする"
+      : "動作を止めて無理のない姿勢に戻す";
+    return apply({
+      type: "state",
+      targetId: actor,
+      ...(treat && { stateId: state.id }),
+      text: `${method}。成功したら「${state.label}」を終え、次の状態だけに置き換える。${description}`,
+      description,
+      effects: [
+        { targetId: actor, states: [{ text: description }], endStateIds },
+      ],
+    });
+  }
+  if (!["craft", "learn", "state"].includes(template)) return;
+  const schedule = (
+    kind: ReservationStage["outcome"]["kind"],
+    result: string,
+    materials: { label: string; count: number; leaves: string | null }[] = [],
+    canReward = true,
+  ) => {
+    const plan = menu("plan", "成立の時期", {
+      now: law?.minMinutes ? `${law.minMinutes}分かける` : "今すぐ試す",
+      ...(kind !== "item" &&
+        places.length > 1 && { when: "指定の場所に到着したら" }),
+      ...((!law || law.maxOutput >= 2) &&
+        result.length <= 240 &&
+        materials.length <= 3 &&
+        materials.every(
+          (m) => !m.leaves && m.count <= 20 && m.label.length <= 40,
+        ) && {
+          stages: "準備と仕上げの二段階",
+        }),
+    });
+    if (!plan) return;
+    const waitMinutes = law?.minMinutes;
+    if (plan.id === "stages") {
+      const stages: ReservationStage[] = [
+        {
+          outcome: { kind: "state", text: "作業の準備が整っている。" },
+          waitMinutes: waitMinutes ?? 0,
+          needs: materials.length
+            ? materials.map(({ label, count }) => ({ label, count }))
+            : [
+                {
+                  by: "action",
+                  label: "作業の手順を確認する",
+                  count: 1,
+                },
+              ],
+        },
+        {
+          outcome: { kind, text: result },
+          needs: [
+            {
+              by: "action",
+              label:
+                kind === "skill" ? "練習して手順を確かめる" : "仕上げを行う",
+              count: 1,
+            },
+          ],
+          waitMinutes: 0,
+        },
+      ];
+      const units = stages
+        .flatMap((s) => s.needs)
+        .reduce((n, need) => n + need.count, 0);
+      const item = canReward
+        ? pick(
+            "reward",
+            "依頼の報酬（選んだときだけ取り置く）",
+            available.filter((i) => free(i) >= units),
+            true,
+          )
+        : undefined;
+      if (!item) return { growth: true as const, stages };
+      const count = quantity(
+        Math.min(999, Math.floor(free(item) / units)),
+        "rewardCount",
+        `1回あたりの報酬（${units}回分を取り置く。使える数 ${free(item)} / 在庫 ${item.count}）`,
+      );
+      if (!count) return;
+      return {
+        growth: true as const,
+        stages,
+        reward: { itemId: item.id, count },
+      };
+    }
+    if (plan.id === "when") {
+      const place = pick("when", "到着先", places.slice(1));
+      if (!place) return;
+      return {
+        waitMinutes,
+        when: `本人が「${place.label}」に着いたら`,
+        whenCondition: {
+          eq: ["$actor.directPlaceId", place.id] as [string, string],
+        },
+      };
+    }
+    return { waitMinutes };
+  };
+  if (template === "state") {
+    const objects = unique([
+      ...available,
+      ...nearby.filter((i) => i.placeId && i.placeId === here?.id),
+    ]);
+    const target = pick("target", "状態を付ける対象", [
+      { id: actor, label: "自分" },
+      ...others.filter((p) => !p.instant),
+      ...objects,
+      ...places.slice(0, 1),
+    ]);
+    if (!target) return;
+    const object = objects.some((o) => o.id === target.id);
+    const person = !object && target.id !== here?.id;
+    const effect = pick("effect", "どんな状態を目指すか", [
+      ...options(
+        person
+          ? {
+              rest: "呼吸が落ち着いている。",
+              ready: "周囲に注意を向けている。",
+            }
+          : {
+              arrange: "整理されて使いやすくなっている。",
+              repair: "傷んでいた箇所が補修されている。",
+              ...(object &&
+                !law?.minMinutes && {
+                  vehicle: "人を乗せて移動できる乗り物にする",
+                }),
+            },
+      ),
+      ...(person ? skills : []).map((s) => ({
+        id: s.id,
+        label: `「${s.label}」の練習に集中している。`,
+      })),
+      ...lawOutput,
+    ]);
+    if (!effect) return;
+    if (effect.id === "vehicle")
+      return apply({
+        type: "state",
+        feature: "vehicle",
+        targetId: target.id,
+        text: `「${target.label}」に人が乗る部分を設け、移動中に人を支えられるよう固定する。`,
+        description: `「${target.label}」は人を乗せて移動できる。`,
+      });
+    const timing = schedule(
+      "state",
+      effect.label,
+      [],
+      !person || target.id === actor,
+    );
+    if (!timing) return;
+    const text =
+      effect.id === "arrange"
+        ? `「${target.label}」を使いやすいよう整理する。`
+        : effect.id === "repair"
+          ? `「${target.label}」の傷んだ箇所を確認して補修する。`
+          : effect.id === "rest"
+            ? "ひと息ついて呼吸を整える。"
+            : effect.id === "ready"
+              ? "立ち止まって周囲を見渡す。"
+              : `「${effect.label}」という状態を目指す。`;
+    return apply({
+      type: "state",
+      targetId: target.id,
+      text,
+      description: effect.label,
+      ...timing,
+    });
+  }
+  if (template === "learn") {
+    const source = pick("subject", "練習の題材", [
+      ...skills.map((s) => ({ ...s, lesson: `${s.label}の応用` })),
+      ...items.map((i) => ({ ...i, lesson: `${i.label}の扱い方` })),
+      ...places.map((p) => ({ ...p, lesson: `${p.label}での道順の見分け方` })),
+      ...lawOutput.map((o) => ({ ...o, lesson: o.label })),
+    ]);
+    if (!source) return;
+    const skill = `${source.lesson}。手順を確かめてから一人で実践できる。`;
+    const timing = schedule("skill", skill);
+    if (!timing) return;
+    const consume = many("consumeSkill", "発展・統合で失う元技能", skills);
+    const replacement = consume.length
+      ? `${consume.map((s) => "「" + s.label + "」").join("、")}を失い、新しい技能に置き換える。`
+      : "今の技能は残す。";
+    const text = `「${source.label}」を題材に、手順を一つずつ確かめて繰り返し練習する。新たに身につけるのは「${skill}」。${replacement}`;
+    return apply({
+      type: "generate",
+      plans: [
+        {
+          text,
+          operation: {
+            type: "learn",
+            person: actor,
+            text: skill,
+            basis: text,
+            consumeSkillIds: consume.map((s) => s.id),
+          },
+        },
+      ],
+      ...timing,
+    });
+  }
+  const stock = unique([
+    ...(f.products ?? []),
+    ...items,
+    ...nearby.filter((i) => i.placeId),
+  ]);
+  const local = here ? mentionedProducts(here.detail, here.label) : [];
+  const method = menu("method", "作り方", {
+    ...(!law &&
+      here?.registerable &&
+      f.storageSlots && { grant: "現在地を新しく保管先に登録する" }),
+    ...(!law &&
+      here?.states?.length && { "place-item": "場所の説明から現物を特定する" }),
+    ...(available.length && {
+      process: "手持ちの品を加工する",
+      buy: "代価を払って入手する",
+    }),
+    ...(skills.length &&
+      !law?.requireMaterial && { skill: "技能を使って作る" }),
+    ...(here &&
+      (local.length || stock.length || law) &&
+      !law?.requireMaterial && {
+        gather: "現在地で採取する",
+        ...(!law?.minMinutes && {
+          supply: "0 SPで取り分けられる場合だけ入手する",
+        }),
+      }),
+  });
+  if (!method) return;
+  if (method.id === "grant" && here && f.storageSlots) {
+    const limitSlots = quantity(f.storageSlots, "slots", "希望する保管枠数");
+    if (!limitSlots) return;
+    const text = `「${here.label}」を整理し、持ち物を保管するために${limitSlots}枠を設ける。`;
+    return apply({
+      type: "generate",
+      plans: [
+        {
+          text,
+          operation: {
+            type: "grant",
+            person: actor,
+            storage: here.id,
+            basis: text,
+            limitSlots,
+          },
+        },
+      ],
+    });
+  }
+  if (method.id === "place-item" && here?.states) {
+    const record = pick("description", "現在地の説明", here.states);
+    if (!record) return;
+    const body = record.label;
+    const placed = nearby.filter(
+      (i) => i.placeId === here.id && body.includes(i.label),
+    );
+    const product = pick(
+      "object",
+      "説明の中の現物",
+      [
+        ...placed,
+        ...mentionedProducts(body, here.label).filter(
+          (p) => !placed.some((i) => i.label === p.label),
+        ),
+      ].filter((p) => body.indexOf(p.label) === body.lastIndexOf(p.label)),
+    );
+    if (!product) return;
+    const { label } = product;
+    const existing = placed.find((i) => i.id === product.id);
+    const fragment = Array.from(
+      new Intl.Segmenter("ja", { granularity: "sentence" }).segment(body),
+    ).find((s) => s.segment.includes(label));
+    const rest = fragment && body.replace(fragment.segment, "").trim();
+    const revise =
+      !existing && rest
+        ? pick(
+            "revision",
+            "現物を別に記録した後の場所の説明",
+            [{ id: "remove", label: rest }],
+            true,
+          )
+        : undefined;
+    return apply({
+      type: "generate",
+      placeItem: {
+        relationId: record.id,
+        quote: label,
+        label,
+        itemId: existing?.id,
+        revision: revise?.label,
+        text: `「${here.label}」の説明にある「${label}」を現物として特定する。`,
+      },
+    });
+  }
+  const supply = method.id === "supply",
+    gather = method.id === "gather" || supply,
+    buy = method.id === "buy";
+  const skill =
+    method.id === "skill" ? pick("skill", "使う技能", skills) : undefined;
+  if (method.id === "skill" && !skill) return;
+  const parts: {
+    id: string;
+    label: string;
+    count: number;
+    leaves: string | null;
+  }[] = [];
+  if (!gather && !skill)
+    while (parts.length < available.length) {
+      const suffix = parts.length ? String(parts.length + 1) : "";
+      const material = pick(
+        "material" + suffix,
+        buy ? "支払う品" : "加工する材料",
+        available.filter((i) => !parts.some((m) => m.id === i.id)),
+        !!suffix,
+      );
+      if (!material) {
+        if (suffix) break;
+        return;
+      }
+      const count = quantity(
+        free(material),
+        "quantity" + suffix,
+        `「${material.label}」を使う個数（使用可能 ${free(material)} / 在庫 ${material.count}）`,
+      );
+      if (!count) return;
+      const leaves = buy
+        ? null
+        : (material.use?.leaves ??
+          pick(
+            "leaves" + suffix,
+            `使う${count}個から残る品（未使用の${material.count - count}個は別）`,
+            residue(material.label, stock),
+            true,
+          )?.label ??
+          null);
+      parts.push({ id: material.id, label: material.label, count, leaves });
+    }
+  const source = parts[0]?.label;
+  const products = stock.filter((p) => !parts.some((m) => m.label === p.label));
+  const linked = skill
+    ? products.filter(
+        (p) =>
+          skill.detail?.includes(p.label) || p.detail?.includes(skill.label),
+      )
+    : [];
+  const fromRecord = gather
+    ? local
+    : skill
+      ? mentionedProducts(skill.detail, skill.label)
+      : [];
+  const product = pick(
+    "product",
+    "得る品",
+    unique([
+      ...lawOutput,
+      ...linked,
+      ...fromRecord.filter(
+        (word) => !products.some((p) => p.label === word.label),
+      ),
+      ...products,
+      ...(source && !buy
+        ? options({ part: `${source}の小片`, bundle: `束ねた${source}` })
+        : []),
+      ...(skill
+        ? [{ id: "sample", label: skill.label, detail: "技能と同じ呼称で作る" }]
+        : []),
+    ]),
+  );
+  if (!product) return;
+  const output = `「${product.label}」を1個`;
+  const text = gather
+    ? `「${here!.label}」で${output}取り分ける。`
+    : skill
+      ? `「${skill.label}」を使って${output}作る。`
+      : parts.map((m) => `「${m.label}」を${m.count}個`).join("、") +
+        (buy ? "支払い、" : "使い、") +
+        output +
+        (buy ? "手に入れる。" : "作る。") +
+        parts
+          .map((m) =>
+            m.leaves
+              ? `「${m.label}」から「${m.leaves}」が${m.count}個残る。`
+              : "",
+          )
+          .join("");
+  const timing = supply
+    ? { waitMinutes: undefined }
+    : schedule("item", product.label, parts);
+  if (!timing) return;
+  const materials = gather
+    ? [{ id: here!.id, count: 1, purpose: "source" as const }]
+    : parts.map(({ id, count, leaves }) => ({
+        id,
+        count,
+        leaves,
+        ...(buy && { purpose: "payment" as const }),
+      }));
+  return apply({
+    type: "generate",
+    plans: [
+      {
+        text,
+        operation: {
+          type: "create",
+          holder: actor,
+          label: product.label,
+          basis: text,
+          count: 1,
+        },
+        ...(!("growth" in timing) && {
+          intent: supply ? ("supply" as const) : ("craft" as const),
+          ...(materials.length && { materials }),
+        }),
+      },
+    ],
+    ...timing,
+  });
+}

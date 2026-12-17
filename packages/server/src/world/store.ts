@@ -16,6 +16,8 @@ import {
   judgmentKeyword,
   judgmentQueryVectors,
   judgmentReferenceFields,
+  definitionProjection,
+  indexedDefinition,
   judgmentShortId,
   judgmentTailNames,
   namedIn,
@@ -71,6 +73,7 @@ import {
   isRespawnHome,
   actionExperience,
   respawnHome,
+  itemDefinitionId,
   summaryId,
   summaryText,
   type SummaryKind,
@@ -146,6 +149,7 @@ export type Receipt = {
   versions?: Record<string, { before: number; after: number }>;
 };
 export class WorldConflict extends Error {}
+export class ReservedStock extends WorldConflict {}
 export class UnresolvedCondition extends WorldConflict {}
 export class FixedPlaceMovement extends WorldConflict {
   constructor() {
@@ -294,7 +298,7 @@ async function indexHoldings(
        WHERE n.kind='existence' AND st.role='content'
        RETURN max(coalesce(st.validTo,${judgmentOpenEnd})) AS stateUntil
      }
-     RETURN r.worldId AS world, r.data AS edge, n.data AS node, origin, stateUntil`,
+     RETURN r.worldId AS world, r.data AS edge, n.data AS node, origin, stateUntil, ${definitionProjection} AS definitions`,
     { targets },
   );
   if (records.length)
@@ -308,7 +312,8 @@ async function indexHoldings(
             edge: WorldEdge = JSON.parse(row.get("edge")),
             node: WorldNode = JSON.parse(row.get("node")),
             fields = judgmentReferenceFields(edge, node);
-          const origin = row.get("origin");
+          const definition = indexedDefinition(node.id, row.get("definitions"));
+          const origin = !definition && row.get("origin");
           return {
             world,
             id: edge.id,
@@ -323,7 +328,7 @@ async function indexHoldings(
                 [
                   fields.judgmentSemanticName,
                   node.text,
-                  edge.text,
+                  definition ?? edge.text,
                   origin && JSON.parse(origin).text,
                 ].join("\n"),
                 true,
@@ -1667,20 +1672,34 @@ export class WorldContext {
       ]),
     );
   }
-  // 物品を現在持つ関係。firstを渡すと、終了した関係も含めた最初の1件（成立時）を返す。
+  // 現在の所持関係。first の場合は、既に終了したものも含めて成立時の1件を読む。
   async holding(id: string, first = false, preview = false) {
-    return this.#read(relationKey(id, "has", "in"), async (tx) => {
-      const { records } = await tx.run(
-        `MATCH ()-[h:has]->(:WorldNode {worldId:$world,id:$id})
-         WHERE h.role IS NULL AND ($first OR h.validTo IS NULL)
-         WITH $id AS id,h.data AS data ORDER BY h.validFrom,h.validTo LIMIT 1
-         ${preview ? judgmentProjection : "RETURN data"}`,
-        { world: this.worldId, id, first, textKey: judgmentTextKey },
-      );
-      return records[0]
-        ? parseJudgmentRecord(records[0], WorldEdge)
-        : undefined;
-    });
+    return (await this.holdings([id], first, preview)).get(id);
+  }
+  async holdings(items: string[], first = false, preview = false) {
+    const ids = [...new Set(items)];
+    if (!ids.length) return new Map<string, JudgmentPreview<WorldEdge>>();
+    return this.#readMany(
+      ids.map((id) => relationKey(id, "has", "in")),
+      async (tx) => {
+        const { records } = await tx.run(
+          `UNWIND $ids AS id
+         CALL (id) {
+           MATCH ()-[h:has]->(:WorldNode {worldId:$world,id:id})
+           WHERE h.role IS NULL AND ($first OR h.validTo IS NULL)
+           RETURN h.data AS data ORDER BY h.validFrom,h.validTo LIMIT 1
+         }
+         ${preview ? judgmentProjection : "RETURN id,data"}`,
+          { world: this.worldId, ids, first, textKey: judgmentTextKey },
+        );
+        return new Map(
+          records.map((row) => [
+            row.get("id") as string,
+            parseJudgmentRecord(row, WorldEdge),
+          ]),
+        );
+      },
+    );
   }
   async hasSkillText(
     holder: string,
@@ -2059,14 +2078,27 @@ export class WorldContext {
       return records.map((r) => r.get("id") as string);
     });
   }
+  async reservedItems(items: string[]) {
+    if (!items.length) return new Map<string, number>();
+    return this.#readMany(
+      items.map((id) => relationKey(id, "has", "in")),
+      async (tx) => {
+        const { records } = await tx.run(
+          `UNWIND $items AS id MATCH (r:WorldItemReservation {worldId:$worldId,itemId:id})
+         RETURN id,sum(r.quantity) AS quantity`,
+          { worldId: this.worldId, items },
+        );
+        return new Map(
+          records.map((r) => [
+            r.get("id") as string,
+            Number(r.get("quantity")),
+          ]),
+        );
+      },
+    );
+  }
   async reserved(itemId: string) {
-    return this.#read(relationKey(itemId, "has", "in"), async (tx) => {
-      const { records } = await tx.run(
-        "MATCH (r:WorldItemReservation {worldId:$worldId,itemId:$itemId}) RETURN sum(r.quantity) AS quantity",
-        { worldId: this.worldId, itemId },
-      );
-      return Number(records[0]!.get("quantity"));
-    });
+    return (await this.reservedItems([itemId])).get(itemId) ?? 0;
   }
 
   async installation(id: string) {
@@ -4124,18 +4156,33 @@ export class WorldStore {
         for (const edge of [...changes.edges, ...ended])
           if (edge.kind === "has")
             summarize(edge.source, (await held(edge)) ? "hold" : edge.role);
+        const revisedItems = new Set(
+          changes.edges
+            .filter(
+              (e) =>
+                e.kind === "has" &&
+                e.role === "summary" &&
+                e.target === itemDefinitionId(e.source),
+            )
+            .map((e) => e.source),
+        );
         const changedHolderKeys = new Set<string>();
         for (const [index, node] of changes.revisions.entries()) {
           const key = relationKey(node.id, "has", "in");
           dependencies.push({ key, version: await version(tx, worldId, key) });
           const holders = await tx.run(
             `MATCH(s:WorldNode)-[r:has {worldId:$worldId}]->(t:WorldNode {worldId:$worldId,id:$id})
-            WHERE r.validTo IS NULL AND (r.role IN ['use','skill'] OR (r.role IS NULL AND t.kind='existence'))
+            WHERE r.validTo IS NULL AND (r.role IN ['use','skill','summary'] OR (r.role IS NULL AND t.kind='existence'))
             RETURN s.id AS subject,r.role AS role`,
             { worldId, id: node.id },
           );
           for (const row of holders.records) {
             const role = row.get("role") ?? "hold";
+            if (
+              role === "summary" &&
+              node.id === itemDefinitionId(row.get("subject"))
+            )
+              revisedItems.add(row.get("subject"));
             summarize(row.get("subject"), role);
             if (role === "skill")
               changedHolderKeys.add(
@@ -4466,8 +4513,8 @@ export class WorldStore {
         if (!graph.fresh)
           throw new WorldConflict("同じ同一性を重複作成できません");
         if (!graph.protectedStock)
-          throw new WorldConflict(
-            "クエストで取り置きした物品です。取り置きのない分だけ使えます",
+          throw new ReservedStock(
+            "取り置き分が含まれています。取り置きされていない分だけ使えます",
           );
         if (reservations?.release.length)
           await tx.run(
@@ -4744,6 +4791,14 @@ export class WorldStore {
           )
             updatedHoldings.set(node.id, false);
         }
+        for (const id of revisedItems) updatedHoldings.set(id, false);
+        if (this.#maintainJudgmentEvidence && revisedItems.size)
+          await tx.run(
+            `UNWIND $ids AS id MATCH ()-[h:has]->(:WorldNode {worldId:$worldId,id:id})
+             WHERE h.role IS NULL AND h.validTo IS NULL
+             SET h.judgmentSemanticDue=0 REMOVE h.judgmentSemanticClaim`,
+            { worldId, ids: [...revisedItems] },
+          );
         if (updatedHoldings.size)
           await indexHoldings(
             tx,

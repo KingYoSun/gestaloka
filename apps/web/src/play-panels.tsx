@@ -13,6 +13,7 @@ import {
   ClipboardList,
   CloudSun,
   DiagramFlowHorizontal,
+  NotebookText,
   PanelLeft,
   PanelRight,
   UserGroup,
@@ -39,6 +40,8 @@ import { RichText } from "./RichText.js";
 import { Notice, Problem } from "./presentation.js";
 import { $api, api } from "./api.js";
 import { PlayLogSoundSettings, usePlayLogSound } from "./play-log-sound.js";
+import { Book } from "./Book.js";
+import { itemDescriptionKey } from "./BookEdit.js";
 
 const Item = z.object({
   id: z.uuid().optional(),
@@ -176,6 +179,34 @@ function PanelDialog({
   );
 }
 
+export function BookButton({
+  worldId,
+  actorId,
+}: {
+  worldId: string;
+  actorId: string;
+}) {
+  return (
+    <Dialog.Root key={worldId + actorId}>
+      <Dialog.Trigger asChild>
+        <Button
+          type="button"
+          size="icon"
+          variant="ghost"
+          className="play-icon"
+          aria-label="BOOK"
+          title="BOOK"
+        >
+          <NotebookText />
+        </Button>
+      </Dialog.Trigger>
+      <PanelDialog title="BOOK">
+        <Book worldId={worldId} actorId={actorId} />
+      </PanelDialog>
+    </Dialog.Root>
+  );
+}
+
 export function PlayLogSoundButton() {
   return (
     <Dialog.Root>
@@ -199,11 +230,13 @@ export function PlayLogSoundButton() {
 }
 
 export function PlayLog({
+  title,
   toolbar,
   children,
   footer,
 }: {
-  toolbar: ReactNode;
+  title: string;
+  toolbar?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
 }) {
@@ -211,32 +244,35 @@ export function PlayLog({
   return (
     <div className="play-center">
       <div className="play-toolbar">
-        {toolbar}
-        <PlayLogSoundButton />
-        <Button
-          type="button"
-          size="icon"
-          variant="ghost"
-          className="play-icon"
-          onClick={() => log.current?.scrollTo({ top: 0 })}
-          aria-label="最上部へ移動"
-          title="最上部へ移動"
-        >
-          <ArrowUpToLine />
-        </Button>
-        <Button
-          type="button"
-          size="icon"
-          variant="ghost"
-          className="play-icon"
-          onClick={() =>
-            log.current?.scrollTo({ top: log.current.scrollHeight })
-          }
-          aria-label="最下部に移動"
-          title="最下部に移動"
-        >
-          <ArrowDownToLine />
-        </Button>
+        <h1>{title}</h1>
+        <div className="ml-auto flex">
+          {toolbar}
+          <PlayLogSoundButton />
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="play-icon"
+            onClick={() => log.current?.scrollTo({ top: 0 })}
+            aria-label="最上部へ移動"
+            title="最上部へ移動"
+          >
+            <ArrowUpToLine />
+          </Button>
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="play-icon"
+            onClick={() =>
+              log.current?.scrollTo({ top: log.current.scrollHeight })
+            }
+            aria-label="最下部に移動"
+            title="最下部に移動"
+          >
+            <ArrowDownToLine />
+          </Button>
+        </div>
       </div>
       <div
         className="play-log"
@@ -640,7 +676,7 @@ function ItemDescription({
   empty = "説明は記録されていません。",
 }: InventoryViewer & { item: string; empty?: string }) {
   const query = useInfiniteQuery({
-    queryKey: ["inventory-description", world, actor, item],
+    queryKey: itemDescriptionKey(world, actor, item),
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam, signal }) => {
       const { data } = await api.GET("/api/worlds/{id}/inventory/description", {
@@ -662,11 +698,17 @@ function ItemDescription({
   if (query.error) return <Problem error={query.error} />;
   if (!query.data) return <p role="status">説明を読み込み中…</p>;
   const pages = query.data.pages;
-  const origin = pages[0]?.origin;
+  const { definition, origin } = pages[0]!;
   const states = pages.flatMap((page) => page.states);
   const inherited = pages.flatMap((page) => page.inherited);
   return (
     <>
+      {definition && (
+        <>
+          <strong>現在の説明</strong>
+          <RichText text={definition} />
+        </>
+      )}
       {states.map((state, i) => (
         <RichText key={i} text={state} />
       ))}
@@ -680,13 +722,17 @@ function ItemDescription({
       )}
       {origin && (
         <>
-          <strong>作成時の取得経緯</strong>
+          <strong>
+            {definition ? "成立時の原文（履歴）" : "作成時の取得経緯"}
+          </strong>
           <RichText text={origin} />
         </>
       )}
-      {!origin && !states.length && !inherited.length && !query.hasNextPage && (
-        <p className="muted">{empty}</p>
-      )}
+      {!definition &&
+        !origin &&
+        !states.length &&
+        !inherited.length &&
+        !query.hasNextPage && <p className="muted">{empty}</p>}
       {query.hasNextPage && (
         <Button
           size="sm"

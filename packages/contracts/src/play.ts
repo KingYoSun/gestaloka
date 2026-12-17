@@ -1669,6 +1669,108 @@ export const PlayerPlayCommand = z.discriminatedUnion("command", [
       ),
   ),
 ]);
+// 選択肢の本文はサーバーで組み立てる。プレイヤーが送り返すのは選んだ値と版だけ。
+export function requiredTemplate(
+  input: z.infer<typeof PlayerPlayCommand>,
+): string | undefined {
+  switch (input.command) {
+    case "apply": {
+      const a = input.action;
+      switch (a.type) {
+        case "direct":
+          if (a.operations.some((op) => op.type === "consume" && !op.discard))
+            return "consume";
+          if (a.operations.some((op) => op.type === "locate"))
+            return a.operations.length > 1 &&
+              a.operations.every(
+                (op) => op.type === "locate" && op.aboutIds.length === 1,
+              )
+              ? "direct"
+              : "travel";
+          return a.payment ? "direct" : undefined;
+        case "generate":
+          return "plans" in a &&
+            a.plans.some((p) =>
+              planOperations(p).some((op) => op.type === "learn"),
+            )
+            ? "learn"
+            : "craft";
+        case "state":
+          return "operation" in a ? "end" : "state";
+        case "rename":
+        case "clarify":
+        case "seize":
+        case "oppose":
+        case "increase-count":
+        case "attach":
+        case "observe":
+        case "remove-place-item":
+          return a.type;
+      }
+      return;
+    }
+    case "say":
+      return input.instantNpcs.length ? "appear" : undefined;
+    case "observe":
+      return input.query
+        ? input.query.kind === "seek"
+          ? "direct"
+          : undefined
+        : "observe";
+    case "demand":
+    case "explore":
+    case "companion-request":
+    case "draw-configure":
+    case "npc-action":
+    case "promote-npc":
+      return input.command;
+    case "draw-table-publish":
+    case "exchange":
+    case "blueprint-start":
+    case "provide":
+    case "vehicle-request-control":
+    case "draw":
+    case "vehicle-travel":
+    case "receive":
+      return "direct";
+  }
+}
+const evidenceKind = z.enum(["item", "state", "skill", "experience", "record"]);
+export const EvidenceEdit = z.strictObject({
+  requestId: id,
+  id,
+  sourceVersion: text,
+  tags: z.array(text).optional(),
+  category: text.nullable().optional(),
+  bookmarked: z.boolean().optional(),
+  summary: text.optional(),
+});
+export type EvidenceEdit = z.infer<typeof EvidenceEdit>;
+export const PlaySelection = z.strictObject({
+  requestId: id,
+  template: text,
+  picks: z.record(z.string(), text),
+  evidence: z.array(id),
+  research: z
+    .strictObject({
+      query: text.optional(),
+      kind: evidenceKind.optional(),
+      category: text.optional(),
+      tag: text.optional(),
+      bookmarked: z.boolean().optional(),
+      relatedTo: id.optional(),
+      after: id.optional(),
+    })
+    .optional(),
+  direct: PlayerPlayCommand.optional(),
+  terms: z.boolean().optional(),
+});
+export type PlaySelection = z.infer<typeof PlaySelection>;
+export const ChooseCommand = PlaySelection.omit({ research: true }).extend({
+  command: z.literal("choose"),
+  revision: text,
+});
+export type ChooseCommand = z.infer<typeof ChooseCommand>;
 export const PlayQuote = z.strictObject({
   expectedSp: z
     .number()
@@ -1713,6 +1815,56 @@ export const PlayQuote = z.strictObject({
     .describe("stateで付く状態の期限の目安"),
 });
 export type PlayQuote = z.infer<typeof PlayQuote>;
+const choiceOption = z.object({
+  id: text,
+  label: text,
+  detail: z.string().optional(),
+});
+export const EvidenceOption = choiceOption.extend({
+  kind: evidenceKind.optional(),
+  sourceVersion: text.optional(),
+  tags: z.array(text).optional(),
+  category: text.optional(),
+  bookmarked: z.boolean().optional(),
+  summarizableText: text.optional(),
+  cost: z
+    .object({ usedBytes: z.number(), materialBytes: z.number() })
+    .optional(),
+  reason: text.optional(),
+  required: z.boolean().optional(),
+});
+export type EvidenceOption = z.infer<typeof EvidenceOption>;
+export const BookQuery = z.object({
+  query: text.optional(),
+  relatedTo: id.optional(),
+  after: id.optional(),
+});
+export type BookQuery = z.infer<typeof BookQuery>;
+export const BookPage = z.object({
+  items: z.array(EvidenceOption),
+  next: id.optional(),
+});
+
+export const SelectionPreview = PlayQuote.partial().extend({
+  fields: z.array(
+    z.object({
+      slot: text,
+      label: text,
+      optional: z.boolean(),
+      options: z.array(choiceOption),
+    }),
+  ),
+  evidence: z.array(EvidenceOption),
+  nextEvidence: id.optional(),
+  ready: z.boolean(),
+  summary: z.string().optional(),
+  revision: text.optional(),
+  usedBytes: z.number(),
+  limitBytes: z.number(),
+  materialBytes: z.number(),
+  materialLimitBytes: z.number(),
+});
+export type SelectionPreview = z.infer<typeof SelectionPreview>;
 
 // GMが見込んだ続く時間を、長さの順を保って6時間までの期限へ縮める（ADR-147）。
 export const gmStateMinutes = (minutes: number) =>
@@ -1766,7 +1918,11 @@ export function playQuote(
     case "demand":
       return { expectedSp: 1, chargeWhen: "new-roll" };
     case "apply": {
-      const expectedSp = applicationSp(input.action);
+      const a = input.action;
+      const expectedSp =
+        a.type === "generate" && "plans" in a
+          ? a.plans.filter((p) => p.intent !== "supply").length
+          : applicationSp(a);
       return {
         expectedSp,
         chargeWhen:

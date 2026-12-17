@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { type Driver } from "neo4j-driver";
 import { z } from "zod";
-import { skillHeading } from "./model.js";
+import { skillHeading, itemDefinitionId } from "./model.js";
 
 const tables = Array.from({ length: 12 }, (_, i) => "s" + i);
 const dim = 384,
@@ -321,6 +321,16 @@ function judgmentOwner(
 }
 
 // 同期の所持検索と非同期の意味索引で、同じ名前と参照先を使う。
+// 成立時の経緯を保存したまま、現在の品の検索には改訂された定義を使う。
+export const definitionProjection = `[(n)-[d:has {role:'summary'}]->(v:WorldNode) WHERE d.validTo IS NULL | {id:v.id,data:v.data}]`;
+export function indexedDefinition(
+  item: string,
+  definitions: { id: string; data: string }[],
+) {
+  const current = definitions.find((d) => d.id === itemDefinitionId(item));
+  return current ? (JSON.parse(current.data).text as string) : undefined;
+}
+
 export function judgmentReferenceFields(
   source: {
     kind: string;
@@ -382,7 +392,8 @@ export async function indexSemanticJudgmentEdge(
        SET r.judgmentSemanticLock=true REMOVE r.judgmentSemanticLock
        WITH s,r,n WHERE r.judgmentSemanticDue<=$now
        SET r.judgmentSemanticDue=$lease,r.judgmentSemanticClaim=$claim
-       RETURN r.worldId AS world,s.id AS anchor,r.id AS edge,r.data AS edgeData,n.data AS nodeData,r.validTo AS until`,
+       RETURN r.worldId AS world,s.id AS anchor,r.id AS edge,r.data AS edgeData,n.data AS nodeData,r.validTo AS until,
+       ${kind === "has" ? definitionProjection : "[]"} AS definitions`,
       { now, lease: now + 60000, claim, scope: worldId ?? null },
     )
   ).records[0];
@@ -395,15 +406,15 @@ export async function indexSemanticJudgmentEdge(
   const source = JSON.parse(edgeData),
     body = JSON.parse(nodeData);
   const fields = judgmentReferenceFields(source, body);
+  const text =
+    indexedDefinition(body.id, job.get("definitions")) ?? source.text;
   const until = job.get("until");
   const rows =
     fields.judgmentSemanticFixed || (until !== null && Number(until) <= now)
       ? []
       : await passageRows(
           config,
-          [
-            ...new Set([body.name, body.text, source.text].filter(Boolean)),
-          ].join("\n"),
+          [...new Set([body.name, body.text, text].filter(Boolean))].join("\n"),
           edge,
         );
   await driver.executeQuery(

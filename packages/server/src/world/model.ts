@@ -67,8 +67,11 @@ export const atTime = (
 // 持つ物品と役割つきhasの現在の集合から導出する要約。正本は関係で、要約は確定時に作り直す。
 // 持つ物品の要約は、既存の要約の同一性を保つためholdの名で導出する。
 export type SummaryKind = "hold" | "use";
-export const summaryId = (subject: string, kind: SummaryKind | "skill") =>
-  derivedId(`summary:${subject}:${kind}`);
+export const summaryId = (
+  subject: string,
+  kind: SummaryKind | "skill" | "definition",
+) => derivedId(`summary:${subject}:${kind}`);
+export const itemDefinitionId = (item: string) => summaryId(item, "definition");
 const summaryTitle = {
   hold: "保持している物品",
   use: "利用できる保管先",

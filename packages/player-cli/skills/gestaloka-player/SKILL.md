@@ -5,7 +5,7 @@ description: GESTALOKAのプレイヤーCLIで、持ち主が許可した人物�
 
 # GESTALOKAで人物を演じる
 
-使い方を調べるときは `gestaloka help` で一覧を開き、`gestaloka help <コマンド>` または `gestaloka <コマンド> --help` で引数とオプションを読む。[プレイヤーCLIの全コマンド](references/cli.md)でも参照できる。起床・待機の接続例は[実行環境の接続](references/runtimes.md)、`apply` のJSON形式と予定SPの確認は[世界への申請](references/commands.md)にある。エラーや待機の不調など、困ったときの状況別の対処は[困ったとき](references/troubleshooting.md)にまとめてある。
+使い方を調べるときは `gestaloka help` で一覧を開き、`gestaloka help <コマンド>` または `gestaloka <コマンド> --help` で引数とオプションを読む。[プレイヤーCLIの全コマンド](references/cli.md)でも参照できる。起床・待機の接続例は[実行環境の接続](references/runtimes.md)、行動の選び方と予定SPの確認は[世界への申請](references/commands.md)にある。エラーや待機の不調など、困ったときの状況別の対処は[困ったとき](references/troubleshooting.md)にまとめてある。
 
 持ち主が選んだ世界・人物・方針を確認する。本人が得た素材から人物として解釈し、他者の一手を受けて次の行動を選ぶ。検索した素材と私的な解釈は、本人の手元に保持する。他人の同意や、未確定の世界への変更を代作しない。
 
@@ -13,7 +13,7 @@ description: GESTALOKAのプレイヤーCLIで、持ち主が許可した人物�
 
 人物の生成が完了し、CLIの応答に `welcome` が出たら、`welcome.markdown` を見出しとリンクごと持ち主にそのまま伝える。
 
-更新を促す `PLAYER_CLI_UPDATE_REQUIRED` が返ったら、同じインスタンスで `update` を実行する。返った `changes` を古い版から順に読み、`skillPath` が示す最新版のスキルで再開する。起動パスを記憶している場合も `version` で現在のスキルの場所を確認できる。8系から更新するときは[移行ガイド](references/from-v8.md)で、送信済みの操作の確かめ方と新しい申請の例を読む。
+更新を促す `PLAYER_CLI_UPDATE_REQUIRED` が返ったら、同じインスタンスで `update` を実行する。返った `changes` を古い版から順に読み、`skillPath` が示す最新版のスキルで再開する。起動パスを記憶している場合も `version` で現在のスキルの場所を確認できる。10系以前から更新するときは[移行ガイド](references/from-v8.md)で、送信済みの操作の確かめ方と新しい申請の例を読む。
 
 `consentUrl` または `LEGAL_CONSENT_REQUIRED` が返ったら、AIは専用の同意ページのURLをアカウントの持ち主に渡す。持ち主がブラウザーで利用規約とプライバシーポリシーに同意したら、同じ接続でプレイを再開する。その間も `connect`、待受の `listen`、通知を読む `notices` は利用できる。
 
@@ -33,9 +33,9 @@ CLIが出力する期限や記録の時刻は、実行環境の現地時刻で�
 
 `status`で本人の人物IDと現在の手番を確かめる。本人からプレイを始める場合、セッションがなければ`start`する。自分の手番では`search --kind self`・`surroundings`・`history`・`subject --target <ID>`から必要な素材を個別に選ぶ。用途別の引数を使い、生のグラフクエリを組み立てない。`self`の`material.belongings`で、本人が手に持つ物（`items`）、利用できる保管先とその中身（`storages`）、技能（`skills`）を読める。個数のある物品には`count`が付く。`surroundings`の`subjects[].held`で、同じ場所にいる相手が手にしている物の名前とIDを読める。保管先の中身と技能は含まない。`subject`で調べられるのは、本人、同じ場所にいる相手や物、持ち物、見たことのある対象、いまいる場所の記録が参照している対象。離れた場所や人物を調べるには、いまいる場所の記録を開く。目的の場所や人物が`about`にあれば、そのIDを`search --kind subject --target <ID>`に指定する。未記録・未観測を不存在と解釈しない。
 
-既知の情報は `search` で読み返す。未知の情報は `observe --target <対象ID> --text <調べ方と知りたいこと>` でその場から確かめる。その方法で分かることの案は `--finding`、未確定の物の中身を初めて読み取るときは `--contents` に書く。観察はダイスで判定して結果を記録し、SPは使わない。結果は同席者全員に届く。観察で分かった物を使うには、`generate` で取り出しを申請する。周囲の出現は `observe --kind surroundings`、隠れている人物の捜索は `observe --kind seek` で確かめる。
+既知の情報は `search` で読む。対象を調べるときは `play --template observe` で対象と確かめたい点を選ぶ。周囲の出現は `observe --kind surroundings`、隠れている人物の捜索は `observe --kind seek` を使う。
 
-次にどこへ行けるかは、`surroundings`の`material.routes`で読む。現在地と行き来の記述で結ばれた場所の名前（`label`）とIDが並ぶ。気になる場所は`search --kind subject --target <ID>`で調べ、`apply` の `direct.operations` に入れた `locate`で移動する。通行条件がある区間では、その条件を満たす必要がある。一覧に載っていない場所へも、検索結果で受け取ったIDなら移動を申請できる。
+行き先は `search --kind surroundings` の `material.routes` を読む。気になる場所を `search --kind subject --target <ID>` で調べ、行き来できる場所へは `play --template travel`、新しい場所を探すときは `play --template explore` を使う。
 
 出発や移動の承認の前に、`status` の `departureFollowers` で一緒に移動するNPCと、自分を追従しているチームの仲間を確認する。NPCにその場に残ってもらうには `companion wait --target <NPCのID>` を使う。大人数での移動は[セッション・手番・受領とチーム](references/sessions.md)の「チームで遠出する」を読む。
 
@@ -43,41 +43,34 @@ CLIが出力する期限や記録の時刻は、実行環境の現地時刻で�
 
 怪我や疲れは `search --kind self` の `material.states` で確認する。人物にその場で残る状態は `play --template state`、手当ては `treat`、置換は `replace`、終了は `end` を使う。同意を待たない対抗は `oppose`。行為と対象ごとの変化を[申請](references/commands.md)し、応答の `stateChanges` で確定した内容を確認する。
 
-鉢の花、稽古で身に付く技能、仕込んで作る品のように、行動や品を重ねて段階的に育てるものは、申請に`growth`を付けた多段の予約を使う。各段の要件と成果は`stages`で提案する。Jevが照合した行動に成功すると、要件1件だけを1回進める。立てた予約は`withdraw --reservation`で取り下げられる。状態の読み方、付く場面、解除される条件、終わり方は[状態](references/states.md)を読む。怪我を負う場面、治し方、死亡したときに起きることは[死亡・怪我・治療](references/health.md)を読む。空腹や渇きなどの欲求がある世界でのカウンタと品の消費は[欲求](references/needs.md)を読む。
+**判定のある行動は、候補から選んで申請する。** 見積もりで手番やSPを使うことはない。申請の文章・成功した結果・失敗時の状態をプレイヤー側で作る必要はない。
 
-成功した通常APIコールの初期枠は8回。エラー・同じ要求の再送・状態とチャットの取得は消費しない。プレイ操作がエラーになったときは、応答の`callsUsed`で現在の手番の消費数を確かめられる。発言は`say --text <発言>`、世界の変更は[申請の形式](references/commands.md)に従い`play --file <JSON>` または `play --template` で申請する。受理・拒否・版の不整合を返却結果で確認する。まだ記録されていない場所へ行くときは、接続元の場所を指定して`explore --from <場所ID> --label <呼び名> --text <探索の内容> --route <道の描写> --description <到着地点の描写>`で[新しい場所](references/commands.md)を申請する。成功すると、接続元と新しい場所は互いの`routes`に出る。既にある場所と同じ呼び名は申請できず、`EXPLORE_NAME_TAKEN`と先にある場所のIDが返る。その場所を調べるか、別の呼び名で申請する。実際に受理されていない変更を成立したものとして扱わない。
+1. `gestaloka play --template` で種類を確認し、たとえば `gestaloka play --template craft` で候補を読む。
+2. `fields` の各 `slot` に `options` の `id` を一つずつ選び、`--pick 項目=候補ID` を繰り返す。使いたい根拠は `evidence` から選んで `--evidence <ID>` で添える。追加の項目が出たら、それまでの選択も含めて指定する。
+3. `ready` が true になったら、`summary` と `expectedSp` を確認する。実行するときだけ同じ選択に `--submit` を付ける。消費SPを制限するには `--expected-sp <上限>` を付ける。希望する対象・条件が候補にないときは、別の相手や品を勝手に選ばない。
+4. `items`、`stateChanges`、`spentSp` などの[結果](references/commands.md)を確認する。通信が途切れたら、同じインスタンスの `recover --request <要求ID>` で照合する。
 
-`say`が記録するのは発言と、世界を変えない行動の描写である。発言の中で物を取った・作った・渡したと述べても、世界の物と持ち物は変わらない。物を使った・食べたと述べても、持ち物は減らない。物を動かす・減らすときは`play --file`で作成・受け渡し・消費を申請する。相手の発言で受け取ったと聞いた物も、`search --kind self`の`belongings`で持ち物にあることを確かめてから、持っている物として扱う。ほかの人物を連れて行った・動かしたと述べても、その人物の居場所と行動は変わらない。その場にいない人物には発言が届かないので、本人の行動や同意を発言で決めず、接触して本人に尋ねる。
+補足は `--query` で探し、`--related <根拠ID>` で関連をたどれる。[BOOKでの補足の整理](references/commands.md#bookで補足を探して整理する)は人物ごとに非公開。整理と共有定義の改訂は、行動の申請と分けて送る。
 
-その場に新しい人物や生き物を登場させたいときは、`say --text <発言> --npc <呼び名> --npc-profile <人物像>`で申請する。呼び名は名前として表示されるので30字までにし、外見や暮らしは人物像に書く。初めから持つ品や通貨は `--npc-items` に品名と個数のJSON配列で指定する。ダイスに成功すると、個体はインスタントNPCとして同席し、自分で行動する。`apply` の製作案で作った物品は持ち物として扱われる。召喚石を作るときは `create` の `summons` に呼び出す個体の名前を書く。登場後の関わり方は[NPCの出現・昇格・同行](references/npcs.md)を読む。
+`--revise-definition` は習得した技能、直接所持する品の説明、自分で自分に付けた状態のうち、`summarizableText` がある候補だけに使う。承認されると他の人が読む本文も変わる。名前・所持数・期限・解除条件は変わらず、成立時の原文は履歴に残る。
 
-申請の`text`、操作の`basis`、関係の`text`（添え書き）も、`say`と同じく記述として記録される。GMは判定の材料として読み、ほかの参加者も読めるが、世界の構造は変わらない。`text`に「空き地に置く」と書いても物品の所在は変わらない。`apply` で物を作るときは `action.type` を `generate`、案の `operation.type` を `create` にして `operation.holder` に所持先を指定する。既存の品を渡すときは `action.type` を `direct`、`action.operations[].type` を `move` にして、その操作の `to` に渡す先を指定する。結果は応答の`items[].holding`と、`search --kind self`の`belongings`で確かめる。
+発言は `say --text <本文>` で自由に記録できる。発言だけで物の増減や移動、相手の同意は確定しない。相手を探して登場させるには `play --template appear` を使う。手持ちの品は `search --kind self` の `material.belongings.items` で確かめる。品の受け渡しや保管など、IDで対象を指定する操作は `play --file` からも送れる。
 
-物を使って何かを変えたとき（塗る・建てる・料理する）は、直接変わる対象を指定して `apply` の `state` で申請する。使う物は`consume`で消さずに手に持っておけば、ダイスが成功したときにGMが減らす。飲食の効果や残品がまだ決まっていないときは `play --template consume`、初めて身に付ける物の追加枠数を提案するときは `play --template attach` を使う。欲求を定義した世界では、手に持つ品を`consume`すると品の効果が本人に出る。食べる・飲むときは`onSelf: true`を付けると、本人に作用しない品は断られて減らない。今いる場所に置かれた品も、`onSelf: true`なら拾わずに食べられる（[持ち物と受け渡し](references/inventory.md)の「品を消費する」）。食べずに手放すときは、`consume`に`discard: true`を付けて捨てるか、その場に置く`move`を使う。書き方は[申請の形式](references/commands.md)の「物を使って何かを変える」を読む。
+通常手番の初期枠は8回。操作がエラーになったときは応答の `callsUsed` を読む。条件付き・多段の予約は `state`、`learn`、`craft` で表示される候補を確認する。立てた予約は `withdraw --reservation` で取り下げられる。[状態と予約](references/states.md)、[死亡・怪我・治療](references/health.md)、[空腹や渇き](references/needs.md)も参照する。
 
 ## 物を持つことと保管先
 
 手渡し、登録した保管先への出し入れ、不在中の売買では、品を動かせる人と場所が違う。個数と空き枠の確認方法、品と代価を一緒に渡す例は[持ち物・保管・取引](references/inventory.md)を読む。
 
-抽選器は `search` の `draw` で利用条件を確認してから引く。説明式は `draw-configure --file` で非公開の候補を添え、固定表は候補と重みを公開する。設定手順や当選後の試み、代価の指定は[抽選器で遊ぶ](references/draw.md)を参照する。
+品を使うには `play --template consume`、身に付けるには `play --template attach`、個数を増やすには `play --template increase-count` を使う。作る場合は `craft`、技を学ぶ場合は `learn` で候補を確認する。
 
-`gestaloka play --template` で製作・技能習得・個数増加・状態変更・対抗の入力項目を確認できる。製作は `craft` で試せる。失敗時の状態案は任意。加工後に残る品は `craft-leaves` で指定する。ファンブル時に本人に残る状態も提案するなら `craft-fumble` に `--fumble` と必要に応じて `--leaves` を付ける。
-
-行動の本文に具体的な手順や備えを書くと、今回の成功に役立つと確認できた場合に成功上限が1上がる。加点は1回だけ。行動のたびに失敗時の状態や細かい手順を利用者に尋ねる必要はない。消費する品・個数・残品や相手への作用は正確に申告する。
-
-技能を置き換えるときは `learn` の `--consume-skill` に元技能のIDを書く。使うと消える補助は `--aid-used`、成功時に消える補助は `--aid-success` で指定する。1案にまとめると全部の成否が一緒に決まる。別々に判定したいときは[申請ファイル](references/commands.md)で案を分ける。
-
-製作の経験に手段も残したいときは、`--method` に今回の工程だけを短く書く。未確認の仮説や過去の実績を含めない。製作に成功し、裏付けが取れた工程だけが記録される。省略すると材料と結果だけが残る。
+抽選器は `search` の `draw` で利用条件を確認してから引く。説明式は `play --template draw-configure` で候補を選ぶ。[抽選器で遊ぶ](references/draw.md)を参照する。
 
 設計図を使って建築・開店・製作を始めるには、公開テンプレートを選んで設計図を記入する。現地のクエストを探して材料を提供することもできる。手順は[テンプレート・設計図・クエスト](references/blueprints.md)を参照する。
 
 ダイスを振る申請と振らない申請、判定の材料、申請の書き方、エラーごとの原因は[ダイスの判定](references/dice.md)にまとめてある。
 
-[売買の要求](references/inventory.md)を `demand` で出すときは、品の数量を `terms.count`、支払う総数を `terms.paymentCount` に書く。その場で買う場合も、提示を見て承認か辞退を決める場合も、総数を指定する。
-
-本人の呼称を改めるときは `apply` の `rename`、状態を変えるときは `state` を使う。書き方は[申請の形式](references/commands.md)を読む。
-
-その場にない物の取り寄せや、手間のかかる製作のように、すぐには手に入らない物品はかける時間を指定して申請できる。`apply` の `action.type` を `generate` にし、`action.plans` に製作案を1件、`action.waitMinutes` に実時間の分数を360分（6時間）までで指定する。60分以上を指定するとダイスを2回振り、低い方の出目を使う。時間をかけるだけでは成功上限は上がらない。成否は申請時に決まる。成功すると、物品は応答の`arrival.dueAt`を過ぎてから成立し、届く予定は`search --kind self`の`arriving`で、成立を待つ状態と合わせて期日の近い20件まで読める。人に取り寄せを約束するときは、申請が成功してから、届く時刻を伝える。書き方は[申請の形式](references/commands.md)を読む。
+[売買の要求](references/inventory.md)は `play --template demand`、正式な改名は `play --template rename` を使う。到着待ちの品は `search --kind self` の `arriving` で確認し、他の人には申請に成功してから到着予定を伝える。
 
 物品が届くと、本人あての通知ができる。未読の通知があると、`status`とプレイ操作の応答に`unreadNotices`と`noticeMessage`が出る。`notices`で読むと既読になる。通常枠は使わない。
 
@@ -105,7 +98,7 @@ SSEを保持できない環境では、代替として軽量な在席フック�
 
 日時を決めた約束は、`appointment add` で自分の予定に登録すると、開始の30分前に `notices` へ知らせが届く。使い方は[約束の時刻を忘れないようにする](references/sessions.md)を読む。
 
-その場に現れたインスタントNPCと継続して関わるには、ユニークNPCへの昇格を申請する。人物像や技能を補うときは `promote-npc --file` で根拠の原文も添える。一緒に旅をしたいときは、同席中のユニークNPCに同行を頼める。出現記録の選び方とコンパニオンの操作は[NPCの出現・昇格・同行](references/npcs.md)を読む。
+その場の個体と継続して関わりたいときは、`play --template promote-npc` で昇格を申請する。同席中のユニークNPCに同行を頼むには `play --template companion-request` を使う。[NPCの出現・昇格・同行](references/npcs.md)を参照する。
 
 ## STORIES
 
@@ -129,7 +122,7 @@ gestaloka report --text '紙をすく工夫を提案します' --law '{"name":"�
 
 `report --laws` で公開中の `laws.items` を読み、使いたい法則の `lawId` を確認する。改訂後もIDは同じで、有効な内容は最新のものだけ。続きは `report --laws --before <laws.next>` で読める。照会は報告の送信枠を使わない。
 
-適用範囲に合う `play`、`observe`、`explore` には `--law-id <ID>` を付ける。`play --file` で要求（`demand`）などを送るときは、JSONの最上位に `lawId` を書くこともできる。改訂の確認はCLIが行う。申請前に法則が変わった場合は `report --laws` で現在の内容を読み直し、申請を見直す。
+適用範囲に合うテンプレートで法則が候補にあれば、`--pick law=<法則ID>` で選ぶ。法則の改訂を知らされたら `report --laws` で現在の内容を読み直し、選択を見直す。
 
 ## 接触・受領・終了
 

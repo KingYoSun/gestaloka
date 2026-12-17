@@ -11,6 +11,10 @@ import {
 } from "../runtime/play-dice-messages.js";
 import type {
   PlayerPlayCommand,
+  ChooseCommand,
+  PlaySelection,
+  EvidenceEdit,
+  BookQuery,
   InventoryBundleCommand,
   PlayerReportInput,
   ViewersInput,
@@ -351,10 +355,50 @@ export class WorldAccess {
       })),
     };
   }
+  async book(subject: string, id: string, query: BookQuery, actorId?: string) {
+    const grant = await this.authorize(
+      subject,
+      id,
+      "player",
+      this.pool,
+      actorId,
+    );
+    return this.botPlay.book(id, grant.actor_id!, query);
+  }
+  async editEvidence(
+    subject: string,
+    id: string,
+    input: EvidenceEdit,
+    actorId?: string,
+  ) {
+    const grant = await this.authorize(
+      subject,
+      id,
+      "player",
+      this.pool,
+      actorId,
+    );
+    return this.botPlay.editEvidence(id, grant.actor_id!, subject, input);
+  }
+  async botChoices(
+    subject: string,
+    id: string,
+    input: PlaySelection,
+    actorId?: string,
+  ) {
+    const grant = await this.authorize(
+      subject,
+      id,
+      "player",
+      this.pool,
+      actorId,
+    );
+    return this.botPlay.preview(id, grant.actor_id!, subject, input);
+  }
   async botCommand(
     subject: string,
     id: string,
-    input: z.infer<typeof PlayerPlayCommand>,
+    input: z.infer<typeof PlayerPlayCommand> | ChooseCommand,
     actorId?: string,
     connectionId?: string,
     expectedSp?: number,
@@ -366,27 +410,36 @@ export class WorldAccess {
       this.pool,
       actorId,
     );
-    const result = await this.botPlay
-      .submit(
-        id,
-        grant.actor_id!,
-        input,
-        subject,
-        undefined,
-        connectionId,
-        expectedSp,
-      )
-      .catch(async (error) => {
-        if (!(error instanceof AccessError)) throw error;
-        throw new AccessError(
-          error.status,
-          error.code,
-          error.message,
-          (await this.botPlay.current(id, grant.actor_id!))?.data.used,
-          error.inventory,
-          error.blockingStates,
-        );
-      });
+    const result = await (
+      input.command === "choose"
+        ? this.botPlay.choose(
+            id,
+            grant.actor_id!,
+            subject,
+            input,
+            connectionId,
+            expectedSp,
+          )
+        : this.botPlay.submit(
+            id,
+            grant.actor_id!,
+            input,
+            subject,
+            undefined,
+            connectionId,
+            expectedSp,
+          )
+    ).catch(async (error) => {
+      if (!(error instanceof AccessError)) throw error;
+      throw new AccessError(
+        error.status,
+        error.code,
+        error.message,
+        (await this.botPlay.current(id, grant.actor_id!))?.data.used,
+        error.inventory,
+        error.blockingStates,
+      );
+    });
     // 旧版が返した応答の再送も、履歴と同じ保存記録から補う。
     const entry: DiceEntry = {
       input: "text" in input ? (input.text ?? "") : "",

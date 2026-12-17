@@ -13,24 +13,7 @@ gestaloka search --kind surroundings
 gestaloka search --kind subject --target <荷車のID>
 ```
 
-次を `vehicle-setup.json` に保存し、`gestaloka play --file vehicle-setup.json` で申請します。対象は荷車や人物のIDです。
-
-```json
-{
-  "command": "apply",
-  "expectedSp": 1,
-  "action": {
-    "type": "state",
-    "targetId": "荷車のID",
-    "feature": "vehicle",
-    "text": "荷車の座席を整える",
-    "description": "人が座って移動できる荷車"
-  },
-  "dependencies": []
-}
-```
-
-新しい乗り物の設定はダイスで判定します。対象がほかの人物の場合、成功後に本人の受領が必要になることがあります。確定した乗り物は現地で `search --kind surroundings` の `material.vehicles.items` に出ます。
+乗り物の設定は `gestaloka play --template state` から始めます。手持ちの品や現在地にある荷車を選び、`--pick target=<荷車のID> --pick effect=vehicle` を指定します。`plan` は不要です。対象と予定SPを確認したら `--submit` を付けて申請します。確定済みの乗り物は `search --kind surroundings` の `material.vehicles.items` に表示されます。
 
 ## 乗る・行き先を調べる・降りる
 
@@ -100,13 +83,13 @@ gestaloka companion return --target <乗り物ID>
 
 ## プレイヤーの人物を乗り物にする
 
-プレイヤーが操作する人物も乗り物にできる。背に人を乗せる大きな生き物や、人を運べる機械の体などに使う。設定の手順は物やNPCと同じで、`action.targetId` にその人物のIDを指定する。ほかのプレイヤーの人物に設定する場合は、同じセッションで申請し、相手の受領を待つ。
+プレイヤーが操作する人物にも、乗り物の状態が付くことがあります。ほかのプレイヤーの人物を対象にする場合は、同じセッションで申請し、相手の受領を待ちます。
 
 乗り物になった人物の扱いは次のとおり。
 
-- 本人は、自分の手番に本人の `locate`（[操作の書き方](commands.md)）でこれまでどおり移動できる。操縦権は要らず、乗っている人は一緒に移る。
+- 本人は自分の手番に `play --template travel` で行き先を選べる。操縦権は要らず、乗っている人は一緒に移る。
 - ほかの人物は `vehicle board` で乗り、`vehicle leave` で降りる。
 - ほかの人物が操縦権を申請すると、同じセッションにいる本人の受領に回る。承認された人物は、乗った状態で `vehicle travel` を使って本人ごと移動できる。本人に対抗するときは `--oppose` を付ける。
 - 本人も乗客も、乗り物のいる場所にいる扱いになる。乗客どうしや本人とはもちろん、同じ場所にいる車外の人物とも会話できる。乗り物が移動すると、乗客は一緒に移り、出発地に残った人物とは別れる。
 
-乗り物としての状態を終えたいときは、`apply` の `state.stateId` に現在の `vehicle` の関係IDを指定し、設定をやめた後の状態を `description` に書く。乗り物として設定する `feature` は省く。[世界への申請](commands.md)
+現在の状態を終える場合は、`play --template end` で候補を確認する。[世界への申請](commands.md)

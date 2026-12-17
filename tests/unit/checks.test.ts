@@ -8,6 +8,10 @@ import {
 } from "../../packages/server/src/llm/checks.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
 import {
+  selection,
+  type Evidence,
+} from "../../packages/server/src/llm/selection.js";
+import {
   decisionRequest,
   withinDecisionLimit,
 } from "../../packages/server/src/llm/decision-request.js";
@@ -329,6 +333,60 @@ test.each([
   },
 );
 
+test("選択の有無で本人の加点だけを絞り、相手の技能と目撃者の判定を保つ", async () => {
+  const decide = vi.fn().mockResolvedValue({
+    s0Skill: 1,
+    s0Support: 1,
+    s0Practice: 1,
+    s0OpposingSkill: 1,
+    s0Adverse: 1,
+    s1Skill: 1,
+  });
+  const ask = (evidence: Evidence) =>
+    selection.run({ actor: "a", picks: {}, evidence }, () =>
+      judgeChecks({ decision, decide }, "request", defaultDice, {}, [
+        { key: "oppose", actorId: "a", opponents: ["b"] },
+        { key: "witness", actorId: "b" },
+      ]),
+    );
+  expect((await ask([]))?.settings).toMatchObject({
+    oppose: { successThrough: 7 },
+    witness: { successThrough: 12 },
+  });
+  const evidence: Evidence = [{ id: "r", label: "足場が安定", kind: "state" }];
+  expect((await ask(evidence))?.settings.oppose?.successThrough).toBe(8);
+  expect(decide.mock.calls[1]).toEqual(decide.mock.calls[0]);
+  const [, , state, questions] = decide.mock.calls[2]!;
+  expect(state.evidence).toEqual(evidence[0]);
+  expect(Object.keys(questions)).toEqual(["s0Support"]);
+  expect(decide.mock.calls[1]![3]).toHaveProperty("s0OpposingSkill");
+});
+test("根拠を追加しても必須照合と選択済みの照合は変わらず、各質問の回答だけを採用する", async () => {
+  const skill = { kind: "skill" as const, id: "a", label: "技術" },
+    other = { ...skill, id: "b", label: "別の技能" };
+  const decide = vi.fn(async (_id: string, _role: string, state: unknown) => {
+    const record = (state as { evidence?: { id: string } }).evidence;
+    return record
+      ? {
+          s0Skill: record.id === "a" ? 0.9 : 0.03,
+          s0Adverse: 0,
+          s0Support: 1,
+          s0OpposingSkill: 0,
+        }
+      : { s0Skill: 1, s0Adverse: 1, s0OpposingSkill: 1, s0Support: 1 };
+  });
+  const run = (evidence: Evidence) =>
+    selection.run({ actor: "a", picks: {}, evidence }, () =>
+      judgeChecks({ decision, decide }, "r", defaultDice, { text: "動かす" }, [
+        { key: "choice", actorId: "a", opponents: ["b"] },
+      ]),
+    );
+  expect((await run([other]))?.settings.choice?.successThrough).toBe(7);
+  expect((await run([skill, other]))?.settings.choice?.successThrough).toBe(9);
+  expect(decide.mock.calls[0]).toEqual(decide.mock.calls[2]);
+  expect(decide.mock.calls[1]).toEqual(decide.mock.calls[4]);
+  expect((await run([other, skill]))?.settings.choice?.successThrough).toBe(9);
+});
 test("手順や備えの加点は本人の試みに限り、目撃者や抽選器の景品には付けない", async () => {
   const decide = vi.fn().mockResolvedValue({ preparation: 0.8 });
   const ask = (key: string) =>
@@ -357,6 +415,18 @@ test("手順や備えの加点は本人の試みに限り、目撃者や抽選�
       thresholdBasis: "手順や備え+1",
     });
     expect(result?.settings.witness?.successThrough).toBe(10);
+    expect(decide.mock.calls.at(-1)?.[3].preparation.instructions).toContain(
+      "text",
+    );
+  }
+  for (const action of ["足場を固める", { text: "足場を固める" }]) {
+    await judgeChecks({ decision, decide }, "action", defaultDice, { action }, [
+      { key: "action", actorId: "a" },
+    ]);
+    const field = typeof action === "string" ? "action" : "action.text";
+    expect(decide.mock.calls.at(-1)?.[3].preparation.instructions).toContain(
+      field,
+    );
   }
   for (const key of [
     "draw",
@@ -394,4 +464,32 @@ test("予約の進行には明確な肯定のうち最高点の候補を使い�
   expect(await progress(0.2, 0)).toMatchObject({ advances: null });
   expect(await progress(0.20000000000000004, 1)).toMatchObject({ advances: 2 });
   expect(await progress(0.5, 0.79)).toMatchObject({ advances: null });
+});
+
+test("対抗の移動先と場所は同じ短縮IDで照合し、UUIDの違いは判定に持ち込まない", () => {
+  const make = (id: string, text = "移動") =>
+    selection.run(
+      { actor: "a", evidence: [], picks: {} },
+      () =>
+        decisionRequest(
+          "jev",
+          { destinations: { [id]: "坂道" }, targetId: id, text },
+          {
+            oppositionConflict: {
+              instructions: "照合",
+              criteria: { true: "はい", false: "いいえ" },
+            },
+          },
+        ).state,
+    );
+  const id = "73868490-57cf-4d60-94fa-d7fcfd340831";
+  expect(make(id)).toEqual(make("37498c70-1791-44eb-a697-b85a51806537"));
+  expect(make(id)).toMatchObject({
+    targetId: "@1",
+    destinations: { "@1": "坂道" },
+  });
+  expect(make(id, id)).toMatchObject({
+    targetId: id,
+    destinations: { [id]: "坂道" },
+  });
 });

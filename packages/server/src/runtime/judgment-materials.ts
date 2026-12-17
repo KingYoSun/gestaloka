@@ -5,6 +5,7 @@ import {
   judgmentShortId as shortId,
 } from "../world/judgment-semantic.js";
 import { skillHeading } from "../world/model.js";
+import { selection } from "../llm/selection.js";
 
 type RecordValue = Record<string, unknown>;
 type Request = {
@@ -12,6 +13,7 @@ type Request = {
   craft?: { learners: readonly string[] };
   effect?: unknown;
   subjects?: readonly string[];
+  opponents?: readonly string[];
   // 現在地が同じだけの経験と、状態変更・観察の対象を直接指す経験を分ける。
   targets?: readonly string[];
   requiredIds?: ReadonlySet<string>;
@@ -49,7 +51,16 @@ const string = (value: unknown) => (typeof value === "string" ? value : "");
 const array = (value: unknown): unknown[] =>
   Array.isArray(value) ? value : [];
 const normalize = (text: string) => text.normalize("NFKC").toLowerCase().trim();
-export { shortId };
+export { shortId, normalize as normalizeMaterialText };
+
+// 品名またはIDが一度だけ現れた場合に、その直後の数を読む。単位や消費の有無は判定しない。
+export function mentionedCount(body: string, name: string) {
+  const tail = body.split(name);
+  const quantity =
+    tail.length === 2 &&
+    /^\s*(?:×|x|を)?\s*([0-9]+)(?![0-9.,])/u.exec(tail[1]!);
+  return quantity ? Number(quantity[1]) : undefined;
+}
 
 function setBasis(value: unknown, field: BasisField, basis: unknown) {
   const data = record(value);
@@ -567,6 +578,41 @@ export async function selectJudgmentMaterials({
         ? full
         : undefined;
     };
+    const player = selection.getStore()?.actor;
+    if (player) {
+      // 必須の対象・手段、当事者の現状と相手の抵抗だけ。本文の語や余った容量で補わない。
+      const ids = new Set([
+        ...requiredIds,
+        ...(request.subjects ?? []),
+        ...(request.targets ?? []),
+        ...(request.requiredIds ?? []),
+        ...(request.pointed ?? []),
+      ]);
+      const { candidates, pack } = materialRows(all);
+      const fixed = withParents(
+        candidates.filter(
+          (c) =>
+            c.ids.some((id) => ids.has(id)) ||
+            (c.kind === "root" &&
+              (!c.owner ||
+                record(c.evidence).holder === player ||
+                record(c.evidence).experienceRequest)) ||
+            (c.parent?.kind === "root" &&
+              request.opponents?.includes(c.owner) &&
+              (c.kind === "item" || c.kind === "skill")),
+        ),
+        sameHoldings(candidates),
+      );
+      for (const row of fixed) {
+        if (row.ids.some((id) => ids.has(id)))
+          for (const note of row.supplements ?? []) fixed.add(note);
+      }
+      for (const row of candidates)
+        if (row.kind === "state" && row.parent && fixed.has(row.parent))
+          fixed.add(row);
+      packets.push(await restore(pack(fixed), true, true));
+      continue;
+    }
     if (
       !request.craft &&
       !request.targets &&
