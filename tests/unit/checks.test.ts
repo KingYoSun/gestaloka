@@ -1,7 +1,13 @@
-import { defaultDice, WorldLaws } from "@gestaloka/contracts";
+import {
+  defaultDice,
+  WorldLaws,
+  type SelectionPreview,
+} from "@gestaloka/contracts";
 import { expect, test, vi } from "vitest";
 import {
   askFixed,
+  serverReviews,
+  q,
   judgeChecks,
   reservationQuestions,
   withExtension,
@@ -11,6 +17,10 @@ import { decisionSettings } from "../../packages/server/src/llm/config.js";
 import { skillReplacement } from "../../packages/server/src/runtime/choice-actions.js";
 import {
   evidenceBytes,
+  materialLimit,
+  packetLimit,
+  sizeOf,
+  Measured,
   selection,
   type Evidence,
 } from "../../packages/server/src/llm/selection.js";
@@ -68,6 +78,198 @@ test("本人の状態と相手の抵抗は分割しても全件を照合し、�
 });
 
 const decision = decisionSettings({ LLM_DECISION_MODEL: "fixture" });
+const confirm = q("条件を満たすか。", "成立", "不成立");
+
+test("名前だけを借りる品の由来を別枠に回し、同じ品を材料にも使う場合は詳細を残す", () => {
+  const attempt = "籠を編む。".repeat(210);
+  const items = ["vine", "basket", "bark"].map((id) => ({
+    id,
+    label: id,
+    basis: "経緯".repeat(1360),
+    origin: "港",
+    count: 2,
+    use: { leaves: "端材" },
+  }));
+  const result = { label: "籠", count: 1 };
+  const state = {
+    attempt,
+    items,
+    consume: [{ id: "vine", count: 1, leaves: "bark" }],
+    results: [
+      { ...result, description: attempt },
+      { ...result, description: "別の説明" },
+    ],
+  };
+  const picks = {
+    product: "basket",
+    material: "vine",
+    leaves: "vine",
+    leaves2: "bark",
+  };
+  selection.run({ actor: "a", picks, evidence: [] }, () => {
+    const parts = serverReviews("fixture", state, {
+      materialConflict: confirm,
+      adverse: confirm,
+    });
+    expect(parts).toHaveLength(2);
+    for (const part of parts)
+      expect(
+        withinDecisionLimit(
+          decisionRequest("fixture", part.state, part.questions),
+        ),
+      ).toBe(true);
+    const main = parts[0]!.state as typeof state;
+    expect(main.attempt).toBe(attempt);
+    expect(main.results).toEqual([result, state.results[1]]);
+    expect(main.consume).toEqual(state.consume);
+    expect(main.items[0]).toEqual(items[0]);
+    const records = (
+      parts[1]!.state as {
+        records: { owner: { id: string }; reference: { id: string } }[];
+      }
+    ).records;
+    expect(records).toHaveLength(1);
+    expect(records[0]!.owner.id).toBe("a");
+    expect(
+      main.items.map((item) => ({
+        ...item,
+        ...records.find((r) => r.reference.id === item.id)?.reference,
+      })),
+    ).toEqual(items);
+    expect(state.results[0]!.description).toBe(attempt);
+  });
+});
+
+test("資料が収まるときは質問だけを分割し、元の添字と全回答を保つ", async () => {
+  const state = {
+    states: Array.from({ length: 170 }, (_, i) => ({
+      id: String(i),
+      text: "休憩中",
+    })),
+  };
+  const questions = Object.fromEntries(
+    state.states.map((_, i) => [
+      "blocked" + i,
+      q(
+        "states[" + i + "]" + "から移動の可否を確かめる。".repeat(5),
+        "妨げる",
+        "妨げない",
+      ),
+    ]),
+  );
+  const decide = vi.fn(async (_id, _role, packet, qs) => {
+    expect(packet).toEqual(state);
+    expect(sizeOf(decisionRequest("fixture", packet, qs))).toBeLessThanOrEqual(
+      packetLimit,
+    );
+    return Object.fromEntries(
+      Object.keys(qs).map((k) => [k, k === "blocked169" ? 1 : 0]),
+    );
+  });
+  const scores = await selection.run(
+    { actor: "a", picks: {}, evidence: [] },
+    () => askFixed({ decision, decide }, "move", state, questions),
+  );
+  expect(decide.mock.calls.length).toBeGreaterThan(1);
+  expect(decide.mock.calls.flatMap(([, , , qs]) => Object.keys(qs))).toEqual(
+    Object.keys(questions),
+  );
+  expect(scores?.blocked169).toBe(1);
+});
+
+test("単独の長い制約も所有者と行為を残して照合し、禁止・未決・回答の矛盾を見逃さない", async () => {
+  const text = "冒頭" + '🪵"\\\n'.repeat(3600) + "末尾";
+  const state = {
+    attempt: "綱を結ぶ",
+    self: {
+      node: { id: "a" },
+      states: [{ relationId: "r", node: { id: "n", text } }],
+    },
+  };
+  let last = { blocked: 0, unclear: 0, adverse: 0 };
+  const decide = vi.fn(async (_id, _role, part, questions) => {
+    const wire = decisionRequest("fixture", part, questions);
+    expect(sizeOf(wire)).toBeLessThanOrEqual(packetLimit);
+    expect(evidenceBytes(wire.state)).toBeLessThanOrEqual(materialLimit);
+    if (!questions.blocked) return { valid: 1 };
+    expect(part.attempt).toBe(state.attempt);
+    const row = part.records[0];
+    expect(row.owner.id).toBe("a");
+    expect(row.state.relationId).toBe("r");
+    const section = row.state.node.text;
+    expect(section.isWellFormed()).toBe(true);
+    return section.includes("末尾")
+      ? last
+      : { blocked: 0, unclear: 0, adverse: 0 };
+  });
+  const ask = () =>
+    selection.run({ actor: "a", picks: {}, evidence: [] }, () =>
+      askFixed({ decision, decide }, "request", state, {
+        valid: confirm,
+        adverse: confirm,
+      }),
+    );
+  await expect(ask()).resolves.toEqual({ valid: 1, blocked: 0, adverse: 0 });
+  const sections = decide.mock.calls
+    .slice(1)
+    .map(([, , part]) => part.records[0].state.node.text as string);
+  expect(sections.length).toBeGreaterThan(1);
+  expect(sections[0]).toContain("冒頭");
+  expect(sections.at(-1)).toContain("末尾");
+  last = { blocked: 1, unclear: 0, adverse: 0 };
+  await expect(ask()).rejects.toMatchObject({ code: "ACTION_RESTRICTED" });
+  last = { blocked: 1, unclear: 1, adverse: 0 };
+  await expect(ask()).rejects.toMatchObject({ code: "JUDGMENT_UNAVAILABLE" });
+  last = { blocked: 0, unclear: 0.5, adverse: 0 };
+  await expect(ask()).rejects.toMatchObject({ code: "JUDGMENT_UNAVAILABLE" });
+  last = { blocked: 0, unclear: 0, adverse: 1 };
+  await expect(ask()).rejects.toMatchObject({ code: "JUDGMENT_UNAVAILABLE" });
+});
+
+test("状態のない主照会と補足も分割し、見積りと送信で申請の計量を変えない", async () => {
+  const attempt = "規則に沿って進む";
+  const state = { attempt, rules: { premise: "火気を避ける。".repeat(2400) } };
+  const evidence = {
+    id: "lamp",
+    kind: "item" as const,
+    label: "灯り",
+    detail: "明るい。".repeat(1800),
+  };
+  const request = {
+    actor: "a",
+    picks: { target: "gate" },
+    evidence: [evidence],
+  };
+  const decide = vi.fn(async (_id, _role, part, qs) => {
+    expect(withinDecisionLimit(decisionRequest("fixture", part, qs))).toBe(
+      true,
+    );
+    return { valid: 1, s0Support: 1, unclear: 0 };
+  });
+  const check = () =>
+    askFixed({ decision, decide }, "check", state, { valid: confirm }, [
+      {
+        state: { attempt: "峠を歩く。".repeat(730), evidence },
+        questions: { s0Support: confirm },
+      },
+    ]);
+  const preview = { evidence: [{ ...evidence }] } as SelectionPreview;
+  await expect(
+    selection.run({ ...request, preview }, check),
+  ).rejects.toBeInstanceOf(Measured);
+  expect(decide).not.toHaveBeenCalled();
+  expect(preview.usedBytes).toEqual(
+    sizeOf([]) + sizeOf(request.picks) + sizeOf(evidence),
+  );
+  await expect(selection.run(request, check)).resolves.toEqual({
+    valid: 1,
+    s0Support: 1,
+  });
+  for (const field of ["valid", "s0Support"])
+    expect(
+      decide.mock.calls.filter(([, , , qs]) => qs[field]).length,
+    ).toBeGreaterThan(1);
+});
 test("技能の置換元を複数選んでも、照合文だけの重複を除き、ID・名前・由来を保つ", async () => {
   const skills = Array.from({ length: 32 }, (_, i) => ({
     id: "skill-" + i,
