@@ -266,7 +266,10 @@ test.each([true, false])(
       );
       expect(q.materialConflict!.criteria.false).toMatch(/容器ごと.*空き容器/);
       expect(q.overclaim!.instructions.includes("fumble")).toBe(!!leaves);
-      expect(q.risk).toBeDefined();
+      expect(q.risk!.instructions).toContain("rules.fumble");
+      expect(q.risk!.instructions).toContain(
+        leaves ? "fumble案" : "作業の種類だけ",
+      );
     }
   },
 );
