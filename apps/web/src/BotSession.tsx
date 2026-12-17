@@ -561,7 +561,9 @@ export function BotSession({
         preview.usedBytes > preview.limitBytes ||
         preview.materialBytes > preview.materialLimitBytes
       )
-        throw new Error("判定資料が上限を超えたため、申請していません。");
+        throw new Error(
+          "申請全体または判定資料が上限を超えたため、申請していません。",
+        );
       if (!preview.ready || !preview.revision)
         throw new Error("候補を確認して、もう一度選んでください。");
       if (

@@ -1,6 +1,7 @@
 import { defaultDice, WorldLaws } from "@gestaloka/contracts";
 import { expect, test, vi } from "vitest";
 import {
+  askFixed,
   judgeChecks,
   reservationQuestions,
   withExtension,
@@ -8,6 +9,7 @@ import {
 } from "../../packages/server/src/llm/checks.js";
 import { decisionSettings } from "../../packages/server/src/llm/config.js";
 import {
+  evidenceBytes,
   selection,
   type Evidence,
 } from "../../packages/server/src/llm/selection.js";
@@ -16,7 +18,91 @@ import {
   withinDecisionLimit,
 } from "../../packages/server/src/llm/decision-request.js";
 
+test("本人の状態と相手の抵抗は分割しても全件を照合し、加点・不利を重ねない", async () => {
+  const rows = Array.from({ length: 219 }, (_, i) => ({
+    relationId: "condition-" + i,
+    node: { id: String(i), text: "雨で足元が滑る。".repeat(17) },
+  }));
+  const held = Array.from({ length: 35 }, (_, i) => ({
+    node: { id: "tool-" + i, text: "地面を支える道具。".repeat(40) },
+  }));
+  const state = {
+    text: "山道を進む",
+    checks: [{ actorId: "a", opponents: ["b"] }],
+    materials: [
+      { node: { id: "a" }, states: rows },
+      { node: { id: "b" }, belongings: held },
+    ],
+  };
+  const q = { instructions: "照合", criteria: { true: "あり", false: "なし" } };
+  const questions = { s0Scale: q, s0Adverse: q, s0OpposingSupport: q };
+  const request = { actor: "a", picks: { state: "condition-0" }, evidence: [] };
+  const decide = vi.fn().mockResolvedValue({
+    s0Adverse: 1,
+    s0OpposingSupport: 1,
+    s0Skill: 1,
+    blocked: 0,
+  });
+  const ask = () =>
+    selection.run(request, () =>
+      askFixed({ decision, decide }, "request", state, questions),
+    );
+  const result = await ask();
+  expect(result).toMatchObject({ s0Adverse: 1, s0OpposingSupport: 1 });
+  expect(result).not.toHaveProperty("s0Skill");
+  const records = decide.mock.calls.flatMap(([, , s, qs]) => {
+    const packet = decisionRequest("fixture", s, qs);
+    expect(Buffer.byteLength(JSON.stringify(packet))).toBeLessThanOrEqual(
+      30720,
+    );
+    expect(evidenceBytes(packet.state)).toBeLessThanOrEqual(24576);
+    return qs.s0Adverse ? s.records : [];
+  });
+  expect(records.flatMap((r) => r.state ?? [])).toEqual(rows);
+  expect(records.flatMap((r) => r.belonging ?? [])).toEqual(held);
+  decide.mockResolvedValue({ blocked: 1 });
+  await expect(ask()).rejects.toMatchObject({ code: "ACTION_RESTRICTED" });
+  decide.mockResolvedValue({ blocked: 0.5 });
+  expect(await ask()).toBeUndefined();
+});
+
 const decision = decisionSettings({ LLM_DECISION_MODEL: "fixture" });
+test("長い状態の一括終了では照会ごとに終了IDと本文を対応させる", async () => {
+  const states = Array.from({ length: 42 }, (_, i) => ({
+    relationId: "effect-" + i,
+    node: { text: "石畳に雨が残る。".repeat(36) + i },
+  }));
+  const ids = states.map((s) => s.relationId);
+  const picks = Object.fromEntries(
+    ids.map((id, i) => ["state" + (i ? i + 1 : ""), id]),
+  );
+  const decide = vi.fn().mockResolvedValue({ stateConflict: 0, blocked: 0 });
+  await selection.run({ actor: "a", picks, evidence: [] }, () =>
+    askFixed(
+      { decision, decide },
+      "end",
+      {
+        text: states.map((s) => s.node.text).join("、"),
+        nodes: [{ node: { id: "a" }, states }],
+        changes: { endEdges: ids },
+      },
+      {
+        stateConflict: {
+          instructions: "確認",
+          criteria: { true: "矛盾", false: "整合" },
+        },
+      },
+    ),
+  );
+  const ended = decide.mock.calls.flatMap(([, , state, qs]) => {
+    if (!qs.stateConflict) return [];
+    expect(
+      state.nodes[0].states.map((s: (typeof states)[number]) => s.relationId),
+    ).toEqual(state.changes.endEdges);
+    return state.changes.endEdges;
+  });
+  expect(ended).toEqual(ids);
+});
 test("世界の制約と例外、申請が指した背景、拡張の条件はJevへの送信時にも残る", () => {
   const rule =
     "世界外からの移動は禁じられている。ただし本人と保護者が同意した帰還だけは認める。";

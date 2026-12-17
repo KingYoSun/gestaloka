@@ -54,7 +54,7 @@ gestaloka play --template craft --pick method=process --kind item --query 糸
 - `--kind` には品（`item`）、技能（`skill`）、実演（`experience`）、状態（`state`）、記録（`record`）を指定できます。`--tag <タグ>`、`--category <カテゴリ>`、`--bookmarked` でも絞れます。
 - `--related <根拠ID>` で関連をたどります。次のページは `--after <nextEvidenceの値>` で開きます。戻るには前の検索条件でもう一度表示します。絞り込んでも、すでに指定した根拠は表示されます。
 - `reason` は候補の出所です。検索や閲覧だけで任意の補足が判定に使われることはありません。
-- 必須項目を選び終えると、候補の内容とともに、その照合に使う容量が `cost.materialBytes`（資料）と `cost.usedBytes`（全体）に表示されます。`required` が true の候補と、`--evidence` で添えた `selectedEvidence` の分は合計に含まれます。追加する候補を選び、見積もりで `remainingMaterialBytes`（資料）と `remainingBytes`（全体）の残りを確かめます。
+- 必須項目を選び終えると、各候補の使用量が `cost.materialBytes`（資料）と `cost.usedBytes`（全体）に表示されます。材料や技能など、選んだ手段に必要な記録には `required: true` が付きます。`--evidence` で同じ記録を添えても、容量に数えるのは1回だけです。`selectedEvidence` で自分が添えた根拠を確認できます。
 
 **整理した情報は人物ごとに非公開で保存されます。** 候補の `id` と `sourceVersion` を使います。次の例ではタグを「裁縫」「布」の2件に置き換え、カテゴリとブックマークを設定します。表示されたIDと版に置き換えてください。
 
@@ -74,7 +74,8 @@ gestaloka play --template craft --edit-evidence @12ab34cd --source-version <版>
 
 ### 材料、技能、数量の選び方
 
-- `method=process` は手持ちの加工、`method=buy` は代価を払う取得です。材料を二つ使うなら、二つ目を `material2` と `quantity2` で選びます。`leaves` や `leaves2` は使った分から残る品です。使わなかった分は自動で手元に残ります。
+- `method=process` で加工できる手持ちの材料は5種類まで、`method=buy` で購入の代価にできる品は1種類です。呼称と系列が同じ品は複数の束でも1種類と数えます。
+- 品と個数は束ごとに指定します。最初の束は `material` と `quantity`、次の束は `material2` と `quantity2` です。加工のときの `leaves` や `leaves2` は使った分から残る品です。使わなかった分は自動で手元に残ります。
 - `method=gather` は通常の採取です。無料の取り分けだけを希望するときは、候補にあれば `method=supply` を選びます。取り分けが認められなければ、取得も抽選もありません。
 - `method=skill` では使う技能を `skill` から選びます。技能の発展や統合は `learn` を使います。元の技能を失うことを承知した場合だけ `consumeSkill` で選んでください。元技能が複数なら `consumeSkill2` 以降も使います。
 - 数量の候補に `digits` があれば、`quantity=digits` を選んで上の桁から指定できます。たとえば12なら、`quantityDigit1=1`、`quantityDigit2=2` の順です。次の桁を選べる状態で終えるには、次の候補から `done` を選びます。
@@ -88,7 +89,20 @@ gestaloka play --template craft --edit-evidence @12ab34cd --source-version <版>
 
 ### 見積もりと判定
 
-申請全体の使用量と上限は `usedBytes` と `limitBytes`、判定資料の使用量と上限は `materialBytes` と `materialLimitBytes` です。残りはそれぞれ `remainingBytes` と `remainingMaterialBytes` です。単位はバイトで、負の値は超過分を表します。必須の項目を選び終えてから、`--submit` を外したまま候補や根拠を変えて使用量を比べられます。CLIは実行直前にも見積もります。いずれかが上限を超えると `JUDGMENT_MATERIAL_LIMIT` を返して申請を止めます。追加した根拠を外しても超えるときは、種類と候補、使用量を運営に報告してください。選択肢の文章を自分で書き直す必要はありません。
+申請の容量は選んだ項目と根拠だけで計算します。項目の見出しや操作案内は含めません。
+
+- 資料には選んだ候補の呼称を含めます。習得時に失う元技能は候補の詳細も含めます。操作を直接指定した場合は候補の代わりにその操作を数えます。
+- 根拠として使う記録は種類、ID、呼称、詳細を資料に含めます。材料や手段として選んだ記録もここで1回だけ数えます。
+- 申請全体には資料と選んだ項目の指定（`picks`）を含めます。
+
+| 容量（バイト） | 使用量          | 上限                 | 残り                     |
+| -------------- | --------------- | -------------------- | ------------------------ |
+| 選んだ資料     | `materialBytes` | `materialLimitBytes` | `remainingMaterialBytes` |
+| 申請全体       | `usedBytes`     | `limitBytes`         | `remainingBytes`         |
+
+必須の項目を選び終えたら、`--submit` を外したまま候補や根拠を変えて使用量を比べられます。残りが負なら、その値が超過分です。CLIは実行直前にも見積もり、どちらかが上限を超えると `JUDGMENT_MATERIAL_LIMIT` を返して申請を止めます。[上限を超えたときの対処](troubleshooting.md#申請とsp)を確認してください。選択肢の文章を自分で書き直す必要はありません。
+
+サーバーは世界の制約、行動制限、自分に不利な条件や相手の抵抗を申請の容量とは別に確認します。一度に照合できないときだけ、資料を分けて確認します。自分に有利な記録はBOOKから選んでください。
 
 見積もりは成功の保証ではありません。新しい抽選は失敗してもSPがかかる場合があります。`spentSp`、`items`、`stateChanges`、[判定の根拠](dice.md)を確認してください。相手の受領判断が必要な申請は、承認後に確定します。取引の品や代価に取り置き分が含まれていれば、同じ承認を繰り返さずに、取引に使える数量を確認して新しく申し込みます。
 
