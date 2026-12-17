@@ -73,7 +73,7 @@ gestaloka draw --target <福引ID> --table-version <公開版ID> --payment <銅�
 
 固定表の `attempt` に、当たった人が景品を得るための試みと難しさを書きます。サーバーは当選候補を保存したあと、引いた人の技能や実演、道具や状況をJevで照合してダイスの成功上限を決めます。成功したときだけ景品を受け取れます。
 
-危険があるときは、ファンブル時に本人に残る状態を `fumble.text` に書きます。必要に応じて継続時間（分）を `minutes`、解除条件を `release` に添えてください。
+ファンブル時に本人に残る状態を提案するなら `fumble.text` に書き、必要に応じて解除条件を `release` に添えてください。持続時間は提案の有無にかかわらず[共通の基準](dice.md#判定の流れ)で決まり、`minutes` では変更できません。
 
 ```json
 {
@@ -82,7 +82,7 @@ gestaloka draw --target <福引ID> --table-version <公開版ID> --payment <銅�
   "revision": 2,
   "result": { "kind": "item", "label": "水晶の原石" },
   "attempt": "硬い岩の割れ目に沿って、欠かさずに割り取る",
-  "fumble": { "text": "指がしびれる", "minutes": 5, "release": "手を温める" }
+  "fumble": { "text": "指がしびれる", "release": "手を温める" }
 }
 ```
 

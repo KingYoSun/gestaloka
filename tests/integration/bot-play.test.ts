@@ -147,6 +147,7 @@ const craftScores = {
   materialConflict: 0,
   overclaim: 0,
   risk: 0,
+  fumbleFits: 1,
   skillConflict: 0,
   aidConflict: 0,
   personEffect: 0,
@@ -24963,7 +24964,7 @@ describe("現場材料", () => {
         },
       ],
     });
-    const shortage = `「${second.text}」の案は振っていません。材料「船体」は1個必要ですが、使えるのは0個です。申請文の個数を手元の数に合わせるか、足りない分を用意してから申請してください。`;
+    const shortage = `「${second.text}」の案（抽選なし・0 SP） 材料「船体」は1個必要ですが、使えるのは0個です。申請文の個数を手元の数に合わせるか、足りない分を用意してから申請してください。`;
     expect(result.thresholdReasons).toEqual([
       expect.stringContaining(`「${first.text}」の成功上限 10`),
     ]);
@@ -25527,6 +25528,31 @@ describe("現場材料", () => {
       tools: 1,
     });
   });
+  test("案ごとの未抽選と0 SPを一度だけ伝え、同じ案内が旧形式で残る場合はそのまま使う", () => {
+    const message = "観察の対象を確認してください。抽選せず0 SPです。";
+    const outcome = {
+      proposals: [
+        {
+          text: "表紙",
+          success: false,
+          reason: "JUDGMENT_UNAVAILABLE",
+          message,
+        },
+        {
+          text: "背表紙",
+          success: false,
+          reason: "JUDGMENT_UNAVAILABLE",
+          message: "手順を確認してください。抽選せずSPは消費していません。",
+        },
+      ],
+    };
+    const first =
+      "「表紙」の案（抽選なし・0 SP） 観察の対象を確認してください。";
+    const second = "「背表紙」の案（抽選なし・0 SP） 手順を確認してください。";
+    expect(unrolledReasons(outcome)).toEqual([first, second]);
+    const old = `「表紙」は差し戻されました。${message}`;
+    expect(unrolledReasons(outcome, [old])).toEqual([old, second]);
+  });
   test("候補数のない旧形式の結果では材料名と物品IDの案内を表示する", () => {
     expect(
       unrolledReasons({
@@ -25577,12 +25603,14 @@ describe("現場材料", () => {
       expect.stringContaining("「交易船」を新しく作りました"),
       "「船体」を使い切りました。",
       "品は手元にあります。設置や試用は別の行動として申請してください。",
-      expect.stringContaining(`「${proposals[1]!.text}」は差し戻されました`),
+      expect.stringContaining(
+        `「${proposals[1]!.text}」の案（抽選なし・0 SP）`,
+      ),
     ]);
     expect(message).toContain("materials");
     expect(await inventory()).toMatchObject({ ships: 1, hulls: 1 });
   });
-  test("複数材料の一括製作では申告と危険の照合がそろった案だけ振り、再送時に再消費しない", async () => {
+  test("複数材料の一括製作では危険が曖昧でも基本値で振り、手順の裏付けだけを加点する", async () => {
     const { f, ids, board, plan, inventory } = await workshop(1);
     const complete = [{ id: ids[0] }, { id: board, count: 2 }];
     const request = {
@@ -25595,27 +25623,40 @@ describe("現場材料", () => {
         materials: i === 1 ? complete.slice(1) : complete,
       })),
     };
-    const decide = mockCraft({ materialConflict: 0.2, risk: 0.2 })
+    const decide = mockCraft({
+      materialConflict: 0.2,
+      risk: 0.2,
+      preparation: 1,
+    })
       .mockResolvedValueOnce({ ...craftScores, materialConflict: 0.8 })
-      .mockResolvedValueOnce({ ...craftScores, risk: 0.21 });
-    const dice = vi.mocked(diceRuntime.rollDice).mockClear();
+      .mockResolvedValueOnce({
+        ...craftScores,
+        directSupply: 1,
+        risk: 0.21,
+        preparation: 0.79,
+      });
+    const dice = vi
+      .mocked(diceRuntime.rollDice)
+      .mockClear()
+      .mockReturnValue(11);
     const result = await f.send(0, request);
     expect(result).toMatchObject({
-      spentSp: 1,
+      spentSp: 2,
       outcome: {
         proposals: [
           { reason: "ITEM_POLICY_REJECTED" },
-          {
-            reason: "JUDGMENT_UNAVAILABLE",
-            message: expect.stringContaining("失敗時の危険"),
-          },
-          { success: true, roll: 9 },
+          { success: false, roll: 11, setting: { successThrough: 10 } },
+          { success: true, roll: 11, setting: { successThrough: 11 } },
         ],
       },
     });
+    expect(result.stateChanges ?? []).toEqual([]);
+    expect(result.thresholdReasons).toContainEqual(
+      expect.stringContaining("手順や備え+1"),
+    );
     expect(await f.send(0, request)).toEqual(result);
     expect(decide).toHaveBeenCalledTimes(3);
-    expect(dice).toHaveBeenCalledTimes(1);
+    expect(dice).toHaveBeenCalledTimes(2);
     expect(await inventory()).toEqual({
       ships: 1,
       hulls: 0,
@@ -25645,10 +25686,10 @@ describe("現場材料", () => {
     });
     expect(reasons).toEqual([
       expect.stringContaining(
-        "「蝋で継ぎ目をふさぐ」の案は振っていません。材料「蜜蝋」「麻糸」の候補が見つかりません",
+        "「蝋で継ぎ目をふさぐ」の案（抽選なし・0 SP） 材料「蜜蝋」「麻糸」の候補が見つかりません",
       ),
       expect.stringContaining(
-        "「帆を染める」の案は振っていません。材料「染料」の候補が見つかりません",
+        "「帆を染める」の案（抽選なし・0 SP） 材料「染料」の候補が見つかりません",
       ),
     ]);
     expect(reasons[0]).toMatch(
@@ -27356,7 +27397,7 @@ test.each([
   expect(f.calls).not.toHaveBeenCalled();
 });
 
-test("試みのある候補は危険を照合できない間はダイスを振らず、ファンブルで引いた本人にだけ状態を残す", async () => {
+test("試みのある候補は危険の回答がなければ振らず、ファンブルで引いた本人にだけ状態を残す", async () => {
   const f = await fixedTableFixture(),
     item = { kind: "item", label: "青い実" },
     fumble = { text: "指にとげが刺さっている。", minutes: 5 };
@@ -27370,9 +27411,12 @@ test("試みのある候補は危険を照合できない間はダイスを振�
     draw = () => f.send("draw", { versionId, requestId }, 1);
   const dice = vi.mocked(diceRuntime.rollDice).mockClear(),
     selected = vi.spyOn(drawRuntime, "drawEntry");
-  f.decide
-    .mockResolvedValueOnce({ risk: 0.5 })
-    .mockResolvedValueOnce({ risk: 1 });
+  f.decide.mockResolvedValueOnce({}).mockResolvedValueOnce({
+    risk: 1,
+    riskMinor: 1,
+    riskSevere: 0,
+    fumbleFits: 1,
+  });
   await expect(draw()).rejects.toMatchObject({ code: "JUDGMENT_UNAVAILABLE" });
   expect(dice).not.toHaveBeenCalled();
   expect((await f.status(1)).dailySp.remaining).toBe(100);
@@ -45749,6 +45793,7 @@ test("失敗した判定はファンブルを一度だけ振り、本人に残�
         .map(async (e) => ({
           id: e.id,
           period: e.period,
+          release: e.release,
           text: (await context.node(e.target))?.text,
         })),
     );
@@ -45758,7 +45803,11 @@ test("失敗した判定はファンブルを一度だけ振り、本人に残�
       (await f.send(0, { command: "search", query: { kind: "self" } }))
         .material as { states: { relation: { id: string } }[] }
     ).states.map((s) => s.relation.id);
-  const cut = { text: "右手に浅い切り傷がある。", minutes: 60 };
+  const cut = {
+    text: "右手に浅い切り傷がある。",
+    minutes: 60,
+    release: "傷口を洗って布で縛る",
+  };
   const craft = () => ({
     requestId: randomUUID(),
     command: "update",
@@ -45770,7 +45819,7 @@ test("失敗した判定はファンブルを一度だけ振り、本人に残�
     dependencies: [],
   });
   // Jevが危険を認めた行為に失敗したときだけ振り直し、最小の出目なら本人に状態が残る。
-  mockCraft({ risk: 1 });
+  mockCraft({ risk: 1, releaseFits: 1 });
   const dice = vi
     .mocked(diceRuntime.rollDice)
     .mockReturnValueOnce(11)
@@ -45780,7 +45829,11 @@ test("失敗した判定はファンブルを一度だけ振り、本人に残�
   expect(slipped.outcome).toMatchObject({
     success: false,
     fumble: { roll: 3, success: true },
-    setting: { count: 3, sides: 6, fumble: { ...cut, through: 3 } },
+    setting: {
+      count: 3,
+      sides: 6,
+      fumble: { ...cut, minutes: 30, through: 3 },
+    },
   });
   expect(slipped.thresholdReasons).toEqual([
     expect.stringContaining("成功上限 10 の根拠：薪の製作。基本の難易度。"),
@@ -45794,11 +45847,12 @@ test("失敗した判定はファンブルを一度だけ振り、本人に残�
   ]);
   expect(await f.send(0, first)).toEqual(slipped);
   expect(dice).toHaveBeenCalledTimes(2);
+  expect(slipped.outcome).not.toHaveProperty("setting.fumble.fixedMinutes");
   const [wound] = await states(0);
   expect(await states(0)).toHaveLength(1);
-  expect(wound).toMatchObject({ text: cut.text });
-  // 状態の60分は、6時間未満へ縮める写し方で52分になる。
-  expect(wound!.period.until! - wound!.period.from).toBe(52 * 60000);
+  expect(wound).toMatchObject({ text: cut.text, release: cut.release });
+  // 程度の回答がなければ中度。申請の60分に依存せず、確定時も30分のまま。
+  expect(wound!.period.until! - wound!.period.from).toBe(30 * 60000);
   // 旧版で保存した上限と出目を読み、2回目の出目が範囲を超えれば状態は残らない。
   const missed = craft(),
     die = derivedId(`${missed.requestId}:creation`);
@@ -45866,7 +45920,7 @@ test("失敗した判定はファンブルを一度だけ振り、本人に残�
         states: [{ text: "尻もちをついている。", minutes: 5 }],
       },
     ],
-    fumble: { text: "足首をひねっている。" },
+    fumble: { text: "足首をひねっている。", release: "一度まばたきする" },
     changes: {
       nodes: [],
       revisions: [],
@@ -45883,7 +45937,12 @@ test("失敗した判定はファンブルを一度だけ振り、本人に残�
     },
     dependencies: [],
   });
-  mockCraft({ risk: 1 });
+  const oppose = mockCraft({
+    risk: 1,
+    riskMinor: 0,
+    riskSevere: 1,
+    releaseFits: 0.79,
+  });
   vi.mocked(diceRuntime.rollDice)
     .mockReturnValueOnce(18)
     .mockReturnValueOnce(3);
@@ -45893,8 +45952,10 @@ test("失敗した判定はファンブルを一度だけ振り、本人に残�
   });
   const [sprain] = await states(0);
   expect(sprain).toMatchObject({ text: "足首をひねっている。" });
-  expect(sprain!.period.until).toBeUndefined();
+  expect(sprain!.period.until! - sprain!.period.from).toBe(120 * 60000);
+  expect(sprain!.release).toBeUndefined();
   expect(await states(1)).toEqual([]);
+  oppose.mockResolvedValueOnce({ ...craftScores, risk: 0.79 });
   const pushed = (await f.send(0, shove())).outcome;
   expect(pushed).toMatchObject({ success: true });
   expect(pushed).not.toHaveProperty("setting.fumble");
@@ -51576,11 +51637,12 @@ test("取り分けを否定された単案は通常製作として出し直せ�
       { type: "create", holder, label: "泉の水", basis: "泉からくんだ" },
     ],
   };
-  for (const [directSupply, reason] of [
-    [0.2, "ITEM_POLICY_REJECTED"],
-    [0.5, "JUDGMENT_UNAVAILABLE"],
+  for (const [directSupply, risk, reason] of [
+    [0.2, 0, "ITEM_POLICY_REJECTED"],
+    [0.5, 0, "ITEM_POLICY_REJECTED"],
+    [1, 0.79, "ITEM_POLICY_REJECTED"],
   ] as const) {
-    decide.mockResolvedValueOnce({ ...craftScores, directSupply });
+    decide.mockResolvedValueOnce({ ...craftScores, directSupply, risk });
     expect(await f.send(0, water)).toMatchObject({
       spentSp: 0,
       outcome: { success: false, reason },
@@ -51594,6 +51656,7 @@ test("取り分けを否定された単案は通常製作として出し直せ�
   expect(decide.mock.calls.map((c) => "directSupply" in c[3])).toEqual([
     true,
     false,
+    true,
     true,
     true,
     true,
@@ -53577,6 +53640,10 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     adverse: 0.05,
     scale: 0.05,
     risk: 0.95,
+    riskMinor: 1,
+    riskSevere: 0,
+    fumbleFits: 1,
+    releaseFits: 1,
   };
   async function prepare(useUp = false, players = 1) {
     const f = await fixture(players),
@@ -53617,6 +53684,18 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
       ...scores,
       materialConflict: 0.05,
     });
+    const savedFumble = async (text: string) => {
+      const { changes } = (await f.store.receipt(f.graph, request.requestId))!;
+      const node = changes.nodes.find((n) => n.text === text)!;
+      const edge = changes.edges.find(
+        (e) =>
+          e.kind === "status" && e.source === holder && e.target === node.id,
+      )!;
+      return {
+        minutes: (edge.period.until! - edge.period.from) / 60000,
+        release: edge.release,
+      };
+    };
     const dice = vi.mocked(diceRuntime.rollDice).mockClear();
     const inventory = async () =>
       Object.fromEntries(
@@ -53635,30 +53714,90 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
       dice,
       inventory,
       generate: f.calls,
+      savedFumble,
     };
   }
-  test("使い切る提案を残品の指定なしと区別し、材料1個だけを減らす", async () => {
-    const { send, decide, inventory, generate } = await prepare(true);
-    decide.mockResolvedValue({
-      ...scores,
-      overclaim: 0.4,
-      materialConflict: 0,
-      risk: 0,
-    });
-    const first = await send();
-    expect(first).toMatchObject({
-      spentSp: 1,
-      outcome: { success: true },
-    });
-    expect(await send()).toEqual(first);
-    expect(generate).not.toHaveBeenCalled();
-    expect(decide).toHaveBeenCalledTimes(1);
-    expect(await inventory()).toEqual({
-      すり鉢: 1,
-      藍の染料入り瓶: 1,
+  test.each([true, false])(
+    "本人の品だけなら成果の範囲が曖昧でも材料1個だけを使い、提案した残品を守る（使い切り %s）",
+    async (useUp) => {
+      const { send, decide, inventory, generate } = await prepare(useUp);
+      decide.mockResolvedValue({
+        ...scores,
+        overclaim: 0.4,
+        materialConflict: 0,
+        risk: 0,
+      });
+      const first = await send();
+      expect(first).toMatchObject({
+        spentSp: 1,
+        outcome: { success: true },
+      });
+      expect(await send()).toEqual(first);
+      expect(generate).not.toHaveBeenCalled();
+      expect(decide).toHaveBeenCalledTimes(1);
+      expect(await inventory()).toEqual({
+        すり鉢: 1,
+        藍の染料入り瓶: 1,
+        藍のインク: 1,
+        ...(!useUp && { 空き瓶: 1 }),
+      });
+    },
+  );
+  test("追加の携行枠だけが曖昧なら品だけを作り、本人に伝える", async () => {
+    const { f, request, send, decide, holder, inventory } = await prepare(true);
+    Object.assign(request.action.plans[0]!.operation, { carrySlots: 1 });
+    decide.mockResolvedValue({ ...craftScores, productConflict: 0.5 });
+    const result = await send();
+    expect(result).toMatchObject({ spentSp: 1, outcome: { success: true } });
+    expect(actionText(result)).toContain("品だけを作りました");
+    expect(await inventory()).toMatchObject({
       藍のインク: 1,
+      藍の染料入り瓶: 1,
     });
+    const ctx = f.store.context(f.graph);
+    const ink = (await readBelongings(ctx, holder)).items.find(
+      (i) => i.label === "藍のインク",
+    )!;
+    expect(await ctx.node(ink.id)).not.toHaveProperty("carrySlots");
+    expect(await send()).toEqual(result);
+    expect(decide).toHaveBeenCalledTimes(1);
   });
+  test.each([true, false])(
+    "危険が確定し状態案が未指定または不採用でも、重度のファンブルは本人に120分の状態を残す（未指定 %s）",
+    async (omitted) => {
+      const { holder, send, decide, dice, inventory, savedFumble } =
+        await prepare(omitted);
+      decide.mockResolvedValue({
+        ...scores,
+        materialConflict: 0,
+        risk: 0.8,
+        riskMinor: 0,
+        riskSevere: 1,
+        fumbleFits: 0.79,
+        releaseFits: 0,
+      });
+      dice.mockReturnValueOnce(18).mockReturnValueOnce(3);
+      const text = "試みの失敗で一時的に調子を崩している。";
+      const result = await send();
+      expect(result).toMatchObject({
+        spentSp: 1,
+        outcome: {
+          success: false,
+          fumble: { roll: 3, success: true },
+          setting: { fumble: { text, minutes: 120, through: 3 } },
+        },
+        stateChanges: [{ actorId: holder, change: "started", text }],
+      });
+      expect(await send()).toEqual(result);
+      expect(decide).toHaveBeenCalledTimes(1);
+      expect(dice).toHaveBeenCalledTimes(2);
+      expect(await inventory()).toEqual({ すり鉢: 1, 藍の染料入り瓶: 2 });
+      expect(await savedFumble(text)).toEqual({
+        minutes: 120,
+        release: undefined,
+      });
+    },
+  );
   test.each([
     [13, 0],
     [14, 3],
@@ -53666,7 +53805,7 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
   ])(
     "上限13で出目%d、ファンブル判定%d（0は抽選なし）",
     async (roll, second) => {
-      const { holder, send, decide, dice, inventory, generate } =
+      const { holder, send, decide, dice, inventory, generate, savedFumble } =
         await prepare();
       dice.mockReturnValueOnce(roll);
       if (second) dice.mockReturnValueOnce(second);
@@ -53698,6 +53837,11 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
       expect(result.stateChanges ?? []).toMatchObject(
         second === 3 ? [{ actorId: holder, change: "started", ...stain }] : [],
       );
+      if (second === 3)
+        expect(await savedFumble(stain.text)).toEqual({
+          minutes: 5,
+          release: stain.release,
+        });
       expect(await inventory()).toEqual(
         second
           ? { すり鉢: 1, 藍の染料入り瓶: 2 }
@@ -53710,9 +53854,9 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     ["通信障害", "時間を置いて"],
     ["必須回答の欠落", "時間を置いて", {}],
     [
-      "成果の範囲が不明",
-      "後で設置や試用",
-      { overclaim: 0.21, materialConflict: 0 },
+      "手段が禁止されているか不明",
+      "この手段が使えるか",
+      { forbidden: 0.21, materialConflict: 0 },
     ],
     ["消費する材料が不明", "消費する品と数量", { materialConflict: 0.5 }],
     [
@@ -53722,7 +53866,7 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
     ],
     [
       "危険・他者への作用が不明",
-      "失敗時の危険",
+      "他の人物に働きかける行為",
       { materialConflict: 0.2, risk: 0.79, personEffect: 0.21 },
     ],
     [
@@ -53880,6 +54024,49 @@ describe("手持ちの材料から本人の手元に1品を作る判定", () => 
       ]),
     });
     expect(f.calls).not.toHaveBeenCalled();
+  });
+  test("ファンブルの申告分数だけ変えても前回の出目を使う", async () => {
+    const { f, request, send, decide, dice } = await prepare();
+    decide.mockResolvedValue(safeCraft);
+    dice.mockReturnValue(18);
+    expect(await send()).toMatchObject({
+      spentSp: 1,
+      outcome: { success: false, roll: 18 },
+    });
+    request.action.plans[0]!.fumble!.minutes = 1;
+    expect(
+      await f.send(0, { ...request, requestId: randomUUID() }),
+    ).toMatchObject({
+      spentSp: 0,
+      outcome: { roll: 18, repeated: true },
+    });
+    expect(dice).toHaveBeenCalledTimes(1);
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(decide.mock.calls[0]![2]).not.toHaveProperty("fumble.minutes");
+  });
+  test("旧版で抽選済みのファンブルは当時の時間計算で確定する", async () => {
+    const { request, send, savedFumble, dice } = await prepare();
+    const id = derivedId(request.requestId + ":creation");
+    const text = "作業中に手が汚れた。";
+    await isolated.databases.postgres.query(
+      "INSERT INTO bot_dice(id,setting,roll) VALUES($1,$2,18),($3,$4,3)",
+      [
+        id,
+        {
+          count: 3,
+          sides: 6,
+          successThrough: 10,
+          fumble: { text, minutes: 60, through: 3 },
+        },
+        derivedId(id + ":fumble"),
+        { count: 3, sides: 6, successThrough: 3 },
+      ],
+    );
+    expect(await send()).toMatchObject({
+      outcome: { success: false, fumble: { success: true } },
+    });
+    expect((await savedFumble(text)).minutes).toBe(52);
+    expect(dice).not.toHaveBeenCalled();
   });
   test("確定した製作の結果と消費SPは本人だけが照会でき、言い換えと別の工程を区別する", async () => {
     const { f, request, holder, send, decide, dice, inventory } = await prepare(

@@ -114,10 +114,14 @@ const OTHERS_MATERIAL =
   "他人の持ち物や、他人の保管先・店の在庫にある物は、申請文に取り出し方を書いても材料になりません。先に持ち主から受け取り（apply の direct で move の from に持ち主、to に本人を指定し、持ち主の受領を待つ。店の品は exchange で受領する）、そのIDをmaterialsに指定してください。";
 
 // 出目のない案には、抽選を止めた条件か審査で返された理由が保存される。
-export function unrolledReasons(outcome: unknown): string[] {
+export function unrolledReasons(
+  outcome: unknown,
+  recorded?: string[],
+): string[] {
   if (!outcome || typeof outcome !== "object") return [];
   const p = outcome as Record<string, unknown>;
-  if (Array.isArray(p.proposals)) return p.proposals.flatMap(unrolledReasons);
+  if (Array.isArray(p.proposals))
+    return p.proposals.flatMap((part) => unrolledReasons(part, recorded));
   if (
     p.success !== false ||
     p.roll !== undefined ||
@@ -125,6 +129,15 @@ export function unrolledReasons(outcome: unknown): string[] {
   )
     return [];
   const proposal = p.text ? `「${p.text}」の案` : "この案";
+  // 旧版の同じ案内が保存済みなら、履歴や再送に新しい文言を重ねない。
+  const guide = (
+    hint: string,
+    previous = `${proposal}は振っていません。${hint}`,
+  ) => [
+    recorded?.includes(previous)
+      ? previous
+      : `${proposal}（抽選なし・0 SP） ${hint}`,
+  ];
   if (p.reason === "MATERIAL_ID_REQUIRED") {
     const labels = z
       .array(z.string())
@@ -141,13 +154,13 @@ export function unrolledReasons(outcome: unknown): string[] {
         guidance.push(
           `材料「${ambiguous.join("」「")}」には同名の候補が複数あります。使う物品のIDをmaterialsに指定してください。`,
         );
-      return [`${proposal}は振っていません。${guidance.join("")}`];
+      return guide(guidance.join(""));
     }
-    return [
+    return guide(
       labels?.length
-        ? `${proposal}は振っていません。材料「${labels.join("」「")}」に使う物品を特定できません。使う物品のIDをmaterialsに指定するか、その材料を使う工程を申請文から外してください。`
-        : `${proposal}は振っていません。申請文からどの材料を使うのか読み取れません。使う材料を申請文に明記し、その物品のIDをmaterialsに指定してください。買う・仕入れる申請では、代価として払う品を申請文に書き、その物品のIDと個数をmaterialsに指定してください。`,
-    ];
+        ? `材料「${labels.join("」「")}」に使う物品を特定できません。使う物品のIDをmaterialsに指定するか、その材料を使う工程を申請文から外してください。`
+        : "申請文からどの材料を使うのか読み取れません。使う材料を申請文に明記し、その物品のIDをmaterialsに指定してください。買う・仕入れる申請では、代価として払う品を申請文に書き、その物品のIDと個数をmaterialsに指定してください。",
+    );
   }
   const shortages = z
     .array(
@@ -168,18 +181,40 @@ export function unrolledReasons(outcome: unknown): string[] {
           ? `材料「${m.label}」は${m.holder}が持っていて、受け取るまで使えません。`
           : `材料「${m.label}」は${m.required}個必要ですが、使えるのは${m.available}個です。`,
     );
-    return [
-      `${proposal}は振っていません。${lines.join("")}${shortages.some((m) => m.label === undefined) ? "その材料を申請文とmaterialsから外すか、使える物を用意してそのIDを指定してください。" : "申請文の個数を手元の数に合わせるか、足りない分を用意してから申請してください。"}`,
-    ];
+    return guide(
+      lines.join("") +
+        (shortages.some((m) => m.label === undefined)
+          ? "その材料を申請文とmaterialsから外すか、使える物を用意してそのIDを指定してください。"
+          : "申請文の個数を手元の数に合わせるか、足りない分を用意してから申請してください。"),
+    );
   }
   if (typeof p.message === "string" && p.message.trim())
-    return [
+    return guide(
+      p.message
+        .trim()
+        .replace(
+          /(^|。)(?:抽選せず)?(?:SPは消費していません|0 SPです)。$/,
+          "$1",
+        ),
       `${p.text ? `「${p.text}」は` : "この申請は"}差し戻されました。${p.message}`,
-    ];
-  const reasons: Record<string, string> = {
-    MATERIAL_SHORTAGE: "使える材料が足りません",
-    SKILL_CAPACITY_EXCEEDED: "技能の空き枠が足りません",
-    JUDGMENT_MATERIAL_LIMIT: "判定に必要な資料が収まりません",
+    );
+  const reasons: Record<string, [string, string]> = {
+    MATERIAL_SHORTAGE: [
+      "使える材料が足りません",
+      "使える品と個数を確認してください。",
+    ],
+    SKILL_CAPACITY_EXCEEDED: [
+      "技能の空き枠が足りません",
+      "発展や統合に使う元技能を選んでください。",
+    ],
+    JUDGMENT_MATERIAL_LIMIT: [
+      "判定に必要な資料が収まりません",
+      "申請文や参照する記録を今回の手順に必要な分に絞ってください。",
+    ],
   };
-  return [`${proposal}は振っていません。${reasons[p.reason] ?? p.reason}`];
+  const [reason, next] = reasons[p.reason] ?? [
+    p.reason,
+    "対象と手順を確認してください。",
+  ];
+  return guide(`${reason}。${next}`, `${proposal}は振っていません。${reason}`);
 }

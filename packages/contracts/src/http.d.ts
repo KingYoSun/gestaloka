@@ -4148,7 +4148,7 @@ export interface paths {
                                     /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                     leaves?: string | null;
                                 }[];
-                                /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                                /** @description ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない */
                                 fumble?: {
                                     text: string;
                                     minutes?: number;
@@ -4415,7 +4415,7 @@ export interface paths {
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
-                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            /** @description ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない */
                             fumble?: {
                                 text: string;
                                 minutes?: number;
@@ -4640,7 +4640,7 @@ export interface paths {
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
-                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            /** @description ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない */
                             fumble?: {
                                 text: string;
                                 minutes?: number;
@@ -4725,7 +4725,7 @@ export interface paths {
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
-                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            /** @description ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない */
                             fumble?: {
                                 text: string;
                                 minutes?: number;
@@ -4897,7 +4897,7 @@ export interface paths {
                         };
                         /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す */
                         attempt?: string;
-                        /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                        /** @description ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない */
                         fumble?: {
                             text: string;
                             minutes?: number;
@@ -5298,7 +5298,7 @@ export interface paths {
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
-                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            /** @description ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない */
                             fumble?: {
                                 text: string;
                                 minutes?: number;
@@ -6303,7 +6303,7 @@ export interface paths {
                                     /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                     leaves?: string | null;
                                 }[];
-                                /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                                /** @description ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない */
                                 fumble?: {
                                     text: string;
                                     minutes?: number;
@@ -6570,7 +6570,7 @@ export interface paths {
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
-                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            /** @description ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない */
                             fumble?: {
                                 text: string;
                                 minutes?: number;
@@ -6795,7 +6795,7 @@ export interface paths {
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
-                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            /** @description ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない */
                             fumble?: {
                                 text: string;
                                 minutes?: number;
@@ -6880,7 +6880,7 @@ export interface paths {
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
-                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            /** @description ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない */
                             fumble?: {
                                 text: string;
                                 minutes?: number;
@@ -7052,7 +7052,7 @@ export interface paths {
                         };
                         /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す */
                         attempt?: string;
-                        /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                        /** @description ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない */
                         fumble?: {
                             text: string;
                             minutes?: number;
@@ -7453,7 +7453,7 @@ export interface paths {
                                 /** @description 成功したとき、この材料から手元に残る品の呼称。使い切るときはnull。省略は残品の提案なし */
                                 leaves?: string | null;
                             }[];
-                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                            /** @description ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない */
                             fumble?: {
                                 text: string;
                                 minutes?: number;
@@ -8482,7 +8482,7 @@ export interface paths {
                                                     };
                                                     /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す */
                                                     attempt?: string;
-                                                    /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                                                    /** @description ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない */
                                                     fumble?: {
                                                         text: string;
                                                         minutes?: number;
@@ -8767,7 +8767,7 @@ export interface paths {
                                                     };
                                                     /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す */
                                                     attempt?: string;
-                                                    /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                                                    /** @description ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない */
                                                     fumble?: {
                                                         text: string;
                                                         minutes?: number;
@@ -12972,7 +12972,7 @@ export interface paths {
                                             };
                                             /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す */
                                             attempt?: string;
-                                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                                            /** @description ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない */
                                             fumble?: {
                                                 text: string;
                                                 minutes?: number;
@@ -13257,7 +13257,7 @@ export interface paths {
                                             };
                                             /** @description 当たった後に景品を得るための試み。指定すると、当たった人の技能と持ち物を材料にダイスを振り、成功したときだけ景品を渡す */
                                             attempt?: string;
-                                            /** @description ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える */
+                                            /** @description ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない */
                                             fumble?: {
                                                 text: string;
                                                 minutes?: number;

@@ -329,6 +329,47 @@ test.each([
   },
 );
 
+test("手順や備えの加点は本人の試みに限り、目撃者や抽選器の景品には付けない", async () => {
+  const decide = vi.fn().mockResolvedValue({ preparation: 0.8 });
+  const ask = (key: string) =>
+    judgeChecks(
+      { decision, decide },
+      "request",
+      defaultDice,
+      { text: "編み目を交互にして張力を均等にする" },
+      [
+        { key, actorId: "a" },
+        { key: "witness", actorId: "b" },
+      ],
+    );
+  for (const key of [
+    "action",
+    "state",
+    "observe",
+    "explore",
+    "demand",
+    "opposition",
+    "appearance",
+  ]) {
+    const result = await ask(key);
+    expect(result?.settings[key]).toMatchObject({
+      successThrough: 11,
+      thresholdBasis: "手順や備え+1",
+    });
+    expect(result?.settings.witness?.successThrough).toBe(10);
+  }
+  for (const key of [
+    "draw",
+    "seek:b",
+    "departure:a",
+    "attempt:a",
+    "arrival:a",
+  ]) {
+    expect((await ask(key))?.settings[key]?.successThrough).toBe(10);
+    expect(decide.mock.calls.at(-1)?.[3]).not.toHaveProperty("preparation");
+  }
+});
+
 test("予約の進行には明確な肯定のうち最高点の候補を使い、同点なら先の候補を選ぶ", async () => {
   const progress = async (first: number, second: number) =>
     (
@@ -351,7 +392,6 @@ test("予約の進行には明確な肯定のうち最高点の候補を使い�
     advances: 2,
   });
   expect(await progress(0.2, 0)).toMatchObject({ advances: null });
-  expect(await progress(0.20000000000000004, 1)).toMatchObject({
-    reason: "JUDGMENT_UNAVAILABLE",
-  });
+  expect(await progress(0.20000000000000004, 1)).toMatchObject({ advances: 2 });
+  expect(await progress(0.5, 0.79)).toMatchObject({ advances: null });
 });

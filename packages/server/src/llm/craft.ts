@@ -8,6 +8,10 @@ import { judgmentStage } from "../runtime/request-stages.js";
 import type { LlmClient } from "./client.js";
 import {
   askFixed,
+  preparation,
+  riskQuestions,
+  failureEffect,
+  failureProposal,
   q,
   evaluate,
   extensionReview,
@@ -25,7 +29,6 @@ const methodSupported = q(
   "本文にない操作や、過去の実績・他者の同意・未確認の効果・仮説など手順以外を含む",
 );
 const craftQuestions = (
-  fumble: boolean,
   materials: string,
   outcomes: string,
   learning: boolean,
@@ -41,8 +44,7 @@ const craftQuestions = (
     `attemptの成功時に${outcomes}は申請の範囲を超えるか。設置や試用の完了は別の行為。` +
       (increase
         ? "increase.countは変更後の総数。系列品の払い手と対価も確認。"
-        : "") +
-      (fumble ? "fumble は今回の失敗に由来する本人の不利だけを認める。" : ""),
+        : ""),
     "結果に別の行為や成果を加えた",
     "申請した成果だけ。用途や応用例の説明は仕様",
   ),
@@ -78,20 +80,7 @@ const craftQuestions = (
     "必要な規模が根拠に比べて過大",
     "具体的な規模の超過はない",
   ),
-  risk: fumble
-    ? q(
-        "rules.fumbleと今回の手順を照合する。失敗した場合に、作れないことに加えて本人に変化が残る具体的な危険があるか。fumble案があるときはその状態が手順から自然に生じ得るかを判定する。発生の頻度はダイスで決める。",
-        "手順に直接由来する不利な状態が本人に残り得る。軽く一時的なものを含む",
-        "失敗しても品ができないだけ。提案が行為と無関係、他者への作用、本人の利益の場合もこちら",
-      )
-    : q(
-        "rules.fumble に照らし、今回のattemptに失敗すると、手順・使用物・本人の現状（self）から本人に残る具体的な不利益を特定できるか。作業の種類だけでは危険としない。contextの他者の体質や過去の失敗を本人の現状と混同しない。発生頻度はダイスで決める。",
-        "失敗すれば本人にも害が及ぶ具体的な危険が手順や記録にある",
-        (learning
-          ? "失敗しても習得できないだけ。"
-          : "失敗しても品ができないだけ。") +
-          "本人への害を示す具体的な根拠はない",
-      ),
+  preparation,
 });
 type Ingredient = {
   id: string;
@@ -226,10 +215,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
   const review = extensionReview(pool, [actor]);
   const person = facts.find((f) => f.node.id === actor && !f.experiencedBy);
   const held = person?.belongings;
-  const self =
-    !fumble && person
-      ? { node: person.node, states: person.states }
-      : undefined;
+  const self = person && { node: person.node, states: person.states };
   const demonstrations = facts.filter((f) => f.experiencedBy === actor);
   const outcomes = [
     products.length && "resultsの品・個数",
@@ -240,7 +226,6 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     .filter(Boolean)
     .join("、");
   const { skill, practice, ...common } = craftQuestions(
-    !!fumble,
     (consume.length
       ? "各品の使用数はconsume.count。itemsの所持数やavailableは在庫。remainingは未使用分で残品に含めない。"
       : "consumeは空。使うだけの道具、練習、技能の置換は品の消費に含めない。") +
@@ -268,6 +253,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
   );
   const questions = {
     ...common,
+    ...riskQuestions(fumble, "self"),
     ...(held?.skills.length && { skill }),
     ...(demonstrations.length && { practice }),
     ...review?.questions,
@@ -464,7 +450,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
         ...(node.id !== actor &&
           belongings?.items.length && { items: belongings.items }),
       })),
-    fumble,
+    fumble: failureProposal(fumble),
   };
   return {
     state,
@@ -527,6 +513,15 @@ export async function judgeCraft(
     payment: purpose === "payment",
   });
   const skill = !!held?.skills.length;
+  const selfOnly =
+    !increase &&
+    !input.revisions?.length &&
+    !input.aids?.length &&
+    !input.reservation &&
+    !state.consume.some((m) => m.purpose === "payment") &&
+    !state.results.some((r) => r.holder || r.summons) &&
+    !learning.some((l) => l.person) &&
+    state.results.length + learning.length === (input.operations?.length ?? 1);
   const decision = await evaluate(
     pool,
     questions,
@@ -534,22 +529,11 @@ export async function judgeCraft(
     {
       craft: {
         actor: input.actor,
-        declaredOnly:
-          !increase &&
-          !input.revisions?.length &&
-          !input.aids?.length &&
-          !fumble &&
-          !input.reservation &&
-          !state.results.some(
-            (r) => r.holder || r.use || r.summons || r.carrySlots !== undefined,
-          ) &&
-          !learning.some((l) => l.person) &&
-          state.results.length + learning.length ===
-            (input.operations?.length ?? 1),
+        declaredOnly: selfOnly && !questions.productConflict,
         skill,
         practice: !!state.practice.length,
         fromPlace: !!input.fromPlace,
-        fumble: !!fumble,
+        optionalProduct: selfOnly && !state.law && !learning.length,
         consume: state.consume.map(materialFact),
         candidates: candidates.map(materialFact),
         ground: groundSources.map((g) => ({
@@ -571,7 +555,7 @@ export async function judgeCraft(
         ),
     },
   );
-  const { issue, reservation, apply: supply, fumbleThrough } = decision;
+  const { issue, reservation, apply: supply, omitProduct } = decision;
   if (issue === "personEffect")
     return {
       reason: "PERSON_REFERENCE_REQUIRED" as const,
@@ -609,16 +593,6 @@ export async function judgeCraft(
       unresolvedMaterialLabels: [groundSources[decision.ambiguous]!.label],
       missingMaterialLabels: [],
     };
-  if (issue === "risk") {
-    const template = increase
-      ? "increase-count"
-      : learning.length
-        ? "learn"
-        : "craft-fumble";
-    return refuse(
-      `失敗時に本人に残り得る状態をfumbleに指定してください。play --template ${template} では --fumble を使います。`,
-    );
-  }
   if (issue === "unknown") {
     const key = decision.review;
     if (!key) return unknown();
@@ -635,14 +609,6 @@ export async function judgeCraft(
     if (key === "personEffect")
       return unknown(
         "本人が得る成果と、他の人物に働きかける行為を分け、相手と変更内容を確認してください。",
-      );
-    if (key === "risk")
-      return unknown(
-        "失敗時の危険を確認できませんでした。作業中の危険と、失敗したとき本人に残り得る状態を確認してください。",
-      );
-    if (key === "directSupply")
-      return unknown(
-        "その場の物を取り分けるだけか、加工や支払いを伴うか、手順を明記してください。",
       );
     return unknown(conflicts[key]);
   }
@@ -688,16 +654,10 @@ export async function judgeCraft(
   return {
     ...base,
     ...reservation,
+    omitProduct,
     ...(supply && { apply: true as const }),
     thresholdBasis: `${material ? material + "を使う" : ""}${purpose}。${base.thresholdBasis}。`,
-    ...(fumbleThrough !== null &&
-      fumble && {
-        fumble: {
-          ...fumble,
-          through: fumbleThrough,
-          thresholdBasis: `${purpose}に伴う危険。`,
-        },
-      }),
+    ...failureEffect(decision, fumble, `${purpose}に伴う危険。`),
     requiredMaterials: consume.map(({ id, count, leaves, purpose }) => ({
       id,
       count,
