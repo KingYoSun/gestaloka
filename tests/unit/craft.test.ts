@@ -961,13 +961,15 @@ test("技能習得の法則では選んだ現物と技能だけを照合し、�
         judgeCraft(m, "learn", pool, {
           ...lesson,
           consume: [],
-          facts: [{
-            node: { id: input.actor },
-            belongings: {
-              skills: [{ id: "stone", text: "石を砕く" }],
-              items: [item, { ...item, id: "reserved", available: 0 }],
+          facts: [
+            {
+              node: { id: input.actor },
+              belongings: {
+                skills: [{ id: "stone", text: "石を砕く" }],
+                items: [item, { ...item, id: "reserved", available: 0 }],
+              },
             },
-          }],
+          ],
         }),
     );
   expect(await ask(item.id, "stone")).toMatchObject({ requiredMaterials: [] });
