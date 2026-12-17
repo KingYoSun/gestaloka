@@ -257,11 +257,14 @@ test.each([true, false])(
           },
         ],
       });
-      expect(q.materialConflict!.instructions).toContain("束の残りの申告漏れ");
+      expect(q.materialConflict!.criteria.true).toContain("束の残りの申告漏れ");
       expect(q.materialConflict!.instructions).toContain(
         leaves === null ? "leaves:null" : leaves ? "残品名" : "未指定",
       );
-      expect(q.materialConflict!.instructions).toMatch(/count.*available/);
+      expect(q.materialConflict!.instructions).toMatch(
+        /count.*available.*remaining/,
+      );
+      expect(q.materialConflict!.criteria.false).toMatch(/容器ごと.*空き容器/);
       expect(q.overclaim!.instructions.includes("fumble")).toBe(!!leaves);
       expect(q.risk).toBeDefined();
     }
