@@ -118,29 +118,42 @@ test("技能の置換元を複数選んでも、照合文だけの重複を除�
 test("長い状態の一括終了では照会ごとに終了IDと本文を対応させる", async () => {
   const states = Array.from({ length: 42 }, (_, i) => ({
     relationId: "effect-" + i,
-    node: { text: "石畳に雨が残る。".repeat(36) + i },
+    node: { text: "石畳に雨が残る。".repeat(18) + i },
+    release: "乾いたら解除する。".repeat(15),
   }));
+  const declaration = states.map((s) => s.node.text);
+  const text = states
+    .map((s) => `「${s.node.text}」を終える。${s.release}`)
+    .join("");
+  const tool = { id: "cloth", kind: "item" as const, label: "吸水布" };
+  const question = {
+    instructions: "確認",
+    criteria: { true: "はい", false: "いいえ" },
+  };
   const ids = states.map((s) => s.relationId);
   const picks = Object.fromEntries(
     ids.map((id, i) => ["state" + (i ? i + 1 : ""), id]),
   );
   const decide = vi.fn().mockResolvedValue({ stateConflict: 0, blocked: 0 });
-  await selection.run({ actor: "a", picks, evidence: [] }, () =>
-    askFixed(
-      { decision, decide },
-      "end",
-      {
-        text: states.map((s) => s.node.text).join("、"),
-        nodes: [{ node: { id: "a" }, states }],
-        changes: { endEdges: ids },
-      },
-      {
-        stateConflict: {
-          instructions: "確認",
-          criteria: { true: "矛盾", false: "整合" },
+  await selection.run(
+    { actor: "a", picks, declaration, evidence: [tool] },
+    () =>
+      askFixed(
+        { decision, decide },
+        "end",
+        {
+          text,
+          nodes: [{ node: { id: "a" }, states }],
+          changes: { endEdges: ids },
         },
-      },
-    ),
+        { stateConflict: question },
+        [
+          {
+            state: { attempt: text, evidence: tool },
+            questions: { s0Support: question },
+          },
+        ],
+      ),
   );
   const ended = decide.mock.calls.flatMap(([, , state, qs]) => {
     if (!qs.stateConflict) return [];
@@ -150,6 +163,15 @@ test("長い状態の一括終了では照会ごとに終了IDと本文を対応
     return state.changes.endEdges;
   });
   expect(ended).toEqual(ids);
+  expect(decide.mock.calls.at(-1)![2]).toMatchObject({
+    attempt: { states: declaration },
+    evidence: tool,
+  });
+  expect(
+    decide.mock.calls.flatMap(
+      ([, , s]) => s.records?.map((r: { state: unknown }) => r.state) ?? [],
+    ),
+  ).toEqual(states);
 });
 test("世界の制約と例外、申請が指した背景、拡張の条件はJevへの送信時にも残る", () => {
   const rule =

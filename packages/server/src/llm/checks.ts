@@ -411,7 +411,27 @@ export async function askFixed(
   const name = model.decision?.model;
 
   const player = selection.getStore();
-  const parts = [...serverReviews(name ?? "", state, questions), ...bonuses];
+  const parts = serverReviews(name ?? "", state, questions);
+  for (const bonus of bonuses) {
+    // 一括終了の期限・解除条件は世界側で照合する。加点の照会だけがあふれる
+    // ときは、選んだ状態の本文を順に残し、生成文に繰り返した付記を省く。
+    if (
+      player?.picks.state2 &&
+      Array.isArray(player.declaration) &&
+      !withinDecisionLimit(
+        decisionRequest(name ?? "", bonus.state, bonus.questions),
+      )
+    ) {
+      const attempt = {
+        action: "指定した状態をすべて終了する",
+        states: player.declaration,
+      };
+      parts.push({
+        state: { ...bonus.state, attempt },
+        questions: bonus.questions,
+      });
+    } else parts.push(bonus);
+  }
   if (player) {
     const packets = parts.map((p) =>
       decisionRequest(name ?? "", p.state, p.questions),
