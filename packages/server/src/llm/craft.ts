@@ -10,7 +10,6 @@ import type { LlmClient } from "./client.js";
 import {
   askFixed,
   bonusParts,
-  bonusRequests,
   preparation,
   riskQuestions,
   failureEffect,
@@ -503,11 +502,9 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
   };
 }
 export function craftFits(model: string, input: CraftInput, pool?: WorldDice) {
-  const { state, questions, bonuses } = prepareCraft(input, pool);
-  return withinDecisionLimit(
-    decisionRequest(model, state, questions),
-    bonusRequests(model, bonuses, true),
-  );
+  if (selection.getStore()) return true; // 選択式は askFixed で分割後の照会を検査する。
+  const { state, questions } = prepareCraft(input, pool);
+  return withinDecisionLimit(decisionRequest(model, state, questions));
 }
 
 export async function judgeCraft(

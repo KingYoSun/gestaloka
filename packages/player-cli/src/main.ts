@@ -691,7 +691,7 @@ async function selectPlay(
     remainingMaterialBytes: materialLimitBytes - materialBytes,
     ...(research && { research }),
     guide:
-      "必須項目を選び終えると、各候補の cost で照合に使う容量を確認できます。required が true の候補と selectedEvidence の分は合計に含まれます。--submit を外し、--evidence で補足を選んで残りを比較できます。残りが負なら上限を超えています。",
+      "申請の容量は選んだ項目と根拠だけで計算します。各候補の使用量は cost に表示されます。required が true の材料や技能を selectedEvidence にも含めた場合、同じ記録を数えるのは1回だけです。--submit を外し、--evidence で補足を選んで残り容量を比べられます。残りが負なら上限を超えています。",
   };
   if (values.quote || (!values.submit && !selection.direct)) return result;
   const blocked = (code: string, message: string) => {
@@ -701,7 +701,7 @@ async function selectPlay(
   if (usedBytes > limitBytes || materialBytes > materialLimitBytes)
     return blocked(
       "JUDGMENT_MATERIAL_LIMIT",
-      "判定資料が上限を超えたため申請していません。候補と選んだ根拠を確認してください。",
+      "申請全体または選んだ資料が上限を超えたため申請していません。追加した根拠があれば、減らして見積もり直してください。",
     );
   if (!ready || !revision)
     return blocked(

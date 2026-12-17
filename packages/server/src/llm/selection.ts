@@ -8,12 +8,10 @@ export type Evidence = SelectionPreview["evidence"];
 // 申請ごとに隔離。見積もりと本送信で同じ資料・質問・シリアライズを使う。
 export const selection = new AsyncLocalStorage<{
   evidence: Evidence;
-  mandatory?: string[];
   actor: string;
   picks: Record<string, string>;
-  smallest?: { usedBytes: number; materialBytes: number } | undefined;
+  declaration?: object | undefined;
   preview?: SelectionPreview;
-  quoteCosts?: (model: string) => void;
   hash?: string;
   summary?: string | undefined;
 }>();
@@ -24,6 +22,7 @@ export function evidenceBytes(value: unknown) {
   const state = value as Record<string, unknown>;
   const data = Object.fromEntries(
     [
+      "records",
       "nodes",
       "materials",
       "self",
@@ -43,48 +42,42 @@ export function evidenceBytes(value: unknown) {
   return sizeOf(data);
 }
 type Packet = { state: unknown };
-function packetUsage(request: Packet, extras: readonly Packet[]) {
-  let usedBytes = sizeOf(request);
-  let materialBytes = evidenceBytes(request.state);
-  for (const part of extras) {
-    usedBytes += sizeOf(part);
-    materialBytes += evidenceBytes(part.state);
-  }
-  return { usedBytes, materialBytes };
+// Jevの上限は1照会ごと。世界の資料や別照会の質問はプレイヤーの選択枠を使わない。
+export function fitsPacket(request: Packet) {
+  return (
+    sizeOf(request) <= packetLimit &&
+    (!selection.getStore() || evidenceBytes(request.state) <= materialLimit)
+  );
 }
-export function fitsPacket(request: Packet, mandatory: readonly Packet[] = []) {
-  const scope = selection.getStore();
-  if (!scope) return sizeOf(request) <= packetLimit;
-  const { usedBytes, materialBytes } = packetUsage(request, mandatory);
-  const fits = usedBytes <= packetLimit && materialBytes <= materialLimit;
-  if (
-    !fits &&
-    scope.preview &&
-    (!scope.smallest || scope.smallest.usedBytes > usedBytes)
-  )
-    scope.smallest = { usedBytes, materialBytes };
-  return fits;
+function recordSize({ kind, id, label, detail }: Evidence[number]) {
+  return sizeOf({ kind, id, label, detail });
 }
 export function measurePacket(request: Packet, extras: readonly Packet[] = []) {
   const scope = selection.getStore();
   if (!scope) return;
-  let { usedBytes, materialBytes } = packetUsage(request, extras);
-  // 加点のない照合でも、明示した参考資料は申請の容量に含める。
-  if (!extras.length && scope.evidence.length) {
-    const bytes = sizeOf(scope.evidence);
-    usedBytes += bytes;
-    materialBytes += bytes;
+  const { preview, evidence, picks, declaration } = scope;
+  const materialBytes =
+    sizeOf(declaration ?? []) +
+    evidence.reduce((sum, row) => sum + recordSize(row), 0);
+  const usedBytes = sizeOf(picks) + materialBytes;
+  if (preview) {
+    Object.assign(preview, { usedBytes, materialBytes });
+    for (const row of preview.evidence) {
+      const bytes = recordSize(row);
+      row.cost = { usedBytes: bytes, materialBytes: bytes };
+    }
   }
-  if (scope.preview) {
-    scope.preview.usedBytes = Math.max(scope.preview.usedBytes, usedBytes);
-    scope.preview.materialBytes = Math.max(
-      scope.preview.materialBytes,
-      materialBytes,
-    );
-    throw new Measured();
-  }
-  if (usedBytes > packetLimit || materialBytes > materialLimit)
+  if (usedBytes > packetLimit || materialBytes > materialLimit) {
+    if (preview) throw new Measured();
     limitError(usedBytes, materialBytes);
+  }
+  if (!fitsPacket(request) || !extras.every(fitsPacket))
+    throw new AccessError(
+      409,
+      "JUDGMENT_MATERIAL_LIMIT",
+      "サーバー側の照合資料が1回の上限を超えました。抽選せず、SPも消費していません。",
+    );
+  if (preview) throw new Measured();
 }
 export function limitError(total?: number, material?: number): never {
   const size =
@@ -95,7 +88,7 @@ export function limitError(total?: number, material?: number): never {
     409,
     "JUDGMENT_MATERIAL_LIMIT",
     size +
-      "判定資料が上限を超えました。任意の根拠を減らすか、必須資料だけで超える場合は運営に報告してください。抽選前・0 SPです。",
+      "選択内容が上限を超えました。補足や追加した指定を減らしてください。抽選前・0 SPです。",
   );
 }
 

@@ -2121,7 +2121,7 @@ async function chosen(
     f.actors[member],
   );
   expect(revision).toBeTruthy();
-  return { ...selection, command: "choose", revision };
+  return { ...selection, command: "choose" as const, revision: revision! };
 }
 
 test.each([false, true])(
@@ -35450,9 +35450,9 @@ test("系列を指定しない公開交換は、呼称が合う品と判断モ�
     await expect(f.send(actor, exchange(node(label)))).rejects.toMatchObject({
       code: "EXCHANGE_PAYMENT",
     });
-  expect(Buffer.byteLength(String(decide.mock.calls[0]![1]?.body))).toBe(
-    pending.usedBytes,
-  );
+  expect(
+    Buffer.byteLength(String(decide.mock.calls[0]![1]?.body)),
+  ).toBeGreaterThan(pending.usedBytes);
   const named = exchange(node("林檎酒の空き瓶")),
     fitted = exchange(node("空になった林檎酒の瓶"));
   expect(await f.send(1, named)).toMatchObject({ state: "accepted" });
@@ -54708,6 +54708,7 @@ test("選択式の見積りで本人に見える根拠を選び、判定と再�
     evidence: [proof, food],
   };
   const preview = (p: typeof req) => access.botChoices(user, f.world, p);
+  const noProof = await preview({ ...req, evidence: [] });
   const panel = await preview(req);
   expect(panel).toMatchObject({
     ready: true,
@@ -54739,28 +54740,20 @@ test("選択式の見積りで本人に見える根拠を選び、判定と再�
   await access.botCommand(user, f.world, selected);
   await access.botCommand(user, f.world, reversed);
   expect(decide).toHaveBeenCalledTimes(1);
-  const [, , state, questions] = decide.mock.calls[0]!;
+  const [, , state] = decide.mock.calls[0]!;
   expect(state).not.toHaveProperty("selectedEvidence");
   expect(state).toMatchObject({
     use: { restore: { [needId]: 25 } },
   });
-  expect(
-    Buffer.byteLength(
-      JSON.stringify(decisionRequest("fixture/decision", state, questions)),
-    ) +
-      Buffer.byteLength(
-        JSON.stringify(
-          panel.evidence
-            .filter((e) => req.evidence.includes(e.id))
-            .map(({ kind, id, label, detail }) => ({
-              kind,
-              id,
-              label,
-              detail,
-            })),
-        ),
-      ),
-  ).toBe(panel.usedBytes);
+  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+  expect(panel.usedBytes).toBe(panel.materialBytes + bytes(req.picks));
+  expect(panel.materialBytes).toBe(
+    noProof.materialBytes +
+      panel.evidence
+        .filter((e) => req.evidence.includes(e.id))
+        .reduce((n, e) => n + e.cost!.materialBytes, 0),
+  );
+  expect(noProof.usedBytes).toBeLessThan(panel.usedBytes);
   expect((await self()).belongings.items).toContainEqual(
     expect.objectContaining({ id: food, count: 2 }),
   );
@@ -55197,7 +55190,7 @@ test("本人が書いた短縮案はJevが同義と認めた場合だけ共有�
   expect((await lookup()).usedBytes).toBeLessThan(before.usedBytes);
 });
 
-test("本人が自分に付けた状態だけを短縮し、元の本文と期限・解除条件を保つ", async () => {
+async function selfStateFixture() {
   const f = await fixture(2);
   const [actor, peer] = f.actors as [string, string];
   const user = f.people[0]!.id;
@@ -55218,6 +55211,104 @@ test("本人が自分に付けた状態だけを短縮し、元の本文と期�
     edge.stateOrigin = { requestId: randomUUID(), actorId };
     return edge;
   };
+  return { f, actor, peer, user, ctx, commit, changes, add };
+}
+
+test("自己付与は予約込みで12件・新規200字まで。超過後も同じ本文の旧状態を個別に置換・終了できる", async () => {
+  const { f, actor, peer, user, ctx, commit, changes, add } =
+    await selfStateFixture();
+  const long = "長い記録".repeat(60);
+  const existing = Array.from({ length: 11 }, () => add(actor, actor, long).id);
+  add(actor, peer, "相手が付けた状態");
+  add(actor, actor, "身に付けた品").stateOrigin!.attachedItemId = randomUUID();
+  mark(changes, actor, "手番に付いた状態");
+  await commit(changes);
+  const decide = mockCraft();
+  const preview = (template: string, picks: Record<string, string>) =>
+    access.botChoices(user, f.world, {
+      requestId: randomUUID(),
+      template,
+      picks,
+      evidence: [],
+    });
+  const next = { target: actor, effect: "rest", plan: "now" };
+  const label =
+    "字".repeat(199 - [..."「」の練習に集中している。"].length) + "𠮷";
+  for (const text of [label, label + "字"]) {
+    const skill = (
+      await f.apply([{ type: "learn", person: actor, text, basis: "練習" }])
+    ).changes.edges.find((e) => e.role === "skill")!.target;
+    const panel = preview("state", { ...next, effect: skill });
+    if (text === label)
+      await expect(panel).resolves.toMatchObject({ ready: true });
+    else
+      await expect(panel).rejects.toMatchObject({
+        code: "SELF_STATE_TEXT_LIMIT",
+      });
+  }
+  expect(decide).not.toHaveBeenCalled();
+  const plan = await chosen(f, 0, {
+    requestId: randomUUID(),
+    template: "state",
+    picks: { ...next, plan: "stages" },
+    evidence: [],
+  });
+  await expect(access.botCommand(user, f.world, plan)).resolves.toMatchObject({
+    outcome: { success: true },
+  });
+  decide.mockClear();
+  await expect(preview("state", next)).rejects.toMatchObject({
+    code: "SELF_STATE_LIMIT",
+  });
+  await expect(
+    preview("learn", { subject: f.place, plan: "stages" }),
+  ).rejects.toMatchObject({ code: "SELF_STATE_LIMIT" });
+  changes.nodes = [];
+  changes.edges = [];
+  add(actor, actor, long);
+  add(actor, actor, long);
+  await commit(changes);
+  await expect(preview("state", next)).rejects.toMatchObject({
+    code: "SELF_STATE_LIMIT",
+  });
+  await expect(
+    preview("state", { ...next, target: f.place, effect: "repair" }),
+  ).resolves.toMatchObject({ ready: true });
+  await expect(
+    preview("replace", { state: existing[1]! }),
+  ).resolves.toMatchObject({ ready: true });
+  expect(decide).not.toHaveBeenCalled();
+  for (const template of ["treat", "end"]) {
+    const state = existing.shift()!;
+    const cmd = await chosen(f, 0, {
+      requestId: randomUUID(),
+      template,
+      picks: { state },
+      evidence: [],
+    });
+    await expect(access.botCommand(user, f.world, cmd)).resolves.toMatchObject({
+      outcome: { success: true },
+    });
+    const { changes: applied } = (await f.store.receipt(
+      f.graph,
+      cmd.requestId,
+    ))!;
+    expect(applied.endEdges).toContain(state);
+    const current = applied.edges.filter(
+      (e) => e.stateOrigin?.actorId === actor,
+    );
+    expect(current).toHaveLength(template === "end" ? 0 : 1);
+    for (const edge of current)
+      expect((await ctx().node(edge.target))!.text.length).toBeLessThanOrEqual(
+        200,
+      );
+  }
+  expect((await ctx().edge(existing[0]!))!.period.until).toBeUndefined();
+});
+
+test("本人が自分に付けた状態だけを短縮し、元の本文と期限・解除条件を保つ", async () => {
+  const { f, actor, peer, user, ctx, commit, changes, add } =
+    await selfStateFixture();
   const text = "門の前で足を止め、持ち場を離れずに門を見張っている。";
   const own = add(actor, actor, text);
   own.period.until = Date.now() + 600_000;

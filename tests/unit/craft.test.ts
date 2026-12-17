@@ -81,7 +81,7 @@ test("製作では選んだ技能・経験・材料だけを加点に使い、�
     successThrough: 12,
   });
 });
-test("習得の選別は題材の照合分を先に確保し、任意資料で主照合を変えない", async () => {
+test("技能の題材と世界の規則は別枠で照合し、各照会が収まれば合計で止めない", async () => {
   const evidence: Evidence = [
     { kind: "item", id: item.id, label: item.label, detail: "青".repeat(1400) },
   ];
@@ -100,19 +100,22 @@ test("習得の選別は題材の照合分を先に確保し、任意資料で�
     ],
     rules: { premise: "x".repeat(22000) },
   };
-  const fits = (mandatory: string[]) =>
-    selection.run({ actor: input.actor, picks: {}, evidence, mandatory }, () =>
-      craftFits("fixture", plan),
-    );
-  expect(fits([])).toBe(true);
-  expect(fits([item.id])).toBe(false);
   const m = model({ skillConflict: 0 });
-  await expect(
-    selection.run({ actor: input.actor, picks: {}, evidence }, () =>
-      judgeCraft(m, "overflow", defaultDice, plan),
-    ),
-  ).rejects.toMatchObject({ code: "JUDGMENT_MATERIAL_LIMIT" });
-  expect(m.decide).not.toHaveBeenCalled();
+  await selection.run(
+    { actor: input.actor, picks: { subject: item.id }, evidence },
+    async () => {
+      expect(craftFits("fixture", plan)).toBe(true);
+      await judgeCraft(m, "separate", defaultDice, plan);
+    },
+  );
+  const packets = m.decide.mock.calls.map(([, , state, qs]) =>
+    JSON.stringify(decisionRequest("fixture", state, qs)),
+  );
+  expect(packets).toHaveLength(2);
+  expect(packets[0]).toContain(plan.rules.premise);
+  expect(packets[1]).toContain("青".repeat(1400));
+  expect(packets.every((p) => Buffer.byteLength(p) <= 30720)).toBe(true);
+  expect(Buffer.byteLength(packets.join(""))).toBeGreaterThan(30720);
 });
 
 test("製作の照会だけ参照を短くし、本文の参照と再送の識別を保つ", async () => {
