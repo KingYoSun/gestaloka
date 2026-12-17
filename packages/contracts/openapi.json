@@ -10258,7 +10258,7 @@
                                         "text"
                                       ],
                                       "additionalProperties": false,
-                                      "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
+                                      "description": "ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない"
                                     },
                                     "intent": {
                                       "description": "craftは通常製作。supplyは現在地からの取り分けが0 SPで成立するときだけ実行する。省略すると自動判定。品を作る操作だけの案に指定する",
@@ -11202,7 +11202,7 @@
                                   "text"
                                 ],
                                 "additionalProperties": false,
-                                "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
+                                "description": "ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない"
                               }
                             },
                             "required": [
@@ -12118,7 +12118,7 @@
                                   "text"
                                 ],
                                 "additionalProperties": false,
-                                "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
+                                "description": "ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない"
                               },
                               "replacesStateId": {
                                 "type": "string",
@@ -12441,7 +12441,7 @@
                                   "text"
                                 ],
                                 "additionalProperties": false,
-                                "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
+                                "description": "ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない"
                               },
                               "operation": {
                                 "type": "object",
@@ -13071,7 +13071,7 @@
                           "text"
                         ],
                         "additionalProperties": false,
-                        "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
+                        "description": "ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない"
                       }
                     },
                     "required": [
@@ -14469,7 +14469,7 @@
                               "text"
                             ],
                             "additionalProperties": false,
-                            "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
+                            "description": "ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない"
                           },
                           "targetId": {
                             "anyOf": [
@@ -17550,7 +17550,7 @@
                                         "text"
                                       ],
                                       "additionalProperties": false,
-                                      "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
+                                      "description": "ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない"
                                     },
                                     "intent": {
                                       "description": "craftは通常製作。supplyは現在地からの取り分けが0 SPで成立するときだけ実行する。省略すると自動判定。品を作る操作だけの案に指定する",
@@ -18494,7 +18494,7 @@
                                   "text"
                                 ],
                                 "additionalProperties": false,
-                                "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
+                                "description": "ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない"
                               }
                             },
                             "required": [
@@ -19410,7 +19410,7 @@
                                   "text"
                                 ],
                                 "additionalProperties": false,
-                                "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
+                                "description": "ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない"
                               },
                               "replacesStateId": {
                                 "type": "string",
@@ -19733,7 +19733,7 @@
                                   "text"
                                 ],
                                 "additionalProperties": false,
-                                "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
+                                "description": "ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない"
                               },
                               "operation": {
                                 "type": "object",
@@ -20363,7 +20363,7 @@
                           "text"
                         ],
                         "additionalProperties": false,
-                        "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
+                        "description": "ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない"
                       }
                     },
                     "required": [
@@ -21761,7 +21761,7 @@
                               "text"
                             ],
                             "additionalProperties": false,
-                            "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
+                            "description": "ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない"
                           },
                           "targetId": {
                             "anyOf": [
@@ -25111,7 +25111,7 @@
                                                         "text"
                                                       ],
                                                       "additionalProperties": false,
-                                                      "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
+                                                      "description": "ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない"
                                                     }
                                                   },
                                                   "required": [
@@ -26299,7 +26299,7 @@
                                                         "text"
                                                       ],
                                                       "additionalProperties": false,
-                                                      "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
+                                                      "description": "ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない"
                                                     }
                                                   },
                                                   "required": [
@@ -36657,7 +36657,7 @@
                                                       "text"
                                                     ],
                                                     "additionalProperties": false,
-                                                    "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
+                                                    "description": "ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない"
                                                   }
                                                 },
                                                 "required": [
@@ -37845,7 +37845,7 @@
                                                       "text"
                                                     ],
                                                     "additionalProperties": false,
-                                                    "description": "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える"
+                                                    "description": "ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない"
                                                   }
                                                 },
                                                 "required": [

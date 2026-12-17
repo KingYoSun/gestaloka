@@ -134,7 +134,7 @@ function spectatingLines(payload: SpectatingChat) {
     const dice = playDiceMessages(result?.outcome);
     const evidence = [
       ...(dice.length ? dice : (result?.dice ?? [])),
-      ...unrolledReasons(result?.outcome),
+      ...unrolledReasons(result?.outcome, result?.diceReasons),
       ...(result?.thresholdReasons ?? []),
     ];
     for (const text of evidence) lines.push({ text });
@@ -398,7 +398,7 @@ export class WorldAccess {
       response.dice?.length ||
       oldReasons(response.diceReasons) ||
       oldReasons(response.learningReasons) ||
-      unrolledReasons(response.outcome).some(
+      unrolledReasons(response.outcome, response.diceReasons).some(
         (reason) => !response.diceReasons?.includes(reason),
       ) ||
       (response.outcome?.success === false &&
@@ -875,7 +875,7 @@ export class WorldAccess {
       if (!result) continue;
       const dice = playDiceMessages(result.outcome);
       if (dice.length) result.dice = dice;
-      const refusals = unrolledReasons(result.outcome);
+      const refusals = unrolledReasons(result.outcome, result.diceReasons);
       for (const field of ["diceReasons", "learningReasons"] as const) {
         if (oldReasons(result[field])) {
           const recorded = result[field]!.filter(

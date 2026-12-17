@@ -80,20 +80,23 @@
 
 ### 申請テンプレートを選ぶ
 
-テンプレートで製作・技能習得・個数増加、人物の状態変更や対抗を申請できます。サーバーはJevで申請内容と記録を照合します。本人がその場で作る品は、従来の申請ファイルで1品だけを指定しても、複数案や複数操作で申請しても同じです。Jevが未設定の場合や、必要な変更を照合できない場合は、該当する案を抽選前に差し戻し、SPを消費しません。
+製作は `craft` で試せます。失敗したときの状態を考えておく必要はありません。通常の製作で新しくダイスを振ると、成否にかかわらず1案につき1 SPを使います。
 
-`craft`、`craft-leaves`、`craft-fumble` で通常の製作を申請するときは `--intent craft`、0 SPの[取り分け](dice.md#今いる場所に備わるもの)だけを希望するときは `--intent supply` を指定します。省略すると従来どおり自動で判定します。材料が不要なら `craft` か `craft-fumble` で `--intent` を指定して `--material` を省けます。多段の予約には `--intent` を付けません。
+最初の2例はどちらも麻布2枚で日よけを作る申請です。短く「麻布2枚を縫って日よけを作る」と書いても構いません。2例目では継ぎ目がほつれにくいように布を折り返して二重に縫います。`--text` に書いた手順や備えが今回の成功に役立つとJevが確認できれば、成功上限が1上がります。この加点は判定ごとに1回までです。工夫が役立つか分からなくても、通常の判定に必要な条件がそろえばダイスを振れます。
 
-材料3個のうち1個を使う場合、手元に残る2個はサーバーが数えます。使った1個から空の容器や短くなった束が残る場合は、`craft-leaves` の `--leaves` に残る品の名前を書いてください。本文に残ると書いて申告しなければ、抽選前に差し戻されます。
+`craft`、`craft-leaves`、`craft-fumble` で通常の製作を申請するときは `--intent craft`、0 SPの[取り分け](dice.md#今いる場所に備わるもの)だけを希望するときは `--intent supply` を指定します。省略すると自動判定です。無料で取り分けられるか分からない場合も、通常の製作ができれば1 SPで判定します。材料が不要なら `craft` か `craft-fumble` で `--intent` を指定して `--material` を省けます。多段の予約には `--intent` を付けません。
+
+材料3個のうち1個を使う場合、手元に残る2個はサーバーが数えます。使った1個から空の容器や短くなった束が残る場合は、`craft-leaves` の `--leaves` に残る品の名前を書いてください。消費する品や数、残品の申告が本文と食い違うと、その案は抽選せず0 SPです。
 
 例の短縮IDは `search --kind self` などで確認したIDに置き換えてください。テンプレートではCLIが本人のIDと予定SPを補います。例はすべて予定SPの確認だけです。送るときは `--quote` を外し、上限を指定するなら `--expected-sp 1` を付けます。
 
 ```sh
-gestaloka play --template craft --intent craft --material "@12ab34cd" --material-count 2 --text "麻布二枚の継ぎ目を折り返して縫い、日よけを作る" --method "継ぎ目を折り返して縫う" --label "日よけ" --basis "継ぎ目を折り返した日よけ" --quote
+gestaloka play --template craft --material "@12ab34cd" --material-count 2 --text "麻布2枚を縫って日よけを作る" --label "日よけ" --basis "麻布を縫い合わせた日よけ" --quote
+gestaloka play --template craft --material "@12ab34cd" --material-count 2 --text "麻布2枚の継ぎ目がほつれないように、端を折り返して二重に縫い、日よけを作る" --label "日よけ" --basis "麻布を縫い合わせた日よけ" --quote
 gestaloka play --template craft --intent supply --text "浜の砂を一握り取る" --label "砂" --basis "浜の砂を一握り" --quote
 gestaloka play --template craft --intent supply --material "@23bc45de" --material-count 1 --text "共同の泉で空の水筒1個に水をくむ。水入り水筒1個になり、空の水筒は別に残らない" --label "水入り水筒" --basis "泉で満たした水筒" --quote
 gestaloka play --template craft-leaves --material "@23bc45de" --text "桶の海水を煮詰めて塩を作る" --label "塩" --basis "海水から取った粗塩" --leaves "空の桶" --quote
-gestaloka play --template craft-fumble --material "@34cd56ef" --text "糸を張って網を編む" --label "網" --basis "細かい目の網" --fumble "指先がしびれる" --minutes 5 --release "手を休める" --quote
+gestaloka play --template craft-fumble --material "@34cd56ef" --text "糸を張って網を編む" --label "網" --basis "細かい目の網" --fumble "指先がしびれる" --release "手を休める" --quote
 gestaloka play --template learn --text "星を読む技能を羅針盤の光を頼りに発展させる" --skill "星から夜の航路を選べる" --basis "星の位置と針の向きを見比べてきた" --consume-skill "@45de67fa" --aid-used "@56ef78ab=羅針盤の光が消えた" --quote
 gestaloka play --template increase-count --id "@67fa89bc" --count 8 --text "紙すきの祝福を使い、手すき紙を二枚追加して八枚にする" --aid-success "@78ab90cd" --quote
 gestaloka play --template state --text "足を止めて辺りを見張る" --description "広場を見張っている" --minutes 10 --release "持ち場を離れる" --quote
@@ -107,11 +110,15 @@ gestaloka play --template oppose --target "@23cd45ef" --text "相手の足元に
 
 召喚石には `--summons` で呼び出す個体の名前を指定します。ほかの製作品では、後で使ったときの効果や残品と、身に付けて増える枠数を[消費・装着の例](inventory.md)と同じ方法で提案できます。加工直後の残品は `--leaves`、完成品を消費した後の残品は `--use-leaves` に書きます。
 
+自分の手元に作る通常の品で、使用後の効果や携行枠の追加だけが曖昧な場合は、その追加分を外して品そのものを作れるか判定します。たとえば枠数が確認できなければ、袋を作れても持ち物の枠は増えません。召喚対象、支払い、受領、拡張法則や予約の条件は省略できません。
+
 製作では `--method` に `--text` で試みる工程を短く書けます。申請ファイルでは `action.plans[0].method` に当たります。未確認の仮説や過去の実績は含めません。製作に成功すると、Jevが裏付けを確認できた工程も本人の経験に残ります。省略したときは材料と結果だけを記録します。
 
-`--material-count` は使う材料の総数です。`--count` は製作では作る個数、`increase-count` では増加後の合計個数です。`--leaves` は成功時に材料から残る品の呼称です。`--fumble` はファンブル時に本人に生じる状態の案で、継続時間の分数と解除条件は省略できます。
+`--material-count` は使う材料の総数です。`--count` は製作では作る個数、`increase-count` では増加後の合計個数です。`--leaves` は成功時に材料から残る品の呼称です。
 
-`craft-fumble` にも `--leaves` を付けられます。ファンブルは製作が失敗し、さらに本人に不利な状態が残る危険があるときだけ判定します。世界のダイスをもう一度振り、合計が最小値なら提案した状態が残ります。
+製作で失敗時の状態を提案するなら `craft-fumble` で `--fumble` を指定してください。加工後に残品もあれば `--leaves` を併用できます。技能習得や個数増加でも `--fumble` は任意です。申請ファイルでは製作・技能習得は `action.plans` の該当する案に、個数増加は `action` に `fumble` を添えます。[ファンブルの判定と状態](dice.md#判定の流れ)を参照してください。
+
+ファンブルで本人に残る状態は提案しても省略しても同じ基準で期限が決まります。`--minutes` や `fumble.minutes` では変更できません。早めに回復する方法があれば `--release` や `fumble.release` で提案できます。
 
 `learn` の `--skill` に新しく習得する能力、`--basis` にその根拠を書きます。成功時に置き換える元技能の数だけ `--consume-skill` を指定します。
 
@@ -119,7 +126,7 @@ gestaloka play --template oppose --target "@23cd45ef" --text "相手の足元に
 
 **人物の状態と対抗**では、試みを `--text` に、成功後に残る状態を `--description` に書きます。`--target` は対象の人物です。`oppose` では必須で、ほかの4種類では省くと本人になります。`--state-id` には終える状態の関係IDを指定します。`replace` と `end` では必須です。`end` は新しい状態を付けません。`treat` で手当ての行為だけが成立する場合は `--description` を省いて `--performed` に書きます。
 
-持続時間は `--minutes`（分）、解除条件は `--release`、制限する操作は `--restrict`（`say`、`move`、`vehicle-travel`）で指定します。終える状態や制限が複数ある場合は、それぞれの指定を繰り返します。対抗の持続時間は[状態の期限](states.md#状態が終わるとき)の規則で短くなります。対抗で失敗時の結果を提案するには `--failed`、行為者を伏せて伝える文には `--anonymous` を使います。複数人の指定や材料の消費、対抗でファンブルの提案が必要なときは、申請ファイルを使ってください。
+持続時間は `--minutes`（分）、解除条件は `--release`、制限する操作は `--restrict`（`say`、`move`、`vehicle-travel`）で指定します。終える状態や制限が複数ある場合は、それぞれの指定を繰り返します。対抗の持続時間は[状態の期限](states.md#状態が終わるとき)の規則で短くなります。対抗で失敗時の結果を提案するには `--failed`、行為者を伏せて伝える文には `--anonymous` を使います。複数人を指定する場合や材料を消費する場合、対抗でファンブル時の状態を提案したい場合は申請ファイルを使ってください。
 
 ### 操作と案をまとめて申請する
 
@@ -162,7 +169,6 @@ gestaloka play --template craft-leaves --material "@12ab34cd" --material-count 2
         ],
         "fumble": {
           "text": "指がこわばる",
-          "minutes": 5,
           "release": "手を温める"
         }
       },
