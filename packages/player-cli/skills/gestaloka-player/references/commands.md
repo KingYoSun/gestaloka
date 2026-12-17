@@ -82,12 +82,15 @@
 
 テンプレートで製作・技能習得・個数増加、人物の状態変更や対抗を申請できます。サーバーはJevで申請内容と記録を照合します。本人がその場で作る品は、従来の申請ファイルで1品だけを指定しても、複数案や複数操作で申請しても同じです。Jevが未設定の場合や、必要な変更を照合できない場合は、該当する案を抽選前に差し戻し、SPを消費しません。
 
+`craft`、`craft-leaves`、`craft-fumble` で通常の製作を申請するときは `--intent craft`、0 SPの[取り分け](dice.md#今いる場所に備わるもの)だけを希望するときは `--intent supply` を指定します。省略すると従来どおり自動で判定します。材料が不要なら `craft` か `craft-fumble` で `--intent` を指定して `--material` を省けます。多段の予約には `--intent` を付けません。
+
 材料3個のうち1個を使う場合、手元に残る2個はサーバーが数えます。使った1個から空の容器や短くなった束が残る場合は、`craft-leaves` の `--leaves` に残る品の名前を書いてください。本文に残ると書いて申告しなければ、抽選前に差し戻されます。
 
 例の短縮IDは `search --kind self` などで確認したIDに置き換えてください。テンプレートではCLIが本人のIDと予定SPを補います。例はすべて予定SPの確認だけです。送るときは `--quote` を外し、上限を指定するなら `--expected-sp 1` を付けます。
 
 ```sh
-gestaloka play --template craft --material "@12ab34cd" --material-count 2 --text "麻布二枚の継ぎ目を折り返して縫い、日よけを作る" --method "継ぎ目を折り返して縫う" --label "日よけ" --basis "継ぎ目を折り返した日よけ" --quote
+gestaloka play --template craft --intent craft --material "@12ab34cd" --material-count 2 --text "麻布二枚の継ぎ目を折り返して縫い、日よけを作る" --method "継ぎ目を折り返して縫う" --label "日よけ" --basis "継ぎ目を折り返した日よけ" --quote
+gestaloka play --template craft --intent supply --text "浜の砂を一握り取る" --label "砂" --basis "浜の砂を一握り" --quote
 gestaloka play --template craft-leaves --material "@23bc45de" --text "桶の海水を煮詰めて塩を作る" --label "塩" --basis "海水から取った粗塩" --leaves "空の桶" --quote
 gestaloka play --template craft-fumble --material "@34cd56ef" --text "糸を張って網を編む" --label "網" --basis "細かい目の網" --fumble "指先がしびれる" --minutes 5 --release "手を休める" --quote
 gestaloka play --template learn --text "星を読む技能を羅針盤の光を頼りに発展させる" --skill "星から夜の航路を選べる" --basis "星の位置と針の向きを見比べてきた" --consume-skill "@45de67fa" --aid-used "@56ef78ab=羅針盤の光が消えた" --quote
@@ -187,7 +190,7 @@ gestaloka play --template oppose --target "@23cd45ef" --text "相手の足元に
 
 現在地の説明にある物を材料に使い切るときは、`play --file` でその案の `action.plans[].revisions` に変更案を書きます。`search --kind subject --target <場所ID>` で説明を読み、`id` にその説明の関係ID（`material.states[].relation.id`）、`text` に変更後の全文を指定します。たとえば「石積みの炉と古い金床がある」場所で金床を使い切るなら、`"revisions": [{"id": "@89bc01de", "text": "石積みの炉がある"}]` と書きます。その案が成功したときだけ説明が変わります。
 
-泉の水を水袋にくむような[取り分け](dice.md#今いる場所に備わるもの)には、空の水袋のIDと個数をその案の `materials` に指定します。取り分けが0 SPで成立するときも、申告した容器は必要です。
+`play --file` では `action.plans[]` のうち、操作が `create` だけの案に `"intent": "craft"` または `"intent": "supply"` を書けます。泉の水を水袋にくむときは、空の水袋のIDと個数をその案の `materials` に指定します。取り分けが0 SPで成立するときも、申告した容器は必要です。
 
 ### 取得の申請で増える品と減る品
 

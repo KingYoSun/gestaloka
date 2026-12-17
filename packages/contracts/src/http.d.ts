@@ -4154,6 +4154,11 @@ export interface paths {
                                     minutes?: number;
                                     release?: string;
                                 };
+                                /**
+                                 * @description craftは通常製作。supplyは現在地からの取り分けが0 SPで成立するときだけ実行する。省略すると自動判定。品を作る操作だけの案に指定する
+                                 * @enum {string}
+                                 */
+                                intent?: "craft" | "supply";
                                 /** @description この案で成立させる操作。分解して部品を取り出すなど、一つの行為で複数の物を作るときは配列に並べる。案ごとに一回だけ判定し、成功すると全部成立して材料も一度だけ減る */
                                 operation: ({
                                     /** @enum {string} */
@@ -6304,6 +6309,11 @@ export interface paths {
                                     minutes?: number;
                                     release?: string;
                                 };
+                                /**
+                                 * @description craftは通常製作。supplyは現在地からの取り分けが0 SPで成立するときだけ実行する。省略すると自動判定。品を作る操作だけの案に指定する
+                                 * @enum {string}
+                                 */
+                                intent?: "craft" | "supply";
                                 /** @description この案で成立させる操作。分解して部品を取り出すなど、一つの行為で複数の物を作るときは配列に並べる。案ごとに一回だけ判定し、成功すると全部成立して材料も一度だけ減る */
                                 operation: ({
                                     /** @enum {string} */

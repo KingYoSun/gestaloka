@@ -2453,7 +2453,10 @@ function creationGroups(input: Input, actor: string) {
   let originals: CreationProposal[];
   if (input.command === "create-batch") {
     originals = input.proposals;
-    if (new Set(originals.map(canonical)).size !== originals.length)
+    if (
+      new Set(originals.map((p) => canonical({ ...p, intent: undefined })))
+        .size !== originals.length
+    )
       reject("DUPLICATE_PROPOSAL", "同じ案が重複しています");
   } else if (
     input.command === "update" &&
@@ -13997,6 +14000,7 @@ ${input.text}`
     proposals: {
       text: string;
       changes: Change;
+      intent?: CraftPlan["intent"];
       materials?: Material[] | undefined;
       fumble?: CraftPlan["fumble"];
       method?: string | undefined;
@@ -14988,7 +14992,7 @@ ${input.text}`
           aids,
           revisions,
           reservation,
-          fromPlace: !!plan.fromPlace,
+          fromPlace: !!plan.fromPlace && fresh[i]!.intent !== "craft",
           storagePlace,
           storageReference,
           candidates,
@@ -15188,13 +15192,33 @@ ${input.text}`
           packets.some((p) => p && stateRelations(p.rows, [actor]).length));
       const groups: { i: number; nodes: typeof nodes }[] = [];
 
+      const supplyRequired = {
+        success: false,
+        reason: "ITEM_POLICY_REJECTED",
+        message:
+          "現在地からの取り分けとして0 SPで成立しません。抽選して製作する場合は intent に craft を指定して新しい要求で申請してください。",
+      } as const;
       for (const [i, selected] of packets.entries()) {
+        const proposal = fresh[i]!;
+        if (
+          proposal.intent === "supply" &&
+          (!supplied[i] ||
+            !direct[proposal.index] ||
+            proposal.materials?.some((m) => m.purpose === "payment"))
+        ) {
+          refusals.set(proposal.index, supplyRequired);
+          continue;
+        }
         const packet = selected?.rows;
         if (!packet) {
           overBudget.add(fresh[i]!.index);
           continue;
         }
-        const proposal = fresh[i]!;
+        // 0 SPだけを希望する案は、有料判定の失敗履歴や出目を再利用しない。
+        if (proposal.intent === "supply") {
+          groups.push({ i, nodes: packet as typeof nodes });
+          continue;
+        }
         const created = new Set(proposal.changes.nodes.map(({ id }) => id));
         const attempt = {
           text: proposal.text.normalize("NFKC").trim(),
@@ -15288,7 +15312,11 @@ ${input.text}`
       }
       const reserved = fresh.filter(
         (p, i) =>
-          packets[i] && !allowApply[i] && !supplied[i] && !repeated[p.index],
+          packets[i] &&
+          !allowApply[i] &&
+          !supplied[i] &&
+          !refusals.has(p.index) &&
+          !repeated[p.index],
       );
       if (reserved.length) await reserve(reserved);
       if (endStateTargets) await context.validate();
@@ -15309,6 +15337,7 @@ ${input.text}`
         if (
           sequential &&
           ended.size &&
+          fresh[i]!.intent !== "supply" &&
           selectedNodes.some(
             (fact, n) => fact.states.length !== group.nodes[n]!.states.length,
           )
@@ -16031,6 +16060,10 @@ ${input.text}`
             if (assessed.reason === "PERSON_REFERENCE_REQUIRED")
               reject(assessed.reason, assessed.message);
             refusals.set(proposal.index, { success: false, ...assessed });
+            continue;
+          }
+          if (proposal.intent === "supply" && !assessed.apply) {
+            refusals.set(proposal.index, supplyRequired);
             continue;
           }
           const created = scopeOf(i).summonable ?? [];
@@ -19011,6 +19044,7 @@ ${input.text}`
             requestText: person ? originals[parent]!.text : undefined,
             materials: originals[parent]!.materials ?? [],
             ...("operations" in proposal && {
+              intent: proposal.intent,
               method: proposal.method,
               fumble: proposal.fumble,
               aids: proposal.aids,
@@ -20738,6 +20772,7 @@ ${input.text}`
                 operations:
                   "operations" in input ? input.operations : undefined,
                 statusReview: selfStatus,
+                intent: input.command === "update" ? input.intent : undefined,
                 fumble: input.command === "update" ? input.fumble : undefined,
                 method: input.command === "update" ? input.method : undefined,
                 aids: input.command === "update" ? input.aids : undefined,

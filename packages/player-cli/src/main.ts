@@ -683,6 +683,7 @@ function explorationProposal() {
     }),
   };
 }
+const craftTemplates = ["craft", "craft-leaves", "craft-fumble"];
 async function playTemplate(template: string) {
   const {
     material,
@@ -827,7 +828,7 @@ async function playTemplate(template: string) {
   }
   const learn = template === "learn",
     increase = template === "increase-count",
-    craft = ["craft", "craft-leaves", "craft-fumble"].includes(template);
+    craft = craftTemplates.includes(template);
   if (!craft && !learn && !increase)
     throw new Error("gestaloka play --template で申請の種類を確認してください");
   if (values.purpose === "source" && leaves)
@@ -840,14 +841,23 @@ async function playTemplate(template: string) {
     throw new Error("--skill と --consume-skill は learn で指定してください");
   if (increase && (!values.id || !values.count || !text))
     throw new Error("個数の増加には --id、--count、--text を指定してください");
-  if (craft && ((!material && !stages) || !text || !label || !basis))
+  if (craft && (!text || !label || !basis))
+    throw new Error("製作には --text、--label、--basis を指定してください");
+  if (
+    craft &&
+    !material &&
+    !stages &&
+    (!values.intent || template === "craft-leaves")
+  )
     throw new Error(
-      "製作には --text、--label、--basis と、材料の --material または段取りの --stages を指定してください",
+      "製作には --material が必要です。材料を使わないときは craft か craft-fumble で --intent を指定してください",
     );
   if (template === "craft-leaves" && !leaves)
     throw new Error("--leaves に加工後に残る品の名前を指定してください");
-  if (!material && (values["material-count"] || leaves))
-    throw new Error("材料の数や残る品を指定するときは --material が必要です");
+  if (!material && (values["material-count"] || leaves || values.purpose))
+    throw new Error(
+      "材料の数や用途、残る品を指定するときは --material が必要です",
+    );
   if (template === "craft" && leaves !== undefined)
     throw new Error(
       "--leaves は craft-leaves か craft-fumble で指定してください",
@@ -861,6 +871,7 @@ async function playTemplate(template: string) {
     );
   const plan = {
     text,
+    ...(values.intent && { intent: values.intent }),
     method: values.method,
     aids: aidOptions(),
     materials: material
@@ -937,6 +948,16 @@ async function run() {
   )
     throw new Error(
       "申請テンプレートは play で --file を付けずに使ってください",
+    );
+  if (
+    values.intent !== undefined &&
+    (command !== "play" ||
+      !craftTemplates.includes(values.template ?? "") ||
+      values.stages !== undefined ||
+      !["craft", "supply"].includes(values.intent))
+  )
+    throw new Error(
+      "--intent craft または --intent supply は craft、craft-leaves、craft-fumble で使えます。--stages とは併用できません。申請ファイルでは案ごとに intent を書きます",
     );
   if (values.template === "list") return { help: playerHelp("play") };
   if (

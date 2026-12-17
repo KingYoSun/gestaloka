@@ -24982,6 +24982,50 @@ describe("現場材料", () => {
       tools: 1,
     });
   });
+  test("一括で危険のある取り分けだけを戻し、同じ材料を使う通常製作を一度だけ抽選する", async () => {
+    const { f, ids, plan, inventory } = await workshop(1);
+    const decide = mockCraft({ directSupply: 1 }).mockResolvedValueOnce({
+      ...craftScores,
+      directSupply: 1,
+      risk: 0.8,
+    });
+    const dice = vi.mocked(diceRuntime.rollDice).mockClear();
+    const request = {
+      requestId: randomUUID(),
+      command: "create-batch",
+      dependencies: [],
+      proposals: [
+        {
+          ...plan(1, ids[0]),
+          intent: "supply",
+          fumble: { text: "手を擦りむく" },
+        },
+        { ...plan(2, ids[0]), intent: "craft" },
+      ],
+    };
+    const result = await f.send(0, request);
+    expect(result).toMatchObject({
+      spentSp: 1,
+      outcome: {
+        proposals: [
+          {
+            success: false,
+            reason: "ITEM_POLICY_REJECTED",
+            message: expect.stringContaining("craft"),
+          },
+          { success: true, roll: 9 },
+        ],
+      },
+    });
+    expect(await f.send(0, request)).toEqual(result);
+    expect(decide.mock.calls.map((c) => "directSupply" in c[3])).toEqual([
+      true,
+      false,
+    ]);
+    expect(dice).toHaveBeenCalledTimes(1);
+    expect(await inventory()).toMatchObject({ ships: 1, hulls: 0 });
+    expect((await f.status(0)).dailySp).toMatchObject({ remaining: 99 });
+  });
   test("購入では場所を対価にできず、実際に消費する交換品だけを再送しても一度だけ減らす", async () => {
     const f = await fixture(1),
       holder = f.actors[0]!;
@@ -51402,6 +51446,91 @@ test("束を分けた後の残品が未申告なら抽選せず、申告する�
     consume: [{ id: bundle, leaves: "麻糸の束（九本）" }],
   });
   expect(f.calls).not.toHaveBeenCalled();
+});
+
+test("取り分けを否定された単案は通常製作として出し直せ、SP残量0でも照合できた取り分けは成立する", async () => {
+  const f = await fixture(1),
+    holder = f.actors[0]!;
+  const decide = mockCraft({ directSupply: 1 }).mockResolvedValueOnce(
+    craftScores,
+  );
+  const dice = vi.mocked(diceRuntime.rollDice).mockClear();
+  const plan = {
+    text: "泉の水を沸かして湯を用意する",
+    operation: { type: "create", holder, label: "湯", basis: "水を沸かした" },
+  };
+  const make = (intent: "supply" | "craft") => ({
+    command: "apply",
+    expectedSp: 1,
+    requestId: randomUUID(),
+    dependencies: [],
+    action: { type: "generate", plans: [{ ...plan, intent }] },
+  });
+  const onlyFree = make("supply");
+  // 意図だけを変えて同じ案を一括で二度判定させない。
+  await expect(
+    f.send(0, {
+      ...make("craft"),
+      expectedSp: 2,
+      action: {
+        type: "generate",
+        plans: [...onlyFree.action.plans, ...make("craft").action.plans],
+      },
+    }),
+  ).rejects.toMatchObject({ code: "DUPLICATE_PROPOSAL" });
+  const denied = await f.send(0, onlyFree);
+  expect(denied).toMatchObject({
+    spentSp: 0,
+    outcome: { success: false, reason: "ITEM_POLICY_REJECTED" },
+  });
+  expect(actionText(denied)).toContain("craft");
+  expect(await f.send(0, onlyFree)).toEqual(denied);
+  expect(dice).not.toHaveBeenCalled();
+  expect(await f.send(0, make("craft"))).toMatchObject({
+    spentSp: 1,
+    outcome: { success: true, roll: 9 },
+  });
+  await isolated.databases.postgres.query(
+    "UPDATE world_construction SET daily_sp_limit=1 WHERE id=$1",
+    [f.world],
+  );
+  const water = {
+    command: "update",
+    intent: "supply",
+    text: "泉の水をくむ",
+    dependencies: [],
+    operations: [
+      { type: "create", holder, label: "泉の水", basis: "泉からくんだ" },
+    ],
+  };
+  for (const [directSupply, reason] of [
+    [0.2, "ITEM_POLICY_REJECTED"],
+    [0.5, "JUDGMENT_UNAVAILABLE"],
+  ] as const) {
+    decide.mockResolvedValueOnce({ ...craftScores, directSupply });
+    expect(await f.send(0, water)).toMatchObject({
+      spentSp: 0,
+      outcome: { success: false, reason },
+    });
+  }
+  expect(await f.send(0, water)).toMatchObject({
+    spentSp: 0,
+    outcome: { success: true },
+    dailySp: { remaining: 0 },
+  });
+  expect(decide.mock.calls.map((c) => "directSupply" in c[3])).toEqual([
+    true,
+    false,
+    true,
+    true,
+    true,
+  ]);
+  expect(dice).toHaveBeenCalledTimes(1);
+  expect(
+    (await readBelongings(f.store.context(f.graph), holder)).items
+      .map((i) => i.label)
+      .sort(),
+  ).toEqual(["泉の水", "湯"].sort());
 });
 
 test("現在地に備わるものは、いつもの作成と消費で、SPも出目も使わずに飲める", async () => {
