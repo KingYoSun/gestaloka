@@ -49,7 +49,16 @@ const string = (value: unknown) => (typeof value === "string" ? value : "");
 const array = (value: unknown): unknown[] =>
   Array.isArray(value) ? value : [];
 const normalize = (text: string) => text.normalize("NFKC").toLowerCase().trim();
-export { shortId };
+export { shortId, normalize as normalizeMaterialText };
+
+// 品名またはIDが一度だけ現れた場合に、その直後の数を読む。単位や消費の有無は判定しない。
+export function mentionedCount(body: string, name: string) {
+  const tail = body.split(name);
+  const quantity =
+    tail.length === 2 &&
+    /^\s*(?:×|x|を)?\s*([0-9]+)(?![0-9.,])/u.exec(tail[1]!);
+  return quantity ? Number(quantity[1]) : undefined;
+}
 
 function setBasis(value: unknown, field: BasisField, basis: unknown) {
   const data = record(value);

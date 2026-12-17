@@ -335,6 +335,7 @@ import {
 } from "./state-selection.js";
 import {
   selectJudgmentMaterials,
+  mentionedCount,
   shortId,
   type JudgmentSelection,
 } from "./judgment-materials.js";
@@ -14975,11 +14976,7 @@ ${input.text}`
           !(name.length === 1 && body.includes(name))
         )
           return;
-        const tail = body.split(ref ?? name);
-        const quantity =
-          tail.length === 2 &&
-          /^\s*(?:×|x|を)?\s*([0-9]+)(?![0-9.,])/u.exec(tail[1]!);
-        return { ref, count: quantity ? Number(quantity[1]) : undefined };
+        return { ref, count: mentionedCount(body, ref ?? name) };
       };
       // 申請が指した要求IDだけを、短縮IDを含めて申請と同じ表記で渡す。
       const citedFacts = <T>(i: number, rows: T[]) =>

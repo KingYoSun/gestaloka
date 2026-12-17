@@ -357,6 +357,18 @@ test("手順や備えの加点は本人の試みに限り、目撃者や抽選�
       thresholdBasis: "手順や備え+1",
     });
     expect(result?.settings.witness?.successThrough).toBe(10);
+    expect(decide.mock.calls.at(-1)?.[3].preparation.instructions).toContain(
+      "text",
+    );
+  }
+  for (const action of ["足場を固める", { text: "足場を固める" }]) {
+    await judgeChecks({ decision, decide }, "action", defaultDice, { action }, [
+      { key: "action", actorId: "a" },
+    ]);
+    const field = typeof action === "string" ? "action" : "action.text";
+    expect(decide.mock.calls.at(-1)?.[3].preparation.instructions).toContain(
+      field,
+    );
   }
   for (const key of [
     "draw",

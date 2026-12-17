@@ -15115,15 +15115,28 @@ test.each([true, false])(
       `${derivedId(`${originalRequest}:state:${actor}`)}:content`,
     );
     const requestId = randomUUID();
-    const text = "木の義足を外して鉄の義足に替える";
-    vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(success ? 9 : 18);
+    const text = success
+      ? "傾かないよう左右の高さを合わせ、木の義足を外して鉄の義足に替える"
+      : "木の義足を外して鉄の義足に替える";
+    decide.mockResolvedValueOnce({
+      ...craftScores,
+      preparation: success ? 0.8 : 0.79,
+    });
+    vi.mocked(diceRuntime.rollDice).mockReturnValueOnce(11);
     await expect(
       add(requestId, text, replacement, previous),
     ).resolves.toMatchObject({
       spentSp: 1,
-      outcome: { success, setting: { successThrough: 10 } },
+      outcome: {
+        success,
+        roll: 11,
+        setting: { successThrough: success ? 11 : 10 },
+      },
     });
-    expect(decide.mock.calls.at(-1)![2]).toMatchObject({
+    const [, , state, questions] = decide.mock.calls.at(-1)!;
+    expect(questions.preparation!.instructions).toContain("本文（text）");
+    expect(state).toMatchObject({
+      text,
       allowApply: false,
       changes: { endEdges: [previous] },
     });
