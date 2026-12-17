@@ -9,6 +9,11 @@ import {
 import type { z } from "zod";
 
 export type NativeCommand = z.infer<typeof PlayerPlayCommand>;
+export const selfStateTextLimit = 200;
+export const skillReplacement = (names: string[]) =>
+  names.length
+    ? `${names.map((name) => "「" + name + "」").join("、")}を失い、新しい技能に置き換える。`
+    : "今の技能は残す。";
 export type ChoiceOption = { id: string; label: string; detail?: string };
 export type PickChoice = <T extends ChoiceOption>(
   slot: string,
@@ -22,6 +27,7 @@ export type ChoiceFacts = {
   template: string;
   items: (ChoiceOption & {
     count: number;
+    seriesId?: string;
     before?: number;
     reserved?: number;
     use?: ItemUse;
@@ -745,9 +751,16 @@ export function choiceAction(
       });
     }
     const treat = template === "treat";
-    const description = treat
+    const linked = treat
       ? `「${state.label}」の影響が和らぎ、軽い違和感だけが残っている。`
       : `「${state.label}」の影響は軽くなり、普段の動きに戻りつつある。`;
+    // 長い旧状態は終了対象の関係から照合し、新しい本文に繰り返さない。
+    const description =
+      [...linked].length <= selfStateTextLimit
+        ? linked
+        : treat
+          ? "手当てした箇所には、軽い違和感だけが残っている。"
+          : "状態の影響は軽くなり、普段の動きに戻りつつある。";
     const method = treat
       ? "負担のかかる箇所を動かさずに支えて手当てする"
       : "動作を止めて無理のない姿勢に戻す";
@@ -755,7 +768,7 @@ export function choiceAction(
       type: "state",
       targetId: actor,
       ...(treat && { stateId: state.id }),
-      text: `${method}。成功したら「${state.label}」を終え、次の状態だけに置き換える。${description}`,
+      text: `${method}。成功したら指定した状態を終え、次の状態だけに置き換える。${description}`,
       description,
       effects: [
         { targetId: actor, states: [{ text: description }], endStateIds },
@@ -931,9 +944,7 @@ export function choiceAction(
     const timing = schedule("skill", skill);
     if (!timing) return;
     const consume = many("consumeSkill", "発展・統合で失う元技能", skills);
-    const replacement = consume.length
-      ? `${consume.map((s) => "「" + s.label + "」").join("、")}を失い、新しい技能に置き換える。`
-      : "今の技能は残す。";
+    const replacement = skillReplacement(consume.map((s) => s.label));
     const text = `「${source.label}」を題材に、手順を一つずつ確かめて繰り返し練習する。新たに身につけるのは「${skill}」。${replacement}`;
     return apply({
       type: "generate",
@@ -1057,13 +1068,19 @@ export function choiceAction(
     count: number;
     leaves: string | null;
   }[] = [];
-  if (!gather && !skill)
-    while (parts.length < available.length) {
+  if (!gather && !skill) {
+    // 同じ呼称・系列の束は1種類。使用可能数と残品は束ごとに選ぶ。
+    const kind = (item: ChoiceFacts["items"][number]) =>
+      JSON.stringify([item.label, item.seriesId]);
+    const limit = buy ? 1 : 5;
+    const kinds = new Set<string>();
+    let candidates = available;
+    while (candidates.length) {
       const suffix = parts.length ? String(parts.length + 1) : "";
       const material = pick(
         "material" + suffix,
-        buy ? "支払う品" : "加工する材料",
-        available.filter((i) => !parts.some((m) => m.id === i.id)),
+        `${buy ? "支払う品" : "加工する材料"}（${limit}種類まで）`,
+        candidates,
         !!suffix,
       );
       if (!material) {
@@ -1087,7 +1104,13 @@ export function choiceAction(
           )?.label ??
           null);
       parts.push({ id: material.id, label: material.label, count, leaves });
+      kinds.add(kind(material));
+      candidates = candidates.filter(
+        (i) =>
+          i.id !== material.id && (kinds.size < limit || kinds.has(kind(i))),
+      );
     }
+  }
   const source = parts[0]?.label;
   const products = stock.filter((p) => !parts.some((m) => m.label === p.label));
   const linked = skill

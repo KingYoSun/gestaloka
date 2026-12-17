@@ -1,6 +1,10 @@
 import { choices, digest } from "./choices.js";
 import { researchChoices, saveNote, type BookFacts } from "./evidence.js";
-import { recoveryPortions, type ChoiceFacts } from "./choice-actions.js";
+import {
+  recoveryPortions,
+  selfStateTextLimit,
+  type ChoiceFacts,
+} from "./choice-actions.js";
 import { publishedLaws } from "./extension-laws.js";
 import {
   incomplete,
@@ -2694,6 +2698,9 @@ function selfStateClaim(actor: string, changes: Change) {
 }
 // 資料に入った品1つにつき、添える状態の上限。
 const itemStateLimit = 5;
+const selfStateLimit = 12;
+const selfState = (edge: WorldEdge) =>
+  edge.stateOrigin?.actorId === edge.source && !edge.stateOrigin.attachedItemId;
 function stateRelations(
   facts: { node: { id: string }; states: { relationId?: string }[] }[],
   subjects: readonly string[],
@@ -12755,7 +12762,7 @@ export class BotPlay {
   async #physicalStates(
     context: WorldContext,
     target: string,
-    select = false,
+    select: boolean | "book" = false,
     viewer?: string,
     preview = false,
   ) {
@@ -12769,6 +12776,12 @@ export class BotPlay {
           relation.text !== "location",
       ),
       chosen = select ? selectStates(all) : all;
+    // 同文でも関係ごとに終了・置換できるようにする。旧版で上限を超えた分も残す。
+    if (select === "book") {
+      const listed = new Set(chosen);
+      for (const state of all)
+        if (selfState(state.relation) && !listed.has(state)) chosen.push(state);
+    }
     return {
       states: chosen.map(({ node, relation }) => ({
         id: node!.id,
@@ -20741,6 +20754,48 @@ export class BotPlay {
     const whenCondition =
       input.command === "update" ? input.whenCondition : undefined;
     const stages = input.stages;
+    if (selection.getStore()?.actor === actor && input.command === "update") {
+      // 選択式は対象ごとに1件。多段の状態は前段を置き換えるので1枠を使う。
+      const texts =
+        growth?.target === actor
+          ? stages?.flatMap(({ outcome }) =>
+              outcome.kind === "state" ? [outcome.text] : [],
+            )
+          : !input.profileState && input.stateProposal?.targets.includes(actor)
+            ? reservedStates(changes)
+                .filter((s) => s.targetId === actor && !s.kind)
+                .map((s) => s.text)
+            : undefined;
+      if (texts?.length) {
+        if (texts.some((t) => [...t].length > selfStateTextLimit))
+          reject(
+            "SELF_STATE_TEXT_LIMIT",
+            `自分に付ける状態は1件${selfStateTextLimit}字までです。短い効果を選んでください。`,
+          );
+        const active = (
+          await context.relations(actor, "status", "out", at)
+        ).filter(selfState);
+        // 既存の超過分は終了・置換を許す。予約済みの純増分も先に数える。
+        if (!active.some((e) => changes.endEdges.includes(e.id))) {
+          const pending = await db.query(
+            `SELECT 1 FROM bot_reservation WHERE world_id=$1 AND actor_id=$2
+             AND changes @> $3::jsonb AND NOT (changes->'endEdges' ?| $4::text[]) LIMIT $5`,
+            [
+              world,
+              actor,
+              { edges: [{ source: actor, stateOrigin: { actorId: actor } }] },
+              active.map((e) => e.id),
+              selfStateLimit,
+            ],
+          );
+          if (active.length + pending.rows.length >= selfStateLimit)
+            reject(
+              "SELF_STATE_LIMIT",
+              `自分に付ける状態は予約を含めて${selfStateLimit}件までです。今の状態を終了するか、置き換えてください。`,
+            );
+        }
+      }
+    }
     const refuseReservation = (reason: string, message: string): Plan => ({
       context,
       at,
@@ -24382,7 +24437,7 @@ export class BotPlay {
     const [scope, physical, entries, placeNode, placeStates] =
       await Promise.all([
         readJudgmentScope(ctx, [actor], [], []),
-        this.#physicalStates(ctx, actor, true, actor),
+        this.#physicalStates(ctx, actor, "book", actor),
         this.#recentWitnessedEntries(world, actor),
         place ? ctx.node(place) : undefined,
         place ? this.#physicalStates(ctx, place, true, actor) : undefined,
@@ -24396,23 +24451,26 @@ export class BotPlay {
       })) ?? [];
     const facts: BookFacts = {
       actor,
-      items: own.items.map(({ id, label, count, basis, use, carrySlots }) => ({
-        id,
-        label,
-        before: count ?? 0,
-        count: count ?? 1,
-        reserved: held.get(id) ?? 0,
-        detail: [
-          basis,
-          `所持数 ${count ?? 1}`,
-          held.get(id) && `取り置き ${held.get(id)}`,
-          use && JSON.stringify(use),
-        ]
-          .filter(Boolean)
-          .join(" / "),
-        ...(use && { use }),
-        ...(carrySlots !== undefined && { carrySlots }),
-      })),
+      items: own.items.map(
+        ({ id, label, count, basis, use, carrySlots, seriesId }) => ({
+          id,
+          label,
+          ...(seriesId && { seriesId }),
+          before: count ?? 0,
+          count: count ?? 1,
+          reserved: held.get(id) ?? 0,
+          detail: [
+            basis,
+            `所持数 ${count ?? 1}`,
+            held.get(id) && `取り置き ${held.get(id)}`,
+            use && JSON.stringify(use),
+          ]
+            .filter(Boolean)
+            .join(" / "),
+          ...(use && { use }),
+          ...(carrySlots !== undefined && { carrySlots }),
+        }),
+      ),
       skills: own.skills.map(({ id, text, name }) => ({
         id,
         label: name || text,
@@ -24819,7 +24877,7 @@ export class BotPlay {
       session,
       input,
     );
-    if (!command) return { preview, selected, mandatory };
+    if (!command) return { preview, selected };
     const quote =
       command.command === "provide"
         ? playQuote(command)
@@ -24831,14 +24889,21 @@ export class BotPlay {
         .context(w.id)
         .strictReviewUntil(actor, this.now().getTime())) !== undefined;
     const extension = await selectLaw(this.pool, world, actor, command);
+    // 項目の見出しや操作案内は含めない。材料・手段は選択済みの記録として一度だけ数える。
+    const declaration =
+      input.direct ??
+      preview.fields.flatMap(({ slot, options }) => {
+        const option = options.find((o) => o.id === input.picks[slot]);
+        if (!option || mandatory.includes(option.id)) return [];
+        return [slot.startsWith("consumeSkill") ? option : option.label];
+      });
     const sizing = {
       preview,
       evidence: selected,
-      mandatory,
+      summary: preview.summary,
+      declaration,
       actor,
       picks: input.picks,
-      smallest: undefined as
-        { usedBytes: number; materialBytes: number } | undefined,
     };
     try {
       await selection.run(sizing, () =>
@@ -24946,7 +25011,6 @@ export class BotPlay {
                     entry.result.summons)
                 )
                   continue;
-                sizing.smallest = undefined;
                 try {
                   await this.#planDraw(
                     world,
@@ -24975,10 +25039,7 @@ export class BotPlay {
         ),
       );
     } catch (e) {
-      if (e instanceof AccessError && e.code === "JUDGMENT_MATERIAL_LIMIT") {
-        if (!sizing.smallest) throw e;
-        Object.assign(preview, sizing.smallest);
-      } else if (!(e instanceof Measured)) throw playError(e);
+      if (!(e instanceof Measured)) throw playError(e);
     }
     const over =
       preview.usedBytes > packetLimit || preview.materialBytes > materialBudget;
@@ -24996,10 +25057,9 @@ export class BotPlay {
         preview.expectedSp,
       ]);
     } else
-      preview.summary = input.evidence.length
-        ? "任意の根拠を減らしてください。"
-        : "必須資料が上限を超えています。本人による書き直しは不要です。";
-    return { preview, command, selected, mandatory };
+      preview.summary =
+        "選択した内容が容量を超えています。補足や追加した指定を減らしてください。";
+    return { preview, command, selected, declaration };
   }
 
   async preview(
@@ -25045,12 +25105,8 @@ export class BotPlay {
           saved.result,
         );
     }
-    const { preview, command, selected, mandatory } = await this.#prepareChoice(
-      world,
-      actor,
-      user,
-      input,
-    );
+    const { preview, command, selected, declaration } =
+      await this.#prepareChoice(world, actor, user, input);
     if (
       preview.usedBytes > packetLimit ||
       preview.materialBytes > materialBudget
@@ -25066,7 +25122,7 @@ export class BotPlay {
         {
           hash,
           evidence: selected,
-          mandatory,
+          declaration,
           actor,
           picks: input.picks,
           summary: preview.summary,

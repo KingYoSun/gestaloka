@@ -1474,7 +1474,7 @@ test("補足の絞り込み・関連・整理でも選択を保ち、共有定�
     fireEvent.change(screen.getByLabelText(label), { target: { value } });
   set("判定を受ける操作", "observe");
   fireEvent.click(await screen.findByText(/今回使う根拠を選ぶ/));
-  await screen.findByText(/追加時の照合分.*資料 20 B・全体 24 B/);
+  await screen.findByText(/追加時の使用量.*資料 20 B・全体 24 B/);
   fireEvent.click(await screen.findByLabelText("白い鉢"));
   const selected = async () =>
     expect(await screen.findByLabelText("白い鉢")).toHaveProperty(

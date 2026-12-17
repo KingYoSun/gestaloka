@@ -172,6 +172,82 @@ test("条件を式と組にし、多段の最後を申請の種類にそろえ�
     });
   }
 });
+test.each([
+  { method: "process", limit: 5 },
+  { method: "buy", limit: 1 },
+])(
+  "$method は最大$limit種類。同じ呼称・系列の別の束は残数まで使える",
+  ({ method, limit }) => {
+    const first = {
+      ...option("銅片"),
+      ...(method === "buy" && { seriesId: randomUUID() }),
+      count: 12,
+    };
+    const same = { ...first, id: randomUUID(), count: 4, reserved: 2 };
+    const other = { ...first, id: randomUUID(), seriesId: randomUUID() };
+    const parts = [
+      first,
+      ...Array.from({ length: limit - 1 }, (_, i) => ({
+        ...option("木片" + i),
+        count: 1,
+      })),
+    ];
+    const product = option("飾り箱");
+    const source = {
+      ...facts,
+      template: "craft",
+      items: [...parts, same, other, material],
+      products: [product],
+    };
+    const picks: Record<string, string> = {
+      method,
+      product: product.id,
+      plan: "now",
+    };
+    parts.forEach((item, i) => {
+      const suffix = i ? i + 1 : "";
+      picks["material" + suffix] = item.id;
+      picks["quantity" + suffix] = String(item.count);
+    });
+    const choose = (more: Record<string, string> = {}) =>
+      choices(
+        {
+          template: "craft",
+          requestId: facts.requestId,
+          picks: { ...picks, ...more },
+          evidence: [],
+        },
+        source,
+        [],
+      );
+    const slot = "material" + (limit + 1);
+    const count = "quantity" + (limit + 1);
+    const next = choose().preview.fields.find((f) => f.slot === slot)!;
+    expect(next.options.map((o) => o.id)).toEqual([same.id]);
+    for (const item of [other, material, first])
+      expect(() => choose({ [slot]: item.id })).toThrow(`${limit}種類まで`);
+    expect(() => choose({ [slot]: same.id, [count]: "3" })).toThrow(/使う個数/);
+    const extra = { [slot]: same.id, [count]: "2" };
+    expect(choose(extra).command).toMatchObject({
+      action: {
+        plans: [
+          {
+            materials: [...parts, { ...same, count: 2 }].map(
+              ({ id, count }) => ({
+                id,
+                count,
+                ...(method === "buy" && { purpose: "payment" }),
+              }),
+            ),
+          },
+        ],
+      },
+    });
+    const blocked = "material" + (limit + 2);
+    expect(() => choose({ ...extra, [blocked]: other.id })).toThrow(blocked);
+  },
+);
+
 test("材料ごとの個数と残品を在庫から分け、取り分け限定と技能での製作を区別する", () => {
   const product = option("折り箱"),
     second = facts.items[1]!;

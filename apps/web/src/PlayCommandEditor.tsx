@@ -211,7 +211,7 @@ function EvidencePicker({
         )}
         {e.cost && (
           <span className="text-sm whitespace-pre-line tabular-nums">
-            {selected(e) ? "合計に含む" : "追加時の照合分"}
+            {selected(e) ? "合計に含む" : "追加時の使用量"}
             {"\n"}資料 {e.cost.materialBytes.toLocaleString()} B・全体{" "}
             {e.cost.usedBytes.toLocaleString()} B
           </span>
@@ -238,7 +238,7 @@ function EvidencePicker({
       <summary>BOOKから今回使う根拠を選ぶ（{chosen.length}件）</summary>
       <fieldset disabled={loading} className="mt-2 grid min-w-0 gap-2">
         <span className="muted text-sm">
-          絞り込んでも選んだ根拠は残ります。必須と選択中の照合分は下の見積もりに含まれます。
+          今回の行動に役立つ記録を選んでください。絞り込んでも選んだ根拠は残ります。材料や技能として選んだ記録は1回だけ数えます。
         </span>
         {chosen.length > 0 && (
           <section className="grid min-w-0 gap-1" aria-label="選択中の根拠">
@@ -567,6 +567,18 @@ export function PlayCommandEditor({
             ))}
           </select>
         </label>
+        {request?.template === "craft" &&
+          ["process", "buy"].includes(request.picks.method ?? "") && (
+            <p className="muted text-sm">
+              呼称と系列が同じ品は複数の束でも1種類と数えます。使う個数は束ごとに選んでください。
+            </p>
+          )}
+        {request &&
+          ["state", "treat", "replace"].includes(request.template) && (
+            <p className="muted text-sm">
+              自分で自分に付ける状態は予約を含めて12件まで、新しい本文は1件200字までです。今ある状態は上限を超えても残り、終了や置き換えを申請できます。
+            </p>
+          )}
         {choices.isPending && <p role="status">選べる内容を確認しています。</p>}
         {choices.error && (
           <>
@@ -652,13 +664,16 @@ export function PlayCommandEditor({
               {panel.summary && <p>{panel.summary}</p>}
               {(panel.ready || over) && (
                 <div className="grid gap-1">
+                  <p className="muted text-sm">
+                    申請の容量に含まれるのは選んだ項目と根拠だけです。世界の制約、行動制限、自分に不利な条件や相手の抵抗はサーバーが別に確認します。
+                  </p>
                   <Usage
-                    label="資料"
+                    label="選んだ資料"
                     used={panel.materialBytes}
                     limit={panel.materialLimitBytes}
                   />
                   <Usage
-                    label="全体"
+                    label="申請全体"
                     used={panel.usedBytes}
                     limit={panel.limitBytes}
                   />
@@ -666,7 +681,7 @@ export function PlayCommandEditor({
               )}
               {over && (
                 <p role="alert">
-                  判定資料の上限を超えています。申請していません。
+                  申請全体または選んだ資料が上限を超えています。追加した根拠があれば減らしてください。申請していません。
                 </p>
               )}
               {panel.expectedSp !== undefined && (
