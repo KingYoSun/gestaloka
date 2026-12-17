@@ -48,7 +48,7 @@ export const FumbleProposal = z
     release: text.optional(),
   })
   .describe(
-    "ファンブル時に試みた本人に残る状態の案。必要に応じて継続時間（分）と解除条件を添える",
+    "ファンブル時に本人に残る状態と早期解除条件の任意の案。継続時間は行動の危険の程度で決まり、minutesの指定では変わらない",
   );
 const prize = {
   result: DrawTableResult,

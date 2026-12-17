@@ -99,9 +99,10 @@ structure Check where
   strikes : Nat
   deriving FromJson
 
-private def check (p : Pool) (policy : Policy) (a : Json) (i : Nat) (c : Check) : Setting :=
+private def check (p : Pool) (policy : Policy) (a : Json) (prepared : Option String) (i : Nat) (c : Check) : Setting :=
   let pos := fun name => yes a s!"s{i}{name}"
   setting p policy c.actor (pos "Skill") (pos "Practice") (
+    add (prepared == some c.actor) "preparation" 1 ++
     add (pos "Support") "support" 1 ++
     add (pos "Adverse") "adverse" (-1) ++
     add (pos "Scale") "scale" (-2) ++
@@ -128,7 +129,7 @@ structure Craft where
   skill : Bool
   practice : Bool
   fromPlace : Bool
-  fumble : Bool
+  optionalProduct : Bool := false
   consume : Array Material
   candidates : Array Material
   ground : Array Source
@@ -144,11 +145,26 @@ structure Result where
   ambiguous : Option Nat := none
   gathered : Bool := false
   apply : Bool := false
+  omitProduct : Bool := false
   fumbleThrough : Option Nat := none
+  fumbleMinutes : Nat := 30
   methodSupported : Bool := false
   verdicts : Json := Json.mkObj []
   certainThrough : Option Nat := none
   deriving ToJson
+
+-- 危険の有無と程度は別の照合。両端のどちらか一方だけを確認できたときに限り中度から変える。
+private def duration (a : Json) : Nat :=
+  if uncertain a "riskMinor" || uncertain a "riskSevere" then 30
+  else if yes a "riskMinor" == yes a "riskSevere" then 30
+  else if yes a "riskMinor" then 5 else 120
+
+-- 拒否条件と任意の加点を区別する。未照合の回答を否定や許可に変えない。
+private def verdicts (a : Json) (qs : List String) : Json :=
+  Json.mkObj <| qs.map fun k =>
+    (k, if uncertain a k then Json.null
+        else if k == "recorded" then toJson ((score a k).any fun n => !(n < 0.85))
+        else toJson (yes a k))
 
 -- advance は1始まり。該当なしは0、照合の対象がなければ none。
 private def reservation (a : Json) (questions : List String) : Result := Id.run do
@@ -161,7 +177,7 @@ private def reservation (a : Json) (questions : List String) : Result := Id.run 
   let mut best := 0
   let mut top : JsonNumber := 0
   for key in advances, i in [:advances.length] do
-    if uncertain a key then return unknown
+    if (score a key).isNone then return unknown
     let fit := (score a key).getD 0
     if yes a key && top < fit then
       best := i + 1
@@ -178,9 +194,9 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
   for k in questions do
     if (conflicts.contains k || ["risk", "personEffect"].contains k ||
         k.startsWith "consume" || k.startsWith "pickup") && uncertain a k then
-      -- 本人の品・技能だけなら範囲の曖昧さだけを許す。欠答と他の照合は免除しない。
-      if k == "overclaim" && c.declaredOnly && (score a k).isSome &&
-          !(c.fromPlace && (pos "directSupply" || uncertain a "directSupply")) then continue
+      -- 数値のある曖昧な回答だけ、追加の効果・優遇を外して本体を判定する。
+      if (score a k).isSome && (k == "risk" || (k == "overclaim" && c.declaredOnly) ||
+          (k == "productConflict" && c.optionalProduct)) then continue
       let key := if k.startsWith "consume" || k.startsWith "pickup" then "materialConflict" else k
       return { issue := some "unknown", review := (score a k).map fun _ => key }
   if questions.contains "strict" && !pos "strict" then
@@ -204,27 +220,22 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
       else return { issue := some "ambiguous", ambiguous := some i }
   -- 代価の消費と危険を先に確定する。0 SPになり得る場合だけ取り分けの確度が必要。
   let checkSupply := questions.contains "directSupply"
-  let canSupply := c.fromPlace && checkSupply && !pos "risk" && !used.any (·.payment)
+  let canSupply := c.fromPlace && checkSupply && !pos "risk" && !uncertain a "risk" &&
+      !uncertain a "overclaim" && !used.any (·.payment)
   if checkSupply && (score a "directSupply").isNone then return { issue := some "unknown" }
-  if canSupply && uncertain a "directSupply" then
-    return { issue := some "unknown", review := some "directSupply" }
-  if pos "risk" && !c.fumble then return { issue := some "risk" }
   let limit := setting p policy c.actor (c.skill && pos "skill") (c.practice && pos "practice") (
+    add (questions.contains "preparation" && pos "preparation") "preparation" 1 ++
     add (pos "property") "property" 1 ++
     add (pos "adverse") "adverse" (-1) ++
     add (pos "scale") "scale" (-2))
   return { r with
     settings := [limit]
     apply := canSupply && pos "directSupply"
+    omitProduct := c.optionalProduct && questions.contains "productConflict" && uncertain a "productConflict"
+    verdicts := verdicts a questions
+    fumbleMinutes := duration a
     fumbleThrough := if pos "risk" then some p.count else none
     methodSupported := pos "methodSupported" }
-
--- 拒否条件と任意の加点を区別する。未照合の回答を否定や許可に変えない。
-private def verdicts (a : Json) (qs : List String) : Json :=
-  Json.mkObj <| qs.map fun k =>
-    (k, if uncertain a k then Json.null
-        else if k == "recorded" then toJson ((score a k).any fun n => !(n < 0.85))
-        else toJson (yes a k))
 
 def evaluate (j : Json) : Except String Json := do
   let p ← j.getObjValAs? Pool "pool"
@@ -240,9 +251,12 @@ def evaluate (j : Json) : Except String Json := do
         let review := if reason == "lawUnknown" && (score answers key).isNone then none else some key
         return toJson ({issue := some reason, review} : Result)
   if let some c := proposal then return toJson (craft p policy answers questions c)
+  let prepared := if questions.contains "preparation" && yes answers "preparation" then
+      checks.head?.map (·.actor) else none
   return toJson { (reservation answers questions) with
-    settings := checks.mapIdx (check p policy answers)
+    settings := checks.mapIdx (check p policy answers prepared)
     verdicts := verdicts answers questions
+    fumbleMinutes := duration answers
     fumbleThrough := if questions.contains "risk" && yes answers "risk" then some p.count else none
     certainThrough := if questions.contains "certain" && yes answers "certain" then some (p.count*p.sides) else none }
 

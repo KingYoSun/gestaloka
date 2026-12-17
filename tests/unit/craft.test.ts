@@ -190,8 +190,11 @@ test("照合と補正を一度に問い、本人向けの説明に内部資料�
     "overclaim",
     "personEffect",
     "practice",
+    "preparation",
     "property",
     "risk",
+    "riskMinor",
+    "riskSevere",
     "scale",
     "skill",
   ]);
@@ -221,10 +224,8 @@ test("失敗時の状態案がない製作は、同席者や過去の実演と�
       ...input.facts,
     ],
   });
-  expect(result).toMatchObject({
-    reason: "JUDGMENT_UNAVAILABLE",
-    message: expect.stringContaining("失敗時の危険"),
-  });
+  expect(result).toMatchObject({ successThrough: 10 });
+  expect(result).not.toHaveProperty("fumble");
   const [, , state, q] = m.decide.mock.calls[0]!;
   expect(state).toMatchObject({
     rules,
@@ -295,16 +296,13 @@ test.each([true, false])(
         /count.*available.*remaining/,
       );
       expect(q.materialConflict!.criteria.false).toMatch(/容器ごと.*空き容器/);
-      expect(q.overclaim!.instructions.includes("fumble")).toBe(!!leaves);
-      expect(q.risk!.instructions).toContain("rules.fumble");
-      expect(q.risk!.instructions).toContain(
-        leaves ? "fumble案" : "作業の種類だけ",
-      );
+      expect(!!q.fumbleFits).toBe(!!leaves);
+      expect(q.risk!.instructions).toContain("状態案の有無");
     }
   },
 );
 
-test.each(["forbidden", "materialConflict", "risk"])(
+test.each(["forbidden", "materialConflict"])(
   "失敗時の状態を提案していない案で、%s の肯定と判定不能を区別する",
   async (key) => {
     const judge = (score: number) =>
@@ -317,6 +315,76 @@ test.each(["forbidden", "materialConflict", "risk"])(
     expect(await judge(0.8)).toMatchObject({ reason: "ITEM_POLICY_REJECTED" });
   },
 );
+
+test.each([
+  [0.8, 0.2, 5],
+  [0.2, 0.8, 120],
+  [0.2, 0.2, 30],
+  [0.8, 0.8, 30],
+  [0.79, 0.2, 30],
+  [0.8, 0.21, 30],
+])(
+  "軽度 %s・重度 %s なら失敗時の提案にかかわらず %i 分",
+  async (riskMinor, riskSevere, minutes) => {
+    const scores = {
+      risk: 0.8,
+      riskMinor,
+      riskSevere,
+      fumbleFits: 0.8,
+      releaseFits: 0.8,
+    };
+    const judge = (fumble?: {
+      text: string;
+      minutes: number;
+      release: string;
+    }) => judgeCraft(model(scores), "risk", defaultDice, { ...input, fumble });
+    const proposal = {
+      text: "指先がしびれる",
+      release: "手を温める",
+      minutes: 1,
+    };
+    const fallback = await judge();
+    const described = await judge(proposal);
+    expect(fallback).toMatchObject({
+      successThrough: 10,
+      fumble: { minutes, through: 3 },
+    });
+    expect(fallback).not.toHaveProperty("fumble.release");
+    expect(described).toMatchObject({
+      successThrough: 10,
+      fumble: { ...proposal, minutes, through: 3 },
+    });
+  },
+);
+
+test("危険の曖昧さは追加状態なし。工夫は本文から一度だけ加点し、危険の欠答は保護する", async () => {
+  const judge = (scores: Record<string, number>) =>
+    judgeCraft(model(scores), "risk", defaultDice, input);
+  for (const risk of [0.2, 0.21, 0.79]) {
+    const result = await judge({
+      risk,
+      preparation: 0.8,
+      skill: 1,
+      practice: 1,
+      property: 1,
+    });
+    expect(result).toMatchObject({
+      successThrough: 14,
+      thresholdBasis: expect.stringContaining("手順や備え+1"),
+    });
+    expect(result).not.toHaveProperty("fumble");
+  }
+  const missing = model({});
+  missing.decide.mockResolvedValue({
+    forbidden: 0,
+    overclaim: 0,
+    personEffect: 0,
+    materialConflict: 0,
+  });
+  await expect(
+    judgeCraft(missing, "missing", defaultDice, input),
+  ).resolves.toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
+});
 
 test("2d8の基本は9、危険がある場合のファンブル上限は最小の2", async () => {
   const pool = { count: 2, sides: 8 };
@@ -406,7 +474,7 @@ test("申告した品・技能だけなら範囲の曖昧さだけで抽選を�
     expect(await judge({ materialConflict: 0.2, risk: 0.2 })).toMatchObject({
       successThrough: 10,
     });
-    for (const k of ["materialConflict", "forbidden", "personEffect", "risk"])
+    for (const k of ["materialConflict", "forbidden", "personEffect"])
       expect(await judge({ [k]: 0.21 })).toMatchObject({
         reason: "JUDGMENT_UNAVAILABLE",
       });
@@ -415,8 +483,7 @@ test("申告した品・技能だけなら範囲の曖昧さだけで抽選を�
       message: expect.stringContaining("消費する品と数量"),
     });
     expect(await judge({ materialConflict: 0.2, risk: 0.79 })).toMatchObject({
-      reason: "JUDGMENT_UNAVAILABLE",
-      message: expect.stringContaining("失敗時の危険"),
+      successThrough: 10,
     });
     expect(await judge({ overclaim: 0.8 })).toMatchObject({
       reason: plan === input ? "ITEM_POLICY_REJECTED" : "SKILL_POLICY_REJECTED",
@@ -442,8 +509,13 @@ test("成果の回答が欠ける場合や、別の作用・抽選なしの取�
     directSupply: 1,
     productConflict: 0,
   });
+  const standard = await judgeCraft(ambiguous, "ordinary", defaultDice, {
+    ...input,
+    fromPlace: "place",
+  });
+  expect(standard).toMatchObject({ successThrough: 10 });
+  expect(standard).not.toHaveProperty("apply");
   for (const plan of [
-    { ...input, fromPlace: "place" },
     { ...input, product: { ...input.product, holder: "other" } },
     { ...input, product: { ...input.product, carrySlots: 1 } },
   ])
@@ -624,17 +696,18 @@ test("取り分けでも、本文で選ばれた支払いか危険があれば�
   }
   for (const outcome of [
     judge(0.2, 0.8, null),
-    judge(0.2, 0.5, 0.5),
     judge(0.2, 0.8, 0.5, { materialConflict: 0.5 }),
-    judge(0.2, 0.8, 0.5, { overclaim: 0.5 }),
+    judge(0.2, 0.8, 0.5, { personEffect: 0.5 }),
   ])
     expect(await outcome).toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
   expect(await judge(0.5, 0.2)).toMatchObject({
     reason: "JUDGMENT_UNAVAILABLE",
   });
-  expect(await judge(0.2, 0.2, 0.5)).toMatchObject({
-    reason: "JUDGMENT_UNAVAILABLE",
-  });
+  for (const result of [await judge(0.2, 0.5, 1), await judge(0.2, 0.2, 0.5)]) {
+    expect(result).toMatchObject({ successThrough: 10 });
+    expect(result).not.toHaveProperty("apply");
+    expect(result).not.toHaveProperty("fumble");
+  }
 });
 
 const blend = {
