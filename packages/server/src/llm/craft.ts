@@ -47,10 +47,11 @@ const craftQuestions = (
     "申請した成果だけ。用途や応用例の説明は仕様",
   ),
   materialConflict: q(
-    "今回のattemptで失う品とconsumeの申告に食い違いがあるか。本文の品・使用数・使用分から残る品を照合。" +
-      materials,
+    "今回のattemptとconsumeを照合する。" +
+      materials +
+      "消費する現物・使用数・使用分から残る品に食い違いがあるか。",
     "未申告の消費・支払い・現物改訂、別の品、不明な材料、数量違い、容器や束の残りの申告漏れや追加がある",
-    "本文と申告が合う。使い切る、容器ごと成果にする、空き容器を残す場合もそれぞれ申告と一致",
+    "申告どおりに使う。容器ごと成果に変える場合や空き容器を残す場合も本文と一致。使うだけの道具は消費しない",
   ),
   skill: q(
     "skills の記録だけを見て、本人の習得済みの技能に今回の手順に応用できるものがあるか。実演や自称だけは除く。",
@@ -241,7 +242,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
   const { skill, practice, ...common } = craftQuestions(
     !!fumble,
     (consume.length
-      ? "consume.countが使用数。itemsのcountは所持数で使用数とは異なる場合がある。availableは照合済みの在庫、remainingは使わない分で残品に含めない。"
+      ? "各品の使用数はconsume.count。itemsの所持数やavailableは在庫。remainingは未使用分で残品に含めない。"
       : "consumeは空。使うだけの道具、練習、技能の置換は品の消費に含めない。") +
       (candidates.length ? "本文からの消費候補candidatesも含める。" : "") +
       (aids?.length
@@ -253,7 +254,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
         ? "paymentは代価、mediumは消費媒体。"
         : "") +
       (consume.some((m) => m.leaves === null)
-        ? "leaves:nullは消費分を使い切り、残品なし。"
+        ? "leaves:nullは使用分を使い切る申告。resultsの成果そのものは残品に数えない。"
         : "") +
       (consume.some((m) => m.leaves === undefined)
         ? "leaves未指定は残品の提案なし。"

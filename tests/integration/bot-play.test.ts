@@ -25588,6 +25588,47 @@ describe("現場材料", () => {
     expect(message).toContain("materials");
     expect(await inventory()).toMatchObject({ ships: 1, hulls: 1 });
   });
+  test("複数材料の一括製作では申告と危険の照合がそろった案だけ振り、再送時に再消費しない", async () => {
+    const { f, ids, board, plan, inventory } = await workshop(1);
+    const complete = [{ id: ids[0] }, { id: board, count: 2 }];
+    const request = {
+      command: "create-batch",
+      requestId: randomUUID(),
+      dependencies: [],
+      proposals: [1, 2, 3].map((i) => ({
+        ...plan(i),
+        text: `組み方${i}で船体1隻と板材2枚を使い、滑車で組み上げる`,
+        materials: i === 1 ? complete.slice(1) : complete,
+      })),
+    };
+    const decide = mockCraft({ materialConflict: 0.2, risk: 0.2 })
+      .mockResolvedValueOnce({ ...craftScores, materialConflict: 0.8 })
+      .mockResolvedValueOnce({ ...craftScores, risk: 0.21 });
+    const dice = vi.mocked(diceRuntime.rollDice).mockClear();
+    const result = await f.send(0, request);
+    expect(result).toMatchObject({
+      spentSp: 1,
+      outcome: {
+        proposals: [
+          { reason: "ITEM_POLICY_REJECTED" },
+          {
+            reason: "JUDGMENT_UNAVAILABLE",
+            message: expect.stringContaining("失敗時の危険"),
+          },
+          { success: true, roll: 9 },
+        ],
+      },
+    });
+    expect(await f.send(0, request)).toEqual(result);
+    expect(decide).toHaveBeenCalledTimes(3);
+    expect(dice).toHaveBeenCalledTimes(1);
+    expect(await inventory()).toEqual({
+      ships: 1,
+      hulls: 0,
+      boards: 0,
+      tools: 1,
+    });
+  });
   test("旧形式の一括製作では案ごとに不足・同名の材料を案内する", () => {
     const reasons = unrolledReasons({
       proposals: [
