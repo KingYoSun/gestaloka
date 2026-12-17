@@ -1,5 +1,7 @@
 import {
   measurePacket,
+  Measured,
+  sizeOf,
   selection,
   type Evidence as Selected,
 } from "./selection.js";
@@ -29,6 +31,7 @@ import {
   type JudgmentSelection,
 } from "../runtime/judgment-materials.js";
 import { canonical } from "./prompt.js";
+import { bounded, unresolved, type Review } from "./review-packets.js";
 
 type Judge = Pick<LlmClient, "decision" | "decide">;
 type Questions = Record<string, DecisionQuestion>;
@@ -225,12 +228,22 @@ export function reservationQuestions(
   return questions;
 }
 
-type Review = { state: object; questions: Questions };
 type Row = Record<string, unknown>;
 
 // 照合を分けるときも、誰の何が作用するかを状態・相手の抵抗と一緒に渡す。
 // 本人の加点は別途、明示された補足の回答からだけ得る。
 export function serverReviews(
+  model: string,
+  state: object,
+  questions: Questions,
+): Review[] {
+  const parts = separateReviews(model, state, questions);
+  return selection.getStore()
+    ? parts.flatMap((part) => bounded(model, part))
+    : parts;
+}
+
+function separateReviews(
   model: string,
   state: object,
   questions: Questions,
@@ -298,6 +311,52 @@ export function serverReviews(
     "禁止の明記なし。単なる不利、危険、無関係な記録や他の資料が見えないことは含めない",
   );
   const parts: Review[] = [{ state: main, questions: primary }];
+  // 低い優先度にできるのは同一の本文と、呼称だけを借りた参照元の経緯。
+  // 同じ現物を材料・手段・対象にも使うときは主照会で詳細まで読む。
+  if (
+    !fits(parts[0]!) &&
+    typeof main.attempt === "string" &&
+    Array.isArray(main.results)
+  )
+    main.results = rows(main.results).map(({ description, ...result }) =>
+      description === main.attempt ? result : { ...result, description },
+    );
+  if (!fits(parts[0]!) && Array.isArray(main.items)) {
+    const fixed = new Set([
+      ...rows(main.consume).map((r) => r.id),
+      ...Object.entries(scope.picks)
+        .filter(([slot]) => !/^(product|leaves\d*)$/.test(slot))
+        .map(([, id]) => id),
+    ]);
+    const items = rows(main.items).slice();
+    main.items = items;
+    const references = items.flatMap(({ id, label, basis, origin }, i) =>
+      !fixed.has(id) &&
+      selected.has(String(id)) &&
+      (origin || typeof basis === "string")
+        ? [
+            {
+              i,
+              id,
+              label,
+              basis: typeof basis === "string" ? basis : undefined,
+              origin,
+            },
+          ]
+        : [],
+    );
+    // 大きい経緯から移せば必要以上に多くの品を分けずに済む。
+    references.sort((a, b) => sizeOf(b) - sizeOf(a));
+    for (const { i, ...reference } of references) {
+      facts.push({ owner: { id: scope.actor }, reference });
+      items[i] = {
+        ...items[i],
+        ...(reference.basis !== undefined && { basis: undefined }),
+        origin: undefined,
+      };
+      if (fits(parts[0]!)) break;
+    }
+  }
   // 複数の置換元を選んだときも、取得時の経緯を申請文と同じ照会に重ねない。
   // 本文には失う技能名が並ぶ。照合するIDとの対応を残し、詳細は世界側で確認する。
   if (!fits(parts[0]!) && main.learning && scope.picks.consumeSkill) {
@@ -334,7 +393,7 @@ export function serverReviews(
       }
     }
   }
-  if (!facts.length) return [full];
+  if (!facts.length) return [{ state: main, questions }];
   // 長い技能定義を題材・成果・置換元に重ねて展開する場合、規則の審査は別に行う。
   if (!fits(parts[0]!) && main.rules && primary.forbidden) {
     const rules: Questions = { forbidden: primary.forbidden };
@@ -426,12 +485,58 @@ export async function askFixed(
         action: "指定した状態をすべて終了する",
         states: player.declaration,
       };
-      parts.push({
-        state: { ...bonus.state, attempt },
-        questions: bonus.questions,
-      });
-    } else parts.push(bonus);
+      parts.push(
+        ...bounded(name ?? "", {
+          state: { ...bonus.state, attempt },
+          questions: bonus.questions,
+        }),
+      );
+    } else if (player) parts.push(...bounded(name ?? "", bonus));
+    else parts.push(bonus);
   }
+  try {
+    return await askReviews(
+      model,
+      requestId,
+      "world-dice-fields",
+      parts,
+      player ? 30 : undefined,
+    );
+  } catch (e) {
+    if (
+      e instanceof ModelCallInProgress ||
+      e instanceof Measured ||
+      e instanceof RuntimeStopped ||
+      e instanceof AccessError
+    )
+      throw e;
+    return;
+  }
+}
+
+// 提供品と要件の適合、過去の申請との比較にも同じ分割と計量を適用する。
+export function askBounded(
+  model: Judge,
+  id: string,
+  role: string,
+  state: object,
+  questions: Questions,
+  reuseMinutes?: number,
+) {
+  const parts = bounded(model.decision?.model ?? "", { state, questions });
+  return askReviews(model, id, role, parts, reuseMinutes);
+}
+
+async function askReviews(
+  model: Judge,
+  requestId: string,
+  role: string,
+  parts: Review[],
+  reuseMinutes?: number,
+) {
+  const player = selection.getStore();
+  const name = model.decision?.model;
+  const auxiliary = role !== "world-dice-fields";
   if (player) {
     const packets = parts.map((p) =>
       decisionRequest(name ?? "", p.state, p.questions),
@@ -439,40 +544,57 @@ export async function askFixed(
     measurePacket(packets[0]!, packets.slice(1));
   }
   if (!name) return;
-  try {
-    const collected: Record<string, number> = {};
-    for (const { state, questions } of parts) {
-      const wire = decisionState(state, questions);
-      const key: unknown[] = [name, state, questions];
-      if (wire !== state) key.push(wire);
-      const id = derivedId(requestId + ":" + canonical(key));
-      const answers = player
-        ? await model.decide(id, "world-dice-fields", state, questions, 30)
-        : await model.decide(id, "world-dice-fields", state, questions);
-      if (!player || !answers) return answers;
-      if (questions.blocked) {
-        if ((answers.blocked ?? 0) >= 0.8)
-          throw new AccessError(
-            409,
-            "ACTION_RESTRICTED",
-            "現在の状態に今回の行動を禁止する条件があります。状態と解除条件を確認してください。抽選せず、SPも消費していません。",
-          );
-        if (!(answers.blocked! <= 0.2)) return;
-      }
-      for (const [field, score] of Object.entries(answers))
-        if (Object.hasOwn(questions, field))
-          collected[field] = Math.max(collected[field] ?? 0, score);
-    }
-    return collected;
-  } catch (e) {
+  const collected: Record<string, number> = {};
+  const fragments = new Map<object, Record<string, number>>();
+  for (const { state, questions, fragment } of parts) {
+    const wire = decisionState(state, questions);
+    const key: unknown[] = [name, state, questions];
+    if (wire !== state) key.push(wire);
+    const id =
+      auxiliary && parts.length === 1
+        ? requestId
+        : derivedId(requestId + ":" + canonical(key));
+    const answers = player
+      ? await model.decide(id, role, state, questions, reuseMinutes)
+      : await model.decide(id, role, state, questions);
     if (
-      e instanceof ModelCallInProgress ||
-      e instanceof RuntimeStopped ||
-      e instanceof AccessError
+      (auxiliary || fragment) &&
+      Object.keys(questions).some((k) => !Number.isFinite(answers?.[k]))
     )
-      throw e;
-    return;
+      unresolved();
+    if (!player || !answers) return answers;
+    // 資料自体の矛盾が明確なら、禁止を示す片方だけで不成立と断定しない。
+    if (fragment && answers.unclear! >= 0.8) unresolved();
+    if (questions.blocked) {
+      if ((answers.blocked ?? 0) >= 0.8)
+        throw new AccessError(
+          409,
+          "ACTION_RESTRICTED",
+          "現在の状態に今回の行動を禁止する条件があります。状態と解除条件を確認してください。抽選せず、SPも消費していません。",
+        );
+      if (!(answers.blocked! <= 0.2)) return;
+    }
+    // 同じ条件の断片を、別々の有利な証拠として最大値で採用しない。
+    if (fragment) {
+      if (!(answers.unclear! <= 0.2)) unresolved();
+      const prior = fragments.get(fragment);
+      for (const field of Object.keys(questions)) {
+        const score = answers[field]!;
+        const yes = score >= 0.8;
+        if (!yes && score > 0.2) unresolved();
+        if (prior) {
+          const previousYes = prior[field]! >= 0.8;
+          if (yes !== previousYes) unresolved();
+        }
+      }
+      fragments.set(fragment, answers);
+    }
+    for (const [field, score] of Object.entries(answers)) {
+      if (!Object.hasOwn(questions, field) || field === "unclear") continue;
+      collected[field] = Math.max(collected[field] ?? 0, score);
+    }
   }
+  return collected;
 }
 
 const worldPolicy = Symbol("worldPolicy");

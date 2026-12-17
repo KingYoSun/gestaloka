@@ -1,4 +1,5 @@
 import { decisionRequest, withinDecisionLimit } from "./decision-request.js";
+import { selection } from "./selection.js";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Authority } from "../runtime/control.js";
@@ -587,7 +588,10 @@ export class LlmClient {
     const model = this.decision?.model;
     if (!model) return undefined;
     const request = decisionRequest(model, state, questions);
-    if (role === "world-dice-fields" && !withinDecisionLimit(request))
+    if (
+      (selection.getStore() || role === "world-dice-fields") &&
+      !withinDecisionLimit(request)
+    )
       return undefined;
     const stored = {
       role,

@@ -10,14 +10,12 @@ import {
   incomplete,
   selection,
   measuring,
-  measurePacket,
   Measured,
   materialLimit as materialBudget,
   packetLimit,
   limitError,
 } from "../llm/selection.js";
 import { checkSummary } from "../llm/summary.js";
-import { decisionRequest } from "../llm/decision-request.js";
 import type {
   PlaySelection,
   ChooseCommand,
@@ -75,6 +73,7 @@ import { ModelCallInProgress, ResponseFormatError } from "../llm/budget.js";
 import { npcWait } from "../llm/client.js";
 import { craftFits, judgeCraft, type CraftFact } from "../llm/craft.js";
 import {
+  askBounded,
   askFixed,
   unavailableReview,
   failureEffect,
@@ -1824,6 +1823,24 @@ const adjudicationLease = "interval '30 seconds'";
 function reject(code: string, message: string): never {
   throw new AccessError(409, code, message);
 }
+const askDecision: typeof askBounded = (model, ...args) =>
+  selection.getStore() ? askBounded(model, ...args) : model.decide(...args);
+
+// プレイヤーの照合を続けられないときは、別の試みとみなして抽選し直さない。
+function repeatUnavailable(error: unknown) {
+  if (!selection.getStore()) return;
+  if (
+    error instanceof AccessError ||
+    error instanceof ModelCallInProgress ||
+    error instanceof RuntimeStopped
+  )
+    throw error;
+  reject(
+    "JUDGMENT_UNAVAILABLE",
+    "前回との違いを照合できませんでした。抽選せず、SPも消費していません。",
+  );
+}
+
 async function reviewProposal(
   model: Parameters<typeof askFixed>[0],
   requestId: string,
@@ -2747,26 +2764,17 @@ export class BotPlay {
       this.store,
       this.applications,
       this.now,
-      async (requestId, fit) => {
-        const questions = { fits: materialFit };
-        if (selection.getStore())
-          measurePacket(
-            decisionRequest(
-              construction.agent.model.decision?.model ?? "",
-              fit,
-              questions,
-            ),
-          );
-        return (
-          await construction.agent.model.decide(
+      async (requestId, fit) =>
+        (
+          await askDecision(
+            construction.agent.model,
             derivedId(`${requestId}:material-fit:${canonical(fit)}`),
             "world-material-fit",
             fit,
-            questions,
+            { fits: materialFit },
             30,
           )
-        )?.fits;
-      },
+        )?.fits,
     );
     this.npcWork = new NpcOrchestrator(
       this.pool,
@@ -10984,7 +10992,7 @@ export class BotPlay {
       })),
       ...atDestination.map((id) => ({ key: "arrival:" + id, actorId: id })),
     ];
-    if (victim) await this.#reserveOpposition(input.requestId);
+    if (victim && !measuring()) await this.#reserveOpposition(input.requestId);
     const settings = await this.#stealthDice(
       world,
       context,
@@ -10994,6 +11002,8 @@ export class BotPlay {
       [...source, ...(destination ? [destination] : [])],
       checks,
     );
+    // 目撃者がいない移動はJevを通らない。見積もりでは結果の保存へ進まない。
+    if (measuring()) throw new Measured();
     const check = async (key: string) => {
       const saved = await this.#roll(
         derivedId(`${input.requestId}:stealth:${key}`),
@@ -13134,25 +13144,24 @@ export class BotPlay {
           reason,
         })),
       };
-      const answers = await model
-        .decide(
-          derivedId(`${requestId}:draw-repeat:${canonical(state)}`),
-          "world-draw-repeat",
-          state,
-          Object.fromEntries(
-            previous.map((_, i) => [
-              `f${i}`,
-              {
-                instructions: `current と previous[${i}] は同じ対象の抽選器化申請。結果の範囲と成立の根拠が実質的に同じで、言い換えや軽微な補足だけならtrue。前回の却下理由に関わり得る具体的な変更があればfalse。`,
-                criteria: {
-                  true: "同じ範囲と根拠の再申請",
-                  false: "範囲または根拠に実質的な変更がある",
-                },
+      const answers = await askDecision(
+        model,
+        derivedId(`${requestId}:draw-repeat:${canonical(state)}`),
+        "world-draw-repeat",
+        state,
+        Object.fromEntries(
+          previous.map((_, i) => [
+            `f${i}`,
+            {
+              instructions: `current と previous[${i}] は同じ対象の抽選器化申請。結果の範囲と成立の根拠が実質的に同じで、言い換えや軽微な補足だけならtrue。前回の却下理由に関わり得る具体的な変更があればfalse。`,
+              criteria: {
+                true: "同じ範囲と根拠の再申請",
+                false: "範囲または根拠に実質的な変更がある",
               },
-            ]),
-          ),
-        )
-        .catch(() => undefined);
+            },
+          ]),
+        ),
+      ).catch(repeatUnavailable);
       same = previous.find(
         (_, i) => (answers?.[`f${i}`] ?? -1) >= model.decision!.repeatThreshold,
       );
@@ -13631,7 +13640,7 @@ export class BotPlay {
   }
   // 失敗した申請の文のうち、今回の文と同じ試みの出し直しだと判断モデルが答えたものの位置。
   // judgment は前回の判定で成否を左右した条件で、手段や作用箇所を変えてそれが変わるなら別の試みとする。
-  // 未設定・呼び出しの失敗・低い確率では、出し直しとみなさない（ADR-061）。
+  // 未設定・低い確率では出し直しとみなさない。選択式で照合に失敗したら再抽選を止める。
   async #sameAttempt(
     requestId: string,
     role: string,
@@ -13641,26 +13650,25 @@ export class BotPlay {
     const model = this.construction.agent.model;
     if (measuring() || !model.decision || !failed.length) return undefined;
     const state = { failed, current },
-      answers = await model
-        .decide(
-          derivedId(`${requestId}:repeat:${JSON.stringify(state)}`),
-          role,
-          state,
-          Object.fromEntries(
-            failed.map((_, i) => [
-              `f${i}`,
-              {
-                instructions: `current は、failed[${i}].text と同じ試みを出し直したものか。同じ対象に同じ結果を得ようとしていれば、言い回し・言語・細部・規模・根拠の説明が違っても同じ試みとする。failed[${i}].judgment があれば、それは前回の判定で成否や失敗時の危険を左右した条件である。current が手段・道具・作用する部位や場所を変えて、その条件を変えているなら別の試みとする。根拠や経験を説明し直す・書き足すこと、その条件に関わらない道具や細部を足すことでは、条件は変わらない。`,
-                criteria: {
-                  true: "同じ対象に同じ結果を、前回の判定の条件を変えずに得ようとする出し直し",
-                  false:
-                    "対象か得ようとする結果が異なる、または手段・作用箇所を変えて前回の判定の条件を変えた別の試み",
-                },
+      answers = await askDecision(
+        model,
+        derivedId(`${requestId}:repeat:${JSON.stringify(state)}`),
+        role,
+        state,
+        Object.fromEntries(
+          failed.map((_, i) => [
+            `f${i}`,
+            {
+              instructions: `current は、failed[${i}].text と同じ試みを出し直したものか。同じ対象に同じ結果を得ようとしていれば、言い回し・言語・細部・規模・根拠の説明が違っても同じ試みとする。failed[${i}].judgment があれば、それは前回の判定で成否や失敗時の危険を左右した条件である。current が手段・道具・作用する部位や場所を変えて、その条件を変えているなら別の試みとする。根拠や経験を説明し直す・書き足すこと、その条件に関わらない道具や細部を足すことでは、条件は変わらない。`,
+              criteria: {
+                true: "同じ対象に同じ結果を、前回の判定の条件を変えずに得ようとする出し直し",
+                false:
+                  "対象か得ようとする結果が異なる、または手段・作用箇所を変えて前回の判定の条件を変えた別の試み",
               },
-            ]),
-          ),
-        )
-        .catch(() => undefined);
+            },
+          ]),
+        ),
+      ).catch(repeatUnavailable);
     const index = failed.findIndex(
       (_, i) => (answers?.[`f${i}`] ?? 0) >= model.decision!.repeatThreshold,
     );

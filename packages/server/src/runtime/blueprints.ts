@@ -1320,7 +1320,9 @@ export class Blueprints {
     const score = await this.decide(requestId, fit).catch((e) => {
       if (
         e instanceof Measured ||
-        (e instanceof AccessError && e.code === "JUDGMENT_MATERIAL_LIMIT")
+        (e instanceof AccessError &&
+          (e.code === "JUDGMENT_MATERIAL_LIMIT" ||
+            e.code === "JUDGMENT_UNAVAILABLE"))
       )
         throw e;
       return 0;

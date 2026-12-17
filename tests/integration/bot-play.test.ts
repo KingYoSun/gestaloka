@@ -11322,6 +11322,55 @@ async function stealthRolls(request: string, rolls: Record<string, number>) {
     ]);
 }
 
+test("隠密奪取はSP予約なしで見積もり、実行時だけ相手と照合して1回消費する", async () => {
+  const f = await fixture(2);
+  const [actor, target] = f.actors as [string, string];
+  const user = f.people[0]!.id;
+  const item = (
+    await f.apply([
+      {
+        type: "create",
+        holder: target,
+        label: "銀貨",
+        count: 3,
+        basis: "財布",
+      },
+    ])
+  ).changes.nodes[0]!.id;
+  await f.send(1, { command: "contact", targetId: actor });
+  const decide = mockCraft();
+  const before = await access.botPlay.dailySp(f.world, actor);
+  const requestId = randomUUID();
+  const input = {
+    requestId,
+    template: "seize",
+    picks: { target, item, quantity: "1", stealth: "yes" },
+    evidence: [],
+  };
+  const panel = await access.botChoices(user, f.world, input);
+  expect(panel.ready).toBe(true);
+  expect(panel.usedBytes).toBeGreaterThan(0);
+  expect(decide).not.toHaveBeenCalled();
+  expect(await access.botPlay.dailySp(f.world, actor)).toEqual(before);
+  const command = {
+    ...input,
+    command: "choose" as const,
+    revision: panel.revision!,
+    expectedSp: 1,
+  };
+  await access.botCommand(user, f.world, command);
+  await access.botCommand(user, f.world, command);
+  expect(decide).toHaveBeenCalledTimes(1);
+  expect(decide.mock.calls[0]![2]).toMatchObject({
+    checks: expect.arrayContaining([
+      { key: "action", actorId: actor, opponents: [target] },
+    ]),
+  });
+  expect((await access.botPlay.dailySp(f.world, actor)).remaining).toBe(
+    before.remaining - 1,
+  );
+});
+
 test("非戦闘地域のスリは成否と目撃を別に判定し、未発見者と後からの合流者のログに痕跡を残さない", async () => {
   const f = await fixture();
   const [a, b, c] = f.actors as [string, string, string];
@@ -54860,25 +54909,48 @@ test("選択した同行理由と対抗手段だけで審査し、相手の意�
   );
   await f.send(1, { command: "contact", targetId: owner });
   const decide = mockCraft({ valid: 0.5, oppositionConflict: 0.5 });
-  for (const [template, picks] of [
-    ["companion-request", { target: npc, reason: f.place }],
-    ["oppose", { target: npc, effect: "push" }],
-  ] as [string, Record<string, string>][]) {
+  const choose = async (template: string, picks: Record<string, string>) => {
+    const calls = decide.mock.calls.length;
     const req = { template, requestId: randomUUID(), picks, evidence: [] };
     const panel = await access.botChoices(user, f.world, req);
     expect(panel.ready).toBe(true);
     expect(panel.usedBytes).toBeGreaterThan(0);
-    expect(decide).not.toHaveBeenCalled();
-    await expect(
-      access.botCommand(user, f.world, {
-        command: "choose",
-        ...req,
-        revision: panel.revision!,
-      }),
-    ).rejects.toMatchObject({ code: "JUDGMENT_UNAVAILABLE" });
+    expect(decide).toHaveBeenCalledTimes(calls);
+    return access.botCommand(user, f.world, {
+      command: "choose",
+      ...req,
+      revision: panel.revision!,
+    });
+  };
+  const request = () =>
+    choose("companion-request", { target: npc, reason: f.place });
+  for (const send of [
+    request,
+    () => choose("oppose", { target: npc, effect: "push" }),
+  ]) {
+    await expect(send()).rejects.toMatchObject({
+      code: "JUDGMENT_UNAVAILABLE",
+    });
     expect(decide).toHaveBeenCalledTimes(1);
     decide.mockClear();
   }
+  // 却下後、同じ試みかを照合できなければ、同行の可否を新たに判定しない。
+  decide
+    .mockResolvedValueOnce({ valid: 0.1 })
+    .mockRejectedValueOnce(
+      new AccessError(409, "JUDGMENT_UNAVAILABLE", "同じ試みか未決"),
+    );
+  await expect(request()).resolves.toMatchObject({
+    outcome: { accepted: false },
+    spentSp: 0,
+  });
+  await expect(request()).rejects.toMatchObject({
+    code: "JUDGMENT_UNAVAILABLE",
+  });
+  expect(decide.mock.calls.map(([, role]) => role)).toEqual([
+    "world-dice-fields",
+    "world-companion-repeat",
+  ]);
   expect((await f.status(0)).dailySp.remaining).toBe(100);
   expect(diceRuntime.rollDice).not.toHaveBeenCalled();
 });
@@ -55213,6 +55285,58 @@ async function selfStateFixture() {
   };
   return { f, actor, peer, user, ctx, commit, changes, add };
 }
+
+test("1件だけで照会を超える旧状態も分割し、末尾で未決か禁止なら抽選・SP消費前に止める", async () => {
+  const { f, actor, peer, user, changes, commit, add } =
+    await selfStateFixture();
+  add(actor, peer, "小さな鈴を身につけている。".repeat(700) + "末尾の条件。");
+  const plate = (
+    await f.apply([
+      { type: "create", label: "欠けた皿", holder: f.place, basis: "地面の皿" },
+    ])
+  ).changes.nodes[0]!;
+  mark(changes, f.place, "ground", [{ id: plate.id, text: "ground-item" }]);
+  await commit(changes);
+  const decide = mockCraft();
+  const before = await access.botPlay.dailySp(f.world, actor);
+  for (const code of ["JUDGMENT_UNAVAILABLE", "ACTION_RESTRICTED"]) {
+    decide.mockClear();
+    const request = await chosen(f, 0, {
+      ...(code === "JUDGMENT_UNAVAILABLE"
+        ? {
+            template: "state",
+            picks: { target: actor, effect: "rest", plan: "now" },
+          }
+        : {
+            template: "remove-place-item",
+            picks: { item: plate.id, quantity: "1" },
+          }),
+      requestId: randomUUID(),
+      evidence: [],
+    });
+    expect(decide).not.toHaveBeenCalled();
+    decide.mockImplementation(async (_, __, state, questions) => {
+      const last = JSON.stringify(state).includes("末尾の条件");
+      return Object.fromEntries(
+        Object.keys(questions).map((k) => [
+          k,
+          Number(
+            last &&
+              k === (code === "ACTION_RESTRICTED" ? "blocked" : "unclear"),
+          ),
+        ]),
+      );
+    });
+    await expect(
+      access.botCommand(user, f.world, request),
+    ).rejects.toMatchObject({ code });
+    expect(
+      decide.mock.calls.filter(([, , , questions]) => questions.unclear).length,
+    ).toBeGreaterThan(1);
+    expect(diceRuntime.rollDice).not.toHaveBeenCalled();
+    expect(await access.botPlay.dailySp(f.world, actor)).toEqual(before);
+  }
+});
 
 test("自己付与は予約込みで12件・新規200字まで。超過後も同じ本文の旧状態を個別に置換・終了できる", async () => {
   const { f, actor, peer, user, ctx, commit, changes, add } =
