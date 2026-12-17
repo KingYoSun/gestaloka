@@ -176,11 +176,11 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
   for k in conflicts do
     if questions.contains k && pos k then return { issue := some k }
   for k in questions do
-    if (conflicts.contains k || ["risk", "personEffect", "directSupply"].contains k ||
+    if (conflicts.contains k || ["risk", "personEffect"].contains k ||
         k.startsWith "consume" || k.startsWith "pickup") && uncertain a k then
       -- 本人の品・技能だけなら範囲の曖昧さだけを許す。欠答と他の照合は免除しない。
       if k == "overclaim" && c.declaredOnly && (score a k).isSome &&
-          !(c.fromPlace && pos "directSupply") then continue
+          !(c.fromPlace && (pos "directSupply" || uncertain a "directSupply")) then continue
       let key := if k.startsWith "consume" || k.startsWith "pickup" then "materialConflict" else k
       return { issue := some "unknown", review := (score a k).map fun _ => key }
   if questions.contains "strict" && !pos "strict" then
@@ -202,6 +202,12 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
         used := used.push { candidate with count := g.count }
         r := { r with pickup := r.pickup.push i }
       else return { issue := some "ambiguous", ambiguous := some i }
+  -- 代価の消費と危険を先に確定する。0 SPになり得る場合だけ取り分けの確度が必要。
+  let checkSupply := questions.contains "directSupply"
+  let canSupply := c.fromPlace && checkSupply && !pos "risk" && !used.any (·.payment)
+  if checkSupply && (score a "directSupply").isNone then return { issue := some "unknown" }
+  if canSupply && uncertain a "directSupply" then
+    return { issue := some "unknown", review := some "directSupply" }
   if pos "risk" && !c.fumble then return { issue := some "risk" }
   let limit := setting p policy c.actor (c.skill && pos "skill") (c.practice && pos "practice") (
     add (pos "property") "property" 1 ++
@@ -209,7 +215,7 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
     add (pos "scale") "scale" (-2))
   return { r with
     settings := [limit]
-    apply := c.fromPlace && pos "directSupply" && !pos "risk" && !used.any (·.payment)
+    apply := canSupply && pos "directSupply"
     fumbleThrough := if pos "risk" then some p.count else none
     methodSupported := pos "methodSupported" }
 

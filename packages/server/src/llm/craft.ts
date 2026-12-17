@@ -164,7 +164,7 @@ type CraftInput = {
     | undefined;
   aids?: CraftPlan["aids"];
   revisions?: CraftPlan["revisions"];
-  fromPlace?: boolean | undefined;
+  fromPlace?: string | undefined;
   consume: Ingredient[];
   facts: readonly CraftFact[];
   rules: object;
@@ -192,6 +192,9 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     : operations.filter((op) => op.type === "create");
   const grants = operations.filter((op) => op.type === "grant");
   const consume = declared.filter((m) => m.purpose !== "source");
+  const supply = consume.some((m) => m.purpose === "payment")
+    ? undefined
+    : input.fromPlace;
   const sources = declared.filter((m) => m.purpose === "source");
   const learning = operations
     .filter((op) => op.type === "learn")
@@ -236,6 +239,9 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
         : "") +
       (groundSources.length ? "groundSourcesは現物の候補。" : "") +
       (sources.length ? "sourcesは消費しない。" : "") +
+      (supply && consume.length
+        ? "容器ごと成果に変える場合、元の空容器は残らない。"
+        : "") +
       (consume.some((m) => m.purpose)
         ? "paymentは代価、mediumは消費媒体。"
         : "") +
@@ -273,11 +279,11 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
           "根拠が足りないか本人の申告だけ",
         ),
       }),
-    ...(input.fromPlace && {
+    ...(supply && {
       directSupply: q(
-        "attemptはcontextの現在地に量として備わるものを、そのまま取り分けてresultsを得るだけか。",
-        "現在地にあるものをそのまま分ける。容器が必要な場合はconsumeに申告して移し替える",
-        "加工・捕獲・購入・交換・個別の現物の取得を伴うか、供給の裏付けがない",
+        "attemptは場所にあるものをそのまま分け取るだけか。加工や個別の現物の取得は除く。供給の根拠はcontextのsupplyPlaceの行（場所の説明・用途・地形）と確定した観察。成果案や自己申告は根拠にしない。",
+        "その場に量として備わり、取っても説明が変わらない。必要な容器はconsumeにある",
+        "加工・捕獲・購入・交換・個別の拾得、他人の物、または供給の裏付けなし",
       ),
     }),
     ...(input.revisions?.length && {
@@ -437,6 +443,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       })
       .map(({ node, states, belongings }) => ({
         node,
+        ...(supply && node.id === supply && { supplyPlace: true }),
         states,
         ...(node.id !== actor &&
           belongings?.items.length && { items: belongings.items }),

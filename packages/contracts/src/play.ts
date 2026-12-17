@@ -452,9 +452,21 @@ const craft = {
   fumble: FumbleProposal.optional(),
 };
 export const CraftMaterials = craft.materials;
+const craftIntent = z
+  .enum(["craft", "supply"])
+  .optional()
+  .describe(
+    "craftは通常製作。supplyは現在地からの取り分けが0 SPで成立するときだけ実行する。省略すると自動判定。品を作る操作だけの案に指定する",
+  );
+const validIntent = (
+  intent: z.infer<typeof craftIntent>,
+  operations?: BelongingOp[],
+) => !intent || !!operations?.every((op) => op.type === "create");
+const intentOnly = "intentは品を作る操作だけの案に指定してください";
 // leaves:null は使い切りの提案。残品の扱いを委ねる省略と区別する。
 export const hasCraftProposal = (
   plan: Pick<z.infer<typeof Generation>, keyof typeof craft> & {
+    intent?: z.infer<typeof craftIntent>;
     operation?: BelongingOp | BelongingOp[] | undefined;
     operations?: BelongingOp[] | undefined;
   },
@@ -464,17 +476,26 @@ export const hasCraftProposal = (
       op.type === "create" &&
       !!(op.use || op.summons || op.carrySlots !== undefined),
   ) ||
-  !!(plan.method || plan.aids || plan.fumble || plan.revisions) ||
+  !!(
+    plan.intent ||
+    plan.method ||
+    plan.aids ||
+    plan.fumble ||
+    plan.revisions
+  ) ||
   !!plan.materials?.some((m) => m.leaves !== undefined || m.purpose);
-const Generation = z.strictObject({
-  text,
-  ...craft,
-  operation: z
-    .union([GenerationOperation, z.array(GenerationOperation).min(1).max(5)])
-    .describe(
-      "この案で成立させる操作。分解して部品を取り出すなど、一つの行為で複数の物を作るときは配列に並べる。案ごとに一回だけ判定し、成功すると全部成立して材料も一度だけ減る",
-    ),
-});
+const Generation = z
+  .strictObject({
+    text,
+    ...craft,
+    intent: craftIntent,
+    operation: z
+      .union([GenerationOperation, z.array(GenerationOperation).min(1).max(5)])
+      .describe(
+        "この案で成立させる操作。分解して部品を取り出すなど、一つの行為で複数の物を作るときは配列に並べる。案ごとに一回だけ判定し、成功すると全部成立して材料も一度だけ減る",
+      ),
+  })
+  .refine((p) => validIntent(p.intent, [p.operation].flat()), intentOnly);
 // 案の操作を配列で読む。1件の指定と配列の指定を同じに扱う。
 export const planOperations = (plan: z.infer<typeof Generation>) =>
   [plan.operation].flat();
@@ -1326,6 +1347,7 @@ export const PlayCommand = z.discriminatedUnion("command", [
       command: z.literal("update"),
       text,
       ...craft,
+      intent: craftIntent,
       stealth: z.boolean().optional(),
       operations: z.array(BelongingOp).min(1).optional(),
       changes: Change.optional(),
@@ -1346,6 +1368,7 @@ export const PlayCommand = z.discriminatedUnion("command", [
       (v) => !!v.operations !== !!v.changes,
       "operationsかchangesの一方を指定してください",
     )
+    .refine((v) => validIntent(v.intent, v.operations), intentOnly)
     .refine((v) => {
       if (!hasCraftProposal(v)) return true;
       const op = v.operations?.length === 1 ? v.operations[0] : undefined;
@@ -1417,8 +1440,10 @@ export const PlayCommand = z.discriminatedUnion("command", [
               .strictObject({
                 text,
                 ...craft,
+                intent: craftIntent,
                 operations: z.array(BelongingOp).min(1),
               })
+              .refine((v) => validIntent(v.intent, v.operations), intentOnly)
               .refine(
                 (p) => !hasCraftProposal(p) || craftOperations(p.operations),
                 craftOnly,

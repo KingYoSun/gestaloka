@@ -382,7 +382,7 @@ test("成果の回答が欠ける場合や、別の作用・抽選なしの取�
     productConflict: 0,
   });
   for (const plan of [
-    { ...input, fromPlace: true },
+    { ...input, fromPlace: "place" },
     { ...input, product: { ...input.product, holder: "other" } },
     { ...input, product: { ...input.product, carrySlots: 1 } },
   ])
@@ -465,7 +465,7 @@ test("取り分けでも、場所の改訂が不一致か未照合なら成立�
       defaultDice,
       {
         ...input,
-        fromPlace: true,
+        fromPlace: "place",
         revisions: [{ id: "place", text: "鉱石が取り除かれた。" }],
       },
     );
@@ -482,7 +482,7 @@ test("取り分けの現物を重ねて消費せず、曖昧な候補と個数�
       defaultDice,
       {
         ...input,
-        fromPlace: true,
+        fromPlace: "place",
         consume,
         groundSources: [{ label: item.label, count: 2, candidates }],
       },
@@ -503,15 +503,44 @@ test("取り分けの現物を重ねて消費せず、曖昧な候補と個数�
   });
 });
 
+test("明示した代価は取り分けを尋ねず、数量と成果を照合して通常判定に進める", async () => {
+  const paid = { ...item, purpose: "payment" as const };
+  const plan = { ...input, fromPlace: "place", consume: [paid] };
+  const m = model({});
+  const result = await judgeCraft(m, "purchase", defaultDice, plan);
+  const [, , state, questions] = m.decide.mock.calls[0]!;
+  expect(questions).not.toHaveProperty("directSupply");
+  expect(questions.materialConflict!.instructions).toContain("payment");
+  expect(state).toMatchObject({ consume: [paid] });
+  expect(result).toMatchObject({
+    successThrough: 10,
+    requiredMaterials: [{ id: item.id, count: 1, purpose: "payment" }],
+  });
+  expect(result).not.toHaveProperty("apply");
+  for (const key of ["overclaim", "materialConflict", "forbidden"])
+    expect(
+      await judgeCraft(model({ [key]: 0.5 }), "purchase", defaultDice, plan),
+    ).toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
+});
 test("取り分けでも、本文で選ばれた支払いか危険があれば出目を使う", async () => {
-  const judge = (consume0: number, risk: number, directSupply = 1) =>
+  const judge = (
+    consume0: number,
+    risk: number,
+    directSupply: number | null = 1,
+    extra: Record<string, number> = {},
+  ) =>
     judgeCraft(
-      model({ directSupply, consume0, risk }),
+      model({
+        ...(directSupply !== null && { directSupply }),
+        consume0,
+        risk,
+        ...extra,
+      }),
       "request",
       defaultDice,
       {
         ...input,
-        fromPlace: true,
+        fromPlace: "place",
         consume: [],
         candidates: [{ ...item, purpose: "payment" }],
         fumble: { text: "指を擦りむく" },
@@ -521,8 +550,24 @@ test("取り分けでも、本文で選ばれた支払いか危険があれば�
     apply: true,
     requiredMaterials: [],
   });
-  expect(await judge(0.8, 0.2)).not.toHaveProperty("apply");
-  expect(await judge(0.2, 0.8)).not.toHaveProperty("apply");
+  for (const direct of [0.2, 0.21, 0.79, 0.8]) {
+    const paid = await judge(0.8, 0.2, direct);
+    expect(paid).toMatchObject({
+      successThrough: 10,
+      requiredMaterials: [{ id: item.id, purpose: "payment" }],
+    });
+    expect(paid).not.toHaveProperty("apply");
+    const risky = await judge(0.2, 0.8, direct);
+    expect(risky).toMatchObject({ successThrough: 10, fumble: { through: 3 } });
+    expect(risky).not.toHaveProperty("apply");
+  }
+  for (const outcome of [
+    judge(0.2, 0.8, null),
+    judge(0.2, 0.5, 0.5),
+    judge(0.2, 0.8, 0.5, { materialConflict: 0.5 }),
+    judge(0.2, 0.8, 0.5, { overclaim: 0.5 }),
+  ])
+    expect(await outcome).toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
   expect(await judge(0.5, 0.2)).toMatchObject({
     reason: "JUDGMENT_UNAVAILABLE",
   });
