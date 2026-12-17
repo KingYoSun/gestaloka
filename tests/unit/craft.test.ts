@@ -260,6 +260,73 @@ test("材料の別名や数量差、同名の別物、個別の状態や由来�
   });
 });
 
+test("同名材料の使用数は合計と現物ごとの内訳を分け、生産元や残りの在庫を加えない", async () => {
+  const client = model({});
+  const source = { ...item, id: "source", purpose: "source" as const };
+  const second = {
+    id: "second",
+    label: item.label,
+    available: 4,
+    count: 2,
+    leaves: "短い芯",
+  };
+  const supplied = { id: item.id, label: item.label, available: 1 };
+  const result = await judgeCraft(client, "split", defaultDice, {
+    ...input,
+    text: "青い鉱石を3個加工し、2個から短い芯が残る",
+    consume: [second, source, supplied],
+  });
+  expect(client.decide).toHaveBeenCalledTimes(1);
+  const [, , state, q] = client.decide.mock.calls[0]!;
+  expect(state).toMatchObject({
+    consumption: "青い鉱石×3",
+    consume: [
+      { ...second, remaining: 2, leavesCount: 2 },
+      { ...supplied, count: 1, remaining: 0 },
+    ],
+    sources: [source],
+  });
+  expect(q.materialConflict!.instructions).toContain("consumption");
+  expect(result).toMatchObject({
+    requiredMaterials: [
+      { id: second.id, count: 2, leaves: second.leaves },
+      { id: item.id, count: 1 },
+    ],
+  });
+  for (const text of ["青い鉱石を2個加工する", "青い鉱石を加工する"]) {
+    const uncertain = model({ materialConflict: 0.21 });
+    expect(
+      await judgeCraft(uncertain, "check", defaultDice, {
+        ...input,
+        text,
+        consume: [second, supplied],
+      }),
+    ).toMatchObject({ reason: "JUDGMENT_UNAVAILABLE" });
+    expect(uncertain.decide.mock.calls[0]![2]).not.toHaveProperty(
+      "consumption",
+    );
+  }
+});
+
+test("複数の消費材料は本文順で照合し、元の申告順で確定する", async () => {
+  const other = { id: "paint", label: "染料", count: 2 };
+  const client = model({});
+  const result = await judgeCraft(client, "order", defaultDice, {
+    ...input,
+    text: "染料2個と青い鉱石1個を使い切る",
+    consume: [item, other],
+  });
+  expect(client.decide.mock.calls[0]![2]).toMatchObject({
+    consume: [other, item],
+  });
+  expect(result).toMatchObject({
+    requiredMaterials: [
+      { id: item.id, count: 1 },
+      { id: other.id, count: 2 },
+    ],
+  });
+});
+
 test.each([true, false])(
   "使い切り・残品・未指定を区別し、失敗時の状態は提案した場合だけ説明する（単品 %s）",
   async (single) => {
