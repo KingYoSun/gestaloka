@@ -7,7 +7,7 @@ import type {
 import { stateNote } from "@gestaloka/contracts";
 import type pg from "pg";
 import { AccessError } from "../http/access-error.js";
-import { actionExperience, isRespawnHome } from "../world/model.js";
+import { actionExperience, derivedId, isRespawnHome } from "../world/model.js";
 import { visibleTo } from "../world/belongings.js";
 import type { WorldContext } from "../world/store.js";
 import type { ChoiceFacts, ChoiceOption } from "./choice-actions.js";
@@ -49,6 +49,53 @@ export type BookFacts = Pick<
   "actor" | "items" | "skills" | "states" | "places"
 >;
 
+// 照合用の出所は表示・計量用の候補とは別に持つ。過去の記録に現在の状態を補わない。
+export type EvidenceSource = {
+  kind:
+    | "item"
+    | "skill"
+    | "state"
+    | "itemState"
+    | "placeState"
+    | "origin"
+    | "observation"
+    | "experience";
+  subjectId: string;
+  text: string;
+  at: number;
+  until?: number;
+  holderId?: string;
+  observerId?: string;
+  through?: number;
+};
+
+type CurrentState = { relation: WorldEdge; text: string };
+type Current = {
+  items: {
+    id: string;
+    since: number;
+    basis: string | null;
+    definition?: string | undefined;
+  }[];
+  skills: { id: string; since: number; text: string }[];
+  states: CurrentState[];
+  placeStates: CurrentState[];
+};
+
+function statusSource(
+  kind: "state" | "itemState" | "placeState",
+  edge: WorldEdge,
+  text: string,
+): EvidenceSource {
+  return {
+    kind,
+    subjectId: edge.source,
+    at: edge.period.from,
+    ...(edge.period.until !== undefined && { until: edge.period.until }),
+    text,
+  };
+}
+
 // BOOKの閲覧も申請も、現在本人からたどれる記録で候補を組み立て直す。整理情報は参照権を与えない。
 export async function researchChoices(
   pool: pg.Pool,
@@ -60,6 +107,7 @@ export async function researchChoices(
   experience: Map<string, ChoiceOption>,
   definitions: Map<string, string>,
   browse: boolean,
+  current: Current,
 ) {
   const { actor, items, skills, states, places } = facts;
   const search = input.research;
@@ -70,6 +118,7 @@ export async function researchChoices(
     ]),
   );
   const records = new Map<string, ChoiceOption>();
+  const sources = new Map<string, EvidenceSource>();
   const links = new Map<string, string[]>();
   const where = places[0];
   for (const entry of where?.states ?? []) {
@@ -125,6 +174,14 @@ export async function researchChoices(
     if (!detail) return;
     records.set(edge.id, { id: edge.id, label: "本人が観測した記録", detail });
     links.set(edge.id, [edge.target, ...(edge.observation?.sourceIds ?? [])]);
+    sources.set(edge.id, {
+      kind: "observation",
+      observerId: actor,
+      subjectId: edge.target,
+      at: edge.period.from,
+      ...(edge.observation && { through: edge.observation.through }),
+      text: detail,
+    });
   };
   const itemState = async (edge: WorldEdge) => {
     const parent = held.get(edge.source);
@@ -152,6 +209,10 @@ export async function researchChoices(
       detail: node.text + stateNote(edge),
     });
     links.set(edge.id, [parent.id]);
+    sources.set(edge.id, {
+      ...statusSource("itemState", edge, node.text + stateNote(edge)),
+      holderId: actor,
+    });
   };
   const origin = async (item: ChoiceOption) => {
     const first = await ctx.holding(item.id, true);
@@ -167,19 +228,38 @@ export async function researchChoices(
       detail: first.text,
     });
     links.set(first.id, [item.id]);
+    sources.set(first.id, {
+      kind: "origin",
+      subjectId: item.id,
+      at: first.period.from,
+      text: first.text,
+    });
   };
   const past = async (id: string) => {
-    if (own.has(id)) return;
+    if (sources.has(id)) return;
     const node = await ctx.node(id);
     if (
       node?.kind !== "event" ||
+      node.period.from > at ||
       node.appearances?.length ||
       !visibleTo(node, actor, true)
     )
       return;
     const owners = await ctx.relations(id, "happen", "in", at);
-    if (!owners.some((e) => e.source === actor && e.text === actionExperience))
-      return;
+    const owner = owners.find(
+      (e) => e.source === actor && e.text === actionExperience,
+    );
+    if (!owner) return;
+    // 同席者も観察結果を受け取るが、観察した本人の実演とは区別する。
+    const witnessed = owner.id === derivedId(id + ":happen:" + actor);
+    sources.set(id, {
+      kind: witnessed ? "observation" : "experience",
+      subjectId: id,
+      at: node.period.from,
+      ...(witnessed ? { observerId: actor } : { holderId: actor }),
+      text: node.text,
+    });
+    if (own.has(id)) return;
     const entry = { id, label: "本人の実演", detail: node.text };
     experience.set(id, entry);
     own.set(id, entry);
@@ -228,7 +308,7 @@ export async function researchChoices(
       );
       for (const hit of hits) {
         if (hit.state) continue;
-        await past(hit.id);
+        if (!own.has(hit.id)) await past(hit.id);
         if (hit.sharedReferences.length)
           links.set(
             hit.id,
@@ -261,7 +341,57 @@ export async function researchChoices(
   );
   const experiences = [...experience.values()],
     extra = [...records.values()];
-  return { experiences, records: extra, display };
+  return { experiences, records: extra, display, sourcesFor };
+  async function sourcesFor(selected: readonly ChoiceOption[]) {
+    const ids = new Set(selected.map((e) => e.id));
+    for (const { id, since, basis, definition } of current.items) {
+      if (!ids.has(id)) continue;
+      const item = held.get(id)!;
+      // 受け渡しの経緯は品の性質の裏付けにしない。由来は別に選ぶ。
+      const text = [
+        item.label,
+        basis === definition && basis,
+        `所持数 ${item.count}`,
+        item.reserved && `取り置き ${item.reserved}`,
+        item.use && JSON.stringify(item.use),
+      ]
+        .filter(Boolean)
+        .join(" / ");
+      sources.set(id, {
+        kind: "item",
+        subjectId: id,
+        holderId: actor,
+        at: since,
+        text,
+      });
+    }
+    for (const { id, since, text } of current.skills)
+      if (ids.has(id))
+        sources.set(id, {
+          kind: "skill",
+          subjectId: id,
+          holderId: actor,
+          at: since,
+          text,
+        });
+    for (const { relation, text } of current.states)
+      if (ids.has(relation.id))
+        sources.set(
+          relation.id,
+          statusSource("state", relation, text + stateNote(relation)),
+        );
+    for (const { relation, text } of current.placeStates)
+      if (ids.has(relation.id))
+        sources.set(relation.id, statusSource("placeState", relation, text));
+    // 直近の実演候補の表示文は申請の抜粋。確定イベントが読める場合だけ照合に使う。
+    const result = new Map<string, EvidenceSource>();
+    for (const id of ids) {
+      if (experience.has(id)) await past(id);
+      const source = sources.get(id);
+      if (source) result.set(id, source);
+    }
+    return result;
+  }
   function display(
     rows: EvidenceOption[] = evidenceRows(facts, experiences, extra),
     selected: readonly ChoiceOption[] = [],

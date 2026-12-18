@@ -26,6 +26,81 @@ export function editableStatus(edge: WorldEdge, node?: WorldNode) {
   );
 }
 
+export type EndingState = Pick<
+  WorldEdge,
+  "id" | "release" | "turns" | "commandRestrictions"
+> & {
+  text: string;
+  since: number;
+  until?: number;
+  lifetime?: string;
+  creator: "self" | "other" | "unknown";
+  attached: boolean;
+  affectsMovement: boolean;
+};
+
+// 終了だけの選択と正本の関係を一対一で照合する。保護された状態は
+// editableStatus で除外し、他者の識別子や条件式の非公開の参照先は渡さない。
+export function endingStates(
+  { actor, picks }: { actor: string; picks: Record<string, string> },
+  changes: Change,
+  edges: ReadonlyMap<string, WorldEdge>,
+  nodes: ReadonlyMap<string, WorldNode>,
+  lifetimes: ReadonlyMap<string, string>,
+  at: number,
+): EndingState[] | undefined {
+  const { endEdges } = changes;
+  if (
+    changes.nodes.length ||
+    changes.edges.length ||
+    changes.revisions.length ||
+    !endEdges.length ||
+    endEdges.length !== edges.size ||
+    endEdges.length !==
+      Object.keys(picks).filter((k) => /^state\d*$/.test(k)).length
+  )
+    return;
+  const rows: EndingState[] = [];
+  for (const [i, id] of endEdges.entries()) {
+    const edge = edges.get(id);
+    if (
+      !edge ||
+      edge.source !== actor ||
+      id !== picks[i ? "state" + (i + 1) : "state"]
+    )
+      return;
+    const node = nodes.get(edge.target);
+    const { period, release, turns, commandRestrictions, stateOrigin } = edge;
+    const lifetime = lifetimes.get(id);
+    if (
+      !node ||
+      !editableStatus(edge, node) ||
+      period.from > at ||
+      (period.until ?? Infinity) <= at ||
+      lifetime === undefined
+    )
+      return;
+    rows.push({
+      id,
+      text: node.text,
+      since: period.from,
+      ...(period.until !== undefined && { until: period.until }),
+      ...(lifetime && { lifetime }),
+      ...(release && { release }),
+      ...(turns && { turns }),
+      ...(commandRestrictions?.length && { commandRestrictions }),
+      creator: !stateOrigin
+        ? "unknown"
+        : stateOrigin.actorId === actor
+          ? "self"
+          : "other",
+      attached: !!stateOrigin?.attachedItemId,
+      affectsMovement: !!stateOrigin?.affectsMovement,
+    });
+  }
+  return rows;
+}
+
 export type StatusReview = {
   subjects: string[];
   scripts: string[];

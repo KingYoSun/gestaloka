@@ -7,9 +7,12 @@ import {
   type WorldApplication,
 } from "@gestaloka/contracts";
 import type { z } from "zod";
+import { AccessError } from "../http/access-error.js";
 
 export type NativeCommand = z.infer<typeof PlayerPlayCommand>;
 export const selfStateTextLimit = 200;
+export const skillPractice = (subject: string, skill: string) =>
+  `「${subject}」を題材に、手順を一つずつ確かめて繰り返し練習する。新たに身につけるのは「${skill}」。`;
 export const skillReplacement = (names: string[]) =>
   names.length
     ? `${names.map((name) => "「" + name + "」").join("、")}を失い、新しい技能に置き換える。`
@@ -36,11 +39,13 @@ export type ChoiceFacts = {
   maxCarrySlots?: number;
   storageSlots?: number;
   products?: ChoiceOption[];
+  localItems?: ChoiceFacts["items"];
   skills: ChoiceOption[];
   states: ChoiceOption[];
   places: (ChoiceOption & {
     states?: ChoiceOption[];
     registerable?: boolean;
+    canUse?: boolean;
   })[];
   people: (ChoiceOption & {
     instant?: boolean;
@@ -59,15 +64,23 @@ export type ChoiceFacts = {
 const options = (values: Record<string, string>) =>
   Object.entries(values).map(([id, label]) => ({ id, label }));
 export function recoveryPortions(turns: number) {
-  return options({
+  const portions = options({
     10: "ひと口",
     25: "一人前",
     50: "十分な量",
     100: "満量",
   }).map(({ id, label: portion }) => {
     const n = Math.max(1, Math.floor((turns * Number(id)) / 100));
-    return { id, n, portion, label: `${portion}（${id}%・${n}手番）` };
+    return { id, n, portion, label: `${portion}（${id}%・残り＋${n}）` };
   });
+  if (portions[0]!.n > 1)
+    portions.unshift({
+      id: "1",
+      n: 1,
+      portion: "ごく少量",
+      label: "ごく少量（残り＋1）",
+    });
+  return portions;
 }
 const amounts = (...values: number[]) =>
   [...new Set(values)].map((n) => ({ id: String(n), label: String(n), n }));
@@ -467,13 +480,17 @@ export function choiceAction(
     return apply({ type: template, targetId: subject.id, name: name.label });
   }
   if (template === "consume") {
-    const item = pick("item", "使う品、またはその場で利用する場所", [
+    const stock = [
       ...available,
-      ...(here && f.needs.length ? [here] : []),
+      ...(f.localItems ?? []).filter((i) => free(i) > 0),
+    ];
+    const item = pick("item", "使う現物、またはその場で利用する供給", [
+      ...stock,
+      ...(here && here.canUse !== false && f.needs.length ? [here] : []),
     ]);
     if (!item) return;
     const atPlace = item.id === here?.id;
-    const held = items.find((i) => i.id === item.id);
+    const held = stock.find((i) => i.id === item.id);
     const source = atPlace
       ? pick("source", "その場で利用するもの（持ち帰らない）", [
           ...options({
@@ -941,11 +958,20 @@ export function choiceAction(
     ]);
     if (!source) return;
     const skill = `${source.lesson}。手順を確かめてから一人で実践できる。`;
+    const definition = (s: string) => s.normalize("NFKC").trim();
+    if (
+      skills.some((s) => definition(s.detail ?? s.label) === definition(skill))
+    )
+      throw new AccessError(
+        409,
+        "CHOICE_CONFLICT",
+        "選んだ題材で得る技能と同じ定義を既に習得しています。元技能を失う指定を変えても再取得はできません。別の題材を選んでください。",
+      );
     const timing = schedule("skill", skill);
     if (!timing) return;
     const consume = many("consumeSkill", "発展・統合で失う元技能", skills);
     const replacement = skillReplacement(consume.map((s) => s.label));
-    const text = `「${source.label}」を題材に、手順を一つずつ確かめて繰り返し練習する。新たに身につけるのは「${skill}」。${replacement}`;
+    const text = skillPractice(source.label, skill) + replacement;
     return apply({
       type: "generate",
       plans: [

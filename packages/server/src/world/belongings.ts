@@ -647,6 +647,24 @@ export async function planBelongings(
                 undefined,
                 held.text,
               );
+            else {
+              // 発見物の一部を使った場合、残品も同じ期限まで同じ場所に残す。
+              for (const edge of await context.relations(
+                op.id,
+                "status",
+                "in",
+                Date.now(),
+                LATEST,
+              ))
+                if (edge.role === "about" && edge.text === "ground-item") {
+                  at = Math.max(at, edge.period.from);
+                  change.edges.push({
+                    ...edge,
+                    id: derivedId(`${commitId}:${edge.id}:leaves`),
+                    target: rest.id,
+                  });
+                }
+            }
           }
         }
         // 使い切った物は、持つ関係と、発見物として場所に残す関係を終える。
@@ -742,7 +760,7 @@ export async function planBelongings(
     }
   }
   change.revisions.push(...revised.values());
-  for (const edge of change.edges) edge.period = { from: at };
+  for (const edge of change.edges) edge.period = { ...edge.period, from: at };
   return { at, changes: change };
 }
 
