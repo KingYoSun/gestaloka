@@ -494,14 +494,14 @@ export class BudgetLedger {
     const worldId = ExecutionBudget.worldId;
     if (!worldId) return;
     return (
-      await this.pool.query<{ content: string }>(
-        `SELECT response->>'content' AS content FROM llm_call
+      await this.pool.query<{ id: string; content: string }>(
+        `SELECT id,response->>'content' AS content FROM llm_call
          WHERE hash=$1 AND request->'connection'->>'api'='decisions' AND world_id=$2
            AND state='complete' AND response ? 'content' AND created_at>now()-make_interval(mins=>$3)
          ORDER BY created_at DESC LIMIT 1`,
         [hash, worldId, minutes],
       )
-    ).rows[0]?.content;
+    ).rows[0];
   }
 
   async track<T>(id: string, work: () => Promise<T>): Promise<T> {

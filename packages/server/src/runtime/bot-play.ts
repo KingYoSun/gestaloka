@@ -16,6 +16,7 @@ import {
   materialLimit as materialBudget,
   packetLimit,
   limitError,
+  type DecisionCall,
 } from "../llm/selection.js";
 import { checkSummary } from "../llm/summary.js";
 import type {
@@ -2884,6 +2885,7 @@ export class BotPlay {
         PRIMARY KEY(world_id,actor_id));
       ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS received_at timestamptz, ADD COLUMN IF NOT EXISTS user_id uuid, ADD COLUMN IF NOT EXISTS command text;
       ALTER TABLE bot_request ALTER COLUMN received_at SET DEFAULT now();
+      ALTER TABLE bot_request ADD COLUMN IF NOT EXISTS judgment jsonb;
       DROP INDEX IF EXISTS bot_request_ended_creation;
       CREATE INDEX IF NOT EXISTS bot_request_received ON bot_request(world_id,received_at);
       CREATE INDEX IF NOT EXISTS bot_request_recent_creation ON bot_request(world_id,actor_id,received_at DESC,id DESC)
@@ -25447,9 +25449,13 @@ export class BotPlay {
         "CHOICE_CHANGED",
         "選んだ候補か手番が変わりました。現在の候補を確認してください。",
       );
+    // 却下された申請は結果を保存しない。選択と使った照会、止まった理由だけを要求に残す。
+    const calls: DecisionCall[] = [];
+    let stop: { code: string; message: string } | undefined;
     try {
       return await selection.run(
         {
+          calls,
           hash,
           placeId,
           goal,
@@ -25513,6 +25519,8 @@ export class BotPlay {
           ),
       );
     } catch (error) {
+      if (error instanceof AccessError)
+        stop = { code: error.code, message: error.message };
       if (
         error instanceof AccessError &&
         [
@@ -25529,6 +25537,14 @@ export class BotPlay {
           preview.summary + "。" + error.message,
         );
       throw error;
+    } finally {
+      const { template, picks, evidence, revision } = input;
+      await this.pool
+        .query("UPDATE bot_request SET judgment=$2 WHERE id=$1", [
+          input.requestId,
+          { template, picks, evidence, revision, calls, ...(stop && { stop }) },
+        ])
+        .catch(() => undefined);
     }
   }
 

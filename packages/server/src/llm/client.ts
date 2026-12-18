@@ -1,5 +1,5 @@
 import { decisionRequest, withinDecisionLimit } from "./decision-request.js";
-import { selection } from "./selection.js";
+import { selection, type DecisionCall } from "./selection.js";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Authority } from "../runtime/control.js";
@@ -593,21 +593,27 @@ export class LlmClient {
       !withinDecisionLimit(request)
     )
       return undefined;
+    // jsonbはキーの順序を保たない。送る文字列をそのまま保存し、照合の鍵にも使う。
+    const sent = JSON.stringify(request);
     const stored = {
       role,
-      request,
+      request: { model, body: sent },
       connection: { provider: "openrouter", api: "decisions" },
     };
     const hash = createHash("sha256").update(canonical(stored)).digest("hex");
-    // 同じ世界の同じ質問に、指定した分のうちに全問の回答があれば、送らずにそれを使う。
+    const call: DecisionCall = { id, role, hash };
+    selection.getStore()?.calls?.push(call);
+    // 同じ世界に同じ文字列を送り、指定した分のうちに全問の回答があれば、送らずにそれを使う。
     if (reuseMinutes) {
-      const content = await this.ledger.recentDecision(hash, reuseMinutes);
+      const recent = await this.ledger.recentDecision(hash, reuseMinutes);
       const answers =
-        content && (JSON.parse(content) as Record<string, number>);
-      if (answers && Object.keys(questions).every((key) => key in answers))
+        recent && (JSON.parse(recent.content) as Record<string, number>);
+      if (answers && Object.keys(questions).every((key) => key in answers)) {
+        Object.assign(call, { reused: recent.id, answers });
         return answers;
+      }
     }
-    return this.limits.run(
+    call.answers = await this.limits.run(
       {
         name: `openrouter:${model}`,
         key: () => this.apiKey("openrouter"),
@@ -637,7 +643,7 @@ export class LlmClient {
                   ...(await this.headers("openrouter", quota.key)),
                   "Content-Type": "application/json",
                 },
-                body: JSON.stringify(request),
+                body: sent,
                 signal: AbortSignal.timeout(10000),
               },
             ).catch((error: unknown) => {
@@ -779,6 +785,7 @@ export class LlmClient {
         return result.answers;
       },
     );
+    return call.answers;
   }
   async complete(
     id: string,
