@@ -56959,7 +56959,15 @@ test.each([
     });
     expect(decide).toHaveBeenCalledTimes(1);
     const [, , state, questions] = decide.mock.calls[0]!;
-    expect(state).toMatchObject({ template, proposal: { title, property } });
+    // 案と資料の読み方を伝え、成否を抽選に任せることを設問に書く。
+    expect(state).toMatchObject({
+      instruction: expect.stringContaining("成立させたい内容の案"),
+      template,
+      proposal: { title, property },
+    });
+    expect(questions.grounded).toMatchObject({
+      instructions: expect.stringContaining("成否は別に抽選で決める"),
+    });
     expect(Object.keys(questions).sort()).toEqual(["grounded", "overreach"]);
     expect(diceRuntime.rollDice).not.toHaveBeenCalled();
     expect(await access.botPlay.dailySp(f.world, actor)).toEqual(sp);
