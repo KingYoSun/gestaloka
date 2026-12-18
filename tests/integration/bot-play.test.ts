@@ -33008,6 +33008,10 @@ test("行動の回数で数える要件は、本人が結び付けた申請の�
   expect(decide.mock.calls.at(-1)![2]).toMatchObject({
     requirements: [{ label: "薪割りの稽古", count: 2, by: "action" }],
   });
+  // 予約の開始では、計画の具体的な食い違いだけを尋ねる。
+  expect(
+    decide.mock.calls.at(-1)![3].reservationConflict!.instructions,
+  ).toContain("要件が未達成、納品前、成否の見込みは理由にしない");
   expect(reserved).toMatchObject({
     spentSp: 1,
     outcome: { setting: { successThrough: 10, advantage: expect.any(Array) } },
@@ -33066,6 +33070,12 @@ test("行動の回数で数える要件は、本人が結び付けた申請の�
       ),
     },
   });
+  // 予約の進行では、本文の行為が要件の行動に当たるかを尋ね、申告を疑う文は添えない。
+  const advance = decide.mock.calls.at(-1)![3].advance0!;
+  expect(advance.instructions).toContain(
+    "今回の行為（text）は、advances[0]の予約（reservation）でlabelが指す行動を1回行うものか",
+  );
+  expect(JSON.stringify(advance)).not.toContain("主張や番号");
   expect(decide.mock.calls.at(-1)![2]).toMatchObject({
     advances: [
       {

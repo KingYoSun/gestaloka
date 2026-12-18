@@ -333,7 +333,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
         "登録の根拠があり、指定枠数も用途に合う",
       ),
     }),
-    ...reservationQuestions(input.reservation),
+    ...reservationQuestions(input.reservation, "attempt"),
     ...("strict" in rules &&
       typeof rules.strict === "string" && {
         strict: q(

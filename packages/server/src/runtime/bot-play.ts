@@ -15956,7 +15956,7 @@ export class BotPlay {
             },
             [{ key: "state", actorId: actor }],
             {
-              ...reservationQuestions(reservation),
+              ...reservationQuestions(reservation, "text"),
               stateConflict: q(
                 // 状態を残す申請は、本文が目指す状態だけのことがある。行為が無いと読むと、Jevは範囲を決めきれない。
                 (endStateTargets

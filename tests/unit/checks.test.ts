@@ -812,7 +812,7 @@ test("予約の進行には明確な肯定のうち最高点の候補を使い�
         defaultDice,
         {},
         [],
-        reservationQuestions({ advances: [{}, {}] }),
+        reservationQuestions({ advances: [{}, {}] }, "text"),
       )
     )?.reservation;
   expect(await progress(0.8, 0.8)).toMatchObject({ advances: 1 });
@@ -822,6 +822,26 @@ test("予約の進行には明確な肯定のうち最高点の候補を使い�
   expect(await progress(0.2, 0)).toMatchObject({ advances: null });
   expect(await progress(0.20000000000000004, 1)).toMatchObject({ advances: 2 });
   expect(await progress(0.5, 0.79)).toMatchObject({ advances: null });
+});
+
+test("選択式の到着条件は同じ選択から文と式を作るので、条件文と式の食い違いをJevに尋ねない", () => {
+  const plan = {
+    when: "本人が「離れた場所」に着いたら",
+    whenCondition: { eq: ["$actor.directPlaceId", "p"] as [string, string] },
+  };
+  const ask = (plan_: string) =>
+    JSON.stringify(
+      selection.run(
+        { actor: "a", evidence: [], picks: { plan: plan_ } },
+        () => reservationQuestions(plan, "attempt").reservationConflict,
+      ),
+    );
+  expect(ask("when")).not.toContain("条件文と式");
+  // 申請者が文と式を書いた条件は、食い違いを尋ねる。
+  expect(ask("now")).toContain("条件文と式の食い違い");
+  expect(
+    JSON.stringify(reservationQuestions(plan, "attempt").reservationConflict),
+  ).toContain("条件文と式が別の条件を指す");
 });
 
 test("対抗の移動先と場所は同じ短縮IDで照合し、UUIDの違いは判定に持ち込まない", () => {
