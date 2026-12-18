@@ -428,6 +428,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     );
     const task = {
       作りたい品: increase?.label ?? label,
+      ...(scope.proposal && { 性質と用途の案: scope.proposal.property }),
       消費する材料: parts.map((m) => m.label + "×" + (m.count ?? 1)).join("、"),
       使う道具: scope.evidence.find((e) => e.id === picks.tool)?.label,
       習得済みの技能: means?.kind === "skill" ? means.text : undefined,
@@ -450,11 +451,17 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
             "供給がない、私物、売り物、設備の持ち出し、単なる希望",
           )
         : parts.length
-          ? q(
-              "目標の品の主な原材料が揃っているか。現物の見本ならその素材、図や記録なら書き込む媒体が必要。加工の難しさや細かな副資材は考慮しない。",
-              "主な原材料は揃っている",
-              "主な原材料が欠けている",
-            )
+          ? scope.proposal
+            ? q(
+                "この品の主な素材に直接使えるものが材料欄にあるか。性質・用途の説明は目標であり、実際に使える素材は消費する材料にあるものだけ。道具は残す。",
+                "加工の元になる主要な材料がある",
+                "本体の材料が見当たらないか、素材が違う",
+              )
+            : q(
+                "目標の品の主な原材料が揃っているか。現物の見本ならその素材、図や記録なら書き込む媒体が必要。加工の難しさや細かな副資材は考慮しない。",
+                "主な原材料は揃っている",
+                "主な原材料が欠けている",
+              )
           : q(
               "習得した技能と現地の資源だけで、消費する持ち物なしにこの品を得られるか。技能に書かれた手段を使う試みを評価し、前例は求めない。技能の説明は原料を所持している証拠にはしない。",
               "手持ちを失わず、技能自体の作用や現地にある供給から得られる",
@@ -464,6 +471,14 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       state: task,
       questions: {
         feasible,
+        ...(scope.proposal &&
+          !increase && {
+            missing: q(
+              "性質と用途の案で、今回の材料に含まれていない別の物品を塗ったり組み込んだりして消費すると明記しているか。単に作業に使える道具や供給は除く。材料の適性や他に必要そうな物はこの質問では考慮しない。",
+              "消費欄にない追加の物品を明示的に消費する",
+              "使うと明記した消耗品は全て消費欄の中にある。又は追加の物品の指定なし",
+            ),
+          }),
         ...(increase && {
           missing: q(
             "今回の供給元・消費する材料・技能で得られる量を追加数が超えているか。手持ちの見本は原料には使えない。",

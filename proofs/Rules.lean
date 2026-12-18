@@ -100,6 +100,7 @@ def evaluate (j : Json) : Except String Json := do
   | "graph" => Graph.evaluate j
   | "receipt" => Receipt.evaluate j
   | "judge" => Judgment.evaluate j
+  | "proposal" => return toJson (Judgment.proposal (j.getObjValD "answers"))
   | "application" =>
     return toJson (admissible (← j.getObjValAs? Authority "world") (← j.getObjValAs? Law "law")
       (← j.getObjValAs? String "scope") (← j.getObjValAs? (List (List Nat)) "outputs")

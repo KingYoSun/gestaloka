@@ -514,9 +514,62 @@ export async function askFixed(
   const plan = player?.template
     ? eligibility(player, { state, questions }, workCheck)
     : undefined;
+  const law =
+    player?.proposal &&
+    questions.lawCondition &&
+    (state as { law?: { name: string; condition: string; outcome: string } })
+      .law;
   const parts = plan?.replace
     ? []
-    : serverReviews(name ?? "", state, questions);
+    : serverReviews(
+        name ?? "",
+        state,
+        law
+          ? Object.fromEntries(
+              Object.entries(questions).filter(([k]) => !k.startsWith("law")),
+            )
+          : questions,
+      );
+  if (law && player?.proposal) {
+    // 法則の条件を満たすものとして選んだ正本を照合する。案の説明や同名の別の品で代替しない。
+    const { picks, sources, proposal } = player;
+    const { name: lawName, condition, outcome } = law;
+    const extra =
+      player.template === "craft" ? { quantity: 1 } : { action: state };
+    parts.push(
+      ...bounded(name ?? "", {
+        state: {
+          law: { name: lawName, condition, outcome },
+          skill: sources?.get(picks.lawSkill ?? "")?.text,
+          material: sources?.get(picks.lawMaterial ?? "")?.text,
+          attempt: proposal,
+          ...extra,
+        },
+        questions: {
+          lawCondition: questions.lawCondition!,
+          lawOutcome: q(
+            "今回の成果の種類・性質と個数はlaw.outcomeが認める範囲か。同じ用途や工程であれば名称は異なってよい。",
+            "範囲内である",
+            "別の用途、範囲を超えるか不明",
+          ),
+          ...(questions.lawSkill && {
+            lawSkill: q(
+              "今回の本人の技能の説明が、法則の条件にある技能に該当するか。技能名や使う場面の違いは問わない。",
+              "条件にある作業を技能で行える",
+              "別の技能、又は作業の裏付けなし",
+            ),
+          }),
+          ...(questions.lawMaterial && {
+            lawMaterial: q(
+              "指定した現物は法則の材料の条件に合うか。所持数は別に照合する。",
+              "指定された素材に合う",
+              "別の素材、又は裏付けなし",
+            ),
+          }),
+        },
+      }),
+    );
+  }
   for (const bonus of bonuses) {
     // 一括終了の期限・解除条件は世界側で照合する。加点の照会だけがあふれる
     // ときは、選んだ状態の本文を順に残し、生成文に繰り返した付記を省く。

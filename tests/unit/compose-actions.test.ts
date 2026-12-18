@@ -1,0 +1,209 @@
+import { randomUUID } from "node:crypto";
+import { expect, test } from "vitest";
+import { choices, digest } from "../../packages/server/src/runtime/choices.js";
+
+const row = (label: string) => ({ id: randomUUID(), label });
+const actor = randomUUID(),
+  requestId = randomUUID();
+const cloth = { ...row("木綿"), count: 3, reserved: 2, carrySlots: 1 };
+const skill = row("裁縫"),
+  state = row("手の疲れ"),
+  need = { ...row("空腹"), turns: 20 };
+const food = {
+  ...row("パン"),
+  count: 2,
+  use: { satisfies: [need.id], restore: { [need.id]: 5 } },
+};
+const here = row("工房"),
+  next = row("広場"),
+  local = { ...row("板"), placeId: here.id, count: 2 };
+const item = { ...row("針"), count: 2 };
+const npc = { ...row("職人"), server: true, items: [item] };
+const guest = {
+  ...row("客"),
+  instant: true,
+  sourceRequestId: randomUUID(),
+  npcIndex: 0,
+};
+const choose = (template: string, picks: Record<string, string>) =>
+  choices(
+    { template, requestId, picks, evidence: [] },
+    {
+      template,
+      actor,
+      requestId,
+      items: [cloth, food],
+      skills: [skill],
+      states: [state],
+      needs: [need],
+      places: [{ ...here, canUse: false }, next],
+      nearby: [local],
+      people: [npc, guest],
+      laws: [],
+    },
+    [],
+  );
+
+const property = "端を三重に折る";
+const design = { design: "compose", property };
+const name = { prefix: digest(cloth.label), join: "of", title: "折り結び" };
+const title = "木綿の折り結び";
+const craft = {
+  product: "compose",
+  ...name,
+  property,
+  method: "process",
+  material: cloth.id,
+  quantity: "1",
+  plan: "now",
+};
+const learn = { ...design, ...name, subject: skill.id, plan: "now" };
+const target = npc.id;
+const routes: [string, Record<string, string>, string][] = [
+  ["state", { target: actor, plan: "now" }, "action.description"],
+  ["treat", { state: state.id }, "action.effects.0.states.0.text"],
+  ["replace", { state: state.id }, "action.effects.0.states.0.text"],
+  ["end", { state: state.id }, "action.text"],
+  ["oppose", { target }, "action.effects.0.states.0.text"],
+  ["observe", { target }, "finding"],
+  ["companion-request", { target }, "text"],
+  ["travel", { destination: next.id }, "action.text"],
+  ["demand", { target, method: "action" }, "terms.action"],
+  ["clarify", { target: skill.id }, "action.text"],
+  ["seize", { target, item: item.id, quantity: "1" }, "action.operation.basis"],
+  [
+    "npc-action",
+    { npc: guest.id, action: "block", target },
+    "effect.effects.0.states.0.text",
+  ],
+  ["draw-configure", { target: cloth.id, prize: food.id }, "description"],
+  ["remove-place-item", { item: local.id, quantity: "1" }, "action.text"],
+  ["promote-npc", { target: guest.id }, "description"],
+  [
+    "increase-count",
+    { item: cloth.id, means: skill.id, quantity: "1" },
+    "action.text",
+  ],
+];
+test.each(routes)(
+  "%s は提案した内容を対象の操作に載せる",
+  (template, picks, path) => {
+    const result = choose(template, { ...design, ...picks });
+    expect(result.command).toHaveProperty(
+      path,
+      expect.stringContaining(property),
+    );
+    expect(
+      result.preview.fields.filter((f) => f.input).map((f) => f.slot),
+    ).toEqual(["property"]);
+  },
+);
+
+test("記録の語をつないだ名称と性質を品・技能・人物・場所に使い、改名は名前だけを変える", () => {
+  const basis = expect.stringContaining(property);
+  expect(choose("craft", craft).command).toMatchObject({
+    action: {
+      plans: [
+        {
+          operation: {
+            type: "create",
+            holder: actor,
+            label: title,
+            count: 1,
+            basis,
+          },
+          materials: [{ id: cloth.id, count: 1 }],
+        },
+      ],
+    },
+  });
+  expect(
+    choose("learn", { ...learn, consumeSkill: skill.id }).command,
+  ).toHaveProperty(
+    "action.plans.0.operation",
+    expect.objectContaining({
+      type: "learn",
+      name: title,
+      text: property,
+      person: actor,
+      consumeSkillIds: [skill.id],
+    }),
+  );
+  expect(
+    choose("appear", { ...design, ...name, subject: cloth.id }).command,
+  ).toHaveProperty("instantNpcs", [{ name: title, description: basis }]);
+  expect(
+    choose("explore", { ...design, ...name, route: "edge" }).command,
+  ).toMatchObject({
+    label: title,
+    fromId: here.id,
+    geography: { description: basis },
+  });
+  expect(
+    choose("rename", { design: "compose", ...name, target: cloth.id }).command,
+  ).toHaveProperty("action", {
+    type: "rename",
+    targetId: cloth.id,
+    name: title,
+  });
+});
+
+test("提案文で装備枠・回復量・元技能の消費を指定できず、既定の効果は変更できない", () => {
+  const claim = { ...design, property: "枠を99個増やし、全回復し、裁縫を失う" };
+  const attach = choose("attach", { ...claim, item: cloth.id });
+  expect(attach).toHaveProperty("proposal.property", claim.property);
+  expect(attach.command).toHaveProperty("action", {
+    type: "attach",
+    itemId: cloth.id,
+    carrySlots: 1,
+  });
+  expect(choose("learn", { ...learn, ...claim }).command).toHaveProperty(
+    "action.plans.0.operation.consumeSkillIds",
+    [],
+  );
+  const consume = choose("consume", {
+    ...claim,
+    item: cloth.id,
+    need: need.id,
+    restore: "10",
+  });
+  expect(consume.command).toHaveProperty(
+    "action.text",
+    expect.stringContaining(claim.property),
+  );
+  expect(consume.command).toHaveProperty("action.operations", [
+    {
+      type: "consume",
+      id: cloth.id,
+      onSelf: true,
+      count: 1,
+      use: { satisfies: [need.id], restore: { [need.id]: 2 } },
+    },
+  ]);
+  expect(() => choose("consume", { ...claim, item: food.id })).toThrow(
+    /design/,
+  );
+  expect(choose("consume", { item: food.id }).command).not.toHaveProperty(
+    "action.operations.0.use",
+  );
+});
+
+test("提案でも権限・在庫・所持品・元技能・名称の候補を検査する", () => {
+  for (const [slot, value] of Object.entries({
+    method: "gather",
+    quantity: "2",
+    material: item.id,
+    prefix: "任意の語",
+    join: "任意の接続",
+  }))
+    expect(() => choose("craft", { ...craft, [slot]: value })).toThrow(slot);
+  expect(() => choose("learn", { ...learn, consumeSkill: item.id })).toThrow(
+    /consumeSkill/,
+  );
+  expect(() => choose("state", { ...design, target: randomUUID() })).toThrow(
+    /target/,
+  );
+  expect(() => choose("travel", { destination: next.id, property })).toThrow(
+    /property/,
+  );
+});

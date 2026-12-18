@@ -31099,6 +31099,12 @@
                           "optional": {
                             "type": "boolean"
                           },
+                          "input": {
+                            "type": "string",
+                            "enum": [
+                              "text"
+                            ]
+                          },
                           "options": {
                             "type": "array",
                             "items": {

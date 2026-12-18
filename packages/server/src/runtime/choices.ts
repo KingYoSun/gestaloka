@@ -13,6 +13,7 @@ import {
   type ChoiceFacts,
   type ChoiceOption,
   type PickChoice,
+  type Proposal,
 } from "./choice-actions.js";
 
 export const digest = (v: unknown) =>
@@ -74,8 +75,100 @@ export function choices(
       "CHOICE_REQUIRED",
       "この操作のテンプレートから選んでください。",
     );
-  const generated = input.direct ?? choiceAction(facts, pick);
-  const law = facts.laws.find((entry) => entry.id === input.picks.law)?.law;
+  // 文章を受け取るのは提案の欄だけ。候補の文も提案であり、根拠・現物IDではない。
+  const { template, picks } = input;
+  const law = facts.laws.find((entry) => entry.id === picks.law)?.law;
+  const custom =
+    template === "craft"
+      ? picks.product === "compose"
+      : template !== "direct" &&
+        !(
+          template === "consume" &&
+          (!picks.item ||
+            [...facts.items, ...(facts.localItems ?? [])].some(
+              (i) => i.id === picks.item && i.use,
+            ))
+        ) &&
+        pick(
+          "design",
+          "今回の提案",
+          [{ id: "compose", label: "記録を組み合わせて新しい内容を提案する" }],
+          true,
+        );
+  let proposal: Proposal | undefined;
+  if (custom) {
+    const named = ["craft", "learn", "appear", "rename", "explore"].includes(
+      template,
+    );
+    const sources = [
+      ...(facts.references ?? []),
+      ...(law ? [{ label: law.name, detail: law.outcome }] : []),
+    ];
+    const records = [...sources, ...facts.skills];
+    const text = (slot: string, label: string, values: string[]) => {
+      const options = [
+        ...new Set(values.map((s) => s.trim()).filter(Boolean)),
+      ].map((label) => ({ id: label, label }));
+      fields.push({ slot, label, optional: false, input: "text", options });
+      return picks[slot]?.trim() ?? "";
+    };
+    let title = "";
+    if (named) {
+      const words = new Intl.Segmenter("ja", { granularity: "word" });
+      const terms = [
+        ...new Set(
+          [
+            ...facts.items.map((r) => r.label),
+            ...facts.skills.map((r) => r.label),
+            ...sources.map((r) => r.detail ?? r.label),
+          ].flatMap((value) => [
+            value,
+            ...Array.from(words.segment(value))
+              .filter((w) => w.isWordLike)
+              .map((w) => w.segment),
+          ]),
+        ),
+      ];
+      const prefix = pick(
+        "prefix",
+        "名称の前に付ける語",
+        terms.map((label) => ({ id: digest(label), label })),
+        true,
+      );
+      const join =
+        prefix &&
+        pick(
+          "join",
+          "語のつなぎ方",
+          [{ id: "of", label: "「の」でつなぐ" }],
+          true,
+        );
+      title =
+        (prefix?.label ?? "") +
+        (join ? "の" : "") +
+        text("title", prefix ? "名称の後半" : "新しい名称", terms);
+    }
+    const property =
+      template === "rename"
+        ? ""
+        : text(
+            "property",
+            [
+              "travel",
+              "seize",
+              "remove-place-item",
+              "end",
+              "increase-count",
+              "consume",
+              "attach",
+            ].includes(template)
+              ? "試みる方法（対象・数量・効果は変更しない）"
+              : "提案する性質・効果や行動の内容",
+            records.map((r) => r.detail ?? r.label),
+          );
+    proposal = { title, property };
+  }
+  const generated = input.direct ?? choiceAction(facts, pick, proposal);
   if (law?.requireSkill)
     pick("lawSkill", "法則の条件を満たす技能", facts.skills);
   if (law?.requireMaterial)
@@ -142,17 +235,23 @@ export function choices(
     materialBytes: 0,
     materialLimitBytes: materialLimit,
   };
-  if (input.template === "craft")
-    fields.sort(
-      (a, b) => Number(b.slot === "product") - Number(a.slot === "product"),
-    );
+  const first =
+    template === "consume"
+      ? "item"
+      : template === "craft"
+        ? "product"
+        : undefined;
+  if (first)
+    fields.sort((a, b) => Number(b.slot === first) - Number(a.slot === first));
   const missing = fields.find(
     (field) => !field.optional && !input.picks[field.slot],
   );
   if (!generated || missing) {
-    preview.summary = missing?.options.length
-      ? `「${missing.label}」を --pick ${missing.slot}=候補ID で選んでください。`
-      : `「${missing?.label ?? input.template}」に使える候補がありません。使用可能な品、現在地、同席者を確認してください。`;
+    preview.summary = missing?.input
+      ? `「${missing.label}」を --pick ${missing.slot}=内容 で指定してください。候補の文章も使えます。`
+      : missing?.options.length
+        ? `「${missing.label}」を --pick ${missing.slot}=候補ID で選んでください。`
+        : `「${missing?.label ?? input.template}」に使える候補がありません。使用可能な品、現在地、同席者を確認してください。`;
     return { preview, selected, mandatory: [...mandatory] };
   }
   const parsed = PlayerPlayCommand.safeParse(generated);
@@ -168,10 +267,13 @@ export function choices(
   preview.summary =
     fields
       .flatMap((f) =>
-        f.options
-          .filter((x) => input.picks[f.slot] === x.id)
-          .map((x) => f.label + "「" + x.label + "」"),
+        f.input
+          ? [f.label + "「" + picks[f.slot] + "」"]
+          : f.options
+              .filter((x) => input.picks[f.slot] === x.id)
+              .map((x) => f.label + "「" + x.label + "」"),
       )
       .join("、") || command.command;
-  return { preview, selected, command, mandatory: [...mandatory] };
+  if (proposal?.title) preview.summary += "。提案名「" + proposal.title + "」";
+  return { preview, selected, command, mandatory: [...mandatory], proposal };
 }

@@ -46,9 +46,11 @@ CLIが出力する期限や記録の時刻は、実行環境の現地時刻で�
 **判定のある行動は、候補から選んで申請する。** 見積もりで手番やSPを使うことはない。申請の文章・成功した結果・失敗時の状態をプレイヤー側で作る必要はない。
 
 1. `gestaloka play --template` で種類を確認し、たとえば `gestaloka play --template craft` で候補を読む。
-2. `fields` の各 `slot` に `options` の `id` を一つずつ選び、`--pick 項目=候補ID` を繰り返す。使いたい根拠は `evidence` から選んで `--evidence <ID>` で添える。追加の項目が出たら、それまでの選択も含めて指定する。
+2. `fields` の各 `slot` に `options` の `id` を一つずつ選び、`--pick 項目=候補ID` を繰り返す。`input` が `text` の欄には候補の文か自分で書いた文を入れる。使いたい根拠は `evidence` から選んで `--evidence <ID>` で添える。追加の項目が出たら、それまでの選択も含めて指定する。
 3. `ready` が true になったら、`summary` と `expectedSp` を確認する。実行するときだけ同じ選択に `--submit` を付ける。消費SPを制限するには `--expected-sp <上限>` を付ける。希望する対象・条件が候補にないときは、別の相手や品を勝手に選ばない。
 4. `items`、`stateChanges`、`spentSp` などの[結果](references/commands.md)を確認する。通信が途切れたら、同じインスタンスの `recover --request <要求ID>` で照合する。
+
+[新しい内容を提案する](references/commands.md#新しい内容を提案する)には、製作では `--pick product=compose`、ほかの行動では候補にあれば `--pick design=compose` を選ぶ。表示された欄に合わせて `--pick title=名称` と `--pick property=性質や試す方法` を使う。提案だけで他人の同意やNPCの返答、使用権、数量、成功を確定しない。必要な現物や技能、裏付けとなる記録は別に指定する。
 
 補足は `--query` で探し、`--related <根拠ID>` で関連をたどれる。[BOOKでの補足の整理](references/commands.md#bookで補足を探して整理する)は人物ごとに非公開。整理と共有定義の改訂は、行動の申請と分けて送る。
 

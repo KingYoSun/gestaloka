@@ -117,6 +117,23 @@ test("候補と根拠を選び、版・資料量・予定SPを確認してから
     expect(await run("recover", "--request", action.requestId)).toEqual(action);
     expect(sent[1]).toEqual(sent[0]);
     expect(choices).toHaveLength(before);
+    await run(
+      ...craft,
+      "--pick",
+      "product=compose",
+      "--pick",
+      "title=" + material,
+      "--pick",
+      "property=縫い目に A=B と記す",
+      "--quote",
+    );
+    expect(choices.at(-1)).toMatchObject({
+      picks: {
+        product: "compose",
+        title: material,
+        property: "縫い目に A=B と記す",
+      },
+    });
     const file = join(cli.directory, "legacy.json");
     await writeFile(
       file,

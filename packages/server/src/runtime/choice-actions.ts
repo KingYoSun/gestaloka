@@ -20,6 +20,7 @@ export const skillReplacement = (names: string[]) =>
     ? `${names.map((name) => "「" + name + "」").join("、")}を失い、新しい技能に置き換える。`
     : "今の技能は残す。";
 export type ChoiceOption = { id: string; label: string; detail?: string };
+export type Proposal = { title: string; property: string };
 export type PickChoice = <T extends ChoiceOption>(
   slot: string,
   label: string,
@@ -133,6 +134,7 @@ const scope: Record<string, ExtensionLaw["scope"]> = {
 export function choiceAction(
   f: ChoiceFacts,
   pick: PickChoice,
+  proposal?: Proposal,
 ): NativeCommand | undefined {
   const {
     actor,
@@ -146,6 +148,9 @@ export function choiceAction(
     nearby,
   } = f;
   const here = places[0];
+  const methodText = proposal
+    ? `「${proposal.property}」という方法を試す。`
+    : "";
   const free = (i: ChoiceFacts["items"][number]) => i.count - (i.reserved ?? 0);
   const available = items.filter((i) => free(i) > 0);
   const others = people.filter((p) => p.id !== actor);
@@ -241,7 +246,7 @@ export function choiceAction(
     return apply({
       type: "direct",
       ...stealth(),
-      text: `「${place.label}」へ移動する。`,
+      text: methodText + `「${place.label}」へ移動する。`,
       operations: [
         {
           type: "locate",
@@ -266,7 +271,9 @@ export function choiceAction(
       itemId: item.id,
       placeId: item.placeId,
       count,
-      text: `「${item.label}」を${count}個、置かれた場所から取り除く。`,
+      text:
+        methodText +
+        `「${item.label}」を${count}個、置かれた場所から取り除く。`,
     });
   }
   if (template === "seize" || template === "demand") {
@@ -287,7 +294,9 @@ export function choiceAction(
         Math.min(item.count, law?.maxOutput ?? item.count),
       );
       if (!count) return;
-      const text = `「${target.label}」の隙を突き、「${item.label}」を${count}個奪い取る。`;
+      const text =
+        methodText +
+        `「${target.label}」の隙を突き、「${item.label}」を${count}個奪い取る。`;
       return apply({
         type: "seize",
         ...stealth(),
@@ -316,11 +325,16 @@ export function choiceAction(
     if (method.id === "action")
       return {
         ...demand,
-        text: "ここを通るため、道を空けてほしい。",
-        terms: { kind: "action", action: "通り道から退く" },
+        text: proposal
+          ? `「${proposal.property}」を頼む。`
+          : "ここを通るため、道を空けてほしい。",
+        terms: {
+          kind: "action",
+          action: proposal?.property ?? "通り道から退く",
+        },
       };
     if (method.id === "work" && here) {
-      const purpose = `「${here.label}」の周辺を調べる`;
+      const purpose = proposal?.property ?? `「${here.label}」の周辺を調べる`;
       const completion = "確認できたことを依頼者に報告する";
       return {
         ...demand,
@@ -342,7 +356,9 @@ export function choiceAction(
     if (!count || !paymentCount) return;
     return {
       ...demand,
-      text: `「${item.label}」${count}個を「${payment.label}」合計${paymentCount}個で${buy ? "買い" : "売り"}たい。`,
+      text:
+        methodText +
+        `「${item.label}」${count}個を「${payment.label}」合計${paymentCount}個で${buy ? "買い" : "売り"}たい。`,
       terms: {
         kind: "trade",
         itemLabel: item.label,
@@ -367,7 +383,7 @@ export function choiceAction(
       command: template,
       sourceRequestId: target.sourceRequestId,
       npcIndex: target.npcIndex,
-      description: target.detail ?? target.label,
+      description: proposal?.property ?? target.detail ?? target.label,
     };
   }
   if (template === "npc-action") {
@@ -387,7 +403,7 @@ export function choiceAction(
       requestId,
       command: template as "npc-action",
       npcId: npc.id,
-      text: action.label,
+      text: proposal?.property ?? action.label,
     };
     if (action.id !== "block")
       return { ...input, departs: action.id === "leave" };
@@ -396,7 +412,7 @@ export function choiceAction(
       ...others.filter((p) => p.id !== npc.id),
     ]);
     if (!target) return;
-    const state = "行く手を遮られて足が止まっている。";
+    const state = proposal?.property ?? "行く手を遮られて足が止まっている。";
     return {
       ...input,
       effect: {
@@ -433,7 +449,9 @@ export function choiceAction(
       requestId,
       command: template,
       targetId: target.id,
-      description: `毎回、${candidates.map((c) => "「" + c.label + "」").join("、")}の候補から等確率で一つが当たる。`,
+      description:
+        (proposal?.property ?? "") +
+        `毎回、${candidates.map((c) => "「" + c.label + "」").join("、")}の候補から等確率で一つが当たる。`,
       candidates,
     };
   }
@@ -461,6 +479,12 @@ export function choiceAction(
     );
     if (!subject) return;
     if (template === "clarify") {
+      if (proposal)
+        return apply({
+          type: template,
+          targetId: subject.id,
+          text: proposal.property,
+        });
       const text = subject.detail ?? subject.label;
       const note = menu("note", "明記する内容", {
         name: `技能名：${subject.label}\n${text}`,
@@ -469,6 +493,12 @@ export function choiceAction(
       if (!note) return;
       return apply({ type: template, targetId: subject.id, text: note.label });
     }
+    if (proposal)
+      return apply({
+        type: template,
+        targetId: subject.id,
+        name: proposal.title,
+      });
     const name = pick("name", "新しい呼び名", [
       ...places
         .filter((p) => p.id !== subject.id)
@@ -510,9 +540,11 @@ export function choiceAction(
       : undefined;
     if (atPlace && !source) return;
     let use: ItemUse | undefined;
-    let text = source
-      ? `「${item.label}」で、そこにある${source.label}。`
-      : `「${item.label}」を一つ使う。`;
+    let text =
+      methodText +
+      (source
+        ? `「${item.label}」で、そこにある${source.label}。`
+        : `「${item.label}」を一つ使う。`);
     if (!held?.use && f.needs.length) {
       const need = pick("need", "満たす欲求", f.needs);
       if (!need) return;
@@ -560,20 +592,22 @@ export function choiceAction(
       others.filter((p) => !p.instant && p.companion !== false),
     );
     if (!target) return;
-    const reason = pick("reason", "一緒にしたいこと", [
-      ...places.map((p) => ({
-        id: p.id,
-        label: `「${p.label}」の周囲を一緒に調べる`,
-      })),
-      ...items.map((i) => ({
-        id: i.id,
-        label: `「${i.label}」の使い方を一緒に確かめる`,
-      })),
-      ...skills.map((s) => ({
-        id: s.id,
-        label: `「${s.label}」を一緒に練習する`,
-      })),
-    ]);
+    const reason = proposal
+      ? { label: proposal.property }
+      : pick("reason", "一緒にしたいこと", [
+          ...places.map((p) => ({
+            id: p.id,
+            label: `「${p.label}」の周囲を一緒に調べる`,
+          })),
+          ...items.map((i) => ({
+            id: i.id,
+            label: `「${i.label}」の使い方を一緒に確かめる`,
+          })),
+          ...skills.map((s) => ({
+            id: s.id,
+            label: `「${s.label}」を一緒に練習する`,
+          })),
+        ]);
     if (!reason) return;
     return {
       command: "companion-request",
@@ -583,11 +617,13 @@ export function choiceAction(
     };
   }
   if (template === "appear") {
-    const role = menu("role", "周囲に探す相手", {
-      local: "この辺りに詳しい人",
-      passerby: "通りかかった人",
-      worker: "近くで作業する人",
-    });
+    const role = proposal
+      ? { label: proposal.title }
+      : menu("role", "周囲に探す相手", {
+          local: "この辺りに詳しい人",
+          passerby: "通りかかった人",
+          worker: "近くで作業する人",
+        });
     if (!role || !here) return;
     const subject = pick("subject", "話題", subjects);
     if (!subject) return;
@@ -598,7 +634,9 @@ export function choiceAction(
       instantNpcs: [
         {
           name: role.label,
-          description: `「${here.label}」に居合わせた${role.label}。`,
+          description:
+            `「${here.label}」に居合わせた${role.label}。` +
+            (proposal?.property ?? ""),
         },
       ],
     };
@@ -606,15 +644,20 @@ export function choiceAction(
   if (template === "observe") {
     const target = pick("target", "観察する対象", subjects);
     if (!target) return;
-    const finding = pick(
-      "finding",
-      "確かめたい点",
-      [
-        { id: "appearance", label: `「${target.label}」の外見を見分けた。` },
-        ...(target.detail ? [{ id: "detail", label: target.detail }] : []),
-        ...lawOutput,
-      ].filter((o) => o.label.length <= 1200),
-    );
+    const finding = proposal
+      ? { label: proposal.property }
+      : pick(
+          "finding",
+          "確かめたい点",
+          [
+            {
+              id: "appearance",
+              label: `「${target.label}」の外見を見分けた。`,
+            },
+            ...(target.detail ? [{ id: "detail", label: target.detail }] : []),
+            ...lawOutput,
+          ].filter((o) => o.label.length <= 1200),
+        );
     if (!finding) return;
     return {
       ...withDependencies,
@@ -633,9 +676,11 @@ export function choiceAction(
       inside: "奥へ進む",
     });
     if (!route) return;
-    const label = to
-      ? `「${here.label}」から「${to.label}」への通り道`
-      : `${here.label}の${route.id === "edge" ? "外れ" : route.id === "across" ? "向こう側" : "奥"}`;
+    const label =
+      proposal?.title ??
+      (to
+        ? `「${here.label}」から「${to.label}」への通り道`
+        : `${here.label}の${route.id === "edge" ? "外れ" : route.id === "across" ? "向こう側" : "奥"}`);
     const path = `「${here.label}」から、元の場所まで引き返せる道を確かめながら${route.label}。`;
     return {
       ...withDependencies,
@@ -646,7 +691,9 @@ export function choiceAction(
       text: path + `「${label}」への道を探す。`,
       geography: {
         route: path,
-        description: `「${label}」から来た道を振り返ると「${here.label}」が見える。`,
+        description:
+          (proposal?.property ?? "") +
+          `「${label}」から来た道を振り返ると「${here.label}」が見える。`,
         ...(to && { exit: `足場から「${to.label}」へ道が続く。` }),
       },
     };
@@ -660,19 +707,23 @@ export function choiceAction(
       unique([...skills, ...items]),
       true,
     );
-    const attack = menu("effect", "試みる作用", {
-      block: "進路に立ち、足を止めさせる",
-      push: "押して体勢を崩す",
-      ...(person.instant && { defeat: "隙を突き、一体を倒す" }),
-    });
+    const attack = proposal
+      ? { id: "compose", label: proposal.property }
+      : menu("effect", "試みる作用", {
+          block: "進路に立ち、足を止めさせる",
+          push: "押して体勢を崩す",
+          ...(person.instant && { defeat: "隙を突き、一体を倒す" }),
+        });
     if (!attack) return;
     const targetId = person.id;
     const defeat = attack.id === "defeat";
-    const description = defeat
-      ? "一体が倒れる。"
-      : attack.id === "push"
-        ? "体勢が崩れている。"
-        : "行く手を遮られて足が止まっている。";
+    const description =
+      proposal?.property ??
+      (defeat
+        ? "一体が倒れる。"
+        : attack.id === "push"
+          ? "体勢が崩れている。"
+          : "行く手を遮られて足が止まっている。");
     return apply({
       type: "oppose",
       text: `「${person.label}」に対し、${aid ? `「${aid.label}」を使って` : ""}${attack.label}。`,
@@ -746,6 +797,7 @@ export function choiceAction(
       itemId: item.id,
       count,
       text:
+        methodText +
         `${means.label}。手元の「${item.label}」は${before ? before + "個" : "個数の記録なし"}。同じ品を${amount}個追加し、合計${count}個にする。` +
         (leaves ? `「${leaves}」は手元に残す。` : ""),
       ...(material
@@ -765,9 +817,11 @@ export function choiceAction(
         type: "state",
         operation: "end",
         targetId: actor,
-        text: selected
-          .map((s) => `「${s.label}」を終える。` + (s.detail ?? ""))
-          .join(""),
+        text:
+          methodText +
+          selected
+            .map((s) => `「${s.label}」を終える。` + (s.detail ?? ""))
+            .join(""),
         endStateIds: selected.map((s) => s.id),
       });
     }
@@ -777,11 +831,12 @@ export function choiceAction(
       : `「${state.label}」の影響は軽くなり、普段の動きに戻りつつある。`;
     // 長い旧状態は終了対象の関係から照合し、新しい本文に繰り返さない。
     const description =
-      [...linked].length <= selfStateTextLimit
+      proposal?.property ??
+      ([...linked].length <= selfStateTextLimit
         ? linked
         : treat
           ? "手当てした箇所には、軽い違和感だけが残っている。"
-          : "状態の影響は軽くなり、普段の動きに戻りつつある。";
+          : "状態の影響は軽くなり、普段の動きに戻りつつある。");
     const method = treat
       ? "負担のかかる箇所を動かさずに支えて手当てする"
       : "動作を止めて無理のない姿勢に戻す";
@@ -897,28 +952,30 @@ export function choiceAction(
     if (!target) return;
     const object = objects.some((o) => o.id === target.id);
     const person = !object && target.id !== here?.id;
-    const effect = pick("effect", "どんな状態を目指すか", [
-      ...options(
-        person
-          ? {
-              rest: "呼吸が落ち着いている。",
-              ready: "周囲に注意を向けている。",
-            }
-          : {
-              arrange: "整理されて使いやすくなっている。",
-              repair: "傷んでいた箇所が補修されている。",
-              ...(object &&
-                !law?.minMinutes && {
-                  vehicle: "人を乗せて移動できる乗り物にする",
-                }),
-            },
-      ),
-      ...(person ? skills : []).map((s) => ({
-        id: s.id,
-        label: `「${s.label}」の練習に集中している。`,
-      })),
-      ...lawOutput,
-    ]);
+    const effect = proposal
+      ? { id: "compose", label: proposal.property }
+      : pick("effect", "どんな状態を目指すか", [
+          ...options(
+            person
+              ? {
+                  rest: "呼吸が落ち着いている。",
+                  ready: "周囲に注意を向けている。",
+                }
+              : {
+                  arrange: "整理されて使いやすくなっている。",
+                  repair: "傷んでいた箇所が補修されている。",
+                  ...(object &&
+                    !law?.minMinutes && {
+                      vehicle: "人を乗せて移動できる乗り物にする",
+                    }),
+                },
+          ),
+          ...(person ? skills : []).map((s) => ({
+            id: s.id,
+            label: `「${s.label}」の練習に集中している。`,
+          })),
+          ...lawOutput,
+        ]);
     if (!effect) return;
     if (effect.id === "vehicle")
       return apply({
@@ -961,7 +1018,9 @@ export function choiceAction(
       ...lawOutput.map((o) => ({ ...o, lesson: o.label })),
     ]);
     if (!source) return;
-    const skill = `${source.lesson}。手順を確かめてから一人で実践できる。`;
+    const skill =
+      proposal?.property ??
+      `${source.lesson}。手順を確かめてから一人で実践できる。`;
     const definition = (s: string) => s.normalize("NFKC").trim();
     if (
       skills.some((s) => definition(s.detail ?? s.label) === definition(skill))
@@ -971,7 +1030,10 @@ export function choiceAction(
         "CHOICE_CONFLICT",
         "選んだ題材で得る技能と同じ定義を既に習得しています。元技能を失う指定を変えても再取得はできません。別の題材を選んでください。",
       );
-    const timing = schedule("skill", skill);
+    const timing = schedule(
+      "skill",
+      proposal ? `${proposal.title}：${skill}` : skill,
+    );
     if (!timing) return;
     const consume = many("consumeSkill", "発展・統合で失う元技能", skills);
     const replacement = skillReplacement(consume.map((s) => s.label));
@@ -984,6 +1046,7 @@ export function choiceAction(
           operation: {
             type: "learn",
             person: actor,
+            ...(proposal && { name: proposal.title }),
             text: skill,
             basis: text,
             consumeSkillIds: consume.map((s) => s.id),
@@ -1016,6 +1079,7 @@ export function choiceAction(
       ...(f.goals ?? []),
       ...lawOutput,
       ...stock,
+      { id: "compose", label: "新しい品の名称と性質を組み立てる" },
       ...(here ? mentionedProducts(here.detail, here.label) : []),
       ...targets.values(),
       ...options({
@@ -1034,7 +1098,7 @@ export function choiceAction(
       }),
     ]),
   );
-  if (!goal) return;
+  if (!goal || (goal.id === "compose" && !proposal)) return;
   if (goal.id === "grant" && here && f.storageSlots) {
     const limitSlots = quantity(f.storageSlots, "slots", "希望する保管枠数");
     if (!limitSlots) return;
@@ -1109,6 +1173,7 @@ export function choiceAction(
     ...(here &&
       here.canUse !== false &&
       !byMaterial &&
+      !proposal &&
       !sample &&
       !law?.requireMaterial && {
         gather: "現在地で採取する",
@@ -1118,6 +1183,7 @@ export function choiceAction(
       }),
     ...(available.length &&
       !byMaterial &&
+      !proposal &&
       !sample && { buy: "代価を払って入手する" }),
   });
   if (!method) return;
@@ -1189,13 +1255,14 @@ export function choiceAction(
   }
   const source = parts[0]?.label;
   const label =
-    goal.id === "part"
+    proposal?.title ??
+    (goal.id === "part"
       ? `${source}の小片`
       : goal.id === "bundle"
         ? `束ねた${source}`
         : sample
           ? skill!.label
-          : goal.label;
+          : goal.label);
   const tools = available.filter((i) => !parts.some((m) => m.id === i.id));
   const tool =
     !buy && tools.length
@@ -1231,6 +1298,7 @@ export function choiceAction(
           : "") +
         output +
         (buy ? "手に入れる。" : "作る。") +
+        (proposal ? `性質・用途は「${proposal.property}」。` : "") +
         parts
           .map((m) =>
             m.leaves

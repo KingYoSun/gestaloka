@@ -56,7 +56,12 @@ import {
   playActionMessage,
 } from "@gestaloka/contracts";
 
-import { craftGuide, playerHelp, playerOptions } from "./help.js";
+import {
+  craftGuide,
+  playerHelp,
+  playerOptions,
+  proposalGuide,
+} from "./help.js";
 
 const Profile = z.object({
   server: z.url(),
@@ -692,6 +697,9 @@ async function selectPlay(
     ...(research && { research }),
     guide:
       (selection.template === "craft" ? craftGuide + "\n" : "") +
+      (preview.fields.some((f) => f.input === "text")
+        ? proposalGuide + "\n"
+        : "") +
       "申請の容量は選んだ項目と根拠だけで計算します。各候補の使用量は cost に表示されます。required が true の材料や技能を selectedEvidence にも含めた場合、同じ記録を数えるのは1回だけです。--submit を外し、--evidence で補足を選んで残り容量を比べられます。残りが負なら上限を超えています。",
   };
   if (values.quote || (!values.submit && !selection.direct)) return result;
@@ -707,9 +715,8 @@ async function selectPlay(
   if (!ready || !revision)
     return blocked(
       "SELECTION_REQUIRED",
-      preview.provision && preview.summary
-        ? preview.summary
-        : "選択が完了していません。fields の候補から必要な項目を選んでください。",
+      preview.summary ||
+        "選択が完了していません。fields の必須項目を確認してください。",
     );
   if (expectedSp !== undefined && (preview.expectedSp ?? 0) > expectedSp)
     return blocked(
@@ -1596,11 +1603,19 @@ async function run() {
     for (const pick of values.pick ?? []) {
       const split = pick.indexOf("=");
       if (split < 1 || split === pick.length - 1)
-        throw new Error("--pick は 項目=候補ID の形で指定してください");
+        throw new Error(
+          "--pick は 項目=候補ID、入力欄は 項目=内容 の形で指定してください",
+        );
       const slot = pick.slice(0, split);
       if (picks.has(slot))
         throw new Error(`--pick の ${slot} は1回だけ指定してください`);
-      picks.set(slot, references.expand(pick.slice(split + 1)));
+      const value = pick.slice(split + 1);
+      picks.set(
+        slot,
+        slot === "title" || slot === "property"
+          ? value
+          : references.expand(value),
+      );
     }
     const { query, kind, category, tag, bookmarked, related, after } = values;
     const research =
