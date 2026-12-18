@@ -22,9 +22,34 @@
 
 - **依頼の品を作る。** 受注中の依頼で未納の品があれば、期限、納品先、残りの個数を確認して目標を選びます。依頼の推奨工程を試すときは、候補にあれば `--pick procedure=order` を追加します。製作後は現物を確認し、別の操作で[納品します](states.md#掲示板の依頼を受ける)。
 - **以前に作った品をもう一度作る。** 最初の一覧に見当たらなくても、BOOKで本人の製作記録を探せます。たとえば `gestaloka play --template craft --query "手縫いの帳面"` のように品名を正確に指定します。同名の品は出所と申請日時を見比べ、`--pick product=<品のID>` を指定します。選んだ後は検索語を外せます。
-- **新しい品を試す。** 手持ちや現在地、技能、承認済みの法則のほか、`--evidence` で選んだ確定記録からも目標の候補を探せます。その記録を使う場合は次の見積もりにも同じ `--evidence` を含めます。目標を選ぶだけでは、材料の入手や技能の習得、過去の実演は成立しません。
+- **記録から候補を探す。** 手持ちや現在地、技能、承認済みの法則のほか、`--evidence` で選んだ確定記録からも目標の候補を探せます。その記録を使う場合は次の見積もりにも同じ `--evidence` を含めます。目標を選ぶだけでは材料の入手や技能の習得、過去の実演は成立しません。
 
 最初の材料を加工する小片は `product=part`、束は `product=bundle`、技能と同じ呼称の品は `product=sample` です。保管先の登録は `product=grant`、[場所の説明にある品の特定](#場所の描写にある物を使う)は `product=place-item` から進みます。
+
+### 新しい内容を提案する
+
+作りたい品が一覧にないときは `--pick product=compose` を選びます。たとえば、ひもを1本使って荷物の目印を作るなら、次のように見積もります。`@12ab34cd` は手持ちのひものIDに置き換えてください。
+
+```sh
+gestaloka play --template craft --pick product=compose
+gestaloka play --template craft --pick product=compose --pick title=荷物の目印 --pick "property=ひもに二つの結び目を作り、手触りで見分ける" --pick method=process --pick material=@12ab34cd --pick quantity=1 --pick plan=now --quote
+```
+
+新しい品は `method=process` で手持ちを加工するか、`method=skill` で技能を使って作ります。材料や技能は[作り方に合わせて](#材料技能数量の選び方)指定してください。購入、採取、取り分けでは新しい品を提案できません。
+
+ほかの行動では `design` の候補に `compose` があれば `--pick design=compose` で提案できます。プレイ画面でも提案できます。品の手渡しなど、対象のIDを直接指定する操作には提案欄がありません。
+
+| テンプレート                          | 入力する内容                                      |
+| ------------------------------------- | ------------------------------------------------- |
+| `craft`、`learn`、`appear`、`explore` | `title` に名称、`property` に性質・用途・効果など |
+| `rename`                              | `title` に新しい名称                              |
+| そのほかの提案に対応した行動          | `property` に試す方法や行動の内容                 |
+
+`fields` で `input` が `text` の欄には候補の文か自分で書いた文を入力します。空白を含む場合は `--pick "title=荷札 A"` のように項目と値をまとめて引用符で囲んでください。`title` と `property` では短縮IDの形の文字列もそのまま送ります。
+
+名前の前半を候補から選ぶには `--pick prefix=<候補ID>` を付け、後半を `title` に書きます。たとえば前半に「荷物」を選んで `--pick title=目印 --pick join=of` とすると「荷物の目印」、`join` を省くと「荷物目印」になります。
+
+提案するのは今回試したい内容です。必要な材料、技能、実演などの裏付けには選んだ現物や確定済みの記録を使います。JevとLeanが世界の記録や法則に照らして成立条件を確認します。提案でNPCの返答や他人の同意を決めたり、権限、所持数、効果の数値を書き換えたりはできません。
 
 ### 加工の材料を用意する
 
@@ -36,7 +61,7 @@ gestaloka play --template craft --pick product=part
 gestaloka play --template craft --pick product=part --pick method=process
 ```
 
-`material` の候補から使う板のIDを選びます。次の例の `@12ab34cd` は、実際の候補のIDに置き換えてください。`plan=now` は「今すぐ試す」を選ぶ例です。法則で必要な時間が決まっていれば、その時間がかかります。
+`material` の候補から使う板のIDを選びます。次の例の `@12ab34cd` は実際の候補のIDに置き換えてください。`plan=now` は「今すぐ試す」を選ぶ例です。法則で必要な時間が決まっていれば、その時間がかかります。
 
 ```sh
 gestaloka play --template craft --pick product=part --pick method=process --pick material=@12ab34cd --pick quantity=1 --pick plan=now --quote

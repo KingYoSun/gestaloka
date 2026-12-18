@@ -74,6 +74,13 @@ test("製作の成立条件は加点と分け、現地の裏付けで購入の�
     result: { feasible: 0 },
     proofs: [],
   });
+  scope.template = "craft";
+  scope.picks = { product: "compose", method: "process" };
+  scope.proposal = { title: "綴じ帳", property: "糸を使い、紙を綴じる。" };
+  await expect(ask(1, 0.5)).rejects.toMatchObject({
+    code: "JUDGMENT_UNAVAILABLE",
+    message: expect.stringContaining("材料欄"),
+  });
 });
 
 test("Jevが認めた回復量まで選べる。どの量も裏付けられなければ＋1も通さない", async () => {

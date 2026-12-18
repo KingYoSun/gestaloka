@@ -1349,6 +1349,104 @@ test("満枠から消費する技能を選び、成功後の使用枠を確か�
   );
 });
 
+test("呼称と性質は候補からも入力でき、編集後は新しい見積もりの版だけで申請できる", async () => {
+  const preset = "紙を綴じて持ち運べる。";
+  server.use(
+    http.post("*/api/worlds/:id/session/choices", async ({ request }) => {
+      const data = PlaySelection.parse(await request.json());
+      previews.push(data);
+      const { picks } = data;
+      const fields = [
+        {
+          slot: "product",
+          label: "作りたい品",
+          optional: false,
+          options: [{ id: "compose", label: "新しい品" }],
+        },
+        ...(picks.product === "compose"
+          ? [
+              {
+                slot: "title",
+                label: "呼称",
+                input: "text",
+                optional: false,
+                options: [],
+              },
+              {
+                slot: "property",
+                label: "性質・効果",
+                input: "text",
+                optional: false,
+                options: [{ id: preset, label: preset }],
+              },
+            ]
+          : []),
+      ];
+      if (picks.property === "途中")
+        return json(
+          { code: "CHOICE_CONFLICT", message: "性質を確認してください。" },
+          409,
+        );
+      return json({
+        fields,
+        evidence: [],
+        ready: !!picks.title && !!picks.property,
+        revision: data.requestId,
+        summary: picks.property && "見積もり済み " + picks.property,
+        expectedSp: 1,
+        usedBytes: 700,
+        materialBytes: 200,
+        limitBytes: 30720,
+        materialLimitBytes: 24576,
+      });
+    }),
+  );
+  show();
+  await open("操作");
+  fireEvent.click(screen.getByText("プレイコマンド", { exact: true }));
+  const change = async (name: string, value: string) =>
+    fireEvent.change(await screen.findByLabelText(name), { target: { value } });
+  const update = () =>
+    fireEvent.click(
+      screen.getByRole("button", { name: "入力を反映して見積もりを更新" }),
+    );
+  const submit = () =>
+    screen.getByRole("button", { name: "選択した内容で申請する" });
+  await change("判定を受ける操作", "craft");
+  await change("作りたい品", "compose");
+  await change("呼称", " 旅の帳面 ");
+  await change("性質・効果の候補", preset);
+  expect(screen.getByLabelText("性質・効果")).toHaveProperty("value", preset);
+  expect(previews).toHaveLength(2);
+  update();
+  await screen.findByText("見積もり済み " + preset);
+  expect(submit()).toHaveProperty("disabled", false);
+  const previous = previews.at(-1)!.requestId;
+  await change("性質・効果", "途中");
+  expect(submit()).toHaveProperty("disabled", true);
+  fireEvent.click(submit());
+  expect(chosen).toHaveLength(0);
+  update();
+  await screen.findByText("候補を取り直す");
+  expect(screen.getByLabelText("呼称")).toHaveProperty("value", "旅の帳面");
+  expect(screen.getByLabelText("性質・効果")).toHaveProperty("value", "途中");
+  const property = "背を糸で綴じ、旅の記録を残せる。";
+  await change("性質・効果", property);
+  update();
+  await screen.findByText("見積もり済み " + property);
+  const requestId = previews.at(-1)!.requestId;
+  expect(requestId).not.toBe(previous);
+  fireEvent.click(submit());
+  await waitFor(() => expect(chosen).toHaveLength(1));
+  expect(chosen[0]).toMatchObject({
+    requestId,
+    template: "craft",
+    revision: requestId,
+    picks: { product: "compose", title: "旅の帳面", property },
+  });
+  expect(chosen[0]).not.toHaveProperty("direct");
+});
+
 test("補足の絞り込み・関連・整理でも選択を保ち、共有定義の審査と行動を分ける", async () => {
   const edit = vi.fn(),
     submit = vi.fn(),

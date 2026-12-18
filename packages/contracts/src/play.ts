@@ -1851,6 +1851,7 @@ export const SelectionPreview = PlayQuote.partial().extend({
       slot: text,
       label: text,
       optional: z.boolean(),
+      input: z.literal("text").optional(),
       options: z.array(choiceOption),
     }),
   ),

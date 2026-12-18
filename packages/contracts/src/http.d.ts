@@ -10188,6 +10188,8 @@ export interface paths {
                                 slot: string;
                                 label: string;
                                 optional: boolean;
+                                /** @enum {string} */
+                                input?: "text";
                                 options: {
                                     id: string;
                                     label: string;

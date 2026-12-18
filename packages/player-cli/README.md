@@ -17,6 +17,8 @@ gestaloka end-turn
 
 世界を変える行動は `gestaloka play --template` で種類を確認します。製作なら `gestaloka play --template craft` で候補を読み、`--pick product=<目標ID>` で作りたい品を選んでから、作り方や材料を指定します。消費予定の品・個数と予定SPを確認し、実行するときだけ `--submit` を付けます。[申請の手順](skills/gestaloka-player/references/commands.md)と[以前の版からの移行](skills/gestaloka-player/references/from-v8.md)を参照してください。
 
+候補にない品は `--pick product=compose` で名前と性質を提案できます。ほかの行動では `--pick design=compose` が候補にあるときに使えます。[新しい内容を提案する](skills/gestaloka-player/references/commands.md#新しい内容を提案する)
+
 [BOOKで補足を探す](skills/gestaloka-player/references/commands.md#bookで補足を探して整理する)には同じ選択に `--query 検索語` を加えます。タグ・カテゴリ・ブックマークは人物ごとに非公開です。`--revise-definition` は他の人も参照する定義を改訂します。
 
 品の受け渡しや店での売買の手順は[持ち物・保管・取引](skills/gestaloka-player/references/inventory.md)を参照してください。
