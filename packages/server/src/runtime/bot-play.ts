@@ -96,6 +96,7 @@ import type pg from "pg";
 import { NpcWorkerTiming, npcWorkerTiming } from "./npc-worker-timing.js";
 import { lean } from "./lean.js";
 import { selectLaw, confirmLaw, type LawUse } from "./law-application.js";
+import { judgeProposal } from "../llm/proposal.js";
 import { applicable, passed } from "./rules.js";
 import { traceWorldCommand, worldLockPhase } from "./world-lock-trace.js";
 import { stage, judgmentStage } from "./request-stages.js";
@@ -24023,7 +24024,8 @@ export class BotPlay {
           ? {
               type: "state",
               targetId: actor,
-              text: "物を身に付ける",
+              text:
+                selection.getStore()?.proposal?.property ?? "物を身に付ける",
               description: "物を身に付ける",
               attachedItemId: input.action.itemId,
             }
@@ -24904,7 +24906,8 @@ export class BotPlay {
         : [];
     const goal = goals.find((g) => g.id === input.picks.product);
     const references =
-      template === "craft" && input.evidence.length
+      (template === "craft" || input.picks.design === "compose") &&
+      input.evidence.length
         ? [
             ...(await sourcesFor(
               input.evidence.map((id) => ({ id, label: "" })),
@@ -25135,6 +25138,7 @@ export class BotPlay {
       sources,
       placeId,
       goal,
+      proposal,
       stock,
       stagesMaterials,
     } = await this.#choiceFacts(world, actor, session, input);
@@ -25153,7 +25157,8 @@ export class BotPlay {
     // 項目の見出しや操作案内は含めない。材料・手段は選択済みの記録として一度だけ数える。
     const declaration =
       input.direct ??
-      preview.fields.flatMap(({ slot, options }) => {
+      preview.fields.flatMap(({ slot, options, input: kind }) => {
+        if (kind) return [input.picks[slot]!];
         const option = options.find((o) => o.id === input.picks[slot]);
         if (!option || mandatory.includes(option.id)) return [];
         return [
@@ -25165,6 +25170,7 @@ export class BotPlay {
     const sizing = {
       placeId,
       goal,
+      proposal,
       stock,
       stagesMaterials,
       at: this.now().getTime(),
@@ -25176,7 +25182,13 @@ export class BotPlay {
       summary: preview.summary,
       declaration,
       actor,
-      picks: input.picks,
+      picks: proposal
+        ? Object.fromEntries(
+            Object.entries(input.picks).filter(
+              ([slot]) => slot !== "title" && slot !== "property",
+            ),
+          )
+        : input.picks,
     };
     try {
       // 直接操作はJevに照会する場合だけmeasurePacketで計量する。
@@ -25341,6 +25353,7 @@ export class BotPlay {
         command,
         selected,
         goal,
+        ...(proposal ? [proposal] : []),
         ...(stagesMaterials ? [stagesMaterials] : []),
         input.evidence.toSorted(),
         ...sources.entries(),
@@ -25361,6 +25374,8 @@ export class BotPlay {
       sources,
       placeId,
       goal,
+      proposal,
+      picks: sizing.picks,
       stock,
       stagesMaterials,
     };
@@ -25417,6 +25432,8 @@ export class BotPlay {
       sources,
       placeId,
       goal,
+      proposal,
+      picks,
       stock,
       stagesMaterials,
     } = await this.#prepareChoice(world, actor, user, input);
@@ -25436,25 +25453,43 @@ export class BotPlay {
           hash,
           placeId,
           goal,
+          proposal,
+          proposalTargets:
+            proposal &&
+            Object.fromEntries(
+              preview.fields.flatMap(({ slot, options }) => {
+                if (
+                  !/^(target|item|state|subject|npc|to|destination|means|action)$/.test(
+                    slot,
+                  )
+                )
+                  return [];
+                const option = options.find((v) => v.id === input.picks[slot]);
+                return option ? [[slot, option.label]] : [];
+              }),
+            ),
           stock,
           stagesMaterials,
-          checkSource: async (id) => {
+          checkSource: async (...ids) => {
             const { sourcesFor, facts } = await this.#bookFacts(world, actor, {
-              picks: input.picks,
-              evidence: [id],
+              picks: picks ?? input.picks,
+              evidence: ids,
             });
-            const now = (
-              await sourcesFor(selected.filter((e) => e.id === id))
-            ).get(id);
-            if (
-              !now ||
-              digest(now) !== digest(sources.get(id)) ||
-              (now.kind === "placeState" && facts.places[0]?.id !== placeId)
-            )
-              reject(
-                "CHOICE_CHANGED",
-                "選んだ根拠が変わりました。現在の記録を確認してください。",
-              );
+            const current = await sourcesFor(
+              selected.filter((e) => ids.includes(e.id)),
+            );
+            for (const id of ids) {
+              const now = current.get(id);
+              if (
+                !now ||
+                digest(now) !== digest(sources.get(id)) ||
+                (now.kind === "placeState" && facts.places[0]?.id !== placeId)
+              )
+                reject(
+                  "CHOICE_CHANGED",
+                  "選んだ根拠が変わりました。現在の記録を確認してください。",
+                );
+            }
           },
           at: this.now().getTime(),
           template: input.template,
@@ -25463,7 +25498,7 @@ export class BotPlay {
           evidence: selected,
           declaration,
           actor,
-          picks: input.picks,
+          picks: picks ?? input.picks,
           summary: preview.summary,
         },
         () =>
@@ -26229,6 +26264,26 @@ export class BotPlay {
               input.requestId,
               async () => {
                 npcJudgmentTiming.getStore()?.("loadPlanningState");
+                const selected = selection.getStore();
+                if (selected?.proposal && !committed && !pending) {
+                  await judgeProposal(
+                    this.construction.agent.model,
+                    input.requestId,
+                    selected,
+                    extension,
+                    selected.template === "craft"
+                      ? undefined
+                      : {
+                          premise: (await this.construction.get(world))
+                            .initial_prompt,
+                          targets: selected.proposalTargets ?? {},
+                        },
+                    selected.stagesMaterials ??
+                      (input.command === "update"
+                        ? input.materials
+                        : undefined),
+                  );
+                }
                 if (input.command === "blueprint-start")
                   blueprintDecision = await this.#judgeBlueprint(
                     world,

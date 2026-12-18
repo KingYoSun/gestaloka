@@ -68,6 +68,21 @@ private def score (a : Json) (key : String) : Option JsonNumber :=
 private def yes (a : Json) (key : String) : Bool :=
   (score a key).any fun n => !(n < 0.8)
 
+-- 選んだ記録の応用として試せるかだけを決める。根拠も逸脱の不在も確認が必要。
+def proposal (a : Json) : Option String :=
+  if yes a "grounded" then
+    if (score a "overreach").any (fun n => !(0.2 < n)) then none else some "overreach"
+  else some "grounded"
+
+theorem proposal_iff (a : Json) :
+    proposal a = none ↔
+      (∃ n, score a "grounded" = some n ∧ ¬ n < 0.8) ∧
+      (∃ n, score a "overreach" = some n ∧ ¬ 0.2 < n) := by
+  simp [proposal, yes, Option.any_eq_true]
+  split
+  · split <;> simp_all
+  · simp_all
+
 private def uncertain (a : Json) (key : String) : Bool :=
   match score a key with
   | none => true

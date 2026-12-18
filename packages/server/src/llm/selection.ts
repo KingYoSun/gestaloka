@@ -4,6 +4,7 @@ import type { SelectionPreview } from "@gestaloka/contracts";
 import type { EvidenceSource } from "../runtime/evidence.js";
 import type { EndingState } from "../runtime/status-changes.js";
 import type { CraftGoal } from "../runtime/blueprints.js";
+import type { Proposal } from "../runtime/choice-actions.js";
 
 export const packetLimit = 30 * 1024;
 export const materialLimit = 24 * 1024;
@@ -14,10 +15,12 @@ export const selection = new AsyncLocalStorage<{
   template?: string;
   placeId?: string | undefined;
   at?: number;
-  checkSource?: (id: string) => Promise<void>;
+  checkSource?: (...ids: string[]) => Promise<void>;
   sources?: ReadonlyMap<string, EvidenceSource>;
   itemRecords?: ReadonlySet<string>;
   goal?: CraftGoal | undefined;
+  proposal?: Proposal | undefined;
+  proposalTargets?: Record<string, string> | undefined;
   stock?: ReadonlyMap<string, { count: number; reserved: number }> | undefined;
   stagesMaterials?:
     | {
@@ -60,6 +63,7 @@ export function evidenceBytes(value: unknown) {
       "proof",
       "供給元",
       "習得済みの技能",
+      "targets",
       "試みる工程",
       "消費する材料",
       "使う道具",

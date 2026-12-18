@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ChangeEvent } from "react";
 import { z } from "zod";
 import {
   PlayerPlayCommand,
@@ -410,6 +410,10 @@ export function PlayCommandEditor({
 }) {
   const [draft, setDraft] = useState("");
   const [request, setRequest] = useState<PlaySelection>();
+  const [editing, setEditing] = useState<{
+    fields: SelectionPreview["fields"];
+    picks: PlaySelection["picks"];
+  }>();
   const choices = $api.useMutation("post", "/api/worlds/{id}/session/choices");
   const editEvidence = useBookEdit(worldId, actorId, () => {
     if (request)
@@ -429,6 +433,8 @@ export function PlayCommandEditor({
     saved = false,
   ) {
     choices.reset();
+    if (template !== request?.template || !Object.keys(picks).length)
+      setEditing(undefined);
     if (!saved) editEvidence.reset();
     if (!template) {
       setRequest(undefined);
@@ -442,17 +448,22 @@ export function PlayCommandEditor({
       ...(research && { research }),
     };
     setRequest(next);
-    choices.mutate({
-      params: { path: { id: worldId }, query: { actorId } },
-      body: next as paths["/api/worlds/{id}/session/choices"]["post"]["requestBody"]["content"]["application/json"],
-    });
+    choices.mutate(
+      {
+        params: { path: { id: worldId }, query: { actorId } },
+        body: next as paths["/api/worlds/{id}/session/choices"]["post"]["requestBody"]["content"]["application/json"],
+      },
+      { onSuccess: () => setEditing(undefined) },
+    );
   }
-  const panel =
+  const current =
     choices.variables?.params.path.id === worldId &&
     choices.variables.params.query?.actorId === actorId &&
-    choices.variables.body.requestId === request?.requestId
-      ? choices.data
-      : undefined;
+    choices.variables.body.requestId === request?.requestId;
+  const panel = current ? choices.data : undefined;
+  // 入力の見積もりが断られても、欄と下書きを残して修正できるようにする。
+  const fields: SelectionPreview["fields"] | undefined =
+    panel?.fields ?? (current && choices.error ? editing?.fields : undefined);
   const over =
     panel &&
     (panel.usedBytes > panel.limitBytes ||
@@ -592,9 +603,57 @@ export function PlayCommandEditor({
             </Button>
           </>
         )}
-        {request && panel && (
+        {request && fields && (
           <>
-            {panel.fields.map(({ slot, label, options, optional }, index) => {
+            {fields.map(({ slot, label, options, optional, input }, index) => {
+              if (input === "text") {
+                const value = (editing?.picks ?? request.picks)[slot] ?? "";
+                const change = (
+                  event: ChangeEvent<
+                    HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+                  >,
+                ) =>
+                  setEditing({
+                    fields,
+                    picks: {
+                      ...(editing?.picks ?? request.picks),
+                      [slot]: event.target.value,
+                    },
+                  });
+                const Control = slot === "property" ? Textarea : Input;
+                return (
+                  <div key={slot} className="grid min-w-0 gap-1">
+                    <label className="grid min-w-0 gap-1">
+                      {label}
+                      <Control
+                        aria-label={label}
+                        value={value}
+                        required={!optional}
+                        onChange={change}
+                      />
+                    </label>
+                    {options.length > 0 && (
+                      <select
+                        aria-label={label + "の候補"}
+                        value={
+                          options.find((o) => o.label === value)?.label ?? ""
+                        }
+                        onChange={change}
+                      >
+                        <option value="" disabled>
+                          候補から選んで編集する
+                        </option>
+                        {options.map((o) => (
+                          <option key={o.id} value={o.label}>
+                            {o.label}
+                            {o.detail ? " · " + o.detail : ""}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                );
+              }
               const selected = options.find(
                 (o) => o.id === request.picks[slot],
               );
@@ -604,10 +663,11 @@ export function PlayCommandEditor({
                     {label}
                     <select
                       aria-label={label}
+                      disabled={!!editing}
                       value={selected?.id ?? ""}
                       onChange={(e) => {
                         const picks: Record<string, string> = {};
-                        for (const f of panel.fields.slice(0, index)) {
+                        for (const f of fields.slice(0, index)) {
                           const chosen = request.picks[f.slot];
                           if (chosen) picks[f.slot] = chosen;
                         }
@@ -637,6 +697,46 @@ export function PlayCommandEditor({
                 </div>
               );
             })}
+            {editing && (
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={fields.some(
+                    (f) =>
+                      f.input === "text" &&
+                      !f.optional &&
+                      !editing.picks[f.slot]?.trim(),
+                  )}
+                  onClick={() => {
+                    const picks = { ...editing.picks };
+                    for (const { slot, input } of fields) {
+                      if (input !== "text") continue;
+                      const text = picks[slot]?.trim();
+                      if (text) picks[slot] = text;
+                      else delete picks[slot];
+                    }
+                    preview(
+                      request.template,
+                      picks,
+                      request.evidence,
+                      request.research,
+                    );
+                  }}
+                >
+                  入力を反映して見積もりを更新
+                </Button>
+                {panel && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setEditing(undefined)}
+                  >
+                    編集前に戻す
+                  </Button>
+                )}
+              </div>
+            )}
             {request.template === "learn" && capacity && (
               <p aria-live="polite">
                 成功後の使用枠 {capacity.usedSlots + 1 - consumed}/
@@ -651,7 +751,7 @@ export function PlayCommandEditor({
             key={worldId + actorId + request.template}
             request={request}
             panel={panel}
-            loading={choices.isPending}
+            loading={choices.isPending || !!editing}
             editor={editEvidence}
             change={(evidence, research) =>
               preview(request.template, request.picks, evidence, research)
@@ -660,46 +760,58 @@ export function PlayCommandEditor({
         )}
         {request && panel && (
           <>
-            <div aria-live="polite" className="grid gap-1 break-words">
-              {panel.summary && <p>{panel.summary}</p>}
-              {(panel.ready || over) && (
-                <div className="grid gap-1">
-                  <p className="muted text-sm">
-                    申請の容量に含まれるのは選んだ項目と根拠だけです。世界の制約、行動制限、自分に不利な条件や相手の抵抗はサーバーが別に確認します。
+            {editing ? (
+              <p role="status" className="muted text-sm">
+                入力した内容で見積もりを更新してから申請してください。
+              </p>
+            ) : (
+              <div aria-live="polite" className="grid gap-1 break-words">
+                {panel.summary && <p>{panel.summary}</p>}
+                {(panel.ready || over) && (
+                  <div className="grid gap-1">
+                    <p className="muted text-sm">
+                      申請の容量に含まれるのは選んだ項目と根拠だけです。世界の制約、行動制限、自分に不利な条件や相手の抵抗はサーバーが別に確認します。
+                    </p>
+                    <Usage
+                      label="選んだ資料"
+                      used={panel.materialBytes}
+                      limit={panel.materialLimitBytes}
+                    />
+                    <Usage
+                      label="申請全体"
+                      used={panel.usedBytes}
+                      limit={panel.limitBytes}
+                    />
+                  </div>
+                )}
+                {over && (
+                  <p role="alert">
+                    申請全体または選んだ資料が上限を超えています。追加した根拠があれば減らしてください。申請していません。
                   </p>
-                  <Usage
-                    label="選んだ資料"
-                    used={panel.materialBytes}
-                    limit={panel.materialLimitBytes}
-                  />
-                  <Usage
-                    label="申請全体"
-                    used={panel.usedBytes}
-                    limit={panel.limitBytes}
-                  />
-                </div>
-              )}
-              {over && (
-                <p role="alert">
-                  申請全体または選んだ資料が上限を超えています。追加した根拠があれば減らしてください。申請していません。
-                </p>
-              )}
-              {panel.expectedSp !== undefined && (
-                <p>
-                  最大 {panel.expectedSp} SP。
-                  {panel.chargeWhen && chargeConditions[panel.chargeWhen]}
-                  {panel.stateDuration?.message}
-                </p>
-              )}
-            </div>
+                )}
+                {panel.expectedSp !== undefined && (
+                  <p>
+                    最大 {panel.expectedSp} SP。
+                    {panel.chargeWhen && chargeConditions[panel.chargeWhen]}
+                    {panel.stateDuration?.message}
+                  </p>
+                )}
+              </div>
+            )}
             <Button
               type="button"
               disabled={
-                cannotAct || !panel.ready || !panel.revision || over || !!full
+                cannotAct ||
+                !!editing ||
+                !panel.ready ||
+                !panel.revision ||
+                over ||
+                !!full
               }
               onClick={() => {
                 if (
                   cannotAct ||
+                  editing ||
                   !panel.revision ||
                   !panel.ready ||
                   over ||

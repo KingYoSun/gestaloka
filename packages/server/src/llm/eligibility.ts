@@ -540,6 +540,15 @@ export function eligibility(
       )
         insufficient("必要な照合項目の回答を取得できませんでした");
       if (workCheck) {
+        if (
+          scope.proposal &&
+          scope.template === "craft" &&
+          workCheck.questions.missing &&
+          !no(decision.missing)
+        )
+          insufficient(
+            "提案した工程で使い切る品が、すべて材料欄にあるか確認できません。消費する品は補足や道具に入れず、材料と個数を選んでください",
+          );
         answers.feasible =
           !workCheck.questions.missing || no(decision.missing)
             ? decision.feasible!
