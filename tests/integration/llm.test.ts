@@ -761,7 +761,9 @@ test("OpenRouter Decisionsの400応答を呼び出しごとに台帳へ保存す
         charged_nano: "0",
         request: {
           role: "world-dice-fields",
-          request: { state: { batch } },
+          request: {
+            body: expect.stringContaining(`"state":{"batch":${batch}}`),
+          },
         },
       });
       expect(row?.response).toEqual({
