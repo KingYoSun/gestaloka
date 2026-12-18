@@ -235,7 +235,25 @@ test("条件を式と組にし、多段の最後を申請の種類にそろえ�
     craft: "item",
   })) {
     expect(selected(template, { plan: "stages" })).toMatchObject({
-      action: { growth: true, stages: [{}, { outcome: { kind } }] },
+      action: {
+        growth: true,
+        stages: [
+          {},
+          {
+            outcome: { kind },
+            // 行動の要件名は成果の名前を含み、後の行為をどの予約の要件か照合できる。
+            needs: [
+              {
+                label: expect.stringMatching(
+                  kind === "skill"
+                    ? /^「.+」を練習して手順を確かめる$/
+                    : /^「.+」の仕上げを行う$/,
+                ),
+              },
+            ],
+          },
+        ],
+      },
     });
   }
 });
