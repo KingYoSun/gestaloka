@@ -55560,6 +55560,41 @@ test("選択した根拠が上限を超えると抽選とSP消費の前で止ま
   ).toBe(true);
 });
 
+test("選択式の製作で加工後に残る品の候補は端材と呼び、材料の設問は残品だけを尋ねる", async () => {
+  const { f, item } = await needFixture();
+  const user = f.people[0]!.id,
+    material = await item("木の板", 5);
+  const decide = mockCraft();
+  vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
+  const req = {
+    template: "craft",
+    requestId: randomUUID(),
+    picks: {
+      method: "process",
+      material,
+      quantity: "1",
+      leaves: "part",
+      product: "part",
+      plan: "now",
+    },
+    evidence: [],
+  };
+  const panel = await access.botChoices(user, f.world, req);
+  await access.botCommand(user, f.world, {
+    ...req,
+    command: "choose",
+    revision: panel.revision!,
+  });
+  const asked = decide.mock.calls.find((c) => "materialConflict" in c[3])!;
+  expect(asked[2]).toMatchObject({
+    consume: [{ count: 1, leaves: "木の板の端材", leavesCount: 1 }],
+  });
+  // 必要な材料がそろうかは feasible で確かめ、ここでは尋ねない。
+  const question = JSON.stringify(asked[3].materialConflict);
+  expect(question).toContain("残品が使用分から残り得るか");
+  expect(question).not.toMatch(/必要な消費|不可欠な消費/);
+});
+
 test("製作の失敗後は任意の根拠を替えても再抽選せず、材料が変われば新しく判定する", async () => {
   const { f, actor, item } = await needFixture();
   const user = f.people[0]!.id,

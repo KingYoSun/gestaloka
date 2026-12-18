@@ -107,12 +107,13 @@ function mentionedProducts(detail: string | undefined, owner: string) {
     detail: `「${owner}」の記述から`,
   }));
 }
-const residue = (source: string, stock: ChoiceOption[]) =>
+const residue = (
+  source: string,
+  stock: ChoiceOption[],
+  part = `「${source}」の残り`,
+) =>
   [
-    ...options({
-      container: `「${source}」の空き容器`,
-      part: `「${source}」の残り`,
-    }),
+    ...options({ container: `「${source}」の空き容器`, part }),
     ...stock.filter((i) => i.label !== source),
   ].filter((i) => i.label.length <= 400);
 const scope: Record<string, ExtensionLaw["scope"]> = {
@@ -1241,7 +1242,8 @@ export function choiceAction(
           pick(
             "leaves" + suffix,
             `使う${count}個から残る品（未使用の${material.count - count}個は別）`,
-            residue(material.label, stock),
+            // 加工で残る品は「残り」と呼ぶと未使用の在庫と区別できず、Jevが残品の成否を決めきれない。
+            residue(material.label, stock, `${material.label}の端材`),
             true,
           )?.label ??
           null);
