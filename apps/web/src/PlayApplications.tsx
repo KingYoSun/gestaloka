@@ -173,13 +173,12 @@ export function PlayApplications({
         })}
       {canAct && (
         <details className="rounded-lg border bg-secondary p-4">
-          <summary>時間差で受け取るメモを送る</summary>
+          <summary>ほかの人物へメモを送る</summary>
           <form
             className="mt-3 grid gap-3"
             onSubmit={(event) => {
               event.preventDefault();
-              const values = new FormData(event.currentTarget),
-                date = new Date(String(values.get("deadline")));
+              const values = new FormData(event.currentTarget);
               submit({
                 command: "memo",
                 text: values.get("text"),
@@ -187,9 +186,6 @@ export function PlayApplications({
                 participants: String(values.get("participants"))
                   .split(",")
                   .map((id) => id.trim()),
-                deferredUntil: Number.isNaN(date.getTime())
-                  ? ""
-                  : date.toISOString(),
               });
             }}
           >
@@ -197,11 +193,8 @@ export function PlayApplications({
               メモの本文 <Textarea name="text" required />
             </label>
             <label>
-              受領者の人物ID（複数はカンマ区切り）{" "}
+              届ける人物のID（複数はカンマ区切り）{" "}
               <input name="participants" required />
-            </label>
-            <label>
-              受領期限 <input name="deadline" type="datetime-local" required />
             </label>
             <Button disabled={busy} type="submit">
               メモを送る

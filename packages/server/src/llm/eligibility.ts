@@ -278,6 +278,7 @@ function learning(scope: Selection, state: Row): Review | undefined {
     );
   // 新規習得に失う技能はない。世界の禁止については元の照合を使える。
   if (!ids.length) return;
+  // 周辺の記録と本人の状態は載せない。必須条件の裏付けは、本人が選んだ記録で確かめる。
   return {
     state: {
       rules: state.rules,
@@ -285,9 +286,6 @@ function learning(scope: Selection, state: Row): Review | undefined {
         ...s,
         after: ids.includes(s.id) ? "成功時に失う" : "維持",
       })),
-      items: state.items,
-      context: state.context,
-      self: state.self,
       attempt: attempt.slice(0, -suffix.length),
       learning,
       instruction:

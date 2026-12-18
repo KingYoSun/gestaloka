@@ -363,7 +363,7 @@ gestaloka play --template <種類> [--pick <項目=候補IDまたは内容>]... 
 
 ## memo
 
-本人と指定した人物に関連するメモを申請。期限を指定すると、相手は別セッションから手番外に判断できる。applicationsで内容を読み、receiveで承認・却下する。
+本人と指定した人物に関連するメモを作る。相手の承認を待たず、同席していない相手にもすぐ届く。受け取った人はnoticesとsearch --kind memosで本文を読める。--deferred-untilは以前の書き方との互換のために受け付けるだけで、付けても届き方は変わらない。
 
 ```text
 gestaloka memo --text <本文> [--participants <人物ID,人物ID>] [--deferred-until <ZかUTCとの差を付けたISO日時>]
