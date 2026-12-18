@@ -15865,6 +15865,10 @@ test.each([
     expect(JSON.stringify(asked[3].stateConflict)).not.toMatch(
       /必須情報の不足|空の記録/,
     );
+    // 状態を残す申請では、本文が状態だけでも行為として読むよう伝える。
+    expect(JSON.stringify(asked[3].stateConflict)).toContain(
+      "その状態になろうとする行為として読む",
+    );
     const treated = (await f.store.receipt(
       f.graph,
       requestId,
