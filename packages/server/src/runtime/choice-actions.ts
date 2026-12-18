@@ -1174,7 +1174,6 @@ export function choiceAction(
     ...(here &&
       here.canUse !== false &&
       !byMaterial &&
-      !proposal &&
       !sample &&
       !law?.requireMaterial && {
         gather: "現在地で採取する",
@@ -1294,7 +1293,8 @@ export function choiceAction(
     technique +
     (gather
       ? parts.map((m) => `「${m.label}」を${m.count}個使い切り、`).join("") +
-        `「${here!.label}」で${output}取り分ける。`
+        `「${here!.label}」で${output}取り分ける。` +
+        (proposal ? `性質・用途は「${proposal.property}」。` : "")
       : (parts.length
           ? parts.map((m) => `「${m.label}」を${m.count}個`).join("、") +
             (buy ? "支払い、" : "使い、")

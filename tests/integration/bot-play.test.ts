@@ -55722,7 +55722,7 @@ test("選択式の採取で一緒に使い切る品を選ぶと、工程の照�
   const user = f.people[0]!.id,
     water = await item("湧き水", 1),
     bottle = await item("空の小瓶", 2);
-  const decide = mockCraft();
+  const decide = mockCraft({ grounded: 1, overreach: 0, blocked: 0 });
   vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
   const req = {
     template: "craft",
@@ -55753,6 +55753,45 @@ test("選択式の採取で一緒に使い切る品を選ぶと、工程の照�
   expect(work[3].feasible?.instructions).toContain("採取・取り分け");
   expect(await f.store.context(f.graph).node(bottle)).toMatchObject({
     count: 1,
+  });
+  // 名称と性質を提案した採取は、提案の照合に場所の名前と使い切る品を渡す。
+  decide.mockClear();
+  const named = {
+    template: "craft",
+    requestId: randomUUID(),
+    picks: {
+      product: "compose",
+      title: "水入りの小瓶",
+      property: "小瓶に汲んだ飲み水。",
+      method: "gather",
+      material: bottle,
+      quantity: "1",
+      plan: "now",
+    },
+    evidence: [],
+  };
+  const second = await access.botChoices(user, f.world, named);
+  expect(
+    (
+      await access.botCommand(user, f.world, {
+        ...named,
+        command: "choose",
+        revision: second.revision!,
+      })
+    ).outcome,
+  ).toMatchObject({ success: true });
+  const judged = decide.mock.calls.find((c) => c[3].grounded)!;
+  expect(judged[2]).toMatchObject({
+    proposal: { title: "水入りの小瓶" },
+    materials: [
+      { role: "消費する材料", count: 1 },
+      { kind: "place", text: "広場", role: "採取する場所" },
+    ],
+  });
+  expect(decide.mock.calls.find((c) => c[3].feasible)![2]).toMatchObject({
+    作りたい品: "水入りの小瓶",
+    性質と用途の案: "小瓶に汲んだ飲み水。",
+    消費する材料: "空の小瓶×1",
   });
 });
 

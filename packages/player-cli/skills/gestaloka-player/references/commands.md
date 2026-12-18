@@ -35,7 +35,7 @@ gestaloka play --template craft --pick product=compose
 gestaloka play --template craft --pick product=compose --pick title=荷物の目印 --pick "property=ひもに二つの結び目を作り、手触りで見分ける" --pick method=process --pick material=@12ab34cd --pick quantity=1 --pick plan=now --quote
 ```
 
-新しい品は `method=process` で手持ちを加工するか、`method=skill` で技能を使って作ります。材料や技能は[作り方に合わせて](#材料技能数量の選び方)指定してください。購入、採取、取り分けでは新しい品を提案できません。
+新しい品は `method=process` で手持ちを加工するか、`method=skill` で技能を使って作ります。`method=gather` や `method=supply` で現在地から得る品にも、名前と性質を提案できます。たとえば小瓶に水を汲むなら、小瓶を `material` に選び、名前を「水入りの小瓶」とします。材料や技能は[作り方に合わせて](#材料技能数量の選び方)指定してください。購入では新しい品を提案できません。
 
 ほかの行動では `design` の候補に `compose` があれば `--pick design=compose` で提案できます。プレイ画面でも提案できます。品の手渡しなど、対象のIDを直接指定する操作には提案欄がありません。
 

@@ -28,7 +28,7 @@
 ## 申請とSP
 
 - **選択を完了できない。** `fields` にある `optional: false` の項目ごとに `--pick 項目=候補ID` を付け、前の選択も一緒に指定します。`input` が `text` の欄には候補の文字列か自分で書いた文を指定します。`CHOICE_CHANGED` が出たら候補を取り直します。
-- **候補にない品を作りたい。** `craft` の `--pick product=compose` で名前と性質を提案し、作り方に `method=process` か `method=skill` を選びます。購入や採取では提案できません。[新しい内容を提案する](commands.md#新しい内容を提案する)
+- **候補にない品を作りたい。** `craft` の `--pick product=compose` で名前と性質を提案し、作り方に `method=process`、`method=skill`、`method=gather`、`method=supply` のどれかを選びます。購入では提案できません。[新しい内容を提案する](commands.md#新しい内容を提案する)
 - **製作で作り方や材料が出ない。** `play --template craft` でまず `product` を選びます。以前に自分で作った品は `--query` で品名を正確に指定します。依頼の品は受注状況・期限・未納数を確認してください。[作りたい品を選ぶ](commands.md#作りたい品を選ぶ)
 - **共有定義を改訂できない。** `EVIDENCE_NOT_SHORTER` の場合、UTF-8のバイト数が原文より少なくなるように書きます。`EVIDENCE_MEANING_CHANGED` の場合は `summarizableText` と見比べ、抜けた条件や増えた効果がないか確かめてください。`JUDGMENT_UNAVAILABLE` は同義かどうかを確認できなかった場合です。これらのとき本文は変わりません。`CHOICE_CHANGED` の場合は最新の原文を読み直し、その版の `sourceVersion` を使います。
 - **容量を超えた（`JUDGMENT_MATERIAL_LIMIT`）。** 申請の残り容量が負なら、`--evidence` で追加した根拠を減らします。共有定義の改訂では原文と短縮案を合わせた量が対象です。意味を保ったまま短縮案を詰めてください。任意の根拠をすべて外すか短縮案を詰めても収まらない場合や、サーバー側の照合資料が上限を超えたと表示された場合は、操作の種類と表示された使用量・上限を運営に知らせてください。

@@ -46,12 +46,17 @@ function selected(
   template: string,
   picks: Record<string, string> = {},
   extra: Partial<ChoiceFacts> = {},
+  proposal?: Parameters<typeof choiceAction>[2],
 ) {
   const pick: PickChoice = (slot, _label, options, optional) => {
     if (picks[slot]) return options.find((o) => o.id === picks[slot]);
     return optional ? undefined : options[0];
   };
-  const command = choiceAction({ ...facts, ...extra, template }, pick);
+  const command = choiceAction(
+    { ...facts, ...extra, template },
+    pick,
+    proposal,
+  );
   expect(PlayerPlayCommand.parse(command)).toEqual(command);
   if (command?.command === "apply")
     expect(command.expectedSp).toBe(applicationSp(command.action));
@@ -455,6 +460,35 @@ test("材料ごとの個数と残品を在庫から分け、取り分け限定�
       ],
     },
   });
+  // 採取・取り分けでも名称と性質を提案できる。購入では提案できない。
+  const named = selected(
+    "craft",
+    {
+      method: "supply",
+      product: "compose",
+      material: material.id,
+      quantity: "1",
+    },
+    extra,
+    { title: "水入りの瓶", property: "瓶に汲んだ飲み水" },
+  );
+  expect(named).toMatchObject({
+    action: {
+      plans: [
+        {
+          text: expect.stringContaining("性質・用途は「瓶に汲んだ飲み水」。"),
+          operation: { label: "水入りの瓶" },
+          intent: "supply",
+        },
+      ],
+    },
+  });
+  expect(() =>
+    selected("craft", { method: "buy", product: "compose" }, extra, {
+      title: "水入りの瓶",
+      property: "瓶に汲んだ飲み水",
+    }),
+  ).toThrow();
   const usingSkill = selected(
     "craft",
     { method: "skill", skill: skill.id },
