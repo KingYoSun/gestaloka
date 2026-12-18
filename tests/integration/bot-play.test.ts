@@ -15835,7 +15835,7 @@ test.each([
         },
       },
     );
-    mockCraft();
+    const decide = mockCraft();
     const requestId = randomUUID();
     await f.send(0, {
       command: "apply",
@@ -15858,6 +15858,13 @@ test.each([
         ],
       },
     });
+    // 行動文は資料の先頭に置く。記録の後ろにあると矛盾の有無が決まりにくい。
+    const asked = decide.mock.calls.find((call) => "stateConflict" in call[3])!;
+    expect(Object.keys(asked[2] as object)[0]).toBe("text");
+    // 対象や必須の項目の不足は受付で確かめ、Jevには尋ねない。
+    expect(JSON.stringify(asked[3].stateConflict)).not.toMatch(
+      /必須情報の不足|空の記録/,
+    );
     const treated = (await f.store.receipt(
       f.graph,
       requestId,

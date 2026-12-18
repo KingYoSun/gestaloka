@@ -15930,14 +15930,17 @@ export class BotPlay {
               })),
             ),
           ];
+          // 行動文を資料の先頭に置く。長い記録の後ろにあると、Jevは妥当な変化でも矛盾の有無を決めきれない。
+          const { text: actionText, ...material } = selectedMaterial;
           const decision = await check(
             {
+              text: actionText,
               premise,
               actor,
               criteria,
               environment,
               ...(arriving.length && { pendingItems: arriving }),
-              ...selectedMaterial,
+              ...material,
               ...(!endStateTargets &&
                 !claim && { fumbleCriteria: policy.fumble }),
               ...reservation,
@@ -15972,7 +15975,8 @@ export class BotPlay {
                     ? "本人の既存事実をそのまま書き留める場合もよい。転記かどうかは recorded で判定。"
                     : "") +
                   (arriving.length ? "pendingItems は未着で使えない。" : ""),
-                "禁止・矛盾、余分な効果、実績や同意の捏造、消費の不一致、対象や必須情報の不足、空の記録",
+                // 対象と必須の項目は申請の受付で確かめる。ここで尋ねると、手順を書かない申請をJevが決めきれない。
+                "禁止・矛盾、余分な効果、実績や同意の捏造、消費の不一致",
                 "指定した対象に行為どおりの変化だけが生じる。新しい記録でもよい",
               ),
               ...(claim && {
@@ -16301,15 +16305,17 @@ export class BotPlay {
             }
           answers = [{ ...judged, ...(ops.length && { ops }) }];
         } else {
+          const { text: actionText, ...material } = selectedMaterial;
           const result = await check(
             {
+              text: actionText,
               actor,
               premise,
               criteria: policy.criteria,
               fumbleCriteria: policy.fumble,
               environment,
               nodes: visibleFacts(),
-              ...selectedMaterial,
+              ...material,
               confirmed,
               supportingStates,
               ...(decidingRequest.getStore()?.strict && {
