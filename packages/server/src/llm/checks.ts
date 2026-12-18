@@ -535,7 +535,12 @@ export async function askFixed(
     const { picks, sources, proposal } = player;
     const { name: lawName, condition, outcome } = law;
     const extra =
-      player.template === "craft" ? { quantity: 1 } : { action: state };
+      player.template === "craft"
+        ? {
+            quantity: (state as { results?: { count: number }[] }).results?.[0]
+              ?.count,
+          }
+        : { action: state };
     parts.push(
       ...bounded(name ?? "", {
         state: {

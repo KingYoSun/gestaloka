@@ -22,11 +22,27 @@ const questions = {
   ),
 };
 
+// 品の説明に混じった取引の経緯は、取得の記録に別に残る。説明から落としても品の情報は減らない。
+const itemQuestions = Object.fromEntries(
+  Object.entries(questions).map(([key, question]) => [
+    key,
+    key === "added"
+      ? question
+      : {
+          ...question,
+          instructions:
+            question.instructions +
+            "品の説明として読む。仕入れや注文の内訳、代金と支払い、受け渡しや制作の依頼の経緯を省いても、欠落や意味の違いに数えない。品の性質・効果・使う条件・制限に関わる部分は省けない。",
+        },
+  ]),
+);
+
 export async function checkSummary(
   model: Pick<LlmClient, "decision" | "decide">,
   requestId: string,
   original: string,
   summary: string,
+  item = false,
 ) {
   if (Buffer.byteLength(summary) >= Buffer.byteLength(original))
     throw new AccessError(
@@ -35,9 +51,10 @@ export async function checkSummary(
       "原文より短い要約にしてください。",
     );
   const state = { original, summary };
+  const asked = item ? itemQuestions : questions;
   if (
     sizeOf(state) > materialLimit ||
-    sizeOf(decisionRequest(model.decision?.model ?? "", state, questions)) >
+    sizeOf(decisionRequest(model.decision?.model ?? "", state, asked)) >
       packetLimit
   )
     throw new AccessError(
@@ -45,7 +62,7 @@ export async function checkSummary(
       "JUDGMENT_MATERIAL_LIMIT",
       "原文と要約が照合できる容量を超えています。記録は変更していません。",
     );
-  const scores = await askFixed(model, requestId, state, questions);
+  const scores = await askFixed(model, requestId, state, asked);
   if (
     scores &&
     (scores.retained! <= 0.2 || scores.added! >= 0.8 || scores.same! <= 0.2)

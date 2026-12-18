@@ -184,20 +184,30 @@ export function choiceAction(
   const subjects = unique([...items, ...nearby, ...places, ...others]);
   const lawOutput = law ? [{ id: "law", label: law.outcome }] : [];
   // 在庫に比例する数の候補を並べず、端数も選べるようにする。
-  const quantity = (limit: number, slot = "quantity", label = "個数") => {
+  const quantity = (
+    limit: number,
+    slot = "quantity",
+    label = "個数",
+    fallback?: number,
+  ) => {
     const digits = Array.from({ length: 10 }, (_, n) => n);
     const direct = amounts(
       ...[
         ...digits.slice(1),
-        ...(template === "increase-count" && !law ? [] : [limit]),
+        ...(limit > Number.MAX_SAFE_INTEGER / 2 ? [] : [limit]),
       ].filter((n) => n <= limit && n > 0),
     );
-    const count = pick(slot, label, [
-      ...direct,
-      ...(limit > 10 ? [{ id: "digits", label: "桁を選んで指定する" }] : []),
-    ]);
+    const count = pick(
+      slot,
+      label,
+      [
+        ...direct,
+        ...(limit > 10 ? [{ id: "digits", label: "桁を選んで指定する" }] : []),
+      ],
+      fallback !== undefined,
+    );
     if (!count || count.id !== "digits")
-      return count ? Number(count.id) : undefined;
+      return count ? Number(count.id) : fallback;
     let n = 0;
     for (let i = 1; ; i++) {
       const choices = digits
@@ -946,7 +956,7 @@ export function choiceAction(
     ]);
     const target = pick("target", "状態を付ける対象", [
       { id: actor, label: "自分" },
-      ...others.filter((p) => !p.instant),
+      ...others,
       ...objects,
       ...places.slice(0, 1),
     ]);
@@ -985,6 +995,15 @@ export function choiceAction(
         targetId: target.id,
         text: `「${target.label}」に人が乗る部分を設け、移動中に人を支えられるよう固定する。`,
         description: `「${target.label}」は人を乗せて移動できる。`,
+      });
+    // 出現個体は確定記録を持たず、受領も予約もできない。働きかけは対抗と同じ確定を使う。
+    if (others.some((p) => p.id === target.id && p.instant))
+      return apply({
+        type: "oppose",
+        targetId: target.id,
+        text: `「${target.label}」に働きかけ、「${effect.label}」という状態を目指す。`,
+        description: effect.label,
+        effects: [{ targetId: target.id, states: [{ text: effect.label }] }],
       });
     const timing = schedule(
       "state",
@@ -1285,7 +1304,22 @@ export function choiceAction(
           true,
         )
       : undefined;
-  const output = `「${label}」を1個`;
+  const timing = supply
+    ? { waitMinutes: undefined }
+    : schedule("item", label, parts);
+  if (!timing) return;
+  // 段取りの成果と、取り分け・購入で得る品は1個のまま。
+  const count =
+    gather || buy || "growth" in timing
+      ? 1
+      : quantity(
+          law?.maxOutput ?? Number.MAX_SAFE_INTEGER,
+          "count",
+          "完成する個数（選ばなければ1個）",
+          1,
+        );
+  if (!count) return;
+  const output = `「${label}」を${count}個`;
   const technique =
     (step ? "依頼の推奨手順を試す。" : "") +
     (tool ? `「${tool.label}」を道具として使う。` : "") +
@@ -1308,10 +1342,6 @@ export function choiceAction(
               : "",
           )
           .join(""));
-  const timing = supply
-    ? { waitMinutes: undefined }
-    : schedule("item", label, parts);
-  if (!timing) return;
   const materials = gather
     ? [{ id: here!.id, count: 1, purpose: "source" as const }]
     : parts.map(({ id, count, leaves }) => ({
@@ -1330,7 +1360,7 @@ export function choiceAction(
           holder: actor,
           label,
           basis: "製作記録。" + text,
-          count: 1,
+          count,
         },
         ...(!("growth" in timing) && {
           intent: supply ? ("supply" as const) : ("craft" as const),
