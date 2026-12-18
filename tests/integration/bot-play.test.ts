@@ -30042,11 +30042,12 @@ test("倒した個体の死体に、倒した行為の記録と刺さったま�
   expect(await states()).toMatchObject([{ text: slain }]);
   clock.mockRestore();
 });
-test("対抗の照合には、手持ちの死体に残る倒した記録を渡さず、ほかの品の状態は渡し、抽選に進めない理由だけを尋ねる", async () => {
+test("対抗の照合には、手持ちの死体に残る倒した記録を渡さず、対抗で品に付いた状態は渡し、抽選に進めない理由だけを尋ねる", async () => {
   const f = await fixture(),
     actor = f.actors[0]!,
     slain = "学者は倒れ込むクマの喉を突き、仕留めた。",
-    chipped = "穂先が欠けている。";
+    chipped = "穂先が欠けている。",
+    struck = "クマの一撃で柄が曲がっている。";
   await f.send(1, { command: "contact", targetId: actor });
   const decide = mockCraft();
   const appear = async () => {
@@ -30089,6 +30090,19 @@ test("対抗の照合には、手持ちの死体に残る倒した記録を渡�
   )!.itemId;
   const change: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
   mark(change, spear, chipped);
+  // 相手の対抗で品に付いた状態は、判定で付いた印があっても渡す。
+  const bent = randomUUID();
+  change.nodes.push({ id: bent, kind: "script", text: struck });
+  change.edges.push({
+    id: randomUUID(),
+    kind: "status",
+    role: "content",
+    text: "judged",
+    source: spear,
+    target: bent,
+    stateOrigin: { requestId: randomUUID(), actorId: f.actors[1]! },
+    period: { from: 0 },
+  });
   const commit = randomUUID();
   await f.store.commit(
     await f.store.claim(f.graph, commit),
@@ -30111,9 +30125,12 @@ test("対抗の照合には、手持ちの死体に残る倒した記録を渡�
     node?: { id: string };
     states?: { node: { text: string } }[];
   }[];
-  expect(rows.find((r) => r.node?.id === spear)?.states).toMatchObject([
-    { node: { text: chipped } },
-  ]);
+  expect(
+    rows
+      .find((r) => r.node?.id === spear)
+      ?.states?.map((state) => state.node.text)
+      .sort(),
+  ).toEqual([struck, chipped].sort());
   expect(rows.some((r) => r.node?.id === body!.id)).toBe(false);
   expect(state.instruction).toContain("reduction は倒れる個体数");
   expect(questions.oppositionConflict!.instructions).toContain(

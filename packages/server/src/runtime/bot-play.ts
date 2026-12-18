@@ -18055,7 +18055,8 @@ export class BotPlay {
     subjects: readonly string[],
     readers?: readonly string[],
     holder?: string,
-    // 倒した個体の死体などに残る過去の対抗の結果は、今回の相手の現状と紛れるので、相手のいる行為には渡さない。
+    // 死体に残る「倒した行為の記録」は、今回の相手の現状と紛れるので、相手のいる行為には渡さない。
+    // 誰かの行為で品に付いた状態（stateOrigin つき）は、その戦いの資料なので渡す。
     opposing = false,
   ): Promise<T[]> {
     const facts = rows as {
@@ -18092,7 +18093,7 @@ export class BotPlay {
           const node = nodes.get(relation.target);
           return node &&
             editableStatus(relation, node) &&
-            !(opposing && relation.text === judged) &&
+            !(opposing && relation.text === judged && !relation.stateOrigin) &&
             !readers?.some((viewer) => !visibleTo(node, viewer, true))
             ? [
                 {
