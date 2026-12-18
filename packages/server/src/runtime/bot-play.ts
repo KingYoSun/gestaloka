@@ -18056,7 +18056,6 @@ export class BotPlay {
     readers?: readonly string[],
     holder?: string,
     // 死体に残る「倒した行為の記録」は、今回の相手の現状と紛れるので、相手のいる行為には渡さない。
-    // 誰かの行為で品に付いた状態（stateOrigin つき）は、その戦いの資料なので渡す。
     opposing = false,
   ): Promise<T[]> {
     const facts = rows as {
@@ -18087,13 +18086,47 @@ export class BotPlay {
       [...edges.values()].flat().map((edge) => edge.target),
       true,
     );
+    // 個体を倒して死体を残した出来事の記録。対抗で付いた状態や使った補助の状態と違い、その品の今の働きを表さない。
+    const slain = new Set<string>();
+    const records = opposing
+      ? [...edges.values()]
+          .flat()
+          .filter((edge) => edge.text === judged && !edge.stateOrigin)
+          .map((edge) => edge.target)
+      : [];
+    if (records.length) {
+      const about = await context.outgoingRelations(
+        records,
+        "status",
+        at,
+        at,
+        true,
+      );
+      const events = await context.nodes(
+        [...about.values()].flat().map((edge) => edge.target),
+        true,
+      );
+      for (const [record, links] of about)
+        if (
+          links.some((edge) => {
+            const event = events.get(edge.target);
+            return (
+              edge.role === "about" &&
+              event?.kind === "event" &&
+              event.instantTarget &&
+              event.appearances?.length
+            );
+          })
+        )
+          slain.add(record);
+    }
     const added = [...items].flatMap(([id, text]) => {
       const states = (edges.get(id) ?? [])
         .flatMap((relation) => {
           const node = nodes.get(relation.target);
           return node &&
             editableStatus(relation, node) &&
-            !(opposing && relation.text === judged && !relation.stateOrigin) &&
+            !slain.has(relation.target) &&
             !readers?.some((viewer) => !visibleTo(node, viewer, true))
             ? [
                 {
