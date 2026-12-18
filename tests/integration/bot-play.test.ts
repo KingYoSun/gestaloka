@@ -2166,7 +2166,10 @@ test.each([false, true])(
           id: randomUUID(),
           model: body.model,
           answers: Object.fromEntries(
-            Object.keys(body.questions).map((key) => [key, { noul: 0 }]),
+            Object.keys(body.questions).map((key) => [
+              key,
+              { noul: key === "feasible" ? 1 : 0 },
+            ]),
           ),
           usage: { input_tokens: 10, output_tokens: 1, cost: 0.00002 },
         });
@@ -2260,10 +2263,15 @@ test.each([false, true])(
           requestId,
         ])
       ).rows[0]?.result;
-      expect(saved).toMatchObject({ state: "accepted" });
+      expect(saved).toMatchObject({
+        state: "accepted",
+        outcome: { success: true, roll: 9 },
+        spentSp: 1,
+      });
       const settled = await ledger();
-      // 製作の必須照合と、手段として選んだ木板の加点照合をそれぞれ精算する。
+      // 世界の制約、木板の加点、主材料の成立条件を各1回だけ精算する。
       expect(settled).toEqual([
+        { state: "complete", charged_nano: "20000" },
         { state: "complete", charged_nano: "20000" },
         { state: "complete", charged_nano: "20000" },
       ]);
@@ -2282,8 +2290,9 @@ test.each([false, true])(
       if (!disconnect) expect(replay.json()).toEqual(initialResult);
       expect(await ledger()).toEqual(settled);
       expect(diceCalls).toEqual([
-        expect.arrayContaining(["materialConflict"]),
+        expect.arrayContaining(["forbidden", "adverse"]),
         ["property"],
+        ["feasible"],
       ]);
       expect((await replacement.inject(probe)).json()).toEqual({ pending: 0 });
       const afterDrain = await replacement.inject({
@@ -24629,7 +24638,7 @@ describe("現場材料", () => {
       command: "choose",
       revision: panel.revision!,
     });
-    const [main, bonus] = decide.mock.calls;
+    const [main, bonus, materials] = decide.mock.calls;
     expect(main![2]).toMatchObject({
       context: expect.arrayContaining([
         expect.objectContaining({
@@ -24646,7 +24655,15 @@ describe("現場材料", () => {
     expect(JSON.stringify(main![2])).not.toMatch(/絵葉書|記念硬貨|古い記念品/);
     expect(main![3]).not.toHaveProperty("property");
     expect(bonus![2]).toMatchObject({ evidence: { id: id("半紙") } });
-    expect(decide).toHaveBeenCalledTimes(2);
+    expect(materials![2]).toMatchObject({
+      作りたい品: "半紙の小片",
+      消費する材料: "半紙×1",
+    });
+    expect(JSON.stringify(materials![2])).not.toMatch(
+      /腕輪|絵葉書|記念硬貨|古い記念品/,
+    );
+    expect(Object.keys(materials![3])).toEqual(["feasible"]);
+    expect(decide).toHaveBeenCalledTimes(3);
   });
   test("製作は保管先でも必要な品を選び、名指しした倉庫の在庫と使用場所を区別する", async () => {
     const f = await fixture(1),
