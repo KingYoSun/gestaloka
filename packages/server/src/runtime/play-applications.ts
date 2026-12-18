@@ -50,8 +50,18 @@ type Offer = z.infer<typeof ExchangeOffer>;
 type Stock = z.infer<typeof StockExchangeOffer>;
 // 実物を指定しない品書き。受領のたびに品を作り、代価は売り手へ移る（ADR-154）。
 export type Menu = Exclude<Offer, Stock>;
-// 要件の名前と、判断モデルが合うと答えた品の名前の組（ADR-156）。
-export type MaterialFit = { requirement: string; item: string };
+// 掲示板の品を照合するときは、要件と品の呼称に加えて現物の確定記録も照合する。
+export type MaterialFit = {
+  requirement: string;
+  item: string;
+  records?: {
+    specification?: string;
+    origin?: string;
+    definition?: string;
+    states?: string[];
+    inherited?: string[];
+  };
+};
 // 「AかB」と書いた要件には、全文のほか、どちらかの名前の品も合う。「名前：説明」の品は名前の部分でも照らす（ADR-193）。
 export const named = (label: string, text: string) =>
   [label, ...label.split("か").map((part) => part.trim())].some(

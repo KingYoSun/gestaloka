@@ -1,6 +1,7 @@
 import type {
   EvidenceEdit,
   EvidenceOption,
+  ItemOutcome,
   PlaySelection,
   WorldEdge,
 } from "@gestaloka/contracts";
@@ -102,7 +103,9 @@ export async function researchChoices(
   world: string,
   ctx: WorldContext,
   at: number,
-  input: Pick<PlaySelection, "evidence" | "picks" | "research">,
+  input: Pick<PlaySelection, "evidence" | "picks" | "research"> & {
+    template?: string;
+  },
   facts: BookFacts,
   experience: Map<string, ChoiceOption>,
   definitions: Map<string, string>,
@@ -166,6 +169,84 @@ export async function researchChoices(
     for (const row of rows.slice(0, limit)) {
       requested.add(row.record_id);
       notes.set(row.record_id, row.notes);
+    }
+  }
+  const products = new Map<string, ChoiceOption>();
+  const making = input.template === "craft" || input.template === "consume";
+  if (making) {
+    // 初期候補は従来どおり直近32要求で手元にできた品。購入なども含む。
+    const { rows } = await pool.query<{ items: ItemOutcome[] }>(
+      "SELECT result->'items' AS items FROM (SELECT result FROM bot_request WHERE world_id=$1 AND actor_id=$2 ORDER BY received_at DESC LIMIT 32) r WHERE jsonb_typeof(result->'items')='array'",
+      [world, actor],
+    );
+    for (const { items } of rows)
+      for (const i of items)
+        if (i.created && i.holding?.toId === actor)
+          products.set(i.itemId, {
+            id: i.itemId,
+            label: i.label,
+            detail: "本人が以前に作った品",
+          });
+  }
+  if (input.template === "craft" || !input.template) {
+    // 検索語は提出時には届かない。目標と保存した記録は同じ品IDで本人の成功履歴を引き直す。
+    const ids = new Set(
+      [...requested].filter((id) => !own.has(id) && !records.has(id)),
+    );
+    if (input.picks.product) ids.add(input.picks.product);
+    const probes = [
+      ...[...ids].map((itemId) => ({ itemId })),
+      ...(search?.query && (!search.kind || search.kind === "record")
+        ? [{ label: search.query }]
+        : []),
+    ];
+    if (probes.length) {
+      const { rows } = await pool.query<{
+        id: string;
+        label: string;
+        received_at: Date | null;
+        request_id: string;
+      }>(
+        `SELECT product.* FROM jsonb_array_elements($3::jsonb) AS p(probe)
+         CROSS JOIN LATERAL (
+           SELECT i->>'itemId' AS id,i->>'label' AS label,b.received_at,b.id AS request_id
+           FROM bot_request b CROSS JOIN LATERAL jsonb_array_elements(b.result->'items') AS x(i)
+           WHERE b.world_id=$1 AND b.actor_id=$2 AND b.command='update'
+             AND b.result->>'state'='accepted' AND b.result->>'commitId' IS NOT NULL
+             AND b.outcome->>'success'='true' AND jsonb_typeof(b.outcome->'roll')='number'
+             AND jsonb_typeof(b.result->'items')='array'
+             AND b.result->'items' @> jsonb_build_array(probe) AND i @> probe
+             AND (probe ? 'itemId' OR $4::text IS NULL OR i->>'itemId'>$4)
+           ORDER BY i->>'itemId' LIMIT $5
+         ) AS product`,
+        [
+          world,
+          actor,
+          JSON.stringify(
+            probes.map((p) => ({
+              ...p,
+              created: true,
+              holding: { toId: actor },
+            })),
+          ),
+          browse ? (search?.after ?? null) : null,
+          limit + 1,
+        ],
+      );
+      for (const { id, label, received_at, request_id } of rows) {
+        const product = {
+          id,
+          label,
+          detail:
+            "本人の製作記録" +
+            (received_at ? `（申請 ${received_at.toISOString()}）` : ""),
+        };
+        products.set(id, product);
+        // 現物と同じID。手持ちの定義を上書きせず、製作目標を実演や加点の資料にはしない。
+        if (own.has(id)) continue;
+        records.set(id, product);
+        links.set(id, [derivedId(request_id + ":experience")]);
+      }
     }
   }
   const held = new Map(items.map((i) => [i.id, i]));
@@ -341,7 +422,13 @@ export async function researchChoices(
   );
   const experiences = [...experience.values()],
     extra = [...records.values()];
-  return { experiences, records: extra, display, sourcesFor };
+  return {
+    experiences,
+    records: extra,
+    products: [...products.values()],
+    display,
+    sourcesFor,
+  };
   async function sourcesFor(selected: readonly ChoiceOption[]) {
     const ids = new Set(selected.map((e) => e.id));
     for (const { id, since, basis, definition } of current.items) {

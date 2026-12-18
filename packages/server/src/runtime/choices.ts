@@ -120,7 +120,7 @@ export function choices(
   const mandatory = new Set<string>();
   for (const [slot, id] of Object.entries(input.picks)) {
     if (!(
-      /^(lawSkill|lawMaterial|skill|means|material[0-9]*)$/.test(slot) ||
+      /^(lawSkill|lawMaterial|skill|means|tool|material[0-9]*)$/.test(slot) ||
       (input.template === "learn" && slot === "subject") ||
       (input.template === "state" && slot === "effect")
     ))
@@ -142,6 +142,10 @@ export function choices(
     materialBytes: 0,
     materialLimitBytes: materialLimit,
   };
+  if (input.template === "craft")
+    fields.sort(
+      (a, b) => Number(b.slot === "product") - Number(a.slot === "product"),
+    );
   const missing = fields.find(
     (field) => !field.optional && !input.picks[field.slot],
   );

@@ -8,6 +8,8 @@ import {
 } from "@gestaloka/contracts";
 import type { z } from "zod";
 import { AccessError } from "../http/access-error.js";
+import type { CraftGoal } from "./blueprints.js";
+import { derivedId } from "../world/model.js";
 
 export type NativeCommand = z.infer<typeof PlayerPlayCommand>;
 export const selfStateTextLimit = 200;
@@ -39,6 +41,8 @@ export type ChoiceFacts = {
   maxCarrySlots?: number;
   storageSlots?: number;
   products?: ChoiceOption[];
+  goals?: CraftGoal[];
+  references?: ChoiceOption[];
   localItems?: ChoiceFacts["items"];
   skills: ChoiceOption[];
   states: ChoiceOption[];
@@ -718,7 +722,7 @@ export function choiceAction(
       ...available
         .filter((i) => i.id !== item.id)
         .map((i) => ({ id: i.id, label: `「${i.label}」を1個使って作る` })),
-      ...(here && !law?.requireMaterial
+      ...(here && here.canUse !== false && !law?.requireMaterial
         ? [
             {
               id: here.id,
@@ -994,30 +998,44 @@ export function choiceAction(
     ...items,
     ...nearby.filter((i) => i.placeId),
   ]);
-  const local = here ? mentionedProducts(here.detail, here.label) : [];
-  const method = menu("method", "作り方", {
-    ...(!law &&
-      here?.registerable &&
-      f.storageSlots && { grant: "現在地を新しく保管先に登録する" }),
-    ...(!law &&
-      here?.states?.length && { "place-item": "場所の説明から現物を特定する" }),
-    ...(available.length && {
-      process: "手持ちの品を加工する",
-      buy: "代価を払って入手する",
-    }),
-    ...(skills.length &&
-      !law?.requireMaterial && { skill: "技能を使って作る" }),
-    ...(here &&
-      (local.length || stock.length || law) &&
-      !law?.requireMaterial && {
-        gather: "現在地で採取する",
-        ...(!law?.minMinutes && {
-          supply: "0 SPで取り分けられる場合だけ入手する",
+  // 呼称の出所は目標の候補にだけ使う。所持や入手可能性を証明しない。
+  const targets = new Map<string, ChoiceOption>();
+  for (const source of [...skills, ...(f.references ?? [])]) {
+    for (const word of mentionedProducts(source.detail, source.label)) {
+      if (!targets.has(word.label))
+        targets.set(word.label, {
+          ...word,
+          id: derivedId("craft-word:" + source.id + ":" + word.label),
+        });
+    }
+  }
+  const goal = pick(
+    "product",
+    "作りたい品・目的",
+    unique([
+      ...(f.goals ?? []),
+      ...lawOutput,
+      ...stock,
+      ...(here ? mentionedProducts(here.detail, here.label) : []),
+      ...targets.values(),
+      ...options({
+        ...(available.length && {
+          part: "最初の材料の小片",
+          bundle: "最初の材料を束ねた品",
         }),
+        ...(skills.length && { sample: "技能と同じ呼称の品" }),
+        ...(!law &&
+          here?.registerable &&
+          f.storageSlots && { grant: "現在地を新しく保管先に登録する" }),
+        ...(!law &&
+          here?.states?.length && {
+            "place-item": "場所の説明から現物を特定する",
+          }),
       }),
-  });
-  if (!method) return;
-  if (method.id === "grant" && here && f.storageSlots) {
+    ]),
+  );
+  if (!goal) return;
+  if (goal.id === "grant" && here && f.storageSlots) {
     const limitSlots = quantity(f.storageSlots, "slots", "希望する保管枠数");
     if (!limitSlots) return;
     const text = `「${here.label}」を整理し、持ち物を保管するために${limitSlots}枠を設ける。`;
@@ -1037,7 +1055,7 @@ export function choiceAction(
       ],
     });
   }
-  if (method.id === "place-item" && here?.states) {
+  if (goal.id === "place-item" && here?.states) {
     const record = pick("description", "現在地の説明", here.states);
     if (!record) return;
     const body = record.label;
@@ -1082,11 +1100,34 @@ export function choiceAction(
       },
     });
   }
+  const byMaterial = goal.id === "part" || goal.id === "bundle";
+  const sample = goal.id === "sample";
+  const order = f.goals?.find((g) => g.id === goal.id);
+  const method = menu("method", "作り方", {
+    ...(available.length && !sample && { process: "手持ちの品を加工する" }),
+    ...(skills.length && !byMaterial && { skill: "技能を使って作る" }),
+    ...(here &&
+      here.canUse !== false &&
+      !byMaterial &&
+      !sample &&
+      !law?.requireMaterial && {
+        gather: "現在地で採取する",
+        ...(!law?.minMinutes && {
+          supply: "0 SPで取り分けられる場合だけ入手する",
+        }),
+      }),
+    ...(available.length &&
+      !byMaterial &&
+      !sample && { buy: "代価を払って入手する" }),
+  });
+  if (!method) return;
   const supply = method.id === "supply",
     gather = method.id === "gather" || supply,
     buy = method.id === "buy";
   const skill =
-    method.id === "skill" ? pick("skill", "使う技能", skills) : undefined;
+    !buy && skills.length
+      ? pick("skill", "使う技能", skills, method.id !== "skill")
+      : undefined;
   if (method.id === "skill" && !skill) return;
   const parts: {
     id: string;
@@ -1094,23 +1135,32 @@ export function choiceAction(
     count: number;
     leaves: string | null;
   }[] = [];
-  if (!gather && !skill) {
+  if (!gather) {
     // 同じ呼称・系列の束は1種類。使用可能数と残品は束ごとに選ぶ。
     const kind = (item: ChoiceFacts["items"][number]) =>
       JSON.stringify([item.label, item.seriesId]);
     const limit = buy ? 1 : 5;
     const kinds = new Set<string>();
-    let candidates = available;
+    let candidates = available.filter(
+      (i) => byMaterial || i.label !== goal.label,
+    );
+    const needsParts = method.id !== "skill" || !!law?.requireMaterial;
+    if (!candidates.length && needsParts)
+      throw new AccessError(
+        409,
+        "CHOICE_CONFLICT",
+        "目的の品とは別の材料や代価を用意してください。",
+      );
     while (candidates.length) {
       const suffix = parts.length ? String(parts.length + 1) : "";
       const material = pick(
         "material" + suffix,
         `${buy ? "支払う品" : "加工する材料"}（${limit}種類まで）`,
         candidates,
-        !!suffix,
+        !!suffix || !needsParts,
       );
       if (!material) {
-        if (suffix) break;
+        if (suffix || !needsParts) break;
         return;
       }
       const count = quantity(
@@ -1138,44 +1188,47 @@ export function choiceAction(
     }
   }
   const source = parts[0]?.label;
-  const products = stock.filter((p) => !parts.some((m) => m.label === p.label));
-  const linked = skill
-    ? products.filter(
-        (p) =>
-          skill.detail?.includes(p.label) || p.detail?.includes(skill.label),
-      )
-    : [];
-  const fromRecord = gather
-    ? local
-    : skill
-      ? mentionedProducts(skill.detail, skill.label)
-      : [];
-  const product = pick(
-    "product",
-    "得る品",
-    unique([
-      ...lawOutput,
-      ...linked,
-      ...fromRecord.filter(
-        (word) => !products.some((p) => p.label === word.label),
-      ),
-      ...products,
-      ...(source && !buy
-        ? options({ part: `${source}の小片`, bundle: `束ねた${source}` })
-        : []),
-      ...(skill
-        ? [{ id: "sample", label: skill.label, detail: "技能と同じ呼称で作る" }]
-        : []),
-    ]),
-  );
-  if (!product) return;
-  const output = `「${product.label}」を1個`;
-  const text = gather
-    ? `「${here!.label}」で${output}取り分ける。`
-    : skill
-      ? `「${skill.label}」を使って${output}作る。`
-      : parts.map((m) => `「${m.label}」を${m.count}個`).join("、") +
-        (buy ? "支払い、" : "使い、") +
+  const label =
+    goal.id === "part"
+      ? `${source}の小片`
+      : goal.id === "bundle"
+        ? `束ねた${source}`
+        : sample
+          ? skill!.label
+          : goal.label;
+  const tools = available.filter((i) => !parts.some((m) => m.id === i.id));
+  const tool =
+    !buy && tools.length
+      ? pick("tool", "繰り返し使う道具（消費しない）", tools, true)
+      : undefined;
+  const step =
+    order?.instruction && !buy
+      ? pick(
+          "procedure",
+          "参考にする工程",
+          [
+            {
+              id: "order",
+              label: "依頼の推奨手順を試す",
+              detail: order.instruction,
+            },
+          ],
+          true,
+        )
+      : undefined;
+  const output = `「${label}」を1個`;
+  const technique =
+    (step ? "依頼の推奨手順を試す。" : "") +
+    (tool ? `「${tool.label}」を道具として使う。` : "") +
+    (skill ? `「${skill.label}」を使って` : "");
+  const text =
+    technique +
+    (gather
+      ? `「${here!.label}」で${output}取り分ける。`
+      : (parts.length
+          ? parts.map((m) => `「${m.label}」を${m.count}個`).join("、") +
+            (buy ? "支払い、" : "使い、")
+          : "") +
         output +
         (buy ? "手に入れる。" : "作る。") +
         parts
@@ -1184,10 +1237,10 @@ export function choiceAction(
               ? `「${m.label}」から「${m.leaves}」が${m.count}個残る。`
               : "",
           )
-          .join("");
+          .join(""));
   const timing = supply
     ? { waitMinutes: undefined }
-    : schedule("item", product.label, parts);
+    : schedule("item", label, parts);
   if (!timing) return;
   const materials = gather
     ? [{ id: here!.id, count: 1, purpose: "source" as const }]
@@ -1205,8 +1258,8 @@ export function choiceAction(
         operation: {
           type: "create",
           holder: actor,
-          label: product.label,
-          basis: text,
+          label,
+          basis: "製作記録。" + text,
           count: 1,
         },
         ...(!("growth" in timing) && {
@@ -1217,4 +1270,40 @@ export function choiceAction(
     ],
     ...timing,
   });
+}
+
+// 多段製作は提供時に消費する。照合用にだけ先頭段の個数と選んだ現物IDを結び直す。
+export function stageMaterials(
+  command: NativeCommand | undefined,
+  picks: Record<string, string>,
+  place?: ChoiceOption,
+) {
+  if (
+    command?.command !== "apply" ||
+    command.action.type !== "generate" ||
+    !("stages" in command.action) ||
+    !command.action.stages
+  )
+    return;
+  if (picks.method === "gather" && place)
+    return [
+      {
+        id: place.id,
+        label: place.label,
+        count: 1,
+        purpose: "source" as const,
+      },
+    ];
+  return command.action.stages[0]!.needs.flatMap(({ label, count, by }, i) =>
+    by
+      ? []
+      : [
+          {
+            id: picks[i ? "material" + (i + 1) : "material"]!,
+            label,
+            count,
+            ...(picks.method === "buy" && { purpose: "payment" as const }),
+          },
+        ],
+  );
 }

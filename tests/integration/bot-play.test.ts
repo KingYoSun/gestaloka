@@ -129,6 +129,8 @@ const sure = {
   successThrough: 17,
 };
 const craftScores = {
+  feasible: 1,
+  missing: 0,
   appearanceConflict: 0,
   storageConflict: 0,
   reservationConflict: 0,
@@ -55646,7 +55648,7 @@ test("補足候補を検索して品の状態へ進み、整理情報を共有�
     /木彫|予備|sourceVersion|bookmarked/,
   );
   // 装備の現状は不利の確認に必要。加点に使えるのは、選択された別照合だけ。
-  const core = calls.find((c) => c[3].materialConflict)!;
+  const core = calls.find((c) => c[3].forbidden)!;
   expect(JSON.stringify(core[2])).toContain("替え刃");
   expect(core[3]).not.toHaveProperty("property");
   const support = calls.filter((c) => c[3].property);
@@ -56363,3 +56365,333 @@ test("BOOKの閲覧と整理は判定を使わず、共有定義の改訂だけ�
     await app.close();
   }
 }, 90000);
+
+test("掲示板の未納品を初めて製作し、製作と納品を再送しても材料、品、報酬は各1回だけ動く", async () => {
+  const f = await fixture(1);
+  const actor = f.actors[0]!,
+    user = f.people[0]!.id;
+  const db = isolated.databases.postgres;
+  const ctx = () => f.store.context(f.graph);
+  const items = async () => (await readBelongings(ctx(), actor)).items;
+  const seed = await f.apply([
+    {
+      type: "create",
+      label: "厚紙",
+      count: 2,
+      holder: actor,
+      basis: "帳面一冊分ずつの紙",
+    },
+    {
+      type: "learn",
+      person: actor,
+      text: "厚紙を折り綴じて帳面を作る",
+      basis: "製本の稽古",
+    },
+  ]);
+  const [paper, skill] = seed.changes.nodes.map((n) => n.id) as [
+    string,
+    string,
+  ];
+  const changes: Change = { nodes: [], edges: [], revisions: [], endEdges: [] };
+  mark(changes, f.place, "厚紙を綴じて記録帳を作ってほしい", [
+    { id: f.far, text: "commission-at" },
+  ]);
+  const pattern = changes.nodes[0]!;
+  changes.nodes[0] = {
+    id: pattern.id,
+    text: pattern.text,
+    kind: "script",
+    type: "commission",
+    commission: {
+      item: { label: "記録帳", count: 1 },
+      reward: { label: "製本券", count: 2 },
+    },
+  };
+  const commitId = randomUUID();
+  await f.store.commit(await f.store.claim(f.graph, commitId), ctx(), {
+    commitId,
+    at: 0,
+    changes,
+    management: {
+      editorId: f.admin.id,
+      reason: "掲示板の製作依頼",
+      requestHash: "0".repeat(64),
+    },
+  });
+  const board = (
+    await f.send(0, { command: "search", query: { kind: "surroundings" } })
+  ).material as {
+    pendingStates: { reservationId: string }[];
+  };
+  const reservationId = board.pendingStates[0]!.reservationId;
+  const picks = {
+    method: "process",
+    skill,
+    material: paper,
+    quantity: "1",
+    procedure: "order",
+  };
+  const order = async () =>
+    (
+      await access.botChoices(user, f.world, {
+        template: "craft",
+        requestId: randomUUID(),
+        picks: {},
+        evidence: [],
+      })
+    ).fields
+      .find((f) => f.slot === "product")
+      ?.options.find((o) => o.detail?.includes("受注中の依頼"));
+  expect(await order()).toBeUndefined();
+  await f.send(0, { command: "start", reservationId });
+  const goal = await order();
+  expect(goal).toMatchObject({
+    label: "記録帳",
+    detail: expect.stringContaining("未納1/1"),
+  });
+  const product = goal!.id;
+  const decide = mockCraft({ blocked: 0, feasible: 1 });
+  const make = () =>
+    chosen(f, 0, {
+      template: "craft",
+      requestId: randomUUID(),
+      picks: { ...picks, product, plan: "now" },
+      evidence: [],
+    });
+  const stale = await make();
+  await db.query(
+    "UPDATE bot_reservation SET due=due-interval '1 minute' WHERE id=$1",
+    [reservationId],
+  );
+  await expect(access.botCommand(user, f.world, stale)).rejects.toMatchObject({
+    code: "CHOICE_CHANGED",
+  });
+  expect(decide).not.toHaveBeenCalled();
+  decide.mockImplementation(async (_id, _role, _state, questions) => ({
+    ...craftScores,
+    blocked: 0,
+    ...(questions.feasible && { feasible: 0.5 }),
+  }));
+  await expect(
+    access.botCommand(user, f.world, await make()),
+  ).resolves.toMatchObject({
+    outcome: {
+      success: false,
+      reason: "JUDGMENT_UNAVAILABLE",
+      message: expect.stringContaining("材料"),
+    },
+    spentSp: 0,
+  });
+  expect(await ctx().node(paper)).toMatchObject({ count: 2 });
+  const materials = decide.mock.calls.find((c) => c[3].feasible)?.[2];
+  expect(materials).toMatchObject({
+    作りたい品: "記録帳",
+    消費する材料: "厚紙×1",
+  });
+  expect(materials).not.toHaveProperty("試みる工程");
+  const bonus = decide.mock.calls.find((c) => c[3].skill)?.[2];
+  expect(bonus).toMatchObject({
+    attempt: { 試みる工程: expect.stringContaining("厚紙を綴じて") },
+    evidence: { id: skill },
+  });
+  expect(JSON.stringify(bonus)).not.toContain("習得済みの技能");
+  decide.mockResolvedValue({ ...craftScores, blocked: 0 });
+  const command = await make();
+  for (let i = 0; i < 2; i++)
+    await expect(
+      access.botCommand(user, f.world, command),
+    ).resolves.toMatchObject({
+      outcome: { success: true },
+      spentSp: 1,
+    });
+  const made = (await items()).filter((i) => i.label === "記録帳");
+  expect(made).toHaveLength(1);
+  const itemId = made[0]!.id;
+  expect((await ctx().holding(itemId, true))?.text).toContain("厚紙");
+  expect(await ctx().node(paper)).toMatchObject({ count: 1 });
+  expect((await items()).some((i) => i.label === "製本券")).toBe(false);
+  expect(await order()).toBeDefined();
+  const twin = (
+    await f.apply([
+      {
+        type: "create",
+        holder: actor,
+        label: "記録帳",
+        count: 1,
+        basis: "別冊",
+      },
+    ])
+  ).changes.nodes[0]!.id;
+  const offer = {
+    command: "provide",
+    requestId: randomUUID(),
+    reservationId,
+    requirement: 0,
+    itemId,
+    count: 1,
+  };
+  const excess = await directPreview(f, 0, { ...offer, count: 2 });
+  expect(excess).toMatchObject({
+    ready: false,
+    provision: { remaining: 1, maxCount: 1 },
+    summary: expect.stringContaining("要件の残りは1個"),
+  });
+  expect(excess.revision).toBeUndefined();
+  await db.query(
+    "UPDATE bot_reservation SET requirements=jsonb_set(requirements,'{0,itemId}',to_jsonb($2::text)) WHERE id=$1",
+    [reservationId, twin],
+  );
+  expect(await order()).toBeUndefined();
+  expect((await directPreview(f, 0, offer)).provision).toMatchObject({
+    maxCount: 0,
+    reason: { code: "ITEM_MISMATCH" },
+  });
+  await expect(
+    f.send(0, { ...offer, requestId: randomUUID() }),
+  ).rejects.toThrow("要件に合う品");
+  expect((await ctx().holding(itemId))?.source).toBe(actor);
+  await db.query(
+    "UPDATE bot_reservation SET requirements=requirements#-'{0,itemId}' WHERE id=$1",
+    [reservationId],
+  );
+  const provide = await chosen(f, 0, {
+    template: "direct",
+    requestId: offer.requestId,
+    direct: PlayerPlayCommand.parse(offer),
+    terms: true,
+    picks: {},
+    evidence: [],
+  });
+  const calls = decide.mock.calls.length;
+  for (let i = 0; i < 2; i++)
+    await expect(
+      access.botCommand(user, f.world, provide),
+    ).resolves.toMatchObject({ missing: 0, paid: expect.any(String) });
+  expect(decide).toHaveBeenCalledTimes(calls);
+  expect(await ctx().holding(itemId)).toBeUndefined();
+  expect((await ctx().holding(twin))?.source).toBe(actor);
+  expect((await items()).filter((i) => i.label === "製本券")).toMatchObject([
+    { count: 2 },
+  ]);
+  expect(await order()).toBeUndefined();
+});
+
+test("BOOKで直近32要求より古い本人の製作物を探し、CLIで検索語を外して目標にしても実演は加点しない", async () => {
+  const { f, actor, item } = await needFixture({}, 2);
+  const label = "厚紙の小片";
+  const decide = mockCraft({ blocked: 0, practice: 1, property: 0 });
+  const make = async (i: number) => {
+    const holder = f.actors[i]!;
+    const paper = await item("厚紙", 3, undefined, holder);
+    const request = await chosen(f, i, {
+      requestId: randomUUID(),
+      template: "craft",
+      picks: {
+        product: "part",
+        method: "process",
+        material: paper,
+        quantity: "1",
+        plan: "now",
+      },
+      evidence: [],
+    });
+    const made = await access.botCommand(f.people[i]!.id, f.world, request);
+    expect(made.outcome).toMatchObject({ success: true });
+    const { items } = await readBelongings(f.store.context(f.graph), holder);
+    const id = items.find((x) => x.label === label)!.id;
+    // 手持ちからも初期候補からも消し、製作履歴だけで見つける。
+    await f.apply([{ type: "consume", id, count: 1 }]);
+    return { paper, id };
+  };
+  const { paper, id } = await make(0);
+  const other = await make(1);
+  await isolated.databases.postgres.query(
+    `INSERT INTO bot_request(id,world_id,actor_id,hash,command,result)
+     SELECT gen_random_uuid(),$1,$2,'history','status','{}'::jsonb FROM generate_series(1,33)`,
+    [f.world, actor],
+  );
+  decide.mockClear();
+  const preview = (picks: Record<string, string>) =>
+    access.botChoices(f.people[0]!.id, f.world, {
+      requestId: randomUUID(),
+      template: "craft",
+      picks,
+      evidence: [],
+    });
+  const first = await preview({});
+  expect(
+    first.fields
+      .find((x) => x.slot === "product")!
+      .options.some((x) => x.id === id),
+  ).toBe(false);
+  await expect(preview({ product: other.id })).rejects.toMatchObject({
+    code: "CHOICE_CHANGED",
+  });
+  const book = await access.botPlay.book(f.world, actor, { query: label });
+  expect(
+    book.items.filter((x) => x.kind === "record" && x.label === label),
+  ).toMatchObject([{ id }]);
+  const app = await createApp(
+    access,
+    auth.identity,
+    undefined,
+    auth.operations,
+  );
+  const cli = await playerCli(app);
+  const run = (...args: string[]) =>
+    cli.run(join(cli.directory, "craft.json"), ...args, "--full-ids");
+  try {
+    const { userCode } = await run(
+      "connect",
+      "--server",
+      cli.base,
+      "--world",
+      f.world,
+    );
+    expect(
+      (await cli.approve(f.people[0]!.cookie, userCode, `actor:${actor}`))
+        .statusCode,
+    ).toBe(302);
+    const craft = ["play", "--template", "craft"];
+    const found = await run(...craft, "--kind", "record", "--query", label);
+    expect(found.fields[0].options).toContainEqual(
+      expect.objectContaining({ id, label }),
+    );
+    const picks = [
+      ...craft,
+      "--pick",
+      "product=" + id,
+      "--pick",
+      "method=process",
+      "--pick",
+      "material=" + paper,
+      "--pick",
+      "quantity=1",
+      "--pick",
+      "plan=now",
+    ];
+    const quote = await run(...picks, "--quote");
+    expect(quote).toMatchObject({
+      ready: true,
+      expectedSp: 1,
+      selectedEvidence: [],
+      summary: expect.stringContaining(label),
+    });
+    expect(decide).not.toHaveBeenCalled();
+    const sent = await run(...picks, "--submit", "--expected-sp", "1");
+    expect(sent.result.outcome).toMatchObject({
+      success: true,
+      setting: { successThrough: 10 },
+    });
+    expect(decide.mock.calls.some(([, , , qs]) => qs.practice)).toBe(false);
+    expect(
+      decide.mock.calls.flatMap(
+        ([, , state]) =>
+          (state as { evidence?: { id: string } }).evidence?.id ?? [],
+      ),
+    ).toEqual([paper]);
+  } finally {
+    await cli.close();
+    await app.close();
+  }
+});
