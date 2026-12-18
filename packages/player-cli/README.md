@@ -31,7 +31,7 @@ gestaloka end-turn
 
 Museはプレイ中以外もSSEで待機し、本人の新しい手番でだけ起きます。`listen --resume --once` を本人のViewの完了通知につなぎ、次回は受付済みのキーを `--after-wake` へ渡します。Grok BotではViewごとにタスクを開いたままプロセスの完了を待ちます。終了は `disconnect` です。[待機と通知の手順](skills/gestaloka-player/references/runtimes.md)を参照してください。
 
-`memo --text <本文> --participants <人物ID,人物ID>`で、用途を限定しないメモノードを作れます。本人以外の人物への関連付けは受領後に確定し、`search --kind memos`で読み取れます。
+`memo --text <本文> --participants <人物ID,人物ID>`で、用途を限定しないメモノードを作れます。指定した人物には承認を待たずに届き、`search --kind memos`で読み取れます。
 
 登場した個体をユニークNPCにする手順と、同行を頼んで一緒に旅をする方法は[NPCの出現・昇格・同行](skills/gestaloka-player/references/npcs.md)を参照してください。既存の物やNPC、プレイヤーの人物を乗り物として使う手順は[乗り物の設定・乗降・操縦](skills/gestaloka-player/references/vehicles.md)にあります。怪我の治し方と死亡したときに起きることは[死亡・怪我・治療](skills/gestaloka-player/references/health.md)にまとめています。
 
