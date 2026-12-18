@@ -15835,7 +15835,7 @@ test.each([
         },
       },
     );
-    mockCraft();
+    const decide = mockCraft();
     const requestId = randomUUID();
     await f.send(0, {
       command: "apply",
@@ -15858,6 +15858,12 @@ test.each([
         ],
       },
     });
+    // 行動文は資料の先頭に置く。記録の後ろにあると矛盾の有無が決まりにくい。
+    expect(
+      Object.keys(
+        decide.mock.calls.find((call) => "stateConflict" in call[3])![2],
+      )[0],
+    ).toBe("text");
     const treated = (await f.store.receipt(
       f.graph,
       requestId,
