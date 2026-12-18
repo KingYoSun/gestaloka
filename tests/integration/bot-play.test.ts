@@ -55717,6 +55717,45 @@ test("選択式の製作で加工後に残る品の候補は端材と呼び、�
   expect(question).not.toMatch(/必要な消費|不可欠な消費/);
 });
 
+test("選択式の採取で一緒に使い切る品を選ぶと、工程の照会に現在地と品が渡り、成立時に品が減る", async () => {
+  const { f, item } = await needFixture();
+  const user = f.people[0]!.id,
+    water = await item("湧き水", 1),
+    bottle = await item("空の小瓶", 2);
+  const decide = mockCraft();
+  vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
+  const req = {
+    template: "craft",
+    requestId: randomUUID(),
+    picks: {
+      product: water,
+      method: "gather",
+      material: bottle,
+      quantity: "1",
+      plan: "now",
+    },
+    evidence: [],
+  };
+  const panel = await access.botChoices(user, f.world, req);
+  expect(panel.ready).toBe(true);
+  const sent = await access.botCommand(user, f.world, {
+    ...req,
+    command: "choose",
+    revision: panel.revision!,
+  });
+  expect(sent.outcome).toMatchObject({ success: true });
+  const work = decide.mock.calls.find((c) => c[3].feasible)!;
+  expect(work[2]).toMatchObject({
+    作りたい品: "湧き水",
+    消費する材料: "空の小瓶×1",
+    現在地: expect.any(String),
+  });
+  expect(work[3].feasible?.instructions).toContain("採取・取り分け");
+  expect(await f.store.context(f.graph).node(bottle)).toMatchObject({
+    count: 1,
+  });
+});
+
 test("製作の失敗後は任意の根拠を替えても再抽選せず、材料が変われば新しく判定する", async () => {
   const { f, actor, item } = await needFixture();
   const user = f.people[0]!.id,

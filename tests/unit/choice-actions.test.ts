@@ -430,6 +430,31 @@ test("材料ごとの個数と残品を在庫から分け、取り分け限定�
       ],
     },
   });
+  // 採取・取り分けでは、容器や餌など一緒に使い切る品を1種類まで添えられる。
+  const filled = selected(
+    "craft",
+    {
+      method: "supply",
+      product: product.id,
+      material: material.id,
+      quantity: "1",
+    },
+    extra,
+  );
+  expect(filled).toMatchObject({
+    action: {
+      plans: [
+        {
+          text: expect.stringContaining(`「${material.label}」を1個使い切り、`),
+          intent: "supply",
+          materials: [
+            { id: place.id, purpose: "source", count: 1 },
+            { id: material.id, count: 1, leaves: null },
+          ],
+        },
+      ],
+    },
+  });
   const usingSkill = selected(
     "craft",
     { method: "skill", skill: skill.id },
@@ -758,5 +783,9 @@ test("多段の製作は手段・材料・代価の照合に選択した現物ID
   ]);
   expect(staged({ method: "gather" })).toEqual([
     { ...place, count: 1, purpose: "source" },
+  ]);
+  expect(staged({ method: "gather", ...first })).toEqual([
+    { ...place, count: 1, purpose: "source" },
+    { ...material, count: 1 },
   ]);
 });
