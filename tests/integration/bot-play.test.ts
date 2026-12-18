@@ -55356,6 +55356,24 @@ test("選択式の増量は本文と個数の食い違いをJevに尋ねず、�
   const { f, actor, item } = await needFixture();
   const user = f.people[0]!.id;
   const thread = await item("麻糸", 4);
+  mockCraft();
+  expect(
+    (
+      await f.send(0, {
+        command: "apply",
+        expectedSp: 1,
+        dependencies: [],
+        action: {
+          type: "state",
+          targetId: f.place,
+          text: "麻の束を軒に干す",
+          description: "軒先に麻の束が干してある",
+          performed: "軒先に麻の束が干してある",
+        },
+      })
+    ).outcome,
+  ).toMatchObject({ success: true });
+  vi.mocked(diceRuntime.rollDice).mockClear();
   const decide = mockCraft({ missing: 1 });
   const sp = await access.botPlay.dailySp(f.world, actor);
   const choose = () =>
@@ -55381,8 +55399,7 @@ test("選択式の増量は本文と個数の食い違いをJevに尋ねず、�
   const work = decide.mock.calls.find((c) => c[3].feasible)?.[2] as {
     供給元: unknown[];
   };
-  expect(work.供給元.length).toBeGreaterThan(0);
-  expect(work.供給元.every((v) => typeof v === "string")).toBe(true);
+  expect(work.供給元).toEqual(["軒先に麻の束が干してある"]);
   expect(diceRuntime.rollDice).not.toHaveBeenCalled();
   expect(await access.botPlay.dailySp(f.world, actor)).toEqual(sp);
   expect(await f.store.context(f.graph).node(thread)).toMatchObject({
