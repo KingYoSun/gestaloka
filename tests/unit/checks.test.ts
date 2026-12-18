@@ -317,6 +317,52 @@ test("技能の置換元を複数選んでも、照合文だけの重複を除�
   expect(input.attempt).toBe(attempt);
   expect(input.skills).toEqual(skills);
 });
+test("元技能を失う習得の照合には、周辺の記録と本人の状態を載せない", async () => {
+  const skills = [{ id: "skill-0", text: "繕い方" }];
+  const learned = "縫い合わせ";
+  const input = {
+    attempt:
+      "繕い方を練習する。新たに身につけるのは「" +
+      learned +
+      "」。" +
+      skillReplacement(["繕い方"]),
+    learning: [{ text: learned, consumeSkillIds: ["skill-0"] }],
+    skills,
+    consume: [],
+    rules: { premise: "港町" },
+    items: [{ id: "needle", label: "針" }],
+    self: { node: { id: "a", text: "本人" }, states: [] },
+    context: [{ node: { id: "pier", text: "桟橋" }, states: [] }],
+  };
+  const q = {
+    instructions: "照合",
+    criteria: { true: "不一致", false: "一致" },
+  };
+  const decide = vi
+    .fn()
+    .mockResolvedValue({ skillConflict: 0, forbidden: 0, missing: 0 });
+  await selection.run(
+    {
+      actor: "a",
+      template: "learn",
+      picks: { consumeSkill: "skill-0" },
+      evidence: [],
+    },
+    () =>
+      askFixed({ decision, decide }, "learn", input, {
+        skillConflict: q,
+        forbidden: q,
+      }),
+  );
+  const [, , state] = decide.mock.calls.find(([, , , qs]) => qs.missing)!;
+  expect(Object.keys(state).sort()).toEqual([
+    "attempt",
+    "instruction",
+    "learning",
+    "rules",
+    "skills",
+  ]);
+});
 test("長い状態の一括終了では照会ごとに終了IDと本文を対応させる", async () => {
   const states = Array.from({ length: 42 }, (_, i) => ({
     relationId: "effect-" + i,
