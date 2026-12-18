@@ -741,9 +741,7 @@ function actionMessage(
         ? "NPCの昇格が承認されました"
         : "NPCの昇格申請を受け付けました。管理者の判断待ちです";
     case "memo":
-      return result.state === "receiving" || result.state === "pending"
-        ? "メモは受領判断待ちです。メモIDは確定予定です"
-        : "メモを確定しました";
+      return "メモを確定しました";
     case "rename": {
       const outcome = result.outcome as
         { success?: boolean; reason?: string } | undefined;
@@ -4470,13 +4468,16 @@ export class BotPlay {
                 ]
               : undefined;
           // 用件の相手への直近の伝言。届いていれば返事を待てる。読まれていなければ、読まれるまで次を送らない。
-          const told = new Map<string, string | null | undefined>();
+          const told = new Map<
+            string,
+            Awaited<ReturnType<NpcOrchestrator["memoState"]>>
+          >();
           if (errand && !errand.recovery)
             for (const id of new Set([errand.counterpart_id, ...reach!]))
               if (id) told.set(id, await this.npcWork.memoState(errand.id, id));
           const canWaitForReply =
-            told.get(errand?.counterpart_id ?? "") === "accepted";
-          const unread = reach?.filter((id) => told.get(id) === "pending");
+            told.get(errand?.counterpart_id ?? "")?.state === "accepted";
+          const unread = reach?.filter((id) => told.get(id)?.unread);
           const work = npc.memory;
           const read =
             !status.receiving && peers.length
@@ -20826,19 +20827,20 @@ export class BotPlay {
         session && deferrable && recipients.length
           ? await this.#turnPresence(db, session)
           : undefined;
-      // 同席していないか離席中の相手への申請と、担当NPC宛てのメモは、
-      // 期限を付けて後で受け取れる申請にする（ADR-154）。
+      // 同席していないか離席中の相手への申請と、担当NPCが持つメモの更新は、
+      // 期限を付けて後で受け取れる申請にする（ADR-154）。新しいメモも同じ形で送り、すぐ届ける（ADR-210）。
       if (
         !deadline &&
         deferrable &&
         !hidden &&
         !needsCreation &&
         recipients.length &&
-        (recipients.some(
-          (id) =>
-            !session?.data.members.some((m) => m.actorId === id) ||
-            (presence?.get(id) ?? null) !== null,
-        ) ||
+        (input.command === "memo" ||
+          recipients.some(
+            (id) =>
+              !session?.data.members.some((m) => m.actorId === id) ||
+              (presence?.get(id) ?? null) !== null,
+          ) ||
           (!("operations" in input && input.operations) &&
             (
               await db.query(
@@ -28394,6 +28396,9 @@ export class BotPlay {
                   deadline,
                   plan.recipients,
                   {
+                    ...(input.command === "memo"
+                      ? { memo: true as const }
+                      : {}),
                     text: entryText,
                     preview,
                     at: plan.at,
@@ -28416,12 +28421,13 @@ export class BotPlay {
                     ? "相手があとで受け取れる受領依頼として送りました"
                     : "受領依頼を送りました",
                 };
-                // 担当NPC宛てのメモは、サーバーが受領として確定する（ADR-154）。
+                // 新しいメモは全員へ、持っているメモの更新は担当NPCへ、サーバーが受領として確定する（ADR-154、ADR-210）。
                 if (!plan.handoff && !plan.seriesExchange)
                   for (const { actor_id } of (
                     await db.query<{ actor_id: string }>(
-                      "SELECT actor_id FROM bot_npc WHERE world_id=$1 AND controller='server' AND actor_id=ANY($2::uuid[])",
-                      [world, plan.recipients],
+                      `SELECT id AS actor_id FROM unnest($2::uuid[]) id WHERE $3 OR EXISTS (
+                         SELECT 1 FROM bot_npc WHERE world_id=$1 AND actor_id=id AND controller='server')`,
+                      [world, plan.recipients, input.command === "memo"],
                     )
                   ).rows)
                     result =
@@ -29086,10 +29092,7 @@ export class BotPlay {
       }
       if (input.command === "memo") {
         result.memoId = derivedId(`${input.requestId}:memo`);
-        result.memoIdState =
-          result.state === "receiving" || result.state === "pending"
-            ? "pending"
-            : "confirmed";
+        result.memoIdState = "confirmed";
       }
       const itemMessage = Array.isArray(result.items)
         ? await itemOutcomeMessage(
