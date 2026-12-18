@@ -55337,6 +55337,45 @@ test("選択式で製作・習得・予約・増量・観察・状態・登場�
   expect(await access.botPlay.dailySp(f.world, actor)).toEqual(before);
 });
 
+test("選択式の増量は本文と個数の食い違いをJevに尋ねず、供給量の照合で止める", async () => {
+  const { f, actor, item } = await needFixture();
+  const user = f.people[0]!.id;
+  const thread = await item("麻糸", 4);
+  const decide = mockCraft({ missing: 1 });
+  const sp = await access.botPlay.dailySp(f.world, actor);
+  const choose = () =>
+    chosen(f, 0, {
+      requestId: randomUUID(),
+      template: "increase-count",
+      picks: { item: thread, means: f.place, quantity: "2" },
+      evidence: [],
+    });
+  expect(await access.botCommand(user, f.world, await choose())).toMatchObject({
+    outcome: {
+      reason: "JUDGMENT_UNAVAILABLE",
+      message: expect.stringContaining("増やす分の供給元・材料"),
+    },
+    spentSp: 0,
+  });
+  const asked = decide.mock.calls.flatMap(([, , , questions]) =>
+    Object.keys(questions),
+  );
+  expect(asked).toEqual(expect.arrayContaining(["feasible", "missing"]));
+  expect(asked).not.toContain("overclaim");
+  expect(diceRuntime.rollDice).not.toHaveBeenCalled();
+  expect(await access.botPlay.dailySp(f.world, actor)).toEqual(sp);
+  expect(await f.store.context(f.graph).node(thread)).toMatchObject({
+    count: 4,
+  });
+  // 供給量を確かめられれば、個数の設問なしで抽選に進む。
+  decide.mockClear().mockResolvedValue(craftScores);
+  await access.botCommand(user, f.world, await choose());
+  expect(
+    decide.mock.calls.flatMap(([, , , questions]) => Object.keys(questions)),
+  ).not.toContain("overclaim");
+  expect(diceRuntime.rollDice).toHaveBeenCalled();
+});
+
 test("技能習得で補足を選んでも題材と必須照合は変わらず、選択枠を超えると照会の準備前に止まる", async () => {
   const { f, actor, item } = await needFixture();
   const topic = await item("平たい砥石", 1);
