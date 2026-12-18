@@ -30046,6 +30046,101 @@ test("倒した個体の死体に、倒した行為の記録と刺さったま�
   expect(await states()).toMatchObject([{ text: slain }]);
   clock.mockRestore();
 });
+test("対抗の照合には、手持ちの死体に残る倒した記録を渡さず、対抗で品に付いた状態は渡し、抽選に進めない理由だけを尋ねる", async () => {
+  const f = await fixture(),
+    actor = f.actors[0]!,
+    slain = "学者は倒れ込むクマの喉を突き、仕留めた。",
+    chipped = "穂先が欠けている。",
+    struck = "クマの一撃で柄が曲がっている。";
+  await f.send(1, { command: "contact", targetId: actor });
+  const decide = mockCraft();
+  const appear = async () => {
+    const source = randomUUID();
+    await giveTurn(f, 0);
+    await f.send(0, {
+      command: "say",
+      requestId: source,
+      text: "クマが足を止めた",
+      instantNpcs: ["クマ"],
+    });
+    return derivedId(source + ":manual:0");
+  };
+  const oppose = async (bear: string, effect: object, performed?: string) => {
+    await giveTurn(f, 0);
+    return f.send(0, {
+      effects: [{ targetId: bear, ...effect }],
+      performed,
+      command: "oppose",
+      text: "クマに短槍で挑む",
+      dependencies: [],
+      effect: { targetId: bear, state: "クマが攻撃を受けた" },
+    });
+  };
+  const [body] = (
+    await oppose(await appear(), { states: [], fatal: true }, slain)
+  ).appearances as { id: string }[];
+  await giveTurn(f, 0);
+  const made = await f.send(0, {
+    command: "update",
+    text: "クマの死体を拾い、短槍を持つ",
+    dependencies: [],
+    operations: [
+      { type: "move", from: null, to: actor, item: body!.id, basis: "拾う" },
+      { type: "create", holder: actor, label: "短槍", basis: "持参した" },
+    ],
+  });
+  const spear = (made.items as { itemId: string; label: string }[]).find(
+    (i) => i.label === "短槍",
+  )!.itemId;
+  const change: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
+  mark(change, spear, chipped);
+  // 相手の対抗で品に付いた状態は、判定で付いた印があっても渡す。
+  const bent = randomUUID();
+  change.nodes.push({ id: bent, kind: "script", text: struck });
+  change.edges.push({
+    id: randomUUID(),
+    kind: "status",
+    role: "content",
+    text: "judged",
+    source: spear,
+    target: bent,
+    stateOrigin: { requestId: randomUUID(), actorId: f.actors[1]! },
+    period: { from: 0 },
+  });
+  const commit = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, commit),
+    f.store.context(f.graph),
+    { commitId: commit, at: 0, changes: change },
+  );
+  const next = await appear();
+  decide.mockClear();
+  await oppose(next, { states: [{ text: "足が止まっている", minutes: 1 }] });
+  const [, , state, questions] = decide.mock.calls.find(
+    (call) => (call[3] as Record<string, unknown>).oppositionConflict,
+  )! as unknown as [
+    string,
+    string,
+    { instruction: string; materials: unknown[] },
+    Record<string, { instructions: string }>,
+  ];
+  // 倒した出来事は本人の経験として届く。死体の品に付いた記録としては届けない。
+  const rows = state.materials as {
+    node?: { id: string };
+    states?: { node: { text: string } }[];
+  }[];
+  expect(
+    rows
+      .find((r) => r.node?.id === spear)
+      ?.states?.map((state) => state.node.text)
+      .sort(),
+  ).toEqual([struck, chipped].sort());
+  expect(rows.some((r) => r.node?.id === body!.id)).toBe(false);
+  expect(state.instruction).toContain("reduction は倒れる個体数");
+  expect(questions.oppositionConflict!.instructions).toContain(
+    "抽選にかけられない具体的な理由",
+  );
+});
 test("隠れて倒した個体の死体には、行為者の分かる文を残さない", async () => {
   const f = await fixture(),
     [actor, caller] = f.actors as [string, string],
