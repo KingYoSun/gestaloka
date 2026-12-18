@@ -24674,6 +24674,10 @@ describe("現場材料", () => {
       /腕輪|絵葉書|記念硬貨|古い記念品/,
     );
     expect(Object.keys(materials![3])).toEqual(["feasible"]);
+    // 加工の可否は、材料が本体の素材になり得るかだけを尋ねる。難しさや出来ばえは抽選で扱う。
+    expect(materials![3].feasible?.instructions).toContain(
+      "材料のどれかが本体の素材になればよい",
+    );
     expect(decide).toHaveBeenCalledTimes(3);
   });
   test("製作は保管先でも必要な品を選び、名指しした倉庫の在庫と使用場所を区別する", async () => {
@@ -55373,6 +55377,12 @@ test("選択式の増量は本文と個数の食い違いをJevに尋ねず、�
   );
   expect(asked).toEqual(expect.arrayContaining(["feasible", "missing"]));
   expect(asked).not.toContain("overclaim");
+  // 現在地の状態は文だけを渡す。IDや時刻を混ぜない。
+  const work = decide.mock.calls.find((c) => c[3].feasible)?.[2] as {
+    供給元: unknown[];
+  };
+  expect(work.供給元.length).toBeGreaterThan(0);
+  expect(work.供給元.every((v) => typeof v === "string")).toBe(true);
   expect(diceRuntime.rollDice).not.toHaveBeenCalled();
   expect(await access.botPlay.dailySp(f.world, actor)).toEqual(sp);
   expect(await f.store.context(f.graph).node(thread)).toMatchObject({
