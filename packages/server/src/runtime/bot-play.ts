@@ -25091,7 +25091,9 @@ export class BotPlay {
       picks: input.picks,
     };
     try {
-      measureSelection(sizing);
+      // 直接操作はJevに照会する場合だけmeasurePacketで計量する。
+      // 確定済みの受領や判定不要の抽選では送信する資料がない。
+      if (!input.direct) measureSelection(sizing);
       await selection.run(sizing, () =>
         decidingRequest.run(
           { id: input.requestId, strict, extension },

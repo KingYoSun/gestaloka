@@ -15902,18 +15902,12 @@ test("場所の状態の置き換えは、置き換え前の本文と改訂案�
 });
 
 test("CLIで複数の短縮IDを指定すると、その状態だけを新しい状態なしで終了する", async () => {
-  const f = await fixture(1);
-  const actor = f.actors[0]!;
+  const { f, actor, changes, add, commit } = await selfStateFixture();
   const { initial_prompt: premise } = await runtime.get(f.world);
-  const changes: Change = { nodes: [], revisions: [], edges: [], endEdges: [] };
-  const ended = ["濡れた袖", "濡れた裾"];
-  const kept = "袖に縫い跡がある";
-  for (const state of [...ended, kept]) mark(changes, actor, state);
-  await f.store.commit(
-    await f.store.claim(f.graph, randomUUID()),
-    f.store.context(f.graph),
-    { commitId: randomUUID(), at: 0, changes },
-  );
+  const ended = ["針を構えている", "裾の継ぎ合わせに集中している"];
+  const targets = ended.map((text) => add(actor, actor, text).id);
+  mark(changes, actor, "袖に縫い跡がある");
+  await commit(changes);
   await f.apply([
     { type: "create", holder: actor, label: "手持ちの針", basis: "裁縫道具" },
     { type: "learn", person: actor, text: "布を継ぐ", basis: "裁縫の練習" },
@@ -15977,7 +15971,7 @@ test("CLIで複数の短縮IDを指定すると、その状態だけを新しい
       return ["--evidence", id];
     });
     expect(f.calls).not.toHaveBeenCalled();
-    const decide = mockCraft({ s0Support: 1 });
+    const decide = mockCraft({ s0Support: 1, blocked: 0, waive: 1 });
     const played = await run(
       ...end,
       ...evidence,
@@ -15989,7 +15983,7 @@ test("CLIで複数の短縮IDを指定すると、その状態だけを新しい
       premise,
       actor,
       text: expect.stringContaining(ended[0]!),
-      changes: { endEdges: changes.edges.slice(0, 2).map(({ id }) => id) },
+      changes: { endEdges: targets },
       nodes: expect.arrayContaining([
         expect.objectContaining({
           node: expect.objectContaining({ id: actor }),
@@ -16001,6 +15995,10 @@ test("CLIで複数の短縮IDを指定すると、その状態だけを新しい
           belongings: expect.objectContaining({ skills: [], items: [] }),
         }),
       ]),
+    });
+    expect(decide.mock.calls.filter(([, , , q]) => q.blocked)).toHaveLength(1);
+    expect(decide.mock.calls.find(([, , , q]) => q.waive)?.[2]).toMatchObject({
+      records: targets.map((id) => ({ id, creator: "self" })),
     });
     expect(decide.mock.calls.slice(1).map((call) => call[2])).toEqual(
       expect.arrayContaining([
@@ -16031,7 +16029,7 @@ test("CLIで複数の短縮IDを指定すると、その状態だけを新しい
     expect(
       (await run("recover", "--request", played.requestId)).result,
     ).toEqual(played.result);
-    expect(decide).toHaveBeenCalledTimes(3);
+    expect(decide).toHaveBeenCalledTimes(5);
     expect(f.calls).not.toHaveBeenCalled();
     expect((await read()).map(({ relation }) => relation.id).sort()).toEqual(
       before
@@ -27121,7 +27119,7 @@ describe("中断した技能発展のSP精算", () => {
             )
           ).statusCode,
         ).toBe(302);
-        t.decide.mockResolvedValue({ ...craftScores, scale: 1 });
+        t.decide.mockResolvedValue({ ...craftScores, scale: 1, missing: 0 });
         cli.dropNextResponse("choose");
         const lost = await run(
           "play",
@@ -51690,7 +51688,7 @@ test("効果が未定義の物品は初回の消費で提案を照合し、既�
         label: "空腹",
         turns: 2,
         portion:
-          "ひと口（10%・1手番） / 一人前（25%・1手番） / 十分な量（50%・1手番）",
+          "ひと口（10%・残り＋1） / 一人前（25%・残り＋1） / 十分な量（50%・残り＋1）",
       },
     ],
     use,
