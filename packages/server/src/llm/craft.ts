@@ -520,6 +520,8 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       delete questions.personEffect;
       delete questions.overclaim;
     }
+    // 選択式の増量は本文と個数を同じ選択から作るので、食い違いを尋ねない。系列品は払い手と対価の照合が残る。
+    if (increase && !increase.series) delete questions.overclaim;
   }
   // 成功後に失う技能の名前を、今回使う手段や練習の実績として評価させない。
   const subject =
