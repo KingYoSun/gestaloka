@@ -342,7 +342,9 @@ gestaloka finish [--view compact] [--text <コメント> | --file <本文ファ�
 
 play --template で種類を表示します。製作は craft、消費は consume、技能は learn、個数を増やすときは increase-count。状態は state、手当ては treat、置換は replace、終了は end、対抗は oppose。ほかに attach、remove-place-item、rename、clarify、seize、travel、explore、observe、appear、npc-action、promote-npc、companion-request、demand、draw-configure が使えます。
 種類を選ぶと、サーバーが今の人物と場所に合わせて候補を返します。単独移動と奪取での隠密は --pick stealth=yes、乗り物の設定は state の --pick effect=vehicle で選びます。consume で現在地を選んだら、--pick source=drink（飲む）、--pick source=eat（食べる）、--pick source=use（その場で使う）などから選びます。fields の slot と options の id を --pick 項目=候補ID で組み合わせてください。根拠には evidence の id を --evidence で添えられます。項目を追加するたびに前の選択も一緒に指定します。法則を使うときは report --laws で内容を読み、候補にあれば --pick law=<法則ID> を使います。
-craft の --pick method=process で使える材料は5種類まで、--pick method=buy で支払える品は1種類です。呼称と系列が同じ品は複数の束でも1種類と数えます。品と個数は束ごとに material と quantity、material2 と quantity2 のように指定します。
+craft は --pick product=<目標ID> で作りたい品を選び、次に method で作り方を選びます。受注中の依頼で未納の品も選べます。以前に作った品は --query に正確な品名を指定して探します。消費する材料と個数は material と quantity、消費しない道具は tool を使います。
+method=process では材料が必須で技能は任意です。method=skill では skill が必須で、法則などの条件に応じて材料も選びます。材料は5種類まで、method=buy の代価は1種類です。呼称と系列が同じ品は複数の束でも1種類と数えます。次の束は material2 と quantity2 で指定します。
+最初の材料の小片は product=part、束は product=bundle、技能と同じ呼称の品は product=sample です。保管先の登録は product=grant、場所の説明にある現物の特定は product=place-item を選びます。依頼の推奨工程は候補にあれば procedure=order で選べます。plan=now を選ぶときも所要時間を確認してください。
 BOOKの補足は --query で検索し、種類、カテゴリ、タグやブックマークで絞れます。--related で候補に関連する記録を開き、--after に nextEvidence を指定して続きを読みます。戻るには前の検索条件で再表示します。検索だけで補足が選ばれることはありません。
 申請の容量は選んだ項目と根拠だけで計算します。材料や技能として選んだ記録を数えるのは1回だけです。世界の制約、行動制限、自分に不利な条件や相手の抵抗はサーバーが別に確認します。remainingBytes（申請全体）か remainingMaterialBytes（選んだ資料）が負なら申請を止めます。
 自分で自分に付ける状態は予約を含めて12件まで、新しい本文は1件200字までです。上限を超えている状態も残り、end で終了を、replace で置き換えを申請できます。

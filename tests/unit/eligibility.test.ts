@@ -1,0 +1,467 @@
+import { expect, test, vi } from "vitest";
+import { defaultDice } from "@gestaloka/contracts";
+import {
+  askBounded,
+  askFixed,
+  bonusParts,
+  judgeChecks,
+  q,
+} from "../../packages/server/src/llm/checks.js";
+import { decisionSettings } from "../../packages/server/src/llm/config.js";
+import {
+  selection,
+  type Selection,
+} from "../../packages/server/src/llm/selection.js";
+import {
+  skillPractice,
+  skillReplacement,
+} from "../../packages/server/src/runtime/choice-actions.js";
+
+const decision = decisionSettings({ LLM_DECISION_MODEL: "fixture" });
+const check = q("照合", "該当", "該当せず");
+
+test("製作の成立条件は加点と分け、現地の裏付けで購入の未決だけを補う", async () => {
+  const scope: Selection = {
+    actor: "a",
+    template: "craft",
+    placeId: "p",
+    picks: { method: "buy" },
+    evidence: [],
+    selected: ["skill", "other", "here"],
+    sources: new Map([
+      ["skill", { kind: "skill", subjectId: "skill", at: 1, text: "交渉" }],
+      [
+        "other",
+        { kind: "placeState", subjectId: "else", at: 1, text: "別の店" },
+      ],
+      [
+        "here",
+        { kind: "placeState", subjectId: "p", at: 1, text: "売り場の品書き" },
+      ],
+    ]),
+  };
+  const ask = async (feasible: number, missing?: number) => {
+    const decide = vi
+      .fn()
+      .mockResolvedValueOnce({ forbidden: 0 })
+      .mockResolvedValueOnce({ feasible, missing })
+      .mockResolvedValue({ feasible: 1, missing: 0, supports: 1 });
+    const result = await selection.run(scope, () =>
+      askFixed({ decision, decide }, "r", {}, { forbidden: check }, [], {
+        state: {},
+        questions: {
+          feasible: check,
+          ...(missing !== undefined && { missing: check }),
+        },
+      }),
+    );
+    return {
+      result,
+      proofs: decide.mock.calls.slice(2).map((c) => c[2].proof.text),
+    };
+  };
+  expect(await ask(0.5)).toMatchObject({
+    result: { feasible: 1 },
+    proofs: ["売り場の品書き"],
+  });
+  expect(await ask(0.1)).toMatchObject({
+    result: { feasible: 0.1 },
+    proofs: [],
+  });
+  scope.template = "increase-count";
+  scope.picks = { means: "p" };
+  expect(await ask(1, 1)).toMatchObject({
+    result: { feasible: 0 },
+    proofs: [],
+  });
+});
+
+test("Jevが認めた回復量まで選べる。どの量も裏付けられなければ＋1も通さない", async () => {
+  const scores = {
+    tiny: 0.5,
+    sip: 1,
+    serving: 0,
+    large: 0,
+    max: 0,
+    extra: 0,
+    strict: 1,
+  };
+  const decide = vi.fn().mockResolvedValue(scores);
+  const ask = (restore: string, n: number, place = false) =>
+    selection.run(
+      {
+        actor: "a",
+        template: "consume",
+        picks: { item: "x", need: "h", restore },
+        evidence: [],
+      },
+      () =>
+        askFixed(
+          { decision, decide },
+          "r",
+          {
+            item: { label: "対象", place },
+            needs: [{ id: "h", label: "空腹", turns: 100 }],
+            use: { satisfies: ["h"], restore: { h: n } },
+          },
+          { valid: check, strict: check },
+        ),
+    );
+  const fail = { code: "JUDGMENT_UNAVAILABLE" };
+  await expect(ask("1", 1)).resolves.toMatchObject({ valid: 1 });
+  await expect(ask("10", 10)).resolves.toMatchObject({ valid: 1 });
+  expect(decide.mock.calls[0]!.slice(2)).toEqual(
+    decide.mock.calls[1]!.slice(2),
+  );
+  expect(decide.mock.calls[0]![2]).toHaveProperty("inventory");
+  decide.mockResolvedValueOnce({ ...scores, strict: 0.5 });
+  await expect(ask("10", 10)).rejects.toMatchObject(fail);
+  decide.mockResolvedValueOnce({ ...scores, sip: 0.5 });
+  await expect(ask("1", 1)).rejects.toMatchObject(fail);
+  await expect(ask("25", 25)).rejects.toMatchObject(fail);
+  const supply = { ...scores, source: 1, extra: 0 };
+  decide.mockResolvedValueOnce(supply);
+  await expect(ask("10", 10, true)).resolves.toMatchObject({ valid: 1 });
+  expect(decide.mock.calls.at(-1)![2]).not.toHaveProperty("inventory");
+  for (const invalid of [{ source: 0.5 }, { extra: 1 }]) {
+    decide.mockResolvedValueOnce({ ...supply, ...invalid });
+    await expect(ask("10", 10, true)).rejects.toMatchObject(fail);
+  }
+});
+
+test("主照会の状態は繰り返さず、別の現行記録を1回だけ読み、補足にも同じ回復上限を使う", async () => {
+  const text = "ここで飲用水を好きなだけ汲める。";
+  const source = { kind: "placeState" as const, subjectId: "p", at: 1, text };
+  const scope: Selection = {
+    template: "consume",
+    actor: "a",
+    evidence: [],
+    picks: { item: "p", need: "t", restore: "10" },
+    sources: new Map([
+      ["old", { ...source, text: "水場" }],
+      ["more", source],
+    ]),
+    itemRecords: new Set(["old"]),
+  };
+  const scores = {
+    tiny: 0,
+    sip: 0,
+    serving: 0,
+    large: 0,
+    max: 1,
+    source: 0.5,
+    extra: 0,
+  };
+  const decide = vi.fn().mockResolvedValue(scores);
+  const ask = (selected: string[]) =>
+    selection.run({ ...scope, selected }, () =>
+      askFixed(
+        { decision, decide },
+        "r",
+        {
+          item: { place: true, description: "水場" },
+          needs: [{ id: "t", label: "渇き", turns: 100 }],
+          use: { satisfies: ["t"], restore: { t: 10 } },
+        },
+        { valid: check },
+      ),
+    );
+  await expect(ask(["old"])).rejects.toMatchObject({
+    code: "JUDGMENT_UNAVAILABLE",
+  });
+  expect(decide).toHaveBeenCalledTimes(1);
+  decide
+    .mockResolvedValueOnce(scores)
+    .mockResolvedValueOnce({ ...scores, source: 1, supports: 1 });
+  await expect(ask(["old", "more"])).resolves.toMatchObject({ valid: 1 });
+  expect(decide).toHaveBeenCalledTimes(3);
+  expect(JSON.stringify(decide.mock.calls[2]![2]).split(text)).toHaveLength(2);
+  decide.mockResolvedValueOnce({ ...scores, extra: 1 });
+  await expect(ask(["more"])).rejects.toMatchObject({
+    code: "JUDGMENT_UNAVAILABLE",
+  });
+  expect(decide).toHaveBeenCalledTimes(4);
+});
+
+test("名前で選んだ対象を周囲の別の供給で代替できない", async () => {
+  const decide = vi.fn().mockResolvedValue({
+    source: 1,
+    tiny: 1,
+    sip: 1,
+    serving: 1,
+    large: 1,
+    max: 1,
+    extra: 0,
+    matches: 0,
+    present: 1,
+  });
+  const ask = () =>
+    selection.run(
+      {
+        actor: "a",
+        template: "consume",
+        evidence: [],
+        picks: { item: "p", source: "record1", need: "t", restore: "100" },
+      },
+      () =>
+        askFixed(
+          { decision, decide },
+          "r",
+          {
+            item: {
+              place: true,
+              label: "庭",
+              description: "ベンチの隣に給水所がある。",
+            },
+            text: "「庭」で、そこにある「ベンチ」を使う。満量を目安に「渇き」を満たす。",
+            needs: [{ id: "t", label: "渇き", turns: 100 }],
+            use: { satisfies: ["t"], restore: { t: 100 } },
+          },
+          { valid: check },
+        ),
+    );
+  await expect(ask()).rejects.toMatchObject({
+    code: "JUDGMENT_UNAVAILABLE",
+    message: expect.stringContaining("選んだ対象"),
+  });
+  expect(decide.mock.calls[0]![2]).toMatchObject({ target: "ベンチ" });
+  expect(decide.mock.calls[0]![3]).toHaveProperty("matches");
+});
+
+test("消費する技能は練習で使う操作だけで評価し、ほかの技能の加点照会は同じ入力を使う", () => {
+  const work = skillPractice("製本", "和綴じの応用");
+  const attempt = work + skillReplacement(["素潜り"]);
+  const topic = { id: "topic", kind: "skill" as const, label: "製本" };
+  const cost = { id: "cost", kind: "skill" as const, label: "素潜り" };
+  const parts = (used: boolean) =>
+    selection.run(
+      {
+        actor: "a",
+        picks: { subject: topic.id, consumeSkill: cost.id },
+        template: "learn",
+        evidence: [topic, cost],
+      },
+      () =>
+        bonusParts(
+          {},
+          attempt,
+          [{ actorId: "a" }],
+          true,
+          used ? { text: work, consumeSkillIds: [cost.id] } : undefined,
+        ),
+    );
+  const [ordinary, paid] = parts(true);
+  expect(ordinary).toEqual(parts(false)[0]);
+  expect(paid!.state.attempt).toBe(work);
+  expect(paid!.questions.skill!.instructions).toContain("手放す対価");
+});
+const player: Selection = {
+  actor: "a",
+  template: "observe",
+  picks: { target: "box" },
+  at: 10,
+  selected: ["mark"],
+  evidence: [],
+  sources: new Map([
+    [
+      "mark",
+      { kind: "itemState", subjectId: "box", at: 2, text: "蓋の印は青い" },
+    ],
+  ]),
+};
+
+test("選んだ現物の記録が未決の条件を裏付けても、危険や難易度の回答は変えない", async () => {
+  const decide = vi
+    .fn()
+    .mockResolvedValueOnce({
+      observationConflict: 0.45,
+      s0Scale: 0,
+      preparation: 0,
+      s0Adverse: 1,
+    })
+    .mockResolvedValueOnce({
+      observationConflict: 0.1,
+      supports: 0.9,
+      s0Scale: 1,
+      preparation: 1,
+      s0Adverse: 0,
+    });
+  const checkSource = vi.fn(async () => {});
+  const run = () =>
+    judgeChecks(
+      { decision, decide },
+      "req",
+      defaultDice,
+      { text: "箱を見る", targetId: "box" },
+      [{ key: "observation", actorId: "a" }],
+      { observationConflict: check },
+    );
+  const answer = await selection.run({ ...player, checkSource }, run);
+  expect(checkSource).toHaveBeenCalledWith("mark");
+  expect(decide.mock.calls[0]![2]).not.toHaveProperty("proof");
+  expect(decide.mock.calls[1]![2]).toMatchObject({
+    proof: { subjectId: "box", text: "蓋の印は青い" },
+  });
+  expect(answer?.verdicts).toMatchObject({
+    observationConflict: false,
+    preparation: false,
+    s0Scale: false,
+    s0Adverse: true,
+  });
+  decide
+    .mockResolvedValueOnce({
+      observationConflict: 0.45,
+      s0Scale: 0,
+      preparation: 0,
+      s0Adverse: 1,
+    })
+    .mockResolvedValueOnce({ observationConflict: 0.1, supports: 0.1 });
+  const unproven = await selection.run(player, run);
+  expect(unproven?.verdicts.observationConflict).toBeNull();
+  expect(unproven?.settings).toEqual(answer?.settings);
+});
+
+test("対象違い、期限切れ、相手の意思、明確な違反、再申請の比較は補足で覆さない", async () => {
+  const decide = vi.fn().mockResolvedValue({
+    valid: 0.5,
+    strict: 0.5,
+    oppositionConflict: 0.5,
+    demandConflict: 0.5,
+    reservationConflict: 0.5,
+    forbidden: 0.99,
+    observationConflict: 0.5,
+    f0: 0.55,
+  });
+  const questions = {
+    valid: check,
+    strict: check,
+    oppositionConflict: check,
+    demandConflict: check,
+    reservationConflict: check,
+    forbidden: check,
+    observationConflict: check,
+  };
+  for (const scope of [
+    { ...player, picks: { target: "other" } },
+    {
+      ...player,
+      sources: new Map([
+        ["mark", { ...player.sources!.get("mark")!, until: 10 }],
+      ]),
+    },
+    { ...player, selected: [] },
+  ]) {
+    const answers = await selection.run(scope, () =>
+      askFixed({ decision, decide }, "r", {}, questions),
+    );
+    expect(answers).toMatchObject({
+      forbidden: 0.99,
+      observationConflict: 0.5,
+    });
+  }
+  await selection.run(player, () =>
+    askBounded(
+      { decision, decide },
+      "r",
+      "world-creation-repeat",
+      { failed: [], current: "練習" },
+      { f0: check },
+    ),
+  );
+  expect(decide).toHaveBeenCalledTimes(4);
+});
+
+test("提供品の照合に別の品の記録を使えず、選んだ現物の品名は文字列のまま照合する", async () => {
+  const decide = vi
+    .fn()
+    .mockResolvedValueOnce({ fits: 0.4 })
+    .mockResolvedValueOnce({ fits: 0.4 })
+    .mockResolvedValueOnce({ fits: 0.95, supports: 1 });
+  const ask = (itemId: string) =>
+    selection.run(
+      { ...player, template: "direct", picks: {}, declaration: { itemId } },
+      () =>
+        askBounded(
+          { decision, decide },
+          "r",
+          "world-material-fit",
+          { item: "箱", requirement: "青い印の箱" },
+          { fits: check },
+        ),
+    );
+  await expect(ask("different")).resolves.toEqual({ fits: 0.4 });
+  await expect(ask("box")).resolves.toEqual({ fits: 1 });
+  expect(decide.mock.calls[2]![2]).toMatchObject({
+    item: "箱",
+    proof: { subjectId: "box" },
+  });
+});
+
+test("技能の消費は本人の正本と照合し、資格不足を技能の消費や無関係な根拠で補えない", async () => {
+  const scope = {
+    ...player,
+    template: "learn",
+    picks: { subject: "topic", consumeSkill: "old" },
+    selected: [],
+  };
+  const text = "製本の応用。手順を確かめてから一人で実践できる。";
+  const state = {
+    attempt: skillPractice("製本", text) + skillReplacement(["結び方"]),
+    learning: [{ text, consumeSkillIds: ["old"] }],
+    skills: [{ id: "old", name: "結び方", text: "糸を結ぶ" }],
+    consume: [],
+  };
+  const questions = {
+    forbidden: check,
+    materialConflict: check,
+    skillConflict: check,
+    scale: check,
+    risk: check,
+    preparation: check,
+  };
+  const base = {
+    forbidden: 0.4,
+    materialConflict: 0.5,
+    skillConflict: 0.6,
+    scale: 0.9,
+    risk: 0.1,
+    preparation: 0.83,
+  };
+  const decide = vi.fn().mockResolvedValueOnce(base).mockResolvedValueOnce({
+    forbidden: 0.12,
+    missing: 0.1,
+    scale: 0,
+    risk: 1,
+    preparation: 0,
+  });
+  const ask = (input: object) =>
+    selection.run(scope, () =>
+      askFixed({ decision, decide }, "r", input, questions),
+    );
+  for (const bad of [
+    { skills: [] },
+    { consume: [{ id: "x" }] },
+    { attempt: state.attempt + "追記" },
+    { learning: [{ text, consumeSkillIds: ["old", "old"] }] },
+  ])
+    await expect(ask({ ...state, ...bad })).rejects.toMatchObject({
+      code: "JUDGMENT_UNAVAILABLE",
+    });
+  expect(decide).not.toHaveBeenCalled();
+  await expect(ask(state)).resolves.toMatchObject({
+    ...base,
+    forbidden: 0.12,
+    materialConflict: 0,
+    skillConflict: 0,
+  });
+  expect(decide.mock.calls[1]![2]).toMatchObject({
+    skills: [{ id: "old", after: "成功時に失う" }],
+  });
+  decide
+    .mockResolvedValueOnce(base)
+    .mockResolvedValueOnce({ forbidden: 0.12, missing: 0.9 });
+  await expect(ask(state)).rejects.toMatchObject({
+    code: "JUDGMENT_UNAVAILABLE",
+    message: expect.stringContaining("資格"),
+  });
+});

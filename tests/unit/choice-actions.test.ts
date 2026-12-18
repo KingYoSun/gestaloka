@@ -105,8 +105,75 @@ test("初回は量に応じて切り捨て・最小1、定義済みの作用に�
   expect(held).not.toHaveProperty("action.operations.0.use");
 });
 
+test("手持ちと現地の現物を1個ずつ使い、効果が未定のときだけごく少量の回復を選べる", () => {
+  const local = { ...option("井戸水の瓶"), count: 2, reserved: 1 };
+  const fixed = {
+    ...option("果汁"),
+    count: 1,
+    use: { satisfies: [need.id], restore: { [need.id]: 5 } },
+  };
+  const reserved = { ...option("取り置きの水"), count: 1, reserved: 1 };
+  const choose = (
+    picks: Record<string, string>,
+    extra: Partial<ChoiceFacts> = {},
+  ) =>
+    choices(
+      { template: "consume", requestId: facts.requestId, picks, evidence: [] },
+      {
+        ...facts,
+        template: "consume",
+        items: [material],
+        localItems: [local, fixed, reserved],
+        needs: [{ ...need, turns: 20 }],
+        ...extra,
+      },
+      [],
+    );
+  const listed = (extra?: Partial<ChoiceFacts>) =>
+    choose({}, extra).preview.fields[0]!.options.map((o) => o.id);
+  expect(listed()).toEqual([material.id, local.id, fixed.id, place.id]);
+  const consume = (id: string) => ({
+    type: "consume",
+    id,
+    count: 1,
+    onSelf: true,
+  });
+  for (const item of [material.id, local.id]) {
+    const picks = { item, need: need.id, restore: "1" };
+    const { preview, command } = choose(picks);
+    expect(
+      preview.fields.find((f) => f.slot === "restore")!.options[0],
+    ).toEqual({
+      id: "1",
+      label: "ごく少量（残り＋1）",
+    });
+    const use = { satisfies: [need.id], restore: { [need.id]: 1 } };
+    expect(command).toHaveProperty("action.operations", [
+      { ...consume(item), use },
+    ]);
+    expect(() => choose(picks, { needs: [need] })).toThrow(/restore/);
+  }
+  const known = choose({ item: fixed.id });
+  expect(known.preview.fields.map((f) => f.slot)).toEqual(["item"]);
+  expect(known.command).toHaveProperty("action.operations", [
+    consume(fixed.id),
+  ]);
+  expect(() => choose({ item: fixed.id, restore: "1" })).toThrow(/restore/);
+  expect(() => choose({ item: reserved.id })).toThrow(/item/);
+  const locked = { places: [{ ...place, canUse: false }], localItems: [] };
+  expect(listed(locked)).toEqual([material.id]);
+  for (const item of [place.id, local.id])
+    expect(() => choose({ item }, locked)).toThrow(/item/);
+});
+
 test("支払う品と個数、消える状態、対抗の対象と作用を選んだIDに結び付ける", () => {
-  expect(selected("craft", { method: "buy", quantity: "2" })).toMatchObject({
+  expect(
+    selected("craft", {
+      product: facts.items[1]!.id,
+      method: "buy",
+      quantity: "2",
+    }),
+  ).toMatchObject({
     action: {
       plans: [
         { materials: [{ id: material.id, purpose: "payment", count: 2 }] },
@@ -248,6 +315,71 @@ test.each([
   },
 );
 
+test("依頼の品を先に選び、技能・加工のどちらでも道具を消費せず手持ちの材料を使う", () => {
+  const goal = {
+    ...option("折り箱"),
+    detail: "広場に折り箱を届ける",
+    instruction: "工房で紙を受け取り、折り目を付ける",
+    remaining: 1,
+    placeId: next.id,
+    destinationId: place.id,
+    destinationName: place.label,
+  };
+  const paper = { ...option("紙"), count: 2 };
+  const tool = { ...option("へら"), count: 1 };
+  const source = {
+    ...facts,
+    template: "craft",
+    goals: [goal],
+    places: [{ ...place, canUse: false }],
+    items: [paper, tool],
+  };
+  const choose = (picks: Record<string, string>) =>
+    choices(
+      { template: "craft", requestId: facts.requestId, picks, evidence: [] },
+      source,
+      [],
+    );
+  const product = goal.id;
+  expect(choose({}).preview.fields.map((f) => f.slot)).toEqual(["product"]);
+  expect(choose({ product }).preview.fields[1]?.slot).toBe("method");
+  expect(() =>
+    choose({ product, method: "gather", procedure: "order" }),
+  ).toThrow(/method/);
+  for (const method of ["process", "skill"]) {
+    const picks = {
+      product,
+      method,
+      skill: skill.id,
+      material: paper.id,
+      quantity: "1",
+      tool: tool.id,
+      plan: "now",
+    };
+    expect(() => choose({ ...picks, tool: paper.id })).toThrow(/tool/);
+    const plain = choose(picks);
+    const guided = choose({ ...picks, procedure: "order" });
+    expect(guided.selected).toEqual(plain.selected);
+    expect(guided.selected.map((e) => e.id).sort()).toEqual(
+      [paper.id, tool.id, skill.id].sort(),
+    );
+    expect(guided.command).toHaveProperty("action.plans.0.materials", [
+      { id: paper.id, count: 1, leaves: null },
+    ]);
+    const attempt = expect.stringContaining("推奨手順を試す");
+    expect(plain.command).not.toHaveProperty("action.plans.0.text", attempt);
+    expect(guided.command).toHaveProperty("action.plans.0.text", attempt);
+    expect(guided.command).toHaveProperty(
+      "action.plans.0.operation.label",
+      goal.label,
+    );
+    expect(guided.command).not.toHaveProperty(
+      "action.plans.0.operation.basis",
+      expect.stringContaining(goal.instruction),
+    );
+  }
+});
+
 test("材料ごとの個数と残品を在庫から分け、取り分け限定と技能での製作を区別する", () => {
   const product = option("折り箱"),
     second = facts.items[1]!;
@@ -331,7 +463,7 @@ test("場所の説明から特定する品の引用と配置済みのIDを保ち
   expect(
     selected(
       "craft",
-      { method: "place-item", description: state.id, object: bucket.id },
+      { product: "place-item", description: state.id, object: bucket.id },
       extra,
     ),
   ).toMatchObject({
@@ -348,7 +480,7 @@ test("場所の説明から特定する品の引用と配置済みのIDを保ち
   expect(
     selected(
       "craft",
-      { method: "grant", slots: "digits", slotsDigit1: "3", slotsDigit2: "4" },
+      { product: "grant", slots: "digits", slotsDigit1: "3", slotsDigit2: "4" },
       extra,
     ),
   ).toMatchObject({
@@ -385,6 +517,43 @@ test("個数の記録がなければ0から加算し、習得で消費する元�
     action: { plans: [{ operation: { consumeSkillIds: [skill.id] } }] },
   });
 });
+test("習得の題材と失う元技能は別に選べるが、既に持つ定義の再取得はできない", () => {
+  const subject = option("Ａ式の折り方");
+  const text = `${subject.label}の応用。手順を確かめてから一人で実践できる。`;
+  const learn = (held: ChoiceFacts["skills"][number], consumeSkill?: string) =>
+    choices(
+      {
+        template: "learn",
+        requestId: facts.requestId,
+        picks: {
+          subject: subject.id,
+          plan: "now",
+          ...(consumeSkill && { consumeSkill }),
+        },
+        evidence: [],
+      },
+      { ...facts, template: "learn", skills: [subject, held, skill] },
+      [],
+    );
+  const other = { ...option(text), detail: "板を削って薄くする。" };
+  const result = learn(other, other.id);
+  expect(result.command).toMatchObject({
+    action: { plans: [{ operation: { text, consumeSkillIds: [other.id] } }] },
+  });
+  expect(result.mandatory).toEqual([subject.id]);
+  const duplicate = {
+    ...option("別名"),
+    detail: ` ${text.normalize("NFKC")} `,
+  };
+  for (const id of [undefined, duplicate.id, skill.id])
+    expect(() => learn(duplicate, id)).toThrow(
+      expect.objectContaining({
+        code: "CHOICE_CONFLICT",
+        message: expect.stringContaining("同じ定義"),
+      }),
+    );
+  expect(() => learn(option(text))).toThrow("同じ定義");
+});
 test("隠密は選んだ本人の移動と奪取だけに付け、乗り物は手の届く物を対象にする", () => {
   for (const template of ["travel", "seize"]) {
     expect(selected(template)).not.toHaveProperty("action.stealth");
@@ -402,7 +571,12 @@ test("隠密は選んだ本人の移動と奪取だけに付け、乗り物は�
 test("報酬は依頼者が明示的に選び、全段の必要数を取り置ける範囲に収める", () => {
   const reward = { ...option("代価"), count: 8, reserved: 2 };
   const extra = { items: [material, reward] };
-  const picks = { method: "process", quantity: "2", plan: "stages" };
+  const picks = {
+    product: "bundle",
+    method: "process",
+    quantity: "2",
+    plan: "stages",
+  };
   expect(selected("craft", picks, extra)).not.toHaveProperty("action.reward");
   expect(
     selected("craft", { ...picks, reward: reward.id, rewardCount: "2" }, extra),
@@ -522,4 +696,67 @@ test("法則の前提を選ぶまで申請せず、材料を追加の根拠に�
       [],
     ),
   ).toThrow(/テンプレート/);
+});
+
+test("利用権のない場所は採取・取り分け・増量の供給元に表示せず、指定しても拒否する", () => {
+  const choose = (template: string, picks: Record<string, string>) =>
+    choices(
+      { template, requestId: facts.requestId, picks, evidence: [] },
+      { ...facts, template, places: [{ ...place, canUse: false }] },
+      [],
+    ).preview.fields;
+  const product = facts.nearby[0]!.id;
+  const methods = choose("craft", { product }).find(
+    (f) => f.slot === "method",
+  )!.options;
+  expect(methods.map((m) => m.id)).toContain("process");
+  for (const method of ["gather", "supply"]) {
+    expect(methods.map((m) => m.id)).not.toContain(method);
+    expect(() => choose("craft", { product, method })).toThrow(/method/);
+  }
+  const item = material.id;
+  const means = choose("increase-count", { item }).find(
+    (f) => f.slot === "means",
+  )!.options;
+  expect(means.map((m) => m.id)).not.toContain(place.id);
+  expect(() => choose("increase-count", { item, means: place.id })).toThrow(
+    /means/,
+  );
+});
+
+test("多段の製作は手段・材料・代価の照合に選択した現物IDと個数を残し、今は消費しない", async () => {
+  const { stageMaterials } =
+    await import("../../packages/server/src/runtime/choice-actions.js");
+  const second = { ...material, id: randomUUID() };
+  const product = facts.nearby[0]!.id;
+  const staged = (picks: Record<string, string>) => {
+    const command = selected(
+      "craft",
+      { product, plan: "stages", ...picks },
+      { items: [material, second] },
+    );
+    expect(command).toHaveProperty("action.growth", true);
+    expect(command).not.toHaveProperty("action.plans.0.materials");
+    return stageMaterials(command, picks, place);
+  };
+  const first = { material: material.id, quantity: "1" };
+  for (const method of ["process", "skill"])
+    expect(
+      staged({
+        method,
+        skill: skill.id,
+        ...first,
+        material2: second.id,
+        quantity2: "2",
+      }),
+    ).toEqual([
+      { ...material, count: 1 },
+      { ...second, count: 2 },
+    ]);
+  expect(staged({ method: "buy", ...first })).toEqual([
+    { ...material, count: 1, purpose: "payment" },
+  ]);
+  expect(staged({ method: "gather" })).toEqual([
+    { ...place, count: 1, purpose: "source" },
+  ]);
 });

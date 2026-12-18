@@ -62,7 +62,9 @@ CLIが出力する期限や記録の時刻は、実行環境の現地時刻で�
 
 手渡し、登録した保管先への出し入れ、不在中の売買では、品を動かせる人と場所が違う。個数と空き枠の確認方法、品と代価を一緒に渡す例は[持ち物・保管・取引](references/inventory.md)を読む。
 
-品を使うには `play --template consume`、身に付けるには `play --template attach`、個数を増やすには `play --template increase-count` を使う。作る場合は `craft`、技を学ぶ場合は `learn` で候補を確認する。
+品を使うには `play --template consume`、身に付けるには `play --template attach`、個数を増やすには `play --template increase-count` を使う。技を学ぶには `learn` を使う。
+
+製作は `play --template craft` で `product` の目標を選んでから `method` で作り方を選ぶ。受注中の依頼は未納の品と納品先を確認する。以前に自分で作った品を探すには、`--query` に品名を正確に指定する。使う材料と数量は `material` と `quantity`、消費しない道具は `tool` で選ぶ。補足や依頼を選んだだけで、品の消費や納品を決めない。[製作の手順](references/commands.md#作りたい品を選ぶ)
 
 抽選器は `search` の `draw` で利用条件を確認してから引く。説明式は `play --template draw-configure` で候補を選ぶ。[抽選器で遊ぶ](references/draw.md)を参照する。
 
