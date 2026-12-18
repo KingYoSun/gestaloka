@@ -55408,9 +55408,11 @@ test("選択した同行理由と対抗手段だけで審査し、相手の意�
   );
   await f.send(1, { command: "contact", targetId: owner });
   const decide = mockCraft({ valid: 0.5, oppositionConflict: 0.5 });
+  let last = "";
   const choose = async (template: string, picks: Record<string, string>) => {
     const calls = decide.mock.calls.length;
     const req = { template, requestId: randomUUID(), picks, evidence: [] };
+    last = req.requestId;
     const panel = await access.botChoices(user, f.world, req);
     expect(panel.ready).toBe(true);
     expect(panel.usedBytes).toBeGreaterThan(0);
@@ -55432,6 +55434,23 @@ test("選択した同行理由と対抗手段だけで審査し、相手の意�
     });
     expect(decide).toHaveBeenCalledTimes(1);
     decide.mockClear();
+    // 却下された申請は結果を残さず、選択と止まった理由だけを要求から引ける。
+    expect(
+      (
+        await isolated.databases.postgres.query(
+          "SELECT result,judgment FROM bot_request WHERE id=$1",
+          [last],
+        )
+      ).rows[0],
+    ).toMatchObject({
+      result: null,
+      judgment: {
+        picks: { target: npc },
+        evidence: [],
+        revision: expect.any(String),
+        stop: { code: "JUDGMENT_UNAVAILABLE" },
+      },
+    });
   }
   // 却下後、同じ試みかを照合できなければ、同行の可否を新たに判定しない。
   decide
@@ -55539,6 +55558,20 @@ test("製作の失敗後は任意の根拠を替えても再抽選せず、材�
       success: false,
       roll: 18,
       setting: { successThrough: limit },
+    });
+    expect(
+      (
+        await isolated.databases.postgres.query(
+          "SELECT judgment FROM bot_request WHERE id=$1",
+          [req.requestId],
+        )
+      ).rows[0].judgment,
+    ).toEqual({
+      template: "craft",
+      picks: req.picks,
+      evidence,
+      revision: panel.revision,
+      calls: [],
     });
     expect(
       (

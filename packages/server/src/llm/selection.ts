@@ -6,6 +6,14 @@ import type { EndingState } from "../runtime/status-changes.js";
 import type { CraftGoal } from "../runtime/blueprints.js";
 import type { Proposal } from "../runtime/choice-actions.js";
 
+// 申請が使った判断照会。reused は回答を借りた保存済みの呼出し。
+export type DecisionCall = {
+  id: string;
+  role: string;
+  hash: string;
+  reused?: string;
+  answers?: Record<string, number> | undefined;
+};
 export const packetLimit = 30 * 1024;
 export const materialLimit = 24 * 1024;
 export type Evidence = SelectionPreview["evidence"];
@@ -39,6 +47,7 @@ export const selection = new AsyncLocalStorage<{
   preview?: SelectionPreview;
   hash?: string;
   summary?: string | undefined;
+  calls?: DecisionCall[];
 }>();
 export class Measured extends Error {}
 export const measuring = () => selection.getStore()?.preview;

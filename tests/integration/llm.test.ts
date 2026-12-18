@@ -21,6 +21,10 @@ import {
   stablePrefix,
 } from "../../packages/server/src/llm/prompt.js";
 import { groundingPrompt } from "../../packages/server/src/llm/dice-instructions.js";
+import {
+  selection,
+  type DecisionCall,
+} from "../../packages/server/dist/llm/selection.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -386,6 +390,49 @@ test("判断APIの未送信・送信後切断・回答形式違反を区別し�
       charged_nano: "100000",
     });
     expect(send).toHaveBeenCalledTimes(5);
+
+    // 送った文字列をそのまま保存し、同じ世界で同じ文字列のときだけ回答を使い回す。
+    const world = randomUUID();
+    await databases.postgres.query(
+      "INSERT INTO world_budget(world_id,limit_nano) VALUES($1,1000000000)",
+      [world],
+    );
+    const calls: DecisionCall[] = [];
+    const ask = (id: string, state: object) =>
+      ExecutionBudget.run(
+        databases.postgres,
+        randomUUID(),
+        () =>
+          selection.run({ calls, evidence: [], actor: "", picks: {} }, () =>
+            client.decide(id, "world-dice-fields", state, paymentQuestion, 30),
+          ),
+        world,
+      );
+    const [first, same, reordered] = [randomUUID(), randomUUID(), randomUUID()];
+    await ask(first, { material: 1, tool: 2 });
+    expect(
+      (
+        await databases.postgres.query(
+          "SELECT request->'request' AS request FROM llm_call WHERE id=$1",
+          [first],
+        )
+      ).rows[0].request,
+    ).toEqual({ model: reply.model, body: send.mock.calls.at(-1)![1]!.body });
+    await ask(same, { material: 1, tool: 2 });
+    expect(send).toHaveBeenCalledTimes(6);
+    await ask(reordered, { tool: 2, material: 1 });
+    expect(send).toHaveBeenCalledTimes(7);
+    expect(calls).toMatchObject([
+      { id: first, answers: { payment0: 0.9 } },
+      { id: same, reused: first, hash: calls[0]!.hash },
+      { id: reordered, answers: { payment0: 0.9 } },
+    ]);
+    expect(calls[2]!.hash).not.toBe(calls[0]!.hash);
+    expect(calls[2]!.reused).toBeUndefined();
+    await databases.postgres.query(
+      "DELETE FROM world_budget WHERE world_id=$1",
+      [world],
+    );
   } finally {
     vi.unstubAllGlobals();
     if (server.listening) await close();
