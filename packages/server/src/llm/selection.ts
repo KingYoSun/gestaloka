@@ -1,12 +1,23 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { AccessError } from "../http/access-error.js";
 import type { SelectionPreview } from "@gestaloka/contracts";
+import type { EvidenceSource } from "../runtime/evidence.js";
+import type { EndingState } from "../runtime/status-changes.js";
 
 export const packetLimit = 30 * 1024;
 export const materialLimit = 24 * 1024;
 export type Evidence = SelectionPreview["evidence"];
+export type Selection = NonNullable<ReturnType<typeof selection.getStore>>;
 // 申請ごとに隔離。見積もりと本送信で同じ資料・質問・シリアライズを使う。
 export const selection = new AsyncLocalStorage<{
+  template?: string;
+  placeId?: string | undefined;
+  at?: number;
+  checkSource?: (id: string) => Promise<void>;
+  sources?: ReadonlyMap<string, EvidenceSource>;
+  itemRecords?: ReadonlySet<string>;
+  selected?: readonly string[];
+  ending?: EndingState[];
   evidence: Evidence;
   actor: string;
   picks: Record<string, string>;
@@ -35,6 +46,7 @@ export function evidenceBytes(value: unknown) {
       "evidence",
       "item",
       "requirement",
+      "proof",
     ]
       .filter((k) => state[k] !== undefined)
       .map((k) => [k, state[k]]),
@@ -52,9 +64,7 @@ export function fitsPacket(request: Packet) {
 function recordSize({ kind, id, label, detail }: Evidence[number]) {
   return sizeOf({ kind, id, label, detail });
 }
-export function measurePacket(request: Packet, extras: readonly Packet[] = []) {
-  const scope = selection.getStore();
-  if (!scope) return;
+export function measureSelection(scope: Selection) {
   const { preview, evidence, picks, declaration } = scope;
   const materialBytes =
     sizeOf(declaration ?? []) +
@@ -71,13 +81,18 @@ export function measurePacket(request: Packet, extras: readonly Packet[] = []) {
     if (preview) throw new Measured();
     limitError(usedBytes, materialBytes);
   }
+}
+export function measurePacket(request: Packet, extras: readonly Packet[] = []) {
+  const scope = selection.getStore();
+  if (!scope) return;
+  measureSelection(scope);
   if (!fitsPacket(request) || !extras.every(fitsPacket))
     throw new AccessError(
       409,
       "JUDGMENT_MATERIAL_LIMIT",
       "サーバー側の照合資料が1回の上限を超えました。抽選せず、SPも消費していません。",
     );
-  if (preview) throw new Measured();
+  if (scope.preview) throw new Measured();
 }
 export function limitError(total?: number, material?: number): never {
   const size =

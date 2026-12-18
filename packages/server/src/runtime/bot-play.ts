@@ -10,6 +10,7 @@ import {
   incomplete,
   selection,
   measuring,
+  measureSelection,
   Measured,
   materialLimit as materialBudget,
   packetLimit,
@@ -381,6 +382,7 @@ import {
 import {
   directStatusReview,
   editableStatus,
+  endingStates,
   isOppositionResult,
   settleStateEnds,
   type StatusReview,
@@ -1053,6 +1055,7 @@ type Plan = {
   drawReview?: DrawJudgement;
   storageEffect?: Awaited<ReturnType<typeof planRelocation>>["storageEffect"];
   items?: ItemOutcome[];
+  localConsumption?: { place: string; item: string };
   // 時刻に成立させる状態（ADR-144）。申請時の確定からは外してある。
   reservedState?: Change;
   // 時刻に届く物品。照合済みの値を付け、申請時の確定からは外してある。
@@ -15837,6 +15840,40 @@ export class BotPlay {
         let answers;
         if (stateProposal) {
           const { targets, effects, performed } = stateProposal;
+          const choice = selection.getStore();
+          if (choice?.template === "end") {
+            const { changes } = proposal;
+            const changed = () =>
+              reject(
+                "STATE_TARGET_CHANGED",
+                "同じ対象の現行状態を指定してください",
+              );
+            if (
+              choice.actor !== actor ||
+              targets.length !== 1 ||
+              targets[0] !== actor ||
+              endStateTargets?.length !== 1 ||
+              endStateTargets[0] !== actor ||
+              effects?.length ||
+              performed
+            )
+              changed();
+            const edges = await context.edges(changes.endEdges);
+            const current = [...edges.values()];
+            const [nodes, lifetimes] = await Promise.all([
+              context.nodes(current.map((e) => e.target)),
+              this.#lifetimes(this.pool, world, context, current, actor),
+            ]);
+            choice.ending =
+              endingStates(
+                choice,
+                changes,
+                edges,
+                nodes,
+                lifetimes,
+                this.now().getTime(),
+              ) ?? changed();
+          }
           const claim =
             allowApply[i] &&
             !decidingRequest.getStore()?.strict &&
@@ -16773,12 +16810,16 @@ export class BotPlay {
     basis?: string,
   ) {
     const definition = await context.node(itemDefinitionId(node.id));
-    const description = [
+    const states = await this.#placeStates(context, node.id, actor);
+    const scope = selection.getStore();
+    const consume =
+      scope?.template === "consume" && scope.picks.item === node.id;
+    if (consume) scope.itemRecords = new Set(states.map((s) => s.relation.id));
+    const parts = [
       definition?.kind === "script" ? definition.text : basis,
-      ...(await this.#placeStates(context, node.id, actor)).map((s) => s.text),
-    ]
-      .filter(Boolean)
-      .join("\n");
+      ...states.map((s) => (consume ? s.text + stateNote(s.relation) : s.text)),
+    ].filter(Boolean);
+    const description = (consume ? [...new Set(parts)] : parts).join("\n");
     return { label: node.text, ...(description && { description }) };
   }
   // 初回に照合した携行枠は品に保存し、外しても残す（ADR-200）。
@@ -16885,6 +16926,71 @@ export class BotPlay {
       );
     return use;
   }
+  async #itemsForSale(db: Db, world: string, place: string, ids: string[]) {
+    const { rows } = await db.query<{ id: string }>(
+      "SELECT offer->>'itemId' AS id FROM play_application WHERE world_id=$1 AND result IS NULL AND offer->>'storageId'=$2 AND offer->>'itemId'=ANY($3::text[])",
+      [world, place, ids],
+    );
+    return new Set(rows.map((r) => r.id));
+  }
+
+  // 場所そのものを使う供給と、在庫から1個減らす現物を区別する。
+  // 候補の取得と実行の両方で、現地・保持者・取り置き・売出しを読み直す。
+  async #localConsumables(
+    db: Db,
+    world: string,
+    context: WorldContext,
+    actor: string,
+    place: string,
+    selected?: string,
+  ): Promise<ChoiceFacts["items"]> {
+    if (!(await this.#supplyPlaces(context, actor)).includes(place)) return [];
+    const ground = await groundItems(context, place);
+    const ids = selected
+      ? [selected]
+      : [
+          ...new Set([
+            ...ground,
+            ...(await context.relations(place, "has", "out", latest)).flatMap(
+              (e) => (e.role ? [] : [e.target]),
+            ),
+          ]),
+        ];
+    if (!ids.length) return [];
+    const [nodes, holdings, reserved, actors, forSale] = await Promise.all([
+      context.nodes(ids),
+      context.holdings(ids),
+      context.reservedItems(ids),
+      context.inventoryActors(context.worldId, ids),
+      this.#itemsForSale(db, world, place, ids),
+    ]);
+    return ids.flatMap((id) => {
+      const node = nodes.get(id);
+      const held = holdings.get(id);
+      if (
+        node?.kind !== "existence" ||
+        actors.has(id) ||
+        id === actor ||
+        id === place ||
+        !visibleTo(node, actor, true) ||
+        (held ? held.source !== place : !ground.has(id)) ||
+        forSale.has(id) ||
+        (reserved.get(id) ?? 0) >= (node.count ?? 1)
+      )
+        return [];
+      return [
+        {
+          id,
+          label: node.text,
+          count: node.count ?? 1,
+          reserved: reserved.get(id) ?? 0,
+          ...(node.use && { use: node.use }),
+          detail: `現在地の現物。残り${node.count ?? 1}個から1個を使う`,
+        },
+      ];
+    });
+  }
+
   // 本人が今いて、中身を使える場所。
   async #supplyPlaces(context: WorldContext, actor: string) {
     const places = await directPlaces(context, actor);
@@ -16914,7 +17020,7 @@ export class BotPlay {
     return edges.flatMap((edge) => {
       const node = nodes.get(edge.target);
       return editableStatus(edge, node) && node && visibleTo(node, actor, true)
-        ? [node]
+        ? [{ id: node.id, text: node.text, relation: edge }]
         : [];
     });
   }
@@ -18094,7 +18200,14 @@ export class BotPlay {
           held = await context.holding(op.id);
         if (
           node?.kind !== "existence" ||
-          !(rest || (held && changes.endEdges.includes(held.id)))
+          !(
+            rest ||
+            (held
+              ? changes.endEdges.includes(held.id)
+              : (await groundPlacement(context, op.id)).some((e) =>
+                  changes.endEdges.includes(e.id),
+                ))
+          )
         )
           continue;
         // 消費しても残った品は、呼称が改まった元の品か、同じ持ち主に作った品か、
@@ -19613,6 +19726,7 @@ export class BotPlay {
       fatal: string[] = [],
       locates: Locate[] | undefined;
     let mixedMoves: Locate[] | undefined;
+    let localConsumption: Plan["localConsumption"];
     const boardings: Boarding[] = [],
       baseFees: BaseFee[] = [];
     let statusReview: StatusReview | undefined;
@@ -19977,6 +20091,39 @@ export class BotPlay {
             continue;
           }
           const incoming = await holders(id);
+          if (
+            op.type === "consume" &&
+            op.onSelf &&
+            input.command === "update" &&
+            selection.getStore()?.template === "consume" &&
+            !incoming.some((e) => !e.role && e.source === actor)
+          ) {
+            const location = selection.getStore()?.placeId;
+            if (
+              !location ||
+              op.count !== 1 ||
+              !(
+                await this.#localConsumables(
+                  db,
+                  world,
+                  context,
+                  actor,
+                  location,
+                  id,
+                )
+              ).length
+            )
+              reject(
+                "CHOICE_CHANGED",
+                "その現物は今いる場所で使えません。所持・売り出し・取り置きを確認してください。",
+              );
+            await context.assertMovable(id);
+            localConsumption = { place: location, item: id };
+            placed.add(op);
+            parties.add(actor);
+            plannedOps.push(op);
+            continue;
+          }
           if (op.type === "move") {
             const held = incoming.find((e) => !e.role);
             if (input.command === "oppose" && held?.source === op.to) {
@@ -20195,7 +20342,7 @@ export class BotPlay {
                         .initial_prompt,
                     },
                   )
-                : held && (held.source === actor || placed.has(op))
+                : held?.source === actor || placed.has(op)
                   ? (item.use ??
                     (await this.#itemUse(
                       context,
@@ -20203,7 +20350,7 @@ export class BotPlay {
                       derivedId(`use:${op.id}`),
                       item,
                       needs,
-                      { basis: held.text, use: op.use },
+                      { basis: held?.text, use: op.use },
                     )))
                   : undefined;
           if (op.onSelf && !(use && itemActs(use, needs)))
@@ -20253,7 +20400,11 @@ export class BotPlay {
           if (!use || op.type !== "consume") continue;
           // 残った同じ品にだけ効果を保存する。呼称が改まった品は次の消費で判定し直す。
           const rest = changes.revisions.find((node) => node.id === op.id);
-          if (rest?.kind === "existence" && rest.text !== use.leaves)
+          if (
+            selection.getStore()?.template !== "consume" &&
+            rest?.kind === "existence" &&
+            rest.text !== use.leaves
+          )
             rest.use = use;
           await applyItemUse(
             context,
@@ -21628,6 +21779,7 @@ export class BotPlay {
       experienceReferences,
       ...(stealth ? { stealth } : {}),
       ...(handoff ? { handoff } : {}),
+      ...(localConsumption && { localConsumption }),
       ...(locates ? { locates } : {}),
       ...(mixedMoves?.length ? { mixedMoves } : {}),
       ...(boardings.length ? { boardings } : {}),
@@ -24561,6 +24713,12 @@ export class BotPlay {
       experience,
       definitions,
       browse,
+      {
+        items: own.items,
+        skills: own.skills,
+        states: physical.states,
+        placeStates: placeStates?.states ?? [],
+      },
     );
     return { ctx, locations, facts, ...research };
   }
@@ -24588,6 +24746,7 @@ export class BotPlay {
       experiences,
       records,
       display,
+      sourcesFor,
     } = await this.#bookFacts(world, actor, input);
     const { requestId, template } = input;
     const first = book.places[0];
@@ -24707,11 +24866,26 @@ export class BotPlay {
       requestId,
       template,
       products,
+      ...(template === "consume" &&
+        first &&
+        needs.length && {
+          localItems: await this.#localConsumables(
+            this.pool,
+            world,
+            ctx,
+            actor,
+            first.id,
+          ),
+        }),
       storageSlots: limits.storageSlots,
       maxCarrySlots: limits.attachCarrySlots,
       places: first
         ? [
-            { ...first, registerable: !!access && !access.registered },
+            {
+              ...first,
+              registerable: !!access && !access.registered,
+              canUse: !access?.registered || access.allowed,
+            },
             ...routes,
           ]
         : [],
@@ -24739,7 +24913,11 @@ export class BotPlay {
     );
     result.preview.evidence = page.items;
     if (page.next) result.preview.nextEvidence = page.next;
-    return result;
+    return {
+      ...result,
+      placeId: first?.id,
+      sources: await sourcesFor(result.selected),
+    };
   }
 
   async editEvidence(
@@ -24877,13 +25055,9 @@ export class BotPlay {
     input: PlaySelection,
   ) {
     const session = await this.current(world, actor);
-    const { preview, command, selected, mandatory } = await this.#choiceFacts(
-      world,
-      actor,
-      session,
-      input,
-    );
-    if (!command) return { preview, selected };
+    const { preview, command, selected, mandatory, sources, placeId } =
+      await this.#choiceFacts(world, actor, session, input);
+    if (!command) return { preview, selected, sources, placeId };
     const quote =
       command.command === "provide"
         ? playQuote(command)
@@ -24904,6 +25078,11 @@ export class BotPlay {
         return [slot.startsWith("consumeSkill") ? option : option.label];
       });
     const sizing = {
+      placeId,
+      at: this.now().getTime(),
+      template: input.template,
+      selected: input.evidence,
+      sources,
       preview,
       evidence: selected,
       summary: preview.summary,
@@ -24912,6 +25091,7 @@ export class BotPlay {
       picks: input.picks,
     };
     try {
+      measureSelection(sizing);
       await selection.run(sizing, () =>
         decidingRequest.run(
           { id: input.requestId, strict, extension },
@@ -25056,6 +25236,8 @@ export class BotPlay {
         actor,
         command,
         selected,
+        input.evidence.toSorted(),
+        ...sources.entries(),
         session?.id,
         session?.data.number,
         strict,
@@ -25065,7 +25247,7 @@ export class BotPlay {
     } else
       preview.summary =
         "選択した内容が容量を超えています。補足や追加した指定を減らしてください。";
-    return { preview, command, selected, declaration };
+    return { preview, command, selected, declaration, sources, placeId };
   }
 
   async preview(
@@ -25111,7 +25293,7 @@ export class BotPlay {
           saved.result,
         );
     }
-    const { preview, command, selected, declaration } =
+    const { preview, command, selected, declaration, sources, placeId } =
       await this.#prepareChoice(world, actor, user, input);
     if (
       preview.usedBytes > packetLimit ||
@@ -25127,6 +25309,29 @@ export class BotPlay {
       return await selection.run(
         {
           hash,
+          placeId,
+          checkSource: async (id) => {
+            const { sourcesFor, facts } = await this.#bookFacts(world, actor, {
+              picks: input.picks,
+              evidence: [id],
+            });
+            const now = (
+              await sourcesFor(selected.filter((e) => e.id === id))
+            ).get(id);
+            if (
+              !now ||
+              digest(now) !== digest(sources.get(id)) ||
+              (now.kind === "placeState" && facts.places[0]?.id !== placeId)
+            )
+              reject(
+                "CHOICE_CHANGED",
+                "選んだ根拠が変わりました。現在の記録を確認してください。",
+              );
+          },
+          at: this.now().getTime(),
+          template: input.template,
+          selected: input.evidence,
+          sources,
           evidence: selected,
           declaration,
           actor,
@@ -28071,6 +28276,23 @@ export class BotPlay {
               } else {
                 // すぐ確定する申請は、検索で得た依存版も確定と同時に確かめる。
                 plan.context.dependOn(basis);
+                // 売り出しと期限の経過ではグラフの版が変わらない。世界ロック中に再確認する。
+                if (plan.localConsumption && !committed) {
+                  const { place, item } = plan.localConsumption;
+                  if (
+                    !(await plan.context.holding(item)) &&
+                    !(await groundedAt(plan.context, item, [place]))
+                  )
+                    reject(
+                      "CHOICE_CHANGED",
+                      "その現物はもうこの場所で使えません。現在の候補を確認してください。",
+                    );
+                  if ((await this.#itemsForSale(db, world, place, [item])).size)
+                    reject(
+                      "CHOICE_CHANGED",
+                      "その現物は販売中です。現在の候補を確認してください。",
+                    );
+                }
                 const stay = plan.stealth?.stay;
                 if (
                   plan.stealth &&

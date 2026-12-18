@@ -54749,7 +54749,7 @@ test("選択式の見積りで本人に見える根拠を選び、判定と再�
   const user = f.people[0]!.id,
     food = await item("焼いたパン", 3),
     proof = await item("木皿", 1);
-  const decide = mockCraft({ valid: 1 });
+  const decide = mockCraft(mealScores);
   const req = {
     template: "consume",
     requestId: randomUUID(),
@@ -54789,10 +54789,20 @@ test("選択式の見積りで本人に見える根拠を選び、判定と再�
   await access.botCommand(user, f.world, selected);
   await access.botCommand(user, f.world, reversed);
   expect(decide).toHaveBeenCalledTimes(1);
-  const [, , state] = decide.mock.calls[0]!;
+  const [, , state, questions] = decide.mock.calls[0]!;
+  expect(Object.keys(questions).sort()).toEqual([
+    "extra",
+    "large",
+    "max",
+    "serving",
+    "sip",
+    "tiny",
+  ]);
   expect(state).not.toHaveProperty("selectedEvidence");
   expect(state).toMatchObject({
-    use: { restore: { [needId]: 25 } },
+    item: { label: "焼いたパン" },
+    maximum: 100,
+    use: {},
   });
   const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
   expect(panel.usedBytes).toBe(panel.materialBytes + bytes(req.picks));
@@ -54806,6 +54816,458 @@ test("選択式の見積りで本人に見える根拠を選び、判定と再�
   expect((await self()).belongings.items).toContainEqual(
     expect.objectContaining({ id: food, count: 2 }),
   );
+});
+
+test("選択式の初回飲食は量・残品・現地の供給の不足を区別し、未決や不一致なら消費しない", async () => {
+  const { f, actor, needId, item, self } = await needFixture({ turns: 100 });
+  const user = f.people[0]!.id;
+  const food = await item("小さなパン", 2);
+  const before = await self();
+  const sp = await access.botPlay.dailySp(f.world, actor);
+  const pass = mealScores;
+  const decide = mockCraft(pass);
+  const submit = async (place: boolean) => {
+    const cmd = await chosen(f, 0, {
+      template: "consume",
+      requestId: randomUUID(),
+      evidence: [],
+      picks: {
+        item: place ? f.place : food,
+        ...(place && { source: "eat" }),
+        need: needId,
+        restore: "25",
+      },
+    });
+    return access.botCommand(user, f.world, cmd);
+  };
+  for (const [field, score, reason] of [
+    ["serving", 0, "一回分の分量"],
+    ["serving", 0.5, "一回分の分量"],
+    ["extra", 1, "残る容器・追加効果"],
+    ["source", 0, "その場で使える供給"],
+  ] as const) {
+    decide.mockResolvedValueOnce({ ...pass, [field]: score });
+    await expect(submit(field === "source")).rejects.toMatchObject({
+      code: "JUDGMENT_UNAVAILABLE",
+      message: expect.stringContaining(reason),
+    });
+    expect(decide.mock.calls.at(-1)![3]).toHaveProperty(field);
+  }
+  const after = await self();
+  expect(after.needs).toEqual(before.needs);
+  expect(after.belongings.items).toEqual(before.belongings.items);
+  expect(await f.store.context(f.graph).node(food)).not.toHaveProperty("use");
+  await expect(submit(true)).resolves.toMatchObject({
+    spentSp: 0,
+    stateChanges: expect.arrayContaining([
+      expect.objectContaining({ actorId: actor, change: "satisfied" }),
+    ]),
+  });
+  expect(decide).toHaveBeenCalledTimes(5);
+  const [, , state, questions] = decide.mock.calls.at(-1)!;
+  expect(state).toMatchObject({
+    item: { place: true },
+    choice: expect.stringContaining("食事をとる"),
+  });
+  expect(Object.keys(questions).sort()).toEqual([
+    "extra",
+    "large",
+    "max",
+    "serving",
+    "sip",
+    "source",
+    "tiny",
+  ]);
+  expect(await f.store.context(f.graph).node(f.place)).not.toHaveProperty(
+    "use",
+  );
+  expect(diceRuntime.rollDice).not.toHaveBeenCalled();
+  expect(await access.botPlay.dailySp(f.world, actor)).toEqual(sp);
+});
+
+const mealScores = {
+  tiny: 1,
+  sip: 1,
+  serving: 1,
+  large: 0,
+  max: 0,
+  extra: 0,
+  source: 1,
+};
+
+test.each(["場所の所持品", "地面の発見物", "手持ち"])(
+  "選択式の飲食で%sを1個ずつ使い、残りの量を選び直せる。再送と場所の供給では減らない",
+  async (kind) => {
+    const { f, actor, needId, item, self, endTurn } = await needFixture({
+      turns: 20,
+    });
+    await isolated.databases.postgres.query(
+      "UPDATE world_construction SET state='finished' WHERE id=$1",
+      [f.world],
+    );
+    const user = f.people[0]!.id;
+    for (let i = 0; i < 4; i++) await endTurn();
+    const remaining = async () =>
+      (await self()).needs!.find((n) => n.id === needId)!.remaining;
+    expect(await remaining()).toBe(16);
+    const ctx = () => f.store.context(f.graph);
+    const changes: Change = {
+      nodes: [],
+      edges: [],
+      revisions: [],
+      endEdges: [],
+    };
+    mark(changes, f.place, "この広場では誰でも無料で食事ができる。");
+    const ground = kind === "地面の発見物";
+    const holder = kind === "手持ち" ? actor : f.place;
+    const food = ground
+      ? randomUUID()
+      : await item("焼き菓子", 2, undefined, holder);
+    if (ground) {
+      changes.nodes.push({
+        id: food,
+        kind: "existence",
+        text: "焼き菓子",
+        count: 2,
+      });
+      mark(changes, f.place, "ground", [{ id: food, text: "ground-item" }]);
+    }
+    const placement = changes.edges.at(-1)!;
+    const until = Date.now() + 600_000;
+    if (ground) placement.period.until = until;
+    const commitId = randomUUID();
+    await f.store.commit(await f.store.claim(f.graph, commitId), ctx(), {
+      commitId,
+      at: Date.now(),
+      changes,
+    });
+    const decide = mockCraft(mealScores);
+    const use = async (id: string, restore: string, leaves = false) => {
+      const cmd = await chosen(f, 0, {
+        requestId: randomUUID(),
+        template: "consume",
+        picks: {
+          item: id,
+          ...(id === f.place && { source: "eat" }),
+          ...(leaves && { leaves: "part" }),
+          need: needId,
+          restore,
+        },
+        evidence: [],
+      });
+      const send = () => access.botCommand(user, f.world, cmd);
+      const result = await send();
+      expect(result).toMatchObject({
+        commitId: cmd.requestId,
+        spentSp: 0,
+        stateChanges: expect.arrayContaining([
+          expect.objectContaining({ actorId: actor, change: "satisfied" }),
+        ]),
+      });
+      await expect(send()).resolves.toMatchObject({ commitId: cmd.requestId });
+    };
+    await use(f.place, "1");
+    expect(await remaining()).toBe(17);
+    expect(await ctx().node(food)).toMatchObject({ count: 2 });
+    decide.mockResolvedValueOnce({
+      ...mealScores,
+      tiny: 0,
+      sip: 0,
+      serving: 0,
+    });
+    await expect(use(food, "1")).rejects.toMatchObject({
+      code: "JUDGMENT_UNAVAILABLE",
+    });
+    expect(await remaining()).toBe(17);
+    expect(await ctx().node(food)).toMatchObject({ count: 2 });
+    await use(food, "1", ground);
+    expect(await remaining()).toBe(18);
+    expect(await ctx().node(food)).toMatchObject({ count: 1 });
+    expect(await ctx().node(food)).not.toHaveProperty("use");
+    if (ground) {
+      const found = await ctx().relations(
+        placement.source,
+        "status",
+        "out",
+        Date.now(),
+      );
+      expect(found).toHaveLength(2);
+      expect(found.every((e) => e.period.until === until)).toBe(true);
+      const rest = found.find((e) => e.target !== food)!;
+      expect(await ctx().node(rest.target)).toMatchObject({
+        count: 1,
+        text: "「焼き菓子」の残り",
+      });
+      // 最後の1個が照合中に期限を迎えたら、回復だけを確定しない。
+      const clock = vi.spyOn(Date, "now").mockReturnValue(until - 1);
+      try {
+        decide.mockImplementationOnce(async () => {
+          clock.mockReturnValue(until);
+          return mealScores;
+        });
+        await expect(use(food, "10")).rejects.toMatchObject({
+          code: "CHOICE_CHANGED",
+        });
+      } finally {
+        clock.mockRestore();
+      }
+      expect(await remaining()).toBe(18);
+      expect((await ctx().edge(placement.id))!.period.until).toBe(until);
+    } else expect((await ctx().holding(food))?.source).toBe(holder);
+    await use(food, "10");
+    expect(await remaining()).toBe(20);
+    if (ground)
+      expect((await ctx().edge(placement.id))!.period.until).toBeLessThan(
+        until,
+      );
+    else expect(await ctx().holding(food)).toBeUndefined();
+    const panel = await access.botChoices(user, f.world, {
+      requestId: randomUUID(),
+      template: "consume",
+      picks: {},
+      evidence: [],
+    });
+    const options = panel.fields.find(
+      (field) => field.slot === "item",
+    )!.options;
+    expect(options.some((o) => o.id === food)).toBe(false);
+    expect(options.some((o) => o.id === f.place)).toBe(true);
+    expect(decide).toHaveBeenCalledTimes(ground ? 5 : 4);
+  },
+);
+
+test("選択式の現地飲食で本人の保管先だけを使い、取り置き・販売中・他人の所持品と遠隔地の品を除く", async () => {
+  const { f, actor, needId, item } = await needFixture({ turns: 20 }, 2);
+  const user = f.people[0]!.id,
+    peer = f.actors[1]!;
+  const stored = await item("蒸しパン", 1, undefined, f.place);
+  const sale = await item("干し柿", 1, undefined, f.place);
+  const held = await item("取り置いた林檎", 1, undefined, f.place);
+  const other = await item("隣の人の梨", 1, undefined, peer);
+  const distant = await item("遠くの食事", 1, undefined, f.far);
+  await f.apply([
+    { type: "grant", person: peer, storage: f.place, basis: "保管先" },
+  ]);
+  const available = async () => {
+    const panel = await access.botChoices(user, f.world, {
+      requestId: randomUUID(),
+      template: "consume",
+      picks: {},
+      evidence: [],
+    });
+    return panel.fields
+      .find((field) => field.slot === "item")!
+      .options.map((x) => x.id);
+  };
+  expect(await available()).not.toContain(stored);
+  await f.apply([
+    { type: "grant", person: actor, storage: f.place, basis: "共同利用" },
+  ]);
+  const cmd = (id: string) =>
+    chosen(f, 0, {
+      requestId: randomUUID(),
+      template: "consume",
+      picks: { item: id, need: needId, restore: "1" },
+      evidence: [],
+    });
+  const decide = mockCraft(mealScores);
+  const stale = await cmd(sale);
+  await f.send(0, {
+    command: "offer",
+    storageId: f.place,
+    itemId: sale,
+    count: 1,
+    paymentLabel: "銅貨",
+    paymentCount: 1,
+    text: "干し柿を銅貨1枚で販売する",
+  });
+  const commitId = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    {
+      commitId,
+      at: Date.now(),
+      changes: { nodes: [], edges: [], revisions: [], endEdges: [] },
+    },
+    false,
+    { add: { id: randomUUID(), itemId: held, count: 1 }, release: [] },
+  );
+  const ids = await available();
+  expect(ids).toContain(stored);
+  for (const id of [held, sale, other, distant]) expect(ids).not.toContain(id);
+  await expect(access.botCommand(user, f.world, stale)).rejects.toMatchObject({
+    code: "CHOICE_CHANGED",
+  });
+  expect(decide).not.toHaveBeenCalled();
+  await expect(
+    access.botCommand(user, f.world, await cmd(stored)),
+  ).resolves.toMatchObject({ spentSp: 0 });
+  const ctx = f.store.context(f.graph);
+  expect(await ctx.holding(stored)).toBeUndefined();
+  for (const id of [held, sale])
+    expect((await ctx.holding(id))?.source).toBe(f.place);
+  expect(await ctx.reserved(held)).toBe(1);
+});
+
+test.each([false, true])(
+  "現地飲食の審査中に共同利用者が出品したら確定時の販売状況を確認し、再送で重複消費しない（取り下げ=%s）",
+  async (withdraw) => {
+    const { f, needId, item, self, endTurn } = await needFixture(
+      { turns: 20 },
+      2,
+    );
+    await endTurn();
+    await endTurn();
+    const food = await item("焼き林檎", 2, undefined, f.place);
+    await f.apply(
+      f.actors.map((person) => ({
+        type: "grant",
+        person,
+        storage: f.place,
+        basis: "共同利用",
+      })),
+    );
+    const remaining = async () =>
+      (await self()).needs!.find((n) => n.id === needId)!.remaining;
+    expect(await remaining()).toBe(18);
+    const cmd = await chosen(f, 0, {
+      requestId: randomUUID(),
+      template: "consume",
+      picks: { item: food, need: needId, restore: "1" },
+      evidence: [],
+    });
+    const decide = mockCraft(mealScores).mockImplementationOnce(async () => {
+      const applicationId = randomUUID();
+      await f.send(1, {
+        command: "offer",
+        requestId: applicationId,
+        storageId: f.place,
+        itemId: food,
+        count: 1,
+        paymentLabel: "銅貨",
+        paymentCount: 1,
+        text: "焼き林檎を銅貨1枚で販売する",
+      });
+      if (withdraw) await f.send(1, { command: "withdraw", applicationId });
+      return mealScores;
+    });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = access.botCommand(f.people[0]!.id, f.world, cmd);
+      if (withdraw)
+        await expect(result).resolves.toMatchObject({
+          commitId: cmd.requestId,
+          spentSp: 0,
+        });
+      else {
+        await expect(result).rejects.toMatchObject({ code: "CHOICE_CHANGED" });
+        expect(await f.store.receipt(f.graph, cmd.requestId)).toBeUndefined();
+      }
+      const ctx = f.store.context(f.graph);
+      expect((await ctx.holding(food))?.source).toBe(f.place);
+      expect(await ctx.node(food)).toMatchObject({ count: withdraw ? 1 : 2 });
+      expect(await remaining()).toBe(withdraw ? 19 : 18);
+    }
+    expect(decide).toHaveBeenCalledTimes(1);
+  },
+);
+
+test("選択式の現地飲食は照合済みの記録を重ねず、本人の別の観測で供給を確認し、再送でも選んだ量だけ一度回復する", async () => {
+  const { f, actor, needId, item, self, endTurn } = await needFixture({
+    turns: 4,
+  });
+  const user = f.people[0]!.id;
+  await endTurn();
+  await endTurn();
+  const remaining = async () =>
+    (await self()).needs!.find((n) => n.id === needId)!.remaining;
+  expect(await remaining()).toBe(2);
+  const bowl = await item("木の器", 1);
+  const changes: Change = { nodes: [], edges: [], revisions: [], endEdges: [] };
+  const description = "広場に炊き出しの案内板がある。";
+  mark(changes, f.place, description);
+  mark(changes, bowl, "一人前の食事が入る。");
+  const [included, unrelated] = changes.edges.map((e) => e.id) as [
+    string,
+    string,
+  ];
+  const supply = randomUUID();
+  const text = "旅人は誰でも広場の炊き出しで二人前まで無料で食事を取れる。";
+  changes.edges.push({
+    id: supply,
+    kind: "see",
+    source: actor,
+    target: f.place,
+    text,
+    period: { from: 0 },
+  });
+  await f.store.commit(
+    await f.store.claim(f.graph, randomUUID()),
+    f.store.context(f.graph),
+    {
+      commitId: randomUUID(),
+      at: Date.now(),
+      changes,
+    },
+  );
+  const sp = await access.botPlay.dailySp(f.world, actor);
+  const decide = mockCraft().mockImplementation(
+    async (_, __, ___, questions) => ({
+      ...mealScores,
+      // 二人前を裏付けられれば、選んだ一人前にも足りる。
+      sip: 0,
+      serving: 0,
+      large: 1,
+      ...(questions.supports ? { source: 1, supports: 1 } : { source: 0.5 }),
+    }),
+  );
+  const choose = (id: string) =>
+    chosen(f, 0, {
+      requestId: randomUUID(),
+      template: "consume",
+      picks: { item: f.place, source: "eat", need: needId, restore: "25" },
+      evidence: [id],
+    });
+  const other = await choose(unrelated);
+  await expect(
+    access.botCommand(user, f.world, { ...other, evidence: [supply] }),
+  ).rejects.toMatchObject({ code: "CHOICE_CHANGED" });
+  expect(decide).not.toHaveBeenCalled();
+  for (const cmd of [other, await choose(included)])
+    await expect(access.botCommand(user, f.world, cmd)).rejects.toMatchObject({
+      code: "JUDGMENT_UNAVAILABLE",
+      message: expect.stringContaining("その場で使える供給"),
+    });
+  expect(decide).toHaveBeenCalledTimes(2);
+  expect(await remaining()).toBe(2);
+  const cmd = await choose(supply);
+  const result = await access.botCommand(user, f.world, cmd);
+  expect(result).toMatchObject({ spentSp: 0, commitId: cmd.requestId });
+  expect(await remaining()).toBe(3);
+  await expect(access.botCommand(user, f.world, cmd)).resolves.toMatchObject({
+    commitId: cmd.requestId,
+  });
+  expect(await remaining()).toBe(3);
+  expect(await access.botPlay.dailySp(f.world, actor)).toEqual(sp);
+  expect(decide).toHaveBeenCalledTimes(4);
+  const [, , base, questions] = decide.mock.calls[0]!;
+  expect(base).toMatchObject({ item: { description } });
+  expect(base).not.toHaveProperty("proof");
+  expect(decide.mock.calls[1]!.slice(2, 4)).toEqual([base, questions]);
+  expect(decide.mock.calls[2]!.slice(2, 4)).toEqual([base, questions]);
+  const [, , checked, proofQuestions] = decide.mock.calls[3]!;
+  const { proof, ...original } = checked as Record<string, unknown>;
+  expect(original).toEqual(base);
+  expect(proof).toMatchObject({
+    subjectId: f.place,
+    observerId: actor,
+    text,
+    at: expect.any(Number),
+  });
+  expect(proofQuestions).toEqual({
+    ...questions,
+    supports: expect.any(Object),
+  });
 });
 
 test("選択式で製作・習得・予約・増量・観察・状態・登場・探索を無消費で準備する", async () => {
@@ -54858,7 +55320,7 @@ test("選択式で製作・習得・予約・増量・観察・状態・登場�
   expect(await access.botPlay.dailySp(f.world, actor)).toEqual(before);
 });
 
-test("技能習得で手持ちをすべて根拠に加えても、題材と必須照合の入力は変わらない", async () => {
+test("技能習得で補足を選んでも題材と必須照合は変わらず、選択枠を超えると照会の準備前に止まる", async () => {
   const { f, actor, item } = await needFixture();
   const topic = await item("平たい砥石", 1);
   const stock = await f.apply(
@@ -54883,18 +55345,38 @@ test("技能習得で手持ちをすべて根拠に加えても、題材と必�
       evidence,
     });
   const base = await preview([]);
-  const all = await preview([topic, ...extras]);
   expect(base.ready).toBe(true);
+  const [main, required] = measured.mock.calls[0]!;
+  expect(required).toHaveLength(1);
+  expect(required).toMatchObject([
+    { state: { evidence: { kind: "item", label: "平たい砥石" } } },
+  ]);
+  expect(JSON.stringify(main)).toContain("平たい砥石");
+  expect(JSON.stringify([main, required])).not.toMatch(/絵葉書|旅の便り/);
+  const one = await preview([extras[0]!]);
+  expect(one.ready).toBe(true);
+  expect(one.usedBytes).toBeGreaterThan(base.usedBytes);
+  expect(measured.mock.calls[1]![0]).toEqual(main);
+  const withExtra = measured.mock.calls[1]![1]!;
+  expect(withExtra).toHaveLength(2);
+  expect(withExtra).toEqual(expect.arrayContaining([...required!]));
+  expect(withExtra).toContainEqual(
+    expect.objectContaining({
+      state: expect.objectContaining({
+        evidence: expect.objectContaining({
+          kind: "item",
+          label: "絵葉書その0",
+          detail: expect.stringContaining("旅の便り"),
+        }),
+      }),
+    }),
+  );
+  measured.mockClear();
+  const all = await preview([topic, ...extras]);
   expect(all.ready).toBe(false);
   expect(all.usedBytes).toBeGreaterThan(all.limitBytes);
-  const [main, automatic] = measured.mock.calls[0]!;
-  expect(automatic).toHaveLength(1);
-  expect(JSON.stringify(main)).toContain("平たい砥石");
-  expect(JSON.stringify(main)).not.toMatch(/絵葉書|旅の便り/);
-  expect(measured.mock.calls[1]![0]).toEqual(main);
-  expect(measured.mock.calls[1]![1]).toEqual(
-    expect.arrayContaining([...automatic!]),
-  );
+  expect(all.materialBytes).toBeGreaterThan(all.materialLimitBytes);
+  expect(measured).not.toHaveBeenCalled();
   expect(decide).not.toHaveBeenCalled();
 });
 
@@ -54969,7 +55451,7 @@ test("選択した根拠が上限を超えると抽選とSP消費の前で止ま
       },
     ])
   ).changes.edges.find((e) => e.role === "skill")!.target;
-  const decide = mockCraft({ valid: 1 });
+  const decide = mockCraft(mealScores);
   const req = {
     template: "consume",
     requestId: randomUUID(),
@@ -55338,6 +55820,76 @@ test("1件だけで照会を超える旧状態も分割し、末尾で未決か�
   }
 });
 
+test("選択式の状態終了は任意性が未決か行動禁止なら止め、手放せる状態だけを再送しても1回で精算する", async () => {
+  const { f, actor, peer, user, changes, commit, add, ctx } =
+    await selfStateFixture();
+  const posture = add(actor, actor, "両手を上げている。");
+  const restraint = add(actor, peer, "縄で手を縛られている。");
+  restraint.release = "縄を解いたとき";
+  await commit(changes);
+  const before = await access.botPlay.dailySp(f.world, actor);
+  const decide = mockCraft();
+  const dice = vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(1);
+  const request = (both = false) =>
+    chosen(f, 0, {
+      template: "end",
+      requestId: randomUUID(),
+      picks: { state: posture.id, ...(both && { state2: restraint.id }) },
+      evidence: [],
+    });
+  const ok = { ...craftScores, waive: 1, blocked: 0 };
+  decide.mockResolvedValue({ ...ok, waive: 0.5 });
+  await expect(
+    access.botCommand(user, f.world, await request()),
+  ).rejects.toMatchObject({
+    code: "JUDGMENT_UNAVAILABLE",
+    message: expect.stringContaining("解除条件"),
+  });
+  decide.mockResolvedValue({ ...ok, blocked: 1 });
+  await expect(
+    access.botCommand(user, f.world, await request()),
+  ).rejects.toMatchObject({ code: "ACTION_RESTRICTED" });
+  // 任意放棄に肯定があっても、他者の拘束を混ぜて一括解除できない。
+  decide.mockResolvedValue(ok);
+  await expect(
+    access.botCommand(user, f.world, await request(true)),
+  ).rejects.toMatchObject({
+    code: "JUDGMENT_UNAVAILABLE",
+    message: expect.stringContaining("本人の実演や観測"),
+  });
+  expect(
+    decide.mock.calls.findLast(([, , , qs]) => qs.waive)?.[2],
+  ).toMatchObject({
+    records: [
+      { id: posture.id, creator: "self" },
+      { id: restraint.id, creator: "other", release: restraint.release },
+    ],
+  });
+  for (const edge of [posture, restraint])
+    expect((await ctx().edge(edge.id))!.period.until).toBeUndefined();
+  expect(dice).not.toHaveBeenCalled();
+  expect(await access.botPlay.dailySp(f.world, actor)).toEqual(before);
+  decide.mockClear();
+  const cmd = await request();
+  expect(decide).not.toHaveBeenCalled();
+  const sent = await access.botCommand(user, f.world, cmd);
+  expect(sent).toMatchObject({
+    spentSp: 1,
+    outcome: { success: true, roll: 1 },
+  });
+  expect((await access.botCommand(user, f.world, cmd)).outcome).toEqual(
+    sent.outcome,
+  );
+  expect(decide.mock.calls.filter(([, , , qs]) => qs.waive)).toHaveLength(1);
+  expect(decide.mock.calls.filter(([, , , qs]) => qs.blocked)).toHaveLength(1);
+  expect(dice).toHaveBeenCalledTimes(1);
+  expect((await access.botPlay.dailySp(f.world, actor)).remaining).toBe(
+    before.remaining - 1,
+  );
+  expect((await ctx().edge(posture.id))!.period.until).toBeDefined();
+  expect((await ctx().edge(restraint.id))!.period.until).toBeUndefined();
+});
+
 test("自己付与は予約込みで12件・新規200字まで。超過後も同じ本文の旧状態を個別に置換・終了できる", async () => {
   const { f, actor, peer, user, ctx, commit, changes, add } =
     await selfStateFixture();
@@ -55347,7 +55899,7 @@ test("自己付与は予約込みで12件・新規200字まで。超過後も同
   add(actor, actor, "身に付けた品").stateOrigin!.attachedItemId = randomUUID();
   mark(changes, actor, "手番に付いた状態");
   await commit(changes);
-  const decide = mockCraft();
+  const decide = mockCraft({ waive: 1, blocked: 0 });
   const preview = (template: string, picks: Record<string, string>) =>
     access.botChoices(user, f.world, {
       requestId: randomUUID(),

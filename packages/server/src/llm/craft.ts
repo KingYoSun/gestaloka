@@ -6,6 +6,7 @@ import type {
   WorldDice,
 } from "@gestaloka/contracts";
 import { judgmentStage } from "../runtime/request-stages.js";
+import { skillPractice } from "../runtime/choice-actions.js";
 import type { LlmClient } from "./client.js";
 import {
   askFixed,
@@ -385,7 +386,21 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       ]),
     ),
   };
-  const bonuses = bonusParts(questions, text, [{ actorId: actor }], true);
+  // 成功後に失う技能の名前を、今回使う手段や練習の実績として評価させない。
+  const scope = selection.getStore();
+  const subject =
+    scope?.template === "learn" &&
+    scope.evidence.find((e) => e.id === scope.picks.subject);
+  const work =
+    scope?.template === "learn" && learning.length === 1
+      ? {
+          consumeSkillIds: learning[0]!.consumeSkillIds,
+          text: subject
+            ? skillPractice(subject.label, learning[0]!.text)
+            : learning[0]!.text,
+        }
+      : undefined;
+  const bonuses = bonusParts(questions, text, [{ actorId: actor }], true, work);
   const mentioned = ({ id, label }: { id: string; label: string }) =>
     text.includes(id) ||
     text.includes(shortId(id)) ||

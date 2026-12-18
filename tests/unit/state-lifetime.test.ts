@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "vitest";
 import { orderProductionStatus } from "../../packages/server/src/runtime/npc-task-result.js";
 import { stateLifetimes } from "../../packages/server/src/runtime/state-lifetime.js";
+import { endingStates } from "../../packages/server/src/runtime/status-changes.js";
 import type { WorldContext } from "../../packages/server/src/world/store.js";
 
 const [viewer, foe, place, script, event, condition, stateId] = Array.from(
@@ -79,4 +80,84 @@ test("継続条件の人物名は、状態を起こした出来事を見た人�
   expect(await read({}, expression, false)).toBe(
     "相手とミオが同じ場所にいる、またはミオが蔵にいる間だけ続く",
   );
+});
+
+test("同じ本文の終了対象は関係ごとに付与者と制約を復元し、見えない相手のIDを渡さない", async () => {
+  const first: WorldEdge = {
+    id: stateId,
+    kind: "status",
+    role: "content",
+    source: viewer,
+    target: script,
+    period: { from: 10 },
+    stateOrigin: { actorId: viewer, requestId: randomUUID() },
+  };
+  const second: WorldEdge = {
+    ...first,
+    id: randomUUID(),
+    target: randomUUID(),
+    period: { from: 5, until: 25 },
+    stateOrigin: {
+      actorId: foe,
+      requestId: randomUUID(),
+      affectsMovement: true,
+    },
+    commandRestrictions: ["move"],
+    release: "見張りの交代後に解かれる。",
+  };
+  const picks = { state: second.id, state2: first.id };
+  const changes = {
+    nodes: [],
+    edges: [],
+    revisions: [],
+    endEdges: [second.id, first.id],
+  };
+  const nodes = [first, second].map((e) => ({
+    id: e.target,
+    kind: "script" as const,
+    text: "門の前で待機している。",
+  }));
+  const lifetime = await read(
+    {},
+    { eq: [`${foe}.directPlaceId`, `${viewer}.directPlaceId`] },
+    false,
+  );
+  const facts = (edge = second, at = 10) =>
+    endingStates(
+      { actor: viewer, picks },
+      changes,
+      new Map([
+        [first.id, first],
+        [edge.id, edge],
+      ]),
+      new Map(nodes.map((n) => [n.id, n])),
+      new Map([
+        [first.id, ""],
+        [second.id, lifetime!],
+      ]),
+      at,
+    );
+  const result = facts();
+  expect(result).toMatchObject([
+    {
+      id: second.id,
+      creator: "other",
+      since: 5,
+      until: 25,
+      lifetime: "相手とミオが同じ場所にいる間だけ続く",
+      commandRestrictions: ["move"],
+      affectsMovement: true,
+      release: second.release,
+    },
+    { id: first.id, creator: "self", since: 10, attached: false },
+  ]);
+  expect(JSON.stringify(result)).not.toContain(foe);
+  expect(facts({ ...second, stateOrigin: undefined })?.[0]?.creator).toBe(
+    "unknown",
+  );
+  expect(facts({ ...second, source: foe })).toBeUndefined();
+  expect(facts({ ...second, text: "system:strict-review" })).toBeUndefined();
+  expect(facts(second, 25)).toBeUndefined();
+  changes.endEdges.reverse();
+  expect(facts()).toBeUndefined();
 });
