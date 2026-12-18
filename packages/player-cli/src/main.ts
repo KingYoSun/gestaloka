@@ -56,7 +56,7 @@ import {
   playActionMessage,
 } from "@gestaloka/contracts";
 
-import { playerHelp, playerOptions } from "./help.js";
+import { craftGuide, playerHelp, playerOptions } from "./help.js";
 
 const Profile = z.object({
   server: z.url(),
@@ -691,6 +691,7 @@ async function selectPlay(
     remainingMaterialBytes: materialLimitBytes - materialBytes,
     ...(research && { research }),
     guide:
+      (selection.template === "craft" ? craftGuide + "\n" : "") +
       "申請の容量は選んだ項目と根拠だけで計算します。各候補の使用量は cost に表示されます。required が true の材料や技能を selectedEvidence にも含めた場合、同じ記録を数えるのは1回だけです。--submit を外し、--evidence で補足を選んで残り容量を比べられます。残りが負なら上限を超えています。",
   };
   if (values.quote || (!values.submit && !selection.direct)) return result;
@@ -706,7 +707,9 @@ async function selectPlay(
   if (!ready || !revision)
     return blocked(
       "SELECTION_REQUIRED",
-      "選択が完了していません。fields の候補から必要な項目を選んでください。",
+      preview.provision && preview.summary
+        ? preview.summary
+        : "選択が完了していません。fields の候補から必要な項目を選んでください。",
     );
   if (expectedSp !== undefined && (preview.expectedSp ?? 0) > expectedSp)
     return blocked(

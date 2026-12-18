@@ -506,12 +506,13 @@ export async function askFixed(
   state: object,
   questions: Questions,
   bonuses: Part[] = [],
+  workCheck?: Review,
 ) {
   const name = model.decision?.model;
 
   const player = selection.getStore();
   const plan = player?.template
-    ? eligibility(player, { state, questions })
+    ? eligibility(player, { state, questions }, workCheck)
     : undefined;
   const parts = plan?.replace
     ? []

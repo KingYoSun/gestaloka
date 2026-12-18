@@ -12,9 +12,11 @@ import type { WorldContext } from "../../packages/server/src/world/store.js";
 const actor = randomUUID(),
   world = randomUUID();
 const pool = (rows: object[] = []) =>
-  ({ query: async () => ({ rows }) }) as unknown as Parameters<
-    typeof researchChoices
-  >[0];
+  ({
+    query: async (sql: string) => ({
+      rows: sql.includes("player_evidence") ? rows : [],
+    }),
+  }) as unknown as Parameters<typeof researchChoices>[0];
 const empty = { items: [], skills: [], states: [], placeStates: [] };
 
 test("選択した材料・技能・状態・由来・観測だけを、現在の事実と履歴に分けて渡す", async () => {
@@ -255,4 +257,92 @@ test("直近の実演は選択した公開範囲内の確定イベントで裏�
     text: "橋を渡った",
   });
   expect(book.experiences[0]?.detail).toBe("申請時の主張");
+});
+
+test("BOOKで以前の製作物を品名から見つけ、検索を外しても選んだ品だけを目標にできる", async () => {
+  const label = "手縫いの帳面";
+  const history = [1, 2].map((day) => ({
+    id: randomUUID(),
+    label,
+    received_at: new Date(Date.UTC(2026, 0, day)),
+    request_id: randomUUID(),
+  }));
+  const paper = { id: randomUUID(), label: "紙の束", count: 3 };
+  const facts = {
+    actor,
+    template: "craft",
+    requestId: randomUUID(),
+    items: [paper],
+    skills: [],
+    states: [],
+    places: [],
+    people: [],
+    nearby: [],
+    needs: [],
+    laws: [],
+  };
+  const ctx = {
+    relevantExperiences: async () => [],
+    sceneObservations: async () => ({ items: [] }),
+    historyPage: async () => [],
+  } as unknown as WorldContext;
+  const query = vi.fn(async (sql: string, args: unknown[]) => {
+    if (sql.includes("player_evidence") || sql.includes("LIMIT 32"))
+      return { rows: [] };
+    expect(args.slice(0, 2)).toEqual([world, actor]);
+    const [probe] = JSON.parse(String(args[2]));
+    expect(probe).toMatchObject({ created: true, holding: { toId: actor } });
+    return {
+      rows: history.filter(
+        (h) => h.label === probe.label || h.id === probe.itemId,
+      ),
+    };
+  });
+  const load = (input: Parameters<typeof researchChoices>[4], browse = false) =>
+    researchChoices(
+      { query } as unknown as Parameters<typeof researchChoices>[0],
+      world,
+      ctx,
+      Date.now(),
+      input,
+      facts,
+      new Map(),
+      new Map(),
+      browse,
+      empty,
+    );
+  const book = await load(
+    { picks: {}, evidence: [], research: { kind: "record", query: label } },
+    true,
+  );
+  const found = book.display().items;
+  expect(found).toHaveLength(2);
+  expect(found[0]).toMatchObject({ kind: "record", label });
+  expect(found[0]!.detail).not.toBe(found[1]!.detail);
+  const product = found[0]!.id;
+  const input = {
+    template: "craft",
+    requestId: facts.requestId,
+    picks: {
+      product,
+      method: "process",
+      material: paper.id,
+      quantity: "1",
+      plan: "now",
+    },
+    evidence: [],
+  };
+  const replay = await load(input);
+  expect(replay.products).toEqual([
+    expect.objectContaining({ id: product, label }),
+  ]);
+  const { command, selected } = choices(
+    input,
+    { ...facts, products: replay.products },
+    replay.experiences,
+    replay.records,
+  );
+  expect(command).toBeDefined();
+  expect(selected.map((e) => e.id)).toEqual([paper.id]);
+  expect((await replay.sourcesFor(replay.products)).size).toBe(0);
 });

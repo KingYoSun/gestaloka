@@ -70,8 +70,43 @@ function relevant(scope: Selection, key: string, chosen: Fact[]) {
     );
     return chosen.filter(
       (f) =>
-        used.has(f.subjectId) &&
-        (f.kind === "itemState" || f.kind === "observation"),
+        (used.has(f.subjectId) &&
+          (f.kind === "itemState" || f.kind === "observation")) ||
+        (template === "craft" &&
+          f.subjectId === placeId &&
+          (f.kind === "placeState" || f.kind === "observation")),
+    );
+  }
+  if (
+    key === "feasible" &&
+    (template === "craft" || template === "increase-count")
+  ) {
+    if (
+      picks.method === "buy" ||
+      picks.method === "gather" ||
+      picks.method === "supply" ||
+      (picks.means === placeId && placeId)
+    )
+      return chosen.filter(
+        (f) =>
+          f.subjectId === placeId &&
+          (f.kind === "placeState" || f.kind === "observation"),
+      );
+    const used = new Set([
+      scope.actor,
+      placeId,
+      ...Object.entries(picks)
+        .filter(([k]) =>
+          /^(item|skill|means|tool|material\d*|lawMaterial)$/.test(k),
+        )
+        .map(([, id]) => id),
+    ]);
+    return chosen.filter(
+      (f) =>
+        f.kind === "experience" ||
+        f.kind === "skill" ||
+        (used.has(f.subjectId) &&
+          ["placeState", "itemState", "observation"].includes(f.kind)),
     );
   }
   if (
@@ -459,7 +494,11 @@ function consumption(scope: Selection, state: Row) {
 
 // 申請を成立させる証拠と、ダイスの成功範囲を広げる補足は別に判定する。
 // read は本来の質問群を含んだまま固定するので、根拠の変更で危険・工夫を再評価しない。
-export function eligibility(scope: Selection, read: Review) {
+export function eligibility(
+  scope: Selection,
+  read: Review,
+  workCheck?: Review,
+) {
   const state = read.state as Row;
   const qs = read.questions;
   const food =
@@ -473,6 +512,7 @@ export function eligibility(scope: Selection, read: Review) {
     scope.template === "learn" && qs.skillConflict && state.learning;
   const consumptionTest = food ? consumption(scope, state) : undefined;
   const test =
+    workCheck ??
     consumptionTest?.review ??
     (end ? ending(scope, state) : learn ? learning(scope, state) : undefined);
   if (food && test && qs.strict) {
@@ -499,6 +539,25 @@ export function eligibility(scope: Selection, read: Review) {
         Object.keys(test.questions).some((k) => !Number.isFinite(decision[k]))
       )
         insufficient("必要な照合項目の回答を取得できませんでした");
+      if (workCheck) {
+        answers.feasible =
+          !workCheck.questions.missing || no(decision.missing)
+            ? decision.feasible!
+            : 0;
+        if (
+          !yes(answers.feasible) &&
+          !no(decision.feasible) &&
+          !yes(decision.missing) &&
+          (await prove(
+            scope,
+            ask,
+            workCheck,
+            relevant(scope, "feasible", chosen),
+            "選んだ材料・技能または供給元からこの品を得られる具体的な根拠",
+          ))
+        )
+          answers.feasible = 1;
+      }
       if (consumptionTest && test) {
         const sources = chosen.filter(
           (f) =>

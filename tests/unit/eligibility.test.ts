@@ -20,6 +20,62 @@ import {
 const decision = decisionSettings({ LLM_DECISION_MODEL: "fixture" });
 const check = q("照合", "該当", "該当せず");
 
+test("製作の成立条件は加点と分け、現地の裏付けで購入の未決だけを補う", async () => {
+  const scope: Selection = {
+    actor: "a",
+    template: "craft",
+    placeId: "p",
+    picks: { method: "buy" },
+    evidence: [],
+    selected: ["skill", "other", "here"],
+    sources: new Map([
+      ["skill", { kind: "skill", subjectId: "skill", at: 1, text: "交渉" }],
+      [
+        "other",
+        { kind: "placeState", subjectId: "else", at: 1, text: "別の店" },
+      ],
+      [
+        "here",
+        { kind: "placeState", subjectId: "p", at: 1, text: "売り場の品書き" },
+      ],
+    ]),
+  };
+  const ask = async (feasible: number, missing?: number) => {
+    const decide = vi
+      .fn()
+      .mockResolvedValueOnce({ forbidden: 0 })
+      .mockResolvedValueOnce({ feasible, missing })
+      .mockResolvedValue({ feasible: 1, missing: 0, supports: 1 });
+    const result = await selection.run(scope, () =>
+      askFixed({ decision, decide }, "r", {}, { forbidden: check }, [], {
+        state: {},
+        questions: {
+          feasible: check,
+          ...(missing !== undefined && { missing: check }),
+        },
+      }),
+    );
+    return {
+      result,
+      proofs: decide.mock.calls.slice(2).map((c) => c[2].proof.text),
+    };
+  };
+  expect(await ask(0.5)).toMatchObject({
+    result: { feasible: 1 },
+    proofs: ["売り場の品書き"],
+  });
+  expect(await ask(0.1)).toMatchObject({
+    result: { feasible: 0.1 },
+    proofs: [],
+  });
+  scope.template = "increase-count";
+  scope.picks = { means: "p" };
+  expect(await ask(1, 1)).toMatchObject({
+    result: { feasible: 0 },
+    proofs: [],
+  });
+});
+
 test("Jevが認めた回復量まで選べる。どの量も裏付けられなければ＋1も通さない", async () => {
   const scores = {
     tiny: 0.5,

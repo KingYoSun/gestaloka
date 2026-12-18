@@ -3,6 +3,7 @@ import { AccessError } from "../http/access-error.js";
 import type { SelectionPreview } from "@gestaloka/contracts";
 import type { EvidenceSource } from "../runtime/evidence.js";
 import type { EndingState } from "../runtime/status-changes.js";
+import type { CraftGoal } from "../runtime/blueprints.js";
 
 export const packetLimit = 30 * 1024;
 export const materialLimit = 24 * 1024;
@@ -16,6 +17,16 @@ export const selection = new AsyncLocalStorage<{
   checkSource?: (id: string) => Promise<void>;
   sources?: ReadonlyMap<string, EvidenceSource>;
   itemRecords?: ReadonlySet<string>;
+  goal?: CraftGoal | undefined;
+  stock?: ReadonlyMap<string, { count: number; reserved: number }> | undefined;
+  stagesMaterials?:
+    | {
+        id: string;
+        label: string;
+        count: number;
+        purpose?: "payment" | "source";
+      }[]
+    | undefined;
   selected?: readonly string[];
   ending?: EndingState[];
   evidence: Evidence;
@@ -47,6 +58,11 @@ export function evidenceBytes(value: unknown) {
       "item",
       "requirement",
       "proof",
+      "供給元",
+      "習得済みの技能",
+      "試みる工程",
+      "消費する材料",
+      "使う道具",
     ]
       .filter((k) => state[k] !== undefined)
       .map((k) => [k, state[k]]),

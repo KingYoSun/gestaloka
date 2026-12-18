@@ -11,7 +11,12 @@ import { AccessError } from "../http/access.js";
 import { Measured } from "../llm/selection.js";
 import { atTime, derivedId, type Change } from "../world/model.js";
 import { addRoute, directPlaces } from "../world/locations.js";
-import { planBelongings, type BelongingOp } from "../world/belongings.js";
+import {
+  planBelongings,
+  readItemDescription,
+  visibleTo,
+  type BelongingOp,
+} from "../world/belongings.js";
 import {
   WorldConflict,
   type Dependency,
@@ -59,6 +64,16 @@ type Requirement = {
 };
 // 予約の材料の要件と提供済みの数（ADR-144）。
 type Needed = Requirement & { provided: number };
+export type CraftGoal = {
+  id: string;
+  label: string;
+  detail: string;
+  instruction: string;
+  remaining: number;
+  placeId: string;
+  destinationId: string;
+  destinationName: string;
+};
 type Quest = {
   id: string;
   author: string;
@@ -287,7 +302,6 @@ type Withdrawal = {
 };
 type Reason = { code: string; message: string };
 type Provide = Extract<BlueprintAction, { command: "provide" }>;
-// 判断モデルが、品を要件の材料に充てられると答えた名前の組（ADR-156）。
 type ProvisionCheck = {
   maxCount: number;
   remaining?: number;
@@ -636,6 +650,80 @@ export class Blueprints {
         }),
       }
     );
+  }
+
+  // 掲示板で受注できる依頼は世界ごとに本人1件。要件番号は除外前の順序を保つ。
+  async craftGoals(
+    world: string,
+    actor: string,
+    selected?: string,
+    db: Db = this.pool,
+  ): Promise<CraftGoal[]> {
+    const { rows } = await db.query<{
+      id: string;
+      graph: string;
+      place_id: string;
+      destination: string;
+      text: string;
+      due: Date;
+      requirements: Needed[];
+    }>(
+      `SELECT r.id,c.world_id AS graph,r.place_id,r.target_ids[1] AS destination,r.text,r.due,r.requirements
+       FROM bot_reservation r JOIN world_construction c ON c.id=r.world_id
+       WHERE r.world_id=$1 AND r.claimant=$2 AND r.due>$3 AND r.requirements IS NOT NULL
+       AND r.reward IS NOT NULL AND r.changes IS NULL AND r.operations IS NULL AND r.stages IS NULL AND r.quest_id IS NULL`,
+      [world, actor, this.now()],
+    );
+    const order = rows[0];
+    if (!order?.place_id || !order.destination) return [];
+    const sites = await this.store
+      .context(order.graph)
+      .nodes([order.place_id, order.destination]);
+    const board = sites.get(order.place_id);
+    const destination = sites.get(order.destination);
+    const site =
+      board && visibleTo(board, actor, true) ? board.text : "受注した掲示板";
+    return order.requirements.flatMap((need, index) => {
+      const id = derivedId(`craft-goal:${order.id}:${index}`);
+      const remaining = need.count - need.provided;
+      if (
+        need.itemId ||
+        need.usage === "action" ||
+        remaining <= 0 ||
+        (selected && id !== selected)
+      )
+        return [];
+      return [
+        {
+          id,
+          label: need.label,
+          detail: `受注中の依頼「${order.text}」。未納${remaining}/${need.count}個。納品先「${site}」。期限 ${order.due.toISOString()}`,
+          instruction: order.text,
+          remaining,
+          placeId: order.place_id,
+          destinationId: order.destination,
+          destinationName:
+            destination && visibleTo(destination, actor, true)
+              ? destination.text
+              : "",
+        },
+      ];
+    });
+  }
+
+  async recheckCraftGoal(
+    db: Db,
+    world: string,
+    actor: string,
+    goal: CraftGoal,
+  ) {
+    const [current] = await this.craftGoals(world, actor, goal.id, db);
+    if (!current || canonical(current) !== canonical(goal))
+      throw new AccessError(
+        409,
+        "CHOICE_CHANGED",
+        "依頼の受注状況、期限、要件または未納数が変わりました。現在の候補を確認してください。",
+      );
   }
 
   // 予約に取り置いた品。actor を指定すると本人の分だけを返す。
@@ -1294,20 +1382,69 @@ export class Blueprints {
     return claim && (claim.claimant !== actor || claim.due <= this.now());
   }
 
-  // 名前の合わない品は、ロックを取る前に、要件の材料に充てられるかを判断モデルへ尋ねる（ADR-156）。
+  // 依頼文の推奨工程は必須条件にしない。要件自体に仕様がある場合は同名でも照合する。
+  private async materialFit(
+    context: Context,
+    actor: string,
+    target: Materials,
+    requirement: Requirement,
+    item: { id: string; text: string },
+  ): Promise<MaterialFit | undefined> {
+    const specification =
+      target.commission &&
+      !requirement.itemId &&
+      requirement.label.split("：").slice(1).join("：").trim();
+    if (!specification && named(requirement.label, item.text)) return;
+    const names = { requirement: requirement.label, item: item.text };
+    if (!target.commission) return names;
+    // 改名や受け渡しの際の説明を、成立時の経緯として扱わない。
+    const description = await readItemDescription(
+      context,
+      actor,
+      item.id,
+      +this.now(),
+      undefined,
+      undefined,
+      true,
+    );
+    const { definition, origin, states, inherited } =
+      description ?? reject("提供する品の記録が変わりました");
+    return {
+      ...names,
+      records: {
+        ...(specification && { specification }),
+        ...(definition && { definition }),
+        ...(origin && origin !== definition && { origin }),
+        ...(states.length && { states }),
+        ...(inherited.length && { inherited }),
+      },
+    };
+  }
+
+  // 適合の意味判断はロックを取る前に済ませ、確定時には照合した正本と一致するかを調べる。
   async fitInput(world: string, w: World, actor: string, input: Provide) {
     const target = await this.materials(this.pool, world, input.reservationId);
     if (!target || this.needsClaim(target, actor)) return;
     const requirement = target.requirements[input.requirement];
-    const item = await this.store.context(w.id).node(input.itemId);
     if (
       !requirement ||
       requirement.itemId ||
-      item?.kind !== "existence" ||
-      named(requirement.label, item.text)
+      requirement.usage === "action" ||
+      requirement.provided >= requirement.count
     )
       return;
-    return { requirement: requirement.label, item: item.text };
+    const context = this.store.context(w.id);
+    if (target.commission) {
+      const [here] = await directPlaces(context, actor);
+      if (
+        !local(target, here) ||
+        "code" in (await itemInReach(context, actor, here, input.itemId))
+      )
+        return;
+    }
+    const item = await context.node(input.itemId);
+    if (item?.kind === "existence")
+      return this.materialFit(context, actor, target, requirement, item);
   }
 
   async fit(world: string, w: World, actor: string, input: Provide) {
@@ -1315,7 +1452,7 @@ export class Blueprints {
     if (fit) return this.ask(input.requestId, fit);
   }
 
-  // 名前の合わない組を判断モデルへ尋ね、「はい」が0.80以上なら組を返す。
+  // 適合が0.80以上なら、確定時に照合する資料を返す。
   async ask(requestId: string, fit: MaterialFit) {
     const score = await this.decide(requestId, fit).catch((e) => {
       if (
@@ -1608,13 +1745,16 @@ export class Blueprints {
     if ("code" in holding) return { maxCount: 0, remaining, reason: holding };
 
     const item = await context.node(itemId);
-    if (
-      item?.kind !== "existence" ||
-      !(
-        named(requirement.label, item.text) ||
-        (fit?.requirement === requirement.label && fit.item === item.text)
-      )
-    )
+    if (item?.kind !== "existence")
+      return { maxCount: 0, remaining, reason: mismatch };
+    const check = await this.materialFit(
+      context,
+      actor,
+      target,
+      requirement,
+      item,
+    );
+    if (check && (!fit || canonical(check) !== canonical(fit)))
       return { maxCount: 0, remaining, reason: mismatch };
     const totalCount = item.count ?? 1;
     const reservedCount = await context.reserved(itemId);
