@@ -20720,7 +20720,10 @@ export class BotPlay {
               const away =
                 (await storage(op.from)) && !(await here(op.from!))
                   ? op.from!
-                  : (await storage(op.to)) && !(await here(op.to))
+                  : // 法則が離れた場所へ送る変化は、本人が行き先にいなくても起きる（ADR-219）。
+                    !("lawStates" in input) &&
+                      (await storage(op.to)) &&
+                      !(await here(op.to))
                     ? op.to
                     : undefined;
               if (away) {

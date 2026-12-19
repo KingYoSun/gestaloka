@@ -14162,6 +14162,31 @@ test("対で作って2か所に置いた物は、場所を登録しなくても�
     { type: "grant", person: maker, storage: f.place, basis: "借りた場所" },
   ]);
   expect(await options(1, "to", { gate: far })).toEqual([]);
+  // 道のつながる場所や自分が登録した保管先へも、法則なら離れたまま送れる。
+  const box = await build(maker, maker, "木箱");
+  const send = { gate: near, to: far, item: box };
+  await f.apply([
+    { type: "grant", person: maker, storage: f.far, basis: "借りた場所" },
+  ]);
+  await expect(
+    f.send(0, {
+      command: "update",
+      text: "木箱を離れた場所へ置く",
+      dependencies: [],
+      operations: [
+        { type: "move", item: box, from: maker, to: f.far, basis: "置く" },
+      ],
+    }),
+  ).rejects.toMatchObject({ code: "STORAGE_NOT_HERE" });
+  expect(
+    await access.botCommand(
+      f.people[0]!.id,
+      f.world,
+      await chosen(f, 0, input({ law: parcel, ...send })),
+      maker,
+    ),
+  ).toMatchObject({ spentSp: 1, outcome: { success: true } });
+  expect((await f.store.context(f.graph).holding(box))?.source).toBe(f.far);
 });
 
 test("公開法則の委任、成果、改訂を抽選前に検査し、無効化しても確定した申請は再計算しない", async () => {
@@ -43224,6 +43249,42 @@ test("ADR-212 運営は段取りのない用件に段取りを付けて動かし
   await tick();
   expect(await reservations()).toHaveLength(3);
   expect(await read(instructed.taskId)).toMatchObject({ plan: { next: 1 } });
+
+  // 注文でない用件も、完了の条件の品を相手が受け取ると完了する。
+  await f.apply([
+    { type: "create", holder: f.npc, label: "謝礼の菓子", basis: "手持ち" },
+  ]);
+  const owed = await put({
+    action: "instruct",
+    purpose: "約束の菓子を渡す",
+    completion: "相手が菓子を受け取る",
+    counterpartId: f.peer,
+    proof: { kind: "item", toId: f.peer, label: "謝礼の菓子" },
+    plan: [
+      {
+        do: "give",
+        to: (await f.store.context(f.graph).node(f.peer))!.text,
+        label: "謝礼の菓子",
+        count: 1,
+        text: "約束の菓子です。",
+      },
+    ],
+  });
+  await tick();
+  const offered = await read(owed.taskId);
+  expect(offered).toMatchObject({
+    state: "waiting",
+    wait: { kind: "receipt" },
+  });
+  await f.send(0, {
+    command: "receive",
+    applicationId: offered.wait.id,
+    accept: true,
+  });
+  expect(await read(owed.taskId)).toMatchObject({
+    state: "completed",
+    wait: null,
+  });
   expect(f.calls).not.toHaveBeenCalled();
 });
 
@@ -43726,7 +43787,7 @@ test.each([
       ).rows,
     ).toEqual([
       {
-        text: `「${clasp.purpose}」は完了しました。注文の品の受け取りが確定しました。`,
+        text: `「${clasp.purpose}」は完了しました。品の受け取りが確定しました。`,
         refs: [f.npc, clasp.id, f.peer],
       },
     ]);

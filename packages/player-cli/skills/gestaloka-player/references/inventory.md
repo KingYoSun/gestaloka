@@ -24,7 +24,7 @@
 | 手に持つ箱や袋               | 箱を持つ人物がどこでも出し入れできる。                                                                                                         |
 | 登録した家・場所             | 登録した人物は離れていても中身を読める。出し入れは現地で行う。他の人がそこへ預けるには登録者の受領が要り、取り出すときは登録者に渡してもらう。 |
 
-現地かどうかは本人の直接の滞在先（`material.locations[].directPlaceId`）で決まる。`STORAGE_NOT_HERE` が出たら `play --template travel` で現地に移る。今いる場所を初めて保管先として登録するには、`play --template craft` で `product=grant` があれば選び、`slots` で希望する枠数を選ぶ。見積もりと現在地を確認して `--submit` で申請する。
+現地かどうかは本人の直接の滞在先（`material.locations[].directPlaceId`）で決まる。`STORAGE_NOT_HERE` が出たら `play --template travel` で現地に移る。品を送る法則が公開されていれば、その法則で離れたまま送れる。今いる場所を初めて保管先として登録するには、`play --template craft` で `product=grant` があれば選び、`slots` で希望する枠数を選ぶ。見積もりと現在地を確認して `--submit` で申請する。
 
 再登録や共有には、すでに決まった枠数を使う。本人が登録済みの保管先をほかの人物と共有するときは、`share-storage` で申請し、相手の受領を待つ。
 
