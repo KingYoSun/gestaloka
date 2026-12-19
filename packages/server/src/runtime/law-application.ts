@@ -21,6 +21,8 @@ export type LawUse = {
   revision: string;
   law: ExtensionLaw;
   worldLaws: WorldLaws;
+  // 枠で選んだ相手。判定の資料に記録を必ず届ける（ADR-219）。
+  picks: string[];
 };
 
 function changed(): never {
@@ -160,7 +162,11 @@ export async function selectLaw(
                 : "この法則は現在の世界の委任範囲から外れています。";
       throw new AccessError(409, "LAW_NOT_APPLICABLE", reason);
     }
-    return { world, actor, lawId, law, revision, worldLaws };
+    const picks =
+      input.command === "apply" && input.action.type === "law"
+        ? Object.values(input.action.picks)
+        : [];
+    return { world, actor, lawId, law, revision, worldLaws, picks };
   });
 }
 
