@@ -14613,6 +14613,31 @@ test("対で作って2か所に置いた物は、場所を登録しなくても�
     { type: "grant", person: maker, storage: f.place, basis: "借りた場所" },
   ]);
   expect(await options(1, "to", { gate: far })).toEqual([]);
+  // 道のつながる場所や自分が登録した保管先へも、法則なら離れたまま送れる。
+  const box = await build(maker, maker, "木箱");
+  const send = { gate: near, to: far, item: box };
+  await f.apply([
+    { type: "grant", person: maker, storage: f.far, basis: "借りた場所" },
+  ]);
+  await expect(
+    f.send(0, {
+      command: "update",
+      text: "木箱を離れた場所へ置く",
+      dependencies: [],
+      operations: [
+        { type: "move", item: box, from: maker, to: f.far, basis: "置く" },
+      ],
+    }),
+  ).rejects.toMatchObject({ code: "STORAGE_NOT_HERE" });
+  expect(
+    await access.botCommand(
+      f.people[0]!.id,
+      f.world,
+      await chosen(f, 0, input({ law: parcel, ...send })),
+      maker,
+    ),
+  ).toMatchObject({ spentSp: 1, outcome: { success: true } });
+  expect((await f.store.context(f.graph).holding(box))?.source).toBe(f.far);
 });
 
 test("公開法則の委任、成果、改訂を抽選前に検査し、無効化しても確定した申請は再計算しない", async () => {
