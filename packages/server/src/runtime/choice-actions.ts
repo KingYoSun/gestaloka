@@ -1,6 +1,7 @@
 import {
   type ObservationRecord,
   applicationSp,
+  durationText,
   type ExtensionLaw,
   type ItemUse,
   type PlayerPlayCommand,
@@ -252,6 +253,27 @@ export function choiceAction(
       chosen.push(next);
     }
     return chosen;
+  };
+  // 本文の時間は読み取らない。選んだ長さだけが期限になり、照合する文にも書く。
+  const lasting = () => {
+    const unit = pick(
+      "duration",
+      "続く時間の単位（選ばなければ、本文に時間を書いても自動では終わらない）",
+      [
+        { id: "minutes", label: "分", minutes: 1 },
+        { id: "hours", label: "時間", minutes: 60 },
+        { id: "days", label: "日", minutes: 1440 },
+      ],
+      true,
+    );
+    if (!unit) return { text: "" };
+    const count = quantity(999, "durationCount", `続く長さ（${unit.label}）`);
+    if (!count) return;
+    const minutes = count * unit.minutes;
+    return {
+      text: `成立から${durationText(minutes)}で自然に終わる。`,
+      minutes,
+    };
   };
   const stealth = () =>
     pick(
@@ -921,12 +943,15 @@ export function choiceAction(
     const method = treat
       ? "負担のかかる箇所を動かさずに支えて手当てする"
       : "動作を止めて無理のない姿勢に戻す";
+    const duration = lasting();
+    if (!duration) return;
     return apply({
       type: "state",
       targetId: actor,
       ...(treat && { stateId: state.id }),
-      text: `${method}。成功したら指定した状態を終え、次の状態だけに置き換える。${description}`,
+      text: `${method}。成功したら指定した状態を終え、次の状態だけに置き換える。${duration.text}${description}`,
       description,
+      ...(duration.minutes && { minutes: duration.minutes }),
       effects: [
         { targetId: actor, states: [{ text: description }], endStateIds },
       ],
@@ -1089,6 +1114,9 @@ export function choiceAction(
       !person || target.id === actor,
     );
     if (!timing) return;
+    // 段取りの成果には期限を付けられない。
+    const duration = "growth" in timing ? { text: "" } : lasting();
+    if (!duration) return;
     const text =
       effect.id === "arrange"
         ? `「${target.label}」を使いやすいよう整理する。`
@@ -1102,9 +1130,10 @@ export function choiceAction(
     return apply({
       type: "state",
       targetId: target.id,
-      text,
+      text: text + duration.text,
       description: effect.label,
       ...timing,
+      ...(duration.minutes && { minutes: duration.minutes }),
     });
   }
   if (template === "learn") {
