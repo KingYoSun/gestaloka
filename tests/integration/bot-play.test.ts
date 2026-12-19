@@ -16432,14 +16432,10 @@ test("CLIで複数の短縮IDを指定すると、その状態だけを新しい
     );
     expect(played.result).toMatchObject({
       state: "accepted",
-      spentSp: 1,
-      thresholdReasons: [expect.stringContaining("道具や状況+1")],
-      outcome: {
-        success: true,
-        setting: { successThrough: 11 },
-        roll: expect.any(Number),
-      },
+      spentSp: 0,
+      outcome: { success: true },
     });
+    expect(played.result.outcome).not.toHaveProperty("roll");
     expect(
       (await run("recover", "--request", played.requestId)).result,
     ).toEqual(played.result);
@@ -56279,7 +56275,7 @@ test("選択式の採取で一緒に使い切る品を選ぶと、工程の照�
   const user = f.people[0]!.id,
     water = await item("湧き水", 1),
     bottle = await item("空の小瓶", 2);
-  const decide = mockCraft({ grounded: 1, overreach: 0, blocked: 0 });
+  const decide = mockCraft({ blocked: 0 });
   vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
   const req = {
     template: "craft",
@@ -56311,7 +56307,7 @@ test("選択式の採取で一緒に使い切る品を選ぶと、工程の照�
   expect(await f.store.context(f.graph).node(bottle)).toMatchObject({
     count: 1,
   });
-  // 名称と性質を提案した採取は、提案の照合に場所の名前と使い切る品を渡す。
+  // 名称と性質を提案した採取も、工程の照会に案と使い切る品を渡す。
   decide.mockClear();
   const named = {
     template: "craft",
@@ -56337,14 +56333,6 @@ test("選択式の採取で一緒に使い切る品を選ぶと、工程の照�
       })
     ).outcome,
   ).toMatchObject({ success: true });
-  const judged = decide.mock.calls.find((c) => c[3].grounded)!;
-  expect(judged[2]).toMatchObject({
-    proposal: { title: "水入りの小瓶" },
-    materials: [
-      { role: "消費する材料", count: 1 },
-      { kind: "place", text: "広場", role: "採取する場所" },
-    ],
-  });
   expect(decide.mock.calls.find((c) => c[3].feasible)![2]).toMatchObject({
     作りたい品: "水入りの小瓶",
     性質と用途の案: "小瓶に汲んだ飲み水。",
@@ -56712,7 +56700,7 @@ test("1件だけで照会を超える旧状態も分割し、末尾で未決か�
   }
 });
 
-test("選択式の状態終了は任意性が未決か行動禁止なら止め、手放せる状態だけを再送しても1回で精算する", async () => {
+test("選択式の状態終了は任意性が未決か行動禁止なら止め、手放せる状態だけを抽選とSPなしで1回で終える", async () => {
   const { f, actor, peer, user, changes, commit, add, ctx } =
     await selfStateFixture();
   const posture = add(actor, actor, "両手を上げている。");
@@ -56765,19 +56753,16 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
   const cmd = await request();
   expect(decide).not.toHaveBeenCalled();
   const sent = await access.botCommand(user, f.world, cmd);
-  expect(sent).toMatchObject({
-    spentSp: 1,
-    outcome: { success: true, roll: 1 },
-  });
+  // 自分の意思だけでやめられる状態は、抽選もSPもなく終わる。
+  expect(sent).toMatchObject({ spentSp: 0, outcome: { success: true } });
+  expect(sent.outcome).not.toHaveProperty("roll");
   expect((await access.botCommand(user, f.world, cmd)).outcome).toEqual(
     sent.outcome,
   );
   expect(decide.mock.calls.filter(([, , , qs]) => qs.waive)).toHaveLength(1);
   expect(decide.mock.calls.filter(([, , , qs]) => qs.blocked)).toHaveLength(1);
-  expect(dice).toHaveBeenCalledTimes(1);
-  expect((await access.botPlay.dailySp(f.world, actor)).remaining).toBe(
-    before.remaining - 1,
-  );
+  expect(dice).not.toHaveBeenCalled();
+  expect(await access.botPlay.dailySp(f.world, actor)).toEqual(before);
   expect((await ctx().edge(posture.id))!.period.until).toBeDefined();
   expect((await ctx().edge(restraint.id))!.period.until).toBeUndefined();
 });
@@ -56787,7 +56772,7 @@ test("自己付与は予約込みで12件・新規200字まで。超過後も同
     await selfStateFixture();
   const long = "長い記録".repeat(60);
   const existing = Array.from({ length: 11 }, () => add(actor, actor, long).id);
-  add(actor, peer, "相手が付けた状態");
+  const wound = add(actor, peer, "相手が付けた状態").id;
   add(actor, actor, "身に付けた品").stateOrigin!.attachedItemId = randomUUID();
   mark(changes, actor, "手番に付いた状態");
   await commit(changes);
@@ -56846,6 +56831,10 @@ test("自己付与は予約込みで12件・新規200字まで。超過後も同
     preview("replace", { state: existing[1]! }),
   ).resolves.toMatchObject({ ready: true });
   expect(decide).not.toHaveBeenCalled();
+  // 相手に付けられた負傷の手当ても、数を増やさない置き換えなので上限で止めない。
+  await expect(preview("treat", { state: wound })).resolves.toMatchObject({
+    ready: true,
+  });
   for (const template of ["treat", "end"]) {
     const state = existing.shift()!;
     const cmd = await chosen(f, 0, {
@@ -56998,7 +56987,6 @@ test("選択式で提案した登場は登場の判定だけで照合し、同�
     outcome: { success: true },
     spentSp: 1,
   });
-  expect(decide.mock.calls.some(([, , , q]) => q.grounded)).toBe(false);
 });
 
 test("決まった呼び名で探す相手は、同じ呼び名の登録済みの人物がいても登場する", async () => {
@@ -57043,7 +57031,7 @@ test("選択式で作った召喚石は、その呼称の個体を呼び出せ�
   const { f, actor, item } = await needFixture();
   const user = f.people[0]!.id;
   const body = await item("粘土の小鳥の素体", 1);
-  const decide = mockCraft({ grounded: 1, overreach: 0 });
+  const decide = mockCraft();
   const request = await chosen(f, 0, {
     requestId: randomUUID(),
     template: "craft",
@@ -57064,9 +57052,9 @@ test("選択式で作った召喚石は、その呼称の個体を呼び出せ�
   });
   const asked = decide.mock.calls.flatMap(([, , , q]) => Object.keys(q));
   expect(asked).toEqual(
-    expect.arrayContaining(["grounded", "overreach", "feasible", "forbidden"]),
+    expect.arrayContaining(["overclaim", "feasible", "forbidden"]),
   );
-  for (const key of ["overclaim", "personEffect", "productConflict"])
+  for (const key of ["personEffect", "productConflict"])
     expect(asked).not.toContain(key);
   const stone = (
     await readBelongings(f.store.context(f.graph), actor)
@@ -57840,7 +57828,7 @@ test("選択式の新規提案は組み合わせた名前と性質をBOOKに残�
   const { f, actor, item } = await needFixture();
   const user = f.people[0]!.id;
   const material = await item("麻ひも", 3);
-  const decide = mockCraft({ grounded: 1, overreach: 0, blocked: 0 });
+  const decide = mockCraft({ blocked: 0 });
   const sp = await access.botPlay.dailySp(f.world, actor);
   const request = {
     requestId: randomUUID(),
@@ -57892,18 +57880,14 @@ test("選択式の新規提案は組み合わせた名前と性質をBOOKに残�
     outcome: { success: true },
     spentSp: 1,
   });
-  expect(decide.mock.calls.find(([, , , q]) => q.grounded)?.[2]).toMatchObject({
-    template: "craft",
-    proposal: { title, property },
-    materials: [
-      {
-        kind: "item",
-        role: "消費する材料",
-        count: 1,
-        text: expect.stringContaining("麻ひも"),
-      },
-    ],
+  // 案の確認は製作の照合にまとめ、別の照会を足さない。
+  const judged = decide.mock.calls.find(([, , , q]) => q.overclaim)!;
+  expect(judged[2]).toMatchObject({
+    attempt: expect.stringContaining(property),
+    results: [{ label: title }],
+    consume: [{ label: "麻ひも", count: 1 }],
   });
+  expect(judged[3].forbidden).toBeDefined();
   const calls = decide.mock.calls.length;
   expect((await send()).outcome).toEqual(made.outcome);
   expect(decide).toHaveBeenCalledTimes(calls);
@@ -57931,51 +57915,81 @@ test("選択式の新規提案は組み合わせた名前と性質をBOOKに残�
 });
 
 test.each([
-  ["craft", "飛行用のひも", "結んだ荷物を空に浮かせる。", 0, 0],
-  ["craft", "通行札", "見せるだけで他人の倉庫を使える。", 1, 1],
-  ["learn", "遠隔裁断", "離れた場所の布を手元で切る。", 0.5, 0],
+  [
+    "craft",
+    { feasible: 0.5 },
+    "JUDGMENT_UNAVAILABLE",
+    ["（material）", "選んだ材料がこの品の本体になるかを確かめきれません"],
+  ],
+  [
+    "craft",
+    { overclaim: 1 },
+    "ITEM_POLICY_REJECTED",
+    ["（property）", "合わない点があります", "法則提案"],
+  ],
+  [
+    "learn",
+    { forbidden: 1 },
+    "SKILL_POLICY_REJECTED",
+    ["（property）", "手段と世界の制約の整合性に合わない点"],
+  ],
+  [
+    "state",
+    { stateConflict: 0.5 },
+    "JUDGMENT_UNAVAILABLE",
+    ["（target）", "（property）", "誰のどの状態が変わるか"],
+  ],
+  [
+    "observe",
+    { observationConflict: 1 },
+    "OBSERVATION_PROPOSAL_REQUIRED",
+    ["（property）", "見分けられる特徴だけ"],
+  ],
 ] as const)(
-  "選択式の新規提案で裏付け不足や逸脱があると抽選・消費前に止まる（%s・%s）",
-  async (template, title, property, grounded, overreach) => {
+  "選択式の新規提案が止まると、抽選・消費の前に、見た欄と直し方を返す（%s・%o）",
+  async (template, scores, code, parts) => {
     const { f, actor, item } = await needFixture();
     const material = await item("麻ひも", 3);
     const sp = await access.botPlay.dailySp(f.world, actor);
-    const decide = mockCraft({ grounded, overreach, blocked: 0 });
+    const decide = mockCraft({ blocked: 0, valid: 1, ...scores });
+    const property = "結び目で荷を見分けられる。";
     const cmd = await chosen(f, 0, {
       requestId: randomUUID(),
       template,
-      picks: {
-        title,
-        property,
-        ...(template === "craft"
-          ? { product: "compose", method: "process", material, quantity: "1" }
-          : { design: "compose", subject: material }),
-        plan: "now",
-      },
+      picks:
+        template === "craft"
+          ? {
+              product: "compose",
+              title: "荷印のひも",
+              property,
+              method: "process",
+              material,
+              quantity: "1",
+              plan: "now",
+            }
+          : template === "learn"
+            ? {
+                design: "compose",
+                title: "荷印の結び方",
+                property,
+                subject: material,
+                plan: "now",
+              }
+            : {
+                design: "compose",
+                property,
+                target: template === "state" ? actor : material,
+                ...(template === "state" && { plan: "now" }),
+              },
       evidence: [],
     });
     expect(decide).not.toHaveBeenCalled();
-    await expect(
-      access.botCommand(f.people[0]!.id, f.world, cmd),
-    ).rejects.toMatchObject({
-      code: "JUDGMENT_UNAVAILABLE",
-      message: expect.stringContaining(overreach ? "権限" : "裏付け"),
-    });
-    expect(decide).toHaveBeenCalledTimes(1);
-    const [, , state, questions] = decide.mock.calls[0]!;
-    // 案と資料の読み方を伝え、成否を抽選に任せることを設問に書く。
-    expect(state).toMatchObject({
-      instruction: expect.stringContaining("成立させたい内容の案"),
-      template,
-      proposal: { title, property },
-    });
-    expect(questions.grounded).toMatchObject({
-      instructions: expect.stringContaining("成否は別に抽選で決める"),
-    });
-    expect(Object.keys(questions).sort()).toEqual(["grounded", "overreach"]);
+    const { outcome } = await access.botCommand(f.people[0]!.id, f.world, cmd);
+    expect(outcome).toMatchObject({ success: false, reason: code });
+    const { message } = outcome as { message: string };
+    for (const part of parts) expect(message).toContain(part);
     expect(diceRuntime.rollDice).not.toHaveBeenCalled();
     expect(await access.botPlay.dailySp(f.world, actor)).toEqual(sp);
-    expect(await f.store.receipt(f.graph, cmd.requestId)).toBeUndefined();
     expect(await f.store.context(f.graph).node(material)).toMatchObject({
       count: 3,
     });

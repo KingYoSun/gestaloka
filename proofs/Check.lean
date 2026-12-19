@@ -11,7 +11,6 @@ import Rules
 #print axioms Receipt.ready_authorized
 #print axioms Graph.reservation_protected
 #print axioms Judgment.authorized
-#print axioms Judgment.proposal_iff
 #print axioms Judgment.other_actor
 
 def main : IO Unit := do
