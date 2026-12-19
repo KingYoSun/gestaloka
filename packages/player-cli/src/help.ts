@@ -202,7 +202,7 @@ const commands = {
   ],
   observe: [
     "--kind <surroundings|self|subject|seek> [--target <ID>]",
-    "surroundings、self、subject で出現条件を確認し、seek で今いる場所に隠れている相手を捜索する。調べ方を選んで対象を観察するには play --template observe を使う。既知の情報は search で読める。",
+    "surroundings、self、subject で出現条件を確認し、seek で今いる場所に隠れている相手を捜索する。調べ方を選んで対象を観察するには play --template observe を使う。対象に結ばれた個体は、こちらの観察でも判定の成否を問わず現れる。既知の情報は search で読める。",
     "observe --kind surroundings",
   ],
   draw: [

@@ -172,6 +172,118 @@ const explored = {
   description: "木立に囲まれた静かな場所。",
 };
 
+test.each([
+  ["成功", {}],
+  ["未決", { observationConflict: 0.5 }],
+] as const)(
+  "対象を選ぶ観察でも、対象に結ばれた個体が現れ、昇格を申請できる（判定が%s）",
+  async (verdict, scores) => {
+    const f = await fixture();
+    const rule = randomUUID(),
+      commitId = randomUUID(),
+      requestId = randomUUID(),
+      period = { from: 0 };
+    await f.store.commit(
+      await f.store.claim(f.graph, commitId),
+      f.store.context(f.graph),
+      {
+        commitId,
+        at: 0,
+        changes: {
+          nodes: [
+            {
+              id: rule,
+              kind: "script",
+              text: "水飲み場に来る鳥",
+              spawn: {
+                kind: "instant-npc",
+                species: "青い水鳥",
+                description: "羽を休める水鳥",
+                probability: 1,
+                count: 1,
+              },
+            },
+          ],
+          revisions: [],
+          endEdges: [],
+          edges: [
+            {
+              id: randomUUID(),
+              kind: "status",
+              role: "content",
+              source: f.place,
+              target: rule,
+              period,
+            },
+            {
+              id: randomUUID(),
+              kind: "status",
+              role: "about",
+              source: rule,
+              target: f.place,
+              text: "spawn-hit",
+              period,
+            },
+          ],
+        },
+        management: {
+          editorId: (await auth.person()).id,
+          reason: "水鳥の発生条件を設定",
+          requestHash: "e".repeat(64),
+        },
+      },
+    );
+    await isolated.databases.postgres.query(
+      "UPDATE world_construction SET instant_npc_multiplier=1 WHERE id=$1",
+      [f.world],
+    );
+    mockCraft(scores);
+    const observe = {
+      command: "apply" as const,
+      requestId,
+      expectedSp: 0,
+      dependencies: [],
+      action: {
+        type: "observe" as const,
+        targetId: f.place,
+        text: "水辺を近くから目で確かめる",
+        finding: "水面に羽が浮いている。",
+      },
+    };
+    const seen = await f.send(0, observe);
+    expect(!!seen.observation).toBe(verdict === "成功");
+    expect(seen).toMatchObject({
+      sourceRequestId: requestId,
+      instantNpcs: ["青い水鳥"],
+      action: { message: expect.stringContaining("青い水鳥") },
+    });
+    const [{ id: bird }] = seen.appearances as [{ id: string }];
+    expect((await f.status(0)).characters?.map((c) => c.actorId)).toContain(
+      bird,
+    );
+    // 再送では増えない。残っている間の観察でも、決めた数を超えない。
+    expect((await f.send(0, observe)).appearances).toEqual(seen.appearances);
+    expect(
+      (await f.send(0, { ...observe, requestId: randomUUID() })).appearances,
+    ).toBeUndefined();
+    await expect(
+      f.send(0, {
+        command: "promote-npc",
+        sourceRequestId: requestId,
+        npcIndex: 0,
+        description: "水辺で出会った水鳥",
+      }),
+    ).resolves.toMatchObject({ state: "pending" });
+    const {
+      rows: [promotion],
+    } = await isolated.databases.postgres.query(
+      "SELECT source_text FROM npc_promotion WHERE source_request_id=$1",
+      [requestId],
+    );
+    expect(promotion.source_text).toContain("青い水鳥");
+  },
+);
+
 test("観察で提示した結果を共有グラフから読み、後の申請で同じ結果を記録できる", async () => {
   const f = await fixture();
   const actor = f.actors[0]!;
@@ -34532,7 +34644,19 @@ test("掲示板は依頼の型から組ごとに依頼を貼り、行き先で�
       dependencies: [],
       query: { kind: "subject", targetId: f.far },
     });
-  expect((await observe()).appearances).toMatchObject([
+  mockCraft();
+  const studied = await f.send(0, {
+    command: "apply",
+    expectedSp: 0,
+    dependencies: [],
+    action: {
+      type: "observe",
+      targetId: f.far,
+      text: "辺りを近くから目で確かめる",
+      finding: "草が踏み倒されている。",
+    },
+  });
+  expect(studied.appearances).toMatchObject([
     { kind: "instant-npc", species: "灰色狼", count: 1 },
   ]);
   expect((await observe()).appearances).toMatchObject([{ species: "灰色狼" }]);

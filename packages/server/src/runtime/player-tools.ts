@@ -25,7 +25,7 @@ import {
 } from "./death-policy.js";
 import { PlayApplications } from "./play-applications.js";
 import { operatorDecision } from "./operator-decision.js";
-import { instantProfile } from "./search-appearances.js";
+import { instantProfile, observedAppearance } from "./search-appearances.js";
 import { defineSchema } from "../schema.js";
 import { RuntimeControl } from "./control.js";
 import { japanTime } from "./state-lifetime.js";
@@ -426,7 +426,10 @@ export class PlayerTools {
       )
     ).rows[0]?.result;
     const receipt = source
-      ? await store.receipt(w.world_id!, input.sourceRequestId)
+      ? ((await store.receipt(
+          w.world_id!,
+          observedAppearance(input.sourceRequestId),
+        )) ?? (await store.receipt(w.world_id!, input.sourceRequestId)))
       : undefined;
     const event = receipt?.changes.nodes.find((n) => n.kind === "event");
     const seen =
