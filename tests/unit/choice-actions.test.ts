@@ -310,6 +310,52 @@ test("出現個体に状態を残す働きかけは、受領や予約を伴わ�
   });
 });
 
+test("状態・手当て・置き換えでは続く時間を選べ、選ばなければ期限を付けない", () => {
+  const day = { duration: "days", durationCount: "1" };
+  for (const [template, picks] of [
+    ["state", { effect: "rest", plan: "now" }],
+    ["state", { effect: "rest", plan: "when" }],
+    ["treat", {}],
+    ["replace", {}],
+  ] as const) {
+    expect(selected(template, { ...picks, ...day })).toMatchObject({
+      action: {
+        minutes: 1440,
+        text: expect.stringContaining("成立から1日で自然に終わる。"),
+      },
+    });
+    const command = selected(template, picks);
+    expect(command?.command === "apply" && command.action).not.toHaveProperty(
+      "minutes",
+    );
+  }
+  expect(
+    selected("state", {
+      effect: "rest",
+      plan: "now",
+      duration: "minutes",
+      durationCount: "digits",
+      durationCountDigit1: "4",
+      durationCountDigit2: "5",
+      durationCountDigit3: "done",
+    }),
+  ).toMatchObject({ action: { minutes: 45 } });
+  // 段取りの成果には期限を付けられないので、選ぶ欄を出さない。
+  const slots = (plan: string) =>
+    choices(
+      {
+        template: "state",
+        requestId: facts.requestId,
+        evidence: [],
+        picks: { target: facts.actor, effect: "rest", plan },
+      },
+      { ...facts, template: "state" },
+      [],
+    ).preview.fields.map((f) => f.slot);
+  expect(slots("now")).toContain("duration");
+  expect(slots("stages")).not.toContain("duration");
+});
+
 test("加工・技能・採取・取り分けでは得る個数を選べ、選ばなければ1個になる", () => {
   const made = (picks: Record<string, string>, extra?: Partial<ChoiceFacts>) =>
     selected("craft", { product: "part", plan: "now", ...picks }, extra);
