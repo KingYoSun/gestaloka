@@ -1,6 +1,5 @@
 import { describe, expect, test } from "vitest";
 import {
-  npcMemosFirst,
   npcSelf,
   npcTurnPrompt,
   prepareNpcTurn,
@@ -12,9 +11,11 @@ describe("担当NPCの判断入力の短縮", () => {
     const profile = { relation: {}, node: { text: "物静か" } };
     const place = { relation: { text: "location" } };
     const effect = { relation: { stateOrigin: { requestId: "r" } } };
-    const material = { states: [place, profile, effect] };
-    expect(npcSelf(material)).toMatchObject({
+    const needs = [{ label: "空腹", remaining: 3 }];
+    const material = { states: [place, profile, effect], needs };
+    expect(npcSelf(material)).toEqual({
       profile: [profile],
+      needs,
       roleplay: expect.stringContaining("profile"),
       material: { states: [place, effect] },
     });
@@ -24,32 +25,40 @@ describe("担当NPCの判断入力の短縮", () => {
       roleplay: "",
     });
   });
-  test("共通部分を先頭に置き、変わる接触候補と履歴をキャッシュ範囲から外す", () => {
-    const pack = (contact: string, history: string) => {
-      const fixed = {
-        workSchema: {},
-        workRules: "作業規則",
-        commandSchema: { enum: [contact] },
-      };
-      const serialized = JSON.stringify(fixed);
-      return prepareNpcTurn({
+  test("一か所が変わっても、その手前までは前の判断と同じ文字列になる", () => {
+    const id = (n: number) =>
+      `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const pack = (history: object[]) =>
+      prepareNpcTurn({
         role: "user",
-        content: JSON.stringify({ ...fixed, premise: "世界の前提", history }),
-        [stablePrefix]: serialized.indexOf(JSON.stringify(contact)),
+        content: JSON.stringify({
+          workSchema: {},
+          workRules: "作業規則",
+          commandSchema: {},
+          premise: "世界の前提",
+          memos: [{ id: id(1), text: "棚の鍵を預かった" }],
+          history,
+        }),
+        [stablePrefix]: 1,
       }).message;
-    };
-    const first = pack("00000000-0000-4000-8000-000000000001", "一人目の発言");
-    const second = pack("00000000-0000-4000-8000-000000000002", "二人目の発言");
-    expect(Object.keys(JSON.parse(first.content)).slice(0, 4)).toEqual([
+    const first = pack([{ by: id(2), text: "一人目の発言" }]);
+    // 後ろに出典と同じ本文が増えても、手前のメモの表記は変わらない。
+    const second = pack([
+      { by: id(3), text: "棚の鍵を預かった", about: id(1) },
+      { by: id(2), text: "二人目の発言", about: id(1) },
+    ]);
+    expect(Object.keys(JSON.parse(first.content))).toEqual([
       "premise",
+      "commandSchema",
       "workRules",
       "workSchema",
-      "commandSchema",
+      "inputEncoding",
+      "memos",
+      "history",
     ]);
-    const prefix = first.content.slice(0, first[stablePrefix]);
-    expect(prefix).toBe(second.content.slice(0, second[stablePrefix]));
-    expect(prefix).not.toContain("00000000");
-    expect(prefix).not.toContain("発言");
+    const before = (content: string) => content.split('"history":')[0];
+    expect(before(first.content)).toBe(before(second.content));
+    expect(first.content.slice(0, first[stablePrefix])).not.toContain("memos");
   });
   test("宛先の選択肢を作った後で一致する引数だけを共有し、元の操作に戻す", () => {
     const to = "00000000-0000-4000-8000-000000000001";
@@ -125,10 +134,12 @@ describe("担当NPCの判断入力の短縮", () => {
     const {
       message: { content },
     } = prepareNpcTurn({ role: "user", content: raw, [stablePrefix]: 0 });
-    expect(content.length).toBeLessThan(raw.length);
     const { commandSchema, workSchema, history, schemaReadme } =
       JSON.parse(content);
     expect(schemaReadme).toContain("必須");
+    expect(JSON.stringify(commandSchema).length).toBeLessThan(
+      JSON.stringify(item).length,
+    );
     expect(history).toEqual(item);
     expect(workSchema).toEqual(commandSchema);
     expect(commandSchema).toEqual({
@@ -142,49 +153,32 @@ describe("担当NPCの判断入力の短縮", () => {
     });
   });
 
-  test("メモを前に移しても本文・出典・履歴の順序と返答の参照を保つ", () => {
+  test("一覧と識別子を短縮しても元の値に戻り、返答の参照を復元する", () => {
     const first = "00000000-0000-4000-8000-000000000001";
     const second = "00000000-0000-4000-8000-000000000002";
-    const note = "薄い青色の布に包んで棚に置いてある。".repeat(18);
-    const items = [
-      { id: first, label: "石", count: 1 },
-      { id: second, label: "石", count: 2 },
-    ];
-    const details = { note, items };
+    const note = "薄い青色の布に包んで棚に置いてある。";
     const input = {
       premise: "街",
       actorId: first,
-      current: details,
-      previous: details,
-      history: [
-        { text: note, actor: first, at: 1 },
-        { text: "あとから品を数えた", actor: second, at: 2 },
+      items: [
+        { id: first, label: "石", count: 1, note },
+        { id: second, label: "石", count: 2, note },
+        { id: second, label: "札", count: 2, note },
       ],
-      memos: [{ text: note, source: second }],
-      privateMemory: { text: note, source: first },
+      mixed: [{ text: note, actor: first }, { text: "品を数えた" }],
+      empty: [{}, {}],
       line: `${first} と ${second}`,
     };
-    const { message, resolve } = npcTurnPrompt(input, ["premise"]);
-    const { inputEncoding, inputIds, ...fields } = JSON.parse(message.content);
+    const { message, resolve } = npcTurnPrompt(input);
+    const { inputEncoding, ...fields } = JSON.parse(message.content);
     expect(inputEncoding).toBeTruthy();
-    expect(inputIds).toEqual([first, second]);
-    expect(message.content.length).toBeLessThan(JSON.stringify(input).length);
+    expect(message.content).not.toContain(second);
+    expect(fields.items.$rows).toHaveLength(3);
 
-    const refs = new Map();
-    function restore(value: unknown): unknown {
-      if (typeof value === "string") return resolve(value);
+    const restore = (value: unknown): unknown => {
       if (Array.isArray(value)) return value.map(restore);
       if (!value || typeof value !== "object") return value;
       const row = value as Record<string, unknown>;
-      if ("$r" in row) {
-        expect(refs.has(row.$r)).toBe(true);
-        return refs.get(row.$r);
-      }
-      if ("$v" in row) {
-        const restored = restore(row["="]);
-        refs.set(row.$v, restored);
-        return restored;
-      }
       if ("$cols" in row)
         return (row.$rows as unknown[][]).map((values) =>
           Object.fromEntries(
@@ -195,41 +189,22 @@ describe("担当NPCの判断入力の短縮", () => {
           ),
         );
       return Object.fromEntries(
-        Object.entries(row).map(([key, child]) => [
-          resolve(key),
-          restore(child),
-        ]),
+        Object.entries(row).map(([key, child]) => [key, restore(child)]),
       );
-    }
-    expect(restore(fields)).toEqual(input);
-    refs.clear();
-    const moved = npcMemosFirst(message.content);
-    expect(moved).toBeDefined();
-    const {
-      inputEncoding: movedEncoding,
-      inputIds: movedIds,
-      ...movedFields
-    } = JSON.parse(moved!);
-    expect(Object.keys(movedFields).slice(0, 4)).toEqual([
-      "premise",
-      "actorId",
-      "memos",
-      "current",
-    ]);
-    expect(movedEncoding).toBe(inputEncoding);
-    expect(movedIds).toEqual(inputIds);
-    expect(Buffer.byteLength(moved!)).toBe(Buffer.byteLength(message.content));
-    expect(restore(movedFields)).toEqual(input);
-    expect(JSON.parse(resolve('{"args":{"itemId":"~u1~"}}'))).toEqual({
-      args: { itemId: second },
-    });
-  });
+    };
+    expect(restore(JSON.parse(resolve(JSON.stringify(fields))))).toEqual(input);
+    const short = fields.items.$rows[1][0];
+    // 引数の中のJSON文字列でも、本文の途中でも、元の識別子に戻す。
+    const args = JSON.stringify({ itemId: short, text: `${short}の札` });
+    expect(
+      JSON.parse(JSON.parse(resolve(JSON.stringify({ args }))).args),
+    ).toEqual({ itemId: second, text: `${second}の札` });
+    expect(resolve('"@00000000"')).toBe('"@00000000"');
 
-  test("短縮用の記号を含む文章は元の表記で送る", () => {
-    const input = { premise: "街", speech: "この札には ~u0~ と書いてある" };
-    const { message, resolve } = npcTurnPrompt(input, ["premise"]);
-    expect(JSON.parse(message.content)).toEqual(input);
-    expect(npcMemosFirst(message.content)).toBeUndefined();
-    expect(resolve(input.speech)).toBe(input.speech);
+    // 相手が短縮形で書いた発言は、その表記のまま読み、返答でも書き換えない。
+    const said = npcTurnPrompt({ ...input, speech: `${short}を渡して` });
+    expect(said.message.content).toContain(`${short}を渡して`);
+    expect(said.message.content).toContain(second);
+    expect(said.resolve(`"${short}ですね"`)).toBe(`"${short}ですね"`);
   });
 });

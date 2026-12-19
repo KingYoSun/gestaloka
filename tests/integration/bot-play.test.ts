@@ -1,4 +1,5 @@
 import { itemDefinitionId } from "../../packages/server/src/world/model.js";
+import { judgmentShortId } from "../../packages/server/src/world/judgment-semantic.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -39544,13 +39545,18 @@ test.each([
         expected === "local-test" ? "spark.test" : "openrouter.ai",
       );
       expect(JSON.parse(body).model).toBe(expected);
-      expect(body).toContain(f.peer);
+      expect(body).toContain(judgmentShortId(f.peer));
       const traffic = JSON.stringify([
         decodeURIComponent(url),
         body,
         ...headers,
       ]);
-      for (const privateValue of [customer, notice, "水色の封筒"])
+      for (const privateValue of [
+        customer,
+        notice,
+        judgmentShortId(notice),
+        "水色の封筒",
+      ])
         expect(traffic).not.toContain(privateValue);
       const logs = info.mock.calls.flatMap(([message]) =>
         typeof message === "string" && message.includes('"event":"npc-worker-')
@@ -49377,7 +49383,7 @@ test.each([
       expect(role).toBe("world-server-npc");
       const input = JSON.parse(String(messages[1]!.content));
       expect(input.tasks.selected.id).toBe(firstRecovery.id);
-      expect(input.self.material.needs).toContainEqual(
+      expect(input.needs).toContainEqual(
         expect.objectContaining({ id: needId, active: true }),
       );
       expect(JSON.stringify(input.recentWork)).toContain(finding);
@@ -49403,7 +49409,7 @@ test.each([
       expect(role).toBe("world-server-npc");
       const input = JSON.parse(String(messages[1]!.content));
       expect(input.tasks.selected.id).toBe(firstRecovery.id);
-      expect(input.self.material.needs).toContainEqual(
+      expect(input.needs).toContainEqual(
         expect.objectContaining({ id: needId, active: true }),
       );
       return answer(id, {

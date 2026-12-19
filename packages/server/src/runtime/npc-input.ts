@@ -1,4 +1,5 @@
 import { stablePrefix } from "../llm/prompt.js";
+import { judgmentShortId as shortId } from "../world/judgment-semantic.js";
 import type { ChatMessage } from "../llm/client.js";
 import { recipientDecisions } from "./npc-recipient.js";
 import type { z } from "zod";
@@ -10,16 +11,22 @@ export const isProfile = (state: State) =>
   !state.relation.text && !state.relation.stateOrigin;
 
 export function npcSelf(material: unknown) {
-  const source = material as { states: State[] };
+  const { needs, ...source } = material as {
+    states: State[];
+    needs?: unknown;
+  };
   const profile = source.states.filter(isProfile);
   return {
     profile,
+    // 手番ごとに残りが減るので、変わりにくい持ち物などと分けて渡す。
+    needs,
     roleplay: profile.length
       ? "profileにある今の本人を演じます。過去の自分の台詞は何を話し、何を約束したかの記録で、口調の見本ではありません。profileに話し方の記述があれば、呼びかけから本人らしい一人称と言葉遣いで自然に話します。相手との間で前にあったことを今の本人はどう受け止めるでしょうか。性格や相手との親しさが、何を気にかけ、何を言い、何を言わずにおくかに表れます。会話の途中なら、もう交わした挨拶や問いを繰り返さず、その先から話します。"
       : "",
-    material: profile.length
-      ? { ...source, states: source.states.filter((s) => !isProfile(s)) }
-      : source,
+    material: {
+      ...source,
+      states: source.states.filter((s) => !isProfile(s)),
+    },
   };
 }
 
@@ -64,44 +71,9 @@ export class NpcRefusal extends Error {
 }
 const uuid =
   /(?<![0-9a-f])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9a-f])/gi;
-const alias = /~u([0-9]+)~/g;
 const encode = JSON.stringify;
 const instructions =
-  '同じ入力内で {"$v":番号,"=":値} は値を登録し、{"$r":番号} はその値を指す。$cols は列名、$rows は列順に並べた各行。~u番号~ は末尾の inputIds の0始まりの番号。操作の参照には元のUUIDか対応する ~u番号~ を使う。';
-
-export function npcMemosFirst(content: string) {
-  const fields = JSON.parse(content) as Fields;
-  if (fields.inputEncoding !== instructions || fields.memos === undefined)
-    return undefined;
-  const keys = Object.keys(fields);
-  keys.splice(keys.indexOf("memos"), 1);
-  const anchor = Object.hasOwn(fields, "actorId") ? "actorId" : "inputEncoding";
-  keys.splice(keys.indexOf(anchor) + 1, 0, "memos");
-
-  const definitions = new Map<number, Value>();
-  const collect = (value: Value) => {
-    if (!value || typeof value !== "object") return;
-    if (!Array.isArray(value) && typeof value.$v === "number")
-      definitions.set(value.$v, value["="]!);
-    Object.values(value).forEach(collect);
-  };
-  collect(fields);
-  // メモを動かすと、参照先の登録が後ろへ回る場合がある。最初の出現に登録を置く。
-  const seen = new Set<number>();
-  const order = (value: Value): Value => {
-    if (!value || typeof value !== "object") return value;
-    if (Array.isArray(value)) return value.map(order);
-    const id = value.$v ?? value.$r;
-    if (typeof id !== "number")
-      return Object.fromEntries(
-        Object.entries(value).map(([k, v]) => [k, order(v)]),
-      );
-    if (seen.has(id)) return { $r: id };
-    seen.add(id);
-    return { $v: id, "=": order(definitions.get(id)!) };
-  };
-  return encode(Object.fromEntries(keys.map((k) => [k, order(fields[k]!)])));
-}
+  '{"$cols":列名,"$rows":行} は同じ項目を持つ一覧で、各行の値は列順に並ぶ。@と8桁の英数字はUUIDの短縮形。操作の参照にはUUIDか短縮形を使う。';
 
 // compactCommandSchema が付けた36進数の参照だけを展開し、名前付きの再帰条件は残す。
 function sharedArguments(defs: Fields, operations: Fields[]) {
@@ -229,18 +201,10 @@ export function prepareNpcTurn(
   recipientSchema: z.core.JSONSchema.JSONSchema | undefined;
   resolve: (raw: string) => string;
 } {
-  const offset = message[stablePrefix]!;
-  const firstContact = /^"([0-9a-f-]{36})"/i.exec(
-    message.content.slice(offset),
-  )?.[1];
   const input = JSON.parse(message.content);
-  const { premise, workRules, workSchema, commandSchema, ...turn } =
-    input as Fields;
-  const common = { premise, workRules, workSchema, commandSchema };
   const decisions = constrainRecipients ? recipientDecisions(input) : undefined;
-  const fields = { ...common, ...turn, ...decisions?.input };
-  const pack = (value: object) =>
-    npcTurnPrompt(shortTurn(value), Object.keys(common), firstContact);
+  const fields = { ...input, ...decisions?.input };
+  const pack = (value: object) => npcTurnPrompt(shortTurn(value));
   let packed = pack(fields);
   // 宛先と応答文法を決めてから、送信する引数だけを短くする。
   const defs = input.commandSchema?.$defs;
@@ -259,137 +223,80 @@ export function prepareNpcTurn(
   };
 }
 
-function shareValues(fields: Fields, nextReference: () => number): Fields {
-  const interned = new Map<string, number>();
-  const entries: { value: Value; children: number[]; count: number }[] = [];
-  function index(value: Value): number {
-    const children =
-      value && typeof value === "object" ? Object.values(value).map(index) : [];
-    const key = encode(
-      Array.isArray(value)
-        ? [0, children]
-        : value && typeof value === "object"
-          ? [1, Object.keys(value), children]
-          : [2, value],
+function tables(value: Value): Value {
+  if (!value || typeof value !== "object") return value;
+  if (!Array.isArray(value))
+    return Object.fromEntries(
+      Object.entries(value).map(([key, child]) => [key, tables(child)]),
     );
-    const known = interned.get(key);
-    if (known !== undefined) {
-      entries[known]!.count++;
-      return known;
-    }
-    const id = entries.length;
-    interned.set(key, id);
-    entries.push({ value, children, count: 1 });
-    return id;
-  }
-  const roots = Object.entries(fields).map(
-    ([key, value]) => [key, index(value)] as const,
-  );
-  const references = new Map<number, number>();
-  function write(id: number): Value {
-    const ref = references.get(id);
-    if (ref !== undefined) return { $r: ref };
-    const { value, children, count } = entries[id]!;
-    let packed = value;
-    if (Array.isArray(value)) {
-      const rows = children.map(write);
-      const first = rows[0];
-      packed = rows;
-      if (
-        rows.length > 1 &&
-        first &&
-        typeof first === "object" &&
-        !Array.isArray(first)
-      ) {
-        const columns = Object.keys(first);
-        if (
-          columns.length &&
-          columns.every((key) => !key.startsWith("$")) &&
-          rows.every(
-            (row) =>
-              row &&
-              typeof row === "object" &&
-              !Array.isArray(row) &&
-              Object.keys(row).join("\0") === columns.join("\0"),
-          )
-        ) {
-          const table = {
-            $cols: columns,
-            $rows: rows.map((row) => Object.values(row as Fields)),
-          };
-          if (encode(table).length < encode(rows).length) packed = table;
-        }
-      }
-    } else if (value && typeof value === "object") {
-      packed = Object.fromEntries(
-        Object.keys(value).map((key, i) => [key, write(children[i]!)]),
-      );
-    }
-    if (count < 2 || encode(packed).length <= 48) return packed;
-    const next = nextReference();
-    references.set(id, next);
-    return { $v: next, "=": packed };
-  }
-  return Object.fromEntries(roots.map(([key, id]) => [key, write(id)]));
+  const rows = value.map(tables);
+  const columns = Object.keys(rows[0] ?? {});
+  if (
+    !columns.length ||
+    !rows.every(
+      (row) =>
+        row &&
+        typeof row === "object" &&
+        !Array.isArray(row) &&
+        Object.keys(row).join("\0") === columns.join("\0"),
+    )
+  )
+    return rows;
+  const table = {
+    $cols: columns,
+    $rows: rows.map((row) => Object.values(row as Fields)),
+  };
+  return encode(table).length < encode(rows).length ? table : rows;
 }
 
-export function npcTurnPrompt(
-  input: object,
-  fixedKeys: readonly string[],
-  firstContact?: string,
-) {
+// 世界と手番の種類が同じなら変わらない項目。入力の先頭に置き、原文のまま送る。
+const commonKeys = [
+  "premise",
+  "criteria",
+  "commandSchemaReadme",
+  "schemaReadme",
+  "commandSchema",
+  "workRules",
+  "workSchema",
+  "sharedReadme",
+];
+
+// 短縮形はその値だけから決める。出現順の番号や前方への参照を使うと、
+// 一か所の変化で変わっていない項目まで前の判断と違う文字列になり、入力キャッシュが効かない。
+export function npcTurnPrompt(input: object) {
   const raw = encode(input);
   const fields = JSON.parse(raw) as Fields;
-  const stable = Object.fromEntries(
-    fixedKeys.flatMap((key) =>
-      Object.hasOwn(fields, key) ? [[key, fields[key]!]] : [],
-    ),
-  );
-  const boundary = (prefix: string) => {
-    const contact = firstContact ? prefix.indexOf(encode(firstContact)) : -1;
-    return contact < 0 ? prefix.length - 1 : contact;
-  };
-  const plain = {
-    role: "user" as const,
-    content: raw,
-    [stablePrefix]: boundary(encode(stable)),
-  };
-  const original = { message: plain, resolve: (response: string) => response };
-  if (
-    /"(?:\$v|\$r|\$cols|\$rows|inputIds|inputEncoding)"\s*:|~u[0-9]+~/.test(raw)
-  )
-    return original;
-
-  // 共通部分の各項目は独立に読める形を保ち、参照は手番ごとの部分で共有する。
-  const rest = Object.fromEntries(
-    Object.entries(fields).filter(([key]) => !fixedKeys.includes(key)),
-  );
-  if (!Object.keys(stable).length || !Object.keys(rest).length) return original;
-  let index = 0;
-  const nextReference = () => index++;
-  const sharedPrefix = encode(
-    Object.assign(
-      {},
-      ...Object.entries(stable).map(([key, value]) =>
-        shareValues({ [key]: value }, nextReference),
+  const stable = encode(
+    Object.fromEntries(
+      commonKeys.flatMap((key) =>
+        Object.hasOwn(fields, key) ? [[key, fields[key]!]] : [],
       ),
     ),
   );
-  const shared = encode(shareValues(rest, nextReference));
-  const counts = new Map<string, number>();
-  for (const [id] of shared.matchAll(uuid))
-    counts.set(id, (counts.get(id) ?? 0) + 1);
-  const ids = [...counts].filter(([, n]) => n >= 2).map(([id]) => id);
-  const aliases = new Map(ids.map((id, i) => [id, `~u${i}~`]));
-  const content =
-    sharedPrefix.slice(0, -1) +
-    `,"inputEncoding":${encode(instructions)},` +
-    shared.replace(uuid, (id) => aliases.get(id) ?? id).slice(1, -1) +
-    `${ids.length ? `,"inputIds":${encode(ids)}` : ""}}`;
-  if (content.length >= raw.length) return original;
+  const rest = Object.fromEntries(
+    Object.entries(fields).filter(([key]) => !commonKeys.includes(key)),
+  );
+  const ids = new Map<string, string>();
+  const turn = encode({
+    inputEncoding: instructions,
+    ...(tables(rest) as Fields),
+  }).replace(uuid, (id) => {
+    const short = shortId(id);
+    // 発言などに元からある同じ表記は、返答で書き換えない。
+    if (!ids.has(short) && !raw.includes(short)) ids.set(short, id);
+    return ids.get(short) === id ? short : id;
+  });
+  const prefix = stable === "{}" ? "{" : stable.slice(0, -1) + ",";
   return {
-    message: { ...plain, content, [stablePrefix]: boundary(sharedPrefix) },
+    message: {
+      role: "user" as const,
+      content: prefix + turn.slice(1),
+      [stablePrefix]: prefix.length,
+    },
     resolve: (response: string) =>
-      response.replace(alias, (token, i: string) => ids[Number(i)] ?? token),
+      response.replace(
+        /@[0-9a-f]{8}(?![0-9a-f])/g,
+        (short) => ids.get(short) ?? short,
+      ),
   };
 }
