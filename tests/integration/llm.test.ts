@@ -203,14 +203,12 @@ test.each(["meta/muse-ember", "deepseek-flash"] as const)(
   async (model) => {
     const item = randomUUID();
     const prefix = { workSchema: {}, workRules: "", commandSchema: {} };
-    const entry = {
-      itemId: item,
-      text: "青い布に包んだ石を棚にしまった。".repeat(24),
-    };
     const prompt = JSON.stringify({
       ...prefix,
-      item: entry,
-      history: [entry],
+      history: Array.from({ length: 12 }, () => ({
+        itemId: item,
+        text: "青い布に包んだ石を棚にしまった。",
+      })),
       pointer: item,
     });
     const messages = [
@@ -1704,10 +1702,10 @@ test.each([
             Object.keys(JSON.parse(body.messages[1].content)).slice(0, 5),
           ).toEqual([
             "premise",
+            "schemaReadme",
             "inputEncoding",
             "actorId",
             "memos",
-            "history",
           ]);
         }
         expect(body.prompt_cache_key).toBe(cacheKey);
