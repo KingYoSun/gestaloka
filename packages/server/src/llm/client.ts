@@ -1,4 +1,8 @@
-import { decisionRequest, withinDecisionLimit } from "./decision-request.js";
+import {
+  decisionRequest,
+  openaiDecision,
+  withinDecisionLimit,
+} from "./decision-request.js";
 import { selection, type DecisionCall } from "./selection.js";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -9,6 +13,7 @@ import type pg from "pg";
 import { z } from "zod";
 import {
   BudgetLedger,
+  ModelCallInProgress,
   PrimaryModelUnavailable,
   NANO_USD,
   UncertainResponse,
@@ -58,6 +63,7 @@ import {
 } from "./dice-prompt.js";
 import {
   settings,
+  profiles,
   providerFor,
   budgetSettings,
   decisionSettings,
@@ -67,6 +73,7 @@ import {
 } from "./config.js";
 export {
   BudgetLedger,
+  ModelCallInProgress,
   BudgetUnavailable,
   ResponseFormatError,
 } from "./budget.js";
@@ -574,7 +581,9 @@ export class LlmClient {
     return decisionSettings(this.environment);
   }
   // 判断モデルに、状態についてのはい／いいえの質問を送り、質問ごとの「はい」の確率を返す。
-  // 判断モデルが未設定ならundefinedを返す。文章は生成されない。費用は応答が報告した額を台帳へ計上する。
+  // 判断モデルが未設定ならundefinedを返す。文章は生成されない。
+  // 設定した順に尋ね、月次クレジットの残りが無いか回答を得られないモデルは次へ進む。
+  // 見送りと失敗も台帳に残るため、再送でも同じ順をたどる。
   async decide(
     baseId: string,
     role: string,
@@ -585,32 +594,61 @@ export class LlmClient {
     >,
     reuseMinutes?: number,
   ): Promise<Record<string, number> | undefined> {
-    const model = this.decision?.model;
-    if (!model) return undefined;
-    const request = decisionRequest(model, state, questions);
+    const models = this.decision?.models;
+    if (!models) return undefined;
+    const last = models.at(-1)!;
+    const request = decisionRequest(last, state, questions);
     if (
       (selection.getStore() || role === "world-dice-fields") &&
       !withinDecisionLimit(request)
     )
       return undefined;
+    const prior = await this.ledger.priorDecision(baseId);
+    const call: DecisionCall = { id: baseId, role, hash: "" };
+    selection.getStore()?.calls?.push(call);
+    // 送信内容をIDに含める前の記録は、最後のモデルへの要求だけにある。
+    for (const model of prior ? [last] : models)
+      try {
+        return await this.#decideWith(
+          baseId,
+          { ...request, model },
+          model !== last,
+          call,
+          prior,
+          reuseMinutes,
+        );
+      } catch (error) {
+        if (model === last || error instanceof ModelCallInProgress) throw error;
+      }
+  }
+  async #decideWith(
+    baseId: string,
+    request: ReturnType<typeof decisionRequest>,
+    canFailOver: boolean,
+    call: DecisionCall,
+    prior: { hash: string } | undefined,
+    reuseMinutes?: number,
+  ) {
+    const { model, questions } = request;
+    const { role } = call;
+    const openai = profiles[model]?.provider === "openai";
+    const provider = openai ? "openai" : "openrouter";
     // jsonbはキーの順序を保たない。送る文字列をそのまま保存し、照合の鍵にも使う。
-    const sent = JSON.stringify(request);
+    const sent = JSON.stringify(openai ? openaiDecision(request) : request);
     const stored = {
       role,
       request: { model, body: sent },
-      connection: { provider: "openrouter", api: "decisions" },
+      connection: { provider, api: "decisions" },
     };
     const digest = (value: unknown) =>
       createHash("sha256").update(canonical(value)).digest("hex");
-    const prior = await this.ledger.priorDecision(baseId);
     // #1542 より前の形式は送信順を復元できない。同一申請の再開時だけ
     // 当時の形式で照合し、別申請の回答キャッシュには使わない。
     const legacy = { ...stored, request };
     const input = prior && prior.hash === digest(legacy) ? legacy : stored;
     const hash = digest(input);
     const id = prior ? baseId : derivedId(`${baseId}:${hash}`);
-    const call: DecisionCall = { id, role, hash };
-    selection.getStore()?.calls?.push(call);
+    Object.assign(call, { id, hash });
     // 同じ世界に同じ文字列を送り、指定した分のうちに全問の回答があれば、送らずにそれを使う。
     if (!prior && reuseMinutes) {
       const recent = await this.ledger.recentDecision(hash, reuseMinutes);
@@ -621,16 +659,30 @@ export class LlmClient {
         return answers;
       }
     }
+    const credit = canFailOver
+      ? (await this.#configuration?.latest())?.configuration.fallbacks
+          ?.monthlyCreditsUsd?.[provider]
+      : undefined;
     call.answers = await this.limits.run(
       {
-        name: `openrouter:${model}`,
-        key: () => this.apiKey("openrouter"),
+        name: `${provider}:${model}`,
+        key: () => this.apiKey(provider),
         request,
         maxOutput: 0,
         cached: false,
       },
       async (quota) => {
-        const saved = await this.ledger.reserve(id, hash, 0, input);
+        const saved = await this.ledger.reserve(
+          id,
+          hash,
+          0,
+          input,
+          undefined,
+          undefined,
+          credit === undefined
+            ? undefined
+            : { provider, limitNano: Math.round(credit * NANO_USD) },
+        );
         if (saved) return JSON.parse(saved.content) as Record<string, number>;
         const result = await this.ledger.track(id, async () => {
           const started = performance.now(),
@@ -644,11 +696,13 @@ export class LlmClient {
               this.transport === fetch ? generationFetch : this.transport;
             quota.sent();
             const response = await send(
-              "https://openrouter.ai/api/alpha/decisions",
+              openai
+                ? "https://api.openai.com/v1/decisions"
+                : "https://openrouter.ai/api/alpha/decisions",
               {
                 method: "POST",
                 headers: {
-                  ...(await this.headers("openrouter", quota.key)),
+                  ...(await this.headers(provider, quota.key)),
                   "Content-Type": "application/json",
                 },
                 body: sent,
@@ -665,7 +719,10 @@ export class LlmClient {
                 0,
                 {
                   error: response.message,
-                  rejection: { type: "unsent", code: response.code },
+                  // 次のモデルへ進むときは、再送で元のモデルへ戻らないよう失敗として残す。
+                  ...(!canFailOver && {
+                    rejection: { type: "unsent", code: response.code },
+                  }),
                 },
                 elapsed(),
               );
@@ -709,24 +766,47 @@ export class LlmClient {
             providerResponseId = identity.data?.id;
             const body = z
               .object({
-                id: z.string(),
+                // OpenAIの応答本文にはIDが無い。
+                id: z
+                  .string()
+                  .default(response.headers.get("x-request-id") ?? ""),
                 model: z.string(),
                 usage: z.object({
                   input_tokens: count,
                   output_tokens: count,
-                  cost: z.number().nonnegative(),
+                  cost: openai
+                    ? z.undefined().optional()
+                    : z.number().nonnegative(),
                 }),
               })
               .parse(raw);
-            const charged = count.parse(Math.ceil(body.usage.cost * NANO_USD));
-            const parsed = z
-              .object({
-                answers: z.record(
-                  z.string(),
-                  z.object({ noul: z.number().min(0).max(1) }),
-                ),
-              })
-              .safeParse(raw);
+            // OpenAIは費用を返さない。キャッシュの区切りを置かないため、全入力が通常単価になる。
+            const charged = count.parse(
+              body.usage.cost === undefined
+                ? body.usage.input_tokens * profiles[model]!.inputMiss
+                : Math.ceil(body.usage.cost * NANO_USD),
+            );
+            const probability = z.number().min(0).max(1);
+            const parsed = openai
+              ? z
+                  .object({
+                    answers: z
+                      .array(z.object({ name: z.string(), probability }))
+                      .transform((rows) =>
+                        Object.fromEntries(
+                          rows.map((a) => [a.name, { noul: a.probability }]),
+                        ),
+                      ),
+                  })
+                  .safeParse(raw)
+              : z
+                  .object({
+                    answers: z.record(
+                      z.string(),
+                      z.object({ noul: probability }),
+                    ),
+                  })
+                  .safeParse(raw);
             const metadata = {
               id: body.id,
               model: body.model,

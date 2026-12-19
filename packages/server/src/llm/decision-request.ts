@@ -113,6 +113,24 @@ export function decisionState(
   return keep || !ids.size ? state : short;
 }
 
+// 同じ照会をOpenAIのDecisions APIの形へ直す。書込料のかかる暗黙のキャッシュは使わない。
+export const openaiDecision = ({
+  model,
+  state,
+  questions,
+}: ReturnType<typeof decisionRequest>) => ({
+  model,
+  input: [{ role: "user", content: [{ type: "input_json", data: state }] }],
+  questions: Object.entries(questions).map(
+    ([name, { instructions, criteria }]) => ({
+      type: "predicate",
+      name,
+      instructions: `${instructions}\ntrue: ${criteria.true}\nfalse: ${criteria.false}`,
+    }),
+  ),
+  prompt_cache_options: { mode: "explicit" },
+});
+
 export function decisionRequest(
   model: string,
   state: unknown,

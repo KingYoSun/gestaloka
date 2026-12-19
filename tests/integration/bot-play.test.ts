@@ -16768,7 +16768,7 @@ test("同じ手番で失敗した申請の出し直しは、判断モデルが�
     String(decisions.mock.calls[0]![1]!.body),
   );
   expect(state).toEqual({
-    failed: [{ text: "通らない作成", judgment: ["基本の難易度"] }],
+    failed: { f0: { text: "通らない作成", judgment: ["基本の難易度"] } },
     current: "言い回しを変えた通らない作成",
   });
   expect(questions.f0.instructions).toContain("手段・道具・作用する部位");

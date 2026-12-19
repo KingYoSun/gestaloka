@@ -114,6 +114,8 @@ v9では、本人がその場で申請する製作（単品の購入や召喚石
 
 OpenRouterのDecisions APIで使えるJevのモデル名を `LLM_DECISION_MODEL` に指定します。公開配置では管理画面にOpenRouterのキーを保存し、`deployment.env` にモデル名を設定して `api` と `worker` を作り直します。開発環境では `.env` にモデル名と `OPENROUTER_API_KEY` を設定します。
 
+`LLM_DECISION_MODEL=gpt-6-luna,typesafe/jev-1.14` のようにコンマで区切ると、先頭のモデルから順に尋ねます（[ADR-211](adr/ADR-211-openai-decisions-first.md)）。`gpt-6-luna` はOpenAIのDecisions APIへ直接送るので、OpenAIのキーも保存します。管理設定の `monthlyCreditsUsd.openai` に月の上限をドルで入れると、生成モデルと合わせた利用額が上限を超えた後は、翌月まで次のモデルを使います。上限を入れなければOpenAIを使い続けます。失敗や回答拒否でも次のモデルへ進みます。
+
 未設定、通信障害、必須の照合に回答がない場合は、理由を返し、抽選もSP消費も行いません。生成モデルへの切り替えはありません。判断モデルは[同じ手番の出し直し](adr/ADR-061-decision-model-and-repeated-applications.md)の照合にも使います。次は設定例です。
 
 ```dotenv
