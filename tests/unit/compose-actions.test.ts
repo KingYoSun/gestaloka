@@ -132,6 +132,24 @@ test("記録の語をつないだ名称と性質を品・技能・人物・場�
   expect(
     choose("appear", { ...design, ...name, subject: cloth.id }).command,
   ).toHaveProperty("instantNpcs", [{ name: title, description: basis }]);
+  // 登場する相手の品は、手持ちと同じ呼称の品と、提案に書いた品から個数つきで選べる。
+  expect(
+    choose("appear", {
+      ...design,
+      ...name,
+      property: "「焼き菓子」を配って歩く",
+      subject: cloth.id,
+      held: cloth.id,
+      heldCount: "digits",
+      heldCountDigit1: "3",
+      heldCountDigit2: "0",
+      heldCountDigit3: "done",
+      held2: "record0",
+    }).command,
+  ).toHaveProperty("instantNpcs.0.items", [
+    { label: cloth.label, count: 30 },
+    { label: "焼き菓子", count: 1 },
+  ]);
   expect(
     choose("explore", { ...design, ...name, route: "edge" }).command,
   ).toMatchObject({

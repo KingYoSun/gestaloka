@@ -228,9 +228,10 @@ export function choiceAction(
     label: string,
     rows: ChoiceOption[],
     first?: ChoiceOption,
+    max = rows.length,
   ) => {
     const chosen = first ? [first] : [];
-    while (chosen.length < rows.length) {
+    while (chosen.length < Math.min(max, rows.length)) {
       const next = pick(
         slot + (chosen.length ? chosen.length + 1 : ""),
         label,
@@ -638,6 +639,28 @@ export function choiceAction(
     if (!role || !here) return;
     const subject = pick("subject", "話題", subjects);
     if (!subject) return;
+    // 本人が知っている品と、提案に書いた品から選ぶ。同じ呼称の系列品は確定時に系列を引き継ぐ。
+    const known = [
+      ...items,
+      ...nearby,
+      ...mentionedProducts(proposal?.property, "提案"),
+    ].filter((i) => i.label.length <= 400);
+    const held = many(
+      "held",
+      "相手が持っている品",
+      [...new Map(known.map((i) => [i.label, i])).values()],
+      undefined,
+      6,
+    ).map(({ label }, i) => ({
+      label,
+      count:
+        quantity(
+          Number.MAX_SAFE_INTEGER,
+          "heldCount" + (i ? i + 1 : ""),
+          `相手が持つ「${label}」の個数（選ばなければ1個）`,
+          1,
+        ) ?? 1,
+    }));
     return {
       command: "say",
       requestId,
@@ -648,6 +671,7 @@ export function choiceAction(
           description:
             `「${here.label}」に居合わせた${role.label}。` +
             (proposal?.property ?? ""),
+          ...(held.length && { items: held }),
         },
       ],
     };

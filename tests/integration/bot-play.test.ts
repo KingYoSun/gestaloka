@@ -56205,6 +56205,34 @@ test("選択式の state で同席の出現個体に状態を残し、次の手�
   expect((await f.status(0)).actorId).toBe(guest);
 });
 
+test("選択式の登場で選んだ品と個数を照合に渡し、その品を個体に持たせる", async () => {
+  const { f, item } = await needFixture();
+  const token = await item("木札", 3);
+  const decide = mockCraft();
+  const request = await chosen(f, 0, {
+    requestId: randomUUID(),
+    template: "appear",
+    picks: {
+      role: "passerby",
+      subject: token,
+      held: token,
+      heldCount: "5",
+    },
+    evidence: [],
+  });
+  const result = await access.botCommand(f.people[0]!.id, f.world, request);
+  expect(result).toMatchObject({ outcome: { success: true }, spentSp: 1 });
+  expect(
+    decide.mock.calls.find((c) => c[3].appearanceConflict)?.[2],
+  ).toMatchObject({
+    appearances: [{ items: [{ label: "木札", count: 5 }] }],
+  });
+  const guest = derivedId(request.requestId + ":manual:0");
+  expect(
+    (await readBelongings(f.store.context(f.graph), guest)).items,
+  ).toMatchObject([{ label: "木札", count: 5 }]);
+});
+
 test("選択式の製作で選んだ個数を見積もりと可否の照合に渡し、その数だけ作る", async () => {
   const { f, actor, item } = await needFixture();
   const user = f.people[0]!.id;
