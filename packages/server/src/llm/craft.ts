@@ -33,6 +33,11 @@ import {
   shortId,
 } from "../runtime/judgment-materials.js";
 
+const directSupply = q(
+  "今回得る品（作りたい品、またはresults）は、現在地に備わるものを、本人が持てる分だけ取り分ければ得られるか。現在地の説明（供給元、またはcontextのsupplyPlaceの行）や確定した観察にあるか、その場所の用途・設備・地形からふだん当然あるものなら、名前が書かれていなくても備わるとみなす。手持ちの容器に入れる場合も含む。成果案や自己申告は根拠にしない。",
+  "その場に行けば誰でもすぐ手に取れ、一人分を取っても場所が変わらない。水を汲む、土や砂をすくう、落ち葉や生えている草を取るなど",
+  "捕まえる・探し当てる・掘り出す・加工する手間がいる物、珍しい物、売り物や他人の物、人が作った品、生き物とその部位",
+);
 const methodSupported = q(
   "method と attempt の二つの文を比較する。method の内容がすべて attempt に今回の製作の手順として明記されているか。語尾の違いや同じ操作の言い換えは一致とする。",
   "method は attempt にある手順の抜粋または同じ操作の言い換え",
@@ -342,13 +347,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
           "根拠が足りないか本人の申告だけ",
         ),
       }),
-    ...(supply && {
-      directSupply: q(
-        "attemptは場所にあるものをそのまま分け取るだけか。加工や個別の現物の取得は除く。供給の根拠はcontextのsupplyPlaceの行（場所の説明・用途・地形）と確定した観察。成果案や自己申告は根拠にしない。",
-        "その場に量として備わり、取っても説明が変わらない。必要な容器はconsumeにある",
-        "加工・捕獲・購入・交換・個別の拾得、他人の物、または供給の裏付けなし",
-      ),
-    }),
+    ...(supply && !selectedCraft && { directSupply }),
     ...(input.revisions?.length && {
       revisionConflict: q(
         "対象の場所の説明をrevisionsに改めると、成功した行為による変化以外の記録も変わるか。関係IDごとに元の状態と照合する。",
@@ -488,6 +487,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       state: task,
       questions: {
         feasible,
+        ...(supply && { directSupply }),
         ...(scope.proposal &&
           !increase && {
             missing: q(
@@ -765,7 +765,9 @@ export async function judgeCraft(
     state.results.length + learning.length === (input.operations?.length ?? 1);
   const decision = await evaluate(
     pool,
-    questions,
+    workCheck?.questions.directSupply
+      ? { ...questions, directSupply }
+      : questions,
     answers,
     {
       craft: {

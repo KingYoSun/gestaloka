@@ -236,7 +236,7 @@ private def craft (p : Pool) (policy : Policy) (a : Json) (questions : List Stri
   -- 代価の消費と危険を先に確定する。0 SPになり得る場合だけ取り分けの確度が必要。
   let checkSupply := questions.contains "directSupply"
   let canSupply := c.fromPlace && checkSupply && !pos "risk" && !uncertain a "risk" &&
-      !uncertain a "overclaim" && !used.any (·.payment)
+      !(questions.contains "overclaim" && uncertain a "overclaim") && !used.any (·.payment)
   if checkSupply && (score a "directSupply").isNone then return { issue := some "unknown" }
   let limit := setting p policy c.actor (c.skill && pos "skill") (c.practice && pos "practice") (
     add (questions.contains "preparation" && pos "preparation") "preparation" 1 ++

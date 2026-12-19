@@ -56097,6 +56097,61 @@ test("選択式の製作で加工後に残る品の候補は端材と呼び、�
   expect(question).not.toMatch(/必要な消費|不可欠な消費/);
 });
 
+test("選択式の採取は、取り分けるだけならSP残量0でも0 SPで成立し、それ以外は1 SPで抽選する", async () => {
+  const { f, item } = await needFixture();
+  const user = f.people[0]!.id,
+    water = await item("湧き水", 1),
+    bottle = await item("空の小瓶", 3);
+  await isolated.databases.postgres.query(
+    "UPDATE world_construction SET daily_sp_limit=1 WHERE id=$1",
+    [f.world],
+  );
+  const dice = vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
+  const take = async (method: string, scores: Record<string, number>) => {
+    const decide = mockCraft(scores).mockClear();
+    const req = {
+      template: "craft",
+      requestId: randomUUID(),
+      picks: { product: water, method, material: bottle, quantity: "1" },
+      evidence: [],
+    };
+    const picks = method === "gather" ? { plan: "now" } : {};
+    const body = { ...req, picks: { ...req.picks, ...picks } };
+    const { revision } = await access.botChoices(user, f.world, body);
+    const sent = await access.botCommand(user, f.world, {
+      ...body,
+      command: "choose",
+      revision: revision!,
+    });
+    return { sent, decide };
+  };
+  // 取り分けを確かめられなければ、0 SPだけの希望は断り、採取は抽選する。
+  expect((await take("supply", { directSupply: 0.5 })).sent).toMatchObject({
+    spentSp: 0,
+    outcome: {
+      success: false,
+      message: expect.stringContaining("method=gather"),
+    },
+  });
+  expect((await take("gather", { directSupply: 0.5 })).sent).toMatchObject({
+    spentSp: 1,
+    outcome: { success: true, roll: 3 },
+    dailySp: { remaining: 0 },
+  });
+  for (const method of ["gather", "supply"]) {
+    const { sent, decide } = await take(method, {
+      directSupply: 1,
+      feasible: 0.5,
+    });
+    expect(sent).toMatchObject({ spentSp: 0, outcome: { success: true } });
+    // 場所と品だけをまとめた工程の照会で一度だけ尋ねる。
+    const asked = decide.mock.calls.filter((c) => "directSupply" in c[3]);
+    expect(asked.map((c) => "feasible" in c[3])).toEqual([true]);
+  }
+  expect(dice).toHaveBeenCalledTimes(1);
+  expect(await f.store.context(f.graph).holding(bottle)).toBeUndefined();
+});
+
 test("選択式の採取で一緒に使い切る品を選ぶと、工程の照会に現在地と品が渡り、成立時に品が減る", async () => {
   const { f, item } = await needFixture();
   const user = f.people[0]!.id,

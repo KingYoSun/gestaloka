@@ -1416,7 +1416,10 @@ export function choiceAction(
           ...(summons && { summons }),
         },
         ...(!("growth" in timing) && {
-          intent: supply ? ("supply" as const) : ("craft" as const),
+          // 採取は、取り分けるだけなら0 SPで成立させ、それ以外を抽選する。
+          ...((supply || !gather) && {
+            intent: supply ? ("supply" as const) : ("craft" as const),
+          }),
           ...(materials.length && { materials }),
         }),
       },

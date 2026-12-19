@@ -15536,7 +15536,7 @@ export class BotPlay {
         success: false,
         reason: "ITEM_POLICY_REJECTED",
         message:
-          "現在地からの取り分けとして0 SPで成立しません。抽選して製作する場合は intent に craft を指定して新しい要求で申請してください。",
+          "現在地からの0 SPの取り分けとは認められませんでした。SPを使って試すなら、作り方で「現在地で採取する」（method=gather）を選んでください。ファイルで申請する場合は intent に craft を指定してください。",
       } as const;
       for (const [i, selected] of packets.entries()) {
         const proposal = fresh[i]!;

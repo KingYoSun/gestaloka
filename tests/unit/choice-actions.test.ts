@@ -598,6 +598,14 @@ test("材料ごとの個数と残品を在庫から分け、取り分け限定�
       ],
     },
   });
+  // 採取は意図を付けず、取り分けるだけかどうかを判定に任せる。
+  const picked = selected(
+    "craft",
+    { method: "gather", product: product.id, plan: "now" },
+    extra,
+  );
+  expect(playQuote(picked!).expectedSp).toBe(1);
+  expect(JSON.stringify(picked)).not.toContain('"intent"');
   const gathered = selected(
     "craft",
     { method: "supply", product: product.id },
