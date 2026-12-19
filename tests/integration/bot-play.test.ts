@@ -42077,7 +42077,7 @@ test("1421 一人で用件のない担当NPCにメモが届くと、対応を決
   });
 });
 
-test("1421 担当NPCの段取りから届いたメモにも一度だけ対応の用件を作り、返事には新しい対応の用件を作らない", async () => {
+test("1421 担当NPCの段取りから届いたメモにも一度だけ対応の用件を作り、尋ねた本人は届いた返事に一度だけ対応する", async () => {
   const f = await serverNpcScene(false, 4);
   const play = access.botPlay;
   const other = f.actors[3]!;
@@ -42133,19 +42133,25 @@ test("1421 担当NPCの段取りから届いたメモにも一度だけ対応の
     answered++;
     return answer(id, {
       operation: "tell",
-      args: { to: f.npc, text: "銀貨三枚です" },
+      args: {
+        to: tasks.selected.counterpartId,
+        text:
+          tasks.selected.counterpartId === f.npc ? "銀貨三枚です" : "頼みます",
+      },
       work: {
         task: { action: "progress", note: "返事をした", state: "completed" },
       },
     });
   });
   for (let i = 0; i < 12; i++) await play.tickNpcs(f.world);
-  // 届いたメモには一度だけ対応する。対応の用件から送った返事は、相手に新しい対応の用件を作らず、送り合いが終わる。
-  expect(answered).toBe(1);
+  // 尋ねられた側と、返事を受けた尋ねた本人が、一度ずつ対応する。返事への対応が送るメモは、新しい対応の用件を作らず、送り合いが終わる。
+  expect(answered).toBe(2);
   expect(await answeringTasks(f.world, other)).toMatchObject([
     { state: "completed", counterpart_id: f.npc },
   ]);
-  expect(await answeringTasks(f.world, f.npc)).toEqual([]);
+  expect(await answeringTasks(f.world, f.npc)).toMatchObject([
+    { state: "completed", counterpart_id: other },
+  ]);
   expect(
     (
       await isolated.databases.postgres.query(

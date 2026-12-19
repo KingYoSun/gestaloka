@@ -336,6 +336,7 @@ export class NpcOrchestrator {
       CREATE UNIQUE INDEX IF NOT EXISTS npc_task_recovery ON npc_task(world_id,actor_id) WHERE recovery;
       ALTER TABLE npc_task ADD COLUMN IF NOT EXISTS demanded_at timestamptz;
       ALTER TABLE npc_task ADD COLUMN IF NOT EXISTS answering boolean NOT NULL DEFAULT false;
+      ALTER TABLE npc_task ADD COLUMN IF NOT EXISTS reply_to uuid;
       -- 用件の段取りと、次に実行する手順の番号（ADR-212）。
       ALTER TABLE npc_task ADD COLUMN IF NOT EXISTS plan jsonb;
       DROP INDEX IF EXISTS npc_task_priority;
@@ -1035,9 +1036,10 @@ export class NpcOrchestrator {
   }
 
   // 担当NPCに届いたメモに、応じるかを決める手番を開く（#1421）。送り手との実行可能な用件があれば、
-  // 判断中の一手も新しいメモを読んで選び直すよう版を進め、なければ対応を決める用件を作る。
-  // 担当NPCどうしの送り合いが続かないよう、一つの用件から続けて届いたメモでは一度だけ作り、
-  // メモへの対応として送られたメモでは作らない。
+  // 判断中の一手も新しいメモを読んで選び直すよう版を進める。同席者のいない場で判断を求めるのは対応を決める用件だけなので、
+  // 実行可能な対応の用件がなければ作る（ADR-212）。
+  // 担当NPCどうしの送り合いが続かないよう、一つの用件から続けて届いたメモでは一度だけ作る。
+  // メモへの対応として送られたメモでは、尋ねた本人に届いた返事にだけ作り、その返事への対応が送るメモでは作らない。
   static async memoReceived(
     db: Db,
     world: string,
@@ -1047,8 +1049,11 @@ export class NpcOrchestrator {
     text: string,
   ) {
     const source = (
-      await db.query<Pick<NpcTaskRow, "id" | "answering">>(
-        "SELECT t.id,t.answering FROM npc_task_step s JOIN npc_task t ON t.id=s.task_id WHERE s.id=$1",
+      await db.query<
+        Pick<NpcTaskRow, "id" | "answering"> & { asker: string | null }
+      >(
+        `SELECT t.id,t.answering,o.actor_id AS asker FROM npc_task_step s JOIN npc_task t ON t.id=s.task_id
+         LEFT JOIN npc_task o ON o.id=t.reply_to AND NOT o.answering WHERE s.id=$1`,
         [id],
       )
     ).rows[0];
@@ -1057,15 +1062,18 @@ export class NpcOrchestrator {
       [world, recipients],
     );
     for (const { actor_id } of rows) {
-      const { rowCount } = await db.query(
+      const ready = await db.query<{ answering: boolean }>(
         `UPDATE npc_task SET version=version+1
-         WHERE world_id=$1 AND actor_id=$2 AND counterpart_id=$3 AND state='ready'`,
+         WHERE world_id=$1 AND actor_id=$2 AND counterpart_id=$3 AND state='ready' RETURNING answering`,
         [world, actor_id, sender],
       );
-      if (!rowCount && !source?.answering)
+      if (
+        !ready.rows.some((row) => row.answering) &&
+        (!source?.answering || source.asker === actor_id)
+      )
         await db.query(
-          `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,counterpart_id,answering)
-           VALUES($1,$2,$3,'work','ready',$4,$5,$6,true) ON CONFLICT DO NOTHING`,
+          `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,counterpart_id,answering,reply_to)
+           VALUES($1,$2,$3,'work','ready',$4,$5,$6,true,$7) ON CONFLICT DO NOTHING`,
           [
             derivedId(`${source?.id ?? id}:npc-memo:${actor_id}`),
             world,
@@ -1073,6 +1081,7 @@ export class NpcOrchestrator {
             `届いたメモ「${text.replace(/\s+/g, " ").slice(0, 80)}」にどう応じるかを決める`,
             "返事や頼まれたことを済ませるか、応じないと決める",
             sender,
+            source?.id ?? null,
           ],
         );
     }
