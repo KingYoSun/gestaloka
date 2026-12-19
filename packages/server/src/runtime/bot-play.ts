@@ -16170,9 +16170,17 @@ export class BotPlay {
           ];
           // 行動文を資料の先頭に置く。長い記録の後ろにあると、Jevは妥当な変化でも矛盾の有無を決めきれない。
           const { text: actionText, ...material } = selectedMaterial;
+          // 選んだ根拠が照合に無いと、技能による変化が裏付けのない変化に見える。
+          const basis = endStateTargets
+            ? []
+            : (choice?.evidence ?? []).flatMap(({ id }) => {
+                const source = choice?.sources?.get(id);
+                return source ? [{ kind: source.kind, text: source.text }] : [];
+              });
           const decision = await check(
             {
               text: actionText,
+              ...(basis.length && { basis }),
               premise,
               actor,
               criteria,
@@ -16209,7 +16217,7 @@ export class BotPlay {
                     : (proposal.changes.endEdges.length
                         ? "effects の endStateIds と changes.endEdges は同じ終了指定。置換後に残る状態だけを行為と比べる。"
                         : "") +
-                      "残る変化は effects のみ。changes.nodes はその説明。期限・解除条件・操作制限も照合。minutes:null は自然終了なし。") +
+                      "残る変化は effects のみ。changes.nodes はその説明。期限・解除条件・操作制限も照合。期限の数値がなくても、本文に書いた期限は状態の一部として読む。") +
                   (performed
                     ? "performed は成功時の行為。状態が残らなくてもよい。"
                     : "") +
