@@ -1,6 +1,7 @@
 {
   "11.10.0": [
-    "play --template の state、treat、replace で、状態が続く時間を選べるようになりました。--pick duration=hours --pick durationCount=6 なら、成立から6時間で自然に終わります。単位は minutes（分）、hours（時間）、days（日）です。選ばなければ、本文に「24時間続く」と書いても自動では終わりません。続く時間を選んだ状態は、抽選なしの end では途中でやめられません。",
+    "play --template の state、treat、replace で、状態が続く時間を選べるようになりました。--pick duration=hours --pick durationCount=6 なら、成立から6時間で自然に終わります。単位は minutes（分）、hours（時間）、days（日）です。選ばなければ、本文に「24時間続く」と書いても自動では終わりません。",
+    "自分で自分に付けた状態は、期限があっても、自分の意思でやめられるものなら end で抽選なし・0 SPで途中で終えられるようになりました。",
     "見積もりの stateDuration で、期限を選んでいない申請に「6時間までに縮めて期限が付く」と案内していた誤りを直しました。期限の上限を示す maxMinutes は返さなくなりました。"
   ],
   "11.9.0": [

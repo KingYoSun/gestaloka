@@ -253,7 +253,7 @@ export function choiceAction(
   const lasting = () => {
     const unit = pick(
       "duration",
-      "続く時間の単位（選ぶと途中で自由にはやめられない。選ばなければ、本文に時間を書いても自動では終わらない）",
+      "続く時間の単位（選ばなければ、本文に時間を書いても自動では終わらない）",
       [
         { id: "minutes", label: "分", minutes: 1 },
         { id: "hours", label: "時間", minutes: 60 },

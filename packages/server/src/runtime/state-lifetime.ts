@@ -15,6 +15,9 @@ export const japanTime = (at: string | number) =>
 // 時刻を、日本時間の差（+09:00）を付けたISO形式にする。
 export const japanIso = (at: Date) =>
   new Date(+at + 9 * 3_600_000).toISOString().slice(0, 19) + "+09:00";
+// 期限だけで終わる状態の lifetime は、この文と一致する。
+export const deadlineText = (until: number | undefined) =>
+  until === undefined ? "" : japanTime(until) + "まで続く";
 type Reader = {
   node: (id: string) => Promise<WorldNode | undefined>;
   edge: (id: string) => Promise<WorldEdge | undefined>;
@@ -88,9 +91,7 @@ async function lifetime(
   reader: Reader,
 ) {
   return [
-    edge.period.until === undefined
-      ? ""
-      : japanTime(edge.period.until) + "まで続く",
+    deadlineText(edge.period.until),
     turns ? "本人の手番であと" + turns + "回続く" : "",
     condition ? (await conditionText(condition, reader)) + "間だけ続く" : "",
   ]

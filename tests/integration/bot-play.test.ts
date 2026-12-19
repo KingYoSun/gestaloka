@@ -56795,15 +56795,20 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
   const posture = add(actor, actor, "両手を上げている。");
   const restraint = add(actor, peer, "縄で手を縛られている。");
   restraint.release = "縄を解いたとき";
+  const until = Date.now() + 3_600_000;
+  const glow = add(actor, actor, "手のひらに灯りが宿っている。");
+  glow.period.until = until;
+  const buff = add(actor, actor, "体が軽くなっている。");
+  Object.assign(buff, { turns: 3 }).period.until = until;
   await commit(changes);
   const before = await access.botPlay.dailySp(f.world, actor);
   const decide = mockCraft();
   const dice = vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(1);
-  const request = (both = false) =>
+  const request = (both = false, state = posture.id) =>
     chosen(f, 0, {
       template: "end",
       requestId: randomUUID(),
-      picks: { state: posture.id, ...(both && { state2: restraint.id }) },
+      picks: { state, ...(both && { state2: restraint.id }) },
       evidence: [],
     });
   const ok = { ...craftScores, waive: 1, blocked: 0 };
@@ -56836,6 +56841,10 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
   });
   for (const edge of [posture, restraint])
     expect((await ctx().edge(edge.id))!.period.until).toBeUndefined();
+  // 期限のほかに手番数でも続く状態は、本人が付けたものでも任意の終了にしない。
+  await expect(
+    access.botCommand(user, f.world, await request(false, buff.id)),
+  ).rejects.toMatchObject({ code: "JUDGMENT_UNAVAILABLE" });
   expect(dice).not.toHaveBeenCalled();
   expect(await access.botPlay.dailySp(f.world, actor)).toEqual(before);
   decide.mockClear();
@@ -56854,6 +56863,12 @@ test("選択式の状態終了は任意性が未決か行動禁止なら止め�
   expect(await access.botPlay.dailySp(f.world, actor)).toEqual(before);
   expect((await ctx().edge(posture.id))!.period.until).toBeDefined();
   expect((await ctx().edge(restraint.id))!.period.until).toBeUndefined();
+  // 期限だけがある状態は、期限を待たずにやめられる。
+  expect(
+    await access.botCommand(user, f.world, await request(false, glow.id)),
+  ).toMatchObject({ spentSp: 0, outcome: { success: true } });
+  expect((await ctx().edge(glow.id))!.period.until).toBeLessThan(until);
+  expect(dice).not.toHaveBeenCalled();
 });
 
 test("自己付与は予約込みで12件・新規200字まで。超過後も同じ本文の旧状態を個別に置換・終了できる", async () => {
