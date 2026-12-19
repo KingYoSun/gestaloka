@@ -26323,6 +26323,10 @@ export class BotPlay {
                 npcJudgmentTiming.getStore()?.("loadPlanningState");
                 const selected = selection.getStore();
                 if (selected?.proposal && !committed && !pending) {
+                  const inputs =
+                    selected.stagesMaterials ??
+                    (input.command === "update" ? input.materials : undefined);
+                  const source = inputs?.find((m) => m.purpose === "source");
                   await judgeProposal(
                     this.construction.agent.model,
                     input.requestId,
@@ -26335,10 +26339,9 @@ export class BotPlay {
                             .initial_prompt,
                           targets: selected.proposalTargets ?? {},
                         },
-                    selected.stagesMaterials ??
-                      (input.command === "update"
-                        ? input.materials
-                        : undefined),
+                    inputs,
+                    source &&
+                      (await this.store.context(w.id).node(source.id))?.text,
                   );
                 }
                 if (input.command === "blueprint-start")

@@ -12,6 +12,7 @@ export async function judgeProposal(
   extension: LawUse | undefined,
   context: { premise: string; targets: object } | undefined,
   inputs: readonly { id: string; count?: number | undefined }[] | undefined,
+  place?: string,
 ) {
   const { proposal, template, picks } = scope;
   if (!proposal) return;
@@ -42,7 +43,10 @@ export async function judgeProposal(
       "proposal は申請者が成功時に成立させたい内容の案で、title は名称、property は性質や内容。materials は申請者が選んだ資料で、role が今回の使い方。",
     ...context,
     template,
-    materials,
+    // 採取・取り分けの案は、場所の名前を資料に並べる。そこにあるかは工程の可否で確かめる。
+    materials: place
+      ? [...materials, { kind: "place", text: place, role: "採取する場所" }]
+      : materials,
     law: extension?.law,
     proposal,
   };

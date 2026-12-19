@@ -1179,7 +1179,6 @@ export function choiceAction(
     ...(here &&
       here.canUse !== false &&
       !byMaterial &&
-      !proposal &&
       !sample &&
       !law?.requireMaterial && {
         gather: "現在地で採取する",
@@ -1207,41 +1206,43 @@ export function choiceAction(
     count: number;
     leaves: string | null;
   }[] = [];
-  if (!gather) {
-    // 同じ呼称・系列の束は1種類。使用可能数と残品は束ごとに選ぶ。
-    const kind = (item: ChoiceFacts["items"][number]) =>
-      JSON.stringify([item.label, item.seriesId]);
-    const limit = buy ? 1 : 5;
-    const kinds = new Set<string>();
-    let candidates = available.filter(
-      (i) => byMaterial || i.label !== goal.label,
+  // 同じ呼称・系列の束は1種類。使用可能数と残品は束ごとに選ぶ。
+  const kind = (item: ChoiceFacts["items"][number]) =>
+    JSON.stringify([item.label, item.seriesId]);
+  // 採取・取り分けでは、容器や餌など一緒に使い切る品を1種類だけ任意で選ぶ。
+  const limit = buy || gather ? 1 : 5;
+  const kinds = new Set<string>();
+  let candidates = available.filter(
+    (i) => byMaterial || i.label !== goal.label,
+  );
+  const needsParts =
+    !gather && (method.id !== "skill" || !!law?.requireMaterial);
+  if (!candidates.length && needsParts)
+    throw new AccessError(
+      409,
+      "CHOICE_CONFLICT",
+      "目的の品とは別の材料や代価を用意してください。",
     );
-    const needsParts = method.id !== "skill" || !!law?.requireMaterial;
-    if (!candidates.length && needsParts)
-      throw new AccessError(
-        409,
-        "CHOICE_CONFLICT",
-        "目的の品とは別の材料や代価を用意してください。",
-      );
-    while (candidates.length) {
-      const suffix = parts.length ? String(parts.length + 1) : "";
-      const material = pick(
-        "material" + suffix,
-        `${buy ? "支払う品" : "加工する材料"}（${limit}種類まで）`,
-        candidates,
-        !!suffix || !needsParts,
-      );
-      if (!material) {
-        if (suffix || !needsParts) break;
-        return;
-      }
-      const count = quantity(
-        free(material),
-        "quantity" + suffix,
-        `「${material.label}」を使う個数（使用可能 ${free(material)} / 在庫 ${material.count}）`,
-      );
-      if (!count) return;
-      const leaves = buy
+  while (candidates.length) {
+    const suffix = parts.length ? String(parts.length + 1) : "";
+    const material = pick(
+      "material" + suffix,
+      `${buy ? "支払う品" : gather ? "一緒に使い切る品" : "加工する材料"}（${limit}種類まで）`,
+      candidates,
+      !!suffix || !needsParts,
+    );
+    if (!material) {
+      if (suffix || !needsParts) break;
+      return;
+    }
+    const count = quantity(
+      free(material),
+      "quantity" + suffix,
+      `「${material.label}」を使う個数（使用可能 ${free(material)} / 在庫 ${material.count}）`,
+    );
+    if (!count) return;
+    const leaves =
+      buy || gather
         ? null
         : (material.use?.leaves ??
           pick(
@@ -1252,13 +1253,11 @@ export function choiceAction(
             true,
           )?.label ??
           null);
-      parts.push({ id: material.id, label: material.label, count, leaves });
-      kinds.add(kind(material));
-      candidates = candidates.filter(
-        (i) =>
-          i.id !== material.id && (kinds.size < limit || kinds.has(kind(i))),
-      );
-    }
+    parts.push({ id: material.id, label: material.label, count, leaves });
+    kinds.add(kind(material));
+    candidates = candidates.filter(
+      (i) => i.id !== material.id && (kinds.size < limit || kinds.has(kind(i))),
+    );
   }
   const source = parts[0]?.label;
   const label =
@@ -1298,7 +1297,9 @@ export function choiceAction(
   const text =
     technique +
     (gather
-      ? `「${here!.label}」で${output}取り分ける。`
+      ? parts.map((m) => `「${m.label}」を${m.count}個使い切り、`).join("") +
+        `「${here!.label}」で${output}取り分ける。` +
+        (proposal ? `性質・用途は「${proposal.property}」。` : "")
       : (parts.length
           ? parts.map((m) => `「${m.label}」を${m.count}個`).join("、") +
             (buy ? "支払い、" : "使い、")
@@ -1317,14 +1318,15 @@ export function choiceAction(
     ? { waitMinutes: undefined }
     : schedule("item", label, parts);
   if (!timing) return;
-  const materials = gather
-    ? [{ id: here!.id, count: 1, purpose: "source" as const }]
-    : parts.map(({ id, count, leaves }) => ({
-        id,
-        count,
-        leaves,
-        ...(buy && { purpose: "payment" as const }),
-      }));
+  const materials = [
+    ...(gather ? [{ id: here!.id, count: 1, purpose: "source" as const }] : []),
+    ...parts.map(({ id, count, leaves }) => ({
+      id,
+      count,
+      leaves,
+      ...(buy && { purpose: "payment" as const }),
+    })),
+  ];
   return apply({
     type: "generate",
     plans: [
@@ -1360,25 +1362,28 @@ export function stageMaterials(
     !command.action.stages
   )
     return;
-  if (picks.method === "gather" && place)
-    return [
-      {
-        id: place.id,
-        label: place.label,
-        count: 1,
-        purpose: "source" as const,
-      },
-    ];
-  return command.action.stages[0]!.needs.flatMap(({ label, count, by }, i) =>
-    by
-      ? []
-      : [
+  return [
+    ...(picks.method === "gather" && place
+      ? [
           {
-            id: picks[i ? "material" + (i + 1) : "material"]!,
-            label,
-            count,
-            ...(picks.method === "buy" && { purpose: "payment" as const }),
+            id: place.id,
+            label: place.label,
+            count: 1,
+            purpose: "source" as const,
           },
-        ],
-  );
+        ]
+      : []),
+    ...command.action.stages[0]!.needs.flatMap(({ label, count, by }, i) =>
+      by
+        ? []
+        : [
+            {
+              id: picks[i ? "material" + (i + 1) : "material"]!,
+              label,
+              count,
+              ...(picks.method === "buy" && { purpose: "payment" as const }),
+            },
+          ],
+    ),
+  ];
 }
