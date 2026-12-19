@@ -55,6 +55,7 @@ import {
   npcTurnUpdates,
   type NpcClaim,
   type NpcScope,
+  type NpcTaskRow,
   type NpcWork,
 } from "./npc-orchestrator.js";
 import {
@@ -121,6 +122,7 @@ import {
   PlayerPlayCommand,
   SkillRequestResult,
   WorldApplication,
+  type NpcPlanStep,
   locatedIssues,
   applicationSp,
   lawEffects,
@@ -1463,6 +1465,8 @@ const latest = Number.MAX_SAFE_INTEGER;
 const waitLeaseMs = 600000;
 // 不在の相手への申請に、サーバーが付ける受領期限（ADR-154）。
 const absentReceiptMs = 7 * 86_400_000;
+// 段取りの手順が使う、本人の手持ちと保管先の品（ADR-212）。
+type Stock = { id: string; label: string; count?: number; seriesId?: string };
 // 待受が止まっても、待機を解除していない人物は最終更新から1日のあいだ接触を受ける。
 // 不在の間の手番はスキップし、本人は戻ったときに記録を読む。
 const contactLeaseMs = 86400000;
@@ -4230,7 +4234,8 @@ export class BotPlay {
       (
         await this.pool.query(
           `SELECT 1 FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND state='ready'
-            AND (counterpart_id IS NULL OR counterpart_id<>ALL($3::uuid[])) LIMIT 1`,
+            AND (counterpart_id IS NULL OR counterpart_id<>ALL($3::uuid[]))
+            AND (recovery OR answering OR plan IS NOT NULL) LIMIT 1`,
           [world_id, actor_id, peers.map((m) => m.actorId)],
         )
       ).rowCount
@@ -4332,6 +4337,20 @@ export class BotPlay {
             recent.every((step) => step.turn === guard.turnKey)
           )
             throw new ExecutionLimit("この手番の操作数が上限に達しました");
+          // 同席者のいない場では判断を求めず、用件の段取りの次の手順を実行する（ADR-212）。
+          // 届いたメモへの対応だけは、返事を相手が読むので判断する。
+          if (solo && errand && !errand.answering) {
+            timing?.mark("runPlan");
+            await this.#runPlan(
+              npc,
+              errand,
+              guard,
+              orchestration,
+              requestId,
+              homeward,
+            );
+            return;
+          }
           timing?.mark("loadDecisionContext");
           const self = await this.search(npc.world_id, npc.actor_id, {
               kind: "self",
@@ -5813,6 +5832,413 @@ export class BotPlay {
       },
       world.id,
       npc.user_id,
+    );
+  }
+  // 同席者のいない場で、用件の段取りの次の手順を、判断を求めずに実行する（ADR-212）。
+  // 回復の用件の手順は、本人の状態から規則で決める。実行できない手順は、不足を相手に知らせて待つ。
+  async #runPlan(
+    npc: NpcClaim & { user_id: string },
+    task: NpcTaskRow,
+    guard: { assignmentId: string; turnKey: string | null },
+    orchestration: NpcWork,
+    requestId: string,
+    home?: { id: string; text: string },
+  ) {
+    const { world_id, actor_id } = npc;
+    const world = await this.world(world_id);
+    const context = this.store.context(world.id);
+    const self = await this.search(world_id, actor_id, { kind: "self" });
+    const { items, storages } = (
+      self.material as {
+        belongings: {
+          items: Stock[];
+          storages: { id: string; items: Stock[] }[];
+        };
+      }
+    ).belongings;
+    const stock = [
+      ...items.map((item) => ({ item, from: actor_id })),
+      ...storages.flatMap((s) => s.items.map((item) => ({ item, from: s.id }))),
+    ];
+    const index = task.plan?.next ?? 0;
+    const step = task.recovery
+      ? await this.#recoveryStep(npc, context, self.material, items, home)
+      : task.plan?.steps[index];
+
+    const send = (
+      command: Record<string, unknown>,
+      state: "ready" | "waiting" | "completed",
+      note: string,
+      extra: Partial<NpcWork> & { wait?: { kind: "time"; at: string } } = {},
+      id = requestId,
+    ) => {
+      const { wait, ...work } = extra;
+      return this.#submitNpc(
+        npc,
+        PlayerPlayCommand.parse({ ...command, requestId: id }),
+        {
+          ...guard,
+          memory: {},
+          // 手順ごとに手番を終えない。手番の数で進む欲求を、手順の数だけ進めない。
+          endOnSuccess: false,
+          orchestration: {
+            ...orchestration,
+            ...work,
+            updates: {
+              task: {
+                action: "progress",
+                taskId: task.id,
+                expectedVersion: task.version,
+                note,
+                state,
+                ...(wait && { wait }),
+              },
+            },
+          },
+        },
+      );
+    };
+    const apply = (action: WorldApplication) => ({
+      command: "apply",
+      action,
+      expectedSp: applicationSp(action),
+      dependencies: [],
+    });
+    // 足りないものは用件の相手に一度だけ知らせ、相手からの到達か7日後まで待つ。
+    const blocked = async (reason: string) => {
+      if (task.counterpart_id && !task.recovery)
+        await NpcOrchestrator.notice(
+          this.pool,
+          world_id,
+          task.counterpart_id,
+          derivedId(`npc-plan-blocked:${task.id}:${index}`),
+          `${(await context.node(actor_id))?.text ?? "担当人物"}の用件「${task.purpose}」は進められません。${reason}`,
+        );
+      await send(
+        { command: "end-turn" },
+        "waiting",
+        reason,
+        {
+          wait: {
+            kind: "time",
+            at: new Date(+this.now() + absentReceiptMs).toISOString(),
+          },
+        },
+        derivedId(`${requestId}:blocked`),
+      );
+    };
+    if (!step) {
+      // 回復の用件に打つ手がなければ、進まなかった手番として1時間後に起きる。
+      // 品を渡して終わる用件は、相手の受領で完了する。段取りを終えたら相手の到達を待つ。
+      const handing = !task.recovery && task.proof?.kind === "item";
+      await send(
+        { command: "end-turn" },
+        task.recovery ? "ready" : handing ? "waiting" : "completed",
+        task.recovery ? "今は満たす手立てがない" : "段取りの手順を終えた",
+        handing
+          ? {
+              wait: {
+                kind: "time",
+                at: new Date(+this.now() + absentReceiptMs).toISOString(),
+              },
+            }
+          : {},
+      );
+      return;
+    }
+    if (step.do === "apply")
+      return void (await send(apply(step.action), "ready", step.note));
+    const planStep = task.recovery ? {} : { planStep: index };
+    try {
+      if (step.do === "make") {
+        const id = derivedId(`npc-plan:${task.id}:${index}`);
+        const [here] = await directPlaces(context, actor_id);
+        const place = step.outcome.kind === "state";
+        if (place && !here) return await blocked("今いる場所が分かりません。");
+        const seed = stageSeed(
+          id,
+          world.at,
+          {
+            text: task.purpose,
+            actor: actor_id,
+            target: place ? here! : actor_id,
+            placeId: here ?? null,
+          },
+          [
+            {
+              outcome: step.outcome,
+              needs: step.needs,
+              waitMinutes: step.minutes,
+            },
+          ],
+          [],
+        );
+        // 手順を始めた記録と予約を同じ確定に入れ、同じ手順を二度始めない。
+        await RuntimeControl.runWhenActive(this.pool, async (db) => {
+          if (await this.npcWork.planned(db, task.id, index, id))
+            await this.#reserve(db, world_id, actor_id, id, seed);
+        });
+        // 要る品は手持ちと保管先から出す。足りない分は相手に知らせ、その場に来た人も出せる。
+        const short: string[] = [];
+        for (const [requirement, need] of step.needs.entries()) {
+          let left = need.count;
+          for (const { item } of stock) {
+            if (!left || item.label !== need.label) continue;
+            const count = Math.min(left, item.count ?? 1);
+            // 出せなかった品は、足りない分として知らせる。
+            try {
+              await this.submit(
+                world_id,
+                actor_id,
+                {
+                  command: "provide",
+                  reservationId: id,
+                  requirement,
+                  itemId: item.id,
+                  count,
+                  requestId: derivedId(
+                    `${id}:provide:${requirement}:${item.id}`,
+                  ),
+                },
+                npc.user_id,
+                npc.assignment_id,
+              );
+              left -= count;
+            } catch (error) {
+              if (!(error instanceof AccessError)) throw error;
+            }
+          }
+          if (left) short.push(`「${need.label}」があと${left}個`);
+        }
+        if (short.length && task.counterpart_id)
+          await NpcOrchestrator.notice(
+            this.pool,
+            world_id,
+            task.counterpart_id,
+            derivedId(`npc-plan-short:${id}`),
+            `${(await context.node(actor_id))?.text ?? "担当人物"}の用件「${task.purpose}」は、${short.join("、")}足りません。${here ? `「${(await context.node(here))?.text ?? "その場"}」で provide で出すと進みます。` : ""}`,
+          );
+        return;
+      }
+      if (step.do === "tell" || step.do === "give") {
+        const to = await this.#namedPerson(npc, step.to);
+        if (!to) return await blocked(`相手の「${step.to}」が見つかりません。`);
+        if (step.do === "tell")
+          return void (await send(
+            {
+              command: "memo",
+              text: step.text,
+              participants: [to],
+              dependencies: [],
+            },
+            "ready",
+            `「${step.to}」に伝えた`,
+            planStep,
+          ));
+        const found = stock.find(
+          ({ item }) =>
+            item.label === step.label && (item.count ?? 1) >= step.count,
+        );
+        if (!found)
+          return await blocked(
+            `渡す品の「${step.label}」が${step.count}個そろっていません。`,
+          );
+        const currency =
+          step.price &&
+          items.find((i) => i.seriesId && i.label === step.price!.label);
+        if (step.price && !currency)
+          return await blocked(
+            `代価の「${step.price.label}」と同じ系列の品が手持ちにありません。`,
+          );
+        return void (await send(
+          apply({
+            type: "direct",
+            text: step.text,
+            operations: [
+              {
+                type: "move",
+                item: found.item.id,
+                from: found.from,
+                to,
+                ...(found.item.count !== undefined && { count: step.count }),
+                basis: step.text,
+              },
+            ],
+            ...(currency && {
+              payment: {
+                seriesId: currency.seriesId!,
+                label: step.price!.label,
+                from: to,
+                to: actor_id,
+                count: step.price!.count,
+                basis: step.text,
+              },
+            }),
+          }),
+          "ready",
+          `「${step.to}」に「${step.label}」を差し出した`,
+          {
+            ...planStep,
+            ...(task.order_record && { orderAction: { kind: "receipt" } }),
+          },
+        ));
+      }
+      if (step.do === "go") {
+        const place = (await context.namedExistences(step.place, 8))?.find(
+          ({ text }) => text === step.place,
+        )?.id;
+        if (!place)
+          return await blocked(`行き先の「${step.place}」が見つかりません。`);
+        return void (await send(
+          apply({
+            type: "direct",
+            text: `${step.place}へ向かう`,
+            operations: [
+              {
+                type: "locate",
+                subjectId: actor_id,
+                text: step.place,
+                aboutIds: [place],
+              },
+            ],
+          }),
+          "ready",
+          `「${step.place}」へ移った`,
+          planStep,
+        ));
+      }
+      const used = items.find((item) => item.label === step.label);
+      if (!used)
+        return await blocked(`使う品の「${step.label}」がありません。`);
+      await send(
+        apply({
+          type: "direct",
+          text: `${step.label}を使う`,
+          operations: [
+            {
+              type: "consume",
+              id: used.id,
+              ...(used.count !== undefined && { count: 1 }),
+              onSelf: true,
+            },
+          ],
+        }),
+        "ready",
+        `「${step.label}」を使った`,
+        planStep,
+      );
+    } catch (error) {
+      // 規則で断られた手順も、理由を知らせて待つ。担当・手番の変化は次の巡回でやり直す。
+      if (
+        !(error instanceof AccessError) ||
+        [
+          "NPC_WORK_CHANGED",
+          "NPC_CHOICE_EXPIRED",
+          "NPC_CONTROLLER_CHANGED",
+        ].includes(error.code)
+      )
+        throw error;
+      await this.npcWork.discard(
+        npc,
+        requestId,
+        error.code,
+        refusalReason(error, actor_id),
+      );
+      await blocked(refusalReason(error, actor_id));
+    }
+  }
+  // 回復の用件の次の手順。欲求は効果の記録がある手持ちの品で満たし、なければ満たした記録のある場所へ移る。
+  // 欲求がなく手が満杯なら用件に結び付かない品を今いる場所の保管先へ預け、ホームを離れていればホームへ戻る。
+  async #recoveryStep(
+    npc: NpcClaim,
+    context: WorldContext,
+    material: unknown,
+    items: Stock[],
+    home?: { id: string; text: string },
+  ): Promise<
+    | Extract<NpcPlanStep, { do: "use" }>
+    | { do: "apply"; action: WorldApplication; note: string }
+    | undefined
+  > {
+    const { world_id, actor_id } = npc;
+    const go = (id: string, name: string) => ({
+      do: "apply" as const,
+      note: `「${name}」へ移った`,
+      action: {
+        type: "direct" as const,
+        text: `${name}へ向かう`,
+        operations: [
+          {
+            type: "locate" as const,
+            subjectId: actor_id,
+            text: name,
+            aboutIds: [id],
+          },
+        ],
+      },
+    });
+    const active = (
+      await needStatus(this.pool, context, world_id, actor_id)
+    ).filter((need) => need.active);
+    if (active.length) {
+      for (const item of items) {
+        const node = await context.node(item.id);
+        if (
+          node?.kind === "existence" &&
+          node.use?.satisfies.some((id) => active.some((n) => n.id === id))
+        )
+          return { do: "use", label: item.label };
+      }
+      // 二人以上が満たした場所に着いた後は、別の場所へ移り続けない。
+      const arrived = (
+        await this.pool.query(
+          `SELECT 1 FROM need_place WHERE world_id=$1 AND need_id=ANY($2::text[]) AND place_id=ANY($3::uuid[])
+           GROUP BY need_id,place_id HAVING count(*)>=2 LIMIT 1`,
+          [
+            world_id,
+            active.map((need) => need.id),
+            await directPlaces(context, actor_id),
+          ],
+        )
+      ).rowCount;
+      const [found] = arrived
+        ? []
+        : await needPlaces(this.pool, context, world_id, actor_id);
+      const place = found?.places[0];
+      return place && go(place.id, place.name);
+    }
+    if (home) return go(home.id, home.text);
+    const [storage] = (await organizeTargets(context, actor_id, material))
+      .storages;
+    if (!storage) return;
+    const { rows } = await this.pool.query<{ label: string }>(
+      `SELECT proof->>'label' AS label FROM npc_task WHERE world_id=$1 AND actor_id=$2 AND state IN ('ready','waiting') AND proof->>'kind'='item'
+       UNION SELECT coalesce(step->>'label',need->>'label') FROM npc_task t, jsonb_array_elements(t.plan->'steps') step
+         LEFT JOIN LATERAL jsonb_array_elements(step->'needs') need ON true
+         WHERE t.world_id=$1 AND t.actor_id=$2 AND t.state IN ('ready','waiting')`,
+      [world_id, actor_id],
+    );
+    const loose = items.find(
+      (item) => !item.seriesId && !rows.some((row) => row.label === item.label),
+    );
+    return (
+      loose && {
+        do: "apply",
+        note: `「${loose.label}」を「${storage.label}」へ預けた`,
+        action: {
+          type: "direct",
+          text: "手持ちの品を整理して手を空ける",
+          operations: [
+            {
+              type: "move",
+              item: loose.id,
+              from: actor_id,
+              to: storage.id,
+              basis: "手を空けるために預ける",
+            },
+          ],
+        },
+      }
     );
   }
   // 本人が参加しているメモ。新しい順に、1手番の字数の上限まで渡す。
