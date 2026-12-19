@@ -169,9 +169,9 @@ test("手持ちと現地の現物を1個ずつ使い、効果が未定のとき�
   expect(() => choose({ item: fixed.id, restore: "1" })).toThrow(/restore/);
   expect(() => choose({ item: reserved.id })).toThrow(/item/);
   const locked = { places: [{ ...place, canUse: false }], localItems: [] };
-  expect(listed(locked)).toEqual([material.id]);
-  for (const item of [place.id, local.id])
-    expect(() => choose({ item }, locked)).toThrow(/item/);
+  // 登録者でなくても、場所に備わるものは選べる。置かれた品は選べない。
+  expect(listed(locked)).toEqual([material.id, place.id]);
+  expect(() => choose({ item: local.id }, locked)).toThrow(/item/);
 });
 
 test("NPCが書いた消費の値は候補と照合し、プレイヤーの選択と同じ申請だけを作る", () => {
@@ -232,6 +232,14 @@ test("NPCが書いた消費の値は候補と照合し、プレイヤーの選�
     [{ item: place.id, need: "渇き", restore: "25" }, "drink"],
   ] as [Record<string, string>, string][])
     expect(() => command(wanted)).toThrow(shown);
+  // 品が多くても、選び直しの案内に現在地を残す。
+  const items = Array.from({ length: 30 }, (_, i) => ({
+    ...option(`荷${i}`),
+    count: 1,
+  }));
+  expect(() => chosenCommand({ ...usable, items }, { item: next.id })).toThrow(
+    place.id,
+  );
 });
 
 test("支払う品と個数、消える状態、対抗の対象と作用を選んだIDに結び付ける", () => {

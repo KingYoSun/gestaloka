@@ -52635,8 +52635,8 @@ test("現在地に備わるものは、いつもの作成と消費で、SPも出
   f.calls.mockRestore();
 });
 
-test("ほかの人だけが登録した場所も、その場の作業の材料では不足にならず、取り分けるだけの作成と飲食には使えない", async () => {
-  const { f, actor } = await needFixture();
+test("ほかの人だけが登録した場所も、その場の作業の材料では不足にならず、訪問者も照合を経て飲食でき、取り分けるだけの作成には使えない", async () => {
+  const { f, actor, needId } = await needFixture();
   const keeper = randomUUID();
   await f.store.commit(
     await f.store.claim(f.graph, randomUUID()),
@@ -52690,7 +52690,7 @@ test("ほかの人だけが登録した場所も、その場の作業の材料�
   expect(await f.store.context(f.graph).node(f.place)).toMatchObject({
     text: "広場",
   });
-  await expect(
+  const drink = () =>
     f.send(0, {
       command: "apply",
       expectedSp: 0,
@@ -52698,10 +52698,29 @@ test("ほかの人だけが登録した場所も、その場の作業の材料�
       action: {
         type: "direct",
         text: "泉の水を飲む",
-        operations: [{ type: "consume", id: f.place, onSelf: true }],
+        operations: [
+          {
+            type: "consume",
+            id: f.place,
+            onSelf: true,
+            use: { satisfies: [needId], restore: { [needId]: 1 } },
+          },
+        ],
       },
-    }),
-  ).rejects.toMatchObject({ code: "CHOICE_CHANGED" });
+    });
+  decide.mockClear();
+  decide.mockResolvedValueOnce({ ...mealScores, extra: 1 });
+  await expect(drink()).rejects.toMatchObject({
+    code: "JUDGMENT_UNAVAILABLE",
+    message: expect.stringContaining("利用制限"),
+  });
+  expect(decide.mock.calls[0]![2]).toMatchObject({
+    item: { label: "広場", place: true },
+  });
+  decide.mockResolvedValueOnce(mealScores);
+  expect((await drink()).stateChanges).toMatchObject([
+    { actorId: actor, change: "satisfied" },
+  ]);
   f.calls.mockRestore();
 });
 
@@ -55546,7 +55565,8 @@ test("選択式の現地飲食で本人の保管先だけを使い、取り置�
       .find((field) => field.slot === "item")!
       .options.map((x) => x.id);
   };
-  expect(await available()).not.toContain(stored);
+  // 登録者でなければ、保管先の品は出さず、場所に備わるものだけを出す。
+  expect(await available()).toEqual([f.place]);
   await f.apply([
     { type: "grant", person: actor, storage: f.place, basis: "共同利用" },
   ]);
