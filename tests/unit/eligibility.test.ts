@@ -286,7 +286,7 @@ test("名前で選んだ対象を周囲の別の供給で代替できない", as
   });
   expect(decide.mock.calls[0]![2]).toMatchObject({ target: "ベンチ" });
   expect(decide.mock.calls[0]![3].absent.instructions).toContain(
-    "周囲の別の供給で代用しない",
+    "「ベンチ」だけを見る",
   );
 });
 
