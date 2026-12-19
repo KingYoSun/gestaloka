@@ -8,6 +8,11 @@ import { BudgetLedger, LlmClient, npcWait } from "@gestaloka/server/llm";
 import { Operations } from "@gestaloka/server/operations";
 import { WorldAgent } from "@gestaloka/server/agent";
 import { ModelSettings } from "../../packages/server/src/llm/settings.js";
+import { UnsentGeneration } from "../../packages/server/dist/llm/generation-fetch.js";
+import {
+  selection,
+  type DecisionCall,
+} from "../../packages/server/dist/llm/selection.js";
 import { isolatedDatabases } from "../support/isolated-db.js";
 import { fixtureAuth } from "../support/auth.js";
 
@@ -296,6 +301,124 @@ test.each(["world-server-npc", "world-creation-dice"])(
     }
   },
 );
+
+test("判断はOpenAIから尋ね、クレジット切れ・失敗・回答拒否ではOpenRouterへ進み、再送でも同じ順をたどる", async () => {
+  const pool = isolated.databases.postgres;
+  const usage = { input_tokens: 1200, output_tokens: 1 };
+  const answer = (item: object) => () =>
+    Response.json({
+      model: "gpt-6-luna",
+      answers: [{ name: "paid", ...item }],
+      usage,
+    });
+  const accepted = answer({ type: "predicate", probability: 0.9 });
+  let openai: () => Response = accepted;
+  const send = vi.fn<typeof fetch>(async (url) =>
+    String(url).startsWith("https://api.openai.com/")
+      ? openai()
+      : Response.json({
+          id: randomUUID(),
+          model: "fixture/decision",
+          answers: { paid: { noul: 0.7 } },
+          usage: { ...usage, cost: 0.0001 },
+        }),
+  );
+  model = await LlmClient.create(
+    pool,
+    {
+      ...env,
+      OPENROUTER_API_KEY: "router-test",
+      LLM_DECISION_MODEL: "gpt-6-luna,fixture/decision",
+    },
+    send,
+  );
+  const setCredit = (openai: number, expectedVersion: number) =>
+    execute({
+      operation: "models.put",
+      expectedVersion,
+      reason: "月次クレジット",
+      configuration: {
+        ...configuration,
+        fallbacks: { monthlyCreditsUsd: { openai } },
+      },
+    });
+  await setCredit(1, 1);
+
+  const state = { item: "干し魚" };
+  const question = {
+    instructions: "品を得るために代金を渡すか。",
+    criteria: { true: "渡す", false: "渡さない" },
+  };
+  const calls: DecisionCall[] = [];
+  const decide = (id: string) =>
+    selection.run({ calls, evidence: [], actor: "", picks: {} }, () =>
+      model.decide(id, "world-dice-fields", state, { paid: question }),
+    );
+  const provider = async () =>
+    (
+      await pool.query(
+        "SELECT request->'connection'->>'provider' AS provider,charged_nano FROM llm_call WHERE id=$1",
+        [calls.at(-1)!.id],
+      )
+    ).rows[0];
+
+  const first = randomUUID();
+  expect(await decide(first)).toEqual({ paid: 0.9 });
+  expect(await provider()).toEqual({
+    provider: "openai",
+    charged_nano: "120000",
+  });
+  expect(JSON.parse(String(send.mock.calls[0]![1]!.body))).toEqual({
+    model: "gpt-6-luna",
+    input: [{ role: "user", content: [{ type: "input_json", data: state }] }],
+    questions: [
+      {
+        type: "predicate",
+        name: "paid",
+        instructions:
+          "品を得るために代金を渡すか。\ntrue: 渡す\nfalse: 渡さない",
+      },
+    ],
+    prompt_cache_options: { mode: "explicit" },
+  });
+  expect(await decide(first)).toEqual({ paid: 0.9 });
+  expect(send).toHaveBeenCalledTimes(1);
+
+  for (const failure of [
+    () => new Response(null, { status: 429 }),
+    answer({ type: "refusal" }),
+    () => {
+      throw new UnsentGeneration("ECONNREFUSED");
+    },
+    () => {
+      throw new TypeError("接続が切れました");
+    },
+  ]) {
+    openai = failure;
+    send.mockClear();
+    const id = randomUUID();
+    expect(await decide(id)).toEqual({ paid: 0.7 });
+    expect(await provider()).toEqual({
+      provider: "openrouter",
+      charged_nano: "100000",
+    });
+    openai = accepted;
+    expect(await decide(id)).toEqual({ paid: 0.7 });
+    expect(send).toHaveBeenCalledTimes(2);
+  }
+
+  // 使った額が上限を超えたら送らない。上限を戻した後の再送も、同じ順をたどる。
+  await setCredit(0.0001, 2);
+  send.mockClear();
+  const exhausted = randomUUID();
+  expect(await decide(exhausted)).toEqual({ paid: 0.7 });
+  await setCredit(1, 3);
+  expect(await decide(exhausted)).toEqual({ paid: 0.7 });
+  expect(send.mock.calls.map(([url]) => String(url))).toEqual([
+    "https://openrouter.ai/api/alpha/decisions",
+  ]);
+  expect(await decide(randomUUID())).toEqual({ paid: 0.9 });
+});
 
 test("APIキーを差し替えても共有枠を戻さず、待機中の要求は取得時の新しいキーを使う", async () => {
   await execute({

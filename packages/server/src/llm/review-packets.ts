@@ -113,12 +113,11 @@ export function bounded(model: string, review: Review): Review[] {
       // 履歴の比較は current と fN の指す過去の試みだけで完結する。
       if (group.every(([key]) => /^f\d+$/.test(key))) {
         for (const key of ["previous", "failed"]) {
-          const history = (state as Row)[key];
-          if (!Array.isArray(history)) continue;
-          const ids = new Set(group.map(([field]) => Number(field.slice(1))));
+          const history = (state as Row)[key] as Row | undefined;
+          if (!history) continue;
           subset = {
             ...state,
-            [key]: history.map((r, i) => (ids.has(i) ? r : null)),
+            [key]: Object.fromEntries(group.map(([f]) => [f, history[f]])),
           };
         }
       }

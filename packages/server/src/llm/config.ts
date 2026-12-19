@@ -326,13 +326,15 @@ export function settings(
     );
   return result;
 }
-// 判断モデル（OpenRouterのDecisions API）。モデルが未設定なら判断APIを呼ばない。
+// 判断モデル（OpenAIかOpenRouterのDecisions API）。コンマ区切りで優先順に並べる。
+// モデルが未設定なら判断APIを呼ばない。
 // 確率の出方はモデルごとに違うため、しきい値はモデルと合わせて設定する。
 export function decisionSettings(env: NodeJS.ProcessEnv) {
   const model = optional(env, "LLM_DECISION_MODEL");
   return model
     ? {
         model,
+        models: model.split(",").map((name) => name.trim()),
         repeatThreshold: z.coerce
           .number()
           .gt(0)

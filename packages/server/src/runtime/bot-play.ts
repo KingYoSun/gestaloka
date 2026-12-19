@@ -2020,8 +2020,8 @@ const clarifyReview = {
 };
 const renameReview = {
   question: q(
-    "originalは対象の確定記録、nameは新しい呼び名。比喩や愛称も含め、呼び名を付けるだけで済むか。別の存在との同一化や未確認の出来事、所持、所在、能力、状態の変更を要する場合は認めない。",
-    "記録を変えずに呼び名として付けられる",
+    "originalは対象の確定記録、nameは新しい呼び名。比喩や愛称、記録の内容を要約・省略した名前も含め、呼び名を付けるだけで済むか。別の存在との同一化や未確認の出来事、所持、所在、能力、状態の変更を要する場合は認めない。",
+    "記録を変えずに呼び名として付けられる。内容の一部だけを表す名前でもよい",
     "同一性・出来事・所持・所在・能力・状態の変更が必要",
   ),
   threshold: 0.8,
@@ -13160,11 +13160,12 @@ export class BotPlay {
     if (!measuring() && !same && previous.length && model.decision) {
       const state = {
         current: description,
-        previous: previous.map(({ description, accepted, reason }) => ({
-          description,
-          accepted,
-          reason,
-        })),
+        previous: Object.fromEntries(
+          previous.map(({ description, accepted, reason }, i) => [
+            `f${i}`,
+            { description, accepted, reason },
+          ]),
+        ),
       };
       const answers = await askDecision(
         model,
@@ -13175,7 +13176,7 @@ export class BotPlay {
           previous.map((_, i) => [
             `f${i}`,
             {
-              instructions: `current と previous[${i}] は同じ対象の抽選器化申請。結果の範囲と成立の根拠が実質的に同じで、言い換えや軽微な補足だけならtrue。前回の却下理由に関わり得る具体的な変更があればfalse。`,
+              instructions: `current と previous.f${i} は同じ対象の抽選器化申請。結果の範囲と成立の根拠が実質的に同じで、言い換えや軽微な補足だけならtrue。前回の却下理由に関わり得る具体的な変更があればfalse。`,
               criteria: {
                 true: "同じ範囲と根拠の再申請",
                 false: "範囲または根拠に実質的な変更がある",
@@ -13671,7 +13672,11 @@ export class BotPlay {
   ) {
     const model = this.construction.agent.model;
     if (measuring() || !model.decision || !failed.length) return undefined;
-    const state = { failed, current },
+    // 番号だけの配列では、別の行と取り違えるモデルがある。質問と同じ名前を付けて渡す。
+    const state = {
+        failed: Object.fromEntries(failed.map((row, i) => [`f${i}`, row])),
+        current,
+      },
       answers = await askDecision(
         model,
         derivedId(`${requestId}:repeat:${JSON.stringify(state)}`),
@@ -13681,7 +13686,7 @@ export class BotPlay {
           failed.map((_, i) => [
             `f${i}`,
             {
-              instructions: `current は、failed[${i}].text と同じ試みを出し直したものか。同じ対象に同じ結果を得ようとしていれば、言い回し・言語・細部・規模・根拠の説明が違っても同じ試みとする。failed[${i}].judgment があれば、それは前回の判定で成否や失敗時の危険を左右した条件である。current が手段・道具・作用する部位や場所を変えて、その条件を変えているなら別の試みとする。根拠や経験を説明し直す・書き足すこと、その条件に関わらない道具や細部を足すことでは、条件は変わらない。`,
+              instructions: `current は、failed.f${i}.text と同じ試みを出し直したものか。同じ対象に同じ結果を得ようとしていれば、言い回し・言語・細部・規模・根拠の説明が違っても同じ試みとする。failed.f${i}.judgment があれば、それは前回の判定で成否や失敗時の危険を左右した条件である。current が手段・道具・作用する部位や場所を変えて、その条件を変えているなら別の試みとする。根拠や経験を説明し直す・書き足すこと、その条件に関わらない道具や細部を足すことでは、条件は変わらない。`,
               criteria: {
                 true: "同じ対象に同じ結果を、前回の判定の条件を変えずに得ようとする出し直し",
                 false:

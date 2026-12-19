@@ -41,11 +41,12 @@ test.each([
             ...(role === "world-creation-repeat" && { judgment: [`根拠${i}`] }),
           };
     });
-    const state = { current: "船底の板を直す。", [field]: history };
+    const named = Object.fromEntries(history.map((row, i) => [`f${i}`, row]));
+    const state = { current: "船底の板を直す。", [field]: named };
     const questions = Object.fromEntries(
       history.map((_, i) => [
         `f${i}`,
-        q(`current は ${field}[${i}] と同じ試みか。`, "同じ", "異なる"),
+        q(`current は ${field}.f${i} と同じ試みか。`, "同じ", "異なる"),
       ]),
     );
     const scores = Object.fromEntries(history.map((_, i) => [`f${i}`, i / 40]));
@@ -68,13 +69,12 @@ test.each([
       expect(sentRole).toBe(role);
       const batch = part as typeof state;
       expect(batch.current).toBe(state.current);
-      return Object.keys(fields).filter((key) => {
-        if (!/^f\d+$/.test(key)) return false;
-        const i = Number(key.slice(1));
-        expect(fields[key]).toEqual(questions[key]);
-        expect(batch[field]![i]).toEqual(history[i]);
-        return true;
-      });
+      const asked = Object.keys(fields).filter((key) => /^f\d+$/.test(key));
+      for (const key of asked) expect(fields[key]).toEqual(questions[key]);
+      expect(batch[field]).toEqual(
+        Object.fromEntries(asked.map((key) => [key, named[key]])),
+      );
+      return asked;
     });
     expect(seen.sort()).toEqual(Object.keys(questions).sort());
     missing = "f17";
