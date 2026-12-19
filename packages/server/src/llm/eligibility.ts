@@ -531,6 +531,8 @@ export function eligibility(
       )
         insufficient("必要な照合項目の回答を取得できませんでした", AccessError);
       if (workCheck) {
+        // 取り分けは抽選の有無だけを決める。得られることの証明には要らない。
+        const { supplyLimit, ...required } = workCheck.questions;
         if (
           scope.proposal &&
           scope.template === "craft" &&
@@ -542,8 +544,11 @@ export function eligibility(
           );
         answers.feasible =
           !workCheck.questions.missing || no(decision.missing)
-            ? decision.feasible!
+            ? no(decision.supplyLimit)
+              ? 1 // 取り分けるだけなら、得られることも確かめてある。
+              : decision.feasible!
             : 0;
+        if (supplyLimit) answers.supplyLimit = decision.supplyLimit!;
         if (
           !yes(answers.feasible) &&
           !no(decision.feasible) &&
@@ -551,7 +556,7 @@ export function eligibility(
           (await prove(
             scope,
             ask,
-            workCheck,
+            { ...workCheck, questions: required },
             relevant(scope, "feasible", chosen),
             "選んだ材料・技能または供給元からこの品を得られる具体的な根拠",
           ))
