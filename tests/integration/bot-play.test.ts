@@ -51981,7 +51981,7 @@ test("現物の特定と照合した説明の改訂だけを一度に確定し�
   }
   const request = pickup();
   const plate = await f.send(0, request);
-  expect(decide.mock.calls.at(-1)![2]).toMatchObject({ revision: second });
+  expect(decide.mock.calls.at(-1)![2]).toMatchObject({ afterRemoval: second });
   expect(plate.outcome).toMatchObject({ success: true, ops: [revise] });
   const { changes } = (await f.store.receipt(f.graph, request.requestId))!;
   expect(changes.revisions).toContainEqual(
