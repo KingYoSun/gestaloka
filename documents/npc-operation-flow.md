@@ -284,7 +284,7 @@ flowchart TD
 
 ### 同席者のいない場での段取りの実行
 
-同席者のいない場で起きた担当NPCは、判断を求めない。用件が持つ段取り（`npc_task.plan`）の次の手順を、1回の実行で1つだけ実行する。手順ごとに手番は終えない（[ADR-212](adr/ADR-212-npc-solo-work-without-model.md)）。届いたメモへの対応の用件だけは、返事を相手が読むので§4の判断に進む。[実行](../packages/server/src/runtime/bot-play.ts#L5828)・[回復の規則](../packages/server/src/runtime/bot-play.ts#L6141)・[用件の選び方](../packages/server/src/runtime/npc-orchestrator.ts#L510)・[手順の記帳](../packages/server/src/runtime/npc-orchestrator.ts#L1281)
+同席者のいない場で起きた担当NPCは、判断を求めない。用件が持つ段取り（`npc_task.plan`）の次の手順を、1回の実行で1つだけ実行する。手順ごとに手番は終えない（[ADR-212](adr/ADR-212-npc-solo-work-without-model.md)）。届いたメモへの対応の用件だけは、返事を相手が読むので§4の判断に進む。[実行](../packages/server/src/runtime/bot-play.ts#L5835)・[回復の規則](../packages/server/src/runtime/bot-play.ts#L6149)・[用件の選び方](../packages/server/src/runtime/npc-orchestrator.ts#L511)・[手順の記帳](../packages/server/src/runtime/npc-orchestrator.ts#L1292)
 
 ```mermaid
 flowchart TD
@@ -313,7 +313,7 @@ flowchart TD
 | 移動する `go`       | 場所の名前                                               | 同じ名前の場所への移動を直接の変更として確定する                                                                                                                                                                | 同上                                                     |
 | 使う `use`          | 品の呼称                                                 | 手持ちの同じ呼称の品を1つ、本人に消費する                                                                                                                                                                       | 同上                                                     |
 
-- **段取りは、同席者のいる場面の判断の中で書く。** 用件を作るとき（`work.task` の `create`）、進捗を記帳するとき（`progress`）、注文を引き受けるとき（`accept_order` の注文ごと、必須）に `plan` を書く。判断の回数は増えない。`progress` で書き直すと最初の手順からやり直す。段取りのない用件は、同席者のいない間は選ばれない。
+- **段取りは、同席者のいる場面の判断の中で書く。** 用件を作るとき（`work.task` の `create`）、進捗を記帳するとき（`progress`）、注文を引き受けるとき（`accept_order` の注文ごと、必須）に `plan` を書く。判断の回数は増えない。運営は `npcs.tasks.put` の `instruct` と `progress` で、同席者を待たずに `plan` を付けられる。`progress` で書き直すと最初の手順からやり直す。段取りのない用件は、同席者のいない間は選ばれない。
 - **手順の番号は、操作の確定と同じトランザクションで進める。** 操作が成立するか相手の受領待ちに入ったときに、実行した番号と保存された番号が一致する場合だけ次へ進める。「作る・変える」は予約の作成と番号の更新を同じ確定に入れるので、起こし直しても同じ手順を二度始めない。
 - **回復の用件の手順は規則で決める。** 欲求があれば、その欲求を満たす効果の記録がある手持ちの品を使う。なければ、その欲求を二人以上が満たした場所へ移る。今いる場所がそういう場所か、行き先がなければ、何もせず1時間後に起きる。欲求がなくホームを離れていればホームへ移る。手が満杯なら、未完了の用件の品・段取りに出てこない手持ちの品を1つ、今いる場所の空きのある保管先へ預ける。
 - **届いた受領依頼は、これまでどおり1回の判断で決める。**
