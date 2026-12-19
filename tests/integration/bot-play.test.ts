@@ -605,7 +605,7 @@ test("観察は読める記録だけを種類ごとに返し、まだ無い中�
 
 test("場所を観察すると置かれた物の個数が分かり、登録された保管先の中身は分からない", async () => {
   const f = await fixture();
-  const [actor, maker] = f.actors as [string, string];
+  const maker = f.actors[1]!;
   await f.apply([
     {
       type: "create",
@@ -641,9 +641,9 @@ test("場所を観察すると置かれた物の個数が分かり、登録さ�
       label: "そこにある物と個数（1種類）",
     }),
   ]);
-  expect((await choices({ target: actor })).some((field) => field.input)).toBe(
-    false,
-  );
+  expect(
+    (await choices({ target: f.place })).some((field) => field.input),
+  ).toBe(false);
   expect((await observe()).observation).toMatchObject({
     text: expect.stringContaining("「実った林檎」×17"),
   });
