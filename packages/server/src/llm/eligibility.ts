@@ -615,9 +615,10 @@ export function eligibility(
       }
       if (end && test && scope.ending) {
         const current = scope.ending;
-        if (
-          !yes(decision.waive) ||
-          current.some(
+        // 自分の意思だけでやめられる状態は、成否を争わない。解除条件を証明して終えるときは抽選に進む。
+        scope.waived =
+          yes(decision.waive) &&
+          !current.some(
             (r) =>
               r.creator !== "self" ||
               r.attached ||
@@ -626,8 +627,8 @@ export function eligibility(
               r.commandRestrictions?.length ||
               r.until !== undefined ||
               r.turns !== undefined,
-          )
-        ) {
+          );
+        if (!scope.waived) {
           const proof = chosen.filter(
             (f) =>
               ((f.kind === "experience" && f.holderId === scope.actor) ||
