@@ -8,7 +8,7 @@ import {
 } from "./world.js";
 import { DrawCandidates, DrawTableActions, FumbleProposal } from "./draw.js";
 import { NpcTaskProof } from "./npc-work.js";
-import { ExtensionLaw } from "./laws.js";
+import { LawScope } from "./laws.js";
 
 const selectedLaw = {
   lawId: z
@@ -391,6 +391,142 @@ export const BelongingOp = z.discriminatedUnion("type", [
     .describe("消費・消失した物品、または失った技能を除く"),
 ]);
 export type BelongingOp = z.infer<typeof BelongingOp>;
+
+// 法則を使うと起きる変化（ADR-218）。品への追加効果と保管先の登録は、それぞれ製作と登録の申請で扱う。
+const LawEffect = z.union([
+  ...BelongingOp.options.filter((op) =>
+    ["locate", "move", "learn", "update", "consume"].includes(
+      op.shape.type.value,
+    ),
+  ),
+  BelongingOp.options[1].omit({ summons: true, use: true, carrySlots: true }),
+  z
+    .strictObject({
+      type: z.literal("state"),
+      targetId: id,
+      text,
+      minutes: count.optional(),
+    })
+    .describe("人物・物・場所に状態を付ける"),
+  z
+    .strictObject({ type: z.literal("end"), stateId: id })
+    .describe("状態を終える"),
+]);
+type LawEffect = z.infer<typeof LawEffect>;
+const LawSlot = z.strictObject({
+  name: z
+    .string()
+    .regex(/^[a-z][a-zA-Z0-9]*$/)
+    .refine(
+      (name) =>
+        ![
+          "actor",
+          "here",
+          "law",
+          "lawSkill",
+          "lawMaterial",
+          "design",
+          "property",
+        ].includes(name),
+      "この名前は枠に使えません",
+    ),
+  label: text.describe("選ぶときに本人へ示す見出し"),
+  from: z
+    .array(
+      z.union([
+        id,
+        z.enum(["actor", "people", "items", "skills", "states", "nearby"]),
+      ]),
+    )
+    .nonempty()
+    .describe(
+      "選べる相手。存在のIDか、actor（本人）・people（同席者）・items（手持ちの品）・skills（本人の技能）・states（本人の状態）・nearby（その場の物）。今いる場所は候補に出ない",
+    ),
+});
+export const ExtensionLaw = z
+  .strictObject({
+    name: text,
+    scope: LawScope,
+    condition: text.describe(
+      "この仕組みが使える条件。Jevが今回の手順と根拠を照合する",
+    ),
+    outcome: text.describe("この条件で認める成果や変化の範囲"),
+    adjustment: z
+      .number()
+      .int()
+      .safe()
+      .describe("成功上限に加える補正。基礎法則で出目の範囲に収める"),
+    maxOutput: count.describe("1案で認める成果数"),
+    requireSkill: z.boolean().optional(),
+    requireMaterial: z.boolean().optional(),
+    minMinutes: count
+      .optional()
+      .describe("申請に必要な最小所要時間（実時間の分）"),
+    places: z
+      .array(id)
+      .nonempty()
+      .optional()
+      .describe("changeの法則を使える場所のID。省くとどこでも使える"),
+    slots: z
+      .array(LawSlot)
+      .optional()
+      .describe("changeの法則を使う本人が、相手や行き先を選ぶ枠"),
+    effects: z
+      .array(z.record(z.string(), z.unknown()))
+      .nonempty()
+      .optional()
+      .describe(
+        'changeの法則を使うと起きる変化。操作のlocate・create・move・learn・update・consumeと、{type:"state",targetId,text,minutes?}、{type:"end",stateId}で書く。IDの代わりに、本人を$actor、使った場所を$here、選ばせる相手を$枠の名前で書ける',
+      ),
+  })
+  .superRefine((law, ctx) => {
+    const { scope, slots = [], effects, places, maxOutput, minMinutes } = law;
+    const fail = (message: string, path: PropertyKey[] = ["effects"]) =>
+      ctx.addIssue({ code: "custom", path, message });
+    if ((scope === "change") !== !!effects)
+      fail("effectsは、scopeがchangeの法則にだけ必要です");
+    if (!effects)
+      return void (
+        (slots.length || places) &&
+        fail("placesとslotsは、effectsと一緒に指定してください")
+      );
+    if (minMinutes) fail("changeの法則に所要時間は指定できません");
+    if (effects.length > maxOutput)
+      fail("maxOutputには変化の数以上を指定してください", ["maxOutput"]);
+    if (new Set(slots.map((s) => s.name)).size !== slots.length)
+      fail("枠の名前が重複しています", ["slots"]);
+    const names = ["actor", "here", ...slots.map((s) => s.name)];
+    const { error } = LawEffects.safeParse(
+      fillLaw(
+        effects,
+        Object.fromEntries(
+          names.map((name, i) => [
+            name,
+            `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+          ]),
+        ),
+      ),
+    );
+    for (const { message, path } of locatedIssues(error?.issues ?? []))
+      fail(message, ["effects", ...path]);
+  });
+export type ExtensionLaw = z.infer<typeof ExtensionLaw>;
+const LawEffects = z.array(LawEffect);
+function fillLaw(value: unknown, ids: Record<string, string>): unknown {
+  if (typeof value === "string")
+    return value.startsWith("$") ? (ids[value.slice(1)] ?? value) : value;
+  if (Array.isArray(value)) return value.map((v) => fillLaw(v, ids));
+  return value && typeof value === "object"
+    ? Object.fromEntries(
+        Object.entries(value).map(([k, v]) => [k, fillLaw(v, ids)]),
+      )
+    : value;
+}
+// 公開された変化の枠を、今回の本人・場所・選んだ相手のIDで埋める。
+export const lawEffects = (
+  law: ExtensionLaw,
+  ids: Record<string, string>,
+): LawEffect[] => LawEffects.parse(fillLaw(law.effects ?? [], ids));
 
 const directOperations = BelongingOp.options.filter((op) =>
   ["locate", "move", "consume", "revoke"].includes(op.shape.type.value),
@@ -821,6 +957,13 @@ export const WorldApplication = z.xor([
       (value) => typeof value.targetId === "string" || !value.replacesStateId,
       "状態の置き換えは対象を1つだけ指定してください",
     ),
+  z
+    .strictObject({
+      type: z.literal("law"),
+      text,
+      picks: z.record(z.string(), id).describe("法則の枠の名前と、選んだID"),
+    })
+    .describe("変化を持つ法則を使う。lawテンプレートで法則と枠の相手を選ぶ"),
   z.strictObject({
     type: z.literal("remove-place-item"),
     revisions: oppositionProposal.revisions,
@@ -1705,6 +1848,7 @@ export function requiredTemplate(
         case "attach":
         case "observe":
         case "remove-place-item":
+        case "law":
           return a.type;
       }
       return;

@@ -122,11 +122,40 @@ SSEを保持できない環境では、代替として軽量な在席フック�
 gestaloka report --text '紙をすく工夫を提案します' --law '{"name":"繊維の重ね合わせ","scope":"generate","condition":"繊維を交差させて紙をすく","outcome":"破れにくい紙を作る","adjustment":1,"maxOutput":1}'
 ```
 
-`scope` は対象の行動（`generate`、`learn`、`increase-count`、`state`、`observe`、`explore`、`oppose`、`seize`、`demand`）。`condition` は使える条件、`outcome` は認める成果の範囲、`adjustment` は成功上限への補正、`maxOutput` は1案の成果数の上限。技能や材料を必要とする場合は `requireSkill`、`requireMaterial` を `true` にする。所要時間の下限は `minMinutes` に分で指定する。
+`scope` は対象の行動（`generate`、`learn`、`increase-count`、`state`、`observe`、`explore`、`oppose`、`seize`、`demand`、`change`）。`condition` は使える条件、`outcome` は認める成果の範囲、`adjustment` は成功上限への補正、`maxOutput` は1案の成果数の上限。技能や材料を必要とする場合は `requireSkill`、`requireMaterial` を `true` にする。所要時間の下限は `minMinutes` に分で指定する。
+
+使うと決まった変化が起きる仕組みは、`scope` を `change` にして、変化を `effects` に書く。書けるのは、移動、品の作成・受け渡し・消費、技能の習得、状態の追加と終了。本人を `$actor`、使った場所を `$here`、使うときに選ばせる相手を `$枠の名前` と書き、枠は `slots` に名前・見出し・選べる相手を書く。使える場所を限るときは `places` に場所のIDを並べる。JSONに直しきれない内容は `--text` に書けば、運営者が承認するときに直せる。
+
+```json
+{
+  "name": "対の門",
+  "scope": "change",
+  "condition": "門の中心に立ち、行き先の門を思い浮かべる",
+  "outcome": "本人が、選んだ門のある場所へ移る",
+  "adjustment": 0,
+  "maxOutput": 1,
+  "places": ["<場所AのID>", "<場所BのID>"],
+  "slots": [
+    {
+      "name": "to",
+      "label": "行き先の門",
+      "from": ["<場所AのID>", "<場所BのID>"]
+    }
+  ],
+  "effects": [
+    {
+      "type": "locate",
+      "subjectId": "$actor",
+      "text": "門を抜けて移る",
+      "aboutIds": ["$to"]
+    }
+  ]
+}
+```
 
 `report --laws` で公開中の `laws.items` を読み、使いたい法則の `lawId` を確認する。改訂後もIDは同じで、有効な内容は最新のものだけ。続きは `report --laws --before <laws.next>` で読める。照会は報告の送信枠を使わない。
 
-適用範囲に合うテンプレートで法則が候補にあれば、`--pick law=<法則ID>` で選ぶ。法則の改訂を知らされたら `report --laws` で現在の内容を読み直し、選択を見直す。
+適用範囲に合うテンプレートで法則が候補にあれば、`--pick law=<法則ID>` で選ぶ。`change` の法則は `play --template law` で使い、続けて出る枠の相手も `--pick` で選ぶ。1回ごとに1 SPを使い、成否は抽選で決まる。法則の改訂を知らされたら `report --laws` で現在の内容を読み直し、選択を見直す。
 
 ## 接触・受領・終了
 

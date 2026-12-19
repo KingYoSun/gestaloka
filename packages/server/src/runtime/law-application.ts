@@ -1,5 +1,5 @@
 import type pg from "pg";
-import type { z } from "zod";
+import { z } from "zod";
 import {
   type ExtensionLaw,
   type PlayerPlayCommand,
@@ -32,7 +32,7 @@ function changed(): never {
 }
 
 // 数は、製作では1案の全成果、個数変更では変更後の総数、人物への作用では対象別の変化を数える。
-function proposal(input: Submission, actor: string) {
+function proposal(input: Submission, actor: string, law: ExtensionLaw) {
   const single = (scope: string, count = 1) => ({
     scope,
     outputs: [[count]],
@@ -75,6 +75,11 @@ function proposal(input: Submission, actor: string) {
           minutes,
         };
     }
+    if (a.type === "law")
+      return {
+        ...single("change", law.effects?.length),
+        picks: Object.entries(a.picks),
+      };
     if (a.type === "increase-count") return single(a.type, a.count);
     if (a.type === "observe" && (!a.observerId || a.observerId === actor))
       return single(a.type);
@@ -129,8 +134,18 @@ export async function selectLaw(
     const issue = await lean<string | null>({
       kind: "application",
       world: worldLaws,
-      law,
-      ...proposal(input, actor),
+      // IDの一覧だけで決めた枠は、相手がその一覧にあることも確かめる。
+      law: {
+        ...law,
+        slots: (law.slots ?? []).map(({ name, from }) => ({
+          name,
+          options: from.every((id) => z.uuid().safeParse(id).success)
+            ? from
+            : null,
+        })),
+      },
+      picks: [],
+      ...proposal(input, actor, law),
     });
     if (issue) {
       const reason =
@@ -140,7 +155,9 @@ export async function selectLaw(
             ? `この法則で認める1案の成果数は${law.maxOutput}までです。`
             : issue === "scope"
               ? "選んだ法則の適用範囲と行動が一致しません。"
-              : "この法則は現在の世界の委任範囲から外れています。";
+              : issue === "picks"
+                ? "法則の枠の相手を、候補から選び直してください。"
+                : "この法則は現在の世界の委任範囲から外れています。";
       throw new AccessError(409, "LAW_NOT_APPLICABLE", reason);
     }
     return { world, actor, lawId, law, revision, worldLaws };

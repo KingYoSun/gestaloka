@@ -4658,6 +4658,14 @@ export interface paths {
                                 replacesStateId?: string;
                             } | {
                                 /** @enum {string} */
+                                type: "law";
+                                text: string;
+                                /** @description 法則の枠の名前と、選んだID */
+                                picks: {
+                                    [key: string]: string;
+                                };
+                            } | {
+                                /** @enum {string} */
                                 type: "remove-place-item";
                                 revisions?: {
                                     /** Format: uuid */
@@ -6467,6 +6475,14 @@ export interface paths {
                             };
                             /** Format: uuid */
                             replacesStateId?: string;
+                        } | {
+                            /** @enum {string} */
+                            type: "law";
+                            text: string;
+                            /** @description 法則の枠の名前と、選んだID */
+                            picks: {
+                                [key: string]: string;
+                            };
                         } | {
                             /** @enum {string} */
                             type: "remove-place-item";
@@ -8999,6 +9015,14 @@ export interface paths {
                                 replacesStateId?: string;
                             } | {
                                 /** @enum {string} */
+                                type: "law";
+                                text: string;
+                                /** @description 法則の枠の名前と、選んだID */
+                                picks: {
+                                    [key: string]: string;
+                                };
+                            } | {
+                                /** @enum {string} */
                                 type: "remove-place-item";
                                 revisions?: {
                                     /** Format: uuid */
@@ -11033,6 +11057,14 @@ export interface paths {
                             };
                             /** Format: uuid */
                             replacesStateId?: string;
+                        } | {
+                            /** @enum {string} */
+                            type: "law";
+                            text: string;
+                            /** @description 法則の枠の名前と、選んだID */
+                            picks: {
+                                [key: string]: string;
+                            };
                         } | {
                             /** @enum {string} */
                             type: "remove-place-item";
@@ -13370,7 +13402,7 @@ export interface paths {
                                     law: {
                                         name: string;
                                         /** @enum {string} */
-                                        scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand";
+                                        scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand" | "change";
                                         /** @description この仕組みが使える条件。Jevが今回の手順と根拠を照合する */
                                         condition: string;
                                         /** @description この条件で認める成果や変化の範囲 */
@@ -13383,6 +13415,20 @@ export interface paths {
                                         requireMaterial?: boolean;
                                         /** @description 申請に必要な最小所要時間（実時間の分） */
                                         minMinutes?: number;
+                                        /** @description changeの法則を使える場所のID。省くとどこでも使える */
+                                        places?: string[];
+                                        /** @description changeの法則を使う本人が、相手や行き先を選ぶ枠 */
+                                        slots?: {
+                                            name: string;
+                                            /** @description 選ぶときに本人へ示す見出し */
+                                            label: string;
+                                            /** @description 選べる相手。存在のIDか、actor（本人）・people（同席者）・items（手持ちの品）・skills（本人の技能）・states（本人の状態）・nearby（その場の物）。今いる場所は候補に出ない */
+                                            from: (string | ("actor" | "people" | "items" | "skills" | "states" | "nearby"))[];
+                                        }[];
+                                        /** @description changeの法則を使うと起きる変化。操作のlocate・create・move・learn・update・consumeと、{type:"state",targetId,text,minutes?}、{type:"end",stateId}で書く。IDの代わりに、本人を$actor、使った場所を$here、選ばせる相手を$枠の名前で書ける */
+                                        effects?: {
+                                            [key: string]: unknown;
+                                        }[];
                                     };
                                 }[];
                                 /** Format: uuid */
@@ -13508,7 +13554,7 @@ export interface paths {
                         law?: {
                             name: string;
                             /** @enum {string} */
-                            scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand";
+                            scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand" | "change";
                             /** @description この仕組みが使える条件。Jevが今回の手順と根拠を照合する */
                             condition: string;
                             /** @description この条件で認める成果や変化の範囲 */
@@ -13521,6 +13567,20 @@ export interface paths {
                             requireMaterial?: boolean;
                             /** @description 申請に必要な最小所要時間（実時間の分） */
                             minMinutes?: number;
+                            /** @description changeの法則を使える場所のID。省くとどこでも使える */
+                            places?: string[];
+                            /** @description changeの法則を使う本人が、相手や行き先を選ぶ枠 */
+                            slots?: {
+                                name: string;
+                                /** @description 選ぶときに本人へ示す見出し */
+                                label: string;
+                                /** @description 選べる相手。存在のIDか、actor（本人）・people（同席者）・items（手持ちの品）・skills（本人の技能）・states（本人の状態）・nearby（その場の物）。今いる場所は候補に出ない */
+                                from: (string | ("actor" | "people" | "items" | "skills" | "states" | "nearby"))[];
+                            }[];
+                            /** @description changeの法則を使うと起きる変化。操作のlocate・create・move・learn・update・consumeと、{type:"state",targetId,text,minutes?}、{type:"end",stateId}で書く。IDの代わりに、本人を$actor、使った場所を$here、選ばせる相手を$枠の名前で書ける */
+                            effects?: {
+                                [key: string]: unknown;
+                            }[];
                         };
                     };
                 };
@@ -13551,7 +13611,7 @@ export interface paths {
                                     law: {
                                         name: string;
                                         /** @enum {string} */
-                                        scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand";
+                                        scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand" | "change";
                                         /** @description この仕組みが使える条件。Jevが今回の手順と根拠を照合する */
                                         condition: string;
                                         /** @description この条件で認める成果や変化の範囲 */
@@ -13564,6 +13624,20 @@ export interface paths {
                                         requireMaterial?: boolean;
                                         /** @description 申請に必要な最小所要時間（実時間の分） */
                                         minMinutes?: number;
+                                        /** @description changeの法則を使える場所のID。省くとどこでも使える */
+                                        places?: string[];
+                                        /** @description changeの法則を使う本人が、相手や行き先を選ぶ枠 */
+                                        slots?: {
+                                            name: string;
+                                            /** @description 選ぶときに本人へ示す見出し */
+                                            label: string;
+                                            /** @description 選べる相手。存在のIDか、actor（本人）・people（同席者）・items（手持ちの品）・skills（本人の技能）・states（本人の状態）・nearby（その場の物）。今いる場所は候補に出ない */
+                                            from: (string | ("actor" | "people" | "items" | "skills" | "states" | "nearby"))[];
+                                        }[];
+                                        /** @description changeの法則を使うと起きる変化。操作のlocate・create・move・learn・update・consumeと、{type:"state",targetId,text,minutes?}、{type:"end",stateId}で書く。IDの代わりに、本人を$actor、使った場所を$here、選ばせる相手を$枠の名前で書ける */
+                                        effects?: {
+                                            [key: string]: unknown;
+                                        }[];
                                     };
                                 }[];
                                 /** Format: uuid */
@@ -18536,7 +18610,7 @@ export interface paths {
                                  * @description 拡張の公開を許可する行動
                                  * @default []
                                  */
-                                scopes?: ("generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand")[];
+                                scopes?: ("generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand" | "change")[];
                                 /**
                                  * @description 拡張の補正の絶対値の上限
                                  * @default 0
@@ -18553,7 +18627,7 @@ export interface paths {
                                 /** Format: uuid */
                                 reportId: string;
                                 /** @enum {string} */
-                                scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand";
+                                scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand" | "change";
                                 /** Format: uuid */
                                 lawId?: string;
                                 /** Format: uuid */
@@ -18562,7 +18636,7 @@ export interface paths {
                                 law: {
                                     name: string;
                                     /** @enum {string} */
-                                    scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand";
+                                    scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand" | "change";
                                     /** @description この仕組みが使える条件。Jevが今回の手順と根拠を照合する */
                                     condition: string;
                                     /** @description この条件で認める成果や変化の範囲 */
@@ -18575,6 +18649,20 @@ export interface paths {
                                     requireMaterial?: boolean;
                                     /** @description 申請に必要な最小所要時間（実時間の分） */
                                     minMinutes?: number;
+                                    /** @description changeの法則を使える場所のID。省くとどこでも使える */
+                                    places?: string[];
+                                    /** @description changeの法則を使う本人が、相手や行き先を選ぶ枠 */
+                                    slots?: {
+                                        name: string;
+                                        /** @description 選ぶときに本人へ示す見出し */
+                                        label: string;
+                                        /** @description 選べる相手。存在のIDか、actor（本人）・people（同席者）・items（手持ちの品）・skills（本人の技能）・states（本人の状態）・nearby（その場の物）。今いる場所は候補に出ない */
+                                        from: (string | ("actor" | "people" | "items" | "skills" | "states" | "nearby"))[];
+                                    }[];
+                                    /** @description changeの法則を使うと起きる変化。操作のlocate・create・move・learn・update・consumeと、{type:"state",targetId,text,minutes?}、{type:"end",stateId}で書く。IDの代わりに、本人を$actor、使った場所を$here、選ばせる相手を$枠の名前で書ける */
+                                    effects?: {
+                                        [key: string]: unknown;
+                                    }[];
                                 };
                                 /** Format: uuid */
                                 lawId?: string;

@@ -340,7 +340,7 @@ gestaloka finish [--view compact] [--text <コメント> | --file <本文ファ�
 
 ## play
 
-play --template で種類を表示します。製作は craft、消費は consume、技能は learn、個数を増やすときは increase-count。状態は state、手当ては treat、置換は replace、終了は end、対抗は oppose。ほかに attach、remove-place-item、rename、clarify、seize、travel、explore、observe、appear、npc-action、promote-npc、companion-request、demand、draw-configure が使えます。
+play --template で種類を表示します。製作は craft、消費は consume、技能は learn、個数を増やすときは increase-count。状態は state、手当ては treat、置換は replace、終了は end、対抗は oppose。ほかに attach、remove-place-item、rename、clarify、seize、travel、explore、observe、appear、npc-action、promote-npc、companion-request、demand、draw-configure、law が使えます。law は、使うと変化が起きる法則を選ぶ種類です。
 種類を選ぶと、サーバーが今の人物と場所に合わせて候補を返します。単独移動と奪取での隠密は --pick stealth=yes、乗り物の設定は state の --pick effect=vehicle で選びます。consume で現在地を選んだら、--pick source=drink（飲む）、--pick source=eat（食べる）、--pick source=use（その場で使う）などから選びます。fields の slot と options の id を --pick 項目=候補ID で組み合わせてください。根拠には evidence の id を --evidence で添えられます。項目を追加するたびに前の選択も一緒に指定します。法則を使うときは report --laws で内容を読み、候補にあれば --pick law=<法則ID> を使います。
 craft は --pick product=<目標ID> で作りたい品を選び、次に method で作り方を選びます。受注中の依頼で未納の品も選べます。以前に作った品は --query に正確な品名を指定して探します。新しい品は --pick product=compose で提案し、method=process か method=skill を選びます。名前の末尾を「の召喚石」にするか summons=yes を選ぶと、使うとその個体が現れる召喚石になります。消費する材料と個数は material と quantity、消費しない道具は tool を使います。
 ほかのテンプレートでは、候補にあれば --pick design=compose で提案できます。craft、learn、appear、explore は title と property、rename は title だけ、それ以外は property だけを入力します。IDを直接指定する操作には提案欄がありません。

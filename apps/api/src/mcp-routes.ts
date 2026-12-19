@@ -11,7 +11,7 @@ const descriptions: Record<string, string> = {
   "creationPolicy.read":
     "世界の法則、ダイスの個数・面数、新規作成・技能習得・探索・ファンブルの基準と公開中の拡張を確認する。続きは extensions.next を before に渡す。改訂や無効化には一覧の lawId と revision を使う。",
   "creationPolicy.put":
-    "管理者が世界の法則をlaws、拡張の承認・差し替え・無効化をextensionで指定する。ダイスの個数をdice.count、面数をdice.sides、新規作成の基準をcriteria、技能の習得・発展・統合の判定基準と拒否条件をskillCriteria、探索の判定基準と拒否条件をexploreCriteria、ファンブルの基準をfumbleCriteriaで設定する。省略した基準は現在の設定を保ち、空文字で既定に戻す。shownで基準の文をプレイヤーへ表示するかを決める。",
+    "管理者が世界の法則をlaws、拡張の承認・差し替え・無効化をextensionで指定する。使うと変化が起きる法則は、scopeをchangeにして変化をeffectsに書き、laws.scopesにchangeを加えて公開する。ダイスの個数をdice.count、面数をdice.sides、新規作成の基準をcriteria、技能の習得・発展・統合の判定基準と拒否条件をskillCriteria、探索の判定基準と拒否条件をexploreCriteria、ファンブルの基準をfumbleCriteriaで設定する。省略した基準は現在の設定を保ち、空文字で既定に戻す。shownで基準の文をプレイヤーへ表示するかを決める。",
   "promotionPolicy.read": "世界ごとのNPC自動昇格条件を確認する。",
   "promotionPolicy.put":
     "管理者がNPC自動昇格の条件文を設定する。空文字で手動のみに戻す。",

@@ -4,8 +4,10 @@ import {
 } from "../../packages/server/src/runtime/choices.js";
 import { randomUUID } from "node:crypto";
 import {
+  ExtensionLaw,
   PlayerPlayCommand,
   applicationSp,
+  lawEffects,
   playQuote,
 } from "@gestaloka/contracts";
 import { expect, test } from "vitest";
@@ -1023,4 +1025,57 @@ test("多段の製作は手段・材料・代価の照合に選択した現物ID
     { ...place, count: 1, purpose: "source" },
     { ...material, count: 1 },
   ]);
+});
+
+const gate = {
+  name: "対の門",
+  scope: "change" as const,
+  condition: "門の中心に立つ",
+  outcome: "選んだ門へ移る",
+  adjustment: 0,
+  maxOutput: 1,
+  places: [place.id, next.id],
+  slots: [{ name: "to", label: "行き先", from: [place.id, next.id] }],
+  effects: [
+    { type: "locate", subjectId: "$actor", text: "門", aboutIds: ["$to"] },
+  ],
+};
+
+test("変化を持つ法則は、既存の操作と選んだ枠だけで書ける", () => {
+  const law = ExtensionLaw.parse(gate);
+  expect(
+    lawEffects(law, { actor: npc.id, here: place.id, to: next.id }),
+  ).toEqual([
+    { type: "locate", subjectId: npc.id, text: "門", aboutIds: [next.id] },
+  ]);
+  const issue = (change: object) =>
+    ExtensionLaw.safeParse({ ...gate, ...change }).error?.issues[0];
+  expect(issue({ effects: undefined })).toBeDefined();
+  expect(issue({ scope: "state" })).toBeDefined();
+  expect(issue({ minMinutes: 10 })).toBeDefined();
+  expect(issue({ effects: [...gate.effects, ...gate.effects] })).toMatchObject({
+    path: ["maxOutput"],
+  });
+  expect(issue({ slots: [] })).toMatchObject({
+    path: ["effects", 0, "aboutIds", 0],
+  });
+  expect(
+    issue({ effects: [{ type: "die", targetId: "$actor" }] }),
+  ).toMatchObject({ message: expect.stringContaining("locate") });
+});
+
+test("法則の枠は、使える場所で今いる場所を除いた候補から選ぶ", () => {
+  const law = { ...option(gate.name), revision: randomUUID(), law: gate };
+  const extra = { laws: [law], named: [place, next] };
+  expect(selected("law", { law: law.id }, extra)).toMatchObject({
+    lawId: law.id,
+    action: {
+      type: "law",
+      text: expect.stringContaining(`行き先は「${next.label}」`),
+      picks: { to: next.id },
+    },
+  });
+  expect(() =>
+    selected("law", { law: law.id }, { ...extra, places: [option("野原")] }),
+  ).toThrow("使える、変化を起こす法則はありません");
 });
