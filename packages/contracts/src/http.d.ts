@@ -10192,8 +10192,6 @@ export interface paths {
                             stateDuration?: {
                                 /** @description 指定した分数。この長さが期限になる */
                                 minutes?: number;
-                                /** @description GMが続く時間を決めるときの期限の上限（分） */
-                                maxMinutes?: number;
                                 message: string;
                             };
                             fields: {
@@ -12230,8 +12228,6 @@ export interface paths {
                             stateDuration?: {
                                 /** @description 指定した分数。この長さが期限になる */
                                 minutes?: number;
-                                /** @description GMが続く時間を決めるときの期限の上限（分） */
-                                maxMinutes?: number;
                                 message: string;
                             };
                         };

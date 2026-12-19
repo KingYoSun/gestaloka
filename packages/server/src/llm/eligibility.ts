@@ -5,6 +5,7 @@ import {
   skillReplacement,
 } from "../runtime/choice-actions.js";
 import type { EvidenceSource } from "../runtime/evidence.js";
+import { deadlineText } from "../runtime/state-lifetime.js";
 import type { Review } from "./review-packets.js";
 import type { Selection } from "./selection.js";
 
@@ -328,7 +329,10 @@ function ending(scope: Selection, state: Row): Review {
     },
     questions: {
       waive: question(
-        "全対象を自分の意思だけで中止できるか。自分で続けている構え、作業、集中や自分が受ける一時的な恩恵の放棄なら可。解除した後も代価は戻らない。解除文は履行の証拠ではない。",
+        "全対象を自分の意思だけで中止できるか。自分で続けている構え、作業、集中や自分が受ける一時的な恩恵の放棄なら可。解除した後も代価は戻らない。解除文は履行の証拠ではない。" +
+          (scope.ending.some((t) => t.until !== undefined)
+            ? "期限は自然に終わる時刻で、それまで続ける義務ではない。"
+            : ""),
         "全てが任意の中止または自分の恩恵の放棄。禁止・制約の迂回がない",
         "負傷・拘束・他者の権利・必須の解除条件の未達成が一つでもある、又は根拠不足",
       ),
@@ -623,9 +627,8 @@ export function eligibility(
               r.creator !== "self" ||
               r.attached ||
               r.affectsMovement ||
-              r.lifetime ||
+              (r.lifetime ?? "") !== deadlineText(r.until) ||
               r.commandRestrictions?.length ||
-              r.until !== undefined ||
               r.turns !== undefined,
           );
         if (!scope.waived) {

@@ -1964,12 +1964,6 @@ export const PlayQuote = z.strictObject({
         .positive()
         .optional()
         .describe("指定した分数。この長さが期限になる"),
-      maxMinutes: z
-        .number()
-        .int()
-        .positive()
-        .optional()
-        .describe("GMが続く時間を決めるときの期限の上限（分）"),
       message: z.string(),
     })
     .optional()
@@ -2058,15 +2052,7 @@ export function stateDuration(
           message: `指定した${durationText(action.minutes)}が期限になる。${treated}`,
         }
       : {
-          maxMinutes: gmStateMinutes(5256000),
-          message:
-            "人物に付く状態ごとの見込み時間は、長さの順を保って6時間までに縮める（例: " +
-            [60, 1440, 4320]
-              .map(
-                (m) => `${durationText(m)}→${durationText(gmStateMinutes(m))}`,
-              )
-              .join("、") +
-            `）。${treated}技能の文面などの長さどおりにするには minutes を指定する。自然には終わらない状態と、場所や物の状態には期限が付かない。`,
+          message: `期限を指定していないため、本文に時間を書いても自動では終わらない。${treated}`,
         },
   };
 }
