@@ -67,6 +67,7 @@ export function evidenceBytes(value: unknown) {
       "practice",
       "context",
       "storages",
+      "basis",
       "basisDictionary",
       "evidence",
       "item",
