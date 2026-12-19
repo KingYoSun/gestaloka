@@ -296,6 +296,7 @@ test("新着報告と採用案件に同じ起票・継続条件を渡す", async
     assert.match(message, /product-acceptance/);
     assert.match(message, /searchIssues・searchPulls/);
     assert.match(message, /精算待ち・復旧待ちはIn Progress/);
+    assert.match(message, /修正済み・確認待ち=本番に反映済み/);
     if (message.includes('"kind":"reports"'))
       assert.match(message, /reports.evidence/);
     return Response.json({

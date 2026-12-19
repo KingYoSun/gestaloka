@@ -1,6 +1,6 @@
 # ADR-151 担当NPCは手が満杯になると、所持品を整理する用件を進める
 
-状態は採用。2026年12月6日のユーザー判断（#999の続き、「空きができる」版）に沿って定める。[ADR-133](ADR-133-npc-home-return.md) の回復の用件と、[ADR-148](ADR-148-arrival-falls-back-to-storage-or-place.md) の届け先を前提にする。
+状態は採用。2026年12月6日のユーザー判断（#999の続き、「空きができる」版）に沿って定める。[ADR-133](ADR-133-npc-home-return.md) の回復の用件と、[ADR-148](ADR-148-arrival-falls-back-to-storage-or-place.md) の届け先を前提にする。整理での消費は [ADR-214](ADR-214-shared-item-use.md) で「捨てる」に改めた。
 
 ## 問題
 

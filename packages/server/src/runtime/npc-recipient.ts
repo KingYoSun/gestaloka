@@ -100,9 +100,11 @@ export function recipientDecisions(turn: Turn) {
       };
       if (speaking) {
         if (!turn.replyOnly)
-          bind("communicate:continue", "発言して手番を続ける", {
-            endOnSuccess: false,
-          });
+          bind(
+            "communicate:continue",
+            "発言に続けて、同じ手番で行う別の操作を決めている",
+            { endOnSuccess: false },
+          );
         bind("communicate:next", "発言して通常順に進む", {
           endOnSuccess: true,
         });
