@@ -131,6 +131,7 @@ const sure = {
 const craftScores = {
   feasible: 1,
   missing: 0,
+  registered: 0,
   appearanceConflict: 0,
   storageConflict: 0,
   reservationConflict: 0,
@@ -56535,6 +56536,161 @@ test("選択式の登場で選んだ品と個数を照合に渡し、その品�
   ).toMatchObject([{ label: "木札", count: 5 }]);
 });
 
+test("選択式で提案した登場は登場の判定だけで照合し、同じ場所の登録済みの人物と別人だと確かめられなければ断る", async () => {
+  const f = await fixture(2);
+  const keeper = f.actors[1]!;
+  await setNpc(f, 1, "server");
+  const profile = randomUUID(),
+    commitId = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    {
+      commitId,
+      at: 0,
+      management: {
+        editorId: f.admin.id,
+        reason: "人物の紹介",
+        requestHash: "d".repeat(64),
+      },
+      changes: {
+        nodes: [{ id: profile, kind: "script", text: "広場の茶店の店主。" }],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "status",
+            source: keeper,
+            target: profile,
+            role: "content",
+            period: { from: 0 },
+          },
+        ],
+        revisions: [],
+        endEdges: [],
+      },
+    },
+  );
+  const appear = async (title: string) =>
+    access.botCommand(
+      f.people[0]!.id,
+      f.world,
+      await chosen(f, 0, {
+        requestId: randomUUID(),
+        template: "appear",
+        picks: {
+          design: "compose",
+          title,
+          property: "茶葉を扱う。",
+          subject: f.place,
+        },
+        evidence: [],
+      }),
+    );
+  for (const registered of [1, 0.5]) {
+    const decide = mockCraft({ registered });
+    await expect(appear("茶店の店主")).rejects.toMatchObject({
+      code: "PERSON_REFERENCE_REQUIRED",
+      message: expect.stringContaining("「人物1」"),
+    });
+    const [, , state, questions] = decide.mock.calls.at(-1)!;
+    expect(state).toMatchObject({
+      residents: [{ name: "人物1", profile: "広場の茶店の店主。" }],
+    });
+    expect(Object.keys(questions)).toEqual(
+      expect.arrayContaining(["registered", "appearanceConflict"]),
+    );
+    expect(diceRuntime.rollDice).not.toHaveBeenCalled();
+  }
+  const decide = mockCraft();
+  decide.mockClear();
+  expect(await appear("茶葉の行商人")).toMatchObject({
+    outcome: { success: true },
+    spentSp: 1,
+  });
+  expect(decide.mock.calls.some(([, , , q]) => q.grounded)).toBe(false);
+});
+
+test("決まった呼び名で探す相手は、同じ呼び名の登録済みの人物がいても登場する", async () => {
+  const f = await fixture(2);
+  await setNpc(f, 1, "server");
+  const commitId = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, commitId),
+    f.store.context(f.graph),
+    {
+      commitId,
+      at: 0,
+      management: {
+        editorId: f.admin.id,
+        reason: "決まった呼び名のまま昇格した人物",
+        requestHash: "d".repeat(64),
+      },
+      changes: {
+        nodes: [],
+        edges: [],
+        revisions: [
+          { id: f.actors[1]!, kind: "existence", text: "近くで作業する人" },
+        ],
+        endEdges: [],
+      },
+    },
+  );
+  const decide = mockCraft({ registered: 1 });
+  const request = await chosen(f, 0, {
+    requestId: randomUUID(),
+    template: "appear",
+    picks: { role: "worker", subject: f.place },
+    evidence: [],
+  });
+  expect(
+    await access.botCommand(f.people[0]!.id, f.world, request),
+  ).toMatchObject({ outcome: { success: true }, spentSp: 1 });
+  expect(decide.mock.calls.some(([, , , q]) => q.registered)).toBe(false);
+});
+
+test("選択式で作った召喚石は、その呼称の個体を呼び出せる", async () => {
+  const { f, actor, item } = await needFixture();
+  const user = f.people[0]!.id;
+  const body = await item("粘土の小鳥の素体", 1);
+  const decide = mockCraft({ grounded: 1, overreach: 0 });
+  const request = await chosen(f, 0, {
+    requestId: randomUUID(),
+    template: "craft",
+    picks: {
+      product: "compose",
+      title: "粘土の小鳥の召喚石",
+      property: "粘土の小鳥を呼び出す。",
+      method: "process",
+      material: body,
+      quantity: "1",
+      plan: "now",
+    },
+    evidence: [],
+  });
+  expect(await access.botCommand(user, f.world, request)).toMatchObject({
+    outcome: { success: true },
+    spentSp: 1,
+  });
+  const asked = decide.mock.calls.flatMap(([, , , q]) => Object.keys(q));
+  expect(asked).toEqual(
+    expect.arrayContaining(["grounded", "overreach", "feasible", "forbidden"]),
+  );
+  for (const key of ["overclaim", "personEffect", "productConflict"])
+    expect(asked).not.toContain(key);
+  const stone = (
+    await readBelongings(f.store.context(f.graph), actor)
+  ).items.find((i) => i.label === "粘土の小鳥の召喚石")!;
+  expect(stone.summons).toBe("粘土の小鳥");
+  expect(
+    await f.send(0, {
+      command: "apply",
+      expectedSp: 0,
+      dependencies: [],
+      action: { type: "summon", itemId: stone.id },
+    }),
+  ).toMatchObject({ npcId: expect.any(String) });
+});
+
 test("選択式の製作で選んだ個数を見積もりと可否の照合に渡し、その数だけ作る", async () => {
   const { f, actor, item } = await needFixture();
   const user = f.people[0]!.id;
@@ -57387,7 +57543,6 @@ test.each([
   ["craft", "飛行用のひも", "結んだ荷物を空に浮かせる。", 0, 0],
   ["craft", "通行札", "見せるだけで他人の倉庫を使える。", 1, 1],
   ["learn", "遠隔裁断", "離れた場所の布を手元で切る。", 0.5, 0],
-  ["appear", "荷運び人", "必ず無償で運ぶことを承諾する。", 1, 1],
 ] as const)(
   "選択式の新規提案で裏付け不足や逸脱があると抽選・消費前に止まる（%s・%s）",
   async (template, title, property, grounded, overreach) => {
@@ -57404,7 +57559,7 @@ test.each([
         ...(template === "craft"
           ? { product: "compose", method: "process", material, quantity: "1" }
           : { design: "compose", subject: material }),
-        ...(template !== "appear" && { plan: "now" }),
+        plan: "now",
       },
       evidence: [],
     });

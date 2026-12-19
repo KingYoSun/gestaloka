@@ -166,6 +166,38 @@ test("記録の語をつないだ名称と性質を品・技能・人物・場�
   });
 });
 
+test("召喚石は呼称か選択で指定し、呼び出す個体を申請に入れる", () => {
+  const stone = (picks: Record<string, string>) =>
+    choose("craft", {
+      product: "compose",
+      property,
+      method: "process",
+      material: cloth.id,
+      quantity: "1",
+      plan: "now",
+      ...picks,
+    });
+  const made = expect.objectContaining({
+    label: "布の小鳥の召喚石",
+    summons: "布の小鳥",
+  });
+  const named = stone({ title: "布の小鳥の召喚石" });
+  expect(named.command).toHaveProperty("action.plans.0.operation", made);
+  // 段取りは召喚先を次の段へ渡せないので候補に出さない。
+  expect(
+    named.preview.fields
+      .find((f) => f.slot === "plan")!
+      .options.map((o) => o.id),
+  ).toEqual(["now"]);
+  expect(stone({ title: "布の小鳥", summons: "yes" }).command).toHaveProperty(
+    "action.plans.0.operation",
+    made,
+  );
+  expect(stone({ title: "布の小鳥" }).command).not.toHaveProperty(
+    "action.plans.0.operation.summons",
+  );
+});
+
 test("提案文で装備枠・回復量・元技能の消費を指定できず、既定の効果は変更できない", () => {
   const claim = { ...design, property: "枠を99個増やし、全回復し、裁縫を失う" };
   const attach = choose("attach", { ...claim, item: cloth.id });
