@@ -43154,6 +43154,101 @@ test("ADR-212 引き受けた注文は、注文主が去った後、段取りの
   expect(f.calls.mock.calls.length).toBe(asked);
 });
 
+test("ADR-212 同席中に始めた製作は、注文主が去った後に作り直さず、完成品を渡す", async () => {
+  const f = await serverNpcScene(),
+    play = access.botPlay,
+    db = isolated.databases.postgres;
+  mockCraft({ reservationConflict: 0 });
+  await db.query("UPDATE world_construction SET state='finished' WHERE id=$1", [
+    f.world,
+  ]);
+  const customer = (await f.store.context(f.graph).node(f.peer))!.text;
+  const order = randomUUID();
+  await db.query(
+    `INSERT INTO npc_task(id,world_id,actor_id,kind,state,purpose,completion,counterpart_id,proof,order_record,plan)
+     VALUES($1,$2,$3,'work','ready','留め具を用意する','本人に渡す',$4,$5,$6,$7)`,
+    [
+      order,
+      f.world,
+      f.npc,
+      f.peer,
+      { kind: "item", label: "留め具", toId: f.peer, count: 1 },
+      {
+        request: { ref: "1.1", customerId: f.peer, text: "留め具を一つ。" },
+        acceptedAt: new Date().toISOString(),
+      },
+      {
+        next: 0,
+        steps: [
+          {
+            do: "make",
+            outcome: { kind: "item", text: "留め具", count: 1 },
+            needs: [],
+            minutes: 30,
+          },
+          {
+            do: "give",
+            to: customer,
+            label: "留め具",
+            count: 1,
+            text: "仕上がりました。",
+          },
+        ],
+      },
+    ],
+  );
+  const read = async () =>
+    (await db.query("SELECT * FROM npc_task WHERE id=$1", [order])).rows[0];
+  let made = false;
+  f.calls.mockImplementation(async (id) => {
+    if (made) return answer(id, { operation: "pass_turn", args: {} });
+    made = true;
+    return answer(id, {
+      operation: "prepare_item",
+      args: {
+        orderId: order,
+        method: "炉で真鍮を成形する。",
+        materials: [],
+        waitMinutes: 30,
+      },
+    });
+  });
+  await play.tickNpcs(f.world);
+  const producing = await read();
+  expect(producing).toMatchObject({
+    state: "waiting",
+    wait: { kind: "arrival" },
+    plan: { next: 1 },
+  });
+  if ((await f.status(0)).actorId === f.npc) await play.tickNpcs(f.world);
+  await f.send(0, { command: "finish" });
+  const asked = f.calls.mock.calls.length;
+  const { due } = (
+    await db.query("SELECT due FROM bot_reservation WHERE id=$1", [
+      producing.wait.id,
+    ])
+  ).rows[0];
+  await new BotPlay(runtime, () => new Date(+due + 1)).deliverReservations(
+    f.world,
+  );
+  for (let i = 0; i < 3; i++) await play.tickNpcs(f.world);
+  expect(
+    (
+      await db.query(
+        "SELECT 1 FROM bot_reservation WHERE world_id=$1 AND actor_id=$2",
+        [f.world, f.npc],
+      )
+    ).rowCount,
+  ).toBe(0);
+  expect(await read()).toMatchObject({
+    state: "waiting",
+    wait: { kind: "receipt" },
+    plan: { next: 2 },
+    order_record: { receipt: { outcome: "pending" } },
+  });
+  expect(f.calls.mock.calls.length).toBe(asked);
+});
+
 test("ADR-212 場所の状態を変える用件は段取りで進み、段取りのない用件は同席者が来るまで待つ", async () => {
   const f = await serverNpcScene(),
     play = access.botPlay,
