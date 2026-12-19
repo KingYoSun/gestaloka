@@ -126,6 +126,7 @@ import {
   locatedIssues,
   applicationSp,
   lawEffects,
+  pairOf,
   requiredTemplate,
   playQuote,
   type DrawReward,
@@ -15501,6 +15502,7 @@ export class BotPlay {
               fresh.map(({ text, changes }) =>
                 [
                   text,
+                  ...(decidingRequest.getStore()?.extension?.picks ?? []),
                   ...[
                     ...changes.nodes,
                     ...changes.revisions,
@@ -17741,6 +17743,55 @@ export class BotPlay {
         },
       ];
     });
+  }
+
+  // 本人の手元か今いる場所にある物と対になる物（ADR-219）。本人が使えない保管先の中は出さない。
+  async #counterparts(
+    context: WorldContext,
+    world: string,
+    actor: string,
+    here: string,
+    id: string,
+  ) {
+    const item = await context.node(id);
+    if (
+      item?.kind !== "existence" ||
+      ((await context.holding(id))?.source !== actor &&
+        !(
+          await this.#localConsumables(
+            this.pool,
+            world,
+            context,
+            actor,
+            here,
+            id,
+          )
+        ).length)
+    )
+      return [];
+    const found = await context.counterparts(id, item.text, 20);
+    const ids = found.map((pair) => pair.id);
+    const [nodes, places] = await Promise.all([
+      context.nodes(ids),
+      context.nodes(found.map((pair) => pair.placeId)),
+      // 選んだ後に動かされた物へ移らないよう、所在を確定の前提に加える。
+      context.holdings(ids),
+    ]);
+    const pairs = [];
+    for (const { id, placeId } of found) {
+      const access = await context.storageAccess(placeId, actor);
+      if (
+        placeId !== here &&
+        (!access.registered || access.allowed) &&
+        visibleTo(nodes.get(id), actor, true)
+      )
+        pairs.push({
+          id,
+          placeId,
+          label: `${item.text}（${places.get(placeId)!.text}）`,
+        });
+    }
+    return pairs;
   }
 
   // 本人が今いて、中身を使える場所。その場の飲み食いは、登録者でなくてもできる（ADR-125）。
@@ -24879,7 +24930,34 @@ export class BotPlay {
           "LAW_NOT_APPLICABLE",
           "この法則は、今いる場所では使えないか、公開が終わっています",
         );
-      const effects = lawEffects(law, { ...action.picks, actor, here });
+      const places: Record<string, string> = {};
+      for (const slot of law.slots ?? []) {
+        const id = action.picks[slot.name];
+        const source = action.picks[pairOf(slot) ?? ""];
+        const picked =
+          slot.nameIncludes && id ? await context.node(id) : undefined;
+        const pair =
+          id && source
+            ? (
+                await this.#counterparts(context, worldId, actor, here, source)
+              ).find((pair) => pair.id === id)
+            : undefined;
+        if (
+          (pairOf(slot) && !pair) ||
+          (slot.nameIncludes && !picked?.text.includes(slot.nameIncludes))
+        )
+          reject(
+            "LAW_NOT_APPLICABLE",
+            "法則の枠の相手を、候補から選び直してください。",
+          );
+        if (pair) places[slot.name + ".place"] = pair.placeId;
+      }
+      const effects = lawEffects(law, {
+        ...action.picks,
+        ...places,
+        actor,
+        here,
+      });
       const stateful = (
         e: (typeof effects)[number],
       ): e is NonNullable<Input["lawStates"]>[number] =>
@@ -25726,16 +25804,30 @@ export class BotPlay {
             detail: s.text,
           }))
         : [];
+    const slots =
+      (template === "law" &&
+        laws.items.find(({ lawId }) => lawId === input.picks.law)?.law.slots) ||
+      [];
+    const pairs: ChoiceFacts["pairs"] = {};
+    for (const source of slots.flatMap((slot) => pairOf(slot) ?? [])) {
+      const picked = z.uuid().safeParse(input.picks[source]).data;
+      pairs["$" + source] =
+        first && picked
+          ? await this.#counterparts(ctx, world, actor, first.id, picked)
+          : [];
+    }
     const facts: ChoiceFacts = {
       ...book,
       requestId,
       template,
+      pairs,
       products,
       goals,
       references,
-      ...(template === "consume" &&
-        first &&
-        needs.length && {
+      ...(first &&
+        (template === "consume"
+          ? needs.length
+          : slots.some(({ from }) => from.includes("nearby"))) && {
           localItems: await this.#localConsumables(
             this.pool,
             world,
@@ -25774,12 +25866,8 @@ export class BotPlay {
       named: [
         ...(
           await ctx.nodes(
-            laws.items.flatMap(({ lawId, law }) =>
-              lawId === input.picks.law
-                ? (law.slots ?? []).flatMap(({ from }) =>
-                    from.filter((id) => z.uuid().safeParse(id).success),
-                  )
-                : [],
+            slots.flatMap(({ from }) =>
+              from.filter((id) => z.uuid().safeParse(id).success),
             ),
           )
         ).values(),
