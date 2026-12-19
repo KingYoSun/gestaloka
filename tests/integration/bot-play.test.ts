@@ -56762,6 +56762,46 @@ test("自己付与は予約込みで12件・新規200字まで。超過後も同
   expect((await ctx().edge(existing[0]!))!.period.until).toBeUndefined();
 });
 
+test("自分で書いた状態では、選んだ技能の記録と本文の期限の読み方を照合に渡し、終了の照合には渡さない", async () => {
+  const f = await fixture(1);
+  const actor = f.actors[0]!;
+  const text =
+    "灯りの膜: 手のひらに淡い灯りを宿し、手元を照らす。3時間で消える。";
+  const skill = (
+    await f.apply([{ type: "learn", person: actor, text, basis: "練習" }])
+  ).changes.edges.find((e) => e.role === "skill")!.target;
+  const decide = mockCraft({ waive: 1, blocked: 0 });
+  const send = async (template: string, picks: Record<string, string>) => {
+    decide.mockClear();
+    const request = await chosen(f, 0, {
+      requestId: randomUUID(),
+      template,
+      picks,
+      evidence: [skill],
+    });
+    expect(
+      await access.botCommand(f.people[0]!.id, f.world, request),
+    ).toMatchObject({ outcome: { success: true } });
+    const asked = decide.mock.calls.find(([, , , qs]) => qs.stateConflict)!;
+    return { requestId: request.requestId, state: asked[2], qs: asked[3] };
+  };
+  const added = await send("state", {
+    target: actor,
+    design: "compose",
+    property: "手のひらに淡い灯りが宿り、3時間のあいだ手元を照らす。",
+    plan: "now",
+  });
+  expect(added.state).toMatchObject({ basis: [{ kind: "skill", text }] });
+  expect(added.qs.stateConflict!.instructions).toContain(
+    "本文に書いた期限は状態の一部",
+  );
+  const state = (await f.store.receipt(
+    f.graph,
+    added.requestId,
+  ))!.changes.edges.find((e) => e.stateOrigin?.actorId === actor)!.id;
+  expect((await send("end", { state })).state).not.toHaveProperty("basis");
+});
+
 test("選択式の state で同席の出現個体に状態を残し、次の手番を渡す", async () => {
   const f = await fixture(1);
   const source = randomUUID();
