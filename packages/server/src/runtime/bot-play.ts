@@ -5783,11 +5783,12 @@ export class BotPlay {
       state: "ready" | "waiting" | "completed",
       note: string,
       extra: Partial<NpcWork> & { wait?: { kind: "time"; at: string } } = {},
+      id = requestId,
     ) => {
       const { wait, ...work } = extra;
       return this.#submitNpc(
         npc,
-        PlayerPlayCommand.parse({ ...command, requestId }),
+        PlayerPlayCommand.parse({ ...command, requestId: id }),
         {
           ...guard,
           memory: {},
@@ -5826,12 +5827,18 @@ export class BotPlay {
           derivedId(`npc-plan-blocked:${task.id}:${index}`),
           `${(await context.node(actor_id))?.text ?? "担当人物"}の用件「${task.purpose}」は進められません。${reason}`,
         );
-      await send({ command: "end-turn" }, "waiting", reason, {
-        wait: {
-          kind: "time",
-          at: new Date(+this.now() + absentReceiptMs).toISOString(),
+      await send(
+        { command: "end-turn" },
+        "waiting",
+        reason,
+        {
+          wait: {
+            kind: "time",
+            at: new Date(+this.now() + absentReceiptMs).toISOString(),
+          },
         },
-      });
+        derivedId(`${requestId}:blocked`),
+      );
     };
     if (!step) {
       // 回復の用件に打つ手がなければ、進まなかった手番として1時間後に起きる。
@@ -5891,21 +5898,28 @@ export class BotPlay {
           for (const { item } of stock) {
             if (!left || item.label !== need.label) continue;
             const count = Math.min(left, item.count ?? 1);
-            await this.submit(
-              world_id,
-              actor_id,
-              {
-                command: "provide",
-                reservationId: id,
-                requirement,
-                itemId: item.id,
-                count,
-                requestId: derivedId(`${id}:provide:${requirement}:${item.id}`),
-              },
-              npc.user_id,
-              npc.assignment_id,
-            );
-            left -= count;
+            // 出せなかった品は、足りない分として知らせる。
+            try {
+              await this.submit(
+                world_id,
+                actor_id,
+                {
+                  command: "provide",
+                  reservationId: id,
+                  requirement,
+                  itemId: item.id,
+                  count,
+                  requestId: derivedId(
+                    `${id}:provide:${requirement}:${item.id}`,
+                  ),
+                },
+                npc.user_id,
+                npc.assignment_id,
+              );
+              left -= count;
+            } catch (error) {
+              if (!(error instanceof AccessError)) throw error;
+            }
           }
           if (left) short.push(`「${need.label}」があと${left}個`);
         }

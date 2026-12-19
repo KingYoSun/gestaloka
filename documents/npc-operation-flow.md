@@ -282,7 +282,7 @@ flowchart TD
 
 ### 同席者のいない場での段取りの実行
 
-同席者のいない場で起きた担当NPCは、判断を求めない。用件が持つ段取り（`npc_task.plan`）の次の手順を、1回の実行で1つだけ実行する。手順ごとに手番は終えない（[ADR-212](adr/ADR-212-npc-solo-work-without-model.md)）。届いたメモへの対応の用件だけは、返事を相手が読むので§4の判断に進む。[実行](../packages/server/src/runtime/bot-play.ts#L5752)・[回復の規則](../packages/server/src/runtime/bot-play.ts#L6051)・[用件の選び方](../packages/server/src/runtime/npc-orchestrator.ts#L509)・[手順の記帳](../packages/server/src/runtime/npc-orchestrator.ts#L1280)
+同席者のいない場で起きた担当NPCは、判断を求めない。用件が持つ段取り（`npc_task.plan`）の次の手順を、1回の実行で1つだけ実行する。手順ごとに手番は終えない（[ADR-212](adr/ADR-212-npc-solo-work-without-model.md)）。届いたメモへの対応の用件だけは、返事を相手が読むので§4の判断に進む。[実行](../packages/server/src/runtime/bot-play.ts#L5752)・[回復の規則](../packages/server/src/runtime/bot-play.ts#L6065)・[用件の選び方](../packages/server/src/runtime/npc-orchestrator.ts#L509)・[手順の記帳](../packages/server/src/runtime/npc-orchestrator.ts#L1280)
 
 ```mermaid
 flowchart TD

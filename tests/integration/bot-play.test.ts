@@ -43422,6 +43422,48 @@ test("ADR-212 場所の状態を変える用件は段取りで進み、段取り
       await play.search(f.world, f.peer, { kind: "memos" } as never),
     ),
   ).toContain("広場の落ち葉を片付けました。");
+  // 運営が書き直した段取りに渡す品がなければ、理由を相手に知らせて待つ。
+  await db.query(
+    "UPDATE npc_task SET state='ready',plan=$3 WHERE world_id=$1 AND actor_id=$2 AND purpose='広場の落ち葉を片付ける'",
+    [
+      f.world,
+      f.npc,
+      {
+        steps: [
+          {
+            do: "give",
+            to: customer,
+            label: "熊手",
+            count: 1,
+            text: "お返しします。",
+          },
+        ],
+        next: 0,
+      },
+    ],
+  );
+  await db.query(
+    "UPDATE bot_npc SET work_due=now()-interval '1 minute' WHERE world_id=$1 AND actor_id=$2",
+    [f.world, f.npc],
+  );
+  for (let i = 0; i < 3; i++) await play.tickNpcs(f.world);
+  expect((await tasks())[0]).toMatchObject({
+    state: "waiting",
+    wait: { kind: "time" },
+    plan: { next: 0 },
+  });
+  expect(
+    (
+      await db.query(
+        "SELECT text FROM player_notice WHERE world_id=$1 AND actor_id=$2 AND text LIKE '%進められません%'",
+        [f.world, f.peer],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      text: expect.stringContaining("渡す品の「熊手」が1個そろっていません。"),
+    },
+  ]);
   expect(await play.current(f.world, f.npc)).toBeUndefined();
   expect(f.calls.mock.calls.length).toBe(asked);
 });
