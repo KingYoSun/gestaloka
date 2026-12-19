@@ -4334,7 +4334,7 @@ export class BotPlay {
             npc.world_id,
             npc.actor_id,
           );
-          const { material, profile, roleplay } = npcSelf(self.material);
+          const { material, needs, profile, roleplay } = npcSelf(self.material);
           const selfInput = { material, ...reserved };
           const { belongings } = self.material as {
             belongings: {
@@ -4453,7 +4453,14 @@ export class BotPlay {
                   contacts &&
                   option.shape.command.safeParse("contact").success
                 )
-                  return option.safeExtend({ targetId: z.enum(contacts) });
+                  return option.safeExtend({
+                    targetId: z
+                      .uuid()
+                      .refine((id) => contacts.includes(id), {
+                        message: "contactTargetsから選んでください",
+                      })
+                      .describe("contactTargetsのID"),
+                  });
                 return "npcId" in option.shape
                   ? option.safeExtend({ npcId: z.enum(npcIds) })
                   : option;
@@ -5323,11 +5330,13 @@ export class BotPlay {
               ]),
             ),
           };
-          const fixedText = JSON.stringify(fixed);
-          // 接触候補のIDより前の操作定義は、別の人物の単独手番でも共用できる。
-          const contactOffset = contacts?.length
-            ? fixedText.indexOf(JSON.stringify(contacts[0]))
-            : -1;
+          const {
+            creationCriteria,
+            skillCriteria,
+            exploreCriteria,
+            fumbleCriteria,
+            ...shownStatus
+          } = status;
           const receipts = await this.applications.receiptContext(
             context,
             world_id,
@@ -5390,12 +5399,42 @@ export class BotPlay {
             },
             {
               role: "user",
-              [stablePrefix]:
-                contactOffset < 0 ? fixedText.length - 1 : contactOffset,
+              [stablePrefix]: JSON.stringify(fixed).length - 1,
+              // 前の判断から変わりにくい順に並べる。最初に変わった項目より後ろは、入力キャッシュに当たらない。
               content: JSON.stringify({
                 ...fixed,
                 premise: (await this.construction.get(npc.world_id))
                   .initial_prompt,
+                criteria: {
+                  creationCriteria,
+                  skillCriteria,
+                  exploreCriteria,
+                  fumbleCriteria,
+                },
+                ...(!pending && { actorId: npc.actor_id }),
+                memos: promptMemos.length ? promptMemos : undefined,
+                ...memoReceiptCatalog,
+                ...(ownOffers.length && { ownOffers }),
+                self: selfInput,
+                ...(orders.length && { orders: orderFacts }),
+                privateMemory: {
+                  ...memoryContext,
+                  items: [
+                    ...new Map(
+                      [...memoryContext.items, ...semantic].map((entry) => [
+                        entry.id,
+                        entry,
+                      ]),
+                    ).values(),
+                  ].filter((entry) => entry.id !== taskMemory?.id),
+                },
+                ...((!pending || recovery) && {
+                  nearby: { material: nearby.material },
+                }),
+                settledExchanges,
+                receiptEvidence,
+                availableOperations: operations.availableOperations,
+                history: shownHistory,
                 ...(pending
                   ? {
                       situation:
@@ -5409,31 +5448,22 @@ export class BotPlay {
                         query: pending.query,
                       },
                       readResult,
-                      ...(recovery && {
-                        nearby: { material: nearby.material },
-                      }),
                       reportRecords: reportRecords.length
                         ? reportRecords.map((text, index) => ({
                             number: index + 1,
                             text,
                           }))
                         : undefined,
-                      self: selfInput,
                       people: status.characters,
-                      history: shownHistory,
-                      status,
+                      status: shownStatus,
                       sinceLastTurn: turnInput.sinceLastTurn,
                       ...(recentWork.length && {
                         recentWork: turnInput.recentWork,
                       }),
                     }
                   : {
-                      actorId: npc.actor_id,
-                      self: selfInput,
-                      nearby: { material: nearby.material },
-                      history: shownHistory,
                       origin: origin && recentEntries(origin, true),
-                      status,
+                      status: shownStatus,
                       sinceLastTurn: turnInput.sinceLastTurn,
                       currentTurn: { comment: current.data.comment },
                       recentWork: turnInput.recentWork,
@@ -5454,11 +5484,8 @@ export class BotPlay {
                               : "前回読んだ範囲の結果は相手に届いた。追加で尋ねられたことには、別の資料を調べるか、今分かる範囲を伝えられる。",
                       },
                     }),
-                receiptEvidence,
-                settledExchanges,
-                ...(ownOffers.length && { ownOffers }),
-                memos: promptMemos.length ? promptMemos : undefined,
                 guidelines: claim.guidelines,
+                needs,
                 // 同じ判断の再送で入力が変わらないよう、この判断を最初に始めた時刻を現在の時刻として渡す。
                 now: japanIso(ExecutionBudget.startedAt),
                 tasks: {
@@ -5512,26 +5539,11 @@ export class BotPlay {
                 },
                 ...(recovery && {
                   recovery:
-                    "self.material.needsのactiveの欲求をほかの用件や帰宅より先に扱う。手持ちの品、現在地に置かれた品、現在地に備わるものはconsume_itemで使う。その場で満たせなければ、本人の見聞とnearby.routesから行き先を選び、directのlocateで本人が向かう。同行の指示と移動制限を守る。同席者には必要に応じて事情を伝え、頼んだり席を外したりできる。進捗と完了はサーバーが確認する。手掛かりが尽きたら待機条件を添えて手番を渡す。",
+                    "needsのactiveの欲求をほかの用件や帰宅より先に扱う。手持ちの品、現在地に置かれた品、現在地に備わるものはconsume_itemで使う。その場で満たせなければ、本人の見聞とnearby.routesから行き先を選び、directのlocateで本人が向かう。同行の指示と移動制限を守る。同席者には必要に応じて事情を伝え、頼んだり席を外したりできる。進捗と完了はサーバーが確認する。手掛かりが尽きたら待機条件を添えて手番を渡す。",
                 }),
                 ...(orderRequests.length && {
                   customerStatements: turnInput.customerStatements,
                   customerStatementReadme: turnInput.customerStatementReadme,
-                }),
-                ...(orders.length && { orders: orderFacts }),
-                privateMemory: {
-                  ...memoryContext,
-                  items: [
-                    ...new Map(
-                      [...memoryContext.items, ...semantic].map((entry) => [
-                        entry.id,
-                        entry,
-                      ]),
-                    ).values(),
-                  ].filter((entry) => entry.id !== taskMemory?.id),
-                },
-                ...(taskMemory?.notes.length && {
-                  taskMemory: taskMemory.notes,
                 }),
                 ...(taskStatements.length && {
                   taskStatements: taskStatements.map(({ ref, customerId }) => ({
@@ -5545,7 +5557,7 @@ export class BotPlay {
                   refusalRule:
                     "recentWork の retryBlocked は同じ条件では成立しません。reason を確かめ、対象や材料などを変えるか別の操作を選びます。品の用意は注文と自分用を区別せず、品・個数・持ち主・材料・待ち時間が同じなら作り方の言い換えも同じ申請です。consume_itemは、品や場所の記録が変わるまで、ほかの操作や手番を挟んでも結果が変わりません。量や対象を変えるか、別の手立てを探します。",
                 }),
-                availableOperations: operations.availableOperations,
+                ...(contacts?.length && { contactTargets: contacts }),
                 normalPassTo,
                 ...(turnInput.reusedInput && {
                   reusedInput: turnInput.reusedInput,
@@ -5558,7 +5570,6 @@ export class BotPlay {
                   unreadTell:
                     "この用件で先に送った伝言を、相手はまだ読んでいません。読まれるまで、この用件ではその相手に新しい伝言を送れません。伝えたいことは進捗に記し、読まれた後にまとめて伝えます。",
                 }),
-                ...memoReceiptCatalog,
                 ...(fixed.commandSchema.$defs && {
                   commandSchemaReadme:
                     "commandSchemaの$refは、同じcommandSchema内の$defsを参照します。",

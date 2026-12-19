@@ -1,4 +1,5 @@
 import { itemDefinitionId } from "../../packages/server/src/world/model.js";
+import { judgmentShortId } from "../../packages/server/src/world/judgment-semantic.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -39519,13 +39520,18 @@ test.each([
         expected === "local-test" ? "spark.test" : "openrouter.ai",
       );
       expect(JSON.parse(body).model).toBe(expected);
-      expect(body).toContain(f.peer);
+      expect(body).toContain(judgmentShortId(f.peer));
       const traffic = JSON.stringify([
         decodeURIComponent(url),
         body,
         ...headers,
       ]);
-      for (const privateValue of [customer, notice, "水色の封筒"])
+      for (const privateValue of [
+        customer,
+        notice,
+        judgmentShortId(notice),
+        "水色の封筒",
+      ])
         expect(traffic).not.toContain(privateValue);
       const logs = info.mock.calls.flatMap(([message]) =>
         typeof message === "string" && message.includes('"event":"npc-worker-')
@@ -42143,7 +42149,10 @@ test("単独で用件を進めるNPCは、相手に接触して会い、用件�
   await f.send(0, { command: "start" });
   f.calls.mockImplementationOnce(async (id, _role, messages) => {
     const message = messages[1]!;
-    const { tasks, commandSchema } = JSON.parse(message.content);
+    const { tasks, commandSchema, contactTargets } = JSON.parse(
+      message.content,
+    );
+    expect(contactTargets).toEqual([f.peer]);
     const cached = message.content.slice(
       0,
       Reflect.get(message, Symbol.for("gestaloka.stablePrefix")),
@@ -42154,7 +42163,11 @@ test("単独で用件を進めるNPCは、相手に接触して会い、用件�
       expect.objectContaining({
         properties: expect.objectContaining({
           command: { type: "string", const: "contact" },
-          targetId: { type: "string", enum: [f.peer] },
+          targetId: {
+            type: "string",
+            format: "uuid",
+            description: "contactTargetsのID",
+          },
         }),
       }),
     );
@@ -50288,7 +50301,7 @@ test.each([
       expect(role).toBe("world-server-npc");
       const input = JSON.parse(String(messages[1]!.content));
       expect(input.tasks.selected.id).toBe(firstRecovery.id);
-      expect(input.self.material.needs).toContainEqual(
+      expect(input.needs).toContainEqual(
         expect.objectContaining({ id: needId, active: true }),
       );
       expect(JSON.stringify(input.recentWork)).toContain(finding);
@@ -50314,7 +50327,7 @@ test.each([
       expect(role).toBe("world-server-npc");
       const input = JSON.parse(String(messages[1]!.content));
       expect(input.tasks.selected.id).toBe(firstRecovery.id);
-      expect(input.self.material.needs).toContainEqual(
+      expect(input.needs).toContainEqual(
         expect.objectContaining({ id: needId, active: true }),
       );
       return answer(id, {
@@ -50654,7 +50667,7 @@ test("担当NPCは以前から残る二つの欲求を一つの用件で扱い�
     const input = JSON.parse(String(messages[1]!.content));
     expect(input.tasks.selected.id).toBe(task!.id);
     decisions.push(
-      input.self.material.needs
+      input.needs
         .filter((n: { active: boolean }) => n.active)
         .map((n: { label: string }) => n.label)
         .sort(),
