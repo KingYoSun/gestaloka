@@ -929,8 +929,12 @@ export class NpcOrchestrator {
         items?: unknown;
         payment?: unknown;
       };
-      const orders = rows.filter(
-        (row) => row.order_record?.[stage]?.requestId === id,
+      // 注文でない用件も、完了の条件の品が渡った受領で完了にする（ADR-212）。
+      const orders = rows.filter((row) =>
+        row.order_record
+          ? row.order_record[stage]?.requestId === id
+          : stage === "receipt" &&
+            !!orderResult(row, stage, id, result.outcome, result.items).itemId,
       );
       // 注文に結び付いていない申請で品が渡ったときは、相手・呼称・個数が合う最も古い未完了の注文の受領にする（#1260）。
       // 受領と同時に作られた品には渡し手の記録がないので、申請の送り手（actorsの先頭）を渡し手とする。
@@ -978,7 +982,7 @@ export class NpcOrchestrator {
             db,
             row,
             "completed",
-            "注文の品の受け取りが確定しました。",
+            "品の受け取りが確定しました。",
           );
         if (kind === "arrival" && row.counterpart_id) {
           const label =
