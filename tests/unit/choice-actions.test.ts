@@ -1084,6 +1084,32 @@ test("変化を持つ法則は、既存の操作と選んだ枠だけで書け�
   ).toMatchObject({ message: expect.stringContaining("locate") });
 });
 
+test("対になる物の枠は、前の枠を1つだけ指し、その物のある場所を変化に使える", () => {
+  const thing = { name: "gate", label: "仕掛け", from: ["nearby"] };
+  const pair = { name: "to", label: "行き先", from: ["$gate"] };
+  const effects = [{ ...gate.effects[0], aboutIds: ["$to.place"] }];
+  const law = ExtensionLaw.parse({ ...gate, slots: [thing, pair], effects });
+  expect(
+    lawEffects(law, { actor: npc.id, here: place.id, "to.place": next.id }),
+  ).toMatchObject([{ aboutIds: [next.id] }]);
+  for (const slots of [
+    [pair, thing],
+    [thing, { ...pair, from: ["$gate", "items"] }],
+    [thing, { ...pair, from: ["$other"] }],
+  ])
+    expect(
+      ExtensionLaw.safeParse({ ...gate, slots, effects }).error?.issues[0],
+    ).toMatchObject({ path: ["slots", expect.any(Number), "from"] });
+  // 場所で書けるのは、対になる物を選ぶ枠だけ。
+  expect(
+    ExtensionLaw.safeParse({
+      ...gate,
+      slots: [thing, pair],
+      effects: [{ ...gate.effects[0], aboutIds: ["$gate.place"] }],
+    }).success,
+  ).toBe(false);
+});
+
 test("法則の枠は、使える場所で今いる場所を除いた候補から選ぶ", () => {
   const law = { ...option(gate.name), revision: randomUUID(), law: gate };
   const extra = { laws: [law], named: [place, next] };

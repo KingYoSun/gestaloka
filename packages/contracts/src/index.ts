@@ -101,6 +101,7 @@ export {
   LocationOp,
   ExtensionLaw,
   lawEffects,
+  pairOf,
   PlayerReportInput,
   PlayerReportStatus,
   PlayerReportReceipt,
