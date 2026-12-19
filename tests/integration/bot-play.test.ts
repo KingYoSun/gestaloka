@@ -24710,6 +24710,10 @@ describe("現場材料", () => {
       /腕輪|絵葉書|記念硬貨|古い記念品/,
     );
     expect(Object.keys(materials![3])).toEqual(["feasible"]);
+    // 加工の可否は、材料が本体の素材になり得るかだけを尋ねる。難しさや出来ばえは抽選で扱う。
+    expect(materials![3].feasible?.instructions).toContain(
+      "材料のどれかが本体の素材になればよい",
+    );
     expect(decide).toHaveBeenCalledTimes(3);
   });
   test("製作は保管先でも必要な品を選び、名指しした倉庫の在庫と使用場所を区別する", async () => {
@@ -33132,6 +33136,10 @@ test("行動の回数で数える要件は、本人が結び付けた申請の�
   expect(decide.mock.calls.at(-1)![2]).toMatchObject({
     requirements: [{ label: "薪割りの稽古", count: 2, by: "action" }],
   });
+  // 予約の開始では、計画の具体的な食い違いだけを尋ねる。
+  expect(
+    decide.mock.calls.at(-1)![3].reservationConflict!.instructions,
+  ).toContain("要件が未達成、納品前、成否の見込みは理由にしない");
   expect(reserved).toMatchObject({
     spentSp: 1,
     outcome: { setting: { successThrough: 10, advantage: expect.any(Array) } },
@@ -33190,6 +33198,12 @@ test("行動の回数で数える要件は、本人が結び付けた申請の�
       ),
     },
   });
+  // 予約の進行では、本文の行為が要件の行動に当たるかを尋ね、申告を疑う文は添えない。
+  const advance = decide.mock.calls.at(-1)![3].advance0!;
+  expect(advance.instructions).toContain(
+    "今回の行為（text）は、advances[0]の予約（reservation）でlabelが指す行動を1回行うものか",
+  );
+  expect(JSON.stringify(advance)).not.toContain("主張や番号");
   expect(decide.mock.calls.at(-1)![2]).toMatchObject({
     advances: [
       {
@@ -55415,6 +55429,24 @@ test("選択式の増量は本文と個数の食い違いをJevに尋ねず、�
   const { f, actor, item } = await needFixture();
   const user = f.people[0]!.id;
   const thread = await item("麻糸", 4);
+  mockCraft();
+  expect(
+    (
+      await f.send(0, {
+        command: "apply",
+        expectedSp: 1,
+        dependencies: [],
+        action: {
+          type: "state",
+          targetId: f.place,
+          text: "麻の束を軒に干す",
+          description: "軒先に麻の束が干してある",
+          performed: "軒先に麻の束が干してある",
+        },
+      })
+    ).outcome,
+  ).toMatchObject({ success: true });
+  vi.mocked(diceRuntime.rollDice).mockClear();
   const decide = mockCraft({ missing: 1 });
   const sp = await access.botPlay.dailySp(f.world, actor);
   const choose = () =>
@@ -55436,6 +55468,11 @@ test("選択式の増量は本文と個数の食い違いをJevに尋ねず、�
   );
   expect(asked).toEqual(expect.arrayContaining(["feasible", "missing"]));
   expect(asked).not.toContain("overclaim");
+  // 現在地の状態は文だけを渡す。IDや時刻を混ぜない。
+  const work = decide.mock.calls.find((c) => c[3].feasible)?.[2] as {
+    供給元: unknown[];
+  };
+  expect(work.供給元).toEqual(["軒先に麻の束が干してある"]);
   expect(diceRuntime.rollDice).not.toHaveBeenCalled();
   expect(await access.botPlay.dailySp(f.world, actor)).toEqual(sp);
   expect(await f.store.context(f.graph).node(thread)).toMatchObject({
