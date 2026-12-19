@@ -1,6 +1,6 @@
 # ADR-220 観察で物の中身を決めない
 
-状態は採用。2026年12月20日のユーザー判断を記録する。[ADR-196](ADR-196-observation-fills-empty-contents.md) のうち、中身の無い物を観察で1度だけ書き足す決定を取り消す。
+状態は採用。2026年12月20日のユーザー判断を記録する。同日の [ADR-221](ADR-221-observation-reads-records.md) で観察の判定をなくし、中身の無い物は断らずに、まだ無いことを返す。[ADR-196](ADR-196-observation-fills-empty-contents.md) のうち、中身の無い物を観察で1度だけ書き足す決定を取り消す。
 
 ## 問題
 

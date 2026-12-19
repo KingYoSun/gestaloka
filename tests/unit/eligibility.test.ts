@@ -338,13 +338,13 @@ test("選んだ現物の記録が未決の条件を裏付けても、危険や�
   const decide = vi
     .fn()
     .mockResolvedValueOnce({
-      observationConflict: 0.45,
+      exploreConflict: 0.45,
       s0Scale: 0,
       preparation: 0,
       s0Adverse: 1,
     })
     .mockResolvedValueOnce({
-      observationConflict: 0.1,
+      exploreConflict: 0.1,
       supports: 0.9,
       s0Scale: 1,
       preparation: 1,
@@ -358,7 +358,7 @@ test("選んだ現物の記録が未決の条件を裏付けても、危険や�
       defaultDice,
       { text: "箱を見る", targetId: "box" },
       [{ key: "observation", actorId: "a" }],
-      { observationConflict: check },
+      { exploreConflict: check },
     );
   const answer = await selection.run({ ...player, checkSource }, run);
   expect(checkSource).toHaveBeenCalledWith("mark");
@@ -367,21 +367,21 @@ test("選んだ現物の記録が未決の条件を裏付けても、危険や�
     proof: { subjectId: "box", text: "蓋の印は青い" },
   });
   expect(answer?.verdicts).toMatchObject({
-    observationConflict: false,
+    exploreConflict: false,
     preparation: false,
     s0Scale: false,
     s0Adverse: true,
   });
   decide
     .mockResolvedValueOnce({
-      observationConflict: 0.45,
+      exploreConflict: 0.45,
       s0Scale: 0,
       preparation: 0,
       s0Adverse: 1,
     })
-    .mockResolvedValueOnce({ observationConflict: 0.1, supports: 0.1 });
+    .mockResolvedValueOnce({ exploreConflict: 0.1, supports: 0.1 });
   const unproven = await selection.run(player, run);
-  expect(unproven?.verdicts.observationConflict).toBeNull();
+  expect(unproven?.verdicts.exploreConflict).toBeNull();
   expect(unproven?.settings).toEqual(answer?.settings);
 });
 
@@ -393,7 +393,7 @@ test("対象違い、期限切れ、相手の意思、明確な違反、再申�
     demandConflict: 0.5,
     reservationConflict: 0.5,
     forbidden: 0.99,
-    observationConflict: 0.5,
+    exploreConflict: 0.5,
     f0: 0.55,
   });
   const questions = {
@@ -403,7 +403,7 @@ test("対象違い、期限切れ、相手の意思、明確な違反、再申�
     demandConflict: check,
     reservationConflict: check,
     forbidden: check,
-    observationConflict: check,
+    exploreConflict: check,
   };
   for (const scope of [
     { ...player, picks: { target: "other" } },
@@ -420,7 +420,7 @@ test("対象違い、期限切れ、相手の意思、明確な違反、再申�
     );
     expect(answers).toMatchObject({
       forbidden: 0.99,
-      observationConflict: 0.5,
+      exploreConflict: 0.5,
     });
   }
   await selection.run(player, () =>

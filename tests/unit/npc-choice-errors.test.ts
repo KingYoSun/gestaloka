@@ -294,15 +294,24 @@ test("発言で指定した宛先だけが候補外なら、発言を受理し�
 
 test("NPCの補助には予約条件を除いても使用時と成功時の指定が必須で残る", () => {
   const command = {
-    command: "observe",
+    command: "apply",
     requestId: randomUUID(),
     dependencies: [],
+    expectedSp: 1,
+  };
+  const action = {
+    type: "oppose",
     targetId: randomUUID(),
-    text: "灯りで照らして読む",
+    text: "灯りで目をくらませる",
+    description: "目がくらんでいる",
+    performed: "灯りを向けた",
   };
   const id = randomUUID();
   const accepts = (when?: string) =>
-    PlayerPlayCommand.safeParse({ ...command, aids: [{ id, when }] }).success;
+    PlayerPlayCommand.safeParse({
+      ...command,
+      action: { ...action, aids: [{ id, when }] },
+    }).success;
   expect(accepts("used")).toBe(true);
   expect(accepts("success")).toBe(true);
   expect(accepts()).toBe(false);

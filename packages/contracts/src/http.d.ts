@@ -4553,30 +4553,6 @@ export interface paths {
                                 description?: string;
                             } | {
                                 /** @enum {string} */
-                                type: "observe";
-                                /** Format: uuid */
-                                targetId: string;
-                                /** Format: uuid */
-                                observerId?: string;
-                                text: string;
-                                /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
-                                finding?: string;
-                                aids?: {
-                                    /**
-                                     * Format: uuid
-                                     * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
-                                     */
-                                    id: string;
-                                    /**
-                                     * @description 使用時はused、成功時だけならsuccess
-                                     * @enum {string}
-                                     */
-                                    when: "used" | "success";
-                                    /** @description 品に残る変化。状態を終えるときは省く */
-                                    text?: string;
-                                }[];
-                            } | {
-                                /** @enum {string} */
                                 type: "record-observation";
                                 /** Format: uuid */
                                 observationId: string;
@@ -4780,37 +4756,14 @@ export interface paths {
                             };
                             /** @enum {string} */
                             command: "observe";
-                            /**
-                             * Format: uuid
-                             * @description 本人が今回使う公開中の拡張法則ID。未指定なら通常の申請
-                             */
-                            lawId?: string;
-                            /**
-                             * Format: uuid
-                             * @description 確認した内容の改訂を検出する値。旧版の指定には使えない
-                             */
-                            lawRevision?: string;
                             /** Format: uuid */
                             targetId?: string;
-                            /** Format: uuid */
-                            observerId?: string;
                             text?: string;
-                            /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
-                            finding?: string;
-                            aids?: {
-                                /**
-                                 * Format: uuid
-                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
-                                 */
-                                id: string;
-                                /**
-                                 * @description 使用時はused、成功時だけならsuccess
-                                 * @enum {string}
-                                 */
-                                when: "used" | "success";
-                                /** @description 品に残る変化。状態を終えるときは省く */
-                                text?: string;
-                            }[];
+                            /**
+                             * @description 読む記録の種類。省くと、対象にある記録をすべて読む
+                             * @enum {string}
+                             */
+                            record?: "description" | "states" | "items";
                             query?: {
                                 /** @enum {string} */
                                 kind: "surroundings";
@@ -6368,30 +6321,6 @@ export interface paths {
                             description?: string;
                         } | {
                             /** @enum {string} */
-                            type: "observe";
-                            /** Format: uuid */
-                            targetId: string;
-                            /** Format: uuid */
-                            observerId?: string;
-                            text: string;
-                            /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
-                            finding?: string;
-                            aids?: {
-                                /**
-                                 * Format: uuid
-                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
-                                 */
-                                id: string;
-                                /**
-                                 * @description 使用時はused、成功時だけならsuccess
-                                 * @enum {string}
-                                 */
-                                when: "used" | "success";
-                                /** @description 品に残る変化。状態を終えるときは省く */
-                                text?: string;
-                            }[];
-                        } | {
-                            /** @enum {string} */
                             type: "record-observation";
                             /** Format: uuid */
                             observationId: string;
@@ -6595,37 +6524,14 @@ export interface paths {
                         };
                         /** @enum {string} */
                         command: "observe";
-                        /**
-                         * Format: uuid
-                         * @description 本人が今回使う公開中の拡張法則ID。未指定なら通常の申請
-                         */
-                        lawId?: string;
-                        /**
-                         * Format: uuid
-                         * @description 確認した内容の改訂を検出する値。旧版の指定には使えない
-                         */
-                        lawRevision?: string;
                         /** Format: uuid */
                         targetId?: string;
-                        /** Format: uuid */
-                        observerId?: string;
                         text?: string;
-                        /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
-                        finding?: string;
-                        aids?: {
-                            /**
-                             * Format: uuid
-                             * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
-                             */
-                            id: string;
-                            /**
-                             * @description 使用時はused、成功時だけならsuccess
-                             * @enum {string}
-                             */
-                            when: "used" | "success";
-                            /** @description 品に残る変化。状態を終えるときは省く */
-                            text?: string;
-                        }[];
+                        /**
+                         * @description 読む記録の種類。省くと、対象にある記録をすべて読む
+                         * @enum {string}
+                         */
+                        record?: "description" | "states" | "items";
                         query?: {
                             /** @enum {string} */
                             kind: "surroundings";
@@ -7823,13 +7729,6 @@ export interface paths {
                                 /** Format: date-time */
                                 at: string;
                                 message: string;
-                                observation?: {
-                                    /** Format: uuid */
-                                    id: string;
-                                    text: string;
-                                    /** Format: date-time */
-                                    at: string;
-                                };
                                 code?: string;
                                 rejectedBy?: {
                                     /** Format: uuid */
@@ -8902,30 +8801,6 @@ export interface paths {
                                 description?: string;
                             } | {
                                 /** @enum {string} */
-                                type: "observe";
-                                /** Format: uuid */
-                                targetId: string;
-                                /** Format: uuid */
-                                observerId?: string;
-                                text: string;
-                                /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
-                                finding?: string;
-                                aids?: {
-                                    /**
-                                     * Format: uuid
-                                     * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
-                                     */
-                                    id: string;
-                                    /**
-                                     * @description 使用時はused、成功時だけならsuccess
-                                     * @enum {string}
-                                     */
-                                    when: "used" | "success";
-                                    /** @description 品に残る変化。状態を終えるときは省く */
-                                    text?: string;
-                                }[];
-                            } | {
-                                /** @enum {string} */
                                 type: "record-observation";
                                 /** Format: uuid */
                                 observationId: string;
@@ -9129,37 +9004,14 @@ export interface paths {
                             };
                             /** @enum {string} */
                             command: "observe";
-                            /**
-                             * Format: uuid
-                             * @description 本人が今回使う公開中の拡張法則ID。未指定なら通常の申請
-                             */
-                            lawId?: string;
-                            /**
-                             * Format: uuid
-                             * @description 確認した内容の改訂を検出する値。旧版の指定には使えない
-                             */
-                            lawRevision?: string;
                             /** Format: uuid */
                             targetId?: string;
-                            /** Format: uuid */
-                            observerId?: string;
                             text?: string;
-                            /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
-                            finding?: string;
-                            aids?: {
-                                /**
-                                 * Format: uuid
-                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
-                                 */
-                                id: string;
-                                /**
-                                 * @description 使用時はused、成功時だけならsuccess
-                                 * @enum {string}
-                                 */
-                                when: "used" | "success";
-                                /** @description 品に残る変化。状態を終えるときは省く */
-                                text?: string;
-                            }[];
+                            /**
+                             * @description 読む記録の種類。省くと、対象にある記録をすべて読む
+                             * @enum {string}
+                             */
+                            record?: "description" | "states" | "items";
                             query?: {
                                 /** @enum {string} */
                                 kind: "surroundings";
@@ -10942,30 +10794,6 @@ export interface paths {
                             description?: string;
                         } | {
                             /** @enum {string} */
-                            type: "observe";
-                            /** Format: uuid */
-                            targetId: string;
-                            /** Format: uuid */
-                            observerId?: string;
-                            text: string;
-                            /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
-                            finding?: string;
-                            aids?: {
-                                /**
-                                 * Format: uuid
-                                 * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
-                                 */
-                                id: string;
-                                /**
-                                 * @description 使用時はused、成功時だけならsuccess
-                                 * @enum {string}
-                                 */
-                                when: "used" | "success";
-                                /** @description 品に残る変化。状態を終えるときは省く */
-                                text?: string;
-                            }[];
-                        } | {
-                            /** @enum {string} */
                             type: "record-observation";
                             /** Format: uuid */
                             observationId: string;
@@ -11169,37 +10997,14 @@ export interface paths {
                         };
                         /** @enum {string} */
                         command: "observe";
-                        /**
-                         * Format: uuid
-                         * @description 本人が今回使う公開中の拡張法則ID。未指定なら通常の申請
-                         */
-                        lawId?: string;
-                        /**
-                         * Format: uuid
-                         * @description 確認した内容の改訂を検出する値。旧版の指定には使えない
-                         */
-                        lawRevision?: string;
                         /** Format: uuid */
                         targetId?: string;
-                        /** Format: uuid */
-                        observerId?: string;
                         text?: string;
-                        /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
-                        finding?: string;
-                        aids?: {
-                            /**
-                             * Format: uuid
-                             * @description 使い切る状態の関係ID、または使用後に変化が残る品のID
-                             */
-                            id: string;
-                            /**
-                             * @description 使用時はused、成功時だけならsuccess
-                             * @enum {string}
-                             */
-                            when: "used" | "success";
-                            /** @description 品に残る変化。状態を終えるときは省く */
-                            text?: string;
-                        }[];
+                        /**
+                         * @description 読む記録の種類。省くと、対象にある記録をすべて読む
+                         * @enum {string}
+                         */
+                        record?: "description" | "states" | "items";
                         query?: {
                             /** @enum {string} */
                             kind: "surroundings";
@@ -13220,13 +13025,6 @@ export interface paths {
                                     /** Format: date-time */
                                     at: string;
                                     message: string;
-                                    observation?: {
-                                        /** Format: uuid */
-                                        id: string;
-                                        text: string;
-                                        /** Format: date-time */
-                                        at: string;
-                                    };
                                     code?: string;
                                     rejectedBy?: {
                                         /** Format: uuid */
@@ -13386,7 +13184,7 @@ export interface paths {
                                     law: {
                                         name: string;
                                         /** @enum {string} */
-                                        scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand" | "change";
+                                        scope: "generate" | "learn" | "increase-count" | "state" | "explore" | "oppose" | "seize" | "demand" | "change";
                                         /** @description この仕組みが使える条件。Jevが今回の手順と根拠を照合する */
                                         condition: string;
                                         /** @description この条件で認める成果や変化の範囲 */
@@ -13538,7 +13336,7 @@ export interface paths {
                         law?: {
                             name: string;
                             /** @enum {string} */
-                            scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand" | "change";
+                            scope: "generate" | "learn" | "increase-count" | "state" | "explore" | "oppose" | "seize" | "demand" | "change";
                             /** @description この仕組みが使える条件。Jevが今回の手順と根拠を照合する */
                             condition: string;
                             /** @description この条件で認める成果や変化の範囲 */
@@ -13595,7 +13393,7 @@ export interface paths {
                                     law: {
                                         name: string;
                                         /** @enum {string} */
-                                        scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand" | "change";
+                                        scope: "generate" | "learn" | "increase-count" | "state" | "explore" | "oppose" | "seize" | "demand" | "change";
                                         /** @description この仕組みが使える条件。Jevが今回の手順と根拠を照合する */
                                         condition: string;
                                         /** @description この条件で認める成果や変化の範囲 */
@@ -18676,7 +18474,7 @@ export interface paths {
                                  * @description 拡張の公開を許可する行動
                                  * @default []
                                  */
-                                scopes?: ("generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand" | "change")[];
+                                scopes?: ("generate" | "learn" | "increase-count" | "state" | "explore" | "oppose" | "seize" | "demand" | "change")[];
                                 /**
                                  * @description 拡張の補正の絶対値の上限
                                  * @default 0
@@ -18693,7 +18491,7 @@ export interface paths {
                                 /** Format: uuid */
                                 reportId: string;
                                 /** @enum {string} */
-                                scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand" | "change";
+                                scope: "generate" | "learn" | "increase-count" | "state" | "explore" | "oppose" | "seize" | "demand" | "change";
                                 /** Format: uuid */
                                 lawId?: string;
                                 /** Format: uuid */
@@ -18702,7 +18500,7 @@ export interface paths {
                                 law: {
                                     name: string;
                                     /** @enum {string} */
-                                    scope: "generate" | "learn" | "increase-count" | "state" | "observe" | "explore" | "oppose" | "seize" | "demand" | "change";
+                                    scope: "generate" | "learn" | "increase-count" | "state" | "explore" | "oppose" | "seize" | "demand" | "change";
                                     /** @description この仕組みが使える条件。Jevが今回の手順と根拠を照合する */
                                     condition: string;
                                     /** @description この条件で認める成果や変化の範囲 */

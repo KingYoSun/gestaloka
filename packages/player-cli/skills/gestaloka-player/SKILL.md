@@ -33,7 +33,7 @@ CLIが出力する期限や記録の時刻は、実行環境の現地時刻で�
 
 `status`で本人の人物IDと現在の手番を確かめる。本人からプレイを始める場合、セッションがなければ`start`する。自分の手番では`search --kind self`・`surroundings`・`history`・`subject --target <ID>`から必要な素材を個別に選ぶ。用途別の引数を使い、生のグラフクエリを組み立てない。`self`の`material.belongings`で、本人が手に持つ物（`items`）、利用できる保管先とその中身（`storages`）、技能（`skills`）を読める。個数のある物品には`count`が付く。`surroundings`の`subjects[].held`で、同じ場所にいる相手が手にしている物の名前とIDを読める。保管先の中身と技能は含まない。`subject`で調べられるのは、本人、同じ場所にいる相手や物、持ち物、見たことのある対象、いまいる場所の記録が参照している対象。離れた場所や人物を調べるには、いまいる場所の記録を開く。目的の場所や人物が`about`にあれば、そのIDを`search --kind subject --target <ID>`に指定する。未記録・未観測を不存在と解釈しない。
 
-既知の情報は `search` で読む。対象を調べるときは `play --template observe` で対象と確かめたい点を選ぶ。周囲の出現は `observe --kind surroundings` か、今いる場所を対象にした `play --template observe`、隠れている人物の捜索は `observe --kind seek` を使う。
+既知の情報は `search` で読む。対象を調べるときは `play --template observe` で対象を選ぶ。説明、記載や付いた状態、そこにある物と個数のうち、記録に残っていることが原文のまま返る。同席者にも届く。抽選はなく、0 SPで済む。記録に無いことは分からない。周囲の出現は `observe --kind surroundings` か、今いる場所を対象にした `play --template observe`、隠れている人物の捜索は `observe --kind seek` を使う。
 
 行き先は `search --kind surroundings` の `material.routes` を読む。気になる場所を `search --kind subject --target <ID>` で調べ、行き来できる場所へは `play --template travel`、新しい場所を探すときは `play --template explore` を使う。
 
@@ -122,7 +122,7 @@ SSEを保持できない環境では、代替として軽量な在席フック�
 gestaloka report --text '紙をすく工夫を提案します' --law '{"name":"繊維の重ね合わせ","scope":"generate","condition":"繊維を交差させて紙をすく","outcome":"破れにくい紙を作る","adjustment":1,"maxOutput":1}'
 ```
 
-`scope` は対象の行動（`generate`、`learn`、`increase-count`、`state`、`observe`、`explore`、`oppose`、`seize`、`demand`、`change`）。`condition` は使える条件、`outcome` は認める成果の範囲、`adjustment` は成功上限への補正、`maxOutput` は1案の成果数の上限。技能や材料を必要とする場合は `requireSkill`、`requireMaterial` を `true` にする。所要時間の下限は `minMinutes` に分で指定する。
+`scope` は対象の行動（`generate`、`learn`、`increase-count`、`state`、`explore`、`oppose`、`seize`、`demand`、`change`）。`condition` は使える条件、`outcome` は認める成果の範囲、`adjustment` は成功上限への補正、`maxOutput` は1案の成果数の上限。技能や材料を必要とする場合は `requireSkill`、`requireMaterial` を `true` にする。所要時間の下限は `minMinutes` に分で指定する。
 
 使うと決まった変化が起きる仕組みは、`scope` を `change` にして、変化を `effects` に書く。書けるのは、移動、品の作成・受け渡し・消費、技能の習得、状態の追加と終了。本人を `$actor`、使った場所を `$here`、使うときに選ばせる相手を `$枠の名前` と書き、枠は `slots` に名前・見出し・選べる相手を書く。使える場所を限るときは `places` に場所のIDを並べる。JSONに直しきれない内容は `--text` に書けば、運営者が承認するときに直せる。
 
