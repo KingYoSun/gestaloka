@@ -35,6 +35,21 @@ test("要約の追加・脱落・同義を同時に照合し、回答の欠落�
   decide.mockResolvedValueOnce(ok);
   await expect(review()).resolves.toBeUndefined();
   expect(decide.mock.calls.at(-1)?.[2]).toMatchObject({ original });
+
+  // 品の説明に混じった取引の経緯だけは、省いても欠落と見なさない。
+  const asked = () => decide.mock.calls.at(-1)![3];
+  expect(asked().retained.instructions).not.toContain("仕入れ");
+  decide.mockResolvedValueOnce(ok);
+  await checkSummary(
+    { decision, decide },
+    "test",
+    "代金を払って仕入れた袋。十点まで入る。",
+    "十点まで入る袋。",
+    true,
+  );
+  for (const key of ["same", "retained"])
+    expect(asked()[key].instructions).toContain("仕入れ");
+  expect(asked().added.instructions).not.toContain("仕入れ");
 });
 
 test("深掘りした記録は直接役立つ補助としてだけ照合する", () => {

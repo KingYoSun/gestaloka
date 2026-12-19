@@ -210,6 +210,96 @@ test("支払う品と個数、消える状態、対抗の対象と作用を選�
   });
 });
 
+test("出現個体に状態を残す働きかけは、受領や予約を伴わない対抗として申請する", () => {
+  const input = {
+    template: "state",
+    requestId: facts.requestId,
+    evidence: [],
+    picks: { target: group.id, effect: "rest" },
+  };
+  const { command, preview } = choices(
+    input,
+    { ...facts, template: "state" },
+    [],
+  );
+  expect(preview.fields.map((f) => f.slot)).not.toContain("plan");
+  const states = [{ text: "呼吸が落ち着いている。" }];
+  expect(command).toMatchObject({
+    expectedSp: 1,
+    action: {
+      type: "oppose",
+      targetId: group.id,
+      effects: [{ targetId: group.id, states }],
+    },
+  });
+  expect(selected("state", { target: npc.id, effect: "rest" })).toMatchObject({
+    action: { type: "state", targetId: npc.id },
+  });
+});
+
+test("加工と技能の製作では完成する個数を選べ、選ばなければ1個になる", () => {
+  const made = (picks: Record<string, string>, extra?: Partial<ChoiceFacts>) =>
+    selected("craft", { product: "part", plan: "now", ...picks }, extra);
+  const plan = (count: number) => ({
+    action: {
+      plans: [
+        {
+          text: expect.stringContaining(`を${count}個作る`),
+          operation: { type: "create", count },
+        },
+      ],
+    },
+  });
+  expect(made({ method: "process" })).toMatchObject(plan(1));
+  expect(made({ method: "process", count: "4" })).toMatchObject(plan(4));
+  expect(
+    made({
+      method: "process",
+      count: "digits",
+      countDigit1: "1",
+      countDigit2: "2",
+      countDigit3: "done",
+    }),
+  ).toMatchObject(plan(12));
+  const fields = (picks: Record<string, string>, laws: ChoiceFacts["laws"]) =>
+    choices(
+      {
+        template: "craft",
+        requestId: facts.requestId,
+        evidence: [],
+        picks: {
+          product: facts.items[1]!.id,
+          material: material.id,
+          quantity: "1",
+          plan: "now",
+          ...picks,
+        },
+      },
+      { ...facts, template: "craft", laws },
+      [],
+    ).preview.fields.find((f) => f.slot === "count");
+  const process = { method: "process" };
+  expect(fields(process, [])).toMatchObject({ optional: true });
+  expect(fields({ ...process, plan: "stages" }, [])).toBeUndefined();
+  expect(fields({ method: "buy" }, [])).toBeUndefined();
+  const law = {
+    ...option("束ね方"),
+    law: {
+      scope: "generate" as const,
+      name: "束ね方",
+      condition: "紐を使う",
+      outcome: "紐の束",
+      maxOutput: 2,
+      adjustment: 1,
+      requireMaterial: false,
+      requireSkill: false,
+    },
+  };
+  expect(
+    fields({ ...process, law: law.id }, [law])?.options.map((o) => o.id),
+  ).toEqual(["1", "2"]);
+});
+
 test("条件を式と組にし、多段の最後を申請の種類にそろえ、法則の版を保つ", () => {
   const rule = {
     ...option("手作業"),

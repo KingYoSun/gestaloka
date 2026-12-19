@@ -56358,6 +56358,98 @@ test("自己付与は予約込みで12件・新規200字まで。超過後も同
   expect((await ctx().edge(existing[0]!))!.period.until).toBeUndefined();
 });
 
+test("選択式の state で同席の出現個体に状態を残し、次の手番を渡す", async () => {
+  const f = await fixture(1);
+  const source = randomUUID();
+  const guest = derivedId(source + ":manual:0");
+  mockCraft();
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "旅人が店に入ってくる。",
+    instantNpcs: ["旅人"],
+  });
+  const request = await chosen(f, 0, {
+    requestId: randomUUID(),
+    template: "state",
+    picks: { target: guest, effect: "rest" },
+    evidence: [],
+  });
+  const result = await access.botCommand(f.people[0]!.id, f.world, request);
+  expect(result).toMatchObject({ outcome: { success: true }, spentSp: 1 });
+  const ctx = f.store.context(f.graph);
+  const [state] = await ctx.marked(guest, "status", "judged");
+  expect((await ctx.node(state!.target))?.text).toBe("呼吸が落ち着いている。");
+  expect((await f.status(0)).actorId).toBe(guest);
+});
+
+test("選択式の登場で選んだ品と個数を照合に渡し、その品を個体に持たせる", async () => {
+  const { f, item } = await needFixture();
+  const token = await item("木札", 3);
+  const decide = mockCraft();
+  const request = await chosen(f, 0, {
+    requestId: randomUUID(),
+    template: "appear",
+    picks: {
+      role: "passerby",
+      subject: token,
+      held: token,
+      heldCount: "5",
+    },
+    evidence: [],
+  });
+  const result = await access.botCommand(f.people[0]!.id, f.world, request);
+  expect(result).toMatchObject({ outcome: { success: true }, spentSp: 1 });
+  expect(
+    decide.mock.calls.find((c) => c[3].appearanceConflict)?.[2],
+  ).toMatchObject({
+    appearances: [{ items: [{ label: "木札", count: 5 }] }],
+  });
+  const guest = derivedId(request.requestId + ":manual:0");
+  expect(
+    (await readBelongings(f.store.context(f.graph), guest)).items,
+  ).toMatchObject([{ label: "木札", count: 5 }]);
+});
+
+test("選択式の製作で選んだ個数を見積もりと可否の照合に渡し、その数だけ作る", async () => {
+  const { f, actor, item } = await needFixture();
+  const user = f.people[0]!.id;
+  const thread = await item("麻糸", 4);
+  const decide = mockCraft();
+  const selection = {
+    requestId: randomUUID(),
+    template: "craft",
+    picks: {
+      product: "bundle",
+      method: "process",
+      material: thread,
+      quantity: "3",
+      plan: "now",
+      count: "3",
+    },
+    evidence: [],
+  };
+  const { summary } = await access.botChoices(user, f.world, selection);
+  expect(summary).toContain("完成する個数");
+  const request = await chosen(f, 0, selection);
+  await expect(
+    access.botCommand(user, f.world, request),
+  ).resolves.toMatchObject({ outcome: { success: true } });
+  const work = decide.mock.calls.find((c) => c[3].feasible)!;
+  expect(work[2]).toMatchObject({ 作る個数: 3 });
+  expect(work[3].feasible!.instructions).toContain("作る個数");
+  const ctx = f.store.context(f.graph);
+  const made = await Promise.all(
+    (await ctx.relations(actor, "has", "out", Date.now())).map((e) =>
+      ctx.node(e.target),
+    ),
+  );
+  expect(made).toContainEqual(
+    expect.objectContaining({ text: "束ねた麻糸", count: 3 }),
+  );
+  expect(await ctx.node(thread)).toMatchObject({ count: 1 });
+});
+
 test("本人が自分に付けた状態だけを短縮し、元の本文と期限・解除条件を保つ", async () => {
   const { f, actor, peer, user, ctx, commit, changes, add } =
     await selfStateFixture();
@@ -56865,6 +56957,7 @@ test("掲示板の未納品を初めて製作し、製作と納品を再送し�
     消費する材料: "厚紙×1",
   });
   expect(materials).not.toHaveProperty("試みる工程");
+  expect(materials).not.toHaveProperty("作る個数");
   const bonus = decide.mock.calls.find((c) => c[3].skill)?.[2];
   expect(bonus).toMatchObject({
     attempt: { 試みる工程: expect.stringContaining("厚紙を綴じて") },

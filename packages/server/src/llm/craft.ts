@@ -426,8 +426,10 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     const parts = inputs.filter(
       (m) => m.purpose !== "source" && m.purpose !== "payment",
     );
+    const count = products[0]?.count ?? 1;
     const task = {
       作りたい品: increase?.label ?? label,
+      ...(count > 1 && { 作る個数: count }),
       ...(scope.proposal && { 性質と用途の案: scope.proposal.property }),
       消費する材料: parts.map((m) => m.label + "×" + (m.count ?? 1)).join("、"),
       使う道具: scope.evidence.find((e) => e.id === picks.tool)?.label,
@@ -471,6 +473,9 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
               "技能自体の作用で生じる、または技能を使って現在地の資源から得られる。生み出す・採る・捕る・掘るなどの道筋が思い当たる",
               "消費する物や代価が別に必要、技能がこの品と無関係、入手元が不明",
             );
+    if (count > 1)
+      feasible.instructions +=
+        "今回は「作る個数」をまとめて作る。材料や資源の量がその個数に明らかに足りない場合は、試みが成り立たない。";
     workCheck = {
       state: task,
       questions: {

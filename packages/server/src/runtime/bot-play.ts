@@ -25144,6 +25144,7 @@ export class BotPlay {
               commit,
               original,
               summary,
+              candidate.kind === "item",
             ),
           w.id,
           user,
