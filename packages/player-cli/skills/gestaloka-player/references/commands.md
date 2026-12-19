@@ -35,7 +35,7 @@ gestaloka play --template craft --pick product=compose
 gestaloka play --template craft --pick product=compose --pick title=荷物の目印 --pick "property=ひもに二つの結び目を作り、手触りで見分ける" --pick method=process --pick material=@12ab34cd --pick quantity=1 --pick plan=now --quote
 ```
 
-新しい品は `method=process` で手持ちを加工するか、`method=skill` で技能を使って作ります。材料や技能は[作り方に合わせて](#材料技能数量の選び方)指定してください。購入、採取、取り分けでは新しい品を提案できません。
+新しい品は `method=process` で手持ちを加工するか、`method=skill` で技能を使って作ります。`method=gather` や `method=supply` で現在地から得る品にも、名前と性質を提案できます。たとえば小瓶に水を汲むなら、小瓶を `material` に選び、名前を「水入りの小瓶」とします。材料や技能は[作り方に合わせて](#材料技能数量の選び方)指定してください。購入では新しい品を提案できません。
 
 ほかの行動では `design` の候補に `compose` があれば `--pick design=compose` で提案できます。プレイ画面でも提案できます。品の手渡しなど、対象のIDを直接指定する操作には提案欄がありません。
 
@@ -118,7 +118,7 @@ gestaloka play --template craft --edit-evidence @12ab34cd --source-version <版>
 | `method=gather`  | 現在地で採取を試みます。予定SPを確認してください。                                      |
 | `method=supply`  | 無料で取り分けられる場合だけ取得します。認められなければ取得も抽選もありません。        |
 
-- 材料は5種類まで、購入の代価は1種類です。呼称と系列が同じ品は複数の束でも1種類と数えます。最初の束は `material` と `quantity`、次の束は `material2` と `quantity2` で品と個数を選びます。
+- 材料は5種類まで、購入の代価は1種類です。採取と取り分けでは、水を入れる容器や釣りの餌など、一緒に使い切る手持ちの品を1種類だけ `material` と `quantity` で選べます。選ばなくても申請できます。呼称と系列が同じ品は複数の束でも1種類と数えます。最初の束は `material` と `quantity`、次の束は `material2` と `quantity2` で品と個数を選びます。
 - `quantity` は使う個数です。在庫6個のうち1個が取り置きなら5個まで選べます。2個使うと在庫は4個、自由に使えるのは3個です。`leaves` や `leaves2` は使った分から残る容器などを選ぶ欄です。
 - 繰り返し使う道具は `tool` で選びます。道具や `--evidence` の補足だけに選んだ品は消費しません。消費する糸などは材料欄で個数まで指定します。
 - 技能の発展や統合は `learn` を使います。元の技能を失うことを承知した場合だけ `consumeSkill` で選んでください。元技能が複数なら `consumeSkill2` 以降も使います。

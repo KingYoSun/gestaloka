@@ -8846,6 +8846,70 @@ test("出現個体が自身を作用先に選ぶと選び直し、同席者へ�
   ]);
 });
 
+test("記録の多い同席者への出現個体の作用も、状態と関係する品を残して資料を絞り、判定する", async () => {
+  const f = await fixture(1);
+  const player = f.actors[0]!;
+  const wound = "足首をひねって踏ん張りがきかない。";
+  await f.apply([
+    ...Array.from({ length: 12 }, (_, i) => ({
+      type: "learn",
+      person: player,
+      text: `測量術${i}。${"水平と距離を測り、図に起こす。".repeat(60)}`,
+      basis: "修練で習得",
+    })),
+    {
+      type: "create",
+      holder: player,
+      label: "革の盾",
+      count: 1,
+      basis: "手製",
+    },
+  ]);
+  mockCraft();
+  await f.send(0, {
+    command: "apply",
+    expectedSp: 1,
+    dependencies: [],
+    action: {
+      type: "state",
+      targetId: player,
+      text: "足を踏み外す",
+      description: wound,
+    },
+  });
+  const source = randomUUID();
+  const boar = derivedId(`${source}:manual:0`);
+  await f.send(0, {
+    command: "say",
+    requestId: source,
+    text: "茂みから猪が現れた。",
+    instantNpcs: ["猪"],
+  });
+  await f.send(0, { command: "end-turn" });
+  const decide = mockCraft().mockClear();
+  f.calls.mockImplementationOnce(async (id) =>
+    answer(id, {
+      text: "猪が突進する。",
+      effect: { targetId: player, state: "突き飛ばされて体勢を崩している。" },
+    }),
+  );
+
+  await access.botPlay.tickNpcs(f.world);
+
+  const [, , state, questions] = decide.mock.calls[0]!;
+  expect(
+    Buffer.byteLength(
+      JSON.stringify(decisionRequest("fixture/decision", state, questions)),
+    ),
+  ).toBeLessThanOrEqual(30 * 1024);
+  expect(JSON.stringify(state)).toContain(wound);
+  expect(JSON.stringify(state)).toContain("革の盾");
+  const status = await f.status(0);
+  expect(status.entries.at(-1)?.payload.entries).toMatchObject([
+    { actorId: boar, result: { outcome: { roll: expect.any(Number) } } },
+  ]);
+});
+
 test("負傷した岩ヤギを追って同じ個体に再接触し、傷を確かめられる", async () => {
   const f = await fixture(1);
   const rule = randomUUID();
@@ -55692,6 +55756,84 @@ test("選択式の製作で加工後に残る品の候補は端材と呼び、�
   const question = JSON.stringify(asked[3].materialConflict);
   expect(question).toContain("残品が使用分から残り得るか");
   expect(question).not.toMatch(/必要な消費|不可欠な消費/);
+});
+
+test("選択式の採取で一緒に使い切る品を選ぶと、工程の照会に現在地と品が渡り、成立時に品が減る", async () => {
+  const { f, item } = await needFixture();
+  const user = f.people[0]!.id,
+    water = await item("湧き水", 1),
+    bottle = await item("空の小瓶", 2);
+  const decide = mockCraft({ grounded: 1, overreach: 0, blocked: 0 });
+  vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(3);
+  const req = {
+    template: "craft",
+    requestId: randomUUID(),
+    picks: {
+      product: water,
+      method: "gather",
+      material: bottle,
+      quantity: "1",
+      plan: "now",
+    },
+    evidence: [],
+  };
+  const panel = await access.botChoices(user, f.world, req);
+  expect(panel.ready).toBe(true);
+  const sent = await access.botCommand(user, f.world, {
+    ...req,
+    command: "choose",
+    revision: panel.revision!,
+  });
+  expect(sent.outcome).toMatchObject({ success: true });
+  const work = decide.mock.calls.find((c) => c[3].feasible)!;
+  expect(work[2]).toMatchObject({
+    作りたい品: "湧き水",
+    消費する材料: "空の小瓶×1",
+    現在地: expect.any(String),
+  });
+  expect(work[3].feasible?.instructions).toContain("採取・取り分け");
+  expect(await f.store.context(f.graph).node(bottle)).toMatchObject({
+    count: 1,
+  });
+  // 名称と性質を提案した採取は、提案の照合に場所の名前と使い切る品を渡す。
+  decide.mockClear();
+  const named = {
+    template: "craft",
+    requestId: randomUUID(),
+    picks: {
+      product: "compose",
+      title: "水入りの小瓶",
+      property: "小瓶に汲んだ飲み水。",
+      method: "gather",
+      material: bottle,
+      quantity: "1",
+      plan: "now",
+    },
+    evidence: [],
+  };
+  const second = await access.botChoices(user, f.world, named);
+  expect(
+    (
+      await access.botCommand(user, f.world, {
+        ...named,
+        command: "choose",
+        revision: second.revision!,
+      })
+    ).outcome,
+  ).toMatchObject({ success: true });
+  const judged = decide.mock.calls.find((c) => c[3].grounded)!;
+  expect(judged[2]).toMatchObject({
+    proposal: { title: "水入りの小瓶" },
+    materials: [
+      { role: "消費する材料", count: 1 },
+      { kind: "place", text: "広場", role: "採取する場所" },
+    ],
+  });
+  expect(decide.mock.calls.find((c) => c[3].feasible)![2]).toMatchObject({
+    作りたい品: "水入りの小瓶",
+    性質と用途の案: "小瓶に汲んだ飲み水。",
+    消費する材料: "空の小瓶×1",
+  });
 });
 
 test("製作の失敗後は任意の根拠を替えても再抽選せず、材料が変われば新しく判定する", async () => {
