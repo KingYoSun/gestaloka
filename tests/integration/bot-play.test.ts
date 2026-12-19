@@ -14437,6 +14437,184 @@ test("変化を持つ法則は、道のない場所への移動や相手に残�
   });
 });
 
+test("対で作って2か所に置いた物は、場所を登録しなくても、法則でその間を行き来できる", async () => {
+  const f = await fixture(3);
+  const [maker, visitor] = f.actors as [string, string];
+  const law = randomUUID(),
+    parcel = randomUUID();
+  const slots: {
+    name: string;
+    label: string;
+    from: string[];
+    nameIncludes?: string;
+  }[] = [
+    {
+      name: "gate",
+      label: "使う仕掛け",
+      from: ["nearby"],
+      nameIncludes: "姿見",
+    },
+    { name: "to", label: "対になる仕掛け", from: ["$gate"] },
+  ];
+  for (const [id, change, extra] of [
+    [
+      law,
+      {
+        type: "locate",
+        subjectId: "$actor",
+        text: "仕掛けを抜けて移る",
+        aboutIds: ["$to.place"],
+      },
+      [],
+    ],
+    [
+      parcel,
+      {
+        type: "move",
+        item: "$item",
+        from: "$actor",
+        to: "$to.place",
+        count: 1,
+        basis: "仕掛けで送る",
+      },
+      [{ name: "item", label: "送る品", from: ["items"] }],
+    ],
+  ] as [string, Record<string, unknown>, typeof slots][])
+    await auth.operations.execute(
+      f.admin.id,
+      id,
+      {
+        operation: "creationPolicy.put",
+        worldId: f.world,
+        laws: {
+          scopes: ["change"],
+          maxAdjustment: 0,
+          maxOutput: 1,
+          baseAdjustment: 0,
+        },
+        extension: {
+          law: {
+            name: id === law ? "対の仕掛け" : "対の仕掛けで送る",
+            scope: "change",
+            condition: "同じ人が同じ作り方で作った、移る働きを持つ仕掛けを使う",
+            outcome: "本人が、対になる仕掛けのある場所へ移る",
+            adjustment: 0,
+            maxOutput: 1,
+            slots: [...slots, ...extra],
+            effects: [change],
+          },
+        },
+        reason: "対の仕掛けの法則を公開する",
+      },
+      { players: access.players },
+    );
+  // 作った記録は、置いた後も残る。
+  const build = async (owner: string, place: string, label: string) => {
+    const made = await f.apply([
+      {
+        type: "create",
+        holder: owner,
+        label,
+        basis: `銀の枠と月の砂で「${label}」を作った`,
+      },
+    ]);
+    const item = made.changes.nodes[0]!.id;
+    await f.apply([
+      { type: "move", item, from: owner, to: place, basis: "据え付ける" },
+    ]);
+    return item;
+  };
+  const near = await build(maker, f.place, "銀の姿見");
+  const far = await build(maker, f.far, "銀の姿見");
+  // 別の人が作った同名の物と、同じ人が作った別の名前の物は対にならない。
+  const other = await build(visitor, f.far, "銀の姿見");
+  await build(maker, f.far, "銀の姿見の台");
+  // 対で置いた物でも、法則が決めた語を名前に含まなければ使えない。
+  const stones = [
+    await build(maker, f.place, "丸い石"),
+    await build(maker, f.far, "丸い石"),
+  ] as const;
+  const judge = mockCraft({ lawCondition: 1, lawOutcome: 1 });
+  vi.mocked(diceRuntime.rollDice).mockReturnValue(3);
+  const input = (picks: Record<string, string>) => ({
+    template: "law",
+    requestId: randomUUID(),
+    picks: { law, ...picks },
+    evidence: [],
+  });
+  const fields = async (i: number, picks: Record<string, string> = {}) =>
+    (
+      await access.botChoices(
+        f.people[i]!.id,
+        f.world,
+        input(picks),
+        f.actors[i]!,
+      )
+    ).fields;
+  const options = async (i: number, slot: string, picks = {}) =>
+    (await fields(i, picks)).find((field) => field.slot === slot)?.options;
+  expect(await options(1, "gate")).toEqual([{ id: near, label: "銀の姿見" }]);
+  expect(await options(1, "to")).toBeUndefined();
+  expect(await options(1, "to", { gate: near })).toEqual([
+    { id: far, label: "銀の姿見（離れた場所）" },
+  ]);
+  // 送った品は、対になる仕掛けのある場所に置かれる。
+  const item = await build(maker, visitor, "布袋");
+  expect(
+    await access.botCommand(
+      f.people[1]!.id,
+      f.world,
+      await chosen(f, 1, input({ law: parcel, gate: near, to: far, item })),
+      visitor,
+    ),
+  ).toMatchObject({ outcome: { success: true } });
+  expect((await f.store.context(f.graph).holding(item))?.source).toBe(f.far);
+  // 選択を通さない申請でも、その場にない仕掛けや対ではない物は使えない。
+  for (const picks of [
+    { gate: near, to: other },
+    { gate: far, to: near },
+    { gate: stones[0], to: stones[1] },
+  ])
+    await expect(
+      f.send(1, {
+        command: "apply",
+        lawId: law,
+        expectedSp: 1,
+        dependencies: [],
+        action: { type: "law", text: "仕掛けを使う", picks },
+      }),
+    ).rejects.toMatchObject({ code: "LAW_NOT_APPLICABLE" });
+  expect(
+    await access.botCommand(
+      f.people[1]!.id,
+      f.world,
+      await chosen(f, 1, input({ gate: near, to: far })),
+      visitor,
+    ),
+  ).toMatchObject({ spentSp: 1, outcome: { success: true } });
+  expect(await directPlaces(f.store.context(f.graph), visitor)).toEqual([
+    f.far,
+  ]);
+  // 両方の作った記録が、法則の照合に届く。
+  const { nodes } = judge.mock.calls.findLast(
+    (c) => "lawCondition" in c[3],
+  )![2] as { nodes: object[] };
+  for (const id of [near, far])
+    expect(nodes).toContainEqual(
+      expect.objectContaining({
+        node: expect.objectContaining({ id, text: "銀の姿見" }),
+        origin: expect.objectContaining({
+          basis: "銀の枠と月の砂で「銀の姿見」を作った",
+        }),
+      }),
+    );
+  // 使えない保管先に置かれた物は、行き先に出さない。
+  await f.apply([
+    { type: "grant", person: maker, storage: f.place, basis: "借りた場所" },
+  ]);
+  expect(await options(1, "to", { gate: far })).toEqual([]);
+});
+
 test("公開法則の委任、成果、改訂を抽選前に検査し、無効化しても確定した申請は再計算しない", async () => {
   const f = await fixture(1),
     actor = f.actors[0]!;
