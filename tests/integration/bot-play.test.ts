@@ -531,7 +531,7 @@ test("現在地が持つ物と、道でつながる隣の場所だけをその�
   expect(f.calls).not.toHaveBeenCalled();
 });
 
-test("中身の無い物だけを観察で1度だけ書き足し、以後はだれの観察にも定まった中身を渡す（ADR-196）", async () => {
+test("定まった中身はだれの観察にも同じ記載を返し、まだ無い中身は観察で決めない（ADR-220）", async () => {
   const f = await fixture();
   const holder = f.actors[1]!;
   const [book, box, letter, secret, commitId] = Array.from({ length: 5 }, () =>
@@ -595,60 +595,82 @@ test("中身の無い物だけを観察で1度だけ書き足し、以後はだ�
       (await access.botPlay.inventoryDescription(f.world, holder, item))
         ?.states ?? []
     ).map((state) => state.replace(/（付いた時刻: .*$/, ""));
-  // 読める記録だけでは中身を決められない。必要な案がなければ0 SPで戻す。
+  // 見分けたことの案がなければ0 SPで戻す。
   const missing = await observe(0, book);
   expect(missing).toMatchObject({
     spentSp: 0,
     outcome: { reason: "OBSERVATION_PROPOSAL_REQUIRED" },
-    action: { message: expect.stringContaining("contents") },
+    action: { message: expect.stringContaining("finding") },
   });
   expect(dice).not.toHaveBeenCalled();
-  expect(await contents(book)).toEqual([]);
   // 場所を調べても別の物の中を確定できない。
-  await observe(0, f.place, {
-    finding: "木箱の蓋が閉まっている。",
-    contents: page,
-  });
+  await observe(0, f.place, { finding: "木箱の蓋が閉まっている。" });
   expect(decide.mock.calls[0]![2]).not.toHaveProperty("targetContents");
-  expect(decide.mock.calls[0]![2]).not.toHaveProperty("contents");
   expect(await contents(box)).toEqual([]);
-  // 観察に成功した物そのものだけに1件残る。再送は同じ記録を返す。
-  const request = { requestId: randomUUID(), contents: page };
+  dice.mockClear();
+  // 調べたい点を書いて読んでも、その文を中身として残さない。
   decide.mockResolvedValueOnce({ ...craftScores, needsContents: 1 });
-  const first = await observe(0, book, request);
-  expect(first).toMatchObject({
-    spentSp: 0,
-    observation: { text: expect.stringContaining(page) },
-  });
-  expect(await observe(0, book, request)).toEqual(first);
-  expect(decide).toHaveBeenCalledTimes(2);
+  expect(await observe(0, book, { finding: "巻末の地図の縮尺" })).toMatchObject(
+    {
+      spentSp: 0,
+      outcome: { reason: "OBSERVATION_PROPOSAL_REQUIRED" },
+      action: { message: expect.stringContaining("まだ決まっていません") },
+    },
+  );
   expect(decide.mock.calls[1]![2]).toMatchObject({
     targetContents: null,
     targetOrigin: origin,
-    contents: page,
   });
-  expect(await contents(book)).toEqual([page]);
-  expect(await contents(box)).toEqual([]);
-  // 持ち主が別の文を提案しても、初めに確定した中身を渡す。
-  const reread = await observe(1, book, { contents: "別の記載" });
+  expect(dice).not.toHaveBeenCalled();
+  expect(await contents(book)).toEqual([]);
+  // 外から見分けたことは、中身にせず観察の結果として返す。
+  expect(
+    await observe(0, book, { finding: "表紙が擦れている。" }),
+  ).toMatchObject({
+    observation: { text: expect.stringContaining("表紙が擦れている。") },
+  });
+  expect(await contents(book)).toEqual([]);
+  // 記載が定まった物は、だれが読んでも同じ記載を返す。
+  const written = randomUUID(),
+    script = randomUUID();
+  await f.store.commit(
+    await f.store.claim(f.graph, written),
+    f.store.context(f.graph),
+    {
+      commitId: written,
+      at: Date.now(),
+      changes: {
+        nodes: [{ id: script, kind: "script", text: page }],
+        edges: [
+          {
+            id: randomUUID(),
+            kind: "status",
+            role: "content",
+            source: book,
+            target: script,
+            period: { from: Date.now() },
+          },
+        ],
+        revisions: [],
+        endEdges: [],
+      },
+    },
+  );
+  const reread = await observe(1, book, { finding: "別の記載" });
   expect(reread.observation).toMatchObject({
     text: expect.stringContaining(page),
   });
-  expect(decide.mock.calls[2]![2]).toMatchObject({ targetContents: page });
-  expect(decide.mock.calls[2]![2]).not.toHaveProperty("contents");
+  expect(decide.mock.calls[3]![2]).toMatchObject({ targetContents: page });
   const review = (i: number) =>
     decide.mock.calls[i]![3].observationConflict!.instructions;
-  expect(review(1)).toContain("contents");
+  expect(review(1)).toContain("finding");
   expect(review(1)).not.toContain("targetContents");
-  expect(review(2)).toContain("targetContents");
-  expect(review(2)).not.toMatch(/finding|\bcontents\b/);
+  expect(review(3)).toContain("targetContents");
+  expect(review(3)).not.toContain("finding");
   expect(await contents(book)).toEqual([page]);
-  // 観察者に読めない中身はJevにも渡さない。外見を見られても書き足せない。
-  const hidden = await observe(0, letter, {
-    finding: "封は閉じている。",
-    contents: "別の記載",
-  });
-  const packet = decide.mock.calls[3]![2];
+  // 観察者に読めない中身はJevにも渡さない。
+  const hidden = await observe(0, letter, { finding: "封は閉じている。" });
+  const packet = decide.mock.calls[4]![2];
   expect(packet).not.toHaveProperty("targetContents");
   expect(JSON.stringify(packet)).not.toContain("密かな約束");
   expect(JSON.stringify(hidden)).not.toContain("密かな約束");
@@ -697,7 +719,7 @@ test("由来だけの品は中身と区別して来歴を読み、観察して�
   ).toEqual([]);
 });
 
-test("中身の案を照合できないときと抽選に失敗したときは記載や観測を残さない", async () => {
+test("観察を照合できないときと抽選に失敗したときは記載や観測を残さない", async () => {
   const f = await fixture(1),
     actor = f.actors[0]!;
   const targetId = randomUUID(),
@@ -724,7 +746,7 @@ test("中身の案を照合できないときと抽選に失敗したときは�
       },
     },
   );
-  const decide = mockCraft({ needsContents: 1 });
+  const decide = mockCraft();
   const dice = vi.mocked(diceRuntime.rollDice).mockClear().mockReturnValue(18);
   const ask = (requestId: string) =>
     f.send(0, {
@@ -732,8 +754,8 @@ test("中身の案を照合できないときと抽選に失敗したときは�
       requestId,
       targetId,
       dependencies: [],
-      text: "封書を開いて読む",
-      contents: "明日、広場で会おう。",
+      text: "封書の外側を見る",
+      finding: "封蝋に押し跡がある。",
     });
   for (const [score, reason] of [
     [0.5, "JUDGMENT_UNAVAILABLE"],
@@ -741,7 +763,6 @@ test("中身の案を照合できないときと抽選に失敗したときは�
   ] as const) {
     decide.mockResolvedValueOnce({
       ...craftScores,
-      needsContents: 1,
       observationConflict: score,
     });
     expect(await ask(randomUUID())).toMatchObject({

@@ -502,9 +502,9 @@ type ObservedScene = ObservationApplication & {
   readers: string[];
   present?: { name: string; count?: number | undefined }[];
   presentMore?: true;
-  // 対象の物に定まった中身。まだ無ければnull。物でなければ省く（ADR-196）。
+  // 対象の物に定まった中身。まだ無ければnull。物でなければ省く（ADR-220）。
   targetContents?: string | null;
-  // その物が成立したときの記録。中身の文面か、仕入れや発見の経緯かはGMが読み分ける（ADR-196）。
+  // その物が成立したときの記録。中身の文面か、仕入れや発見の経緯かは判定で読み分ける（ADR-196）。
   targetOrigin?: string;
   conversation?: Talk[];
 };
@@ -15845,12 +15845,7 @@ export class BotPlay {
                           targetId: observe.targetId,
                           state: observe.targetContents
                             ? undefined
-                            : [
-                                observe.finding,
-                                observe.targetContents === null
-                                  ? observe.contents
-                                  : undefined,
-                              ].join("\n"),
+                            : observe.finding,
                         },
                       }
                     : stateProposal
@@ -16206,9 +16201,6 @@ export class BotPlay {
             ...(stateTargets
               ? { subjects: [...stateTargets, ...(pointed?.held ?? [])] }
               : {}),
-            ...(observe?.targetContents === null && {
-              contents: observe.targetId,
-            }),
             summonable: held(true).filter((id) =>
               changes.nodes.some((n) => n.id === id && n.kind === "existence"),
             ),
@@ -16758,8 +16750,6 @@ export class BotPlay {
             conversation,
             aids = [],
           } = observe;
-          const contents =
-            targetContents === null ? observe.contents : undefined;
           const finding = targetContents ? undefined : observe.finding;
           const revise = (message: string) =>
             refusals.set(proposal.index, {
@@ -16767,9 +16757,9 @@ export class BotPlay {
               reason: "OBSERVATION_PROPOSAL_REQUIRED",
               message,
             });
-          if (!targetContents && !finding && !contents) {
+          if (!targetContents && !finding) {
             revise(
-              "今回見分けられることを finding に、物の中身を初めて読む場合はその文案を contents に添えて再申請してください。抽選せず0 SPです。",
+              "今回見分けられることを finding に添えて再申請してください。抽選せず0 SPです。",
             );
             continue;
           }
@@ -16804,7 +16794,6 @@ export class BotPlay {
               ...(targetContents !== undefined && { targetContents }),
               ...(targetOrigin && { targetOrigin }),
               ...(finding && { finding }),
-              ...(contents && { contents }),
               ...(aids.length && { aids }),
             },
             [{ key: "observe", actorId: observerId }],
@@ -16814,9 +16803,6 @@ export class BotPlay {
                   (finding ? "finding は見分けた特徴の案。" : "") +
                   (targetContents
                     ? "targetContents は既存の記載。今回の方法で読み取れる範囲を確認する。"
-                    : "") +
-                  (contents
-                    ? "contents は初めて確かめる中身の案。既存の記載がないこと自体は矛盾しない。"
                     : "") +
                   (targetOrigin
                     ? "targetOrigin の記載本文は優先するが、売買等の由来は中身ではない。"
@@ -16861,27 +16847,26 @@ export class BotPlay {
             });
             continue;
           }
-          const observation = targetContents || (reads ? contents : finding);
-          if (conflict || !observation) {
+          if (reads) {
+            revise(
+              "この物の記載や中身は、まだ決まっていません。観察では新しく決められません。外から見分けられることに絞ってください。成立時の記録は、品の説明で確かめられます。抽選せず0 SPです。",
+            );
+            continue;
+          }
+          const observation = targetContents || finding!;
+          if (conflict) {
             revise(
               explain(
                 true,
                 "観察の方法と見分けられる範囲の対応",
                 selection.getStore()
                   ? "その場で見分けられる特徴だけを書いてください。内心や先の出来事、他人の約束は観察では確かめられません。抽選せず0 SPです。"
-                  : "観察の方法と結果を照合してください。見分けたことだけを finding に、初めて読む物の中身は contents に添えて再申請してください。抽選せず0 SPです。",
+                  : "観察の方法と結果を照合してください。見分けたことだけを finding に添えて再申請してください。抽選せず0 SPです。",
                 ["target", "finding", "property"],
               ),
             );
             continue;
           }
-          if (reads)
-            ops.push(
-              ...scopeOps(
-                [{ op: "describe", target: targetId, text: observation }],
-                scopeOf(i),
-              ),
-            );
           answers = [{ ...decision.settings.observe!, observation, ops }];
         } else if (direct[proposal.index]) {
           const aidOps = (proposal.aids ?? []).map(
@@ -20006,7 +19991,7 @@ export class BotPlay {
           ),
         ]),
       ];
-      // 物の中身は、まだ無いときだけ観察で1度定め、以後は誰が読んでも同じ記載を返す（ADR-196）。
+      // 定まった中身は誰が読んでも同じ記載を返し、まだ無ければ観察では決めない（ADR-220）。
       // 登録した保管先は、収めた品が中身なので対象にしない。
       const described =
         holder &&
@@ -24803,7 +24788,6 @@ export class BotPlay {
             observerId: input.observerId,
             text: input.text!,
             finding: input.finding,
-            contents: input.contents,
             aids: input.aids,
           }
         : input.action.type === "attach"

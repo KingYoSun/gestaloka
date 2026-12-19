@@ -1162,10 +1162,6 @@ ${orderStatus(row)}`,
             .describe(
               "その方法で見分けられる特徴の案。仮説や解釈を事実にしない",
             ),
-          contents: message
-            .max(1200)
-            .optional()
-            .describe("中身がまだ決まっていない物を読む場合だけ、記載の案"),
         }),
         (v) => ({
           action: { command: "observe", ...v, dependencies: [] },

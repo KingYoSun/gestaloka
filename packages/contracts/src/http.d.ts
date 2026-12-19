@@ -4561,8 +4561,6 @@ export interface paths {
                                 text: string;
                                 /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
                                 finding?: string;
-                                /** @description 対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案 */
-                                contents?: string;
                                 aids?: {
                                     /**
                                      * Format: uuid
@@ -4799,8 +4797,6 @@ export interface paths {
                             text?: string;
                             /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
                             finding?: string;
-                            /** @description 対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案 */
-                            contents?: string;
                             aids?: {
                                 /**
                                  * Format: uuid
@@ -6380,8 +6376,6 @@ export interface paths {
                             text: string;
                             /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
                             finding?: string;
-                            /** @description 対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案 */
-                            contents?: string;
                             aids?: {
                                 /**
                                  * Format: uuid
@@ -6618,8 +6612,6 @@ export interface paths {
                         text?: string;
                         /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
                         finding?: string;
-                        /** @description 対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案 */
-                        contents?: string;
                         aids?: {
                             /**
                              * Format: uuid
@@ -8918,8 +8910,6 @@ export interface paths {
                                 text: string;
                                 /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
                                 finding?: string;
-                                /** @description 対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案 */
-                                contents?: string;
                                 aids?: {
                                     /**
                                      * Format: uuid
@@ -9156,8 +9146,6 @@ export interface paths {
                             text?: string;
                             /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
                             finding?: string;
-                            /** @description 対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案 */
-                            contents?: string;
                             aids?: {
                                 /**
                                  * Format: uuid
@@ -10962,8 +10950,6 @@ export interface paths {
                             text: string;
                             /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
                             finding?: string;
-                            /** @description 対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案 */
-                            contents?: string;
                             aids?: {
                                 /**
                                  * Format: uuid
@@ -11200,8 +11186,6 @@ export interface paths {
                         text?: string;
                         /** @description この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない */
                         finding?: string;
-                        /** @description 対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案 */
-                        contents?: string;
                         aids?: {
                             /**
                              * Format: uuid

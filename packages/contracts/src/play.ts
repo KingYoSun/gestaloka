@@ -674,12 +674,6 @@ const observation = {
     .describe(
       "この方法で今回知覚できる観察結果の案。解釈や仮説の立証は含めない",
     ),
-  contents: text
-    .max(1200)
-    .optional()
-    .describe(
-      "対象の物にまだ中身が決まっていない場合に限り、初めて読み取る内容の案",
-    ),
   aids: craft.aids,
 };
 
@@ -1788,18 +1782,16 @@ export const PlayerPlayCommand = z.discriminatedUnion("command", [
       observerId: observation.observerId,
       text: observation.text.optional(),
       finding: observation.finding,
-      contents: observation.contents,
       aids: observation.aids,
       query: ObservationQuery.optional(),
       dependencies,
     })
     .refine(
-      ({ query, targetId, observerId, text, finding, contents, aids }) =>
+      ({ query, targetId, observerId, text, finding, aids }) =>
         query
           ? targetId === undefined &&
             observerId === undefined &&
             finding === undefined &&
-            contents === undefined &&
             aids === undefined &&
             text === undefined
           : targetId !== undefined && text !== undefined,
