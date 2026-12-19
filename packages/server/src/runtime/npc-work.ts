@@ -6,6 +6,8 @@ import {
   ItemUse,
   InstantNpcProposal,
   NpcAction,
+  NpcPlan,
+  type NpcPlanStep,
   PlaySearch,
   planOperations,
   ReservationStages,
@@ -450,6 +452,12 @@ export function npcOperations(
                   ),
                   count: z.int().positive().optional(),
                   terms: message.describe(terms),
+                  // 引き受けた後は判断の機会がないので、用意から受け渡しまでを段取りに書かせる（ADR-212）。
+                  ...(kind === "accept" && {
+                    plan: NpcPlan.describe(
+                      "この注文を、相手がいなくなった後に進める手順。品を用意するmakeと、できた品を注文主に差し出すgiveを順に書く。品が手元にあればgiveだけでよい。同席者のいない間は判断の機会がなく、ここに書いた手順だけが進む。",
+                    ),
+                  }),
                 }),
               )
               .min(1),
@@ -463,7 +471,7 @@ export function npcOperations(
               kind,
               orders: placed.map(({ requestRef, ...order }) => ({
                 request: requests.find((r) => r.ref === requestRef)!,
-                ...order,
+                ...(order as typeof order & { plan?: NpcPlanStep[] }),
               })),
             },
           }),

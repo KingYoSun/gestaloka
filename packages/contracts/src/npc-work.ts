@@ -43,6 +43,56 @@ export const NpcTaskProof = z.discriminatedUnion("kind", [
   }),
   z.strictObject({ kind: z.literal("report"), toId: id }),
 ]);
+const amount = z.number().int().positive().safe();
+const named = { label: text.max(40), count: amount.max(999) };
+// 用件の段取り（ADR-212）。同席者のいない場では、担当NPCは判断せず、次の手順をサーバーが実行する。
+export const NpcPlanStep = z.discriminatedUnion("do", [
+  z
+    .strictObject({
+      do: z.literal("make"),
+      outcome: z.strictObject({
+        kind: z.enum(["item", "state"]),
+        text: text.max(240),
+        count: amount.max(999).optional(),
+      }),
+      needs: z
+        .array(z.strictObject({ ...named, count: amount.max(20) }))
+        .max(3)
+        .default([]),
+      minutes: z.int().min(1).max(360),
+    })
+    .describe(
+      "品を作る・仕入れる（kind:item、textに呼称、countに個数）か、今いる場所の状態を変える（kind:state、textに変わった後の状態）。needsは要る品の呼称と個数で、手持ちと保管先から出す。足りない分は相手に知らされ、その場に来た人も出せる。そろってminutesが過ぎると成立し、needsの品は消費される。",
+    ),
+  z
+    .strictObject({
+      do: z.literal("give"),
+      to: text,
+      ...named,
+      price: z.strictObject(named).optional(),
+      text,
+    })
+    .describe(
+      "手持ちか保管先の品を相手に差し出す。toは相手の名前、textは添える言葉。priceは引き換えに受け取る代価で、自分の手持ちにある系列の品の呼称で書く。相手が受け取ると移る。",
+    ),
+  z
+    .strictObject({ do: z.literal("tell"), to: text, text })
+    .describe("相手にメモで伝える。toは相手の名前、textは伝える文。"),
+  z
+    .strictObject({ do: z.literal("go"), place: text })
+    .describe("場所へ移る。placeは、今いる場所から行ける場所かホームの名前。"),
+  z
+    .strictObject({ do: z.literal("use"), label: text.max(40) })
+    .describe("手持ちの品を1つ自分に使う。"),
+]);
+export type NpcPlanStep = z.infer<typeof NpcPlanStep>;
+export const NpcPlan = z
+  .array(NpcPlanStep)
+  .min(1)
+  .max(8)
+  .describe(
+    "この用件を、同席者がいなくなった後に進める手順。上から順に1つずつ実行される。同席者のいない間は判断の機会がなく、ここに書いた手順だけが進む。planがnullの用件は、同席者のいない間は進まない。書き直すと最初の手順からやり直す。",
+  );
 const taskContents = {
   purpose: text,
   terms: text.optional(),
@@ -77,6 +127,7 @@ export const NpcTaskChoice = z.discriminatedUnion("action", [
       .describe("完了の証拠。報告や品を受け取るのは用件の相手。"),
     parentId: id.optional(),
     wait: npcTimeWait.optional(),
+    plan: NpcPlan.optional(),
     counterpartName: text
       .optional()
       .describe(
@@ -84,6 +135,7 @@ export const NpcTaskChoice = z.discriminatedUnion("action", [
       ),
   }),
   progress.extend({
+    plan: NpcPlan.optional(),
     wait: z
       .union([
         npcTimeWait,
