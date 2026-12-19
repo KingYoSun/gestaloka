@@ -785,6 +785,26 @@ test("場所の説明から特定する品の引用と配置済みのIDを保ち
       },
     },
   });
+  // 同じ文の別の物まで消す改訂は選ばせない。
+  const { preview } = choices(
+    {
+      template: "craft",
+      requestId: facts.requestId,
+      picks: {
+        product: "place-item",
+        description: state.id,
+        object: "record2",
+      },
+      evidence: [],
+    },
+    { ...facts, ...extra, template: "craft" },
+    [],
+  );
+  expect(preview.fields.map(({ slot }) => slot)).toEqual([
+    "product",
+    "description",
+    "object",
+  ]);
   expect(
     selected(
       "craft",

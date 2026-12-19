@@ -328,7 +328,11 @@ import {
 } from "./storage-transfers.js";
 import { PlayTeams, type TeamCommand } from "./play-teams.js";
 import { PlayCompanions, type CompanionCommand } from "./play-companions.js";
-import { planPlaceItem, type PlaceItemInput } from "./place-items.js";
+import {
+  notScenery,
+  planPlaceItem,
+  type PlaceItemInput,
+} from "./place-items.js";
 import {
   assertDirectChanges,
   receiptDecision,
@@ -25465,11 +25469,7 @@ export class BotPlay {
       ]);
     const own = scope.get(actor)!;
     const held = await ctx.reservedItems(own.items.map((i) => i.id));
-    const states =
-      placeStates?.states.map(({ relationId, text }) => ({
-        id: relationId,
-        label: text,
-      })) ?? [];
+    const states = placeStates?.states ?? [];
     const facts: BookFacts = {
       actor,
       items: own.items.map(
@@ -25507,8 +25507,10 @@ export class BotPlay {
             {
               id: placeNode.id,
               label: placeNode.text,
-              states,
-              detail: states.map((x) => x.label).join("、"),
+              states: states
+                .filter((s) => !notScenery.includes(s.relation.text ?? ""))
+                .map((s) => ({ id: s.relationId, label: s.text })),
+              detail: states.map((s) => s.text).join("、"),
             },
           ]
         : [],
@@ -25580,7 +25582,7 @@ export class BotPlay {
         items: own.items,
         skills: own.skills,
         states: physical.states,
-        placeStates: placeStates?.states ?? [],
+        placeStates: states,
       },
     );
     return { ctx, locations, facts, ...research };

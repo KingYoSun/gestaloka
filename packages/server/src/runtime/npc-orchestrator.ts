@@ -2135,9 +2135,18 @@ export class NpcOrchestrator {
               );
         if (stage === "production") fact.method = progress.note;
         selected.order_record[stage] = fact;
+        // 同席中に始めた製作も段取りの「作る」を済ませたことにし、単独になってから作り直さない（ADR-212）。
         await db.query(
-          "UPDATE npc_task SET order_record=order_record || $2::jsonb WHERE id=$1",
-          [selected.id, { [stage]: fact }],
+          `UPDATE npc_task SET order_record=order_record || $2::jsonb,
+             plan=CASE WHEN $3 AND plan->'steps'->(plan->>'next')::int->>'do'='make'
+               THEN jsonb_set(plan,'{next}',to_jsonb((plan->>'next')::int+1)) ELSE plan END WHERE id=$1`,
+          [
+            selected.id,
+            { [stage]: fact },
+            stage === "production" &&
+              outcome !== "failed" &&
+              work.planStep === undefined,
+          ],
         );
         if (
           stage === "production" &&
