@@ -1,4 +1,7 @@
-import { choices } from "../../packages/server/src/runtime/choices.js";
+import {
+  choices,
+  chosenCommand,
+} from "../../packages/server/src/runtime/choices.js";
 import { randomUUID } from "node:crypto";
 import {
   PlayerPlayCommand,
@@ -169,6 +172,66 @@ test("手持ちと現地の現物を1個ずつ使い、効果が未定のとき�
   expect(listed(locked)).toEqual([material.id]);
   for (const item of [place.id, local.id])
     expect(() => choose({ item }, locked)).toThrow(/item/);
+});
+
+test("NPCが書いた消費の値は候補と照合し、プレイヤーの選択と同じ申請だけを作る", () => {
+  const local = { ...option("置かれた木の実"), count: 1 };
+  const known = {
+    ...option("地ビール"),
+    count: 1,
+    use: { satisfies: [need.id], leaves: "空き瓶" },
+  };
+  const usable = {
+    ...facts,
+    template: "consume",
+    items: [material, known],
+    localItems: [local],
+    places: [
+      { ...place, description: "井戸と野草がある。", canUse: true },
+      next,
+    ],
+    needs: [{ ...need, turns: 20 }],
+  };
+  const command = (wanted: Record<string, string>) =>
+    chosenCommand(usable, wanted);
+  const picked = (picks: Record<string, string>) =>
+    choices(
+      {
+        template: "consume",
+        requestId: facts.requestId,
+        picks,
+        evidence: [],
+      },
+      usable,
+      [],
+    ).command;
+  for (const item of [material.id, local.id])
+    expect(command({ item, need: "渇き", restore: "25" })).toEqual(
+      picked({ item, need: need.id, restore: "25" }),
+    );
+  expect(
+    command({ item: place.id, source: "drink", need: "渇き", restore: "10" }),
+  ).toEqual(
+    picked({ item: place.id, source: "drink", need: need.id, restore: "10" }),
+  );
+  // 効果が決まった品には、量や残品の案を重ねない。
+  expect(
+    command({ item: known.id, need: "渇き", restore: "100", leaves: "皿" }),
+  ).toEqual(picked({ item: known.id }));
+  // 未指定・候補にない値・上限を超える量は、申請にせず候補を返す。
+  for (const [wanted, shown] of [
+    [{ item: randomUUID() }, material.id],
+    [{ item: material.id }, "渇き"],
+    [{ item: material.id, need: "空腹", restore: "25" }, "渇き"],
+    [{ item: material.id, need: "渇き" }, "restore"],
+    [{ item: material.id, need: "渇き", restore: "200" }, "restore"],
+    [
+      { item: material.id, need: "渇き", restore: "25", leaves: "皿" },
+      "container",
+    ],
+    [{ item: place.id, need: "渇き", restore: "25" }, "drink"],
+  ] as [Record<string, string>, string][])
+    expect(() => command(wanted)).toThrow(shown);
 });
 
 test("支払う品と個数、消える状態、対抗の対象と作用を選んだIDに結び付ける", () => {

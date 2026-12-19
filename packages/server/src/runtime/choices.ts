@@ -5,6 +5,7 @@ import {
   type PlaySelection,
   type SelectionPreview,
 } from "@gestaloka/contracts";
+import { z } from "zod";
 import { AccessError } from "../http/access-error.js";
 import { canonical } from "../llm/prompt.js";
 import { materialLimit, packetLimit } from "../llm/selection.js";
@@ -276,4 +277,43 @@ export function choices(
       .join("、") || command.command;
   if (proposal?.title) preview.summary += "。提案名「" + proposal.title + "」";
   return { preview, selected, command, mandatory: [...mandatory], proposal };
+}
+
+// NPCが挙げた値を候補のIDか名前に照合し、選択式と同じ申請を組み立てる。
+// 今回の対象に要らない項目は使わず、候補にない値は候補を示して選び直させる。
+export function chosenCommand(
+  facts: ChoiceFacts,
+  wanted: Record<string, string | undefined>,
+) {
+  const picks: Record<string, string> = {};
+  for (;;) {
+    const { requestId, template } = facts;
+    const { command, preview } = choices(
+      { requestId, template, picks, evidence: [] },
+      facts,
+      [],
+    );
+    const field = preview.fields.find(
+      ({ slot, optional }) => !picks[slot] && (wanted[slot] || !optional),
+    );
+    if (!field && command) return command;
+    const value = field && wanted[field.slot];
+    const option = field?.options.find(
+      ({ id, label }) =>
+        value &&
+        (id === value || [value, `「${value}」を使う`].includes(label)),
+    );
+    if (!field || !option)
+      throw new z.ZodError([
+        {
+          code: "custom",
+          path: ["args", field?.slot ?? "item"],
+          message: `${field?.label ?? template}は次から選んでください。${field?.options
+            .slice(0, 20)
+            .map(({ id, label }) => `${id}（${label}）`)
+            .join("、")}`,
+        },
+      ]);
+    picks[field.slot] = option.id;
+  }
 }
