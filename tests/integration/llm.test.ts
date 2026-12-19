@@ -225,7 +225,8 @@ test.each(["meta/muse-ember", "deepseek-flash"] as const)(
       const sent = JSON.parse(String(init?.body)).messages[1].content;
       const data = JSON.parse(sent);
       expect(sent.length).toBeLessThan(prompt.length);
-      expect(data.inputIds).toEqual([item]);
+      expect(data.pointer).toMatch(/^@[0-9a-f]{8}$/);
+      expect(sent).not.toContain(item);
       return Response.json({
         id: randomUUID(),
         model,
@@ -233,8 +234,10 @@ test.each(["meta/muse-ember", "deepseek-flash"] as const)(
           {
             finish_reason: "stop",
             message: {
-              content:
-                '{"operation":"read_item_text","args":{"itemId":"~u0~"}}',
+              content: JSON.stringify({
+                operation: "read_item_text",
+                args: { itemId: data.pointer },
+              }),
             },
           },
         ],
@@ -1624,8 +1627,8 @@ test.each([
     const npcInput = JSON.stringify({
       premise: "街",
       actorId: randomUUID(),
-      history: [{ text: memoText, source: peer }],
       memos: [{ text: memoText, source: peer }],
+      history: [{ text: memoText, source: peer }],
       availableOperations: npcOperations(
         [peer],
         false,
