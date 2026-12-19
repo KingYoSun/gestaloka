@@ -9,6 +9,7 @@ import {
 import type { z } from "zod";
 import { AccessError } from "../http/access-error.js";
 import type { CraftGoal } from "./blueprints.js";
+import { stoneLabel } from "../world/belongings.js";
 import { derivedId } from "../world/model.js";
 
 export type NativeCommand = z.infer<typeof PlayerPlayCommand>;
@@ -897,7 +898,9 @@ export function choiceAction(
       now: law?.minMinutes ? `${law.minMinutes}分かける` : "今すぐ試す",
       ...(kind !== "item" &&
         places.length > 1 && { when: "指定の場所に到着したら" }),
+      // 段取りは成果の名称だけを次の段へ渡すので、呼び出す個体を持つ品には使えない。
       ...((!law || law.maxOutput >= 2) &&
+        !result.endsWith(stoneLabel("")) &&
         result.length <= 240 &&
         materials.length <= 3 &&
         materials.every(
@@ -1303,7 +1306,7 @@ export function choiceAction(
     );
   }
   const source = parts[0]?.label;
-  const label =
+  const name =
     proposal?.title ??
     (goal.id === "part"
       ? `${source}の小片`
@@ -1312,6 +1315,24 @@ export function choiceAction(
         : sample
           ? skill!.label
           : goal.label);
+  // 「〜の召喚石」は、その呼称の個体を呼び出せる品として作る。
+  const creature = name.endsWith(stoneLabel(""))
+    ? name.slice(0, -stoneLabel("").length)
+    : name;
+  const summons =
+    !buy &&
+    !gather &&
+    !byMaterial &&
+    (creature !== name ||
+      pick(
+        "summons",
+        "召喚石にする",
+        [{ id: "yes", label: `「${name}」を呼び出せる召喚石にする` }],
+        true,
+      ))
+      ? creature
+      : undefined;
+  const label = summons ? stoneLabel(summons) : name;
   const tools = available.filter((i) => !parts.some((m) => m.id === i.id));
   const tool =
     !buy && tools.length
@@ -1392,6 +1413,7 @@ export function choiceAction(
           label,
           basis: "製作記録。" + text,
           count,
+          ...(summons && { summons }),
         },
         ...(!("growth" in timing) && {
           intent: supply ? ("supply" as const) : ("craft" as const),

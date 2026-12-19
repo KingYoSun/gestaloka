@@ -89,7 +89,7 @@ export const playerOptions = {
 } as const;
 
 export const craftGuide =
-  "craft は --pick product=<目標ID> で作りたい品を選び、次に method で作り方を選びます。受注中の依頼で未納の品も選べます。以前に作った品は --query に正確な品名を指定して探します。新しい品は --pick product=compose で提案し、method=process か method=skill を選びます。消費する材料と個数は material と quantity、消費しない道具は tool を使います。";
+  "craft は --pick product=<目標ID> で作りたい品を選び、次に method で作り方を選びます。受注中の依頼で未納の品も選べます。以前に作った品は --query に正確な品名を指定して探します。新しい品は --pick product=compose で提案し、method=process か method=skill を選びます。名前の末尾を「の召喚石」にするか summons=yes を選ぶと、使うとその個体が現れる召喚石になります。消費する材料と個数は material と quantity、消費しない道具は tool を使います。";
 
 export const proposalGuide =
   "fields で input が text の欄には、候補の文字列を使うか、自分で書きます。名称は --pick title=名称、性質・効果や試す方法は --pick property=内容 で指定します。名前の前に語を付けるには --pick prefix=候補ID を使い、title に後半を書きます。--pick join=of を付けると「の」でつなぎ、省くと直接つなぎます。提案の裏付けに使う記録は別に選んでください。";
