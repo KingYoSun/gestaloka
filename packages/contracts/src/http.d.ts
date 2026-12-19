@@ -18446,6 +18446,47 @@ export interface paths {
                                     /** @enum {boolean} */
                                     scheduled?: true;
                                 };
+                                /** @description この用件を、同席者がいなくなった後に進める手順。上から順に1つずつ実行される。同席者のいない間は判断の機会がなく、ここに書いた手順だけが進む。planがnullの用件は、同席者のいない間は進まない。書き直すと最初の手順からやり直す。 */
+                                plan?: ({
+                                    /** @enum {string} */
+                                    do: "make";
+                                    outcome: {
+                                        /** @enum {string} */
+                                        kind: "item" | "state";
+                                        text: string;
+                                        count?: number;
+                                    };
+                                    /** @default [] */
+                                    needs?: {
+                                        label: string;
+                                        count: number;
+                                    }[];
+                                    minutes: number;
+                                } | {
+                                    /** @enum {string} */
+                                    do: "give";
+                                    to: string;
+                                    label: string;
+                                    count: number;
+                                    price?: {
+                                        label: string;
+                                        count: number;
+                                    };
+                                    text: string;
+                                } | {
+                                    /** @enum {string} */
+                                    do: "tell";
+                                    to: string;
+                                    text: string;
+                                } | {
+                                    /** @enum {string} */
+                                    do: "go";
+                                    place: string;
+                                } | {
+                                    /** @enum {string} */
+                                    do: "use";
+                                    label: string;
+                                })[];
                             } | {
                                 /** @enum {string} */
                                 action: "restore";
@@ -18498,6 +18539,47 @@ export interface paths {
                                     /** @enum {boolean} */
                                     scheduled?: true;
                                 };
+                                /** @description この用件を、同席者がいなくなった後に進める手順。上から順に1つずつ実行される。同席者のいない間は判断の機会がなく、ここに書いた手順だけが進む。planがnullの用件は、同席者のいない間は進まない。書き直すと最初の手順からやり直す。 */
+                                plan?: ({
+                                    /** @enum {string} */
+                                    do: "make";
+                                    outcome: {
+                                        /** @enum {string} */
+                                        kind: "item" | "state";
+                                        text: string;
+                                        count?: number;
+                                    };
+                                    /** @default [] */
+                                    needs?: {
+                                        label: string;
+                                        count: number;
+                                    }[];
+                                    minutes: number;
+                                } | {
+                                    /** @enum {string} */
+                                    do: "give";
+                                    to: string;
+                                    label: string;
+                                    count: number;
+                                    price?: {
+                                        label: string;
+                                        count: number;
+                                    };
+                                    text: string;
+                                } | {
+                                    /** @enum {string} */
+                                    do: "tell";
+                                    to: string;
+                                    text: string;
+                                } | {
+                                    /** @enum {string} */
+                                    do: "go";
+                                    place: string;
+                                } | {
+                                    /** @enum {string} */
+                                    do: "use";
+                                    label: string;
+                                })[];
                                 /** Format: uuid */
                                 managementRequestId?: string;
                             } | {

@@ -1323,11 +1323,20 @@ export class NpcOrchestrator {
     state: State,
     wait: Wait | undefined,
     evidence: object,
+    plan?: NpcPlanStep[],
   ) {
     const at = wait?.kind === "time" ? wait.at : undefined;
+    // 書き直された段取りは最初の手順から始める（ADR-212）。
     await db.query(
-      "UPDATE npc_task SET state=$2,wait=$3,next_at=$4,evidence=$5,version=version+1 WHERE id=$1",
-      [row.id, state, wait ?? null, at ?? null, evidence],
+      "UPDATE npc_task SET state=$2,wait=$3,next_at=$4,evidence=$5,plan=coalesce($6,plan),version=version+1 WHERE id=$1",
+      [
+        row.id,
+        state,
+        wait ?? null,
+        at ?? null,
+        evidence,
+        plan ? { steps: plan, next: 0 } : null,
+      ],
     );
     if (state === "ready" || at)
       await NpcOrchestrator.wake(db, row.world_id, [row.actor_id], at);
@@ -1493,12 +1502,19 @@ export class NpcOrchestrator {
       const wait = command.action === "progress" ? command.wait : undefined;
       if ((command.state === "waiting") !== !!wait)
         conflict("状態に対応する待ち条件を指定してください");
-      await this.#progress(db, task, command.state, wait, {
-        note: command.note,
-        requestId: request,
-        managementRequestId: edit,
-        ...(command.action === "reconcile" && { source: command.source }),
-      });
+      await this.#progress(
+        db,
+        task,
+        command.state,
+        wait,
+        {
+          note: command.note,
+          requestId: request,
+          managementRequestId: edit,
+          ...(command.action === "reconcile" && { source: command.source }),
+        },
+        command.action === "progress" ? command.plan : undefined,
+      );
       await db.query("UPDATE npc_task SET directive=$2 WHERE id=$1", [
         task.id,
         command.note,
@@ -2217,14 +2233,10 @@ export class NpcOrchestrator {
               ? progressNote
               : `完了にできません。完了の条件の品が相手に渡った記録がありません。${progressNote}`,
         },
+        progress.plan,
       );
-      // 手順が成立したか相手の受領を待つなら次の手順へ進め、書き直された段取りは最初から始める（ADR-212）。
-      if (progress.plan)
-        await db.query("UPDATE npc_task SET plan=$2 WHERE id=$1", [
-          selected.id,
-          { steps: progress.plan, next: 0 },
-        ]);
-      else if (work.planStep !== undefined && (succeeded || pending))
+      // 手順が成立したか相手の受領を待つなら次の手順へ進める（ADR-212）。
+      if (work.planStep !== undefined && (succeeded || pending))
         await db.query(
           "UPDATE npc_task SET plan=jsonb_set(plan,'{next}',to_jsonb($2::int+1)) WHERE id=$1 AND (plan->>'next')::int=$2",
           [selected.id, work.planStep],
