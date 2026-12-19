@@ -3,7 +3,6 @@ import {
   ConversationOffer,
   CraftMaterials,
   ProductProposal,
-  ItemUse,
   InstantNpcProposal,
   NpcAction,
   PlaySearch,
@@ -16,6 +15,9 @@ import {
 } from "@gestaloka/contracts";
 import { z } from "zod";
 import { canonical } from "../llm/prompt.js";
+import type { ChoiceFacts } from "./choice-actions.js";
+import { chosenCommand } from "./choices.js";
+import { usedItem } from "./npc-history.js";
 import type { Dependency } from "../world/store.js";
 import type {
   NpcTaskRow,
@@ -400,6 +402,8 @@ export function npcOperations(
   errand?: { reach: string[]; unread?: string[] | undefined },
   // 今いる場所がホームと違うとき、その場所と今のホームの名前。
   settle?: { place: string; home?: string | undefined },
+  // 欲求のある世界で、本人が今使える品と現在地の供給の候補。プレイヤーの選択と同じもの（ADR-214）。
+  usable?: ChoiceFacts,
 ) {
   // 伝える・渡す・交換を申し出る相手。同席していない用件の相手にも、後で受け取れる申請として届く。
   const partners = [...new Set([...buyers, ...(errand?.reach ?? [])])];
@@ -1090,6 +1094,51 @@ ${orderStatus(row)}`,
           return goTo(recovery.actorId, placeId, name, `${name}へ向かう`);
         },
       );
+    if (usable)
+      add(
+        "consume_item",
+        "手持ちの品、今いる場所に置かれた品、今いる場所に備わる飲み水などを、自分のために食べる・飲む・使う。品は一つ減り、場所に備わるものは減らない。置かれた品は拾わずに使える。売り物は先に取引する。記録から確かめられる量までしか回復しない。できたかは判定で決まり、結果を見てから次の操作を選べる。",
+        z.object({
+          item: z
+            .uuid()
+            .describe("使う品のID。備わるものを使うなら今いる場所のID"),
+          source: message
+            .optional()
+            .describe(
+              "今いる場所を選んだときだけ指定する。飲み水を飲むならdrink、食事をとるならeat、備え付けのものを使うならuse、場所の説明にあるほかの供給ならその名前",
+            ),
+          need: z
+            .enum(usable.needs.map((n) => n.label) as [string, ...string[]])
+            .optional()
+            .describe("満たす欲求。効果が決まっている品では省ける"),
+          restore: z
+            .enum(["1", "10", "25", "50", "100"])
+            .optional()
+            .describe(
+              "一回分の量に見合う回復の割合（%）。ごく少量1、ひと口10、一人前25、十分な量50、満量100。効果が決まっている品では省ける",
+            ),
+          leaves: message
+            .optional()
+            .describe(
+              "使った後に手元へ残る品。空き容器ならcontainer、同じ品の残りならpart、ほかは手持ちの品の名前。何も残らなければ省く",
+            ),
+          text: message
+            .optional()
+            .describe("品を使うときの本人の様子や言葉。場所のものでは使わない"),
+        }),
+        ({ text, ...picks }) => {
+          const action = chosenCommand(usable, picks);
+          // 場所の供給では申請文も判定に渡るので、本人の描写を混ぜない。
+          if (
+            text &&
+            action.command === "apply" &&
+            action.action.type === "direct" &&
+            usedItem(action)?.count
+          )
+            action.action.text = text + action.action.text;
+          return { action, endOnSuccess: false };
+        },
+      );
     if (peers.length)
       add(
         "examine",
@@ -1242,11 +1291,11 @@ ${orderStatus(row)}`,
       const destinations: string[] = [
         ...organize.storages.map((p) => p.id),
         ...organize.places.map((p) => p.id),
-        "consume",
+        "discard",
       ];
       add(
         "organize_items",
-        "手持ちが持ち枠（belongings.capacity）の上限に達している。手が満杯のままだと、作った品・買う品・受け取る品が手元に入らず、製作・購入・受け取りが断られる。すぐには使わない品を手から離して空きを作る。品ごとに、自分の保管先へ預ける・今いる場所に置く・食べる、飲む、使い切るなどで消費する、のどれかを選ぶ。保管先の品は、そこにいれば製作の材料にそのまま使える。置いた品は自分の物でなくなる。",
+        "手持ちが持ち枠（belongings.capacity）の上限に達している。手が満杯のままだと、作った品・買う品・受け取る品が手元に入らず、製作・購入・受け取りが断られる。すぐには使わない品を手から離して空きを作る。品ごとに、自分の保管先へ預ける・今いる場所に置く・使わずに捨てる、のどれかを選ぶ。保管先の品は、そこにいれば製作の材料にそのまま使える。置いた品は自分の物でなくなる。",
         z.object({
           items: z
             .array(
@@ -1257,9 +1306,6 @@ ${orderStatus(row)}`,
                     ...string[],
                   ])
                   .describe("手放す品の名前。同じ名前の品はまとめて選ぶ"),
-                use: ItemUse.optional().describe(
-                  "欲求のある世界で、消費時の効果が決まっていない品の効果案。消費後に容器などが残るならleavesも指定する",
-                ),
                 count: z
                   .int()
                   .positive()
@@ -1276,7 +1322,7 @@ ${orderStatus(row)}`,
                       ...organize.places.map(
                         (p) => `${p.label}に置くならそのID`,
                       ),
-                      "消費するならconsume",
+                      "捨てるならdiscard",
                     ].join("、"),
                   ),
               }),
@@ -1290,7 +1336,7 @@ ${orderStatus(row)}`,
             action: apply({
               type: "direct",
               text: "手持ちの品を整理して手を空ける",
-              operations: items.flatMap(({ label, count, to, use }) => {
+              operations: items.flatMap(({ label, count, to }) => {
                 let rest = count;
                 return loose.flatMap(
                   (
@@ -1306,13 +1352,13 @@ ${orderStatus(row)}`,
                     rest -= part;
                     used.set(held.id, (used.get(held.id) ?? 0) + part);
                     const counted = held.count !== undefined && { count: part };
-                    return to === "consume"
+                    return to === "discard"
                       ? [
                           {
                             type: "consume" as const,
                             id: held.id,
                             ...counted,
-                            use,
+                            discard: true as const,
                           },
                         ]
                       : [

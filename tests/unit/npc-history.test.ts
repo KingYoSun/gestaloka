@@ -287,3 +287,37 @@ test("判定前に差し戻された物品生成は、作り方の文だけを�
     ])(reworded),
   ).toBeUndefined();
 });
+
+test("対象の記録から断られた消費は、記録が変わらない間だけ、別の操作が成立しても出し直しと見なす", () => {
+  const use = (text: string, op: object = {}) => ({
+    command: "apply",
+    action: {
+      type: "direct",
+      text,
+      operations: [
+        { type: "consume", id: "nuts", count: 1, onSelf: true, ...op },
+      ],
+    },
+  });
+  const outcome = {
+    code: "JUDGMENT_UNAVAILABLE",
+    reason: "量が不明",
+    basis: "x",
+  };
+  const refused = { input: { ...use("かじる"), requestId: "1" }, outcome };
+  const moved = { input: { command: "apply" }, outcome: { succeeded: true } };
+  const repeat = refusalLookup([moved, refused], [refused]);
+  expect(repeat(use("噛み割る"))).toBe(outcome);
+  expect(
+    repeat(use("噛み割る", { use: { satisfies: ["need"] } })),
+  ).toBeUndefined();
+  expect(refusalLookup([refused])(use("かじる"))).toBeUndefined();
+  // 場所の供給を選んだ文はサーバーが作るので、文が違えば別の供給になる。
+  const drink = {
+    ...refused,
+    input: use("飲み水を飲む", { count: undefined }),
+  };
+  const supply = refusalLookup([], [drink]);
+  expect(supply(use("飲み水を飲む", { count: undefined }))).toBe(outcome);
+  expect(supply(use("食事をとる", { count: undefined }))).toBeUndefined();
+});

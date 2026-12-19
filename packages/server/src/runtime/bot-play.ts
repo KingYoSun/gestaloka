@@ -1,10 +1,10 @@
-import { choices, digest } from "./choices.js";
+import { choices, chosenCommand, digest } from "./choices.js";
 import { researchChoices, saveNote, type BookFacts } from "./evidence.js";
 import {
-  recoveryPortions,
   selfStateTextLimit,
   stageMaterials,
   type ChoiceFacts,
+  type NativeCommand,
 } from "./choice-actions.js";
 import { publishedLaws } from "./extension-laws.js";
 import {
@@ -18,6 +18,7 @@ import {
   limitError,
   type DecisionCall,
 } from "../llm/selection.js";
+import { Unproven } from "../llm/eligibility.js";
 import { checkSummary } from "../llm/summary.js";
 import type {
   PlaySelection,
@@ -34,6 +35,7 @@ import {
   compactNpcTurnInput,
   type NpcMemory,
   refusalLookup,
+  usedItem,
 } from "./npc-history.js";
 import {
   stalled,
@@ -122,6 +124,7 @@ import {
   WorldApplication,
   locatedIssues,
   applicationSp,
+  requiredTemplate,
   playQuote,
   type DrawReward,
   type DrawTable,
@@ -440,8 +443,10 @@ const instantTurnCommands = [
   z.strictObject({
     command: z.literal("consume"),
     text: z.string().trim().min(1),
-    itemLabel: z.string().trim().min(1),
-    use: ItemUse.optional(),
+    item: z.string().trim().min(1),
+    need: z.string().optional(),
+    restore: z.enum(["1", "10", "25", "50", "100"]).optional(),
+    leaves: z.string().trim().min(1).optional(),
   }),
   z.strictObject({ command: z.literal("exchange"), offerId: z.uuid() }),
   // 見返りを受け取らずに手持ちの品を渡す。受領は相手が決める。
@@ -3812,6 +3817,40 @@ export class BotPlay {
     return this.#deliverNpc(npc, command, choice);
   }
 
+  // 断られた操作を理由と一緒に手順へ残す。対象の記録から断られた消費には、その記録の指紋を添える（ADR-214）。
+  async #refuseNpc(
+    claim: NpcClaim,
+    id: string,
+    error: AccessError,
+    input: unknown,
+    offer?: object,
+  ) {
+    await this.npcWork.discard(
+      claim,
+      id,
+      error.code,
+      refusalReason(error, claim.actor_id),
+      offer,
+      error instanceof Unproven || error.code === "ITEM_NO_EFFECT"
+        ? await this.#useBasis(claim, input)
+        : undefined,
+    );
+  }
+  // 消費の成否を決める記録の指紋。対象がもう無ければ値を返さない。
+  async #useBasis({ world_id, actor_id }: NpcClaim, input: unknown) {
+    const op = usedItem(input as Record<string, unknown>);
+    if (!op) return;
+    const context = this.store.context((await this.world(world_id)).id);
+    const node = await context.node(op.id);
+    return node?.kind === "existence"
+      ? digest([
+          node.use,
+          await worldNeeds(this.pool, world_id),
+          await this.#usedItem(world_id, context, actor_id, node, !op.count),
+        ])
+      : undefined;
+  }
+
   // プレイヤーの人物と担当NPCのうち、呼称が名前と同じ1人。いなければ呼称に名前を含む1人。出現個体は結ばない。
   async #namedPerson(npc: NpcClaim, name: string) {
     const world = await this.world(npc.world_id);
@@ -3908,12 +3947,7 @@ export class BotPlay {
       } catch (error) {
         if (!(error instanceof AccessError)) throw error;
         timing?.mark("recoverPendingChoice");
-        await this.npcWork.discard(
-          claim,
-          pending.id,
-          error.code,
-          refusalReason(error, claim.actor_id),
-        );
+        await this.#refuseNpc(claim, pending.id, error, pending.input);
         if (
           ![
             "NPC_WORK_CHANGED",
@@ -3995,12 +4029,7 @@ export class BotPlay {
             return true;
           } catch (error) {
             if (!(error instanceof AccessError)) throw error;
-            await this.npcWork.discard(
-              claim,
-              requestId,
-              error.code,
-              refusalReason(error, claim.actor_id),
-            );
+            await this.#refuseNpc(claim, requestId, error, {});
             return false;
           }
         },
@@ -4233,12 +4262,7 @@ export class BotPlay {
         );
       } catch (error) {
         if (!(error instanceof AccessError)) throw error;
-        await this.npcWork.discard(
-          claim,
-          requestId,
-          error.code,
-          refusalReason(error, claim.actor_id),
-        );
+        await this.#refuseNpc(claim, requestId, error, {});
         await this.npcWork.block(orchestration);
       }
       return;
@@ -4289,6 +4313,7 @@ export class BotPlay {
           turnKey: turnState(current).key,
         };
         let choice: NpcChoice | undefined;
+        let command: NativeCommand | { command?: never } = {};
         try {
           // 手番の回数を使わない操作も含め、1手番の操作数を上限で止める。
           if (
@@ -4767,6 +4792,16 @@ export class BotPlay {
             hereId && hereId !== status.home?.placeId
               ? await context.node(hereId)
               : undefined;
+          const usable = status.receiving
+            ? undefined
+            : (
+                await this.#choiceFacts(world_id, actor_id, current, {
+                  requestId,
+                  template: "consume",
+                  picks: {},
+                  evidence: [],
+                })
+              ).facts;
           const operations = npcOperations(
             peers,
             !!status.receiving,
@@ -4843,6 +4878,7 @@ export class BotPlay {
             here?.kind === "existence"
               ? { place: here.text, home: status.home?.name }
               : undefined,
+            usable?.needs.length ? usable : undefined,
           );
           const last = recent[0];
           const observedTask =
@@ -4856,7 +4892,19 @@ export class BotPlay {
                   (row) => observations.has(row.id) && row.id === selected?.id,
                 );
           const workChoice = npcTurnUpdates(errand);
-          const repeatedRefusal = refusalLookup(recent);
+          // 対象の記録から断られ、その記録が今も変わっていない消費。
+          const refusedUses = (
+            await Promise.all(
+              (await this.npcWork.recent(claim, historyLimit, true)).map(
+                async (step) =>
+                  (await this.#useBasis(claim, step.input)) ===
+                  step.outcome.basis
+                    ? [step]
+                    : [],
+              ),
+            )
+          ).flat();
+          const repeatedRefusal = refusalLookup(recent, refusedUses);
           let refusal: NpcRefusal | undefined;
           const readChoice = (raw: string) => {
             const { work, ...value } = z
@@ -5009,6 +5057,18 @@ export class BotPlay {
                 ),
               );
             }
+            if (
+              requiredTemplate(parsed.data) === "consume" &&
+              !("operation" in value && value.operation === "consume_item")
+            )
+              throw new z.ZodError([
+                {
+                  code: "custom",
+                  path: ["args", "action"],
+                  message:
+                    "食べる・飲む・使うのはconsume_itemで選んでください。使わずに捨てるなら、consumeにdiscard:trueを付けてください",
+                },
+              ]);
             const {
               action,
               binding: attributedBinding,
@@ -5259,6 +5319,7 @@ export class BotPlay {
                 "profile",
                 "advances",
                 "growth",
+                "onSelf",
               ]),
             ),
           };
@@ -5279,7 +5340,10 @@ export class BotPlay {
                 : [],
             ),
           );
-          const recentWork = [...recent]
+          const recentWork = [
+            ...recent,
+            ...refusedUses.filter(({ id }) => recent.every((s) => s.id !== id)),
+          ]
             .reverse()
             .flatMap(({ input, result, outcome, turn, at }) => {
               const blocked = repeatedRefusal(input, outcome.offer);
@@ -5448,7 +5512,7 @@ export class BotPlay {
                 },
                 ...(recovery && {
                   recovery:
-                    "self.material.needsのactiveの欲求をほかの用件や帰宅より先に扱う。手持ちの品、現在地に置かれた品、現在地に備わるものを使うには、world_commandでapplyのdirectにconsume（idは品か現在地、onSelf:true）を入れる。置かれた品は拾わずに食べられる。売り物は先に取引する。その場で満たせなければ、本人の見聞とnearby.routesから行き先を選び、directのlocateで本人が向かう。同行の指示と移動制限を守る。同席者には必要に応じて事情を伝え、頼んだり席を外したりできる。進捗と完了はサーバーが確認する。手掛かりが尽きたら待機条件を添えて手番を渡す。",
+                    "self.material.needsのactiveの欲求をほかの用件や帰宅より先に扱う。手持ちの品、現在地に置かれた品、現在地に備わるものはconsume_itemで使う。その場で満たせなければ、本人の見聞とnearby.routesから行き先を選び、directのlocateで本人が向かう。同行の指示と移動制限を守る。同席者には必要に応じて事情を伝え、頼んだり席を外したりできる。進捗と完了はサーバーが確認する。手掛かりが尽きたら待機条件を添えて手番を渡す。",
                 }),
                 ...(orderRequests.length && {
                   customerStatements: turnInput.customerStatements,
@@ -5479,7 +5543,7 @@ export class BotPlay {
                 ...(stall && { stalled: stalledFact }),
                 ...(recentWork.some((row) => row.retryBlocked) && {
                   refusalRule:
-                    "recentWork の retryBlocked は同じ条件では成立しません。reason を確かめ、対象や材料などを変えるか別の操作を選びます。品の用意は注文と自分用を区別せず、品・個数・持ち主・材料・待ち時間が同じなら作り方の言い換えも同じ申請です。",
+                    "recentWork の retryBlocked は同じ条件では成立しません。reason を確かめ、対象や材料などを変えるか別の操作を選びます。品の用意は注文と自分用を区別せず、品・個数・持ち主・材料・待ち時間が同じなら作り方の言い換えも同じ申請です。consume_itemは、品や場所の記録が変わるまで、ほかの操作や手番を挟んでも結果が変わりません。量や対象を変えるか、別の手立てを探します。",
                 }),
                 availableOperations: operations.availableOperations,
                 normalPassTo,
@@ -5592,7 +5656,7 @@ export class BotPlay {
             orderProgress,
             taskMemoryUpdate,
           } = chosen;
-          const command = chosen.action!;
+          command = chosen.action!;
           const memory: NpcMemory = { comparisons: classified.comparisons };
           const { task: scheduledTask, ...baseOrchestration } = orchestration;
           const attributed =
@@ -5649,11 +5713,11 @@ export class BotPlay {
             await this.npcWork.discard(claim, requestId, "EXECUTION_LIMIT");
           } else if (!repeated) {
             if (rejected)
-              await this.npcWork.discard(
+              await this.#refuseNpc(
                 claim,
                 requestId,
-                rejected,
-                refusalReason(error as AccessError, actor_id),
+                error as AccessError,
+                command,
                 choice?.offer ?? choice?.menu,
               );
             // 規則で断られた操作も、理由を渡して同じ手番で選び直させる（ADR-162）。受領判断中の規則の拒否は却下にする。
@@ -7216,9 +7280,45 @@ export class BotPlay {
       const parsed = choiceSchema.safeParse(parseOutput(raw));
       if (!parsed.success)
         throw new z.ZodError(locatedIssues(parsed.error.issues));
-      return parsed.data;
+      const choice = parsed.data;
+      return "command" in choice && choice.command === "consume"
+        ? {
+            ...choice,
+            used: usedItem(
+              chosenCommand(
+                {
+                  actor,
+                  requestId: request,
+                  template: "consume",
+                  items: items.map(({ id, label, count }) => {
+                    const node = nodes.get(id);
+                    const use =
+                      node?.kind === "existence" ? node.use : undefined;
+                    return {
+                      id,
+                      label,
+                      count: count ?? 1,
+                      ...(use && { use }),
+                    };
+                  }),
+                  needs,
+                  skills: [],
+                  states: [],
+                  places: [],
+                  people: [],
+                  nearby: [],
+                  laws: [],
+                },
+                choice,
+              ),
+            ),
+          }
+        : choice;
     };
     const needs = await worldNeeds(this.pool, session.world_id);
+    const materials = await this.#instantMaterials(context, actor);
+    const { items } = materials.belongings;
+    const nodes = await context.nodes(items.map(({ id }) => id));
     // 出現時に抽選した構えの状態が続くあいだだけ、構えの指示を添える。
     let stance = "";
     for (const { mark, instruction } of Object.values(dispositions))
@@ -7237,7 +7337,7 @@ export class BotPlay {
             '自身の性質、見聞きした履歴、周囲から今回の一手を選んでください。tradesは受領できる交換です。該当する交換があれば案内してください。申し出の成否と確定済みの交換は履歴を参照してください。会話で初めて出た品と代価で買い手と合意したら、command:"offer"にbuyerId、itemLabel、count、paymentLabel、paymentCountを指定します。代価は合意した品の呼称を使います。買い手が受領すると、品が買い手へ、代価があなたへ移ります。同席者が持つ品を自分の手持ちの品で買うと合意したら、command:"buy"にsellerId、買う品のitemLabelとcount、払う品のpaymentLabelとpaymentCountを指定します。払えるのはnpc.belongingsにある品だけです。説明に書かれた品でも、npc.belongingsにない品は持っていません。買い取りは売り手が受領すると成立します。受け取り済みの品や仕事の代価、合意した残額の支払い、贈り物など、見返りを受け取らずにnpc.belongingsにある品を渡すなら、command:"give"にrecipientId、itemLabel、countを指定します。相手が受領すると、品が相手へ移ります。相手には同席の人物も、nearbyにいるほかの個体も選べます。exchangeOffersはほかの個体の品書きです。受けるならcommand:"exchange"にofferIdを指定します。支払い、品物の受領、残額はtextやeffectで確定せず、成立した交換の結果を参照してください。npcとnearbyの現在の状態、履歴の成否から、今できることを選んでください。相手への働きかけや反撃で変化を試みるときは、textには試みだけを書き、effectに対象IDと成功すれば新たに残る変化を指定します。textだけでは相手に作用しません。立ち去るならdeparts:trueを指定します。成否はサーバーが決めます。すでに示した状態が続き、周囲に伝わる行動や変化がなければ、そこに留まったまま {"command":"end-turn"} で手番を終えられます。schemaに沿うJSONだけを返してください。' +
             "相手に残る状態はeffect.stateに変化後の様子だけを書きます。期限や解除・制限、状態の置き換えを伴うときはeffect.effectsに対象IDと残る状態を添え、終了する状態はnearbyのrelationIdをendStateIdsに指定してください。" +
             (needs.length
-              ? 'npc.belongingsにある品を自分で消費するなら、command:"consume"にtext（行動）とitemLabelを指定します。効果が未定ならuseに、満たす欲求と回復手番数、本人に残る変化、残品の案を添えます。'
+              ? 'npc.belongingsにある品を自分で消費するなら、command:"consume"にtext（行動）とitem（品の名前）を指定します。効果が未定なら、needに満たす欲求の名前、restoreに一回分の量に見合う回復の割合（ごく少量1、ひと口10、一人前25、十分な量50、満量100）を添えます。使った後に残る品があればleavesに、空き容器ならcontainer、同じ品の残りならpart、ほかは手持ちの品の名前を書きます。'
               : "") +
             stance +
             (session.data.responding ? opposedInstruction : ""),
@@ -7248,7 +7348,7 @@ export class BotPlay {
             npc: {
               ...npc,
               offers: undefined,
-              ...(await this.#instantMaterials(context, actor)),
+              ...materials,
             },
             ...(needs.length && {
               needs: needs.map(({ id, label, turns }) => ({
@@ -7332,20 +7432,19 @@ export class BotPlay {
       at,
     );
     if ("command" in choice && !(await this.store.receipt(graph, request))) {
-      const item = (
-        await readBelongings(context, actor, latest, undefined, false)
-      ).items.find(({ label }) => label === choice.itemLabel);
-      const node = item && (await context.node(item.id));
+      const { used } = choice;
+      const node = used && nodes.get(used.id);
       const use =
         node?.kind === "existence" && needs.length
           ? (node.use ??
             (await this.#itemUse(
+              session.world_id,
               context,
               actor,
               derivedId(`use:${node.id}`),
               node,
               needs,
-              { use: choice.use },
+              used!.use,
             )))
           : undefined;
       // 個体の消費は自分に作用させるためのものなので、作用しない品は減らさない。
@@ -7368,9 +7467,6 @@ export class BotPlay {
             },
           ],
         );
-        const rest = consumed.changes.revisions.find((n) => n.id === node.id);
-        if (rest?.kind === "existence" && rest.text !== use.leaves)
-          rest.use = use;
         for (const key of ["nodes", "revisions", "edges", "endEdges"] as const)
           (plan.changes[key] as unknown[]).push(...consumed.changes[key]);
         await applyItemUse(
@@ -16924,13 +17020,13 @@ export class BotPlay {
     actor: string,
     node: { id: string; text: string },
     basis?: string,
+    consume = false,
   ) {
     const definition = await context.node(itemDefinitionId(node.id));
     const states = await this.#placeStates(context, node.id, actor);
     const scope = selection.getStore();
-    const consume =
-      scope?.template === "consume" && scope.picks.item === node.id;
-    if (consume) scope.itemRecords = new Set(states.map((s) => s.relation.id));
+    if (consume && scope)
+      scope.itemRecords = new Set(states.map((s) => s.relation.id));
     const parts = [
       definition?.kind === "script" ? definition.text : basis,
       ...states.map((s) => (consume ? s.text + stateNote(s.relation) : s.text)),
@@ -16976,71 +17072,68 @@ export class BotPlay {
     return carrySlots;
   }
 
-  // 未確定の品と、申請ごとに量が変わる現在地の消費だけを照合する。
+  // 消費の判定に渡す対象の記録。断られた消費を、後で今の記録と比べるときにも使う。
+  async #usedItem(
+    world: string,
+    context: WorldContext,
+    actor: string,
+    node: { id: string; text: string },
+    place: boolean,
+  ) {
+    const basis = place ? undefined : (await context.holding(node.id))?.text;
+    return {
+      item: {
+        ...(await this.#itemMaterial(context, actor, node, basis, true)),
+        ...(place && { place }),
+      },
+      ...(place && {
+        premise: (await this.construction.get(world)).initial_prompt,
+      }),
+    };
+  }
+  // 未確定の品と、申請ごとに量が変わる現在地の供給だけを照合する。
+  // 選択式の申請でも、担当NPCや出現個体の行動でも、同じ資料と量ごとの設問を使う（ADR-214）。
   async #itemUse(
+    world: string,
     context: WorldContext,
     actor: string,
     id: string,
     node: { id: string; text: string },
     needs: readonly Need[],
-    {
-      basis,
-      place,
-      premise,
-      text,
-      use,
-    }: {
-      basis?: string | undefined;
-      place?: true;
-      premise?: string;
-      text?: string;
-      use?: ItemUse | undefined;
-    },
-  ) {
-    if (!use || !validItemUse(use, needs))
-      reject(
-        "JUDGMENT_UNAVAILABLE",
-        "消費後の効果案を use に指定してください。satisfies に欲求のID、restore に1から最大値までの回復手番数を指定します。満たす欲求がなければ satisfies は空配列です。",
-      );
-    const item = {
-      ...(await this.#itemMaterial(context, actor, node, basis)),
-      ...(place && { place }),
-    };
-    if (
-      !(await reviewProposal(
-        this.construction.agent.model,
-        id,
+    use: ItemUse | undefined,
+    // 現在地の供給を使うときの申請文。
+    supply?: string,
+  ): Promise<ItemUse> {
+    if (selection.getStore()?.template !== "consume")
+      return selection.run(
         {
-          item,
-          ...(premise && { premise }),
-          text,
-          use,
-          needs: needs.map(({ id, label, turns }) => ({
-            id,
-            label,
-            turns,
-            portion:
-              recoveryPortions(turns)
-                .filter((p) => p.n === use.restore?.[id])
-                .map((p) => p.label)
-                .join(" / ") || undefined,
-          })),
+          actor,
+          template: "consume",
+          picks: { item: node.id },
+          evidence: [],
         },
-        q(
-          "item は use.satisfies の欲求を満たせるか。記録済みの量・効果を優先し、未定なら needs の portion がこの回復量の目安。品の量・質と用途から、本人への効果・持続、残品も照合する。" +
-            (place
-              ? "place:true はその場で取り込む一回分だけ。itemの記録またはpremiseから、この場所で自由に使える供給が確認できるかを調べる。施設名だけで完成品や在庫を仮定しない。売り物、所有者のいる品、有限の現物、金銭的価値の持ち出しは不可。"
-              : ""),
-          "品の性質に合い、今回使う量で足りる。入れ物が残る場合だけ leaves あり",
-          "満たせない欲求、過大な回復、根拠のない効果や持続、残品の不一致",
-        ),
-      ))
-    )
-      reject(
-        "ITEM_NO_EFFECT",
-        "今回使う品と申告した効果や残品が合いません。何も消費していません。",
+        () =>
+          this.#itemUse(world, context, actor, id, node, needs, use, supply),
       );
-    return use;
+    await reviewProposal(
+      this.construction.agent.model,
+      id,
+      {
+        ...(await this.#usedItem(
+          world,
+          context,
+          actor,
+          node,
+          supply !== undefined,
+        )),
+        text: supply,
+        use,
+        needs: needs.map(({ id, label, turns }) => ({ id, label, turns })),
+      },
+      // 実際の設問は、欲求と量に応じて eligibility が組み立てる。
+      q("この品を使う効果案は成立するか", "成立する", "成立しない"),
+    );
+    return use!;
   }
   async #itemsForSale(db: Db, world: string, place: string, ids: string[]) {
     const { rows } = await db.query<{ id: string }>(
@@ -20270,10 +20363,9 @@ export class BotPlay {
             op.type === "consume" &&
             op.onSelf &&
             input.command === "update" &&
-            selection.getStore()?.template === "consume" &&
             !incoming.some((e) => !e.role && e.source === actor)
           ) {
-            const location = selection.getStore()?.placeId;
+            const [location] = await this.#supplyPlaces(context, actor);
             if (
               !location ||
               op.count !== 1 ||
@@ -20479,8 +20571,8 @@ export class BotPlay {
         plannedOps.push(op);
       }
       if (!impossible) {
-        // 本人が手に持つ物品と、現在地に置かれた物品だけ、物品の効果を同じ確定に加える。
-        // onSelf の消費は、本人に作用しなければ断り、物品を減らさない。
+        // 手持ちの品、現在地の現物、現在地の供給の効果を、同じ確定に加える。
+        // 本人に作用しなければ断り、物品を減らさない。
         const uses = new Map<BelongingOp, ItemUse>();
         const needs =
           input.command === "update" &&
@@ -20495,48 +20587,37 @@ export class BotPlay {
         for (const [i, op] of input.command === "update"
           ? plannedOps.entries()
           : []) {
-          // 捨てる品は使わないので、効果を判定せず、残る品も出さない。
-          if (op.type !== "consume" || op.discard) continue;
+          // 本人のための使用だけに効果がある。捨てる品や、申請の費用として減る品は判定しない。
+          if (op.type !== "consume" || !op.onSelf) continue;
           const item = await context.node(op.id);
-          const held = await context.holding(op.id);
+          const supply = supplied.has(op) ? input.text : undefined;
           const use =
             !needs.length || item?.kind !== "existence"
               ? undefined
-              : supplied.has(op)
-                ? await this.#itemUse(
-                    context,
-                    actor,
-                    derivedId(`use:${input.requestId}:${i}`),
-                    item,
-                    needs,
-                    {
-                      place: true,
-                      text: input.text,
-                      use: op.use,
-                      premise: (await this.construction.get(world))
-                        .initial_prompt,
-                    },
-                  )
-                : held?.source === actor || placed.has(op)
-                  ? (item.use ??
-                    (await this.#itemUse(
-                      context,
-                      actor,
-                      derivedId(`use:${op.id}`),
-                      item,
-                      needs,
-                      { basis: held?.text, use: op.use },
-                    )))
-                  : undefined;
-          if (op.onSelf && !(use && itemActs(use, needs)))
+              : ((supply === undefined ? item.use : undefined) ??
+                (await this.#itemUse(
+                  world,
+                  context,
+                  actor,
+                  derivedId(
+                    supply === undefined
+                      ? `use:${op.id}`
+                      : `use:${input.requestId}:${i}`,
+                  ),
+                  item,
+                  needs,
+                  op.use,
+                  supply,
+                )));
+          if (!use || !itemActs(use, needs))
             reject(
               "ITEM_NO_EFFECT",
               `${item?.kind === "existence" ? item.text : "その物品"}は本人に作用しないので、消費しませんでした。保管先や他の人が持つ物は、手に取るか今いる場所に置いてから消費してください`,
             );
           // 中身の無い入れ物は、今の呼称のまま残ると判定される。何も変えずに断る（ADR-177）。
           if (
-            use?.leaves &&
-            !supplied.has(op) &&
+            use.leaves &&
+            supply === undefined &&
             item?.kind === "existence" &&
             use.leaves === item.text
           )
@@ -20544,7 +20625,7 @@ export class BotPlay {
               "ITEM_NO_EFFECT",
               `${item.text}には消費できる中身が残っていないので、何も変えませんでした。要らなければ discard: true を付けて捨ててください`,
             );
-          if (use) uses.set(op, use);
+          uses.set(op, use);
         }
         const plan = await planBelongings(
           context,
@@ -20572,15 +20653,7 @@ export class BotPlay {
         at = plan.at;
         for (const [i, op] of plannedOps.entries()) {
           const use = uses.get(op);
-          if (!use || op.type !== "consume") continue;
-          // 残った同じ品にだけ効果を保存する。呼称が改まった品は次の消費で判定し直す。
-          const rest = changes.revisions.find((node) => node.id === op.id);
-          if (
-            selection.getStore()?.template !== "consume" &&
-            rest?.kind === "existence" &&
-            rest.text !== use.leaves
-          )
-            rest.use = use;
+          if (!use) continue;
           await applyItemUse(
             context,
             changes,
@@ -25102,6 +25175,7 @@ export class BotPlay {
     if (page.next) result.preview.nextEvidence = page.next;
     return {
       ...result,
+      facts,
       goal,
       stagesMaterials:
         template === "craft"

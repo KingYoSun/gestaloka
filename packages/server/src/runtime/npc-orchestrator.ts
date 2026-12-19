@@ -375,6 +375,7 @@ export class NpcOrchestrator {
       CREATE INDEX IF NOT EXISTS npc_task_step_receipt ON npc_task_step(task_id,(result->>'state'),at DESC,id DESC) WHERE result ? 'applicationId';
       CREATE INDEX IF NOT EXISTS npc_task_step_observation ON npc_task_step(task_id,at DESC,id DESC)
         WHERE result ? 'observation' AND outcome->>'succeeded'='true';
+      CREATE INDEX IF NOT EXISTS npc_task_step_refused_use ON npc_task_step(world_id,actor_id,at DESC,id DESC) WHERE outcome ? 'basis';
       CREATE INDEX IF NOT EXISTS npc_task_step_recent ON npc_task_step(world_id,actor_id,at DESC,id DESC)
         WHERE input IS NOT NULL AND outcome IS NOT NULL;
        DO $$ BEGIN
@@ -1692,8 +1693,8 @@ export class NpcOrchestrator {
     };
   }
 
-  // 本人が確定した操作の記録。新しい順に、手番をまたいで読む。
-  async recent(scope: NpcScope, size: number) {
+  // 本人が確定した操作の記録。新しい順に、手番をまたいで読む。refusedUse は対象の記録から断られた消費だけ。
+  async recent(scope: NpcScope, size: number, refusedUse = false) {
     return (
       await this.pool.query<{
         id: string;
@@ -1705,12 +1706,13 @@ export class NpcOrchestrator {
           reason?: string;
           offer?: object;
           succeeded?: boolean;
+          basis?: string;
         };
         turn: string | null;
         at: Date;
       }>(
         `SELECT id,task_id AS "taskId",input,result,outcome,turn,at FROM npc_task_step
-         WHERE world_id=$1 AND actor_id=$2 AND input IS NOT NULL AND outcome IS NOT NULL
+         WHERE world_id=$1 AND actor_id=$2 AND input IS NOT NULL AND ${refusedUse ? "outcome ? 'basis'" : "outcome IS NOT NULL"}
          ORDER BY at DESC,id DESC LIMIT $3`,
         [scope.world_id, scope.actor_id, size],
       )
@@ -2306,19 +2308,20 @@ export class NpcOrchestrator {
     );
   }
 
-  // 断られた手順には、理由と、入力に現れない申し出の内容を残す。
+  // 断られた手順には、理由と、入力に現れない申し出の内容、消費の対象の記録の指紋を残す。
   async discard(
     claim: NpcClaim,
     id: string,
     code: string,
     reason?: string,
     offer?: object,
+    basis?: string,
   ) {
     await this.pool.query(
       `UPDATE npc_task_step s SET outcome=$2,choice=NULL
        WHERE id=$1 AND outcome IS NULL AND EXISTS(SELECT 1 FROM bot_npc n
          WHERE n.world_id=s.world_id AND n.actor_id=s.actor_id AND n.work_claim=$3)`,
-      [id, { code, reason, offer, succeeded: false }, claim.work_claim],
+      [id, { code, reason, offer, basis, succeeded: false }, claim.work_claim],
     );
   }
 
