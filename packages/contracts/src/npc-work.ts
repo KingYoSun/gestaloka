@@ -109,6 +109,7 @@ const progress = z.strictObject({
   note: text,
   state: NpcTaskState,
   wait: NpcTaskWait.optional(),
+  plan: NpcPlan.optional(),
 });
 // 担当NPCは用件の人物をIDで書かず、名前で指す。報告先・渡す先は用件の相手で、サーバーが保存の前にIDへ結ぶ（ADR-195）。
 export const NpcTaskChoice = z.discriminatedUnion("action", [
@@ -135,7 +136,6 @@ export const NpcTaskChoice = z.discriminatedUnion("action", [
       ),
   }),
   progress.extend({
-    plan: NpcPlan.optional(),
     wait: z
       .union([
         npcTimeWait,
@@ -147,7 +147,11 @@ export const NpcTaskChoice = z.discriminatedUnion("action", [
   }),
 ]);
 export const NpcTaskCommand = z.discriminatedUnion("action", [
-  z.strictObject({ action: z.literal("instruct"), ...taskContents }),
+  z.strictObject({
+    action: z.literal("instruct"),
+    ...taskContents,
+    plan: NpcPlan.optional(),
+  }),
   z.strictObject({
     action: z.literal("restore"),
     ...taskContents,
