@@ -33,6 +33,12 @@ import {
   shortId,
 } from "../runtime/judgment-materials.js";
 
+// 取り分けを妨げる要素だけを尋ねる。当たると分かるときだけ抽選に回す。
+const supplyLimit = q(
+  "今回得る品（作りたい品、またはresults）を現在地で手に入れるには、その場の物を汲む・拾う・摘む・掘る・切り取るだけでは足りないか。現在地の説明（供給元、またはcontextのsupplyPlaceの行）や確定した観察で確かめる。手持ちの容器に入れる場合は、容器ではなく中身で判断する。手間、道具、技能の要否と量は問わない。成果案や自己申告は根拠にしない。",
+  "次のどれかに当たる。動く生き物を捕らえるか倒す、取った後に加工や調理をする、宝石や貴金属のような珍しい物を探し当てる、売り物や貨幣、他人の物を得る、道具や書き物のように人が作って一つずつ数える品を得る、その場所に無いか尽きた物を得る",
+  "水（容器に入れたものも含む）、土・砂・粘土・石、草・花・葉・枝・薪・樹皮・きのこ、実った作物や果実、岸の貝、蓄えてある物などを取るだけで済む",
+);
 const methodSupported = q(
   "method と attempt の二つの文を比較する。method の内容がすべて attempt に今回の製作の手順として明記されているか。語尾の違いや同じ操作の言い換えは一致とする。",
   "method は attempt にある手順の抜粋または同じ操作の言い換え",
@@ -342,13 +348,16 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
           "根拠が足りないか本人の申告だけ",
         ),
       }),
-    ...(supply && {
-      directSupply: q(
-        "attemptは場所にあるものをそのまま分け取るだけか。加工や個別の現物の取得は除く。供給の根拠はcontextのsupplyPlaceの行（場所の説明・用途・地形）と確定した観察。成果案や自己申告は根拠にしない。",
-        "その場に量として備わり、取っても説明が変わらない。必要な容器はconsumeにある",
-        "加工・捕獲・購入・交換・個別の拾得、他人の物、または供給の裏付けなし",
-      ),
-    }),
+    ...(supply && !selectedCraft && { supplyLimit }),
+    ...(supply &&
+      !increase &&
+      products.some((p) => (p.count ?? 1) > 1) && {
+        excess: q(
+          "今回得る個数（resultsのcount）は、一人が一度に持ち帰るには多すぎるか。袋や籠は使えるものとする。空の容器を消費して中身を入れる品なら、consumeの容器のcountとも比べる。",
+          "数百個など、袋や籠を使っても一人では運べない重さやかさになる。容器に入れる品の個数が、消費する容器のcountより多い。または、現在地の記録にある残りの数より多い",
+          "袋や籠に入れれば一人で運べる。果物や石、枝なら数十個、樽や丸太なら一つまで。容器に入れる品の個数が、消費する容器のcount以下",
+        ),
+      }),
     ...(input.revisions?.length && {
       revisionConflict: q(
         "対象の場所の説明をrevisionsに改めると、成功した行為による変化以外の記録も変わるか。関係IDごとに元の状態と照合する。",
@@ -426,7 +435,8 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
     const parts = inputs.filter(
       (m) => m.purpose !== "source" && m.purpose !== "payment",
     );
-    const count = products[0]?.count ?? 1;
+    // 現在地から得る個数は excess で確かめる。ここに混ぜると、取り分けの答えがぶれる。
+    const count = supply ? 1 : (products[0]?.count ?? 1);
     const task = {
       作りたい品: increase?.label ?? label,
       ...(count > 1 && { 作る個数: count }),
@@ -488,6 +498,7 @@ function prepareCraft(input: CraftInput, pool?: WorldDice) {
       state: task,
       questions: {
         feasible,
+        ...(supply && { supplyLimit }),
         ...(scope.proposal &&
           !increase && {
             missing: q(
@@ -778,7 +789,9 @@ export async function judgeCraft(
     state.results.length + learning.length === (input.operations?.length ?? 1);
   const decision = await evaluate(
     pool,
-    questions,
+    workCheck?.questions.supplyLimit
+      ? { ...questions, supplyLimit }
+      : questions,
     answers,
     {
       craft: {
@@ -876,6 +889,8 @@ export async function judgeCraft(
     forbidden: `世界の制約や現在の状態で認められない${action}です。手段や対象を見直してください。`,
     overclaim:
       "本文と成果の説明を合わせ、今回の試みで成立する品・個数・技能だけを指定してください。",
+    excess:
+      "一度に得る個数を、一人で持ち帰れる数に減らしてください。容器に入れる品は、使う容器の数までです。",
     materialConflict:
       "消費する品と数量、加工後に残る品を本文とmaterialsで確認してください。繰り返し使う道具は消費材料から外してください。使って変わる補助はaidsに指定してください。",
     skillConflict: "置き換える元技能だけをconsumeSkillIdsに指定してください。",
@@ -922,6 +937,12 @@ export async function judgeCraft(
         "material",
         "quantity",
         "leaves",
+      ],
+      excess: [
+        "一人で一度に持ち帰れる個数か",
+        conflicts.excess!,
+        "count",
+        "quantity",
       ],
       skillConflict: [
         "失う元技能と新しい技能の対応",
