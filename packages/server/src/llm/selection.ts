@@ -28,7 +28,6 @@ export const selection = new AsyncLocalStorage<{
   itemRecords?: ReadonlySet<string>;
   goal?: CraftGoal | undefined;
   proposal?: Proposal | undefined;
-  proposalTargets?: Record<string, string> | undefined;
   stock?: ReadonlyMap<string, { count: number; reserved: number }> | undefined;
   stagesMaterials?:
     | {
@@ -40,6 +39,8 @@ export const selection = new AsyncLocalStorage<{
     | undefined;
   selected?: readonly string[];
   ending?: EndingState[];
+  // 終える状態がどれも本人の意思だけでやめられる。抽選せずに成立させる。
+  waived?: boolean;
   evidence: Evidence;
   actor: string;
   picks: Record<string, string>;
@@ -47,6 +48,7 @@ export const selection = new AsyncLocalStorage<{
   preview?: SelectionPreview;
   hash?: string;
   summary?: string | undefined;
+  fields?: SelectionPreview["fields"];
   calls?: DecisionCall[];
 }>();
 export class Measured extends Error {}
@@ -136,9 +138,31 @@ export function limitError(total?: number, material?: number): never {
   );
 }
 
-// 具体的な不一致が分からないときは、利用者の記入漏れと断定しない。
-export function incomplete(subject: string, fallback: string) {
+// 止まった照合が見ていた欄を、選択画面の名前と指定名で示す。連番の欄は先頭の名前で引く。
+export function explain(
+  found: boolean,
+  subject: string,
+  hint: string,
+  slots: readonly string[],
+) {
   const scope = selection.getStore();
-  if (!scope?.summary) return fallback;
-  return `${scope.summary}。照合できなかった点は「${subject}」です。選択の誤りは特定できていません。同じ選択の再送や本文の書き直しは不要です。`;
+  if (!scope?.summary) return hint;
+  const names = (scope.fields ?? [])
+    .filter(
+      ({ slot, input }) =>
+        (input || scope.picks[slot]) &&
+        slots.includes(slot.replace(/\d+$/, "")),
+    )
+    .map(({ slot, label }) => `「${label}」（${slot}）`);
+  return (
+    scope.summary +
+    "。" +
+    (names.length ? "確かめた欄は" + names.join("、") + "です。" : "") +
+    subject +
+    (found ? "に合わない点があります。" : "を確かめきれませんでした。") +
+    // 本文を書く欄のない申請では、申請者の記入漏れと断定しない。
+    (scope.proposal || found
+      ? hint
+      : "選択の誤りは特定できていません。同じ選択の再送は不要です。")
+  );
 }
