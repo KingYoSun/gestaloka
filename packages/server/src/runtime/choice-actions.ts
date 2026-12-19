@@ -1234,19 +1234,6 @@ export function choiceAction(
     if (!product) return;
     const { label } = product;
     const existing = placed.find((i) => i.id === product.id);
-    const fragment = Array.from(
-      new Intl.Segmenter("ja", { granularity: "sentence" }).segment(body),
-    ).find((s) => s.segment.includes(label));
-    const rest = fragment && body.replace(fragment.segment, "").trim();
-    const revise =
-      !existing && rest
-        ? pick(
-            "revision",
-            "現物を別に記録した後の場所の説明",
-            [{ id: "remove", label: rest }],
-            true,
-          )
-        : undefined;
     return apply({
       type: "generate",
       placeItem: {
@@ -1254,7 +1241,6 @@ export function choiceAction(
         quote: label,
         label,
         itemId: existing?.id,
-        revision: revise?.label,
         text: `「${here.label}」の説明にある「${label}」を現物として特定する。`,
       },
     });

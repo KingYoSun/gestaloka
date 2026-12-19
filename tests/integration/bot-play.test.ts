@@ -47717,6 +47717,22 @@ test("描写にある物は別の呼び方で同時に申請しても一つだ�
     chargeWhen: "never",
   });
 
+  // 道の説明は現物の特定に使えないので、選択肢に出さない。
+  const { fields } = await access.botChoices(
+    f.people[0]!.id,
+    f.world,
+    {
+      template: "craft",
+      requestId: randomUUID(),
+      picks: { product: "place-item" },
+      evidence: [],
+    },
+    f.actors[0],
+  );
+  expect(
+    fields.find(({ slot }) => slot === "description")!.options,
+  ).toMatchObject([{ id: relationId, label: description }]);
+
   let startBoth!: () => void;
   const bothJudging = new Promise<void>((resolve) => (startBoth = resolve));
   let fresh = 0;
@@ -47735,7 +47751,7 @@ test("描写にある物は別の呼び方で同時に申請しても一つだ�
       await bothJudging;
     }
     return {
-      valid: 1,
+      unfit: 0,
       same0: material.text.includes("大槌") ? 0 : 1,
       same1: 0,
     };
@@ -47858,7 +47874,7 @@ test.each([false, true])(
         },
       },
     });
-    mockCraft({ valid: 1, same0: 1 });
+    mockCraft({ unfit: 0, same0: 1 });
     if (!movedBeforeReference) {
       const request = refer();
       expect(await f.send(0, request)).toMatchObject({
@@ -47928,7 +47944,7 @@ test("場所の描写を照合し、既存の現物と説明を更新した後�
     code: "PLACE_DESCRIPTION_REQUIRED",
   });
   expect(f.calls).not.toHaveBeenCalled();
-  const decide = mockCraft({ valid: 1 });
+  const decide = mockCraft({ unfit: 0 });
   const firstReference = refer(source.id);
   const result = await f.send(0, {
     ...firstReference,
@@ -53430,12 +53446,20 @@ test("現物の特定と照合した説明の改訂だけを一度に確定し�
   });
   const description = async () =>
     (await f.store.context(f.graph).node(source.target))?.text;
-  const decide = mockCraft({ valid: 1 });
+  const decide = mockCraft({ unfit: 0, revision: 1 });
   const bucketText = "水汲みの桶を使う";
   await expect(f.send(0, refer(bucketText))).rejects.toMatchObject({
     code: "PLACE_ITEM_NOT_RESOLVED",
   });
   expect(decide).not.toHaveBeenCalled();
+  // 断る要素に当たると分かるときだけ断り、曖昧なら特定できる。
+  decide.mockResolvedValueOnce({ unfit: 0.8 });
+  await expect(f.send(0, refer(bucketText, "手桶"))).rejects.toMatchObject({
+    code: "PLACE_ITEM_NOT_RESOLVED",
+    message: expect.not.stringMatching(/quote|label|revision/),
+  });
+  decide.mockClear();
+  decide.mockResolvedValueOnce({ unfit: 0.79 });
   const bucket = await f.send(0, refer(bucketText, "手桶"));
   expect(decide.mock.calls[0]![2]).toMatchObject({
     description: first,
@@ -53448,12 +53472,12 @@ test("現物の特定と照合した説明の改訂だけを一度に確定し�
   const second = "井戸端に手桶がある。";
   const revise = { op: "revise", id: source.target, text: second };
   const pickup = () => refer("壁際の皿を拾う", "欠けた皿", second);
-  for (const [valid, code] of [
+  for (const [revision, code] of [
     [0.5, "JUDGMENT_UNAVAILABLE"],
     [0, "PLACE_ITEM_NOT_RESOLVED"],
   ] as const) {
     const denied = pickup();
-    decide.mockResolvedValueOnce({ valid, same0: 0 });
+    decide.mockResolvedValueOnce({ unfit: 0, revision, same0: 0 });
     await expect(f.send(0, denied)).rejects.toMatchObject({ code });
     expect(await f.store.receipt(f.graph, denied.requestId)).toBeUndefined();
     expect(await description()).toBe(first);
