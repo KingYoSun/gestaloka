@@ -56975,21 +56975,36 @@ test("自分で書いた状態では、選んだ技能の記録と本文の期�
     const asked = decide.mock.calls.find(([, , , qs]) => qs.stateConflict)!;
     return { requestId: request.requestId, state: asked[2], qs: asked[3] };
   };
-  const added = await send("state", {
+  const light = {
     target: actor,
     design: "compose",
     property: "手のひらに淡い灯りが宿り、3時間のあいだ手元を照らす。",
     plan: "now",
+  };
+  const added = await send("state", {
+    ...light,
+    duration: "hours",
+    durationCount: "3",
   });
-  expect(added.state).toMatchObject({ basis: [{ kind: "skill", text }] });
+  expect(added.state).toMatchObject({
+    text: expect.stringContaining("成立から3時間で自然に終わる。"),
+    basis: [{ kind: "skill", text }],
+  });
   expect(added.qs.stateConflict!.instructions).toContain(
     "本文に書いた期限は状態の一部",
   );
-  const state = (await f.store.receipt(
-    f.graph,
-    added.requestId,
-  ))!.changes.edges.find((e) => e.stateOrigin?.actorId === actor)!.id;
-  expect((await send("end", { state })).state).not.toHaveProperty("basis");
+  const saved = async (id: string) =>
+    (await f.store.receipt(f.graph, id))!.changes.edges.find(
+      (e) => e.stateOrigin?.actorId === actor,
+    )!;
+  // 選んだ長さを縮めずに期限にし、選ばなければ本文に時間があっても期限を付けない。
+  const { period } = await saved(added.requestId);
+  expect(period.until! - period.from).toBe(3 * 60 * 60_000);
+  const open = await saved((await send("state", light)).requestId);
+  expect(open.period.until).toBeUndefined();
+  expect((await send("end", { state: open.id })).state).not.toHaveProperty(
+    "basis",
+  );
 });
 
 test("選択式の state で同席の出現個体に状態を残し、次の手番を渡す", async () => {
